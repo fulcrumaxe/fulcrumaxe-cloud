@@ -207,14 +207,56 @@ describe("D#598 P3b: a stacked child's executor starts from the parent's open pu
     expect(t.world.requests).toEqual([]);
   });
 
-  it("a runner repository is refused: the platform opens that pull request against the default branch, so the stack would not hold", async () => {
-    const t = await stackedWorld({ executionMode: "runner_local" });
-    // A runner build needs the Spec's file list before anything else is asked.
-    await h.admin.query("UPDATE spec_versions SET frontmatter = '{\"acceptance_files\":[\"src/app.ts\"]}'::jsonb WHERE work_item_id = $1", [t.childId]);
-    const gh = new Github(() => openParent());
-    expect(await start(t, gh)).toEqual({ status: "refused", reason: "stack_runtime_unsupported" });
-    expect(gh.reads).toEqual([]);
-    expect(t.world.requests).toEqual([]);
+  describe("a runner repository (the platform opens that pull request against the default branch, so a stack on an open parent would not hold)", () => {
+    async function runnerWorld(opts: { parentPr?: number | null } = {}) {
+      const t = await stackedWorld({ executionMode: "runner_local", ...opts });
+      // A runner build needs the Spec's file list before anything else is asked.
+      await h.admin.query("UPDATE spec_versions SET frontmatter = '{\"acceptance_files\":[\"src/app.ts\"]}'::jsonb WHERE work_item_id = $1", [t.childId]);
+      return t;
+    }
+
+    it("the parent's pull request is still open: refused stack_runtime_unsupported, nothing started, the item stays at spec_ready", async () => {
+      const t = await runnerWorld();
+      expect(await start(t, new Github(() => openParent()))).toEqual({ status: "refused", reason: "stack_runtime_unsupported" });
+      expect(t.world.requests).toEqual([]);
+      expect(await stageOf(t.childId)).toBe("spec_ready");
+    });
+
+    it("the parent already merged into the default branch: the child starts from the default branch (no stack base), as any item does", async () => {
+      const t = await runnerWorld();
+      const gh = new Github(() => openParent({ state: "closed", merged: true }));
+      expect(await start(t, gh)).toMatchObject({ status: "started" });
+      expect(gh.reads).toHaveLength(1);
+      expect(t.world.requests[0]!.headSha).toBeUndefined();
+      expect(t.world.requests[0]!.prompt).not.toContain("BASE=fx/issue-41");
+      expect(await stageOf(t.childId)).toBe("in_progress");
+    });
+
+    it("a paired parent that merged publicly (the shape seen on staging) starts the child from the default branch", async () => {
+      const t = await runnerWorld();
+      await h.admin.query("INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, head_sha, tip_sha, pr_number, pr_url, state) VALUES ($1, $2, $3, 'customer-co/storefront-public', $4, $5, $6, 8, 'https://github.com/customer-co/storefront-public/pull/8', 'pr_merged')", [t.accountId, t.parentId, t.repoId, "d".repeat(64), "e".repeat(40), "f".repeat(40)]);
+      const port = createStackBasePort({ open: async () => { throw new Error("the private pull request must not be read"); }, publicPull: async () => ({ state: "closed", merged: true, baseRef: "main", defaultBranch: "main" }) });
+      expect(await start(t, port)).toMatchObject({ status: "started" });
+    });
+
+    it.each([
+      ["closed without merging", { state: "closed" as const, merged: false }, "stack_parent_closed"],
+      ["merged into another branch", { state: "closed" as const, merged: true, baseRef: "fx/grandparent" }, "stack_parent_merged_off_main"],
+      ["merged but the base is not shown", { state: "closed" as const, merged: true, baseRef: "" }, "stack_parent_unreadable"],
+    ])("a parent %s is still refused with its own code", async (_n, over, reason) => {
+      const t = await runnerWorld();
+      expect(await start(t, new Github(() => openParent(over)))).toEqual({ status: "refused", reason });
+      expect(t.world.requests).toEqual([]);
+    });
+
+    it("a parent with no recorded pull request, an unreadable parent and a start with no GitHub reader stay refused, never started from the default branch", async () => {
+      const none = await runnerWorld({ parentPr: null });
+      expect(await start(none, new Github(() => openParent()))).toEqual({ status: "refused", reason: "stack_parent_no_pull_request" });
+      const t = await runnerWorld();
+      expect(await start(t, new Github(() => Promise.reject(new Error("GitHub 502"))))).toEqual({ status: "refused", reason: "stack_parent_unreadable" });
+      expect(await start(t, undefined)).toEqual({ status: "refused", reason: "stack_base_unavailable" });
+      expect(t.world.requests).toEqual([]);
+    });
   });
 
   it("an item with no stack parent never asks GitHub and builds as before", async () => {
