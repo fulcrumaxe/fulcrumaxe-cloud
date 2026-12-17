@@ -366,7 +366,7 @@ async function readPins(port: PinContentPort | undefined, request: Parameters<Pi
 
 /**
  * D#598 P3b: where a stacked item's run starts. Fails closed at every step: a runner run (the platform checks the branch out and opens the
- * pull request itself, against the default branch) is refused, so is a parent with no recorded pull request, a start with no way to read
+ * pull request itself, against the default branch) is refused while its parent's pull request is open, so is a parent with no recorded pull request, a start with no way to read
  * GitHub, and any read that throws. Only `decideStackStart`'s answer lets a run start, and only with a branch and a commit it verified equal.
  */
 async function resolveStackBase(
@@ -377,7 +377,7 @@ async function resolveStackBase(
   executionMode: string,
   port: StackBasePort | undefined,
 ): Promise<{ ok: true; base: { branch: string; sha: string } | null } | { ok: false; reason: StackStartRefusal }> {
-  if (isRunnerMode(executionMode)) return { ok: false, reason: "stack_runtime_unsupported" };
+  const runner = isRunnerMode(executionMode);
   const parent = await withTenant(pool, accountId, (client) => readStackParentForRead(client, accountId, workItemId));
   // A parent whose public change was refused is not a base to stack on. Derived from the parent's current push row on each start (a retried parent clears it); only a start with no run yet gets here.
   if (parent !== null && (await withTenant(pool, accountId, (client) => parentPublishRefused(client, accountId, parent.parentId)))) return { ok: false, reason: "stack_parent_publish_refused" };
@@ -391,6 +391,9 @@ async function resolveStackBase(
     // fx-swallow-ok: a read that cannot be made is a refusal with a fixed code, never a start from the default branch
     return { ok: false, reason: err instanceof StackParentMissingError ? "stack_parent_no_pull_request" : "stack_parent_unreadable" };
   }
+  // A runner run cannot build on a pull request that is still open (the platform opens its pull request against the default branch), so an open parent stays refused. Once the parent has ended, the same
+  // decision as for any item applies: merged into the default branch starts from it (base null), and closed unmerged or merged elsewhere is refused as before.
+  if (runner && read.state === "open") return { ok: false, reason: "stack_runtime_unsupported" };
   const decided = decideStackStart(read);
   return decided.ok ? { ok: true, base: decided.base } : { ok: false, reason: decided.reason };
 }
