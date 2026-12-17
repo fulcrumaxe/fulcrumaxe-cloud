@@ -121,7 +121,7 @@ export const subItemApprovalRoutes: RouteEntry[] = [
     summary: "Approve a work item again after its Spec changed",
     description:
       "Session only, owner or admin; a token is refused. `Idempotency-Key` is required. Takes no request body. Records a new approval by the signed-in person that names the work item's current Spec version, so sub-items can launch under it again. " +
-      "Starts no run. 404 for an unknown work item; 409 `parent_not_approved` (no person approved it before), `no_spec` or `not_respecced` (the Spec is still the version the last approval names).",
+      "Starts no run itself: a planned PR that waits on a sibling may be started later, in this approver's name, by the automatic pass once the sibling has merged and the repository's planned PR setting allows it. 404 for an unknown work item; 409 `parent_not_approved` (no person approved it before), `no_spec` or `not_respecced` (the Spec is still the version the last approval names).",
     principals: ["session"],
     minRole: "admin",
     idempotency: "required",

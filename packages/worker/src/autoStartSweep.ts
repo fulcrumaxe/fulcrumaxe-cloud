@@ -8,6 +8,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { resolveStart, type StartCategory, type StartInput } from "@fx/core/src/autonomy/resolveStart.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
 import { childGateOutcomeOfError, gateChildLaunch, type ChildGateOutcome, type ChildLaunchCode, type ChildLaunchDeps } from "@fx/core/src/decisions/childLaunch.js";
+import { approveSubItemIn, SubItemApprovalError } from "@fx/core/src/decisions/approveSubItem.js";
 import { autostartRoom, weekStartUtc } from "@fx/spend";
 import { reportError } from "@fx/telemetry";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
@@ -76,6 +77,8 @@ export interface AutoStartCounts {
   idle?: "not_configured";
   /** D#483 S5-b2c-1: the child pass (absent when the proposal pass used the whole time budget). */
   children?: ChildPassCounts;
+  /** D#587 bug 163: the pass for planned PR children of an account with no confirmed weekly limit, launched in the name of the person who approved the parent (absent when the time budget was used up). */
+  released?: ReleasedPassCounts;
   /** D#483 S5-b2d-2a: the follow-up pass (absent while the flag is off or the time budget is used up). */
   follow_ups?: FollowUpPassCounts;
   /** D#483 S5-b2d-2b: the launch pass for follow-up children, counted like the child pass (absent while the flag is off or the time budget is used up). */
@@ -98,6 +101,9 @@ export interface ChildPassCounts {
   held: Partial<Record<ChildLaunchCode, number>>;
 }
 export const AUTOSTART_CHILD_LIST_PAGE = 50;
+
+/** D#587 bug 163: the released-children pass's counts. `held` is a child that still has a blocker (a sibling not merged, the Spec changed, no envelope room, the approver is no longer an admin). */
+export interface ReleasedPassCounts { listed: number; started: number; asked: number; held: number; not_ready: number; failed: number }
 
 /** D#483 S5-b2d-2a: the follow-up pass's counts. `made` is children created now; `existing` is a follow-up whose child was already there (a replay). */
 export interface FollowUpPassCounts { listed: number; made: number; existing: number; not_ready: number; failed: number }
@@ -282,6 +288,74 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     }
   }
 
+  /**
+   * D#587 bug 163: a planned PR child of an account WITHOUT a confirmed weekly auto-start limit is never listed by the dial's pass (0920), and the dial's definer would refuse it.
+   * Its parent was approved by a person ("Approve the Spec and build"), which was meant for every planned PR, but that click only started the ones free at that moment. So once
+   * the rule (`planned_pr_child_blocker`, siblings included) lets it go, it is launched through a person's own approval of the planned PR (`viaParentApproval`) in the name of the
+   * person who approved the parent: the same launch rules, receipt and request as a click, never the dial's. A refusal rolls back and leaves the child as it was.
+   */
+  async function sweepReleased(counts: AutoStartCounts, startedAt: number): Promise<void> {
+    const c: ReleasedPassCounts = { listed: 0, started: 0, asked: 0, held: 0, not_ready: 0, failed: 0 };
+    counts.released = c;
+    let after: [string | null, string | null] = [null, null];
+    for (;;) {
+      const { rows } = await deps.receiptPool.query<{ account_id: string; child_id: string; created_at: Date }>("SELECT account_id, child_id, created_at FROM planned_pr_child_list_released($1::integer, $2::timestamptz, $3::uuid)", [AUTOSTART_CHILD_LIST_PAGE, ...after]);
+      for (const r of rows) {
+        c.listed += 1;
+        if (now().getTime() - startedAt > AUTOSTART_PASS_BUDGET_MS) return;
+        try {
+          c[await releaseChild(r.account_id, r.child_id)] += 1;
+        } catch (err) {
+          reportError(err, { stage: "auto_start.released" });
+          warn(JSON.stringify({ event: "auto_start.released_failed" }));
+          c.failed += 1;
+        }
+      }
+      if (rows.length < AUTOSTART_CHILD_LIST_PAGE) return;
+      const last = rows[rows.length - 1]!;
+      after = [last.created_at.toISOString(), last.child_id];
+    }
+  }
+
+  /**
+   * One child. First the dial's own decision (`gateChildLaunch` with `decideOnly`: the launch rule, the parent's `owner_process` and the repo's `launch_sub_item` setting):
+   * a setting that asks raises the Needs-you ask and starts nothing, a refusal does nothing, and only act or announce goes on. Then, in ONE transaction in the approver's
+   * session, the person's own approval path starts it and the audit row says an automated pass did it on their behalf. Tests call it for children the lister would not name.
+   */
+  async function releaseChild(accountId: string, childId: string): Promise<keyof Omit<ReleasedPassCounts, "listed" | "failed">> {
+    if (deps.child?.buildSupported !== true) return "not_ready";
+    let decided: { outcome: ChildGateOutcome; go?: boolean };
+    try {
+      decided = await withTenant(deps.receiptPool, accountId, (client) => gateChildLaunch(client, { accountId, childId, deps: deps.child, decideOnly: true }));
+    } catch (err) { // fx-swallow-ok: a definer's fixed refusal is an outcome; anything else is rethrown by childGateOutcomeOfError
+      decided = childGateOutcomeOfError(err);
+    }
+    if (decided.go !== true) return decided.outcome === "asked" ? "asked" : decided.outcome === "not_ready" ? "not_ready" : "held";
+    const who = await withTenant(deps.receiptPool, accountId, async (client) =>
+      (await client.query<{ parent_id: string; key: string; user_id: string | null }>(
+        `SELECT w.parent_id, w.planned_pr_key AS key,
+                (SELECT a.approved_by FROM work_item_approvals a WHERE a.account_id = w.account_id AND a.work_item_id = w.parent_id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS user_id
+           FROM work_items w WHERE w.account_id = $1::uuid AND w.id = $2::uuid`, [accountId, childId])).rows[0]);
+    if (who === undefined || who.user_id === null) return "not_ready";
+    const userId = who.user_id;
+    try {
+      const done = await withTenant(deps.receiptPool, accountId, userId, undefined, async (client) => {
+        const r = await approveSubItemIn(client, { accountId, userId }, { workItemId: who.parent_id, key: who.key, viaParentApproval: true }, deps.child);
+        // The request is the person's own, as a click files it; this row is what says a pass filed it for them.
+        if (r.childLaunchedId && r.advanceActionId) await client.query("SELECT child_launch_release_audit($1::uuid, $2::uuid)", [childId, r.advanceActionId]);
+        return r;
+      });
+      return done.childLaunchedId ? "started" : "not_ready";
+    } catch (err) {
+      // A fixed refusal ("not this one, not now"; the transaction rolled back) is an outcome; anything else is a fault for the caller to report.
+      if (err instanceof SubItemApprovalError) {
+        warn(JSON.stringify({ event: "auto_start.released_refused", code: err.code }));
+        return "held";
+      }
+      throw err;
+    }
+  }
+
   /** One follow-up becomes a work item, in the tenant's own transaction. A refusal of the definer ("not this one now") is an outcome; anything else is a fault. */
   async function makeFollowUpChild(accountId: string, followUpId: string): Promise<"made" | "existing" | "not_ready"> {
     try {
@@ -353,6 +427,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
       after = [last.verified_at.toISOString(), last.proposal_id];
     }
     await sweepChildren(counts, startedAt);
+    await sweepReleased(counts, startedAt);
     await sweepFollowUps(counts, startedAt);
     await sweepChildren(counts, startedAt, true);
     return finish(counts);
@@ -361,10 +436,10 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
   function finish(counts: AutoStartCounts): AutoStartCounts {
     // A start the dial filed is an advance request row written by a definer, which sends no kick: without the marker the gated run-action cron would leave it
     // for its half-hour backstop.
-    if (counts.started > 0 || (counts.children?.started ?? 0) > 0 || (counts.follow_up_launches?.started ?? 0) > 0) void markWorkPending("run-action-sweep");
+    if (counts.started > 0 || (counts.children?.started ?? 0) > 0 || (counts.released?.started ?? 0) > 0 || (counts.follow_up_launches?.started ?? 0) > 0) void markWorkPending("run-action-sweep");
     if (counts.no_room > 0) counts.renews_at = new Date(weekStartUtc(now()).getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
     return counts;
   }
 
-  return { sweepAutoStart, gateProposal, gateChild, makeFollowUpChild };
+  return { sweepAutoStart, gateProposal, gateChild, makeFollowUpChild, releaseChild };
 }

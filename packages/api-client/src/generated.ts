@@ -664,7 +664,11 @@ export interface Operations {
       child_launch?: {
         code: string | null;
         sentence: string | null;
-        offers: ("close" | "parent") | (null);
+        offers: ("close" | "parent" | "start") | (null);
+        start?: {
+          work_item_id: string;
+          key: string;
+        };
         warning: ({
           code: "waiting_on_planned_pr";
           sentence: string;
