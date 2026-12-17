@@ -168,6 +168,32 @@ describe("a waiting planned sibling after a re-approved amend [pg]", { timeout: 
       expect(await asks()).toBe(1);
     });
 
+    /** D#587 bug 166 (staging 12-17): the account HAS a weekly auto-start limit, so the dial's pass (not the released pass) owns the child, and it returned silently. */
+    describe("in an account with a weekly auto-start limit (the dial's pass)", () => {
+      const raise = (f: PlannedFixture) => admin.query(`INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) SELECT id, account_id, repo_id, scope, 20, version + 1, created_by FROM approval_envelopes WHERE id = $1 ORDER BY version DESC LIMIT 1`, [f.envelope]);
+      const events = (name: string) => lines.map((l) => JSON.parse(l)).filter((l) => l.event === name);
+      const asks = async (f: PlannedFixture) => (await admin.query(`SELECT 1 FROM envelope_pause_asks WHERE account_id = $1 AND work_item_id = $2`, [f.t.accountId, f.parent])).rowCount;
+      it.each([[true], [false]])("logs one hold per pass, asks once, and starts after the limit is raised (anchor run recorded: %s)", async (anchorV2) => {
+        const f = await shape(50, "act", anchorV2);
+        await merge(f);
+        await useUp(f);
+        expect(await listed("planned_pr_child_list_due", f)).toBe(true);
+        lines.length = 0;
+        const s = logged();
+        await s.sweepAutoStart();
+        expect(events("auto_start.child_held").filter((e) => e.reason === "parent_envelope_reached")).toEqual([{ event: "auto_start.child_held", outcome: "no_room", reason: "parent_envelope_reached" }]);
+        expect(await asks(f)).toBe(1);
+        expect(await requests(f, "ui")).toHaveLength(0);
+        await s.sweepAutoStart();
+        expect(events("auto_start.child_held").filter((e) => e.reason === "parent_envelope_reached")).toHaveLength(2);
+        expect(await asks(f)).toBe(1);
+        await raise(f);
+        await s.sweepAutoStart();
+        expect(await requests(f, "ui")).toHaveLength(1);
+        expect(await asks(f)).toBe(1);
+      });
+    });
+
     it("an amended Spec with no anchor run for its version still releases the child (the person's own approval needs none)", async () => {
       const f = await shape(null, "act", false);
       await merge(f);
