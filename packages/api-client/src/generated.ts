@@ -715,6 +715,11 @@ export interface Operations {
           reason: "unconfigured" | "run_over_daily" | "daily_cap" | "needs_sign_in";
           since: string;
         };
+        waits_for?: {
+          pr_number: number;
+          issue_number: (number) | (null);
+          sentence: string;
+        };
         bug_item_id: (string) | (null);
         pr_number: number;
         at: string;

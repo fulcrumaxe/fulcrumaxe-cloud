@@ -343,12 +343,13 @@ export async function startDeploying(client: PoolClient, accountId: string, rowI
  * time its wait began and the repeated call writes nothing. A row that is not `deploying` is left as it is (the moves to running and to a finished state clear the reason themselves).
  * Returns true when it wrote.
  */
-export async function setVerifyHold(client: Pick<PoolClient, 'query'>, accountId: string, rowId: string, reason: VerifyHoldReason | null): Promise<boolean> {
+export async function setVerifyHold(client: Pick<PoolClient, 'query'>, accountId: string, rowId: string, reason: VerifyHoldReason | null, since?: Date): Promise<boolean> {
   if (reason !== null && !VERIFY_HOLD_REASONS.includes(reason)) throw bad('unknown hold reason');
+  // `since`: the wait began earlier than this write (a row held for the sign-in another row of the repository is already parked for starts its wait at that park, so one report ends both).
   const r = await client.query(
-    `UPDATE verify_rows SET hold_reason = $3::text, hold_since = CASE WHEN $3::text IS NULL THEN NULL WHEN hold_reason = $3::text THEN hold_since ELSE now() END
+    `UPDATE verify_rows SET hold_reason = $3::text, hold_since = CASE WHEN $3::text IS NULL THEN NULL WHEN hold_reason = $3::text THEN hold_since ELSE COALESCE($4::timestamptz, now()) END
       WHERE id = $1 AND account_id = $2 AND status = 'deploying' AND hold_reason IS DISTINCT FROM $3::text`,
-    [rowId, accountId, reason],
+    [rowId, accountId, reason, since ?? null],
   );
   return (r.rowCount ?? 0) > 0;
 }

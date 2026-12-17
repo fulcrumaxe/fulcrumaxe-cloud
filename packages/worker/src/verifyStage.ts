@@ -2,9 +2,9 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { expireOrder, placeDeployOrder, readOrderOfRow, type DeployOrder } from "@fx/core/src/verify/orders.js";
 import { genuineSyncCommit, qualifyDeployedCommit, type CommitFacts, type CommitRelation } from "@fx/core/src/verify/qualify.js";
-import { SIGN_IN_WAIT_HOURS, finishVerifyRow, openVerifyRow, readVerifyRow, startDeploying, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
+import { finishVerifyRow, openVerifyRow, readVerifyRow, startDeploying, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
-import { readSignInReports, signInGate } from "@fx/core/src/verify/signIn.js";
+import { readVerifyTurn, signInWaitExpired } from "@fx/core/src/verify/queue.js";
 import { reportError } from "@fx/telemetry";
 
 /**
@@ -18,7 +18,9 @@ import { reportError } from "@fx/telemetry";
  *       (`verify_settings.enabled_since`, stamped on the off -> on move alone, never by another save) and within the lookback, and has no row, gets its row (`openVerifyRow`: V1's rules,
  *       replay-safe). The merge commit is read from the host. A merge whose commit the host does not name after INTAKE_HOST_TRIES asks is passed over for this pass (counted in
  *       `no_merge_commit`) and tried again next tick, and the pass goes on to the merges behind it, so one such merge never holds the others up.
- *     - The oldest unfinished row moves one step. `pending`: it starts deploying and ONE deploy order for its merge commit is placed, in one transaction (a runner on the
+ *     - The row at the head of the repository's line moves one step (core's verify/queue.ts: the oldest row, except that a row parked for a sign-in only a runner can report gives up its
+ *       turn, so one parked row never holds up the merges behind it, and a running check or a deploy in flight always goes before a new deploy: two deploys, or a deploy and a check,
+ *       never overlap). A parked row returns to the line when a runner reports a good sign-in newer than its park, and ends after SIGN_IN_WAIT_HOURS. `pending`: it starts deploying and ONE deploy order for its merge commit is placed, in one transaction (a runner on the
  *       repository's machine claims it and runs the command only that machine holds). `deploying`: the order's outcome decides. A failed, lapsed or called-off order ends the row
  *       `unverified: deploy_failed`; an order that lapsed unclaimed is first let go by the cloud. A succeeded order starts the readiness poll of the app's /api/health, and the
  *       reported commit must qualify for the merge commit (equal, or a genuine sync commit that names the merge commit or a descendant). After READINESS_CAP_MINUTES without
@@ -226,10 +228,24 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
     return ended;
   }
 
+  /**
+   * Rows parked for a sign-in give up their turn (core's verify/queue.ts), so the rows behind them go on. A parked row's wait is still the stage's to end: one that stood past
+   * SIGN_IN_WAIT_HOURS ends `unverified: sign_in_expired` here (a parked `deploying` row never reaches the starter, which used to be the only place that ended it). Stays counted as active.
+   */
+  async function settleParked(accountId: string, repoId: string, counts: VerifyStageCounts): Promise<void> {
+    const { parked } = await tenant(accountId, (client) => readVerifyTurn(client, accountId, repoId));
+    for (const p of parked) {
+      if (signInWaitExpired(p, (deps.now ?? Date.now)()) && (await endRow(accountId, p.id, "sign_in_expired", counts))) continue;
+      counts.active += 1;
+      counts.waiting += 1;
+    }
+  }
+
   async function advance(accountId: string, repoId: string, target: VerifyTarget, baseUrl: string, counts: VerifyStageCounts): Promise<boolean> {
     const row = await tenant(accountId, async (client) => {
-      const { rows } = await client.query<{ id: string }>(`SELECT id FROM verify_rows WHERE account_id = $1 AND repo_id = $2 AND status IN ('pending', 'deploying', 'running') ORDER BY created_at, id LIMIT 1`, [accountId, repoId]);
-      return rows[0] === undefined ? null : readVerifyRow(client, accountId, rows[0].id);
+      // The head of the repository's line (queue.ts): a running check, else a deploy in flight, else a deployed row, else the oldest pending one. A row parked for a sign-in is not in it.
+      const head = (await readVerifyTurn(client, accountId, repoId)).line[0];
+      return head === undefined ? null : readVerifyRow(client, accountId, head.id);
     });
     if (row === null) return false;
     counts.active += 1;
@@ -242,15 +258,8 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
       return false;
     }
     if (row.status === "pending") {
-      // D#749 VERIFY-SIGNIN-EXPIRY: a check parked for a new sign-in (it was running) starts again only once a runner reports a good one newer than the park; after 24 hours it ends.
-      if (row.hold_reason === "needs_sign_in" && row.hold_since !== null) {
-        const reports = await tenant(accountId, (client) => readSignInReports(client, accountId));
-        if (signInGate(reports, { since: row.hold_since }) === "park") {
-          if ((deps.now ?? Date.now)() - row.hold_since.getTime() > SIGN_IN_WAIT_HOURS * 3_600_000) return endRow(accountId, row.id, "sign_in_expired", counts);
-          counts.waiting += 1;
-          return false;
-        }
-      }
+      // D#749 VERIFY-SIGNIN-EXPIRY: a check parked for a new sign-in (it was running) is out of the line (queue.ts) until a runner reports a good one newer than the park; once it is the head
+      // again it deploys. After 24 hours the wait ends the row (settleParked).
       // The move and the order are one transaction: a row never deploys without its order, and a replay of the pass places no second one.
       const placed = await tenant(accountId, async (client) => {
         const moved = await startDeploying(client, accountId, row.id, true);
@@ -289,6 +298,7 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
     const [codeOwner, codeName] = state.codeRepo === null ? [] : state.codeRepo.split("/");
     const target: VerifyTarget = { repoId, ...info, ...(codeOwner && codeName ? { codeRepo: { owner: codeOwner, name: codeName } } : {}) };
     await intake(accountId, repoId, target, counts);
+    await settleParked(accountId, repoId, counts);
     // A row that ended frees the repository for the next one in this same pass (each still takes one step per pass otherwise).
     for (let i = 0; i <= INTAKE_PER_PASS; i++) {
       if (!(await advance(accountId, repoId, target, state.settings.baseUrl, counts))) break;

@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { readWaitsFor } from '../verify/queue.js';
 import { ACCOUNT_CHECKS, VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, isVerifyDetailCode, type AccountCheck, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
 
 /**
@@ -43,6 +44,12 @@ export interface ItemVerify {
    * otherwise, so the card then says only that the row is waiting. `since` is when this wait began.
    */
   hold?: { reason: VerifyHoldReason; since: string };
+  /**
+   * Present only on a `pending` or `deploying` row that is not the one the repository is working on: it waits for another row's deploy or check to finish (the stage never runs two at once). Names
+   * that row's pull request and its item's issue number (null when the item has none). Derived on each read from the unfinished rows (core's verify/queue.ts), never stored; a row parked for a
+   * sign-in shows its `hold` instead, since it gave up its turn.
+   */
+  waits_for?: { pr_number: number; issue_number: number | null };
   /** The bug item a failed row filed, or null. */
   bug_item_id: string | null;
   pr_number: number;
@@ -51,6 +58,9 @@ export interface ItemVerify {
 }
 
 interface Row {
+  id: string;
+  account_id: string;
+  repo_id: string;
   status: VerifyRowStatus;
   detail: string | null;
   method: VerifyMethod | null;
@@ -87,7 +97,7 @@ function countJourneys(result: JourneyResult[] | null): ItemVerify['journeys'] {
 /** The item's newest verify row, or null when verification is off for its repository or the item has no row (the answer then carries no `verify`). */
 export async function readItemVerify(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<ItemVerify | null> {
   const { rows } = await client.query<Row>(
-    `SELECT r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.hold_reason, r.hold_since,
+    `SELECT r.id, r.account_id, r.repo_id, r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.hold_reason, r.hold_since,
             (SELECT e.reasons[1] FROM work_item_driver_events e
               WHERE e.account_id = r.account_id AND e.work_item_id = r.work_item_id AND e.kind = 'verify_unverified' AND e.dedupe_key = 'verify:' || r.id::text || ':unverified') AS detail
        FROM verify_rows r
@@ -101,6 +111,7 @@ export async function readItemVerify(client: Pick<PoolClient, 'query'>, workItem
   if (r === undefined || !VERIFY_ROW_STATUSES.includes(r.status)) return null;
   const finishedWithResult = r.status === 'verified' || r.status === 'failed';
   const reason = r.status === 'unverified' && r.reason_code !== null && VERIFY_REASON_CODES.includes(r.reason_code) ? r.reason_code : null;
+  const waitsFor = r.status === 'pending' || r.status === 'deploying' ? await readWaitsFor(client, r.account_id, r.repo_id, r.id) : null;
   return {
     status: r.status,
     reason,
@@ -110,6 +121,7 @@ export async function readItemVerify(client: Pick<PoolClient, 'query'>, workItem
     account: r.account_check !== null && ACCOUNT_CHECKS.includes(r.account_check) ? r.account_check : null,
     criteria: criteriaOf(r),
     ...((r.status === 'pending' || r.status === 'deploying') && r.hold_reason !== null && r.hold_since !== null && VERIFY_HOLD_REASONS.includes(r.hold_reason) ? { hold: { reason: r.hold_reason, since: r.hold_since.toISOString() } } : {}),
+    ...(waitsFor === null ? {} : { waits_for: waitsFor }),
     bug_item_id: r.bug_item_id,
     pr_number: r.pr_number,
     at: (r.finished_at ?? r.created_at).toISOString(),
