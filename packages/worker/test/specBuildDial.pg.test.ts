@@ -8,7 +8,7 @@ import type { ExecutionTargetRegistry } from "@fx/runner";
 import { decideSpecBuild } from "@fx/core/src/decisions/specBuildDial.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { firstRunReservationUsd } from "@fx/pipeline/estimate";
-import { currentEnvelope } from "@fx/spend";
+import { currentEnvelope, remainingAccountBudgetUsd } from "@fx/spend";
 import { getWorkItemActivity, SPLIT_BUDGET_SHORT_CODE } from "@fx/core/src/work-items/activity.js";
 import { splitBudgetSentence } from "@fx/api/src/routes/work-item-activity.js";
 import { makeSplitChildrenByDial } from "../src/splitSpecChildren.js";
@@ -231,15 +231,19 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       const out = await sweeper([]).sweepSpecBuildDue(entry, 1);
       expect(out.failed).toBe(0);
       expect(await kids(w.id)).toHaveLength(3);
-      expect((await envelopeOf(a, w.id))!.amountUsd).toBe(need);
+      // The limit covers the plan: three small items (3 x 110.60 x 1.37), above the reservation, not the single item's 151.52.
+      expect((await envelopeOf(a, w.id))!.amountUsd).toBeCloseTo(3 * 151.522, 3);
     });
 
-    it("a feature parent priced above the reservation keeps its priced limit (margin included)", async () => {
+    it("a feature parent's limit is three items' estimates times the margin, capped at what the account can still spend", async () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");
       const w = await splitParent(a);
       await sweeper([]).sweepSpecBuildDue(entry, 1);
-      expect((await envelopeOf(a, w.id))!.amountUsd).toBeCloseTo(422.1244, 3);
+      // One feature item is 422.1244 with the margin; three would be 1266.3732, above the room, so the room is the limit.
+      const room = await withTenant(writerPool, a.accountId, (c) => remainingAccountBudgetUsd(c, a.accountId, new Date(), { modelPaidByAccount: true }));
+      expect(room).toBeLessThan(3 * 422.1244);
+      expect((await envelopeOf(a, w.id))!.amountUsd).toBeCloseTo(Math.floor(room * 1e4) / 1e4, 3);
     });
 
     it("an account whose budget is below the first run: no children, ONE fact, no error on any pass, and the card says what is needed; raising the budget makes the children", async () => {

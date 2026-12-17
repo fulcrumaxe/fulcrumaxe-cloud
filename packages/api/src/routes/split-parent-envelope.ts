@@ -12,27 +12,32 @@ const PRICED_KINDS: ReadonlySet<string> = new Set(["critical", "feature", "small
  * place a person can attach one, and by then the item is past Triaged, which the setter normally refuses; the setter (migration 0929) lets exactly this
  * call through: the item has no envelope, and the approval was written in this same transaction with at least two children.
  *
- * The amount is the proposal approval's rule, unchanged: the item is priced by `estimateItem` (its kind as the category), times (1 + the account's margin),
- * capped at what the account can still spend this month. Runs inside the approval's transaction, so a refusal rolls the approval back.
+ * The amount is the batch approval's rule: every planned pull request of the approved Spec version is priced by `estimateItem` (its own kind as the category, else the
+ * discussion's), the estimates are summed, times (1 + the account's margin), capped at what the account can still spend this month. A parent with N planned pull requests
+ * thus gets room for all N, not for the first one. Runs inside the approval's transaction, so a refusal rolls the approval back.
  *
  * Returns the attached envelope id, or null when nothing was attached (the item already has an envelope, it is not a split parent, or it cannot be priced).
  */
 export async function attachSplitParentEnvelope(client: PoolClient, input: { accountId: string; workItemId: string; operator?: boolean }): Promise<string | null> {
-  const { rows } = await client.query<{ repo_id: string | null; title: string; kind: string; discussion_kind: string | null; envelope_id: string | null; children: string }>(
-    `SELECT w.repo_id, w.title, w.kind, (SELECT d.kind FROM discussions d WHERE d.id = w.discussion_id) AS discussion_kind, w.envelope_id,
-            (SELECT count(*) FROM work_items c
-              WHERE c.parent_id = w.id AND c.planned_pr_key IS NOT NULL
-                AND c.planned_pr_spec_version_id = (SELECT a.spec_version_id FROM work_item_approvals a WHERE a.work_item_id = w.id ORDER BY a.created_at DESC, a.id DESC LIMIT 1)) AS children
-       FROM work_items w WHERE w.id = $1`,
+  const { rows } = await client.query<{ repo_id: string | null; discussion_kind: string | null; envelope_id: string | null }>(
+    `SELECT w.repo_id, (SELECT d.kind FROM discussions d WHERE d.id = w.discussion_id) AS discussion_kind, w.envelope_id FROM work_items w WHERE w.id = $1`,
     [input.workItemId],
   );
   const item = rows[0];
-  if (!item || item.envelope_id !== null || item.repo_id === null || Number(item.children) < 2) return null;
-  const category = PRICED_KINDS.has(item.kind) ? item.kind : item.discussion_kind;
+  if (!item || item.envelope_id !== null || item.repo_id === null) return null;
+  // The planned pull requests of the approved Spec version: each is priced on its own, so the limit covers the whole plan and not just its first PR.
+  const { rows: children } = await client.query<{ id: string; title: string; kind: string }>(
+    `SELECT c.id, c.title, c.kind FROM work_items c
+      WHERE c.parent_id = $1 AND c.planned_pr_key IS NOT NULL
+        AND c.planned_pr_spec_version_id = (SELECT a.spec_version_id FROM work_item_approvals a WHERE a.work_item_id = $1 ORDER BY a.created_at DESC, a.id DESC LIMIT 1)
+      ORDER BY c.planned_pr_key`,
+    [input.workItemId],
+  );
+  if (children.length < 2) return null;
+  const repoId = item.repo_id;
+  const planned = children.map((c) => ({ id: c.id, repo_id: repoId, title: c.title, summary: null, category_hint: PRICED_KINDS.has(c.kind) ? c.kind : item.discussion_kind }));
   try {
-    const attach = await planEnvelope({ accountId: input.accountId, scope: "item", operator: input.operator })(client, [
-      { id: input.workItemId, repo_id: item.repo_id, title: item.title, summary: null, category_hint: category },
-    ]);
+    const attach = await planEnvelope({ accountId: input.accountId, scope: "item", operator: input.operator })(client, planned);
     return (await attach(client, input.workItemId)).envelope_id;
   } catch (err) {
     // An item that cannot be priced has no pre-fill and this click takes no amount: the approval stands, as it did before, and the children stay held.
