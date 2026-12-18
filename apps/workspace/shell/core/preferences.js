@@ -93,7 +93,7 @@ function browserZone() {
     // Theme — delegate to FULCTheme if available, keeping data-theme for legacy CSS
     if (FULCTheme) {
       if (prefs.experience) {
-        FULCTheme.apply(prefs.experience);
+        FULCTheme.apply(prefs.experience, { persist: false });
       } else if (prefs.theme) {
         FULCTheme.applyLegacy(prefs.theme);
       }

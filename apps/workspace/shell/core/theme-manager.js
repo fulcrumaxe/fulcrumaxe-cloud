@@ -234,10 +234,10 @@ export const FULCTheme = {};
       startId = DEFAULT_THEME_ID;
       await _ensure(startId);
     }
-    await _applyExperience(startId);
+    await _applyExperience(startId, false);
   }
 
-  async function _applyExperience(id) {
+  async function _applyExperience(id, persist) {
     var exp = _experiences[id];
     if (!exp) {
       console.warn('FULCTheme: unknown experience', id);
@@ -318,7 +318,8 @@ export const FULCTheme = {};
     // successfully -- the request had genuinely succeeded; only the
     // unread body made the browser's own network-layer bookkeeping
     // disagree with what the page saw.
-    if (getNamespace()) {
+    // persist === false: re-applying the stored choice (boot) must not write.
+    if (persist !== false && getNamespace()) {
       try {
         const persistRes = await fetch('/api/preferences', {
           method: 'POST',
@@ -339,11 +340,12 @@ export const FULCTheme = {};
   }
 
   // Public: apply — waits for init if themes not yet loaded
-  async function apply(id) {
+  // opts.persist (default true): false re-applies without POSTing /api/preferences.
+  async function apply(id, opts) {
     if (!_initPromise) init();
     await _initPromise;
     await _ensure(id);
-    await _applyExperience(id);
+    await _applyExperience(id, !(opts && opts.persist === false));
   }
 
   // Public: apply a legacy data-theme name
@@ -371,7 +373,7 @@ export const FULCTheme = {};
         detail: { previous: previous, current: exp, layer: 'all' }
       }));
     } else {
-      await _applyExperience(expId);
+      await _applyExperience(expId, false);
       document.body.setAttribute('data-theme', themeId);
     }
   }

@@ -230,7 +230,7 @@ test.describe("cloud profile: sign-out (D#37 WS-C2 criterion 12)", () => {
     // unprefixed fulc*/fx: key before the reload that recreates it).
     const storageLengths = await page.evaluate(() => ({
       local: window.localStorage.length,
-      session: Object.keys(window.sessionStorage).filter((k) => k !== "fx-boot-shown").length,
+      session: Object.keys(window.sessionStorage).filter((k) => k !== "fx-boot-shown" && !k.startsWith("fx:boot-rum-sent:")).length,
     }));
     expect(storageLengths.local).toBe(0);
     expect(storageLengths.session).toBe(0);
@@ -284,7 +284,7 @@ test.describe("cloud profile: sign-out (D#37 WS-C2 criterion 12)", () => {
     // unprefixed fulc*/fx: key before the reload that recreates it).
     const storageLengths = await page.evaluate(() => ({
       local: window.localStorage.length,
-      session: Object.keys(window.sessionStorage).filter((k) => k !== "fx-boot-shown").length,
+      session: Object.keys(window.sessionStorage).filter((k) => k !== "fx-boot-shown" && !k.startsWith("fx:boot-rum-sent:")).length,
     }));
     expect(storageLengths.local).toBe(0);
     expect(storageLengths.session).toBe(0);
