@@ -132,7 +132,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     const limit = Date.now() + (opts.quietMaxMs ?? 3000);
     for (;;) {
       const act = driver.activity();
-      const quiet = act.inFlight === 0 && (act.lastStartAgoMs === null || act.lastStartAgoMs >= QUIET_MS) && Date.now() - lastActionAt >= QUIET_MS;
+      const quiet = act.inFlight === 0 && (act.lastStartAgoMs === null || act.lastStartAgoMs >= QUIET_MS) && act.socketsOpen === 0 && Date.now() - lastActionAt >= QUIET_MS;
       if (quiet || Date.now() >= limit) return;
       await new Promise<void>((resolve) => setTimeout(resolve, 50));
     }
@@ -145,7 +145,9 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     const act = driver.activity();
     if (currentJourney !== undefined) {
       if (delta > 0) journeyWrites.set(currentJourney, (journeyWrites.get(currentJourney) ?? 0) + delta);
-      if (act.socketEvents !== socketBase || act.socketsOpen > 0) unknownJourneys.add(currentJourney);
+      // Bug 180: a same-origin socket makes the journey unknown only if it sent a frame (socketEvents) or is still open at a boundary (below). One that was refused, or opened, said nothing and closed, cannot have carried a
+      // save, and a shell that retries a refused socket with a backoff must not leave every early journey unknown. A live worker still counts at every call: it can open channels the driver does not see.
+      if (act.socketEvents !== socketBase || act.workersOpen > 0 || (boundary && act.socketsOpen > 0)) unknownJourneys.add(currentJourney);
       if (boundary && (act.inFlight > 0 || (act.lastWriteAgoMs !== null && act.lastWriteAgoMs < QUIET_MS) || (act.lastStartAgoMs !== null && act.lastStartAgoMs < QUIET_MS))) unknownJourneys.add(currentJourney);
     }
     socketBase = act.socketEvents;

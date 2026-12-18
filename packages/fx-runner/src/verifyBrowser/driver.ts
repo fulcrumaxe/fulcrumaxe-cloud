@@ -119,11 +119,11 @@ export interface PageDriver {
    */
   reloadsSinceWrite(): number;
   /**
-   * What the write count cannot see, for the server to mark a journey's count unknown (bug 175): `socketEvents` rises when a same-origin WebSocket is opened or a worker starts or a frame is sent through one (a socket
+   * What the write count cannot see, for the server to mark a journey's count unknown (bug 175): `socketEvents` rises when a worker starts or a frame is sent through a same-origin WebSocket (opening one is not an event: bug 180) (a socket
    * can save without any request the route counts), `socketsOpen` is how many such channels are open now (same-origin sockets, and every dedicated or service worker that is alive, since a worker can open channels the driver does not see), `inFlight` is the app requests started and not yet finished, and `lastWriteAgoMs` is the time
    * since the last counted write (null if none).
    */
-  activity(): { socketEvents: number; socketsOpen: number; inFlight: number; lastWriteAgoMs: number | null; lastStartAgoMs: number | null };
+  activity(): { socketEvents: number; socketsOpen: number; inFlight: number; lastWriteAgoMs: number | null; lastStartAgoMs: number | null; workersOpen: number };
   /** The GitHub login the saved session is signed in as, from the app's own identity route (identity.ts), or undefined when the lookup gives nothing usable. Never throws. */
   identity(): Promise<string | undefined>;
   close(): Promise<void>;
@@ -265,6 +265,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     };
     let socketEvents = 0;
     let socketsOpen = 0;
+    // Bug 180: of `socketsOpen`, the workers that are alive (a worker can open channels the driver does not see, so it counts for as long as it lives; a socket counts only if it sends or is open at a journey boundary).
+    let workersOpen = 0;
     const inFlight = new Set<unknown>();
     let blockedNavigations = 0;
     const recordBlocked = (pageLoad: boolean): void => {
@@ -311,7 +313,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     await context.routeWebSocket(/.*/, (socket) => {
       if (isAllowedUrl(socket.url().replace(/^ws/, "http"), cfg.base)) {
         // Frames are forwarded by hand so each one the page sends is seen: a frame may be a save, and the count of writes cannot tell.
-        socketEvents += 1;
+        // Bug 180: opening a socket is not an event by itself. A socket that was refused, or that opened, said nothing and closed, cannot have carried a save; only a frame the page sends can (counted below),
+        // and one still open is counted in `socketsOpen`.
         socketsOpen += 1;
         let closed = false;
         const closeOnce = (): void => {
@@ -344,13 +347,31 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     const watchWorker = (worker: { on(event: "close", cb: () => void): unknown }): void => {
       socketEvents += 1;
       socketsOpen += 1;
+      workersOpen += 1;
       worker.on("close", () => {
         socketsOpen -= 1;
+        workersOpen -= 1;
       });
     };
     context.on("serviceworker", watchWorker);
     const page: Page = await context.newPage();
     page.on("worker", watchWorker);
+    // Bug 180: a request still pending when the page navigates away (a POST followed at once by a reload) is dropped with its document and fires neither `requestfinished` nor `requestfailed`, so it would stay in
+    // `inFlight` for good and leave every later journey unknown. Its script is gone with the document, so it can no longer start a save: when a main-frame navigation commits, the requests of the old document
+    // are dropped (the navigation's own request is kept). A same-document jump (a fragment) sends no navigation request, so it clears nothing, and a navigation that fails leaves everything as it was.
+    let navPending = false;
+    const isMainNavigation = (r: { isNavigationRequest(): boolean; frame(): unknown }): boolean => r.isNavigationRequest() && r.frame() === page.mainFrame();
+    page.on("request", (r) => {
+      if (isMainNavigation(r)) navPending = true;
+    });
+    page.on("requestfailed", (r) => {
+      if (isMainNavigation(r)) navPending = false;
+    });
+    page.on("framenavigated", (frame) => {
+      if (frame !== page.mainFrame() || !navPending) return;
+      navPending = false;
+      for (const r of [...inFlight] as Array<{ isNavigationRequest(): boolean }>) if (!r.isNavigationRequest()) inFlight.delete(r);
+    });
     // Second layer behind the flag: any other page is closed at once, and every tool acts on this first page only.
     context.on("page", (other) => {
       if (other !== page) void other.close().catch(() => undefined);
@@ -522,7 +543,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       writes: () => writesSeen,
       reloads: () => reloadsSeen,
       reloadsSinceWrite: () => reloadsSinceWrite,
-      activity: () => ({ socketEvents, socketsOpen, inFlight: inFlight.size, lastWriteAgoMs: lastWriteAt === undefined ? null : Date.now() - lastWriteAt, lastStartAgoMs: newestStartAgo() }),
+      activity: () => ({ socketEvents, socketsOpen, workersOpen, inFlight: inFlight.size, lastWriteAgoMs: lastWriteAt === undefined ? null : Date.now() - lastWriteAt, lastStartAgoMs: newestStartAgo() }),
       blocked: () => ({ requests: blockedRequests + (proxy?.refused() ?? 0), navigations: blockedNavigations }),
       // One GET with no redirect followed and a short time limit; the context's request API carries the saved session's cookies.
       identity: () => signedInAs(identityGetter((url, options) => context.request.get(url, options), cfg.base, cfg.bypassSecret, ACTION_MS), cfg.base),
