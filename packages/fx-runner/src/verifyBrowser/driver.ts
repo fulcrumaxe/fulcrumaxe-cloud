@@ -265,6 +265,9 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     };
     let socketEvents = 0;
     let socketsOpen = 0;
+    // A same-origin socket whose upgrade the host has answered (101), by the browser's own request id; dropped when it closes or its document goes. The page's socket is routed (routeWebSocket), so it stays CONNECTING, and cannot send a
+    // frame, until the host answers: a shell that retries a socket on a host that hangs the upgrade (the handshake never completes) must not leave every journey unknown for as long as it hangs. The upgrade GET is outside the write definition.
+    const handshaken = new Set<string>();
     // Bug 180: of `socketsOpen`, the workers that are alive (a worker can open channels the driver does not see, so it counts for as long as it lives; a socket counts only if it sends or is open at a journey boundary).
     let workersOpen = 0;
     const inFlight = new Set<unknown>();
@@ -314,15 +317,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       if (isAllowedUrl(socket.url().replace(/^ws/, "http"), cfg.base)) {
         // Frames are forwarded by hand so each one the page sends is seen: a frame may be a save, and the count of writes cannot tell.
         // Bug 180: opening a socket is not an event by itself. A socket that was refused, or that opened, said nothing and closed, cannot have carried a save; only a frame the page sends can (counted below),
-        // and one still open is counted in `socketsOpen`.
-        socketsOpen += 1;
-        let closed = false;
-        const closeOnce = (): void => {
-          if (!closed) {
-            closed = true;
-            socketsOpen -= 1;
-          }
-        };
+        // and one still open is counted in `socketsOpen`, but only once its handshake has been answered (see `handshaken`): until then the page's socket is still CONNECTING and cannot send.
         const server = socket.connectToServer();
         socket.onMessage((m) => {
           socketEvents += 1;
@@ -330,11 +325,9 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         });
         server.onMessage((m) => socket.send(m));
         socket.onClose((code, reason) => {
-          closeOnce();
           void server.close({ code, reason }).catch(() => undefined);
         });
         server.onClose((code, reason) => {
-          closeOnce();
           void socket.close({ code, reason }).catch(() => undefined);
         });
         return;
@@ -371,6 +364,9 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       if (frame !== page.mainFrame() || !navPending) return;
       navPending = false;
       for (const r of [...inFlight] as Array<{ isNavigationRequest(): boolean }>) if (!r.isNavigationRequest()) inFlight.delete(r);
+      // The old document's sockets are gone with it, whether or not the browser reports each close.
+      handshaken.clear();
+      wsUrls.clear();
     });
     // Second layer behind the flag: any other page is closed at once, and every tool acts on this first page only.
     context.on("page", (other) => {
@@ -380,6 +376,17 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     // response stage, before any body is read, and a redirect is judged from its status and Location header alone: one to another origin fails the request, and the
     // browser never makes it. No body passes through this process.
     const cdp = await context.newCDPSession(page);
+    const wsUrls = new Map<string, string>();
+    cdp.on("Network.webSocketCreated", (e) => void wsUrls.set(e.requestId, e.url));
+    cdp.on("Network.webSocketHandshakeResponseReceived", (e) => {
+      const url = wsUrls.get(e.requestId);
+      if (e.response.status === 101 && url !== undefined && isAllowedUrl(url.replace(/^ws/, "http"), cfg.base)) handshaken.add(e.requestId);
+    });
+    cdp.on("Network.webSocketClosed", (e) => {
+      wsUrls.delete(e.requestId);
+      handshaken.delete(e.requestId);
+    });
+    await cdp.send("Network.enable");
     // Bug 175: while `download_check` waits, the first same-origin file response (an attachment) is recorded from its headers and then failed at once: its body is never asked for.
     // An error status on a same-origin request of the same kinds is remembered too, as the answer when no file comes.
     interface Capture {
@@ -543,7 +550,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       writes: () => writesSeen,
       reloads: () => reloadsSeen,
       reloadsSinceWrite: () => reloadsSinceWrite,
-      activity: () => ({ socketEvents, socketsOpen, workersOpen, inFlight: inFlight.size, lastWriteAgoMs: lastWriteAt === undefined ? null : Date.now() - lastWriteAt, lastStartAgoMs: newestStartAgo() }),
+      activity: () => ({ socketEvents, socketsOpen: socketsOpen + handshaken.size, workersOpen, inFlight: inFlight.size, lastWriteAgoMs: lastWriteAt === undefined ? null : Date.now() - lastWriteAt, lastStartAgoMs: newestStartAgo() }),
       blocked: () => ({ requests: blockedRequests + (proxy?.refused() ?? 0), navigations: blockedNavigations }),
       // One GET with no redirect followed and a short time limit; the context's request API carries the saved session's cookies.
       identity: () => signedInAs(identityGetter((url, options) => context.request.get(url, options), cfg.base, cfg.bypassSecret, ACTION_MS), cfg.base),

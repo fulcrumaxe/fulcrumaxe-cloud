@@ -28,6 +28,7 @@ const seen: string[] = [];
 // A hand-made WebSocket endpoint: the handshake, then every client frame is counted (frames are masked, so only the payload length is read).
 let frames = 0;
 const sockets = new Set<import("node:stream").Duplex>();
+const releaseSlow: Array<() => void> = [];
 const streams = new Set<import("node:http").ServerResponse>();
 const READ_STREAM = "(async () => { const r = await fetch(URL); const rd = r.body.getReader(); for (;;) { const x = await rd.read(); if (x.done) break; } })()";
 const BUTTONS: Record<string, string> = {
@@ -58,6 +59,9 @@ const BUTTONS: Record<string, string> = {
   "Long poll": READ_STREAM.replace("URL", "'/api/poll'"),
   // Bug 180: the shell opens same-origin sockets that the host refuses and retries them with a backoff; a socket can also open, say nothing and close.
   "Retry refused socket": "window.rt = setInterval(() => { new WebSocket('ws://' + location.host + '/ws-refuse'); }, 300)",
+  // The shell's sockets on a host that never answers the upgrade (the handshake hangs), and one whose handshake is answered only when the test says so.
+  "Hang socket": "window.hw = new WebSocket('ws://' + location.host + '/ws-hang')",
+  "Slow socket": "(() => { const w = new WebSocket('ws://' + location.host + '/ws-slow'); w.onopen = () => fetch('/api/slow-opened'); })()",
   "Silent socket": "(() => { const w = new WebSocket('ws://' + location.host + '/ws'); w.onopen = () => setTimeout(() => w.close(), 200); })()",
   "Late-closing socket": "(() => { const w = new WebSocket('ws://' + location.host + '/ws'); w.onopen = () => setTimeout(() => w.close(), 1200); })()",
   "Hold request": "fetch('/api/hold')",
@@ -126,6 +130,13 @@ beforeAll(async () => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
     socket.on("error", () => undefined);
+    seen.push(`UPGRADE ${req.url}`);
+    // A host that never answers the upgrade: the socket stays in its handshake until the test run drops it.
+    if (req.url === "/ws-hang") return;
+    const key0 = String(req.headers["sec-websocket-key"]);
+    const accept = () => socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${createHash("sha1").update(key0 + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")}\r\n\r\n`);
+    // The same, but the test answers it when it chooses.
+    if (req.url === "/ws-slow") return void releaseSlow.push(accept);
     // Bug 180: an upgrade the host refuses, as a deployment that does not serve this socket does.
     if (req.url === "/ws-refuse") return void socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     const key = String(req.headers["sec-websocket-key"]);
@@ -275,6 +286,25 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
     }
   }, 60_000);
 
+  it("a socket open when the page reloads is not open afterwards, and one that hung is not either", async () => {
+    const d = await open();
+    try {
+      const upgrades = countOf("UPGRADE /ws-hang");
+      await d.click(await refOf(d, "Hang socket"));
+      await reached("UPGRADE /ws-hang", upgrades);
+      await d.click(await refOf(d, "Open socket"));
+      const end = Date.now() + 10_000;
+      while (d.activity().socketsOpen !== 1 && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(d.activity().socketsOpen).toBe(1);
+      await d.reload();
+      await settle(300);
+      expect(d.activity().socketsOpen).toBe(0);
+    } finally {
+      for (const sock of sockets) sock.destroy();
+      await bounded(d.close());
+    }
+  }, 60_000);
+
   it("counts a socket as open until it closes", async () => {
     const d = await open();
     try {
@@ -320,19 +350,24 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
 
   // The whole path: the real server over the real driver, a journey that sends one socket frame, and the answer file the cloud will read.
   const env = (id: string) => ({ journeys: [{ id, result: "pass", steps: [{ did: "pressed the button", dom_fact: "Open and send" }], console_errors: 0, undo_checked: true, reloaded: false }] });
-  const answerWrites = async (press: string, wait = 600, quietMaxMs = 3000): Promise<Record<string, number> | undefined> => {
+  const answerWrites = async (press: string, wait = 600, quietMaxMs = 3000, afterClick?: () => Promise<void>): Promise<Record<string, number> | undefined> => {
     const r = rig({}, { baseUrl: base.origin, openDriver: (cfg) => launchDriver(cfg), quietMaxMs, executablePath: EXE!, hostEnv: { PATH: process.env.PATH } }, false);
     await r.call("begin_journey", { id: "c1" });
     await r.call("open", { path: "/" });
     const snap = await r.call("snapshot");
     const ref = new RegExp(`\\[(e\\d+)\\][^\\n]*${press}`).exec(snap.text)?.[1] ?? new RegExp(`(e\\d+)[^\\n]*${press}`).exec(snap.text)?.[1];
     expect(ref, snap.text.slice(0, 300)).toBeDefined();
+    const upgradesBefore = countOf("UPGRADE /ws-hang");
     await r.call("click", { ref });
+    // A test that needs the server to have received the page's request first says so here, before the journey ends.
+    if (press === "Hang socket") await reached("UPGRADE /ws-hang", upgradesBefore);
+    await afterClick?.();
     await settle(wait);
     await r.call("snapshot");
     const out = await r.call("submit_answer", { envelope: env("c1") });
     expect(out.isError, out.text).toBe(false);
     const written = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { writes_seen?: Record<string, number> };
+    for (const sock of sockets) sock.destroy();
     await bounded(r.server.stop());
     return written.writes_seen;
   };
@@ -344,6 +379,44 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
   }, 90_000);
   it("end to end: a socket opened and left open at the boundary leaves the journey out", async () => {
     expect(await answerWrites("Open socket", 600)).toBeUndefined();
+  }, 90_000);
+  it("end to end: a socket whose upgrade the host never answers, still connecting at the boundary, gives 0 (it cannot send a frame)", async () => {
+    expect(await answerWrites("Hang socket", 100, 1500)).toEqual({ c1: 0 });
+  }, 90_000);
+  it("a socket still in its handshake is not open, and counts once the handshake is answered", async () => {
+    const d = await open();
+    try {
+      const upgrades = countOf("UPGRADE /ws-hang");
+      await d.click(await refOf(d, "Hang socket"));
+      await reached("UPGRADE /ws-hang", upgrades);
+      await settle(300);
+      expect(d.activity().socketsOpen).toBe(0);
+      expect(d.activity().socketEvents).toBe(0);
+      const slow = countOf("UPGRADE /ws-slow");
+      await d.click(await refOf(d, "Slow socket"));
+      await reached("UPGRADE /ws-slow", slow);
+      await settle(300);
+      expect(d.activity().socketsOpen).toBe(0);
+      const opened = countOf("GET /api/slow-opened");
+      releaseSlow.splice(0).forEach((accept) => accept());
+      await reached("GET /api/slow-opened", opened);
+      const end = Date.now() + 10_000;
+      while (d.activity().socketsOpen !== 1 && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(d.activity().socketsOpen).toBe(1);
+    } finally {
+      for (const sock of sockets) sock.destroy();
+      await bounded(d.close());
+    }
+  }, 60_000);
+  it("end to end: a socket whose handshake was answered and that is still open at the boundary leaves the journey out", async () => {
+    const upgrades = countOf("UPGRADE /ws-slow");
+    const result = await answerWrites("Slow socket", 100, 1500, async () => {
+      await reached("UPGRADE /ws-slow", upgrades);
+      const opened = countOf("GET /api/slow-opened");
+      releaseSlow.splice(0).forEach((accept) => accept());
+      await reached("GET /api/slow-opened", opened);
+    });
+    expect(result).toBeUndefined();
   }, 90_000);
   it("end to end: a silent socket still open at the boundary call, closing within the bound, gives 0 (the boundary waits for it)", async () => {
     expect(await answerWrites("Late-closing socket", 100, 15_000)).toEqual({ c1: 0 });
