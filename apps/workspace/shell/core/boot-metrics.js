@@ -40,6 +40,27 @@ function connectionType() {
   }
 }
 
+// One report per mark per browser tab session (sign-in then desktop in one tab each still report): a reload in the same tab would
+// otherwise POST again, and reload boot times are deliberately not reported.
+// sessionStorage failing (blocked, private mode) keeps the old behaviour.
+const BOOT_SENT_KEY = "fx:boot-rum-sent:";
+
+function alreadyReportedThisTab(name) {
+  try {
+    return window.sessionStorage.getItem(BOOT_SENT_KEY + name) === "1";
+  } catch (e) {
+    return false;
+  }
+}
+
+function rememberReported(name) {
+  try {
+    window.sessionStorage.setItem(BOOT_SENT_KEY + name, "1");
+  } catch (e) {
+    /* keep today's behaviour */
+  }
+}
+
 function send(name) {
   try {
     fetch("/api/rum", {
@@ -68,6 +89,8 @@ function markAndSend(name) {
   }
   if (sent) return;
   sent = true;
+  if (alreadyReportedThisTab(name)) return;
+  rememberReported(name);
   send(name);
 }
 
