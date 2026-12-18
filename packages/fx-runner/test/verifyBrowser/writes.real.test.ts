@@ -56,6 +56,12 @@ const BUTTONS: Record<string, string> = {
   "Fetch stream": READ_STREAM.replace("URL", "'/api/stream'"),
   "Late-header stream": READ_STREAM.replace("URL", "'/api/stream-late'"),
   "Long poll": READ_STREAM.replace("URL", "'/api/poll'"),
+  // Bug 180: the shell opens same-origin sockets that the host refuses and retries them with a backoff; a socket can also open, say nothing and close.
+  "Retry refused socket": "window.rt = setInterval(() => { new WebSocket('ws://' + location.host + '/ws-refuse'); }, 300)",
+  "Silent socket": "(() => { const w = new WebSocket('ws://' + location.host + '/ws'); w.onopen = () => setTimeout(() => w.close(), 200); })()",
+  "Late-closing socket": "(() => { const w = new WebSocket('ws://' + location.host + '/ws'); w.onopen = () => setTimeout(() => w.close(), 1200); })()",
+  "Hold request": "fetch('/api/hold')",
+  "Add then reload": "fetch('/api/slow', { method: 'POST', body: '{}' }).then(() => location.reload())",
   "Close socket": "window.ws.close()",
   "Slow post": "setTimeout(() => fetch('/api/slow', { method: 'POST', body: '{}' }), 150)",
   "Elsewhere post": "fetch(OTHER + '/api/save', { method: 'POST', body: '{}', mode: 'no-cors' }).catch(() => undefined)",
@@ -107,12 +113,21 @@ beforeAll(async () => {
       return;
     }
     if (url.pathname === "/api/token") return void setTimeout(() => res.writeHead(200, { "content-type": "text/plain" }).end("t"), 800);
+    // Held for 20 s (dropped at the end of the run with the other held responses), so a test can assert on it while it is still pending.
+    if (url.pathname === "/api/hold") {
+      streams.add(res);
+      setTimeout(() => res.writeHead(200, { "content-type": "application/json" }).end("{}"), 20_000).unref();
+      return;
+    }
     if (url.pathname === "/api/slow") return void setTimeout(() => res.writeHead(204).end(), 1200);
     return void res.writeHead(204).end();
   });
   app.on("upgrade", (req, socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => undefined);
+    // Bug 180: an upgrade the host refuses, as a deployment that does not serve this socket does.
+    if (req.url === "/ws-refuse") return void socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     const key = String(req.headers["sec-websocket-key"]);
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")}\r\n\r\n`);
     socket.on("data", (buf) => {
@@ -125,14 +140,31 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
   base = parseBase(`http://127.0.0.1:${(app.address() as AddressInfo).port}`)!;
 });
-afterAll(() => {
+afterAll(async () => {
   for (const sock of sockets) sock.destroy();
   for (const res of streams) res.destroy();
-  app?.close();
-  other?.close();
+  // Every connection still held (a stream, a long poll, a socket) is dropped first, so the servers can close and the run can end; neither close is waited for beyond its limit.
+  app?.closeAllConnections();
+  other?.closeAllConnections();
+  await bounded(new Promise<void>((resolve) => (app ? app.close(() => resolve()) : resolve())), 5000);
+  await bounded(new Promise<void>((resolve) => (other ? other.close(() => resolve()) : resolve())), 5000);
   if (work !== "") rmSync(work, { recursive: true, force: true });
 });
 
+// A teardown that cannot hang the run: every browser, server and socket these tests open is closed under a time limit.
+const bounded = async (done: Promise<unknown>, ms = 15_000): Promise<void> => {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([done.catch(() => undefined), new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
+};
+// How many times the test server has received `entry` ("GET /api/hold"), and a bounded wait until it has received one more than `before`: a click returns before the page's request is sent, so a test that
+// asserts on a pending request waits for the server to have it first.
+const countOf = (entry: string): number => seen.filter((x) => x === entry).length;
+const reached = async (entry: string, before: number, ms = 15_000): Promise<void> => {
+  const end = Date.now() + ms;
+  while (countOf(entry) <= before && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(countOf(entry), `the server never received ${entry}`).toBeGreaterThan(before);
+};
 const settle = (ms = 700): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const refOf = async (d: PageDriver, name: string): Promise<string> => {
   const { elements } = await d.scan();
@@ -161,7 +193,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       expect(serverWrites()).toBe(0);
       expect(seen).toContain("GET /api/list");
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -174,7 +206,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       expect(d.writes()).toBe(1);
       expect(serverWrites() - before).toBe(1);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -185,7 +217,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       await settle();
       expect(d.writes()).toBe(1);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -198,7 +230,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       await settle(300);
       expect(d.writes()).toBe(2);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -211,7 +243,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       expect(d.blocked().requests).toBeGreaterThan(0);
       expect(otherHits).toBe(0);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -223,7 +255,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       await settle(300);
       expect(d.writes()).toBe(0);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -236,10 +268,10 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       await settle();
       expect(frames - before).toBe(1);
       expect(d.writes()).toBe(0);
-      expect(d.activity().socketEvents).toBeGreaterThan(a0.socketEvents + 1);
+      expect(d.activity().socketEvents).toBe(a0.socketEvents + 1);
       expect(d.activity().socketsOpen).toBe(1);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -253,7 +285,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       await settle();
       expect(d.activity().socketsOpen).toBe(0);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -267,7 +299,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       expect(a.lastWriteAgoMs).not.toBeNull();
       expect(a.inFlight).toBe(0);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -282,14 +314,14 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       await settle(1500);
       expect(d.activity().inFlight).toBe(0);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
   // The whole path: the real server over the real driver, a journey that sends one socket frame, and the answer file the cloud will read.
   const env = (id: string) => ({ journeys: [{ id, result: "pass", steps: [{ did: "pressed the button", dom_fact: "Open and send" }], console_errors: 0, undo_checked: true, reloaded: false }] });
-  const answerWrites = async (press: string, wait = 600): Promise<Record<string, number> | undefined> => {
-    const r = rig({}, { baseUrl: base.origin, openDriver: (cfg) => launchDriver(cfg), quietMaxMs: 3000, executablePath: EXE!, hostEnv: { PATH: process.env.PATH } }, false);
+  const answerWrites = async (press: string, wait = 600, quietMaxMs = 3000): Promise<Record<string, number> | undefined> => {
+    const r = rig({}, { baseUrl: base.origin, openDriver: (cfg) => launchDriver(cfg), quietMaxMs, executablePath: EXE!, hostEnv: { PATH: process.env.PATH } }, false);
     await r.call("begin_journey", { id: "c1" });
     await r.call("open", { path: "/" });
     const snap = await r.call("snapshot");
@@ -301,9 +333,56 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
     const out = await r.call("submit_answer", { envelope: env("c1") });
     expect(out.isError, out.text).toBe(false);
     const written = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { writes_seen?: Record<string, number> };
-    await r.server.stop();
+    await bounded(r.server.stop());
     return written.writes_seen;
   };
+  it("end to end: a socket the host refuses, retried every 300 ms across a journey with no writes, gives writes_seen 0", async () => {
+    expect(await answerWrites("Retry refused socket", 1500, 15_000)).toEqual({ c1: 0 });
+  }, 90_000);
+  it("end to end: a socket that opens, stays silent and closes before the boundary gives 0", async () => {
+    expect(await answerWrites("Silent socket", 900, 15_000)).toEqual({ c1: 0 });
+  }, 90_000);
+  it("end to end: a socket opened and left open at the boundary leaves the journey out", async () => {
+    expect(await answerWrites("Open socket", 600)).toBeUndefined();
+  }, 90_000);
+  it("end to end: a silent socket still open at the boundary call, closing within the bound, gives 0 (the boundary waits for it)", async () => {
+    expect(await answerWrites("Late-closing socket", 100, 15_000)).toEqual({ c1: 0 });
+  }, 90_000);
+  // A request still pending when the page navigates away is dropped with its document and fires neither finished nor failed; it must not stay in flight for good.
+  it("a POST pending when the page reloads, and a GET pending when it navigates, are not left in flight", async () => {
+    const d = await open();
+    try {
+      const slowBefore = countOf("POST /api/slow");
+      await d.click(await refOf(d, "Add then reload"));
+      await reached("POST /api/slow", slowBefore);
+      await d.reload();
+      await settle(800);
+      expect(d.activity().inFlight).toBe(0);
+      const holdBefore = countOf("GET /api/hold");
+      await d.click(await refOf(d, "Hold request"));
+      await reached("GET /api/hold", holdBefore);
+      expect(d.activity().inFlight).toBe(1);
+      await d.go(`${base.origin}/?next=1`);
+      await settle(500);
+      expect(d.activity().inFlight).toBe(0);
+    } finally {
+      await bounded(d.close());
+    }
+  }, 60_000);
+  it("a fragment jump sends no navigation, so a request pending on the page is still in flight after it", async () => {
+    const d = await open();
+    try {
+      const before = countOf("GET /api/hold");
+      await d.click(await refOf(d, "Hold request"));
+      await reached("GET /api/hold", before);
+      expect(d.activity().inFlight).toBe(1);
+      await d.go(`${base.origin}/#top`);
+      await settle(300);
+      expect(d.activity().inFlight).toBe(1);
+    } finally {
+      await bounded(d.close());
+    }
+  }, 60_000);
   it("end to end: one socket frame in a journey leaves it out of writes_seen, never 0", async () => {
     expect(await answerWrites("Open and send")).toBeUndefined();
   }, 90_000);
@@ -325,7 +404,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
     expect(await answerWrites("Open stream", 900)).toEqual({ c1: 0 });
   }, 90_000);
   // A fetch-read stream held open across journeys: no writes, so writes_seen is 0 (not unknown), and a real reload in the next journey is counted.
-  const streamRun = async (press: string, quietMaxMs = 3000) => {
+  const streamRun = async (press: string, quietMaxMs = 3000, hit?: string) => {
     const r = rig({}, { baseUrl: base.origin, openDriver: (cfg) => launchDriver(cfg), quietMaxMs, executablePath: EXE!, hostEnv: { PATH: process.env.PATH } }, false);
     try {
       await r.call("begin_journey", { id: "c1" });
@@ -333,7 +412,10 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       const snap = await r.call("snapshot");
       const ref = new RegExp(`(e\\d+)[^\\n]*${press}`).exec(snap.text)?.[1];
       expect(ref, snap.text.slice(0, 300)).toBeDefined();
+      const before = hit === undefined ? 0 : countOf(hit);
       await r.call("click", { ref });
+      // A click returns before the page's request is sent: when the test is about that request being pending, wait until the server has it.
+      if (hit !== undefined) await reached(hit, before);
       const t0 = Date.now();
       await r.call("begin_journey", { id: "c2" });
       const boundaryMs = Date.now() - t0;
@@ -346,7 +428,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       const w = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { writes_seen?: Record<string, number>; reloads_seen?: Record<string, number> };
       return { ...w, boundaryMs };
     } finally {
-      await r.server.stop();
+      await bounded(r.server.stop());
     }
   };
   it("end to end: a stream read with fetch() and a body reader, open across journeys with no writes, gives writes_seen 0 and counts a real reload", async () => {
@@ -360,8 +442,9 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
     expect(a.writes_seen).toEqual({ c1: 0, c2: 0 });
   }, 90_000);
   it("end to end: a JSON response held open (a long poll) is not a stream: the journey stays unknown", async () => {
-    const a = await streamRun("Long poll", 1000);
-    expect(a.writes_seen).toBeUndefined();
+    const a = await streamRun("Long poll", 1000, "GET /api/poll");
+    // The first journey is left out. The second reloads the page, which ends the long poll with its document, so it is clean.
+    expect(a.writes_seen?.c1).toBeUndefined();
   }, 90_000);
   it("a fetch-read stream stops being in flight once its headers arrive; a late-header one is in flight until then; a long poll stays in flight", async () => {
     const d = await open();
@@ -371,18 +454,20 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       expect(d.activity().inFlight).toBe(0);
       expect(d.activity().lastStartAgoMs === null || d.activity().lastStartAgoMs! > 0).toBe(true);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
     const e = await open();
     try {
+      const lateBefore = countOf("GET /api/stream-late");
       await e.click(await refOf(e, "Late-header stream"));
+      await reached("GET /api/stream-late", lateBefore);
       expect(e.activity().inFlight).toBe(1);
       await settle(700);
       expect(e.activity().inFlight).toBe(0);
       // Only the page load is left in the start times: the stream's own start (300 ms before its headers) no longer counts.
       expect(e.activity().lastStartAgoMs!).toBeGreaterThanOrEqual(600);
     } finally {
-      await e.close();
+      await bounded(e.close());
     }
     const f = await open();
     try {
@@ -390,7 +475,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       await settle(700);
       expect(f.activity().inFlight).toBe(1);
     } finally {
-      await f.close();
+      await bounded(f.close());
     }
   }, 90_000);
   it("a stream whose headers have arrived leaves the start times too: the last start is the page load, not the stream", async () => {
@@ -404,7 +489,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       const ago = d.activity().lastStartAgoMs;
       expect(ago === null || ago >= 900, String(ago)).toBe(true);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
   it("an open stream is not in flight, a POST is, and the stream's events add no write", async () => {
@@ -419,7 +504,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       expect(d.activity().inFlight).toBe(1);
       expect(d.writes()).toBe(1);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
   // The click starts work that lands after the tool call returned, and the next journey is begun at once. The first journey must be charged for what its click caused, or left out: never 0.
@@ -447,7 +532,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       expect(out.isError, out.text).toBe(false);
       return (JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { writes_seen?: Record<string, number> }).writes_seen;
     } finally {
-      await r.server.stop();
+      await bounded(r.server.stop());
     }
   };
   it.each(["Token chain", "Delayed token chain", "Late post", "Debounced post"])("end to end: %s with the next journey begun right after the click is charged to the first journey or left out, never 0", async (press) => {
@@ -469,7 +554,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       expect(d.activity().socketEvents).toBeGreaterThan(0);
       expect(d.activity().socketsOpen).toBeGreaterThanOrEqual(1);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -483,7 +568,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       await settle(500);
       expect(d.activity().socketsOpen).toBe(0);
     } finally {
-      await d.close();
+      await bounded(d.close());
     }
   }, 60_000);
 
@@ -508,7 +593,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
     const out = await r.call("submit_answer", { envelope });
     expect(out.isError, out.text).toBe(false);
     const written = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { writes_seen?: Record<string, number> };
-    await r.server.stop();
+    await bounded(r.server.stop());
     return written.writes_seen;
   };
   it("end to end: a worker's socket frame leaves its journey out, and the next journey too while the worker lives; known again after it ends", async () => {

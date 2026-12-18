@@ -125,8 +125,8 @@ export class FakeDriver implements PageDriver {
   /** Writes the fake app saw; a test sets it, as the real driver's route would count them. */
   writeCount = 0;
   /** What the fake app's page did that a write count cannot see; a test sets it. */
-  act = { socketEvents: 0, socketsOpen: 0, inFlight: 0, lastWriteAgoMs: null as number | null, lastStartAgoMs: null as number | null };
-  activity(): { socketEvents: number; socketsOpen: number; inFlight: number; lastWriteAgoMs: number | null; lastStartAgoMs: number | null } {
+  act = { socketEvents: 0, socketsOpen: 0, inFlight: 0, lastWriteAgoMs: null as number | null, lastStartAgoMs: null as number | null, workersOpen: 0 };
+  activity(): { socketEvents: number; socketsOpen: number; inFlight: number; lastWriteAgoMs: number | null; lastStartAgoMs: number | null; workersOpen: number } {
     return this.act;
   }
   writes(): number {
