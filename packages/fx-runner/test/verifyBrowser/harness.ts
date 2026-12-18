@@ -37,6 +37,10 @@ export class FakeDriver implements PageDriver {
       throw new ToolError("action_failed");
     }
     if (url !== "about:blank" && !this.pages[u.pathname]) throw new ToolError("action_failed");
+    if (url !== "about:blank" && new URL(this.current).href === u.href) {
+      this.reloadCount += 1;
+      this.sinceWrite += 1;
+    }
     this.current = url;
     this.refs.clear();
   }
@@ -95,6 +99,22 @@ export class FakeDriver implements PageDriver {
   }
   async reload(): Promise<void> {
     this.refs.clear();
+    this.reloadCount += 1;
+    this.sinceWrite += 1;
+  }
+  /** Reloads and same-URL navigations the fake driver did, as the real driver counts them. */
+  reloadCount = 0;
+  sinceWrite = 0;
+  reloads(): number {
+    return this.reloadCount;
+  }
+  reloadsSinceWrite(): number {
+    return this.sinceWrite;
+  }
+  /** The fake app saw one write now: the count rises and the reloads-since-write count restarts, as the real driver's route does. */
+  write(): void {
+    this.writeCount += 1;
+    this.sinceWrite = 0;
   }
   async waitText(text: string): Promise<boolean | string> {
     return this.page().text.toLowerCase().includes(text.toLowerCase());
@@ -105,8 +125,8 @@ export class FakeDriver implements PageDriver {
   /** Writes the fake app saw; a test sets it, as the real driver's route would count them. */
   writeCount = 0;
   /** What the fake app's page did that a write count cannot see; a test sets it. */
-  act = { socketEvents: 0, socketsOpen: 0, inFlight: 0, lastWriteAgoMs: null as number | null };
-  activity(): { socketEvents: number; socketsOpen: number; inFlight: number; lastWriteAgoMs: number | null } {
+  act = { socketEvents: 0, socketsOpen: 0, inFlight: 0, lastWriteAgoMs: null as number | null, lastStartAgoMs: null as number | null };
+  activity(): { socketEvents: number; socketsOpen: number; inFlight: number; lastWriteAgoMs: number | null; lastStartAgoMs: number | null } {
     return this.act;
   }
   writes(): number {
@@ -153,6 +173,7 @@ export function rig(pages: Record<string, FakePage>, extra: Partial<ServerOption
     hostEnv: {},
     executablePath: "/nonexistent/chrome",
     openDriver: async (cfg) => (made = new FakeDriver(pages, cfg)),
+    quietMaxMs: 0,
     ...extra,
   });
   const waiting = new Map<number, (m: Rpc) => void>();

@@ -53,6 +53,20 @@ export const NAVIGATION_MS = 30_000;
 const ENV_ALLOWLIST = ["PATH", "LANG", "LC_ALL", "TZ", "FONTCONFIG_FILE", "FONTCONFIG_PATH"];
 const KEYS = new Set(["Enter", "Escape", "Tab"]);
 const REF = /^e[1-9]\d{0,3}$/;
+/** Bug 177: whether opening `target` lands on the address the page already shows (same URL, fragment aside). An address that does not parse is not the same. */
+export function sameAddress(target: string, current: string): boolean {
+  try {
+    const a = new URL(target);
+    const b = new URL(current);
+    a.hash = "";
+    b.hash = "";
+    return a.href === b.href;
+  } catch {
+    // fx-swallow-ok: an address that does not parse is simply not the same address
+    return false;
+  }
+}
+
 /** The methods that change state on the server. A POST that only reads (a search or GraphQL call) counts too: it errs on the side of asking for a reload. */
 const WRITE_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /** No window.open, target=_blank link or form target opens a page: a second page would have no redirect check of its own. */
@@ -95,11 +109,21 @@ export interface PageDriver {
    */
   writes(): number;
   /**
+   * Bug 177: how many times the driver itself reloaded the page or opened the address the page was already on (a same-URL navigation), since the browser started. Counted by the driver when the load
+   * finished, never from page or model text; a reload that failed is not counted. It is what the server writes as `reloads_seen`.
+   */
+  reloads(): number;
+  /**
+   * Bug 177: of those, how many came after the last state-changing request the driver counted (a write resets it to 0). The server uses it to say what a reload could have shown: only a reload that followed
+   * the journey's last write shows whether that write was kept.
+   */
+  reloadsSinceWrite(): number;
+  /**
    * What the write count cannot see, for the server to mark a journey's count unknown (bug 175): `socketEvents` rises when a same-origin WebSocket is opened or a worker starts or a frame is sent through one (a socket
    * can save without any request the route counts), `socketsOpen` is how many such channels are open now (same-origin sockets, and every dedicated or service worker that is alive, since a worker can open channels the driver does not see), `inFlight` is the app requests started and not yet finished, and `lastWriteAgoMs` is the time
    * since the last counted write (null if none).
    */
-  activity(): { socketEvents: number; socketsOpen: number; inFlight: number; lastWriteAgoMs: number | null };
+  activity(): { socketEvents: number; socketsOpen: number; inFlight: number; lastWriteAgoMs: number | null; lastStartAgoMs: number | null };
   /** The GitHub login the saved session is signed in as, from the app's own identity route (identity.ts), or undefined when the lookup gives nothing usable. Never throws. */
   identity(): Promise<string | undefined>;
   close(): Promise<void>;
@@ -225,7 +249,11 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     context.setDefaultNavigationTimeout(NAVIGATION_MS);
     let blockedRequests = 0;
     let writesSeen = 0;
+    let reloadsSeen = 0;
+    let reloadsSinceWrite = 0;
     let lastWriteAt: number | undefined;
+    // Bug 178: when the last same-origin request (an EventSource stream aside) started, so the server can wait for a quiet moment before it decides which journey a late request belongs to.
+    let lastStartAt: number | undefined;
     let socketEvents = 0;
     let socketsOpen = 0;
     const inFlight = new Set<unknown>();
@@ -240,6 +268,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       if (isAllowedUrl(request.url(), cfg.base)) {
         if (WRITE_METHODS.has(request.method())) {
           writesSeen += 1;
+          reloadsSinceWrite = 0;
           lastWriteAt = Date.now();
         }
         return cfg.bypassSecret === undefined ? route.continue() : route.continue({ headers: headersWithBypass(request.headers(), request.url(), cfg.base, cfg.bypassSecret) });
@@ -248,7 +277,14 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       return route.abort("blockedbyclient");
     });
     // A WebSocket is not a request the route sees. Its address is judged here as the http(s) origin it would be, and nothing else is connected.
-    context.on("request", (r) => void inFlight.add(r));
+    // Bug 178: an EventSource stream is held open for good by design and says nothing about a save on its way, so it is not tracked. Every other same-origin request is: a GET can be the first step of a save
+    // (fetch a token, then POST), so one still open as a journey ends may be about to write. A long poll made with fetch therefore still makes the journey unknown, which fails closed.
+    context.on("request", (r) => {
+      if (r.resourceType() !== "eventsource" && isAllowedUrl(r.url(), cfg.base)) {
+        inFlight.add(r);
+        lastStartAt = Date.now();
+      }
+    });
     context.on("requestfinished", (r) => void inFlight.delete(r));
     context.on("requestfailed", (r) => void inFlight.delete(r));
     await context.routeWebSocket(/.*/, (socket) => {
@@ -361,7 +397,14 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       go: (url) =>
         guard(async () => {
           try {
-            await page.goto(url, { waitUntil: "domcontentloaded" });
+            // Bug 177: opening the address the page is already on is a reload as far as "did it persist" goes.
+            const sameUrl = sameAddress(url, page.url());
+            const response = await page.goto(url, { waitUntil: "domcontentloaded" });
+            // A fragment jump on the page already open is a same-document navigation: no request, no new document, and goto answers null. Only a real document load of the same address is a reload.
+            if (sameUrl && response !== null) {
+              reloadsSeen += 1;
+              reloadsSinceWrite += 1;
+            }
           } catch (error) {
             // Parking on about:blank after a refused navigation: Chromium commits its error page for the refused load first, which interrupts this load and makes goto throw, but the load
             // is still queued and lands afterwards, where it would cancel whatever page the next call opens. Wait for it to land, so no navigation of ours is pending when the call ends.
@@ -427,7 +470,12 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
           if (proof === undefined) throw new ToolError("no_download_seen");
           return proof;
         }),
-      reload: () => guard(async () => void (await page.reload({ waitUntil: "domcontentloaded" }))),
+      reload: () =>
+        guard(async () => {
+          await page.reload({ waitUntil: "domcontentloaded" });
+          reloadsSeen += 1;
+          reloadsSinceWrite += 1;
+        }),
       waitText: async (text, ms) => {
         try {
           const hit = page.getByText(text).first();
@@ -451,7 +499,9 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       },
       textOf: (ref) => guard(async () => (await target(ref)).innerText()),
       writes: () => writesSeen,
-      activity: () => ({ socketEvents, socketsOpen, inFlight: inFlight.size, lastWriteAgoMs: lastWriteAt === undefined ? null : Date.now() - lastWriteAt }),
+      reloads: () => reloadsSeen,
+      reloadsSinceWrite: () => reloadsSinceWrite,
+      activity: () => ({ socketEvents, socketsOpen, inFlight: inFlight.size, lastWriteAgoMs: lastWriteAt === undefined ? null : Date.now() - lastWriteAt, lastStartAgoMs: lastStartAt === undefined ? null : Date.now() - lastStartAt }),
       blocked: () => ({ requests: blockedRequests + (proxy?.refused() ?? 0), navigations: blockedNavigations }),
       // One GET with no redirect followed and a short time limit; the context's request API carries the saved session's cookies.
       identity: () => signedInAs(identityGetter((url, options) => context.request.get(url, options), cfg.base, cfg.bypassSecret, ACTION_MS), cfg.base),

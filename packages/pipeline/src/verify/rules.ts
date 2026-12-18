@@ -56,7 +56,10 @@ export function outcomeFromAnswer(journeys: readonly Journey[], raw: unknown, co
   const parsed = parseEnvelope(raw);
   if (!parsed.ok) return { input: { status: 'unverified', reason: 'envelope_rejected' }, failedJourneyIds: [], rejection: parsed.rejection };
   // Bug 175: a count of writes is the verify server's own (playwright method only). On any other method it can only be the model's text, so it is dropped before anything reads or stores it.
-  if (context.method !== WRITES_RECORDING_METHOD) for (const j of parsed.journeys) delete j.writes_seen;
+  if (context.method !== WRITES_RECORDING_METHOD) for (const j of parsed.journeys) {
+    delete j.writes_seen;
+    delete j.reloads_seen;
+  }
   const held = new Set(journeys.map((j) => j.id));
   if (parsed.journeys.some((r) => !held.has(r.id))) return { input: { status: 'unverified', reason: 'envelope_rejected' }, failedJourneyIds: [], rejection: 'unknown_journey' };
   const answered = new Map(parsed.journeys.map((r) => [r.id, r]));

@@ -74,7 +74,13 @@ export function groundAnswer(raw: unknown, trace: Pick<Trace, "sawFact" | "sawNu
     const w = value.writes_seen;
     if (!isObject(w) || Object.entries(w).some(([id, n]) => !JOURNEY_ID.test(id) || typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_WRITES_SEEN)) return { ok: false, reason: "bad_value" };
   }
-  if (!isObject(value) || !onlyKeys(value, ["journeys", "signed_in_as", "signed_in_as_unavailable", "writes_seen"], ["journeys"]) || !Array.isArray(value.journeys) || value.journeys.length > MAX_JOURNEYS) return { ok: false, reason: "bad_shape" };
+  // Bug 177: the count of reloads per journey is the server's too, written only by it.
+  if (isObject(value) && Object.hasOwn(value, "reloads_seen")) {
+    if (opts.signedInAs !== true) return { ok: false, reason: "reloads_seen_not_allowed" };
+    const w = value.reloads_seen;
+    if (!isObject(w) || Object.entries(w).some(([id, n]) => !JOURNEY_ID.test(id) || typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_WRITES_SEEN)) return { ok: false, reason: "bad_value" };
+  }
+  if (!isObject(value) || !onlyKeys(value, ["journeys", "signed_in_as", "signed_in_as_unavailable", "writes_seen", "reloads_seen"], ["journeys"]) || !Array.isArray(value.journeys) || value.journeys.length > MAX_JOURNEYS) return { ok: false, reason: "bad_shape" };
   const seen = new Set<string>();
   for (const [j, entry] of value.journeys.entries()) {
     if (!isObject(entry) || !onlyKeys(entry, JOURNEY_KEYS, JOURNEY_KEYS)) return { ok: false, reason: `journey ${j}: bad_shape` };
