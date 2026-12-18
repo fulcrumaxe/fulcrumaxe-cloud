@@ -6,7 +6,7 @@ import { operatorVerdict, type OperatorFacts } from '../src/work-items/operatorA
 
 // A paired item whose public update failed: Needs a person, reached from a pull-request stage, so the pull request is still open and Build again's rebuild would stop at it.
 const facts = (over: Partial<OperatorFacts> = {}): OperatorFacts =>
-  ({ stage: 'needs_human', provenance: 'internal', repo_id: 'r', gh_number: 7, discussion_id: 'd', kind: 'feature', has_spec: true, live_run: false, role: 'owner', spec_file_list_known: true, pr_open: true, fix_rounds_started: 1, ...over }) as OperatorFacts;
+  ({ stage: 'needs_human', provenance: 'internal', repo_id: 'r', has_issue: true, discussion_id: 'd', kind: 'feature', has_spec: true, live_run: false, role: 'owner', spec_file_list_known: true, pr_open: true, fix_rounds_started: 1, ...over }) as OperatorFacts;
 const sentenceFor = (f: OperatorFacts) => {
   const v = operatorVerdict('request_changes', f);
   return republishFailedSentence(v.ok, !v.ok && v.reason === 'rounds');

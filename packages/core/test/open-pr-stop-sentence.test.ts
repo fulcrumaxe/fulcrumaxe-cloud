@@ -5,7 +5,7 @@ import { operatorActionsFor, operatorVerdict, type OperatorFacts } from '../src/
 
 // A fix round only runs while the pull request is open, so Build again's rebuild would stop at it: these stops must name Request changes, as the card lists it for the viewer.
 const facts = (over: Partial<OperatorFacts> = {}): OperatorFacts =>
-  ({ stage: 'needs_human', provenance: 'internal', repo_id: 'r', gh_number: 7, discussion_id: 'd', kind: 'feature', has_spec: true, live_run: false, role: 'owner', spec_file_list_known: true, pr_open: true, fix_rounds_started: 1, ...over }) as OperatorFacts;
+  ({ stage: 'needs_human', provenance: 'internal', repo_id: 'r', has_issue: true, discussion_id: 'd', kind: 'feature', has_spec: true, live_run: false, role: 'owner', spec_file_list_known: true, pr_open: true, fix_rounds_started: 1, ...over }) as OperatorFacts;
 const sentenceFor = (generic: string, f: OperatorFacts) => {
   const v = operatorVerdict('request_changes', f);
   return openPrStopSentence(generic, v.ok, !v.ok && v.reason === 'rounds');
