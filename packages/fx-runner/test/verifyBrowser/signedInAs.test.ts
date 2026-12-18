@@ -34,7 +34,7 @@ describe("the server records who the session is signed in as", () => {
     const r = await seen();
     r.driver()!.login = "octo-cat";
     expect((await r.call("submit_answer", { envelope: ENVELOPE() })).isError).toBe(false);
-    expect(answerOf(r.jobDir)).toEqual({ ...ENVELOPE(), signed_in_as: "octo-cat" });
+    expect(answerOf(r.jobDir)).toEqual({ ...ENVELOPE(), signed_in_as: "octo-cat", writes_seen: { c1: 0 } });
     await r.server.stop();
   });
 
@@ -42,7 +42,7 @@ describe("the server records who the session is signed in as", () => {
     const r = await seen();
     r.driver()!.login = undefined;
     expect((await r.call("submit_answer", { envelope: ENVELOPE() })).isError).toBe(false);
-    expect(answerOf(r.jobDir)).toEqual({ ...ENVELOPE(), signed_in_as_unavailable: "sign_in_expired" });
+    expect(answerOf(r.jobDir)).toEqual({ ...ENVELOPE(), signed_in_as_unavailable: "sign_in_expired", writes_seen: { c1: 0 } });
     await r.server.stop();
   });
 
@@ -74,7 +74,7 @@ describe("the server records who the session is signed in as", () => {
       throw new Error("network down");
     };
     expect((await r.call("submit_answer", { envelope: ENVELOPE() })).isError).toBe(false);
-    expect(Object.keys(answerOf(r.jobDir))).toEqual(["journeys", "signed_in_as_unavailable"]);
+    expect(Object.keys(answerOf(r.jobDir))).toEqual(["journeys", "signed_in_as_unavailable", "writes_seen"]);
     await r.server.stop();
   });
 

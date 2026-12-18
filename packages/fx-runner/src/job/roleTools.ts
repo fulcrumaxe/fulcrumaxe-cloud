@@ -1,4 +1,4 @@
-import { DEPLOY_VERIFIER_ROLE, DEPLOY_VERIFIER_RUNNER_TOOLS, DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, PROPOSAL_VERIFIER_RUNNER_TOOLS, RESEARCHER_ROLE, RESEARCHER_RUNNER_TOOLS, RUNNER_ELIGIBLE_ROLES, SURVEY_ROLE, canonicalJson, deployVerifierToolsFor, sha256Text, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
+import { DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS, DEPLOY_VERIFIER_ROLE, DEPLOY_VERIFIER_RUNNER_TOOLS, DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, PROPOSAL_VERIFIER_RUNNER_TOOLS, RESEARCHER_ROLE, RESEARCHER_RUNNER_TOOLS, RUNNER_ELIGIBLE_ROLES, SURVEY_ROLE, canonicalJson, deployVerifierToolsFor, sha256Text, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
 
 /**
  * The tools each runner-eligible role may use on a customer's machine.
@@ -74,7 +74,8 @@ export function roleToolsFor(role: string, browserMethod?: BrowserMethod): reado
   const signed = signedRoleToolsFor(role, browserMethod);
   // The Playwright verifier checks what a person sees, so it runs with the browser tools only: with the repository's read tools it spent its turns
   // searching the code (11-14). The signed list (the digest below) is unchanged, so the cloud's role_tools_sha256 still matches.
-  if (role === DEPLOY_VERIFIER_ROLE && browserMethod === "playwright_runner") return signed.filter((tool) => !CODE_READ_TOOLS.has(tool));
+  // Bug 175: plus the runner's own read-only download check, which is outside the signed list on purpose (see DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS).
+  if (role === DEPLOY_VERIFIER_ROLE && browserMethod === "playwright_runner") return [...signed.filter((tool) => !CODE_READ_TOOLS.has(tool)), ...DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS];
   return signed;
 }
 

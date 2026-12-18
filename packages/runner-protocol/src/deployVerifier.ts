@@ -76,6 +76,15 @@ const FXVERIFY_TOOL_NAMES = ["begin_journey", "open", "snapshot", "click", "type
 export const DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS: readonly string[] = Object.freeze(FXVERIFY_TOOL_NAMES.map((name) => `${FXVERIFY_TOOL_PREFIX}${name}`));
 export const DEPLOY_VERIFIER_PLAYWRIGHT_RUNNER_TOOLS: readonly string[] = Object.freeze(["Read", "Glob", "Grep", ...DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS]);
 
+/**
+ * Bug 175 (D#587): tools the runner's own `fxverify` server offers beyond the SIGNED list above. `download_check` clicks a download control and reports the headers of the file response (status, media type, file name,
+ * length); it saves no file and reads no body (fx-runner's verifyBrowser/download.ts). It is deliberately NOT in `FXVERIFY_TOOL_NAMES`: that list is signed into every job (`role_tools_sha256`), so adding a name to it would make
+ * every runner built before this change refuse every verify job it is handed (and, the other way round, a new runner refuse an older cloud's job). Kept outside the digest, a runner that has the tool grants it and a runner
+ * that does not simply has no such tool: a journey that needs it ends `blocked`, as it did before. Only a runner grants it, only for a `playwright_runner` job, and never to another role.
+ */
+export const FXVERIFY_EXTRA_TOOL_NAMES = ["download_check"] as const;
+export const DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS: readonly string[] = Object.freeze(FXVERIFY_EXTRA_TOOL_NAMES.map((name) => `${FXVERIFY_TOOL_PREFIX}${name}`));
+
 /** The tool list a deploy verifier job of this method holds, and the one the cloud signs (`role_tools_sha256`). No method means the Chrome list, as before the second method existed. */
 export function deployVerifierToolsFor(method: BrowserMethod = "chrome_runner"): readonly string[] {
   return method === "playwright_runner" ? DEPLOY_VERIFIER_PLAYWRIGHT_RUNNER_TOOLS : DEPLOY_VERIFIER_RUNNER_TOOLS;

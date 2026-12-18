@@ -4,7 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE, FXVERIFY_TOOL_PREFIX } from "@fulcrumaxe/runner-protocol";
+import { DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS, DEPLOY_VERIFIER_ROLE, FXVERIFY_TOOL_PREFIX } from "@fulcrumaxe/runner-protocol";
 import { mcpConfigFor, type VerifyServerSpec } from "../../src/engines/claude/settingsFile.js";
 import { PACKAGE_DIR } from "../helpers/srcFiles.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
@@ -66,7 +66,7 @@ describe("the fxverify entry as the engine writes it starts a server that lists 
     const r = await talk(spec());
     expect(r.args).not.toContain("--bypass-file");
     expect(r.stderr).toBe("");
-    expect(r.tools.sort()).toEqual([...DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS].sort());
+    expect(r.tools.sort()).toEqual([...DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, ...DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS].sort());
     expect(r.code).toBe(0);
   }, 30_000);
 
@@ -75,7 +75,7 @@ describe("the fxverify entry as the engine writes it starts a server that lists 
     expect(r.args.slice(-4)).toEqual(["--bypass-file", path.join(home, ".fx-runner", "bypass"), "--cloud-origin", "https://app.example.test"]);
     expect(r.stderr).not.toMatch(/unknown option/);
     expect(r.stderr).toBe("");
-    expect(r.tools.sort()).toEqual([...DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS].sort());
+    expect(r.tools.sort()).toEqual([...DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, ...DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS].sort());
     expect(r.code).toBe(0);
     expect(r.stderr + r.tools.join("")).not.toContain(FAKE);
   }, 30_000);

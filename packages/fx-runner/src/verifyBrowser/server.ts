@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { bypassAllowedFor } from "./bypass.js";
+import { proofLine, proofValues } from "./download.js";
 import { findChromium, launchDriver, ToolError, type DriverConfig, type PageDriver } from "./driver.js";
 import { SIGNED_IN_AS_UNAVAILABLE, groundAnswer } from "./ground.js";
 import { isAllowedUrl, parseBase, resolveOpenPath, type BasePin } from "./pin.js";
@@ -38,6 +39,7 @@ export const TOOLS: Readonly<Record<string, ToolDef>> = {
   reload: { description: "Reload the current page.", props: {}, required: [] },
   wait_text: { description: "Wait up to 10 seconds for text to be visible on the page. When it is, the reply holds the text of the row it sits in (a label with its value), which you may quote as a dom_fact.", props: { text: TEXT, seconds: { type: "integer", max: 10 } }, required: ["text"] },
   read_number: { description: "Read the element with this ref and return its text and the number it holds.", props: { ref: REF }, required: ["ref"] },
+  download_check: { description: "Click a download control (a button or link that downloads a file, for example \"Download this list\") by its ref, and report what the file response's headers said: status, content-type, file name and length. No file is saved and the body is never read; the transfer is stopped once the headers are in. Only a response from the app itself counts. Use it for a journey whose point is that a download works; quote the status, content-type or file name it returns as a dom_fact or number.", props: { ref: REF }, required: ["ref"] },
   console: { description: "The count of console errors since the start and the first few console messages.", props: {}, required: [] },
   submit_answer: { description: "Submit the final JSON answer once. Every dom_fact must be a short piece of text copied exactly, word for word, from one snapshot taken in that journey (for example `Local-only`), with no description or commentary around it; every number must be one the page showed. Explanations go in did.", props: { envelope: { type: "json" } }, required: ["envelope"] },
 };
@@ -106,6 +108,29 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   const open = opts.openDriver ?? launchDriver;
   const scrub = (text: string): string => (opts.bypassSecret === undefined || opts.bypassSecret === "" ? text : text.split(opts.bypassSecret).join("[redacted]"));
   let driver: PageDriver | undefined;
+  // Bug 175: the state-changing requests the driver's route counted, attributed to the journey being checked when they were seen. A request that fires after a tool call returned lands in the
+  // next settle (the next tool call, a journey switch, or the answer), always under the journey that was current at that moment.
+  const journeyWrites = new Map<string, number>();
+  let currentJourney: string | undefined;
+  let writesBase = 0;
+  // A journey whose count cannot be trusted is left out of `writes_seen` (the cloud then judges it by the text rule). That is when a same-origin WebSocket was opened or sent a frame during it, or is
+  // still open while it runs (a frame can save with no request the route counts), and when a request was still in flight, or a write had just been seen, as it ended (the write may land in the next journey).
+  const unknownJourneys = new Set<string>();
+  let socketBase = 0;
+  const QUIET_MS = 500;
+  const settleWrites = (boundary = false): void => {
+    if (driver === undefined) return;
+    const total = driver.writes();
+    const delta = total - writesBase;
+    writesBase = total;
+    const act = driver.activity();
+    if (currentJourney !== undefined) {
+      if (delta > 0) journeyWrites.set(currentJourney, (journeyWrites.get(currentJourney) ?? 0) + delta);
+      if (act.socketEvents !== socketBase || act.socketsOpen > 0) unknownJourneys.add(currentJourney);
+      if (boundary && (act.inFlight > 0 || (act.lastWriteAgoMs !== null && act.lastWriteAgoMs < QUIET_MS))) unknownJourneys.add(currentJourney);
+    }
+    socketBase = act.socketEvents;
+  };
   let accepted = false;
   let stopped = false;
   let finish!: () => void;
@@ -180,18 +205,25 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       if (!verdict.ok) return fail("answer_rejected", verdict.reason.endsWith("dom_fact_not_seen") ? `${verdict.reason}: that dom_fact is not text from a snapshot of this journey. Copy a short piece of the page text exactly (no quotes around it, no description) and submit again.` : verdict.reason.endsWith("bad_value") ? `${verdict.reason}: keep each did and dom_fact under 300 characters, result one of the allowed words, and submit again.` : verdict.reason);
       // The signed-in account is recorded here, by the server, from the app's own identity route through the saved session. The model cannot set it (a `signed_in_as` of its own was
       // refused above); when the lookup gives nothing the field is left out, and the cloud then fails the row closed.
+      settleWrites(true);
       const login = driver === undefined ? undefined : await driver.identity().catch(() => undefined);
       // D#749 VERIFY-SIGNIN-EXPIRY: a browser that was started and got no account from the app's identity route holds a sign-in the app no longer knows. The server says so with one fixed word, so the
       // cloud waits for a new sign-in instead of calling it the wrong account. With no browser started there is nothing to say, and the field is left out as before.
       const extra = login !== undefined ? { signed_in_as: login } : driver !== undefined ? { signed_in_as_unavailable: SIGNED_IN_AS_UNAVAILABLE } : undefined;
-      const json = extra === undefined ? verdict.json : JSON.stringify({ ...(JSON.parse(verdict.json) as Record<string, unknown>), ...extra });
+      // Bug 175: for every journey this answer names that was begun, how many writes the browser saw while it was checked. Left out when no browser ever started (nothing was observed).
+      const named = (JSON.parse(verdict.json) as { journeys: Array<{ id: string }> }).journeys.map((j) => j.id).filter((id) => journeyWrites.has(id) && !unknownJourneys.has(id));
+      const writes = driver === undefined || named.length === 0 ? undefined : { writes_seen: Object.fromEntries(named.map((id) => [id, journeyWrites.get(id)!])) };
+      const json = extra === undefined && writes === undefined ? verdict.json : JSON.stringify({ ...(JSON.parse(verdict.json) as Record<string, unknown>), ...extra, ...writes });
       await fs.writeFile(path.join(opts.jobDir, "answer.json"), scrub(json), { flag: "wx", mode: 0o600 });
       accepted = true;
       return ok("answer accepted");
     }
     if (name === "begin_journey") {
       if (!JOURNEY_ID.test(a.id as string)) return fail("bad_arguments");
+      settleWrites(true);
       trace.begin(a.id as string);
+      currentJourney = a.id as string;
+      if (!journeyWrites.has(currentJourney)) journeyWrites.set(currentJourney, 0);
       return ok("journey started");
     }
     if (name === "console") return shown(`console_errors: ${trace.consoleErrors}`, trace.consoleLines.join("\n"));
@@ -221,6 +253,13 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           await d.click(str("ref"), a.count === 2 ? 2 : 1);
           reply = shown("clicked", where(d));
           break;
+        case "download_check": {
+          const proof = await d.downloadCheck(str("ref"));
+          // The values are what the app's headers said, cleaned to a short alphabet in download.ts; they are the only text of this tool the answer may quote.
+          trace.observe(proofValues(proof));
+          reply = ok(fenced("download_checked", proofLine(proof)));
+          break;
+        }
         case "type":
           await d.fill(str("ref"), str("text"));
           reply = ok("typed");
@@ -250,11 +289,13 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         }
       }
     } catch (error) {
+      settleWrites();
       // A refused navigation aborts the load, which the browser reports as a failure: it is the origin pin that answers, not the failure.
       const left = await afterAction(d, blockedBefore);
       if (left !== undefined) return left;
       throw error;
     }
+    settleWrites();
     return (await afterAction(d, blockedBefore)) ?? reply;
   };
 

@@ -43,6 +43,8 @@ export interface OutcomeContext {
 
 /** The only method whose runner records the signed-in account in the envelope (`signed_in_as`). */
 export const ACCOUNT_RECORDING_METHOD: VerifyMethod = 'playwright_runner';
+/** Bug 175: the one method whose runner counts the writes of a journey (`writes_seen`). On any other method the envelope is the model's own text, so a count in it is not read: the journey is judged as if none was given. */
+export const WRITES_RECORDING_METHOD: VerifyMethod = 'playwright_runner';
 
 const sameAccount = (recorded: string | undefined, label: string): boolean => {
   if (recorded === undefined) return false;
@@ -53,6 +55,8 @@ const sameAccount = (recorded: string | undefined, label: string): boolean => {
 export function outcomeFromAnswer(journeys: readonly Journey[], raw: unknown, context: OutcomeContext = { testAccountLabel: null, method: null }): RowOutcome {
   const parsed = parseEnvelope(raw);
   if (!parsed.ok) return { input: { status: 'unverified', reason: 'envelope_rejected' }, failedJourneyIds: [], rejection: parsed.rejection };
+  // Bug 175: a count of writes is the verify server's own (playwright method only). On any other method it can only be the model's text, so it is dropped before anything reads or stores it.
+  if (context.method !== WRITES_RECORDING_METHOD) for (const j of parsed.journeys) delete j.writes_seen;
   const held = new Set(journeys.map((j) => j.id));
   if (parsed.journeys.some((r) => !held.has(r.id))) return { input: { status: 'unverified', reason: 'envelope_rejected' }, failedJourneyIds: [], rejection: 'unknown_journey' };
   const answered = new Map(parsed.journeys.map((r) => [r.id, r]));

@@ -5,7 +5,7 @@ import { ClaimMessage, CURRENT_PROTOCOL_VERSION, VERIFY_SIGN_IN_MIN_PROTOCOL, VE
 describe("the verify sign-in on a claim", () => {
   it("is protocol 18, and the current version is 31; the claim stays strict, so an older cloud's parse would refuse the key (the cloud deploys first)", () => {
     expect(VERIFY_SIGN_IN_MIN_PROTOCOL).toBe(18);
-    expect(CURRENT_PROTOCOL_VERSION).toBe(31);
+    expect(CURRENT_PROTOCOL_VERSION).toBe(32);
     const before = ClaimMessage.omit({ verify_sign_in: true });
     expect(before.safeParse({ verify_sign_in: "ok" }).success).toBe(false);
     expect(before.safeParse({}).success).toBe(true);

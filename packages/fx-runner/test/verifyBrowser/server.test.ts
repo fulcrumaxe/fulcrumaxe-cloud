@@ -36,14 +36,15 @@ const ENVELOPE = (fact: string, number?: number) => ({
 });
 
 describe("the tool table", () => {
-  it("is the closed list of twelve names", () => {
-    expect(Object.keys(TOOLS)).toEqual(["begin_journey", "open", "snapshot", "click", "type", "select", "press", "reload", "wait_text", "read_number", "console", "submit_answer"]);
+  it("is the closed list of thirteen names", () => {
+    expect(Object.keys(TOOLS)).toEqual(["begin_journey", "open", "snapshot", "click", "type", "select", "press", "reload", "wait_text", "read_number", "download_check", "console", "submit_answer"]);
     expect(toolList().map((t) => t.name)).toEqual(Object.keys(TOOLS));
   });
 
   it("has no script, evaluate, network, upload or download tool and no address, selector or script argument anywhere", () => {
     const banned = /script|eval|network|upload|download|request|header|cookie|storage|screenshot|file/i;
-    for (const t of toolList()) expect(t.name, t.name).not.toMatch(banned);
+    // `download_check` (bug 175) is the one name with "download" in it: it saves nothing and reads no body (download.real.test.ts proves both).
+    for (const t of toolList().filter((x) => x.name !== "download_check")) expect(t.name, t.name).not.toMatch(banned);
     const props = toolList().flatMap((t) => Object.keys((t.inputSchema as { properties: object }).properties));
     expect(new Set(props)).toEqual(new Set(["id", "path", "ref", "text", "option", "key", "seconds", "count", "envelope"]));
     for (const t of toolList()) expect((t.inputSchema as { additionalProperties: boolean }).additionalProperties).toBe(false);
@@ -217,7 +218,7 @@ describe("grounding", () => {
     r.driver()!.login = "octo-cat";
     const out = await r.call("submit_answer", { envelope: ENVELOPE("count:   3", 3) });
     expect(out.isError).toBe(false);
-    expect(JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8"))).toEqual({ ...ENVELOPE("count:   3", 3), signed_in_as: "octo-cat" });
+    expect(JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8"))).toEqual({ ...ENVELOPE("count:   3", 3), signed_in_as: "octo-cat", writes_seen: { c1: 0 } });
     expect((await r.call("submit_answer", { envelope: ENVELOPE("count: 3") })).text).toContain("already_submitted");
     await r.server.stop();
   });
