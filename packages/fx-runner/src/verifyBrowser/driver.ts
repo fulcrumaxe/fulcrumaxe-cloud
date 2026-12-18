@@ -252,8 +252,17 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     let reloadsSeen = 0;
     let reloadsSinceWrite = 0;
     let lastWriteAt: number | undefined;
-    // Bug 178: when the last same-origin request (an EventSource stream aside) started, so the server can wait for a quiet moment before it decides which journey a late request belongs to.
-    let lastStartAt: number | undefined;
+    // Bug 178: when each same-origin request still being counted started (an EventSource stream aside), so the server can wait for a quiet moment before it decides which journey a late request belongs to.
+    // Bug 179: a fetch that turns out to read a `text/event-stream` response is a stream too: it leaves this map and `inFlight` the moment its headers arrive. Entries older than STARTS_KEEP_MS are dropped (only the last
+    // QUIET_MS of them can matter).
+    const starts = new Map<unknown, number>();
+    const STARTS_KEEP_MS = 5000;
+    // The age of the newest counted start, or null when none is kept. A plain loop: spreading every kept start into Math.max could throw on a very large number of requests.
+    const newestStartAgo = (): number | null => {
+      let newest: number | undefined;
+      for (const at of starts.values()) if (newest === undefined || at > newest) newest = at;
+      return newest === undefined ? null : Date.now() - newest;
+    };
     let socketEvents = 0;
     let socketsOpen = 0;
     const inFlight = new Set<unknown>();
@@ -282,8 +291,20 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     context.on("request", (r) => {
       if (r.resourceType() !== "eventsource" && isAllowedUrl(r.url(), cfg.base)) {
         inFlight.add(r);
-        lastStartAt = Date.now();
+        const now = Date.now();
+        starts.set(r, now);
+        for (const [req, at] of starts) if (now - at > STARTS_KEEP_MS) starts.delete(req);
       }
+    });
+    // Bug 179: the app may read its live stream with fetch() and a body reader (to send Last-Event-ID and see heartbeats), which Playwright types as `fetch`, not `eventsource`. Once the response HEADERS of a same-origin
+    // GET have arrived and say `text/event-stream`, it is a stream: held open by design, it can no more hide a write than an EventSource can, so it stops counting. Until the headers arrive it counts like any request, and
+    // any other long-held response (a JSON long poll) keeps counting for as long as it is open, which fails closed.
+    context.on("response", (res) => {
+      const req = res.request();
+      if (req.method() !== "GET" || !isAllowedUrl(req.url(), cfg.base)) return;
+      if (!/^text\/event-stream\s*(;|$)/i.test(res.headers()["content-type"] ?? "")) return;
+      inFlight.delete(req);
+      starts.delete(req);
     });
     context.on("requestfinished", (r) => void inFlight.delete(r));
     context.on("requestfailed", (r) => void inFlight.delete(r));
@@ -501,7 +522,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       writes: () => writesSeen,
       reloads: () => reloadsSeen,
       reloadsSinceWrite: () => reloadsSinceWrite,
-      activity: () => ({ socketEvents, socketsOpen, inFlight: inFlight.size, lastWriteAgoMs: lastWriteAt === undefined ? null : Date.now() - lastWriteAt, lastStartAgoMs: lastStartAt === undefined ? null : Date.now() - lastStartAt }),
+      activity: () => ({ socketEvents, socketsOpen, inFlight: inFlight.size, lastWriteAgoMs: lastWriteAt === undefined ? null : Date.now() - lastWriteAt, lastStartAgoMs: newestStartAgo() }),
       blocked: () => ({ requests: blockedRequests + (proxy?.refused() ?? 0), navigations: blockedNavigations }),
       // One GET with no redirect followed and a short time limit; the context's request API carries the saved session's cookies.
       identity: () => signedInAs(identityGetter((url, options) => context.request.get(url, options), cfg.base, cfg.bypassSecret, ACTION_MS), cfg.base),

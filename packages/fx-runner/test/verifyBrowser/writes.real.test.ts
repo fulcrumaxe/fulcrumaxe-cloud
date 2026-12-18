@@ -29,6 +29,7 @@ const seen: string[] = [];
 let frames = 0;
 const sockets = new Set<import("node:stream").Duplex>();
 const streams = new Set<import("node:http").ServerResponse>();
+const READ_STREAM = "(async () => { const r = await fetch(URL); const rd = r.body.getReader(); for (;;) { const x = await rd.read(); if (x.done) break; } })()";
 const BUTTONS: Record<string, string> = {
   "Read list": "fetch('/api/list')",
   "Head check": "fetch('/api/list', { method: 'HEAD' })",
@@ -51,6 +52,10 @@ const BUTTONS: Record<string, string> = {
   "Delayed token chain": "setTimeout(() => fetch('/api/token').then(() => fetch('/api/save', { method: 'POST', body: '{}' })), 200)",
   "Late post": "setTimeout(() => fetch('/api/save', { method: 'POST', body: '{}' }), 300)",
   "Debounced post": "setTimeout(() => fetch('/api/save', { method: 'POST', body: '{}' }), 100)",
+  // Bug 179: the app reads its live stream with fetch() and a body reader, not with an EventSource.
+  "Fetch stream": READ_STREAM.replace("URL", "'/api/stream'"),
+  "Late-header stream": READ_STREAM.replace("URL", "'/api/stream-late'"),
+  "Long poll": READ_STREAM.replace("URL", "'/api/poll'"),
   "Close socket": "window.ws.close()",
   "Slow post": "setTimeout(() => fetch('/api/slow', { method: 'POST', body: '{}' }), 150)",
   "Elsewhere post": "fetch(OTHER + '/api/save', { method: 'POST', body: '{}', mode: 'no-cors' }).catch(() => undefined)",
@@ -84,6 +89,21 @@ beforeAll(async () => {
       res.write("data: first\n\n");
       streams.add(res);
       setTimeout(() => res.write("data: late\n\n"), 400).unref();
+      return;
+    }
+    // Bug 179: the same stream, with its headers held back for 300 ms; and a JSON response that is held open (a long poll), which is not a stream.
+    if (url.pathname === "/api/stream-late") {
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" });
+        res.write("data: first\n\n");
+        streams.add(res);
+      }, 300);
+      return;
+    }
+    if (url.pathname === "/api/poll") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write("{");
+      streams.add(res);
       return;
     }
     if (url.pathname === "/api/token") return void setTimeout(() => res.writeHead(200, { "content-type": "text/plain" }).end("t"), 800);
@@ -304,6 +324,89 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
   it("end to end: a held-open event stream (a GET that never finishes) does not make a journey unknown, and its late events are not writes", async () => {
     expect(await answerWrites("Open stream", 900)).toEqual({ c1: 0 });
   }, 90_000);
+  // A fetch-read stream held open across journeys: no writes, so writes_seen is 0 (not unknown), and a real reload in the next journey is counted.
+  const streamRun = async (press: string, quietMaxMs = 3000) => {
+    const r = rig({}, { baseUrl: base.origin, openDriver: (cfg) => launchDriver(cfg), quietMaxMs, executablePath: EXE!, hostEnv: { PATH: process.env.PATH } }, false);
+    try {
+      await r.call("begin_journey", { id: "c1" });
+      await r.call("open", { path: "/" });
+      const snap = await r.call("snapshot");
+      const ref = new RegExp(`(e\\d+)[^\\n]*${press}`).exec(snap.text)?.[1];
+      expect(ref, snap.text.slice(0, 300)).toBeDefined();
+      await r.call("click", { ref });
+      const t0 = Date.now();
+      await r.call("begin_journey", { id: "c2" });
+      const boundaryMs = Date.now() - t0;
+      await r.call("snapshot");
+      await r.call("reload");
+      await r.call("snapshot");
+      const both = { journeys: ["c1", "c2"].map((id) => ({ id, result: "pass", steps: [{ did: "pressed the button", dom_fact: press }], console_errors: 0, undo_checked: true, reloaded: true })) };
+      const out = await r.call("submit_answer", { envelope: both });
+      expect(out.isError, out.text).toBe(false);
+      const w = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { writes_seen?: Record<string, number>; reloads_seen?: Record<string, number> };
+      return { ...w, boundaryMs };
+    } finally {
+      await r.server.stop();
+    }
+  };
+  it("end to end: a stream read with fetch() and a body reader, open across journeys with no writes, gives writes_seen 0 and counts a real reload", async () => {
+    const a = await streamRun("Fetch stream");
+    expect(a.writes_seen).toEqual({ c1: 0, c2: 0 });
+    expect(a.reloads_seen?.c2).toBe(1);
+  }, 90_000);
+  it("end to end: a stream whose headers arrive 300 ms after the click still counts until they do, then stops counting", async () => {
+    const a = await streamRun("Late-header stream");
+    expect(a.boundaryMs).toBeGreaterThanOrEqual(250);
+    expect(a.writes_seen).toEqual({ c1: 0, c2: 0 });
+  }, 90_000);
+  it("end to end: a JSON response held open (a long poll) is not a stream: the journey stays unknown", async () => {
+    const a = await streamRun("Long poll", 1000);
+    expect(a.writes_seen).toBeUndefined();
+  }, 90_000);
+  it("a fetch-read stream stops being in flight once its headers arrive; a late-header one is in flight until then; a long poll stays in flight", async () => {
+    const d = await open();
+    try {
+      await d.click(await refOf(d, "Fetch stream"));
+      await settle(300);
+      expect(d.activity().inFlight).toBe(0);
+      expect(d.activity().lastStartAgoMs === null || d.activity().lastStartAgoMs! > 0).toBe(true);
+    } finally {
+      await d.close();
+    }
+    const e = await open();
+    try {
+      await e.click(await refOf(e, "Late-header stream"));
+      expect(e.activity().inFlight).toBe(1);
+      await settle(700);
+      expect(e.activity().inFlight).toBe(0);
+      // Only the page load is left in the start times: the stream's own start (300 ms before its headers) no longer counts.
+      expect(e.activity().lastStartAgoMs!).toBeGreaterThanOrEqual(600);
+    } finally {
+      await e.close();
+    }
+    const f = await open();
+    try {
+      await f.click(await refOf(f, "Long poll"));
+      await settle(700);
+      expect(f.activity().inFlight).toBe(1);
+    } finally {
+      await f.close();
+    }
+  }, 90_000);
+  it("a stream whose headers have arrived leaves the start times too: the last start is the page load, not the stream", async () => {
+    const d = await open();
+    try {
+      await settle(1000);
+      await d.click(await refOf(d, "Fetch stream"));
+      await settle(150);
+      expect(d.activity().inFlight).toBe(0);
+      // The stream started about 150 ms ago; the page load is over a second old. Only the latter may be the last start.
+      const ago = d.activity().lastStartAgoMs;
+      expect(ago === null || ago >= 900, String(ago)).toBe(true);
+    } finally {
+      await d.close();
+    }
+  }, 60_000);
   it("an open stream is not in flight, a POST is, and the stream's events add no write", async () => {
     const d = await open();
     try {
