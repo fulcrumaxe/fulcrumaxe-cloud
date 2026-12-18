@@ -90,6 +90,8 @@ export interface ServerOptions {
   now?: () => number;
   /** Replaced in tests; the default starts Chromium. */
   openDriver?: (cfg: DriverConfig) => Promise<PageDriver>;
+  /** The longest the server waits for a quiet moment at a journey boundary (default 3000 ms); tests shorten it. */
+  quietMaxMs?: number;
 }
 
 interface Reply {
@@ -111,6 +113,9 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   // Bug 175: the state-changing requests the driver's route counted, attributed to the journey being checked when they were seen. A request that fires after a tool call returned lands in the
   // next settle (the next tool call, a journey switch, or the answer), always under the journey that was current at that moment.
   const journeyWrites = new Map<string, number>();
+  // Bug 177: the page reloads (and same-URL navigations) the driver performed, attributed the same way. Every begun journey has an entry, 0 when none: the cloud trusts a claimed `reloaded` only against this.
+  const journeyReloads = new Map<string, number>();
+  let reloadsBase = 0;
   let currentJourney: string | undefined;
   let writesBase = 0;
   // A journey whose count cannot be trusted is left out of `writes_seen` (the cloud then judges it by the text rule). That is when a same-origin WebSocket was opened or sent a frame during it, or is
@@ -118,6 +123,20 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   const unknownJourneys = new Set<string>();
   let socketBase = 0;
   const QUIET_MS = 500;
+  // When the last browser action ended: what a click starts (a debounced or slow first fetch) may not have reached the network yet, so a quiet network right after an action is not yet quiet.
+  let lastActionAt = 0;
+  // At a journey boundary the browser may still be partway through what the last click started (a delayed fetch, a token request before a save). Wait until no same-origin request is in flight and none has started
+  // for QUIET_MS, so what lands is charged to the journey that caused it. Bounded; when it is still not quiet the boundary rule in settleWrites marks the journey unknown, which fails closed.
+  const quietWait = async (): Promise<void> => {
+    if (driver === undefined) return;
+    const limit = Date.now() + (opts.quietMaxMs ?? 3000);
+    for (;;) {
+      const act = driver.activity();
+      const quiet = act.inFlight === 0 && (act.lastStartAgoMs === null || act.lastStartAgoMs >= QUIET_MS) && Date.now() - lastActionAt >= QUIET_MS;
+      if (quiet || Date.now() >= limit) return;
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    }
+  };
   const settleWrites = (boundary = false): void => {
     if (driver === undefined) return;
     const total = driver.writes();
@@ -127,9 +146,17 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     if (currentJourney !== undefined) {
       if (delta > 0) journeyWrites.set(currentJourney, (journeyWrites.get(currentJourney) ?? 0) + delta);
       if (act.socketEvents !== socketBase || act.socketsOpen > 0) unknownJourneys.add(currentJourney);
-      if (boundary && (act.inFlight > 0 || (act.lastWriteAgoMs !== null && act.lastWriteAgoMs < QUIET_MS))) unknownJourneys.add(currentJourney);
+      if (boundary && (act.inFlight > 0 || (act.lastWriteAgoMs !== null && act.lastWriteAgoMs < QUIET_MS) || (act.lastStartAgoMs !== null && act.lastStartAgoMs < QUIET_MS))) unknownJourneys.add(currentJourney);
     }
     socketBase = act.socketEvents;
+    // A journey's reload count means the reloads since its last counted write: a write seen in this batch replaces the count with what the driver says came after it, and a batch with no write adds its reloads.
+    const reloadsTotal = driver.reloads();
+    const reloadsDelta = reloadsTotal - reloadsBase;
+    reloadsBase = reloadsTotal;
+    if (currentJourney !== undefined) {
+      if (delta > 0) journeyReloads.set(currentJourney, driver.reloadsSinceWrite());
+      else if (reloadsDelta > 0) journeyReloads.set(currentJourney, (journeyReloads.get(currentJourney) ?? 0) + reloadsDelta);
+    }
   };
   let accepted = false;
   let stopped = false;
@@ -205,6 +232,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       if (!verdict.ok) return fail("answer_rejected", verdict.reason.endsWith("dom_fact_not_seen") ? `${verdict.reason}: that dom_fact is not text from a snapshot of this journey. Copy a short piece of the page text exactly (no quotes around it, no description) and submit again.` : verdict.reason.endsWith("bad_value") ? `${verdict.reason}: keep each did and dom_fact under 300 characters, result one of the allowed words, and submit again.` : verdict.reason);
       // The signed-in account is recorded here, by the server, from the app's own identity route through the saved session. The model cannot set it (a `signed_in_as` of its own was
       // refused above); when the lookup gives nothing the field is left out, and the cloud then fails the row closed.
+      await quietWait();
       settleWrites(true);
       const login = driver === undefined ? undefined : await driver.identity().catch(() => undefined);
       // D#749 VERIFY-SIGNIN-EXPIRY: a browser that was started and got no account from the app's identity route holds a sign-in the app no longer knows. The server says so with one fixed word, so the
@@ -213,17 +241,22 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       // Bug 175: for every journey this answer names that was begun, how many writes the browser saw while it was checked. Left out when no browser ever started (nothing was observed).
       const named = (JSON.parse(verdict.json) as { journeys: Array<{ id: string }> }).journeys.map((j) => j.id).filter((id) => journeyWrites.has(id) && !unknownJourneys.has(id));
       const writes = driver === undefined || named.length === 0 ? undefined : { writes_seen: Object.fromEntries(named.map((id) => [id, journeyWrites.get(id)!])) };
-      const json = extra === undefined && writes === undefined ? verdict.json : JSON.stringify({ ...(JSON.parse(verdict.json) as Record<string, unknown>), ...extra, ...writes });
+      // Bug 177: the reloads the driver performed, for every journey this answer names that was begun (0 when none). Left out when no browser ever started, like the writes. A journey never begun has no entry.
+      const reloaded = (JSON.parse(verdict.json) as { journeys: Array<{ id: string }> }).journeys.map((j) => j.id).filter((id) => journeyReloads.has(id));
+      const reloads = driver === undefined || reloaded.length === 0 ? undefined : { reloads_seen: Object.fromEntries(reloaded.map((id) => [id, journeyReloads.get(id)!])) };
+      const json = extra === undefined && writes === undefined && reloads === undefined ? verdict.json : JSON.stringify({ ...(JSON.parse(verdict.json) as Record<string, unknown>), ...extra, ...writes, ...reloads });
       await fs.writeFile(path.join(opts.jobDir, "answer.json"), scrub(json), { flag: "wx", mode: 0o600 });
       accepted = true;
       return ok("answer accepted");
     }
     if (name === "begin_journey") {
       if (!JOURNEY_ID.test(a.id as string)) return fail("bad_arguments");
+      await quietWait();
       settleWrites(true);
       trace.begin(a.id as string);
       currentJourney = a.id as string;
       if (!journeyWrites.has(currentJourney)) journeyWrites.set(currentJourney, 0);
+      if (!journeyReloads.has(currentJourney)) journeyReloads.set(currentJourney, 0);
       return ok("journey started");
     }
     if (name === "console") return shown(`console_errors: ${trace.consoleErrors}`, trace.consoleLines.join("\n"));
@@ -290,12 +323,14 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       }
     } catch (error) {
       settleWrites();
+      lastActionAt = Date.now();
       // A refused navigation aborts the load, which the browser reports as a failure: it is the origin pin that answers, not the failure.
       const left = await afterAction(d, blockedBefore);
       if (left !== undefined) return left;
       throw error;
     }
     settleWrites();
+    lastActionAt = Date.now();
     return (await afterAction(d, blockedBefore)) ?? reply;
   };
 

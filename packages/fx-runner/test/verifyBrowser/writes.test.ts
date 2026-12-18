@@ -185,3 +185,49 @@ describe("groundAnswer and writes_seen", () => {
     }
   });
 });
+
+describe("the quiet wait at a journey boundary (bug 178)", () => {
+  const begin = async (max: number) => {
+    const r = rig(PAGES, { quietMaxMs: max }, false);
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("open", { path: "/" });
+    await r.call("snapshot");
+    return r;
+  };
+  it("waits for a request in flight to finish, then charges what it wrote to the journey that began it", async () => {
+    const r = await begin(3000);
+    const d = r.driver()!;
+    d.act.inFlight = 1;
+    setTimeout(() => {
+      d.act.inFlight = 0;
+      d.writeCount = 1;
+    }, 300);
+    await r.call("begin_journey", { id: "c2" });
+    await r.call("snapshot");
+    expect((await r.call("submit_answer", { envelope: answer(["c1", "c2"]) })).isError).toBe(false);
+    expect(written(r.jobDir).writes_seen).toEqual({ c1: 1, c2: 0 });
+    await r.server.stop();
+  });
+  it("waits until no request has started for 500 ms", async () => {
+    const r = await begin(3000);
+    const d = r.driver()!;
+    d.act.lastStartAgoMs = 100;
+    const t0 = Date.now();
+    setTimeout(() => (d.act.lastStartAgoMs = 600), 200);
+    await r.call("begin_journey", { id: "c2" });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(190);
+    await r.server.stop();
+  });
+  it("gives up at the bound and leaves the journey out when it is still not quiet", async () => {
+    const r = await begin(200);
+    r.driver()!.act.inFlight = 1;
+    const t0 = Date.now();
+    await r.call("begin_journey", { id: "c2" });
+    expect(Date.now() - t0).toBeLessThan(2500);
+    r.driver()!.act.inFlight = 0;
+    await r.call("snapshot");
+    expect((await r.call("submit_answer", { envelope: answer(["c1", "c2"]) })).isError).toBe(false);
+    expect(written(r.jobDir).writes_seen).toEqual({ c2: 0 });
+    await r.server.stop();
+  });
+});

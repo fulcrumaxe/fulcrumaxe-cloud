@@ -28,6 +28,7 @@ const seen: string[] = [];
 // A hand-made WebSocket endpoint: the handshake, then every client frame is counted (frames are masked, so only the payload length is read).
 let frames = 0;
 const sockets = new Set<import("node:stream").Duplex>();
+const streams = new Set<import("node:http").ServerResponse>();
 const BUTTONS: Record<string, string> = {
   "Read list": "fetch('/api/list')",
   "Head check": "fetch('/api/list', { method: 'HEAD' })",
@@ -45,6 +46,11 @@ const BUTTONS: Record<string, string> = {
   "Worker socket": "window.w = new Worker('/w-socket.js')",
   "Quiet worker": "window.w = new Worker('/w-quiet.js')",
   "Stop worker": "window.w.terminate()",
+  "Open stream": "window.es = new EventSource('/api/stream')",
+  "Token chain": "fetch('/api/token').then(() => fetch('/api/save', { method: 'POST', body: '{}' }))",
+  "Delayed token chain": "setTimeout(() => fetch('/api/token').then(() => fetch('/api/save', { method: 'POST', body: '{}' })), 200)",
+  "Late post": "setTimeout(() => fetch('/api/save', { method: 'POST', body: '{}' }), 300)",
+  "Debounced post": "setTimeout(() => fetch('/api/save', { method: 'POST', body: '{}' }), 100)",
   "Close socket": "window.ws.close()",
   "Slow post": "setTimeout(() => fetch('/api/slow', { method: 'POST', body: '{}' }), 150)",
   "Elsewhere post": "fetch(OTHER + '/api/save', { method: 'POST', body: '{}', mode: 'no-cors' }).catch(() => undefined)",
@@ -72,6 +78,15 @@ beforeAll(async () => {
     if (url.pathname === "/w-quiet.js") return void res.writeHead(200, { "content-type": "text/javascript" }).end("setInterval(() => undefined, 1000);");
     if (url.pathname === "/export.csv") return void res.writeHead(200, { "content-type": "text/csv", "content-disposition": 'attachment; filename="a.csv"' }).end("a,b\n");
     if (url.pathname === "/api/form") return void res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><p>Saved</p>");
+    // Bug 178: a server-sent event stream the app holds open for good, with an event arriving late (after the click that opened it returned).
+    if (url.pathname === "/api/stream") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      res.write("data: first\n\n");
+      streams.add(res);
+      setTimeout(() => res.write("data: late\n\n"), 400).unref();
+      return;
+    }
+    if (url.pathname === "/api/token") return void setTimeout(() => res.writeHead(200, { "content-type": "text/plain" }).end("t"), 800);
     if (url.pathname === "/api/slow") return void setTimeout(() => res.writeHead(204).end(), 1200);
     return void res.writeHead(204).end();
   });
@@ -92,6 +107,7 @@ beforeAll(async () => {
 });
 afterAll(() => {
   for (const sock of sockets) sock.destroy();
+  for (const res of streams) res.destroy();
   app?.close();
   other?.close();
   if (work !== "") rmSync(work, { recursive: true, force: true });
@@ -253,7 +269,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
   // The whole path: the real server over the real driver, a journey that sends one socket frame, and the answer file the cloud will read.
   const env = (id: string) => ({ journeys: [{ id, result: "pass", steps: [{ did: "pressed the button", dom_fact: "Open and send" }], console_errors: 0, undo_checked: true, reloaded: false }] });
   const answerWrites = async (press: string, wait = 600): Promise<Record<string, number> | undefined> => {
-    const r = rig({}, { baseUrl: base.origin, openDriver: (cfg) => launchDriver(cfg), executablePath: EXE!, hostEnv: { PATH: process.env.PATH } }, false);
+    const r = rig({}, { baseUrl: base.origin, openDriver: (cfg) => launchDriver(cfg), quietMaxMs: 3000, executablePath: EXE!, hostEnv: { PATH: process.env.PATH } }, false);
     await r.call("begin_journey", { id: "c1" });
     await r.call("open", { path: "/" });
     const snap = await r.call("snapshot");
@@ -275,8 +291,68 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
     expect(await answerWrites("Read list")).toEqual({ c1: 0 });
     expect(await answerWrites("Post save")).toEqual({ c1: 1 });
   }, 90_000);
-  it("end to end: a delayed POST still in flight at submit leaves the journey out", async () => {
-    expect(await answerWrites("Slow post", 400)).toBeUndefined();
+  it.each(["Token chain", "Delayed token chain", "Late post", "Debounced post"])("end to end: %s, clicked after a quiet page (1 s after the load), is charged to the first journey or left out, never 0", async (press) => {
+    const seen = await chain(press, 1000);
+    expectNeverZero(seen);
+  }, 90_000);
+  // Deterministic: the bound is raised so a loaded machine cannot hit it (quietMaxMs is a test-only option of the server; nothing outside the tests sets it).
+  it("end to end: with the bound raised to 10 s, a debounced post clicked after a quiet page is charged to the first journey exactly", async () => {
+    const seen = await chain("Debounced post", 1000, 10_000);
+    expect(seen?.c1).toBe(1);
+    expect(seen?.c2).toBe(0);
+  }, 90_000);
+  it("end to end: a held-open event stream (a GET that never finishes) does not make a journey unknown, and its late events are not writes", async () => {
+    expect(await answerWrites("Open stream", 900)).toEqual({ c1: 0 });
+  }, 90_000);
+  it("an open stream is not in flight, a POST is, and the stream's events add no write", async () => {
+    const d = await open();
+    try {
+      await d.click(await refOf(d, "Open stream"));
+      await settle(900);
+      expect(d.activity().inFlight).toBe(0);
+      expect(d.writes()).toBe(0);
+      await d.click(await refOf(d, "Slow post"));
+      await settle(500);
+      expect(d.activity().inFlight).toBe(1);
+      expect(d.writes()).toBe(1);
+    } finally {
+      await d.close();
+    }
+  }, 60_000);
+  // The click starts work that lands after the tool call returned, and the next journey is begun at once. The first journey must be charged for what its click caused, or left out: never 0.
+  // The security property, whatever the timing: the first journey's click caused a write, so its count is 1 or the journey is left out (fail closed), never 0; and when it is 1 the next journey saw none.
+  const expectNeverZero = (seen: Record<string, number> | undefined, withC2 = true): void => {
+    if (seen === undefined || seen.c1 === undefined) return;
+    expect(seen.c1).toBe(1);
+    if (withC2 && seen.c2 !== undefined) expect(seen.c2).toBe(0);
+  };
+  const chain = async (press: string, pause = 0, quietMaxMs = 3000): Promise<Record<string, number> | undefined> => {
+    const r = rig({}, { baseUrl: base.origin, openDriver: (cfg) => launchDriver(cfg), quietMaxMs, executablePath: EXE!, hostEnv: { PATH: process.env.PATH } }, false);
+    try {
+      await r.call("begin_journey", { id: "c1" });
+      await r.call("open", { path: "/" });
+      const snap = await r.call("snapshot");
+      const ref = new RegExp(`(e\\d+)[^\\n]*${press}`).exec(snap.text)?.[1];
+      expect(ref, snap.text.slice(0, 300)).toBeDefined();
+      // A pause longer than the quiet period, so the page-load requests are long past and only what the click starts can keep the boundary waiting.
+      if (pause > 0) await settle(pause);
+      await r.call("click", { ref });
+      await r.call("begin_journey", { id: "c2" });
+      await r.call("snapshot");
+      const both = { journeys: ["c1", "c2"].map((id) => ({ id, result: "pass", steps: [{ did: "pressed the button", dom_fact: press }], console_errors: 0, undo_checked: true, reloaded: false })) };
+      const out = await r.call("submit_answer", { envelope: both });
+      expect(out.isError, out.text).toBe(false);
+      return (JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { writes_seen?: Record<string, number> }).writes_seen;
+    } finally {
+      await r.server.stop();
+    }
+  };
+  it.each(["Token chain", "Delayed token chain", "Late post", "Debounced post"])("end to end: %s with the next journey begun right after the click is charged to the first journey or left out, never 0", async (press) => {
+    expectNeverZero(await chain(press));
+  }, 90_000);
+  it("end to end: a delayed POST still in flight at submit is waited for and counted", async () => {
+    // On a loaded machine the bound may be hit first: then the journey is left out. Never 0.
+    expectNeverZero(await answerWrites("Slow post", 400), false);
   }, 90_000);
 
   it("a worker that opens a same-origin socket and sends a frame is seen as an open channel, though routeWebSocket never sees its socket", async () => {
@@ -309,7 +385,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
   }, 60_000);
 
   const twoJourneys = async (first: string[], then: string[]): Promise<Record<string, number> | undefined> => {
-    const r = rig({}, { baseUrl: base.origin, openDriver: (cfg) => launchDriver(cfg), executablePath: EXE!, hostEnv: { PATH: process.env.PATH } }, false);
+    const r = rig({}, { baseUrl: base.origin, openDriver: (cfg) => launchDriver(cfg), quietMaxMs: 3000, executablePath: EXE!, hostEnv: { PATH: process.env.PATH } }, false);
     const press = async (name: string, wait: number): Promise<void> => {
       const snap = await r.call("snapshot");
       const ref = new RegExp(`(e\\d+)[^\\n]*${name}`).exec(snap.text)?.[1];

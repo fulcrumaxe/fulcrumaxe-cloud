@@ -22,7 +22,7 @@ export type ParsedEnvelope = { ok: true; journeys: JourneyResult[]; signedInAs?:
 
 const TOP_REQUIRED = ['journeys'];
 /** `signed_in_as` is optional and written only by the trusted verify server (the account it read from the signed-in browser), never by the model. */
-const TOP_KEYS = ['journeys', 'signed_in_as', 'signed_in_as_unavailable', 'writes_seen'];
+const TOP_KEYS = ['journeys', 'signed_in_as', 'signed_in_as_unavailable', 'writes_seen', 'reloads_seen'];
 /** Bug 175: `writes_seen` is optional and written only by the trusted verify server: for each journey it names, the count of state-changing requests its browser sent to the app (a whole number, at most this). */
 export const MAX_WRITES_SEEN = 1_000_000_000;
 /** The only value `signed_in_as_unavailable` may hold (D#749 VERIFY-SIGNIN-EXPIRY): written only by the trusted verify server when the app's identity route gave the saved sign-in no account. */
@@ -118,6 +118,15 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
       if (!seen.has(id) || typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > MAX_WRITES_SEEN) return { ok: false, rejection: 'bad_value' };
     }
     for (const j of journeys) if (Object.hasOwn(w, j.id)) j.writes_seen = w[j.id] as number;
+  }
+  // Bug 177: the reloads the verify server's driver performed, per begun journey. When the map is there a journey it does not name was never begun, so it had no reload: 0.
+  if (Object.hasOwn(value, 'reloads_seen')) {
+    const w = value.reloads_seen;
+    if (!isObject(w)) return { ok: false, rejection: 'bad_value' };
+    for (const [id, n] of Object.entries(w)) {
+      if (!seen.has(id) || typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > MAX_WRITES_SEEN) return { ok: false, rejection: 'bad_value' };
+    }
+    for (const j of journeys) j.reloads_seen = Object.hasOwn(w, j.id) ? (w[j.id] as number) : 0;
   }
   return { ok: true, journeys, ...(signedInAs === undefined ? {} : { signedInAs }), ...(signInUnavailable ? { signInUnavailable: true as const } : {}) };
 }

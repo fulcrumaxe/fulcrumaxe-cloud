@@ -158,8 +158,8 @@ describe.skipIf(EXE === undefined)("the fxverify server started from the MCP ent
     expect(statSync(path.join(jobDir, "answer.json")).mode & 0o777).toBe(0o600);
     // The daemon's reader takes that file as the job's answer, and the cookie of the storage state is what let the page load.
     // The server recorded the account itself, through the browser context's request API, which carried the saved session's cookie (the model never sent a signed_in_as).
-    expect(JSON.parse(readFileSync(path.join(jobDir, "answer.json"), "utf8"))).toEqual({ ...grounded, signed_in_as: "octo-cat", writes_seen: { orders: 1 } });
-    expect(readVerifyAnswer(jobsDir, RUN, process.getuid?.())).toEqual({ ...grounded, signed_in_as: "octo-cat", writes_seen: { orders: 1 } });
+    expect(JSON.parse(readFileSync(path.join(jobDir, "answer.json"), "utf8"))).toEqual({ ...grounded, signed_in_as: "octo-cat", writes_seen: { orders: 1 }, reloads_seen: { orders: 1 } });
+    expect(readVerifyAnswer(jobsDir, RUN, process.getuid?.())).toEqual({ ...grounded, signed_in_as: "octo-cat", writes_seen: { orders: 1 }, reloads_seen: { orders: 1 } });
     expect(total).toBe(4);
   }, 60_000);
 

@@ -218,7 +218,7 @@ describe("grounding", () => {
     r.driver()!.login = "octo-cat";
     const out = await r.call("submit_answer", { envelope: ENVELOPE("count:   3", 3) });
     expect(out.isError).toBe(false);
-    expect(JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8"))).toEqual({ ...ENVELOPE("count:   3", 3), signed_in_as: "octo-cat", writes_seen: { c1: 0 } });
+    expect(JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8"))).toEqual({ ...ENVELOPE("count:   3", 3), signed_in_as: "octo-cat", writes_seen: { c1: 0 }, reloads_seen: { c1: 0 } });
     expect((await r.call("submit_answer", { envelope: ENVELOPE("count: 3") })).text).toContain("already_submitted");
     await r.server.stop();
   });

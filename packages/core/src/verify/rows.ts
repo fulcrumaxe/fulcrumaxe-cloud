@@ -70,6 +70,11 @@ export interface JourneyResult {
    * written into the answer by its server, never by the model. Absent means not observed (an older runner, another browser method, no browser): the text classification decides then, as before.
    */
   writes_seen?: number;
+  /**
+   * Bug 177 (D#587): how many times the runner's browser driver reloaded the page or opened the address it was already on while this journey was checked, written into the answer by the runner's server,
+   * never by the model. Present on every journey once the runner sent the map; absent means not observed (an older runner, another browser method): the model's own `reloaded` then stands, as before.
+   */
+  reloads_seen?: number;
 }
 
 /** The moves a row may make: the same graph the table's trigger holds. A finished row has none. */
@@ -448,7 +453,10 @@ export async function finishVerifyRow(client: PoolClient, accountId: string, row
 export function isEvidencedPass(r: JourneyResult, persistence?: unknown): boolean {
   const observed = typeof r.writes_seen === 'number' && Number.isInteger(r.writes_seen) && r.writes_seen >= 0;
   const needsReload = observed ? r.writes_seen! > 0 : readPersistence(persistence) !== 'view_only';
-  return r.result === 'pass' && r.undo_checked === true && (!needsReload || r.reloaded === true)
+  // Bug 177: a claimed reload counts only when the runner's driver recorded one for this journey. With no record at all (an older runner) the claim stands as before.
+  const reloadSeen = typeof r.reloads_seen === 'number' && Number.isInteger(r.reloads_seen) && r.reloads_seen >= 0;
+  const reloaded = r.reloaded === true && (!reloadSeen || r.reloads_seen! > 0);
+  return r.result === 'pass' && r.undo_checked === true && (!needsReload || reloaded)
     && r.steps.some((s) => s.did.trim() !== '' && (s.dom_fact.trim() !== '' || typeof s.number === 'number'));
 }
 
