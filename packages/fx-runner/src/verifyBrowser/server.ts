@@ -132,7 +132,9 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     const limit = Date.now() + (opts.quietMaxMs ?? 3000);
     for (;;) {
       const act = driver.activity();
-      const quiet = act.inFlight === 0 && (act.lastStartAgoMs === null || act.lastStartAgoMs >= QUIET_MS) && act.socketsOpen === 0 && Date.now() - lastActionAt >= QUIET_MS;
+      // The write age is judged with the start age: the driver stamps a start when the browser reports the request and a write when its route handler runs, a moment later (longer on a loaded machine), so a
+      // start can be QUIET_MS old while its write is not. settleWrites calls such a boundary unknown, so the wait must outlast both.
+      const quiet = act.inFlight === 0 && (act.lastStartAgoMs === null || act.lastStartAgoMs >= QUIET_MS) && (act.lastWriteAgoMs === null || act.lastWriteAgoMs >= QUIET_MS) && act.socketsOpen === 0 && Date.now() - lastActionAt >= QUIET_MS;
       if (quiet || Date.now() >= limit) return;
       await new Promise<void>((resolve) => setTimeout(resolve, 50));
     }

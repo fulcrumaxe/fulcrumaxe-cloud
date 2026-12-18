@@ -218,6 +218,23 @@ describe("the quiet wait at a journey boundary (bug 178)", () => {
     expect(Date.now() - t0).toBeGreaterThanOrEqual(190);
     await r.server.stop();
   });
+  it("waits for a write to be 500 ms old too, when the driver stamped it a moment after the request started", async () => {
+    // The start is already 600 ms old, but the route handler saw the write only 450 ms ago (it runs after the request event, later on a loaded machine): not yet quiet, so the write stays with the journey that made it.
+    const r = await begin(3000);
+    const d = r.driver()!;
+    d.act.lastStartAgoMs = 600;
+    d.act.lastWriteAgoMs = 450;
+    d.writeCount = 1;
+    const t0 = Date.now();
+    // Flipped after the 500 ms since the last action (the snapshot in begin) has passed, so only the write age can be holding the wait.
+    setTimeout(() => (d.act.lastWriteAgoMs = 550), 900);
+    await r.call("begin_journey", { id: "c2" });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(850);
+    await r.call("snapshot");
+    expect((await r.call("submit_answer", { envelope: answer(["c1", "c2"]) })).isError).toBe(false);
+    expect(written(r.jobDir).writes_seen).toEqual({ c1: 1, c2: 0 });
+    await r.server.stop();
+  });
   it("gives up at the bound and leaves the journey out when it is still not quiet", async () => {
     const r = await begin(200);
     r.driver()!.act.inFlight = 1;
