@@ -13,6 +13,7 @@ import { FEATURE_CATALOGUE } from "../../features/src/featureExposure.js";
 import { assertLegalRunTransition, type RunStatus } from "./statusTransitions.js";
 import type { ExtensionProgress } from "./runLimitDecision.js";
 import type { Role } from "./types.js";
+import { describeRunEnd, type RunEndDetail } from "./runEndReason.js";
 import { isRunnerMode } from "./runnerModes.js";
 import { ITEM_PR_BRANCH, RUNNER_RUN_BRANCH, SURVEY_ROLE, type SurveyFailureReason } from "@fulcrumaxe/runner-protocol";
 import { reportError } from "@fx/telemetry";
@@ -868,12 +869,13 @@ function checkRunStatusParams(params: WriteRunStatusParams): void {
 }
 
 /** The `run.status_changed` `run_events` row of one status move, with the failure reason when there is one. */
-async function recordRunStatusChanged(client: PoolClient, params: Pick<WriteRunStatusParams, "accountId" | "runId" | "from" | "to" | "failureReason" | "runnerDone" | "abortReason">): Promise<void> {
+async function recordRunStatusChanged(client: PoolClient, params: Pick<WriteRunStatusParams, "accountId" | "runId" | "from" | "to" | "failureReason" | "runnerDone" | "abortReason">, endDetail?: RunEndDetail): Promise<void> {
   await insertRunEvent(client, params.accountId, params.runId, "run.status_changed", {
     from: params.from,
     to: params.to,
     ...(params.failureReason ? { failureReason: params.failureReason } : {}),
     ...(params.abortReason ? { abortReason: params.abortReason } : {}),
+    ...(endDetail && Object.keys(endDetail).length > 0 ? { endDetail } : {}),
     ...(params.runnerDone
       ? {
           viaRunnerDone: true,
@@ -1000,7 +1002,12 @@ export async function writeRunStatusOn(client: PoolClient, params: WriteRunStatu
     ],
   );
   if (written[0]?.updated === true) {
-    await recordRunStatusChanged(client, params);
+    // A sandbox run that ends `failed` says why: the caller's code, or one read from what the reader saved, with safe detail and a card line.
+    const end = params.from === "running" && params.to === "failed" && !params.runnerDone
+      ? await describeRunEnd(client, { accountId: params.accountId, runId: params.runId, failureReason: params.failureReason, flags: params.metering?.flags })
+      : undefined;
+    await recordRunStatusChanged(client, end ? { ...params, failureReason: end.failureReason } : params, end?.detail);
+    if (end?.stage !== undefined) await insertRunEvent(client, params.accountId, params.runId, "run.stage", { stage: end.stage });
     if (checkpoint) {
       await insertRunEvent(client, params.accountId, params.runId, "checkpoint", {
         ...(checkpoint.reason === "agent_checkpoint"
