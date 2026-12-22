@@ -377,22 +377,34 @@ export function assertWorkdirAllowed(workdir: string | undefined): void {
   }
 }
 
-/** Wraps a target so a run naming a forbidden workdir is refused before it reaches the port (the port refuses it too). */
-function guardWorkdir(target: ExecutionTarget): ExecutionTarget {
-  return {
+/**
+ * Wraps a target so a run naming a forbidden workdir is refused before it reaches the port (the port refuses it too). Everything else is the target's own,
+ * bound to it. The mapped type needs an entry for every member of the interface but the one named in it, so a method added to `ExecutionTarget` fails the type
+ * check here until it is forwarded (a hand-written subset once lost the follower's optional methods). A member the target lacks stays absent from the wrapper, not present and undefined:
+ * callers read absence as "this target cannot do that".
+ */
+export function guardWorkdir(target: ExecutionTarget): ExecutionTarget {
+  // `precheck` is withheld, so `admit` does the refusing: the verify stage, Retry and manual Continue do not handle `RunPrecheckRefusedError` yet.
+  const members: { [K in keyof Omit<Required<ExecutionTarget>, "precheck">]: ExecutionTarget[K] } = {
     runtime: target.runtime,
-    admit: (run, client) => target.admit(run, client),
-    cancel: (run) => target.cancel(run),
-    finalize: (run, report) => target.finalize(run, report),
+    forRole: target.forRole && ((role) => guardWorkdir(target.forRole!(role))),
+    admit: target.admit.bind(target),
     dispatch: async (run: ExecutionRun) => {
       assertWorkdirAllowed(run.workdir);
       return target.dispatch(run);
     },
-    resume: async (run: ExecutionRun, sessionId: string) => {
+    cancel: target.cancel.bind(target),
+    resume: async (run: ExecutionRun, sessionId: string | null) => {
       assertWorkdirAllowed(run.workdir);
       return target.resume(run, sessionId);
     },
+    finalize: target.finalize.bind(target),
+    settleIfLost: target.settleIfLost?.bind(target),
+    followSlice: target.followSlice?.bind(target),
+    settleAttachLost: target.settleAttachLost?.bind(target),
+    revisitSavedMeter: target.revisitSavedMeter?.bind(target),
   };
+  return Object.fromEntries(Object.entries(members).filter(([, member]) => member !== undefined)) as unknown as ExecutionTarget;
 }
 
 /** Fails at build time, not at the first decrypt; the message names the variable, never a value. */
