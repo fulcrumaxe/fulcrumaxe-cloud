@@ -20,9 +20,6 @@ function interfaceMembers(): { name: string; optional: boolean }[] {
 
 const MEMBERS = interfaceMembers();
 const METHODS = MEMBERS.filter((m) => m.name !== "runtime");
-/** Deliberately not forwarded (see `guardWorkdir`): `admit` does the refusing until every caller handles a precheck refusal. */
-const WITHHELD = "precheck";
-const FORWARDED = METHODS.filter((m) => m.name !== WITHHELD);
 
 type Call = { name: string; self: unknown; args: unknown[] };
 
@@ -51,7 +48,7 @@ describe("guardWorkdir", () => {
     expect(MEMBERS.map((m) => m.name)).toEqual(expect.arrayContaining(["runtime", "dispatch", "resume", "followSlice", "settleIfLost", "settleAttachLost", "revisitSavedMeter"]));
   });
 
-  it.each(FORWARDED)("forwards $name to the target, bound to it", async ({ name }) => {
+  it.each(METHODS)("forwards $name to the target, bound to it", async ({ name }) => {
     const { target, calls } = classTarget(METHODS.map((m) => m.name));
     const wrapped = guardWorkdir(target) as unknown as Methods;
     expect(typeof wrapped[name]).toBe("function");
@@ -61,17 +58,11 @@ describe("guardWorkdir", () => {
     expect(calls[0]!.self).toBe(target);
   });
 
-  it("withholds precheck, from the wrapper and from what its forRole hands out", () => {
-    expect(METHODS.map((m) => m.name)).toContain(WITHHELD);
-    const wrapped = guardWorkdir(classTarget(METHODS.map((m) => m.name)).target);
-    for (const t of [wrapped, wrapped.forRole!("executor")]) expect(WITHHELD in t).toBe(false);
-  });
-
   it("keeps the runtime and leaves a member the target lacks absent", () => {
     const required = METHODS.filter((m) => !m.optional).map((m) => m.name);
     const wrapped = guardWorkdir(classTarget(required).target);
     expect(wrapped.runtime).toBe("production");
-    expect(Object.keys(wrapped).sort()).toEqual(["runtime", ...required.filter((n) => n !== WITHHELD)].sort());
+    expect(Object.keys(wrapped).sort()).toEqual(["runtime", ...required].sort());
     for (const { name } of METHODS.filter((m) => m.optional)) expect(name in wrapped, name).toBe(false);
   });
 

@@ -581,6 +581,9 @@ export const VERIFY_DETAIL_SENTENCES = {
   verify_signin_missing: "The runner's saved sign-in for the checking account is missing or expired. Run fx-runner verify-login on the runner, then Verify again.",
   verify_browser_unavailable: "The runner's test browser did not start, so the tester had no browser to use.",
   verify_answer_missing: "The tester finished without handing in an answer through the browser, so there was nothing to judge.",
+  public_repo: "The check did not start because this repository is public, and a runner doesn't run on a public repository.",
+  repo_visibility_unknown: "The check did not start because GitHub did not say whether this repository is public or private. Verify again in a few minutes.",
+  verified_consent_stale: "The check did not start because this repository's verified-copy consent is out of date. Confirm it in the repository settings, then Verify again.",
 };
 export const VERIFY_METHOD_WORDS = {
   chrome_runner: "Chrome on your runner",

@@ -33,11 +33,12 @@ export type VerifyReasonCode = (typeof VERIFY_REASON_CODES)[number];
 /**
  * D#749: what an `unverified` row's reason does not say on its own, as one closed code stored on the row's `verify_unverified` fact (its `reasons`), never on the row: no migration and
  * no model text. For `envelope_rejected`, why the answer was refused (the pipeline's envelope rejection, or `unknown_journey`). For `run_failed`, the runner's named end of a browser job
- * that could not check anything (the runner protocol's `runner_setup` details of the deploy verifier). Any other value is not stored.
+ * that could not check anything (the runner protocol's `runner_setup` details of the deploy verifier), or why the job was refused before it started (the target's refusal codes). Any other value is not stored.
  */
 export const VERIFY_DETAIL_CODES = [
   'too_large', 'not_json', 'bad_shape', 'extra_key', 'duplicate_journey', 'bad_value', 'unknown_journey',
   'browser_not_connected', 'verify_signin_missing', 'verify_browser_unavailable', 'verify_answer_missing',
+  'public_repo', 'repo_visibility_unknown', 'verified_consent_stale',
 ] as const;
 export type VerifyDetailCode = (typeof VERIFY_DETAIL_CODES)[number];
 export const isVerifyDetailCode = (value: unknown): value is VerifyDetailCode => typeof value === 'string' && (VERIFY_DETAIL_CODES as readonly string[]).includes(value);

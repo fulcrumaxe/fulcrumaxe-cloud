@@ -50,20 +50,6 @@ describe("the follower's step through the production registry [pg]", { timeout: 
     });
   };
 
-  it("a run the runner target refuses is still refused by admit: it ends refused_spend with the reason, and nothing is thrown", async () => {
-    const worker = await build({ repoVisibility: { visibility: async () => "public" }, runnerLimits: { runsPerDay: () => null } });
-    const accountId = randomUUID();
-    const repoId = randomUUID();
-    await seedAccount(admin, accountId);
-    await seedRepo(admin, accountId, repoId);
-    await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [repoId]);
-    const input: StartAgentRunInput = { accountId, repoId, role: "code-reviewer", product: "team", roleCard: "fake role card", prompt: "fake prompt", model: "haiku-4.5", capUsd: 5, spend: SPEND };
-    const started = await startAgentRun(writerPool, worker.registry, input);
-    expect(started).toMatchObject({ status: "refused_spend", reason: "public_repo" });
-    expect((await admin.query("SELECT status FROM agent_runs WHERE id = $1", [started.id])).rows[0]).toEqual({ status: "refused_spend" });
-    await worker.close();
-  });
-
   async function handedOver() {
     const vm = createRecordingVm();
     const worker = await build({}, vm);
@@ -100,12 +86,7 @@ describe("the follower's step through the production registry [pg]", { timeout: 
     const d = await handedOver();
     const reviewerInVerified = resolveExecutionTarget("runner_verified", d.worker.registry).forRole!("code-reviewer");
     for (const target of [resolveExecutionTarget("sandbox", d.worker.registry), reviewerInVerified]) {
-      for (const name of ["settleIfLost", "followSlice", "settleAttachLost", "revisitSavedMeter"] as const) expect(typeof target[name], name).toBe("function");
-    }
-    // No entry offers `precheck`, nor does what the verified target hands out for a role.
-    const verified = resolveExecutionTarget("runner_verified", d.worker.registry);
-    for (const target of [resolveExecutionTarget("sandbox", d.worker.registry), resolveExecutionTarget("runner_local", d.worker.registry), reviewerInVerified, verified.forRole!("executor")]) {
-      expect("precheck" in target).toBe(false);
+      for (const name of ["precheck", "settleIfLost", "followSlice", "settleAttachLost", "revisitSavedMeter"] as const) expect(typeof target[name], name).toBe("function");
     }
     // The runner's target reads nothing in slices, and the wrapper must not pretend it does.
     expect("followSlice" in resolveExecutionTarget("runner_local", d.worker.registry)).toBe(false);

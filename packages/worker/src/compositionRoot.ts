@@ -379,16 +379,16 @@ export function assertWorkdirAllowed(workdir: string | undefined): void {
 
 /**
  * Wraps a target so a run naming a forbidden workdir is refused before it reaches the port (the port refuses it too). Everything else is the target's own,
- * bound to it. The mapped type needs an entry for every member of the interface but the one named in it, so a method added to `ExecutionTarget` fails the type
- * check here until it is forwarded (a hand-written subset once lost the follower's optional methods). A member the target lacks stays absent from the wrapper, not present and undefined:
+ * bound to it. The mapped type needs an entry for EVERY member of the interface, so a method added to `ExecutionTarget` fails the type check here until it is
+ * forwarded (a hand-written subset once lost the follower's optional methods). A member the target lacks stays absent from the wrapper, not present and undefined:
  * callers read absence as "this target cannot do that".
  */
 export function guardWorkdir(target: ExecutionTarget): ExecutionTarget {
-  // `precheck` is withheld, so `admit` does the refusing: the verify stage, Retry and manual Continue do not handle `RunPrecheckRefusedError` yet.
-  const members: { [K in keyof Omit<Required<ExecutionTarget>, "precheck">]: ExecutionTarget[K] } = {
+  const members: { [K in keyof Required<ExecutionTarget>]: ExecutionTarget[K] } = {
     runtime: target.runtime,
     forRole: target.forRole && ((role) => guardWorkdir(target.forRole!(role))),
     admit: target.admit.bind(target),
+    precheck: target.precheck?.bind(target),
     dispatch: async (run: ExecutionRun) => {
       assertWorkdirAllowed(run.workdir);
       return target.dispatch(run);

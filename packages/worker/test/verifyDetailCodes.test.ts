@@ -20,7 +20,10 @@ describe("VERIFY_DETAIL_CODES", () => {
   });
 
   it("holds the runner's browser-job ends, each of which is a real runner_setup detail", () => {
-    const runnerEnds = VERIFY_DETAIL_CODES.slice(VERIFY_DETAIL_CODES.indexOf("unknown_journey") + 1);
+    const refusedStarts = VERIFY_DETAIL_CODES.indexOf("public_repo");
+    const runnerEnds = VERIFY_DETAIL_CODES.slice(VERIFY_DETAIL_CODES.indexOf("unknown_journey") + 1, refusedStarts);
+    // The rest are the reasons a job is refused before it starts.
+    expect(VERIFY_DETAIL_CODES.slice(refusedStarts)).toEqual(["public_repo", "repo_visibility_unknown", "verified_consent_stale"]);
     expect(runnerEnds).toEqual(["browser_not_connected", "verify_signin_missing", "verify_browser_unavailable", "verify_answer_missing"]);
     for (const code of runnerEnds) expect(RUNNER_SETUP_DETAILS, code).toContain(code);
     expect(RUNNER_SETUP_DETAILS.filter((d) => d.startsWith("verify_"))).toEqual(runnerEnds.filter((d) => d.startsWith("verify_")));
