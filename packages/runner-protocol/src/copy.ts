@@ -106,7 +106,10 @@ export const COPY = {
   sandboxStubCommitted: "The agent committed empty placeholder files the sandbox makes, so the runner did not publish it. Build again.",
   workspaceGitRefused: "The runner could not safely read the agent's git folder, so nothing was published. Update fx-runner, then Build again.",
   /** The description of the draft pull request our cloud opens when a runner run finishes. Fixed text: the agent's own output never goes into it. */
+  // One description per place the run was started in (`agent_runs.execution_mode`): the customer's machine, our sandbox, or not recorded, which claims nothing.
   pullRequestBody: "Opened by fulcrumaxe for run {run} on work item {item}. The agent ran on your own machine; this description is fixed text and holds nothing the agent wrote.",
+  pullRequestBodySandbox: "Opened by fulcrumaxe for run {run} on work item {item}. The agent ran in our cloud sandbox; this description is fixed text and holds nothing the agent wrote.",
+  pullRequestBodyUnplaced: "Opened by fulcrumaxe for run {run} on work item {item}. This description is fixed text and holds nothing the agent wrote.",
   /** The pull request title when the work item has none. */
   pullRequestTitleFallback: "Changes from your runner",
   /** D#6 R2b-3f: why an executor run ended `scope_unknown` when the Spec's file scope could not be read (no scope on record, or one the matcher cannot parse). */

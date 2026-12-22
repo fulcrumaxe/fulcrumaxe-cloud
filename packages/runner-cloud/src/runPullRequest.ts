@@ -1,4 +1,5 @@
 import { COPY, layoutOf, parsePlanFiles, type EngineLayout } from "@fulcrumaxe/runner-protocol";
+import { isRunnerMode } from "@fx/runner";
 import { safeChildTitle } from "@fx/core/src/work-items/childTitle.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
 import type { TenantQueryable } from "./acceptanceScope.js";
@@ -122,6 +123,8 @@ export interface RunPullRequestText {
   issueNumber?: number | null;
   /** D#483 S5-b2c-2: a planned PR child's parent issue number, from our own rows. The body then says `Refs #<n>` and never closes it: a child's merge must not close the parent's issue. */
   parentIssueNumber?: number | null;
+  /** Where the run was started (`agent_runs.execution_mode`, fixed at insert), never the repo's setting now. Null or absent: the body says nothing about where the agent ran. */
+  executionMode?: string | null;
 }
 
 /** A pull request's title and body as the caller wrote them (the install pull request's; never an agent's words). */
@@ -298,8 +301,8 @@ export interface RunPullRequestPort {
  * Null when the run has no work item. `client` must be under the run's tenant.
  */
 export async function loadRunPullRequestText(client: TenantQueryable, run: { accountId: string; runId: string }): Promise<RunPullRequestText | null> {
-  const { rows } = await client.query<{ work_item_id: string; title: string | null; gh_number: string | null; parent_number: string | null; is_child: boolean }>(
-    `SELECT ar.work_item_id, w.title, w.gh_number, p.gh_number AS parent_number, (w.planned_pr_key IS NOT NULL) AS is_child
+  const { rows } = await client.query<{ work_item_id: string; title: string | null; gh_number: string | null; parent_number: string | null; is_child: boolean; execution_mode: string | null }>(
+    `SELECT ar.work_item_id, ar.execution_mode, w.title, w.gh_number, p.gh_number AS parent_number, (w.planned_pr_key IS NOT NULL) AS is_child
        FROM agent_runs ar
        JOIN work_items w ON w.account_id = ar.account_id AND w.id = ar.work_item_id
        LEFT JOIN work_items p ON p.account_id = w.account_id AND p.id = w.parent_id
@@ -308,7 +311,7 @@ export async function loadRunPullRequestText(client: TenantQueryable, run: { acc
   );
   const row = rows[0];
   if (rows.length !== 1 || !row) return null;
-  const base = { runId: run.runId, workItemId: row.work_item_id, workItemTitle: row.title };
+  const base = { runId: run.runId, workItemId: row.work_item_id, workItemTitle: row.title, executionMode: row.execution_mode };
   // A planned PR child references its parent's issue and never closes it (it has no number of its own).
   // D#483 S5-b2c-4: its title is the one a person reads (`cleanWorkItemTitle`), on the private plane as on the public one.
   return row.is_child ? { ...base, workItemTitle: safeChildTitle(cleanWorkItemTitle(row.title)), issueNumber: null, parentIssueNumber: issueOf(row.parent_number) } : { ...base, issueNumber: issueOf(row.gh_number) };
@@ -338,17 +341,23 @@ export function pullRequestTitle(workItemTitle: string | null): string {
   return out.trimEnd() || COPY.pullRequestTitleFallback;
 }
 
+/** The fixed words for where the run was started. A mode that is missing or not one we know claims no place. */
+function bodyTemplate(mode: string | null | undefined): string {
+  if (isRunnerMode(mode)) return COPY.pullRequestBody;
+  return mode === "sandbox" ? COPY.pullRequestBodySandbox : COPY.pullRequestBodyUnplaced;
+}
+
 /**
  * The pull request's description: the fixed template with the two ids, then (when the item has an issue) one `Closes #<n>` line so the
  * pull_request webhook moves the item at once. Nothing the agent wrote can reach it, because nothing else is an input. The number comes
  * from our own work item row and must be a positive integer of at most 9 digits.
  */
-export function pullRequestBody(input: { runId: string; workItemId: string; issueNumber?: number | null; parentIssueNumber?: number | null }, options: { readyFallback?: boolean } = {}): string {
+export function pullRequestBody(input: { runId: string; workItemId: string; issueNumber?: number | null; parentIssueNumber?: number | null; executionMode?: string | null }, options: { readyFallback?: boolean } = {}): string {
   if (!UUID.test(input.runId) || !UUID.test(input.workItemId)) throw new TypeError("pullRequestBody: ids must be UUIDs");
   const issue = input.issueNumber ?? null;
   const parent = input.parentIssueNumber ?? null;
   for (const n of [issue, parent]) if (n !== null && !(Number.isSafeInteger(n) && n >= 1 && n <= 999_999_999)) throw new TypeError("pullRequestBody: the issue number must be a positive integer of at most 9 digits");
-  const template = COPY.pullRequestBody.replace("{run}", input.runId).replace("{item}", input.workItemId);
+  const template = bodyTemplate(input.executionMode).replace("{run}", input.runId).replace("{item}", input.workItemId);
   const body = issue !== null ? `${template}\n\nCloses #${issue}` : parent !== null ? `${template}\n\nRefs #${parent}` : template;
   return options.readyFallback === true ? `${body}
 
@@ -604,7 +613,7 @@ export function createRunPullRequestPort(deps: {
 
     async openDraft({ repo, branch, base, run, text }) {
       if (run === undefined && text === undefined) return malformed();
-      const ids = run === undefined ? null : { runId: run.runId, workItemId: run.workItemId, issueNumber: run.issueNumber ?? null, parentIssueNumber: run.parentIssueNumber ?? null };
+      const ids = run === undefined ? null : { runId: run.runId, workItemId: run.workItemId, issueNumber: run.issueNumber ?? null, parentIssueNumber: run.parentIssueNumber ?? null, executionMode: run.executionMode ?? null };
       const title = text !== undefined ? pullRequestTitle(text.title) : pullRequestTitle(run!.workItemTitle);
       const bodyFor = (readyFallback: boolean): string => (text !== undefined ? (readyFallback ? `${text.body}\n\n${READY_FALLBACK_LINE}` : text.body) : pullRequestBody(ids!, { readyFallback }));
       const body = bodyFor(false);

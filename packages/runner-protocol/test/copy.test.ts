@@ -87,6 +87,9 @@ describe("the runner copy (D#6 R2b)", () => {
       workspaceGitRefused: "The runner could not safely read the agent's git folder, so nothing was published. Update fx-runner, then Build again.",
       pullRequestBody:
         "Opened by fulcrumaxe for run {run} on work item {item}. The agent ran on your own machine; this description is fixed text and holds nothing the agent wrote.",
+      pullRequestBodySandbox:
+        "Opened by fulcrumaxe for run {run} on work item {item}. The agent ran in our cloud sandbox; this description is fixed text and holds nothing the agent wrote.",
+      pullRequestBodyUnplaced: "Opened by fulcrumaxe for run {run} on work item {item}. This description is fixed text and holds nothing the agent wrote.",
       pullRequestTitleFallback: "Changes from your runner",
       scopeUnknown:
         "This work's file scope could not be read, so the changes were not checked and no pull request was opened. The branch is kept so you can open the PR yourself.",
