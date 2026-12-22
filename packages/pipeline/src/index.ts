@@ -50,6 +50,7 @@ export * from "./advance/amend.js";
 export * from "./prompt/assemblePrompt.js";
 export * from "./prompt/memorySlotSetting.js";
 export * from "./prompt/repoMap.js";
+export { fixPrivatePathsLine } from "./prompt/privatePaths.js";
 export * from "./prompt/pinContent.js";
 export * from "./prompt/memoryRecall.js";
 export * from "./prompt/contextRulesSave.js";

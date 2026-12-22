@@ -175,6 +175,22 @@ describe("check fix round [pg]", () => {
     expect(row.rows[0]).toEqual({ parent_run_id: failed, status: "pending" });
   });
 
+  it("a paired repository's check fix round is told its private-only paths; an unpaired repository's prompt is byte for byte what it was", async () => {
+    const unpaired = await ended({ reason: "check_failed" });
+    expect((await startCheckFixRound(deps(), who(), unpaired)).ok).toBe(true);
+    const before = resumed.at(-1)!.prompt;
+    expect(before).not.toContain("private-only");
+    await admin.query("UPDATE agent_runs SET status = 'cancelled' WHERE account_id = $1", [A.accountId]);
+    await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['tools/private/', 'notes/internal/'])", [A.repoId, A.accountId]);
+    const failed = await ended({ reason: "check_failed" });
+    expect((await startCheckFixRound(deps(), who(), failed)).ok).toBe(true);
+    const after = resumed.at(-1)!.prompt;
+    expect(after).toContain("never published: `tools/private/`, `notes/internal/`. Do not create, change or delete a file under them");
+    expect(after).not.toContain("put that file back");
+    // The line is the platform's own instruction: it stays outside the fence.
+    expect(after.indexOf("private-only")).toBeLessThan(after.indexOf("<<UNTRUSTED EXTERNAL CONTENT>>"));
+  });
+
   /** The decision snapshot rows of a run. */
   const snapshotRows = async (runId: string) => (await admin.query("SELECT account_id, payload FROM run_events WHERE run_id = $1 AND kind = 'decision.snapshot'", [runId])).rows;
 

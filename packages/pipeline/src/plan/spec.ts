@@ -19,6 +19,7 @@ import { WaitBudget, type WaitClock } from "./waitBudget.js";
 import { DEFAULT_PANEL_TIMEOUT_MS, PanelYieldError, readPanelGeneration, runPanel, type MissingReason, type PanelDeps, type PanelRefusal, type PanelSeatResult } from "./panel.js";
 import { SpecWriterPausedError } from "../advance/stageStarts.js";
 import type { StartWait } from "../advance/reservationPauses.js";
+import { specPrivatePathsLines } from "../prompt/privatePaths.js";
 
 /**
  * D#2 H15c: the Spec, the stage marker and the trigger into H14.
@@ -398,6 +399,8 @@ interface ItemRow {
   kind: string | null;
   title: string | null;
   body: string | null;
+  /** A paired repository's private-only paths (`repo_pairing.overlay_globs`), or null. */
+  private_paths: string[] | null;
 }
 
 async function readItem(deps: Pick<PanelDeps, "pool" | "accountId">, workItemId: string): Promise<ItemRow | null> {
@@ -405,6 +408,7 @@ async function readItem(deps: Pick<PanelDeps, "pool" | "accountId">, workItemId:
   return withTenant(deps.pool, deps.accountId, async (client) => {
     const { rows } = await client.query<ItemRow>(
       `SELECT w.stage, w.discussion_id, w.provenance, d.kind, d.title,
+              (SELECT p.overlay_globs FROM repo_pairing p WHERE p.repo_id = w.repo_id AND p.account_id = w.account_id) AS private_paths,
               (SELECT r.body FROM discussion_revisions r WHERE r.discussion_id = d.id ORDER BY r.rev DESC LIMIT 1) AS body
          FROM work_items w LEFT JOIN discussions d ON d.id = w.discussion_id
         WHERE w.id = $1`,
@@ -494,7 +498,7 @@ export const PLANNED_PRS_RULES = [
 ].join("\n");
 
 /** The PM prompt. The instructions are ours; the title, body and every comment are untrusted and each goes through `sanitize`. */
-export function buildSpecPrompt(input: { title: string; body: string; comments: ReadonlyArray<{ role: string; body: string }>; missingRoles: readonly PanelRole[]; retryFileList?: boolean }): string {
+export function buildSpecPrompt(input: { title: string; body: string; comments: ReadonlyArray<{ role: string; body: string }>; missingRoles: readonly PanelRole[]; retryFileList?: boolean; privatePaths?: readonly string[] }): string {
   const lines = [
     "You are the project-manager on a software team. The consensus panel below has finished (or timed out).",
     "Your answer is read from the AGENT_OUTPUT block at the very end of this prompt: a JSON object with a `summary` (the consensus, one **<role>**: entry per panel comment), a `spec` (the Spec, acceptance criteria as a numbered pass/fail list) and an `acceptance_files` list. Optionally it has `planned_prs`, described below.",
@@ -507,6 +511,7 @@ export function buildSpecPrompt(input: { title: string; body: string; comments: 
     "",
     CRITERION_TAG_RULES,
     "",
+    ...(input.privatePaths && input.privatePaths.length > 0 ? [...specPrivatePathsLines(input.privatePaths), ""] : []),
     ...(input.retryFileList === true ? ["Your previous answer was refused because `acceptance_files` was missing or unreadable, so no Spec was published. Answer again with a Spec and a valid `acceptance_files` list, following the rules above.", ""] : []),
     PLANNED_PRS_RULES,
     "",
@@ -685,7 +690,7 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
           {
             workItemId: wi,
             discussionId: panel.discussionId,
-            prompt: buildSpecPrompt({ title: item.title ?? "", body: item.body ?? "", comments: signedForPrompt, missingRoles: panel.missingRoles, ...(retry ? { retryFileList: true } : {}) }),
+            prompt: buildSpecPrompt({ title: item.title ?? "", body: item.body ?? "", comments: signedForPrompt, missingRoles: panel.missingRoles, ...(retry ? { retryFileList: true } : {}), ...(item.private_paths ? { privatePaths: item.private_paths } : {}) }),
             idempotencyKey: `spec:${panel.discussionId}${generation.n === 0 ? "" : `:g${generation.n}`}:pm${deps.pmAttempt ? `:${deps.pmAttempt}` : ""}${retry ? ":fl" : ""}`,
           },
           controller.signal,

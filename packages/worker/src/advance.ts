@@ -776,8 +776,8 @@ export interface AdvanceFacade {
   advanceRespec(who: AdvanceStepWho, runId: string, actionId: string, expectedVersion: number): Promise<{ status: string; reason: string | null; version: number | null }>;
   /** D#483 P3: the item's review context, or a fixed refusal. Plain data; the Spec text is not in it. */
   advanceLoadReview(who: AdvanceStepWho): Promise<AdvanceReviewLoad>;
-  /** D#483 P3: the Spec's text for the version the person approved, or null (erased, or a newer version exists). Read inside the step that builds a prompt, never kept in the workflow. */
-  advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; sha256?: string } | null>;
+  /** D#483 P3: the Spec's text for the version the person approved, or null (erased, or a newer version exists). Read inside the step that builds a prompt, never kept in the workflow. `privatePaths`: a paired repository's private-only paths, for the same prompt. */
+  advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; sha256?: string; privatePaths?: string[] } | null>;
   /** D#483 P3: every verdict of one head recorded (passes first, non-passes last) and the decision that follows. */
   advanceRecordRound(who: AdvanceStepWho, input: Omit<AdvanceRoundInput, "accountId" | "workItemId">): Promise<AdvanceRoundResult | { decision: "refused"; reason: string }>;
   /** D#598 P7c: a new head that is only a merge of the base branch is recorded as re-checked (no reviewer runs), or answers `full_review` / `ci_pending`; nothing is written in those two. */
@@ -1728,17 +1728,18 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)), ...(scanFixPending ? { scanFixPending } : {}) } };
   }
 
-  async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; sha256?: string } | null> {
+  async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; sha256?: string; privatePaths?: string[] } | null> {
     if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId) || !Number.isSafeInteger(expectedVersion) || expectedVersion <= 0) return null;
     return withTenant(runnerPool, who.accountId, async (client) => {
-      const r = await client.query<{ version: number; body: string; body_sha256: string }>(
-        `SELECT s.version, s.body, s.body_sha256 FROM work_items w JOIN spec_versions s ON s.account_id = w.account_id AND s.erased_at IS NULL AND ${SPEC_OF_ITEM_SQL}
+      const r = await client.query<{ version: number; body: string; body_sha256: string; private_paths: string[] | null }>(
+        `SELECT s.version, s.body, s.body_sha256, (SELECT p.overlay_globs FROM repo_pairing p WHERE p.repo_id = w.repo_id AND p.account_id = w.account_id) AS private_paths
+           FROM work_items w JOIN spec_versions s ON s.account_id = w.account_id AND s.erased_at IS NULL AND ${SPEC_OF_ITEM_SQL}
           WHERE w.id = $2 AND w.account_id = $1 ORDER BY s.version DESC LIMIT 1`,
         [who.accountId, who.workItemId],
       );
       const row = r.rows[0];
       // The Spec the person approved is the one used: a newer version appearing in between stops the driver.
-      return row && Number(row.version) === expectedVersion ? { version: Number(row.version), body: row.body, sha256: row.body_sha256 } : null;
+      return row && Number(row.version) === expectedVersion ? { version: Number(row.version), body: row.body, sha256: row.body_sha256, ...(row.private_paths?.length ? { privatePaths: row.private_paths } : {}) } : null;
     });
   }
 

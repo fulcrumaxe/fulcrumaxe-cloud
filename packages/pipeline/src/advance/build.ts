@@ -33,6 +33,7 @@ import { childPromptTitle } from "./childBuild.js";
 import { BUILD_BRANCH_KIND, childEnvelopeBlocker, resolveBuildIdentity, startBuildBranch } from "@fx/core/src/work-items/buildIdentity.js";
 import { recordChildBranch } from "@fx/runner";
 import { EXECUTOR_FOLLOW_UPS_LINE } from "../review/followUps.js";
+import { privatePathsLine } from "../prompt/privatePaths.js";
 
 /**
  * D#483 P2: the build step of the stage driver. For a work item AT `spec_ready` it starts the executor on the published
@@ -139,10 +140,6 @@ export interface ExecutorPromptInput {
  * The lines that scope a child's run to its own planned PR. The scope line carries ONLY the key (the database's CHECK keeps it `^[a-z0-9-]{1,32}$`). The title comes from the
  * Spec's frontmatter, which an agent wrote, so it is untrusted: it appears only inside the untrusted-content fence, labelled as data, never in the platform's own instructions.
  */
-/** The one line that tells the builder of a paired repository which paths are private-only. Globs come from the pairing (validated path characters); they are listed as data. */
-const privatePathsLine = (paths: readonly string[]): string =>
-  `This repository is paired with a public one. These paths are private-only and are never published: ${paths.slice(0, 50).map((p) => `\`${p}\``).join(", ")}. Do not create, change or delete a file under them; if the Spec seems to need that, leave it out and say so in your summary.`;
-
 /** Fixed text: the public push scans for private plan figures and refuses a change that carries one. */
 export const PRIVATE_PLAN_DATA_LINE =
   "Files under `config/private/`, the plan data among them, hold private prices, limits and caps. Never copy a number or string from them into product code or tests: read such a value through the normal config loader at runtime, or use a neutral placeholder that does not match it in a test. A change that carries a private figure cannot be published.";

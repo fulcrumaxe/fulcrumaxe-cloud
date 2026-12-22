@@ -287,6 +287,7 @@ export async function startReviewerBody(
       branch: pr.branch,
       version: spec.version,
       spec: spec.body,
+      ...(spec.privatePaths ? { privatePaths: spec.privatePaths } : {}),
       runtime: promptRuntimeOf(ctx.executionMode, role),
       round: (ctx.fixRoundsStarted ?? 0) + 1,
       ...(delta !== undefined ? { delta } : role === "debater" ? { prior: priorSummaries } : {}),
@@ -457,7 +458,7 @@ export async function startFixBody(
     // D#600 CX-4a: the findings the caps cut are spilled and marked: a sandbox round reads /fx/context, a runner round the files its runner writes (CX-4b, from the signed job).
     const spillOptions = { spill: true };
     const replace = ctx.replaceRound === true;
-    const base = { owner: ctx.owner, name: ctx.name, issue: ctx.issue, pr: pr.number, headSha: pr.headSha, branch: pr.branch, version: spec.version, spec: spec.body, findings, runtime, ...(ctx.child ? { child: true } : {}), ...(crossSide ? { crossSide } : {}), ...(person && !replace ? { person } : {}), ...(replace ? { replace } : {}), ...(scan ? { publishRefused: true } : {}) };
+    const base = { owner: ctx.owner, name: ctx.name, issue: ctx.issue, pr: pr.number, headSha: pr.headSha, branch: pr.branch, version: spec.version, spec: spec.body, ...(spec.privatePaths ? { privatePaths: spec.privatePaths } : {}), findings, runtime, ...(ctx.child ? { child: true } : {}), ...(crossSide ? { crossSide } : {}), ...(person && !replace ? { person } : {}), ...(replace ? { replace } : {}), ...(scan ? { publishRefused: true } : {}) };
     // D#600 CX-7 (R-600-1): every fix round starts a fresh session, which holds no Spec, so the prompt always carries the body (the new run is pinned to the version of the run before it).
     assembled = assembleFixPrompt(base, spillOptions);
   } catch (err) {
