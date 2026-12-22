@@ -104,7 +104,7 @@ describe("the spend_past_envelope ask under approval rules [pg]", { timeout: 60_
     expect(await receipts(a, s.itemId)).toHaveLength(2);
     // with the rule removed (an empty new version), the next version asks as usual
     await writeRules(a, null, []);
-    await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, amount_usd, version, created_by) VALUES ($1, $2, 'item', 1.7, 3, $3)`, [s.envelopeId, a.accountId, a.userId]);
+    await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, amount_usd, version, created_by) VALUES ($1, $2, 'item', 1.62, 3, $3)`, [s.envelopeId, a.accountId, a.userId]);
     expect(await call(a, s.itemId)).toBe("raised");
   });
 

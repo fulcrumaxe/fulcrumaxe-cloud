@@ -6,7 +6,7 @@ import { raiseAskMarked } from "@fx/core/src/decisions/raiseAskMarked.js";
 import { getCurrentDialSetting } from "@fx/db/src/decisions.js";
 import { DIAL_VERSION_CATALOGUE_DEFAULT, writeReceipt } from "@fx/db/src/receiptWriter.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { currentEnvelope, envelopeSpentUsd, itemEnvelopeId, recordEnvelopePauseAsk, recordEnvelopePauseReceipt } from "@fx/spend";
+import { childEnvelopeRoom, currentEnvelope, envelopeSpentUsd, itemEnvelopeId, recordEnvelopePauseAsk, recordEnvelopePauseReceipt } from "@fx/spend";
 
 /**
  * D#483 S5-d: the `spend_past_envelope` ask. When a run's start is denied because it would pass its item's spend envelope, the person is asked once per item
@@ -17,17 +17,24 @@ import { currentEnvelope, envelopeSpentUsd, itemEnvelopeId, recordEnvelopePauseA
  * roll back together, and a lock on (item, envelope, version) makes two denials at once raise one ask. The ask is anchored on the item's latest finished
  * run (DP11b can only answer an ask that has one); an item with none yet (a limit below its first run is refused when the envelope is written) is not asked.
  * Nothing in it is customer text: the rationale and the two labels are fixed words and figures.
+ *
+ * The refusal and this question are two transactions. A hold released in between (another run of the item settling) leaves a step that fits: then nothing is
+ * asked and no "already asked" row is written, and the start's own retry path (the workflow's wait, the parked-stage sweep, the planned-PR pass) starts it. So a
+ * question is only ever written when what is used plus what is needed is above the limit, and the figure it offers is above the limit too.
  */
 
-/** `denied_by_rule`: a customer rule said not to ask. The item stays paused (not cancelled) and the decision is recorded once per envelope version. */
-export type EnvelopeAskOutcome = "raised" | "already_asked" | "no_envelope" | "no_run" | "denied_by_rule";
+/** `fits`: the step fits the limit by the time the question would be written, so there is nothing to ask. `denied_by_rule`: a customer rule said not to ask. The item stays paused (not cancelled) and the decision is recorded once per envelope version. */
+export type EnvelopeAskOutcome = "raised" | "already_asked" | "fits" | "no_envelope" | "no_run" | "denied_by_rule";
 
 const FINISHED = ["succeeded", "failed", "timed_out", "killed_spend"];
 const cents = (usd: number): string => `$${(Math.ceil(usd * 100 - 1e-9) / 100).toFixed(2)}`;
 
 export function createEnvelopeAsk(receiptPool: Pool) {
-  /** `runUsd` is what the denied run would have reserved: the labelled new limit is what covers it on top of what the envelope has already spent or holds. */
-  return async function raiseEnvelopeAskOnce(input: { accountId: string; workItemId: string; runUsd: number }): Promise<EnvelopeAskOutcome> {
+  /**
+   * `runUsd` is what the denied run would have reserved: the labelled new limit is what covers it on top of what the envelope has already spent or holds.
+   * `childId` is the planned part that had no room in its parent's envelope: its room also leaves a first run for every other part launched and not yet started.
+   */
+  return async function raiseEnvelopeAskOnce(input: { accountId: string; workItemId: string; runUsd: number; childId?: string }): Promise<EnvelopeAskOutcome> {
     const { accountId, workItemId } = input;
     return withTenant(receiptPool, accountId, async (client) => {
       const envelopeId = await itemEnvelopeId(client, accountId, workItemId);
@@ -45,6 +52,14 @@ export function createEnvelopeAsk(receiptPool: Pool) {
       if (!run) return "no_run";
       const spent = await envelopeSpentUsd(client, accountId, envelopeId);
       const nextRun = Math.max(0, input.runUsd);
+      const waiting = input.childId === undefined ? 0 : (await childEnvelopeRoom(client, { accountId, envelopeId, childId: input.childId, firstRunUsd: nextRun, lock: false })).pendingItems;
+      // Whole ten-thousandths, the unit the money columns hold and admission compares in: one read of `spent` decides both whether to ask and the figures asked with.
+      const need = (Math.round(nextRun * 10_000) * (1 + waiting)) / 10_000;
+      const proposed = (Math.round(spent * 10_000) + Math.round(need * 10_000)) / 10_000;
+      if (Math.round(proposed * 10_000) <= Math.round(envelope.amountUsd * 10_000)) {
+        console.info(JSON.stringify({ event: "envelope_ask.step_fits", work_item_id: workItemId }));
+        return "fits";
+      }
 
       // AAP-a4: the customer's rules may only make this stricter. The repo is read here, from the item's own row, never from the caller.
       const item = (
@@ -61,7 +76,7 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         spent_usd: usdCeilCents(spent),
         limit_usd: usdCeilCents(envelope.amountUsd),
         next_run_usd: usdCeilCents(nextRun),
-        proposed_limit_usd: usdCeilCents(spent + nextRun),
+        proposed_limit_usd: usdCeilCents(proposed),
         repo: item?.owner && item?.name ? `${item.owner}/${item.name}` : "",
         category: item?.kind ?? "",
       };
@@ -94,11 +109,11 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         workItemId,
         runId: run.id,
         options: [
-          { id: "raise_limit", label: raiseLimitLabel(spent + Math.max(0, input.runUsd)) },
+          { id: "raise_limit", label: raiseLimitLabel(proposed) },
           { id: "stop_item", label: "Stop this item" },
         ],
         proposed: "raise_limit",
-        rationale: `This item has used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step needs about ${cents(Math.max(0, input.runUsd))} more. Nothing more starts until you raise the limit or stop the item.`,
+        rationale: `This item has used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waiting > 0 ? ", with the parts already waiting to start," : ""} needs about ${cents(need)} more. Nothing more starts until you raise the limit or stop the item.`,
         quotedInputs: [],
         ruleSetVersion: rules.version,
       });

@@ -168,6 +168,37 @@ describe("a waiting planned sibling after a re-approved amend [pg]", { timeout: 
       expect(await asks()).toBe(1);
     });
 
+    /** The limit covers one step, but another part launched and not yet started has first claim on it: only that holds this part back, and the card must say so. */
+    describe("held only by another part that is waiting to start", () => {
+      const crowd = async (f: PlannedFixture) => {
+        await admin.query(`INSERT INTO work_items (account_id, repo_id, kind, provenance, stage, envelope_id) SELECT account_id, repo_id, 'feature', 'internal', 'triaged', envelope_id FROM work_items WHERE id = $1`, [f.kids.api]);
+        await admin.query(`INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) SELECT id, account_id, repo_id, scope, 1.7, version + 1, created_by FROM approval_envelopes WHERE id = $1 ORDER BY version DESC LIMIT 1`, [f.envelope]);
+      };
+      const offered = async (f: PlannedFixture) =>
+        (await admin.query(`SELECT options->0->>'label' AS label FROM decision_asks WHERE account_id = $1 AND work_item_id = $2 AND decision_type = 'spend_past_envelope'`, [f.t.accountId, f.parent])).rows.map((r) => r.label);
+
+      // Taken out of the lists afterwards: the passes read every account, and a child left held would log into the next test.
+      const done = (f: PlannedFixture) => admin.query(`UPDATE work_items SET stage = 'merged' WHERE id = $1`, [f.kids.ui]);
+
+      it("the released pass raises the card, for enough to cover both parts", async () => {
+        const f = await shape(null);
+        await merge(f);
+        await crowd(f);
+        expect(await logged().releaseChild(f.t.accountId, f.kids.ui)).toBe("held");
+        expect(await offered(f)).toEqual(["Raise the limit to $2.00"]);
+        await done(f);
+      });
+
+      it("the dial's pass raises the same card", async () => {
+        const f = await shape(50);
+        await merge(f);
+        await crowd(f);
+        await logged().sweepAutoStart();
+        expect(await offered(f)).toEqual(["Raise the limit to $2.00"]);
+        await done(f);
+      });
+    });
+
     /** D#587 bug 166 (staging 12-17): the account HAS a weekly auto-start limit, so the dial's pass (not the released pass) owns the child, and it returned silently. */
     describe("in an account with a weekly auto-start limit (the dial's pass)", () => {
       const raise = (f: PlannedFixture) => admin.query(`INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) SELECT id, account_id, repo_id, scope, 20, version + 1, created_by FROM approval_envelopes WHERE id = $1 ORDER BY version DESC LIMIT 1`, [f.envelope]);

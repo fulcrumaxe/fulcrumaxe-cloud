@@ -1283,3 +1283,18 @@ describe("the sign-in rows", () => {
     }
   });
 });
+
+describe("an ask names its item", () => {
+  const ASK = fixture("listDecisionAsks", "200-ok.json").data[0];
+  it("carries the repository, the issue number and the title, so two cards of one kind differ", () => {
+    const row = readAsk(ASK);
+    expect(row).toMatchObject({ itemRef: "acme/widgets #214", itemTitle: "Keep the export button working on small screens", itemName: "acme/widgets #214: Keep the export button working on small screens", notice: "" });
+  });
+  it("keeps a title with markup as the same text, and says nothing for a part the item does not have", () => {
+    const title = '<img src=x onerror="alert(1)"> <b>bold</b>';
+    expect(readAsk({ ...ASK, item: { title } })).toMatchObject({ itemRef: "", itemTitle: title, itemName: title });
+    expect(readAsk({ ...ASK, item: { repository: "acme/widgets" } })).toMatchObject({ itemName: "acme/widgets" });
+    for (const item of [undefined, null, {}, { repository: null, number: null, title: null }, { number: 0 }]) expect(readAsk({ ...ASK, item }).itemName).toBe("");
+    expect(readAsk({ ...ASK, notice: "The current limit of $8.40 already covers what was asked for. Nothing needs raising." }).notice).toContain("$8.40");
+  });
+});

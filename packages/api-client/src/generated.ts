@@ -3746,6 +3746,12 @@ export interface Operations {
           name: string;
           is_you: boolean;
         };
+        item: {
+          repository?: string;
+          number?: number;
+          title?: string;
+        };
+        notice?: string;
       }>;
       next_cursor: string | null;
     };

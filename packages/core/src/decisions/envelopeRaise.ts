@@ -11,6 +11,16 @@ export function raiseLimitLabel(usd: number): string {
   return `Raise the limit to $${(Math.ceil(usd * 100 - 1e-9) / 100).toFixed(2)}`;
 }
 
+/** What the same option says once the limit already reaches the figure it offers: answering it writes no limit, it closes the question and the item goes on. */
+export function keepLimitLabel(usd: number): string {
+  return `Keep the $${usd.toFixed(2)} limit and continue`;
+}
+
+/** The sentence beside such a question. Fixed words and a figure. */
+export function limitCoversSentence(usd: number): string {
+  return `The current limit of $${usd.toFixed(2)} already covers what was asked for. Nothing needs raising.`;
+}
+
 /** The dollar figure the person chose, read back from the label they saw; null when the label does not carry exactly one well-formed figure. */
 export function raiseLimitFromLabel(label: string): number | null {
   const m = /^Raise the limit to \$(\d{1,9}\.\d{2})$/.exec(label);

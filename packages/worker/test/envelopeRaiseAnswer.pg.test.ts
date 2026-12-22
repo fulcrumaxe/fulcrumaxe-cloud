@@ -97,13 +97,14 @@ describe("answering the envelope ask applies the raise [pg]", { timeout: 60_000 
     }
   });
 
-  it("a limit raised elsewhere since the question was asked is not lowered or doubled either", async () => {
+  it("a limit raised elsewhere to at least the figure since the question was asked: the answer closes the question and writes no limit", async () => {
     const a = await seedAccount(admin, randomUUID());
     const s = await askedItem(a, 0.4);
     await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, amount_usd, version, created_by) VALUES ($1, $2, 'item', 2, 2, $3)`, [s.envelopeId, a.accountId, a.userId]);
-    await expect(answerAsk(ctx(a), { askId: s.askId, choice: "raise_limit" })).rejects.toMatchObject({ code: "raise_stale" });
+    await answerAsk(ctx(a), { askId: s.askId, choice: "raise_limit" });
     const cur = await withTenant(receiptPool, a.accountId, (c) => currentEnvelope(c, a.accountId, s.envelopeId));
     expect(cur).toEqual({ amountUsd: 2, version: 2 });
+    expect((await admin.query(`SELECT state FROM decision_asks WHERE id = $1`, [s.askId])).rows[0].state).toBe("answered");
   });
 
   it("writes the same envelope.changed audit row a settings edit writes: both versions, both amounts, the envelope", async () => {

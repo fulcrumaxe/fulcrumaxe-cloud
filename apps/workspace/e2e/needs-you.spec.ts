@@ -657,14 +657,14 @@ test.describe("D#598 P8c: Needs you", () => {
     const { mock, errors } = await setup(page, { requests: [], asks: [ask()], admin: false });
     await open(page);
     await expect(t(page, "ny-waiting")).toHaveText("Waiting for an owner or admin to answer.");
-    await expect(t(page, "ny-row").locator("button")).toHaveCount(0);
+    await expect(t(page, "ny-row").locator('button:not([data-act="open"])')).toHaveCount(0);
     await closeWin(page);
     mock.admin = true;
     mock.me = "fail";
     await open(page);
     await countIs(page, 1); // the list still loads
     await expect(t(page, "ny-waiting")).toBeVisible();
-    await expect(t(page, "ny-row").locator("button")).toHaveCount(0);
+    await expect(t(page, "ny-row").locator('button:not([data-act="open"])')).toHaveCount(0);
     await expect(t(page, "ny-error")).toHaveCount(0);
     expect(mock.answers).toEqual([]);
     await clean(page, errors);
@@ -690,7 +690,7 @@ test.describe("D#598 P8c: Needs you", () => {
     const { mock, errors } = await setup(page, { requests: [], asks: [ask({ ...PLAN_ASK, plan_holder: { name: "Priya Raman", is_you: false } })], admin: true });
     await open(page);
     await expect(t(page, "ny-waiting")).toHaveText("Waiting for Priya Raman to answer. It is their Claude plan, so only they can say yes or no.");
-    await expect(t(page, "ny-row").locator("button")).toHaveCount(0);
+    await expect(t(page, "ny-row").locator('button:not([data-act="open"])')).toHaveCount(0);
     expect(mock.answers).toEqual([]);
     await clean(page, errors);
   });
@@ -809,6 +809,21 @@ test.describe("D#598 P8c: Needs you", () => {
     await expect(t(page, "ny-title").nth(1)).toHaveText(HOSTILE);
     await expect(t(page, "ny-row").locator("img, script, a, b, strong, em, iframe, svg")).toHaveCount(0);
     expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  test("two asks of one kind name their items; a title with markup is inert text; Open item selects its card in Pipeline", async ({ page }) => {
+    const { errors } = await setup(page, {
+      requests: [], asks: [ask({ work_item_id: WI1, item: { repository: "acme/widgets", number: 214, title: HOSTILE } }), ask({ id: "a-2", work_item_id: WI2, item: { title: "Second item" } })],
+      items: [needsItem({ id: WI1, title: "Add a dark mode toggle" })],
+    });
+    await open(page);
+    await expect(t(page, "ny-item")).toHaveText([`acme/widgets #214: ${HOSTILE}`, "Second item"]);
+    await expect(t(page, "ny-row").locator("img, script, a, b, strong, em, iframe, svg")).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+    await press(t(page, `ny-open-${A1}`));
+    await expect(page.locator(`#windows-container .fulc-window[data-app-id="pipeline"] [data-testid="pl-card"][data-id="${WI1}"]`)).toBeVisible();
+    await expect(page.locator(`#windows-container .fulc-window[data-app-id="pipeline"] [data-testid="pl-detail"]`)).toBeVisible();
     expect(errors).toEqual([]);
   });
 

@@ -25,6 +25,8 @@
 .ny-row-title { margin: 0 0 4px; font-size: 0.95rem; overflow-wrap: anywhere; }
 .ny-row p { margin: 4px 0; }
 .ny-state { font-weight: 600; }
+/* The item a question is about: customer text, wrapped, never widening the page. */
+.ny-item { font-weight: 600; overflow-wrap: anywhere; }
 /* Agent text: plain text, line breaks kept, long words and addresses wrap instead of widening the page. */
 .ny-reason { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ny-command { display: block; font-family: ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
