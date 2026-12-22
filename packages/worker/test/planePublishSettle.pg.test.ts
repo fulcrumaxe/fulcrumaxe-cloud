@@ -14,6 +14,7 @@ import type { StackBasePort, StackParentFacts } from "@fx/pipeline";
 import { phaseLine } from "../../runner/src/planePublish/protocol.js";
 import { createFakeModelConnectionPort } from "../../runner/test/helpers/sandboxTargetFakes.js";
 import { createReaperSdkFake } from "../../runner/test/helpers/reaperSdkFake.js";
+import { createAdvanceModule, type AdvanceModuleDeps } from "../src/advance.js";
 import { buildWorker } from "../src/compositionRoot.js";
 import { PUBLIC_UNAVAILABLE_NOTE, createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
 
@@ -340,6 +341,105 @@ describe("settling a paired sandbox build, and opening the public pull request a
     });
   });
 
+  describe("a fix round after a publish the scan refused", () => {
+    const refusedHook = () => say({ phase: "refused", code: "scan_refused", refusals: [{ kind: "path", place: "docs/ops/a.md", rule_key: "overlay" }] });
+    const stageOf = async () => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [A.workItemId])).rows[0].stage as string;
+    const moves = async () => (await admin.query("SELECT source_ref FROM work_item_transitions WHERE work_item_id = $1 AND to_stage = 'needs_human'", [A.workItemId])).rows.map((m) => m.source_ref as string);
+    /** The first publish is refused, then a later executor run (the fix round) finishes with the item at Changes requested. */
+    async function refusedThenFixRound(): Promise<string> {
+      output = refusedHook;
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId });
+      expect((await planeRow()).state).toBe("refused");
+      await admin.query("UPDATE work_items SET stage = 'changes_requested' WHERE id = $1", [A.workItemId]);
+      return executorRun();
+    }
+
+    it("the same private head halts the item with nothing published again", async () => {
+      const fix = await refusedThenFixRound();
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId: fix });
+      expect(await publishRuns()).toHaveLength(1);
+      expect(await stageOf()).toBe("needs_human");
+      expect(await moves()).toEqual([`build_failed:scan_refused:${fix}`]);
+    });
+
+    it("a changed head is published once: a change the scan accepts opens the public pull request", async () => {
+      const fix = await refusedThenFixRound();
+      output = () => say(prOpened());
+      const r = await worker({ privateHead: async () => "f".repeat(40) }).settlePairedBuild({ accountId: A.accountId, executorRunId: fix });
+      expect(r.publish).toEqual({ kind: "published", state: "pr_opened", attemptNo: 2 });
+      expect(await planeRow()).toMatchObject({ state: "pr_opened", pr_number: 9 });
+      expect(await stageOf()).toBe("changes_requested");
+    });
+
+    it("a changed head the scan refuses again halts the item", async () => {
+      const fix = await refusedThenFixRound();
+      await worker({ privateHead: async () => "f".repeat(40) }).settlePairedBuild({ accountId: A.accountId, executorRunId: fix });
+      expect(await publishRuns()).toHaveLength(2);
+      expect(await stageOf()).toBe("needs_human");
+      expect(await moves()).toEqual([`build_failed:scan_refused:${fix}`]);
+    });
+  });
+
+  describe("a refused publish end to end: the real refusal halts the item and nothing else is started", () => {
+    const refused = () => say({ phase: "refused", code: "scan_refused", refusals: [{ kind: "path", place: "docs/ops/a.md", rule_key: "overlay" }] });
+    const ROLES = ["code-reviewer", "acceptance-tester", "security-reviewer", "executor"];
+    const roleRuns = async () => (await admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE account_id = $1 AND role = ANY($2)", [A.accountId, ROLES])).rows[0].n as number;
+    const stageOf = async () => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [A.workItemId])).rows[0].stage as string;
+    const advance = () =>
+      createAdvanceModule(writerPool, {
+        starter: { start: async () => ({ runId: randomUUID() }) },
+        resolveRunSeat: async () => {
+          throw new Error("no run may be started");
+        },
+        startAdvance: async () => undefined,
+        triage: null,
+        registry: {},
+        review: { mergeGate: async () => ({ outcome: "ready_human_merges", reasons: ["public_pr_not_open"] }) },
+      } as unknown as AdvanceModuleDeps);
+    async function noReviewerStarts(): Promise<void> {
+      const before = await roleRuns();
+      for (const role of ROLES.slice(0, 3)) {
+        expect(await advance().advanceStartRun({ accountId: A.accountId, workItemId: A.workItemId, haltEpoch: 0, step: `review:${HEAD}:${role}`, role, prompt: "p", clone: true, headSha: HEAD })).toEqual({ ok: false, reason: "publish_halted" });
+      }
+      expect(await roleRuns()).toBe(before);
+    }
+    async function firstRefusedAtReview(stage: string): Promise<void> {
+      output = refused;
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId });
+      await admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [A.workItemId, stage]);
+    }
+
+    it("a fix round with the same head", async () => {
+      await firstRefusedAtReview("changes_requested");
+      const fix = await executorRun();
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId: fix });
+      expect(await stageOf()).toBe("needs_human");
+      await noReviewerStarts();
+    });
+
+    it("no fix round at all: reviews pass and the merge gate finds nothing published", async () => {
+      await firstRefusedAtReview("review_passed");
+      const before = await roleRuns();
+      expect(await advance().advanceMergeGate({ accountId: A.accountId, userId: A.userId, workItemId: A.workItemId, haltEpoch: 0 }, 7)).toEqual({ outcome: "refused", reason: "publish_halted", reasons: ["publish_halted"] });
+      expect(await stageOf()).toBe("needs_human");
+      expect(await roleRuns()).toBe(before);
+      await noReviewerStarts();
+      expect((await planeRow()).refusals).toEqual([{ kind: "path", place: "docs/ops/a.md", rule_key: "overlay" }]);
+    });
+
+    it("the three pushes are used up: the item halts and the refusal keeps its places", async () => {
+      await firstRefusedAtReview("changes_requested");
+      for (const n of [2, 3]) await admin.query("INSERT INTO plane_push_attempts (account_id, plane_push_id, runtime, kind, attempt_no, finished_at, outcome) SELECT account_id, id, 'sandbox', 'push', $2, now(), 'scan_refused' FROM plane_pushes WHERE work_item_id = $1", [A.workItemId, n]);
+      const fix = await executorRun();
+      const r = await worker({ privateHead: async () => "f".repeat(40) }).settlePairedBuild({ accountId: A.accountId, executorRunId: fix });
+      expect(r.publish).toMatchObject({ kind: "skipped" });
+      expect(await publishRuns()).toHaveLength(1);
+      expect(await stageOf()).toBe("needs_human");
+      expect(await planeRow()).toMatchObject({ state: "refused", code: "scan_refused", refusals: [{ kind: "path", place: "docs/ops/a.md", rule_key: "overlay" }] });
+      await noReviewerStarts();
+    });
+  });
+
   describe("when the public repository cannot be reached", () => {
     it("an App that is not installed, a failed mint and a GitHub that is down all store the one code public_unavailable, and the note says so in words", async () => {
       for (const failing of [() => Promise.reject(Object.assign(new Error("x"), { code: "app_not_installed" })), () => Promise.reject(new Error("mint failed"))]) {
@@ -554,7 +654,9 @@ describe("settling a paired sandbox build, and opening the public pull request a
       for (const n of [1, 2, 3, 4]) expect(await reopen()).toMatchObject({ kind: "refused", attemptNo: n });
       // The item's push is refused later (a new build would do this); its retries are numbered among the pushes alone.
       await setState("refused");
-      output = () => say({ phase: "refused", code: "scan_refused", refusals: [] });
+      // A refusal a retry can change (the scan's own are never pushed again).
+      await admin.query("UPDATE plane_pushes SET code = 'push_failed' WHERE work_item_id = $1", [A.workItemId]);
+      output = () => say({ phase: "refused", code: "push_failed", refusals: [] });
       expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused", attemptNo: 2 });
       expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused", attemptNo: 3 });
       expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused", code: "retry_limit", attemptNo: null });

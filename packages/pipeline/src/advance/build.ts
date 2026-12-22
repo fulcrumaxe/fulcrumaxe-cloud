@@ -6,7 +6,7 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { hasLivePlannedChildSql, specOfItemSql } from "@fx/core/src/work-items/stages.js";
-import { stampPlanePush } from "@fx/core/src/repos/planePushRecord.js";
+import { isDeterministicScanRefusal, stampPlanePush } from "@fx/core/src/repos/planePushRecord.js";
 import { CLOUD_CLOSE_EVENT } from "@fx/core/src/work-items/scopeRefusal.js";
 import { IllegalStageTransitionError, WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
 import { isBuildableKind } from "@fx/discussions";
@@ -666,9 +666,10 @@ export async function readStage(pool: Pool, accountId: string, workItemId: strin
  * `run_failed` (a runner that stopped answering twice, and a plan limit that held for a week). `work_item_ceiling` and `handoff_failed` (D#599
  * HO-2b) are the two ways a move of a running run to the other side can end with nothing to continue: the item already had ten continuations,
  * or the new run could not start. In both the work is saved on the run's branch. `scope_violation` and `scope_unknown` (D#6 CHECKFIX-SUCCESS-AS-FAILED) are the cloud's scope check refusing a run's pull request
- * (a file outside the Spec's list; a rename or change type it cannot judge): the pull request is closed by the cloud, the branch is kept.
+ * (a file outside the Spec's list; a rename or change type it cannot judge): the pull request is closed by the cloud, the branch is kept. `scan_refused`, `private_path_change` and
+ * `scan_identity_mismatch` are the public push's scan refusing a change that a fix did not clear; the item may be under review by then.
  */
-export const BUILD_FAILURE_CODES = ["run_failed", "run_timed_out", "run_cancelled", "run_killed_spend", "run_refused_spend", "run_missing", "no_pull_request", "wait_timeout", "runner_lost", "runner_usage_limit", "work_item_ceiling", "handoff_failed", "push_cap_reached", "check_rounds_used", "check_fix_branch_unknown", "public_branch_moved", "public_head_unavailable", "base_sync_conflict", "base_sync_unavailable", "republish_base_missing", "republish_stacked_unsupported", "republish_stack_parent_ended", "republish_stack_parent_closed", "republish_stack_parent_open", "republish_stack_parent_off_main", "republish_stack_parent_no_pull_request", "check_failed_outside_change", "check_not_run_out_of_scope", "scope_violation", "scope_unknown"] as const;
+export const BUILD_FAILURE_CODES = ["run_failed", "run_timed_out", "run_cancelled", "run_killed_spend", "run_refused_spend", "run_missing", "no_pull_request", "wait_timeout", "runner_lost", "runner_usage_limit", "work_item_ceiling", "handoff_failed", "push_cap_reached", "check_rounds_used", "check_fix_branch_unknown", "public_branch_moved", "public_head_unavailable", "base_sync_conflict", "base_sync_unavailable", "republish_base_missing", "republish_stacked_unsupported", "republish_stack_parent_ended", "republish_stack_parent_closed", "republish_stack_parent_open", "republish_stack_parent_off_main", "republish_stack_parent_no_pull_request", "check_failed_outside_change", "check_not_run_out_of_scope", "scope_violation", "scope_unknown", "scan_refused", "private_path_change", "scan_identity_mismatch"] as const;
 export type BuildFailureCode = (typeof BUILD_FAILURE_CODES)[number];
 
 export type BuildFailureResult = { status: "recorded"; stage: "needs_human" } | { status: "unchanged"; stage: string | null };
@@ -696,7 +697,9 @@ export async function markBuildNeedsHuman(pool: Pool, accountId: string, workIte
     // another round would only change more files outside the list, so it goes to a person (and so releases the repository's build slot). Only that one code may do this.
     const outsideReviewFix = (stage === "pr_opened" || stage === "changes_requested") && code === "check_not_run_out_of_scope";
     const refusedPr = (stage === "pr_opened" && (code === "scope_violation" || code === "scope_unknown")) || cloudClosed || outsideReviewFix;
-    if (stage !== "in_progress" && !refusedPr) return { status: "unchanged", stage };
+    // The scan halt comes after a fix round that did not clear the refusal, so the item may be at a pull-request stage.
+    const scanHalt = isDeterministicScanRefusal(code) && (stage === "pr_opened" || stage === "changes_requested" || stage === "review_passed");
+    if (stage !== "in_progress" && !refusedPr && !scanHalt) return { status: "unchanged", stage };
     try {
       const r = await recordStage(client, { workItemId, toStage: "needs_human", at: new Date(), source: "control_plane", sourceRef: `build_failed:${code}:${runId ?? attempt ?? "none"}`, ...(runId === null ? {} : { runId }) });
       // A replay of an attempt that was already recorded wrote nothing, and the item did not move.

@@ -41,6 +41,8 @@ import { readVerifiedReviewGate, type VerifiedReviewGate } from "./verifiedRevie
 import type { SeatRequest, SeatResult } from "./seat.js";
 import { scopeWidening, startCheckFixRound } from "./checkFix.js";
 import { CAPACITY_WAIT, CapacityWaitingError, REPO_GONE_REFUSALS, createCapacityGate, type CapacityPort } from "./capacityGate.js";
+import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
+import { haltUnpublishedScanRefusal } from "./publishHalt.js";
 import { BASE_SYNCED_PROMPT_LINE, BASE_SYNCED_STAGE, FIX_BASE_EVENT, awaitsFirstPublish, checkFixBeforeStart, hasPublicCopy, recordBaseSyncUnavailable, republishGate, syncRunBranch } from "./fixRoundBase.js";
 import { BRANCH_MOVED_STAGE, checkPrivateHead, checkPublicBranch, refreshWaitingBranch, type FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { RunActionInputError, type PerformResult } from "./runActions.js";
@@ -72,6 +74,11 @@ const refused = (errorCode: string): PerformResult => ({ result: "refused", erro
 // The stages the driver advances from, what advancing does at each, and what must be true first live in ONE table:
 // @fx/core's work-items/advance.ts. The route, this file and the workflow all ask it; none keeps a list of its own.
 export { ADVANCEABLE_STAGES, ADVANCE_NON_BUILDABLE_KINDS } from "@fx/core/src/work-items/advance.js";
+/** The roles that review a pull request: none starts on an item halted for a refused public change. */
+const REVIEWER_ROLES: readonly string[] = ["code-reviewer", "acceptance-tester", "security-reviewer", "debater"];
+/** The fixed reason of that refusal; the stage driver ends on it (`workItemAdvance.ts`). */
+export const PUBLISH_HALTED = "publish_halted";
+
 /** Run statuses a run cannot leave; anything else is live. Mirrors @fx/runner's RUN_STATUS_TRANSITIONS (pinned by a test). */
 export const ADVANCE_TERMINAL_STATUSES = ["succeeded", "failed", "timed_out", "killed_spend", "refused_spend", "cancelled"] as const;
 const TERMINAL = new Set<string>(ADVANCE_TERMINAL_STATUSES);
@@ -1200,7 +1207,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
           busy = Number(live.rows[0]?.n ?? 0) > 0;
         }
       }
-      return { row: r.rows[0], busy };
+      // A reviewer of an item halted for a refused public change would only feed the cycle the halt ended.
+      const publishHalted = REVIEWER_ROLES.includes(req.role) && (await readPublishScanHalt(client, req.accountId, req.workItemId)) !== null;
+      return { row: r.rows[0], busy, publishHalted };
     });
     const repo = found.row;
     // Advisory, and read before the seat and the environment so a halted item pays for neither: the authority is the
@@ -1208,6 +1217,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (repo?.halted) return { ok: false, reason: "item_halted" };
     if (repo && repo.halt_epoch !== req.haltEpoch) return { ok: false, reason: "halted_since_approval" };
     if (!repo?.repo_id) return { ok: false, reason: "no_repo" };
+    if (found.publishHalted) return { ok: false, reason: PUBLISH_HALTED };
     if (found.busy) return { ok: false, reason: "already_running" };
     const seat = await deps.resolveRunSeat({ accountId: req.accountId, role: req.role, workItemId: req.workItemId, ...(req.expectedExecutionMode !== undefined ? { expectedExecutionMode: req.expectedExecutionMode } : {}) });
     if (!seat.ok) return { ok: false, reason: seat.reason };
@@ -2243,6 +2253,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (bad) return { outcome: "refused", reason: bad.reason ?? "refused" };
     const out = await deps.review.mergeGate(runnerPool, { accountId: who.accountId, workItemId: who.workItemId, prNumber, ...(expectedSignals !== undefined ? { expectedSignals } : {}) }, { orders: planeMerge });
     console.info(JSON.stringify({ event: "advance.merge_gate", work_item_id: who.workItemId, pr: prNumber, outcome: out.outcome, reasons: out.reasons ?? null, status: out.status ?? null }));
+    // Reviews passed on a change the scan refused to publish: no public pull request is coming, so the item goes to a person instead of waiting at the gate.
+    if (out.reasons?.includes("public_pr_not_open") && (await haltUnpublishedScanRefusal(runnerPool, { accountId: who.accountId, workItemId: who.workItemId }))) return { outcome: "refused", reason: PUBLISH_HALTED, reasons: [PUBLISH_HALTED] };
     return out;
   }
 

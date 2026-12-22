@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { TIP_PUBLISH_CAPABILITY, type StopReason } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { RESTAMPABLE, pairingDigest, readPlanePush, recordUpdatedHead, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlaneRefusalEntry, type PlanePushOutcomeState, type PlanePushRow } from "@fx/core/src/repos/planePushRecord.js";
+import { RESTAMPABLE, PUBLISH_ATTEMPT_LIMIT, isDeterministicScanRefusal, pairingDigest, readPlanePush, recordUpdatedHead, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlaneRefusalEntry, type PlanePushOutcomeState, type PlanePushRow } from "@fx/core/src/repos/planePushRecord.js";
 import { RUNNER_REPLACE_ROUND_KIND, insertRunEvent, recordChildCodePullRequest } from "@fx/runner";
 import { PLANE_PUSH_REPORT_CODES } from "@fx/runner-cloud";
 import { CHILD_BODY_CLOSING_CODE, buildPlanePushText, prFooterSkipReason } from "@fulcrumaxe/runner-protocol/planePushText";
@@ -11,6 +11,7 @@ import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
 import { REPUBLISH_BASE_MISSING, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPLACE_ROUND_CODES, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
 import { attemptWord, recordRepublishRefusal } from "./fixRoundBase.js";
 import { raiseAfterLeaseFailure } from "./fixRoundHeads.js";
+import { haltOnScanRefusal } from "./publishHalt.js";
 import { guarded } from "./runActions.js";
 import { leaseVerdict, requireLease, stopReasonFor, type HeartbeatRunnerRunInput } from "./runnerClaims.js";
 import { runnerLimits, type RunnerLimitsSource } from "./runnerLimits.js";
@@ -261,6 +262,26 @@ const isTipRound = async (client: PoolClient, input: PlanePushLeaseInput, contin
 const isPlannedChild = async (client: PoolClient, accountId: string, workItemId: string): Promise<boolean> =>
   (await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND planned_pr_key IS NOT NULL", [accountId, workItemId])).rows.length > 0;
 
+/** Whether this run's lease was granted no token: it has no attempt. */
+const noGrant = async (client: PoolClient, input: { accountId: string; runId: string; leaseGeneration: number }): Promise<boolean> =>
+  (await client.query("SELECT 1 FROM plane_push_attempts WHERE account_id = $1 AND run_id = $2 AND lease_generation = $3 AND runtime = 'runner'", [input.accountId, input.runId, input.leaseGeneration])).rows.length === 0;
+
+/** Whether the record's pushes are all used (the same count the token grant refuses `attempts_exhausted` on). */
+const pushesUsedUp = async (client: PoolClient, accountId: string, planePushId: string): Promise<boolean> =>
+  Number((await client.query<{ n: number }>("SELECT COALESCE(MAX(attempt_no), 0) AS n FROM plane_push_attempts WHERE account_id = $1 AND plane_push_id = $2 AND kind = 'push'", [accountId, planePushId])).rows[0]!.n) >= PUBLISH_ATTEMPT_LIMIT;
+
+/** How the newest finished attempt of the push record that is not this run's ended, or null. Only attempts since the item's latest build started count: one from before a Build again is not this build's. */
+async function previousAttemptOutcome(client: PoolClient, input: { accountId: string; runId: string }, planePushId: string): Promise<string | null> {
+  const { rows } = await client.query<{ outcome: string | null }>(
+    `SELECT a.outcome FROM plane_push_attempts a JOIN plane_pushes p ON p.account_id = a.account_id AND p.id = a.plane_push_id
+      WHERE a.account_id = $1 AND a.plane_push_id = $2 AND a.run_id IS DISTINCT FROM $3 AND a.finished_at IS NOT NULL
+        AND a.created_at > COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.account_id = p.account_id AND t.work_item_id = p.work_item_id AND t.to_stage = 'in_progress' AND t.source_ref LIKE 'build:%'), '-infinity')
+      ORDER BY a.created_at DESC, a.attempt_no DESC LIMIT 1`,
+    [input.accountId, planePushId, input.runId],
+  );
+  return rows[0]?.outcome ?? null;
+}
+
 const facts = (row: PlanePushRow): PlanePushFacts => ({ id: row.id, codeRepo: row.codeRepo, branch: row.branch });
 
 /**
@@ -441,7 +462,7 @@ export function createRunnerPlanePushFacade(runnerPool: Pool, deps: RunnerPlaneP
           const kind = update ? "fix_round" : "push";
           const { rows: next } = await client.query<{ n: number }>("SELECT COALESCE(MAX(attempt_no), 0) + 1 AS n FROM plane_push_attempts WHERE plane_push_id = $1 AND account_id = $2 AND kind = $3", [row.id, input.accountId, kind]);
           const attemptNo = Number(next[0]!.n);
-          if (!update && attemptNo > 3) return { kind: "attempts_exhausted" };
+          if (!update && attemptNo > PUBLISH_ATTEMPT_LIMIT) return { kind: "attempts_exhausted" };
           const { rows: made } = await client.query<{ id: string }>(
             `INSERT INTO plane_push_attempts (account_id, plane_push_id, run_id, lease_generation, runtime, kind, attempt_no)
              VALUES ($1, $2, $3, $4, 'runner', $6, $5) RETURNING id`,
@@ -562,6 +583,8 @@ export function createRunnerPlanePushFacade(runnerPool: Pool, deps: RunnerPlaneP
         if (input.refused !== undefined && (!(REVERIFY_CHECKS as readonly string[]).includes(input.refused.check) || !SHA40.test(input.refused.headSha) || !SHA40.test(input.refused.tipSha) || (input.refused.check === "pr_unconfirmed") !== (input.refused.prNumber !== undefined))) throw new Error("planePushRecordReport: bad refused report");
         // D#598 P1g-2: set when the round's update failed its lease; the branch is read and the request raised once the report is recorded (no GitHub read inside the transaction).
         let leaseFailedFor: string | null = null;
+        // Set when the scan refuses this fix round's public change as it refused the one before: the item goes to Needs a person once the report is recorded.
+        let halt = null as { workItemId: string; code: string } | null;
         const result = await withTenant(runnerPool, input.accountId, async (client): Promise<PlanePushRecordResult> => {
           const held = await fence(client, input);
           if (held !== "ok") return { kind: "fenced", reason: stopReasonFor(held) };
@@ -595,8 +618,15 @@ export function createRunnerPlanePushFacade(runnerPool: Pool, deps: RunnerPlaneP
             recorded = true;
             // The question again: a lease that failed at the push, and a Replace round that ended without a landed update (nothing else would put the person back at it).
             if (wrote === REPUBLISH_BRANCH_MOVED || REPLACE_ROUND_CODES.includes(wrote)) leaseFailedFor = found.row.workItemId;
+          } else if (input.outcome && found.continues && found.row.state === "refused" && isDeterministicScanRefusal(found.row.code) && (input.outcome.state === "no_public_change" || (input.outcome.state === "refused" && (await noGrant(client, input)) && (await pushesUsedUp(client, input.accountId, found.row.id))))) {
+            // The fix round changed nothing on a change the scan refuses, or no push is left to try it with (the token was refused, and the report's code does not say why). The record keeps the refusal (its places and rule keys are what the person reads), and the item halts.
+            halt = { workItemId: found.row.workItemId, code: found.row.code! };
           } else if (input.outcome) {
             const o = input.outcome;
+            // A fix round refused by the scan after an attempt the scan also refused had its one automatic try. A first round is not halted: it has had none.
+            if (o.state === "refused" && found.continues && isDeterministicScanRefusal(o.code) && isDeterministicScanRefusal(await previousAttemptOutcome(client, input, found.row.id))) {
+              halt = { workItemId: found.row.workItemId, code: o.code! };
+            }
             const row = await recordVerifiedOutcome(client, {
               accountId: input.accountId,
               id: found.row.id,
@@ -631,6 +661,8 @@ export function createRunnerPlanePushFacade(runnerPool: Pool, deps: RunnerPlaneP
           );
           return { kind: "recorded", recorded };
         });
+        // Its own transaction, after the report is recorded; a report sent again reaches the same answer, so a halt lost here is made then.
+        if (halt !== null && result.kind === "recorded") await haltOnScanRefusal(runnerPool, { accountId: input.accountId, ...halt, runId: input.runId });
         if (leaseFailedFor !== null) await raiseAfterLeaseFailure(runnerPool, deps.publicHead, { accountId: input.accountId, workItemId: leaseFailedFor });
         return result;
       }),

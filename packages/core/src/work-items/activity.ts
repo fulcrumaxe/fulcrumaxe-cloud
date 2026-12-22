@@ -18,12 +18,12 @@ import { readItemVerify, type ItemVerify } from './itemVerify.js';
 import { readVerifyAttempt, type VerifyAttemptDetail } from './verifyDetail.js';
 import { MONTHLY_BUDGET_PARKED_STOP, RUN_LIMIT_PARKED_STOP, continuationStopSentence } from './continuationStops.js';
 import { BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, BASE_SYNC_UNAVAILABLE_SENTENCE, FIX_ROUND_REFUSAL_FALLBACK_SENTENCE, FIX_ROUND_STOP_SENTENCE, fixRoundRefusalSentence, REPUBLISH_BASE_MISSING, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_FAILED_SENTENCE, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_TIP_MOVED, republishFailedSentence } from './baseSync.js';
-import { PUBLIC_BRANCH_MOVED, PUBLIC_BRANCH_MOVED_SENTENCE, PUBLIC_HEAD_UNAVAILABLE, PUBLIC_HEAD_UNAVAILABLE_SENTENCE } from '../repos/planePushRecord.js';
+import { readPublishScanHalt, PUBLIC_BRANCH_MOVED, PUBLIC_BRANCH_MOVED_SENTENCE, PUBLIC_HEAD_UNAVAILABLE, PUBLIC_HEAD_UNAVAILABLE_SENTENCE } from '../repos/planePushRecord.js';
 import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE, SCOPE_WIDENED_EVENT, readOutOfScopeFiles, checkFailureFiles, CHECK_FAILURE_FILES_MAX, type CheckFailureFiles, type OutOfScopeFiles } from './checkFailure.js';
 import { DISPATCH_REFUSED_EVENT, dispatchRefusalSentence } from './dispatchRefusal.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
-import { republishFailedReason } from '../repos/publicChangeCopy.js';
+import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
 import { UNVERIFIABLE_ESCALATION_CODE } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
@@ -1044,12 +1044,16 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
         : null;
       const memoryEnd: RunEndedWhy | undefined = exEnd?.reason === 'resource_limit' ? { reason: 'resource_limit', detail: null, size_mb: null, memory_limit_bytes: memoryLimitOf(exEnd.memory_limit_bytes) } : undefined;
       const summary = ex?.summary?.trim() ? safeModelText(ex.summary, ACTIVITY_LIMITS.maxNoticeChars) : null;
+      // The item was halted for a public change the scan refuses: the notice names the refusal (place and rule key), never the executor's summary.
+      const scanHalt = rebuildSentence || branchStop || contStopSentence !== null ? null : await readPublishScanHalt(client, accountId, workItemId);
       notice = rebuildSentence
         ? { kind: 'check_failed', reason: rebuildSentence }
         : contStopSentence !== null
           ? { kind: 'needs_human', reason: contStopSentence }
           : branchStop
           ? { kind: rebuildStop?.code && PUBLIC_UPDATE_STOP_CODES.includes(rebuildStop.code) ? 'public_update_stopped' : 'needs_human', reason: rebuildStop?.code && Object.hasOwn(FIX_ROUND_STOP_SENTENCE, rebuildStop.code) ? FIX_ROUND_STOP_SENTENCE[rebuildStop.code]! : rebuildStop?.code === CHECK_FAILED_OUTSIDE_CHANGE ? CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE : rebuildStop?.code === CHECK_NOT_RUN_OUT_OF_SCOPE ? CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE : rebuildStop?.code === PUBLIC_BRANCH_MOVED ? PUBLIC_BRANCH_MOVED_SENTENCE : rebuildStop?.code === PUBLIC_HEAD_UNAVAILABLE ? PUBLIC_HEAD_UNAVAILABLE_SENTENCE : CHECK_FIX_BRANCH_SENTENCE }
+          : scanHalt
+          ? { kind: 'needs_human', reason: publishScanHaltSentence(scanHalt.code, scanHalt.refusals) }
           : unverifiableSentence
           ? { kind: 'needs_human', reason: unverifiableSentence }
           : noVerdictSentence

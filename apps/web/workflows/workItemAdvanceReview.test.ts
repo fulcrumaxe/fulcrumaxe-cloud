@@ -807,6 +807,15 @@ describe("what happens after the verdicts are recorded", () => {
   });
 
   // Every other not-started refusal keeps today's stop.
+  it("an item halted for a refused public change ends the review with nothing recorded, merged or fixed", async () => {
+    const t = setup(fresh({ refuseStart: new Set(["code-reviewer", "acceptance-tester"]), refuseReason: "publish_halted" }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "publish_halted" });
+    expect(t.worker.advanceRecordRound).not.toHaveBeenCalled();
+    expect(t.worker.advanceStartFix).not.toHaveBeenCalled();
+    expect(t.worker.advanceMergeGate).not.toHaveBeenCalled();
+    expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "stopped", code: "publish_halted" }));
+  });
+
   it("a reviewer refused for a permanent reason still stops the round", async () => {
     const t = setup(fresh({ refuseStart: new Set(["acceptance-tester"]), refuseReason: "public_repo", rounds: [{ decision: "incomplete" }] }));
     expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "reviewer_not_started:acceptance-tester" });

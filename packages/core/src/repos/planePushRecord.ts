@@ -57,8 +57,18 @@ export interface RetryFacts {
   scopeRefused?: boolean;
 }
 
-/** Refusals that repeat on every attempt (the recorded start of the run cannot change), so a retry would only spend attempts: "Try the push again" is not offered for them. */
-export const DETERMINISTIC_PUBLISH_REFUSALS: readonly string[] = ['base_not_on_default', 'base_not_on_parent', 'base_unavailable', 'merge_in_change'];
+/**
+ * The push scan's own refusals. The scan is deterministic: the same content is refused again, so the only thing that changes the answer is changed content.
+ * Each is one of the push route's `PLANE_REFUSAL_CODES` (a test holds that).
+ */
+export const DETERMINISTIC_SCAN_REFUSALS: readonly string[] = ['scan_refused', 'private_path_change', 'scan_identity_mismatch'];
+
+export function isDeterministicScanRefusal(code: string | null | undefined): boolean {
+  return code != null && DETERMINISTIC_SCAN_REFUSALS.includes(code);
+}
+
+/** Refusals that repeat on every attempt (the recorded start of the run, or for the scan the content, cannot change), so a retry would only spend attempts: "Try the push again" is not offered for them. */
+export const DETERMINISTIC_PUBLISH_REFUSALS: readonly string[] = ['base_not_on_default', 'base_not_on_parent', 'base_unavailable', 'merge_in_change', 'scan_refused', 'private_path_change', 'scan_identity_mismatch'];
 
 /**
  * THE one predicate for "may this item try the push again now": a refused push of a sandbox build with fewer than three push attempts. The worker's
@@ -258,6 +268,24 @@ export async function stampPlanePush(client: Queryable, input: StampInput): Prom
 export async function readPlanePush(client: Queryable, accountId: string, workItemId: string): Promise<PlanePushRow | null> {
   const { rows } = await client.query<Row>(`SELECT ${COLUMNS} FROM plane_pushes WHERE account_id = $1 AND work_item_id = $2 ORDER BY created_at DESC, id DESC LIMIT 1`, [accountId, workItemId]);
   return rows[0] ? toRow(rows[0]) : null;
+}
+
+/**
+ * The publish refusal an item is halted for: it is at Needs a person, the newest move there was recorded for a scan refusal (`build_failed:<code>:...`), and the
+ * refusal it names. Null otherwise. Derived from the rows as they are, so Build again (which leaves Needs a person) ends it.
+ */
+export async function readPublishScanHalt(client: Queryable, accountId: string, workItemId: string): Promise<{ code: string; refusals: PlaneRefusalEntry[] } | null> {
+  const { rows } = await client.query<{ source_ref: string }>(
+    `SELECT t.source_ref FROM work_items w
+       JOIN LATERAL (SELECT source_ref FROM work_item_transitions t WHERE t.account_id = w.account_id AND t.work_item_id = w.id AND t.to_stage = 'needs_human'
+                      ORDER BY t.created_at DESC, t.id DESC LIMIT 1) t ON true
+      WHERE w.id = $1 AND w.account_id = $2 AND w.stage = 'needs_human'`,
+    [workItemId, accountId],
+  );
+  const [kind, code] = rows[0]?.source_ref.split(':') ?? [];
+  if (kind !== 'build_failed' || !isDeterministicScanRefusal(code)) return null;
+  const push = await readPlanePush(client, accountId, workItemId);
+  return { code: code!, refusals: push !== null && push.state === 'refused' ? push.refusals : [] };
 }
 
 export interface VerifiedOutcome {

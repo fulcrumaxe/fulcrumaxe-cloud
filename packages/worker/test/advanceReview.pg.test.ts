@@ -515,6 +515,23 @@ describe("advance: reviews, fix rounds and the merge gate [pg]", { timeout: 60_0
   });
 
   describe("advanceLoadItem and advanceStartRun", () => {
+    it("an item halted for a refused public change starts no reviewer; a halt for anything else does not", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const w = await item(a, { stage: "needs_human" });
+      const halt = (ref: string) => admin.query("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'changes_requested', 'needs_human', now(), 'control_plane', $3)", [a.accountId, w, ref]);
+      await halt("build_failed:scan_refused:x");
+      const t = build();
+      const runs = async () => (await admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE work_item_id = $1 AND role IN ('code-reviewer', 'acceptance-tester', 'security-reviewer', 'executor')", [w])).rows[0]!.n;
+      for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer", "debater"]) {
+        expect(await t.module.advanceStartRun({ accountId: a.accountId, workItemId: w, haltEpoch: 0, step: `review:${HEAD}:${role}`, role, prompt: "p", clone: true, headSha: HEAD })).toEqual({ ok: false, reason: "publish_halted" });
+      }
+      expect(await t.module.advanceStartFix(who(a, w), fixRequest(a, { headSha: HEAD }))).toMatchObject({ ok: false, reason: "stage_needs_human" });
+      expect(await runs()).toBe(0);
+      expect(t.inputs).toEqual([]);
+      await halt("build_failed:run_failed:y");
+      expect(await t.module.advanceStartRun({ accountId: a.accountId, workItemId: w, haltEpoch: 0, step: `review:${HEAD}:later`, role: "code-reviewer", prompt: "p", clone: true, headSha: HEAD })).toMatchObject({ ok: true });
+    });
+
     it("loadItem reports the newest published Spec's version (the approval pins it)", async () => {
       const a = await seedAccount(admin, randomUUID());
       const w = await item(a, { stage: "spec_ready" });

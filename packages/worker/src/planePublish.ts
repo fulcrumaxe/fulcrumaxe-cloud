@@ -6,12 +6,13 @@ import { CHILD_BODY_CLOSING_CODE, buildPlanePushText, prFooterSkipReason } from 
 import { safeChildTitle } from "@fx/core/src/work-items/childTitle.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND } from "@fx/core/src/repos/publicChangeCopy.js";
-import { PUBLISH_ATTEMPT_LIMIT, mayRetryPublish, pairingDigest, publicPullRequestUrlMatches, recordUpdatedHead, SCOPE_REFUSED_BRANCH_SQL, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlanePushState, type RetryFacts, type VerifiedOutcome } from "@fx/core/src/repos/planePushRecord.js";
+import { PUBLISH_ATTEMPT_LIMIT, isDeterministicScanRefusal, mayRetryPublish, pairingDigest, publicPullRequestUrlMatches, recordUpdatedHead, SCOPE_REFUSED_BRANCH_SQL, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlanePushState, type RetryFacts, type VerifiedOutcome } from "@fx/core/src/repos/planePushRecord.js";
 import { REPLACE_ROUND_CODES, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { resolveBuildIdentity, type BuildIdentity, type BuildPurpose } from "@fx/core/src/work-items/buildIdentity.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
 import { FIX_BASE_EVENT, recordRepublishRefusal } from "./fixRoundBase.js";
+import { haltOnScanRefusal } from "./publishHalt.js";
 import { raiseAfterLeaseFailure } from "./fixRoundHeads.js";
 
 // The retry predicate and the attempt limit live in @fx/core (the item view and the operator actions list themselves from them); re-exported so this module keeps its names.
@@ -222,7 +223,8 @@ class PushRowChanged extends Error {}
 /** The schema index that allows one live publish run per executor run (0680): the only unique violation that means "another attempt is in flight". */
 const LIVE_CHILD_INDEX = "agent_runs_one_live_continuation_per_parent";
 
-type Mode = "first" | "retry";
+/** `after_refusal`: the one publish a fix round gets for an item whose first publish the scan refused. It is a first publish from a refused record. */
+type Mode = "first" | "retry" | "after_refusal";
 
 async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId: string } | { workItemId: string }, mode: Mode): Promise<PublishResult> {
   const now = deps.now ?? Date.now;
@@ -243,7 +245,7 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
       return { kind: "skipped", why: "not_retryable" };
     }
     if (facts.pairing === null) return refuse(PUBLISH_CODES.pairingOff);
-  } else if (facts.runPushAttempts > 0 || (facts.state !== "building" && facts.state !== "scanning")) {
+  } else if (facts.runPushAttempts > 0 || (mode === "first" && facts.state !== "building" && facts.state !== "scanning")) {
     // The first attempt runs once per executor run: a replay of this run must not start a second sandbox. A Build again run is a new run, so it publishes
     // (the record-wide cap of three push attempts still applies, below).
     // (An item whose record already moved on, such as an open public pull request, is not at the start of its public change.)
@@ -316,7 +318,7 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
           );
           // The facts above were read before this lock: a person may have taken the branch over, or the row moved on, since. Act only on what is true now.
           const now = locked[0];
-          const stateOk = mode === "retry" ? now?.state === "refused" : now?.state === "building" || now?.state === "scanning";
+          const stateOk = mode === "first" ? now?.state === "building" || now?.state === "scanning" : now?.state === "refused";
           if (!now || now.managed || !stateOk) throw new PushRowChanged();
           // Numbered per kind, like the runner path (migration 0882): past the highest PUSH number, so a PR-open retry never uses one up.
           const { rows } = await client.query<{ pushes: number; top: number; own: number }>(
@@ -327,7 +329,7 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
           );
           const pushes = rows[0]?.pushes ?? 0;
           attemptNo = (rows[0]?.top ?? 0) + 1;
-          if (mode === "first" && (rows[0]?.own ?? 0) !== 0) throw new AttemptOutOfOrder();
+          if (mode !== "retry" && (rows[0]?.own ?? 0) !== 0) throw new AttemptOutOfOrder();
           if (pushes >= PUBLISH_ATTEMPT_LIMIT || attemptNo > PUBLISH_ATTEMPT_LIMIT) throw new AttemptLimitReached();
           await client.query(`INSERT INTO plane_push_attempts (id, account_id, plane_push_id, run_id, runtime, kind, attempt_no) VALUES ($1, $2, $3, $4, 'sandbox', 'push', $5)`, [attemptId, accountId, facts.pushId, runId, attemptNo]);
           await client.query("SELECT agent_run_sandbox_mark($1::uuid, $2::uuid, true, NULL, false, NULL, NULL, $3::text)", [accountId, runId, name]);
@@ -893,6 +895,44 @@ export interface PlanePublish {
   retryPublish(input: { accountId: string; workItemId: string }): Promise<PublishResult>;
 }
 
+/**
+ * A fix round that ended on a change the scan refused. The private head is compared with the one the refused attempt read: the same head cannot publish, so the item
+ * halts. A changed head gets one publish; the scan refusing that too halts the item. A head that cannot be read decides nothing (the next settle asks again).
+ */
+async function publishAfterScanRefusal(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<PublishResult> {
+  const halt = async (code: string): Promise<void> => void (await haltOnScanRefusal(deps.pool, { accountId, workItemId: facts.workItemId, runId: facts.runId, code }));
+  // All the pushes are used: nothing can publish, and another attempt would replace the refusal's places and rule keys with `retry_limit`.
+  if (facts.pushAttempts >= PUBLISH_ATTEMPT_LIMIT) {
+    await halt(facts.code!);
+    return { kind: "skipped", why: "not_retryable" };
+  }
+  const resolved = await resolveIdentity(deps.pool, accountId, facts.workItemId, "observe");
+  const refusedHead = await withTenant(deps.pool, accountId, async (c) => {
+    const { rows } = await c.query<{ head: string | null }>(
+      `SELECT r.envelope->'publish'->>'private_head' AS head FROM plane_push_attempts a JOIN agent_runs r ON r.account_id = a.account_id AND r.id = a.run_id
+        WHERE a.account_id = $1 AND a.plane_push_id = $2 AND a.kind = 'push' ORDER BY a.attempt_no DESC LIMIT 1`,
+      [accountId, facts.pushId],
+    );
+    return rows[0]?.head ?? null;
+  });
+  if (!resolved.ok) return { kind: "skipped", why: "not_retryable" };
+  let head: string | null;
+  try {
+    head = await deps.privateHead({ repo: facts.repo, branch: resolved.identity.branch });
+  } catch {
+    // fx-swallow-ok: GitHub could not be asked; the refusal stays as recorded and nothing is published
+    return { kind: "skipped", why: "not_retryable" };
+  }
+  if (head === null) return { kind: "skipped", why: "not_retryable" };
+  if (head === refusedHead) {
+    await halt(facts.code!);
+    return { kind: "skipped", why: "not_retryable" };
+  }
+  const publish = await attempt(deps, accountId, { runId: facts.runId }, "after_refusal");
+  if (publish.kind === "refused" && isDeterministicScanRefusal(publish.code)) await halt(publish.code);
+  return publish;
+}
+
 export function createPlanePublish(deps: PlanePublishDeps | null): PlanePublish {
   if (deps === null) {
     return {
@@ -911,6 +951,10 @@ export function createPlanePublish(deps: PlanePublishDeps | null): PlanePublish 
       // judged per executor run, not per record: Build again re-stamps a refused record to building and keeps its old attempts, and its new run must still open the private
       // pull request and publish.
       const atStart = facts !== null && facts.sandboxSide && facts.status === "succeeded" && (facts.state === "building" || facts.state === "scanning");
+      // A later executor run (a fix round) on a first publish the scan refused: publish its change once, or halt.
+      if (facts !== null && facts.sandboxSide && facts.status === "succeeded" && facts.state === "refused" && isDeterministicScanRefusal(facts.code) && !facts.managedByPerson && facts.runPushAttempts === 0) {
+        return { privatePullRequest: "skipped", publish: await publishAfterScanRefusal(deps, i.accountId, facts) };
+      }
       if (!facts || !atStart || (facts.privatePrDone && facts.runPushAttempts > 0)) return { privatePullRequest: "skipped", publish: { kind: "skipped", why: "not_paired" } };
       const privatePullRequest = facts.privatePrDone ? "skipped" : await openPrivatePullRequest(deps, i.accountId, facts);
       const publish = await attempt(deps, i.accountId, { runId: i.executorRunId }, "first");

@@ -17,8 +17,7 @@
   "steps": [],
   "notice": null,
   "actions": [
-    "close",
-    "retry_push"
+    "close"
   ],
   "close_on_github": false,
   "request_changes_blocked": null,
@@ -32,8 +31,6 @@
     "pr_number": null,
     "pr_url": null,
     "head_sha": null,
-    "actions": [
-      "retry_push"
-    ]
+    "actions": []
   }
 }
