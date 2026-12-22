@@ -1207,6 +1207,13 @@ describe("advance: reviews, fix rounds and the merge gate [pg]", { timeout: 60_0
       const other = await seedAccount(admin, randomUUID());
       expect(await t.module.advanceLoadSpecText({ accountId: other.accountId, userId: other.userId, workItemId: w, haltEpoch: 0 }, 1)).toBeNull();
     });
+
+    it("a paired repository's Spec text comes with its private-only paths, for the reviewers and the fix round; an unpaired one's does not", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const w = await item(a);
+      await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['docs/ops/', 'scripts/ops/'])", [a.repoId, a.accountId]);
+      expect(await build().module.advanceLoadSpecText(who(a, w), 1)).toMatchObject({ body: "spec", privatePaths: ["docs/ops/", "scripts/ops/"] });
+    });
   });
 
   describe("a runner repository's pull request is the one its run recorded at done (D#6 C25 section 1.2)", () => {

@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { CHECK_FAILED_FILES_MAX, CHECK_FAILED_FILE_CHARS, CHECK_FIX_SCOPE_EXTRA_MAX, CHECK_HEADER_END_MIN_PROTOCOL, ITEM_PR_BRANCH, MAX_JOB_SCOPE_ENTRIES, OUT_OF_SCOPE_FILES_PROTOCOL, checkFixScopeExtra, parseAcceptanceScope, readCheckFailedFiles } from "@fulcrumaxe/runner-protocol";
 import { DispatchFailedError, IdempotencyKeyTakenError, ExecutionModeChangedError, JobIssueError, PREVIEW_WORKDIR, acceptQueuedRunnerRun, insertRunEvent, readBoundItemBranch, readRecordedRunnerPullRequest, RUNNER_RUN_BRANCH, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
-import { escapeFenceLookalikes } from "@fx/pipeline";
+import { escapeFenceLookalikes, fixPrivatePathsLine } from "@fx/pipeline";
 import { decisionStartFor } from "./decisionStart.js";
 import { checkFixRound, maxFixRounds } from "@fx/spend";
 import { REPUBLISH_BASE_MISSING } from "@fx/core/src/work-items/baseSync.js";
@@ -81,7 +81,7 @@ export function hintLinesOf(summary: string): string[] {
 }
 
 /** The prompt of a check fix round: fixed words, the approved command, and the output tail inside the untrusted fence (never instructions). */
-export function checkFixPrompt(input: { round: number; argv: readonly string[]; exitCode: number | null; timedOut: boolean; summary: string; failedFiles?: { files: readonly string[]; more: number } | null; widened?: readonly string[] }): string {
+export function checkFixPrompt(input: { round: number; argv: readonly string[]; exitCode: number | null; timedOut: boolean; summary: string; failedFiles?: { files: readonly string[]; more: number } | null; widened?: readonly string[]; /** The repository is paired: its private-only paths. Absent or empty: the prompt is unchanged. */ privatePaths?: readonly string[] }): string {
   const hints = hintLinesOf(input.summary);
   const how = input.timedOut ? "was stopped at its time limit" : input.exitCode === null ? "could not be started" : `failed with exit status ${input.exitCode}`;
   return [
@@ -89,6 +89,7 @@ export function checkFixPrompt(input: { round: number; argv: readonly string[]; 
     `Check command: ${input.argv.join(" ")}`,
     // D#6 RUNNER-AGENT-NO-FULLCHECK: the round runs on the person's runner, whose job has its own memory limit; the runner runs the check again itself.
     "Do not run the check command yourself: the runner runs it again after you stop, in a step of its own. Run only the tests that cover what failed and the files you change.",
+    ...(input.privatePaths && input.privatePaths.length > 0 ? [fixPrivatePathsLine(input.privatePaths, false)] : []),
     ...(input.widened !== undefined && input.widened.length > 0
       ? [`The check did not run because your change touched existing test files outside the Spec's file list. These are now allowed for this round: ${input.widened.join(", ")}. Keep every other change inside the Spec's list.`]
       : []),
@@ -125,8 +126,8 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
   if (!UUID.test(who.accountId) || !UUID.test(who.workItemId) || !UUID.test(failedRunId)) return { ok: false, reason: "invalid_input" };
   const key = `advance:${who.workItemId}:checkfix:${failedRunId}`;
   const facts = await withTenant(deps.pool, who.accountId, async (client) => {
-    const run = await client.query<{ repo_id: string | null; argv: unknown; exit_code: number | null; timed_out: boolean | null; summary: string | null; check_reason: string | null; failed_files: unknown; failed_files_more: unknown; prior: string | null; continues_branch: string | null; run_mode: string | null; spec_version_id: string | null; runner_protocol: number | null; gh_owner: string | null; gh_name: string | null }>(
-      `SELECT w.repo_id, ar.spec_version_id, ar.runner_protocol_version AS runner_protocol, ar.execution_mode AS run_mode, ar.job_signed #>> '{job,continues,branch}' AS continues_branch, rp.gh_owner, rp.gh_name, ar.job_signed #> '{job,check,argv}' AS argv, c.exit_code, c.timed_out, c.summary, c.reason AS check_reason,
+    const run = await client.query<{ repo_id: string | null; argv: unknown; exit_code: number | null; timed_out: boolean | null; summary: string | null; check_reason: string | null; failed_files: unknown; failed_files_more: unknown; prior: string | null; continues_branch: string | null; run_mode: string | null; spec_version_id: string | null; runner_protocol: number | null; gh_owner: string | null; gh_name: string | null; private_paths: string[] | null }>(
+      `SELECT w.repo_id, (SELECT p.overlay_globs FROM repo_pairing p WHERE p.account_id = w.account_id AND p.repo_id = w.repo_id) AS private_paths, ar.spec_version_id, ar.runner_protocol_version AS runner_protocol, ar.execution_mode AS run_mode, ar.job_signed #>> '{job,continues,branch}' AS continues_branch, rp.gh_owner, rp.gh_name, ar.job_signed #> '{job,check,argv}' AS argv, c.exit_code, c.timed_out, c.summary, c.reason AS check_reason,
               (SELECT e.payload->'failed_files' FROM run_events e WHERE e.account_id = ar.account_id AND e.run_id = ar.id AND e.kind = 'run.check_ended' ORDER BY e.seq DESC LIMIT 1) AS failed_files,
               (SELECT e.payload->'failed_files_more' FROM run_events e WHERE e.account_id = ar.account_id AND e.run_id = ar.id AND e.kind = 'run.check_ended' ORDER BY e.seq DESC LIMIT 1) AS failed_files_more,
               (SELECT run_id FROM agent_run_idempotency_keys k WHERE k.account_id = $1 AND k.idempotency_key = $4) AS prior
@@ -252,7 +253,7 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
   const { baseSha, synced, needed } = deps.baseSync?.() ?? { baseSha: null, synced: false, needed: false };
   // D#7 DP4b-3b: what this round may decide, resolved now and written with the run; the block is in the prompt the run reads.
   const dec = await decisionStartFor(deps.pool, who.accountId, who.workItemId);
-  const prompt = dec.prompt(checkFixPrompt({ round: facts.round, argv, exitCode: row.exit_code, timedOut: row.timed_out === true, summary: row.summary ?? "", failedFiles: failedFilesOf(row), ...(widenPaths === null ? {} : { widened: widenPaths }) }) + (synced ? `\n\n${BASE_SYNCED_PROMPT_LINE}` : ""));
+  const prompt = dec.prompt(checkFixPrompt({ round: facts.round, argv, exitCode: row.exit_code, timedOut: row.timed_out === true, summary: row.summary ?? "", failedFiles: failedFilesOf(row), ...(widenPaths === null ? {} : { widened: widenPaths }), ...(row.private_paths ? { privatePaths: row.private_paths } : {}) }) + (synced ? `\n\n${BASE_SYNCED_PROMPT_LINE}` : ""));
   // The receipt of a widening, written with the round's own run in its create transaction: it is the person-readable fact (activity shows its text) and the marker the once-per-item cap reads.
   const widenEvent = widenPaths === null ? undefined : (client: PoolClient, runId: string) => insertRunEvent(client, who.accountId, runId, SCOPE_WIDENED_EVENT, { paths: widenPaths, from_run: failedRunId, text: scopeWidenedSentence(widenPaths) });
   const idempotency = { key, requestHash: createHash("sha256").update(`${key}:executor`).digest("hex") };
