@@ -23,10 +23,10 @@ const tt = (usd: number): number => Math.round(usd * 10_000);
 
 export async function childEnvelopeRoom(
   client: PoolClient,
-  input: { accountId: string; envelopeId: string; childId: string; firstRunUsd: number; now?: Date },
+  input: { accountId: string; envelopeId: string; childId: string; firstRunUsd: number; now?: Date; /** False only for a screen that decides nothing: the same sum, without the lock. */ lock?: boolean },
 ): Promise<ChildEnvelopeRoom> {
   const { accountId, envelopeId, childId } = input;
-  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [envelopeLockKey(accountId, envelopeId)]);
+  if (input.lock !== false) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [envelopeLockKey(accountId, envelopeId)]);
   const cur = await currentEnvelope(client, accountId, envelopeId);
   if (cur === null) return { fits: false, remainingUsd: 0, pendingItems: 0 };
   const spent = await envelopeSpentUsd(client, accountId, envelopeId, input.now ?? new Date());

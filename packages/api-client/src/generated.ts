@@ -770,6 +770,17 @@ export interface Operations {
         }) | (null);
       };
       actions: Array<"request_changes" | "build_again" | "respec" | "back_to_discussion" | "treat_as_feature" | "close" | "reopen" | "verify_again" | "retry_push" | "open_pr" | "remove_from_queue" | "queue_again">;
+      approve_blocked?: "question" | "already_triaged";
+      split_children?: {
+        planned: number;
+        made: number;
+        started: number;
+        closed: number;
+        held: Array<{
+          sentence: string | null;
+          count: number;
+        }>;
+      };
       close_on_github: boolean;
       request_changes_blocked: ("live" | "rounds") | (null);
       change_requests: Array<{

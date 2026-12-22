@@ -28,7 +28,7 @@ import { UNVERIFIABLE_ESCALATION_CODE } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
 import { readUnverifiable } from './unverifiable.js';
-import { BACK_TO_DISCUSSION_REF_PREFIX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, closeOnGithub, operatorActionsFor, operatorVerdict, readOperatorFacts, type OperatorAction } from './operatorActions.js';
+import { BACK_TO_DISCUSSION_REF_PREFIX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, approveBlockedFor, closeOnGithub, operatorActionsFor, operatorVerdict, readOperatorFacts, type ApproveBlockedCode, type OperatorAction } from './operatorActions.js';
 
 /**
  * What the pipeline is doing for one work item, read for the Pipeline app's detail panel. Read only: every value here
@@ -274,6 +274,8 @@ export interface WorkItemActivity {
    * The Pipeline app draws a button only for an action listed here.
    */
   actions: OperatorAction[];
+  /** Present only on an already-sorted item at Triaged that the approve route would refuse: the card draws no approve button and says why. */
+  approve_blocked?: ApproveBlockedCode;
   /** True when the caller could close this item but it has an open pull request: the app says to close the pull request on GitHub instead of offering Close. */
   close_on_github: boolean;
   /**
@@ -1160,6 +1162,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       )
     ).rows;
 
+    const approveBlocked = facts ? approveBlockedFor(facts) : null;
+
     return {
       stage: item.stage,
       halted: item.halted,
@@ -1207,6 +1211,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       verify: await readVerifyWithDetail(client, workItemId),
       setup_pause: await setupPauseFor(client, workItemId),
       actions: facts ? operatorActionsFor(facts) : [],
+      ...(approveBlocked === null ? {} : { approve_blocked: approveBlocked }),
       close_on_github: facts ? closeOnGithub(facts) : false,
       request_changes_blocked: requestChangesBlocked,
       change_requests: changeRows.reverse().map((c) => ({

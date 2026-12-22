@@ -5,7 +5,7 @@ import { getCurrentDialSetting } from '@fx/db/src/decisions.js';
 import { DIAL_VERSION_CATALOGUE_DEFAULT, writeSubItemApprovalReceipt } from '@fx/db/src/receiptWriter.js';
 import { CHECK_KEY_RE, checkKeyOf } from './fixRoundGate.js';
 import { runAfterReceipt, type AfterReceiptHook } from './receiptHook.js';
-import { ChildLaunchRefusal, fileChildLaunch, findFollowUpChild, findPlannedChild, prepareChildLaunch, type ChildLaunchCode, type ChildLaunchDeps } from './childLaunch.js';
+import { ChildLaunchRefusal, fileChildLaunch, findFollowUpChild, findPlannedChild, openSubItemAsks, prepareChildLaunch, specVersionRun, type ChildLaunchCode, type ChildLaunchDeps } from './childLaunch.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { reviewFixRoundsSql } from '../work-items/driverEvents.js';
 import { VERDICT_ROLES } from '../work-items/verdictRoles.js';
@@ -187,17 +187,13 @@ export async function approveSubItemIn(client: PoolClient, who: { accountId: str
   }
   // The open ask for THIS key, when one exists, names the anchor run. Otherwise: for a fix round, the newest SUCCEEDED run of a verdict role (the
   // driver's own list); for a planned PR, the run that published the approved Spec.
-  const asks = await client.query<{ id: string; run_id: string | null }>(
-    `SELECT id, run_id FROM decision_asks WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND decision_type = 'launch_sub_item' AND sub_item_key = $3::text
-        AND state IN ('open', 'overdue') ORDER BY raised_at DESC, id DESC`, [accountId, input.workItemId, input.key]);
-  const askRun = asks.rows.find((a) => a.run_id !== null)?.run_id ?? null;
+  const asks = await openSubItemAsks(client, accountId, input.workItemId, input.key);
+  const askRun = asks.find((a) => a.run_id !== null)?.run_id ?? null;
   const anchorId = checkRun ?? askRun ?? (isFix
     ? (await client.query<{ id: string }>(
       `SELECT id FROM agent_runs WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND role = ANY($3::text[]) AND status = 'succeeded'
         ORDER BY COALESCE(ended_at, created_at) DESC, id DESC LIMIT 1`, [accountId, input.workItemId, VERDICT_ROLES])).rows[0]?.id
-    : (await client.query<{ id: string }>(
-      'SELECT id FROM agent_runs WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND spec_version_id = $3::uuid ORDER BY created_at DESC, id DESC LIMIT 1',
-      [accountId, input.workItemId, spec.id])).rows[0]?.id);
+    : await specVersionRun(client, accountId, input.workItemId, spec.id));
   if (anchorId === undefined || anchorId === null) throw new SubItemApprovalError('no_anchor_run');
   const dial = item.repo_id === null ? null : await getCurrentDialSetting(client, item.repo_id, 'launch_sub_item');
   const receipt = await writeSubItemApprovalReceipt(client, {
@@ -206,7 +202,7 @@ export async function approveSubItemIn(client: PoolClient, who: { accountId: str
   });
   let withdrawn = 0;
   let advanceActionId: string | null = null;
-  for (const ask of asks.rows) {
+  for (const ask of asks) {
     if (!(await withdrawSubItemAsk(client, ask.id, input.key))) continue;
     withdrawn += 1;
     // A workflow ended waiting on this ask: ONE advance re-enters it (keyed by the ask, so a replay finds the same request). An approval nobody was waiting for files none.

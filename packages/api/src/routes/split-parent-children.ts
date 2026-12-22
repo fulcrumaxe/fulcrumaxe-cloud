@@ -1,7 +1,10 @@
 import { reportError } from "@fx/telemetry";
 import { SubItemApprovalError } from "@fx/core/src/decisions/approveSubItem.js";
+import { readChildLaunch, type ChildLaunchDeps } from "@fx/core/src/decisions/childLaunch.js";
 import { announceNewRunAction, type RunActionSignal } from "@fx/core/src/runActions/index.js";
+import { readsOwnSpecSql } from "@fx/core/src/work-items/stages.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import type { PoolClient } from "pg";
 import type { RouteContext } from "../registry.js";
 
 /**
@@ -71,4 +74,54 @@ export async function startSplitParentChildren(ctx: RouteContext, workItemId: st
   }
   log(JSON.stringify({ event: "approve.children_started", work_item_id: workItemId, ...counts }));
   return counts;
+}
+
+/** What a split parent's card says instead of "an agent is building this": the parent is never built, and these are its planned PRs. */
+export interface SplitChildren {
+  planned: number;
+  made: number;
+  started: number;
+  closed: number;
+  /** The planned PRs made and not started, grouped by what their own cards say to this person; null when a card says nothing to them. */
+  held: { sentence: string | null; count: number }[];
+}
+
+/**
+ * Null unless the item's newest Spec plans two or more pull requests. Read now from the rows, nothing stored. Only the planned PRs of that Spec count (not follow-ups,
+ * not one a newer Spec dropped), so `made` = `started` + `closed` + the held counts and is never over `planned`. A PR still waiting at Triaged answers exactly as its
+ * own card does (`readChildLaunch` as a person, and no "you can start it" for someone who may not). Must run in a tenant transaction; `room` must take no lock.
+ */
+export async function readSplitChildren(client: PoolClient, input: { accountId: string; workItemId: string; mayStart: boolean; room: ChildLaunchDeps["room"] }): Promise<SplitChildren | null> {
+  const { accountId, workItemId, mayStart, room } = input;
+  const spec = await client.query<{ keys: string[] }>(
+    `SELECT ARRAY(SELECT e ->> 'key' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.frontmatter -> 'planned_prs') = 'array' THEN s.frontmatter -> 'planned_prs' ELSE '[]'::jsonb END) e) AS keys
+       FROM work_items w JOIN spec_versions s ON s.account_id = w.account_id AND s.work_item_id = w.id AND s.erased_at IS NULL
+      WHERE w.id = $1::uuid AND w.account_id = $2::uuid AND ${readsOwnSpecSql("w")}
+      ORDER BY s.version DESC LIMIT 1`,
+    [workItemId, accountId],
+  );
+  const keys = spec.rows[0]?.keys ?? [];
+  if (keys.length < 2) return null;
+  const { rows: children } = await client.query<{ id: string; stage: string }>(
+    "SELECT id, stage FROM work_items WHERE account_id = $1::uuid AND parent_id = $2::uuid AND planned_pr_key = ANY($3::text[]) AND follow_up_id IS NULL ORDER BY created_at, id",
+    [accountId, workItemId, keys],
+  );
+  let started = 0;
+  let closed = 0;
+  const held = new Map<string | null, number>();
+  for (const child of children) {
+    if (child.stage === "closed" || child.stage === "closed_unmerged") {
+      closed += 1;
+      continue;
+    }
+    const launch = child.stage === "triaged" ? await readChildLaunch(client, { accountId, childId: child.id, person: true, deps: { room } }) : null;
+    if (launch === null || launch.started) {
+      started += 1;
+      continue;
+    }
+    const own = launch.offers === "start" && !mayStart ? null : launch.sentence;
+    const sentence = [own, launch.warning?.sentence].filter(Boolean).join(" ") || null;
+    held.set(sentence, (held.get(sentence) ?? 0) + 1);
+  }
+  return { planned: keys.length, made: children.length, started, closed, held: [...held].map(([sentence, count]) => ({ sentence, count })) };
 }

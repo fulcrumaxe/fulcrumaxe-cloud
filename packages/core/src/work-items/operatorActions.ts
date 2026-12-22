@@ -185,6 +185,21 @@ export function operatorVerdict(action: OperatorAction, f: OperatorFacts): Opera
   }
 }
 
+/** Why the card draws no approve button on an item at Triaged. Fixed words; the app owns each sentence. */
+export const APPROVE_BLOCKED_CODES = ['question', 'already_triaged'] as const;
+export type ApproveBlockedCode = (typeof APPROVE_BLOCKED_CODES)[number];
+
+/**
+ * An item the pipeline has already sorted can stay at Triaged, where the approve route refuses it. This asks the one table the route asks (`advanceActionFor`), so the
+ * card does not offer that start. Null: the table allows it, or the item is not such a case. The route's other refusals (external, no repository, no issue number,
+ * a live run) are read from data the card already has. Other stages are refused for their state only when a Spec is missing where one was published, and are not asked.
+ */
+export function approveBlockedFor(f: OperatorFacts): ApproveBlockedCode | null {
+  if (f.provenance !== 'internal' || f.stage !== 'triaged' || f.child === true || f.follow_up === true || f.discussion_id === null) return null;
+  if (advanceActionFor({ stage: f.stage, discussion_id: f.discussion_id, kind: f.kind, has_spec: f.has_spec }).ok) return null;
+  return f.kind === 'question' ? 'question' : 'already_triaged';
+}
+
 /** The actions the caller may do to the item right now, in the order the app draws them. */
 export function operatorActionsFor(f: OperatorFacts): OperatorAction[] {
   return OPERATOR_ACTIONS.filter((a) => operatorVerdict(a, f).ok);

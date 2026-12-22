@@ -71,12 +71,14 @@ const NOT_YET = "Planned PRs can't start yet.";
 export type WaitingSentence = 'waiting_for_pull_request' | 'waiting_for_merge_then_build';
 /** D#587 bug 163: the sentence for a child nothing holds back that a person may start by hand (an automatic start may be off, or not yet run). */
 export type ReadySentence = 'ready_to_start';
+/** Two refusals a person's Approve of a child can meet that are about its parent, not the child. The sub-item route words them for the parent, so they are not child codes. */
+export type ParentRefusalCode = 'parent_not_approved' | 'no_anchor_run';
 
 /**
  * The one map from a reason to its sentence. `<sibling title>` and `<parent title>` stand for the CLEANED title of that item (`childLaunchSentence` fills them);
  * no sentence prints an id, a stored title as it was typed, or a database message.
  */
-export const CHILD_LAUNCH_SENTENCES: Readonly<Record<ChildLaunchCode | (typeof DIAL_LAUNCH_CHILD_ERROR_CODES)[number] | WaitingSentence | ReadySentence, string>> = Object.freeze({
+export const CHILD_LAUNCH_SENTENCES: Readonly<Record<ChildLaunchCode | (typeof DIAL_LAUNCH_CHILD_ERROR_CODES)[number] | WaitingSentence | ReadySentence | ParentRefusalCode, string>> = Object.freeze({
   child_orphaned: 'The item this planned PR belonged to was deleted.',
   parent_closed: 'The item this planned PR belongs to is closed.',
   respec_needs_approval: 'The Spec changed. It needs approval again before more planned PRs start.',
@@ -90,6 +92,8 @@ export const CHILD_LAUNCH_SENTENCES: Readonly<Record<ChildLaunchCode | (typeof D
   parent_envelope_reached: "This item's spending limit is used up. Nothing more starts until you raise the limit or stop the item.",
   child_build_unsupported: NOT_YET,
   child_closed: 'This planned PR was closed.',
+  parent_not_approved: "No person has approved <parent title> yet, so this can't start.",
+  no_anchor_run: "The build of <parent title> has not started on its approved Spec yet, so this can't start.",
   ready_to_start: 'Nothing holds this planned PR back. If it has not started on its own, you can start it now.',
   // The definer's own refusals that a person never needs to act on: the planned PR waits and the next pass looks again.
   account_not_active: NOT_YET,
@@ -163,9 +167,31 @@ async function parentEnvelope(client: PoolClient, accountId: string, parentId: s
   return rows[0]?.envelope_id ?? null;
 }
 
+/** The open asks for one sub-item key of a parent, newest first: a person's Approve closes them, and the run one names is what its receipt hangs on. */
+export async function openSubItemAsks(client: PoolClient, accountId: string, parentId: string, key: string): Promise<Array<{ id: string; run_id: string | null }>> {
+  return (await client.query<{ id: string; run_id: string | null }>(
+    `SELECT id, run_id FROM decision_asks WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND decision_type = 'launch_sub_item' AND sub_item_key = $3::text
+        AND state IN ('open', 'overdue') ORDER BY raised_at DESC, id DESC`, [accountId, parentId, key])).rows;
+}
+
+/** The newest run of an item pinned to this Spec version, or null. With no ask naming a run, this is what a sub-item approval's receipt hangs on. */
+export async function specVersionRun(client: PoolClient, accountId: string, workItemId: string, specVersionId: string): Promise<string | null> {
+  return (await client.query<{ id: string }>(
+    'SELECT id FROM agent_runs WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND spec_version_id = $3::uuid ORDER BY created_at DESC, id DESC LIMIT 1',
+    [accountId, workItemId, specVersionId])).rows[0]?.id ?? null;
+}
+
+/** For a child nothing else holds: whether a person's Approve would find a run for its receipt, by the route's own two lookups. */
+async function hasApprovalAnchor(client: PoolClient, accountId: string, parentId: string, key: string): Promise<boolean> {
+  if ((await openSubItemAsks(client, accountId, parentId, key)).some((a) => a.run_id !== null)) return true;
+  const spec = (await client.query<{ id: string }>(
+    'SELECT id FROM spec_versions WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND erased_at IS NULL ORDER BY version DESC LIMIT 1', [accountId, parentId])).rows[0];
+  return spec !== undefined && (await specVersionRun(client, accountId, parentId, spec.id)) !== null;
+}
+
 export interface ChildLaunchState {
   /** The first reason the child does not launch, or null when it may. */
-  code: ChildLaunchCode | null;
+  code: ChildLaunchCode | ParentRefusalCode | null;
   sentence: string | null;
   /** What the card offers with the sentence. */
   offers: 'close' | 'parent' | 'start' | null;
@@ -280,13 +306,15 @@ export async function readRefusedStart(client: PoolClient, accountId: string, ch
  * a warning, not a block, and an external child is not held. `deps` adds the envelope check; without it that one check (8) is not made.
  * Must run in a `withTenant` transaction.
  */
-export async function readChildLaunch(client: PoolClient, input: { accountId: string; childId: string; person?: boolean; deps?: Pick<ChildLaunchDeps, 'room'> }): Promise<ChildLaunchState> {
+export async function readChildLaunch(client: PoolClient, input: { accountId: string; childId: string; person?: boolean; deps?: Pick<ChildLaunchDeps, 'room'>; /** Also answer for a follow-up child, with its reason only: its card's own Approve is its start, so none is offered here. */ followUps?: boolean }): Promise<ChildLaunchState> {
   const { accountId, childId } = input;
   const person = input.person === true;
-  const child = await readChild(client, accountId, childId);
+  const planned = await readChild(client, accountId, childId);
+  const followUp = planned === null && input.followUps === true;
+  const child = followUp ? await readChild(client, accountId, childId, true) : planned;
   const none: ChildLaunchState = { code: null, sentence: null, offers: null, warning: null, started: false };
   if (child === null) return none;
-  const raw = await blockerOf(client, childId, person, person);
+  const raw = await blockerOf(client, childId, person, person, followUp);
   if (raw === 'work_started') return { ...none, started: true };
   let code: string | null = raw;
   if (code === null && input.deps !== undefined && child.parent_id !== null && child.repo_id !== null) {
@@ -296,6 +324,14 @@ export async function readChildLaunch(client: PoolClient, input: { accountId: st
       if (!room.fits) code = 'parent_envelope_reached';
     }
   }
+  // The database answers `respec_needs_approval` for a parent with no approval at all, where nothing changed: say what the approve route says.
+  if (person && code === 'respec_needs_approval' && child.parent_id !== null) {
+    const approved = await client.query('SELECT 1 FROM work_item_approvals WHERE account_id = $1::uuid AND work_item_id = $2::uuid LIMIT 1', [accountId, child.parent_id]);
+    if (approved.rows.length === 0) code = 'parent_not_approved';
+  }
+  // The route's last check, after the child's own: without a run for the receipt it refuses, so no Start or Approve is offered.
+  if (person && code === null && child.parent_id !== null && !(await hasApprovalAnchor(client, accountId, child.parent_id, child.planned_pr_key))) code = 'no_anchor_run';
+  if (followUp && code === null) return none;
   const titles = await titlesFor(client, accountId, child);
   let warning: ChildLaunchState['warning'] = null;
   if (person && code === null && (await blockerOf(client, childId, false, true)) === 'waiting_on_planned_pr') {
@@ -306,6 +342,9 @@ export async function readChildLaunch(client: PoolClient, input: { accountId: st
     // D#587 bug 171: a start that was refused before any run began is named here, never "nothing holds this back"; Start still files a fresh one.
     const refused = await readRefusedStart(client, accountId, childId);
     return { ...none, sentence: refused !== null ? refused.sentence : warning === null ? CHILD_LAUNCH_SENTENCES.ready_to_start : null, offers: 'start', start: { workItemId: child.parent_id, key: child.planned_pr_key }, warning, ...(refused === null ? {} : { refusedStart: refused.code }) };
+  }
+  if (code === 'parent_not_approved' || code === 'no_anchor_run') {
+    return { ...none, code, sentence: childLaunchSentence(code, titles), offers: code === 'parent_not_approved' ? 'parent' : null };
   }
   if (code === null || !isChildCode(code)) return { ...none, warning };
   return { code, sentence: childLaunchSentence(sentenceKeyOf(code, titles), titles), offers: OFFERS[code] ?? null, warning, started: false };

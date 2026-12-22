@@ -8,7 +8,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { APPROVE_BUILD_LABEL, APPROVE_LABEL, FOLLOW_POLLS, LABELS, STARTED_GRACE_MS, NOTES, SENDING, APPROVE_SENTENCES as SENTENCES, actionPath, anyLiveRun, approvePath, approveView, canApprove, createApprove, labelFor, whyNoBuildButton, approveSentenceFor as sentenceFor } from "../apps/pipeline/pipeline-actions.js";
+import { splitChildrenLines } from "../apps/pipeline/pipeline-insight.js";
+import { APPROVE_BLOCKED, APPROVE_BUILD_LABEL, APPROVE_LABEL, FOLLOW_POLLS, LABELS, STARTED_GRACE_MS, NOTES, SENDING, APPROVE_SENTENCES as SENTENCES, actionPath, anyLiveRun, approveFacts, approvePath, approveView, canApprove, createApprove, labelFor, whyNoBuildButton, approveSentenceFor as sentenceFor } from "../apps/pipeline/pipeline-actions.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ID = "22222222-2222-4222-8222-222222222222";
@@ -494,7 +495,9 @@ describe("the source", () => {
     expect(app).toMatch(/from "\.\/pipeline-actions\.js"/);
     expect(app.match(/approveView\(/g)).toHaveLength(1);
     // ... or for a card whose runner runs wait for this person (a pending run is live, which alone would hide the button)
-    expect(app).toMatch(/\(waiting \|\| canApprove\(openItem, live\)\)\s*\?\s*\[approveView\(openItem, approver, live, waiting \? runs : null, gateNote\)\]/);
+    // ... and never when the activity read says the server would refuse it
+    expect(app).toMatch(/\(waiting \|\| \(!blocked && canApprove\(openItem, live\)\)\);/);
+    expect(app).toMatch(/offered \? \[approveView\(openItem, approver, live, waiting \? runs : null, gateNote, split\)\]/);
     // the slot is redrawn on its own: a change of "a run is live" never rebuilds the Runs section (and the focus held in it)
     expect(app).toMatch(/onChange: \(\) => \{\s*paint\(\);\s*syncApprove\(\);/);
   });
@@ -607,5 +610,33 @@ describe("whyNoBuildButton (live bug 140: a Spec ready card is never a dead end)
     const said = [{ provenance: "external" }, { repo_id: null }, { issue_number: null }, { kind: "project" }].map((over) => whyNoBuildButton({ ...SPEC, ...over }));
     for (const t of said) expect(typeof t === "string" && t.length > 20).toBe(true);
     expect(new Set(said).size).toBe(4);
+  });
+});
+
+describe("what the activity read says about the button", () => {
+  it("a state the server refuses blocks it with a sentence; a read made at another stage says nothing", () => {
+    for (const code of Object.keys(APPROVE_BLOCKED)) expect(approveFacts(ITEM, { stage: "triaged", approve_blocked: code })).toEqual({ blocked: true, why: APPROVE_BLOCKED[code], split: false });
+    expect(approveFacts(ITEM, { stage: "discussing", approve_blocked: "question" })).toEqual({ blocked: false, why: null, split: false });
+    expect(approveFacts(ITEM, { stage: "triaged", approve_blocked: "a_new_code" }).blocked).toBe(false);
+    expect(approveFacts(ITEM, null).blocked).toBe(false);
+  });
+  it("a held planned PR has no button (its own line says why); one with only a warning keeps it", () => {
+    expect(approveFacts(ITEM, { stage: "triaged", child_launch: { code: "parent_envelope_reached" } })).toEqual({ blocked: true, why: null, split: false });
+    expect(approveFacts(ITEM, { stage: "triaged", child_launch: { code: null, offers: "start" } }).blocked).toBe(false);
+  });
+  it("a split parent's accepted click never says an agent is building, then or after the grace", async () => {
+    let t = 0;
+    const approver = make({ call: fakeCall({ action_id: "a1" }), now: () => t, schedule: () => {} });
+    const parent = { ...ITEM, stage: "spec_ready", kind: "feature" };
+    approver.reset(parent.id);
+    await approver.approve(parent);
+    for (t of [0, STARTED_GRACE_MS + 1]) expect(approver.effective(parent, false, null, true)).toMatchObject({ phase: "started", text: SENTENCES.started_split });
+  });
+});
+
+describe("the split parent's lines add up", () => {
+  it("says started, held with or without a reason, closed and not yet made", () => {
+    const lines = splitChildrenLines({ split_children: { planned: 6, made: 5, started: 2, closed: 1, held: [{ sentence: "Waiting.", count: 1 }, { sentence: null, count: 1 }] } });
+    expect(lines.slice(1)).toEqual(["2 of 6 planned pull requests have started.", "1 not started: Waiting.", "1 not started.", "1 closed without merging.", "1 not made into items yet."]);
   });
 });
