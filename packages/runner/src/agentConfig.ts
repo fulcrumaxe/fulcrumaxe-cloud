@@ -158,9 +158,16 @@ export const RUNNER_ONLY_ROLES: readonly string[] = Object.freeze([DEPLOY_VERIFI
 
 /**
  * D#483 S4-b2a: the claim verifier. Its prompt holds an outsider's text and its claims are stored and shown, so whatever it can read
- * it can leak. It gets Read, Glob and Grep and nothing else (no Bash, no LS, no network), confined three ways:
+ * it can leak. It gets Read, Glob and Grep and nothing else (no Bash, no LS, no network). The allow list alone does not do that: with `dontAsk`
+ * the CLI still runs the Bash commands it counts as read-only, and no rule or hook below is about them. So the command line names the whole tool
+ * set (`cliToolSetFor`, the CLI's `--tools`), on a start and on a resume. What those three can open is then confined by:
  *  - Read is allowed only under the checkout (`VERIFIER_WORKDIR`, where the run clones the repository), never bare;
- *  - deny rules (which win over any allow) cover the checkout's `.git` and `.env*` files and the places outside it a secret could sit;
+ *  - deny rules (which win over any allow) cover the checkout's `.git` and `.env*` files and the places outside it a secret could sit. No deny
+ *    rule may cover the checkout itself. The checkout is under the agent's home (`SANDBOX_HOME`), so `Read(~/**)` is not one of them: it refused
+ *    every file of the repository. The home's dot entries are denied instead;
+ *  - `blockReadsOutsideWorkingDirectories` refuses reads outside the working directory, which is the checkout. It is not a spare layer: an
+ *    `@/path` mention in the prompt's text (an outsider's) attaches a file without any tool call, so the hook never sees it, and this setting is
+ *    the only thing here that stops one naming a file outside the checkout;
  *  - a PreToolUse hook (`VERIFIER_READ_GUARD`) refuses any Read, Glob or Grep whose path, file path, glob or Glob pattern is absolute outside
  *    the checkout, climbs with `..`, starts at `~`, holds a backslash, or names `.git` or `.env`, and any Glob pattern with a `{` or `,/`
  *    (brace alternation could name an absolute root). The CLI does not limit Glob and Grep to a path by rule (CX-5b), so the hook is what
@@ -175,11 +182,15 @@ export const RUNNER_ONLY_ROLES: readonly string[] = Object.freeze([DEPLOY_VERIFI
  */
 export { PROPOSAL_VERIFIER_ROLE };
 export const VERIFIER_WORKDIR = "/vercel/sandbox/repo";
+/** The agent's home in the sandbox: `ENV HOME` in infra/sandbox-image/Dockerfile (verifierReadRules.test.ts holds the two together). */
+export const SANDBOX_HOME = "/vercel";
+/** The directories above the checkout. What a tool keeps there (the CLI's config and transcripts, caches, credential files) is a dot entry. */
+const ABOVE_CHECKOUT = [SANDBOX_HOME, VERIFIER_WORKDIR.slice(0, VERIFIER_WORKDIR.lastIndexOf("/"))];
 const VERIFIER_ALLOW: readonly string[] = Object.freeze([`Read(/${VERIFIER_WORKDIR}/**)`, "Glob", "Grep"]);
 export const VERIFIER_DENY: readonly string[] = Object.freeze([
   ...[".git", ".git/**", "**/.git", "**/.git/**", ".env*", "**/.env*"].map((p) => `Read(/${VERIFIER_WORKDIR}/${p})`),
   ...["proc", "sys", "dev", "etc", "fx", "root", "home", "tmp", "run", "var"].map((d) => `Read(//${d}/**)`),
-  "Read(~/**)",
+  ...ABOVE_CHECKOUT.flatMap((d) => [`Read(/${d}/.*)`, `Read(/${d}/.*/**)`]),
 ]);
 /**
  * The guard's text, its input bound and its hook entry live in @fulcrumaxe/runner-protocol (verifierGuard.ts), so a local runner runs the very
@@ -188,6 +199,14 @@ export const VERIFIER_DENY: readonly string[] = Object.freeze([
  */
 export { VERIFIER_GUARD_MAX_INPUT, VERIFIER_READ_GUARD_SCRIPT } from "@fulcrumaxe/runner-protocol";
 export const VERIFIER_READ_GUARD = verifierReadGuardHook(VERIFIER_WORKDIR);
+
+/**
+ * The built-in tools the command line offers a confined role (`--tools`): the names of its allow list, so the two cannot disagree. Every other
+ * role gets `undefined`, and its command line carries no `--tools`.
+ */
+export function cliToolSetFor(role: string): readonly string[] | undefined {
+  return CONFINED_READ_ROLES.has(role) ? VERIFIER_ALLOW.map((entry) => entry.replace(/\(.*$/, "")) : undefined;
+}
 
 /**
  * The settings file for one role: the runner's hook, the role's allow list and `defaultMode: "dontAsk"`. The same bytes
@@ -199,7 +218,7 @@ export function agentSettingsFor(role: string, excludes: readonly string[] = [])
     return {
       ...FX_AGENT_SETTINGS,
       hooks: { ...FX_AGENT_SETTINGS.hooks, PreToolUse: [VERIFIER_READ_GUARD] },
-      permissions: { defaultMode: "dontAsk", allow: [...VERIFIER_ALLOW], deny: [...VERIFIER_DENY, ...excludeDenyRules(excludes)] },
+      permissions: { defaultMode: "dontAsk", allow: [...VERIFIER_ALLOW], deny: [...VERIFIER_DENY, ...excludeDenyRules(excludes)], blockReadsOutsideWorkingDirectories: true },
     };
   }
   return { ...FX_AGENT_SETTINGS, permissions: { defaultMode: "dontAsk", allow: [...toolsForRole(role)], deny: excludeDenyRules(excludes) } };

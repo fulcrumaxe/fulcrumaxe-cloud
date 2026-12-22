@@ -4,6 +4,8 @@ import { PIN_CHECK_SCRIPT, createBackendRegistry } from "@fx/runtime/src/backend
 import { BACKENDS, CLAUDE_CODE_BACKEND } from "../src/backends.js";
 import { CLAUDE_CLI_SHA256, CLAUDE_CLI_VERSION, SandboxPortError, createVercelSandboxPort, type SdkCommand, type SdkSandbox } from "../src/vercelSandboxPort.js";
 import type { StartDetachedOptions } from "../src/sandboxPort.js";
+import type { Role } from "../src/types.js";
+import { CONFINED_READ_ROLES, RUNNER_ONLY_ROLES, TOOL_LISTED_ROLES } from "../src/agentConfig.js";
 import { buildSandboxEnv } from "../src/sandboxEnv.js";
 import { networkPolicy } from "../src/networkPolicy.js";
 import { retentionPolicyFor } from "../src/sandboxNaming.js";
@@ -154,5 +156,41 @@ describe("backend selection by registered name", () => {
 
   it("the runner's own registry holds claude-code only until another backend is registered with the contract", () => {
     expect(BACKENDS.names()).toEqual(["claude-code"]);
+  });
+});
+
+/**
+ * D#483: a confined role is offered Read, Glob and Grep and no other built-in tool. Its permission rules and read guard speak only of those
+ * three, so a tool left on offer (Bash, which `dontAsk` runs when the CLI counts the command as read-only) would be confined by neither.
+ */
+describe("the tool set on the agent command line", () => {
+  const head = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--settings", "/fx/agent-config/settings.json", "--strict-mcp-config", "--mcp-config", "/fx/agent-config/mcp.json"];
+  const tail = ["--max-turns", "100", "--max-budget-usd", "5", "--model", "claude-sonnet-5"];
+  const confined = TOOL_LISTED_ROLES.filter((r) => CONFINED_READ_ROLES.has(r));
+  const others = TOOL_LISTED_ROLES.filter((r) => !CONFINED_READ_ROLES.has(r));
+
+  async function argvFor(role: string, mode: "start" | "resume"): Promise<string[]> {
+    const { port, handle, calls } = await setup();
+    const opts = startOpts({ role: role as Role, env: buildSandboxEnv(role as Role) });
+    const run = mode === "start" ? port.startDetached(handle, opts) : port.resume(handle, "sess-9", "next", opts);
+    await run.hookFired.catch(() => undefined);
+    expect(agentCalls(calls), `${role} ${mode}`).toHaveLength(1);
+    return (agentCalls(calls)[0]!.params.args as string[]).slice(4);
+  }
+
+  it("the confined sandbox roles are the three platform roles", () => {
+    expect([...confined].sort()).toEqual(["discovery-analyst", "project-surveyor", "proposal-verifier"]);
+    expect(confined.some((r) => RUNNER_ONLY_ROLES.includes(r))).toBe(false);
+  });
+
+  it.each(confined)("%s is offered exactly Read, Glob and Grep, on a start and on a resume", async (role) => {
+    const tools = ["--tools", "Read,Glob,Grep"];
+    expect(await argvFor(role, "start")).toEqual([...head, ...tools, ...tail]);
+    expect(await argvFor(role, "resume")).toEqual([...head, ...tools, ...tail, "--resume", "sess-9"]);
+  });
+
+  it.each(others)("%s: the command line is unchanged, on a start and on a resume", async (role) => {
+    expect(await argvFor(role, "start")).toEqual([...head, ...tail]);
+    expect(await argvFor(role, "resume")).toEqual([...head, ...tail, "--resume", "sess-9"]);
   });
 });

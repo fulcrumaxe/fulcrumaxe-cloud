@@ -21,6 +21,8 @@ export interface BackendArgvInput {
   capUsd: number;
   /** Present on a resume. */
   resumeSessionId?: string;
+  /** The whole built-in tool set the CLI may offer this run. Absent: the CLI's own default set, limited by the permission rules alone. */
+  tools?: readonly string[];
 }
 
 export interface AgentBackend {
