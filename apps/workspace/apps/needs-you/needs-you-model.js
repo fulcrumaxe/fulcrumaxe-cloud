@@ -225,6 +225,7 @@ export const WORDS = {
   waitingAdmin: "Waiting for an owner or admin to answer.",
   personSentence: "This item needs a person. Open its card to see why and choose what happens next.",
   open: "Open",
+  openItem: "Open item",
   entry: "Needs you",
   entryNone: "Nothing needs you",
   proceedUnnamed: "If nobody answers in time, the agent goes ahead with its recommended option.",
@@ -401,8 +402,16 @@ export function readAsk(a) {
   const proposed = options.find((o) => o.id === a.proposed);
   const overdue = a.state === "overdue";
   const due = dueTime(a.answer_due_at);
+  // Which item the question is about. The title is customer text: the page draws it as a text node only.
+  const item = a.item && typeof a.item === "object" ? a.item : {};
+  const itemRef = [text(item.repository), Number.isInteger(item.number) && item.number >= 1 ? "#" + item.number : ""].filter(Boolean).join(" ");
+  const itemTitle = text(item.title);
   return {
     kind: "ask",
+    itemRef,
+    itemTitle,
+    itemName: [itemRef, itemTitle].filter(Boolean).join(": "),
+    notice: text(a.notice),
     startAsk: START_ASK_TYPES.includes(a.decision_type),
     id: a.id,
     workItemId: text(a.work_item_id),

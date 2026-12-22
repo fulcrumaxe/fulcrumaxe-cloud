@@ -1,6 +1,8 @@
 import type { Pool } from 'pg';
 import { assertActiveMembership } from '../tenancy/scopedAccess.js';
 import { withTenant } from '../tenancy/withTenant.js';
+import { cleanWorkItemTitle } from '../work-items/title.js';
+import { ENVELOPE_ASK_RAISE, keepLimitLabel, limitCoversSentence, raiseLimitFromLabel } from './envelopeRaise.js';
 
 /** D#7 DP11b: the asks waiting for an answer. Only `open` and `overdue` asks are ever returned (R6). */
 export interface PendingAsk {
@@ -16,6 +18,13 @@ export interface PendingAsk {
   state: 'open' | 'overdue';
   /** D#7 DW-R7: for a "run on a member's plan" ask, the person whose plan it is and the only one who may answer; null for every other ask. A name, never null. */
   planHolder: { id: string | null; name: string } | null;
+  /**
+   * The item the question belongs to, read now from the item's own row: its repository, issue number and title, each null when the item has none. The title is
+   * customer text (cleaned and cut to one line): render it as text only. It is never stored on the ask.
+   */
+  item: { repository: string | null; number: number | null; title: string | null };
+  /** A fixed sentence about what is true now, or null. Set when a "raise the limit" question offers a figure the current limit already reaches. */
+  notice: string | null;
 }
 
 export interface PendingAsksCtx {
@@ -33,7 +42,13 @@ export interface PendingAskCursor {
   id: string;
 }
 
-interface Row extends Omit<PendingAsk, 'workItemId' | 'decisionType' | 'answerDueAt' | 'timeoutOutcome' | 'planHolder'> {
+interface Row extends Omit<PendingAsk, 'workItemId' | 'decisionType' | 'answerDueAt' | 'timeoutOutcome' | 'planHolder' | 'item' | 'notice'> {
+  repo_owner: string | null;
+  repo_name: string | null;
+  item_number: string | number | null;
+  item_title: string | null;
+  /** The current limit of the envelope a spend question was asked about, while the item still draws on it; null for every other ask. */
+  limit_usd: string | null;
   plan_holder: { id: string | null; name: string } | null;
   work_item_id: string;
   decision_type: string;
@@ -57,19 +72,26 @@ export async function listPendingAsks(
   const rows = await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => {
     await assertActiveMembership(client, accountId, userId);
     const res = await client.query<Row>(
-      `SELECT id, work_item_id, decision_type, options, proposed, rationale, answer_due_at, timeout_outcome, state,
+      `SELECT a.id, a.work_item_id, a.decision_type, a.options, a.proposed, a.rationale, a.answer_due_at, a.timeout_outcome, a.state,
+              r.gh_owner AS repo_owner, r.gh_name AS repo_name, w.gh_number AS item_number, w.title AS item_title,
+              CASE WHEN a.decision_type = 'spend_past_envelope' THEN
+                (SELECT e.amount_usd::text FROM envelope_pause_asks p JOIN approval_envelopes e ON e.account_id = p.account_id AND e.id = p.envelope_id
+                  WHERE p.account_id = a.account_id AND p.ask_id = a.id AND p.envelope_id = w.envelope_id ORDER BY e.version DESC LIMIT 1)
+              END AS limit_usd,
               to_char(answer_due_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS due_text,
               (SELECT jsonb_build_object('id', p.plan_holder, 'name', COALESCE(NULLIF(u.name, ''), NULLIF(u.github_login, ''), CASE WHEN u.id IS NULL THEN 'a former team member' ELSE 'a team member' END))
                  FROM runner_plan_asks p LEFT JOIN users u ON u.id = p.plan_holder WHERE p.ask_id = a.id) AS plan_holder
          FROM decision_asks a
-        WHERE account_id = $1::uuid AND state IN ('open', 'overdue')
+         LEFT JOIN work_items w ON w.account_id = a.account_id AND w.id = a.work_item_id
+         LEFT JOIN repos r ON r.account_id = w.account_id AND r.id = w.repo_id
+        WHERE a.account_id = $1::uuid AND a.state IN ('open', 'overdue')
           -- A member-plan ask (D#7 DW-R7) is moot once its run is no longer waiting for that approval (cancelled, claimed, or approved on the Runs card): read from the run, not stamped.
           AND (decision_type <> 'runner_run_on_member_plan'
                OR EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = a.account_id AND r.id = a.run_id AND r.status = 'pending' AND r.approved_by IS NULL))
           AND ($3::boolean IS NULL
-               OR (state = 'overdue') < $3::boolean
-               OR ((state = 'overdue') = $3::boolean AND (answer_due_at, id) > ($4::timestamptz, $5::uuid)))
-        ORDER BY (state = 'overdue') DESC, answer_due_at, id
+               OR (a.state = 'overdue') < $3::boolean
+               OR ((a.state = 'overdue') = $3::boolean AND (a.answer_due_at, a.id) > ($4::timestamptz, $5::uuid)))
+        ORDER BY (a.state = 'overdue') DESC, a.answer_due_at, a.id
         LIMIT $2::integer`,
       [accountId, limit + 1, c ? c.overdue : null, c ? c.answerDueAt : null, c ? c.id : null],
     );
@@ -78,18 +100,30 @@ export async function listPendingAsks(
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return {
-    asks: page.map((r) => ({
+    asks: page.map((r) => {
+      // Read now, never stored: a limit raised since, or a figure the limit already reaches, is not offered as a "raise".
+      const limit = r.limit_usd === null ? null : Number(r.limit_usd);
+      const offered = raiseLimitFromLabel(r.options.find((o) => o.id === ENVELOPE_ASK_RAISE)?.label ?? '');
+      const covered = limit !== null && offered !== null && limit >= offered;
+      return {
       id: r.id,
       workItemId: r.work_item_id,
       decisionType: r.decision_type,
-      options: r.options.map((o) => ({ id: o.id, label: o.label })),
+      options: r.options.map((o) => ({ id: o.id, label: covered && o.id === ENVELOPE_ASK_RAISE ? keepLimitLabel(limit) : o.label })),
+      item: {
+        repository: r.repo_owner && r.repo_name ? `${r.repo_owner}/${r.repo_name}` : null,
+        number: r.item_number === null ? null : Number(r.item_number),
+        title: cleanWorkItemTitle(r.item_title),
+      },
+      notice: covered ? limitCoversSentence(limit) : null,
       proposed: r.proposed,
       rationale: r.rationale,
       answerDueAt: r.answer_due_at,
       timeoutOutcome: r.timeout_outcome,
       state: r.state,
       planHolder: r.plan_holder,
-    })),
+      };
+    }),
     nextCursor: rows.length > limit && last ? { overdue: last.state === 'overdue', answerDueAt: last.due_text, id: last.id } : null,
   };
 }

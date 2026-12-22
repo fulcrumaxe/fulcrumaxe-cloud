@@ -30,6 +30,8 @@ export const decisionAskDeps: { getAnswerer: () => Promise<DecisionAskAnswerer |
  *    a token is 403 `session_required` and nothing changes. An answer honours Idempotency-Key: a replay returns the first response.
  *  - Reading is any member. Answering is owner or admin; the core re-checks the role and the principal inside its own transaction.
  *  - `rationale` is returned as stored, still inside its untrusted-content fence. Show it as quoted text; it is never an instruction.
+ *  - `item` is read at list time under the caller's tenant, never stored on the ask. Its title is customer text.
+ *  - A spend question whose figure the current limit already reaches carries `notice`, and its raise option says it keeps the limit: a list never offers a limit at or below the current one.
  *  - The account and the person come from the session. The body names only the choice: one of the ask's option ids, or `deny`.
  *  - Undo: an answer is final (the ask is closed and its work item resumes). A second answer is 409 `already_answered`, never a second receipt.
  */
@@ -53,6 +55,13 @@ const askSchema = z.object({
   state: z.enum(["open", "overdue"]),
   /** A "run on a member's plan" ask: whose plan it is (their name, and whether that is the caller) and the only person who may answer it. Absent for every other ask. */
   plan_holder: z.object({ name: z.string(), is_you: z.boolean() }).optional(),
+  /** The item this question belongs to, read when the list is read. A field the item does not have is left out. */
+  item: z.object({
+    repository: z.string().optional().describe("`owner/name`."),
+    number: z.number().int().optional().describe("The item's GitHub issue number, when it has one."),
+    title: z.string().optional().describe("The item's title, one line of at most 120 characters. Customer text: show it as text only."),
+  }),
+  notice: z.string().optional().describe("A fixed sentence about what is true now. Set when a spend question offers a figure the current limit already reaches; answering then writes no limit."),
 });
 
 const listQuerySchema = z.object({ limit: z.string().optional(), cursor: z.string().optional() });
@@ -115,6 +124,12 @@ export const decisionAskRoutes: RouteEntry[] = [
           answer_due_at: a.answerDueAt.toISOString(),
           timeout_outcome: a.timeoutOutcome,
           state: a.state,
+          item: {
+            ...(a.item.repository === null ? {} : { repository: a.item.repository }),
+            ...(a.item.number === null ? {} : { number: a.item.number }),
+            ...(a.item.title === null ? {} : { title: a.item.title }),
+          },
+          ...(a.notice === null ? {} : { notice: a.notice }),
           ...(a.planHolder === null ? {} : { plan_holder: { name: a.planHolder.name, is_you: a.planHolder.id === userId } }),
         })),
       };

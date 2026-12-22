@@ -13,7 +13,8 @@
       "rationale": "<<UNTRUSTED EXTERNAL CONTENT>>\nThe patch release fixes a crash we hit in the last run.\n<<END UNTRUSTED>>",
       "answer_due_at": "2026-10-23T09:00:00.000Z",
       "timeout_outcome": "stop_and_flag",
-      "state": "open"
+      "state": "open",
+      "item": { "repository": "acme/widgets", "number": 214, "title": "Keep the export button working on small screens" }
     }
   ],
   "next_cursor": null

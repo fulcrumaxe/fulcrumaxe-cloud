@@ -195,6 +195,49 @@ describe('D#598 P8c-2a: decision asks', () => {
       expect(JSON.stringify(body.data)).not.toMatch(/undefined|null/);
     });
 
+    it("every ask names its item (repository, issue number, one-line title), read now; markup stays text and another account's item is never named", async () => {
+      const f = await fixture();
+      const other = await fixture();
+      await admin.query(`UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1`, [f.refs.repoId]);
+      await admin.query(`UPDATE work_items SET gh_number = 214, title = $2 WHERE id = $1`, [f.refs.workItemId, `<img src=x onerror=alert(1)>\n${'long '.repeat(60)}`]);
+      await admin.query(`UPDATE work_items SET gh_number = 9, title = 'SECRET-OTHER' WHERE id = $1`, [other.refs.workItemId]);
+      const id = await raise(f.refs);
+      await raise(other.refs);
+      const body = (await (await list(f.member)).json()) as { data: (AskDto & { item: { repository?: string; number?: number; title?: string }; notice?: string })[] };
+      expect(body.data.map((a) => a.id)).toEqual([id]);
+      expect(body.data[0]!.item).toMatchObject({ repository: 'acme/widgets', number: 214 });
+      expect(body.data[0]!.item.title!.startsWith('<img src=x onerror=alert(1)> long long')).toBe(true);
+      expect(body.data[0]!.item.title!.length).toBeLessThanOrEqual(120);
+      expect(body.data[0]!).not.toHaveProperty('notice');
+      expect(JSON.stringify(body.data)).not.toContain('SECRET-OTHER');
+      // Stored ask: nothing of the title.
+      expect(JSON.stringify(await readAsk(id))).not.toContain('onerror');
+      // Read now: a renamed item shows its new name, and an item with no title leaves the field out.
+      await admin.query(`UPDATE work_items SET title = NULL, gh_number = NULL WHERE id = $1`, [f.refs.workItemId]);
+      const after = (await (await list(f.member)).json()) as { data: { item: Record<string, unknown> }[] };
+      expect(after.data[0]!.item).toEqual({ repository: 'acme/widgets' });
+    });
+
+    it('a "raise the limit" ask whose figure the current limit reaches offers to keep the limit, with a notice; one below it is shown as stored', async () => {
+      const f = await fixture();
+      const envelopeId = randomUUID();
+      await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, amount_usd, version, created_by) VALUES ($1, $2, 'item', 8.4, 1, $3)`, [envelopeId, f.refs.accountId, f.refs.userId]);
+      await admin.query(`UPDATE work_items SET envelope_id = $2 WHERE id = $1`, [f.refs.workItemId, envelopeId]);
+      const spendAsk = async (figure: string) => {
+        const id = await raise(f.refs, { class: 'human_in_the_loop', decisionType: 'spend_past_envelope', options: [{ id: 'raise_limit', label: `Raise the limit to $${figure}` }, { id: 'stop_item', label: 'Stop this item' }], proposed: 'raise_limit', quotedInputs: [], rationale: 'fixed words' });
+        await admin.query(`INSERT INTO envelope_pause_asks (account_id, work_item_id, envelope_id, envelope_version, ask_id) VALUES ($1, $2, $3, $4, $5)`, [f.refs.accountId, f.refs.workItemId, envelopeId, figure === '9.25' ? 2 : 1, id]);
+        return id;
+      };
+      const covered = await spendAsk('7.15');
+      const open = await spendAsk('9.25');
+      const body = (await (await list(f.member)).json()) as { data: (AskDto & { notice?: string; options: { id: string; label: string }[] })[] };
+      const by = (id: string) => body.data.find((a) => a.id === id)!;
+      expect(by(covered).options).toEqual([{ id: 'raise_limit', label: 'Keep the $8.40 limit and continue' }, { id: 'stop_item', label: 'Stop this item' }]);
+      expect(by(covered).notice).toBe('The current limit of $8.40 already covers what was asked for. Nothing needs raising.');
+      expect(by(open).options[0]!.label).toBe('Raise the limit to $9.25');
+      expect(by(open)).not.toHaveProperty('notice');
+    });
+
     it('answered asks and another account\'s asks are not listed', async () => {
       const f = await fixture();
       const other = await fixture();

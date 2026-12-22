@@ -80,7 +80,8 @@ function mountApp(contentEl) {
         "data-testid": "ny-choice-" + row.id + "-" + choice,
         "data-act": "choice-" + choice,
         "aria-disabled": working ? "true" : "false",
-        "aria-label": label + (recommended ? " (" + WORDS.recommended.toLowerCase() + ")" : "") + ": " + row.title,
+        // Cards of the same kind differ only by their item, so each button names it.
+        "aria-label": label + (recommended ? " (" + WORDS.recommended.toLowerCase() + ")" : "") + ": " + row.title + (row.itemName ? ", " + row.itemName : ""),
         onClick: () => {
           if (!list.busyVerb(row.id)) list.answer(row.id, choice);
         },
@@ -96,6 +97,12 @@ function mountApp(contentEl) {
       "li",
       { class: "ny-row", "data-testid": "ny-row", "data-kind": "ask", "data-id": row.id, "data-state": row.state, "aria-busy": working ? "true" : "false" },
       h("h3", { id: headId, class: "ny-row-title", tabindex: "-1", "data-testid": "ny-title" }, row.title),
+      // The item the question is about, and the way to open it. Its repository name and title are customer text: text nodes inside <bdi>.
+      row.itemName ? h("p", { class: "ny-item", "data-testid": "ny-item" }, row.itemRef ? h("bdi", null, row.itemRef) : null, row.itemRef && row.itemTitle ? ": " : null, row.itemTitle ? h("bdi", null, row.itemTitle) : null) : null,
+      row.workItemId
+        ? h("p", null, h("button", { type: "button", class: "ny-btn", "data-testid": "ny-open-" + row.id, "data-act": "open", "aria-label": WORDS.openItem + ": " + (row.itemName || row.title), onClick: () => window.FULCWM && window.FULCWM.open("pipeline", { workItemId: row.workItemId }) }, WORDS.openItem))
+        : null,
+      row.notice ? h("p", { class: "ny-sentence", "data-testid": "ny-notice" }, row.notice) : null,
       row.overdue ? h("p", { class: "ny-state", "data-testid": "ny-overdue" }, WORDS.overdue) : null,
       row.due ? h("p", { class: "ny-due", "data-testid": "ny-due" }, row.due) : null,
       row.proposedLabel ? h("p", { class: "ny-proposed", "data-testid": "ny-proposed" }, WORDS.recommended + ": " + row.proposedLabel) : null,

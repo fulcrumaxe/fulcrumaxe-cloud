@@ -33257,6 +33257,30 @@
                               "is_you"
                             ],
                             "additionalProperties": false
+                          },
+                          "item": {
+                            "type": "object",
+                            "properties": {
+                              "repository": {
+                                "description": "`owner/name`.",
+                                "type": "string"
+                              },
+                              "number": {
+                                "description": "The item's GitHub issue number, when it has one.",
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "title": {
+                                "description": "The item's title, one line of at most 120 characters. Customer text: show it as text only.",
+                                "type": "string"
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          "notice": {
+                            "description": "A fixed sentence about what is true now. Set when a spend question offers a figure the current limit already reaches; answering then writes no limit.",
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -33269,7 +33293,8 @@
                           "rationale",
                           "answer_due_at",
                           "timeout_outcome",
-                          "state"
+                          "state",
+                          "item"
                         ],
                         "additionalProperties": false
                       }

@@ -54,6 +54,8 @@ export interface EnvelopeWrite {
   amountUsd: number;
   estimateUsd?: number | null;
   marginPct?: number | null;
+  /** Records the envelope's current amount again as a new version. It allows nothing more, so the account cap is not asked; any other amount, or no `fromVersion`, is `version_conflict`. */
+  keepAmount?: boolean;
   /**
    * D#483 S5-e1: the first run's reservation. A limit below it could never admit the item's first run, so it is refused `envelope_below_first_run`
    * before anything else is checked or written. Omit it only for an amount of 0, which voids an envelope (the undo of an approval).
@@ -96,7 +98,8 @@ export async function writeEnvelopeVersion(client: PoolClient, w: EnvelopeWrite)
   // The floor is about the money still to spend: a carried part (already spent) cannot start the first run, so it does not count toward it.
   if (w.minAmountUsd !== undefined && w.amountUsd - Math.max(0, w.carriedUsd ?? 0) < w.minAmountUsd) throw new EnvelopeWriteError('envelope_below_first_run', w.minAmountUsd);
   const paid = await modelPaidForRepo(client, w.accountId, w.repoId, w.operator === true);
-  if (paid && w.amountUsd - Math.max(0, w.carriedUsd ?? 0) > (await remainingAccountBudgetUsd(client, w.accountId, w.now))) throw new EnvelopeWriteError('over_account_budget');
+  if (w.keepAmount === true && (w.envelopeId === undefined || w.fromVersion === undefined || (await currentEnvelope(client, w.accountId, w.envelopeId))?.amountUsd !== w.amountUsd)) throw new EnvelopeWriteError('version_conflict');
+  if (w.keepAmount !== true && paid && w.amountUsd - Math.max(0, w.carriedUsd ?? 0) > (await remainingAccountBudgetUsd(client, w.accountId, w.now))) throw new EnvelopeWriteError('over_account_budget');
   const envelopeId = w.envelopeId ?? randomUUID();
   let version = 1;
   if (w.envelopeId !== undefined) {
