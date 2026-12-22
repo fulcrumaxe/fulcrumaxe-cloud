@@ -7,14 +7,18 @@ import { withScopeRefusedSchema } from '@fx/db/test/helpers/scopeRefusedSchema.j
 import { withTenant } from '../src/tenancy/withTenant.js';
 import {
   PlanePushRecordError,
+  DETERMINISTIC_PUBLISH_REFUSALS,
+  DETERMINISTIC_SCAN_REFUSALS,
   cleanRefusals,
   derivePlanePush,
+  mayRetryPublish,
   pairingDigest,
   readPlanePush,
   readRetryFacts,
   recordVerifiedOutcome,
   stampPlanePush,
 } from '../src/repos/planePushRecord.js';
+import { PLANE_REFUSAL_CODES } from '@fulcrumaxe/runner-protocol/planePush';
 
 /** D#598 P1f-1 against a real Postgres: the stamp at build start, recorded outcomes, and the derive-from-GitHub read. */
 describe('plane push record (D#598 P1f-1)', () => {
@@ -312,5 +316,24 @@ describe('plane push record (D#598 P1f-1)', () => {
     expect(await run(b, (c) => derivePlanePush(c, { accountId: b.accountId, id: row.id }, { branchHead: async () => SHA1 }))).toBeNull();
     expect(await run(b, (c) => recordVerifiedOutcome(c, { accountId: b.accountId, id: row.id, outcome: { state: 'scanning' } }))).toBeNull();
     expect(await run(b, (c) => readPlanePush(c, b.accountId, row.workItemId))).toBeNull();
+  });
+});
+
+describe('a refusal the scan would repeat', () => {
+  const row = { state: 'refused', lastPushRuntime: 'sandbox', pushAttempts: 1, managedByPerson: false } as const;
+
+  it.each(['scan_refused', 'private_path_change', 'scan_identity_mismatch'])('%s is never offered another push of the same content', (code) => {
+    expect(mayRetryPublish({ ...row, code })).toBe(false);
+  });
+
+  it.each(['public_unavailable', 'public_tip_moved', 'hook_crashed'])('%s can still be retried', (code) => {
+    expect(mayRetryPublish({ ...row, code })).toBe(true);
+  });
+
+  it('every scan code is one the push route emits, so a renamed code cannot quietly restore the loop', () => {
+    for (const code of DETERMINISTIC_SCAN_REFUSALS) {
+      expect(PLANE_REFUSAL_CODES as readonly string[]).toContain(code);
+      expect(DETERMINISTIC_PUBLISH_REFUSALS).toContain(code);
+    }
   });
 });

@@ -1,3 +1,4 @@
+import { DETERMINISTIC_SCAN_REFUSALS } from "@fx/core/src/repos/planePushRecord.js";
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { sanitize } from "@fx/trust";
@@ -1325,6 +1326,19 @@ describe("markBuildNeedsHuman", () => {
     const u = await inProgress();
     await h.admin.query("UPDATE work_items SET stage = 'changes_requested' WHERE id = $1", [u.workItemId]);
     expect(await markBuildNeedsHuman(h.runWriterPool, u.accountId, u.workItemId, u.runId, code)).toEqual({ status: "unchanged", stage: "changes_requested" });
+  });
+
+  it("every scan refusal that halts is a build failure code; a missing one would silently not halt", () => {
+    for (const code of DETERMINISTIC_SCAN_REFUSALS) expect(BUILD_FAILURE_CODES as readonly string[]).toContain(code);
+  });
+
+  it.each(DETERMINISTIC_SCAN_REFUSALS)("an item under review whose public change the scan still refuses (%s) goes to Needs a person, naming the run", async (code) => {
+    for (const stage of ["pr_opened", "changes_requested", "review_passed"]) {
+      const t = await inProgress();
+      await h.admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [t.workItemId, stage]);
+      expect(await markBuildNeedsHuman(h.runWriterPool, t.accountId, t.workItemId, t.runId, code)).toEqual({ status: "recorded", stage: "needs_human" });
+      expect((await h.admin.query("SELECT from_stage, source_ref FROM work_item_transitions WHERE work_item_id = $1 AND to_stage = 'needs_human'", [t.workItemId])).rows).toEqual([{ from_stage: stage, source_ref: `build_failed:${code}:${t.runId}` }]);
+    }
   });
 
   // REVIEWFIX-OUTSIDE-STOP: a review-requested fix round whose check was never run (files outside the Spec's list) ends at the pull request stage it started from; only that code does.

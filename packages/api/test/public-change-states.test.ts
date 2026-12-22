@@ -40,7 +40,7 @@ const SEEDS: Seed[] = [
   { name: 'scanning', state: 'scanning', expected: 'Scanning' },
   { name: 'pushed', state: 'pushed', expected: 'Pushed' },
   { name: 'pr_opened', state: 'pr_opened', expected: 'PR opened' },
-  { name: 'refused', state: 'refused', code: 'scan_refused', attempts: { runtime: 'sandbox', count: 1 }, expected: 'Refused: the scan found something that must not be public', actions: ['retry_push'] },
+  { name: 'refused', state: 'refused', code: 'scan_refused', attempts: { runtime: 'sandbox', count: 1 }, expected: 'Refused: the scan found something that must not be public', actions: [] },
   { name: 'pushed_pr_not_opened', state: 'pushed_pr_not_opened', expected: 'Pushed, PR not opened', actions: ['open_pr'] },
   { name: 'no_public_change', state: 'no_public_change', expected: 'No public change' },
   { name: 'refused-retry_limit', state: 'refused', code: 'retry_limit', attempts: { runtime: 'sandbox', count: 3 }, expected: 'Refused: the push has already been tried three times' },
@@ -59,7 +59,7 @@ const SEEDS: Seed[] = [
   // A record written before the code existed: every entry is a private-only path, so it reads with the same words.
   { name: 'refused-scan_refused-overlay-only', state: 'refused', code: 'scan_refused', attempts: { runtime: 'runner', count: 1 }, refusals: [{ kind: 'overlay_path', place: 'docs/ops/a.md', rule_key: 'overlay_path' }, { kind: 'overlay_path', place: 'docs/ops/b.md', rule_key: 'overlay_path' }], expected: "Refused: the change edits private-only paths (docs/ops/a.md, docs/ops/b.md), which the public repository never receives. Take them out of the Spec's file list and build the change without them, or make that edit in the private repository by hand. The other checks run once the private paths are gone." },
   // A mix of a private-only path and a real hit stays a scan refusal.
-  { name: 'refused-scan_refused-mixed', state: 'refused', code: 'scan_refused', attempts: { runtime: 'sandbox', count: 1 }, refusals: [{ kind: 'overlay_path', place: 'docs/ops/a.md', rule_key: 'overlay_path' }, { kind: 'identifier_hit', place: 'src/a.ts:2', rule_key: 'identifier-rule#1' }], expected: 'Refused: the scan found something that must not be public', actions: ['retry_push'] },
+  { name: 'refused-scan_refused-mixed', state: 'refused', code: 'scan_refused', attempts: { runtime: 'sandbox', count: 1 }, refusals: [{ kind: 'overlay_path', place: 'docs/ops/a.md', rule_key: 'overlay_path' }, { kind: 'identifier_hit', place: 'src/a.ts:2', rule_key: 'identifier-rule#1' }], expected: 'Refused: the scan found something that must not be public', actions: [] },
 ];
 
 /** D#598 P1f-6a against real Postgres: the activity read of every state of a change to a paired public repo, pinned as fixtures. */

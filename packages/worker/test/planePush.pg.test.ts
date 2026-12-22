@@ -1118,6 +1118,98 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
       }
     });
   });
+  describe("a change the scan refuses halts after one fix round", () => {
+    const refusals = [{ kind: "plan_data", place: "apps/a.ts:333", rule_key: "pricing.example.outputUsd" }];
+    const refusedReport = { phase: "refused", code: "scan_refused", refusals };
+    const stageOf = async () => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [A.workItemId])).rows[0].stage as string;
+    const moves = async () => (await admin.query("SELECT from_stage, source_ref FROM work_item_transitions WHERE work_item_id = $1 AND to_stage = 'needs_human'", [A.workItemId])).rows;
+    const setStage = (stage: string) => admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [A.workItemId, stage]);
+    const finish = (id: string) => admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE id = $1", [id]);
+    const notice = async () => (await getWorkItemActivity({ pool: adminPool, principal: { accountId: A.accountId, userId: A.userId } }, A.workItemId)).notice;
+
+    /** The first build's publish is refused; the item is then in review with its fix round starting. */
+    async function firstRefused(): Promise<void> {
+      await setStage("in_progress");
+      const first = await ready();
+      expect((await askToken(first)).status).toBe(200);
+      expect((await report(first, refusedReport)).status).toBe(200);
+      await finish(first.id);
+    }
+    async function fixRound(): Promise<{ id: string; generation: number }> {
+      await setStage("changes_requested");
+      return claimedRun({ continues: {} });
+    }
+
+    it("the first refusal halts nothing: the one automatic fix round has not run", async () => {
+      await firstRefused();
+      expect(await stageOf()).toBe("in_progress");
+      expect(await moves()).toEqual([]);
+    });
+
+    it("a fix round refused by the scan again goes to Needs a person, and the notice names place and rule key only", async () => {
+      await firstRefused();
+      const run = await fixRound();
+      expect((await askToken(run)).status).toBe(200);
+      expect((await report(run, refusedReport)).status).toBe(200);
+      expect(await stageOf()).toBe("needs_human");
+      expect(await moves()).toEqual([{ from_stage: "changes_requested", source_ref: `build_failed:scan_refused:${run.id}` }]);
+      const shown = await notice();
+      expect(shown).toMatchObject({ kind: "needs_human" });
+      expect(JSON.stringify(shown)).toContain("apps/a.ts:333 (pricing.example.outputUsd)");
+      expect((shown as { reason: string }).reason).toContain(PUBLIC_CHANGE_REFUSAL_REASON.scan_refused);
+    });
+
+    it("a fix round that added nothing (no_change) halts too, and the record keeps the refusal", async () => {
+      await firstRefused();
+      const run = await fixRound();
+      expect((await report(run, { phase: "no_change" })).status).toBe(200);
+      expect(await stageOf()).toBe("needs_human");
+      expect(await moves()).toEqual([{ from_stage: "changes_requested", source_ref: `build_failed:scan_refused:${run.id}` }]);
+      expect(await planeRow()).toMatchObject({ state: "refused", code: "scan_refused", refusals });
+    });
+
+    it("with no push attempt left the fix round is refused a token, and the item halts with the scan's refusal kept", async () => {
+      await firstRefused();
+      for (const n of [2, 3]) await admin.query("INSERT INTO plane_push_attempts (account_id, plane_push_id, runtime, kind, attempt_no, finished_at, outcome) SELECT account_id, id, 'sandbox', 'push', $2, now(), 'scan_refused' FROM plane_pushes WHERE work_item_id = $1", [A.workItemId, n]);
+      const run = await fixRound();
+      const token = await askToken(run);
+      expect(token.status).toBe(409);
+      // What the hook sends for a token refusal outside its closed list.
+      expect((await report(run, { phase: "refused", code: "public_unavailable" })).status).toBe(200);
+      expect(await stageOf()).toBe("needs_human");
+      expect(await moves()).toEqual([{ from_stage: "changes_requested", source_ref: `build_failed:scan_refused:${run.id}` }]);
+      expect(await planeRow()).toMatchObject({ state: "refused", code: "scan_refused", refusals });
+    });
+
+    it("a refusal from before a Build again is not this build's: its first fix round does not halt early", async () => {
+      await firstRefused();
+      await admin.query("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'needs_human', 'in_progress', now(), 'control_plane', 'build:again')", [A.accountId, A.workItemId]);
+      const run = await fixRound();
+      expect((await askToken(run)).status).toBe(200);
+      expect((await report(run, refusedReport)).status).toBe(200);
+      expect(await stageOf()).toBe("changes_requested");
+      expect(await moves()).toEqual([]);
+    });
+
+    it("a fix round whose change clears the scan publishes: the pull request is opened and nothing halts", async () => {
+      await firstRefused();
+      const run = await fixRound();
+      expect((await askToken(run)).status).toBe(200);
+      expect((await report(run, { phase: "pr_opened", head_sha: HEAD, tip_sha: TIP, pr_number: 9 })).status).toBe(200);
+      expect(await planeRow()).toMatchObject({ state: "pr_opened", pr_number: 9 });
+      expect(await stageOf()).toBe("changes_requested");
+      expect(await moves()).toEqual([]);
+    });
+
+    it("a fix round refused for another reason is left as it was", async () => {
+      await firstRefused();
+      const run = await fixRound();
+      expect((await askToken(run)).status).toBe(200);
+      expect((await report(run, { phase: "refused", code: "push_failed" })).status).toBe(200);
+      expect(await stageOf()).toBe("changes_requested");
+      expect(await moves()).toEqual([]);
+    });
+  });
   describe("the pairing route (D#598 P1f-2b)", () => {
     // The digest of acme/widgets-public with globs ["docs/ops/"] and no rule paths, computed outside this code:
     //   printf '%s' '["acme/widgets-public",["docs/ops/"],null,null]' | sha256sum

@@ -92,6 +92,20 @@ export function privatePathChangeSentence(paths: readonly string[]): string {
 }
 
 /**
+ * The Needs a person sentence of an item halted because the scan refused its public change and nothing left to run will change that. It names each refusal by place
+ * and rule key only; the matched value and the file's content are never stored, so they cannot be shown.
+ */
+export function publishScanHaltSentence(code: string, refusals: ReadonlyArray<{ place: string; rule_key: string }>): string {
+  // Private paths have their own sentence: it names the paths, and it does not offer Build again, which would be refused the same way.
+  if (code === 'private_path_change') return privatePathChangeSentence([...new Set(refusals.map((r) => r.place).filter((p) => p !== '' && p !== '-'))]);
+  const reason = Object.hasOwn(PUBLIC_CHANGE_REFUSAL_REASON, code) ? PUBLIC_CHANGE_REFUSAL_REASON[code]! : 'the change was not sent';
+  const shown = refusals.slice(0, MAX_SHOWN_PATHS).map((r) => (r.place === '' || r.place === '-' ? r.rule_key : `${r.place} (${r.rule_key})`));
+  const more = refusals.length > MAX_SHOWN_PATHS ? ` and ${refusals.length - MAX_SHOWN_PATHS} more` : '';
+  const where = shown.length === 0 ? '' : `: ${shown.join(', ')}${more}`;
+  return `The public change was refused, so nothing was published and no further review or fix was started. Refused: ${reason}${where}. If the item's pull request is still open, close it on GitHub, then press Build again.`;
+}
+
+/**
  * Codes whose reason says retrying will not help (close the item and start the change again). A card that adds "press Request changes" after one of these would contradict itself,
  * so the republish-failed sentence ends on the reason alone for them.
  */

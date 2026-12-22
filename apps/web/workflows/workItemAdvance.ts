@@ -1503,6 +1503,9 @@ async function waitOnHead(args: AdvanceStartArgs, stage: "review" | "fix_round",
   });
 }
 
+/** The worker's reason for a reviewer of an item halted for a refused public change (`PUBLISH_HALTED` in the worker; a workflow body imports no value from a package). */
+const PUBLISH_HALTED = "publish_halted";
+
 /**
  * Starts the given roles in parallel (each keyed by head and role) and waits for each; a role that could not start has no verdict.
  *
@@ -1547,6 +1550,11 @@ async function runReviewers(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { number
     started: started.filter((s) => s.runId !== null).map((s) => s.role).join(","),
     refused: started.filter((s) => s.runId === null).map((s) => `${s.role}:${s.reason ?? "none"}`).join(","),
   });
+  // The item was halted for a public change the scan refuses and a fix did not clear: it is at Needs a person already, so the review ends here with nothing recorded.
+  if (started.length > 0 && started.every((s) => s.runId === null && s.reason === PUBLISH_HALTED)) {
+    await stopped(args, "review", PUBLISH_HALTED, { head: pr.headSha, pr: pr.number });
+    return { verdicts: [], refused: [], refusedWhy: {}, paused: null, end: { status: "needs_human", detail: PUBLISH_HALTED } };
+  }
   // The runner's daily limit refused every reviewer that did not start: the round waits for the day to roll over (one fact, then the workflow ends; the sweep resumes it).
   // The fact is written NOW, when the refusal happened, not after the started reviewers reach their verdicts: the sweep measures the reset from it, so a sibling that runs past
   // UTC midnight must not push the resume a day out. The started reviewers are still followed to their verdicts below; the restart finds them by their keys.
