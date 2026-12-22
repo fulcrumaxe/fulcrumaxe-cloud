@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { bootToDesktop } from "./helpers/boot";
+import { COPY as REAL_COPY } from "../../../packages/runner-protocol/src/copy.ts";
+import { HUMAN_MERGE_LINE } from "../apps/repos/repos-lock.js";
 
 const V1 = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1");
 const readFixture = (...p: string[]) => JSON.parse(readFileSync(join(V1, ...p), "utf8"));
@@ -43,7 +45,8 @@ const COPY = {
   leaveCancels: "Moving this repo to the sandbox cancels its queued runner runs. A run that is already running is not stopped.",
   leaveQueued: "Queued runner runs that this change cancels and that need starting again: {n}.",
   leaveSetsAside: "The allowances and check command you approved for this repo are set aside when it leaves your runner, so approve them again before any job carries them.",
-  leaveAutoMergeOff: "Auto-merge for this repo is turned off by this change.",
+  leaveAutoMergeOff: "This change turns off \"Merge after reviews on your machine\" for this repo.",
+  mainAutoMergeStays: "This change does not turn off this repo's Auto-merge setting. It stays on, so a pull request that passes review can be merged automatically unless another rule holds it for a person. You can turn it off with the Auto-merge switch on this page.",
   needsReapproval: "This repo's approved allowances and check command are set aside. Approve them again in this repo's runner sandbox settings before any job carries them.",
   adminOnly: "Only owners and admins can change this.",
   saveFailed: "That change couldn't be saved. Try again.",
@@ -66,7 +69,7 @@ interface Mock {
   getGate?: Promise<void>;
 }
 
-async function setup(page: Page, opts: { view?: Record<string, unknown>; getStatus?: number; admin?: boolean; getGate?: Promise<void> } = {}) {
+async function setup(page: Page, opts: { view?: Record<string, unknown>; getStatus?: number; admin?: boolean; getGate?: Promise<void>; mainAutoMerge?: boolean; locked?: boolean } = {}) {
   const appErrors: string[] = [];
   page.on("console", (m) => m.type() === "error" && !m.text().startsWith("Failed to load resource") && appErrors.push(m.text()));
   page.on("pageerror", (e) => appErrors.push(`pageerror: ${e.message}`));
@@ -81,9 +84,12 @@ async function setup(page: Page, opts: { view?: Record<string, unknown>; getStat
     const res = await route.fetch();
     await route.fulfill({ response: res, json: { ...(await res.json()), is_admin: opts.admin ?? true } });
   });
+  let settings = { ...SETTINGS, auto_merge: opts.mainAutoMerge ?? false, ...(opts.locked ? { human_merge_only: true } : {}) };
   await page.route("**/api/v1/repos**", (route) => {
     const u = new URL(route.request().url());
-    return json(route, 200, u.pathname.endsWith("/settings") ? SETTINGS : REPOS);
+    if (!u.pathname.endsWith("/settings")) return json(route, 200, REPOS);
+    if (route.request().method() === "PATCH") settings = { ...settings, ...JSON.parse(route.request().postData() ?? "{}") };
+    return json(route, 200, settings);
   });
   await page.route("**/api/runners/repos/*/execution-mode", async (route) => {
     const req = route.request();
@@ -235,6 +241,48 @@ test.describe("D#6 R5b-2b-iii: repo mode picker (mocked API)", () => {
     await pick(page, "runner_verified");
     await expect(tid(page, "repos-mode-effect")).toHaveText([COPY.leaveAutoMergeOff]);
   });
+
+  test("with the repo's own Auto-merge on, both moves off local-only say it stays on, and the open confirm step follows the switch", async ({ page }) => {
+    const { appErrors } = await setup(page, { view: view({ execution_mode: "runner_local", auto_merge: true }), mainAutoMerge: true });
+    await pick(page, "runner_verified");
+    await expect(tid(page, "repos-mode-effect")).toHaveText([COPY.leaveAutoMergeOff, COPY.mainAutoMergeStays]);
+    await pick(page, "sandbox");
+    await expect(tid(page, "repos-mode-effect")).toHaveText([COPY.leaveCancels, COPY.leaveQueued.replace("{n}", "0"), COPY.leaveAutoMergeOff, COPY.mainAutoMergeStays]);
+    await tid(page, "repos-auto-merge").click();
+    await expect(tid(page, "repos-mode-effect")).toHaveText([COPY.leaveCancels, COPY.leaveQueued.replace("{n}", "0"), COPY.leaveAutoMergeOff]);
+    expect(appErrors).toEqual([]);
+  });
+
+  test("on a repo locked to human merges with Auto-merge still on, neither move off local-only says it can merge", async ({ page }) => {
+    const { appErrors } = await setup(page, { view: view({ execution_mode: "runner_local", auto_merge: true }), mainAutoMerge: true, locked: true });
+    await expect(tid(page, "repos-human-merge-only")).toBeVisible();
+    await expect(tid(page, "repos-auto-merge")).toBeChecked();
+    await pick(page, "sandbox");
+    await expect(tid(page, "repos-mode-effect")).toHaveText([COPY.leaveCancels, COPY.leaveQueued.replace("{n}", "0"), COPY.leaveAutoMergeOff]);
+    await pick(page, "runner_verified");
+    await expect(tid(page, "repos-mode-effect")).toHaveText([COPY.leaveAutoMergeOff]);
+    expect(appErrors).toEqual([]);
+  });
+
+  // The real mode description promises automatic merging, which the placeholder copy above does not.
+  for (const locked of [true, false]) {
+    for (const from of ["runner_local", "sandbox"]) {
+      test(`the cloud-verified step from ${from}, with the real description, on ${locked ? "a locked repo says beside it that a person merges" : "an unlocked repo adds nothing"}`, async ({ page }) => {
+        const real = { ...COPY, cloudVerifiedHelp: REAL_COPY.cloudVerified };
+        const { appErrors } = await setup(page, { view: view({ execution_mode: from, copy: real }), locked });
+        await pick(page, "runner_verified");
+        expect(REAL_COPY.cloudVerified).toContain("can merge automatically");
+        await expect(tid(page, "repos-mode-wording")).toHaveText(REAL_COPY.cloudVerified);
+        await expect(tid(page, "repos-mode-locked")).toHaveText(locked ? [HUMAN_MERGE_LINE] : []);
+        // The other target's step prints no such description, so it gets no lock sentence.
+        await pick(page, from === "sandbox" ? "runner_local" : "sandbox");
+        await expect(tid(page, "repos-mode-confirm")).toBeVisible();
+        await expect(tid(page, "repos-mode-wording")).toHaveCount(0);
+        await expect(tid(page, "repos-mode-locked")).toHaveCount(0);
+        expect(appErrors).toEqual([]);
+      });
+    }
+  }
 
   test("while saving the button reads Saving and everything is off; a 500 shows the app's own sentence, focus lands on it, and the choice is kept", async ({ page }) => {
     const { mock, appErrors } = await setup(page);

@@ -284,13 +284,14 @@ describe("GET /api/runners/repos/:id/execution-mode [pg]", () => {
     });
   });
 
-  it("carries the four new COPY strings in the copy map", async () => {
+  it("carries the confirm step's COPY strings in the copy map", async () => {
     const f = await fresh();
     const id = await repo(f);
     const c = body(await get(f, f.o1, id)).copy as Record<string, string>;
     expect(c.leaveQueued).toBe(COPY.modeLeaveQueued);
     expect(c.leaveSetsAside).toBe(COPY.modeLeaveSetsAside);
     expect(c.leaveAutoMergeOff).toBe(COPY.modeLeaveAutoMergeOff);
+    expect(c.mainAutoMergeStays).toBe(COPY.modeMainAutoMergeStays);
     expect(c.needsReapproval).toBe(COPY.modeNeedsReapproval);
   });
 

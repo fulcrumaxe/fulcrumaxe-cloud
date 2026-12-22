@@ -203,11 +203,15 @@ same transaction. The merge gate reads it through `createPgLocalReviewOptIn`.
   'pending'` and `runtime = 'runner'`, that a move off a runner mode would cancel), `allowances_in_force` and
   `allowances_set_aside` (derived from the repo's newest `repo_runner_sandbox_allowances` row by the same rule
   `sandboxAllowances.ts`'s `view` uses: in force when not set aside and the row has an entry or a check, set aside from its own
-  column, both false with no row). The picker shows them with four more `COPY` strings (`modeLeaveQueued`, `modeLeaveSetsAside`,
-  `modeLeaveAutoMergeOff`, `modeNeedsReapproval`): leaving a runner mode for the sandbox lists the cancel sentence, the queued
-  count, the set-aside sentence while an allowance is in force and the auto-merge-off sentence while it is on; coming from the
-  sandbox onto a runner mode shows the re-approval sentence while the repo's allowances are set aside; moving between the two
-  runner modes shows none of them.
+  column, both false with no row). The picker shows them with five more `COPY` strings (`modeLeaveQueued`, `modeLeaveSetsAside`,
+  `modeLeaveAutoMergeOff`, `modeMainAutoMergeStays`, `modeNeedsReapproval`): leaving a runner mode for the sandbox lists the cancel sentence, the queued
+  count, the set-aside sentence while an allowance is in force and the local-review opt-in-off sentence while it is on; coming from the
+  sandbox onto a runner mode shows the re-approval sentence while the repo's allowances are set aside. Moving from local-only to
+  cloud-verified shows only the auto-merge sentences; cloud-verified to local-only shows none. A mode change never writes the
+  repo's own Auto-merge setting, so both moves that leave local-only, and any move to the sandbox, also say it stays on when it is
+  on (the app's loaded repo settings give the value). A repository the operator locked to human merges gets no such sentence,
+  even if its setting still reads on from before the lock, because nothing there merges automatically. Its cloud-verified confirm step also says a person
+  merges every pull request, beside the mode description that says reviewed ones can merge.
 - The sweeper also sends two notices per waiting run, once each, as `run_events` rows: `runner.waiting` at the first tick at
   or after 15 minutes from dispatch when no runner is online for the run's repo (a runner counts when it is not revoked, was
   live by the shared rule (120 s, or the wake window for a wake runner while the wake key is configured), and has the repo in its own `allowed_repo_ids`; an empty list takes no repo, as in the claim), and

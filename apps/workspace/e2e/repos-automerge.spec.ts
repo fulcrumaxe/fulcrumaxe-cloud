@@ -46,7 +46,8 @@ const COPY = {
   leaveCancels: "Moving this repo to the sandbox cancels its queued runner runs.",
   leaveQueued: "Queued runner runs that this change cancels and that need starting again: {n}.",
   leaveSetsAside: "The allowances and check command you approved for this repo are set aside when it leaves your runner, so approve them again before any job carries them.",
-  leaveAutoMergeOff: "Auto-merge for this repo is turned off by this change.",
+  leaveAutoMergeOff: "This change turns off \"Merge after reviews on your machine\" for this repo.",
+  mainAutoMergeStays: "This change does not turn off this repo's Auto-merge setting. It stays on, so a pull request that passes review can be merged automatically unless another rule holds it for a person. You can turn it off with the Auto-merge switch on this page.",
   needsReapproval: "This repo's approved allowances and check command are set aside. Approve them again in this repo's runner sandbox settings before any job carries them.",
   adminOnly: "Only owners and admins can change this.",
   saveFailed: "That change couldn't be saved. Try again.",
@@ -192,6 +193,18 @@ test.describe("D#6 R2b: local-review auto-merge control (mocked API)", () => {
     await expect(tid(page, "repos-automerge-toggle")).toHaveText(COPY.autoMergeTurnOff);
     await expect(tid(page, "repos-automerge-confirm")).toHaveCount(0);
     expect(mock.gets).toBeGreaterThan(before);
+    expect(appErrors).toEqual([]);
+  });
+
+  test("the mode picker's confirm step follows the opt-in as it is switched on the same panel", async ({ page }) => {
+    const { appErrors } = await setup(page);
+    await typeName(page);
+    await tid(page, "repos-automerge-apply").click();
+    await expect(tid(page, "repos-automerge-saved")).toHaveText(COPY.autoMergeSavedOn);
+    await tid(page, "repos-mode-sandbox").check();
+    await expect(tid(page, "repos-mode-effects")).toContainText(COPY.leaveAutoMergeOff);
+    await tid(page, "repos-automerge-toggle").click();
+    await expect(tid(page, "repos-mode-effects")).not.toContainText(COPY.leaveAutoMergeOff);
     expect(appErrors).toEqual([]);
   });
 
