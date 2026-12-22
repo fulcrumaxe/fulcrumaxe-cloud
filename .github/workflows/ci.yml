@@ -71,19 +71,22 @@ env:
 # pull requests and every public run (push included) are unchanged. Private is told apart the same way as
 # everywhere in this file, by github.event.repository.private.
 #
-# PAIRED COPIES (private repository only). A cloud-built item on a paired repository opens a private run-branch pull
-# request (head fx/<run>-g1, from the same repository, authored by the cloud's GitHub App) beside its public pull
-# request; the merge gate and the CI wait judge the PUBLIC pull request's CI, and the private copy is closed after the
-# public merge. Running its full CI here only duplicates the public run and holds the one runner. The `Paired copy`
+# PAIRED COPIES (private repository only). A cloud-built item on a paired repository opens a private pull request (from
+# the same repository, authored by the cloud's GitHub App) beside its public one; its head is a run branch (fx/<run>-g1)
+# or, for a planned child of a split item, fx/<parent issue#>-<key>. The merge gate and the CI wait judge the PUBLIC pull
+# request's CI, and the private copy is closed after the public merge. Running its full CI here only duplicates the public
+# run and holds the one runner. The `Paired copy`
 # step in `check-static`, `check-tests`, `workspace-e2e` and `e2e-runner` recognises such a pull request from facts GitHub supplies
 # and an outside contributor cannot forge: the head repository is this repository (not a fork), the author is the App's
 # bot account (its login is the repository variable FX_APP_BOT_LOGIN; unset means no pull request is ever a copy), and the head
-# branch is fx/...-g1. It then sets CI_PAIRED_COPY: `check-static` and the check-tests shards skip "Run checks" (the Node 22
+# branch starts with fx/ and has one of those two forms (the step's script checks the form, an `if:` cannot). It then sets
+# CI_PAIRED_COPY: `check-static` and the check-tests shards skip "Run checks" (the Node 22
 # step by setting CI_SCOPE_RUNNER_PROTOCOL=false after the scope step: it needs the install "Run checks" does, and its test guard allows only the scope condition), `e2e-runner` skips its test, `workspace-e2e` skips its scope step (so every later step skips). The secret scan,
 # the migration lint and the CI script tests still run, and every job finishes `success` under its real name (none is
-# skipped at job level). The `ci:full` label (read from the API at that step), CI_PAIRED_COPY_FULL=true and CI_FORCE_FULL=true each turn this off, e.g.
-# for an item whose repository is not paired and whose private pull request is the only one. Every other pull
-# request, and every public run, is unchanged.
+# skipped at job level). The `ci:full` label (read from the API at that step), CI_PAIRED_COPY_FULL=true and CI_FORCE_FULL=true
+# each turn this off. Nothing here can tell whether a public pull request exists: with the repository not paired, the private
+# pull request of a run branch or of a planned child is the only one and is still treated as a copy, so label it `ci:full`
+# or set CI_PAIRED_COPY_FULL=true. Every other pull request, and every public run, is unchanged.
 #
 # The e2e jobs never skip at job level. A matrix job skipped by its own `if:` reports under the unexpanded
 # name `workspace-e2e (${{ matrix.project }})` and as skipped, so the three named checks would be missing.
@@ -370,14 +373,22 @@ jobs:
           echo "CI scope: overlay checks only (push to private main; the public repository ran the full suite on this tree)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Paired copy of a cloud-built item (private repository only, see PAIRED COPIES at the top of this file).
-      # Sets CI_PAIRED_COPY for the heavy steps below; reads nothing from the pull request but the fields in the `if:`.
+      # Sets CI_PAIRED_COPY for the heavy steps below; reads nothing from the pull request but the fields in the `if:` and the
+      # head branch name (GITHUB_HEAD_REF, which only the script's form check reads).
       - name: Paired copy
-        if: github.event_name == 'pull_request' && github.event.repository.private && vars.CI_PAIRED_COPY_FULL != 'true' && vars.CI_FORCE_FULL != 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'Bot' && vars.FX_APP_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.FX_APP_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'fx/') && endsWith(github.event.pull_request.head.ref, '-g1')
+        if: github.event_name == 'pull_request' && github.event.repository.private && vars.CI_PAIRED_COPY_FULL != 'true' && vars.CI_FORCE_FULL != 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'Bot' && vars.FX_APP_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.FX_APP_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'fx/')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
+          # The head branch must be one of the two forms the cloud opens a paired copy from: a run branch (fx/...-g1), or a planned
+          # child's fx/<parent issue#>-<key> (childBranchFor, packages/core/src/work-items/buildIdentity.ts; the key is 1 to 32 of
+          # a-z 0-9 -, never fix- or check-). An `if:` has no regex, so it is matched here. Anything else runs in full.
+          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; [[ $ref == *-g1 ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
+            echo "CI scope: full (the head branch is not a paired copy's)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # A person who asked for full CI (the `ci:full` label) gets it. The label is read from the API now, never
           # from the event payload (a re-run replays the payload as it was). If the read fails the answer is full.
           verdict="$(nix develop .#ci --command node -e '
@@ -565,12 +576,19 @@ jobs:
           echo "CI scope: overlay checks only (push to private main; the public repository ran the full suite on this tree)" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Paired copy
-        if: github.event_name == 'pull_request' && github.event.repository.private && vars.CI_PAIRED_COPY_FULL != 'true' && vars.CI_FORCE_FULL != 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'Bot' && vars.FX_APP_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.FX_APP_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'fx/') && endsWith(github.event.pull_request.head.ref, '-g1')
+        if: github.event_name == 'pull_request' && github.event.repository.private && vars.CI_PAIRED_COPY_FULL != 'true' && vars.CI_FORCE_FULL != 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'Bot' && vars.FX_APP_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.FX_APP_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'fx/')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
+          # The head branch must be one of the two forms the cloud opens a paired copy from: a run branch (fx/...-g1), or a planned
+          # child's fx/<parent issue#>-<key> (childBranchFor, packages/core/src/work-items/buildIdentity.ts; the key is 1 to 32 of
+          # a-z 0-9 -, never fix- or check-). An `if:` has no regex, so it is matched here. Anything else runs in full.
+          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; [[ $ref == *-g1 ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
+            echo "CI scope: full (the head branch is not a paired copy's)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # A person who asked for full CI (the `ci:full` label) gets it. The label is read from the API now, never
           # from the event payload (a re-run replays the payload as it was). If the read fails the answer is full.
           verdict="$(nix develop .#ci --command node -e '
@@ -706,14 +724,22 @@ jobs:
         run: nix develop .#ci --command node scripts/ci/affected.mjs --base "$CI_SCOPE_BASE" --head "$CI_SCOPE_HEAD" --force-full "$CI_FORCE_FULL" --labels-api --github --e2e-step --event "$CI_EVENT_NAME"
 
       # Paired copy of a cloud-built item (private repository only, see PAIRED COPIES at the top of this file).
-      # Sets CI_PAIRED_COPY for the heavy steps below; reads nothing from the pull request but the fields in the `if:`.
+      # Sets CI_PAIRED_COPY for the heavy steps below; reads nothing from the pull request but the fields in the `if:` and the
+      # head branch name (GITHUB_HEAD_REF, which only the script's form check reads).
       - name: Paired copy
-        if: github.event_name == 'pull_request' && github.event.repository.private && vars.CI_PAIRED_COPY_FULL != 'true' && vars.CI_FORCE_FULL != 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'Bot' && vars.FX_APP_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.FX_APP_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'fx/') && endsWith(github.event.pull_request.head.ref, '-g1')
+        if: github.event_name == 'pull_request' && github.event.repository.private && vars.CI_PAIRED_COPY_FULL != 'true' && vars.CI_FORCE_FULL != 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'Bot' && vars.FX_APP_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.FX_APP_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'fx/')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
+          # The head branch must be one of the two forms the cloud opens a paired copy from: a run branch (fx/...-g1), or a planned
+          # child's fx/<parent issue#>-<key> (childBranchFor, packages/core/src/work-items/buildIdentity.ts; the key is 1 to 32 of
+          # a-z 0-9 -, never fix- or check-). An `if:` has no regex, so it is matched here. Anything else runs in full.
+          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; [[ $ref == *-g1 ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
+            echo "CI scope: full (the head branch is not a paired copy's)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # A person who asked for full CI (the `ci:full` label) gets it. The label is read from the API now, never
           # from the event payload (a re-run replays the payload as it was). If the read fails the answer is full.
           verdict="$(nix develop .#ci --command node -e '
@@ -900,14 +926,22 @@ jobs:
           restore-keys: pnpm-store-${{ runner.os }}-
 
       # Paired copy of a cloud-built item (private repository only, see PAIRED COPIES at the top of this file).
-      # Sets CI_PAIRED_COPY for the heavy steps below; reads nothing from the pull request but the fields in the `if:`.
+      # Sets CI_PAIRED_COPY for the heavy steps below; reads nothing from the pull request but the fields in the `if:` and the
+      # head branch name (GITHUB_HEAD_REF, which only the script's form check reads).
       - name: Paired copy
-        if: github.event_name == 'pull_request' && github.event.repository.private && vars.CI_PAIRED_COPY_FULL != 'true' && vars.CI_FORCE_FULL != 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'Bot' && vars.FX_APP_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.FX_APP_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'fx/') && endsWith(github.event.pull_request.head.ref, '-g1')
+        if: github.event_name == 'pull_request' && github.event.repository.private && vars.CI_PAIRED_COPY_FULL != 'true' && vars.CI_FORCE_FULL != 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'Bot' && vars.FX_APP_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.FX_APP_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'fx/')
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
+          # The head branch must be one of the two forms the cloud opens a paired copy from: a run branch (fx/...-g1), or a planned
+          # child's fx/<parent issue#>-<key> (childBranchFor, packages/core/src/work-items/buildIdentity.ts; the key is 1 to 32 of
+          # a-z 0-9 -, never fix- or check-). An `if:` has no regex, so it is matched here. Anything else runs in full.
+          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; [[ $ref == *-g1 ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
+            echo "CI scope: full (the head branch is not a paired copy's)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # A person who asked for full CI (the `ci:full` label) gets it. The label is read from the API now, never
           # from the event payload (a re-run replays the payload as it was). If the read fails the answer is full.
           verdict="$(nix develop .#ci --command node -e '

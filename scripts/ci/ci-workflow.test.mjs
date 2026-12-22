@@ -4,8 +4,9 @@
 // is wired in. The behaviour on a real runner is shown by the pull request's own CI run; these tests keep the
 // wiring from drifting between runs.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -2374,7 +2375,7 @@ test("paired copy: the detection step is identical in the three heavy jobs and s
     assert.match(text, /x\.name === "ci:full"/);
     assert.match(text, /catch\(\(\) => process\.stdout\.write\("full"\)\)/);
     assert.match(text, /if \[ "\$verdict" != copy \]; then[\s\S]*exit 0[\s\S]*CI_PAIRED_COPY=true/, "the flag is set only after the label check");
-    // the branch name, author and body are used in the `if:` expression only, never inside a `run:` block
+    // no expression puts the branch name, author or body into the script: the form check reads the runner's own GITHUB_HEAD_REF
     assert.doesNotMatch(text.replace(/^ {8}if: .*$/m, ""), /github\.event\.pull_request\.(head|user|title|body)/);
   }
 });
@@ -2410,13 +2411,16 @@ test("paired copy: the Node 22 step does not run on a copy, and nothing that nee
   }
 });
 
-test("paired copy: recognised only for the App's own same-repository fx/*-g1 pull request on the private repository", () => {
+test("paired copy: the `if:` admits only the App's own same-repository fx/ pull request on the private repository", () => {
   const cond = ifOf(stepNamed(checkSteps, "Paired copy"));
   const yes = (over) => Boolean(evalExpr(cond, copyCtx(over)));
   assert.equal(yes({}), true, "the real copy PR shape (cloud#675)");
   assert.equal(yes({ "github.event.repository.private": false }), false, "the public repository is unchanged");
   assert.equal(yes({ "github.event_name": "push" }), false);
-  assert.equal(yes({ [PR_BRANCH]: "fx/141accef-g1-extra" }), false, "a branch that does not end in -g1");
+  assert.equal(yes({ [PR_BRANCH]: "fx/981-card" }), true, "a planned child's branch (cloud#987)");
+  // a person's or a fork's branch with a child's name is still not a copy
+  assert.equal(yes({ [PR_BRANCH]: "fx/981-card", "github.event.pull_request.user.login": "a-maintainer", "github.event.pull_request.user.type": "User" }), false);
+  assert.equal(yes({ [PR_BRANCH]: "fx/981-card", "github.event.pull_request.head.repo.full_name": "attacker/cloud" }), false);
   assert.equal(yes({ [PR_BRANCH]: "worktree-agent-aa9297f5dcd93c71d" }), false, "an ordinary branch");
   assert.equal(yes({ [PR_BRANCH]: "feature/fx/x-g1" }), false, "fx/ must be the prefix");
   // forged: a human or another bot using the branch name, a fork using the branch name and the App's login
@@ -2432,6 +2436,61 @@ test("paired copy: recognised only for the App's own same-repository fx/*-g1 pul
   // the two off switches
   assert.equal(yes({ "vars.CI_PAIRED_COPY_FULL": "true" }), false);
   assert.equal(yes({ "vars.CI_FORCE_FULL": "true" }), false);
+});
+
+// The step's real script, run by bash. `nix` is a stand-in that runs the command after `develop .#ci --command`, so the label
+// read is the script's own node code against a local server.
+async function runPairedCopy(job, headRef, { labels = [], status = 200 } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), "paired-copy-"));
+  const server = createServer((_req, res) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(labels.map((name) => ({ name })))));
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  try {
+    writeFileSync(path.join(dir, "nix"), '#!/bin/sh\nshift 3\nexec "$@"\n', { mode: 0o755 });
+    const envFile = path.join(dir, "env");
+    writeFileSync(envFile, "");
+    const script = ciDoc.jobs[job].steps.find((x) => x.name === "Paired copy").run;
+    const env = {
+      PATH: [dir, path.dirname(process.execPath), process.env.PATH].join(path.delimiter),
+      GITHUB_ENV: envFile,
+      GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
+      GITHUB_HEAD_REF: headRef,
+      GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
+      REPO: "o/r",
+      PR_NUMBER: "1",
+      GH_TOKEN: "t",
+    };
+    const code = await new Promise((ok) => spawn("bash", ["-e", "-c", script], { env, stdio: "ignore" }).on("close", ok));
+    assert.equal(code, 0, `${job} ${headRef}`);
+    return readFileSync(envFile, "utf8").includes("CI_PAIRED_COPY=true");
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const PAIRED_JOBS = ["check-static", "check-tests", "workspace-e2e", "e2e-runner"];
+
+test("paired copy: every job with the step marks a run branch and a planned child's branch as a copy", async () => {
+  const withStep = Object.keys(ciDoc.jobs).filter((j) => ciDoc.jobs[j].steps?.some((x) => x.name === "Paired copy"));
+  assert.deepEqual(withStep.sort(), [...PAIRED_JOBS].sort());
+  const copies = ["fx/141accef-408a-490f-b560-acffb689c897-g1", "fx/981-card", "fx/7-a", "fx/981-fu-0123456789ab", `fx/981-${"k".repeat(32)}`, "fx/981-fixtures"];
+  for (const job of PAIRED_JOBS) for (const ref of copies) assert.equal(await runPairedCopy(job, ref), true, `${job} ${ref}`);
+});
+
+test("paired copy: any other fx/ branch runs in full, in every job", async () => {
+  const others = [
+    "fx/issue-981", "fx/p-141accef-408a-490f-b560-acffb689c897", "fx/141accef-g1-extra", "fx/981", "fx/981-", "fx/0981-card", "fx/-card",
+    "fx/981_card", "fx/981-Card", "fx/981-card/x", "fx/x/981-card", "fx/981-card.x", `fx/981-${"k".repeat(33)}`, "fx/1234567890123-card",
+    "fx/981-fix-abc", "fx/981-check-abc", "fx/981-card$(echo)", "",
+  ];
+  for (const job of PAIRED_JOBS) for (const ref of others) assert.equal(await runPairedCopy(job, ref), false, `${job} ${ref}`);
+});
+
+test("paired copy: ci:full, or labels that cannot be read, keep a planned child's pull request on full CI", async () => {
+  for (const job of PAIRED_JOBS) {
+    assert.equal(await runPairedCopy(job, "fx/981-card", { labels: ["ci:full"] }), false, job);
+    assert.equal(await runPairedCopy(job, "fx/981-card", { status: 500 }), false, job);
+    assert.equal(await runPairedCopy(job, "fx/981-card", { labels: ["docs"] }), true, job);
+  }
 });
 
 test("paired copy: heavy steps skip, the secret scan, migration lint and script tests still run, and no job is skipped", () => {
