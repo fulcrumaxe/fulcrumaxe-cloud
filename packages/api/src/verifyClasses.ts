@@ -1,0 +1,314 @@
+/**
+ * D#6 P3a: what a verification session may do with each route. A verification session is the limited sign-in that will check a
+ * merged change in a browser (P3b). It does not exist yet, and nothing reads this file to decide a request: this is the list and
+ * its guard tests (`test/verifyClasses.test.ts`), with no change in behaviour.
+ *
+ * The promise the list keeps: such a session can click through features, but it cannot approve, spend, merge, deploy, or touch
+ * secrets or billing, and in this first version it saves no product change. Anything looser needs the owner's approval, not a
+ * review of an edit here.
+ *
+ * Classes:
+ *   - `allow_read`     a read the session may make;
+ *   - `refuse_read`    a read it may not make: tokens, credentials, keys, webhooks, connection and sign-in pages, audit trails,
+ *                      memory and raw event exports, every GET that belongs to a machine, a cron job or a callback, and every
+ *                      GET that does something: changes saved data, or opens a stored credential;
+ *   - `allow_unsaved`  a write it may make because it changes no product data: browser error and timing reports, and the
+ *                      workspace preferences call, which stores nothing;
+ *   - `reversible`     a saved change the server can put back. None yet: it needs the undo record of a later piece;
+ *   - `refuse`         everything else.
+ *
+ * Fail closed: an operation or route that is not listed is refused. Every new route and page must be added here, or the guard
+ * test fails. What these lists cannot name is refused by rule, and the change that enforces them has to hold to it:
+ *   - the workflow endpoints the build generates under `/.well-known/workflow/`;
+ *   - a server action, a `pages/` route or a WebSocket upgrade (the app has none);
+ *   - a response the middleware writes itself (the guard pins every place that does).
+ */
+export type VerifyClass = "allow_read" | "refuse_read" | "allow_unsaved" | "reversible" | "refuse";
+
+// ---- `/api/v1` operations, by operationId (one group of lines per route module). ----
+
+const ALLOW_READ = [
+  "getAccount", // account
+  "listAccountNotices", // account-notices
+  "listApps getAppModelLimits", // apps
+  "getAskSettings", // ask-settings
+  "getMachineSpend getEngineBilling getUsage getBudgets", // billing
+  "getAccountBuildConcurrency getAccountBuildConcurrencyHistory getRepoBuildConcurrency getRepoBuildConcurrencyHistory", // build-concurrency
+  "listContextRules", // context-rules
+  "getRepoContextSettings getWorkItemContextBudget", // context-settings
+  "listCorrections", // corrections
+  "getDecisionSettings", // decision-settings
+  "listDecisionAsks", // decisionAsks
+  "getDiscoverySetting", // discovery
+  "listDiscussions getDiscussion listComments", // discussions
+  "listEngineRepos getEngineRepo listEngineAgents listEngineLanes listEngineGates listEngineAsks listEngineLog listEngineTimeline getEngineUsage", // engine
+  "getEngineStats getEngineSettings", // engine
+  "getEngineBridgeConnect", // engine-bridge-connect
+  "listEngineCommands", // engine-commands
+  "getEngineRepoPlan", // enginePlan
+  "getAutostartEnvelope getEnvelopeMargin", // envelope-settings
+  "listEvents listRunEvents", // events
+  "getFollowUpSetting listWorkItemFollowUps", // followUps
+  "listInterviewManifests listInterviewSessions getInterviewSession getInterviewQuestion getInterviewPrd getInterviewSettings", // interview-sessions
+  "listHetznerServers getHetznerServer", // machine-servers
+  "listMemory getMemoryQueue getMemoryPendingCounts listMemoryRuns getMemoryHistory getMemorySyncStatus", // memory
+  "listMergeReady", // mergeReady
+  "getEngineNotificationPreferences", // notification-preferences
+  "getOnboarding getOnboardingPreview", // onboarding
+  "getActionAccountRules getActionRepoRules", // visual QA probe and engine plan
+  "getLatestPlanImport getRepoPlan", // plan
+  "getPlanWritebackSetting", // planWriteback
+  "estimateProposals", // proposal-envelopes
+  "listProposals getProposal", // proposals
+  "listWorkItemReceipts", // receipts
+  "getRepoGithubIdentity", // repo-github-identity
+  "getRepoPairing", // repoPairing
+  "getRepoTwin getRepoTwinPaths listRepoTwinIssues", // repoTwins
+  "listRepos getRepo getRepoSettings", // repos
+  "listRoles", // roles
+  "getRunAction", // run-actions
+  "getRunContext", // run-context
+  "getRunInsight", // run-insight
+  "getRunLimits", // run-limits
+  "getRunnerConcurrency", // runner-concurrency
+  "listRuns exportRuns getRun", // runs
+  "listSetupRequests getSetupRequest", // setupRequests
+  "getSitePreviewRender getSitePreview", // sitePreview
+  "listSites getSiteBilling", // sitekitBilling
+  "listSiteVersions getSiteVersionReview", // sites
+  "listStalledItems", // stalledItems
+  "getStats getWorkItemTimeline", // stats
+  "getRepoVerifySettings", // verify-settings
+  "listVerifySignInNeeds", // verifySignIn
+  "listWallpapers getWallpaperImage", // wallpapers
+  "getWorkItemActivity getWorkItemVerifyAttempt", // work-item-activity
+  "listWorkItems getWorkItem", // work-items
+];
+const REFUSE_READ = [
+  "listAppBridgeCalls", // app-bridge
+  "listAppAudit", // apps
+  "listAuditLog", // audit-log
+  "getInstallUrl", // github
+  "getHetznerCredential", // machine-credential
+  "getScalewayCredential", // machine-credential-scaleway
+  "getHetznerCatalog quoteHetznerServer", // machine-servers: open the stored cloud key and call the provider with it
+  "getRepoTwinCreate", // repoTwins: expires overdue machine jobs and can mark a twin ready
+  "listHetznerSshKeys", // machine-ssh-keys
+  "exportMemory", // memory
+  "getModelConnection", // model-connection
+  "listPairingCandidates", // repoPairing
+  "exportRunEvents", // runEventsExport
+  "listTokens", // tokens
+  "getVercelConnectionDetails getVercelConnection", // vercel-connection
+  "listWebhookEndpoints getWebhookEndpoint listWebhookDeliveries", // webhook-endpoints
+];
+const REFUSE = [
+  "updateAccountSettings pauseAccount resumeAccount", // account
+  "dismissAccountNotice", // account-notices
+  "requestAccountDeletion cancelAccountDeletion", // accountDeletion
+  "disconnectAllAccount", // accountDisconnectAll
+  "exportAccountData", // accountExport
+  "callAppBridge confirmAppEngineCommand", // app-bridge
+  "installApp approveAppVersion rejectAppVersion revokeAppScope uninstallApp deleteApp setAppModelLimits", // apps
+  "setAskSetting", // ask-settings
+  "sendAssistantMessage mintAssistantToken startAssistantLink pollAssistantLink approveAssistantLink", // assistant
+  "updateBudgets createPortalSession createCheckoutSession setEngineQuantity", // billing
+  "previewAccountBuildConcurrency putAccountBuildConcurrency previewRepoBuildConcurrency putRepoBuildConcurrency", // build-concurrency
+  "putContextRule deleteContextRule", // context-rules
+  "putRepoContextSettings putRepoRoleContextBudget putWorkItemContextBudget", // context-settings
+  "createCorrection", // corrections
+  "previewDecisionPreset applyDecisionPreset setDecisionDial resetDecisionDials", // decision-settings
+  "answerDecisionAsk", // decisionAsks
+  "setDiscoverySetting", // discovery
+  "createDiscussion patchDiscussion reviseDiscussion postComment editComment deleteComment", // discussions
+  "setEngineSettings deleteEngineData", // engine
+  "connectEngineBridge disconnectEngineBridge", // engine-bridge-connect
+  "issueEngineCommand cancelEngineCommand", // engine-commands
+  "answerEngineDecision", // engine-decisions
+  "haltEngineRepo clearEngineRepoHalt", // engine-halt
+  "watchEngineRepo stopWatchingEngineRepo", // engine-watch
+  "putEnvelope putAutostartEnvelope putEnvelopeMargin", // envelope-settings
+  "setFollowUpSetting makeFollowUpItem", // followUps
+  "createRepoIntent resyncGithubRepos", // github
+  "checkInterviewUpload fillInterviewGaps", // interview-gap
+  "startInterviewSession answerInterviewQuestion editInterviewAnswer skipInterviewQuestion markInterviewNotSure clearInterviewAnswer", // interview-sessions
+  "abandonInterviewSession finishInterviewSession setInterviewSettings", // interview-sessions
+  "getInterviewRepoSignals acceptInterviewSignal", // interview-signals
+  "checkInterviewSection", // interview-turn
+  "runVisualQaProbe", // labs-visual-qa
+  "parkHetznerServer cancelHetznerServerPark retryHetznerServerPark", // machine-park
+  "createHetznerServer deleteHetznerServer rebootHetznerServer keepOrphanedServer deleteOrphanedServer deleteHetznerServerWithProject", // machine-servers
+  "addHetznerSshKey deleteHetznerSshKey", // machine-ssh-keys
+  "startParkedHetznerServer cancelParkedHetznerServerStart retryParkedHetznerServerStart", // machine-unpark
+  "openMemoryCard decideMemory editMemory decideMemoryBatch revertMemory deleteMemory restoreMemory restorePreviousMemory keepMemoryRemovedOnServer", // memory
+  "putModelConnection deleteModelConnection testModelConnection", // model-connection
+  "startNewProjectInterview", // new-project-interview
+  "setEngineNotificationPreferences", // notification-preferences
+  "putOnboardingTrack requestPreview", // onboarding
+  "appendActionAccountRules rollbackActionAccountRules appendActionRepoRules rollbackActionRepoRules acceptCorrection rejectCorrection", // visual QA probe and engine plan
+  "startPlanImport removeRepoPlan", // plan
+  "setPlanWritebackSetting", // planWriteback
+  "approveProposalBatch", // proposal-envelopes
+  "approveProposal rejectProposal restoreProposal withdrawProposalApproval", // proposals
+  "reverseReceipt confirmReversal retryReversal", // receipts
+  "setRepoGithubIdentity", // repo-github-identity
+  "putRepoPairing deleteRepoPairing", // repoPairing
+  "runRepoPreflight", // repoPreflight
+  "createRepoTwinOnMachine setRepoTwinPaths adoptRepoTwinPlan pauseRepoTwin resumeRepoTwin checkRepoTwinAgain approveRepoTwinRules setRepoTwinMode", // repoTwins
+  "mergeRepoTwinPr bringRepoTwinIssue removeRepoTwin", // repoTwins
+  "patchRepoSettings", // repos
+  "patchRole", // roles
+  "approveSubItem cancelRun cancelWorkItem retryRun approveWorkItem", // run-actions
+  "requestRunHandoff cancelRunHandoff", // run-handoff
+  "putRunLimits", // run-limits
+  "resetRunnerConcurrency putRunnerConcurrency", // runner-concurrency
+  "putRepoRunnerRouting putWorkItemRunnerRouting", // runner-routing
+  "lookupRunnerDeviceCode approveRunnerDeviceCode denyRunnerDeviceCode", // runnerDevice
+  "keepPublicBranch replacePublicBranch releasePublicBranch createSetupRequest withdrawSetupRequest markSetupRequestDone", // setupRequests
+  "requestSitePreview", // sitePreview
+  "createSiteSetupCheckout createSiteSyncCheckout cancelSiteSync", // sitekitBilling
+  "attestSiteClaim approveSiteVersion", // sites
+  "reapproveWorkItem", // subItemApprovals
+  "createToken revokeMyTokens deleteToken", // tokens
+  "connectVercel startVercelSignIn rotateVercelConnection disconnectVercel", // vercel-connection
+  "putRepoVerifySettings", // verify-settings
+  "generateWallpaper deleteWallpaper", // wallpapers
+  "createWebhookEndpoint updateWebhookEndpoint deleteWebhookEndpoint rotateWebhookEndpointSecret testWebhookEndpoint redeliverWebhookDelivery", // webhook-endpoints
+  "requestChangesWorkItem respecWorkItem backToDiscussionWorkItem treatWorkItemAsFeature closeWorkItem reopenWorkItem retryPushWorkItem openPrWorkItem", // work-item-actions
+  "removeFromQueueWorkItem queueAgainWorkItem verifyAgainWorkItem", // work-item-actions
+  "setWorkItemPriority", // work-item-priority
+];
+
+// ---- Operations named by method and path instead of by operationId. A guard over the stored machine keys reads every source
+// file for the functions that handle them, and these four operations carry those functions' names, so they are written by path.
+const REFUSE_BY_PATH = [
+  "POST,DELETE /api/v1/machine-credentials/hetzner",
+  "POST,DELETE /api/v1/machine-credentials/scaleway",
+];
+
+// ---- Route files and pages under apps/web/app, as "METHOD[,METHOD] /path" with the folder names Next uses (a page is a
+// GET; a route group folder is not part of the path). The catch-all `/api/v1/[...path]` is not here: it dispatches the
+// operations above. ----
+
+const FILE_ALLOW_READ = [
+  "GET /.well-known/jwks.json", "GET /api/branding/partner", "GET /api/branding", "GET /api/health", "GET /api/machines", "GET /api/mode",
+  "GET /api/runners/approvals", "GET /api/runners/repos/[id]/execution-mode", "GET /api/runners/repos/[id]/plan-approval-dial",
+  "GET /api/runners/repos/[id]/sandbox-allowances", "GET /api/runners/repos/picker", "GET /api/runners", "GET /api/shell/session", "GET /api/system/mode",
+  "GET /api/v1/apps/[id]/backend/machines", "GET /api/v1/apps/[id]/backend", "GET /api/v1/engine/repos/[id]/layout",
+  "GET /api/v1/engine/repos/[id]/update/auto", "GET /api/v1/events", "GET /api/v1/openapi.json",
+  "GET /api/v1/runs/[id]/events", "GET /api/v1/runs/export", "GET /api/v1/setups/[id]/draft", "GET /api/v1/setups/[id]/install/summary",
+  "GET /api/v1/setups/[id]/layout", "GET /install.sh", "GET /", "GET /usercontent/[[...path]]",
+  "GET /privacy", "GET /publisher-terms", "GET /site-kit", "GET /terms", // public pages: no account data
+];
+const FILE_REFUSE_READ = [
+  "GET /api/%5Ffake/hetzner/[...path]", "GET /api/%5Ffake/scaleway/[...path]", "GET /api/auth/github/callback", "GET /api/auth/github",
+  "GET /api/auth/test/callback", "GET /api/cron/api-sweep", "GET /api/cron/branch-cleanup", "GET /api/cron/compute-settle-sweep",
+  "GET /api/cron/handoff-sweep", "GET /api/cron/invariant-sweep", "GET /api/cron/merge-queue-sweep", "GET /api/cron/proposal-verify-sweep",
+  "GET /api/cron/reconcile", "GET /api/cron/run-action-sweep", "GET /api/cron/runner-sweeper", "GET /api/cron/setup-request-check",
+  "GET /api/cron/stage-resume-sweep", "GET /api/gh-proxy/[...path]", "GET /api/github/create-repo/callback", "GET /api/github/install/[kind]/callback",
+  "GET /api/internal/errors/digest", "GET /api/internal/reconcile/release", "GET /api/runner/engine/dials",
+  "GET /api/runner/machine-job/[job_id]/carry/chunk/[index]", "GET /api/runner/machine-login/[request_id]/code", "GET /api/runner/memory-sync",
+  "GET /api/runner/setup/[setup_id]/plan", "GET /api/runner/wake", "GET /api/runners/[id]/claude-login", "GET /api/runners/[id]/gh-login",
+  "GET /api/runners/provisioning-tokens", "GET /api/v1/apps/[id]/backend/secrets", "GET /api/v1/assistant/messages",
+  "GET /api/vercel-connection/callback",
+  // Settles a finished update and can have the engine on the owner's machine restarted.
+  "GET /api/v1/engine/repos/[id]/update/merge",
+  // The page where a person types the code that links a machine to the account.
+  "GET /link",
+];
+const FILE_ALLOW_UNSAVED = [
+  "POST /api/csp-report", "POST /api/rum", "POST /api/shell/session",
+];
+const FILE_REFUSE = [
+  "POST,PUT,DELETE /api/%5Ffake/hetzner/[...path]", "POST,PUT,DELETE /api/%5Ffake/scaleway/[...path]", "POST /api/auth/invitations/accept",
+  "POST /api/auth/signout", "POST /api/cron/api-sweep", "POST /api/cron/proposal-verify-sweep", "POST /api/cron/stage-resume-sweep",
+  "HEAD,POST,PUT,PATCH,DELETE /api/gh-proxy/[...path]", "POST /api/github/webhook", "POST /api/internal/reconcile/release",
+  "POST /api/internal/run-actions/kick", "POST /api/machine-boot/report", "POST /api/runner/app-backend/desired",
+  "POST /api/runner/app-backend/installs/[id]/state", "POST /api/runner/app-backend/jobs/[job_id]/file",
+  "POST /api/runner/app-backend/jobs/[job_id]/secrets", "POST /api/runner/app-publish", "POST /api/runner/app-relay/calls/[id]/answer",
+  "POST /api/runner/app-relay/claim", "POST /api/runner/claim", "POST /api/runner/deploy-order-claim", "POST /api/runner/deploy-order-report",
+  "POST /api/runner/device/poll", "POST /api/runner/device/start", "POST /api/runner/engine/code-push-token", "POST /api/runner/engine/commands/[id]/ack",
+  "POST /api/runner/engine/commands/pull", "POST /api/runner/engine/decide", "POST /api/runner/engine/events", "POST /api/runner/engine/repo-token-stop",
+  "POST /api/runner/engine/repo-token", "POST /api/runner/git-ticket", "POST /api/runner/github-identity", "POST /api/runner/heartbeat",
+  "POST /api/runner/hello", "POST /api/runner/machine-job/[job_id]/carry/begin", "PUT /api/runner/machine-job/[job_id]/carry/chunk/[index]",
+  "POST /api/runner/machine-job/[job_id]/carry/fail", "POST /api/runner/machine-job/[job_id]/carry/imported",
+  "POST /api/runner/machine-job/[job_id]/carry/seal", "POST /api/runner/machine-job/[job_id]/progress",
+  "POST /api/runner/machine-job/[job_id]/twin-create-progress", "POST /api/runner/machine-job/claim",
+  "POST /api/runner/machine-login/[request_id]/gh-report", "POST /api/runner/machine-login/[request_id]/report", "POST /api/runner/memory-proposals",
+  "POST /api/runner/memory-sync", "POST /api/runner/plane-merge-claim", "POST /api/runner/plane-merge-report", "POST /api/runner/plane-merge-verify",
+  "POST /api/runner/plane-push-pairing", "POST /api/runner/plane-push-report", "POST /api/runner/plane-push-token", "POST /api/runner/register",
+  "POST /api/runner/revoke", "POST /api/runner/runs/[id]/done", "POST /api/runner/runs/[id]/events", "POST /api/runner/setup/[setup_id]/progress",
+  "POST /api/runner/setup/[setup_id]/push-token", "POST /api/runners/[id]/check", "POST /api/runners/[id]/claude-login/cancel",
+  "POST /api/runners/[id]/claude-login/code", "POST /api/runners/[id]/claude-login", "POST /api/runners/[id]/claude-logout",
+  "POST /api/runners/[id]/drain", "POST /api/runners/[id]/gh-login/cancel", "POST /api/runners/[id]/gh-login", "POST /api/runners/[id]/gh-logout",
+  "POST /api/runners/[id]/labels", "POST /api/runners/[id]/pause", "POST /api/runners/[id]/plan-consent", "POST /api/runners/[id]/rank",
+  "POST /api/runners/[id]/remove", "POST /api/runners/[id]/rename", "POST /api/runners/[id]/repos", "POST /api/runners/[id]/resume",
+  "POST /api/runners/[id]/revoke", "POST /api/runners/[id]/sandbox-commands", "DELETE /api/runners/provisioning-tokens/[id]",
+  "POST /api/runners/provisioning-tokens", "POST /api/runners/registration-codes", "POST /api/runners/repos/[id]/execution-mode",
+  "POST /api/runners/repos/[id]/move", "POST /api/runners/repos/[id]/place", "PUT /api/runners/repos/[id]/plan-approval-dial",
+  "POST /api/runners/repos/[id]/remove", "PUT /api/runners/repos/[id]/sandbox-allowances", "POST /api/runners/repos/[id]/switch",
+  "POST /api/runners/revoke-all", "POST /api/runners/runs/[id]/approve", "POST /api/shell/app-ticket", "POST /api/stripe/webhook",
+  "POST /api/v1/account/export", "POST /api/v1/account/wallpapers/generate", "POST /api/v1/apps/[id]/backend/delete",
+  "POST /api/v1/apps/[id]/backend/secrets", "POST /api/v1/apps/[id]/backend/start", "POST /api/v1/apps/[id]/backend/stop",
+  "POST,PUT,PATCH,DELETE,OPTIONS,HEAD /api/v1/assistant/messages", "POST /api/v1/engine/repos/[id]/carry/abandon",
+  "POST /api/v1/engine/repos/[id]/carry/retry", "POST /api/v1/engine/repos/[id]/migrate-layout", "POST /api/v1/engine/repos/[id]/retry-stop",
+  "POST /api/v1/engine/repos/[id]/start", "PUT /api/v1/engine/repos/[id]/update/auto", "POST /api/v1/engine/repos/[id]/update/merge",
+  "POST /api/v1/engine/repos/[id]/update", "POST,PUT,PATCH,DELETE,OPTIONS,HEAD /api/v1/events", "POST /api/v1/memory/repos/[id]/restore",
+  "POST /api/v1/repos/[id]/plan-imports", "POST,PUT,PATCH,DELETE,OPTIONS,HEAD /api/v1/runs/[id]/events", "POST /api/v1/runs/[id]/handoff",
+  "POST /api/v1/setups/[id]/adopt-engine", "POST /api/v1/setups/[id]/draft/[action]", "PUT /api/v1/setups/[id]/draft",
+  "POST /api/v1/setups/[id]/finish/retry", "POST /api/v1/setups/[id]/install/merge", "POST /api/v1/setups/[id]/install/retry",
+  "POST /api/v1/setups/[id]/survey/retry", "POST /api/v1/setups/[id]/survey/start",
+];
+
+function table(groups: readonly (readonly [VerifyClass, readonly string[]])[], keysOf: (line: string) => string[]): ReadonlyMap<string, VerifyClass> {
+  const out = new Map<string, VerifyClass>();
+  for (const [cls, lines] of groups) {
+    for (const key of lines.flatMap(keysOf)) {
+      if (out.has(key)) throw new Error(`verifyClasses: ${key} is listed twice`);
+      out.set(key, cls);
+    }
+  }
+  return out;
+}
+
+const byPath = (line: string): string[] => {
+  const [methods, path] = line.split(" ") as [string, string];
+  return methods.split(",").map((method) => `${method} ${path}`);
+};
+
+/**
+ * By operationId, and for the few above by "METHOD /path". Read it through `verifyClassOfOperation`, which looks a route up
+ * under both, so this map and the lookup cannot disagree.
+ */
+export const VERIFY_OPERATION_CLASSES: ReadonlyMap<string, VerifyClass> = new Map([
+  ...table([["allow_read", ALLOW_READ], ["refuse_read", REFUSE_READ], ["refuse", REFUSE]], (line) => line.split(" ")),
+  ...table([["refuse", REFUSE_BY_PATH]], byPath),
+]);
+
+export const VERIFY_ROUTE_FILE_CLASSES = table(
+  [["allow_read", FILE_ALLOW_READ], ["refuse_read", FILE_REFUSE_READ], ["allow_unsaved", FILE_ALLOW_UNSAVED], ["refuse", FILE_REFUSE]],
+  byPath,
+);
+
+/** A registry route as the dispatcher holds it: its operationId, method and `/api/v1/x/{id}` path. */
+export interface VerifyRoute {
+  operationId: string;
+  method: string;
+  path: string;
+}
+
+/**
+ * The class of one `/api/v1` route: the only way to read `VERIFY_OPERATION_CLASSES`. Unlisted is `refuse`. A route listed
+ * both by id and by path throws, whatever the two classes say.
+ */
+export function verifyClassOfOperation(route: VerifyRoute, classes: ReadonlyMap<string, VerifyClass> = VERIFY_OPERATION_CLASSES): VerifyClass {
+  const byId = classes.get(route.operationId);
+  const atPath = classes.get(`${route.method} ${route.path.replace(/\{(\w+)\}/g, "[$1]")}`);
+  if (byId !== undefined && atPath !== undefined) throw new Error(`verifyClasses: ${route.operationId} is listed by id and by path`);
+  return byId ?? atPath ?? "refuse";
+}
+
+/** The class of one method on one route file (`/api/runners/[id]/drain`). Unlisted is `refuse`. */
+export function verifyClassOfRouteFile(method: string, path: string): VerifyClass {
+  return VERIFY_ROUTE_FILE_CLASSES.get(`${method} ${path}`) ?? "refuse";
+}
