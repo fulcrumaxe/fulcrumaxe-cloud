@@ -790,6 +790,7 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
       advanceVerifiedReviewGate,
       advanceRecordEvent,
       advanceCancel,
+      advanceHaltUnpublished,
       advanceCancelStepRuns,
       advanceStartGate,
       advanceFixGate
@@ -898,6 +899,7 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
         advanceVerifiedReviewGate,
         advanceRecordEvent,
         advanceCancel,
+        advanceHaltUnpublished,
         advanceCancelStepRuns,
         advanceStartGate,
         advanceFixGate,

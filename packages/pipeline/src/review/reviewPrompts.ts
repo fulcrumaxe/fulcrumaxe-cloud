@@ -327,6 +327,20 @@ export interface FixPromptInput {
    * nothing a person or a reviewer wrote is in the prompt. Takes the place of `person` (there is no note and no finding).
    */
   replace?: boolean;
+  /**
+   * The round after the platform's scan refused to publish the change. No reviewer has run: `findings` is not read, and the list of locations follows this
+   * prompt (the worker adds it from the push record).
+   */
+  publishRefused?: boolean;
+}
+
+/** The refused-publish round: the platform refused, and the list after the prompt says where. */
+function refusedLine(line: string): string {
+  return line
+    .replace("The reviewers asked for changes on", "The platform's scan refused to publish the change on")
+    .replace("at the commit the reviewers judged", "at the commit that was refused")
+    .replace("Fix every finding below,", "Remove or replace what is at each location in the publish refusal list after this prompt,")
+    .replace(SAME_SIDE_NOTES_SENTENCE, "This is a new session.");
 }
 
 /** The fixed words of the Replace round. */
@@ -404,8 +418,9 @@ export function assembleFixPrompt(input: FixPromptInput, options?: AssembleOptio
   if (input.child === true) lines.splice(1, 0, `This pull request is one planned PR of issue #${input.issue}: its description references the issue with \`Refs #${input.issue}\`. Leave that line as it is, and never add a closing keyword before an issue number.`);
   if (input.person === true) lines.splice(0, lines.length, ...lines.map(personLine));
   if (input.replace === true) lines.splice(0, lines.length, ...lines.map(replaceLine));
-  // The Replace round lists no finding, whatever it is given: its words are fixed.
-  const items = (input.replace === true ? [] : input.findings).map((f) => {
+  if (input.publishRefused === true) lines.splice(0, lines.length, ...lines.map(refusedLine));
+  // The Replace and refused-publish rounds list no finding, whatever they are given: their words are fixed.
+  const items = (input.replace === true || input.publishRefused === true ? [] : input.findings).map((f) => {
     const source = f.fullFindings ?? f.findings;
     const bullets = source.slice(0, MAX_FINDINGS_PER_REVIEWER).map((x) => `- ${String(x).slice(0, MAX_FINDING_CHARS)}`);
     const body = [...bullets, ...(f.summary ? [`summary: ${f.summary.slice(0, MAX_SUMMARY_CHARS)}`] : [])].join("\n");
@@ -420,9 +435,9 @@ export function assembleFixPrompt(input: FixPromptInput, options?: AssembleOptio
     memoryStable: input.memory?.stable,
     memoryItem: input.memory?.item,
     notes: input.notes,
-    ...(items.length > 0 || (input.person !== true && input.replace !== true) ? { findings: { heading: "REVIEWER FINDINGS:", items } } : {}),
+    ...(items.length > 0 || (input.person !== true && input.replace !== true && input.publishRefused !== true) ? { findings: { heading: "REVIEWER FINDINGS:", items } } : {}),
     output: [
-      input.replace === true ? "Your final block must include a `summary`: what you changed, or that nothing needed changing, and how you tested it." : input.person === true ? "Your final block must include a `summary`: what you changed for the person's note and for each finding, and how you tested it." : "Your final block must include a `summary`: what you changed for each finding, and how you tested it.",
+      input.publishRefused === true ? "Your final block must include a `summary`: what you changed at each location and how you tested it. Do not quote what you removed." : input.replace === true ? "Your final block must include a `summary`: what you changed, or that nothing needed changing, and how you tested it." : input.person === true ? "Your final block must include a `summary`: what you changed for the person's note and for each finding, and how you tested it." : "Your final block must include a `summary`: what you changed for each finding, and how you tested it.",
       ...agentOutputBlock(runner ? '{"verdict":"done","tests":"passed","summary":"<per finding: what you changed; the commands you ran>"}' : `{"verdict":"done","branch":"${branch}","tests":"passed","summary":"<per finding: what you changed; the commands you ran>"}`),
     ].join("\n"),
   }, options);

@@ -65,6 +65,7 @@ describe("C70 / CARRY-8: what createWorker hands a web route", () => {
       "advanceDecision",
       "advanceDeltaRuns",
       "advanceFixGate",
+      "advanceHaltUnpublished",
       "advanceLightSpec",
       "advanceLoadItem",
       "advanceLoadReview",

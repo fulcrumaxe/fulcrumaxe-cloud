@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { DETERMINISTIC_SCAN_REFUSALS } from "@fx/core/src/repos/planePushRecord.js";
 import type { ContextSection } from "@fx/runner";
 
 /**
@@ -21,15 +22,27 @@ export async function readExecutorNote(client: PoolClient, accountId: string, ru
   return typeof text === "string" && text.trim() !== "" ? text : undefined;
 }
 
+/** Whether the scan refused a push of this run's work: its own attempt (a runner pushes under the run itself) or a publish run started for it. */
+async function pushWasScanRefused(client: PoolClient, accountId: string, runId: string): Promise<boolean> {
+  const { rows } = await client.query(
+    `SELECT 1 FROM plane_push_attempts a JOIN agent_runs p ON p.account_id = a.account_id AND p.id = a.run_id
+      WHERE a.account_id = $1 AND a.outcome = ANY($3::text[]) AND (p.id = $2 OR (p.role <> 'executor' AND p.parent_run_id = $2))
+      LIMIT 1`,
+    [accountId, runId, DETERMINISTIC_SCAN_REFUSALS],
+  );
+  return rows.length > 0;
+}
+
 /** How many runs up the chain `nearestExecutorNote` looks. */
 const NOTE_ANCESTOR_HOPS_MAX = 50;
 /**
  * The closing note of the run, else of the nearest ancestor (of this item) that has one: a failed round that left no session is the parent of the next round and has no note of its
- * own, but the build above it does.
+ * own, but the build above it does. The walk ends at a run whose push the scan refused: that run, and the runs it continued, wrote the refused content and their notes may quote it.
  */
 export async function nearestExecutorNote(client: PoolClient, accountId: string, workItemId: string, runId: string): Promise<string | undefined> {
   let id: string | null = runId;
   for (let hops = 0; id !== null && hops < NOTE_ANCESTOR_HOPS_MAX; hops++) {
+    if (await pushWasScanRefused(client, accountId, id)) return undefined;
     const note = await readExecutorNote(client, accountId, id, workItemId);
     if (note !== undefined) return note;
     const up: { rows: Array<{ parent_run_id: string | null }> } = await client.query("SELECT parent_run_id FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND id = $3", [accountId, workItemId, id]);

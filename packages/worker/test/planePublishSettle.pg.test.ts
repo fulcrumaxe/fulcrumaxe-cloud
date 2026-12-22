@@ -17,6 +17,9 @@ import { createReaperSdkFake } from "../../runner/test/helpers/reaperSdkFake.js"
 import { createAdvanceModule, type AdvanceModuleDeps } from "../src/advance.js";
 import { buildWorker } from "../src/compositionRoot.js";
 import { PUBLIC_UNAVAILABLE_NOTE, createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
+import { upToDateHeads } from "./withIssuePr.js";
+import { hasPlanScan, planScanStatus } from "./planScan.js";
+import { buildFixPrompt } from "@fx/pipeline";
 
 /**
  * [pg] D#598 P1f-5c: the platform's own steps after a paired sandbox build (open the private pull request, publish the public change) and the hosted
@@ -437,6 +440,196 @@ describe("settling a paired sandbox build, and opening the public pull request a
       expect(await stageOf()).toBe("needs_human");
       expect(await planeRow()).toMatchObject({ state: "refused", code: "scan_refused", refusals: [{ kind: "path", place: "docs/ops/a.md", rule_key: "overlay" }] });
       await noReviewerStarts();
+    });
+  });
+
+  describe("the one automatic fix round after a refused first publish, from the real recorded refusal", () => {
+    const PLACE = "apps/a.ts:333";
+    const RULE = "pricing.example.outputUsd";
+    /** A plan figure of the fixture plan below. It is in the refused file, so it must appear nowhere the round is told. */
+    const FIGURE = 4321.75;
+    const refusals = [{ kind: "plan_data", place: PLACE, rule_key: RULE }];
+    const refused = () => say({ phase: "refused", code: "scan_refused", refusals });
+    const stageOf = async () => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [A.workItemId])).rows[0].stage as string;
+    const SEAT = { ok: true, seat: { product: "team", roleCard: "card", model: "m" } };
+    let prompts: string[];
+    let started: string[];
+    function advance(seatReason: string | null = null) {
+      return createAdvanceModule(writerPool, {
+        starter: {
+          start: async (input: { prompt: string; idempotency: { key: string; requestHash: string } }) => {
+            prompts.push(input.prompt);
+            const id = await executorRun("pending");
+            // The key row is what a later ask finds its run by, so a shared key would answer with this run.
+            await admin.query("INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)", [A.accountId, input.idempotency.key, id, input.idempotency.requestHash]);
+            started.push(id);
+            return { runId: id };
+          },
+        },
+        resolveRunSeat: async () => (seatReason === null ? SEAT : { ok: false, reason: seatReason }),
+        startAdvance: async () => undefined,
+        triage: null,
+        registry: {},
+        fixHeads: upToDateHeads(PRIVATE_HEAD),
+        review: {
+          load: async () => ({ ok: true, ctx: { workItemId: A.workItemId, stage: "pr_opened", repoId: A.repoId, owner: "acme", name: "widgets", issue: 42, branch: "fx/issue-42", tier: "feature", specVersion: 1, debaterEnabled: false } }),
+          mergeGate: async () => ({ outcome: "ready_human_merges", reasons: ["public_pr_not_open"] }),
+        },
+      } as unknown as AdvanceModuleDeps);
+    }
+    const who = () => ({ accountId: A.accountId, userId: A.userId, workItemId: A.workItemId, haltEpoch: 0 });
+    const request = () => ({ issue: 42, headSha: PRIVATE_HEAD, prompt: "fix it", round: 1, actionId: randomUUID(), reviewer: "acceptance" as const, scan: true as const, pr: { number: 7, branch: "fx/issue-42" } });
+    const due = async () => {
+      const loaded = await advance().advanceLoadReview(who());
+      if (!loaded.ok) throw new Error(loaded.reason);
+      return loaded.ctx.scanFixPending === true;
+    };
+    async function refusedAndInReview(): Promise<void> {
+      prompts = [];
+      started = [];
+      // The seeded account's own run is still live; a fix round is refused while any executor is.
+      await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE work_item_id = $1 AND id <> $2", [A.workItemId, executorRunId]);
+      await admin.query("UPDATE agent_runs SET cc_session_id = 'cc-1', envelope = $2::jsonb WHERE id = $1", [executorRunId, JSON.stringify({ verdict: "done", summary: `set the price to ${FIGURE}` })]);
+      output = refused;
+      expect(await worker().settlePairedBuild({ accountId: A.accountId, executorRunId })).toMatchObject({ publish: { kind: "refused", code: "scan_refused" } });
+      // The hook's line cannot carry more than three fields; whatever a stored entry might hold beside them must still not reach the round.
+      await admin.query("UPDATE plane_pushes SET refusals = jsonb_set(refusals, '{0}', (refusals -> 0) || $2::jsonb) WHERE work_item_id = $1", [A.workItemId, JSON.stringify({ value: String(FIGURE), line: `const price = ${FIGURE};` })]);
+      await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [A.workItemId]);
+    }
+    const finish = (id: string, status = "succeeded") => admin.query("UPDATE agent_runs SET status = $2 WHERE id = $1", [id, status]);
+
+    it("is due once the refusal is recorded, and its prompt carries each place and rule key and nothing else of an entry", async () => {
+      await refusedAndInReview();
+      expect(await due()).toBe(true);
+      expect(await advance().advanceStartFix(who(), request())).toEqual({ ok: true, runId: expect.any(String) });
+      expect(prompts).toHaveLength(1);
+      const prompt = prompts[0]!;
+      expect(prompt).toContain(`${PLACE}: ${RULE}`);
+      // Not the entry's other fields, not the refused line, not the earlier run's closing note.
+      expect(prompt).not.toContain("plan_data");
+      expect(prompt).not.toContain(String(FIGURE));
+      expect(prompt).not.toContain("const price");
+      expect(prompt).not.toContain("set the price");
+      expect(await stageOf()).toBe("changes_requested");
+    });
+
+    it.skipIf(!hasPlanScan)("the whole assembled fix prompt passes the platform's plan-data scan", async () => {
+      await refusedAndInReview();
+      // The prompt the product sends with the request, with the list and whatever else the worker adds: what the starter is given.
+      const base = buildFixPrompt({ owner: "acme", name: "widgets", issue: 42, branch: "fx/issue-42", pr: 7, headSha: PRIVATE_HEAD, version: 1, spec: "SPEC: show totals.", findings: [], runtime: "sandbox", publishRefused: true });
+      expect(await advance().advanceStartFix(who(), { ...request(), prompt: base })).toMatchObject({ ok: true });
+      expect(prompts[0]).toContain("SPEC: show totals.");
+      expect(prompts[0]).toContain(`${PLACE}: ${RULE}`);
+      // The scan does refuse the figure, so its passing the prompt means something.
+      expect(planScanStatus(`price $${FIGURE}`, FIGURE)).toBe(1);
+      expect(planScanStatus(prompts[0]!, FIGURE)).toBe(0);
+    });
+
+    it("a round whose change clears the scan publishes, and nothing halts", async () => {
+      await refusedAndInReview();
+      await advance().advanceStartFix(who(), request());
+      await finish(started[0]!);
+      output = () => say(prOpened());
+      const out = await worker({ privateHead: async () => "f".repeat(40) }).settlePairedBuild({ accountId: A.accountId, executorRunId: started[0]! });
+      expect(out.publish).toEqual({ kind: "published", state: "pr_opened", attemptNo: 2 });
+      expect(await stageOf()).toBe("changes_requested");
+      expect(await due()).toBe(false);
+      expect(started).toHaveLength(1);
+    });
+
+    it("is started once: not due again, and a second ask is refused with no run", async () => {
+      await refusedAndInReview();
+      const first = await advance().advanceStartFix(who(), request());
+      // While it runs, and after it ended without publishing anything.
+      expect(await due()).toBe(false);
+      // A second workflow that was told the round was due is told one is running, so it does not review and halt the item under it.
+      expect(await advance().advanceStartFix(who(), request())).toEqual({ ok: false, reason: "already_running" });
+      await finish(started[0]!, "failed");
+      expect(await due()).toBe(false);
+      expect(await advance().advanceStartFix(who(), request())).toMatchObject({ ok: false, reason: "scan_fix_not_due" });
+      expect(started).toEqual([(first as { runId: string }).runId]);
+    });
+
+    it("a reviewer's round after it, on the same head and approval, starts its own run and gets no closing note from the refused run", async () => {
+      await refusedAndInReview();
+      const scan = request();
+      const first = await advance().advanceStartFix(who(), scan);
+      // Ended with no session and no summary, so the next round's parent is the run whose push was refused.
+      await finish(started[0]!, "cancelled");
+      const { scan: _marker, ...plain } = scan;
+      const second = await advance().advanceStartFix(who(), { ...plain, prompt: "the reviewer findings", failingRunId: randomUUID(), reviewer: "code" as const });
+      expect(second).toEqual({ ok: true, runId: started[1] });
+      expect(second).not.toEqual(first);
+      expect(prompts[1]).toContain("the reviewer findings");
+      expect(prompts[1]).not.toContain(String(FIGURE));
+      expect(prompts[1]).not.toContain("set the price");
+      const keys = (await admin.query("SELECT idempotency_key FROM agent_run_idempotency_keys WHERE run_id = ANY($1::uuid[]) ORDER BY created_at", [started])).rows.map((r) => r.idempotency_key as string);
+      expect(keys).toEqual([`advance:${A.workItemId}:fix:${PRIVATE_HEAD}:${scan.actionId}:scan`, `advance:${A.workItemId}:fix:${PRIVATE_HEAD}:${scan.actionId}`]);
+    });
+
+    it("a failed round's halt: the item goes to Needs a person with the recorded scan code", async () => {
+      await refusedAndInReview();
+      await advance().advanceStartFix(who(), request());
+      await finish(started[0]!, "failed");
+      expect(await advance().advanceHaltUnpublished(who())).toEqual({ halted: true });
+      expect(await stageOf()).toBe("needs_human");
+      expect((await admin.query("SELECT source_ref FROM work_item_transitions WHERE work_item_id = $1 AND to_stage = 'needs_human'", [A.workItemId])).rows[0].source_ref).toMatch(/^build_failed:scan_refused:/);
+      expect(await advance().advanceHaltUnpublished(who())).toEqual({ halted: false });
+    });
+
+    it("a run the spending limit denied did not happen: the round is still due", async () => {
+      await refusedAndInReview();
+      await finish(await executorRun("pending"), "refused_spend");
+      expect(await due()).toBe(true);
+    });
+
+    it.each([
+      ["refused again", "f".repeat(40)],
+      ["that changed nothing", PRIVATE_HEAD],
+    ])("a round %s halts the item, and nothing further is started", async (_n, head) => {
+      await refusedAndInReview();
+      await advance().advanceStartFix(who(), request());
+      await finish(started[0]!);
+      output = refused;
+      await worker({ privateHead: async () => head }).settlePairedBuild({ accountId: A.accountId, executorRunId: started[0]! });
+      expect(await stageOf()).toBe("needs_human");
+      expect(await due()).toBe(false);
+      expect(await advance().advanceStartFix(who(), request())).toMatchObject({ ok: false });
+      expect(await advance().advanceStartRun({ accountId: A.accountId, workItemId: A.workItemId, haltEpoch: 0, step: `review:${HEAD}:code-reviewer`, role: "code-reviewer", prompt: "p", clone: true, headSha: HEAD })).toEqual({ ok: false, reason: "publish_halted" });
+      expect(started).toHaveLength(1);
+    });
+
+    it("without the round, reviews that pass still end at the gate's halt, and no round is due after it", async () => {
+      await refusedAndInReview();
+      await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [A.workItemId]);
+      expect(await due()).toBe(true);
+      expect(await advance().advanceMergeGate(who(), 7)).toMatchObject({ reason: "publish_halted" });
+      expect(await due()).toBe(false);
+    });
+
+    it.each([
+      ["a person has the branch", "UPDATE plane_pushes SET state = 'managed_by_person', code = NULL, refusals = '[]'::jsonb, managed_by_person_at = now() WHERE work_item_id = $1"],
+      ["a refusal no edit changes", "UPDATE plane_pushes SET code = 'scan_identity_mismatch' WHERE work_item_id = $1"],
+      ["a refusal that is not the scan's", "UPDATE plane_pushes SET code = 'push_failed' WHERE work_item_id = $1"],
+      ["no listed location", "UPDATE plane_pushes SET refusals = '[]'::jsonb WHERE work_item_id = $1"],
+      ["a Build again re-stamped the record", "UPDATE plane_pushes SET state = 'building', code = NULL, refusals = '[]'::jsonb WHERE work_item_id = $1"],
+    ])("is not due when %s", async (_n, sql) => {
+      await refusedAndInReview();
+      await admin.query(sql, [A.workItemId]);
+      expect(await due()).toBe(false);
+    });
+
+    it("is due for an edit of private-only paths, naming the path", async () => {
+      await refusedAndInReview();
+      await admin.query(`UPDATE plane_pushes SET code = 'private_path_change', refusals = '[{"kind":"overlay_path","place":"docs/ops/a.md","rule_key":"overlay"}]'::jsonb WHERE work_item_id = $1`, [A.workItemId]);
+      await advance().advanceStartFix(who(), request());
+      expect(prompts[0]).toContain("docs/ops/a.md: overlay");
+    });
+
+    it("is not due when no push is left to publish the round's change with", async () => {
+      await refusedAndInReview();
+      for (const n of [2, 3]) await admin.query("INSERT INTO plane_push_attempts (account_id, plane_push_id, runtime, kind, attempt_no, finished_at, outcome) SELECT account_id, id, 'sandbox', 'push', $2, now(), 'scan_refused' FROM plane_pushes WHERE work_item_id = $1", [A.workItemId, n]);
+      expect(await due()).toBe(false);
     });
   });
 

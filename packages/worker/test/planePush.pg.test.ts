@@ -20,6 +20,11 @@ import { RUNNER_REPLACE_ROUND_KIND, insertRunEvent } from "@fx/runner";
 import { createRunnerClaimFacade } from "../src/runnerClaims.js";
 import { LIVE_READ_FAILED_EVENT, MAX_FAILED_LIVE_READS_PER_LEASE, REVERIFY_BACKOFF_MS, REVERIFY_EVENT, claimReverify, createRunnerPlanePushFacade } from "../src/runnerPlanePush.js";
 import { reverifyRefusedPush } from "../src/planePushReverify.js";
+import { readScanFixDue } from "../src/scanFix.js";
+import { createAdvanceModule, type AdvanceModuleDeps } from "../src/advance.js";
+import { buildFixPrompt } from "@fx/pipeline";
+import { upToDateHeads } from "./withIssuePr.js";
+import { hasPlanScan, planScanStatus } from "./planScan.js";
 import { ORIGIN, newKey, signed, type TestKey } from "../../runner-cloud/test/helpers.js";
 
 /**
@@ -136,7 +141,7 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
   const attempts = async () => (await admin.query("SELECT * FROM plane_push_attempts WHERE account_id = $1 ORDER BY created_at, attempt_no, id", [A.accountId])).rows;
 
   /** A pending executor runner run with a real signed job, claimed. */
-  async function claimedRun(o: { role?: string; continues?: { baseSha?: string } } = {}): Promise<{ id: string; generation: number }> {
+  async function claimedRun(o: { role?: string; continues?: { baseSha?: string }; specVersionId?: string } = {}): Promise<{ id: string; generation: number }> {
     const id = randomUUID();
     const job: Job = {
       schema_version: 1,
@@ -157,9 +162,9 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
       key_id: "k1",
     };
     await admin.query(
-      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, job_signed, initiated_by, created_at)
-       VALUES ($1, $2, $3, $4, 'runner', 'pending', 'runner_local', $5, $6::jsonb, $7, to_timestamp($8 / 1000.0))`,
-      [id, A.accountId, A.workItemId, job.role, A.repoId, JSON.stringify(signJob(job, signing)), A.userId, T0 - 5000],
+      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, job_signed, initiated_by, created_at, spec_version_id)
+       VALUES ($1, $2, $3, $4, 'runner', 'pending', 'runner_local', $5, $6::jsonb, $7, to_timestamp($8 / 1000.0), $9)`,
+      [id, A.accountId, A.workItemId, job.role, A.repoId, JSON.stringify(signJob(job, signing)), A.userId, T0 - 5000, o.specVersionId ?? null],
     );
     const claimed = await claims.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runner });
     if (claimed.kind !== "claimed" || claimed.runId !== id) throw new Error("not claimed");
@@ -1146,6 +1151,16 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
       expect(await moves()).toEqual([]);
     });
 
+    it("the runner's recorded refusal makes the one automatic fix round due, until a run has had it", async () => {
+      await firstRefused();
+      await setStage("pr_opened");
+      const due = () => withTenant(adminPool, A.accountId, (c) => readScanFixDue(c, A.accountId, A.workItemId));
+      expect(await due()).toEqual(refusals);
+      // A later executor run, created when the product would create it (the database's time; this file's own runs carry its fixed clock).
+      await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'runner', 'pending')", [randomUUID(), A.accountId, A.workItemId]);
+      expect(await due()).toBeNull();
+    });
+
     it("a fix round refused by the scan again goes to Needs a person, and the notice names place and rule key only", async () => {
       await firstRefused();
       const run = await fixRound();
@@ -1199,6 +1214,103 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
       expect(await planeRow()).toMatchObject({ state: "pr_opened", pr_number: 9 });
       expect(await stageOf()).toBe("changes_requested");
       expect(await moves()).toEqual([]);
+    });
+
+    describe("the round started as the automatic scan round", () => {
+      const ISSUE = 42;
+      /** A plan figure of the fixture plan. It is in the first run's closing note and in the stored entry, so it must not be told to the round. */
+      const FIGURE = 4321.75;
+      let prompts: string[];
+      let runs: Array<{ id: string; generation: number }>;
+      const who = () => ({ accountId: A.accountId, userId: A.userId, workItemId: A.workItemId, haltEpoch: 0 });
+      const advance = () =>
+        createAdvanceModule(writerPool, {
+          starter: {
+            start: async (input: { prompt: string }) => {
+              prompts.push(input.prompt);
+              const run = await claimedRun({ continues: {} });
+              runs.push(run);
+              return { runId: run.id };
+            },
+          },
+          resolveRunSeat: async () => ({ ok: true, seat: { product: "team", roleCard: "card", model: "m" } }),
+          startAdvance: async () => undefined,
+          triage: null,
+          registry: {},
+          fixHeads: upToDateHeads(HEAD),
+          review: { load: async () => ({ ok: false, reason: "no_spec" }) },
+        } as unknown as AdvanceModuleDeps);
+      const request = () => ({
+        issue: ISSUE, headSha: HEAD, round: 1, actionId: randomUUID(), reviewer: "acceptance" as const, scan: true as const, pr: { number: 41, branch: `fx/issue-${ISSUE}` },
+        prompt: buildFixPrompt({ owner: "acme", name: "widgets", issue: ISSUE, branch: `fx/issue-${ISSUE}`, pr: 41, headSha: HEAD, version: 1, spec: "SPEC: show totals.", findings: [], runtime: "runner", publishRefused: true }),
+      });
+
+      /** The build's publish is refused, then the scan round is started on the runner. */
+      async function scanRound(): Promise<{ id: string; generation: number }> {
+        prompts = [];
+        runs = [];
+        await admin.query("UPDATE work_items SET gh_number = $2, stage = 'in_progress' WHERE id = $1", [A.workItemId, ISSUE]);
+        // The seeded account's own run is still live; a fix round is refused while any executor is.
+        await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE work_item_id = $1", [A.workItemId]);
+        const spec = (await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, 'spec', encode(sha256(convert_to('spec', 'UTF8')), 'hex'), 'system') RETURNING id", [A.accountId, A.workItemId])).rows[0].id as string;
+        await pair();
+        await stamp();
+        const first = await claimedRun({ specVersionId: spec });
+        expect((await askToken(first)).status).toBe(200);
+        expect((await report(first, refusedReport)).status).toBe(200);
+        await admin.query("UPDATE agent_runs SET status = 'succeeded', cc_session_id = 'cc-1', envelope = $2::jsonb WHERE id = $1", [first.id, JSON.stringify({ verdict: "done", summary: `set the price to ${FIGURE}` })]);
+        await admin.query("UPDATE plane_pushes SET refusals = jsonb_set(refusals, '{0}', (refusals -> 0) || $2::jsonb) WHERE work_item_id = $1", [A.workItemId, JSON.stringify({ value: String(FIGURE) })]);
+        await setStage("pr_opened");
+        const out = await advance().advanceStartFix(who(), request());
+        expect(out).toEqual({ ok: true, runId: expect.any(String) });
+        return runs[0]!;
+      }
+      const nothingMore = async () => {
+        expect(await advance().advanceStartFix(who(), request())).toMatchObject({ ok: false });
+        expect(await advance().advanceStartRun({ accountId: A.accountId, workItemId: A.workItemId, haltEpoch: 0, step: `review:${HEAD}:code-reviewer`, role: "code-reviewer", prompt: "p", clone: true, headSha: HEAD })).toEqual({ ok: false, reason: "publish_halted" });
+        expect(runs).toHaveLength(1);
+      };
+
+      it("starts on a runner_local item, and its prompt carries the list and no figure", async () => {
+        await scanRound();
+        expect((await admin.query("SELECT execution_mode FROM repos WHERE id = $1", [A.repoId])).rows[0].execution_mode).toBe("runner_local");
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toContain("apps/a.ts:333: pricing.example.outputUsd");
+        expect(prompts[0]).toContain("SPEC: show totals.");
+        expect(prompts[0]).not.toContain(String(FIGURE));
+        expect(prompts[0]).not.toContain("set the price");
+        expect(await stageOf()).toBe("changes_requested");
+      });
+
+      it.skipIf(!hasPlanScan)("its whole assembled prompt passes the platform's plan-data scan", async () => {
+        await scanRound();
+        expect(planScanStatus(`price $${FIGURE}`, FIGURE)).toBe(1);
+        expect(planScanStatus(prompts[0]!, FIGURE)).toBe(0);
+      });
+
+      it("a round that changed nothing halts, with no further run", async () => {
+        const run = await scanRound();
+        expect((await report(run, { phase: "no_change" })).status).toBe(200);
+        expect(await moves()).toEqual([{ from_stage: "changes_requested", source_ref: `build_failed:scan_refused:${run.id}` }]);
+        await nothingMore();
+      });
+
+      it("a round refused again halts, with no further run", async () => {
+        const run = await scanRound();
+        expect((await askToken(run)).status).toBe(200);
+        expect((await report(run, refusedReport)).status).toBe(200);
+        expect(await moves()).toEqual([{ from_stage: "changes_requested", source_ref: `build_failed:scan_refused:${run.id}` }]);
+        await nothingMore();
+      });
+
+      it("a round whose change clears the scan goes on to publish", async () => {
+        const run = await scanRound();
+        expect((await askToken(run)).status).toBe(200);
+        expect((await report(run, { phase: "pr_opened", head_sha: HEAD, tip_sha: TIP, pr_number: 9 })).status).toBe(200);
+        expect(await planeRow()).toMatchObject({ state: "pr_opened", pr_number: 9 });
+        expect(await stageOf()).toBe("changes_requested");
+        expect(await moves()).toEqual([]);
+      });
     });
 
     it("a fix round refused for another reason is left as it was", async () => {

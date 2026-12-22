@@ -110,6 +110,8 @@ interface World {
   /** D#598 P1g-3a-2: a person answered the request of a refused update (the review load says so). */
   branchAnswer?: boolean;
   fixRoundsStarted?: number;
+  /** The review load says the automatic round after a refused first publish is due. */
+  scanFix?: boolean;
   /** D#483 S5-b2a part 2: the fix-round gate's answer, per call (the input is what the workflow passes). Absent: the item is not gated. */
   fixGate?: (input: { personFiled: boolean }) => { proceed: boolean; how?: string; announce?: boolean; reason?: string; blockedBy?: string | null };
 }
@@ -146,7 +148,7 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
     advanceLoadItem: vi.fn(async () => item),
     advanceLoadReview: vi.fn(async () =>
       w.loadReview.ok
-        ? { ok: true as const, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: w.tier, specVersion: w.loadReview.specVersion ?? w.pinned, debaterEnabled: w.debaterEnabled, executionMode: w.mode ?? "sandbox", recordedPr: w.recorded ?? null, fixRoundsStarted: w.fixRoundsStarted ?? 0, ...(w.personRequest ? { personRequestPending: true } : {}), ...(w.branchAnswer ? { branchAnswerPending: true } : {}) } }
+        ? { ok: true as const, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: w.tier, specVersion: w.loadReview.specVersion ?? w.pinned, debaterEnabled: w.debaterEnabled, executionMode: w.mode ?? "sandbox", recordedPr: w.recorded ?? null, fixRoundsStarted: w.fixRoundsStarted ?? 0, ...(w.personRequest ? { personRequestPending: true } : {}), ...(w.branchAnswer ? { branchAnswerPending: true } : {}), ...(w.scanFix ? { scanFixPending: true } : {}) } }
         : { ok: false as const, reason: w.loadReview.reason ?? "no_spec" },
     ),
     advanceLoadSpecText: vi.fn(async (_who: unknown, v: number) => (v === w.pinned ? { version: v, body: "SPEC BODY: the footer shows the year." } : null)),
@@ -184,6 +186,7 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
     advanceStartGate: vi.fn(async (..._args: unknown[]) => ({ proceed: true as const, how: "person_receipt" })),
     advanceFixGate: vi.fn(async (_who: unknown, input: { personFiled: boolean }) => (w.fixGate ? w.fixGate(input) : { proceed: true as const, how: "not_gated", announce: false })),
     advanceCancel: vi.fn(async () => undefined),
+    advanceHaltUnpublished: vi.fn(async () => ({ halted: true })),
     advanceVerifiedReviewGate: vi.fn(async (_who: unknown, input: { prNumber: number; headSha: string; seenHead: string | null }) => (w.verifiedGate ? w.verifiedGate(++gateCalls, input) : { state: "dispatch" })),
     advanceBuild: vi.fn(),
     advanceBuildFailed: vi.fn(async () => ({ status: "recorded", stage: "needs_human" })),
@@ -806,9 +809,80 @@ describe("what happens after the verdicts are recorded", () => {
     expect(events.some((e) => e.kind === "stopped")).toBe(false);
   });
 
+  describe("the automatic fix round after a refused first publish", () => {
+    const order = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0]!;
+
+    it("starts before any reviewer and before the merge gate, even when every review would pass without asking for changes", async () => {
+      const t = setup(fresh({ scanFix: true }));
+      expect(await workItemAdvanceWorkflow(ARGS)).toMatchObject({ status: "merged" });
+      expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+      const req = t.worker.advanceStartFix.mock.calls[0]![1] as AdvanceFixRequest;
+      expect(req).toMatchObject({ scan: true, headSha: H1, round: 1, pr: { number: expect.any(Number), branch: "fx/issue-7" } });
+      expect(req).not.toHaveProperty("failingRunId");
+      expect(req).not.toHaveProperty("person");
+      expect(req.prompt).toContain("refused to publish");
+      expect(req.prompt).not.toContain("REVIEWER FINDINGS");
+      expect(req.prompt).not.toContain("reviewers asked");
+      expect(order(t.worker.advanceStartFix)).toBeLessThan(order(t.worker.advanceStartRun));
+      expect(order(t.worker.advanceStartFix)).toBeLessThan(order(t.worker.advanceMergeGate));
+      // The review that follows is of the head the round pushed.
+      expect(t.started.every((r) => r.headSha === H2)).toBe(true);
+    });
+
+    it.each([
+      ["a sandbox round that succeeded", { status: "succeeded", done: true, envelope: { summary: "nothing" } }],
+      ["a runner round with no commit", { status: "failed", done: true, envelope: null, failureReason: "no_commit" }],
+      ["a runner_local round with no commit", { status: "failed", done: true, envelope: null, runtime: "runner", failureReason: "no_commit" }, "runner_local"],
+      ["a runner_local round refused again", { status: "succeeded", done: true, envelope: { summary: "tried" }, runtime: "runner" }, "runner_local"],
+    ] as Array<[string, object, ("runner_local")?]>)("%s ends at the halt: no second round, nothing recorded or merged", async (_n, fixOutcome, mode) => {
+      // The worker halted the item when it settled the round, so it refuses every reviewer.
+      const t = setup(fresh({ scanFix: true, fixPushes: null, ...(mode ? { mode, recorded: { number: 41, branch: "fx/issue-7" } } : {}), fixOutcome: fixOutcome as AdvanceRunOutcome, refuseStart: new Set(["code-reviewer", "acceptance-tester", "security-reviewer"]), refuseReason: "publish_halted" }));
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "publish_halted" });
+      expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+      expect(t.worker.advanceRecordRound).not.toHaveBeenCalled();
+      expect(t.worker.advanceMergeGate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["that failed", { status: "failed", done: true, envelope: null, runtime: "runner", failureReason: "internal_error" }, "run_failed", 1],
+      ["that timed out", { status: "timed_out", done: true, envelope: null }, "run_timed_out", 1],
+      ["stopped by a spending limit", { status: "killed_spend", done: true, envelope: null }, "run_killed_spend", 1],
+      ["that outlived the wait", { status: "running", done: false, envelope: null }, "wait_timeout", 1],
+      ["a person cancelled", { status: "cancelled", done: true, envelope: null }, "run_cancelled", 0],
+      ["a spending limit refused", { status: "refused_spend", done: true, envelope: null }, "run_refused_spend", 0],
+      ["no runner ever picked up", { status: "pending", done: false, envelope: null, runtime: "runner" }, "wait_timeout", 0],
+    ] as const)("after a round %s the item is halted only if the round ran and nobody cancelled it", async (_n, fixOutcome, detail, halts) => {
+      const t = setup(fresh({ scanFix: true, fixPushes: null, fixOutcome: fixOutcome as AdvanceRunOutcome }));
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "fix_failed", detail });
+      expect(t.worker.advanceHaltUnpublished).toHaveBeenCalledTimes(halts);
+      expect(t.worker.advanceStartRun).not.toHaveBeenCalled();
+      expect(t.worker.advanceMergeGate).not.toHaveBeenCalled();
+    });
+
+    it("a round that cannot start leaves the review and the merge gate as they were", async () => {
+      const t = setup(fresh({ scanFix: true, fix: { ok: false, reason: "no_session" }, gates: [{ outcome: "refused", reasons: ["publish_halted"] }] }));
+      await workItemAdvanceWorkflow(ARGS);
+      expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+      expect(t.worker.advanceMergeGate).toHaveBeenCalled();
+    });
+
+    it("a round already running ends the workflow without reviewing, so the gate cannot halt under it", async () => {
+      const t = setup(fresh({ scanFix: true, fix: { ok: false, reason: "already_running" } }));
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "fix_refused", detail: "already_running" });
+      expect(t.worker.advanceStartRun).not.toHaveBeenCalled();
+      expect(t.worker.advanceMergeGate).not.toHaveBeenCalled();
+    });
+
+    it("is not asked when the review load does not say it is due", async () => {
+      const t = setup(fresh());
+      await workItemAdvanceWorkflow(ARGS);
+      expect(t.worker.advanceStartFix).not.toHaveBeenCalled();
+    });
+  });
+
   // Every other not-started refusal keeps today's stop.
   it("an item halted for a refused public change ends the review with nothing recorded, merged or fixed", async () => {
-    const t = setup(fresh({ refuseStart: new Set(["code-reviewer", "acceptance-tester"]), refuseReason: "publish_halted" }));
+    const t = setup(fresh({ refuseStart: new Set(["code-reviewer", "acceptance-tester", "security-reviewer"]), refuseReason: "publish_halted" }));
     expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "publish_halted" });
     expect(t.worker.advanceRecordRound).not.toHaveBeenCalled();
     expect(t.worker.advanceStartFix).not.toHaveBeenCalled();
