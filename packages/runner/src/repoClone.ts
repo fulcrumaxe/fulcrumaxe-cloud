@@ -89,6 +89,11 @@ const SHA_RE = /^[0-9a-f]{40}$/;
  * The script. Every value arrives as `$1` (url), `$2` (directory) or `$3` (limit in KiB) and is always quoted.
  * Shallow (depth 1), single branch (the remote's default branch, since no branch is named), no tags, no submodules,
  * symlinks written as plain files (so a link in the repository cannot point the agent outside it), never a prompt.
+ *
+ * `push.negotiate` is written into the checkout's own config, so every later `git push` from it first asks the server which
+ * commits it has. Without that, once the base branch moves no advertised ref is in this one-commit checkout, git packs the
+ * whole tree, and past 1 MiB it sends a probe POST with no ref update, which the proxy refuses. The base commit is unchanged.
+ * The pinned script below needs none of this: it adds no remote and its one caller does not push.
  */
 /** The clone script's exit code for "the clone finished but holds no commit". Any non-zero code other than too-large reads as `clone_failed`. */
 export const CLONE_EXIT_EMPTY = 89;
@@ -104,7 +109,7 @@ export const CLONE_SCRIPT = [
   // fresh start in that same sandbox, and a clone refuses a directory that is not empty, so a leftover CHECKOUT (a directory
   // holding a .git) is removed first. Anything that is not a checkout is left alone, and the clone then fails as it always did.
   'if [ -d "$2/.git" ]; then rm -rf "$2"; fi',
-  'git -c core.symlinks=false clone --depth 1 --single-branch --no-tags --quiet -- "$1" "$2" &',
+  'git -c core.symlinks=false clone --depth 1 --single-branch --no-tags -c push.negotiate=true --quiet -- "$1" "$2" &',
   "pid=$!",
   'while kill -0 "$pid" 2>/dev/null; do',
   '  kb=$(du -sk "$2" 2>/dev/null | cut -f1)',
