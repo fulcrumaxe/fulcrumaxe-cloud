@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { RUNNER_TESTS_LINE, buildExecutorPrompt, promptRuntimeOf } from "../src/advance/build.js";
+import { PRIVATE_PLAN_DATA_LINE, RUNNER_TESTS_LINE, buildExecutorPrompt, promptRuntimeOf } from "../src/advance/build.js";
+import { UNTRUSTED_DELIMITER_START } from "@fx/trust";
 import { buildFixPrompt } from "../src/review/reviewPrompts.js";
 import { expectOneGenuineEnvelope } from "./plan/helpers/panelFixtures.js";
 
@@ -22,6 +23,18 @@ const FIX = { owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", pr
 const FORBIDDEN = ["checkout -b", "checkout -B", "git push", "api.github.com", "/pulls", "--force"];
 const noneOf = (text: string): string[] => FORBIDDEN.filter((f) => text.includes(f));
 
+describe("the fix prompt after a refused publish", () => {
+  it.each(["sandbox", "runner"] as const)("%s: says the platform refused, points at the list after it, and lists no reviewer finding", (runtime) => {
+    const p = buildFixPrompt({ ...FIX, runtime, publishRefused: true });
+    expect(p).toContain("The platform's scan refused to publish the change on pull request #41");
+    expect(p).toContain("each location in the publish refusal list after this prompt");
+    expect(p).not.toContain("REVIEWER FINDINGS");
+    expect(p).not.toContain("off by one");
+    expect(p).not.toContain("reviewers");
+    expect(p).not.toContain("notes of your earlier one");
+  });
+});
+
 describe("promptRuntimeOf", () => {
   it("is runner for both runner modes (D#6 R5b-1); every other word, and none, is the sandbox", () => {
     expect(promptRuntimeOf("runner_local")).toBe("runner");
@@ -31,6 +44,19 @@ describe("promptRuntimeOf", () => {
 });
 
 describe("buildExecutorPrompt by runtime", () => {
+  it("the runner prompt forbids copying private plan data, in the platform's own lines ahead of the untrusted Spec; the sandbox prompt is unchanged", () => {
+    for (const rebuild of [false, true]) {
+      const p = buildExecutorPrompt({ ...BUILD, rebuild, runtime: "runner" });
+      expect(p).toContain(PRIVATE_PLAN_DATA_LINE);
+      expect(p.indexOf(PRIVATE_PLAN_DATA_LINE)).toBeLessThan(p.indexOf(UNTRUSTED_DELIMITER_START));
+    }
+    expect(PRIVATE_PLAN_DATA_LINE).toContain("`config/private/`");
+    expect(PRIVATE_PLAN_DATA_LINE).toContain("config loader");
+    expect(PRIVATE_PLAN_DATA_LINE).toContain("neutral placeholder");
+    expect(PRIVATE_PLAN_DATA_LINE).not.toMatch(/\d/);
+    expect(buildExecutorPrompt(BUILD)).not.toContain(PRIVATE_PLAN_DATA_LINE);
+  });
+
   it("A2: the sandbox prompt is byte-identical to the one before this change, with or without an explicit runtime, plain and rebuild", () => {
     expect(buildExecutorPrompt(BUILD)).toBe(golden("executor-prompt.sandbox.txt"));
     expect(buildExecutorPrompt({ ...BUILD, runtime: "sandbox" })).toBe(golden("executor-prompt.sandbox.txt"));

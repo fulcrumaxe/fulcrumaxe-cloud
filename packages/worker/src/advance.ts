@@ -43,6 +43,7 @@ import { scopeWidening, startCheckFixRound } from "./checkFix.js";
 import { CAPACITY_WAIT, CapacityWaitingError, REPO_GONE_REFUSALS, createCapacityGate, type CapacityPort } from "./capacityGate.js";
 import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { haltUnpublishedScanRefusal } from "./publishHalt.js";
+import { readScanFixDue, scanRefusalNote } from "./scanFix.js";
 import { BASE_SYNCED_PROMPT_LINE, BASE_SYNCED_STAGE, FIX_BASE_EVENT, awaitsFirstPublish, checkFixBeforeStart, hasPublicCopy, recordBaseSyncUnavailable, republishGate, syncRunBranch } from "./fixRoundBase.js";
 import { BRANCH_MOVED_STAGE, checkPrivateHead, checkPublicBranch, refreshWaitingBranch, type FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { RunActionInputError, type PerformResult } from "./runActions.js";
@@ -365,6 +366,8 @@ export interface AdvanceReviewContext extends AdvancePrSource {
   personRequestPending?: boolean;
   /** D#598 P1g-3a-2: a person answered the "someone pushed" request of a refused update (Needs a person): the driver starts ONE fix round before any review. */
   branchAnswerPending?: boolean;
+  /** The first publish was refused by the scan and its one automatic fix round has not run (`readScanFixDue`): the driver starts it before any review. */
+  scanFixPending?: boolean;
 }
 export type AdvanceReviewLoad = { ok: true; ctx: AdvanceReviewContext } | { ok: false; reason: string };
 
@@ -475,6 +478,8 @@ export interface AdvanceFixRequest {
    * Changes requested (the press moved it); also the one round a confirmed Replace asks for, from Needs a person (D#598 P1g-3a-2). Never set by a reviewer's round.
    */
   person?: boolean;
+  /** The automatic round after a refused first publish: no reviewer finding, and the worker appends the refusal list itself. */
+  scan?: boolean;
   /** D#6 R4d-1 (C32): the repository's execution mode the fix prompt was built for. Another mode at start refuses `execution_mode_changed`. */
   expectedExecutionMode?: string;
   /** D#600 CX-2: the prompt's sections (code, bytes, hash, trimmed bytes) from the assembler, stored on the run's context ledger. Absent: none recorded. */
@@ -830,6 +835,8 @@ export interface AdvanceFacade {
   advanceRecordEvent(who: AdvanceStepWho, event: Omit<DriverEventInput, "workItemId">): Promise<{ recorded: boolean }>;
   /** D#483 P3: stops a live run of this item through the runner's own cancel, as the approver. */
   advanceCancel(who: AdvanceStepWho, runId: string): Promise<void>;
+  /** Halts an item whose refused first publish a failed scan round left standing; true when this call moved it. */
+  advanceHaltUnpublished(who: AdvanceStepWho): Promise<{ halted: boolean }>;
   /**
    * D#6 WAITCANCEL: stops every live run the panel or the Spec step started for this item (matched by the step's run-key prefix, queued and unclaimed ones
    * included) and the tail of each one's follow-up chain. For the workflow's wait that ran out, when it holds no run id.
@@ -1714,7 +1721,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const loaded = await deps.review.load(runnerPool, who.accountId, who.workItemId);
     if (!loaded.ok) return loaded;
     // Read here, not by the pipeline's loader: it is the worker that holds the run records this comes from.
-    return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)) } };
+    const scanFixPending = (await withTenant(runnerPool, who.accountId, (client) => readScanFixDue(client, who.accountId, who.workItemId))) !== null;
+    return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)), ...(scanFixPending ? { scanFixPending } : {}) } };
   }
 
   async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; sha256?: string } | null> {
@@ -1837,7 +1845,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       (req.kind === undefined || req.kind === "review" || conflict) &&
       (req.baseSha === undefined || (conflict && SHA_RE.test(req.baseSha))) &&
       (req.conflictRound === undefined || (conflict && SHA_RE.test(req.conflictRound.fromSha) && SHA_RE.test(req.conflictRound.baseSha))) &&
-      UUID_RE.test(req.actionId) && (conflict ? req.failingRunId === undefined && req.person === undefined && req.reviewer === undefined : req.failingRunId === undefined ? req.person === true : UUID_RE.test(req.failingRunId)) &&
+      UUID_RE.test(req.actionId) && (conflict ? req.failingRunId === undefined && req.person === undefined && req.reviewer === undefined : req.failingRunId === undefined ? req.person === true || req.scan === true : UUID_RE.test(req.failingRunId)) &&
+      (req.scan === undefined || (req.scan === true && !conflict && req.person === undefined && req.failingRunId === undefined)) &&
       (req.person === undefined || req.person === true) &&
       Number.isSafeInteger(req.issue) && req.issue > 0 &&
       SHA_RE.test(req.headSha) &&
@@ -1860,7 +1869,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (!conflict && checkFixRound(req.round) === "escalate") return { ok: false, reason: "max_fix_rounds" };
 
     // D#483 S5-k1d: the attempt after a spending-limit denial goes last, after the re-review retry (`:r<n>`), so the two never collide.
-    const attemptKey = `${req.headSha}:${req.actionId}${renumber ? `:n${req.round}` : conflict ? `:c${req.round}` : ""}${req.retry ? `:r${req.retry}` : ""}${req.spendAttempt ? `:s${req.spendAttempt}` : ""}`;
+    // The automatic scan round has its own `:scan` marker: a reviewer's round on the same head under the same approval must start its own run, not find this one.
+    const attemptKey = `${req.headSha}:${req.actionId}${renumber ? `:n${req.round}` : conflict ? `:c${req.round}` : ""}${req.scan === true ? ":scan" : ""}${req.retry ? `:r${req.retry}` : ""}${req.spendAttempt ? `:s${req.spendAttempt}` : ""}`;
     const refuse = async (reason: string): Promise<AdvanceRunStart> => {
       // A spending-limit denial is a pause, not a refusal: the driver leaves its waiting fact and asks again, and the sweep resumes it. No refusal fact is written.
       // D#483 S5-k3b-2b: nor is a wait for capacity.
@@ -1901,6 +1911,15 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       await attachRunNotes(runnerPool, who.accountId, who.workItemId, prior.runId, { suffix: prior.step.slice(keyBase.length) });
       return started(prior.runId);
     }
+
+    // A scan round asked for while a round is running is told so, before the due check (the running round would otherwise read as "not due", and the caller would go on to review under it).
+    const liveExecutor = async (): Promise<boolean> =>
+      withTenant(runnerPool, who.accountId, async (client) => (await client.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' AND status IN ('pending', 'running') LIMIT 1", [who.accountId, who.workItemId])).rows.length > 0);
+    if (req.scan === true && (await liveExecutor())) return refuse("already_running");
+
+    // The automatic scan round: still due as the rows stand now (never a second one), and its list is read here, from the push record, not from the caller.
+    const scanRefusals = req.scan === true ? await withTenant(runnerPool, who.accountId, (client) => readScanFixDue(client, who.accountId, who.workItemId)) : null;
+    if (req.scan === true && scanRefusals === null) return refuse("scan_fix_not_due");
 
     // D#483 S5-b2c-3 (R8): a planned PR child's round re-runs the launch rule's checks against the rows as they are now (a deleted parent, a Spec not approved again, a key that left
     // the approved Spec). Nothing is written, no run and no reservation made: the refusal is the resolver's code. A top-level item has no check here.
@@ -2041,14 +2060,15 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const notes = await withTenant(runnerPool, who.accountId, (client) => readPendingRunNotes(client, who.workItemId));
     const key = `advance:${who.workItemId}:${keyBase}${runNotesStepSuffix(notes.map((n) => n.id))}`;
     const noteText = renderRunNotes(notes);
-    const withNotes = (text: string): string => [text, ...(baseSynced ? [BASE_SYNCED_PROMPT_LINE] : []), ...(noteText ? [noteText] : [])].join("\n\n");
+    const withNotes = (text: string): string => [text, ...(baseSynced ? [BASE_SYNCED_PROMPT_LINE] : []), ...(scanRefusals ? [scanRefusalNote(scanRefusals)] : []), ...(noteText ? [noteText] : [])].join("\n\n");
     // D#7 DP4b-3b: what THIS round may decide, from the dials and the catalogue as they stand now, and the snapshot written with the run. Every prompt that can go out
     // carries the same block, so the keys the run reads are the keys in its own row.
     const dec = await decisionStartFor(runnerPool, who.accountId, who.workItemId);
 
     // The fresh session carries the fix prompt WITH the Spec body (the pinned version: the new run inherits the parent's pin), the findings, the fenced run notes above, and the
     // previous executor run's closing note (at most 4 KiB, sanitised, between fences, ahead of the output block).
-    const buildNote = await withTenant(runnerPool, who.accountId, (client) => nearestExecutorNote(client, who.accountId, who.workItemId, parent));
+    // The scan round gets no closing note: the run that wrote the refused value may quote it there.
+    const buildNote = scanRefusals ? undefined : await withTenant(runnerPool, who.accountId, (client) => nearestExecutorNote(client, who.accountId, who.workItemId, parent));
     // The caller's `fallbackPrompt` is the round with the Spec body; a caller that sends one prompt sent the body in it.
     const noted = assembleFixNotePrompt(req.fallbackPrompt ?? req.prompt, buildNote);
     const freshPrompt = dec.prompt(withNotes(noted.prompt));
@@ -2405,6 +2425,12 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     return [...best].map(([role, v]) => ({ role, ...v }));
   }
 
+  /** A scan round that failed without publishing: the recorded refusal stands and nothing left to run will clear it, so the item goes to Needs a person by the merge gate's own halt. */
+  async function advanceHaltUnpublished(who: AdvanceStepWho): Promise<{ halted: boolean }> {
+    if (await guardStep(who)) return { halted: false };
+    return { halted: await haltUnpublishedScanRefusal(runnerPool, { accountId: who.accountId, workItemId: who.workItemId }) };
+  }
+
   async function advanceCancel(who: AdvanceStepWho, runId: string): Promise<void> {
     await cancelItemRun(who, runId);
   }
@@ -2483,6 +2509,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     advanceVerifiedReviewGate,
     advanceRecordEvent,
     advanceCancel,
+    advanceHaltUnpublished,
     advanceCancelStepRuns,
   };
 }

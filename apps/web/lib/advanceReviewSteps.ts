@@ -47,6 +47,7 @@ export type ReviewWorker = Pick<
   | "advanceLoadSpecText"
   | "advanceStartRun"
   | "advanceRunOutcome"
+  | "advanceHaltUnpublished"
   | "advanceRecordRound"
   | "advanceRecordMergeOnly"
   | "advanceStartFix"
@@ -85,7 +86,8 @@ export interface ReviewCtx extends AdvancePrSource {
 }
 
 /** `personRequestPending`: a person's Request changes waits for its fix round, which the driver starts before any review. Not kept in the context: it is spent by that round. */
-export type ReviewLoaded = ({ ok: true; personRequestPending: boolean; branchAnswerPending: boolean } & ReviewCtx) | { ok: false; reason: string };
+/** `scanFixPending`: the first publish was refused by the scan and the one automatic fix round is due (the worker's answer). Spent by that round, like `personRequestPending`. */
+export type ReviewLoaded = ({ ok: true; personRequestPending: boolean; branchAnswerPending: boolean; scanFixPending?: true } & ReviewCtx) | { ok: false; reason: string };
 
 /** The review context, and the Spec version the review is pinned to: the one the person approved (`pinned`). A newer version since refuses `spec_changed`. */
 export async function reviewLoadBody(worker: ReviewWorker | null, who: StepWho, pinned: number | null): Promise<ReviewLoaded> {
@@ -94,7 +96,7 @@ export async function reviewLoadBody(worker: ReviewWorker | null, who: StepWho, 
   if (!out.ok) return { ok: false, reason: out.reason };
   const c = out.ctx;
   if (pinned !== null && c.specVersion !== pinned) return { ok: false, reason: "spec_changed" };
-  return { ok: true, personRequestPending: c.personRequestPending === true, branchAnswerPending: c.branchAnswerPending === true, repoId: c.repoId, owner: c.owner, name: c.name, issue: c.issue, branch: c.branch, ...(c.child ? { child: true as const } : {}), tier: c.tier, specVersion: c.specVersion, fixRoundsStarted: c.fixRoundsStarted ?? 0, debaterEnabled: c.debaterEnabled, executionMode: c.executionMode, recordedPr: c.recordedPr, prExecutionMode: c.prExecutionMode };
+  return { ok: true, personRequestPending: c.personRequestPending === true, branchAnswerPending: c.branchAnswerPending === true, ...(c.scanFixPending === true ? { scanFixPending: true as const } : {}), repoId: c.repoId, owner: c.owner, name: c.name, issue: c.issue, branch: c.branch, ...(c.child ? { child: true as const } : {}), tier: c.tier, specVersion: c.specVersion, fixRoundsStarted: c.fixRoundsStarted ?? 0, debaterEnabled: c.debaterEnabled, executionMode: c.executionMode, recordedPr: c.recordedPr, prExecutionMode: c.prExecutionMode };
 }
 
 export interface PrFound {
@@ -425,11 +427,12 @@ export async function startFixBody(
   retry = 0,
   spendAttempt = 0,
   person = false,
+  scan = false,
 ): Promise<FixOut> {
   if (!worker) return { ok: false, runId: null, reason: "worker_unavailable" };
   const first = failing[0];
   // A person's round may have no reviewer finding: their note is the request (it reaches the run as a fenced run note).
-  if (!first && !person) return { ok: false, runId: null, reason: "invalid_input" };
+  if (!first && !person && !scan) return { ok: false, runId: null, reason: "invalid_input" };
   const spec = await worker.advanceLoadSpecText(who, ctx.specVersion);
   if (spec === null) return { ok: false, runId: null, reason: "spec_changed" };
   const findings: FixFinding[] = [];
@@ -454,7 +457,7 @@ export async function startFixBody(
     // D#600 CX-4a: the findings the caps cut are spilled and marked: a sandbox round reads /fx/context, a runner round the files its runner writes (CX-4b, from the signed job).
     const spillOptions = { spill: true };
     const replace = ctx.replaceRound === true;
-    const base = { owner: ctx.owner, name: ctx.name, issue: ctx.issue, pr: pr.number, headSha: pr.headSha, branch: pr.branch, version: spec.version, spec: spec.body, findings, runtime, ...(ctx.child ? { child: true } : {}), ...(crossSide ? { crossSide } : {}), ...(person && !replace ? { person } : {}), ...(replace ? { replace } : {}) };
+    const base = { owner: ctx.owner, name: ctx.name, issue: ctx.issue, pr: pr.number, headSha: pr.headSha, branch: pr.branch, version: spec.version, spec: spec.body, findings, runtime, ...(ctx.child ? { child: true } : {}), ...(crossSide ? { crossSide } : {}), ...(person && !replace ? { person } : {}), ...(replace ? { replace } : {}), ...(scan ? { publishRefused: true } : {}) };
     // D#600 CX-7 (R-600-1): every fix round starts a fresh session, which holds no Spec, so the prompt always carries the body (the new run is pinned to the version of the run before it).
     assembled = assembleFixPrompt(base, spillOptions);
   } catch (err) {
@@ -477,6 +480,7 @@ export async function startFixBody(
     reviewer: first ? (REVIEWER_OF_ROLE[first.role] ?? "code") : "acceptance",
     ...(first ? { failingRunId: first.runId } : {}),
     ...(person ? { person: true } : {}),
+    ...(scan ? { scan: true } : {}),
     expectedExecutionMode: ctx.executionMode,
     // The pull request the pipeline just found on GitHub. Every round is a fresh session that continues its branch (D#600 CX-7), so the pair always goes: the worker checks it
     // against the item's own record and syncs that branch with its base before the round.
