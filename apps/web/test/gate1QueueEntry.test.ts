@@ -166,9 +166,18 @@ describe("wakeGate1QueueEntry: the head attester handed to the queue entry for a
     return { pool: { connect: async () => client } as never, statements };
   }
   const own = { 12: [{ work_item_id: ITEM, managed: false, head_sha: PR_HEAD }] };
+  type FakeResponse = { status: number; body: Record<string, unknown> };
+  /** A hosted entry document's `pullRequest`, still queued, at the given head. */
+  const queuedPr = (headRefOid: string) => ({ state: "OPEN", headRefOid, mergeQueueEntry: { id: "q1", state: "QUEUED", position: 0 } });
+  /** The default live-head answer for both the fenced A18 document and the hosted pinned entry document: pull request 11 at H11. */
+  function liveHeadRequest(r: { body?: { query?: string } }): FakeResponse {
+    if (r.body?.query === GATE1_QUEUE_DOCUMENTS.Gate1QueueEntries) return { status: 200, body: { data: { repository: { mergeQueue: { entries: { nodes: [{ pullRequest: { number: 11, headRefOid: H11 } }] } } } } } };
+    if (r.body?.query === MERGE_QUEUE_ENTRY_DOCUMENT) return { status: 200, body: { data: { repository: { pullRequest: queuedPr(H11) } } } };
+    return { status: 200, body: {} };
+  }
   async function handedHead(byPr: Record<number, Array<{ work_item_id: string; managed: boolean; head_sha: string | null }>>, executionMode = "runner_local") {
     mocks.loadReviewContext.mockResolvedValue({ ok: true, ctx: { repoId: "r1", owner: "acme", name: "widgets", executionMode } });
-    const inner = { request: vi.fn(async () => ({ status: 200, body: {} })) };
+    const inner = { request: vi.fn(async (r: { method: string; path: string; body?: { query?: string; variables?: Record<string, unknown> } }): Promise<FakeResponse> => liveHeadRequest(r)) };
     const open = vi.fn(async () => inner as never);
     const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
     try {
@@ -176,7 +185,7 @@ describe("wakeGate1QueueEntry: the head attester handed to the queue entry for a
     } finally {
       info.mockRestore();
     }
-    const input = mocks.attestQueueEntry.mock.calls[0]![1] as { attestHead: (e: { prNumber: number; head: string }) => Promise<boolean> };
+    const input = mocks.attestQueueEntry.mock.calls.at(-1)![1] as { attestHead: (e: { prNumber: number; head: string }) => Promise<boolean> };
     return { attestHead: input.attestHead, open, inner };
   }
   beforeEach(() => {
@@ -186,13 +195,15 @@ describe("wakeGate1QueueEntry: the head attester handed to the queue entry for a
   });
 
   it("a group head that is one of our items, stamped at the queue's head: the head attester runs for that pull request, on a client that holds the attester's entries", async () => {
-    const { attestHead, open } = await handedHead({ ...own, 11: [{ work_item_id: ITEM11, managed: false, head_sha: H11 }] });
+    const { attestHead, open, inner } = await handedHead({ ...own, 11: [{ work_item_id: ITEM11, managed: false, head_sha: H11 }] });
     expect(await attestHead({ prNumber: 11, head: H11 })).toBe(true);
     expect(mocks.attestGate1Head).toHaveBeenCalledTimes(1);
     const [, call] = mocks.attestGate1Head.mock.calls[0]!;
     expect(call).toMatchObject({ repos: LISTED, owner: "acme", name: "widgets-public", number: 11, sha: H11 });
     expect(await call.ourLogin()).toBe("bot-for-r1");
+    // The live head, not the entry's stamped one: a fresh A18 read through the same fenced client, one per call.
     expect(await call.readHead()).toBe(H11);
+    expect(inner.request).toHaveBeenCalledWith({ method: "POST", path: "/graphql", body: { query: GATE1_QUEUE_DOCUMENTS.Gate1QueueEntries, variables: { owner: "acme", name: "widgets-public", branch: "main" } } });
     // The second client (after the entry's own) is the attester's: the fence with A14 to A17 (allowGraphql), never the merge call.
     expect(open).toHaveBeenLastCalledWith("merge_gate", expect.objectContaining({ repoId: "r1", owner: "acme", name: "widgets-public", allowGraphql: true }));
     // The group head that is already attested ("already") counts too.
@@ -200,10 +211,96 @@ describe("wakeGate1QueueEntry: the head attester handed to the queue entry for a
     expect(await attestHead({ prNumber: 11, head: H11 })).toBe(true);
   });
 
-  it("a hosted item's group head is attested through the plain client (no fence)", async () => {
+  it("a hosted item's group head is attested through the plain client (no fence), with the pinned entry document carrying the number", async () => {
     const { attestHead, inner } = await handedHead({ ...own, 11: [{ work_item_id: ITEM11, managed: false, head_sha: H11 }] }, "sandbox");
     expect(await attestHead({ prNumber: 11, head: H11 })).toBe(true);
     expect(mocks.attestGate1Head.mock.calls[0]![0]).toBe(inner);
+    const [, call] = mocks.attestGate1Head.mock.calls[0]!;
+    expect(await call.readHead()).toBe(H11);
+    expect(inner.request).toHaveBeenCalledWith({ method: "POST", path: "/graphql", body: { query: MERGE_QUEUE_ENTRY_DOCUMENT, variables: { owner: "acme", name: "widgets-public", number: 11 } } });
+  });
+
+  it("a head that moved reads live as the pushed-to sha (not H11), on both clients", async () => {
+    const MOVED = "9".repeat(40);
+    for (const executionMode of ["runner_local", "sandbox"]) {
+      mocks.attestGate1Head.mockClear();
+      const { attestHead, inner } = await handedHead({ ...own, 11: [{ work_item_id: ITEM11, managed: false, head_sha: H11 }] }, executionMode);
+      const nodes = [{ pullRequest: { number: 11, headRefOid: MOVED } }];
+      inner.request.mockImplementation(async (r: { body?: { query?: string } }): Promise<FakeResponse> => (r.body?.query === GATE1_QUEUE_DOCUMENTS.Gate1QueueEntries ? { status: 200, body: { data: { repository: { mergeQueue: { entries: { nodes } } } } } } : r.body?.query === MERGE_QUEUE_ENTRY_DOCUMENT ? { status: 200, body: { data: { repository: { pullRequest: queuedPr(MOVED) } } } } : { status: 200, body: {} }));
+      await attestHead({ prNumber: 11, head: H11 });
+      const [, call] = mocks.attestGate1Head.mock.calls[0]!;
+      expect(await call.readHead(), executionMode).toBe(MOVED);
+    }
+  });
+
+  it("a pull request no longer in the queue, or a node without a 40-hex head, reads live as a value that cannot equal the sha (the empty string), on both clients", async () => {
+    for (const executionMode of ["runner_local", "sandbox"]) {
+      for (const nodes of [[{ pullRequest: { number: 11, headRefOid: "zz".repeat(20) } }], [{ pullRequest: { number: 12, headRefOid: H11 } }], [] as Array<{ pullRequest: { number: number; headRefOid: string } }>]) {
+        mocks.attestGate1Head.mockClear();
+        const { attestHead, inner } = await handedHead({ ...own, 11: [{ work_item_id: ITEM11, managed: false, head_sha: H11 }] }, executionMode);
+        const node = nodes.find((n) => n.pullRequest.number === 11);
+        inner.request.mockImplementation(async (r: { body?: { query?: string } }): Promise<FakeResponse> => (r.body?.query === GATE1_QUEUE_DOCUMENTS.Gate1QueueEntries ? { status: 200, body: { data: { repository: { mergeQueue: { entries: { nodes } } } } } } : r.body?.query === MERGE_QUEUE_ENTRY_DOCUMENT ? { status: 200, body: { data: { repository: { pullRequest: node === undefined ? null : { headRefOid: node.pullRequest.headRefOid } } } } } : { status: 200, body: {} }));
+        await attestHead({ prNumber: 11, head: H11 });
+        const [, call] = mocks.attestGate1Head.mock.calls[0]!;
+        expect(await call.readHead(), JSON.stringify({ executionMode, nodes })).toBe("");
+      }
+    }
+    // The queue gone entirely (a fenced `mergeQueue: null`) answers the same.
+    mocks.attestGate1Head.mockClear();
+    const { attestHead, inner } = await handedHead({ ...own, 11: [{ work_item_id: ITEM11, managed: false, head_sha: H11 }] });
+    inner.request.mockImplementation(async (r: { body?: { query?: string } }): Promise<FakeResponse> => (r.body?.query === GATE1_QUEUE_DOCUMENTS.Gate1QueueEntries ? { status: 200, body: { data: { repository: { mergeQueue: null } } } } : { status: 200, body: {} }));
+    await attestHead({ prNumber: 11, head: H11 });
+    const [, call] = mocks.attestGate1Head.mock.calls[0]!;
+    expect(await call.readHead()).toBe("");
+  });
+
+  it("a hosted pull request dequeued with its head unchanged reads live as the empty string, not the unchanged sha", async () => {
+    for (const pr of [{ state: "OPEN", headRefOid: H11, mergeQueueEntry: null }, { state: "CLOSED", headRefOid: H11, mergeQueueEntry: { id: "q1", state: "LOCKED", position: 0 } }, { state: "OPEN", headRefOid: H11 }]) {
+      mocks.attestGate1Head.mockClear();
+      const { attestHead, inner } = await handedHead({ ...own, 11: [{ work_item_id: ITEM11, managed: false, head_sha: H11 }] }, "sandbox");
+      inner.request.mockImplementation(async (r: { body?: { query?: string } }): Promise<FakeResponse> => (r.body?.query === MERGE_QUEUE_ENTRY_DOCUMENT ? { status: 200, body: { data: { repository: { pullRequest: pr } } } } : { status: 200, body: {} }));
+      await attestHead({ prNumber: 11, head: H11 });
+      const [, call] = mocks.attestGate1Head.mock.calls[0]!;
+      expect(await call.readHead(), JSON.stringify(pr)).toBe("");
+    }
+  });
+
+  it("an unreadable live-head answer throws out of readHead; it never reads as a matching head, on both clients", async () => {
+    // Errors alongside otherwise valid, matching data: the errors check alone must still fail it, not the `isObj(data)` check.
+    const fencedWithData = { status: 200, body: { data: { repository: { mergeQueue: { entries: { nodes: [{ pullRequest: { number: 11, headRefOid: H11 } }] } } } }, errors: [{ message: "nope" }] } };
+    const hostedWithData = { status: 200, body: { data: { repository: { pullRequest: queuedPr(H11) } }, errors: [{ message: "nope" }] } };
+    // A non-200 status with an otherwise fully valid, matching body: the status check alone must still fail it.
+    const hostedNon200WithData = { status: 500, body: { data: { repository: { pullRequest: queuedPr(H11) } } } };
+    const fencedNon200WithData = { status: 500, body: { data: fencedWithData.body.data } };
+    const fencedAnswers: FakeResponse[] = [{ status: 500, body: {} }, { status: 200, body: { errors: [{ message: "nope" }] } }, { status: 200, body: {} }, fencedWithData, fencedNon200WithData];
+    for (const answer of fencedAnswers) {
+      mocks.attestGate1Head.mockClear();
+      const { attestHead, inner } = await handedHead({ ...own, 11: [{ work_item_id: ITEM11, managed: false, head_sha: H11 }] });
+      inner.request.mockImplementation(async (r: { body?: { query?: string } }): Promise<FakeResponse> => (r.body?.query === GATE1_QUEUE_DOCUMENTS.Gate1QueueEntries ? answer : { status: 200, body: {} }));
+      await attestHead({ prNumber: 11, head: H11 });
+      const [, call] = mocks.attestGate1Head.mock.calls[0]!;
+      await expect(call.readHead(), JSON.stringify(answer)).rejects.toThrow(/unreadable/);
+    }
+    const hostedAnswers: FakeResponse[] = [{ status: 500, body: {} }, { status: 200, body: { errors: [{ message: "nope" }] } }, { status: 200, body: {} }, hostedWithData, hostedNon200WithData];
+    for (const answer of hostedAnswers) {
+      mocks.attestGate1Head.mockClear();
+      const { attestHead, inner } = await handedHead({ ...own, 11: [{ work_item_id: ITEM11, managed: false, head_sha: H11 }] }, "sandbox");
+      inner.request.mockImplementation(async (r: { body?: { query?: string } }): Promise<FakeResponse> => (r.body?.query === MERGE_QUEUE_ENTRY_DOCUMENT ? answer : { status: 200, body: {} }));
+      await attestHead({ prNumber: 11, head: H11 });
+      const [, call] = mocks.attestGate1Head.mock.calls[0]!;
+      await expect(call.readHead(), JSON.stringify(answer)).rejects.toThrow(/unreadable/);
+    }
+  });
+
+  it("a hosted node without a 40-hex head reads live as the empty string, isolated from the queued/state checks", async () => {
+    for (const headRefOid of ["zz".repeat(20), H11.slice(1), PR_HEAD.toUpperCase()]) {
+      mocks.attestGate1Head.mockClear();
+      const { attestHead, inner } = await handedHead({ ...own, 11: [{ work_item_id: ITEM11, managed: false, head_sha: H11 }] }, "sandbox");
+      inner.request.mockImplementation(async (r: { body?: { query?: string } }): Promise<FakeResponse> => (r.body?.query === MERGE_QUEUE_ENTRY_DOCUMENT ? { status: 200, body: { data: { repository: { pullRequest: queuedPr(headRefOid) } } } } : { status: 200, body: {} }));
+      await attestHead({ prNumber: 11, head: H11 });
+      const [, call] = mocks.attestGate1Head.mock.calls[0]!;
+      expect(await call.readHead(), headRefOid).toBe("");
+    }
   });
 
   it("not our item (a team pull request), a person-managed or doubly-recorded one, or a head the platform did not stamp: false, and the head attester is never called", async () => {

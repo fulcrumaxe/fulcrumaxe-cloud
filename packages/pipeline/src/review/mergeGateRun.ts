@@ -360,6 +360,13 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
             if (out.kind === "posted" || out.kind === "already") {
               snap = await ci.getCiSnapshot(ref, sha, opts);
               who = hasStatus(snap) ? await readGate1CreatorFor(statusHttp, { ...code, sha }, await login()) : null;
+              // A read right after our own post can still lag behind it: on a success (posted or already), one more read before the gate would stop as
+              // foreign on a head where our own success was just posted. A posted failure takes the failure path below on this one read, as before.
+              if (!(who !== null && who.ours && who.state === "SUCCESS") && (out.kind === "already" || out.state === "success")) {
+                snap = await ci.getCiSnapshot(ref, sha, opts);
+                who = hasStatus(snap) ? await readGate1CreatorFor(statusHttp, { ...code, sha }, await login()) : null;
+                if (!(who !== null && who.ours && who.state === "SUCCESS")) waiting = true;
+              }
             } else if (out.kind !== "off") waiting = true;
           }
           // Our App only ever posts fx-gate1 as a commit STATUS. A CHECK RUN of that name (any app, any state) is someone else's: it reads as a failed
