@@ -76,7 +76,9 @@ export type FollowerDeps = Pick<RunStarterDeps, "pool" | "registry" | "follow">;
  * A running sandbox nobody follows would run, and spend, to its timeout with nothing reading it: when the follower cannot be started the run is stopped and
  * failed, and the error surfaces.
  */
-async function followRun(deps: FollowerDeps, input: StartAgentRunInput, started: { id: string; hookToken: string; startedMs?: number }): Promise<void> {
+async function followRun(deps: FollowerDeps, asked: StartAgentRunInput, started: { id: string; hookToken: string; startedMs?: number; dispatchPr?: number }): Promise<void> {
+  // The follower names the sandbox from these facts, so they carry the key the run was dispatched under.
+  const input = started.dispatchPr === undefined ? asked : { ...asked, pr: started.dispatchPr };
   logEvent("run.started", started.id, input.accountId);
   try {
     await deps.follow({ runId: started.id, accountId: input.accountId, hookToken: started.hookToken, watchdogMs: (input.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS) + WATCHDOG_MARGIN_MS, ...(started.startedMs !== undefined && { slice: { startedMs: started.startedMs, run: sliceFactsOf(buildExecutionRun(started.id, input)) } }) });
@@ -99,8 +101,8 @@ export function followedResume<R extends { id: string; status: string }>(
     // The resumed run is built with the session's backend, which `resumeAgentRun` requires to equal this: named here so the follower's facts match the stored ones.
     const sliced: StartAgentRunInput = { ...input, backend: input.backend ?? DEFAULT_BACKEND, slice: true };
     const out = await resume(pool, registry, sliced);
-    const { hookToken, startedMs } = out as R & { hookToken?: string; startedMs?: number };
-    if (out.status === "running" && hookToken !== undefined) await followRun({ pool, registry, follow }, sliced, { id: out.id, hookToken, ...(startedMs !== undefined && { startedMs }) });
+    const { hookToken, startedMs, dispatchPr } = out as R & { hookToken?: string; startedMs?: number; dispatchPr?: number };
+    if (out.status === "running" && hookToken !== undefined) await followRun({ pool, registry, follow }, sliced, { id: out.id, hookToken, ...(startedMs !== undefined && { startedMs }), ...(dispatchPr !== undefined && { dispatchPr }) });
     return out;
   };
 }

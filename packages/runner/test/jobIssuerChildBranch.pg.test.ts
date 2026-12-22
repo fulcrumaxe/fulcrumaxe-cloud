@@ -49,6 +49,8 @@ describe("a planned PR child's continuation on its own branch [pg] (D#483 S5-b2c
   const codeOf = async (p: Promise<unknown>) => p.then(() => "returned", (e) => (e instanceof JobIssueError ? e.code : `other:${String(e)}`));
   async function pair(k: { f: PlannedFixture; child: string }) {
     const parent = await executor(k);
+    // A continuation follows a run that has ended: one item never has two live executors.
+    await db.admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE id = $1", [parent.id]);
     return { parent, run: await executor(k, parent.id) };
   }
   const issue = (k: { f: PlannedFixture; child: string }, over: { branch?: string; prNumber?: number; pulls?: FakeBindingState["pulls"]; arrange?: () => Promise<void> } = {}) => {

@@ -25,7 +25,7 @@ const OPEN_PR_LEADS = {
   noChange: "The fix round made no changes to publish, so the public pull request is unchanged. Look at the round.",
   tipMoved: "Public main moved, try again. The public repository changed twice while the cloud was preparing the update, so the public pull request still shows the earlier change.",
   resumeFailed: "The fix round could not start because of a fault on our side. Nothing was changed on GitHub beyond bringing the branch up to date.",
-  alreadyRunning: "The fix round could not start because an earlier round's record was in the way. Nothing was changed.",
+  alreadyRunning: "The fix round could not start because an agent run of this item was still working. Nothing was changed.",
 } as const;
 /** The sentence a viewer sees for a stop above: `sentence` is its generic form; any other text is returned as it is. */
 export function openPrStopSentence(sentence: string, canRequestChanges: boolean, roundsUsed: boolean): string {
@@ -39,7 +39,7 @@ export const BASE_SYNC_UNAVAILABLE_SENTENCE = `${OPEN_PR_LEADS.unavailable} ${ST
 /** A fix round that stopped on a fault of ours before a run was created (the code the driver records is `resume_failed`). */
 export const RESUME_FAILED = 'resume_failed';
 export const RESUME_FAILED_SENTENCE = `${OPEN_PR_LEADS.resumeFailed} ${STEP_ANY}`;
-/** A fix round refused because a live round is already recorded under the same run (the code is `already_running`). */
+/** A fix round refused because a run of the same item is still live (the code is `already_running`). Pieces of one item do not block each other. */
 export const ROUND_ALREADY_RUNNING = 'already_running';
 export const ROUND_ALREADY_RUNNING_SENTENCE = `${OPEN_PR_LEADS.alreadyRunning} ${STEP_ANY}`;
 
@@ -159,11 +159,17 @@ export function fixRoundRefusalSentence(code: string): string {
   return FIX_ROUND_REFUSAL_FALLBACK_SENTENCE;
 }
 
+/** A check fix whose session cannot be resumed: its sandbox has been used to build another part of the item since. */
+export const SESSION_OVERWRITTEN = 'session_overwritten';
+export const SESSION_OVERWRITTEN_SENTENCE =
+  "The fix round could not start because the sandbox holding the earlier build's session has since been used to build another part of this item. Nothing was changed. Start a new build instead.";
+
 /** Every code of this module that stops a fix round, with its fixed sentence (the item view reads this table). */
 export const FIX_ROUND_STOP_SENTENCE: Readonly<Record<string, string>> = {
   [BASE_SYNC_CONFLICT]: BASE_SYNC_CONFLICT_SENTENCE,
   [BASE_SYNC_UNAVAILABLE]: BASE_SYNC_UNAVAILABLE_SENTENCE,
   [RESUME_FAILED]: RESUME_FAILED_SENTENCE,
+  [SESSION_OVERWRITTEN]: SESSION_OVERWRITTEN_SENTENCE,
   [ROUND_ALREADY_RUNNING]: ROUND_ALREADY_RUNNING_SENTENCE,
   [REPUBLISH_BASE_MISSING]: REPUBLISH_BASE_MISSING_SENTENCE,
   [REPUBLISH_STACKED_UNSUPPORTED]: REPUBLISH_STACKED_UNSUPPORTED_SENTENCE,

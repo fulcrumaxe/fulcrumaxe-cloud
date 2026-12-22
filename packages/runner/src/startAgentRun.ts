@@ -21,10 +21,12 @@ import {
   type ExecutionTargetRegistry,
   type PrecheckDenyReason,
 } from "./executionTarget.js";
+import { executorDispatchKey } from "./executorDispatchKey.js";
 import { defaultResolvePayer, type RunFunding } from "./funding.js";
 import { insertAgentRun, insertRunEvent, writeRunStatus, type InsertAgentRunParams } from "./runStatusWriter.js";
 import { providerCapacityOf } from "./providerCapacity.js";
 import type { RunStatus } from "./statusTransitions.js";
+import { EXECUTOR_ROLE } from "./sandboxNaming.js";
 import type { Product, Role } from "./types.js";
 import type { BrowserMethod, ContextSection, ContextSpill, FixRoundKind, JobMemory } from "@fulcrumaxe/runner-protocol";
 import type { ContextAssembly } from "./contextLedgerWriter.js";
@@ -180,7 +182,7 @@ export interface StartAgentRunInput {
 export type StartAgentRunResult =
   | { id: string; status: "refused_spend"; reason: string }
   | { id: string; status: "timed_out" }
-  | { id: string; status: "running"; hookToken: string; /** D#2 RLR-5: the command's start (epoch ms), present for a run read in slices. */ startedMs?: number }
+  | { id: string; status: "running"; hookToken: string; /** D#2 RLR-5: the command's start (epoch ms), present for a run read in slices. */ startedMs?: number; /** The key the run was dispatched under, when it is not the caller's `pr` (a piece of a split item): what a follower must name the sandbox from. */ dispatchPr?: number }
   /** D#6 C12 section 2.1: the target queued the run (a runner will claim it). It stays `pending`; there is no hook to
    * wait on. A caller that waits on a hook must fail closed on this (`failClosedOnQueued`); one whose wait is a status poll
    * that credits queued time accepts it by name (`acceptQueuedRunnerRun`). */
@@ -513,6 +515,13 @@ export async function startAgentRun(
   // to reconstruct later via a `work_items`/`repos` join that can go
   // stale (a deleted repo, a `gh_number` edited after dispatch) -- see
   // 0605_execution_mode.sql's header and cancelRun.ts.
+  // A piece of a split item is keyed, and its sandbox named, on itself, not on the parent's issue number every caller passes.
+  const dispatchPr =
+    input.role === EXECUTOR_ROLE && input.workItemId && input.pr !== undefined
+      ? await executorDispatchKey(pool, { accountId: input.accountId, workItemId: input.workItemId, issueNumber: input.pr })
+      : input.pr;
+  const keyed: StartAgentRunInput = dispatchPr === input.pr ? input : { ...input, pr: dispatchPr };
+
   const runId = input.runId ?? randomUUID();
   const { id } = await insertAgentRun(pool, {
     id: runId,
@@ -528,14 +537,14 @@ export async function startAgentRun(
     headSha: input.headSha,
     executionMode: mode,
     dispatchRepoId: input.repoId,
-    dispatchPrNumber: input.pr ?? null,
+    dispatchPrNumber: dispatchPr ?? null,
     idempotency: input.idempotency,
     inCreateTransaction: input.inCreateTransaction,
     startPrompt: input.prompt,
     startMeta: input.startMeta,
   });
 
-  const run: ExecutionRun = buildExecutionRun(id, input);
+  const run: ExecutionRun = buildExecutionRun(id, keyed);
 
   // See ExecutionTarget.admit's own doc comment (executionTarget.ts) for
   // why a client is threaded through here even though the current
@@ -622,7 +631,7 @@ export async function startAgentRun(
   // A running run is work for the compute-settle cron: its sandbox may be lost, and the cron skips ticks while nothing is
   // marked. The cron keeps the marker while running runs exist (its lost-run sweep lists them) and clears it when none remain.
   void markWorkPending("compute-settle-sweep");
-  return { id, status: "running", hookToken: raced.dispatched.hookToken, ...("startedMs" in raced.dispatched && raced.dispatched.startedMs !== undefined && { startedMs: raced.dispatched.startedMs }) };
+  return { id, status: "running", hookToken: raced.dispatched.hookToken, ...("startedMs" in raced.dispatched && raced.dispatched.startedMs !== undefined && { startedMs: raced.dispatched.startedMs }), ...(dispatchPr !== input.pr && { dispatchPr }) };
 }
 
 /**

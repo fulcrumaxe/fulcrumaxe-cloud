@@ -130,6 +130,20 @@ describe("continue_work_item performer [pg]", { timeout: 90_000 }, () => {
     expect(w.advances).toEqual([{ accountId: w.a.accountId, userId: w.a.userId, workItemId: w.a.workItemId, actionId: id, haltEpoch: 0, specVersion: null, resumeRunId: runId }]);
   });
 
+  it("a session whose sandbox another item has used since is refused session_overwritten, not as something that cannot be continued", async () => {
+    const w = await world();
+    const endedId = await parked(w);
+    const other = (await admin.query("INSERT INTO work_items (account_id, repo_id, kind, provenance) VALUES ($1, $2, 'bug', 'internal') RETURNING id", [w.a.accountId, w.a.repoId])).rows[0].id;
+    await admin.query(
+      `INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, dispatch_pr_number, sandbox_requested_at)
+       SELECT account_id, $2, 'executor', runtime, 'succeeded', execution_mode, dispatch_repo_id, dispatch_pr_number, now() FROM agent_runs WHERE id = $1`,
+      [endedId, other],
+    );
+    const before = { runs: await runs(w), reservations: await reservations(w) };
+    await refusedWith(w.module.performContinueWorkItem(await request(w)), "session_overwritten");
+    await untouched(w, before);
+  });
+
   it("with a follower wired, the continued run is read in slices and followed", async () => {
     const w = await world();
     await parked(w);

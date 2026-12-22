@@ -434,7 +434,7 @@ describe("advanceContinue [pg]", () => {
     });
 
     it("every park the library can name maps to a fixed word that is not a platform-budget code", () => {
-      expect([...REFUSED_BY_CODES].sort()).toEqual(["auto_resume_off", "foreign_session", "max_resumes", "no_saved_session", "silence_twice", "spend", "work_item_ceiling"]);
+      expect([...REFUSED_BY_CODES].sort()).toEqual(["auto_resume_off", "foreign_session", "max_resumes", "no_saved_session", "session_overwritten", "silence_twice", "spend", "work_item_ceiling"]);
       for (const code of [...REFUSED_BY_CODES, "monthly_budget_reached"]) expect(code).not.toMatch(/platform|hosting/);
     });
   });

@@ -22,8 +22,11 @@ import {
   type StartAgentRunInput,
   providerCapacityOf,
   endProviderCapacity,
+  executorDispatchKey,
+  sessionSandbox,
+  isRunnerMode,
 } from "@fx/runner";
-import { ResumeBackendError, ResumeSideError, lookupOwnedExecutorSession } from "./resumeOwnership.js";
+import { ResumeBackendError, ResumeSideError, SharedSandboxError, lookupOwnedExecutorSession } from "./resumeOwnership.js";
 
 /**
  * D#2 H14a, criterion 2 (H09.9's "real caller", per the split ruling and
@@ -43,7 +46,7 @@ import { ResumeBackendError, ResumeSideError, lookupOwnedExecutorSession } from 
 export type ResumeAgentRunResult =
   | { id: string; status: "refused_spend"; reason: string }
   | { id: string; status: "timed_out" }
-  | { id: string; status: "running"; hookToken: string; /** D#2 RLR-5: the command's start (epoch ms), present for a run handed to a slice follower. */ startedMs?: number }
+  | { id: string; status: "running"; hookToken: string; /** D#2 RLR-5: the command's start (epoch ms), present for a run handed to a slice follower. */ startedMs?: number; /** As `startAgentRun`'s: the run's key when it is not the caller's `pr`. */ dispatchPr?: number }
   /** D#6 C12 section 2.1: the target queued the fix round for a runner. It stays `pending`; a caller that cannot wait for
    * a claim fails closed on it. */
   | { id: string; status: "pending"; queued: true }
@@ -140,6 +143,15 @@ export async function resumeAgentRun(
   // The guards of this round's own mode, before its row exists (a refusal writes nothing).
   await precheckRun(target, side, input);
 
+  // A sandbox session lives in the sandbox of the run that holds it, so the round is dispatched under that run's key. One another item has used since holds
+  // that item's checkout (pieces used to share their parent's sandbox): it is never resumed. A runner's session is not in a sandbox named by this key.
+  let dispatchPr = input.pr;
+  if (input.pr !== undefined) {
+    const held = isRunnerMode(mode) ? null : await sessionSandbox(pool, { accountId: input.accountId, sessionRunId });
+    if (held?.usedByAnotherItem) throw new SharedSandboxError(workItemId);
+    dispatchPr = held?.key ?? (await executorDispatchKey(pool, { accountId: input.accountId, workItemId, issueNumber: input.pr }));
+  }
+
   const runId = randomUUID();
   const { id } = await insertAgentRun(pool, {
     id: runId,
@@ -155,13 +167,13 @@ export async function resumeAgentRun(
     headSha: input.headSha,
     executionMode: mode,
     dispatchRepoId: input.repoId,
-    dispatchPrNumber: input.pr ?? null,
+    dispatchPrNumber: dispatchPr ?? null,
     idempotency: input.idempotency,
     // Written in the run's own create transaction (FIXROUND-REPUBLISH R2-c2: the base a sandbox round was signed with).
     inCreateTransaction: input.inCreateTransaction,
   });
 
-  const run: ExecutionRun = buildExecutionRun(id, { ...input, backend: storedBackend });
+  const run: ExecutionRun = buildExecutionRun(id, { ...input, backend: storedBackend, ...(dispatchPr !== input.pr && { pr: dispatchPr }) });
 
   const admitClient = await pool.connect();
   admitClient.release();
@@ -201,5 +213,5 @@ export async function resumeAgentRun(
       raceLost: true,
     };
   }
-  return { id, status: "running", hookToken: raced.dispatched.hookToken, ...("startedMs" in raced.dispatched && raced.dispatched.startedMs !== undefined && { startedMs: raced.dispatched.startedMs }) };
+  return { id, status: "running", hookToken: raced.dispatched.hookToken, ...("startedMs" in raced.dispatched && raced.dispatched.startedMs !== undefined && { startedMs: raced.dispatched.startedMs }), ...(dispatchPr !== input.pr && { dispatchPr }) };
 }

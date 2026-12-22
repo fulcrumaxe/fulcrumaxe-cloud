@@ -20,6 +20,7 @@ export const RUN_LIMIT_PARK_SENTENCE: Readonly<Record<string, string>> = Object.
   spend: "The build was stopped by a spending limit, so it wasn't continued automatically.",
   no_saved_session: "The build stopped at a run limit and couldn't be continued, because no session was saved for it.",
   foreign_session: "The build stopped at a run limit and couldn't be continued, because its session belongs to a different run.",
+  session_overwritten: "The build stopped at a run limit and couldn't be continued, because the sandbox holding its session has since been used to build another part of this item.",
 });
 export const MONTHLY_BUDGET_PARK_SENTENCE = "The build was stopped because this account reached its monthly budget, so it wasn't continued.";
 
