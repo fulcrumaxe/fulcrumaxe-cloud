@@ -53,6 +53,7 @@ import { buildReaderState, cursorSeqOfRow, parseOutputBudget, parseReaderState, 
 import { commit as commitReader, fenceLease, insertReader, readerIdleSeconds, readReaderFacts, setReaderFacts, readSavedState, releaseLease, renewLease, takeLease } from "../readerStore.js";
 import { sliceEndMs, type ReaderConfig } from "../readerConfig.js";
 import { parseSliceFacts, runOfSliceFacts, sliceFactsOf } from "../sliceRun.js";
+import { savedSessionId } from "../savedSession.js";
 import { RunProgressRecorder } from "../runProgress.js";
 import { CloneError } from "../repoClone.js";
 import { detectModelFailure, type ModelFailureCode } from "../modelFailure.js";
@@ -1511,6 +1512,8 @@ export class SandboxTarget implements ExecutionTarget {
     // A report that carries no spend is an end from outside the reader (the watchdog, a lost sandbox): a sliced run's meter is then in its saved state only.
     // The larger of what the report holds and what the last save holds: a figure from an older slice's memory never stands in for a newer save.
     const savedUsd = await this.savedMeterUsd(run);
+    // The same for the session: an end from outside the reader (a silence or run-time limit, a lost sandbox, a lost reader) names none, and without one the run cannot be continued.
+    const sessionId = report.sessionId ?? (await savedSessionId(this.deps.pool, { accountId: run.accountId, runId: run.id }));
     const usd = report.usd === undefined ? savedUsd : savedUsd === undefined ? report.usd : Math.max(report.usd, savedUsd);
     const write = await writeRunStatus(this.deps.pool, {
       accountId: run.accountId,
@@ -1530,18 +1533,18 @@ export class SandboxTarget implements ExecutionTarget {
         tokensIn: report.tokensIn,
         tokensOut: report.tokensOut,
         usd,
-        sessionId: report.sessionId,
+        sessionId,
       },
       // LIMIT-END (C48): a limit that ended the run leaves a checkpoint, in
       // the same transaction as the status change.
       ...(report.limit
-        ? { checkpoint: { kind: report.limit.kind, ccSessionId: report.sessionId ?? null, meteredUsd: usd ?? 0, extensionsUsed: report.extensionsUsed ?? 0 } }
+        ? { checkpoint: { kind: report.limit.kind, ccSessionId: sessionId ?? null, meteredUsd: usd ?? 0, extensionsUsed: report.extensionsUsed ?? 0 } }
         : report.agentCheckpoint
           ? {
               checkpoint: {
                 reason: "agent_checkpoint" as const,
                 summary: report.agentCheckpoint.summary,
-                ccSessionId: report.sessionId ?? null,
+                ccSessionId: sessionId ?? null,
                 meteredUsd: usd ?? 0,
                 extensionsUsed: report.extensionsUsed ?? 0,
               },

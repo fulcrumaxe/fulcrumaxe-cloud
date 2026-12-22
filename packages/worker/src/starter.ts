@@ -4,6 +4,7 @@ import {
   IdempotencyKeyTakenError,
   acceptQueuedRunnerRun,
   buildExecutionRun,
+  DEFAULT_BACKEND,
   sliceFactsOf,
   type SliceRunFacts,
   failClosedOnQueued,
@@ -12,7 +13,9 @@ import {
   startAgentRun,
   writeRunStatus,
   type ExecutionTargetRegistry,
+  type StartAgentRunInput,
 } from "@fx/runner";
+import { resumeAgentRun, type RunLaunch } from "@fx/pipeline";
 import type { RunStarter } from "./preview.js";
 
 /**
@@ -63,6 +66,61 @@ export interface RunStarterDeps {
 /** One structured line for the smoke to read in the runtime logs: a fixed event code and ids, nothing else. */
 const logEvent = (event: string, runId: string, accountId: string): void => console.info(JSON.stringify({ event, run_id: runId, account_id: accountId }));
 
+/** What a run with no timeout of its own gets for the follower's watchdog: the sandbox target's own default. */
+const DEFAULT_RUN_TIMEOUT_MS = 2 * 60 * 60_000;
+
+export type FollowerDeps = Pick<RunStarterDeps, "pool" | "registry" | "follow">;
+
+/**
+ * Hands a running run to its follower. `input` is what the run was started or resumed with (the follower's slice facts must equal the ones the target stored).
+ * A running sandbox nobody follows would run, and spend, to its timeout with nothing reading it: when the follower cannot be started the run is stopped and
+ * failed, and the error surfaces.
+ */
+async function followRun(deps: FollowerDeps, input: StartAgentRunInput, started: { id: string; hookToken: string; startedMs?: number }): Promise<void> {
+  logEvent("run.started", started.id, input.accountId);
+  try {
+    await deps.follow({ runId: started.id, accountId: input.accountId, hookToken: started.hookToken, watchdogMs: (input.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS) + WATCHDOG_MARGIN_MS, ...(started.startedMs !== undefined && { slice: { startedMs: started.startedMs, run: sliceFactsOf(buildExecutionRun(started.id, input)) } }) });
+  } catch (err) {
+    // D#599 PL-2: the run's own recorded mode, never the repo's or the item's now: a placement change while it ran must not stop it on the wrong side.
+    const recorded = await readRunExecutionMode(deps.pool, input.accountId, started.id).catch(() => null);
+    const target = recorded === null ? undefined : resolveExecutionTarget(recorded, deps.registry);
+    await target?.cancel(buildExecutionRun(started.id, input)).catch(() => undefined);
+    await writeRunStatus(deps.pool, { accountId: input.accountId, runId: started.id, from: "running", to: "failed", failureReason: "internal_error" }).catch(() => undefined);
+    throw err;
+  }
+}
+
+/** A resume (the pipeline's `resumeAgentRun`, or the port a composition hands in for it) whose running run is read in slices by a follower started here. */
+export function followedResume<R extends { id: string; status: string }>(
+  follow: RunFollower,
+  resume: (pool: Pool, registry: ExecutionTargetRegistry, input: StartAgentRunInput) => Promise<R>,
+): (pool: Pool, registry: ExecutionTargetRegistry, input: StartAgentRunInput) => Promise<R> {
+  return async (pool, registry, input) => {
+    // The resumed run is built with the session's backend, which `resumeAgentRun` requires to equal this: named here so the follower's facts match the stored ones.
+    const sliced: StartAgentRunInput = { ...input, backend: input.backend ?? DEFAULT_BACKEND, slice: true };
+    const out = await resume(pool, registry, sliced);
+    const { hookToken, startedMs } = out as R & { hookToken?: string; startedMs?: number };
+    if (out.status === "running" && hookToken !== undefined) await followRun({ pool, registry, follow }, sliced, { id: out.id, hookToken, ...(startedMs !== undefined && { startedMs }) });
+    return out;
+  };
+}
+
+/**
+ * The start and resume for every caller outside the run starter whose run may outlast its own invocation (a continuation, a person's Retry): the same opt-in to
+ * sliced reading and the same follower, never one without the other. A queued or refused run is returned as it came, with no follower.
+ */
+export function createRunLaunch(follow: RunFollower): RunLaunch {
+  return {
+    async start(pool, registry, input) {
+      const sliced: StartAgentRunInput = { ...input, slice: true };
+      const out = await startAgentRun(pool, registry, sliced);
+      if (out.status === "running") await followRun({ pool, registry, follow }, sliced, out);
+      return out;
+    },
+    resume: followedResume(follow, resumeAgentRun),
+  };
+}
+
 export function createRunStarter(deps: RunStarterDeps): RunStarter {
   const claimed = (accountId: string, key: string): Promise<string | undefined> =>
     withTenant(deps.pool, accountId, async (client) => {
@@ -83,7 +141,7 @@ export function createRunStarter(deps: RunStarterDeps): RunStarter {
       try {
         // A queued runner run has no hook for `follow`. "accept" leaves it pending for a runner and starts no follower;
         // "refuse" cancels it and fails, for a caller that waits on the run's end.
-        // This starter follows every run it starts (just below), so its runs may be read in slices by that follower; no other caller of `startAgentRun` sets `slice`.
+        // This starter follows every run it starts (just below), so its runs may be read in slices by that follower; `slice` is set in this file only.
         const result = await startAgentRun(deps.pool, deps.registry, { ...input, slice: true });
         started = deps.queued === "accept" ? await acceptQueuedRunnerRun(deps.pool, input.accountId, result) : await failClosedOnQueued(deps.pool, input.accountId, result);
       } catch (err) {
@@ -96,18 +154,7 @@ export function createRunStarter(deps: RunStarterDeps): RunStarter {
       if (started.status === "refused_spend") return { runId: started.id, refused: "reason" in started ? started.reason : "refused_spend" };
       if (started.status !== "running") return { runId: started.id };
 
-      logEvent("run.started", started.id, input.accountId);
-      try {
-        await deps.follow({ runId: started.id, accountId: input.accountId, hookToken: started.hookToken, watchdogMs: input.timeoutMs + WATCHDOG_MARGIN_MS, ...(started.startedMs !== undefined && { slice: { startedMs: started.startedMs, run: sliceFactsOf(buildExecutionRun(started.id, input)) } }) });
-      } catch (err) {
-        // A running sandbox nobody follows would run, and spend, to its timeout: stop it and fail the run, then surface the error.
-        // D#599 PL-2: the run's own recorded mode, never the repo's or the item's now: a placement change while it ran must not stop it on the wrong side.
-        const recorded = await readRunExecutionMode(deps.pool, input.accountId, started.id).catch(() => null);
-        const target = recorded === null ? undefined : resolveExecutionTarget(recorded, deps.registry);
-        await target?.cancel(buildExecutionRun(started.id, input)).catch(() => undefined);
-        await writeRunStatus(deps.pool, { accountId: input.accountId, runId: started.id, from: "running", to: "failed", failureReason: "internal_error" }).catch(() => undefined);
-        throw err;
-      }
+      await followRun(deps, input, started);
       return { runId: started.id };
     },
   };

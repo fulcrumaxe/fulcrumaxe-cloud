@@ -364,7 +364,7 @@ describe("H14c-5d-1 continuation [pg]", () => {
     });
 
     it("C88 R6 / item 8: every refusal and park the continuation can return is in the fixed list, and none is a platform-budget code", () => {
-      expect([...REFUSED_BY_CODES].sort()).toEqual(["auto_resume_off", "foreign_session", "max_resumes", "silence_twice", "spend", "work_item_ceiling"]);
+      expect([...REFUSED_BY_CODES].sort()).toEqual(["auto_resume_off", "foreign_session", "max_resumes", "no_saved_session", "silence_twice", "spend", "work_item_ceiling"]);
       expect([...PARK_REASONS].sort()).toEqual(["monthly_budget_reached", "run_limit_reached"]);
       for (const code of [...REFUSED_BY_CODES, ...PARK_REASONS]) expect(code).not.toMatch(/platform|hosting|our_|operator/i);
       // decideContinuation can only answer from the list, whatever the facts
@@ -385,7 +385,7 @@ describe("H14c-5d-1 continuation [pg]", () => {
   });
 
   describe("C88 CARRY-24: a foreign session parks, it does not escape", () => {
-    it("automatic and manual: a session that is not the executor's own parks foreign_session; no run row, no reservation", async () => {
+    it("automatic and manual: a session that is not the executor's own parks no_saved_session; no run row, no reservation", async () => {
       for (const route of ["automatic", "manual"] as const) {
         const f = await seed();
         const prev = await ended(f);
@@ -393,11 +393,11 @@ describe("H14c-5d-1 continuation [pg]", () => {
         const r = route === "automatic"
           ? await go(f, prev)
           : await continueWorkItem({ pool: db.runWriterPool, registry: f.registry }, { accountId: f.accountId, workItemId: f.workItemId, requestId: "req-foreign", resumeInput: f.input });
-        expect(r).toEqual({ outcome: "parked", reason: "run_limit_reached", refusedBy: "foreign_session" });
+        expect(r).toEqual({ outcome: "parked", reason: "run_limit_reached", refusedBy: "no_saved_session" });
         expect(await runCount(f)).toBe(1);
         expect(f.fake.calls.filter((c) => c.method === "admit")).toHaveLength(1); // the ended run's own; the continuation never reached admit
         expect(await stage(f)).toBe("needs_human");
-        expect(await parkEvents(f)).toEqual([{ reason: "run_limit_reached", limit_kind: "run_time", checkpoint_event_id: expect.any(String), refused_by: "foreign_session" }]);
+        expect(await parkEvents(f)).toEqual([{ reason: "run_limit_reached", limit_kind: "run_time", checkpoint_event_id: expect.any(String), refused_by: "no_saved_session" }]);
         if (route === "automatic") {
           expect(await go(f, prev)).toEqual(r); // a replay parks the same way and writes no second event
           expect(await parkEvents(f)).toHaveLength(1);

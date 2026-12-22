@@ -8,6 +8,7 @@ import { writeRunStatus } from "../runStatusWriter.js";
 import type { RunStatus } from "../statusTransitions.js";
 import { runOfSliceFacts, parseSliceFacts, sameSliceFacts, type SliceRunFacts } from "../sliceRun.js";
 import { readReaderFacts } from "../readerStore.js";
+import { savedEnd } from "../savedSession.js";
 import type { Product, Role } from "../types.js";
 
 /**
@@ -77,7 +78,9 @@ export async function hookWaitStep(hookToken: string): Promise<HookResult> {
 /** `"use step"`: the watchdog-timeout write, the SAME compare-and-set the queue-TTL path uses one level up. */
 export async function timeoutStep(accountId: string, runId: string): Promise<{ updated: boolean; currentStatus?: RunStatus }> {
   "use step";
-  return writeRunStatus(wired().pool, { accountId, runId, from: "running", to: "timed_out" });
+  // A run-time limit like any other: the end carries the session the sliced reader saved and a checkpoint, without which the run cannot be continued.
+  const { sessionId, meteredUsd } = await savedEnd(wired().pool, { accountId, runId });
+  return writeRunStatus(wired().pool, { accountId, runId, from: "running", to: "timed_out", ...(sessionId !== undefined && { result: { sessionId } }), checkpoint: { kind: "run_time", ccSessionId: sessionId ?? null, meteredUsd, extensionsUsed: 0 } });
 }
 
 /**

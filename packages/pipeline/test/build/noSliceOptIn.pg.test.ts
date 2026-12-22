@@ -13,7 +13,7 @@ import { seedAccount, seedRepo, seedWorkItem } from "./helpers/seed.js";
 import { pgHarness } from "../helpers/pgHarness.js";
 
 /**
- * D#2 RLR-5: a run is handed to the slice follower only when its caller says so, and only the run starter that also starts the follower does. Every library caller
+ * D#2 RLR-5: a run is handed to the slice follower only when its caller says so, and only the worker's followed start and resume do (a library caller given no launch has no follower). Every library caller
  * below dispatches or resumes a run through the target; none of the runs it hands the target carries the opt-in, so with a reader configured they are all read in the
  * invocation that starts them, as before. (The fake target answers the way a runner target does, so each call ends in the caller's fail-closed path; what is checked
  * is the run the target was handed.)

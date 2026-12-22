@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { ExecutionModeChangedError, WorkItemHaltedError, EXECUTOR_ROLE, recordStage, type ExecutionTargetRegistry } from "@fx/runner";
 import { continueWorkItem, type ContinueAfterLimitResult } from "@fx/pipeline";
+import { createRunLaunch, type RunFollower } from "./starter.js";
 import type { AdvanceStartArgs } from "./advance.js";
 import { continuationStartInput, type ContinuationDeps } from "./continuation.js";
 import { RunActionInputError, guarded, type PerformResult } from "./runActions.js";
@@ -25,7 +26,7 @@ import { RunActionInputError, guarded, type PerformResult } from "./runActions.j
 
 /** Every code this performer can settle with (C88 section 3; API-6c maps each to a fixed code). A seat refusal and the library's own refusals keep their words. */
 export const CONTINUE_FIXED_CODES = [
-  "not_continuable", "work_item_closed", "work_item_ceiling", "spend", "monthly_budget_reached", "foreign_session", "no_spec_version", "work_item_halted",
+  "not_continuable", "work_item_closed", "work_item_ceiling", "spend", "monthly_budget_reached", "foreign_session", "no_saved_session", "no_spec_version", "work_item_halted",
   "principal_not_authorised", "kind_mismatch", "target_not_found", "prompt_not_retained", "spec_changed", "no_repo", "execution_mode_changed",
   // The build slot a Continue needs is not free: the card's three wait codes (nothing was started).
   "waiting_for_build_slot_repo", "waiting_for_build_slot_account",
@@ -42,6 +43,8 @@ export class ContinueBusyError extends Error {
 export interface ContinueModuleDeps extends Pick<ContinuationDeps, "resolveRunSeat"> {
   /** apps/web starts the advance workflow here. Absent, the run still starts and a person's "Check the build" follows it. */
   startAdvance: ((args: AdvanceStartArgs) => Promise<void>) | null;
+  /** Starts the follower of a continuation's run, whose log it then reads in slices. Absent (no follower wired): read by the continuing process. */
+  follow?: RunFollower | null;
   /**
    * The pipeline's `takeBuildSlot` (apps/web hands it in; this package cannot import @fx/pipeline). A Continue puts the item back In progress, which holds a build
    * slot, so it claims one the way a start does: the run start and the stage move happen inside the claim, or nothing starts and the request is refused with the
@@ -147,7 +150,7 @@ export function createContinueModule(runnerPool: Pool, registry: ExecutionTarget
     const input = await continuationStartInput({ pool: runnerPool, resolveRunSeat: deps.resolveRunSeat }, accountId, f.latest.id);
     if ("refused" in input) return refused(input.refused === "run_not_found" ? "target_not_found" : CODE_RE.test(input.refused) ? input.refused : "not_continuable");
 
-    const start = () => continueWorkItem({ pool: runnerPool, registry }, { accountId, workItemId: itemId, requestId: actionId, resumeInput: input });
+    const start = () => continueWorkItem({ pool: runnerPool, registry, ...(deps.follow ? { launch: createRunLaunch(deps.follow) } : {}) }, { accountId, workItemId: itemId, requestId: actionId, resumeInput: input });
     let result: ContinueAfterLimitResult;
     try {
       if (deps.takeBuildSlot) {
@@ -183,7 +186,7 @@ export function createContinueModule(runnerPool: Pool, registry: ExecutionTarget
         return refused(result.reason);
       case "parked":
         if (result.reason === "monthly_budget_reached") return refused("monthly_budget_reached");
-        return refused(result.refusedBy === "work_item_ceiling" || result.refusedBy === "spend" || result.refusedBy === "foreign_session" ? result.refusedBy : "not_continuable");
+        return refused(result.refusedBy === "work_item_ceiling" || result.refusedBy === "spend" || result.refusedBy === "foreign_session" || result.refusedBy === "no_saved_session" ? result.refusedBy : "not_continuable");
       default:
         return refused("not_continuable");
     }

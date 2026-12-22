@@ -39,6 +39,7 @@ export type {
   ContinuationFacts,
   ContinueAfterLimitResult,
   ContinueAfterLimitInput,
+  RunLaunch,
   ContinueWorkItemCtx,
   ContinueWorkItemInput,
 } from "./continuation.js";

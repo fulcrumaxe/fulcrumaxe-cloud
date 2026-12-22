@@ -19,7 +19,7 @@ import { getWorker } from "../lib/worker";
  *      read. A hook for another run is ignored. Slices of the sleep count against the watchdog; a hook does not;
  *   4. when the watchdog is used up on a run still `running`, time it out and stop its sandbox.
  *
- * A run whose log is read in slices (`args.slice` is set; the deployment turned on FX_READER_SLICE_MS) is read by this workflow, one slice per step: a slice reads the
+ * A run whose log is read in slices (`args.slice` is set: the default on a Vercel deployment) is read by this workflow, one slice per step: a slice reads the
  * run's record file for at most FX_READER_SLICE_MS and never past what is left of the step's own invocation (`getDeadline`), saves everything it did in one write and
  * lets go, so no invocation holds a reader past its slice. Time spent reading counts against the watchdog. A step that does not hold the lease (another invocation is
  * reading) or could not re-attach waits one poll slice, as an unsliced run does. After ATTACH_FAILURE_LIMIT failed re-attaches in a row the run is ended as failed and its

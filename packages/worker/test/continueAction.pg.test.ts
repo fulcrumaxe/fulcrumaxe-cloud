@@ -130,6 +130,16 @@ describe("continue_work_item performer [pg]", { timeout: 90_000 }, () => {
     expect(w.advances).toEqual([{ accountId: w.a.accountId, userId: w.a.userId, workItemId: w.a.workItemId, actionId: id, haltEpoch: 0, specVersion: null, resumeRunId: runId }]);
   });
 
+  it("with a follower wired, the continued run is read in slices and followed", async () => {
+    const w = await world();
+    await parked(w);
+    const follow = vi.fn(async () => undefined);
+    const module = createContinueModule(writerPool, w.registry, { resolveRunSeat: resolve, startAdvance: async () => undefined, takeBuildSlot: null, follow });
+    expect(await module.performContinueWorkItem(await request(w))).toMatchObject({ result: "done" });
+    expect(w.fake.calls.filter((c) => c.method === "resume")).toMatchObject([{ run: { slice: true } }]);
+    expect(follow).toHaveBeenCalledTimes(1);
+  });
+
   it("a double click or a replay never starts two runs: the same request answers with the first run, one resume, one stage move", async () => {
     const w = await world();
     await parked(w);
