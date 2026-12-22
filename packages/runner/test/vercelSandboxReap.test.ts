@@ -134,6 +134,12 @@ describe("through Node's real connection path: the real SDK against a local serv
       requests.push({ method: req.method ?? "", path: url.pathname, query: Object.fromEntries(url.searchParams), auth: readHeader(req, "authorization"), userAgent: readHeader(req, "user-agent") });
       res.setHeader("content-type", "application/json");
       if (req.method === "GET" && url.pathname === "/v2/sandboxes") {
+        // As the real service answers, on every page: a name prefix is refused unless the list is sorted by name.
+        if (url.searchParams.has("namePrefix") && url.searchParams.get("sortBy") !== "name") {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: { code: "bad_request", message: "`namePrefix` is only valid when `sortBy` is `name`" } }));
+          return;
+        }
         const cursor = url.searchParams.get("cursor");
         const body = cursor === null
           ? { sandboxes: [sandbox(EX(1)), sandbox(EX(2), "running")], pagination: { count: 2, next: "c2" } }
@@ -168,9 +174,9 @@ describe("through Node's real connection path: the real SDK against a local serv
     const all = await listAll(port(), "ex-");
     expect(all.map((s) => [s.name, s.status])).toEqual([[EX(1), "stopped"], [EX(2), "running"], [EX(3), "stopped"]]);
     expect(requests.map((r) => [r.method, r.path])).toEqual([["GET", "/v2/sandboxes"], ["GET", "/v2/sandboxes"]]);
-    expect(requests[0]!.query).toMatchObject({ teamId: "team_9", project: "prj_9", namePrefix: "ex-" });
+    expect(requests[0]!.query).toMatchObject({ teamId: "team_9", project: "prj_9", namePrefix: "ex-", sortBy: "name" });
     expect(requests[0]!.query.cursor).toBeUndefined();
-    expect(requests[1]!.query).toMatchObject({ project: "prj_9", namePrefix: "ex-", cursor: "c2" });
+    expect(requests[1]!.query).toMatchObject({ project: "prj_9", namePrefix: "ex-", sortBy: "name", cursor: "c2" });
     for (const r of requests) {
       expect(r.auth).toBe("Bearer secret-token");
       expect(r.userAgent).toMatch(/vercel\/sandbox/);
