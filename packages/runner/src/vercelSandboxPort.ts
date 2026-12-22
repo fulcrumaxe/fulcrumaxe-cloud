@@ -329,7 +329,7 @@ export interface VercelSandboxSdk {
   create(params: SdkCreateParams): Promise<SdkSandbox>;
   get(params: { name: string; resume?: boolean; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<SdkSandbox>;
   /** One page of the project's sandboxes (`Sandbox.list`); optional so a test double that never lists needs no body. `fetch` is the SDK's own option and lets a test reach a local server. */
-  list?(params: { namePrefix: string; cursor?: string; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<SdkSandboxListPage>;
+  list?(params: { namePrefix: string; sortBy?: "name"; cursor?: string; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<SdkSandboxListPage>;
 }
 
 const realSdk: VercelSandboxSdk = {
@@ -2518,7 +2518,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       if (sdk.list === undefined) throw new SandboxPortError("listSandboxes");
       const creds = await credentials();
       const list = sdk.list.bind(sdk);
-      const page = await guarded("listSandboxes", () => bounded("listSandboxes", list({ namePrefix: opts.prefix, ...(opts.cursor !== undefined && { cursor: opts.cursor }), signal: signal(), ...creds, ...fetchOption })));
+      const page = await guarded("listSandboxes", () => bounded("listSandboxes", list({ namePrefix: opts.prefix, sortBy: "name", ...(opts.cursor !== undefined && { cursor: opts.cursor }), signal: signal(), ...creds, ...fetchOption })));
       // The SDK filters by prefix on the server; a name that does not start with it is dropped rather than trusted.
       return {
         sandboxes: page.sandboxes.filter((s) => s.name.startsWith(opts.prefix)).map(({ name, persistent, status, createdAt, updatedAt }) => ({ name, persistent, status, createdAt, updatedAt })),

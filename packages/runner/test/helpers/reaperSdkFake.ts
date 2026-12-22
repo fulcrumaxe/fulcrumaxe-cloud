@@ -113,6 +113,8 @@ export function createReaperSdkFake(): ReaperSdkFake {
     async list(params) {
       calls.push(`list:${params.namePrefix}:${params.cursor ?? ""}`);
       maybeFail("list");
+      // The real service: "`namePrefix` is only valid when `sortBy` is `name`".
+      if ((params.sortBy as string | undefined) !== "name") throw httpError(400);
       const { teamId, projectId, token } = params;
       listQueries.push({ namePrefix: params.namePrefix, ...(params.cursor !== undefined && { cursor: params.cursor }), creds: { teamId, projectId, token } });
       const matching = [...estate.entries()].filter(([name]) => name.startsWith(params.namePrefix));
