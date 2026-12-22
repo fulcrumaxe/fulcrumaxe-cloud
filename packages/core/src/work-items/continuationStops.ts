@@ -18,6 +18,7 @@ export const RUN_LIMIT_PARK_SENTENCE: Readonly<Record<string, string>> = Object.
   work_item_ceiling: "The build stopped at a run limit and can't be continued: this work item has used all its continuations.",
   silence_twice: "The build went quiet twice and was stopped, so it wasn't continued automatically.",
   spend: "The build was stopped by a spending limit, so it wasn't continued automatically.",
+  no_saved_session: "The build stopped at a run limit and couldn't be continued, because no session was saved for it.",
   foreign_session: "The build stopped at a run limit and couldn't be continued, because its session belongs to a different run.",
 });
 export const MONTHLY_BUDGET_PARK_SENTENCE = "The build was stopped because this account reached its monthly budget, so it wasn't continued.";

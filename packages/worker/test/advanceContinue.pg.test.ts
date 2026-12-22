@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
@@ -105,6 +105,15 @@ describe("advanceContinue [pg]", () => {
   /** Runs of the item that the test made (the seed's own run is not counted). */
   const runsOf = async (f: Fx) => Number((await admin.query("SELECT count(*) AS n FROM agent_runs WHERE work_item_id = $1", [f.a.workItemId])).rows[0].n) - f.base;
   const stageOf = async (f: Fx) => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [f.a.workItemId])).rows[0].stage as string;
+
+  it("with a follower wired, an automatic continuation is read in slices and followed", async () => {
+    const f = await item();
+    const ended = await endedReal(f);
+    const follow = vi.fn(async () => undefined);
+    const out = await run(f, ended, { follow });
+    expect(out.code).toBe("continued");
+    expect(follow).toHaveBeenCalledTimes(1);
+  });
 
   it("the loop ceiling the workflow repeats is the shared constant, and the codes are the fixed list", () => {
     expect(CONTINUE_LOOP_CEILING).toBe(MAX_CONTINUATIONS_PER_WORK_ITEM);
@@ -425,7 +434,7 @@ describe("advanceContinue [pg]", () => {
     });
 
     it("every park the library can name maps to a fixed word that is not a platform-budget code", () => {
-      expect([...REFUSED_BY_CODES].sort()).toEqual(["auto_resume_off", "foreign_session", "max_resumes", "silence_twice", "spend", "work_item_ceiling"]);
+      expect([...REFUSED_BY_CODES].sort()).toEqual(["auto_resume_off", "foreign_session", "max_resumes", "no_saved_session", "silence_twice", "spend", "work_item_ceiling"]);
       for (const code of [...REFUSED_BY_CODES, "monthly_budget_reached"]) expect(code).not.toMatch(/platform|hosting/);
     });
   });

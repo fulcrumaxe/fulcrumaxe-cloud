@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CLAUDE_CLI_VERSION, QueuedRunNotSupportedError, insertAgentRun, writeRunStatus, type ExecutionRun, type ExecutionTarget, type ExecutionTargetRegistry, type SdkCreateParams, type SdkSandbox } from "@fx/runner";
 import { createFakeModelConnectionPort } from "../../runner/test/helpers/sandboxTargetFakes.js";
 import { sdkSessionStubs } from "../../runner/test/helpers/sdkSession.js";
@@ -122,6 +122,17 @@ describe("retry_run performer [pg]", { timeout: 60_000 }, () => {
     expect(t.admitted[0]).toMatchObject({ id: runId, role: "executor", workItemId: w.id, parentRunId: failed, prompt: expect.stringMatching(/^fix the flaky test in widgets(\n\nDECISIONS YOU MAY MEET IN THIS WORK.*)?$/s), model: "sonnet-5" });
     expect((await admin.query("SELECT parent_run_id, status FROM agent_runs WHERE id = $1", [runId])).rows[0]).toEqual({ parent_run_id: failed, status: "running" });
     expect(await keyRows(a, id)).toBe(1);
+  });
+
+  it("with a follower wired, a retried run is read in slices and followed", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const w = await item(a);
+    const id = await action(a, await run(a, w.id, "failed"));
+    const t = stubTarget();
+    const follow = vi.fn(async () => undefined);
+    const out = await createRetryModule(writerPool, t.registry, { seats: fakeSeats().seats, authorCheck: noCheck, follow }).performRetryRun(id);
+    expect(t.admitted).toMatchObject([{ slice: true }]);
+    expect(follow.mock.calls).toMatchObject([[{ runId: runIdOf(out), accountId: a.accountId, hookToken: "t" }]]);
   });
 
   it("DP-C6 criterion 2: a retry of a run on a halted item is refused item_halted: no run, no claim, no sandbox call; the person resumes with Approve or Build again", async () => {

@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { hasBlockingRetryChild } from "@fx/core/src/runActions/retryChild.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { IdempotencyKeyTakenError, NoSpecVersionError, WorkItemHaltedError, cancelRun, acceptQueuedRunnerRun, checkRetryAuthor, EXECUTOR_ROLE, startAgentRun, type AuthorCheckProvider, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { createRunLaunch, type RunFollower } from "./starter.js";
 // A relative import: @fx/model-router is not a dependency of this package and this change may not touch the lockfile.
 import { escalate, type PreviousRun } from "../../model-router/src/escalate.js";
 import { reportError } from "@fx/telemetry";
@@ -44,6 +45,8 @@ export interface RetryModuleDeps {
   authorCheck: AuthorCheckProvider;
   /** D#483 S5-k3b-h: the capacity queue the advance module's gate asks (the same port). With none, a retry starts as it did before the gate. */
   capacity?: CapacityPort | null;
+  /** Starts the follower of a retried run, whose log it then reads in slices (the retrying request ends long before the run). Absent (no follower wired): read by the retrying process. */
+  follow?: RunFollower | null;
 }
 
 export interface RetryFacade {
@@ -106,7 +109,8 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
   const key = (actionId: string): string => `run-action:${actionId}`;
   // A person's Retry meets the same capacity gate as every other start: with every hosted slot in use the item waits in the queue instead of starting.
   const gate = deps.capacity ? createCapacityGate(runnerPool, deps.capacity) : null;
-  const begin = (input: StartAgentRunInput) => (gate ? gate.run(input, (i) => startAgentRun(runnerPool, registry, i)) : startAgentRun(runnerPool, registry, input));
+  const startRun = deps.follow ? createRunLaunch(deps.follow).start : startAgentRun;
+  const begin = (input: StartAgentRunInput) => (gate ? gate.run(input, (i) => startRun(runnerPool, registry, i)) : startRun(runnerPool, registry, input));
 
   const startedBy = async (accountId: string, userId: string, actionId: string): Promise<{ id: string; status: string } | undefined> =>
     withTenant(runnerPool, accountId, userId, async (client) => {

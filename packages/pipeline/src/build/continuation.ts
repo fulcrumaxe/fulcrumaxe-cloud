@@ -6,7 +6,7 @@ import { resolveRunLimits } from "@fx/core/src/run-limits/resolve.js";
 import { MAX_CONTINUATIONS_PER_WORK_ITEM } from "@fx/core/src/run-limits/limits.js";
 import { assemblePrompt, type AssembledPrompt, type NoteItem } from "../prompt/assemblePrompt.js";
 import {
-  DuplicateExecutorRunError, EXECUTOR_ROLE, IdempotencyKeyTakenError, NoSpecVersionError, QUEUE_TTL_MS, failClosedOnQueued, sanitizeCheckpointSummary, startAgentRun,
+  DuplicateExecutorRunError, EXECUTOR_ROLE, IdempotencyKeyTakenError, NoSpecVersionError, QUEUE_TTL_MS, failClosedOnQueued, sanitizeCheckpointSummary, startAgentRun, type StartAgentRunResult,
   type ExecutionTargetRegistry, type StartAgentRunInput,
 } from "@fx/runner";
 import { SAME_SIDE_NOTES_SENTENCE, SAME_SIDE_NO_NOTES_SENTENCE } from "../review/reviewPrompts.js";
@@ -40,10 +40,10 @@ const LOCK_STATEMENT_TIMEOUT_MS = 5_000;
  */
 const LOCK_IDLE_TIMEOUT_MS = QUEUE_TTL_MS + 60_000;
 
-export type RefusedBy = "auto_resume_off" | "max_resumes" | "work_item_ceiling" | "spend" | "silence_twice" | "foreign_session";
+export type RefusedBy = "auto_resume_off" | "max_resumes" | "work_item_ceiling" | "spend" | "silence_twice" | "foreign_session" | "no_saved_session";
 
 /** C88 section 3 / R6: every `refused_by` a run-limit park can carry. Fixed text, none of it a platform-budget code (we never stop a customer over our own hosting spend). */
-export const REFUSED_BY_CODES: readonly RefusedBy[] = ["auto_resume_off", "max_resumes", "work_item_ceiling", "silence_twice", "spend", "foreign_session"];
+export const REFUSED_BY_CODES: readonly RefusedBy[] = ["auto_resume_off", "max_resumes", "work_item_ceiling", "silence_twice", "spend", "foreign_session", "no_saved_session"];
 /** The `reason` of every park `continueAfterLimit` and `continueWorkItem` can write. */
 export const PARK_REASONS = ["run_limit_reached", "monthly_budget_reached"] as const;
 
@@ -114,7 +114,17 @@ export type ContinueAfterLimitResult =
   | { outcome: "refused"; reason: "work_item_closed" | "no_spec_version" }
   | { outcome: "continued"; resume: Exclude<ResumeAgentRunResult, { status: "refused_spend" }> };
 
+/**
+ * How a continuation starts or resumes its run. A caller whose process ends before the run does passes the worker's launch, which reads the run in slices and
+ * starts its follower; the default is the library's own start and resume, read by the calling process.
+ */
+export interface RunLaunch {
+  start: (pool: Pool, registry: ExecutionTargetRegistry, input: StartAgentRunInput) => Promise<StartAgentRunResult>;
+  resume: (pool: Pool, registry: ExecutionTargetRegistry, input: StartAgentRunInput) => Promise<ResumeAgentRunResult>;
+}
+
 export interface ContinueAfterLimitInput {
+  launch?: RunLaunch;
   accountId: string;
   /** The ended run. */
   runId: string;
@@ -345,16 +355,16 @@ async function relaunch(
       pool,
       input.accountId,
       ended.role === EXECUTOR_ROLE
-        ? await resumeAgentRun(pool, registry, start)
-        : await startAgentRun(pool, registry, { ...start, prompt: seatPrompt(start.prompt, ended.checkpoint?.summary) }),
+        ? await (input.launch?.resume ?? resumeAgentRun)(pool, registry, start)
+        : await (input.launch?.start ?? startAgentRun)(pool, registry, { ...start, prompt: seatPrompt(start.prompt, ended.checkpoint?.summary) }),
     );
   } catch (err) {
     // Taken key: this run was continued already. Live executor: the continuation is still running.
     if (err instanceof IdempotencyKeyTakenError || err instanceof DuplicateExecutorRunError || isLiveContinuationConflict(err)) return { outcome: "duplicate" };
     // D#6 R4d-5c (C36): the run being continued has no Spec version to inherit (built before the pin). No run row and no job exist.
     if (err instanceof NoSpecVersionError) return { outcome: "refused", reason: "no_spec_version" };
-    // C88 CARRY-24: the session does not belong to this work item's executor. Nothing started (resumeOwnership throws before any row or reservation).
-    if (err instanceof ForeignSessionError) return parkRefused(pool, input.accountId, ended, input.runId, input.at, "foreign_session");
+    // C88 CARRY-24: no executor run of this work item has a saved session, so there is none it may resume. Nothing started (resumeOwnership throws before any row or reservation).
+    if (err instanceof ForeignSessionError) return parkRefused(pool, input.accountId, ended, input.runId, input.at, "no_saved_session");
     throw err;
   }
   if (resume.status === "refused_spend") return parkRefused(pool, input.accountId, ended, input.runId, input.at, "spend");
@@ -546,6 +556,7 @@ export async function continueAfterLimitLocked(
 export interface ContinueWorkItemCtx {
   pool: Pool;
   registry: ExecutionTargetRegistry;
+  launch?: RunLaunch;
 }
 
 export interface ContinueWorkItemInput {
@@ -603,7 +614,7 @@ export async function continueWorkItemLocked(ctx: ContinueWorkItemCtx, input: Co
 
   const decision = decideContinuation({ ...ended.facts, limitKind: ended.checkpoint?.kind ?? "none", manual: true });
   if (!decision.continue) return parkRefused(ctx.pool, accountId, ended, found.runId, at, decision.refusedBy);
-  return relaunch(ctx.pool, ctx.registry, ended, { accountId, runId: found.runId, resumeInput: input.resumeInput, at }, {
+  return relaunch(ctx.pool, ctx.registry, ended, { accountId, runId: found.runId, resumeInput: input.resumeInput, at, ...(ctx.launch ? { launch: ctx.launch } : {}) }, {
     key: manualContinuationKey(found.runId, input.requestId),
     requestHash: MANUAL_CONTINUE_HASH,
   });

@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { WorkItemHaltedError, type ExecutionTargetRegistry } from "@fx/runner";
 import { REFUSED_BY_CODES, continueAfterLimit, type ContinueAfterLimitResult } from "@fx/pipeline";
+import { createRunLaunch, type RunFollower } from "./starter.js";
 import { decisionStartFor } from "./decisionStart.js";
 import { SITE_RULES, continuationStartInput, type ContinuationDeps, type ContinuationSite } from "./continuation.js";
 
@@ -41,6 +42,8 @@ const PARK_AS: ReadonlySet<string> = new Set([...REFUSED_BY_CODES, "monthly_budg
 
 export interface AdvanceContinueDeps extends ContinuationDeps {
   registry: ExecutionTargetRegistry | null | undefined;
+  /** Starts the follower of the continuation's run, whose log it then reads in slices. Absent (no follower wired): read by the continuing process. */
+  follow?: RunFollower | null;
   /** The run-extension dial's seat (H14c-5c-3); absent in this part. Called after the open-ask check and before anything is read for a start. */
   gate?: (accountId: string, workItemId: string, endedRunId: string) => Promise<"allow" | "defer">;
   /** Test seam: the library call. */
@@ -181,7 +184,7 @@ async function decide(deps: AdvanceContinueDeps, accountId: string, workItemId: 
     resumeInput = { ...input, prompt: dec.prompt(input.prompt), inCreateTransaction: dec.inCreateTransaction(input.inCreateTransaction) };
   }
   // 5. The library: the decision, the lock, the keyed start.
-  const result = mapResult(await (deps.continueAfter ?? continueAfterLimit)(deps.pool, deps.registry!, { accountId, runId: endedRunId, resumeInput, ...(at ? { at } : {}) }));
+  const result = mapResult(await (deps.continueAfter ?? continueAfterLimit)(deps.pool, deps.registry!, { accountId, runId: endedRunId, resumeInput, ...(at ? { at } : {}), ...(deps.follow ? { launch: createRunLaunch(deps.follow) } : {}) }));
   if (result !== "duplicate") return result;
   // 6. R7: the library says this run was continued already. Its child is the answer; with none (the attempt was refused for spend) and the item parked, the recorded park.
   const child = await childOf(deps.pool, accountId, endedRunId);

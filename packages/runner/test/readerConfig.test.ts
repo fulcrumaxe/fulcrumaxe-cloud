@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { READER_SLICE_MAX_MS, READER_SLICE_MIN_MS, SLICE_EXIT_RESERVE_MS, ReaderFaultRefusedError, readerConfigFromEnv, sliceEndMs } from "../src/readerConfig.js";
+import { READER_SLICE_DEFAULT_MS, READER_SLICE_MAX_MS, READER_SLICE_MIN_MS, SLICE_EXIT_RESERVE_MS, ReaderFaultRefusedError, readerConfigFromEnv, sliceEndMs } from "../src/readerConfig.js";
 
 describe("the reader settings", () => {
-  it("is off without FX_READER_SLICE_MS, and a bad value is off too", () => {
+  it("off a deployment, is off without FX_READER_SLICE_MS, and a bad value is off too", () => {
     for (const v of [undefined, "", "abc", "0", "-5", "1.5"]) expect(readerConfigFromEnv({ FX_READER_SLICE_MS: v })).toBeUndefined();
   });
 
@@ -47,5 +47,20 @@ describe("the reader settings", () => {
     expect(sliceEndMs(cfg, 1000, 1000 + 10_000_000)).toBe(301_000);
     expect(sliceEndMs(cfg, 1000, 1000 + 200_000)).toBe(1000 + 200_000 - SLICE_EXIT_RESERVE_MS);
     expect(sliceEndMs(cfg, 1000, 1001)).toBe(1000 + READER_SLICE_MIN_MS / 2);
+  });
+});
+
+describe("the slice reader on a deployment with no setting", () => {
+  it("is on at the default length on Vercel, and off anywhere else", () => {
+    for (const env of [{ VERCEL: "1" }, { VERCEL_ENV: "production" }, { VERCEL_ENV: "preview" }]) expect(readerConfigFromEnv(env)).toEqual({ sliceMs: READER_SLICE_DEFAULT_MS, faults: {} });
+    expect(readerConfigFromEnv({ VERCEL: "1", FX_READER_SLICE_MS: "nonsense" })?.sliceMs).toBe(READER_SLICE_DEFAULT_MS);
+    expect(readerConfigFromEnv({ VERCEL: "1", FX_READER_SLICE_MS: "45000" })?.sliceMs).toBe(45_000);
+    expect(readerConfigFromEnv({})).toBeUndefined();
+    expect(readerConfigFromEnv({ VERCEL: "" })).toBeUndefined();
+  });
+
+  it("is turned off by an explicit 0, on a deployment too; unset still means the default", () => {
+    for (const env of [{ VERCEL: "1" }, { VERCEL_ENV: "production" }, { VERCEL_ENV: "preview" }, {}]) expect(readerConfigFromEnv({ ...env, FX_READER_SLICE_MS: " 0 " })).toBeUndefined();
+    expect(readerConfigFromEnv({ VERCEL: "1", FX_READER_SLICE_MS: "" })?.sliceMs).toBe(300_000);
   });
 });

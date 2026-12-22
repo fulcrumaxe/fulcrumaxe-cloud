@@ -35,6 +35,7 @@ import type { StartGatePort, StartGateStepInput, StartGateStepOut } from "./star
 import type { FixGatePort, FixGateStepInput, FixGateStepOut } from "./fixGateStep.js";
 import { isContextSpill, type ContextAssembly, type ContextSection, type ContextSpill } from "@fx/runner";
 import type { RunStarter } from "./preview.js";
+import { followedResume, type RunFollower } from "./starter.js";
 import { advanceContinue as advanceContinueCore, type AdvanceContinueOut } from "./advanceContinue.js";
 import type { ContinuationSite } from "./continuation.js";
 import { readVerifiedReviewGate, type VerifiedReviewGate } from "./verifiedReviewGate.js";
@@ -251,6 +252,8 @@ export interface AmendSpecItem {
 
 export interface AdvanceModuleDeps {
   starter: RunStarter | null;
+  /** The starter's follower, for the runs this module starts or resumes without the starter (a continuation, a check fix that resumes): read in slices and followed. */
+  follow?: RunFollower | null;
   resolveRunSeat: (request: SeatRequest) => Promise<SeatResult>;
   /** apps/web starts the workflow here. Absent, `advance_work_item` is refused `advance_unavailable`. */
   startAdvance: ((args: AdvanceStartArgs) => Promise<void>) | null;
@@ -1818,7 +1821,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (bad) return { ok: false, reason: bad.reason ?? "refused" };
     // FIXROUND-REFRESH-HEAD: a check fix round opens no pull request of its own, but on a paired item that already pushed it is held to the public branch too.
     const beforeStart = checkFixBeforeStart(runnerPool, deps.fixHeads, who);
-    const out = await startCheckFixRound({ pool: runnerPool, registry: deps.registry, resume: gatedResume(review.resume), resolveRunSeat: deps.resolveRunSeat, ...(starter ? { starter } : {}), beforeStart, baseSync: () => beforeStart.state }, who, failedRunId);
+    const out = await startCheckFixRound({ pool: runnerPool, registry: deps.registry, resume: gatedResume(deps.follow ? followedResume(deps.follow, review.resume) : review.resume), resolveRunSeat: deps.resolveRunSeat, ...(starter ? { starter } : {}), beforeStart, baseSync: () => beforeStart.state }, who, failedRunId);
     // FIXROUND-BASE-SYNC: the run a sync led to says so (a replay finds its run and merged nothing, so it adds no second line).
     if (out.ok && beforeStart.state.synced) await recordRunStage(runnerPool, { accountId: who.accountId, runId: out.runId, stage: BASE_SYNCED_STAGE });
     console.info(JSON.stringify({ event: "advance.check_fix", work_item_id: who.workItemId, failed_run_id: failedRunId, started: out.ok, reason: out.ok ? null : out.reason }));
@@ -1829,7 +1832,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const bad = await guardStep(who);
     if (bad) return { code: bad.reason === "item_halted" || bad.reason === "halted_since_approval" ? "halted" : "today", runId: null, parkedAs: null };
     const out = await advanceContinueCore(
-      { pool: runnerPool, registry: deps.registry, resolveRunSeat: deps.resolveRunSeat, logError: (name) => console.warn(JSON.stringify({ event: "advance.continue_error", work_item_id: who.workItemId, run_id: endedRunId, error: name })) },
+      { pool: runnerPool, registry: deps.registry, resolveRunSeat: deps.resolveRunSeat, ...(deps.follow ? { follow: deps.follow } : {}), logError: (name) => console.warn(JSON.stringify({ event: "advance.continue_error", work_item_id: who.workItemId, run_id: endedRunId, error: name })) },
       who.accountId, who.workItemId, endedRunId, undefined, site,
     );
     console.info(JSON.stringify({ event: "advance.continue", work_item_id: who.workItemId, ended_run_id: endedRunId, site: site ?? "executor", code: out.code, run_id: out.runId, parked_as: out.parkedAs }));
