@@ -19,7 +19,9 @@ import { buildWorker } from "../src/compositionRoot.js";
 import { PUBLIC_UNAVAILABLE_NOTE, createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
 import { upToDateHeads } from "./withIssuePr.js";
 import { hasPlanScan, planScanStatus } from "./planScan.js";
-import { buildFixPrompt } from "@fx/pipeline";
+import { buildFixPrompt, createStackBasePort, type AdvanceRunPorts, type AdvanceRunRequest } from "@fx/pipeline";
+import { startBuildForItem } from "@fx/pipeline/testing/build";
+import { readStackParentPull } from "@fx/core/src/work-items/stackParentPull.js";
 
 /**
  * [pg] D#598 P1f-5c: the platform's own steps after a paired sandbox build (open the private pull request, publish the public change) and the hosted
@@ -997,6 +999,108 @@ describe("settling a paired sandbox build, and opening the public pull request a
       const other = await seedAccount(admin, randomUUID());
       expect(await worker().openPublicPullRequest({ accountId: other.accountId, workItemId: other.workItemId })).toEqual({ kind: "skipped", why: "not_retryable" });
       expect(await createPlanePublish(null).openPublicPullRequest({ accountId: A.accountId, workItemId: A.workItemId })).toEqual({ kind: "not_configured" });
+    });
+  });
+
+  describe("a child stacked on a paired sandbox build whose two pull requests are open", () => {
+    /** What the real parent looks like after its build: private pull request 7 (opened by the platform, the agent reported no number), public one 9. */
+    async function settledParent(): Promise<void> {
+      await admin.query(`UPDATE agent_runs SET envelope = '{"verdict":"done","branch":"fx/issue-42","tests":"passed"}'::jsonb WHERE id = $1`, [executorRunId]);
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId });
+      await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [A.workItemId]);
+    }
+
+    async function childOf(parentId: string): Promise<string> {
+      const id = randomUUID();
+      await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, gh_number) VALUES ($1, $2, $3, 'bug', 'internal', 43)", [id, A.accountId, A.repoId]);
+      await admin.query(
+        "INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, 'Do the next thing.', encode(sha256(convert_to('Do the next thing.', 'UTF8')), 'hex'), 'system', '{}'::jsonb)",
+        [A.accountId, id],
+      );
+      await admin.query("UPDATE work_items SET stage = 'spec_ready', stack_parent_id = $2 WHERE id = $1", [id, parentId]);
+      return id;
+    }
+
+    /** The real stack port over the two reads it makes, answering as GitHub does for private pull request 7 and its branch. */
+    function github(o: { tip?: string; status?: number } = {}) {
+      const paths: string[] = [];
+      const repo = { full_name: "acme/widgets", default_branch: "main" };
+      const port = createStackBasePort({
+        publicPull: async () => ({ state: "open", merged: false, baseRef: "main", defaultBranch: "main" }),
+        open: async () => ({
+          request: async ({ path }) => {
+            paths.push(path);
+            if (o.status !== undefined) return { status: o.status, body: {} };
+            if (path === "/repos/acme/widgets/pulls/7") return { status: 200, body: { state: "open", merged: false, head: { sha: PRIVATE_HEAD, ref: "fx/issue-42", repo }, base: { ref: "main", repo } } };
+            if (path === "/repos/acme/widgets/git/ref/heads/fx/issue-42") return { status: 200, body: { object: { sha: o.tip ?? PRIVATE_HEAD } } };
+            return { status: 404, body: {} };
+          },
+        }),
+      });
+      return { port, paths };
+    }
+
+    async function startChild(childId: string, port: StackBasePort) {
+      const requests: AdvanceRunRequest[] = [];
+      const ports: AdvanceRunPorts = {
+        startRun: async (req) => {
+          requests.push(req);
+          const id = randomUUID();
+          await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, $4, 'production', 'running')", [id, A.accountId, childId, req.role]);
+          return { ok: true, runId: id };
+        },
+        findStep: async () => null,
+        outcome: async () => ({ status: "running", done: false, envelope: null }),
+        cancel: async () => undefined,
+      };
+      const result = await startBuildForItem(writerPool, A.accountId, childId, randomUUID(), ports, { stackBase: port });
+      return { result, requests };
+    }
+
+    it("starts on the parent's private branch at the verified commit, from the rows the publish step really writes", async () => {
+      await settledParent();
+      const childId = await childOf(A.workItemId);
+      const gh = github();
+      const { result, requests } = await startChild(childId, gh.port);
+      expect(result).toMatchObject({ status: "started" });
+      expect(gh.paths).toEqual(["/repos/acme/widgets/pulls/7", "/repos/acme/widgets/git/ref/heads/fx/issue-42"]);
+      expect(requests[0]!.headSha).toBe(PRIVATE_HEAD);
+      expect(requests[0]!.prompt).toContain(`Its branch is fx/issue-42 and its head must be ${PRIVATE_HEAD}`);
+    });
+
+    it("the number the platform recorded wins over one the parent's agent reported", async () => {
+      await settledParent();
+      await admin.query(`UPDATE agent_runs SET envelope = '{"pr_number":3}'::jsonb WHERE id = $1`, [executorRunId]);
+      const childId = await childOf(A.workItemId);
+      expect(await withTenant(appPool, A.accountId, (c) => readStackParentPull(c, childId))).toMatchObject({ prNumber: 7 });
+    });
+
+    it.each([
+      ["the parent's branch moved", { tip: "f".repeat(40) }, "stack_parent_head_moved"],
+      ["the parent cannot be read", { status: 502 }, "stack_parent_unreadable"],
+    ])("still refused when %s", async (_l, answer, reason) => {
+      await settledParent();
+      const { result, requests } = await startChild(await childOf(A.workItemId), github(answer).port);
+      expect(result).toEqual({ status: "refused", reason });
+      expect(requests).toEqual([]);
+    });
+
+    it("still refused when the parent's public change was refused", async () => {
+      output = () => say({ phase: "refused", code: "scan_refused", refusals: [{ kind: "path", place: "docs/ops/a.md", rule_key: "overlay" }] });
+      await settledParent();
+      const { result, requests } = await startChild(await childOf(A.workItemId), github().port);
+      expect(result).toEqual({ status: "refused", reason: "stack_parent_publish_refused" });
+      expect(requests).toEqual([]);
+    });
+
+    it("still refused when the parent's private pull request never opened", async () => {
+      priv.openError = true;
+      await settledParent();
+      const gh = github();
+      const { result, requests } = await startChild(await childOf(A.workItemId), gh.port);
+      expect(result).toEqual({ status: "refused", reason: "stack_parent_no_pull_request" });
+      expect(requests).toEqual([]);
+      expect(gh.paths).toEqual([]);
     });
   });
 });

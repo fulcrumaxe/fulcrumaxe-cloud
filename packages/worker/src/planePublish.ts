@@ -21,6 +21,7 @@ import { PLANE_PUBLISH_ROLE, PLANE_PUBLISH_VCPUS, recordChildCodePullRequest, in
 import { sandboxRunCost } from "@fx/spend";
 import { retryTransientRead } from "@fx/core/src/github/transientRead.js";
 import { readStackParentForRead } from "@fx/core/src/work-items/stackParentPublish.js";
+import { PRIVATE_PR_MARKER } from "@fx/core/src/work-items/stackParentPull.js";
 import { decideStackStart, markBuildNeedsHuman, parentReadInput, type StackBasePort } from "@fx/pipeline";
 import { loadRunPullRequestText, type RunPullRequestPort } from "@fx/runner-cloud";
 
@@ -42,8 +43,8 @@ import { loadRunPullRequestText, type RunPullRequestPort } from "@fx/runner-clou
  */
 export const PUBLIC_UNAVAILABLE_NOTE = "The public repository could not be reached: the GitHub App may not be installed there, a token could not be made, or GitHub did not answer. The platform cannot tell these apart.";
 
-/** The `run_events` kind the executor run carries once its private pull request is open: the per-run marker, so a replay opens nothing. */
-export const PRIVATE_PR_MARKER = "plane.private_pr";
+/** The `run_events` kind the executor run carries once its private pull request is open: the per-run marker, so a replay opens nothing, and the record the item's pull request number is read from. */
+export { PRIVATE_PR_MARKER };
 /** The notice an executor run carries when the pairing's PR footer was left off: the item has no issue number (`no_issue_number`), or it is a planned PR child and the footer would close its parent's issue (`child_closing_keyword`). */
 export const PR_FOOTER_SKIPPED = "plane.pr_footer_skipped";
 
