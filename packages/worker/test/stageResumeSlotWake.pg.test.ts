@@ -324,6 +324,7 @@ describe("the slot wake [pg]", { timeout: 60_000 }, () => {
     it("approved: it starts by itself, and the sweep starts it exactly once", async () => {
       const r = await run(async () => undefined);
       expect(r.sentence).toContain("starts by itself");
+      expect(r.sentence).not.toContain("a person has to press");
       expect(r.starts).toBe(1);
     });
 
@@ -353,9 +354,9 @@ describe("the slot wake [pg]", { timeout: 60_000 }, () => {
       ],
     ];
     for (const [name, mutate] of skips) {
-      it(`${name}: it does not start by itself, and the sweep does not start it`, async () => {
+      it(`${name}: the card says a person has to start it after four hours, and the sweep does not start it`, async () => {
         const r = await run(mutate);
-        expect(r.sentence).toContain("does not start by itself");
+        expect(r.sentence).toContain("After that the cloud stops asking, and a person has to press");
         expect(r.starts).toBe(0);
       });
     }

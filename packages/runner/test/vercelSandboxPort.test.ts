@@ -16,7 +16,7 @@ import {
   type VercelCredentials,
   type VercelSandboxSdk,
 } from "../src/vercelSandboxPort.js";
-import { SandboxBusyError, SandboxNotFoundError, type SandboxPort, type StartDetachedOptions } from "../src/sandboxPort.js";
+import { nothingWasCreated, SandboxBusyError, SandboxNotFoundError, type SandboxPort, type StartDetachedOptions } from "../src/sandboxPort.js";
 import { buildSandboxEnv } from "../src/sandboxEnv.js";
 import { githubProxyForwardUrl, loadGithubForwardConfig } from "../src/githubForwardConfig.js";
 import { networkPolicy, type NetworkPolicyRule } from "../src/networkPolicy.js";
@@ -55,7 +55,7 @@ interface Recorded {
  * team/project/name, so a port with other credentials cannot see them. */
 function createSdkFake() {
   const calls: Recorded[] = [];
-  type StoreEntry = { name: string; stopped: boolean; deleted: boolean; status?: string; sessionId?: string; persistent?: boolean; image?: string; vcpus?: number; timeout?: number; keepLast?: number };
+  type StoreEntry = { name: string; stopped: boolean; deleted: boolean; status?: string; sessionId?: string; persistent?: boolean; image?: string; vcpus?: number; timeout?: number; keepLast?: number; createdAt?: Date };
   const store = new Map<string, StoreEntry>();
   const commandsStarted: SdkCommand[] = [];
   const cloneCommands: Array<Record<string, unknown>> = [];
@@ -70,6 +70,8 @@ function createSdkFake() {
     /** What a create of a free name throws (default: nothing). */
     createError: undefined as Error | undefined,
     statusAfterResumeError: undefined as string | undefined,
+    /** The status a resume that answers leaves the sandbox in; absent: running with a new session. */
+    statusAfterResume: undefined as string | undefined,
     commandGate: undefined as Promise<void> | undefined,
     onKill: vi.fn(),
     killMode: "ok" as "ok" | "reject" | "hang",
@@ -167,6 +169,9 @@ function createSdkFake() {
       get status() {
         return store.get(key(creds, name))?.status ?? "running";
       },
+      get createdAt() {
+        return store.get(key(creds, name))?.createdAt;
+      },
       get persistent() {
         return store.get(key(creds, name))?.persistent;
       },
@@ -226,7 +231,7 @@ function createSdkFake() {
           if (knobs.statusAfterResumeError !== undefined) entry.status = knobs.statusAfterResumeError;
           throw knobs.resumeError;
         }
-        entry.status = undefined; // resumed: a new session
+        entry.status = knobs.statusAfterResume; // resumed: a new session
         entry.sessionId = "sess-resumed";
       }
       return sandboxFor(creds, params.name);
@@ -397,6 +402,39 @@ describe("name conflicts (C15-4)", () => {
     expect(logged).toEqual([JSON.stringify({ event: "sandbox.create_failed", status: 400, code: "bad_request", persistent: true })]);
   });
 
+  it.each([
+    [400, true], [401, true], [402, true], [403, true], [422, true], [429, true],
+    [408, false], [500, false], [503, false], [undefined, false],
+  ])("a create of a free name answered %s: nothing made = %s", async (status, none) => {
+    const fake = createSdkFake();
+    fake.knobs.createError = status === undefined ? new Error("socket hang up") : httpError(status, "refused");
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: fake.sdk });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const err = await port.createSandbox(createOpts).catch((e: unknown) => e);
+    warn.mockRestore();
+    expect(nothingWasCreated(err)).toBe(none);
+  });
+
+  it("a 400 whose look for the name fails is not known to have made nothing", async () => {
+    const fake = createSdkFake();
+    fake.knobs.createError = httpError(400, "bad");
+    const sdk: VercelSandboxSdk = { ...fake.sdk, get: async () => Promise.reject(httpError(500)) };
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const err = await port.createSandbox(createOpts).catch((e: unknown) => e);
+    warn.mockRestore();
+    expect(err).toBeInstanceOf(SandboxPortError);
+    expect(nothingWasCreated(err)).toBe(false);
+  });
+
+  it("a failure before the create is sent made nothing", async () => {
+    const fake = createSdkFake();
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => Promise.reject(new Error("no token")), sdk: fake.sdk });
+    const err = await port.createSandbox(createOpts).catch((e: unknown) => e);
+    expect(nothingWasCreated(err)).toBe(true);
+    expect(fake.calls).toEqual([]);
+  });
+
   describe("a fresh executor build whose persistent sandbox name already exists", () => {
     const EX_NAME = "ex-11111111-1111-4111-8111-111111111111-22222222-2222-4222-8222-222222222222-64";
     const exOpts = { sandboxName: EX_NAME, retention: retentionPolicyFor("executor"), timeoutMs: 7_200_000, networkPolicy: createOpts.networkPolicy };
@@ -427,6 +465,55 @@ describe("name conflicts (C15-4)", () => {
       expect((err as SandboxBusyError).sandboxName).toBe(EX_NAME);
       expect(fake.calls.map((c) => c.op)).toEqual(["create", "get", "get"]); // looked, never resumed, stopped or deleted
       expect(fake.calls.filter((c) => c.op === "get").every((c) => c.params.resume === false)).toBe(true);
+    });
+
+    it.each([
+      ["kept from an earlier build", -10 * 60_000, true],
+      ["made as this create was sent (a retried create's own first attempt)", 1_000, false],
+      ["whose age the provider did not say", undefined, false],
+    ])("a busy sandbox %s: known not to be ours = %s", async (_label, ageMs, notOurs) => {
+      const fake = createSdkFake();
+      const port = newPort(fake);
+      await port.createSandbox(exOpts);
+      entryOf(fake).createdAt = ageMs === undefined ? undefined : new Date(Date.now() + ageMs);
+      const err = await port.createSandbox(exOpts).catch((e: unknown) => e);
+      expect(nothingWasCreated(err)).toBe(notOurs);
+    });
+
+    it.each([
+      ["the wake started the session and then timed out", { resumeError: new Error("timed out"), statusAfterResumeError: "running" }],
+      ["the wake answered not yet running", { statusAfterResume: "pending" }],
+    ])("a kept sandbox refused as busy after %s is not known to be free of this start's session", async (_label, knobs) => {
+      const fake = createSdkFake();
+      const port = newPort(fake);
+      await port.createSandbox(exOpts);
+      Object.assign(entryOf(fake), { status: "stopped", createdAt: new Date(Date.now() - 10 * 60_000) });
+      Object.assign(fake.knobs, knobs);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const err = await port.createSandbox(exOpts).catch((e: unknown) => e);
+      warn.mockRestore();
+      expect(err).toBeInstanceOf(SandboxBusyError);
+      expect(nothingWasCreated(err)).toBe(false);
+    });
+
+    it("a refused re-create after a wake was sent is not known to have made nothing", async () => {
+      const fake = createSdkFake();
+      const port = newPort(fake);
+      await port.createSandbox(exOpts);
+      entryOf(fake).status = "stopped";
+      fake.knobs.resumeError = httpError(500, "lost");
+      const sdk: VercelSandboxSdk = {
+        ...fake.sdk,
+        create: async (params) => {
+          if (!fake.store.has(`t/p/${EX_NAME}`)) throw httpError(403, "refused");
+          return fake.sdk.create(params);
+        },
+      };
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const err = await createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk }).createSandbox(exOpts).catch((e: unknown) => e);
+      warn.mockRestore();
+      expect((err as SandboxPortError).status).toBe(403);
+      expect(nothingWasCreated(err)).toBe(false);
     });
 
     it.each([["stopping"], ["snapshotting"], ["pending"]])("also refuses a sandbox that is %s", async (status) => {

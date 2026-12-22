@@ -106,6 +106,8 @@ function raced<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T>
 
 interface Session { id: string; startedAt: number; endedAt?: number }
 interface Meta {
+  /** When this sandbox was created. A wake keeps it. */
+  createdAt: number;
   name: string;
   persistent: boolean;
   image: string;
@@ -222,6 +224,7 @@ export function createDaemonSdk(config: AdapterConfig): DaemonSdk {
       get timeout() {
         return meta.timeoutMs;
       },
+      createdAt: new Date(meta.createdAt),
       currentSession: session,
       async runCommand(params) {
         meta.updatedAt = now();
@@ -294,7 +297,7 @@ export function createDaemonSdk(config: AdapterConfig): DaemonSdk {
   }
 
   function bring(params: SdkCreateParams, id: string): Promise<SdkSandbox> {
-    const meta: Meta = { name: params.name, persistent: params.persistent, image: params.image, vcpus: params.resources.vcpus, timeoutMs: params.timeout, sessions: [], commands: new Map(), updatedAt: now(), ready: false };
+    const meta: Meta = { name: params.name, persistent: params.persistent, image: params.image, vcpus: params.resources.vcpus, timeoutMs: params.timeout, sessions: [], commands: new Map(), createdAt: now(), updatedAt: now(), ready: false };
     if (metas.has(id)) throw new SandboxdSdkError(400, "bad_request"); // a taken name, as the daemon answers it; the existing entry is left alone
     metas.set(id, meta); // before the boot, so a list or get during it sees the sandbox as pending
     return exclusive(id, async () => {

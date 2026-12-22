@@ -295,12 +295,32 @@ export class SandboxNotFoundError extends Error {
  * A fresh executor build found its persistent sandbox name taken by a sandbox that is not stopped: another session is
  * using it (or it is mid-stop or mid-snapshot). It is never reused or stopped from here; the build is refused with the
  * fixed reason `sandbox_busy`.
+ *
+ * `mayBeOwn`: the running session may be this start's own. Either the sandbox is so new that this same create may have
+ * made it (the provider client retries a create whose answer was lost, and the retry then finds the name taken), or a
+ * resume request had already been sent. Its compute is then not known to be nothing.
  */
 export class SandboxBusyError extends Error {
-  constructor(public readonly sandboxName: string) {
+  readonly mayBeOwn: boolean;
+  constructor(public readonly sandboxName: string, opts: { mayBeOwn?: boolean } = {}) {
     super(`sandbox is busy: "${sandboxName}"`);
     this.name = "SandboxBusyError";
+    this.mayBeOwn = opts.mayBeOwn === true;
   }
+}
+
+const NOTHING_CREATED = new WeakSet<object>();
+
+/** Marks a `createSandbox` failure as one that provably made no sandbox (refused before, or by, the provider). */
+export function markNothingCreated<T>(err: T): T {
+  if (typeof err === "object" && err !== null) NOTHING_CREATED.add(err);
+  return err;
+}
+
+/** Whether a failed `createSandbox` provably made no sandbox. Unmarked means unknown: one may exist. */
+export function nothingWasCreated(err: unknown): boolean {
+  if (err instanceof SandboxBusyError) return !err.mayBeOwn;
+  return typeof err === "object" && err !== null && NOTHING_CREATED.has(err);
 }
 
 /**

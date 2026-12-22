@@ -241,6 +241,9 @@ describe("cancelRun [pg]", () => {
       return id;
     }
 
+    /** What real dispatch writes before every create. Without it a cancel knows there is no sandbox to stop. */
+    const stampRequested = (runId: string) => db.admin.query(`UPDATE agent_runs SET sandbox_requested_at = now() WHERE id = $1`, [runId]);
+
     /**
      * Pre-fix (fdc38c4) failure, run against this exact test body:
      *   FAIL  test/cancelRun.pg.test.ts > ... > cancels an executor run using the persisted repo/pr, not a join
@@ -256,6 +259,7 @@ describe("cancelRun [pg]", () => {
     it("cancels an executor run using the persisted repo/pr, releases the reservation, and stops the ex-{accountId}-{repoId}-{pr} sandbox", async () => {
       const { accountId, userId, workItemId, repoId } = await seedScenario();
       const runId = await seedExecutorRun(accountId, workItemId, repoId, 42);
+      await stampRequested(runId);
       const harness = createSandboxTargetHarness(db.runWriterPool);
       const reg: ExecutionTargetRegistry = { sandbox: new SandboxTarget(harness.deps) };
 
@@ -317,6 +321,7 @@ describe("cancelRun [pg]", () => {
     it("a gh_number that changed after dispatch does not affect which sandbox cancel stops", async () => {
       const { accountId, userId, workItemId, repoId } = await seedScenario();
       const runId = await seedExecutorRun(accountId, workItemId, repoId, 1);
+      await stampRequested(runId);
       const harness = createSandboxTargetHarness(db.runWriterPool);
       const reg: ExecutionTargetRegistry = { sandbox: new SandboxTarget(harness.deps) };
 

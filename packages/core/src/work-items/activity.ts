@@ -20,7 +20,7 @@ import { MONTHLY_BUDGET_PARKED_STOP, RUN_LIMIT_PARKED_STOP, continuationStopSent
 import { BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, BASE_SYNC_UNAVAILABLE_SENTENCE, FIX_ROUND_REFUSAL_FALLBACK_SENTENCE, FIX_ROUND_STOP_SENTENCE, fixRoundRefusalSentence, REPUBLISH_BASE_MISSING, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_FAILED_SENTENCE, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_TIP_MOVED, republishFailedSentence } from './baseSync.js';
 import { readPublishScanHalt, PUBLIC_BRANCH_MOVED, PUBLIC_BRANCH_MOVED_SENTENCE, PUBLIC_HEAD_UNAVAILABLE, PUBLIC_HEAD_UNAVAILABLE_SENTENCE } from '../repos/planePushRecord.js';
 import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE, SCOPE_WIDENED_EVENT, readOutOfScopeFiles, checkFailureFiles, CHECK_FAILURE_FILES_MAX, type CheckFailureFiles, type OutOfScopeFiles } from './checkFailure.js';
-import { DISPATCH_REFUSED_EVENT, dispatchRefusalSentence } from './dispatchRefusal.js';
+import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence } from './dispatchRefusal.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
 import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
@@ -157,9 +157,9 @@ export interface ActivityNotice {
    */
   holder?: { issue_number: number | null; stage: string } | null;
   /**
-   * `build_slot_wait` only: whether the build starts by itself when the slot frees. True only when the worker's slot wake would start it: the build stage's gate in
-   * stageApprovalGate.ts, which the worker's own decision calls too.
-   * False: a person has to press the card's button once the slot is free, and the sentence says so.
+   * `build_slot_wait` only: whether the build still starts by itself after its workflow has stopped asking for a slot (four hours). True only when the worker's slot wake
+   * would start it: the build stage's gate in stageApprovalGate.ts, which the worker's own decision calls too.
+   * False: the build starts by itself only while the workflow asks; after that a person has to press the card's button, and the sentence says so.
    */
   autoStart?: boolean;
 }
@@ -1044,6 +1044,10 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       const dispatchCode = ex && ex.status === 'failed'
         ? (await client.query<{ code: string | null }>(`SELECT left(payload->>'code', 64) AS code FROM run_events WHERE run_id = $1::uuid AND kind = $2::text ORDER BY seq DESC LIMIT 1`, [ex.id, DISPATCH_REFUSED_EVENT])).rows[0]?.code ?? null
         : null;
+      // A build whose sandbox another session still held never started: the card says that, from the run's own fixed failure reason.
+      const sandboxBusy = ex && ex.status === 'failed'
+        ? (await client.query(`SELECT 1 FROM run_events WHERE run_id = $1::uuid AND kind = 'run.status_changed' AND payload->>'to' = 'failed' AND payload->>'failureReason' = 'sandbox_busy'`, [ex.id])).rows.length > 0
+        : false;
       const memoryEnd: RunEndedWhy | undefined = exEnd?.reason === 'resource_limit' ? { reason: 'resource_limit', detail: null, size_mb: null, memory_limit_bytes: memoryLimitOf(exEnd.memory_limit_bytes) } : undefined;
       const summary = ex?.summary?.trim() ? safeModelText(ex.summary, ACTIVITY_LIMITS.maxNoticeChars) : null;
       // The item was halted for a public change the scan refuses: the notice names the refusal (place and rule key), never the executor's summary.
@@ -1064,6 +1068,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
           ? { kind: 'needs_human', reason: scopeRefusalSentence(scopeRefusal, { recordEnded }) }
           : dispatchCode !== null
           ? { kind: 'needs_human', reason: dispatchRefusalSentence(dispatchCode) }
+          : sandboxBusy
+          ? { kind: 'needs_human', reason: SANDBOX_BUSY_SENTENCE }
           : memoryEnd
           ? { kind: 'needs_human', reason: endedSentence(ex!.status, prNumber), ended: memoryEnd }
           : {
