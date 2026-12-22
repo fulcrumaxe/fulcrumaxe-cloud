@@ -218,6 +218,8 @@ export async function followSliceBody(accountId: string, runId: string, slice: F
     return { sliced: true, done: true, held: false, failed: false, spentMs: 0 };
   }
   const out = await found?.target.followSlice?.(found.run, { ...(slice !== undefined && { startedMs: slice.startedMs }), ...(deadlineMs !== undefined && { deadlineMs }) });
+  // Past the check above the run was handed over (it has a stored reader row), so nothing reads its log unless this target does: say so.
+  if (found && out?.sliced !== true) console.warn(JSON.stringify({ event: "run.follow_slice_unavailable", run_id: runId }));
   return { sliced: out?.sliced ?? false, done: out?.done ?? false, held: out?.held ?? false, failed: out?.failed ?? false, spentMs: out?.spentMs ?? 0 };
 }
 
