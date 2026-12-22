@@ -224,9 +224,11 @@ export function splitBudgetSentence(money: { left: number; need: number; budget:
 }
 
 /** D#483: the sentence for a build that waits for a slot. Fixed words around a wait code and an issue number; nothing from the item's own text. */
-export function buildWaitSentence(code: string, holder: { issue_number: number | null; stage: string } | null, autoStart = true): string {
-  // What happens once the slot is free depends on the item: with a person's approval standing the build starts by itself; without it a person has to start it.
-  const after = autoStart ? "starts by itself" : "does not start by itself: a person has to press Approve the Spec and build once the slot is free";
+export function buildWaitSentence(code: string, holder: { issue_number: number | null; stage: string } | null, autoStart = true, stage?: string): string {
+  // The card shows this only while the wait fact is fresh, that is while the build's workflow is still asking (every minute, for up to four hours after the start),
+  // so the build starts by itself in that time whatever the item's stage. What differs is after it: `autoStart` says the slot wake would still start it.
+  const button = stage === "needs_human" ? "Build again" : "Approve the Spec and build";
+  const after = autoStart ? "starts by itself" : `starts by itself if a slot is free within four hours of being started. After that the cloud stops asking, and a person has to press ${button} once a slot is free`;
   if (code === "waiting_for_build_slot_account") return `Waiting for a build slot. Your account is already building as many items at once as its limit allows. This build ${after}${autoStart ? " when one of them is done" : ""}.`;
   const who = holder !== null && holder.issue_number !== null ? `issue #${holder.issue_number}` : "another item";
   return `Waiting for a build slot. All build slots for this repository are in use; ${who} is holding one. This build ${after}${autoStart ? " after that" : ""}.`;
@@ -338,7 +340,7 @@ export const workItemActivityRoutes: RouteEntry[] = [
         });
         return { ...activity, notice: { kind: n.kind, reason: splitBudgetSentence(money) } };
       }
-      if (n !== null && n.kind === "build_slot_wait") return { ...activity, notice: { kind: n.kind, reason: buildWaitSentence(n.reason, n.holder ?? null, n.autoStart !== false) } };
+      if (n !== null && n.kind === "build_slot_wait") return { ...activity, notice: { kind: n.kind, reason: buildWaitSentence(n.reason, n.holder ?? null, n.autoStart !== false, activity.stage) } };
       if (n !== null && (n.kind === "no_file_list" || n.kind === "respec_failed")) return { ...activity, notice: { kind: n.kind, reason: COPY[FILE_LIST_NOTICE_COPY_KEY[n.kind]] } };
       // The review stops of a cloud-verified item do the same (D#6 R5b-2b-i).
       const key = (Object.values(REVIEW_STOP_COPY_KEY) as string[]).find((k) => n !== null && n.kind === "check_failed" && n.reason === k);

@@ -66,6 +66,7 @@ import type { NetworkPolicyRule } from "../networkPolicy.js";
 import { isPersistentRole, retentionPolicyFor, sandboxNameFor } from "../sandboxNaming.js";
 import {
   SandboxBusyError,
+  nothingWasCreated,
   SandboxNotFoundError,
   SliceAttachError,
   type EventMeta,
@@ -280,6 +281,8 @@ interface RunBookkeeping {
    * `stop()` call when the direct one already ran ("stops exactly once"
    * still holds). */
   stoppedDirectly: boolean;
+  /** This run's start failed with no sandbox of its own (`bookNoSandbox`): a later settle books $0 too. */
+  neverCreated?: boolean;
   /** D#2 H09b2 (H09.5/H09.8): set by `onEvent` (dispatch, below) the
    * instant it decides to abort the run mid-stream -- the reason
    * `buildTerminalReport` classifies `hookFired`'s REJECTION as, since a
@@ -481,11 +484,13 @@ export class SandboxTarget implements ExecutionTarget {
     // model host's header transform BEFORE any sandbox exists, so a tenant
     // with no usable key is refused with nothing created and nothing to
     // clean up.
-    const { networkPolicyRules, env, installPolicy } = await this.buildRunMaterials(run, payerAccountId);
-    // D#600 CX-5b: the excludes as they stand now, read before any sandbox exists. A read that fails ends the launch (fail closed on the deny side).
-    const excludes = await this.readExcludes(run);
-
-    await this.markRequested(run, sandboxName);
+    const { networkPolicyRules, env, installPolicy, excludes } = await this.beforeSandbox(run, bk, async () => {
+      const materials = await this.buildRunMaterials(run, payerAccountId);
+      // D#600 CX-5b: the excludes as they stand now, read before any sandbox exists. A read that fails ends the launch (fail closed on the deny side).
+      const excludes = await this.readExcludes(run);
+      await this.markRequested(run, sandboxName);
+      return { ...materials, excludes };
+    });
     let handle: SandboxHandle;
     try {
       handle = await this.deps.sandboxPort.createSandbox({
@@ -496,6 +501,12 @@ export class SandboxTarget implements ExecutionTarget {
         ...(run.limits && { limits: run.limits }),
       });
     } catch (err) {
+      // A create the provider refused made nothing: book $0. One that may have made a sandbox keeps its hold for the settle sweep.
+      if (nothingWasCreated(err)) {
+        await this.bookNoSandbox(run, bk);
+        // A name that is this run's alone is still stopped: harmless, and it ends a sandbox a lost, retried create may have left behind.
+        if (!isPersistentRole(run.role)) await this.deps.sandboxPort.stop({ runId: run.id, sandboxName }).catch(() => {});
+      }
       if (err instanceof SandboxBusyError) {
         // The name belongs to a session that is still in use. This run owns no sandbox: the cancel that follows must
         // not stop (or measure) it by name, or it would stop the other session's work.
@@ -623,6 +634,27 @@ export class SandboxTarget implements ExecutionTarget {
     await this.awaitAgentStart(run, bk, handle, launched);
 
     return { hookToken, ...(handOff?.startedMs !== undefined && { startedMs: handOff.startedMs }) };
+  }
+
+  /** Runs the steps of a start that come before any sandbox is asked for: one that throws has nothing to stop or to bill. */
+  private async beforeSandbox<T>(run: ExecutionRun, bk: RunBookkeeping, steps: () => Promise<T>): Promise<T> {
+    try {
+      return await steps();
+    } catch (err) {
+      await this.bookNoSandbox(run, bk);
+      throw err;
+    }
+  }
+
+  /**
+   * The start failed and this run has no sandbox: nothing is stopped by name for it (a persistent name may be another
+   * session's), and its compute hold is closed at $0 now, while that is known. A run with a recorded session is left to
+   * the ordinary settle. A failure here is reported, never thrown over the start's own error.
+   */
+  private async bookNoSandbox(run: ExecutionRun, bk: RunBookkeeping): Promise<void> {
+    bk.stoppedDirectly = true;
+    bk.neverCreated = true;
+    await this.settleRunCompute(run, { deadlinePassed: false, neverCreated: true }).catch((err: unknown) => reportError(err, { stage: "run.settle_no_sandbox" }));
   }
 
   /**
@@ -886,15 +918,17 @@ export class SandboxTarget implements ExecutionTarget {
     const handle: SandboxHandle = { runId: run.id, sandboxName };
     bk.handle = handle;
 
-    const { networkPolicyRules, env, installPolicy } = await this.buildRunMaterials(run, payerAccountId);
     // D#600 CX-5b: a resumed round uses the excludes as they stand now, not those of the first start: an exclude is a safety control, so what the person has set
     // since applies; one removed since stops denying. A fresh start after an expired snapshot (the `dispatch` below) reads them again.
-    const excludes = await this.readExcludes(run);
+    const { networkPolicyRules, env, installPolicy, excludes } = await this.beforeSandbox(run, bk, async () => ({
+      ...(await this.buildRunMaterials(run, payerAccountId)),
+      excludes: await this.readExcludes(run),
+    }));
     const { onEvent, onStage, getSessionId } = await this.buildMeteredOnEvent(run, payerAccountId, handle, bk);
 
     let startResult: StartDetachedResult;
     const handOff = this.handOffOf(run, bk);
-    await this.markRequested(run, sandboxName);
+    await this.beforeSandbox(run, bk, () => this.markRequested(run, sandboxName));
     try {
       startResult = this.deps.sandboxPort.resume(handle, sessionId, run.prompt, {
         onSession: (id) => this.recordSession(run, bk, id),
@@ -1623,7 +1657,7 @@ export class SandboxTarget implements ExecutionTarget {
     payerAccountId: string,
     run: ExecutionRun,
     meteredUsd: number | undefined,
-    compute: { deadlinePassed: boolean; measured?: SandboxSessionFigures[] },
+    compute: { deadlinePassed: boolean; measured?: SandboxSessionFigures[]; neverCreated?: boolean },
     leaseEpoch?: number,
   ): Promise<{ modelDeferred: boolean }> {
     const plan = await this.modelBooking(run, meteredUsd, leaseEpoch);
@@ -1738,7 +1772,7 @@ export class SandboxTarget implements ExecutionTarget {
    * release. Everything it needs is PERSISTED on `agent_runs` (request marker, session ids, stop time, the in-VM
    * counters), so it works on a fresh instance; `opts.measured` is only a shortcut for the instance that just
    * measured. The cost is `sandboxRunCost`, floored at the reservation and never capped at it:
-   *  - request marker never written: $0, 'no_sandbox';
+   *  - request marker never written, or the caller knows this start made no sandbox (`neverCreated`) and no session is recorded: $0, 'no_sandbox';
    *  - 'measured': settled now;
    *  - any other tier: settled only once `deadlinePassed`; before that the row stays OPEN (still counting its
    *    reservation) and `compute_settle_due_at` is set for the CS-2b sweep.
@@ -1750,7 +1784,7 @@ export class SandboxTarget implements ExecutionTarget {
    */
   async settleRunCompute(
     run: ExecutionRun,
-    opts: { deadlinePassed: boolean; measured?: SandboxSessionFigures[]; sweep?: boolean },
+    opts: { deadlinePassed: boolean; measured?: SandboxSessionFigures[]; sweep?: boolean; neverCreated?: boolean },
   ): Promise<{ wrote: boolean }> {
     const payerAccountId = this.payerFor(run);
     const openComputeSql = `SELECT budget, usd_reserved::text AS usd_reserved FROM spend_reservations
@@ -1766,7 +1800,8 @@ export class SandboxTarget implements ExecutionTarget {
     const state = await this.readSandboxState(run);
     // 'no_sandbox' ($0) needs proof that none was ever started: no request marker, or (once the settle deadline has
     // passed, so a creation still in flight is not mistaken for none) no session id AND the provider says it is not there.
-    const none = state.requestedAt === null || (opts.deadlinePassed && state.sessionIds.length === 0 && !(await this.sandboxExists(run)));
+    // A start that knows it made no sandbox needs no look: a persistent name "exists" whenever another session, or an earlier build, holds it.
+    const none = state.requestedAt === null || (state.sessionIds.length === 0 && (opts.neverCreated === true || (opts.deadlinePassed && !(await this.sandboxExists(run)))));
     const covered = state.sessionIds.every((id) => opts.measured?.some((f) => f.sessionId === id));
     const figures = none ? [] : opts.measured && covered ? opts.measured : await this.measureRun(run, state);
     // The wall time ends at the recorded stop, never at the settle time: waiting for the figures is not billed.
@@ -1804,7 +1839,7 @@ export class SandboxTarget implements ExecutionTarget {
     });
     // Settled; a failure to clear the mark only leaves a stale one (there is no open row left to settle).
     await this.markSandbox(run, { due: false }).catch(() => {});
-    if (!opts.sweep) await this.deleteIfEphemeral(run, this.runs.get(run.id), state.requestedAt !== null);
+    if (!opts.sweep) await this.deleteIfEphemeral(run, this.runs.get(run.id), state.requestedAt !== null && opts.neverCreated !== true);
     return { wrote: wrote > 0 }; // false: a concurrent writer closed the row first
   }
 
@@ -2036,10 +2071,28 @@ export class SandboxTarget implements ExecutionTarget {
   }
 
   /**
+   * Whether a cancel may stop the sandbox this run's NAME resolves to. A persistent name is shared. A run that has no session and never stamped a
+   * request has no sandbox of its own (a handle proves nothing: `resume` holds one, a name only, before it asks for anything). A newer live run of the
+   * name owns it, unless this run has a session and that one has not asked for a sandbox yet. Otherwise the stop goes ahead, so a sandbox this run
+   * may have made is not left running.
+   */
+  private async mayStopByName(run: ExecutionRun, bk: RunBookkeeping): Promise<boolean> {
+    if (!isPersistentRole(run.role)) return true;
+    const state = await this.readSandboxState(run);
+    const hasSession = bk.handle?.sessionId !== undefined || bk.sessionIds.length > 0 || state.sessionIds.length > 0;
+    // Stamped before every create and wake (`markRequested`), which also refuses a run that has already ended: none yet means none will be.
+    if (!hasSession && state.requestedAt === null) return false;
+    if (!(await this.hasNewerLiveSibling(run))) return true;
+    return hasSession && !(await this.hasNewerLiveSibling(run, "asked"));
+  }
+
+  /**
    * True when another `pending`/`running` run of this persistent role/account/repo/PR was created at or after `run`: that run, not
    * this one, owns the shared sandbox name. The one test `stillOwnsSandbox` and `stopStraySandbox` both use.
+   * With "asked", only such a run that has stamped a sandbox request (or has a session) counts.
    */
-  private async hasNewerLiveSibling(run: ExecutionRun): Promise<boolean> {
+  private async hasNewerLiveSibling(run: ExecutionRun, only?: "asked"): Promise<boolean> {
+    const asked = only === "asked" ? "AND (sandbox_requested_at IS NOT NULL OR cardinality(sandbox_session_ids) > 0)" : "";
     const newerRows = await this.withAccount(run.accountId, (client) =>
       client.query<{ exists: boolean }>(
         `SELECT EXISTS (
@@ -2051,6 +2104,7 @@ export class SandboxTarget implements ExecutionTarget {
              AND status IN ('pending', 'running')
              AND id <> $5
              AND created_at >= (SELECT created_at FROM agent_runs WHERE account_id = $1 AND id = $5)
+             ${asked}
          ) AS exists`,
         [run.accountId, run.role, run.repoId, run.pr, run.id],
       ),
@@ -2169,7 +2223,7 @@ export class SandboxTarget implements ExecutionTarget {
       // releasing the reservations below: a run whose sandbox can't be
       // identified must still get its money back, not leak it forever
       // because `stop` never got a chance to run. Best-effort only.
-      if (!bk.stoppedDirectly) {
+      if (!bk.stoppedDirectly && (await this.mayStopByName(run, bk).catch(() => true))) {
         try {
           const handle: SandboxHandle =
             bk.handle ?? {
@@ -2202,6 +2256,7 @@ export class SandboxTarget implements ExecutionTarget {
       const settled = await this.settleOpenRows(payerAccountId, run, bk.cumulativeModelUsd > 0 ? bk.cumulativeModelUsd : undefined, {
         deadlinePassed: false,
         measured: bk.measurement,
+        neverCreated: bk.neverCreated,
       });
       modelDeferred = settled.modelDeferred;
     } else if (bk.stoppedDirectly) {

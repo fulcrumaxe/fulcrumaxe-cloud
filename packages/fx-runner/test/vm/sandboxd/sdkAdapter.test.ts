@@ -35,7 +35,7 @@ mustBeSame<Same<RealListed, LocalListed>>();
 mustBeSame<Same<RealListPage, LocalListPage>>();
 mustBeSame<Same<RealSession, LocalSession>>();
 mustBeSame<Same<RealSessionPage, LocalSessionPage>>();
-mustBeSame<Same<Pick<RealSb, "name" | "status" | "persistent" | "image" | "vcpus" | "keepLastSnapshots" | "timeout">, Pick<LocalSandbox, "name" | "status" | "persistent" | "image" | "vcpus" | "keepLastSnapshots" | "timeout">>>();
+mustBeSame<Same<Pick<RealSb, "name" | "status" | "persistent" | "image" | "vcpus" | "keepLastSnapshots" | "timeout" | "createdAt">, Pick<LocalSandbox, "name" | "status" | "persistent" | "image" | "vcpus" | "keepLastSnapshots" | "timeout" | "createdAt">>>();
 
 afterEach(runCleanups);
 
@@ -78,6 +78,16 @@ describe("the SdkSandbox slice on the daemon", () => {
     expect(rig.helper.frames.find((f) => f["verb"] === "prepare")).toMatchObject({ template: "fx-agent", vcpus: 2, mem_mb: 512 });
     expect(log.applied).toEqual([{ id: rig.daemon.list()[0]?.name, policy: "deny-all" }]);
     expect((await sdk.get({ name: NAME, resume: false, ...creds })).name).toBe(NAME);
+  });
+
+  it("reports when the sandbox was created, and a wake does not move it", async () => {
+    let at = 1_000_000;
+    const { sdk } = setup({ now: () => at });
+    const first = await sdk.create(params(NAME, { persistent: true, keepLastSnapshots: { count: 2 } }));
+    expect(first.createdAt).toEqual(new Date(1_000_000));
+    await first.stop();
+    at += 60_000;
+    expect((await sdk.get({ name: NAME, resume: true, ...creds })).createdAt).toEqual(new Date(1_000_000));
   });
 
   it("a persistent sandbox is made persistent in the daemon: its stop keeps a snapshot and a wake restores it, and a non-persistent one keeps none (B-3)", async () => {

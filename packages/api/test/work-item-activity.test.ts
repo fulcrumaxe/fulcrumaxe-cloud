@@ -595,8 +595,8 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       // The holder: another item of the repository at pr_opened (issue 65), as in the staging case.
       await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number) VALUES ($1, $2, $3, 'feature', 'internal', 'pr_opened', 65)`, [randomUUID(), accountId, repoId]);
       await wait('waiting_for_build_slot_repo', 'w1');
-      // No standing approval: the sentence says a person has to start the build once the slot is free (nothing will start it).
-      const manual = "Waiting for a build slot. All build slots for this repository are in use; issue #65 is holding one. This build does not start by itself: a person has to press Approve the Spec and build once the slot is free.";
+      // No standing approval: the build starts by itself only while its start is still asking (four hours); after that a person has to start it.
+      const manual = "Waiting for a build slot. All build slots for this repository are in use; issue #65 is holding one. This build starts by itself if a slot is free within four hours of being started. After that the cloud stops asking, and a person has to press Approve the Spec and build once a slot is free.";
       expect(await noticeOf(accountId, userId, itemId)).toEqual({ kind: 'build_slot_wait', reason: manual });
 
       // A performed approval by a session of a plain member does not count; by an owner it does, and the build starts by itself.
@@ -639,6 +639,10 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       expect(await noticeOf(accountId, userId, other)).toBeNull();
       await otherWait('waiting_for_build_slot_repo', 'o3', 'build', 600);
       expect(await noticeOf(accountId, userId, other)).toBeNull();
+      // After Build again the item is at Needs a person while its build asks: the same truth, naming that card's button.
+      await admin.query(`UPDATE work_items SET stage = 'needs_human' WHERE id = $1`, [other]);
+      await otherWait('waiting_for_build_slot_account', 'o4', 'build');
+      expect((await noticeOf(accountId, userId, other))!.reason).toBe('Waiting for a build slot. Your account is already building as many items at once as its limit allows. This build starts by itself if a slot is free within four hours of being started. After that the cloud stops asking, and a person has to press Build again once a slot is free.');
 
       // Fresh again, then halted: a halted item is not waiting.
       await wait('waiting_for_build_slot_repo', 'w6');
@@ -1631,6 +1635,21 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
         expect(unknown?.kind).toBe('needs_human');
         expect(unknown?.reason).toContain('could not be handed to a runner');
         expect(unknown?.reason).not.toContain('some_future_code');
+      });
+
+      it('says the sandbox is still in use when the start was refused sandbox_busy, and what to do', async () => {
+        const { accountId, userId } = await seedAccountWithMember(admin, { role: 'owner' });
+        const { itemId } = await seedItem(accountId, { stage: 'needs_human' });
+        const runId = randomUUID();
+        await admin.query(
+          `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, created_at, ended_at) VALUES ($1, $2, $3, 'executor', 'production', 'failed', '{}'::jsonb, now(), now())`,
+          [runId, accountId, itemId],
+        );
+        await seedEvent(accountId, runId, 1, 'run.status_changed', { from: 'pending', to: 'failed', failureReason: 'sandbox_busy' });
+        expect(((await (await get(itemId, { accountId, userId })).json()) as Activity).notice).toEqual({
+          kind: 'needs_human',
+          reason: "The build could not start because this item's sandbox is still in use by a session that has not stopped. No agent ran for this build. Press Build again once it has stopped.",
+        });
       });
 
       it('leaves a failed run with no refusal on the generic sentence', async () => {

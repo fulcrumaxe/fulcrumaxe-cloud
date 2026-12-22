@@ -55,6 +55,7 @@ import {
 } from "./agentConfig.js";
 import {
   SandboxBusyError,
+  markNothingCreated,
   SandboxNotFoundError,
   type CreateSandboxOptions,
   type DeleteSandboxOptions,
@@ -259,6 +260,8 @@ export interface SdkSandbox {
   readonly keepLastSnapshots?: { count?: number };
   /** The sandbox's own timeout in ms, when the SDK reports it (D#2 H14c-3-2d-2, R-UNK). */
   readonly timeout?: number;
+  /** When the sandbox was created (the real SDK always has it): tells a kept sandbox from one this create may have made. */
+  readonly createdAt?: Date;
   /**
    * The sandbox's current session. `getCommand` is on the SESSION, deliberately: the Sandbox's own `getCommand`
    * runs inside the SDK's auto-resume wrapper and can start a new, billable session on a stopped sandbox, the
@@ -928,6 +931,9 @@ export async function crossCheckEcho(
 
 /** The token each opened sandbox object carries (a rotated token is not on an object opened before the rotation). */
 const sandboxTokens = new WeakMap<SdkSandbox, string>();
+
+/** How far the provider's clock may run behind ours when telling a kept sandbox from one this create may have made. */
+const OWN_CREATE_SKEW_MS = 30_000;
 
 /** The opening marker of a verdict envelope; any message holding one, parsed or not, decides the fallback. */
 const ENVELOPE_MARKER = /<!--\s*AGENT_OUTPUT\s*-->/;
@@ -2234,18 +2240,23 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
    *    settings. A stale image or setting must never run an agent; the cost is the old snapshot, which a fresh build
    *    does not use (it starts from a clean checkout).
    */
-  /** Whether a sandbox with this name exists (a state read that never resumes). Any failure of the look reads as "no". */
-  async function nameExists(name: string, creds: VercelCredentials): Promise<boolean> {
+  /** Whether a sandbox with this name exists (a state read that never resumes). A look that fails otherwise than "not found" is "unknown". */
+  async function lookForName(name: string, creds: VercelCredentials): Promise<"exists" | "absent" | "unknown"> {
     try {
       const found = await sdk.get({ name, resume: false, signal: signal(), ...creds });
-      return found.name === name;
-    } catch {
-      return false; // fx-swallow-ok: the caller keeps the create's own error
+      return found.name === name ? "exists" : "unknown";
+    } catch (err) {
+      return statusOf(err) === 404 || statusOf(err) === 410 ? "absent" : "unknown"; // fx-swallow-ok: the caller keeps the create's own error
     }
   }
 
-  async function reusePersistent(opts: CreateSandboxOptions, params: SdkCreateParams, creds: VercelCredentials): Promise<SandboxHandle> {
+  /** A create answer that refuses the request outright. 400 and 409 can mean "name taken", perhaps by a retried create's own first attempt. */
+  const refusedOutright = (status: number | undefined): boolean => status !== undefined && status >= 400 && status < 500 && status !== 400 && status !== 408 && status !== 409;
+
+  async function reusePersistent(opts: CreateSandboxOptions, params: SdkCreateParams, creds: VercelCredentials, startedMs: number): Promise<SandboxHandle> {
     const name = opts.sandboxName;
+    // A sandbox made at or after this create began (less the clock skew allowed) may be our own lost first attempt.
+    const busy = (s: SdkSandbox): SandboxBusyError => new SandboxBusyError(name, { mayBeOwn: s.createdAt === undefined || s.createdAt.getTime() >= startedMs - OWN_CREATE_SKEW_MS });
     let existing: SdkSandbox;
     try {
       existing = await sdk.get({ name, resume: false, signal: signal(), ...creds });
@@ -2255,7 +2266,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       throw new SandboxPortError("createSandbox", statusOf(err));
     }
     if (existing.name !== name) throw new SandboxPortError("createSandbox");
-    if (existing.status !== "stopped" && existing.status !== "failed" && existing.status !== "aborted") throw new SandboxBusyError(name);
+    if (existing.status !== "stopped" && existing.status !== "failed" && existing.status !== "aborted") throw busy(existing);
     const wantedSnapshots = params.keepLastSnapshots?.count;
     const matches =
       existing.persistent === true &&
@@ -2263,7 +2274,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       existing.vcpus === params.resources.vcpus &&
       existing.timeout === params.timeout &&
       (wantedSnapshots === undefined || existing.keepLastSnapshots?.count === wantedSnapshots);
-    const recreate = async (from: SdkSandbox): Promise<SandboxHandle> => {
+    // `wakeSent`: a resume request went out, so a session of this start's may be running (or have run). Nothing after that may say nothing was made.
+    const recreate = async (from: SdkSandbox, wakeSent = false): Promise<SandboxHandle> => {
       await guarded("createSandbox", () => from.delete({ signal: signal() }));
       sandboxTimeouts.delete(name);
       let recreated: SdkSandbox;
@@ -2271,7 +2283,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         recreated = await sdk.create(params);
       } catch (err) {
         if (statusOf(err) === 409) throw new SandboxNameConflictError(name);
-        throw new SandboxPortError("createSandbox", statusOf(err));
+        const failed = new SandboxPortError("createSandbox", statusOf(err));
+        throw !wakeSent && refusedOutright(failed.status) ? markNothingCreated(failed) : failed;
       }
       appliedPolicy.set(recreated.name, policyDigest(params.networkPolicy));
       return handleOfCreated(opts, recreated);
@@ -2291,11 +2304,12 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         if (statusOf(lookErr) === 404 || statusOf(lookErr) === 410) throw new SandboxNameConflictError(name);
         throw new SandboxPortError("createSandbox", statusOf(lookErr));
       }
-      if (again.status !== "stopped" && again.status !== "failed" && again.status !== "aborted") throw new SandboxBusyError(name);
-      return recreate(again);
+      // The running session may be the one the failed wake started (answer lost, or past the call timeout): never "not ours" here, however old the sandbox is.
+      if (again.status !== "stopped" && again.status !== "failed" && again.status !== "aborted") throw new SandboxBusyError(name, { mayBeOwn: true });
+      return recreate(again, true);
     }
     // Reused only if it is now a running session of its own (any other status means someone else got there).
-    if (woken.status !== "running") throw new SandboxBusyError(name);
+    if (woken.status !== "running") throw new SandboxBusyError(name, { mayBeOwn: true });
     // A woken sandbox carries whatever policy its last session left; put this run's in force, confirmed, before any caller gets the handle.
     appliedPolicy.delete(name);
     await applyPolicy(woken, params.networkPolicy);
@@ -2304,35 +2318,43 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
 
   return {
     async createSandbox(opts: CreateSandboxOptions): Promise<SandboxHandle> {
-      assertName(opts.sandboxName);
-      assertPositiveInt(opts.timeoutMs, "timeoutMs");
-      // Defence in depth behind the seat's own check: never ask Vercel for more than the plan allows.
-      if (opts.timeoutMs > SANDBOX_MAX_TIMEOUT_MS) throw new Error("createVercelSandboxPort: timeoutMs exceeds the plan's maximum sandbox timeout");
-      // MP-CLOCK: the runner's clock must fire before the sandbox's own timeout. The run's own limits decide
-      // (R-CT), with the margin the seat adds; a sandbox made without them is checked against the port's defaults.
-      const runLimits = resolveRunLimits({ ...portLimits, ...opts.limits }, { bounded: opts.limits !== undefined });
-      if (opts.limits === undefined ? runLimits.maxRunMs >= opts.timeoutMs : runLimits.maxRunMs + SANDBOX_TIMEOUT_MARGIN_MS > opts.timeoutMs) {
-        throw new Error("createVercelSandboxPort: maxRunMs must be less than the sandbox timeoutMs");
-      }
-      // Before any SDK call (and before a token is fetched): the platform's default is allow-all, so a create carries its policy or does not happen.
-      if (opts.networkPolicy === undefined) throw new SandboxPolicyRequiredError();
-      const createPolicy = sdkNetworkPolicy(opts.networkPolicy);
-      const vcpus = vcpusForCreate(opts);
-      const creds = await credentials();
-      const params: SdkCreateParams = {
-        name: opts.sandboxName,
-        image: sandboxImage,
-        timeout: opts.timeoutMs,
-        persistent: opts.retention.persistent,
-        resources: { vcpus },
-        tags: { "fx-sandbox": opts.sandboxName },
-        networkPolicy: createPolicy,
-        signal: signal(),
-        ...creds,
+      // Everything in here runs before the create is sent: a throw from it made no sandbox.
+      const prepare = async (): Promise<{ createPolicy: NetworkPolicy; creds: VercelCredentials; params: SdkCreateParams }> => {
+        assertName(opts.sandboxName);
+        assertPositiveInt(opts.timeoutMs, "timeoutMs");
+        // Defence in depth behind the seat's own check: never ask Vercel for more than the plan allows.
+        if (opts.timeoutMs > SANDBOX_MAX_TIMEOUT_MS) throw new Error("createVercelSandboxPort: timeoutMs exceeds the plan's maximum sandbox timeout");
+        // MP-CLOCK: the runner's clock must fire before the sandbox's own timeout. The run's own limits decide
+        // (R-CT), with the margin the seat adds; a sandbox made without them is checked against the port's defaults.
+        const runLimits = resolveRunLimits({ ...portLimits, ...opts.limits }, { bounded: opts.limits !== undefined });
+        if (opts.limits === undefined ? runLimits.maxRunMs >= opts.timeoutMs : runLimits.maxRunMs + SANDBOX_TIMEOUT_MARGIN_MS > opts.timeoutMs) {
+          throw new Error("createVercelSandboxPort: maxRunMs must be less than the sandbox timeoutMs");
+        }
+        // Before any SDK call (and before a token is fetched): the platform's default is allow-all, so a create carries its policy or does not happen.
+        if (opts.networkPolicy === undefined) throw new SandboxPolicyRequiredError();
+        const createPolicy = sdkNetworkPolicy(opts.networkPolicy);
+        const vcpus = vcpusForCreate(opts);
+        const creds = await credentials();
+        const params: SdkCreateParams = {
+          name: opts.sandboxName,
+          image: sandboxImage,
+          timeout: opts.timeoutMs,
+          persistent: opts.retention.persistent,
+          resources: { vcpus },
+          tags: { "fx-sandbox": opts.sandboxName },
+          networkPolicy: createPolicy,
+          signal: signal(),
+          ...creds,
+        };
+        if (opts.retention.persistent && opts.retention.keepLastSnapshots !== undefined) {
+          params.keepLastSnapshots = { count: opts.retention.keepLastSnapshots };
+        }
+        return { createPolicy, creds, params };
       };
-      if (opts.retention.persistent && opts.retention.keepLastSnapshots !== undefined) {
-        params.keepLastSnapshots = { count: opts.retention.keepLastSnapshots };
-      }
+      const { createPolicy, creds, params } = await prepare().catch((err: unknown) => {
+        throw markNothingCreated(err);
+      });
+      const startedMs = Date.now();
       let created: SdkSandbox;
       try {
         created = await sdk.create(params);
@@ -2344,14 +2366,17 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         // case that is reused: see `reusePersistent`.
         // The provider answers a name that is already taken with 400 bad_request (checked live on staging, 2026-10-04),
         // not 409; a 400 is read as a conflict only when a look shows the name really exists.
-        if (statusOf(err) === 409 || (statusOf(err) === 400 && (await nameExists(opts.sandboxName, creds)))) {
+        const look = statusOf(err) === 400 ? await lookForName(opts.sandboxName, creds) : undefined;
+        if (statusOf(err) === 409 || look === "exists") {
           if (!opts.retention.persistent) throw new SandboxNameConflictError(opts.sandboxName);
-          return reusePersistent(opts, params, creds);
+          return reusePersistent(opts, params, creds, startedMs);
         }
         // The provider's own error code (a short fixed identifier, never its message) says why the create was refused.
         const code = providerCodeOf((err as { json?: { error?: { code?: unknown } } } | null)?.json?.error?.code);
         console.warn(JSON.stringify({ event: "sandbox.create_failed", status: statusOf(err) ?? null, code, persistent: opts.retention.persistent }));
-        throw new SandboxPortError("createSandbox", statusOf(err), code);
+        const failed = new SandboxPortError("createSandbox", statusOf(err), code);
+        // Refused outright, or a 400 with no sandbox of that name: nothing was made. Anything else may have made one.
+        throw refusedOutright(failed.status) || look === "absent" ? markNothingCreated(failed) : failed;
       }
       appliedPolicy.set(created.name, policyDigest(createPolicy));
       return handleOfCreated(opts, created);

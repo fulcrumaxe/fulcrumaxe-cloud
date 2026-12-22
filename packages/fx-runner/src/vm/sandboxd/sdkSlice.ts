@@ -35,6 +35,8 @@ export interface SdkSandbox {
   readonly vcpus?: number;
   readonly keepLastSnapshots?: { count?: number };
   readonly timeout?: number;
+  /** When the sandbox was created: the port tells a kept sandbox from one its own create may have made. */
+  readonly createdAt?: Date;
   currentSession(): { readonly sessionId: string; getCommand?(cmdId: string, opts?: { signal?: AbortSignal }): Promise<SdkCommand> };
   listSessions(params?: { limit?: number; cursor?: string; sortOrder?: "asc" | "desc"; signal?: AbortSignal }): Promise<SdkSessionPage>;
 }

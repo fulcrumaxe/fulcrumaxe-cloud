@@ -28,3 +28,6 @@ export function dispatchRefusalSentence(code: string): string {
   if (code.startsWith('continues_')) return 'The build did not start because the pull request it continues is closed, protected, or could not be read on GitHub. Nothing was run. Check the pull request on GitHub, then Build again.';
   return DISPATCH_REFUSAL_FALLBACK_SENTENCE;
 }
+
+/** The card's sentence for a build refused `sandbox_busy`: a session still held the item's sandbox (another's, or one this start opened and lost), so no agent ran. */
+export const SANDBOX_BUSY_SENTENCE = "The build could not start because this item's sandbox is still in use by a session that has not stopped. No agent ran for this build. Press Build again once it has stopped.";
