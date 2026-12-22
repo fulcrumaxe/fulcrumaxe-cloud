@@ -9,7 +9,7 @@
 import { h, mountRepoRules, surfaceOn } from "../_lib/dom.js";
 import { api, ApiFailure, createRetryGate, isRateLimited, retryWords, waitSeconds } from "../_lib/api.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
-import { autoMergeDisabled, lockNote } from "./repos-lock.js";
+import { autoMergeDisabled, isLocked, lockNote } from "./repos-lock.js";
 import { createAllowancePanel } from "./repos-allowances.js";
 import { IDENTITY_WORDS, createTwinCard, createAutoMergeControl, createDialControl, createGithubIdentityControl, createModeControl, createPlanWritebackControl, createRemoveSheet, createRunnersSection, endsTwinAfter, queueView, removalLine } from "./repos-runners.js";
 
@@ -131,10 +131,14 @@ function mountRepos(host, installNote) {
     dial = st.openId ? createDialControl({ signal: abort.signal, repoId: st.openId, data: runners.data }) : null;
     if (dial) dial.load();
     // D#893 PR-8b: the auto-merge rows belong to the hosted pipeline; an account without it has no control to build and no read to make.
-    autoMerge = st.openId && surfaceOn("pipeline") ? createAutoMergeControl({ signal: abort.signal, repoId: st.openId }) : null;
+    autoMerge = st.openId && surfaceOn("pipeline") ? createAutoMergeControl({ signal: abort.signal, repoId: st.openId, onSaved: () => { if (mode) mode.reload(); } }) : null;
     if (autoMerge) autoMerge.load();
     const rid = st.openId; // the repo this control belongs to: a save still out when another repo opens must not touch that repo's panel
-    mode = rid ? createModeControl({ signal: abort.signal, repoId: rid, onApplied: (next) => { allowances.setMode(rid, next); if (autoMerge) autoMerge.reload(); }, onMode: (next) => allowances.setMode(rid, next) }) : null;
+    mode = rid ? createModeControl({ signal: abort.signal, repoId: rid, onApplied: (next) => { allowances.setMode(rid, next); if (autoMerge) autoMerge.reload(); }, onMode: (next) => allowances.setMode(rid, next),
+      // The repo's own Auto-merge setting, as the toggle above the picker shows it; null where that toggle isn't shown, and on a repo the
+      // operator locked to human merges, where the setting can still read on but nothing merges.
+      mainAutoMerge: () => (rid === st.openId && st.settings && !isLocked(st.settings) && surfaceOn("pipeline") ? st.settings.auto_merge : null),
+      lockLine: () => (rid === st.openId ? lockNote(st.settings) : "") }) : null;
     if (mode) mode.load();
     planWriteback = st.openId ? createPlanWritebackControl({ signal: abort.signal, repoId: st.openId, canChange: () => st.isAdmin }) : null;
     if (planWriteback) planWriteback.load();
@@ -246,6 +250,7 @@ function mountRepos(host, installNote) {
     if (st.settingsState !== "ok" || !st.settings) return detailEl.replaceChildren(title, line("Settings aren't available right now.", "repos-settings-error", "", "alert"));
     if (planWriteback) planWriteback.repaint(); // its admin-only state follows st.isAdmin
     if (identity) identity.repaint();
+    if (mode) mode.repaint(); // an open confirm step says what the Auto-merge setting is now
     detailEl.replaceChildren(
       title,
       ...(lockNote(st.settings) ? [line(lockNote(st.settings), "repos-human-merge-only", "repos-muted")] : []),

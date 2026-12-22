@@ -390,11 +390,20 @@ export function refusalWords(e, copy) {
 /**
  * D#767: the confirm step's effect sentences for the chosen target, in order, taken from the server's copy map. Leaving a
  * runner mode for the sandbox: the cancel sentence, then how many queued runs that cancels, then that the approved allowances
- * are set aside (only while one is in force), then that auto-merge turns off (only while it is on). Coming from the sandbox
- * onto a runner mode: the re-approval sentence, only while the repo's allowances are set aside. Local-only to cloud-verified: only the
- * auto-merge sentence, while it is on. Cloud-verified to local-only: none.
+ * are set aside (only while one is in force), then that the local-review opt-in turns off (only while it is on), then what happens to the
+ * repo's own Auto-merge setting. Coming from the sandbox onto a runner mode: the re-approval sentence, only while the repo's allowances
+ * are set aside. Local-only to cloud-verified: only the two auto-merge sentences. Cloud-verified to local-only: none.
+ *
+ * `v.autoMerge` is the local-review opt-in, which the server turns off. `mainAutoMerge` is the repo's own Auto-merge setting, which no mode
+ * change writes: true says it stays on (with the opt-in off too, since a local-only repo cannot merge on it until the repo leaves that
+ * mode); false, or null (no Auto-merge switch shown, or the repo is locked to human merges), says nothing.
  */
-function pickerEffects(v, target) {
+function mainAutoMergeEffects(v, mainAutoMerge) {
+  const words = v.copy.mainAutoMergeStays;
+  return mainAutoMerge === true && typeof words === "string" && words !== "" ? [words] : [];
+}
+
+function pickerEffects(v, target, mainAutoMerge) {
   // A body from before these four strings existed (an older server, or another control's fixture that shares this route)
   // has nothing to show for them, rather than a sentence with a hole in it.
   if (!EFFECT_KEYS.every((k) => typeof v.copy[k] === "string" && v.copy[k] !== "")) return [];
@@ -402,11 +411,11 @@ function pickerEffects(v, target) {
     const effects = [v.copy.leaveCancels, v.copy.leaveQueued.replace("{n}", String(v.pendingRunnerRuns))];
     if (v.allowancesInForce) effects.push(v.copy.leaveSetsAside);
     if (v.autoMerge) effects.push(v.copy.leaveAutoMergeOff);
-    return effects;
+    return [...effects, ...mainAutoMergeEffects(v, mainAutoMerge)];
   }
   if (v.mode === "sandbox" && RUNNER_MODES.includes(target)) return v.allowancesSetAside ? [v.copy.needsReapproval] : [];
-  // Local-only to cloud-verified cancels nothing and keeps the set, but the server turns auto-merge off on any move that leaves local-only.
-  if (v.mode === "runner_local" && target === "runner_verified" && v.autoMerge) return [v.copy.leaveAutoMergeOff];
+  // Local-only to cloud-verified cancels nothing and keeps the set, but the server turns the local-review opt-in off on any move that leaves local-only.
+  if (v.mode === "runner_local" && target === "runner_verified") return [...(v.autoMerge ? [v.copy.leaveAutoMergeOff] : []), ...mainAutoMergeEffects(v, mainAutoMerge)];
   return [];
 }
 
@@ -424,9 +433,11 @@ function afterMove(v, next) {
 
 /**
  * What the picker shows for a state, with no DOM. `st`: { status, view, choice, typed, phase, error }.
- * `choice` is the mode picked and not yet applied (null when none); `phase` is idle | saving | error | saved.
+ * `choice` is the mode picked and not yet applied (null when none); `phase` is idle | saving | error | saved. `mainAutoMerge` is the repo's
+ * own Auto-merge setting as the app holds it (true, false, or null for no value). `lockLine` is the app's sentence for a repo locked to
+ * human merges ("" when it isn't): the cloud-verified step shows it beside the mode's description, which says pull requests can merge.
  */
-export function pickerModel(st) {
+export function pickerModel(st, mainAutoMerge = null, lockLine = "") {
   if (st.status !== "ready" || !st.view) return { kind: st.status === "error" ? "error" : "loading" };
   const v = st.view;
   const busy = st.phase === "saving";
@@ -447,7 +458,7 @@ export function pickerModel(st) {
     keyReason: v.keyRequired && v.mode !== "runner_verified" ? [v.copy.keyRequired, v.copy.keyRequiredWhy] : null,
     // A sandbox repo is never blocked: moving it there is the way out.
     blocked: v.mode === "sandbox" || !v.blocked ? "" : v.blocked === "public_repo" ? v.copy.publicRepo : v.copy.visibilityUnknown,
-    confirm: target ? { target, showWording: target === "runner_verified", effects: pickerEffects(v, target), applyDisabled: !typedOk || busy } : null,
+    confirm: target ? { target, showWording: target === "runner_verified", lockLine: target === "runner_verified" ? lockLine : "", effects: pickerEffects(v, target, mainAutoMerge), applyDisabled: !typedOk || busy } : null,
     saving: busy,
     saved: st.phase === "saved",
     error: st.phase === "error" ? st.error : "",
@@ -511,13 +522,13 @@ export function createModeController({ call = api, signal, repoId, onChange = ()
 }
 
 /** The view. `el` goes into the repo's settings; it repaints itself and keeps focus on the control the user was on. */
-export function createModeControl({ call = api, signal, repoId, doc = document, onApplied, onMode } = {}) {
+export function createModeControl({ call = api, signal, repoId, doc = document, onApplied, onMode, mainAutoMerge = () => null, lockLine = () => "" } = {}) {
   const el = h("fieldset", { class: "repos-mode", "data-testid": "repos-mode" });
   const ctl = createModeController({ call, signal, repoId, onChange: () => paint(), onApplied, onMode });
   const id = (s) => "repos-mode-" + s;
   let focusError = false;
   function paint() {
-    const m = pickerModel(ctl.state);
+    const m = pickerModel(ctl.state, mainAutoMerge(), lockLine());
     if (m.kind === "loading") return el.replaceChildren(h("p", { class: "repos-muted", "data-testid": "repos-mode-loading" }, LOADING_TEXT));
     if (m.kind === "error") return el.replaceChildren(h("p", { class: "repos-error", role: "alert", "data-testid": "repos-mode-load-error" }, UNAVAILABLE_TEXT));
     const v = ctl.state.view;
@@ -548,6 +559,7 @@ export function createModeControl({ call = api, signal, repoId, doc = document, 
       });
       parts.push(h("div", { class: "repos-confirm", role: "group", "aria-label": v.copy.apply, "data-testid": "repos-mode-confirm" },
         ...(m.confirm.showWording ? [h("p", { "data-testid": "repos-mode-wording" }, v.copy.cloudVerifiedHelp)] : []),
+        ...(m.confirm.lockLine ? [h("p", { "data-testid": "repos-mode-locked" }, m.confirm.lockLine)] : []),
         ...(m.confirm.effects.length ? [h("ul", { class: "repos-rows", "data-testid": "repos-mode-effects" }, m.confirm.effects.map((e) => h("li", { "data-testid": "repos-mode-effect" }, e)))] : []),
         h("label", { for: id("name"), id: id("name-help") }, v.copy.typeName, " ", h("bdi", null, v.fullName || "")),
         input,
@@ -568,7 +580,7 @@ export function createModeControl({ call = api, signal, repoId, doc = document, 
     }
   }
   paint();
-  return { el, load: () => ctl.load(false), reload: () => ctl.load(true) };
+  return { el, load: () => ctl.load(false), reload: () => ctl.load(true), repaint: paint };
 }
 
 // ── D#6 R2b: the "Merge after reviews on your machine" control in a repo's settings, shown only while the repo runs on a runner (local-only).
@@ -627,7 +639,7 @@ export function autoMergeModel(st) {
 }
 
 /** Auto-merge of one repo: read it, ask for the name, POST. Nothing is sent to turn it on until the confirm button is pressed with the exact name typed. */
-export function createAutoMergeController({ call = api, signal, repoId, onChange = () => {} } = {}) {
+export function createAutoMergeController({ call = api, signal, repoId, onChange = () => {}, onSaved = () => {} } = {}) {
   let st = { status: "loading", view: null, confirming: false, typed: "", phase: "idle", saved: "", error: "" };
   let gen = 0;
   const set = (patch) => {
@@ -664,6 +676,7 @@ export function createAutoMergeController({ call = api, signal, repoId, onChange
       const on = done && typeof done.auto_merge === "boolean" ? done.auto_merge : body.auto_merge;
       set({ view: { ...st.view, autoMerge: on }, confirming: false, typed: "", phase: "saved", saved: st.view.copy[savedKey], error: "" });
       load(true); // show what the server says now
+      onSaved(); // the mode picker re-reads too: its confirm step says whether this opt-in is on
     } catch (e) {
       if (cancelled(e)) return;
       const copy = st.view.copy;
@@ -686,9 +699,9 @@ export function createAutoMergeController({ call = api, signal, repoId, onChange
 }
 
 /** The view. `el` goes into the repo's settings; it repaints itself and keeps focus on the control the user was on. */
-export function createAutoMergeControl({ call = api, signal, repoId, doc = document } = {}) {
+export function createAutoMergeControl({ call = api, signal, repoId, doc = document, onSaved } = {}) {
   const el = h("fieldset", { class: "repos-mode", "data-testid": "repos-automerge" });
-  const ctl = createAutoMergeController({ call, signal, repoId, onChange: () => paint() });
+  const ctl = createAutoMergeController({ call, signal, repoId, onChange: () => paint(), onSaved });
   const id = (s) => "repos-automerge-" + s;
   let focusError = false;
   let focusName = false;

@@ -8,7 +8,7 @@ import { MODES, UNAVAILABLE_TEXT, createModeController, modeUrl, pickerModel, re
 const REPO = "99999999-9999-4999-8999-999999999999";
 const NAME = "Acme/widgets";
 const HASH = "ab".repeat(32);
-const KEYS = ["title", "sandbox", "sandboxHelp", "localOnly", "localOnlyHelp", "cloudVerified", "cloudVerifiedHelp", "keyRequired", "keyRequiredWhy", "typeName", "apply", "cancel", "saving", "saved", "leaveCancels", "leaveQueued", "leaveSetsAside", "leaveAutoMergeOff", "needsReapproval", "adminOnly", "saveFailed", "nameMismatch", "copyChanged", "keyGone", "publicRepo", "visibilityUnknown"];
+const KEYS = ["title", "sandbox", "sandboxHelp", "localOnly", "localOnlyHelp", "cloudVerified", "cloudVerifiedHelp", "keyRequired", "keyRequiredWhy", "typeName", "apply", "cancel", "saving", "saved", "leaveCancels", "leaveQueued", "leaveSetsAside", "leaveAutoMergeOff", "mainAutoMergeStays", "needsReapproval", "adminOnly", "saveFailed", "nameMismatch", "copyChanged", "keyGone", "publicRepo", "visibilityUnknown"];
 const COPY = Object.fromEntries(KEYS.map((k) => [k, "copy:" + k]));
 const body = (over = {}) => ({
   repo_id: REPO, execution_mode: "sandbox", full_name: NAME, key_required: false, copy_sha256: HASH, can_change: true,
@@ -253,6 +253,37 @@ describe("the confirm step's effect sentences", () => {
       await ctl.load();
       expect(model(ctl).kind, JSON.stringify(bad)).toBe("ready");
     }
+  });
+});
+
+// The repo's own Auto-merge setting is a different switch from the local-review opt-in: a mode change never writes it.
+describe("the confirm step and the repo's own Auto-merge setting", () => {
+  async function effects(over, to, main) {
+    const { ctl } = await ready(over);
+    ctl.choose(to);
+    return pickerModel(ctl.state, main).confirm.effects;
+  }
+  const LEAVE = ["copy:leaveCancels", "copy:leaveQueued"];
+
+  it("on: leaving a runner mode for the sandbox says it stays on, after the opt-in sentence, and with the opt-in off too", async () => {
+    expect(await effects({ execution_mode: "runner_local", auto_merge: true }, "sandbox", true)).toEqual([...LEAVE, "copy:leaveAutoMergeOff", "copy:mainAutoMergeStays"]);
+    expect(await effects({ execution_mode: "runner_local" }, "sandbox", true)).toEqual([...LEAVE, "copy:mainAutoMergeStays"]);
+    expect(await effects({ execution_mode: "runner_verified" }, "sandbox", true)).toEqual([...LEAVE, "copy:mainAutoMergeStays"]);
+  });
+  it("off: only the opt-in sentence, and nothing about the repo's own setting", async () => {
+    expect(await effects({ execution_mode: "runner_local", auto_merge: true }, "sandbox", false)).toEqual([...LEAVE, "copy:leaveAutoMergeOff"]);
+    expect(await effects({ execution_mode: "runner_local" }, "runner_verified", false)).toEqual([]);
+  });
+  it("no value (no Auto-merge switch shown): says nothing about it", async () => {
+    expect(await effects({ execution_mode: "runner_local", auto_merge: true }, "sandbox", null)).toEqual([...LEAVE, "copy:leaveAutoMergeOff"]);
+  });
+  it("local-only to cloud-verified says it too, with the opt-in on or off", async () => {
+    expect(await effects({ execution_mode: "runner_local", auto_merge: true }, "runner_verified", true)).toEqual(["copy:leaveAutoMergeOff", "copy:mainAutoMergeStays"]);
+    expect(await effects({ execution_mode: "runner_local" }, "runner_verified", true)).toEqual(["copy:mainAutoMergeStays"]);
+  });
+  it("cloud-verified to local-only and sandbox to a runner mode say nothing about it", async () => {
+    expect(await effects({ execution_mode: "runner_verified" }, "runner_local", true)).toEqual([]);
+    expect(await effects({ execution_mode: "sandbox" }, "runner_local", true)).toEqual([]);
   });
 });
 

@@ -27,6 +27,7 @@ const PICKER_COPY = {
   leaveQueued: COPY.modeLeaveQueued,
   leaveSetsAside: COPY.modeLeaveSetsAside,
   leaveAutoMergeOff: COPY.modeLeaveAutoMergeOff,
+  mainAutoMergeStays: COPY.modeMainAutoMergeStays,
   needsReapproval: COPY.modeNeedsReapproval,
   adminOnly: COPY.modeAdminOnly,
   saveFailed: COPY.modeSaveFailed,
