@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CLAUDE_CLI_VERSION } from "../src/sandboxRuntime.js";
-import { FX_AGENT_SETTINGS, PROPOSAL_VERIFIER_ROLE, VERIFIER_DENY, VERIFIER_GUARD_MAX_INPUT, VERIFIER_READ_GUARD, VERIFIER_READ_GUARD_SCRIPT, VERIFIER_WORKDIR, agentSettingsFor, toolsForRole } from "../src/agentConfig.js";
+import { CONFINED_READ_ROLES, FX_AGENT_SETTINGS, PROPOSAL_VERIFIER_ROLE, RUNNER_ONLY_ROLES, VERIFIER_DENY, VERIFIER_GUARD_MAX_INPUT, VERIFIER_READ_GUARD, VERIFIER_READ_GUARD_SCRIPT, VERIFIER_WORKDIR, agentSettingsFor, toolsForRole } from "../src/agentConfig.js";
 
 /**
  * D#483 S4-b2a, read confinement (acceptance): the claim verifier's settings and its read guard. The guard is run here exactly as the CLI runs it,
  * through `/bin/sh -c <script> fx-read-guard <checkout>` with the hook's JSON on stdin, so what is asserted is the real script's exit code (2 = the
  * tool call is refused). The checkout is a temporary directory standing in for the sandbox's, holding real symlinks that point out of it. Every case
  * runs under each shell found here (`/bin/sh`, bash, dash; the sandbox's /bin/sh is bash) and must give the same code under all of them.
+ * Which paths the rules match is in verifierReadRules.test.ts.
  * What this cannot show: that the CLI honours the hook and the rules. That is the CLI's documented contract (PreToolUse exit 2 blocks the call;
  * deny rules win over allow rules); no model call is made in tests.
  */
@@ -66,12 +67,21 @@ describe("the proposal verifier's read confinement", () => {
 
   it("denies .git, .env files and the places outside the tree, even where an allow would match", () => {
     const deny = (agentSettingsFor(PROPOSAL_VERIFIER_ROLE) as { permissions: { deny: string[] } }).permissions.deny;
-    for (const r of ["Read(//vercel/sandbox/repo/.git/**)", "Read(//vercel/sandbox/repo/**/.git/**)", "Read(//vercel/sandbox/repo/**/.env*)", "Read(//proc/**)", "Read(//fx/**)", "Read(//etc/**)", "Read(~/**)"]) {
+    for (const r of ["Read(//vercel/sandbox/repo/.git/**)", "Read(//vercel/sandbox/repo/**/.git/**)", "Read(//vercel/sandbox/repo/**/.env*)", "Read(//proc/**)", "Read(//fx/**)", "Read(//etc/**)", "Read(//vercel/.*/**)", "Read(//vercel/sandbox/.*/**)"]) {
       expect(deny).toContain(r);
     }
     expect(deny.slice(0, VERIFIER_DENY.length)).toEqual([...VERIFIER_DENY]);
     // Other roles are unchanged: no guard, no extra deny.
     expect((agentSettingsFor("project-manager") as { hooks: Record<string, unknown> }).hooks).toEqual(FX_AGENT_SETTINGS.hooks);
+  });
+
+  // Do not drop this setting as redundant. An `@/path` mention in the prompt's text attaches a file without a tool call, so neither the read
+  // guard nor the tool set sees it: this is the only layer that stops one naming a file outside the checkout.
+  it("every confined role's reads stop at the working directory", () => {
+    for (const role of CONFINED_READ_ROLES) {
+      if (RUNNER_ONLY_ROLES.includes(role)) continue;
+      expect((agentSettingsFor(role) as { permissions: { blockReadsOutsideWorkingDirectories?: boolean } }).permissions.blockReadsOutsideWorkingDirectories, role).toBe(true);
+    }
   });
 
   it("the guard lets in-tree reads through", () => {

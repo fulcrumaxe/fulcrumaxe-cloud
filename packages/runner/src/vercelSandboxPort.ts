@@ -41,6 +41,7 @@ import {
   FX_AGENT_MCP_CONFIG,
   FX_AGENT_MCP_PATH,
   agentSettingsFor,
+  cliToolSetFor,
   disabledToolsFor,
   toolsForRole,
   FX_AGENT_SETTINGS_PATH,
@@ -1298,7 +1299,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     const resuming = sessionId !== undefined;
     if (!Number.isFinite(opts.capUsd) || opts.capUsd <= 0) throw new Error("createVercelSandboxPort: capUsd must be a positive number");
     // The in-VM belt (C46 F5/MP-TURNS): the runner's own limits are what hold.
-    const agentArgv = backend.buildArgv({ cliModel, maxTurns: limits.maxTurns, capUsd: opts.capUsd, ...(sessionId !== undefined && { resumeSessionId: sessionId }) });
+    // A confined role is offered its own tools and no other, on a start and on a resume alike (`cliToolSetFor`).
+    const tools = cliToolSetFor(opts.role);
+    const agentArgv = backend.buildArgv({ cliModel, maxTurns: limits.maxTurns, capUsd: opts.capUsd, ...(sessionId !== undefined && { resumeSessionId: sessionId }), ...(tools !== undefined && { tools }) });
     let signalStop!: () => void;
     const stopSignal = new Promise<void>((resolve) => {
       signalStop = resolve;

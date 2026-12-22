@@ -20,6 +20,16 @@ describe("D#221 R1a: the Claude Code descriptor builds the command line the port
     expect(b.buildArgv({ cliModel: "claude-sonnet-5", maxTurns: 17, capUsd: 5, resumeSessionId: "sess-9" }).slice(-2)).toEqual(["--resume", "sess-9"]);
     expect(b.baseArgv).toEqual(head);
   });
+
+  it("a run that names its tool set carries --tools between the fixed head and the limits, on a start and on a resume", () => {
+    const b = claude();
+    for (const resumeSessionId of [undefined, "sess-9"]) {
+      const argv = b.buildArgv({ cliModel: "claude-sonnet-5", maxTurns: 17, capUsd: 5, tools: ["Read", "Glob", "Grep"], ...(resumeSessionId !== undefined && { resumeSessionId }) });
+      expect(argv.slice(b.baseArgv.length, b.baseArgv.length + 3)).toEqual(["--tools", "Read,Glob,Grep", "--max-turns"]);
+      expect(argv.filter((a) => a === "--tools")).toHaveLength(1);
+    }
+    expect(b.buildArgv({ cliModel: "claude-sonnet-5", maxTurns: 17, capUsd: 5 })).not.toContain("--tools");
+  });
 });
 
 describe("D#221 R1a: the registry", () => {

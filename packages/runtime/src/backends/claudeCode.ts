@@ -45,6 +45,7 @@ export function createClaudeCodeBackend(config: ClaudeCodeBackendConfig): AgentB
     buildArgv(input: BackendArgvInput): string[] {
       return [
         ...baseArgv,
+        ...(input.tools === undefined ? [] : ["--tools", input.tools.join(",")]),
         "--max-turns",
         String(input.maxTurns),
         "--max-budget-usd",
