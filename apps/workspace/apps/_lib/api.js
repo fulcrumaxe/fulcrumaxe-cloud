@@ -296,9 +296,8 @@ export const REFUSAL = {
 };
 const has = (code) => typeof code === "string" && Object.hasOwn(REFUSAL, code);
 
-/** The label after "Not started: ". No stored reason keeps the long-standing "spend limit"; a reason this file does not know says only that it was refused. */
+/** The label after "Not started: ". A missing reason, or one this file does not know, says only that it was refused: never the spend limit. */
 export function refusalLabel(code) {
-  if (typeof code !== "string" || code === "") return SPEND;
   return has(code) ? REFUSAL[code].label : REFUSAL.admit_refused.label;
 }
 /** One sentence for a refused run, or null when no reason was stored. */

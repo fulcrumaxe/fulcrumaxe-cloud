@@ -200,6 +200,17 @@ test.describe("D#37 WS-F2a: Runs app (mocked API)", () => {
     await expect(tid(page, "runs-row").nth(1).locator('[data-testid="runs-row-item"]')).toHaveCount(0);
   });
 
+  // The chip of a refused run reads its own failure_reason, not the generic spend-limit wording.
+  test("a refused_spend run's chip reads the real reason admit refused it, not a spend limit", async ({ page }) => {
+    await setup(page, (m) => {
+      m.list = { data: [{ ...LIST.data[0], status: "refused_spend", failure_reason: "role_not_runner_eligible" }], next_cursor: "" };
+    });
+    const chip = tid(page, "runs-row").first().locator('[data-testid="runs-chip"]');
+    await expect(chip).toHaveText("Not started: this role can't run on your runner");
+    await expect(chip).toHaveAttribute("data-status", "refused_spend");
+    expect(await chip.textContent()).not.toMatch(/spend|budget/i);
+  });
+
   // D#37 (issue #828) criterion 2.
   test("Role and Status pickers: All first, then the roles the detail heading uses and the status words in order", async ({ page }) => {
     await setup(page);
@@ -210,7 +221,7 @@ test.describe("D#37 WS-F2a: Runs app (mocked API)", () => {
     expect(roleOptions).toContain("Review · Code reviewer");
     const statusOptions = await tid(page, "runs-filter-status").locator("option").allTextContents();
     expect(statusOptions).toEqual([
-      "All", "Waiting", "Running", "Succeeded", "Failed", "Timed out", "Stopped at the spend limit", "Not started: spend limit", "Cancelled",
+      "All", "Waiting", "Running", "Succeeded", "Failed", "Timed out", "Stopped at the spend limit", "Not started", "Cancelled",
     ]);
   });
 

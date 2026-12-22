@@ -106,6 +106,9 @@ export function ownPlanLine(item) {
 
 const validRun = (r) => r && typeof r === "object" && typeof r.id === "string" && typeof r.role === "string" && typeof r.status === "string";
 
+/** A run's status as the card's Runs section words it; a refused start names its `failure_reason`. */
+export const runStatusText = (run) => (run.status === "refused_spend" ? "Not started: " + refusalLabel(run.failure_reason) : STATUS_WORDS[run.status] || "Another status");
+
 /** Cancel for a live run; Retry for a failed-kind run that is the newest of its role. `runs` is newest first. */
 export function controlsFor(run, runs, pending = false) {
   if (pending) return { cancel: false, retry: false };
@@ -352,7 +355,7 @@ export function createRunsPanel({ itemId, repoId, call, uuid, onChange = () => {
     return h(
       "li",
       { class: "pl-run", tabindex: "-1", "data-testid": "pl-run", "data-run-id": run.id, "data-status": run.status, "data-action-id": p ? p.actionId : null },
-      h("span", { class: "pl-run-main" }, h("bdi", null, run.role), " · ", run.status === "refused_spend" ? "Not started: " + refusalLabel(run.failure_reason) : STATUS_WORDS[run.status] || "Another status", run.runtime !== "runner" && Number.isFinite(run.usd) ? " · " + money(run.usd) : ""),
+      h("span", { class: "pl-run-main" }, h("bdi", null, run.role), " · ", runStatusText(run), run.runtime !== "runner" && Number.isFinite(run.usd) ? " · " + money(run.usd) : ""),
       runnerUsageText(run) ? h("span", { class: "pl-run-usage pl-muted", "data-testid": "pl-run-usage" }, runnerUsageText(run)) : null,
       p ? h("span", { class: "pl-run-pending", "data-testid": "pl-run-pending" }, p.kind === "cancel" ? "Cancelling…" : "Retrying…") : null,
       ...approvalParts(run, approvals),

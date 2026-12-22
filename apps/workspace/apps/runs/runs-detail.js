@@ -709,7 +709,9 @@ const FAILURE_TEXT = {
 export function failureText(insight) {
   const code = insight && typeof insight.failure_reason === "string" ? insight.failure_reason : "";
   if (code === "") return null;
-  return Object.hasOwn(FAILURE_TEXT, code) ? FAILURE_TEXT[code] : "The run failed (reason code: " + code.replace(/[^a-z0-9_]/g, "") + ").";
+  if (Object.hasOwn(FAILURE_TEXT, code)) return FAILURE_TEXT[code];
+  const lead = isObj(insight.run) && insight.run.status === "refused_spend" ? "This run was not started" : "The run failed";
+  return lead + " (reason code: " + code.replace(/[^a-z0-9_]/g, "") + ").";
 }
 
 /** The sub-line under the title: status note while live, and how long it ran. */

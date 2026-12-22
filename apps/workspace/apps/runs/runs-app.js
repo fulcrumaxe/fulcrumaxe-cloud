@@ -31,10 +31,15 @@ const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const short = (s, n) => (s.length > n ? s.slice(0, n) + "…" : s);
 
 /** A status as words: our label, or the (filtered, shortened) status itself. */
-function statusLabel(status, reason) {
+export function statusLabel(status, reason) {
   if (typeof status !== "string" || status === "") return "Unknown";
   if (status === "refused_spend") return "Not started: " + refusalLabel(reason);
   return Object.hasOwn(STATUS_LABELS, status) ? STATUS_LABELS[status] : short(displayText(status), 40);
+}
+
+/** The event log's line for `run.status_changed`; a refused start names the event's own reason. */
+export function statusChangeText(p) {
+  return isObj(p) ? statusLabel(p.from) + " → " + statusLabel(p.to, p.failureReason) : "Status changed";
 }
 
 function statusChip(status, reason) {
@@ -73,7 +78,7 @@ function body(ev) {
     case "run.created":
       return plainLine(isObj(p) && typeof p.role === "string" ? "Started: " + roleName(p.role) : "Started");
     case "run.status_changed":
-      return plainLine(isObj(p) ? statusLabel(p.from) + " → " + statusLabel(p.to) : "Status changed");
+      return plainLine(statusChangeText(p));
     case "checkpoint":
       return plainLine("Checkpoint saved");
     case "limit_extended":

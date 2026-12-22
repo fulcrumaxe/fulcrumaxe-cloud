@@ -26,6 +26,7 @@ const REVIEW_PASSED = fx("getWorkItemActivity", "200-review-passed.json");
 const EMPTY = fx("getWorkItemActivity", "200-empty.json");
 const NOT_FEASIBLE = fx("getWorkItemActivity", "200-not-feasible.json");
 const NEEDS_HUMAN = fx("getWorkItemActivity", "200-needs-human.json");
+const NEEDS_HUMAN_PR_OPEN = fx("getWorkItemActivity", "200-needs-human-pr-open.json");
 const CHECK_FAILED = fx("getWorkItemActivity", "200-check-failed.json");
 const WORK_RUNS = fx("listRuns", "200-work-item.json");
 
@@ -501,6 +502,19 @@ test.describe("D#483 live parity: the notice, Check the build, the board's polli
     mock.activity = { status: 200, json: { ...NEEDS_HUMAN, notice: null } };
     await page.clock.runFor(10_000);
     await expect(banner).toHaveCount(0);
+    await expectNoOverflow(page);
+  });
+
+  test("the notice banner: at Needs a person, with a pull request on record, the lead names it; the reason stays plain text", async ({ page }) => {
+    const { errors } = await setup(page, { status: 200, json: NEEDS_HUMAN_PR_OPEN }, "needs_human");
+    await openDetail(page);
+    const banner = tid(page, "pl-needs-human");
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText("Needs a person.");
+    await expect(banner).toContainText("The build stopped after opening pull request #813. The executor's own account:");
+    await expect(banner.locator("pre")).toHaveText(NEEDS_HUMAN_PR_OPEN.notice.reason);
+    expect(await banner.locator("img, script, a").count()).toBe(0);
+    expect(errors).toEqual([]);
     await expectNoOverflow(page);
   });
 
