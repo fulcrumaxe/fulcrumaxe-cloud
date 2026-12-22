@@ -127,7 +127,7 @@ describe("the note under Check the merge reflects the outcome, and pressing agai
   it("the app hands the stop's note to the approver and to the view", () => {
     const app = readFileSync(join(HERE, "..", "apps", "pipeline", "pipeline-app.js"), "utf8");
     expect(app).toMatch(/personMergeStop\(activity\)/);
-    expect(app).toMatch(/approver\.effective\(openItem, live, gateNote\)/);
-    expect(app).toMatch(/approveView\(openItem, approver, live, waiting \? runs : null, gateNote\)/);
+    expect(app).toMatch(/approver\.effective\(openItem, live, gateNote, split\)/);
+    expect(app).toMatch(/approveView\(openItem, approver, live, waiting \? runs : null, gateNote, split\)/);
   });
 });

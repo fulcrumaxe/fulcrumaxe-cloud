@@ -611,3 +611,43 @@ test.describe("D#519 MQ5-c2: queue chip and merge-stop sentences", () => {
     await expect(tid(page, "pl-needs-human")).toContainText(prose);
   });
 });
+
+// The approve button never offers a start the server refuses, and a split parent's card never says an agent is building it.
+test.describe("the approve button: a refused start and a split parent", () => {
+  const EMPTY = readFixture("getWorkItemActivity", "200-empty.json");
+  async function openAt(page: Page, stage: string, over: Record<string, unknown>) {
+    const posts: string[] = [];
+    await setup(page, (m) => {
+      m.list.data[0] = item(m.list.data[0] as Record<string, unknown>, { stage, provenance: "internal", issue_number: 7, kind: "feature" });
+    });
+    await page.route("**/api/v1/work-items/*/activity", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...EMPTY, stage, ...over }) }));
+    await page.route("**/api/v1/work-items/*/approve", (r) => {
+      posts.push(r.request().method());
+      return r.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ action_id: ID3, state: "accepted" }) });
+    });
+    await page.route("**/api/v1/run-actions/*", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ state: "done", outcome: { advance: "started" } }) }));
+    const card = tid(page, "pl-card").first();
+    if (test.info().project.name === "phone") await card.tap();
+    else await card.click();
+    await expect(tid(page, "pl-live")).toBeVisible();
+    return posts;
+  }
+
+  test("an item the server would refuse shows the reason and no button", async ({ page }) => {
+    await openAt(page, "triaged", { approve_blocked: "already_triaged" });
+    await expect(tid(page, "pl-approve-why")).toContainText("can't be started from Triaged again");
+    await expect(tid(page, "pl-approve-btn")).toHaveCount(0);
+  });
+
+  test("a split parent says its planned pull requests start separately, and why the held ones have not", async ({ page }) => {
+    const split_children = { planned: 3, made: 3, started: 1, closed: 0, held: [{ sentence: "This item's spending limit is used up. Nothing more starts until you raise the limit or stop the item.", count: 2 }] };
+    const posts = await openAt(page, "spec_ready", { split_children });
+    await expect(tid(page, "pl-split-children").filter({ hasText: "2 not started: This item's spending limit is used up." })).toBeVisible();
+    await expect(tid(page, "pl-split-children").filter({ hasText: "1 of 3 planned pull requests have started." })).toBeVisible();
+    await expect(tid(page, "pl-approve-hint")).toContainText("this card itself is not built");
+    await tid(page, "pl-approve-btn").click();
+    await expect(tid(page, "pl-approve-note")).toContainText("its planned pull requests start as separate items");
+    await expect(tid(page, "pl-approve-note")).not.toContainText("An agent is building");
+    expect(posts).toEqual(["POST"]);
+  });
+});

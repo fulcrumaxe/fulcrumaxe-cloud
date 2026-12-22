@@ -2114,6 +2114,7 @@ export const APPROVE_SENTENCES = {};
 const approveSay = (sentence, ...codes) => codes.forEach((c) => (APPROVE_SENTENCES[c] = sentence));
 approveSay("Started. The agents are reading this issue now, and the card moves when they are done.", "started");
 approveSay("Started. An agent is building this now, and the card moves when it opens a pull request.", "started_build");
+approveSay("Approved. This card is not built itself: its planned pull requests start as separate items, and this card lists any that have not started, with the reason.", "started_split");
 approveSay("Started. The agents are discussing this again, and a Spec follows when they are done.", "started_spec");
 approveSay("Started. The pipeline is checking whether the build opened a pull request, and the card moves when it knows.", "started_check");
 approveSay("Started. Reviewers are checking the pull request now, and the card moves when they are done.", "started_review");
@@ -2223,6 +2224,26 @@ export function whyNoBuildButton(item, liveRun = false) {
   return "Nothing is built from this kind of Spec. Close the item, or send it back to the panel.";
 }
 
+/** The note under the button on a split parent: the click approves the Spec and the planned PRs are what gets built. */
+export const SPLIT_NOTE = "This Spec is built as several planned pull requests, each on its own card. This approves the Spec; this card itself is not built.";
+/** Why the server would refuse a start for the item's state (the activity read's `approve_blocked`). */
+export const APPROVE_BLOCKED = {
+  question: "This item can't be started: the agents read it as a question, so there is nothing to build. Close it once it is answered.",
+  already_triaged: "This item can't be started from Triaged again: the agents have already read and sorted its issue. Close it, and open a new issue if the work is still wanted.",
+};
+
+/**
+ * What the newest activity read says about the open card's approve button. `blocked`: the server would refuse the click, so no button; `why` is the sentence
+ * (null when the card already says it: a held planned PR shows its own reason). `split`: the item is a split parent. A read made at another stage says nothing.
+ */
+export function approveFacts(item, data) {
+  if (!item || !data || data.stage !== item.stage) return { blocked: false, why: null, split: false };
+  const split = !!data.split_children;
+  if (Object.prototype.hasOwnProperty.call(APPROVE_BLOCKED, data.approve_blocked)) return { blocked: true, why: APPROVE_BLOCKED[data.approve_blocked], split };
+  // A planned PR that is held is refused by the same checks its card's reason comes from.
+  return { blocked: item.stage === "triaged" && !!data.child_launch && typeof data.child_launch.code === "string", why: null, split };
+}
+
 /** The route's path. The id is encoded; no body goes with it. */
 export const approvePath = (id) => "/api/v1/work-items/" + encodeURIComponent(id) + "/approve";
 /** Where the request's outcome is read. */
@@ -2294,8 +2315,10 @@ export function createApprove({ call = api, onChange = () => {}, sleep = pause, 
      * appear. A run that was live and has ended clears the sentence (the card says what happened). A start with no run after the grace becomes a plain stopped
      * sentence and the button is back. A build waiting for a slot and a click on waiting runs are not starts and stay as they are.
      */
-    effective(item, liveRun = false, gateNote = null) {
+    effective(item, liveRun = false, gateNote = null, split = false) {
       if (!item || st.itemId !== item.id || st.phase !== "started" || st.forRuns || st.text === APPROVE_SENTENCES.waiting_for_slot) return st;
+      // A split parent never runs itself: no "building" and no "the start did not begin a run" for it.
+      if (split) return { ...st, text: APPROVE_SENTENCES.started_split };
       if (liveRun === true) {
         sawLive = true;
         return st;
@@ -2347,8 +2370,8 @@ export function createApprove({ call = api, onChange = () => {}, sleep = pause, 
 }
 
 /** The button and its sentence for the open card. */
-export function approveView(item, approver, liveRun = false, waiting = null, gateNote = null) {
-  const st = approver.effective(item, liveRun, gateNote);
+export function approveView(item, approver, liveRun = false, waiting = null, gateNote = null, split = false) {
+  const st = approver.effective(item, liveRun, gateNote, split);
   const mine = st.itemId === item.id ? st : { phase: "idle", text: "" };
   // Runner runs wait for this person (`waiting` is the runs panel): the same button approves them. With none left, only the answer stays.
   if (waiting && (waiting.approvableCount() > 0 || mine.forRuns)) {
@@ -2377,7 +2400,7 @@ export function approveView(item, approver, liveRun = false, waiting = null, gat
       },
       labelFor(item)
     ),
-    NOTES[item.stage] ? h("p", { class: "pl-muted", "data-testid": "pl-approve-hint" }, NOTES[item.stage]) : null,
+    NOTES[item.stage] ? h("p", { class: "pl-muted", "data-testid": "pl-approve-hint" }, split ? SPLIT_NOTE : NOTES[item.stage]) : null,
     mine.text ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-approve-note" }, mine.text) : null
   );
 }

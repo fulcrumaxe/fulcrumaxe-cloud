@@ -368,7 +368,7 @@ export const RESUME_REFUSED_SENTENCES = Object.freeze({
 export const RESUME_REFUSED_GENERIC = "This step was refused. Open the item to see what happened.";
 export const RESUME_REFUSED_START_LEAD = "Your answer was saved, but it didn't continue: ";
 /** Keys of the Approve table that are outcomes of a click, not refusal codes. */
-const NOT_START_CODES = new Set(["started", "started_build", "started_spec", "started_check", "started_review", "waiting_for_slot"]);
+const NOT_START_CODES = new Set(["started", "started_build", "started_split", "started_spec", "started_check", "started_review", "waiting_for_slot"]);
 export function resumeRefusedSentence(code) {
   if (Object.hasOwn(RESUME_REFUSED_SENTENCES, code)) return RESUME_REFUSED_SENTENCES[code];
   if (Object.hasOwn(APPROVE_SENTENCES, code) && !NOT_START_CODES.has(code)) return RESUME_REFUSED_START_LEAD + APPROVE_SENTENCES[code];
@@ -832,6 +832,21 @@ export function outcomeNote(o) {
   return { text: msg || (needsAsk ? REVERSE_WORDS.needsYouPointer : "Reversal recorded."), needsYou: needsAsk };
 }
 
+/** A split parent's card: how many planned PRs have started, and how many have not and why (the server's own sentences). Empty for any other item. */
+export function splitChildrenLines(data) {
+  const c = data && data.split_children;
+  if (!c || !Number.isInteger(c.planned) || c.planned < 2) return [];
+  const lines = ["This Spec is built as " + c.planned + " separate planned pull requests. This card is not built itself."];
+  if (!(c.made > 0)) return lines;
+  lines.push(c.started + " of " + c.planned + " planned pull requests have started.");
+  for (const g of Array.isArray(c.held) ? c.held : []) {
+    if (g && g.count > 0) lines.push(g.count + " not started" + (typeof g.sentence === "string" && g.sentence ? ": " + g.sentence : "."));
+  }
+  if (c.closed > 0) lines.push(c.closed + " closed without merging.");
+  if (c.planned > c.made) lines.push(c.planned - c.made + " not made into items yet.");
+  return lines;
+}
+
 /**
  * D#483 S5-b2c-2: why a planned PR child does not start yet, for its card. The server derives `child_launch` on each read (nothing is stored on it, so it clears when
  * the thing it names clears) and sends it only for a child that has not started, with a fixed sentence. `code` and `sentence` are null when the child may start and only
@@ -1217,6 +1232,7 @@ export function buildInsight(data, timeZone) {
     receipts: receiptsSection(data),
     verify: verifySection(data),
     childLaunch: childLaunchLine(data),
+    splitLines: splitChildrenLines(data),
     banner: readyBanner(data),
     queueLine: queueLine(data, timeZone),
     queueChip: queueChip(data),
@@ -1710,6 +1726,7 @@ export function createInsightPanel(deps) {
       m.notice ? noticeView(m.notice) : [],
       m.setupPause ? h("p", { class: "pl-ins-notice", role: "status", "data-testid": "pl-setup-pause", "data-state": m.setupPause.state }, m.setupPause.text) : [],
       m.startDecision ? h("p", { class: "pl-ins-notice", role: "status", "data-testid": "pl-start-decision", "data-state": m.startDecision.state }, m.startDecision.text) : [],
+      m.splitLines.map((line) => h("p", { class: "pl-ins-notice", role: "status", "data-testid": "pl-split-children" }, line)),
       m.childLaunch && m.childLaunch.text !== "" ? h("p", { class: "pl-ins-notice", role: "status", "data-testid": "pl-child-launch", "data-offers": m.childLaunch.offers || "" }, m.childLaunch.text) : [],
       m.childLaunch && m.childLaunch.warning !== "" ? h("p", { class: "pl-ins-notice", role: "status", "data-testid": "pl-child-launch-warning" }, m.childLaunch.warning) : [],
       m.childLaunch && m.childLaunch.start ? h("button", { type: "button", class: "pl-act", "data-testid": "pl-child-start", "aria-disabled": cStart.phase === "sending" ? "true" : "false", onClick: () => cStart.phase !== "sending" && startChildCall(m.childLaunch.start) }, CHILD_START_LABEL) : [],
