@@ -161,7 +161,7 @@ describe("linked runs", () => {
     }
     expect(linkedRunText("Continues", { ...run, status: "succeeded" })).toBe("Continues: Review · Code reviewer, Succeeded");
     expect(linkedRunText("Continues", { ...run, status: "timed_out" })).toBe("Continues: Review · Code reviewer, Timed out");
-    expect(linkedRunText("Continues", { ...run, status: "refused_spend" })).toBe("Continues: Review · Code reviewer, Not started: spend limit");
+    expect(linkedRunText("Continues", { ...run, status: "refused_spend" })).toBe("Continues: Review · Code reviewer, Not started");
     expect(linkedRunText("Continues", { ...run, status: "pending" })).toBe("Continues: Review · Code reviewer, Waiting");
   });
   it("falls back to plain words for a status it does not know, inventing nothing", () => {
@@ -178,6 +178,12 @@ describe("failure reason", () => {
     expect(failureText({ failure_reason: "provider_capacity" })).toBe("Ended before it started: our servers were full. The item is waiting for room.");
     expect(failureText({ failure_reason: "brand_new_code" })).toBe("The run failed (reason code: brand_new_code).");
     expect(failureText({ failure_reason: "<b>x</b>" })).toBe("The run failed (reason code: bxb).");
+  });
+  it("a refused run whose code has no sentence was not started, not failed", () => {
+    const refused = (failure_reason) => failureText({ run: { status: "refused_spend" }, failure_reason });
+    expect(refused("brand_new_code")).toBe("This run was not started (reason code: brand_new_code).");
+    expect(refused("<b>x</b>")).toBe("This run was not started (reason code: bxb).");
+    expect(refused("")).toBeNull();
   });
   it("says nothing for a run that recorded no reason", () => {
     for (const none of [{ failure_reason: null }, {}, { failure_reason: "" }, { failure_reason: 5 }, null, undefined]) expect(failureText(none)).toBeNull();

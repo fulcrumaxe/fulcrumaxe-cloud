@@ -1,10 +1,34 @@
 // A run refused before it started keeps the stored status `refused_spend`; the words come from the fixed reason code beside it.
 // And the Needs-a-person card does not say "without a pull request" when the item has one.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { REFUSAL, refusalLabel, refusalText } from "../apps/_lib/api.js";
-import { failureText } from "../apps/runs/runs-detail.js";
-import { noticeBanner, statusWord } from "../apps/pipeline/pipeline-insight.js";
+import { failureText, linkedRunText } from "../apps/runs/runs-detail.js";
+import { noticeBanner, runView, statusWord } from "../apps/pipeline/pipeline-insight.js";
+import { runStatusText } from "../apps/pipeline/pipeline-actions.js";
 import { failureSentence } from "../apps/needs-you/needs-you-model.js";
+
+// The Runs app registers with the shell's global when it is imported.
+vi.stubGlobal("window", { FULC: { register() {} } });
+const { statusChangeText, statusLabel } = await import("../apps/runs/runs-app.js");
+
+// The only codes that may be worded as a spend limit; used-up model credits has its own words.
+const SPEND_CODES = ["per_spawn_cap_exceeded", "work_item_cap_exceeded", "envelope_exceeded", "model_budget_exceeded", "compute_cap_exceeded"];
+const UNKNOWN_AND_MISSING = ["brand_new_code", "constructor", "", null, undefined];
+
+describe("a refused run reads the same in the Runs list, the item's runs and the card's Runs section", () => {
+  it.each([...Object.keys(REFUSAL), ...UNKNOWN_AND_MISSING])("code %s", (code) => {
+    const run = { id: "r1", role: "researcher", status: "refused_spend", failure_reason: code };
+    const label = Object.hasOwn(REFUSAL, code ?? "") ? REFUSAL[code].label : "refused before it began";
+    expect(statusLabel(run.status, run.failure_reason)).toBe("Not started: " + label);
+    expect(runView(run).statusWord).toBe("not started: " + label);
+    expect(runStatusText(run)).toBe("Not started: " + label);
+    expect(statusChangeText({ from: "pending", to: "refused_spend", failureReason: code })).toBe("Waiting → Not started: " + label);
+    expect(/spend limit/i.test(label)).toBe(SPEND_CODES.includes(code));
+  });
+  it("a linked run carries no reason, so it says only that it was not started", () => {
+    expect(linkedRunText("Continues", { role: "researcher", status: "refused_spend" })).toMatch(/, Not started$/);
+  });
+});
 
 describe("refused run words", () => {
   it("a panel seat refused for its role says so, and never blames the spend limit", () => {
@@ -15,9 +39,9 @@ describe("refused run words", () => {
   it("every real spend cap still reads as a spend limit", () => {
     for (const c of ["per_spawn_cap_exceeded", "work_item_cap_exceeded", "envelope_exceeded", "model_budget_exceeded", "compute_cap_exceeded"]) expect(refusalLabel(c)).toBe("spend limit");
   });
-  it("a run with no stored reason keeps the old label; a code we do not know says only that it was refused", () => {
-    expect(refusalLabel(undefined)).toBe("spend limit");
-    expect(refusalLabel("")).toBe("spend limit");
+  it("a run with no stored reason, or a code we do not know, says only that it was refused", () => {
+    expect(refusalLabel(undefined)).toBe("refused before it began");
+    expect(refusalLabel("")).toBe("refused before it began");
     expect(refusalLabel("brand_new_code")).toBe("refused before it began");
     expect(refusalText("brand_new_code")).toBe("This step was refused before it began.");
     expect(refusalText(null)).toBeNull();

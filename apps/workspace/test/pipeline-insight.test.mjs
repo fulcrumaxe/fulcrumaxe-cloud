@@ -20,6 +20,7 @@ const REVIEW_PASSED = fx("200-review-passed.json");
 const EMPTY = fx("200-empty.json");
 const NOT_FEASIBLE = fx("200-not-feasible.json");
 const NEEDS_HUMAN = fx("200-needs-human.json");
+const NEEDS_HUMAN_PR_OPEN = fx("200-needs-human-pr-open.json");
 const CHECK_FAILED = fx("200-check-failed.json");
 
 describe("phases and words", () => {
@@ -93,6 +94,11 @@ describe("one run as a section", () => {
     expect(runView({ ...OK.runs[0], summary: "   " }).summary).toBeNull();
     expect(runView({ ...OK.runs[0], summary: null }).summary).toBeNull();
     expect(runView({ ...OK.runs[1], lines: [] }).lines).toEqual([]);
+  });
+
+  it("a refused run's section carries the words for its own refusal code", () => {
+    const refused = { ...OK.runs[0], status: "refused_spend", failure_reason: "role_not_runner_eligible" };
+    expect(runView(refused).statusWord).toBe("not started: this role can't run on your runner");
   });
 
   it("labels a deploy verifier run with its phase and role word", () => {
@@ -396,6 +402,28 @@ describe("the notice banner", () => {
     }
     expect(buildInsight(NOT_FEASIBLE).notice.kind).toBe("not_feasible");
     expect(buildInsight(OK).notice).toBeNull();
+  });
+
+  it("needs_human names the pull request when the record has one; with none, or with pr_number equal to issue_number, it keeps today's lead", () => {
+    expect(NEEDS_HUMAN_PR_OPEN.pr_number).toBe(813);
+    expect(NEEDS_HUMAN_PR_OPEN.issue_number).toBe(742);
+    expect(noticeBanner(NEEDS_HUMAN_PR_OPEN)).toMatchObject({
+      kind: "needs_human",
+      title: "Needs a person. ",
+      lead: "The build stopped after opening pull request #813. The executor's own account: ",
+      reason: NEEDS_HUMAN_PR_OPEN.notice.reason,
+    });
+    expect(noticeBanner(NEEDS_HUMAN)).toMatchObject({ lead: "The build stopped without a pull request. The executor's own account: " });
+    for (const data of [
+      { ...NEEDS_HUMAN, pr_number: null },
+      { ...NEEDS_HUMAN, pr_number: 0 },
+      { ...NEEDS_HUMAN, pr_number: -1 },
+      { ...NEEDS_HUMAN, pr_number: 1.5 },
+      { ...NEEDS_HUMAN, pr_number: "813" },
+      { ...NEEDS_HUMAN, pr_number: 42, issue_number: 42 },
+    ]) {
+      expect(noticeBanner(data).lead, JSON.stringify(data)).toBe("The build stopped without a pull request. The executor's own account: ");
+    }
   });
 });
 

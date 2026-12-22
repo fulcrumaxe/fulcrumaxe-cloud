@@ -17,7 +17,7 @@ export const STATUS_LABELS = {
   failed: "Failed",
   timed_out: "Timed out",
   killed_spend: "Stopped at the spend limit",
-  refused_spend: "Not started: spend limit",
+  refused_spend: "Not started",
   cancelled: "Cancelled",
 };
 
