@@ -249,6 +249,12 @@ describe("done route [pg]", () => {
       expect(bare.repo.pulls[0]!.body).not.toMatch(/Closes #/);
     });
 
+    it("the body of a run on the customer's machine says so, even when the repo was switched to the sandbox while it ran", async () => {
+      const s = await scene({ files: [file("src/app.ts")], repoMode: "sandbox" });
+      expect((await s.call()).status).toBe(200);
+      expect(s.repo.pulls[0]!.body).toContain("The agent ran on your own machine;");
+    });
+
     it("records the fresh run's branch fx/<run>-g<generation> with the pull request number, on a violation too, and no branch where there is no pull request", async () => {
       const g2 = await scene({ gen: 2 });
       await g2.call();

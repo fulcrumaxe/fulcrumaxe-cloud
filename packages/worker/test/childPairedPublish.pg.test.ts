@@ -193,6 +193,9 @@ describe("a planned PR child's paired publish [pg]", { timeout: 90_000 }, () => 
     expect(paths.some((p) => p.includes("issue-41"))).toBe(false);
     expect(drafts).toHaveLength(1);
     expect(drafts[0]).toMatchObject({ branch: "fx/41-api", base: "main" });
+    // the run was started in our sandbox, so the private pull request's description says so
+    expect(pullRequestBody(drafts[0]!.run!)).toContain("The agent ran in our cloud sandbox;");
+    expect(pullRequestBody(drafts[0]!.run!)).not.toContain("your own machine");
     // the hook was given the child's private head and the push row's public branch, never a name the agent chose
     expect(inputOf()).toMatchObject({ privateHead: PRIVATE_HEAD, privateBase: BASE, branch: row!.branch });
     // one record for the child, none for the parent or the sibling

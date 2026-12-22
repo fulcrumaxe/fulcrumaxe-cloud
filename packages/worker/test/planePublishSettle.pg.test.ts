@@ -176,7 +176,7 @@ describe("settling a paired sandbox build, and opening the public pull request a
     it("is opened as a draft on the dispatch repo from the branch fx/issue-<n>, then made ready, with the fixed text from our rows; the publish step then runs", async () => {
       const r = await worker().settlePairedBuild({ accountId: A.accountId, executorRunId });
       expect(r).toEqual({ privatePullRequest: "opened", publish: { kind: "published", state: "pr_opened", attemptNo: 1 } });
-      expect(priv.opened).toEqual([{ branch: "fx/issue-42", base: "main", run: { runId: executorRunId, workItemId: A.workItemId, workItemTitle: "Add a thing", issueNumber: 42 } }]);
+      expect(priv.opened).toEqual([{ branch: "fx/issue-42", base: "main", run: { runId: executorRunId, workItemId: A.workItemId, workItemTitle: "Add a thing", issueNumber: 42, executionMode: "sandbox" } }]);
       expect(priv.ready).toEqual([7]);
       const runs = await publishRuns();
       expect(runs).toHaveLength(1);

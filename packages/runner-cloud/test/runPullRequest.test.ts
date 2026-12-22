@@ -11,7 +11,9 @@ import { FAKE_APP_LOGIN, FakeGithub, StrictFakeError, type FakeChangeType, type 
  * is the draft-first order; each failure class and each guard has its own test.
  */
 const REPO: PullRequestRepo = { id: "22222222-2222-4222-8222-222222222222", owner: "acme", name: "widgets" };
-const RUN = { runId: "33333333-3333-4333-8333-333333333333", workItemId: "44444444-4444-4444-8444-444444444444", workItemTitle: "Add the footer" };
+const RUN = { runId: "33333333-3333-4333-8333-333333333333", workItemId: "44444444-4444-4444-8444-444444444444", workItemTitle: "Add the footer", executionMode: "runner_local" };
+/** The ids of a run on the customer's machine, for calling `pullRequestBody` directly. */
+const IDS = { runId: RUN.runId, workItemId: RUN.workItemId, executionMode: RUN.executionMode };
 const BRANCH = `fx/${RUN.runId}-g1`;
 const files = (n: number, type: FakeChangeType = "MODIFIED") => Array.from({ length: n }, (_, i) => ({ path: `src/f${i}.ts`, changeType: type }));
 
@@ -172,12 +174,12 @@ describe("openDraft (A3, A4)", () => {
     const issue = { ...RUN, issueNumber: 595 };
     const draftSide = setup();
     await draftSide.port.openDraft({ repo: REPO, branch: BRANCH, base: "main", run: issue });
-    expect(draftSide.repo.pulls[0]!.body).toBe(pullRequestBody({ runId: RUN.runId, workItemId: RUN.workItemId, issueNumber: 595 }));
+    expect(draftSide.repo.pulls[0]!.body).toBe(pullRequestBody({ ...IDS, issueNumber: 595 }));
     expect(draftSide.repo.pulls[0]!.body).toContain("\nCloses #595");
     const retrySide = setup({ drafts: false });
     await retrySide.port.openDraft({ repo: REPO, branch: BRANCH, base: "main", run: issue });
     expect(retrySide.repo.pulls).toHaveLength(1);
-    expect(retrySide.repo.pulls[0]!.body).toBe(pullRequestBody({ runId: RUN.runId, workItemId: RUN.workItemId, issueNumber: 595 }, { readyFallback: true }));
+    expect(retrySide.repo.pulls[0]!.body).toBe(pullRequestBody({ ...IDS, issueNumber: 595 }, { readyFallback: true }));
     expect(retrySide.repo.pulls[0]!.body).toMatch(/\nCloses #595\n\nOpened as ready/);
     expect(draftSide.fake.denied + retrySide.fake.denied).toBe(0);
   });
@@ -260,7 +262,7 @@ describe("openDraft (A3, A4)", () => {
       expect(repo.pulls[0]).toMatchObject({ draft: false, state: "open" });
       const fixed = COPY.pullRequestBody.replace("{run}", RUN.runId).replace("{item}", RUN.workItemId);
       expect(repo.pulls[0]!.body).toBe(`${fixed}\n\nOpened as ready because this repository does not support draft pull requests.`);
-      expect(repo.pulls[0]!.body).toBe(pullRequestBody({ runId: RUN.runId, workItemId: RUN.workItemId }, { readyFallback: true }));
+      expect(repo.pulls[0]!.body).toBe(pullRequestBody({ ...IDS }, { readyFallback: true }));
       expect(READY_FALLBACK_LINE).toBe("Opened as ready because this repository does not support draft pull requests.");
       const before = fake.calls.length;
       await port.markReady({ repo: REPO, pullRequest: pr });
@@ -413,30 +415,51 @@ describe("the title and the body", () => {
   });
 
   it("the body is the template with the run and work item ids and nothing else", () => {
-    const body = pullRequestBody({ runId: RUN.runId, workItemId: RUN.workItemId });
+    const body = pullRequestBody({ ...IDS });
     expect(body).toBe(COPY.pullRequestBody.replace("{run}", RUN.runId).replace("{item}", RUN.workItemId));
     expect(body).not.toMatch(/\{[a-z]+\}/);
   });
 
+  it("says where the run was started: the customer's machine, our sandbox, or nothing when that is not recorded", () => {
+    const opened = `Opened by fulcrumaxe for run ${RUN.runId} on work item ${RUN.workItemId}.`;
+    const fixed = "his description is fixed text and holds nothing the agent wrote.";
+    for (const executionMode of ["runner_local", "runner_verified"]) {
+      expect(pullRequestBody({ ...IDS, executionMode }), executionMode).toBe(`${opened} The agent ran on your own machine; t${fixed}`);
+    }
+    expect(pullRequestBody({ ...IDS, executionMode: "sandbox" })).toBe(`${opened} The agent ran in our cloud sandbox; t${fixed}`);
+    for (const executionMode of [undefined, null, "", "elsewhere"]) {
+      expect(pullRequestBody({ ...IDS, executionMode }), String(executionMode)).toBe(`${opened} T${fixed}`);
+    }
+  });
+
+  it("a sandbox run's POSTed body says it ran in our cloud sandbox, on the draft path and on the draft-unsupported retry", async () => {
+    for (const drafts of [true, false]) {
+      const { repo, port } = setup({ drafts });
+      await port.openDraft({ repo: REPO, branch: BRANCH, base: "main", run: { ...RUN, executionMode: "sandbox" } });
+      expect(repo.pulls[0]!.body).toContain("The agent ran in our cloud sandbox;");
+      expect(repo.pulls[0]!.body).not.toContain("your own machine");
+    }
+  });
+
   it("with an issue number the body holds exactly one `Closes #N` line; without one it is today's text byte for byte", () => {
     const template = COPY.pullRequestBody.replace("{run}", RUN.runId).replace("{item}", RUN.workItemId);
-    const withIssue = pullRequestBody({ runId: RUN.runId, workItemId: RUN.workItemId, issueNumber: 595 });
+    const withIssue = pullRequestBody({ ...IDS, issueNumber: 595 });
     expect(withIssue.split("\n").filter((l) => l === "Closes #595")).toHaveLength(1);
     expect(withIssue).toBe(`${template}\n\nCloses #595`);
-    expect(pullRequestBody({ runId: RUN.runId, workItemId: RUN.workItemId })).toBe(template);
-    expect(pullRequestBody({ runId: RUN.runId, workItemId: RUN.workItemId, issueNumber: null })).toBe(template);
+    expect(pullRequestBody({ ...IDS })).toBe(template);
+    expect(pullRequestBody({ ...IDS, issueNumber: null })).toBe(template);
   });
 
   it("refuses an issue number that is 0, negative, not an integer or 10 digits long", () => {
     for (const bad of [0, -3, 1.5, Number.NaN, 1_000_000_000, 1234567890]) {
-      expect(() => pullRequestBody({ runId: RUN.runId, workItemId: RUN.workItemId, issueNumber: bad }), String(bad)).toThrow(TypeError);
+      expect(() => pullRequestBody({ ...IDS, issueNumber: bad }), String(bad)).toThrow(TypeError);
     }
-    expect(pullRequestBody({ runId: RUN.runId, workItemId: RUN.workItemId, issueNumber: 999_999_999 })).toContain("Closes #999999999");
+    expect(pullRequestBody({ ...IDS, issueNumber: 999_999_999 })).toContain("Closes #999999999");
   });
 
   it("with the ready fallback the order is the template, then `Closes #N`, then the fallback line", () => {
     const template = COPY.pullRequestBody.replace("{run}", RUN.runId).replace("{item}", RUN.workItemId);
-    expect(pullRequestBody({ runId: RUN.runId, workItemId: RUN.workItemId, issueNumber: 7 }, { readyFallback: true })).toBe(`${template}\n\nCloses #7\n\n${READY_FALLBACK_LINE}`);
+    expect(pullRequestBody({ ...IDS, issueNumber: 7 }, { readyFallback: true })).toBe(`${template}\n\nCloses #7\n\n${READY_FALLBACK_LINE}`);
   });
 
   it("the open call takes the ids and the title, and no body: a field named agentOutput or body on the input is never sent", async () => {
