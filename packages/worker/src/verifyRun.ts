@@ -11,7 +11,7 @@ import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readSignInReports, signInGate } from "@fx/core/src/verify/signIn.js";
 import { readVerifyTurn } from "@fx/core/src/verify/queue.js";
 import { cancelOpenOrders } from "@fx/core/src/verify/orders.js";
-import { VERIFIER_WORKDIR, isRunnerMode, readExecutionMode, type StartAgentRunInput } from "@fx/runner";
+import { RunPrecheckRefusedError, VERIFIER_WORKDIR, isRunnerMode, readExecutionMode, type StartAgentRunInput } from "@fx/runner";
 import { reportError } from "@fx/telemetry";
 import type { RunStarter } from "./preview.js";
 import type { SeatResult } from "./seat.js";
@@ -94,9 +94,10 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
   const reportedDailyHold = new Set<string>();
 
   /** Ends a deploying row `unverified` and calls off its deploy order; true when this call ended it. */
-  async function endUnverified(accountId: string, rowId: string, reason: VerifyReasonCode): Promise<boolean> {
+  async function endUnverified(accountId: string, rowId: string, reason: VerifyReasonCode, why?: string): Promise<boolean> {
     return tenant(accountId, async (client) => {
-      const r = await finishVerifyRow(client, accountId, rowId, { status: "unverified", reason });
+      // A refused start says why beside the reason, when the card has words for it.
+      const r = await finishVerifyRow(client, accountId, rowId, { status: "unverified", reason, ...(isVerifyDetailCode(why) ? { detail: why } : {}) });
       if (r.moved) await cancelOpenOrders(client, accountId, [rowId]);
       return r.moved;
     });
@@ -220,10 +221,18 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       headSha: row.merge_sha,
       idempotency: { key, requestHash: requestHash(row, deployedCommit) },
     };
-    const started = await deps.starter.start(input);
+    let started: Awaited<ReturnType<RunStarter["start"]>>;
+    try {
+      started = await deps.starter.start(input);
+    } catch (err) {
+      if (!(err instanceof RunPrecheckRefusedError)) throw err;
+      // Refused before a run row exists: the row cannot be verified. A throw would leave it `deploying` and asked again on every pass, ahead of the repository's other rows.
+      await endUnverified(accountId, row.id, "run_failed", err.reason);
+      return "ended";
+    }
     if (started.refused !== undefined) {
       // Refused at admit: the run row exists and nothing was spent; the row cannot be verified.
-      await endUnverified(accountId, row.id, "run_failed");
+      await endUnverified(accountId, row.id, "run_failed", started.refused);
       return "ended";
     }
     // The row's method is read back from the job the run was signed with: the value the claim gated on and the tool digest covers. Nothing a run reports can reach it. A run without a valid one cannot be

@@ -5602,7 +5602,10 @@
                                 "browser_not_connected",
                                 "verify_signin_missing",
                                 "verify_browser_unavailable",
-                                "verify_answer_missing"
+                                "verify_answer_missing",
+                                "public_repo",
+                                "repo_visibility_unknown",
+                                "verified_consent_stale"
                               ]
                             },
                             {

@@ -6,7 +6,9 @@ import { resolveRunLimits } from "@fx/core/src/run-limits/resolve.js";
 import { MAX_CONTINUATIONS_PER_WORK_ITEM } from "@fx/core/src/run-limits/limits.js";
 import { assemblePrompt, type AssembledPrompt, type NoteItem } from "../prompt/assemblePrompt.js";
 import {
-  DuplicateExecutorRunError, EXECUTOR_ROLE, IdempotencyKeyTakenError, NoSpecVersionError, QUEUE_TTL_MS, failClosedOnQueued, sanitizeCheckpointSummary, startAgentRun, type StartAgentRunResult,
+  DuplicateExecutorRunError, EXECUTOR_ROLE, IdempotencyKeyTakenError, NoSpecVersionError,
+  RunPrecheckRefusedError,
+  type PrecheckDenyReason, QUEUE_TTL_MS, failClosedOnQueued, sanitizeCheckpointSummary, startAgentRun, type StartAgentRunResult,
   type ExecutionTargetRegistry, type StartAgentRunInput,
 } from "@fx/runner";
 import { SAME_SIDE_NOTES_SENTENCE, SAME_SIDE_NO_NOTES_SENTENCE } from "../review/reviewPrompts.js";
@@ -111,7 +113,8 @@ export type ContinueAfterLimitResult =
   /** Another caller is deciding this work item right now and nothing was started here: retry. */
   | { outcome: "busy" }
   /** C8: the work item is merged or closed; nothing started, nothing parked. `work_item_closed` is this fix's own code (C7's list has none that fits). */
-  | { outcome: "refused"; reason: "work_item_closed" | "no_spec_version" }
+  /** Also a `precheck` refusal of the run's own side (a public or unreadable repository, a stale cloud-verified consent...): refused before a row was written, nothing parked. */
+  | { outcome: "refused"; reason: "work_item_closed" | "no_spec_version" | PrecheckDenyReason }
   | { outcome: "continued"; resume: Exclude<ResumeAgentRunResult, { status: "refused_spend" }> };
 
 /**
@@ -363,6 +366,8 @@ async function relaunch(
     if (err instanceof IdempotencyKeyTakenError || err instanceof DuplicateExecutorRunError || isLiveContinuationConflict(err)) return { outcome: "duplicate" };
     // D#6 R4d-5c (C36): the run being continued has no Spec version to inherit (built before the pin). No run row and no job exist.
     if (err instanceof NoSpecVersionError) return { outcome: "refused", reason: "no_spec_version" };
+    // The guards of the run's own side refused it before a row was written: the reason is the answer.
+    if (err instanceof RunPrecheckRefusedError) return { outcome: "refused", reason: err.reason };
     // C88 CARRY-24: no executor run of this work item has a saved session, so there is none it may resume. Nothing started (resumeOwnership throws before any row or reservation).
     if (err instanceof ForeignSessionError) return parkRefused(pool, input.accountId, ended, input.runId, input.at, "no_saved_session");
     throw err;

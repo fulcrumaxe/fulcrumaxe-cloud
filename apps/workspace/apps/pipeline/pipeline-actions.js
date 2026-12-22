@@ -55,6 +55,12 @@ say("The decision settings for this work couldn't be read right now, so the retr
 say("The original request isn't kept any more, so this run can't be repeated.", "prompt_not_retained");
 say("This account isn't set up to start a run for this work item.", "unknown_role", "no_card", "no_repo", "no_installation", "installation_not_writable", "no_model", "model_budget_unset", "limits_exceed_sandbox", "account_not_found", "seat_refused");
 say("A spending limit stopped this retry. Nothing was started.", "refused_spend", "model_budget_exceeded", "per_spawn_cap_exceeded", "limit_exceeded", "quota_exceeded", "work_item_cap_exceeded", "compute_cap_exceeded");
+say("A runner doesn't run on a public repository, so the retry did not start.", "public_repo");
+say("We couldn't tell whether this repository is private, so the retry did not start. Try again in a moment.", "repo_visibility_unknown");
+say("This repository's verified-copy consent is out of date, so the retry did not start. Confirm it in the repository settings, then retry.", "verified_consent_stale");
+say("This kind of step can't run on your own runner, so the retry did not start.", "role_not_runner_eligible");
+say("The chosen backend can't run this step, so the retry did not start.", "backend_not_selectable");
+say("None of your runners that cover this repository can take this step yet. Update the runner on your machine to the latest version, then retry.", "no_capable_runner");
 say("All build slots are in use right now. Try again when one frees up.", "waiting_for_capacity");
 const GENERIC = "That didn't work. Nothing was changed.";
 export const sentenceFor = (code) => (Object.prototype.hasOwnProperty.call(SENTENCES, code) ? SENTENCES[code] : GENERIC);
