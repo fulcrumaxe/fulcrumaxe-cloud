@@ -42,6 +42,28 @@ export const ACTIVITY_KIND = 'agent.activity';
 export const STAGE_KIND = 'run.stage';
 export const STATUS_KIND = 'run.status_changed';
 export const OUTPUT_KIND = 'agent.output';
+/**
+ * Why a sandbox run ended `failed`, as one fixed sentence per closed code. The runner writes a `run.stage` row `ended_<code>` with the status move
+ * (packages/runner runEndReason.ts), so the run's activity lines on the card and in the run view say it. Nothing here is built from what an agent printed.
+ */
+export const RUN_END_STAGE_PREFIX = 'ended_';
+export const RUN_END_SENTENCES = Object.freeze({
+  agent_killed: "The agent's process was killed before it finished.",
+  agent_exited: 'The agent stopped with an error before it finished.',
+  agent_error: 'The agent reported an error and stopped.',
+  agent_no_result: 'The agent ended without giving a final result.',
+  agent_not_recorded: "The agent's command did not start.",
+  run_log_lost: "The record of the agent's work was cut off before its end, so the run was not accepted.",
+  run_log_damaged: "The record of the agent's work was changed while it was read, so the run was not accepted.",
+  run_log_too_large: "The record of the agent's work grew too large, so the run was stopped.",
+  run_log_unreadable: "The record of the agent's work could not be read, so the run was stopped.",
+  run_ended_unexplained: 'The run stopped before it finished, and no cause could be read.',
+  sandbox_error: 'The sandbox could not be created or started, or the run could not be followed or metered to its end.',
+  sandbox_stopped: 'The sandbox was stopped before the run finished.',
+  empty_agent_output: 'The agent finished without giving an answer.',
+});
+export type RunEndCode = keyof typeof RUN_END_SENTENCES;
+
 /** The kinds whose payload is read at all, and the only payload fields that leave the database for them. */
 export const PROGRESS_EVENT_KINDS = [ACTIVITY_KIND, STAGE_KIND, STATUS_KIND] as const;
 export const PROGRESS_EVENT_FIELDS = ['tool', 'path', 'pattern', 'stage', 'to', 'failureReason'] as const;
@@ -143,6 +165,10 @@ export function lineFor(kind: string, f: EventFields): string | null {
     if (f.stage === 'branch_moved') return "The pull request's branch had moved; the fix round started from its latest commit.";
     // FIXROUND-BASE-SYNC: the cloud merged the pull request's base into the branch before the round.
     if (f.stage === 'base_synced') return 'The branch was brought up to date with its base before this fix round.';
+    if (f.stage?.startsWith(RUN_END_STAGE_PREFIX)) {
+      const code = f.stage.slice(RUN_END_STAGE_PREFIX.length);
+      return Object.hasOwn(RUN_END_SENTENCES, code) ? RUN_END_SENTENCES[code as RunEndCode] : null;
+    }
     return null;
   }
   if (kind === STATUS_KIND) return f.to === 'running' ? 'The run started' : null;

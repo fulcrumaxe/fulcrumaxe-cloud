@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   ACTIVITY_KIND,
   PROGRESS_LIMITS,
+  RUN_END_SENTENCES,
+  RUN_END_STAGE_PREFIX,
   SLOW_AFTER_SECONDS,
   STAGE_KIND,
   STATUS_KIND,
@@ -98,6 +100,17 @@ describe('lineFor: fixed templates only', () => {
     const term = 'ab '.repeat(13).trim();
     expect(safeSearchTerm(term)).toBe(term);
     expect(safeSearchTerm(`${term} abcd`)).toBeNull();
+  });
+});
+
+describe('lineFor: why a sandbox run failed', () => {
+  it.each(Object.entries(RUN_END_SENTENCES))('draws the fixed sentence for %s', (code, sentence) => {
+    expect(lineFor(STAGE_KIND, { stage: `${RUN_END_STAGE_PREFIX}${code}` })).toBe(sentence);
+  });
+
+  it('draws no line for an unknown or inherited code', () => {
+    expect(lineFor(STAGE_KIND, { stage: `${RUN_END_STAGE_PREFIX}constructor` })).toBeNull();
+    expect(lineFor(STAGE_KIND, { stage: `${RUN_END_STAGE_PREFIX}something_else` })).toBeNull();
   });
 });
 
