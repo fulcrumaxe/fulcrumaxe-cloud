@@ -24,7 +24,7 @@ import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence 
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
 import { FIX_CANNOT_IN_CODE, fixCannotSentence, fixCannotStep, fixRoundsUsedSentence, type Objection } from './fixStuck.js';
-import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
+import { PUBLISH_STOP_SENTENCE, publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
 import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
@@ -1090,7 +1090,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
           : branchStop
           ? { kind: rebuildStop?.code && PUBLIC_UPDATE_STOP_CODES.includes(rebuildStop.code) ? 'public_update_stopped' : 'needs_human', reason: rebuildStop?.code && Object.hasOwn(FIX_ROUND_STOP_SENTENCE, rebuildStop.code) ? FIX_ROUND_STOP_SENTENCE[rebuildStop.code]! : rebuildStop?.code === CHECK_FAILED_OUTSIDE_CHANGE ? CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE : rebuildStop?.code === CHECK_NOT_RUN_OUT_OF_SCOPE ? CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE : rebuildStop?.code === PUBLIC_BRANCH_MOVED ? PUBLIC_BRANCH_MOVED_SENTENCE : rebuildStop?.code === PUBLIC_HEAD_UNAVAILABLE ? PUBLIC_HEAD_UNAVAILABLE_SENTENCE : CHECK_FIX_BRANCH_SENTENCE }
           : scanHalt
-          ? { kind: 'needs_human', reason: publishScanHaltSentence(scanHalt.code, scanHalt.refusals, ctx.principal.role === 'owner' || ctx.principal.role === 'admin') }
+          ? { kind: 'needs_human', reason: PUBLISH_STOP_SENTENCE[scanHalt.pushesUsed && scanHalt.code === 'publish_main_moved' ? 'push_cap_reached' : scanHalt.code] ?? publishScanHaltSentence(scanHalt.code, scanHalt.refusals, ctx.principal.role === 'owner' || ctx.principal.role === 'admin', scanHalt.pushesUsed) }
           : unverifiableSentence
           ? { kind: 'needs_human', reason: unverifiableSentence }
           : roundsUsed

@@ -323,7 +323,7 @@ export async function readPlanePush(client: Queryable, accountId: string, workIt
  * The publish refusal an item is halted for: it is at Needs a person, the newest move there was recorded for a scan refusal (`build_failed:<code>:...`), and the
  * refusal it names. Null otherwise. Derived from the rows as they are, so Build again (which leaves Needs a person) ends it.
  */
-export async function readPublishScanHalt(client: Queryable, accountId: string, workItemId: string): Promise<{ code: string; refusals: PlaneRefusalEntry[] } | null> {
+export async function readPublishScanHalt(client: Queryable, accountId: string, workItemId: string): Promise<{ code: string; refusals: PlaneRefusalEntry[]; pushesUsed: boolean } | null> {
   const { rows } = await client.query<{ source_ref: string }>(
     `SELECT t.source_ref FROM work_items w
        JOIN LATERAL (SELECT source_ref FROM work_item_transitions t WHERE t.account_id = w.account_id AND t.work_item_id = w.id AND t.to_stage = 'needs_human'
@@ -332,9 +332,15 @@ export async function readPublishScanHalt(client: Queryable, accountId: string, 
     [workItemId, accountId],
   );
   const [kind, code] = rows[0]?.source_ref.split(':') ?? [];
-  if (kind !== 'build_failed' || !isDeterministicScanRefusal(code)) return null;
+  if (kind !== 'build_failed' || !(isDeterministicScanRefusal(code) || code === 'push_cap_reached' || code === 'publish_main_moved')) return null;
   const push = await readPlanePush(client, accountId, workItemId);
-  return { code: code!, refusals: push !== null && push.state === 'refused' ? push.refusals : [] };
+  // A halt for no push left on a change that is public after all (an update of its pull request) is not about publishing it.
+  if (!isDeterministicScanRefusal(code) && (push === null || push.state !== 'refused' || push.prNumber !== null)) return null;
+  const { rows: made } = await client.query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM plane_push_attempts WHERE account_id = $1 AND plane_push_id = $2 AND kind = 'push'",
+    [accountId, push?.id ?? null],
+  );
+  return { code: code!, refusals: push !== null && push.state === 'refused' ? push.refusals : [], pushesUsed: !hasPushAttemptLeft(made[0]?.n ?? 0) };
 }
 
 export interface VerifiedOutcome {

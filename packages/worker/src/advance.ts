@@ -46,7 +46,7 @@ import { scopeWidening, startCheckFixRound } from "./checkFix.js";
 import { CAPACITY_WAIT, CapacityWaitingError, REPO_GONE_REFUSALS, createCapacityGate, type CapacityPort } from "./capacityGate.js";
 import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { haltUnpublishedScanRefusal } from "./publishHalt.js";
-import { readScanFixDue, scanRefusalNote } from "./scanFix.js";
+import { readScanFixDue, readScanRefused, scanRefusalNote } from "./scanFix.js";
 import { BASE_FIX_ROUND, baseMovedNote, readBaseFixDue } from "./publishRecovery.js";
 import { RESTACK_EVENT, restackState, restackNote, type RestackDue } from "./restack.js";
 import { BASE_SYNCED_PROMPT_LINE, BASE_SYNCED_STAGE, FIX_BASE_EVENT, awaitsFirstPublish, checkFixBeforeStart, hasPublicCopy, recordBaseSyncUnavailable, republishGate, syncRunBranch } from "./fixRoundBase.js";
@@ -1206,7 +1206,15 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
   }
   /** A fix round the item's limit refuses asks for room, and is not written again while there is none. */
   const room = createFixRoundRoom({ pool: runnerPool, raise: deps.raiseEnvelopeAsk, isOperatorAccount: deps.isOperatorAccount });
-  const advanceStartRun = async (req: AdvanceRunRequest): Promise<AdvanceRunStart> => keepsPlace(req.accountId, req.workItemId, await startRun(req));
+  /** A build started over a change the scan still refuses (a person's Build again) is told where, as a fix round is. A first build has no such record. */
+  const withScanRefusals = async (req: AdvanceRunRequest): Promise<AdvanceRunRequest> => {
+    if (req.role !== "executor" || !req.step?.startsWith("build:") || !UUID_RE.test(req.accountId) || !UUID_RE.test(req.workItemId)) return req;
+    const refusals = await withTenant(runnerPool, req.accountId, (client) => readScanRefused(client, req.accountId, req.workItemId));
+    if (refusals === null) return req;
+    const told = (text: string): string => `${text}\n\n${scanRefusalNote(refusals)}`;
+    return { ...req, prompt: told(req.prompt), ...(req.contextSpill ? { contextSpill: { ...req.contextSpill, uncut: { ...req.contextSpill.uncut, prompt: told(req.contextSpill.uncut.prompt) } } } : {}) };
+  };
+  const advanceStartRun = async (req: AdvanceRunRequest): Promise<AdvanceRunStart> => keepsPlace(req.accountId, req.workItemId, await startRun(await withScanRefusals(req)));
   const advanceStartFix = async (who: AdvanceStepWho, req: AdvanceFixRequest): Promise<AdvanceRunStart> => keepsPlace(who.accountId, who.workItemId, await startFix(who, req));
   const advanceStartCheckFix = async (who: AdvanceStepWho, failedRunId: string): Promise<AdvanceRunStart> => keepsPlace(who.accountId, who.workItemId, await startCheckFix(who, failedRunId));
   const capacityClaimPass = async (): Promise<number> => (deps.capacity ? deps.capacity.claimPass() : 0);
@@ -2017,8 +2025,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (req.scan === true && (await liveExecutor())) return refuse("already_running");
 
     // The automatic scan round: still due as the rows stand now (never a second one), and its list is read here, from the push record, not from the caller.
-    // Any other fix round that starts while that one is still due (the reviewers' round after a wait, a person's) is that round too: it is told the same list.
-    const scanRefusals = conflict || req.mergeBase === true ? null : await withTenant(runnerPool, who.accountId, (client) => readScanFixDue(client, who.accountId, who.workItemId));
+    // Any other fix round of a change the scan still refuses (the reviewers' round, a person's Request changes) is told the same list, whether or not the automatic one is still due.
+    const scanRefusals = conflict || req.mergeBase === true ? null : await withTenant(runnerPool, who.accountId, (client) => (req.scan === true ? readScanFixDue : readScanRefused)(client, who.accountId, who.workItemId));
     if (req.scan === true && scanRefusals === null) return refuse("scan_fix_not_due");
     // The merge round: still owed as the rows stand now (never a second one).
     if (req.mergeBase === true && !(await withTenant(runnerPool, who.accountId, (client) => readBaseFixDue(client, who.accountId, who.workItemId)))) return refuse("base_fix_not_due");

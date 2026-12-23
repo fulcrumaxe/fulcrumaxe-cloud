@@ -679,9 +679,10 @@ export async function readStage(pool: Pool, accountId: string, workItemId: strin
  * HO-2b) are the two ways a move of a running run to the other side can end with nothing to continue: the item already had ten continuations,
  * or the new run could not start. In both the work is saved on the run's branch. `scope_violation` and `scope_unknown` (D#6 CHECKFIX-SUCCESS-AS-FAILED) are the cloud's scope check refusing a run's pull request
  * (a file outside the Spec's list; a rename or change type it cannot judge): the pull request is closed by the cloud, the branch is kept. `scan_refused`, `private_path_change` and
- * `scan_identity_mismatch` are the public push's scan refusing a change that a fix did not clear; the item may be under review by then.
+ * `scan_identity_mismatch` are the public push's scan refusing a change that a fix did not clear; the item may be under review by then. So may it for `push_cap_reached` (all
+ * three push attempts used and nothing public) and `publish_main_moved` (the fix round's change met a moved public main and nothing will push it by itself).
  */
-export const BUILD_FAILURE_CODES = ["run_failed", "run_timed_out", "run_cancelled", "run_killed_spend", "run_refused_spend", "run_missing", "no_pull_request", "wait_timeout", "runner_lost", "runner_usage_limit", "work_item_ceiling", "handoff_failed", "push_cap_reached", "check_rounds_used", "check_fix_branch_unknown", "public_branch_moved", "public_head_unavailable", "base_sync_conflict", "base_sync_unavailable", "republish_base_missing", "republish_stacked_unsupported", "republish_stack_parent_ended", "republish_stack_parent_closed", "republish_stack_parent_open", "republish_stack_parent_off_main", "republish_stack_parent_no_pull_request", "check_failed_outside_change", "check_not_run_out_of_scope", "fix_cannot_in_code", "scope_violation", "scope_unknown", "scan_refused", "private_path_change", "scan_identity_mismatch", "session_overwritten"] as const;
+export const BUILD_FAILURE_CODES = ["run_failed", "run_timed_out", "run_cancelled", "run_killed_spend", "run_refused_spend", "run_missing", "no_pull_request", "wait_timeout", "runner_lost", "runner_usage_limit", "work_item_ceiling", "handoff_failed", "push_cap_reached", "publish_main_moved", "check_rounds_used", "check_fix_branch_unknown", "public_branch_moved", "public_head_unavailable", "base_sync_conflict", "base_sync_unavailable", "republish_base_missing", "republish_stacked_unsupported", "republish_stack_parent_ended", "republish_stack_parent_closed", "republish_stack_parent_open", "republish_stack_parent_off_main", "republish_stack_parent_no_pull_request", "check_failed_outside_change", "check_not_run_out_of_scope", "fix_cannot_in_code", "scope_violation", "scope_unknown", "scan_refused", "private_path_change", "scan_identity_mismatch", "session_overwritten"] as const;
 export type BuildFailureCode = (typeof BUILD_FAILURE_CODES)[number];
 
 export type BuildFailureResult = { status: "recorded"; stage: "needs_human" } | { status: "unchanged"; stage: string | null };
@@ -713,7 +714,8 @@ export async function markBuildNeedsHuman(pool: Pool, accountId: string, workIte
     const refusedPr = (stage === "pr_opened" && (code === "scope_violation" || code === "scope_unknown")) || cloudClosed || outsideReviewFix || gaveUp;
     // The scan halt comes after a fix round that did not clear the refusal, so the item may be at a pull-request stage.
     const scanHalt = isDeterministicScanRefusal(code) && (stage === "pr_opened" || stage === "changes_requested" || stage === "review_passed");
-    if (stage !== "in_progress" && !refusedPr && !scanHalt) return { status: "unchanged", stage };
+    const unpublishable = (code === "push_cap_reached" || code === "publish_main_moved") && (stage === "pr_opened" || stage === "changes_requested" || stage === "review_passed");
+    if (stage !== "in_progress" && !refusedPr && !scanHalt && !unpublishable) return { status: "unchanged", stage };
     try {
       const r = await recordStage(client, { workItemId, toStage: "needs_human", at: new Date(), source: "control_plane", sourceRef: `build_failed:${code}:${runId ?? attempt ?? "none"}`, ...(runId === null ? {} : { runId }) });
       // A replay of an attempt that was already recorded wrote nothing, and the item did not move.

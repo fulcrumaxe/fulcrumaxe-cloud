@@ -1854,11 +1854,25 @@ async function scanFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ c
   }
   if (fixed.status === "succeeded") await advanceFollowUpsStep(accountId, fixed.tailRunId);
   // Nothing pushed. A round whose publish was settled has already halted the item and the review below starts no run; one whose publish never ran leaves it to the merge gate's halt.
-  if (after.headSha === pr.headSha) return { ctx: next };
+  // Its publish can meet a main that has moved: the merge round it then owes comes before the reviewers too.
+  const ran: ReviewCtx = { ...next, scanRoundRan: true };
+  const onward = () => (ran.chainRounds && fixed.baseFixOwed ? baseFixRound(args, ran) : Promise.resolve({ ctx: ran }));
+  if (after.headSha === pr.headSha) return onward();
   const descent = await advanceFixDescentStep(next, pr.headSha, after.headSha);
   if (descent.state !== "descends" && descent.state !== "not_needed") return failed(descent.state === "rewritten" ? "branch_rewritten" : "compare_unavailable");
   if (fixed.status !== "succeeded") return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"));
-  return { ctx: next };
+  return onward();
+}
+
+/**
+ * After a merge round: its publish can be the first one the scan reads, so the scan's fix round may now be due, and it runs before the reviewers. Whether it is due
+ * is the worker's answer (one for each build); `scanRoundRan` keeps the two rounds from following each other again.
+ */
+async function scanRoundIfDue(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ ctx: ReviewCtx } | { end: Result }> {
+  if (!ctx.chainRounds || ctx.scanRoundRan) return { ctx };
+  const now = await advanceReviewLoadStep(args.accountId, args.userId, args.workItemId, args.haltEpoch, null);
+  if (!now.ok) return isHaltReason(now.reason) ? { end: await haltedEnd(args, "review_load") } : { ctx };
+  return now.scanFixPending ? scanFixRound(args, ctx) : { ctx };
 }
 
 /**
@@ -1910,7 +1924,7 @@ async function baseFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ c
   if (isHaltReason(decision)) return { end: await haltedEnd(args, "decision") };
   if (decision === "parked") return { end: await waitingOnAnswer(args, fixed.tailRunId) };
   await advanceFollowUpsStep(accountId, fixed.tailRunId);
-  return { ctx: next };
+  return scanRoundIfDue(args, next);
 }
 
 /** The fixed code the driver stops with when a person's fix round pushed nothing: the person asked for a change and none was made, so nothing is reviewed or merged. */
@@ -2185,7 +2199,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     await stopped(args, "review_load", loaded.reason);
     return { status: "failed", detail: `review_${loaded.reason}` };
   }
-  let ctx: ReviewCtx = { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.issue, tier: loaded.tier, specVersion: loaded.specVersion, acceptanceFiles: loaded.acceptanceFiles, fixRoundsStarted: loaded.fixRoundsStarted, debaterEnabled: loaded.debaterEnabled, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, branch: loaded.branch, ...(loaded.child ? { child: true as const } : {}) };
+  let ctx: ReviewCtx = { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.issue, tier: loaded.tier, specVersion: loaded.specVersion, acceptanceFiles: loaded.acceptanceFiles, fixRoundsStarted: loaded.fixRoundsStarted, debaterEnabled: loaded.debaterEnabled, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, branch: loaded.branch, ...(loaded.child ? { child: true as const } : {}), ...(loaded.chainRounds ? { chainRounds: true as const } : {}) };
   // A person pressed Request changes: their fix round comes first, on the pull request's current head. The review below then checks the new head, as after any fix.
   // D#598 P1g-3a-2: the same round, for a person's answer to a refused update's request: Replace publishes at its end, Keep never touches the public branch.
   if (loaded.personRequestPending || loaded.branchAnswerPending) {

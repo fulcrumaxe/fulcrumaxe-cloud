@@ -44,3 +44,12 @@ export async function readScanFixDue(client: PoolClient, accountId: string, work
   if ((await readStartBlock(client, workItemId)) !== null || !(await automaticRestartHolds(client, accountId, workItemId))) return null;
   return row.refusals;
 }
+
+/**
+ * Where the scan's standing refusal of this item's change is: the push record's own list while it says refused for something a change to the files can clear, else null.
+ * A person's Build again or Request changes is told these, due or not; it is the list the automatic round is told. Must run in a `withTenant` transaction.
+ */
+export async function readScanRefused(client: PoolClient, accountId: string, workItemId: string): Promise<PlaneRefusalEntry[] | null> {
+  const row = await readPlanePush(client, accountId, workItemId);
+  return row === null || row.state !== 'refused' || !SCAN_FIXABLE.includes(row.code ?? '') || row.refusals.length === 0 ? null : row.refusals;
+}

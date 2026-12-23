@@ -14,6 +14,7 @@ import { resolveBuildIdentity, type BuildIdentity, type BuildPurpose } from "@fx
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
 import { FIX_BASE_EVENT, attemptWord, recordRepublishRefusal } from "./fixRoundBase.js";
 import { haltOnScanRefusal } from "./publishHalt.js";
+import { WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
 import { raiseAfterLeaseFailure, type FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { BASE_FIX_OWED, MAX_UPDATE_RECOVERIES, bringUpToDate, hasRunEvent, oweBaseFix } from "./publishRecovery.js";
 import { RESTACK_CURES, RESTACK_EVENT, RESTACK_WAITING, markRestackWaiting, oweRestackAfterRefusal, restackedParentHead } from "./restack.js";
@@ -839,11 +840,14 @@ async function parentPublishedHead(deps: PlanePublishDeps, accountId: string, pa
   return push?.sourceHead != null && SHA.test(push.sourceHead) ? { parentFinalHead: push.sourceHead } : {};
 }
 
-/** After a first publish refused `base_diverged`: one automatic push of the updated branch. The last of the three push attempts is left for a person's "Try the push again". */
-async function recoverPush(deps: PlanePublishDeps, accountId: string, runId: string, result: PublishResult): Promise<PublishResult> {
+/**
+ * After a first publish refused `base_diverged`: one automatic push of the updated branch. The last of the three push attempts is left for a person's "Try the push again",
+ * except for the round that was told what the scan refused (`useLast`): that one has nothing after it.
+ */
+async function recoverPush(deps: PlanePublishDeps, accountId: string, runId: string, result: PublishResult, useLast = false): Promise<PublishResult> {
   if (result.kind !== "refused" || result.code !== "base_diverged") return result;
   const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId }));
-  if (!facts || facts.state !== "refused" || facts.managedByPerson || facts.pushAttempts >= PUBLISH_ATTEMPT_LIMIT - 1) return result;
+  if (!facts || facts.state !== "refused" || facts.managedByPerson || facts.pushAttempts >= PUBLISH_ATTEMPT_LIMIT - (useLast ? 0 : 1)) return result;
   if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, facts.workItemId)))) return result;
   // While the merged parent is not on the default branch yet, nothing merges that branch in.
   if (await markRestackWaiting(deps.pool, deps.fixHeads, { accountId, workItemId: facts.workItemId }, facts.repo)) return result;
@@ -1204,7 +1208,42 @@ async function publishAfterScanRefusal(deps: PlanePublishDeps, accountId: string
   }
   const publish = await attempt(deps, accountId, { runId: facts.runId }, "after_refusal");
   if (publish.kind === "refused" && isDeterministicScanRefusal(publish.code)) await halt(publish.code);
-  return publish;
+  if (publish.kind !== "refused" || publish.code !== "base_diverged") return publish;
+  // The public main moved under the informed round. With a push left: merge and push again, or (the merge conflicts) owe the merge round, whose publish that push is for.
+  return haltIfNothingFollows(deps, accountId, facts.runId, await recoverPush(deps, accountId, facts.runId, publish, true));
+}
+
+/**
+ * The informed round's publish is still refused for a moved main. A push may be left, but with no merge round owed and no parent to wait for nothing will use it by itself,
+ * and reviews of a change that is not public end at a merge gate with nothing to merge: the item goes to a person before any reviewer starts. With no push left
+ * `haltWhenPushesUsed` says so instead.
+ */
+async function haltIfNothingFollows(deps: PlanePublishDeps, accountId: string, runId: string, result: PublishResult): Promise<PublishResult> {
+  if (result.kind !== "refused" || result.code !== "base_diverged") return result;
+  const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId }));
+  if (facts === null || facts.state !== "refused" || facts.managedByPerson || facts.pushAttempts >= PUBLISH_ATTEMPT_LIMIT) return result;
+  if ((await hasRunEvent(deps.pool, accountId, runId, BASE_FIX_OWED)) || (await withTenant(deps.pool, accountId, (c) => readStackParentForRead(c, accountId, facts.workItemId))) !== null) return result;
+  await haltUnpublished(deps.pool, accountId, facts, "publish_main_moved");
+  return result;
+}
+
+/** A first publish refused with all three push attempts used: nothing can publish it any more, so no further round or review is worth starting. */
+async function haltWhenPushesUsed(deps: PlanePublishDeps, accountId: string, runId: string): Promise<void> {
+  const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId }));
+  // An update of a public pull request that exists counts its own attempts, and is not this.
+  if (facts === null || !facts.sandboxSide || facts.status !== "succeeded" || facts.state !== "refused" || facts.prNumber !== null || facts.managedByPerson || facts.pushAttempts < PUBLISH_ATTEMPT_LIMIT) return;
+  // A change the scan refused keeps its own code: the card names where it was refused.
+  if (isDeterministicScanRefusal(facts.code)) await haltOnScanRefusal(deps.pool, { accountId, workItemId: facts.workItemId, runId, code: facts.code! });
+  else await haltUnpublished(deps.pool, accountId, facts, "push_cap_reached");
+}
+
+async function haltUnpublished(pool: PlanePublishDeps["pool"], accountId: string, facts: Facts, code: "push_cap_reached" | "publish_main_moved"): Promise<void> {
+  try {
+    await markBuildNeedsHuman(pool, accountId, facts.workItemId, facts.runId, code);
+  } catch (err) {
+    // A person stopped the item meanwhile: it is theirs already.
+    if (!(err instanceof WorkItemHaltedError)) throw err;
+  }
 }
 
 export function createPlanePublish(deps: PlanePublishDeps | null): PlanePublish {
@@ -1258,6 +1297,7 @@ export function createPlanePublish(deps: PlanePublishDeps | null): PlanePublish 
         const facts = await withTenant(deps.pool, i.accountId, (c) => readFacts(c, i.accountId, { runId: i.executorRunId }));
         if (facts !== null && facts.sandboxSide) await oweRestackAfterRefusal(deps.pool, deps.fixHeads, { accountId: i.accountId, workItemId: facts.workItemId }, facts.repo, i.executorRunId);
       }
+      await haltWhenPushesUsed(deps, i.accountId, i.executorRunId);
       // Said on every call, replays included: the driver starts the merge round the refusal owes.
       return (await hasRunEvent(deps.pool, i.accountId, i.executorRunId, BASE_FIX_OWED)) ? { ...settled, baseFixOwed: true as const } : settled;
     },
