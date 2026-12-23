@@ -2,6 +2,7 @@ import { constants } from "node:os";
 import type { PoolClient } from "pg";
 import { RUN_END_SENTENCES, type RunEndCode } from "@fx/core/src/onboarding/previewProgress.js";
 import { reportError } from "@fx/telemetry";
+import type { ReaderCause, ReaderFlag } from "./sandboxPort.js";
 
 /**
  * Why a sandbox run that moves `running -> failed` ended, read from facts the reader already saved: the recorder's last record (exit code, signal),
@@ -13,6 +14,8 @@ import { reportError } from "@fx/telemetry";
  */
 
 const READER_FLAGS = ["record_mismatch", "record_trailer_missing", "record_file_tampered", "reader_unavailable", "log_oversize", "record_launch_refused"] as const;
+/** In the order one is picked when a run saved more than one. */
+const READER_CAUSES: readonly ReaderCause[] = ["file_truncated", "read_over_cap", "record_over_cap", "run_id", "record_head", "trailer_unconfirmed", "prefix_changed", "trailer_exit", "echo_differs", "echo_hidden"];
 const SIGNALS: ReadonlySet<string> = new Set(Object.keys(constants.signals));
 const SUBTYPES: ReadonlySet<string> = new Set(["success", "error_during_execution", "error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries"]);
 /** 128 + SIGABRT, SIGKILL, SIGSEGV, SIGTERM: the exit code a shell gives a child that a signal ended. */
@@ -25,6 +28,8 @@ export interface RunEndDetail {
   result?: "none" | "error" | "ok";
   result_subtype?: string;
   reader_flags?: string[];
+  /** The reader check that found the record changed. */
+  reader_cause?: ReaderCause;
   last_output_at?: string;
 }
 
@@ -35,6 +40,13 @@ interface SavedFacts {
   subtype: string | null;
   saved_reader: boolean;
   flags: unknown;
+}
+
+/** A cause is saved beside the flags, in the same set (and so in the reader's saved ledger). */
+const CAUSE_PREFIX = "record_cause_";
+export function noteReaderFlag(flags: Set<string>, flag: ReaderFlag, cause?: ReaderCause): void {
+  flags.add(flag);
+  if (cause !== undefined) flags.add(`${CAUSE_PREFIX}${cause}`);
 }
 
 /** The closed code for a failure that was written with none. Order: the file's own faults, then what the process did, then what the reader could not do. */
@@ -68,6 +80,7 @@ async function readDetail(client: PoolClient, accountId: string, runId: string, 
   const seen = new Set([...meterFlags, ...(Array.isArray(saved?.flags) ? saved.flags : [])]);
   const flags = READER_FLAGS.filter((f) => seen.has(f));
   const changed = flags.includes("record_mismatch") || flags.includes("record_file_tampered");
+  const cause = changed ? READER_CAUSES.find((c) => seen.has(`${CAUSE_PREFIX}${c}`)) : undefined;
   const { code, sig } = (!changed && saved?.trailer) || { code: null, sig: null };
   return {
     ...(typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 255 && { exit_code: code }),
@@ -75,6 +88,7 @@ async function readDetail(client: PoolClient, accountId: string, runId: string, 
     ...(saved?.saved_reader === true && { result: saved.result_type === null ? "none" : saved.result_type === "error" || saved.is_error === "true" ? "error" : "ok" }),
     ...(typeof saved?.subtype === "string" && SUBTYPES.has(saved.subtype) && { result_subtype: saved.subtype }),
     ...(flags.length > 0 && { reader_flags: flags }),
+    ...(cause !== undefined && { reader_cause: cause }),
     ...(last && { last_output_at: last.toISOString() }),
   };
 }

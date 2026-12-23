@@ -30,6 +30,8 @@ export interface SliceScript {
   exit?: number;
   /** The scripted agent never ends: its stdout stays open and its `wait` never returns. */
   endless?: boolean;
+  /** The agent ends but its `wait` never returns: the recorder writes its trailer and every wait on the command stays unanswered. */
+  unreportedExit?: boolean;
 }
 
 export function scriptedAgent(script: SliceScript, name = SLICE_NAME): SdkSandbox {
@@ -44,7 +46,7 @@ export function scriptedAgent(script: SliceScript, name = SLICE_NAME): SdkSandbo
           if (script.endless) await new Promise<never>(() => undefined);
         },
         wait: async () => {
-          if (script.endless) await new Promise<never>(() => undefined);
+          if (script.endless || script.unreportedExit) await new Promise<never>(() => undefined);
           return { exitCode: script.exit ?? 0 };
         },
         kill: async () => undefined,

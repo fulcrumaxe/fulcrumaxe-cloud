@@ -30,7 +30,7 @@ import { RUN_COMMAND_MAX_OUTPUT_CHARS, assertNoAgentInPublishSandbox, assertRunC
 import { RunLimitError, WARN_FRACTION, createRunGuard, resolveRunLimits, type RunLimits } from "./meteringGuard.js";
 import type { RunLimit } from "./executionTarget.js";
 import { tryExtend } from "./runLimitDecision.js";
-import { RECORD_READ_CAP, acceptRecords, evaluateRead, isTampered, nextHeadStreak, readArgv, trailerMatchesWait, type AcceptedRecord, type ReadFault, type ReadOutcome, type Trailer } from "./recordParser.js";
+import { HEAD_VIOLATION_LIMIT, RECORD_READ_CAP, acceptRecords, evaluateRead, isTampered, nextHeadStreak, readArgv, trailerMatchesWait, type AcceptedRecord, type ReadFault, type ReadOutcome, type Trailer } from "./recordParser.js";
 import { createSideEffects, mergeSideEffects, recordExtension, tailStateBytes, TAIL_STATE_MAX_BYTES, type LastResultState, type PortReaderState } from "./readerState.js";
 import { CLAUDE_CLI_SHA256, CLAUDE_CLI_VERSION, SANDBOX_IMAGE_REF, resolveSandboxImage } from "./sandboxRuntime.js";
 import { BACKENDS, CLAUDE_CODE_BACKEND } from "./backends.js";
@@ -70,6 +70,7 @@ import {
   SANDBOX_TIMEOUT_MARGIN_MS,
   type SandboxHandle,
   type ReaderFlag,
+  type ReaderCause,
   type ReadSliceOptions,
   SliceAttachError,
   type SandboxPort,
@@ -744,6 +745,8 @@ export const SLICE_CHECKPOINT_MS = 10_000;
 export const SLICE_RENEW_MS = 20_000;
 /** The most reads the exit makes to read the record file again (8 MiB each; the file is held to 200 MiB). */
 const REBUILD_MAX_READS = 64;
+/** The read faults that end a run as a changed file, by the word saved for each. */
+const FAULT_CAUSE: Partial<Record<ReadFault, ReaderCause>> = { file_truncated: "file_truncated", read_exceeds_cap: "read_over_cap", record_exceeds_read_cap: "record_over_cap" };
 /** The digest of a record whose file side cannot be trusted: it equals no echo record's. */
 const UNTRUSTED_DIGEST = Buffer.alloc(8);
 
@@ -1807,20 +1810,20 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       let fileAltered = false;
       let faulted = false;
       const raised = new Set<ReaderFlag>();
-      const raiseFlag = (flag: ReaderFlag): void => {
+      const raiseFlag = (flag: ReaderFlag, cause?: ReaderCause): void => {
         if (raised.has(flag)) return;
         raised.add(flag);
         try {
-          opts.onReaderFlag?.(flag);
+          opts.onReaderFlag?.(flag, cause);
         } catch (err) {
           // a flag hook must never break a run
           reportError(err, { stage: "run.reader_flag_hook" });
         }
       };
       /** Ends the run on a reader fault: the flag, then a throw (the catch below kills the command). */
-      function fail(flag: ReaderFlag, operation: string): never {
+      function fail(flag: ReaderFlag, operation: string, cause?: ReaderCause): never {
         faulted = true;
-        raiseFlag(flag);
+        raiseFlag(flag, cause);
         throw new SandboxPortError(operation);
       }
       /** One accepted record's effect. A line goes to `deliver`; an over-long one ends the run (EV-CAP); the header and the trailer carry no line. */
@@ -1935,10 +1938,10 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         if (out === "stopped") return "stopped";
         if (out.fault === "read_failed") return { progressed: false, caughtUp: false, failed: true };
         if (out.fault === "log_oversize") fail("log_oversize", "record file oversize");
-        if (out.fault !== null) fail("record_file_tampered", `record file ${out.fault}`); // truncated, or a read the script cannot make
-        if (nextSeq === 0 && out.records.length > 0 && out.run !== opts.runId) fail("record_file_tampered", "record file run id");
+        if (out.fault !== null) fail("record_file_tampered", `record file ${out.fault}`, FAULT_CAUSE[out.fault]); // truncated, or a read the script cannot make
+        if (nextSeq === 0 && out.records.length > 0 && out.run !== opts.runId) fail("record_file_tampered", "record file run id", "run_id");
         headStreak = nextHeadStreak(headStreak, out);
-        if (isTampered(headStreak, out)) fail("record_file_tampered", "record file head");
+        if (isTampered(headStreak, out)) fail("record_file_tampered", "record file head", "record_head");
         for (const r of out.records) {
           fileRecords.add(r);
           await deliverRecord(r);
@@ -2040,6 +2043,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           await bounded(
             "reader_rebuild",
             (async () => {
+              let bad = 0;
               for (let reads = 0; want < base && reads < REBUILD_MAX_READS; ) {
                 const held = await bounded("reader_live", live()).catch(() => undefined);
                 const out = held && (await readRecords(held.sandbox, { recordPath, offset: off, nextSeq: want, timeoutMs: callTimeoutMs, abandon: (c) => killQuietly(handle.sandboxName, c, runSessionId) }));
@@ -2047,10 +2051,13 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
                   if (await again()) continue;
                   throw new SandboxPortError("readRecords");
                 }
+                // One damaged read says nothing about the file: as in the live loop, it takes HEAD_VIOLATION_LIMIT of them in a row. Trust still needs the saved chain.
+                if ((out.fault !== null || out.records.length === 0) && ++bad < HEAD_VIOLATION_LIMIT) continue;
                 if (out.fault !== null) {
                   ok = false; // a file that is shorter, oversize or not the recorder's: not the file that was consumed
                   return;
                 }
+                bad = 0;
                 readRecovered();
                 reads++;
                 for (const r of out.records) {
@@ -2075,7 +2082,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         for (let i = 0; i < base; i++) merged.addDigest(trusted ? prefix[i]! : UNTRUSTED_DIGEST);
         for (let i = base; i < fileRecords.count; i++) merged.addDigest(fileRecords.at(i)!);
         if (!trusted) {
-          raiseFlag("record_file_tampered");
+          raiseFlag("record_file_tampered", "prefix_changed");
           fileAltered = true;
         }
         return (crossed = { ledger: merged, prefixTrusted: trusted, base, unreadable: false });
@@ -2151,7 +2158,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           if (!swallow) throw err; // the meter's own abort (a spend kill)
           reportError(err, { stage: "run.catch_up" });
         } finally {
-          if (hidden) raiseFlag("record_mismatch");
+          if (hidden) raiseFlag("record_mismatch", "echo_hidden");
         }
       };
       let endedByStop = false;
@@ -2186,7 +2193,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
               break;
             }
             if (probe === undefined) failed = true;
-            else if (fileTrailer !== null) fail("record_file_tampered", "trailer on a running command"); // RLR-0c condition 6: wait() did not agree within seconds
+            else if (fileTrailer !== null) fail("record_file_tampered", "trailer on a running command", "trailer_unconfirmed"); // RLR-0c condition 6: wait() did not agree within seconds
             if (failed) {
               if (await giveUp()) fail("reader_unavailable", "reader unavailable");
               await maybeCheckpoint();
@@ -2211,7 +2218,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
             }
           }
           if (exitCode !== undefined && !run.stopped && limitHit === undefined) {
-            if (fileTrailer !== null && !trailerMatchesWait(fileTrailer, exitCode)) raiseFlag("record_mismatch");
+            if (fileTrailer !== null && !trailerMatchesWait(fileTrailer, exitCode)) raiseFlag("record_mismatch", "trailer_exit");
             // B4 step 3 (condition 7): the first-ever replay of the echo, compared with the file; anything only the echo has is metered too.
             const replay = async (timeoutMs: number): Promise<EchoCheck | "stopped"> => {
               const held = await orStopped(bounded("reader_live", live())).catch(() => undefined);
@@ -2237,7 +2244,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
                 raiseFlag("reader_unavailable");
                 echoUnreadable = true;
               }
-              if (echo.mismatch) raiseFlag("record_mismatch");
+              if (echo.mismatch) raiseFlag("record_mismatch", "echo_differs");
               if (fileTrailer === null) {
                 // A command that never wrote a header or a trailer was refused at launch (whatever its exit code, which a child can fake); one that did, and then lost its trailer, was cut off.
                 launchRefused = fileRecords.count === 0 && !echo.unavailable && !echo.hasHeader && echo.trailer === null;
