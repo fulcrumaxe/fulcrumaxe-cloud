@@ -90,6 +90,8 @@ export interface ServerOptions {
   now?: () => number;
   /** Replaced in tests; the default starts Chromium. */
   openDriver?: (cfg: DriverConfig) => Promise<PageDriver>;
+  /** Applied to the answer's JSON just before it is written; the sandbox entry removes credentials and email addresses with it (sandbox.ts). */
+  answerFilter?: (json: string) => string;
   /** The longest the server waits for a quiet moment at a journey boundary (default 3000 ms); tests shorten it. */
   quietMaxMs?: number;
 }
@@ -249,7 +251,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       const reloaded = (JSON.parse(verdict.json) as { journeys: Array<{ id: string }> }).journeys.map((j) => j.id).filter((id) => journeyReloads.has(id));
       const reloads = driver === undefined || reloaded.length === 0 ? undefined : { reloads_seen: Object.fromEntries(reloaded.map((id) => [id, journeyReloads.get(id)!])) };
       const json = extra === undefined && writes === undefined && reloads === undefined ? verdict.json : JSON.stringify({ ...(JSON.parse(verdict.json) as Record<string, unknown>), ...extra, ...writes, ...reloads });
-      await fs.writeFile(path.join(opts.jobDir, "answer.json"), scrub(json), { flag: "wx", mode: 0o600 });
+      await fs.writeFile(path.join(opts.jobDir, "answer.json"), scrub(opts.answerFilter?.(json) ?? json), { flag: "wx", mode: 0o600 });
       accepted = true;
       return ok("answer accepted");
     }

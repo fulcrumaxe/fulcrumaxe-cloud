@@ -25,8 +25,11 @@ function header(headers: readonly HeaderEntry[], name: string): string | undefin
   return headers.find((h) => h.name.toLowerCase() === name)?.value;
 }
 
-/** The base name a `Content-Disposition` value carries (`filename*` first, then `filename`), reduced to the safe alphabet and at most 100 characters. */
-export function dispositionFilename(value: string | undefined): string {
+/** Removes what a name must not show, on the name as the header gave it. */
+export type CleanName = (name: string) => string;
+
+/** The base name a `Content-Disposition` value carries (`filename*` first, then `filename`), passed through `clean` when given, reduced to the safe alphabet and at most 100 characters. */
+export function dispositionFilename(value: string | undefined, clean: CleanName = (name) => name): string {
   if (value === undefined) return "";
   let raw = "";
   const star = value.match(/filename\*\s*=\s*(?:[A-Za-z0-9-]*'[A-Za-z0-9-]*')?("?)([^;"]*)\1/i);
@@ -42,7 +45,7 @@ export function dispositionFilename(value: string | undefined): string {
     raw = plain?.[1] ?? plain?.[2] ?? "";
   }
   const base = raw.split(/[\\/]/).pop() ?? "";
-  return base.replace(SAFE_NAME, "").replace(/^\.+/, "").slice(0, 100);
+  return clean(base).replace(SAFE_NAME, "").replace(/^\.+/, "").slice(0, 100);
 }
 
 /** Whether the headers announce a file for download: an `attachment` disposition (a bare `filename` counts too, as browsers save it). */
@@ -52,11 +55,11 @@ export function isDownloadResponse(headers: readonly HeaderEntry[]): boolean {
 }
 
 /** What the headers of one response show, in the closed shape above. */
-export function proofFromHeaders(status: number, headers: readonly HeaderEntry[]): DownloadProof {
+export function proofFromHeaders(status: number, headers: readonly HeaderEntry[], clean?: CleanName): DownloadProof {
   const type = (header(headers, "content-type") ?? "").split(";")[0]!.trim().toLowerCase();
   const length = header(headers, "content-length")?.trim();
   const bytes = length !== undefined && /^\d{1,12}$/.test(length) ? Number(length) : undefined;
-  return { status, contentType: MEDIA_TYPE.test(type) ? type : "", filename: dispositionFilename(header(headers, "content-disposition")), ...(bytes === undefined ? {} : { bytes }) };
+  return { status, contentType: MEDIA_TYPE.test(type) ? type : "", filename: dispositionFilename(header(headers, "content-disposition"), clean), ...(bytes === undefined ? {} : { bytes }) };
 }
 
 /** The values alone, as a page would show them: this is what the answer may quote. */

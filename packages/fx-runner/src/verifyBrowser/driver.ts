@@ -52,7 +52,8 @@ export function browserTmpParent(candidates: ReadonlyArray<string | undefined> =
 export const NAVIGATION_MS = 30_000;
 const ENV_ALLOWLIST = ["PATH", "LANG", "LC_ALL", "TZ", "FONTCONFIG_FILE", "FONTCONFIG_PATH"];
 const KEYS = new Set(["Enter", "Escape", "Tab"]);
-const REF = /^e[1-9]\d{0,3}$/;
+/** The shape of an element ref, as SNAPSHOT_SCRIPT numbers them. */
+export const REF = /^e[1-9]\d{0,3}$/;
 /** Bug 177: whether opening `target` lands on the address the page already shows (same URL, fragment aside). An address that does not parse is not the same. */
 export function sameAddress(target: string, current: string): boolean {
   try {
@@ -141,6 +142,8 @@ export interface DriverConfig {
   /** The Vercel protection bypass secret, only when the server found the base origin to be the registered cloud origin. Sent to the base origin alone (bypass.ts); never logged or reported. */
   bypassSecret?: string | undefined;
   onConsole(type: string, text: string): void;
+  /** Run on a download's file name before it is reduced to the safe alphabet. The sandbox server removes values with it; a runner sets nothing. */
+  cleanFilename?: ((name: string) => string) | undefined;
 }
 
 /** The Chromium to run: the browsers directory named by PLAYWRIGHT_BROWSERS_PATH first (headless shell, then full Chromium), then Chrome or Chromium on PATH. */
@@ -400,13 +403,13 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       if (capture !== undefined && ["Document", "XHR", "Fetch", "Other"].includes(e.resourceType) && isAllowedUrl(e.request.url, cfg.base) && status >= 200 && !(status >= 300 && status < 400)) {
         const headers = e.responseHeaders ?? [];
         if (capture.file === undefined && isDownloadResponse(headers)) {
-          capture.file = proofFromHeaders(status, headers);
+          capture.file = proofFromHeaders(status, headers, cfg.cleanFilename);
           capture.settle();
           cdp.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Aborted" }).catch(() => undefined);
           return;
         }
         if (status >= 400 && capture.failure === undefined) {
-          capture.failure = proofFromHeaders(status, headers);
+          capture.failure = proofFromHeaders(status, headers, cfg.cleanFilename);
           setTimeout(capture.settle, 1500).unref();
         }
       }

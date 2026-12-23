@@ -43,7 +43,6 @@ import {
   agentSettingsFor,
   cliToolSetFor,
   disabledToolsFor,
-  toolsForRole,
   FX_AGENT_SETTINGS_PATH,
   FX_LIMIT_HOOK_PATH,
   FX_LIMIT_HOOK_SCRIPT,
@@ -53,6 +52,7 @@ import {
   runLimitsFileContent,
   overlapsAgentConfigDir,
 } from "./agentConfig.js";
+import { assertSandboxVerifyLaunch, sandboxVerifyFiles, sandboxVerifyMcpConfig } from "./sandboxVerify.js";
 import {
   SandboxBusyError,
   markNothingCreated,
@@ -1277,7 +1277,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     // A re-attach carries no environment: it starts no process the environment could reach.
     if (attach === undefined) assertSandboxEnvMatchesRole(opts.role, opts.env, guestEngineOf(opts.networkPolicy));
     // A role with no tool list is refused here (UnknownRoleError, `unknown_role`), before any agent file is written or command run.
-    toolsForRole(opts.role);
+    assertSandboxVerifyLaunch(opts, sessionId !== undefined);
     // This run's limits: the port's defaults under whatever the run carries. Invalid values throw here, before anything starts.
     // A run that carries limits (they come from a tenant's settings) is held to the platform bounds as well.
     const limits = resolveRunLimits({ ...portLimits, ...opts.limits }, { bounded: opts.limits !== undefined });
@@ -1306,7 +1306,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     if (!Number.isFinite(opts.capUsd) || opts.capUsd <= 0) throw new Error("createVercelSandboxPort: capUsd must be a positive number");
     // The in-VM belt (C46 F5/MP-TURNS): the runner's own limits are what hold.
     // A confined role is offered its own tools and no other, on a start and on a resume alike (`cliToolSetFor`).
-    const tools = cliToolSetFor(opts.role);
+    const tools = cliToolSetFor(opts.role, opts.verify?.method);
     const agentArgv = backend.buildArgv({ cliModel, maxTurns: limits.maxTurns, capUsd: opts.capUsd, ...(sessionId !== undefined && { resumeSessionId: sessionId }), ...(tools !== undefined && { tools }) });
     let signalStop!: () => void;
     const stopSignal = new Promise<void>((resolve) => {
@@ -1414,8 +1414,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
                 { path: promptFile, content: promptBody, mode: 0o600 },
                 // Rewritten before EVERY agent command (start and resume): an
                 // earlier command runs as the same uid and may have edited them.
-                { path: FX_AGENT_SETTINGS_PATH, content: JSON.stringify(agentSettingsFor(opts.role, opts.excludes)), mode: 0o444 },
-                { path: FX_AGENT_MCP_PATH, content: JSON.stringify(FX_AGENT_MCP_CONFIG), mode: 0o444 },
+                { path: FX_AGENT_SETTINGS_PATH, content: JSON.stringify(agentSettingsFor(opts.role, opts.excludes, opts.verify?.method)), mode: 0o444 },
+                { path: FX_AGENT_MCP_PATH, content: JSON.stringify(opts.verify === undefined ? FX_AGENT_MCP_CONFIG : sandboxVerifyMcpConfig(opts.verify)), mode: 0o444 },
+                ...(opts.verify === undefined ? [] : sandboxVerifyFiles(opts.verify)),
                 // C66: the runner's one hook, and the deadline it warns from (W-1).
                 { path: FX_LIMIT_HOOK_PATH, content: FX_LIMIT_HOOK_SCRIPT, mode: 0o444 },
                 { path: FX_RUN_LIMITS_PATH, content: limitsFile(), mode: 0o444 },

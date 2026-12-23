@@ -1,4 +1,3 @@
-import { BYPASS_HEADER } from "../protectionBypass.js";
 import type { BasePin } from "./pin.js";
 
 /**
@@ -8,6 +7,7 @@ import type { BasePin } from "./pin.js";
  * pin allows, and this adds the header to those whose origin is exactly the base origin, and only when the server found the base origin to be the registered cloud origin.
  * A redirect to another origin never gets that far: the driver fails it at the response stage before the browser follows it.
  */
+export const BYPASS_HEADER = "x-vercel-protection-bypass";
 export const SET_COOKIE_HEADER = "x-vercel-set-bypass-cookie";
 
 /** Whether the secret may be used for this base: the base origin is exactly the registered cloud origin. */

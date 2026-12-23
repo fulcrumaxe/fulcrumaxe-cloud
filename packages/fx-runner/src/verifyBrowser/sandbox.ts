@@ -1,0 +1,167 @@
+import { stripControlTokens } from "../assistant/fence.js";
+import { launchDriver, REF, type DriverConfig, type PageDriver } from "./driver.js";
+import { setPlaywrightLoader, type PlaywrightLoader } from "./loadPlaywright.js";
+import { startVerifyBrowserServer, type ServerOptions } from "./server.js";
+import { cleanPageText, MAX_ELEMENTS, type RawElement } from "./snapshot.js";
+
+/**
+ * The verify browser server as a cloud sandbox runs it: the same server, tools, origin pin and answer check as on a runner, with one addition. Everything the page
+ * gave is cleared of credential-shaped values and email addresses before the server sees it, so none reaches the model, the grounding log or the answer file.
+ * `bin/verify-sandbox.mjs` is the entry; scripts/build-sandbox-verify.mjs bundles it into the one script the sandbox port writes.
+ */
+export type Redact = (text: string) => string;
+
+const REDACTED = "[redacted]";
+/** Bounded repetitions throughout, so a long run of letters cannot make the match slow. */
+const EMAIL = /[\p{L}\p{N}._%+'-]{1,64}@(?:[\p{L}\p{N}-]{1,63}\.){1,8}\p{L}[\p{L}\p{N}-]{1,62}/gu;
+/** An npm access token: the runner protocol has no shape for it. */
+const NPM_TOKEN = /npm_[A-Za-z0-9]{36,}/g;
+/** The lengths SNAPSHOT_SCRIPT cuts at inside the page (snapshot.ts); a test holds them together. */
+export const PAGE_CUT_NAME = 200;
+export const PAGE_CUT_TEXT = 4000;
+
+/**
+ * `shapes` is the runner protocol's credential redaction. The text is first brought to the form the model would be shown (cleaned, links removed, to a fixed point),
+ * so a value split by invisible characters or written in look-alike forms cannot reassemble after it was checked.
+ */
+export function pageRedactor(shapes: Redact): Redact {
+  return (raw) => {
+    let text = raw;
+    for (let pass = 0; pass < 4; pass += 1) {
+      const next = cleanPageText(stripControlTokens(text), Number.MAX_SAFE_INTEGER);
+      if (next === text) break;
+      text = next;
+    }
+    return shapes(text).replace(NPM_TOKEN, REDACTED).replace(EMAIL, REDACTED);
+  };
+}
+
+/**
+ * A string from the page, held to the length the page script cuts at (the page can get round the script's own cut, so the length is not trusted). A cut string may end
+ * in half a value that no pattern would recognise, so its last unbroken run is dropped. One pass: a pattern over the page's own length could take quadratic time.
+ */
+function cut(value: unknown, limit: number): string {
+  if (typeof value !== "string") return "";
+  if (value.length < limit) return value;
+  let end = limit;
+  while (end > 0 && !" \t\n\r".includes(value[end - 1]!)) end -= 1;
+  return value.slice(0, end);
+}
+
+/** Percent escapes read as far as they can be: a stray `%` or a broken run elsewhere must not leave an escaped `@` unread. */
+const decodeEscapes = (text: string): string =>
+  text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      // fx-swallow-ok: a run that is not UTF-8 still has its ASCII escapes read
+      return run.replace(/%([0-7][0-9a-f])/gi, (_escape, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    }
+  });
+
+/** An address the page is on, unchanged unless its path or query holds something to remove (or is too long to check); the origin is kept so the pin still judges it. */
+function cleanAddress(address: string, redact: Redact): string {
+  try {
+    const u = new URL(address);
+    if (u.protocol === "about:") return address;
+    const rest = `${u.pathname}${u.search}${u.hash}`;
+    const plain = rest.length > PAGE_CUT_TEXT ? "" : decodeEscapes(rest);
+    return plain !== "" && redact(plain) === plain ? address : `${u.origin}/redacted-address`;
+  } catch {
+    // fx-swallow-ok: an address that does not parse is passed on; the origin check refuses it
+    return address;
+  }
+}
+
+/**
+ * The driver with everything that carries page content filtered. Each method is named, so a new one fails the type check until it is judged here. Console
+ * messages arrive through the config, so they are filtered where the driver is opened.
+ */
+export function redactingDriver(driver: PageDriver, redact: Redact): PageDriver {
+  const field = (value: unknown, limit = PAGE_CUT_NAME): string => redact(cut(value, limit));
+  // Every field is the page's to set, `ref` included, so each is rebuilt: an element whose ref is not the driver's own shape is dropped.
+  const element = (e: RawElement): RawElement[] =>
+    typeof e?.ref === "string" && REF.test(e.ref)
+      ? [{ ref: e.ref, tag: field(e.tag), role: field(e.role), type: field(e.type), name: field(e.name), value: field(e.value), disabled: e.disabled === true, download: e.download === true }]
+      : [];
+  return {
+    url: () => cleanAddress(driver.url(), redact),
+    scan: async () => {
+      const page = await driver.scan();
+      return { elements: page.elements.slice(0, MAX_ELEMENTS).flatMap(element), text: field(page.text, PAGE_CUT_TEXT) };
+    },
+    waitText: async (text, ms) => {
+      const found = await driver.waitText(text, ms);
+      return typeof found === "string" ? field(found, PAGE_CUT_TEXT) : found === true;
+    },
+    textOf: async (ref) => field(await driver.textOf(ref), PAGE_CUT_TEXT),
+    downloadCheck: async (ref) => {
+      const proof = await driver.downloadCheck(ref);
+      return { ...proof, contentType: redact(proof.contentType), filename: redact(proof.filename) };
+    },
+    go: (url) => driver.go(url),
+    click: (ref, count) => driver.click(ref, count),
+    fill: (ref, text) => driver.fill(ref, text),
+    choose: (ref, option) => driver.choose(ref, option),
+    press: (key) => driver.press(key),
+    reload: () => driver.reload(),
+    blocked: () => driver.blocked(),
+    writes: () => driver.writes(),
+    reloads: () => driver.reloads(),
+    reloadsSinceWrite: () => driver.reloadsSinceWrite(),
+    activity: () => driver.activity(),
+    identity: () => driver.identity(),
+    close: () => driver.close(),
+  };
+}
+
+/** The answer file's text with every string value filtered; the shape and the numbers are untouched. */
+export function redactAnswer(json: string, redact: Redact): string {
+  return JSON.stringify(JSON.parse(json, (_key, value: unknown) => (typeof value === "string" ? redact(value) : value)));
+}
+
+export interface SandboxServerHost {
+  argv: readonly string[];
+  input: ServerOptions["input"];
+  output: ServerOptions["output"];
+  redactShapes: Redact;
+  playwright: PlaywrightLoader;
+  /** Replaced in tests; the default starts Chromium. */
+  openDriver?: (cfg: DriverConfig) => Promise<PageDriver>;
+  /** Tests only: where to look for a browser. */
+  executablePath?: string;
+}
+
+/** Fixed, not read from the process: the browser is the image's, and nothing else of the sandbox's environment is handed to it. */
+export const SANDBOX_BROWSER_ENV = Object.freeze({ PATH: "/usr/local/bin:/usr/bin:/bin", PLAYWRIGHT_BROWSERS_PATH: "/opt/ms-playwright" });
+
+export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promise<void>; stop: () => Promise<void> } {
+  const flag = (name: string): string => {
+    const value = host.argv[host.argv.indexOf(`--${name}`) + 1];
+    if (!host.argv.includes(`--${name}`) || value === undefined) throw new Error(`verify-sandbox needs --${name}`);
+    return value;
+  };
+  setPlaywrightLoader(host.playwright);
+  const redact = pageRedactor(host.redactShapes);
+  const open = host.openDriver ?? launchDriver;
+  return startVerifyBrowserServer({
+    baseUrl: flag("base-url"),
+    jobDir: flag("job-dir"),
+    storageStatePath: flag("storage-state"),
+    input: host.input,
+    output: host.output,
+    hostEnv: SANDBOX_BROWSER_ENV,
+    ...(host.executablePath === undefined ? {} : { executablePath: host.executablePath }),
+    openDriver: async (cfg) =>
+      redactingDriver(
+        await open({
+          ...cfg,
+          onConsole: (type, text) => cfg.onConsole(type, redact(cut(text, PAGE_CUT_TEXT))),
+          // Before the name is cut to its safe letters: that drops the `@` an email address is known by.
+          cleanFilename: (name) => redact(cut(name, PAGE_CUT_NAME)),
+        }),
+        redact,
+      ),
+    answerFilter: (json) => redactAnswer(json, redact),
+  });
+}
