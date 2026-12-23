@@ -739,7 +739,10 @@ export interface Operations {
         criteria: {
           browser: Array<number>;
           checks: Array<number>;
+          person?: Array<number>;
         };
+        left_for_person?: number;
+        criteria_unread?: number;
         hold?: {
           reason: "unconfigured" | "run_over_daily" | "daily_cap" | "needs_sign_in" | "account_budget" | "sandbox_capacity";
           since: string;
@@ -799,6 +802,7 @@ export interface Operations {
             status: "pending" | "deploying" | "running" | "verified" | "failed" | "unverified";
             reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
             at: string;
+            left_for_person?: number;
           }>;
         }) | (null);
       };
@@ -869,6 +873,7 @@ export interface Operations {
         status: "pending" | "deploying" | "running" | "verified" | "failed" | "unverified";
         reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
         at: string;
+        left_for_person?: number;
       }>;
     };
   };

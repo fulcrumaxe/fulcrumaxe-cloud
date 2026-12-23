@@ -106,7 +106,7 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
     const id = randomUUID();
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'feature', 'internal', 'merged')`, [id, who.accountId, repoId]);
     // One criterion a person can see, so the row has a journey to deploy for (a Spec with none ends the row at open as `no_visible_journeys`).
-    const spec = "1. The page shows the new button";
+    const spec = "1. [ui] The page shows the new button";
     await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), 'agent')`, [who.accountId, id, spec]);
     await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'review_passed', 'merged', now(), 'webhook', $3)`, [who.accountId, id, `d-${id}`]);
     if (o.byProduct !== false) {
@@ -773,7 +773,7 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
     afterAll(async () => {
       await appPool.end();
     });
-    const SPEC = "1. The page shows the From date picker\n2. The page shows the To date picker";
+    const SPEC = "1. [ui] The page shows the From date picker\n2. [ui] The page shows the To date picker";
     async function family(keys: string[]): Promise<PlannedFixture> {
       const f = await plannedFixture(admin, appPool, { table: keys.map((k) => planRow(k)) });
       await admin.query("ALTER TABLE spec_versions DISABLE TRIGGER USER");

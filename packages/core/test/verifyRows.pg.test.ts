@@ -11,6 +11,8 @@ import {
   attachBugItem, canMove, endUnstartedRows, finishVerifyRow, listVerifyRows, markPersonStep, openVerifyRow, readStreak, readVerifyRow, saveVerifySettings,
   parkVerifyRow, setVerifyHold, startDeploying, startRunning, VERIFY_ROW_STATUSES, type JourneyResult, type VerifyRowStatus,
 } from '../src/verify/rows.js';
+import { readVerifyAttempt } from '../src/work-items/verifyDetail.js';
+import { readItemVerify } from '../src/work-items/itemVerify.js';
 
 /** D#6 V1: the verify stage's tables, rules and store against a real Postgres, as app_user, through withTenant. */
 const BASE_URL = 'https://app.example';
@@ -169,7 +171,7 @@ describe('verify stage store', () => {
     it('opens once for a merged item with its journeys, in a batch the row closes by size', async () => {
       const repo = await newRepo();
       await turnOn(repo, { standingJourneys: [{ id: 'sign_in', text: 'Sign in as the test account' }] });
-      const item = await newItem(repo, 'merged', '## Spec (Acceptance)\n\n1. The page shows a Save button\n2. Saving keeps the value after a reload\n\n## Allowed files\n- apps/web/page.tsx');
+      const item = await newItem(repo, 'merged', '## Spec (Acceptance)\n\n1. [ui] The page shows a Save button\n2. [ui] Saving keeps the value after a reload\n\n## Allowed files\n- apps/web/page.tsx');
       const first = await open(item);
       expect(first).toMatchObject({ opened: true });
       if (!first.opened) throw new Error('unreachable');
@@ -216,7 +218,7 @@ describe('verify stage store', () => {
     it('only the visible criteria become journeys (ids keep the Spec numbers); the code-level ones are stored as left to the checks', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', ['1. `repoLabel({full_name: "a/b"})` is `"a/b"`', '2. The picker option texts are exactly [A, B]', '3. `pickRepoId([])` returns `null`', '4. [ui] The empty state says so'].join('\n'));
+      const item = await newItem(repo, 'merged', ['1. `repoLabel({full_name: "a/b"})` is `"a/b"`', '2. [ui] The picker option texts are exactly [A, B]', '3. `pickRepoId([])` returns `null`', '4. [ui] The empty state says so'].join('\n'));
       const o = (await open(item)) as { rowId: string; journeys: { id: string }[] };
       expect(o.journeys.map((j) => j.id)).toEqual(['c2', 'c4']);
       const row = (await admin.query(`SELECT checks_only FROM verify_rows WHERE id = $1`, [o.rowId])).rows[0];
@@ -228,7 +230,8 @@ describe('verify stage store', () => {
     it('a Spec in the shape the pipeline stores (criteria inside the quoted block) gives journeys and checks_only', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const real = readFileSync(new URL('./fixtures/verify/realSpecBody.txt', import.meta.url), 'utf8');
+      // The stored shape as it is, its two screen criteria tagged for the browser.
+      const real = readFileSync(new URL('./fixtures/verify/realSpecBody.txt', import.meta.url), 'utf8').replace(/^([12]\. )(The settings page|Saving)/gm, '$1[ui] $2');
       const item = await newItem(repo, 'merged', real);
       const o = (await open(item)) as { rowId: string; journeys: { id: string; source: string; text: string }[] };
       expect(o.journeys).toEqual([
@@ -273,20 +276,21 @@ describe('verify stage store', () => {
       expect((await mk(['docs/readme.md'])).opened).toBe(true);
     });
 
-    it('a failed journey is carried into the row of the bug item it filed, and replaces the same criterion', async () => {
+    it('a failed journey is carried into the row of the bug item it filed, under an id of its own', async () => {
       const repo = await newRepo();
       await turnOn(repo, { standingJourneys: [{ id: 'sign_in', text: 'Sign in' }] });
-      const item = await newItem(repo, 'merged', '1. First thing works\n2. Second thing works');
+      const item = await newItem(repo, 'merged', '1. [ui] First thing works\n2. [ui] Second thing works');
       const o = (await open(item)) as { rowId: string };
       await toRunning(o.rowId);
       await asWorker((c) => finishVerifyRow(c, a.accountId, o.rowId, { status: 'failed', result: [evidenced('c1'), evidenced('c2', { result: 'fail' }), evidenced('s_sign_in')] }));
-      const bug = await newItem(repo, 'merged', '1. First thing works\n2. Second thing works, again');
+      const bug = await newItem(repo, 'merged', '1. [ui] First thing works\n2. [ui] Second thing works, again');
       expect(await asWorker((c) => attachBugItem(c, a.accountId, o.rowId, bug))).toBe(true);
       const next = (await open(bug, sha('f'), 6)) as { journeys: { id: string; source: string; text: string }[] };
-      expect(next.journeys.map((j) => `${j.id}:${j.source}`)).toEqual(['c1:criterion', 'c2:recheck', 's_sign_in:standing']);
-      expect(next.journeys.find((j) => j.id === 'c2')!.text).toBe('Second thing works');
+      expect(next.journeys.map((j) => `${j.id}:${j.source}`)).toEqual(['c1:criterion', 'c2:criterion', 's_sign_in:standing', 'f_c2:recheck']);
+      expect(next.journeys.find((j) => j.id === 'f_c2')!.text).toBe('Second thing works');
+      expect(next.journeys.find((j) => j.id === 'c2')!.text).toBe('Second thing works, again');
       // An item with no failed row before it carries nothing.
-      const clean = (await open(await newItem(repo, 'merged', '1. Only one'), sha('9'))) as { journeys: { source: string }[] };
+      const clean = (await open(await newItem(repo, 'merged', '1. [ui] Only one'), sha('9'))) as { journeys: { source: string }[] };
       expect(clean.journeys.map((j) => j.source)).toEqual(['criterion', 'standing']);
     });
   });
@@ -295,7 +299,7 @@ describe('verify stage store', () => {
     it('runs pending -> deploying -> running -> verified, writes the started and passed facts, and keeps the evidence', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', '1. It works');
+      const item = await newItem(repo, 'merged', '1. [ui] It works');
       const o = (await open(item)) as { rowId: string };
       await asWorker(async (c) => {
         const d = await startDeploying(c, a.accountId, o.rowId, true);
@@ -315,7 +319,7 @@ describe('verify stage store', () => {
     it('D#749 V4b: the account check is written once, by the move that finishes the row, and the table refuses any other write of it', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', '1. It works');
+      const item = await newItem(repo, 'merged', '1. [ui] It works');
       const o = (await open(item)) as { rowId: string };
       const setCheck = (v: string | null) => admin.query(`UPDATE verify_rows SET account_check = $2 WHERE id = $1`, [o.rowId, v]);
       // Before it runs, a row cannot be given one (pending and deploying), and neither can a running row without finishing.
@@ -338,7 +342,7 @@ describe('verify stage store', () => {
     it('D#749 V4b: a row finished without a check keeps NULL, and a later settings change does not write one', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', '1. It works');
+      const item = await newItem(repo, 'merged', '1. [ui] It works');
       const o = (await open(item)) as { rowId: string };
       await toRunning(o.rowId);
       await asWorker((c) => finishVerifyRow(c, a.accountId, o.rowId, { status: 'verified', result: [evidenced('c1')] }));
@@ -349,7 +353,7 @@ describe('verify stage store', () => {
     it('a failed row names its failing journeys in the fact and has no reason; the bug item is attached once', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', '1. One\n2. Two');
+      const item = await newItem(repo, 'merged', '1. [ui] One\n2. [ui] Two');
       const o = (await open(item)) as { rowId: string };
       await toRunning(o.rowId);
       const f = await asWorker((c) => finishVerifyRow(c, a.accountId, o.rowId, { status: 'failed', result: [evidenced('c1'), evidenced('c2', { result: 'fail' })] }));
@@ -373,14 +377,14 @@ describe('verify stage store', () => {
         ['running', (id) => toRunning(id), 'commit_not_deployed'],
       ];
       for (const [label, prep, reason] of cases) {
-        const item = await newItem(repo, 'merged', '1. One');
+        const item = await newItem(repo, 'merged', '1. [ui] One');
         const o = (await open(item)) as { rowId: string };
         await prep(o.rowId);
         const f = await asWorker((c) => finishVerifyRow(c, a.accountId, o.rowId, { status: 'unverified', reason: reason as 'no_browser' }));
         expect(f, label).toMatchObject({ moved: true, row: { status: 'unverified', reason_code: reason } });
         expect((await factKinds(item)).at(-1), label).toBe(`verify_unverified:${reason}`);
       }
-      const item = await newItem(repo, 'merged', '1. One');
+      const item = await newItem(repo, 'merged', '1. [ui] One');
       const o = (await open(item)) as { rowId: string };
       await expect(asWorker((c) => finishVerifyRow(c, a.accountId, o.rowId, { status: 'unverified', reason: 'made_up' as 'no_browser' }))).rejects.toMatchObject({ code: 'verify_row_invalid' });
     });
@@ -388,7 +392,7 @@ describe('verify stage store', () => {
     it('refuses a verified row whose evidence is hollow, whose journeys do not match, or a failed row with no failure', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', '1. One\n2. Two');
+      const item = await newItem(repo, 'merged', '1. [ui] One\n2. [ui] Two');
       const o = (await open(item)) as { rowId: string };
       await toRunning(o.rowId);
       const finish = (status: 'verified' | 'failed', result: JourneyResult[]) => asWorker((c) => finishVerifyRow(c, a.accountId, o.rowId, { status, result }));
@@ -410,7 +414,7 @@ describe('verify stage store', () => {
     it('a replayed move writes nothing twice and answers where the row is', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', '1. One');
+      const item = await newItem(repo, 'merged', '1. [ui] One');
       const o = (await open(item)) as { rowId: string };
       await toRunning(o.rowId);
       const ok = [evidenced('c1')];
@@ -502,12 +506,12 @@ describe('verify stage store', () => {
     it('turning verification off ends the rows that never started, leaves a running one, opens nothing new, and turning it on again starts clean', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const pending = (await open(await newItem(repo, 'merged', '1. A'), sha('1'))) as { rowId: string };
-      const deploying = (await open(await newItem(repo, 'merged', '1. B'), sha('2'))) as { rowId: string };
+      const pending = (await open(await newItem(repo, 'merged', '1. [ui] A'), sha('1'))) as { rowId: string };
+      const deploying = (await open(await newItem(repo, 'merged', '1. [ui] B'), sha('2'))) as { rowId: string };
       await asWorker((c) => startDeploying(c, a.accountId, deploying.rowId, true));
-      const running = (await open(await newItem(repo, 'merged', '1. C'), sha('3'))) as { rowId: string };
+      const running = (await open(await newItem(repo, 'merged', '1. [ui] C'), sha('3'))) as { rowId: string };
       await toRunning(running.rowId, sha('3'));
-      const done = (await open(await newItem(repo, 'merged', '1. D'), sha('4'))) as { rowId: string };
+      const done = (await open(await newItem(repo, 'merged', '1. [ui] D'), sha('4'))) as { rowId: string };
       await toRunning(done.rowId, sha('4'));
       await asWorker((c) => finishVerifyRow(c, a.accountId, done.rowId, { status: 'verified', result: [evidenced('c1')] }));
 
@@ -522,7 +526,7 @@ describe('verify stage store', () => {
       // The running one still finishes by its own run and keeps what it found.
       expect((await asWorker((c) => finishVerifyRow(c, a.accountId, running.rowId, { status: 'verified', result: [evidenced('c1')] }))).moved).toBe(true);
 
-      const later = await newItem(repo, 'merged', '1. E');
+      const later = await newItem(repo, 'merged', '1. [ui] E');
       expect(await open(later, sha('5'))).toEqual({ opened: false, reason: 'verify_off' });
       // Saving "off" again ends nothing; on again, new merges open rows, and the history stays.
       expect((await asOwner((c) => saveVerifySettings(c, a.accountId, repo, a.userId, { enabled: false }))).endedRows).toEqual([]);
@@ -537,13 +541,13 @@ describe('verify stage store', () => {
     it('a person step is only ever added, and a repository or item that goes takes its rows with it', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', '1. A');
+      const item = await newItem(repo, 'merged', '1. [ui] A');
       const o = (await open(item)) as { rowId: string };
       expect(await asWorker((c) => markPersonStep(c, a.accountId, o.rowId))).toBe(true);
       expect(await asWorker((c) => markPersonStep(c, a.accountId, o.rowId))).toBe(false);
       await admin.query(`DELETE FROM work_items WHERE id = $1`, [item]);
       expect((await admin.query(`SELECT 1 FROM verify_rows WHERE id = $1`, [o.rowId])).rowCount).toBe(0);
-      const item2 = await newItem(repo, 'merged', '1. A');
+      const item2 = await newItem(repo, 'merged', '1. [ui] A');
       await open(item2, sha('7'));
       await admin.query(`DELETE FROM repos WHERE id = $1`, [repo]);
       const left = await admin.query(`SELECT (SELECT count(*) FROM verify_rows WHERE repo_id = $1)::int AS r, (SELECT count(*) FROM verify_batches WHERE repo_id = $1)::int AS b, (SELECT count(*) FROM verify_settings WHERE repo_id = $1)::int AS s`, [repo]);
@@ -553,7 +557,7 @@ describe('verify stage store', () => {
 
   describe('the streak, derived from rows and facts', () => {
     async function finishAs(repo: string, i: number, outcome: 'verified' | 'failed' | 'unverified', opts: { byProduct?: boolean; byOrder?: boolean; person?: boolean } = {}): Promise<void> {
-      const item = await newItem(repo, 'merged', '1. One');
+      const item = await newItem(repo, 'merged', '1. [ui] One');
       const merge = (i + 16).toString(16).padStart(2, '0').repeat(20);
       const o = (await open(item, merge)) as { rowId: string };
       if (opts.byProduct !== false) await asWorker((c) => recordDriverEvent(c, a.accountId, { workItemId: item, kind: 'merged_by_gate', dedupeKey: `m${i}`, code: 'merged', headSha: merge }));
@@ -609,7 +613,7 @@ describe('verify stage store', () => {
     async function rowAt(status: 'pending' | 'deploying' | 'running' | 'failed' | 'unverified', mergeSha = sha('d')): Promise<{ repo: string; item: string; rowId: string; batchId: string }> {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', '1. A');
+      const item = await newItem(repo, 'merged', '1. [ui] A');
       const o = (await open(item, mergeSha)) as { rowId: string; batchId: string };
       if (status === 'deploying') await asWorker((c) => startDeploying(c, a.accountId, o.rowId, true));
       if (status === 'running' || status === 'failed') await toRunning(o.rowId, mergeSha);
@@ -768,7 +772,7 @@ describe('verify stage store', () => {
     it('the streak counts a merge by the product only for the row\'s own pull request or merge commit', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', '1. A');
+      const item = await newItem(repo, 'merged', '1. [ui] A');
       const o = (await open(item, sha('7'), 77)) as { rowId: string };
       await toRunning(o.rowId, sha('7'));
       await asWorker((c) => recordDriverEvent(c, a.accountId, { workItemId: item, kind: 'merged_by_gate', dedupeKey: 'other', code: 'merged', headSha: sha('1'), prNumber: 12 }));
@@ -781,7 +785,7 @@ describe('verify stage store', () => {
     it('the legitimate path still runs end to end: open, deploy by order, run, verify, and the streak counts it', async () => {
       const repo = await newRepo();
       await turnOn(repo);
-      const item = await newItem(repo, 'merged', '1. A');
+      const item = await newItem(repo, 'merged', '1. [ui] A');
       const o = (await open(item, sha('6'), 66)) as { rowId: string };
       await asWorker((c) => recordDriverEvent(c, a.accountId, { workItemId: item, kind: 'merged_by_gate', dedupeKey: 'ok', code: 'merged', headSha: sha('6'), prNumber: 66 }));
       await toRunning(o.rowId, sha('6'));
@@ -789,7 +793,7 @@ describe('verify stage store', () => {
       expect(await asWorker((c) => readStreak(c, a.accountId, repo))).toBe(1);
     });
 
-    it('a verified row that passed on a standing journey alone is neutral for the streak', async () => {
+    it('a row that passed on a standing journey alone is neutral for the streak', async () => {
       const repo = await newRepo();
       await turnOn(repo, { standingJourneys: [{ id: 'home', text: 'The home page loads' }] });
       const item = await newItem(repo, 'merged', '1. `f` returns 1');
@@ -799,6 +803,64 @@ describe('verify stage store', () => {
       await toRunning(o.rowId, sha('5'));
       expect((await asWorker((c) => finishVerifyRow(c, a.accountId, o.rowId, { status: 'verified', result: [evidenced('s_home')] }))).moved).toBe(true);
       expect(await asWorker((c) => readStreak(c, a.accountId, repo))).toBe(0);
+    });
+
+    it('standing journeys passing on their own is no verdict on the change: the row ends unverified, no_visible_journeys, keeping what was seen', async () => {
+      const repo = await newRepo();
+      await turnOn(repo, { standingJourneys: [{ id: 'home', text: 'The home page loads' }] });
+      const item = await newItem(repo, 'merged', '1. `f` returns 1\n2. Everything keeps working');
+      const o = (await open(item)) as { rowId: string };
+      expect((await admin.query(`SELECT checks_only, person_criteria FROM verify_rows WHERE id = $1`, [o.rowId])).rows[0]).toEqual({ checks_only: [1], person_criteria: [2] });
+      await toRunning(o.rowId);
+      expect(await asWorker((c) => finishVerifyRow(c, a.accountId, o.rowId, { status: 'verified', result: [evidenced('s_home')] }))).toMatchObject({ moved: true, row: { status: 'unverified' } });
+      const row = await asWorker((c) => readVerifyRow(c, a.accountId, o.rowId));
+      expect(row).toMatchObject({ status: 'unverified', reason_code: 'no_visible_journeys', person_criteria: [2] });
+      expect(row!.result).toHaveLength(1);
+      expect((await factKinds(item)).at(-1)).toBe('verify_unverified:no_visible_journeys');
+      await expect(asWorker((c) => c.query(`UPDATE verify_rows SET person_criteria = '[]'::jsonb WHERE id = $1`, [o.rowId]))).rejects.toThrow();
+    });
+
+    it('a bug item keeps its own point for a person beside a carried failure of the same number, and the carried one is what is checked', async () => {
+      const repo = await newRepo();
+      await turnOn(repo);
+      const original = await newItem(repo, 'merged', '1. [ui] First thing works\n2. [ui] Second thing works');
+      const o = (await open(original)) as { rowId: string };
+      await toRunning(o.rowId);
+      await asWorker((c) => finishVerifyRow(c, a.accountId, o.rowId, { status: 'failed', result: [evidenced('c1'), evidenced('c2', { result: 'fail' })] }));
+      const bug = await newItem(repo, 'merged', '1. [code] `f()` returns 1\n2. The header turns red');
+      expect(await asWorker((c) => attachBugItem(c, a.accountId, o.rowId, bug))).toBe(true);
+      const next = (await open(bug, sha('f'), 6)) as { rowId: string; journeys: { id: string }[] };
+      expect(next.journeys.map((j) => j.id)).toEqual(['f_c2']);
+      expect((await admin.query(`SELECT checks_only, person_criteria, unread_criteria FROM verify_rows WHERE id = $1`, [next.rowId])).rows[0]).toEqual({ checks_only: [1], person_criteria: [2], unread_criteria: 0 });
+      await toRunning(next.rowId, sha('f'));
+      expect(await asWorker((c) => finishVerifyRow(c, a.accountId, next.rowId, { status: 'verified', result: [evidenced('f_c2')] }))).toMatchObject({ moved: true, row: { status: 'verified' } });
+    });
+
+    it('records how many criteria were past the ones read', async () => {
+      const repo = await newRepo();
+      await turnOn(repo);
+      const item = await newItem(repo, 'merged', Array.from({ length: 33 }, (_, i) => `${i + 1}. [ui] Row ${i} is listed`).join('\n'));
+      const o = (await open(item)) as { rowId: string };
+      expect((await admin.query(`SELECT person_criteria, unread_criteria FROM verify_rows WHERE id = $1`, [o.rowId])).rows[0]).toEqual({ person_criteria: [], unread_criteria: 3 });
+      expect((await asWorker((c) => readVerifyAttempt(c, item)))!.attempts).toMatchObject([{ attempt: 1, left_for_person: 3 }]);
+      expect(await asWorker((c) => readItemVerify(c, item))).toMatchObject({ left_for_person: 3, criteria_unread: 3 });
+    });
+
+    it('the database refuses verified on standing journeys alone for a row that records its person list, whoever writes it', async () => {
+      const repo = await newRepo();
+      await turnOn(repo, { standingJourneys: [{ id: 'home', text: 'The home page loads' }] });
+      const o = (await open(await newItem(repo, 'merged', '1. `f()` returns 1'))) as { rowId: string };
+      await toRunning(o.rowId);
+      const older = asWorker((c) => c.query(`UPDATE verify_rows SET status = 'verified', result = '[]'::jsonb, finished_at = now() WHERE id = $1`, [o.rowId]));
+      await expect(older).rejects.toMatchObject({ constraint: 'verify_rows_verified_needs_criterion_check' });
+    });
+
+    it('a standing journey that fails is still a failure when no criterion is checked in the browser', async () => {
+      const repo = await newRepo();
+      await turnOn(repo, { standingJourneys: [{ id: 'home', text: 'The home page loads' }] });
+      const o = (await open(await newItem(repo, 'merged', '1. `f` returns 1'))) as { rowId: string };
+      await toRunning(o.rowId);
+      expect(await asWorker((c) => finishVerifyRow(c, a.accountId, o.rowId, { status: 'failed', result: [evidenced('s_home', { result: 'fail' })] }))).toMatchObject({ moved: true, row: { status: 'failed' } });
     });
   });
 });

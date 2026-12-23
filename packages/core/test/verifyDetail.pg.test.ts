@@ -9,7 +9,7 @@ import { readVerifyAttempt } from '../src/work-items/verifyDetail.js';
 
 /** [pg] D#749 V4b: the journeys and steps of a verify attempt, as app_user through withTenant (row-level security is part of what is tested). */
 const sha = (c: string): string => c.repeat(40);
-const SPEC = '1. First thing works\n2. Second thing works';
+const SPEC = '1. [ui] First thing works\n2. [ui] Second thing works';
 const ev = (id: string, result: JourneyResult['result'] = 'pass'): JourneyResult => ({ id, result, steps: [{ did: 'opened the page', dom_fact: 'the heading reads Hello', number: 1 }], console_errors: 0, undo_checked: true, reloaded: true });
 
 describe('verify attempt detail [pg]', { timeout: 120_000 }, () => {

@@ -14,7 +14,7 @@ import { siblingGateOpenSql } from '../src/verify/siblings.js';
  * merge leaves (the move to `merged` and the gate's fact naming the pull request). Rows are opened by the real `openVerifyRow`, and read by the real card read.
  */
 const sha = (c: string): string => c.repeat(40);
-const SPEC = '1. The page shows the From date picker\n2. The page shows the To date picker';
+const SPEC = '1. [ui] The page shows the From date picker\n2. [ui] The page shows the To date picker';
 
 describe('the sibling gate on a split family [pg]', { timeout: 120_000 }, () => {
   let adminPool: Pool;

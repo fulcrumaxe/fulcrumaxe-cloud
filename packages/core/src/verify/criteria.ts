@@ -1,26 +1,20 @@
 import { VERIFY_START_APPS } from './startApps.js';
 
 /**
- * D#749: which acceptance criteria the post-merge check puts in front of a browser.
+ * D#749: which acceptance criteria the post-merge check puts in front of a browser, which it leaves to the code checks, and which it leaves to a person.
  *
- * A browser tester can only act on what a person can see. A criterion such as "`repoLabel({full_name:...})` is `"acme/widgets"`" has no page to open, so the
- * tester could only mark it `blocked`, and a correct change could never be verified. Those criteria are already covered by the check, the reviewers and the
- * acceptance tester; the verify stage keeps the browser for the visible ones.
+ * A browser tester can only act on what a person can see in the running app with the app's own data. A criterion about code has no page to open, and one that is neither clearly has
+ * no sure way to be checked: guessing "browser" for it ended rows `unverified`, so it is left to a person and counted, and the card says so.
  *
- * The rule is deterministic and uses no model (R-597-1). In order, the first that applies decides:
- *   1. A tag at the start of the criterion: `[ui]` (also `[visible]`, `[browser]`) is visible and overrides everything below. `[code]` is code when it holds a backticked identifier and the prose
- *      around the backticks names no person acting (rule 2); otherwise only where rules 2 to 4 would not find the criterion visible (a person acting, a screen
- *      element or a display verb keep it visible). The Spec writer emits the tags.
- *   2. A person acting: "a person / the user / someone ... sees | clicks | opens | selects | types ..." is visible, whatever else it names.
- *   3. A code lead: the sentence opens on a backticked identifier (optionally "the `x` function") followed by returns / is / throws / equals ... is code, UNLESS it names a
- *      visible surface (page, screen, button, picker, option, label ...). "`pickRepoId` returns the id of the picker's selected option" therefore stays code only when it
- *      names no surface; when it does it is visible.
- *   4. A visible surface word (page, screen, button, card, picker, option, label, link, dialog, toast, select, heading ...) is visible.
- *   5. A code-only subject (a file path, function, type, SQL, migration, test, status code, endpoint) is code.
- *   6. Anything else is VISIBLE. The cost of a wrong guess is not symmetric: calling a visible criterion `code` silently skips a UI check, while calling a code criterion
- *      `visible` only lets the tester answer `blocked` (the row then ends `unverified`, and a person looks).
+ * The rule is deterministic and uses no model (R-597-1):
+ *   - `visible` (the browser): a criterion tagged `[ui]` (also `[visible]`, `[browser]`), or an untagged one with a person acting ("a person / the user ... sees | clicks | opens ..."). One that
+ *     names a fixture, seed data, a mock or a test file is left to a person instead: the running app has none of them.
+ *   - `code` (the checks): a criterion tagged `[code]`, or an untagged one that clearly reads as code: it opens on a backticked identifier followed by returns / is / throws ..., or its SUBJECT is
+ *     a file, function, SQL, migration, test, endpoint and the like (or it returns a status code), and in either case its prose names no screen, no looks and nobody acting. Screen words never
+ *     take a `[code]` criterion away from the checks. A person is the safe answer: the error that matters is a visible point counted as checked by code.
+ *   - `person` (a person judges): everything else, a `[code]` criterion with a person acting included.
  */
-export const CRITERION_KINDS = ['visible', 'code'] as const;
+export const CRITERION_KINDS = ['visible', 'code', 'person'] as const;
 export type CriterionKind = (typeof CRITERION_KINDS)[number];
 
 export interface ClassifiedCriterion {
@@ -30,7 +24,7 @@ export interface ClassifiedCriterion {
   /** The criterion with a leading tag removed. */
   text: string;
   /** What decided: the tag, or which rule. For tests and for reading; never shown as free text. */
-  by: 'tag' | 'person' | 'code_lead' | 'surface' | 'code_subject' | 'default';
+  by: 'tag' | 'person' | 'code_lead' | 'code_subject' | 'fixture' | 'default';
 }
 
 const TAG_RE = /^\s*(?:\*\*|__)?\[\s*(ui|visible|browser|code)\s*\](?:\*\*|__)?[\s:.\-–—]*/i;
@@ -40,41 +34,86 @@ const VISIBLE_SURFACES = [
   'dialog', 'dialogs', 'modal', 'toast', 'banner', 'menu', 'tab', 'tabs', 'form', 'dropdown', 'select', 'checkbox', 'toggle', 'heading', 'headline', 'tooltip',
   'sidebar', 'navigation', 'panel', 'badge', 'placeholder', 'visible', 'displayed', 'shown', 'onscreen', 'on-screen', 'ui', 'dashboard',
   'text reads', 'wording', 'shows?', 'appears?', 'displays?', 'lists', 'reads',
+  // Handing something to a person: an export offered, a payload rendered.
+  'offers?', 'offered', 'renders?', 'rendered', 'downloads?', 'downloaded',
 ];
 const SURFACE_RE = new RegExp(`\\b(?:${VISIBLE_SURFACES.map((w) => w.replace(/[-\s]/g, '[-\\s]')).join('|')})\\b`, 'i');
 const PERSON_RE = /\b(?:a|the|any)?\s*(?:person|people|user|users|member|owner|admin|customer|visitor|someone|one)\s+(?:\w+\s+){0,2}?(?:sees?|clicks?|opens?|selects?|types?|taps?|navigates?|reads?|chooses?|picks?|presses?|views?|visits?|enters?)\b|\b(?:on\s+reload|after\s+a\s+reload|after\s+reloading)\b/i;
 
-const CODE_VERBS = 'returns?|is|are|throws?|equals?|resolves|rejects|yields|gives|refuses|keeps|maps|parses|accepts|has|have|does|do|never|always|calls?|reads?|writes?|takes?|produces?|uses?|rejects|passes|fails|exports?|lists?|handles?|treats?|counts?';
-const CODE_LEAD_RE = new RegExp(
-  `^(?:the\\s+|a\\s+|an\\s+)?(?:\\w+\\s+)?\`[^\`]+\`(?:\\s+(?:function|helper|method|type|column|table|endpoint|route|module|file|constant|field|value|query|migration))?(?:\\s+\\w+){0,2}?\\s+(?:${CODE_VERBS})\\b`,
+/**
+ * A person acting, for deciding that a line is NOT left to code. Wider than `PERSON_RE` (which sends an untagged line to the browser): any actor with any everyday action, "can",
+ * a gerund or passive of a pointer action, or a line that opens on an instruction. A wrong match here only leaves the point to a person.
+ */
+const ACTOR_RE = new RegExp(
+  '\\b(?:person|people|users?|members?|owners?|admins?|customers?|visitors?|someone|anyone|nobody|you)\\b(?:\\s+[\\w-]+){0,2}?\\s+' +
+    '(?:can|cannot|can\'t|may|is\\s+able|are\\s+able|sees?|clicks?|opens?|selects?|types?|taps?|navigates?|reads?|chooses?|picks?|presses?|views?|visits?|enters?|deletes?|removes?|adds?|creates?|edits?|renames?|saves?|uploads?|downloads?|drags?|drops?|toggles?|checks?|unchecks?|submits?|confirms?|cancels?|switches?|scrolls?|hovers?|searches?|filters?|sorts?|changes?|sets?|closes?|expands?|collapses?|signs?|logs?|reloads?|copies|copy|pastes?)\\b' +
+    '|\\b(?:clicking|pressing|tapping|selecting|choosing|opening|typing|hovering|dragging|dropping|scrolling|toggling|reloading|dismissing|submitting|clicked|pressed|tapped|hovered|dragged)\\b' +
+    '|^\\s*(?:then\\s+)?(?:click|press|tap|select|choose|open|type|drag|hover|scroll|reload)\\b',
   'i',
 );
-const CODE_SUBJECT_RE = /(?:\b[\w./-]+\.(?:ts|tsx|js|mjs|json|sql|md|yml|yaml|sh|css)\b|\b(?:function|helper|method|type|interface|sql|migration|column|table|index|constraint|trigger|schema|endpoint|route|api|status\s+(?:code\s+)?\d{3}|http\s+\d{3}|\d{3}\s+(?:response|status)|typecheck|type-check|lint|unit\s+tests?|tests?|vitest|pnpm|script|payload|json|header|env(?:ironment)?\s+var(?:iable)?|constant|export|import|module|package|openapi|error\s+code|code\s+path|query|transaction|rls|policy|grant)\b)/i;
+
+/** What a reader sees change. A line that says one of these is not left to code, whatever its subject is. */
+const LOOKS_RE = /\b(?:red|green|yellow|orange|blue|grey|gray|colou?r(?:s|ed)?|hidden|hides?|flash(?:es|ed)?|flicker(?:s|ed)?|bold|italic|icons?|align(?:s|ed|ment)?|centred|centered|scroll(?:s|ed|ing)?|hover(?:s|ed)?|focus(?:es|ed)?|highlight(?:s|ed)?|disabled|greyed|overlaps?|wraps?|truncated|sorted|newest|oldest)\b/i;
+
+const CODE_VERBS = 'returns?|covers?|pass|fail|exit|respond|add|create|is|are|throws?|equals?|resolves|rejects|yields|gives|refuses|keeps|maps|parses|accepts|has|have|does|do|never|always|calls?|reads?|writes?|takes?|produces?|uses?|passes|fails|exports?|lists?|handles?|treats?|counts?|responds?|exits?|adds?|creates?|drops?|stores?|records?|sends?|stays?|sets?|runs?|contains?|includes?|applies|succeeds?|answers?|raises?|emits?|logs?|no\\s+longer|must|should|will|can|cannot';
+
+/**
+ * The words that name something only code has, when they are the SUBJECT of the line. Words that a screen uses too (header, query, export, route, index, package, connection, type,
+ * table, column, method, interface, module, policy, grant, trigger, transaction, import) are not here: they need an identifier or a word that says which kind is meant.
+ */
+const CODE_NOUN =
+  '(?:function|helper|sql(?:\\s+query)?|migration|(?:database|db)\\s+(?:table|column|index|trigger|constraint|transaction|policy|grant|query)|constraint|schema|endpoint|api|type-?check|lint|(?:unit\\s+|integration\\s+)?tests?|vitest|pnpm|script|payload|json|env(?:ironment)?\\s+var(?:iable)?|constant|openapi|code\\s+path|rls(?:\\s+policy)?)';
+
+/** A backticked span that reads as an identifier: a call, a dotted or underscored name, a camelCase name, a file name, a flag or a bare file path. A word or a label does not. */
+const IDENTIFIER = '(?:[A-Za-z_$][\\w$.]*\\([^`]*\\)|[A-Za-z$][\\w$]*(?:_[\\w$]+)+|_[\\w$]+|[a-z]+[A-Z][\\w$]*|[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)+|[\\w./-]+\\.(?:ts|tsx|js|mjs|json|sql|md|yml|yaml|sh|css)|--[\\w-]+|\\.env[\\w.]*)';
+const FILE_NAME = '[\\w./-]+\\.(?:ts|tsx|js|mjs|json|sql|md|yml|yaml|sh|css)';
+const DET = '(?:(?:the|a|an|each|every|all|no|new|this|that|its)\\s+)?';
+/** What may stand between the subject and its verb: a second identifier, or "for / in / of / on <something>". */
+const TAIL = '(?:\\s+`[^`]+`)?(?:\\s+(?:for|in|of|on|from|under)\\s+(?:the\\s+)?(?:`[^`]+`|[\\w./-]+))?';
+
+const IDENTIFIER_RE = new RegExp(`^${IDENTIFIER}$`); // case matters: a capitalised word is a label, not a camelCase name
+// The line opens on an identifier (with at most "The" and a kind word around it), then a verb.
+const CODE_LEAD_RE = new RegExp(`^${DET}(?:(?:${CODE_NOUN}|type|column|table|method|module|field|value|query|route)\\s+)?\`([^\`]+)\`(?:\\s+(?:${CODE_NOUN}|type|column|table|method|module|field|value|query|route|file))?${TAIL}\\s+(${CODE_VERBS})\\b`, 'i');
+// The subject of the line is a code thing: at most two words or identifiers in front of the noun, and the verb right after it.
+const CODE_SUBJECT_RES = [
+  new RegExp(`^${DET}(?:(?:\`[^\`]+\`|[\\w./-]+)\\s+){0,2}?${CODE_NOUN}(?:\\s+\\d+)?${TAIL}\\s+(?:${CODE_VERBS})\\b`, 'i'),
+  new RegExp(`^${DET}\`?${FILE_NAME}\`?\\s+(?:${CODE_VERBS})\\b`, 'i'),
+  /^(?:GET|POST|PUT|PATCH|DELETE)\s+`?\/\S*/,
+  /^[^,;]{0,80}?\b(?:returns|responds\s+with|answers(?:\s+with)?)\s+(?:an?\s+)?(?:HTTP\s+|status\s+(?:code\s+)?)?[1-5]\d\d\b/i,
+];
+const readsAsCode = (text: string, prose: string): 'code_lead' | 'code_subject' | null => {
+  if (SURFACE_RE.test(prose) || LOOKS_RE.test(prose) || ACTOR_RE.test(prose)) return null;
+  const lead = CODE_LEAD_RE.exec(text);
+  // A bare lowercase name (`f`) counts only when what follows is something only a function does.
+  if (lead !== null && (IDENTIFIER_RE.test(lead[1]!) || (/^[a-z]\w*$/.test(lead[1]!) && /^(?:returns?|throws?|resolves|rejects|yields)$/i.test(lead[2]!)))) return 'code_lead';
+  return CODE_SUBJECT_RES.some((re) => re.test(text)) ? 'code_subject' : null;
+};
+
+/** What only the tests have: the running app holds none of it, so a browser cannot check a criterion that names one. Read on the whole text, backticks included. */
+const TEST_ONLY_RE = /\b(?:fixtures?|seed(?:ed|s)?|mock(?:s|ed)?|stub(?:s|bed)?|test\s+(?:file|double)s?)\b|\b[\w./-]+\.(?:test|spec)\.[jt]sx?\b/i;
 
 /** Classifies one criterion's text (already cleaned by `parseSpecCriteria`). */
 export function classifyCriterion(raw: string): { kind: CriterionKind; text: string; by: ClassifiedCriterion['by'] } {
   const tag = TAG_RE.exec(raw);
-  if (tag === null) return untagged(raw.trim());
-  const text = raw.slice(tag[0].length).trim();
-  if (tag[1]!.toLowerCase() !== 'code') return { kind: 'visible', text, by: 'tag' };
-  // `[code]` is a claim that no page is involved, so it never hides a criterion the rule finds visible (a person acting, a screen element or a display verb).
-  // A `[code]` criterion that names a backticked identifier is about the code, whatever screen word its prose also uses ("the Roles tab labels come from
-  // `repoLabel`"); a browser can only answer `blocked` for it, so it stays code. A person acting in the prose still makes it visible.
-  if (/`[^`]+`/.test(text) && !PERSON_RE.test(text.replace(/`[^`]*`/g, ' '))) return { kind: 'code', text, by: 'tag' };
-  const rule = untagged(text);
-  return rule.kind === 'visible' && rule.by !== 'default' ? rule : { kind: 'code', text, by: 'tag' };
+  const found = tag === null ? untagged(raw.trim()) : tagged(tag[1]!.toLowerCase(), raw.slice(tag[0].length).trim());
+  return found.kind === 'visible' && TEST_ONLY_RE.test(found.text) ? { kind: 'person', text: found.text, by: 'fixture' } : found;
+}
+
+/** Backticked spans are code, whatever words they hold: only the prose around them counts as naming a screen or a person. */
+const proseOf = (text: string): string => text.replace(/`[^`]*`/g, ' ');
+
+function tagged(tag: string, text: string): { kind: CriterionKind; text: string; by: ClassifiedCriterion['by'] } {
+  if (tag !== 'code') return { kind: 'visible', text, by: 'tag' };
+  // `[code]` says no page is involved. A person acting in the same line says otherwise, so neither the browser nor the checks can be trusted with it.
+  return PERSON_RE.test(proseOf(text)) || ACTOR_RE.test(proseOf(text)) ? { kind: 'person', text, by: 'person' } : { kind: 'code', text, by: 'tag' };
 }
 
 function untagged(text: string): { kind: CriterionKind; text: string; by: ClassifiedCriterion['by'] } {
-  // Backticked spans are code, whatever words they hold: only the prose around them counts as naming a surface.
-  const prose = text.replace(/`[^`]*`/g, ' ');
+  const prose = proseOf(text);
   if (PERSON_RE.test(prose)) return { kind: 'visible', text, by: 'person' };
-  if (CODE_LEAD_RE.test(text)) {
-    return SURFACE_RE.test(prose) ? { kind: 'visible', text, by: 'surface' } : { kind: 'code', text, by: 'code_lead' };
-  }
-  if (SURFACE_RE.test(prose)) return { kind: 'visible', text, by: 'surface' };
-  if (CODE_SUBJECT_RE.test(text)) return { kind: 'code', text, by: 'code_subject' };
-  return { kind: 'visible', text, by: 'default' };
+  const code = readsAsCode(text, prose);
+  if (code !== null) return { kind: 'code', text, by: code };
+  return { kind: 'person', text, by: 'default' };
 }
 
 /** Every criterion, in order, with its 1-based number. */
@@ -84,7 +123,7 @@ export function classifyCriteria(criteria: readonly string[]): ClassifiedCriteri
 
 /** The instruction the Spec writers' prompts carry so each numbered criterion says who checks it. A criterion with no tag is sorted by the rule above. */
 export const CRITERION_TAG_RULES =
-  'Start every numbered acceptance criterion with a tag: "[ui]" when a person can check it in the running app by opening a page and looking or clicking (a screen, button, picker, option text, label, link, dialog or message), or "[code]" when only code, a test, a database, a build step or an API status can show it (a function\'s return value, a type, a file, SQL, a migration). Example: "1. [ui] The Autonomy picker lists exactly: Ask me, Auto." and "2. [code] `repoLabel({full_name: \\"acme/widgets\\"})` is `\\"acme/widgets\\"`." After the merge only the [ui] criteria are checked in a browser; the [code] ones are covered by the tests and reviews. A [ui] criterion describes what a person finds in the running app with the app\'s own real data, never a test fixture name, seed id or test file; when the thing to look at may be rare or old, say how to reach it (for example "an older run, reached with Show more"). Also put "[start: <app id>]" in a [ui] criterion that is checked in one app, naming the app the screen lives in (one of: ' + Object.keys(VERIFY_START_APPS).join(', ') + '), for example "1. [ui] [start: runs] A verifier run shows its role name in the run line." The post-merge tester opens that app first; without it the tester has only the desktop and may not find the screen. Name the app as it is now, not where the setting used to be.';
+  'Start every numbered acceptance criterion with a tag: "[ui]" when a person can check it in the running app by opening a page and looking or clicking (a screen, button, picker, option text, label, link, dialog or message), or "[code]" when only code, a test, a database, a build step or an API status can show it (a function\'s return value, a type, a file, SQL, a migration). Example: "1. [ui] The Autonomy picker lists exactly: Ask me, Auto." and "2. [code] `repoLabel({full_name: \\"acme/widgets\\"})` is `\\"acme/widgets\\"`." After the merge only the [ui] criteria are checked in a browser; the [code] ones are covered by the tests and reviews. A criterion with no tag is likely left for a person to check, so tag every one, and when the change is visible give at least one [ui] criterion that can be seen on the running app with ordinary data. A [ui] criterion describes what a person finds in the running app with the app\'s own real data, never a test fixture name, seed id or test file; when the thing to look at may be rare or old, say how to reach it (for example "an older run, reached with Show more"). Also put "[start: <app id>]" in a [ui] criterion that is checked in one app, naming the app the screen lives in (one of: ' + Object.keys(VERIFY_START_APPS).join(', ') + '), for example "1. [ui] [start: runs] A verifier run shows its role name in the run line." The post-merge tester opens that app first; without it the tester has only the desktop and may not find the screen. Name the app as it is now, not where the setting used to be.';
 
 /**
  * D#749 VERIFY-RELOAD-ONLY-FOR-PERSISTED: whether a criterion claims a change that must survive a reload.

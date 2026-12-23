@@ -106,7 +106,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
     const itemId = randomUUID();
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'feature', 'internal', 'merged')`, [itemId, who.accountId, repo]);
     await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merged_by_gate', 'merged', $3, $4, 'k')`, [who.accountId, itemId, mergeSha, pr]);
-    const body = "1. Open the page\n2. Save a note";
+    const body = "1. [ui] Open the page\n2. [ui] Save a note";
     await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), 'agent')`, [who.accountId, itemId, body]);
     const opened = await tenant(who, (c) => openVerifyRow(c, who.accountId, { workItemId: itemId, prNumber: pr, mergeSha }));
     if (!opened.opened) throw new Error(`not opened: ${opened.reason}`);
@@ -1108,11 +1108,12 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
   });
   it("text the database could refuse never leaves a row running: an emoji across the limit, in the Spec at intake and in the runner's answer", async () => {
     const repo = await newRepo(a);
-    const long = `${"x".repeat(399)}\u{1F600} tail`;
+    // The "[ui] " tag counts toward the criterion's length limit, so the emoji still straddles it.
+    const long = `${"x".repeat(394)}\u{1F600} tail`;
     const item = randomUUID();
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'feature', 'internal', 'merged')`, [item, a.accountId, repo]);
     await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merged_by_gate', 'merged', $3, 9, 'k')`, [a.accountId, item, sha("9")]);
-    const body = `1. ${long}\n2. Save a note`;
+    const body = `1. [ui] ${long}\n2. [ui] Save a note`;
     await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), 'agent')`, [a.accountId, item, body]);
     const opened = await tenant(a, (c) => openVerifyRow(c, a.accountId, { workItemId: item, prNumber: 9, mergeSha: sha("9") }));
     if (!opened.opened) throw new Error(opened.reason);
@@ -1121,7 +1122,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       await placeDeployOrder(c, a.accountId, { rowId: opened.rowId, repoId: repo, mergeSha: sha("9") });
     });
     const row = (await reread(a, opened.rowId))!;
-    expect(row.journeys[0]!.text).toBe("x".repeat(399));
+    expect(row.journeys[0]!.text).toBe("x".repeat(394));
     expect(await run().ready(readyInput(a, repo, row))).toBe("started");
     const running = (await reread(a, opened.rowId))!;
     const steps = [{ did: `${"d".repeat(299)}\u{1F600}`, dom_fact: `${"f".repeat(299)}\u{1F600}` }];

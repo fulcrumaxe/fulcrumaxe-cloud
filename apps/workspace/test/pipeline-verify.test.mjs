@@ -88,9 +88,21 @@ describe("D#749 V4b: verify section states", () => {
 
   it("says which criteria the browser covered and which were left to the code checks, as numbers only", () => {
     const s = verifySection(fx("200-verify-verified.json"));
-    expect(s.criteria).toEqual({ browser: "Checked in the browser: criteria 1, 2, 4.", checks: "Left to the code checks and reviews: criterion 3." });
-    expect(verifySection(row({ status: "verified", reason: null, criteria: { browser: [], checks: [2, 3] } })).criteria).toEqual({ browser: null, checks: "Left to the code checks and reviews: criteria 2, 3." });
+    expect(s.criteria).toEqual({ browser: "Checked in the browser: criteria 1, 2, 4.", checks: "Left to the code checks and reviews: criterion 3.", person: null, unread: null });
+    expect(verifySection(row({ status: "verified", reason: null, criteria: { browser: [], checks: [2, 3] } })).criteria).toEqual({ browser: null, checks: "Left to the code checks and reviews: criteria 2, 3.", person: null, unread: null });
     for (const criteria of [undefined, null, "x", {}, { browser: [], checks: [] }, { browser: ["1; DROP", -1, 99, 1.5], checks: "no" }]) expect(verifySection(row({ status: "verified", reason: null, criteria })).criteria, JSON.stringify(criteria)).toBeNull();
+  });
+  it("a pass with points left for a person says so in its first line and lists them; it never reads as fully checked", () => {
+    const part = (n, person) => verifySection(row({ status: "verified", reason: null, left_for_person: n, criteria: { browser: [1], checks: [], person } }));
+    expect(part(2, [2, 3]).text).toMatch(/^Verified in part on the deployed app: 2 points are left for a person to check\./);
+    expect(part(2, [2, 3]).criteria.person).toBe("Left for a person to check: criteria 2, 3.");
+    expect(part(1, [4]).text).toMatch(/^Verified in part on the deployed app: 1 point is left for a person to check\./);
+    // None left, or a row from before the count was recorded, reads as it always did.
+    for (const n of [0, undefined, "2", -1]) expect(part(n, []).text, String(n)).toMatch(/^Verified on the deployed app\./);
+    // A failed check keeps its own first line; the points are still listed.
+    const failed = verifySection(row({ status: "failed", reason: null, left_for_person: 1, criteria: { browser: [1], checks: [], person: [2] } }));
+    expect(failed.text).toMatch(/^Failed/);
+    expect(failed.criteria.person).toBe("Left for a person to check: criterion 2.");
   });
   it("a no_visible_journeys row reads as not checked in a browser, with no counts", () => {
     const s = verifySection(row({ status: "unverified", reason: "no_visible_journeys", criteria: { browser: [], checks: [1, 2] } }));
@@ -316,4 +328,13 @@ describe("D#6 P5: a check run in the sandbox", () => {
     expect(line({ refused: undefined, refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "more actions than can be listed here.");
     expect(line({ refused: Array.from({ length: 21 }, (_, i) => "GET n" + i) })).toMatch(/GET n19 and more\.$/);
   });
+});
+
+it("points that were not read, and a partial pass in the attempt list, are said", () => {
+  const section = verifySection({ verify: { status: "verified", at: "2026-12-20T10:00:00.000Z", criteria: { browser: [1], checks: [], person: [] }, left_for_person: 3, criteria_unread: 3 } });
+  expect(section.text).toMatch(/^Verified in part on the deployed app: 3 points are left for a person to check/);
+  expect(section.criteria.unread).toBe("3 more points were not read (only the first 30 are), so a person should check them.");
+  const view = verifyAttemptView({ attempt: 2, status: "verified", journeys: [{ id: "f_c2", source: "recheck", status: "passed" }], attempts: [{ attempt: 1, status: "verified", left_for_person: 0 }, { attempt: 2, status: "verified", left_for_person: 2 }] });
+  expect(view.attempts.map((a) => a.label)).toEqual(["Attempt 1: Verified on the deployed app", "Attempt 2: Verified in part on the deployed app"]);
+  expect(view.journeys[0].title).toBe("Re-check from the original request, criterion 2");
 });

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { cleanVerifyText, deriveJourneys, MAX_CRITERIA, MAX_JOURNEY_TEXT, MAX_STANDING, parseSpecCriteria, parseStandingJourneys } from '../src/verify/journeys.js';
+import { cleanVerifyText, deriveJourneys, MAX_CRITERIA, MAX_JOURNEY_TEXT, MAX_STANDING, parseSpecCriteria, parseStandingJourneys, planJourneys } from '../src/verify/journeys.js';
 
 describe('cleanVerifyText', () => {
   it('keeps hostile text as plain text: no links, no control or invisible characters, one line, cut', () => {
@@ -70,7 +70,7 @@ describe('parseSpecCriteria on the stored Spec the pipeline writes', () => {
     expect(parseSpecCriteria(body)).toEqual(['Real one', 'Real two']);
   });
   it('...so a row with a standing journey still has its criterion journeys', () => {
-    const body = wrap(['s'], ['## Requirements', '', '1. Real one', '', ...sample]);
+    const body = wrap(['s'], ['## Requirements', '', '1. [ui] Real one', '', ...sample]);
     const ids = deriveJourneys({ specBody: body, standing: [{ id: 'sign_in', text: 'Sign in' }] }).map((j) => j.id);
     expect(ids).toEqual(['c1', 's_sign_in']);
   });
@@ -109,7 +109,7 @@ describe('parseStandingJourneys', () => {
 describe('deriveJourneys', () => {
   const standing = [{ id: 'sign_in', text: 'Sign in' }, { id: 'item_card', text: 'Open an item card' }];
   it('orders criteria, then standing, with stable ids', () => {
-    expect(deriveJourneys({ specBody: '1. A\n2. B', standing })).toEqual([
+    expect(deriveJourneys({ specBody: '1. [ui] A\n2. [ui] B', standing })).toEqual([
       { id: 'c1', source: 'criterion', text: 'A' },
       { id: 'c2', source: 'criterion', text: 'B' },
       { id: 's_sign_in', source: 'standing', text: 'Sign in' },
@@ -117,7 +117,7 @@ describe('deriveJourneys', () => {
     ]);
   });
   it('is deterministic', () => {
-    const input = { specBody: '1. A\n2. B', standing };
+    const input = { specBody: '1. [ui] A\n2. [ui] B', standing };
     expect(deriveJourneys(input)).toEqual(deriveJourneys({ ...input }));
   });
   it('an empty or missing Spec gives only the standing journeys, and nothing at all when there are none', () => {
@@ -125,12 +125,44 @@ describe('deriveJourneys', () => {
     expect(deriveJourneys({ specBody: 'prose only', standing: [] })).toEqual([]);
   });
   it('a carried journey replaces the one with its id, in place, or is added at the end', () => {
-    const out = deriveJourneys({ specBody: '1. A\n2. B', standing, carried: [{ id: 'c2', text: 'B as first worded' }, { id: 's_sign_in', text: 'Sign in' }, { id: 'c7', text: 'Gone from the new Spec' }] });
+    const out = deriveJourneys({ specBody: '1. [ui] A\n2. [ui] B', standing, carried: [{ id: 'c2', text: 'B as first worded' }, { id: 's_sign_in', text: 'Sign in' }, { id: 'c7', text: 'Gone from the new Spec' }] });
     expect(out.map((j) => `${j.id}:${j.source}`)).toEqual(['c1:criterion', 'c2:recheck', 's_sign_in:recheck', 's_item_card:standing', 'c7:recheck']);
     expect(out[1]!.text).toBe('B as first worded');
   });
   it('drops a carried journey with a bad id or no text', () => {
-    const out = deriveJourneys({ specBody: '1. A', standing: [], carried: [{ id: 'Bad Id', text: 't' }, { id: 'c5', text: '  ' }] });
+    const out = deriveJourneys({ specBody: '1. [ui] A', standing: [], carried: [{ id: 'Bad Id', text: 't' }, { id: 'c5', text: '  ' }] });
     expect(out.map((j) => j.id)).toEqual(['c1']);
+  });
+});
+
+describe('criteria a row must not lose', () => {
+  const spec = (lines: string[]) => lines.map((l, i) => `${i + 1}. ${l}`).join('\n');
+
+  it('a failure carried from another item keeps its own id and stands for none of this item’s numbers', () => {
+    const plan = planJourneys({
+      specBody: spec(['[ui] The list shows the new row', 'The header turns red when the budget is used up', '[code] The helper returns null']),
+      standing: [],
+      carried: [
+        { id: 'c2', text: 'The old button is gone', foreign: true },
+        { id: 'c3', text: 'The old dialog closes', foreign: true },
+      ],
+    });
+    expect(plan.journeys.map((j) => [j.id, j.source])).toEqual([['c1', 'criterion'], ['f_c2', 'recheck'], ['f_c3', 'recheck']]);
+    expect(plan.personCriteria).toEqual([2]);
+    expect(plan.checksOnly).toEqual([3]);
+  });
+
+  it('a failure carried from the same item is checked in the browser again under its number', () => {
+    const plan = planJourneys({ specBody: spec(['[ui] The list shows the new row', 'The header turns red']), standing: [], carried: [{ id: 'c2', text: 'The header turns red' }] });
+    expect(plan.journeys.map((j) => j.id)).toEqual(['c1', 'c2']);
+    expect(plan.personCriteria).toEqual([]);
+  });
+
+  it('counts the criteria past the ones it reads', () => {
+    const lines = Array.from({ length: 33 }, (_, i) => `[ui] The list shows row ${i}`);
+    const plan = planJourneys({ specBody: spec(lines), standing: [] });
+    expect(plan.journeys).toHaveLength(30);
+    expect(plan.unreadCriteria).toBe(3);
+    expect(planJourneys({ specBody: spec(lines.slice(0, 30)), standing: [] }).unreadCriteria).toBe(0);
   });
 });
