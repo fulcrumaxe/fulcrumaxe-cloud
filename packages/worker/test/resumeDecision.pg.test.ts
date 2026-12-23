@@ -310,6 +310,21 @@ describe("resume_decision: resume from the answer [pg]", { timeout: 120_000 }, (
       await refusedWith(w, "work_item_not_resumable", async () => void (await admin.query("UPDATE work_items SET halt_epoch = halt_epoch + 1 WHERE id = $1", [w.itemId])));
     });
 
+    it.each(["triaged", "spec_ready"])("a raised limit on an item waiting before its build (%s) is done: nothing is started here and the item records no refusal", async (stage) => {
+      const w = await park();
+      await admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [w.itemId, stage]);
+      const askId = (await admin.query<{ id: string }>(
+          `INSERT INTO decision_asks (account_id, work_item_id, run_id, decision_type, options, proposed, rationale, input_trust_classes, answer_due_at, timeout_outcome)
+           VALUES ($1, $2, $3, 'spend_past_envelope', '[{"id":"raise_limit","label":"Raise"},{"id":"stop_item","label":"Stop"}]', 'stop_item', 'why', '[]', now() + interval '1 day', 'stop_and_flag') RETURNING id`,
+          [w.a.accountId, w.itemId, w.parkedRunId])).rows[0]!.id;
+      // The answer's two writes: the ask answered, and the resume filed as the person. (Raising the limit itself is answerAsk's, tested with the envelope.)
+      await admin.query("UPDATE decision_asks SET state = 'answered', answered_option = 'raise_limit', answered_by = $2, answered_at = now() WHERE id = $1", [askId, w.a.userId]);
+      await withTenant(receiptPool, w.a.accountId, w.a.userId, undefined, (c) => c.query("SELECT action_id FROM run_action_request('resume_decision', $1, $2, $3)", [askId, randomUUID(), "h".repeat(64)]));
+      const f = fakes();
+      expect(await f.facade.performResumeDecision(await claim(askId))).toMatchObject({ result: "done" });
+      expect(await refusalFact(w.itemId)).toEqual([]);
+    });
+
     it("an item that has moved on: closed, merged, needs a person", async () => {
       for (const stage of ["closed", "merged", "needs_human", "pr_opened"]) {
         const w = await park();

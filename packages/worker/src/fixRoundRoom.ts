@@ -1,8 +1,7 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { reportError } from "@fx/telemetry";
 import { checkHeadroom, envelopeRunUsd } from "@fx/spend";
-import type { RaiseEnvelopeAsk } from "./envelopeAsk.js";
+import { askForRoom, type RaiseEnvelopeAsk } from "./envelopeAsk.js";
 import { headroomSpendFor } from "./panelHeadroom.js";
 import { SPEND_DENIAL_REASONS } from "./advance.js";
 import type { SeatResult } from "./seat.js";
@@ -21,14 +20,7 @@ export interface FixRoundRoom {
 }
 
 export function createFixRoundRoom(deps: { pool: Pool; raise: RaiseEnvelopeAsk | null | undefined; isOperatorAccount?: (accountId: string) => boolean }): FixRoundRoom {
-  const ask = async (who: Who, spend: Spend): Promise<void> => {
-    if (!deps.raise) return;
-    try {
-      await deps.raise({ accountId: who.accountId, workItemId: who.workItemId, runUsd: envelopeRunUsd(spend) ?? 0 });
-    } catch (err) {
-      reportError(err, { stage: "advance.envelope_ask" });
-    }
-  };
+  const ask = (who: Who, spend: Spend): Promise<void> => askForRoom(deps.raise, who.accountId, who.workItemId, envelopeRunUsd(spend) ?? 0);
   return {
     ask,
     async stillShort(who, spend) {

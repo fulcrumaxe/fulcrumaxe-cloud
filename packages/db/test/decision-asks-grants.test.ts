@@ -95,10 +95,12 @@ describe('decision_asks grants (0666)', () => {
     return rows;
   }
 
-  it('the only column-level UPDATEs on decision_asks are receipt_writer\'s five answer columns, the withdrawal reason (0826) and the sub-item key (0917), and platform_ops\'s two stamp columns (0930)', async () => {
+  it('the only column-level UPDATEs on decision_asks are receipt_writer\'s five answer columns, the withdrawal reason (0826) and the sub-item key (0917), platform_ops\'s two stamp columns (0930) and the start check\'s lock (1239)', async () => {
     expect(await columnUpdaters()).toEqual([
       { role: 'platform_ops', columns: ['notified_at', 'renotified_at'] },
       { role: 'receipt_writer', columns: ['state', 'answered_option', 'answered_by', 'answered_at', 'receipt_id', 'withdrawn_reason', 'sub_item_key'] },
+      // For FOR SHARE only: its UPDATE policy is WITH CHECK (false), so it changes no row (work-item-start-block.pg.test.ts pins that).
+      { role: 'work_item_start_definer', columns: ['state'] },
     ]);
   });
 

@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { ExecutionModeChangedError, WorkItemHaltedError, EXECUTOR_ROLE, recordStage, type ExecutionTargetRegistry } from "@fx/runner";
+import { ExecutionModeChangedError, StartBlockedError, WorkItemHaltedError, EXECUTOR_ROLE, recordStage, type ExecutionTargetRegistry } from "@fx/runner";
 import { continueWorkItem, type ContinueAfterLimitResult } from "@fx/pipeline";
 import { createRunLaunch, type RunFollower } from "./starter.js";
 import type { AdvanceStartArgs } from "./advance.js";
@@ -26,7 +26,7 @@ import { RunActionInputError, guarded, type PerformResult } from "./runActions.j
 
 /** Every code this performer can settle with (C88 section 3; API-6c maps each to a fixed code). A seat refusal and the library's own refusals keep their words. */
 export const CONTINUE_FIXED_CODES = [
-  "not_continuable", "work_item_closed", "work_item_ceiling", "spend", "monthly_budget_reached", "foreign_session", "no_saved_session", "session_overwritten", "no_spec_version", "work_item_halted",
+  "not_continuable", "work_item_closed", "work_item_ceiling", "spend", "monthly_budget_reached", "foreign_session", "no_saved_session", "session_overwritten", "no_spec_version", "work_item_halted", "stopped_by_person", "parent_halted", "parent_ended",
   "principal_not_authorised", "kind_mismatch", "target_not_found", "prompt_not_retained", "spec_changed", "no_repo", "execution_mode_changed",
   // The build slot a Continue needs is not free: the card's three wait codes (nothing was started).
   "waiting_for_build_slot_repo", "waiting_for_build_slot_account",
@@ -166,7 +166,7 @@ export function createContinueModule(runnerPool: Pool, registry: ExecutionTarget
         result = await start();
       }
     } catch (err) {
-      if (err instanceof WorkItemHaltedError) return refused("work_item_halted");
+      if (err instanceof WorkItemHaltedError) return refused(err instanceof StartBlockedError ? err.reason : "work_item_halted");
       if (err instanceof ExecutionModeChangedError) return refused("execution_mode_changed");
       throw err;
     }

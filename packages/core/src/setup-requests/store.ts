@@ -470,6 +470,8 @@ export async function applyCheckOutcome(client: PoolClient, input: { id: string;
   const request = map(rows[0]!);
   let advance: { actionId: string; replayed: boolean } | null = null;
   if (request.workItemId !== null) advance = await fileRestart(client, request.id, request.workItemId);
+  // Nobody pressed anything: a passed check must not end a "stop" or a parent's block (migration 1239). A replay is an earlier request, left as it was.
+  if (advance !== null && !advance.replayed) await client.query('SELECT run_action_mark_automatic($1::uuid)', [advance.actionId]);
   return { result: 'resolved', request, advance };
 }
 

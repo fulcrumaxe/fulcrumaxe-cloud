@@ -5,7 +5,7 @@ import { LIVE_REVIEWER_INDEX, originKeySql, retryKind, reviewRetryBlock, reviewR
 import { BUILD_BRANCH_KIND } from "@fx/core/src/work-items/buildIdentity.js";
 import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { IdempotencyKeyTakenError, NoSpecVersionError, RunPrecheckRefusedError, WorkItemHaltedError, ExecutionModeChangedError, recordBuildBranch, RUNNER_RUN_BRANCH, isRunnerMode, cancelRun, acceptQueuedRunnerRun, checkRetryAuthor, EXECUTOR_ROLE, startAgentRun, type AuthorCheckProvider, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { IdempotencyKeyTakenError, NoSpecVersionError, RunPrecheckRefusedError, StartBlockedError, WorkItemHaltedError, ExecutionModeChangedError, recordBuildBranch, RUNNER_RUN_BRANCH, isRunnerMode, cancelRun, acceptQueuedRunnerRun, checkRetryAuthor, EXECUTOR_ROLE, startAgentRun, type AuthorCheckProvider, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { createRunLaunch, type RunFollower } from "./starter.js";
 import { advanceRunInput, PUBLISH_HALTED, type AdvanceRunRequest } from "./advance.js";
 // A relative import: @fx/model-router is not a dependency of this package and this change may not touch the lockfile.
@@ -364,7 +364,7 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
         return refused(CAPACITY_WAIT);
       }
       // The item was halted: the trigger refused the insert, so nothing exists. The person resumes with Approve or Build again.
-      if (err instanceof WorkItemHaltedError) return refused("item_halted");
+      if (err instanceof WorkItemHaltedError) return refused(err instanceof StartBlockedError ? err.reason : "item_halted");
       // D#6 R4d-5c (C36): the run being retried has no Spec version to inherit (built before the pin). Nothing was written; the way on is Re-spec, then Build again.
       if (err instanceof NoSpecVersionError) return refused("no_spec_version");
       // The guards of the run's own side refused it before a row was written: nothing to clean up, and the reason is the answer.

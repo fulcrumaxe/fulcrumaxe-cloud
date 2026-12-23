@@ -1579,6 +1579,37 @@ check_sandbox_settle_definer_role_shape() {
   fi
 }
 
+# D#6 (1239): the three SECURITY DEFINER functions owned by work_item_start_definer, matched by signature, each with exactly its callers: the locked read inside
+# agent_run_create (platform_ops) and a direct insert (the migration role); the tenant-bound read for sweeps (app_user, receipt_writer_invoker); the helper nobody.
+check_work_item_start_definer_exception_shape() {
+  local dbname="$1" row rc=0 oids bad
+  row="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -F'|' -c "
+    SELECT coalesce(string_agg(oid::text, ', ') FILTER (WHERE ok), ''), count(*) FILTER (WHERE NOT ok) FROM (
+      SELECT p.oid, (p.oid = ANY (ARRAY['public.work_item_start_block_of(uuid,uuid,boolean)'::regprocedure, 'public.work_item_person_pressed(uuid,uuid,uuid,timestamptz)'::regprocedure,
+                                        'public.work_item_start_block(uuid)'::regprocedure, 'public.work_item_machine_launch(uuid)'::regprocedure,
+                                        'public.run_action_mark_automatic(uuid)'::regprocedure])
+        AND p.proconfig = ARRAY['search_path=pg_catalog, public, pg_temp'] AND p.proacl IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0 OR a.is_grantable)
+        AND coalesce((SELECT array_agg(DISTINCT pg_get_userbyid(a.grantee) ORDER BY pg_get_userbyid(a.grantee))
+                        FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner), ARRAY[]::name[])
+            = CASE p.proname WHEN 'work_item_start_block_of' THEN ARRAY['fx_migrator', 'platform_ops']::name[]
+                             WHEN 'work_item_start_block' THEN ARRAY['app_user', 'receipt_writer_invoker']::name[]
+                             WHEN 'work_item_machine_launch' THEN ARRAY['app_user', 'receipt_writer_invoker']::name[]
+                             WHEN 'run_action_mark_automatic' THEN ARRAY['app_user', 'receipt_writer_invoker']::name[]
+                             ELSE ARRAY[]::name[] END) AS ok
+      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'work_item_start_definer') x;" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] || [ "$(awk -F'|' '{print NF; exit}' <<<"$row")" != "2" ]; then
+    echo "SHAPE_FAIL:psql failed for check 'work-item-start-definer-function-shape' on $dbname (exit $rc): $row"
+    return 0
+  fi
+  IFS='|' read -r oids bad <<<"$row"
+  if [ "$bad" != "0" ]; then
+    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by work_item_start_definer fail the exception shape"
+    return 0
+  fi
+  echo "$oids"
+}
+
 # D#7 DP8 halt marker (0750): the one SECURITY DEFINER owned by work_item_halt_definer (work_item_halt_lock(uuid, uuid)), matched
 # by exact signature. Prints its oid when it is a definer pinned to search_path=pg_catalog, public, pg_temp whose ACL holds platform_ops
 # and the migration role and nobody else but the owner, with no PUBLIC entry and no grant option; SHAPE_FAIL:<count> when a definer owned

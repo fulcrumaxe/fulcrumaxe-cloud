@@ -99,6 +99,36 @@ describe("a merge wakes the pull requests it left conflicting [pg]", { timeout: 
     expect(await claims(clean.id)).toEqual([]);
   });
 
+  /** The item's spending question, answered "stop" (the rows the question and its answer leave). */
+  async function stopPressed(a: { accountId: string; userId: string }, w: string): Promise<void> {
+    const ask = (await admin.query<{ id: string }>(
+      `INSERT INTO decision_asks (account_id, work_item_id, decision_type, options, proposed, rationale, input_trust_classes, answer_due_at, timeout_outcome)
+       VALUES ($1, $2, 'spend_past_envelope', '[{"id":"raise_limit","label":"Raise"},{"id":"stop_item","label":"Stop"}]', 'stop_item', 'why', '[]', now() + interval '1 day', 'stop_and_flag') RETURNING id`, [a.accountId, w])).rows[0]!.id;
+    await admin.query("UPDATE decision_asks SET state = 'answered', answered_option = 'stop_item', answered_by = $2, answered_at = now() WHERE id = $1", [ask, a.userId]);
+  }
+
+  it("a stopped item is not woken, and no claim is written for it", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const i = await item(a, 701);
+    await stopPressed(a, i.id);
+    const h = harness({ 701: true });
+    expect(await h.run(a)).toBe(0);
+    expect(h.started).toEqual([]);
+    expect(await claims(i.id)).toEqual([]);
+  });
+
+  it("an item the dial launched is not woken once the dial asks: it waits for a person, and says so", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const i = await item(a, 701);
+    // What the dial leaves behind for a piece it launched, and a dial that now asks. (The launch itself is spendAskParked's, through the real gate.)
+    await admin.query("INSERT INTO audit_log (account_id, actor, action, payload) VALUES ($1, 'system', 'child_launch.dial', $2::jsonb)", [a.accountId, JSON.stringify({ child_id: i.id })]);
+    await admin.query("INSERT INTO decision_settings (account_id, repo_id, decision_type, disposition, preset, version, changed_by) VALUES ($1, $2, 'launch_sub_item', 'ask', 'balanced', 1, $3)", [a.accountId, a.repoId, a.userId]);
+    const h = harness({ 701: true });
+    expect(await h.run(a)).toBe(0);
+    expect(h.started).toEqual([]);
+    expect((await admin.query("SELECT 1 FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'stopped' AND code = 'start_needs_person'", [i.id])).rows).toHaveLength(1);
+  });
+
   it("a replayed delivery, or two at once, start nothing more; the next merge is a new reason and asks again", async () => {
     const a = await seedAccount(admin, randomUUID());
     const it1 = await item(a, 711);

@@ -18,14 +18,14 @@ import { setupHoldFor } from "@fx/core/src/setup-requests/store.js";
 import { markCorrectionApplied } from "@fx/core/src/corrections/index.js";
 import { ITEM_PR_BRANCH, JobMemorySchema, type JobMemory } from "@fulcrumaxe/runner-protocol";
 import { attachRunNotes, correctionReasonCode, listRunNoteIds, readPendingRunNotes, renderRunNotes, runNotesStepSuffix } from "@fx/core/src/corrections/driver.js";
-import { cancelRun, ensureSpecAnchorRun, DuplicateExecutorRunError, ExecutionModeChangedError, IdempotencyKeyTakenError, RunPrecheckRefusedError, NoSpecVersionError, SandboxReapingError, WorkItemHaltedError, PREVIEW_WORKDIR, readRecordedRunnerPullRequest, readSandboxBoundPullRequest, recordSandboxContinuesBound, recordRunStage, insertRunEvent, recordChildPullRequestForItem, readChildBoundPullRequest, recordBuildBranch, DispatchFailedError, JobIssueError, RUNNER_RUN_BRANCH, RUNNER_REPLACE_ROUND_KIND, readExecutionMode, effectiveModeSql, sideOfMode, isRunnerMode, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { cancelRun, ensureSpecAnchorRun, DuplicateExecutorRunError, ExecutionModeChangedError, IdempotencyKeyTakenError, RunPrecheckRefusedError, NoSpecVersionError, SandboxReapingError, StartBlockedError, WorkItemHaltedError, PREVIEW_WORKDIR, readRecordedRunnerPullRequest, readSandboxBoundPullRequest, recordSandboxContinuesBound, recordRunStage, insertRunEvent, recordChildPullRequestForItem, readChildBoundPullRequest, recordBuildBranch, DispatchFailedError, JobIssueError, RUNNER_RUN_BRANCH, RUNNER_REPLACE_ROUND_KIND, readExecutionMode, effectiveModeSql, sideOfMode, isRunnerMode, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { reportError } from "@fx/telemetry";
 import { assembleFixNotePrompt, recordRunFollowUps } from "@fx/pipeline";
 import { LIVE_REVIEWER_INDEX, environmentRestartSql, environmentSql, findingsSql, originKeySql, installUnknownSql, passNotCountedSql, passWordSql, rejectsSql, retryKind } from "@fx/core/src/runActions/retryKind.js";
 import { nearestExecutorNote, withNoteSection } from "./fixRoundNote.js";
 import { checkFixRound, envelopeRunUsd } from "@fx/spend";
 import { checkRoundHeadroom } from "./panelHeadroom.js";
-import type { RaiseEnvelopeAsk } from "./envelopeAsk.js";
+import { askForRoom, type RaiseEnvelopeAsk } from "./envelopeAsk.js";
 import { ingestRunMemoryProposals } from "./memoryIntake.js";
 import { isItemWaitingOnAnswer } from "@fx/db/src/decisionAsks.js";
 import { reconcileHolder, reconcileSlotHolders, type PrStateOpen } from "./prSlotReconcile.js";
@@ -1357,7 +1357,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       // The database allows one live executor per pull request (the unique index). Two approvals racing to build, or a
       // build racing a fix round, lose here: the loser is told, and nothing is left behind. This is the lock.
       if (err instanceof DuplicateExecutorRunError) return { ok: false, reason: "already_running" };
-      if (err instanceof WorkItemHaltedError) return { ok: false, reason: "item_halted" };
+      if (err instanceof WorkItemHaltedError) return { ok: false, reason: err instanceof StartBlockedError ? err.reason : "item_halted" };
       // The repository changed mode after the prompt was built (R4d-1): nothing was written, and no job was issued.
       if (err instanceof ExecutionModeChangedError) return { ok: false, reason: "execution_mode_changed" };
       // D#599 PL-2: the guards of the run's own side refused it (a public or unreadable repo, a stale cloud-verified consent...) before a row was written.
@@ -1373,14 +1373,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     }
     console.info(JSON.stringify({ event: "advance.run_started", work_item_id: req.workItemId, step: req.step, role: req.role, run_id: started.runId, refused: started.refused ?? null }));
     if (started.refused) {
-      // D#483 S5-d: a start the item's spend envelope denied asks the person once per envelope version. The ask never changes the answer: a failure to raise it is logged.
-      if (started.refused === "envelope_exceeded" && deps.raiseEnvelopeAsk) {
-        try {
-          await deps.raiseEnvelopeAsk({ accountId: req.accountId, workItemId: req.workItemId, runUsd: envelopeRunUsd(seat.seat.spend) ?? 0 });
-        } catch (err) {
-          reportError(err, { stage: "advance.envelope_ask" });
-        }
-      }
+      // D#483 S5-d: a start the item's spend envelope denied asks the person. The ask never changes the answer: a failure to raise it is logged.
+      if (started.refused === "envelope_exceeded") await askForRoom(deps.raiseEnvelopeAsk, req.accountId, req.workItemId, envelopeRunUsd(seat.seat.spend) ?? 0);
       return { ok: false, reason: started.refused };
     }
     return { ok: true, runId: started.runId };
@@ -1530,7 +1524,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         return found !== null && (await endedCancelReason(who.accountId, found.runId)) === PROVIDER_CAPACITY ? null : found;
       },
       startedAttempts: (head, tail) => startedSeatAttempts(who, head, tail),
-      headroom: (roles) => checkRoundHeadroom(runnerPool, deps.resolveRunSeat, who, roles, deps.isOperatorAccount),
+      // No seat starts when the round does not fit, so no refused start will ask: the question is asked here, for the whole round.
+      headroom: (roles) => checkRoundHeadroom(runnerPool, deps.resolveRunSeat, who, roles, deps.isOperatorAccount, (roundUsd) => askForRoom(deps.raiseEnvelopeAsk, who.accountId, who.workItemId, roundUsd)),
       outcome: (runId) => advanceRunOutcome(who.accountId, runId),
       cancel: (runId) => cancelItemRun(who, runId),
       continueRun: async (runId, site) => {
@@ -2333,7 +2328,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       // A live round under the same run, or a run that already has its one runner child: a round exists that the person must wait for or look at, so the answer is a code with a sentence (never a dead end).
       const pgConstraint = (err as { code?: unknown; constraint?: unknown } | null);
       if (pgConstraint?.code === "23505" && (pgConstraint.constraint === "agent_runs_one_live_continuation_per_parent" || pgConstraint.constraint === "agent_runs_runner_follow_up_key")) return refuse("already_running");
-      if (err instanceof WorkItemHaltedError) return refuse("item_halted");
+      if (err instanceof WorkItemHaltedError) return refuse(err instanceof StartBlockedError ? err.reason : "item_halted");
       if (err instanceof ExecutionModeChangedError) return refuse("execution_mode_changed");
       // D#599 PL-2: the guards of the round's own side refused it before a row was written.
       if (err instanceof RunPrecheckRefusedError) return refuse(err.reason);

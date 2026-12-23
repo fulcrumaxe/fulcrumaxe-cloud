@@ -122,6 +122,10 @@ export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   reviewer_environment: reviewerEnvironmentWords("this item's review button (Approve and review, Continue the review or Check the merge)"),
   wait_timeout: 'A fix round ran out of time and was stopped.',
   halted: 'The work was halted.',
+  stopped_by_person: 'You stopped this: the spending question was answered with stop, so nothing more will start. To go on, start it again from this card. Raise the budget first if it still does not fit.',
+  parent_halted: 'The item this pull request is part of was cancelled, so nothing more will start here. If you still want this pull request, start it from this card.',
+  parent_ended: 'The item this pull request is part of is closed or already merged, so nothing more will start here. If you still want this pull request and the card offers Approve, press it. If not, close it.',
+  start_needs_person: 'Your settings no longer allow this pull request to be started for you, as it was the first time. To go on, start it from this card.',
   conflict_round_unavailable: CONFLICT_ROUND_UNAVAILABLE_SENTENCE,
   stack_parent_no_pull_request: 'The item this work builds on has no pull request yet, so this did not start. Build that item until it has a pull request, then start this one again.',
   stack_parent_closed: 'The pull request this work builds on was closed without merging, so this did not start. Reopen that pull request on GitHub, then start this one again.',
@@ -177,6 +181,8 @@ export function ciWaitTimeoutWords(reasons: readonly string[]): string {
 export interface StallFacts {
   stage: string;
   halted: boolean;
+  /** Why nothing may start by itself (migration 1239), or null. Absent reads as null. */
+  startBlock?: string | null;
   liveRun: boolean;
   pendingRequest: boolean;
   waitingAsk: boolean;
@@ -224,6 +230,10 @@ export function classifyStall(f: StallFacts): Stall | null {
     return code !== null ? `${fallback} (${humanise(code)}).` : `${fallback}.`;
   };
 
+  // Ahead of every waiting fact: a stopped item is not waiting for a limit or a slot, and no time has to pass before it says so.
+  if (f.startBlock !== undefined && f.startBlock !== null) {
+    return { code: 'stopped', why: STOP_WORDS[f.startBlock] ?? sentenceFor(f.startBlock, 'The pipeline stopped'), since: last?.at ?? f.lastActivity };
+  }
   if (last !== null && last.kind === 'stopped' && last.code !== 'waiting_on_answer') {
     return { code: 'stopped', why: sentenceFor(last.code, 'The pipeline stopped', last.reasons), since: last.at };
   }
@@ -297,6 +307,7 @@ interface Row {
   follow_up: boolean;
   has_spec: boolean;
   halted: boolean;
+  start_block: string | null;
   live_run: boolean;
   pending_request: boolean;
   waiting_ask: boolean;
@@ -336,6 +347,7 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
       `SELECT w.id, w.title, w.stage, d.kind, w.discussion_id, (w.follow_up_id IS NOT NULL) AS follow_up,
               EXISTS (SELECT 1 FROM spec_versions s WHERE s.work_item_id = w.id AND s.erased_at IS NULL) AS has_spec,
               w.halted_at IS NOT NULL AS halted,
+              work_item_start_block(w.id) AS start_block,
               EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = w.id AND r.status NOT IN ('succeeded', 'failed', 'timed_out', 'killed_spend', 'refused_spend', 'cancelled')) AS live_run,
               EXISTS (SELECT 1 FROM run_action_requests q WHERE q.target_id = w.id AND q.state IN ('accepted', 'claimed')) AS pending_request,
               EXISTS (SELECT 1 FROM decision_asks a WHERE a.work_item_id = w.id AND a.state IN ('open', 'overdue')) AS waiting_ask,
@@ -362,6 +374,7 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
     const stall = classifyStall({
       stage: r.stage,
       halted: r.halted,
+      startBlock: r.start_block,
       liveRun: r.live_run,
       pendingRequest: r.pending_request,
       waitingAsk: r.waiting_ask,

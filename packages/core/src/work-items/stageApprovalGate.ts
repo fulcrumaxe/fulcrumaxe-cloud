@@ -2,6 +2,8 @@ import type { PoolClient } from 'pg';
 import { readReviewHold } from './reviewHold.js';
 import { SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { readsOwnSpecSql, specOfItemSql } from './stages.js';
+import { automaticRestartHolds } from '../decisions/childLaunch.js';
+import { readStartBlock } from './startBlock.js';
 
 /**
  * The one place that decides whether a parked stage may be started again with no person: the worker's sweep (packages/worker stageResume.ts `planFor`) calls it to
@@ -178,5 +180,6 @@ export async function stageApprovalGate<H extends { sha: string }>(
 export async function buildStartsByItself(client: PoolClient, workItemId: string): Promise<boolean> {
   const row = (await client.query<{ account_id: string }>('SELECT account_id FROM work_items WHERE id = $1::uuid', [workItemId])).rows[0];
   if (!row) return false;
+  if ((await readStartBlock(client, workItemId)) !== null || !(await automaticRestartHolds(client, row.account_id, workItemId))) return false;
   return !('skip' in (await stageApprovalGate(client, row.account_id, workItemId, { stage: 'build', ...BUILD_STAGE_GATE })));
 }

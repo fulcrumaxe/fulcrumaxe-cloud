@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readStartBlock } from '../work-items/startBlock.js';
 import type { PoolClient } from 'pg';
 import { catalogueClassOf, keySubItemAsk } from '@fx/db/src/decisionAsks.js';
 import { raiseAskMarked } from './raiseAskMarked.js';
@@ -205,6 +206,8 @@ export interface ChildLaunchState {
   started: boolean;
   /** D#587 bug 171: the refusal code of the child's last start, when it was refused before any run began (the sentence says it). */
   refusedStart?: string;
+  /** A launched piece still at Triaged that nothing will restart until a person approves it: the fixed sentence saying why. */
+  waiting?: string;
 }
 
 const OFFERS: Readonly<Partial<Record<ChildLaunchCode, 'close' | 'parent'>>> = {
@@ -304,6 +307,20 @@ export async function readRefusedStart(client: PoolClient, accountId: string, ch
   return { code, retry, sentence: STOP_WORDS[code] ?? REFUSED_FALLBACK };
 }
 
+/** Why a launched piece still at Triaged waits for a person: the start block (migration 1239), or a restart its settings no longer allow. Null: it does not. */
+async function waitingOnPerson(client: PoolClient, accountId: string, childId: string): Promise<string | null> {
+  const at = (await client.query<{ stage: string }>('SELECT stage FROM work_items WHERE account_id = $1::uuid AND id = $2::uuid', [accountId, childId])).rows[0];
+  if (at?.stage !== 'triaged') return null;
+  const block = await readStartBlock(client, childId);
+  if (block !== null) return block;
+  const held = await client.query(
+    `SELECT 1 FROM work_item_driver_events e WHERE e.account_id = $1::uuid AND e.work_item_id = $2::uuid AND e.kind = 'stopped' AND e.code = 'start_needs_person'
+        AND NOT EXISTS (SELECT 1 FROM run_action_requests q WHERE q.account_id = e.account_id AND q.target_id = e.work_item_id AND q.created_at > e.created_at)
+        AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = e.account_id AND r.work_item_id = e.work_item_id AND r.created_at > e.created_at) LIMIT 1`,
+    [accountId, childId]);
+  return held.rows.length > 0 ? 'start_needs_person' : null;
+}
+
 /**
  * The child card's read: why the child does not launch (the fixed sentence), or that it may. `person` reads it the way a person's Approve does: the sibling hold is
  * a warning, not a block, and an external child is not held. `deps` adds the envelope check; without it that one check (8) is not made.
@@ -318,7 +335,10 @@ export async function readChildLaunch(client: PoolClient, input: { accountId: st
   const none: ChildLaunchState = { code: null, sentence: null, offers: null, warning: null, started: false };
   if (child === null) return none;
   const raw = await blockerOf(client, childId, person, person, followUp);
-  if (raw === 'work_started') return { ...none, started: true };
+  if (raw === 'work_started') {
+    const waiting = await waitingOnPerson(client, accountId, childId);
+    return { ...none, started: true, ...(waiting === null ? {} : { waiting: STOP_WORDS[waiting]! }) };
+  }
   let code: string | null = raw;
   if (code === null && input.deps !== undefined && child.parent_id !== null && child.repo_id !== null) {
     const envelopeId = await parentEnvelope(client, accountId, child.parent_id);
@@ -344,7 +364,9 @@ export async function readChildLaunch(client: PoolClient, input: { accountId: st
     // Nothing holds it back: a person may start it now. The sentence is only for a child with no sibling warning (the warning says its own thing).
     // D#587 bug 171: a start that was refused before any run began is named here, never "nothing holds this back"; Start still files a fresh one.
     const refused = await readRefusedStart(client, accountId, childId);
-    return { ...none, sentence: refused !== null ? refused.sentence : warning === null ? CHILD_LAUNCH_SENTENCES.ready_to_start : null, offers: 'start', start: { workItemId: child.parent_id, key: child.planned_pr_key }, warning, ...(refused === null ? {} : { refusedStart: refused.code }) };
+    // A piece the product launched and will not restart, or that a stop or its parent holds, with no run behind it: the card says that, and still offers Start.
+    const held = await waitingOnPerson(client, accountId, childId);
+    return { ...none, sentence: held !== null ? STOP_WORDS[held]! : refused !== null ? refused.sentence : warning === null ? CHILD_LAUNCH_SENTENCES.ready_to_start : null, offers: 'start', start: { workItemId: child.parent_id, key: child.planned_pr_key }, warning, ...(refused === null ? {} : { refusedStart: refused.code }) };
   }
   if (code === 'parent_not_approved' || code === 'no_anchor_run') {
     return { ...none, code, sentence: childLaunchSentence(code, titles), offers: code === 'parent_not_approved' ? 'parent' : null };
@@ -465,6 +487,8 @@ async function gateChildLaunchInner(client: PoolClient, input: { accountId: stri
   const blocker = await blockerOf(client, childId, false, false, followUp);
   if (blocker === 'work_started') return { outcome: 'replayed' };
   if (blocker !== null) return isChildCode(blocker) ? { outcome: 'held_by_rule', code: blocker, why: blocker } : { outcome: 'not_ready', why: 'blocker_unknown' };
+  // Stopped, or the parent will not be built (migration 1239 would refuse the run): the dial neither starts nor asks.
+  if ((await readStartBlock(client, childId)) !== null) return { outcome: 'not_ready', why: 'start_blocked' };
   // The reasons are derived above; nothing below this line writes until the build supports a child.
   if (deps === undefined || deps.buildSupported !== true) return { outcome: 'not_ready', why: 'build_unsupported' };
   if (child.parent_id === null || child.repo_id === null || (!followUp && child.planned_pr_spec_version_id === null)) return { outcome: 'not_ready', why: 'child_unpinned' };
@@ -538,6 +562,39 @@ export async function gateChildLaunch(client: PoolClient, input: Parameters<type
   const rest: ChildGateResult = { ...r };
   delete rest.why; delete rest.parentId; delete rest.priceUsd; delete rest.specVersionId; delete rest.retryRefused;
   return rest;
+}
+
+/**
+ * Whether the product may start this item again by itself. A piece a PERSON started keeps their approval. A piece only the product launched (the dial, or the
+ * released-pieces pass) needs what a launch needs NOW: the launch_sub_item setting still starting it without asking, and, for the dial's own launch, the account's
+ * automatic starting still on and confirmed by an owner or admin. The rule is `resolveSubItemLaunch`, the launch's own; money is left to the spending question, so
+ * no price is read here. Must run in a `withTenant` transaction.
+ */
+export async function automaticRestartHolds(client: PoolClient, accountId: string, itemId: string): Promise<boolean> {
+  // 'dial' or 'released' when no person launched or restarted the piece (migration 1239 reads the launch records).
+  const how = (await client.query<{ how: string | null }>('SELECT work_item_machine_launch($1::uuid) AS how', [itemId])).rows[0]?.how ?? null;
+  if (how === null) return true;
+  const item = (await client.query<{ repo_id: string | null; planned_pr_key: string | null; follow_up: boolean; kind: string | null; owner_process: string | null }>(
+    `SELECT w.repo_id, w.planned_pr_key, w.follow_up_id IS NOT NULL AS follow_up, w.kind,
+            (SELECT p.owner_process FROM proposals p WHERE p.account_id = w.account_id AND p.work_item_id = w.parent_id LIMIT 1) AS owner_process
+       FROM work_items w WHERE w.account_id = $1::uuid AND w.id = $2::uuid`, [accountId, itemId])).rows[0];
+  if (item === undefined || item.repo_id === null || item.planned_pr_key === null) return false;
+  if (how === 'dial') {
+    const weekly = (await client.query<{ on: boolean }>(
+      `SELECT v.amount_usd > 0 AND EXISTS (SELECT 1 FROM account_members m WHERE m.account_id = v.account_id AND m.user_id = v.created_by AND m.role IN ('owner', 'admin')) AS on
+         FROM approval_envelopes v WHERE v.account_id = $1::uuid AND v.scope = 'weekly_autostart' ORDER BY v.version DESC LIMIT 1`, [accountId])).rows[0];
+    if (weekly?.on !== true) return false;
+  }
+  const dial = await getCurrentDialSetting(client, item.repo_id, 'launch_sub_item');
+  const decision = resolveSubItemLaunch({
+    preset: presetOf(dial?.disposition),
+    parent: { ownerProcess: (item.owner_process ?? 'product') as 'product', engineLoopRepo: false, provenance: 'internal', hasPersonApproval: true, approvedSpecVersion: 1, currentSpecVersion: 1, envelopeRemainingUsd: Number.MAX_SAFE_INTEGER },
+    sub: item.follow_up ? { kind: 'follow_up_child', key: null, category: item.kind as StartCategory | null } : { kind: 'planned_pr', key: item.planned_pr_key, category: null },
+    approvedSpecKeys: item.follow_up ? [] : [item.planned_pr_key],
+    firstRunReservationUsd: 0.01,
+    asNewItem: { verification: 'verified', freePreview: false, hasWriteInstall: true },
+  });
+  return decision.outcome === 'act' || decision.outcome === 'announce';
 }
 
 /** One ask per (parent, key): "Start planned PR: <cleaned title>?", anchored on the run that published the approved version. A second pass finds it and raises none. */

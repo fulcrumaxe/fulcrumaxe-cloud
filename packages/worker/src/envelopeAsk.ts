@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { clampRuleOutcome, evaluateRules, platformAskRequest, tightenAskDisposition, usdCeilCents } from "@fx/decisions";
 import { resolveActionRules } from "@fx/db/src/actionRules.js";
 import type { ChildLaunchDeps } from "@fx/core/src/decisions/childLaunch.js";
@@ -7,16 +7,29 @@ import { raiseAskMarked } from "@fx/core/src/decisions/raiseAskMarked.js";
 import { getCurrentDialSetting } from "@fx/db/src/decisions.js";
 import { DIAL_VERSION_CATALOGUE_DEFAULT, writeReceipt } from "@fx/db/src/receiptWriter.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { reportError } from "@fx/telemetry";
 import { childEnvelopeRoom, currentEnvelope, envelopeSpentUsd, itemEnvelopeId, recordEnvelopePauseAsk, recordEnvelopePauseReceipt } from "@fx/spend";
+import { readStartBlock } from "@fx/core/src/work-items/startBlock.js";
 
 /**
- * D#483 S5-d: the `spend_past_envelope` ask. When a run's start is denied because it would pass its item's spend envelope, the person is asked once per item
- * per envelope version: raise the limit, or stop the item. A new version of the envelope (a raise) is a new question, so a second denial after a raise that
- * was still too small asks again; a second denial under the same version does not.
+ * The `spend_past_envelope` question ("raise the limit, or stop this item"), and the one rule for it at every stage.
  *
- * Runs on the RECEIPT login's pool (the only login that may call the ask definer), inside one tenant transaction: the "already asked" row and the ask commit or
- * roll back together, and a lock on (item, envelope, version) makes two denials at once raise one ask. The ask is anchored on the item's latest finished
- * run (DP11b can only answer an ask that has one); an item with none yet (a limit below its first run is refused when the envelope is written) is not asked.
+ * THE RULE: work that does not fit its item's limit has exactly one open question. Every path that finds it so calls this: a refused start (advance.ts, fixRoundRoom.ts),
+ * a panel round that does not fit as a whole (advance.ts `headroom`), each pass of the parked-stage sweep (stageResume.ts, every stage), and the released-pieces pass.
+ *  - Asking again is harmless: while a question is open nothing is written (memory per item and limit version).
+ *  - A question that was withdrawn, or answered "raise" (which is also what "keep the limit" answers), is forgotten: work that still does not fit is asked about anew.
+ *  - "Stop this item" or a deny stands, under every later version of the limit, until a person approves the item again (migration 1239; a parent's stop stands for its
+ *    pieces). While it stands the answer starts nothing (resumeDecision.ts), and neither the parked-stage sweep nor the released-pieces pass starts the item.
+ *    It is read again after the older question is withdrawn, so a "stop" pressed while a new question is being written opens nothing.
+ *  - A rule's own deny stands for the limit version it was made under.
+ *  - None for a finished or halted item. None for anything that is not the item's own limit (the monthly budget, platform holds): only `envelope_exceeded` leads here.
+ *  - A planned piece drawing on its parent's limit is asked about on the parent, so pieces sharing one limit have one question between them. A piece at In progress
+ *    keeps its own (answering it resumes its build), unless the parent's question is already open. A new question closes the other open ones of the item and its pieces.
+ *  - The question hangs on the latest finished run; an item with none (its limit was used up by other work) on its latest refused start; with no run at all, on nothing
+ *    yet, and the next pass tries again.
+ *
+ * A new version of the envelope is a new question. Runs on the RECEIPT login's pool (the only login that may call the ask definer), inside one tenant transaction: the
+ * "already asked" row and the ask commit or roll back together, and a lock on (item, envelope, version) makes two denials at once raise one ask.
  * Nothing in it is customer text: the rationale and the two labels are fixed words and figures.
  *
  * The refusal and this question are two transactions. A hold released in between (another run of the item settling) leaves a step that fits: then nothing is
@@ -27,8 +40,34 @@ import { childEnvelopeRoom, currentEnvelope, envelopeSpentUsd, itemEnvelopeId, r
 /** `fits`: the step fits the limit by the time the question would be written, so there is nothing to ask. `unpriced`: the launch check can no longer price the part, so no figure could be offered; nothing is asked and a later pass tries again. `denied_by_rule`: a customer rule said not to ask. The item stays paused (not cancelled) and the decision is recorded once per envelope version. */
 export type EnvelopeAskOutcome = "raised" | "already_asked" | "item_stopped" | "fits" | "unpriced" | "no_envelope" | "no_run" | "denied_by_rule";
 
-const FINISHED = ["succeeded", "failed", "timed_out", "killed_spend"];
+/** The runs a question may hang on: a finished one first, else a refused start. */
+const ANCHORS = ["succeeded", "failed", "timed_out", "killed_spend", "refused_spend"];
 const cents = (usd: number): string => `$${(Math.ceil(usd * 100 - 1e-9) / 100).toFixed(2)}`;
+
+/** Thrown to roll a question back: a person's "stop" committed while it was being written. */
+class StopPressed extends Error {}
+
+/** The parent whose limit a planned piece draws on, while that parent can still be asked about; null for any other item. */
+async function limitParent(client: PoolClient, accountId: string, workItemId: string): Promise<{ id: string; inProgress: boolean } | null> {
+  const { rows } = await client.query<{ id: string; in_progress: boolean }>(
+    `SELECT p.id, w.stage = 'in_progress' AS in_progress FROM work_items w
+       JOIN work_items p ON p.account_id = w.account_id AND p.id = w.parent_id
+      WHERE w.account_id = $1 AND w.id = $2 AND w.planned_pr_key IS NOT NULL AND w.envelope_id = p.envelope_id
+        AND p.stage NOT IN ('merged', 'closed_unmerged', 'closed') AND p.halted_at IS NULL`,
+    [accountId, workItemId],
+  );
+  return rows[0] ? { id: rows[0].id, inProgress: rows[0].in_progress } : null;
+}
+
+/** What every stage calls when its start does not fit the item's limit. A failure is reported and changes nothing: the next ask or pass tries again. */
+export async function askForRoom(raise: RaiseEnvelopeAsk | null | undefined, accountId: string, workItemId: string, runUsd: number): Promise<void> {
+  if (!raise) return;
+  try {
+    await raise({ accountId, workItemId, runUsd });
+  } catch (err) {
+    reportError(err, { stage: "advance.envelope_ask" });
+  }
+}
 
 export function createEnvelopeAsk(receiptPool: Pool) {
   /**
@@ -37,42 +76,50 @@ export function createEnvelopeAsk(receiptPool: Pool) {
    * `room` is the launch check that refused it; the figures asked with are read from it again here.
    */
   return async function raiseEnvelopeAskOnce(input: { accountId: string; workItemId: string; runUsd: number; childId?: string; room?: ChildLaunchDeps["room"] }): Promise<EnvelopeAskOutcome> {
-    const { accountId, workItemId } = input;
-    return withTenant(receiptPool, accountId, async (client) => {
+    const { accountId } = input;
+    return withTenant(receiptPool, accountId, async (client): Promise<EnvelopeAskOutcome> => {
+      let { workItemId, childId } = input;
+      const parent = childId === undefined ? await limitParent(client, accountId, workItemId) : null;
+      if (parent !== null) {
+        const open = await client.query("SELECT 1 FROM decision_asks WHERE account_id = $1 AND work_item_id = $2 AND decision_type = 'spend_past_envelope' AND state IN ('open', 'overdue') LIMIT 1", [accountId, parent.id]);
+        if (parent.inProgress && open.rows.length > 0) return "already_asked";
+        if (!parent.inProgress) [workItemId, childId] = [parent.id, workItemId];
+      }
+      /** The item asked about and, for a piece, the piece itself. */
+      const concerned = childId === undefined ? [workItemId] : [workItemId, childId];
       const envelopeId = await itemEnvelopeId(client, accountId, workItemId);
       const envelope = envelopeId === null ? null : await currentEnvelope(client, accountId, envelopeId);
       if (envelopeId === null || envelope === null) return "no_envelope";
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`${accountId}:envelope_ask:${workItemId}:${envelopeId}:${envelope.version}`]);
       // A finished or stopped item is not asked about: the withdrawal sweep would take the question back at once, and every later pass would ask it again.
-      const stopped = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND (stage IN ('merged', 'closed_unmerged', 'closed') OR halted_at IS NOT NULL)", [accountId, workItemId]);
-      if (stopped.rows.length > 0) return "item_stopped";
-      // A question that was withdrawn (whatever the reason), or answered "raise" or "keep the limit", is forgotten here: a refusal after it asks anew (migration 1234).
-      // An open one stands, and so does a person's "stop" or "deny" and a rule's deny under this version.
+      const stopped = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = ANY($2::uuid[]) AND (stage IN ('merged', 'closed_unmerged', 'closed') OR halted_at IS NOT NULL)", [accountId, concerned]);
+      if (stopped.rows.length > 0 || ((await readStartBlock(client, childId ?? workItemId)) !== null)) return "item_stopped";
+      // A closed question is forgotten (an unlifted "stop" was answered just above). An open one stands, and so does a rule's deny under this version.
       const asked = await client.query(
         `SELECT 1 FROM envelope_pause_asks p WHERE p.account_id = $1 AND p.work_item_id = $2 AND p.envelope_id = $3 AND p.envelope_version = $4
-            AND NOT EXISTS (SELECT 1 FROM decision_asks a WHERE a.account_id = p.account_id AND a.id = p.ask_id AND (a.state = 'withdrawn' OR (a.state = 'answered' AND a.answered_option = 'raise_limit')))`,
+            AND NOT EXISTS (SELECT 1 FROM decision_asks a WHERE a.account_id = p.account_id AND a.id = p.ask_id AND a.state IN ('withdrawn', 'answered'))`,
         [accountId, workItemId, envelopeId, envelope.version],
       );
       if (asked.rows.length > 0) return "already_asked";
       const run = (
         await client.query<{ id: string }>(
-          "SELECT id FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND status = ANY($3::text[]) ORDER BY COALESCE(ended_at, created_at) DESC, id DESC LIMIT 1",
-          [accountId, workItemId, FINISHED],
+          "SELECT id FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND status = ANY($3::text[]) ORDER BY status = 'refused_spend', COALESCE(ended_at, created_at) DESC, id DESC LIMIT 1",
+          [accountId, workItemId, ANCHORS],
         )
       ).rows[0];
       if (!run) return "no_run";
       const spent = await envelopeSpentUsd(client, accountId, envelopeId);
       let nextRun = Math.max(0, input.runUsd);
       let waitingUsd = 0;
-      if (input.childId !== undefined) {
-        const repoId = (await client.query<{ repo_id: string | null }>("SELECT repo_id FROM work_items WHERE account_id = $1 AND id = $2", [accountId, input.childId])).rows[0]?.repo_id;
-        const read = input.room && repoId ? await input.room(client, { accountId, repoId, envelopeId, childId: input.childId }) : undefined;
+      if (childId !== undefined) {
+        const repoId = (await client.query<{ repo_id: string | null }>("SELECT repo_id FROM work_items WHERE account_id = $1 AND id = $2", [accountId, childId])).rows[0]?.repo_id;
+        const read = input.room && repoId ? await input.room(client, { accountId, repoId, envelopeId, childId }) : undefined;
         // Without a price the check set nothing aside for the other parts either, so any figure offered from it could be too small.
         if (read && read.priceUsd === null) return "unpriced";
         nextRun = read?.priceUsd ?? nextRun;
         waitingUsd =
           read?.waitingUsd ??
-          (await childEnvelopeRoom(client, { accountId, envelopeId, childId: input.childId, firstRunUsd: nextRun, lock: false })).pendingItems * nextRun;
+          (await childEnvelopeRoom(client, { accountId, envelopeId, childId, firstRunUsd: nextRun, lock: false })).pendingItems * nextRun;
       }
       // Whole ten-thousandths, the unit the money columns hold and admission compares in: one read of `spent` decides both whether to ask and the figures asked with.
       const need = (Math.round(nextRun * 10_000) + Math.round(waitingUsd * 10_000)) / 10_000;
@@ -136,18 +183,24 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         proposed: "raise_limit",
         // Past tense and dated to the asking: the figures are read once. A split item's figure covers only the parts already launched, and says so, because the item
         // itself shows what every waiting part needs.
-        rationale: `When this was asked, this item had used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already launched and waiting to start," : ""} needed about ${cents(need)} more.${input.childId !== undefined ? " Parts not launched yet are not counted in that." : ""} Nothing more starts until you raise the limit or stop the item.`,
+        rationale: `When this was asked, this item had used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already launched and waiting to start," : ""} needed about ${cents(need)} more.${childId !== undefined ? " Parts not launched yet are not counted in that." : ""} Nothing more starts until you raise the limit or stop the item.`,
         quotedInputs: [],
         ruleSetVersion: rules.version,
       });
       // envelope_pause_ask_record (0865) is the only writer and refuses unless the ask just raised exists, so the memory never stands without its ask.
       await recordEnvelopePauseAsk(client, { workItemId, envelopeId, version: envelope.version, askId });
-      // One open question per item: an earlier one (asked under an earlier limit) is replaced by this one, in the same transaction.
+      // One open question per limit drawn on by this item: an earlier one, on it or on one of its pieces, is replaced by this one, in the same transaction.
       await client.query(
-        "SELECT decision_ask_withdraw_spend(id, 'superseded') FROM decision_asks WHERE account_id = $1 AND work_item_id = $2 AND decision_type = 'spend_past_envelope' AND state IN ('open', 'overdue') AND id <> $3",
-        [accountId, workItemId, askId],
+        `SELECT decision_ask_withdraw_spend(a.id, 'superseded') FROM decision_asks a JOIN work_items w ON w.account_id = a.account_id AND w.id = a.work_item_id
+          WHERE a.account_id = $1 AND (w.id = $2 OR (w.parent_id = $2 AND w.planned_pr_key IS NOT NULL AND w.envelope_id = $4)) AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue') AND a.id <> $3`,
+        [accountId, workItemId, askId, envelopeId],
       );
+      // The withdrawal waits out an answer that was in flight: a "stop" that won it is visible now.
+      if ((await readStartBlock(client, childId ?? workItemId)) !== null) throw new StopPressed();
       return "raised";
+    }).catch((err: unknown): EnvelopeAskOutcome => {
+      if (err instanceof StopPressed) return "item_stopped";
+      throw err;
     });
   };
 }

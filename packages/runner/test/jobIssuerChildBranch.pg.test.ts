@@ -125,8 +125,9 @@ describe("a planned PR child's continuation on its own branch [pg] (D#483 S5-b2c
 
   it("a runner child whose pull request is on its own run branch needs none of this: no identity check, and the floor of a run-branch continuation (none)", async () => {
     const k = await kid();
-    await db.admin.query("UPDATE work_items SET stage = 'closed' WHERE id = $1", [k.f.parent]);
     const { parent, run } = await pair(k);
+    // Closed after the runs exist: 1239 refuses a new run of a piece under a closed parent, and this is about what the issuer reads.
+    await db.admin.query("UPDATE work_items SET stage = 'closed' WHERE id = $1", [k.f.parent]);
     const out = await codeOf(issuerWith(createFakeContinuationBinding({ pulls: [] })).issue({ run, continues: { parentRunId: parent.id, sessionId: "s-1", branch: RUN_BRANCH } }));
     expect(out).toBe("returned");
     expect((await stored(run.id)).min_protocol_version).toBeNull();
