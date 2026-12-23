@@ -115,7 +115,9 @@ describe("auto-update, secrets and paths", () => {
       expect(l, l).not.toMatch(/KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|BEARER/i);
     }
     expect(dockerfile).not.toMatch(/\.env\b|id_rsa|\.npmrc|\.netrc|ANTHROPIC|OPENAI|sk-[A-Za-z0-9]/i);
-    for (const l of instructions("COPY").concat(instructions("ADD"))) expect(l, l).toMatch(/--from=fetch/);
+    // The one file taken from the build context is the image's browser check.
+    const fromContext = instructions("COPY").concat(instructions("ADD")).filter((l) => !/--from=fetch/.test(l));
+    expect(fromContext).toEqual(["COPY --chown=root:root verify-browser.mjs /opt/fx/share/verify-browser.mjs"]);
   });
 
   it("puts node, claude, codex and opencode at /opt/fx/bin/*, root-owned, and first on PATH ahead of the standard directories", () => {
@@ -149,11 +151,41 @@ describe("auto-update, secrets and paths", () => {
     const resolved = [...pnpmLock.matchAll(/^ {2}'@playwright\/test@(\d+\.\d+\.\d+)':/gm)].map((m) => m[1]);
     expect(resolved, "@playwright/test entries in pnpm-lock.yaml").not.toHaveLength(0);
     expect(new Set(resolved)).toEqual(new Set([pinned]));
-    expect(dockerfile).toMatch(/playwright@\$\{PLAYWRIGHT_VERSION\} install --with-deps chromium\b/);
+    // Installed by the unpacked library itself, so the browser and the library cannot be two releases.
+    expect(dockerfile).toContain("/opt/fx/bin/node /opt/fx/lib/node_modules/playwright-core/cli.js install --with-deps chromium");
+    expect(dockerfile).not.toMatch(/\bnpx\b[^\n]*playwright/);
     expect(instructions("ENV")).toContain("ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright");
     // The final stage's install runs as root (before USER ubuntu) and leaves the tree readable by the normal user.
     expect(dockerfile.indexOf("install --with-deps chromium")).toBeLessThan(dockerfile.indexOf("USER ubuntu"));
     expect(dockerfile).toMatch(/chmod -R a\+rX \/opt\/ms-playwright/);
+  });
+
+  it("unpacks playwright-core under /opt/fx/lib/node_modules, pinned to the bytes pnpm-lock.yaml records", () => {
+    const version = /^ARG PLAYWRIGHT_VERSION=(\S+)$/m.exec(dockerfile)![1]!;
+    const pnpmLock = readFileSync(join(ROOT, "pnpm-lock.yaml"), "utf8");
+    // Every playwright-core the repository resolves, and the two packages that depend on it directly, are this version.
+    const entries = [...pnpmLock.matchAll(/^ {2}playwright-core@(\d+\.\d+\.\d+):\n {4}resolution: \{integrity: sha512-([A-Za-z0-9+/=]+)\}/gm)];
+    expect(entries.map((m) => m[1])).toEqual([version]);
+    for (const pkg of ["fx-runner", "sitekit-checks"]) {
+      const json = JSON.parse(readFileSync(join(ROOT, `packages/${pkg}/package.json`), "utf8")) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+      expect({ ...json.devDependencies, ...json.dependencies }["playwright-core"], pkg).toBe(version);
+    }
+    const sha = /^ARG PLAYWRIGHT_CORE_SHA512=([0-9a-f]{128})$/m.exec(dockerfile)?.[1];
+    expect(sha, "ARG PLAYWRIGHT_CORE_SHA512 in hex").toBe(Buffer.from(entries[0]![2]!, "base64").toString("hex"));
+    const check = dockerfile.indexOf('echo "$PLAYWRIGHT_CORE_SHA512 ');
+    expect(check).toBeGreaterThan(-1);
+    expect(dockerfile.slice(check)).toMatch(/^[^\n]*\| sha512sum -c -/);
+    expect(check).toBeLessThan(dockerfile.indexOf('tar -xzf "/tmp/dl/playwright-core-'));
+    expect(dockerfile).toContain('npm pack "playwright-core@$PLAYWRIGHT_VERSION"');
+    expect(dockerfile).toContain("-C /opt/fx/lib/node_modules/playwright-core --strip-components=1 --no-same-owner --no-same-permissions");
+  });
+
+  it("ends the build with the browser check, run as the sandbox user in a scratch HOME", () => {
+    const user = dockerfile.indexOf("\nUSER ubuntu");
+    const run = dockerfile.indexOf('/opt/fx/bin/node /opt/fx/share/verify-browser.mjs --version "$PLAYWRIGHT_VERSION"');
+    expect(run).toBeGreaterThan(user);
+    expect(dockerfile.slice(user)).toContain('d="$(mktemp -d)"');
+    expect(dockerfile.slice(user)).toContain('rm -rf "$d"');
   });
 
   it("keeps the preset user, sudo and home", () => {
