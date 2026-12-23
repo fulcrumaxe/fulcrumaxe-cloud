@@ -137,14 +137,14 @@ describe("advance: fix rounds and reviewer runs under a spending limit [pg]", { 
       expect(resume.inputs).toEqual([]);
     });
 
-    it("S5k1d-6: a denial that is not a spending limit ends as it ends today: the code `refused_spend` and one refusal fact", async () => {
+    it("S5k1d-6: a denial that is not a spending limit keeps its own code (`refused_spend` when the admit gave none) and writes one refusal fact", async () => {
       const a = await seedAccount(admin, randomUUID());
       const w = await item(a);
       for (const deny of ["account_not_active", null]) {
         const out = await module(resumeWith({ deny }).fn).advanceStartFix(who(a, w), await fixRequest(w));
-        expect(out).toEqual({ ok: false, reason: "refused_spend" });
+        expect(out).toEqual({ ok: false, reason: deny ?? "refused_spend" });
       }
-      expect((await events(w)).filter((e) => e.kind === "fix_round_refused").map((e) => e.code)).toEqual(["refused_spend", "refused_spend"]);
+      expect((await events(w)).filter((e) => e.kind === "fix_round_refused").map((e) => e.code)).toEqual(["account_not_active", "refused_spend"]);
     });
 
     it("S5k1d-2: each ask after a denial is a new attempt with its own key (`:s<n>` after the retry `:r<n>`), and the denied key is never replayed as a start", async () => {

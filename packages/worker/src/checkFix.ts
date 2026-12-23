@@ -12,6 +12,7 @@ import { BASE_SYNCED_PROMPT_LINE, FIX_BASE_EVENT, hasPublicCopy } from "./fixRou
 import { PRIVATE_PR_MARKER } from "./planePublish.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import type { RunStarter } from "./preview.js";
+import type { FixRoundRoom } from "./fixRoundRoom.js";
 import { CAPACITY_WAIT, CapacityWaitingError } from "./capacityGate.js";
 import type { SeatRequest, SeatResult } from "./seat.js";
 
@@ -44,6 +45,8 @@ export interface CheckFixDeps {
    * is never claimed on that branch, so the round cannot resume the failed run's. Absent, such a round is refused `starter_unavailable`.
    */
   starter?: RunStarter | null;
+  /** A round the item's limit refuses asks for room, and is not written again while there is none. */
+  room?: FixRoundRoom;
   /** FIXROUND-REFRESH-HEAD: asked once nothing else refuses and before anything starts; a code it answers is the refusal. Absent: nothing is asked. */
   /** FIXROUND-BASE-SYNC (R2-b): read after `beforeStart`, the base tip it brought the branch up to date with; the round is signed with it as its diff base. */
   baseSync?: () => { baseSha: string | null; synced: boolean; needed?: boolean };
@@ -118,7 +121,7 @@ export async function scopeWidening(client: Pick<PoolClient, "query">, who: { ac
   if (typeof row.runner_protocol !== "number" || row.runner_protocol < OUT_OF_SCOPE_FILES_PROTOCOL || row.timed_out === true) return null;
   const paths = widenablePaths(readOutOfScopeFiles(row.summary));
   if (paths === null) return null;
-  const used = await client.query("SELECT 1 FROM run_events e JOIN agent_runs a ON a.account_id = e.account_id AND a.id = e.run_id WHERE e.account_id = $1 AND a.work_item_id = $2 AND e.kind = $3 LIMIT 1", [who.accountId, who.workItemId, SCOPE_WIDENED_EVENT]);
+  const used = await client.query("SELECT 1 FROM run_events e JOIN agent_runs a ON a.account_id = e.account_id AND a.id = e.run_id WHERE e.account_id = $1 AND a.work_item_id = $2 AND e.kind = $3 AND a.status <> 'refused_spend' LIMIT 1", [who.accountId, who.workItemId, SCOPE_WIDENED_EVENT]);
   return (used.rowCount ?? 0) > 0 ? null : paths;
 }
 
@@ -163,10 +166,17 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
         ORDER BY c.depth DESC LIMIT 1`,
       [who.accountId, failedRunId],
     );
-    return { row, round: chain.rows[0]!.n, live: (live.rowCount ?? 0) > 0, rootSummary: rootRow.rows[0]?.timed_out === true ? null : (rootRow.rows[0]?.summary ?? null) };
+    // A run a spending limit refused started nothing and holds its key for good: the round asked again takes the next one (`<key>:r<n>`).
+    const asks = await client.query<{ run_id: string; status: string }>(
+      "SELECT k.run_id, r.status FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id WHERE k.account_id = $1 AND (k.idempotency_key = $2 OR starts_with(k.idempotency_key, $2 || ':r'))",
+      [who.accountId, key],
+    );
+    return { asks: asks.rows, row, round: chain.rows[0]!.n, live: (live.rowCount ?? 0) > 0, rootSummary: rootRow.rows[0]?.timed_out === true ? null : (rootRow.rows[0]?.summary ?? null) };
   });
   if (facts === null) return { ok: false, reason: "not_check_failed" };
-  if (facts.row.prior !== null) return { ok: true, runId: facts.row.prior };
+  const prior = facts.asks.find((r) => r.status !== "refused_spend");
+  if (prior) return { ok: true, runId: prior.run_id };
+  const runKey = facts.asks.length === 0 ? key : `${key}:r${facts.asks.length}`;
   // A check that failed only in test files the change did not touch is not something a fix round can repair (the environment, or code already on the base branch):
   // the item goes to a person and no attempt is spent. A check stopped at its time limit has only partial output, so it is never decided here. Anything the summary
   // does not prove keeps the fix round (see failedOutsideChange).
@@ -228,6 +238,8 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
   const expectedExecutionMode = bound !== null && row.run_mode !== null ? { expectedExecutionMode: row.run_mode } : {};
   const seat = await deps.resolveRunSeat({ accountId: who.accountId, role: "executor", workItemId: who.workItemId, ...expectedExecutionMode });
   if (!seat.ok) return { ok: false, reason: seat.reason };
+  const short = (await deps.room?.stillShort(who, seat.seat.spend)) ?? null;
+  if (short !== null) return { ok: false, reason: short };
   // FIXROUND-BASE-SYNC: the item's own pull request branch, when the round continues it, so the check can bring it up to date with its base. After the cheap refusals (the seat), so a merge never lands for a round that is then refused.
   // FIXROUND-REPUBLISH (R2-c0): a round on a run branch syncs the pull request the runner opened on that branch, when the item has one and it is the branch the failed run continued.
   let target: { repo: { id: string; owner: string; name: string }; pr: { number: number; branch: string } } | null = bound !== null && row.gh_owner && row.gh_name ? { repo: { id: row.repo_id, owner: row.gh_owner, name: row.gh_name }, pr: { number: bound.prNumber, branch: bound.branch } } : null;
@@ -256,7 +268,7 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
   const prompt = dec.prompt(checkFixPrompt({ round: facts.round, argv, exitCode: row.exit_code, timedOut: row.timed_out === true, summary: row.summary ?? "", failedFiles: failedFilesOf(row), ...(widenPaths === null ? {} : { widened: widenPaths }), ...(row.private_paths ? { privatePaths: row.private_paths } : {}) }) + (synced ? `\n\n${BASE_SYNCED_PROMPT_LINE}` : ""));
   // The receipt of a widening, written with the round's own run in its create transaction: it is the person-readable fact (activity shows its text) and the marker the once-per-item cap reads.
   const widenEvent = widenPaths === null ? undefined : (client: PoolClient, runId: string) => insertRunEvent(client, who.accountId, runId, SCOPE_WIDENED_EVENT, { paths: widenPaths, from_run: failedRunId, text: scopeWidenedSentence(widenPaths) });
-  const idempotency = { key, requestHash: createHash("sha256").update(`${key}:executor`).digest("hex") };
+  const idempotency = { key: runKey, requestHash: createHash("sha256").update(`${runKey}:executor`).digest("hex") };
   try {
     if (bound !== null) {
       if (!deps.starter) return { ok: false, reason: "starter_unavailable" };
@@ -283,6 +295,7 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
         cloneRepo: { owner: row.gh_owner, name: row.gh_name },
         idempotency,
       });
+      if (fresh.refused === "envelope_exceeded") await deps.room?.ask(who, seat.seat.spend);
       if (fresh.refused) return { ok: false, reason: fresh.refused };
       return { ok: true, runId: fresh.runId };
     }
@@ -314,12 +327,17 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
         idempotency,
       }),
     );
+    if (out.status === "refused_spend") {
+      const reason = "reason" in out && typeof out.reason === "string" ? out.reason : "refused_spend";
+      if (reason === "envelope_exceeded") await deps.room?.ask(who, seat.seat.spend);
+      return { ok: false, reason };
+    }
     return { ok: true, runId: out.id };
   } catch (err) {
     // D#483 S5-k3b-2c: our servers are full: the round waits and asks again. It never fails for capacity.
     if (err instanceof CapacityWaitingError) return { ok: false, reason: CAPACITY_WAIT };
     if (err instanceof IdempotencyKeyTakenError) {
-      const won = await withTenant(deps.pool, who.accountId, (c) => c.query<{ run_id: string }>("SELECT run_id FROM agent_run_idempotency_keys WHERE account_id = $1 AND idempotency_key = $2", [who.accountId, key]));
+      const won = await withTenant(deps.pool, who.accountId, (c) => c.query<{ run_id: string }>("SELECT run_id FROM agent_run_idempotency_keys WHERE account_id = $1 AND idempotency_key = $2", [who.accountId, runKey]));
       if (won.rows[0]) return { ok: true, runId: won.rows[0].run_id };
     }
     // The issuer found no branch to continue: the same named reason, not a generic failure. Other refusals keep the generic word.

@@ -397,17 +397,18 @@ describe("the parked-stage sweep [pg]", { timeout: 60_000 }, () => {
     const park = await parked({ stage: "in_progress", factStage: "fix_round", pause: "waiting_for_capacity" });
     await earlierAsk(park.a, park.w, keyOf(park.w, park.approval));
     await admin.query("UPDATE agent_runs SET status = 'failed' WHERE work_item_id = $1", [park.w]);
-    // Not the park reason: an in_progress item whose fact is a spend pause at the fix_round stage, one whose fact is a build wait, and one with a capacity wait at another stage.
+    // A spend pause at the fix_round stage is a check fix park too (restarted here: the budget is ample). Not parks of this entry: a build wait, and a fix_round fact on a review position.
     const spend = await parked({ stage: "in_progress", factStage: "fix_round", pause: "account_budget_reached" });
     const buildWait = await parked({ stage: "in_progress", factStage: "build", pause: "waiting_for_capacity" });
     // A review-position item with the same fact is the review fix round's entry, not this one.
     const review = await parked({ stage: "pr_opened", factStage: "fix_round", pause: "waiting_for_capacity" });
     const started: AdvanceStartArgs[] = [];
-    // The budget is ample here, so a spend-paused item WOULD be restarted if this entry listed it: it must not (the entry is the capacity park only). C23-5 above covers a denying budget.
+    // C23-5 above covers a denying budget.
     const sweep = createStageResume(writerPool, { resolveRunSeat: seatFor(limits(1000)) as never, startAdvance: async (args) => void started.push(args), now: () => Date.now(), log: () => undefined });
     await sweep.sweepParkedStages([CHECK_FIX_PARK]);
     expect(mineOf(started, park.w)).toEqual([expect.objectContaining({ workItemId: park.w, actionId: park.approval, userId: park.a.userId })]);
-    for (const other of [spend, buildWait, review]) expect(mineOf(started, other.w)).toEqual([]);
+    expect(mineOf(started, spend.w)).toHaveLength(1);
+    for (const other of [buildWait, review]) expect(mineOf(started, other.w)).toEqual([]);
     // A second pass in the same window claims nothing more (the claim fact is deduped per attempt per pass).
     await sweep.sweepParkedStages([CHECK_FIX_PARK]);
     expect(mineOf(started, park.w)).toHaveLength(1);

@@ -1099,13 +1099,16 @@ async function buildPhase(args: AdvanceStartArgs, pinned: number | null): Promis
     const checkGate = await fixGatePhase(args, outcome.tailRunId);
     if (checkGate !== null) return checkGate;
     let fix = await advanceCheckFixStep(accountId, userId, workItemId, args.haltEpoch, outcome.tailRunId);
-    // D#483 S5-k3b-2b: the provider had no room for this round. It waits like the other starts (a minute poll, the same call, its own four-hour clock) and is never a failure; no
-    // spend pause is read here today, so nothing else changes. After four hours the workflow ends `fix_round_paused:waiting_for_capacity`.
-    for (let waitedCap = 0; isCapacityWait(fix.reason); waitedCap += CAPACITY_POLL_MS) {
-      await advanceEventStep(accountId, userId, workItemId, { kind: "stage_waiting", stage: "fix_round", code: fix.reason as string, attempt: 0, dedupeKey: `wait:check_fix:${outcome.tailRunId}:c${waitedCap / CAPACITY_POLL_MS}` });
-      if (waitedCap >= CAPACITY_WAIT_MS) return pausedEnd(workItemId, "fix_round", fix.reason as string, 0);
-      if (waitedCap === 0) await advanceLogStep("advance.stage_waiting", { work_item_id: workItemId, at: "check_fix_start", reason: fix.reason });
-      await sleep(CAPACITY_POLL_MS);
+    // D#483 S5-k3b-2b: a spending limit, or no room at the provider, holds this round back. It waits like the other starts (the same call, each wait on its own poll and
+    // four-hour clock) and is never a failure. After four hours the workflow ends `fix_round_paused:<pause>`, and the parked-stage sweep starts it again when it can.
+    const clocks = newClocks();
+    let asked = 0;
+    for (let pause = pauseOf(fix.reason); pause !== null; pause = pauseOf(fix.reason)) {
+      const tail = isCapacityWait(pause) ? waitTail(clocks, pause) : `:m${asked++}`;
+      await advanceEventStep(accountId, userId, workItemId, { kind: "stage_waiting", stage: "fix_round", code: pause, attempt: 0, dedupeKey: `wait:check_fix:${outcome.tailRunId}${tail}` });
+      if (outOfTime(clocks, pause)) return pausedEnd(workItemId, "fix_round", pause, 0);
+      if (waitedOn(clocks, pause) === 0) await advanceLogStep("advance.stage_waiting", { work_item_id: workItemId, at: "check_fix_start", reason: pause });
+      await sleepOn(clocks, pause);
       fix = await advanceCheckFixStep(accountId, userId, workItemId, args.haltEpoch, outcome.tailRunId);
     }
     if (fix.status === "escalated") {

@@ -803,6 +803,35 @@ describe("check fix round [pg]", () => {
     expect(resumed).toHaveLength(0);
   });
 
+  it("the first refusal by the item's limit asks for room, on a resumed round and on a fresh session; another refusal does not", async () => {
+    const refusedBy = async (reason: string, onItemBranch: boolean) => {
+      const failed = await ended({ reason: "check_failed", ...(onItemBranch ? { onItemBranch: { pr: 7, bound: true } } : {}) });
+      const ask = vi.fn(async () => undefined);
+      const d: CheckFixDeps = {
+        ...deps(),
+        room: { ask, stillShort: async () => null },
+        resume: (async () => ({ id: randomUUID(), status: "refused_spend", reason })) as never,
+        starter: { start: async () => ({ runId: randomUUID(), refused: reason }) } as never,
+      };
+      expect(await startCheckFixRound(d, who(), failed)).toEqual({ ok: false, reason });
+      return ask.mock.calls.length;
+    };
+    for (const onItemBranch of [false, true]) {
+      expect(await refusedBy("envelope_exceeded", onItemBranch)).toBe(1);
+      expect(await refusedBy("model_budget_exceeded", onItemBranch)).toBe(0);
+    }
+  });
+
+  it("a widening recorded on a run a limit refused is not spent: the round asked again still widens", async () => {
+    const paths = "apps/live-e2e/test/walk-packs.test.ts";
+    const failed = await ended({ reason: "check_failed", summary: `the check was not run\nout of scope files (1): modified ${paths}\n`, exit: null, checkReason: "out_of_scope", protocol: 31 });
+    const refused = randomUUID();
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, parent_run_id) VALUES ($1, $2, $3, 'executor', 'production', 'refused_spend', 'sandbox', $4, $5)", [refused, A.accountId, A.workItemId, A.repoId, failed]);
+    await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.scope_widened', '{}'::jsonb)", [A.accountId, refused]);
+    expect(await startCheckFixRound(deps(), who(), failed)).toMatchObject({ ok: true });
+    expect(resumed[0]!.scopeExtra).toEqual([paths]);
+  });
+
   it("a check failure on a round that continued the item's pull request branch is fixed on that same branch: the branch and pull request come from the run's binding, as a fresh session", async () => {
     const failed = await ended({ reason: "check_failed", onItemBranch: { pr: 7, bound: true } });
     const out = await startCheckFixRound(deps(), who(), failed);

@@ -148,6 +148,11 @@ const FIX_ROUND_REFUSAL_SENTENCE: Readonly<Record<string, string>> = {
   no_session: "The fix round could not start because the build it continues has no saved session. Nothing was changed. Start a new build instead.",
   max_fix_rounds: "The fix round could not start because this item has used all the fix rounds its plan allows. Nothing was changed. Update the branch yourself, or ask an owner about the plan.",
   refused_spend: "The fix round could not start because a spending limit refused the run. Nothing was changed. Raise the limit, then ask for another round.",
+  account_not_active: "The fix round could not start because this account is not active. Nothing was changed. Check the account's billing, then ask for another round.",
+  model_connection_not_ok: "The fix round could not start because the model connection is not working. Nothing was changed. Check the model connection in settings, then ask for another round.",
+  surface_off: "The fix round could not start because this feature is switched off for the account. Nothing was changed.",
+  no_capable_runner: "The fix round could not start because no paired runner can do this work. Nothing was changed. Update or pair a runner, then ask for another round.",
+  runner_daily_limit: "The fix round could not start because your runners reached their daily run limit. Nothing was changed. Ask for another round tomorrow.",
   conflict_public_copy: "The fix round could not start because the public copy of the branch conflicts with the cloud's. Nothing was changed. Update the branch on GitHub yourself.",
   stage_changed: "The fix round could not start because the item moved to another stage while it was being prepared. Nothing was changed. Check where the item is now, then ask again if it still needs a round.",
 };

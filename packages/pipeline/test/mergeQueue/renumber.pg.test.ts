@@ -180,6 +180,16 @@ describe("D#519 MQ5-b1 renumber round start [pg]", () => {
       expect(await rounds(r, a.workItemId)).toEqual([]);
     });
 
+    it("a refused spend does not hold the queue: the clean pull request behind it merges", async () => {
+      const r = await start();
+      await item(r, 7, mig(710), mig(711, 712));
+      await r.addItem(8, { approvedAt: new Date(T0.getTime() + 60_000) });
+      const { onRenumber } = wire(r, { enabled: true, log: pushes(7, BOT), answer: { ok: false, reason: "refused_spend" } });
+      for (let i = 0; i < 4; i++) await runQueueTick(deps(r, onRenumber), r);
+      expect(await r.entry(7)).toMatchObject({ state: "stopped", reason: "refused_spend" });
+      expect(await r.entry(8)).toMatchObject({ state: "merged" });
+    });
+
     it("any other refusal rolls the start back and the entry stops for ordering", async () => {
       const r = await start();
       const a = await item(r, 7, mig(710), mig(711, 712));

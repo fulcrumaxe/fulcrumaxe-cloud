@@ -477,6 +477,18 @@ describe("the build for an item at Spec ready", () => {
       expect(new Set(waits.map((e) => e.dedupeKey)).size).toBe(3);
     });
 
+    it("a check fix round the item's spend limit refuses waits for the raise, then starts; unanswered for four hours it ends paused, never failed", async () => {
+      const over = { ok: false as const, reason: "envelope_exceeded" };
+      const w = setup({ item: AT_SPEC, buildOutcomes: [checkFailed("run-b")], checkFix: [over, over, { ok: true, runId: "run-fix-1" }], outcomeFor: (id) => (id === "run-fix-1" ? { status: "succeeded", done: true, envelope: { summary: "Fixed." } } : undefined) });
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual(REVIEW_STOPS);
+      expect(w.advanceStartCheckFix).toHaveBeenCalledTimes(3);
+      expect(w.advanceBuildFailed).not.toHaveBeenCalled();
+      const never = setup({ item: AT_SPEC, buildOutcomes: [checkFailed("run-b")], checkFix: [over] });
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "paused", detail: "fix_round_paused:envelope_reached" });
+      expect(never.advanceStartCheckFix).toHaveBeenCalledTimes(49);
+      expect(never.advanceBuildFailed).not.toHaveBeenCalled();
+    });
+
     it("C23-3: after four hours of capacity answers it ends fix_round_paused:waiting_for_capacity: not a failure, no build_failed record, no stop fact", async () => {
       const w = setup({ item: AT_SPEC, buildOutcomes: [checkFailed("run-b")], checkFix: [{ ok: false, reason: "waiting_for_capacity" }] });
       expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "paused", detail: "fix_round_paused:waiting_for_capacity" });

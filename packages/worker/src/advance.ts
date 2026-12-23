@@ -36,6 +36,7 @@ import type { FixGatePort, FixGateStepInput, FixGateStepOut } from "./fixGateSte
 import { isContextSpill, type ContextAssembly, type ContextSection, type ContextSpill } from "@fx/runner";
 import type { RunStarter } from "./preview.js";
 import { followedResume, type RunFollower } from "./starter.js";
+import { createFixRoundRoom } from "./fixRoundRoom.js";
 import { advanceContinue as advanceContinueCore, type AdvanceContinueOut } from "./advanceContinue.js";
 import type { ContinuationSite } from "./continuation.js";
 import { readVerifiedReviewGate, type VerifiedReviewGate } from "./verifiedReviewGate.js";
@@ -1096,7 +1097,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         `SELECT w.stage, w.provenance, w.repo_id, w.discussion_id, r.gh_owner, r.gh_name,
                 CASE WHEN w.planned_pr_key IS NULL THEN d.kind ELSE w.kind END AS kind, (w.planned_pr_key IS NOT NULL) AS child, (w.follow_up_id IS NOT NULL) AS follow_up, fu.title AS fu_title, fu.why AS fu_why, w.planned_pr_key,
                 (SELECT ar.id FROM agent_runs ar WHERE ar.account_id = w.account_id AND ar.work_item_id = w.id AND ar.role = 'executor' ORDER BY ar.created_at DESC, ar.id DESC LIMIT 1) AS executor_run_id,
-                (SELECT x.id FROM (SELECT a.id, a.status, a.account_id FROM agent_runs a WHERE a.account_id = w.account_id AND a.work_item_id = w.id AND a.role = 'executor' ORDER BY a.created_at DESC, a.id DESC LIMIT 1) x
+                (SELECT x.id FROM (SELECT a.id, a.status, a.account_id FROM agent_runs a WHERE a.account_id = w.account_id AND a.work_item_id = w.id AND a.role = 'executor' AND a.status <> 'refused_spend' ORDER BY a.created_at DESC, a.id DESC LIMIT 1) x
                   WHERE x.status = 'failed'
                     AND EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = x.account_id AND e.run_id = x.id AND e.kind = 'run.status_changed' AND e.payload->>'to' = 'failed' AND e.payload->>'failureReason' = 'check_failed')
                     AND (EXISTS (SELECT 1 FROM decision_asks k WHERE k.account_id = w.account_id AND k.work_item_id = w.id AND k.decision_type = 'launch_sub_item' AND k.sub_item_key = 'check-' || left(replace(x.id::text, '-', ''), 12))
@@ -1159,6 +1160,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (out.ok || !deps.capacity || !REPO_GONE_REFUSALS.includes(out.reason)) return out;
     return (await deps.capacity.holds(accountId, workItemId).catch(() => false)) ? { ok: false, reason: CAPACITY_WAIT } : out;
   }
+  /** A fix round the item's limit refuses asks for room, and is not written again while there is none. */
+  const room = createFixRoundRoom({ pool: runnerPool, raise: deps.raiseEnvelopeAsk, isOperatorAccount: deps.isOperatorAccount });
   const advanceStartRun = async (req: AdvanceRunRequest): Promise<AdvanceRunStart> => keepsPlace(req.accountId, req.workItemId, await startRun(req));
   const advanceStartFix = async (who: AdvanceStepWho, req: AdvanceFixRequest): Promise<AdvanceRunStart> => keepsPlace(who.accountId, who.workItemId, await startFix(who, req));
   const advanceStartCheckFix = async (who: AdvanceStepWho, failedRunId: string): Promise<AdvanceRunStart> => keepsPlace(who.accountId, who.workItemId, await startCheckFix(who, failedRunId));
@@ -1582,8 +1585,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
    */
   const SPEND_DENIALS: readonly string[] = SPEND_DENIAL_REASONS;
 
-  /** The spending-limit denial a run ended with (`refused_spend` and the closed reason the admit gave), or null when the run did not end that way. */
-  async function deniedRunReason(who: AdvanceStepWho, runId: string): Promise<string | null> {
+  /** Why the admit refused a run (`refused_spend` and the closed reason it gave: a spending limit or something else), or null when the run did not end that way. A merge-queue round (`queued`) names only a spending limit. */
+  async function deniedRunReason(who: AdvanceStepWho, runId: string, queued: boolean): Promise<string | null> {
     return withTenant(runnerPool, who.accountId, async (client) => {
       const r = await client.query<{ status: string; reason: string | null }>(
         `SELECT a.status, (SELECT e.payload->>'failureReason' FROM run_events e WHERE e.account_id = a.account_id AND e.run_id = a.id AND e.kind = 'run.status_changed' AND e.payload->>'to' = 'refused_spend' ORDER BY e.seq DESC LIMIT 1) AS reason
@@ -1592,7 +1595,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       );
       const row = r.rows[0];
       if (!row || row.status !== "refused_spend") return null;
-      return row.reason !== null && SPEND_DENIALS.includes(row.reason) ? row.reason : "refused_spend";
+      return row.reason !== null && (!queued || SPEND_DENIALS.includes(row.reason)) ? row.reason : "refused_spend";
     });
   }
 
@@ -1822,7 +1825,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (bad) return { ok: false, reason: bad.reason ?? "refused" };
     // FIXROUND-REFRESH-HEAD: a check fix round opens no pull request of its own, but on a paired item that already pushed it is held to the public branch too.
     const beforeStart = checkFixBeforeStart(runnerPool, deps.fixHeads, who);
-    const out = await startCheckFixRound({ pool: runnerPool, registry: deps.registry, resume: gatedResume(deps.follow ? followedResume(deps.follow, review.resume) : review.resume), resolveRunSeat: deps.resolveRunSeat, ...(starter ? { starter } : {}), beforeStart, baseSync: () => beforeStart.state }, who, failedRunId);
+    const out = await startCheckFixRound({ pool: runnerPool, registry: deps.registry, resume: gatedResume(deps.follow ? followedResume(deps.follow, review.resume) : review.resume), resolveRunSeat: deps.resolveRunSeat, ...(starter ? { starter } : {}), room, beforeStart, baseSync: () => beforeStart.state }, who, failedRunId);
     // FIXROUND-BASE-SYNC: the run a sync led to says so (a replay finds its run and merged nothing, so it adds no second line).
     if (out.ok && beforeStart.state.synced) await recordRunStage(runnerPool, { accountId: who.accountId, runId: out.runId, stage: BASE_SYNCED_STAGE });
     console.info(JSON.stringify({ event: "advance.check_fix", work_item_id: who.workItemId, failed_run_id: failedRunId, started: out.ok, reason: out.ok ? null : out.reason }));
@@ -1910,7 +1913,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const prior = await claimed();
     if (prior) {
       // A replay of a key whose run a spending limit denied is that denial again (a later ask is another attempt, so this is the same ask repeated).
-      const denied = await deniedRunReason(who, prior.runId);
+      const denied = await deniedRunReason(who, prior.runId, conflict);
       if (denied !== null) return refuse(denied);
       await attachRunNotes(runnerPool, who.accountId, who.workItemId, prior.runId, { suffix: prior.step.slice(keyBase.length) });
       return started(prior.runId);
@@ -1955,6 +1958,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (candidate === null) return refuse("no_session");
     const seat = await deps.resolveRunSeat({ accountId: who.accountId, role: "executor", workItemId: who.workItemId, ...(req.expectedExecutionMode !== undefined ? { expectedExecutionMode: req.expectedExecutionMode } : {}) });
     if (!seat.ok) return refuse(seat.reason);
+    // A merge-queue round stops when it is refused and nothing asks it again, so it neither waits here nor asks for room.
+    const short = conflict ? null : await room.stillShort(who, seat.seat.spend);
+    if (short !== null) return refuse(short);
     const effective = await readExecutionMode(runnerPool, who.accountId, state.repoId, who.workItemId);
     const freeParent = isRunnerMode(effective) ? await freeRunnerParent(who, candidate) : candidate;
     if (freeParent === null) return refuse("parent_chain_too_long");
@@ -2159,8 +2165,10 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
           idempotency: { key, requestHash: createHash("sha256").update(`${key}:executor`).digest("hex") },
         });
         console.info(JSON.stringify({ event: "advance.fix_fresh_session", work_item_id: who.workItemId, run_id: fresh.runId, refused: fresh.refused ?? null }));
-        // A spending-limit denial or a wait for capacity keeps its own code (the driver pauses on it); any other denial ends as `refused_spend`, as a fix round always has.
-        if (fresh.refused) return refuse(SPEND_DENIALS.includes(fresh.refused) || CAPACITY_WAIT_REASONS.includes(fresh.refused) ? fresh.refused : "refused_spend");
+        // Every refusal keeps the admit's own code: the driver pauses on a spending limit or a wait for capacity, and the card names the real cause of anything else.
+        // A merge-queue round keeps the codes its caller reads: a spending limit or a wait for capacity, else `refused_spend`.
+        if (fresh.refused === "envelope_exceeded" && !conflict) await room.ask(who, seat.seat.spend);
+        if (fresh.refused) return refuse(!conflict || SPEND_DENIALS.includes(fresh.refused) || CAPACITY_WAIT_REASONS.includes(fresh.refused) ? fresh.refused : "refused_spend");
         out = { id: fresh.runId, status: "started" };
       }
     } catch (err) {

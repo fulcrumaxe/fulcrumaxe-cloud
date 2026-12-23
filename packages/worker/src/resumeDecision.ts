@@ -60,6 +60,8 @@ export const RESUME_DEFER_MAX_DAYS = 14;
 export const RESUME_DEFER_MAX_SECONDS = RESUME_DEFER_MAX_DAYS * 86_400 - 3_600;
 
 /** The stages a parked build (`in_progress`) or a parked fix round (`changes_requested`) sits at. */
+/** The stages a refused fix round can be waiting at (a round can be stopped before the item moves to Changes requested). */
+const FIX_WAIT_STAGES: readonly string[] = ["pr_opened", "review_passed", "changes_requested"];
 export const RESUMABLE_STAGES: readonly string[] = ["in_progress", "changes_requested"];
 /**
  * The start reasons that wait on a person or on another run: the spending pauses and the admit denials they come from (the one list advance.ts keeps, so a new
@@ -157,7 +159,7 @@ interface PrincipalRow {
   user_id: string | null;
 }
 interface Facts {
-  ask: (ResumeAsk & { run_id: string | null; work_item_id: string; answered_by: string | null }) | undefined;
+  ask: (ResumeAsk & { run_id: string | null; work_item_id: string; answered_by: string | null; decision_type: string }) | undefined;
   item: { stage: string; halted: boolean; halt_epoch: number; repo_id: string | null } | undefined;
   /** The request's own row: the halt epoch it recorded, and how long ago it was made (on the database's clock). */
   request: { epoch: number | null; ageSeconds: number; attempts: number } | undefined;
@@ -171,6 +173,8 @@ interface Facts {
   /** A run of the item, other than this resume's own, that is still live. */
   liveOther: boolean;
   approver: string | null;
+  /** The item has had a check fix round asked: its waiting round is that one, not a resume of the build. */
+  checkFix: boolean;
   /** A parked fix round's own record: the head it fixed, its round, and the review that asked for it. Null when the item is not at a fix round or the record is missing. */
   fix: { headSha: string; round: number; reviewer: string; failingRunId: string; prNumber: number | null } | null;
 }
@@ -185,11 +189,11 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
     return withTenant(runnerPool, accountId, async (client): Promise<Facts> => {
       const ask = (
         await client.query<NonNullable<Facts["ask"]>>(
-          "SELECT state, answered_option, proposed, run_id, work_item_id, answered_by FROM decision_asks WHERE id = $1 AND account_id = $2",
+          "SELECT state, answered_option, proposed, run_id, work_item_id, answered_by, decision_type FROM decision_asks WHERE id = $1 AND account_id = $2",
           [askId, accountId],
         )
       ).rows[0];
-      const empty: Facts = { ask, item: undefined, request: undefined, parked: undefined, newerExecutor: false, started: undefined, deniedStarts: 0, liveOther: false, approver: null, fix: null };
+      const empty: Facts = { ask, item: undefined, request: undefined, parked: undefined, newerExecutor: false, started: undefined, deniedStarts: 0, liveOther: false, approver: null, fix: null, checkFix: false };
       if (!ask) return empty;
       const item = (await client.query<NonNullable<Facts["item"]>>("SELECT stage, halted_at IS NOT NULL AS halted, halt_epoch, repo_id FROM work_items WHERE id = $1 AND account_id = $2", [ask.work_item_id, accountId])).rows[0];
       const req = (
@@ -233,6 +237,7 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
         }
       }
       const live = await client.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND NOT (status = ANY($3::text[])) AND NOT (id = ANY($4::uuid[])) LIMIT 1", [accountId, ask.work_item_id, TERMINAL, ownIds]);
+      const checkFix = await client.query("SELECT 1 FROM agent_run_idempotency_keys WHERE account_id = $1 AND starts_with(idempotency_key, $2) LIMIT 1", [accountId, `advance:${ask.work_item_id}:checkfix:`]);
       let fix: Facts["fix"] = null;
       if (item?.stage === "changes_requested" && ask.run_id !== null) {
         const round = (await client.query<{ head_sha: string | null; round: number | null; pr_number: number | null }>("SELECT head_sha, round, pr_number FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'fix_round_started' AND run_id = $3 ORDER BY seq DESC LIMIT 1", [accountId, ask.work_item_id, ask.run_id])).rows[0];
@@ -266,6 +271,7 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
         liveOther: live.rows.length > 0,
         approver: approver ?? null,
         fix,
+        checkFix: checkFix.rows.length > 0,
       };
     });
   }
@@ -326,6 +332,9 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
     if (ctx === null) return refused("ask_not_resumable");
     if (f.ask.run_id === null || f.parked === undefined) return note("ask_no_run");
     const workItemId = f.ask.work_item_id;
+    // A raised spend limit on an item at a fix round starts nothing here: the round that was refused is asked again by its workflow, or by the parked-stage sweep,
+    // with the findings and notes it had. The ask's run is an older one, so a start from it would be another round.
+    if (f.ask.decision_type === "spend_past_envelope" && (FIX_WAIT_STAGES.includes(f.item.stage) || (f.item.stage === "in_progress" && f.checkFix))) return { result: "done", outcome: { work_item_id: workItemId, run_id: f.ask.run_id, cause: ctx.cause } };
 
     // A replay: the first perform started the run. Answer from it, and follow it again while it is still going, or while the item still sits where the park
     // left it (a run that ended in the crash window between its start and the workflow's has an outcome nobody has read yet; every workflow step is keyed).

@@ -1,4 +1,5 @@
 import { ADVANCE_CONTINUE_CODES, type AdvanceContinueOut, type ContinuationSite, type AdvanceFacade, type AdvanceRunOutcome, type AdvanceStepResult, type DecisionStepCode, type PlanePublish, type StartGateStepInput, type StartGateStepOut, type FixGateStepInput, type FixGateStepOut } from "@fx/worker";
+import { startWaitFor } from "@fx/pipeline";
 import { isQueuedOnRunner, type AdvanceWorker } from "./advanceSteps";
 
 /**
@@ -112,7 +113,8 @@ export async function checkFixBody(worker: Pick<AdvanceFacade, "advanceStartChec
   if (!worker) return { status: "refused", runId: null, reason: "worker_unavailable" };
   const out = await worker.advanceStartCheckFix(who, failedRunId);
   if (out.ok) return { status: "started", runId: out.runId, reason: null };
-  return { status: out.reason === "check_rounds_used" ? "escalated" : "refused", runId: null, reason: out.reason };
+  // A spending-limit denial comes back as its named pause (the driver waits and asks again), as for a review fix round.
+  return { status: out.reason === "check_rounds_used" ? "escalated" : "refused", runId: null, reason: startWaitFor(out.reason) ?? out.reason };
 }
 
 /** D#598 P1f-5c: the worker's settle for a paired sandbox build. Optional, so a worker built without it (or a test double) leaves the outcome as it always was. */

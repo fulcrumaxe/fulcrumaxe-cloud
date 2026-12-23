@@ -11,6 +11,8 @@ import type { SeatRequest, SeatResult } from "./seat.js";
 import type { AdvanceStartArgs } from "./advance.js";
 import { compareQueueOrder } from "@fx/core/src/work-items/queueOrder.js";
 import { toQueueRank } from "@fx/core/src/work-items/priority.js";
+import { createFixRoundRoom } from "./fixRoundRoom.js";
+import type { RaiseEnvelopeAsk } from "./envelopeAsk.js";
 
 /**
  * D#483 S5-k1b: the parked-stage sweep. One pass looks at every item whose start a spending limit denied for longer than its workflow waits, and starts the
@@ -75,6 +77,8 @@ export const SLOT_WAIT_REASONS: readonly string[] = Object.freeze(["waiting_for_
 
 export interface StageResumeDeps {
   resolveRunSeat: (request: SeatRequest) => Promise<SeatResult>;
+  /** A parked fix round the item's limit still refuses raises the question for more room: its workflow is gone, so no start will. */
+  raiseEnvelopeAsk?: RaiseEnvelopeAsk | null;
   /**
    * The pipeline's `readBuildWaitReason`: the reason an item's build would still wait for a slot right now, or null (it would get one). Absent: the slot wake is off.
    */
@@ -250,6 +254,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
       log(JSON.stringify({ event: "stage_resume.skipped", stage: entry.stage, work_item_id: c.work_item_id, reason: `not_a_pause_${answer.reason}` }));
       return false;
     }
+    if (entry.stage === "fix_round" && answer.reason === "envelope_exceeded") await createFixRoundRoom({ pool: runnerPool, raise: deps.raiseEnvelopeAsk }).ask({ accountId: c.account_id, workItemId: c.work_item_id }, seat.seat.spend);
     // Still denied: no run row. The fact is refreshed so the card keeps naming the limit (and the pause window, three passes, does not run out).
     await fact(entry, c.account_id, c.work_item_id, pause, plan.attempt, `sweep:${plan.actionId}:${bucket}`, plan.head);
     counts.refreshed += 1;
