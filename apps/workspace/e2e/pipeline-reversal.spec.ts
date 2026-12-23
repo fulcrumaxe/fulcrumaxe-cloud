@@ -202,15 +202,38 @@ test.describe("D#7 DP7-2f: the Reverse control (mocked API)", () => {
     expect(errors).toEqual([]);
   });
 
-  test("an estimate that went up while the reversal waited: the 409's figure is shown, the next Confirm sends it, and then it runs", async ({ page }) => {
+  test("an estimate that went up while the reversal waited: a held Enter, Space and a double click cannot confirm the 409's figure; a look and a new press do", async ({ page }) => {
     const { mock, errors } = await setup(page);
     const waiting = line(page, "A reversal waiting for its estimate").first();
     await expect(waiting).toContainText("about $2.25");
     mock.live = 3.4;
-    await waiting.getByTestId("pl-reverse-confirm-pending").click();
+    const confirm = waiting.getByTestId("pl-reverse-confirm-pending");
+    await confirm.focus();
+    await confirm.scrollIntoViewIfNeeded();
+    const box = (await confirm.boundingBox())!;
+    const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+    /** What a press at the confirm button's place lands on. */
+    const under = () => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-testid]")?.getAttribute("data-testid") ?? "", at);
+    expect(await under()).toBe("pl-reverse-confirm-pending");
+    await page.keyboard.down("Enter");
+    const figure = waiting.getByTestId("pl-reverse-raised");
+    await expect(figure).toContainText("about $3.40");
+    await expect(figure).toBeFocused();
+    for (let n = 0; n < 5; n++) await page.keyboard.down("Enter"); // the key repeats
+    await page.keyboard.up("Enter");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    // The rest of a double click at the place the button was: still on this receipt, not on the dock or off the page.
+    expect(await under()).toMatch(/^pl-(receipt|reverse-raised|reverse-review)$/);
+    await page.mouse.move(...at);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
     await expect(waiting.getByTestId("pl-reverse-note")).toContainText("The estimate changed while you were deciding");
-    await expect(waiting).toContainText("about $3.40");
-    await waiting.getByTestId("pl-reverse-confirm-pending").click();
+    await expect(waiting.getByTestId("pl-reverse-confirm")).toHaveCount(0);
+    expect(mock.posts).toEqual([{ path: "/api/v1/reversals/c-waiting/confirm", body: { confirmEstimateUsd: 2.25 } }]);
+    await waiting.getByTestId("pl-reverse-review").click();
+    await expect(waiting.getByTestId("pl-reverse-estimate")).toContainText("about $3.40");
+    await waiting.getByTestId("pl-reverse-confirm").click();
     await expect(waiting.getByTestId("pl-reverse-note")).toContainText("Reversal recorded.");
     expect(mock.posts).toEqual([
       { path: "/api/v1/reversals/c-waiting/confirm", body: { confirmEstimateUsd: 2.25 } },
