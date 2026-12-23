@@ -219,6 +219,30 @@ describe("spending questions close themselves [pg]", { timeout: 60_000 }, () => 
     expect((await asks(f)).filter((a) => a.withdrawn_reason === "superseded")).toHaveLength(2);
   });
 
+  // The tick reads every account's open questions in the shared database, so a test that reads only a few gives its own three ids no random (v4) id can fall between:
+  // two below every one of them, one above.
+  const [LOW_1, LOW_2, HIGH] = ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", "ffffffff-ffff-ffff-ffff-ffffffffffff"];
+  const JUST_BELOW_HIGH = "ffffffff-ffff-ffff-ffff-fffffffffffe";
+  /** An ask's id is frozen by a trigger; only the test moves it. */
+  async function setAskId(from: string, to: string) {
+    await admin.query("SET session_replication_role = replica");
+    try {
+      await admin.query("UPDATE decision_asks SET id = gen_random_uuid() WHERE id = $1", [to]); // an earlier test's closed question
+      await admin.query("UPDATE decision_asks SET id = $2 WHERE id = $1", [from, to]);
+    } finally {
+      await admin.query("RESET session_replication_role");
+    }
+  }
+  async function atTheEnds(f: PlannedFixture) {
+    const ids = (await open(f)).map((a) => a.id);
+    for (const [i, id] of [LOW_1, LOW_2, HIGH].entries()) await setAskId(ids[i]!, id!);
+  }
+  /** A question of somebody else's, open while the test reads. */
+  async function somebodyElses() {
+    const g = await world();
+    await raise(g);
+  }
+
   it("questions already open whose work moved on are all closed by one tick, even across batches and starting anywhere in the list", async () => {
     const f = await world();
     await raise(f);
@@ -226,7 +250,9 @@ describe("spending questions close themselves [pg]", { timeout: 60_000 }, () => 
     await olderStyleAsk(f);
     await setLimit(f, 90);
     await startBoth(f);
-    const out = await sweepSpendAsks({ pool: receiptPool, warn: () => {}, batch: 1, from: "80000000-0000-0000-0000-000000000000" });
+    await atTheEnds(f);
+    await somebodyElses();
+    const out = await sweepSpendAsks({ pool: receiptPool, warn: () => {}, batch: 1, from: JUST_BELOW_HIGH });
     expect(out.failed).toBe(0);
     expect(await open(f)).toHaveLength(0);
   });
@@ -238,11 +264,12 @@ describe("spending questions close themselves [pg]", { timeout: 60_000 }, () => 
     await olderStyleAsk(f);
     await setLimit(f, 90);
     await startBoth(f);
-    const ids = (await open(f)).map((a) => a.id).sort();
+    await atTheEnds(f);
+    await somebodyElses();
     const one = (from: string) => sweepSpendAsks({ pool: receiptPool, warn: () => {}, batch: 1, maxBatches: 1, from });
-    await one(ids[1]!); // reads the one after ids[1]
-    expect((await open(f)).map((a) => a.id).sort()).toEqual([ids[0], ids[1]]);
-    await sweepSpendAsks({ pool: receiptPool, warn: () => {}, batch: 1, maxBatches: 3, from: ids[1]! }); // nothing above: wraps to the lowest
+    await one(JUST_BELOW_HIGH); // reads the one after where it was told, not the first in the list
+    expect((await open(f)).map((a) => a.id).sort()).toEqual([LOW_1, LOW_2]);
+    await sweepSpendAsks({ pool: receiptPool, warn: () => {}, batch: 1, maxBatches: 3, from: JUST_BELOW_HIGH }); // nothing of this test's above: wraps to the lowest
     expect(await open(f)).toHaveLength(0);
   });
 
