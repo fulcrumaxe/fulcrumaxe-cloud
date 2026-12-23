@@ -122,7 +122,8 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
       recordDriverEvent(client, input.accountId, {
         workItemId: input.workItemId,
         kind: "stopped",
-        dedupeKey: `reviewer_environment:${input.headSha}`,
+        // One fact per run: a reviewer started again on the same head that still cannot run the tests says so again.
+        dedupeKey: `reviewer_environment:${input.headSha}:${failed[0]!.runId}`,
         code: "reviewer_environment",
         reasons: [...new Set(failed.map((v) => toCode(v.role)))].slice(0, 4),
         headSha: input.headSha,

@@ -229,7 +229,10 @@ export async function getRunInsight(ctx: RunsReadCtx, id: string): Promise<RunIn
                                         WHEN jsonb_typeof(f) = 'object' THEN left(COALESCE(f->>'text', f->>'message', f->>'title', f->>'description'), $3::int)
                                    END)
                     FROM (SELECT f FROM jsonb_array_elements(envelope->'findings') AS f LIMIT $4::int) s
-                ) END AS findings,
+                )
+                -- A reviewer that wrote its findings as one text, or as an object, still has them read.
+                WHEN jsonb_typeof(envelope->'findings') = 'string' OR (jsonb_typeof(envelope->'findings') = 'object' AND envelope->'findings' <> '{}'::jsonb) THEN jsonb_build_array(left(envelope->>'findings', $3::int))
+                END AS findings,
                 om_state, om_reason, om_true_up_usd, lease_expires_at, ${RUNNER_USAGE_COLUMN},
                 CASE WHEN runtime = 'runner' THEN job_signed #> '{job,check}' END AS job_check
            FROM agent_runs WHERE id = $1::uuid`,

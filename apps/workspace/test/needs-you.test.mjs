@@ -748,6 +748,12 @@ describe("items that stopped on their own (R6)", () => {
     expect(f.list.state.announce).toBe(WORDS.stalledStarted);
   });
 
+  it("an accepted press with a notice tells the person the notice instead of started", async () => {
+    const f = await loaded({ [GET]: listOf([]), [STALLED_GET]: { items: [stalled(1)], not_shown: 0 }, [APPROVE(1)]: { action_id: "a-1", state: "accepted", notice: "It has used its runs." } });
+    await f.list.unstick(f.list.state.rows[0].id);
+    expect(f.list.state.announce).toBe("It has used its runs.");
+  });
+
   it("a refused press is a fixed sentence, never the server's, and the list is read again", async () => {
     const f = await loaded({ [GET]: listOf([]), [STALLED_GET]: { items: [stalled(1)], not_shown: 0 }, [APPROVE(1)]: fail(409, "already_running") });
     await f.list.unstick(f.list.state.rows[0].id);

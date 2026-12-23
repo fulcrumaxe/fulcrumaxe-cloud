@@ -119,7 +119,7 @@ const JOBS: Record<ReviewPromptRole, string> = {
 
 /** D#598 P7d: runner reviews only (the sandbox prompt is pinned byte for byte by golden files). */
 const ENV_FAILURE_LINE =
-  'If you could not run the tests at all (the test command would not start, or a tool it needs was refused), do not guess at a verdict on the code: set "environment_failure" to true in the envelope, use the verdict "fail", and say in `summary` which command did not start. A test that ran and failed is not this: that is a code problem, so use "needs-fix".';
+  'If you could not run the tests at all (the test command would not start, or a tool it needs was refused), do not guess at a verdict on the code: set "environment_failure" to true in the envelope, use the verdict "fail", and say in `summary` which command did not start. Leave `findings` empty then, also when an install failed: findings are only for problems in the change. A test that ran and failed is not this: that is a code problem, so use "needs-fix".';
 
 const RETRY_REASON_RE = /^[a-z][a-z0-9_]{0,39}$/;
 

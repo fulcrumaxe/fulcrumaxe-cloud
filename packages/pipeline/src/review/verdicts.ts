@@ -1,3 +1,4 @@
+import { isPassWord } from "@fx/core/src/runActions/retryKind.js";
 import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordDriverEvent, toCode } from "@fx/core/src/work-items/driverEvents.js";
@@ -11,8 +12,8 @@ import { readFollowUps, recordRunFollowUps, type FollowUp } from "./followUps.js
 /**
  * D#483 P3: what the reviewers said, read and recorded.
  *
- * Reading. A reviewer's verdict is the exact JSON string `pass`, `needs-fix` or `fail` in the envelope of a run that
- * SUCCEEDED. Anything else is `fail`: another word, another case, a number, a missing envelope, a run that failed or was
+ * Reading. A reviewer's verdict is the JSON string `pass` (in any case, space around it ignored), or exactly `needs-fix` or `fail`, in the envelope of a run that
+ * SUCCEEDED. Anything else is `fail`: another word, another case of the other two, a number, a missing envelope, a run that failed or was
  * cancelled. The one exception is `unverifiable` (see @fx/core work-items/unverifiable.ts): with a usable list of criteria it reads as `fail` plus the flag
  * `unverifiable`, so nothing that ignores the flag can mistake it for a pass or a needs-fix. The code reviewer's `security_review_needed` counts only as the JSON boolean `true`. Findings and summary are
  * model text: bounded here, shown only as text, and sanitized again when they go into a prompt.
@@ -51,7 +52,8 @@ export interface ReadVerdict {
   /**
    * The run produced a verdict at all: it SUCCEEDED and its envelope carries a `verdict` key. A run that failed (an agent killed at its memory limit, a lost
    * runner), timed out or was cancelled, and a succeeded run with no envelope or no `verdict` in it, said nothing about the code. Its `verdict` still reads
-   * `fail` (never a pass), but it must never be recorded or reused as one: the driver runs that reviewer again. A `verdict` key with a wrong word is a verdict (`fail`).
+   * `fail` (never a pass), but it must never be recorded or reused as one: the driver runs that reviewer again. A `verdict` key with a wrong word is a verdict
+   * (`fail`), and so is any finding, or `environment_failure`, with no `verdict` key at all (neither is ever run again by itself).
    */
   hasVerdict: boolean;
   /** D#483 S5-b2d-1: the non-blocking follow-ups the reviewer raised (see `readFollowUps`). Present only when there is one, so every other verdict keeps its shape. */
@@ -60,7 +62,13 @@ export interface ReadVerdict {
 
 /** The exact words only. `Pass`, ` pass`, `PASS`, `passed`, `ok`, 1 and true are all `fail`. */
 export function normalizeVerdict(raw: unknown): ReviewVerdict {
-  return raw === "pass" || raw === "needs-fix" || raw === "fail" ? raw : "fail";
+  return isPassWord(raw) ? "pass" : raw === "needs-fix" || raw === "fail" ? raw : "fail";
+}
+
+/** Findings in any form (a list with an entry, a text, an object with a key): the reviewer answered. The SQL of the same rule is `findingsSql` in @fx/core. */
+function hasFindings(raw: unknown): boolean {
+  if (typeof raw === "string") return raw.trim() !== "";
+  return typeof raw === "object" && raw !== null && Object.keys(raw).length > 0;
 }
 
 /** A run's verdict from its status and envelope. A run that did not succeed has no verdict: it is `fail`. */
@@ -83,7 +91,7 @@ export function readVerdict(status: string, envelope: Record<string, unknown> | 
     environmentFailure: envFlag === true,
     // Present only when true, so every other verdict keeps exactly the shape it always had.
     ...(unverifiable ? { unverifiable: true as const } : {}),
-    hasVerdict: env !== null && Object.hasOwn(env, "verdict"),
+    hasVerdict: env !== null && (Object.hasOwn(env, "verdict") || hasFindings(findingsRaw) || env.environment_failure === true),
     ...(followUps.length > 0 ? { followUps } : {}),
   };
 }

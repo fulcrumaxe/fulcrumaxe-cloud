@@ -21,7 +21,7 @@ import { attachRunNotes, correctionReasonCode, listRunNoteIds, readPendingRunNot
 import { cancelRun, ensureSpecAnchorRun, DuplicateExecutorRunError, ExecutionModeChangedError, IdempotencyKeyTakenError, RunPrecheckRefusedError, NoSpecVersionError, SandboxReapingError, WorkItemHaltedError, PREVIEW_WORKDIR, readRecordedRunnerPullRequest, readSandboxBoundPullRequest, recordSandboxContinuesBound, recordRunStage, insertRunEvent, recordChildPullRequestForItem, readChildBoundPullRequest, recordBuildBranch, DispatchFailedError, JobIssueError, RUNNER_RUN_BRANCH, RUNNER_REPLACE_ROUND_KIND, readExecutionMode, effectiveModeSql, sideOfMode, isRunnerMode, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { reportError } from "@fx/telemetry";
 import { assembleFixNotePrompt, recordRunFollowUps } from "@fx/pipeline";
-import { LIVE_REVIEWER_INDEX, originKeySql, recordedVerdictSql, retryKind } from "@fx/core/src/runActions/retryKind.js";
+import { LIVE_REVIEWER_INDEX, environmentRestartSql, environmentSql, findingsSql, originKeySql, passWordSql, rejectsSql, retryKind } from "@fx/core/src/runActions/retryKind.js";
 import { nearestExecutorNote, withNoteSection } from "./fixRoundNote.js";
 import { checkFixRound, envelopeRunUsd } from "@fx/spend";
 import { checkRoundHeadroom } from "./panelHeadroom.js";
@@ -1201,6 +1201,41 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
   const advanceStartCheckFix = async (who: AdvanceStepWho, failedRunId: string): Promise<AdvanceRunStart> => keepsPlace(who.accountId, who.workItemId, await startCheckFix(who, failedRunId));
   const capacityClaimPass = async (): Promise<number> => (deps.capacity ? deps.capacity.claimPass() : 0);
 
+  /**
+   * The key a reviewer's step starts under once one of its role's runs on the head (same re-review round) could not run the tests. Worked out here from the rows,
+   * not by the caller counting attempts: the step asks for attempt 0, then 1, and older runs that gave nothing, or were refused at the spend check, hold those keys.
+   *  - the newest run is one to start again (`environmentRestartSql`): the attempt after every one the role has, so two callers choose the same key;
+   *  - the newest run's attempt is the asked one or a later one: that run's key, so a replayed or lagging caller gets that run and starts nothing;
+   *  - otherwise the asked key stands.
+   */
+  async function reviewKey(client: Pick<PoolClient, "query">, req: AdvanceRunRequest, asked: string): Promise<string> {
+    const step = /^review:([0-9a-f]+):([a-z-]+)(?::rr(\d+))?(?::s(\d+))?(:n[0-9a-f]{16})?$/.exec(req.step);
+    if (!step) return asked;
+    const prefix = `advance:${req.workItemId}:review:${step[1]}:${step[2]}`;
+    const { rows } = await client.query<{ key: string; refused: boolean; environment: boolean; restart: boolean }>(
+      `WITH RECURSIVE line(key, id) AS (
+         SELECT k.idempotency_key, k.run_id FROM agent_run_idempotency_keys k WHERE k.account_id = $1 AND (k.idempotency_key = $2 OR starts_with(k.idempotency_key, $2 || ':'))
+         UNION
+         SELECT l.key, c.id FROM line l JOIN agent_runs p ON p.account_id = $1 AND p.id = l.id
+           JOIN agent_runs c ON c.account_id = $1 AND c.parent_run_id = p.id AND c.role = p.role AND c.head_sha IS NOT DISTINCT FROM p.head_sha
+           JOIN agent_run_idempotency_keys ck ON ck.account_id = $1 AND ck.run_id = c.id AND starts_with(ck.idempotency_key, 'run-action:')
+       )
+       SELECT l.key, (x.status = 'refused_spend') AS refused, ${environmentSql("x")} AS environment, ${environmentRestartSql("x")} AS restart
+         FROM line l JOIN agent_runs x ON x.account_id = $1 AND x.id = l.id
+        ORDER BY x.created_at DESC, x.id DESC`,
+      [req.accountId, prefix],
+    );
+    const round = Number(step[3] ?? 0);
+    const held = rows.flatMap((r) => {
+      const tail = /^(?::rr(\d+))?(?::s(\d+))?(?::p\d+)?(?::n[0-9a-f]{16})?$/.exec(r.key.slice(prefix.length));
+      return tail && Number(tail[1] ?? 0) === round ? [{ ...r, attempt: Number(tail[2] ?? 0) }] : [];
+    });
+    if (!held.some((r) => r.environment && !r.refused)) return asked;
+    const newest = held.find((r) => !r.refused)!;
+    if (newest.restart) return `${prefix}${round > 0 ? `:rr${round}` : ""}:s${Math.max(...held.map((r) => r.attempt)) + 1}${step[5] ?? ""}`;
+    return newest.attempt >= Number(step[4] ?? 0) ? newest.key.replace(/:p\d+(?=:n|$)/, "") : asked;
+  }
+
   /** The live reviewer run of this role and head, when it was made from the same review round the step asks for; else the start is refused, never thrown. */
   async function liveReviewer(req: AdvanceRunRequest): Promise<AdvanceRunStart> {
     const asked = retryKind(req.role, `advance:${req.workItemId}:${req.step}`);
@@ -1240,8 +1275,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       // D#599 PL-2 (AC4): a step whose run was cancelled `placement_changed` starts again on the new side, once, under the next key (`:p1`, `:p2`...). The key
       // is chosen from the rows alone, so a replay of the step finds the restart's key and returns that run: it starts nothing more.
       // D#483 S5-k3b-2c: an attempt the provider had no room for (`cancelled` / `provider_capacity`) is passed the same way, and those generations are not counted against the limit.
+      const stepKey = REVIEWER_ROLES.includes(req.role) ? await reviewKey(client, req, baseKey) : baseKey;
       for (let generation = 0, placements = 0; ; generation++) {
-        key = generation === 0 ? baseKey : `${baseKey}:p${generation}`;
+        key = generation === 0 ? stepKey : `${stepKey}:p${generation}`;
         const held = await client.query<{ status: string; reason: string | null }>(
           `SELECT a.status, (SELECT e.payload->>'failureReason' FROM run_events e WHERE e.account_id = a.account_id AND e.run_id = a.id AND e.kind = 'run.status_changed' AND e.payload->>'to' = 'cancelled' ORDER BY e.seq DESC LIMIT 1) AS reason
              FROM agent_run_idempotency_keys k JOIN agent_runs a ON a.account_id = k.account_id AND a.id = k.run_id
@@ -2419,7 +2455,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (!(Number.isInteger(req.rereview) && req.rereview >= 0 && req.rereview <= 100)) return [];
     const prefix = `advance:${who.workItemId}:review:${req.headSha}:`;
     const rows = await withTenant(runnerPool, who.accountId, async (client) => {
-      const r = await client.query<{ idempotency_key: string; run_id: string; refused: boolean; ended_no_verdict: boolean; after_boundary: boolean; passed: boolean; rejected: boolean }>(
+      const r = await client.query<{ idempotency_key: string; run_id: string; refused: boolean; ended_no_verdict: boolean; after_boundary: boolean; passed: boolean; rejected: boolean; found_in_environment: boolean; restart: boolean }>(
         // `line` is each keyed review run of this head plus a person's retries of it (keyed `run-action:`, same role and head): a retry speaks under the key it retried,
         // so it has that run's role and re-review round, and no other head's.
         `WITH RECURSIVE line AS (
@@ -2433,9 +2469,11 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
          )
          SELECT a.idempotency_key, a.run_id, (a.status = 'refused_spend') AS refused,
                 (a.status = ANY($4::text[]) AND a.status <> 'refused_spend'
-                  AND NOT (a.status = 'succeeded' AND jsonb_typeof(a.envelope) = 'object' AND a.envelope ? 'verdict')) AS ended_no_verdict,
-                (a.status = 'succeeded' AND COALESCE(a.envelope ->> 'verdict', '') = 'pass') AS passed,
-                (${recordedVerdictSql("a")} AND a.envelope ->> 'verdict' <> 'pass') AS rejected,
+                  AND NOT (a.status = 'succeeded' AND jsonb_typeof(a.envelope) = 'object' AND (a.envelope ? 'verdict' OR ${findingsSql("a")} OR ${environmentSql("a")}))) AS ended_no_verdict,
+                (a.status = 'succeeded' AND ${passWordSql("a")}) AS passed,
+                ${rejectsSql("a")} AS rejected,
+                (${environmentSql("a")} AND ${findingsSql("a")}) AS found_in_environment,
+                EXISTS (SELECT 1 FROM agent_runs x WHERE x.account_id = $1 AND x.id = a.run_id AND ${environmentRestartSql("x")}) AS restart,
                 (a.created_at > COALESCE((SELECT max(e.created_at) FROM work_item_driver_events e WHERE e.work_item_id = $2::uuid AND e.kind = 'escalated' AND e.code = $5), '-infinity'::timestamptz)) AS after_boundary
            FROM line a
           ORDER BY a.created_at DESC, a.run_id DESC LIMIT 200`,
@@ -2445,7 +2483,10 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     });
     // What follows the head is `<role>[:rr<n>][:s<n>][:p<n>][:n<pin>]` (the role, the re-review round, the attempt, a placement generation, a note pin).
     const tail = /^([a-z][a-z-]*)(?::rr(\d{1,3}))?(?::s(\d{1,6}))?(?::p\d{1,6})?(?::n[0-9a-f]{16})?$/;
-    const newest = new Map<string, string>();
+    // Null: the role's newest run could not run the tests and a person has asked to go on, so it is not listed and the review step starts it again.
+    const newest = new Map<string, string | null>();
+    // Findings a reviewer reported while it could not run the tests answer for its role, whatever ran after it.
+    const stands = new Map<string, string>();
     const highest = new Map<string, number>();
     const ends = new Map<string, number>();
     // A retry never hides what its line already said: where a run under the same key rejected the change, that run answers in place of a later `pass`.
@@ -2455,11 +2496,12 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       if (!m) continue;
       // The bound's count spans every re-review round of the head; the run listing below is for the asked round only.
       if (row.ended_no_verdict && row.after_boundary) ends.set(m[1]!, (ends.get(m[1]!) ?? 0) + 1);
+      if (row.found_in_environment) stands.set(m[1]!, row.run_id);
       if (Number(m[2] ?? 0) !== req.rereview) continue;
       highest.set(m[1]!, Math.max(highest.get(m[1]!) ?? 0, Number(m[3] ?? 0)));
-      if (!row.refused && !newest.has(m[1]!)) newest.set(m[1]!, (row.passed ? rejecting.get(row.idempotency_key) : undefined) ?? row.run_id);
+      if (!row.refused && !newest.has(m[1]!)) newest.set(m[1]!, row.restart ? null : ((row.passed ? rejecting.get(row.idempotency_key) : undefined) ?? row.run_id));
     }
-    return [...newest].map(([role, runId]) => ({ role, runId, attempt: highest.get(role) ?? 0, noVerdictEnds: ends.get(role) ?? 0 }));
+    return [...newest].flatMap(([role, runId]) => (runId === null ? [] : [{ role, runId: stands.get(role) ?? runId, attempt: highest.get(role) ?? 0, noVerdictEnds: ends.get(role) ?? 0 }]));
   }
 
   async function advanceDeltaRuns(who: AdvanceStepWho, req: { headSha: string }): Promise<Array<{ role: string; runId: string; attempt: number; reusable: boolean }>> {

@@ -201,14 +201,20 @@ describe('GET /api/v1/runs/{id}/insight (D#483 P5)', { timeout: 60_000 }, () => 
     expect(((await (await get(odd, { accountId, userId })).json()) as RunInsight).failure_reason).toBeNull();
   });
 
-  it('an envelope with no summary, a hostile branch or verdict, and a non-array findings gives a bare outcome', async () => {
+  it('an envelope with no summary and a hostile branch or verdict gives a bare outcome; findings written as one text are still read', async () => {
     const { accountId, userId } = await seedAccountWithMember(admin);
     const odd = await seedRun(accountId, { role: 'code-reviewer', status: 'succeeded', envelope: { verdict: 'PASS <b>', branch: 'a b;rm -rf', findings: 'not a list', pr_number: 'x' } });
     const body = (await (await get(odd, { accountId, userId })).json()) as RunInsight;
-    expect(body.outcome).toEqual({ summary: null, verdict: null, findings: [], findings_truncated: false, branch: null });
+    expect(body.outcome).toEqual({ summary: null, verdict: null, findings: ['not a list'], findings_truncated: false, branch: null });
     expect(body.pr_number).toBeNull();
     const none = await seedRun(accountId, { role: 'code-reviewer', status: 'failed' });
     expect(((await (await get(none, { accountId, userId })).json()) as RunInsight).outcome).toBeNull();
+  });
+
+  it.each([[{ 'a.ts': 'wrong' }, ['{"a.ts": "wrong"}']], [{}, []]])('findings written as an object %o are still read', async (findings, shown) => {
+    const { accountId, userId } = await seedAccountWithMember(admin);
+    const id = await seedRun(accountId, { role: 'code-reviewer', status: 'succeeded', envelope: { verdict: 'fail', findings } });
+    expect(((await (await get(id, { accountId, userId })).json()) as RunInsight).outcome!.findings).toEqual(shown);
   });
 
   it('bounds the summary, the findings and the activity lines', async () => {

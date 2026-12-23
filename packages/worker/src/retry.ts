@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { hasBlockingRetryChild } from "@fx/core/src/runActions/retryChild.js";
-import { LIVE_REVIEWER_INDEX, originKeySql, retryKind, reviewRetryBlock, reviewVerdictGiven, type RetryKind, type RetryRefusal } from "@fx/core/src/runActions/retryKind.js";
+import { LIVE_REVIEWER_INDEX, originKeySql, retryKind, reviewRetryBlock, reviewRetryAnswer, type RetryKind, type RetryRefusal } from "@fx/core/src/runActions/retryKind.js";
 import { BUILD_BRANCH_KIND } from "@fx/core/src/work-items/buildIdentity.js";
 import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -81,7 +81,7 @@ export interface RetryFacade {
    * Performs a CLAIMED `retry_run` action. Takes the action id and nothing else. Outcome
    * `{ run_id, model, escalated_from_model }`; a replay returns the same run and starts nothing. Refusals:
    * principal_not_authorised, kind_mismatch, target_not_found, run_not_retryable (not finished, no work item, or already retried or continued),
-   * retry_has_verdict (a review that gave its verdict), retry_branch_exists and retry_branch_unread (a sandbox build whose branch is there, or could not be read),
+   * retry_has_verdict (a review that gave an answer), retry_environment (a reviewer that could not run the tests), retry_branch_exists and retry_branch_unread (a sandbox build whose branch is there, or could not be read),
    * retry_stage, retry_fix_round, retry_delta, retry_build_again (a kind of run a retry cannot remake), retry_moved_on, retry_newer_run, publish_halted, execution_mode_changed, no_repo,
    * retry_unavailable (no seat source), prompt_not_retained, decision_snapshot_unavailable (the decision offer could not be read, so nothing started), untrusted_author, a seat refusal, or the DenyReason of a denied start.
    * An author check that cannot answer THROWS AuthorCheckUnavailableError, so the action stays accepted with backoff.
@@ -223,7 +223,8 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
     // RETRY-ONCE: a live or started same-role child (a retry, a continuation) means Retry belongs on that newer run.
     if (await withTenant(runnerPool, accountId, userId, (client) => hasBlockingRetryChild(client, accountId, run.id))) return blockedOrOwn(accountId, userId, actionId);
     const kind = found.kind;
-    if (await withTenant(runnerPool, accountId, userId, (client) => reviewVerdictGiven(client, run.id))) return refused("retry_has_verdict");
+    const answer = await withTenant(runnerPool, accountId, userId, (client) => reviewRetryAnswer(client, run.id));
+    if (answer !== null) return refused(answer);
     if (kind.kind === "none") return refused(kind.reason);
     if (deps.seats === null) return refused("retry_unavailable");
     if (found.prompt === null) return refused("prompt_not_retained");
@@ -332,7 +333,8 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
       inCreateTransaction: async (client, id) => {
         if (await hasBlockingRetryChild(client, accountId, run.id, id)) throw new RetryBlockedError();
         // The verdict can land between the press and this start.
-        if (await reviewVerdictGiven(client, run.id)) throw new RetryMovedError("retry_has_verdict");
+        const answered = await reviewRetryAnswer(client, run.id);
+        if (answered !== null) throw new RetryMovedError(answered);
         if (kind.kind === "review") {
           const moved = await reviewRetryBlock(client, { accountId, workItemId, runId: run.id, role: run.role, headSha: kind.headSha, rereview: kind.rereview, exceptRunId: id });
           if (moved !== null) throw new RetryMovedError(moved);

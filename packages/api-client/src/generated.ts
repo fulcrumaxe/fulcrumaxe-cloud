@@ -4915,6 +4915,7 @@ export interface Operations {
     response: {
       action_id: string;
       state: "accepted" | "claimed" | "done" | "refused" | "failed";
+      notice?: string;
     };
   };
   getRunAction: {

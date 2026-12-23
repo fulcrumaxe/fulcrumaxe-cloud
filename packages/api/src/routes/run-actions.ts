@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { NotFoundError, ForbiddenError } from "@fx/core/src/tenancy/errors.js";
-import { checkRetryAuthor, hasBlockingRetryChild, requestRunAction, reviewVerdictGiven, type AuthorCheckProvider, type RunActionKind, type RunActionSignal } from "@fx/core/src/runActions/index.js";
+import { checkRetryAuthor, hasBlockingRetryChild, environmentRestartSpent, requestRunAction, reviewRetryAnswer, type AuthorCheckProvider, type RunActionKind, type RunActionSignal } from "@fx/core/src/runActions/index.js";
 import type { RouteContext, RouteEntry } from "../registry.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { maxFixRounds } from "@fx/spend";
@@ -14,6 +14,7 @@ import { specOfItemSql } from "@fx/core/src/work-items/stages.js";
 import { START_STALE_CODE, isStaleStart } from "@fx/core/src/runActions/staleStart.js";
 import { SubItemApprovalError } from "@fx/core/src/decisions/approveSubItem.js";
 import { readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
+import { STOP_WORDS } from "@fx/core/src/work-items/stalled.js";
 import {
   AlreadyRunningError,
   ApiError,
@@ -25,7 +26,7 @@ import {
   NotApprovableError,
   NotCancellableError,
   RunActionsUnavailableError,
-  RunNotRetryableError, RetryHasVerdictError,
+  RunNotRetryableError, RetryHasVerdictError, RetryEnvironmentError,
   UntrustedAuthorError,
 } from "../errors.js";
 
@@ -186,8 +187,10 @@ async function retry(ctx: RouteContext, id: string) {
     }
     // A null link cannot prove the run never carried an outside author's text (the link is SET NULL when the item is deleted).
     if (!run.work_item_id) throw new RunNotRetryableError("run has no work item");
-    // A review that gave its verdict is not run again: the second answer would take the place of the first.
-    if (await reviewVerdictGiven(client, id)) throw new RetryHasVerdictError();
+    // A review that gave its answer is not run again: the second answer would take the place of the first. One that could not run the tests has its own way on.
+    const answer = await reviewRetryAnswer(client, id);
+    if (answer === "retry_has_verdict") throw new RetryHasVerdictError();
+    if (answer === "retry_environment") throw new RetryEnvironmentError();
     // RETRY-ONCE: a run that already has a live or started same-role child (a retry or a continuation) is retried on that child.
     if (await hasBlockingRetryChild(client, accountId, id)) throw new RunNotRetryableError("run already has a later run");
     const { rows: n } = await client.query<{ n: string }>(
@@ -238,6 +241,9 @@ async function retry(ctx: RouteContext, id: string) {
 /** D#483 S5-b2d-2b: tests inject the follow-up flag here (the constant is true). */
 export const approveFollowUpDeps: { startSupported: boolean } = { startSupported: FOLLOW_UP_CHILD_START_SUPPORTED };
 
+/** An accepted approval, with the sentence a person needs when the press will start no reviewer again. */
+const approvedSchema = acceptedSchema.extend({ notice: z.string().optional() });
+
 async function approve(ctx: RouteContext, id: string) {
   if (!UUID_RE.test(id)) throw notFound();
   const signal = runActionDeps.getRunActionSignal();
@@ -250,6 +256,7 @@ async function approve(ctx: RouteContext, id: string) {
 
   // D#483 S5-b2d-2b: a follow-up child's launch is its Approve at `triaged`; it is made by the approver below, after this transaction.
   const launched: { launch: { parentId: string; key: string } | null } = { launch: null };
+  let spent = false;
   await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => {
     // The facts are the worker's (`performDriven`): a follow-up child carries its key (`child`) and its own kind and Spec, and has no discussion.
     const { rows } = await client.query<{ stage: string; provenance: string; repo_id: string | null; gh_number: string | null; parent_gh_number: string | null; discussion_id: string | null; kind: string | null; has_spec: boolean; follow_up: boolean; child: boolean; parent_id: string | null; planned_pr_key: string | null }>(
@@ -276,6 +283,7 @@ async function approve(ctx: RouteContext, id: string) {
     if (!verdict.ok) throw new NotApprovableError(verdict.message);
     const live = await client.query<{ n: string }>("SELECT count(*) AS n FROM agent_runs WHERE work_item_id = $1 AND NOT (status = ANY($2::text[]))", [id, TERMINAL_RUN_STATUSES]);
     if (Number(live.rows[0]!.n) > 0) throw new AlreadyRunningError();
+    spent = await environmentRestartSpent(client, id);
     // A child (planned PR or follow-up) is held to its parent's approval, not one of its own (the receipts and the launch rule read the parent's), so no approval row is written for it.
     // At `triaged` its Approve is the launch, made below by the same approver a click on the sub-item uses; at any later stage it is the ordinary advance request.
     if (item.child) {
@@ -340,7 +348,7 @@ async function approve(ctx: RouteContext, id: string) {
     reportError(err, { stage: "approve.split_children" });
     console.log(JSON.stringify({ event: "approve.children_failed", work_item_id: id, code: "split_children_failed" }));
   }
-  return { action_id: result.actionId, state: result.state as (typeof STATES)[number] };
+  return { action_id: result.actionId, state: result.state as (typeof STATES)[number], ...(spent ? { notice: STOP_WORDS.reviewer_environment } : {}) };
 }
 
 const cancelCommon = {
@@ -387,7 +395,7 @@ export const runActionRoutes: RouteEntry[] = [
     description:
       "Session only; a token is refused. `Idempotency-Key` is required. Answers 202 `{ action_id, state }`: the new run arrives as events and the outcome through `GET /api/v1/run-actions/{id}`. " +
       "The same key, run and user replays the original `action_id` (with `Idempotent-Replayed: true`); the same key from another member is 422. " +
-      "409 `run_not_retryable`: the run is still live, or it has already been retried or continued (a run is retried at most once; Retry goes on the newest run). 409 `escalate`: the work item has used its fix rounds.",
+      "409 `run_not_retryable`: the run is still live, or it has already been retried or continued (a run is retried at most once; Retry goes on the newest run). 409 `retry_has_verdict`: the run is a review that already gave an answer. 409 `retry_environment`: the reviewer could not run the tests; starting the item's review again starts it. 409 `escalate`: the work item has used its fix rounds.",
     principals: ["session"],
     minRole: "member",
     idempotency: "required",
@@ -397,7 +405,7 @@ export const runActionRoutes: RouteEntry[] = [
     successStatus: 202,
     extraResponses: {
       "403": "Error `session_required`, `insufficient_role` or `untrusted_author`: the work item came from an outside author who no longer holds write access on the repository. There is no override.",
-      "409": "Error `run_not_retryable` (the run is not finished, or already has a later run: retry the newest run) or `escalate` (fix rounds used up).",
+      "409": "Error `run_not_retryable` (the run is not finished, or already has a later run: retry the newest run), `retry_has_verdict` or `retry_environment` (a review that already answered, or could not run the tests) or `escalate` (fix rounds used up).",
       "503": UNAVAILABLE_TEXT + " Or `author_check_unavailable`: the author's access could not be checked right now, so nothing was started.",
     },
     handler: (ctx, input) => retry(ctx, input.params.id!),
@@ -408,14 +416,14 @@ export const runActionRoutes: RouteEntry[] = [
     operationId: "approveWorkItem",
     summary: "Approve a work item into the pipeline",
     description:
-      "Session only, owner or admin; a token is refused. Takes no request body. `Idempotency-Key` is optional. Answers 202 `{ action_id, state }`: the pipeline starts working on the work item (at `triaged`: it is triaged, then a critical or feature item is discussed by the panel and given a Spec, and a small, bug or doc item gets a short Spec from the project manager and is built; a small, bug or doc item that was triaged earlier and has no Spec gets the short Spec again; at `discussing`: the panel and the Spec run again (a Spec that already exists is superseded by the new version); at `spec_ready`: the executor builds it and opens a pull request; at `needs_human` with a published Spec (\"Build again\"): a fresh build from the same Spec, unless a pull request is still open for the issue's branch, which stops it with nothing started; at `needs_human` because a reviewer kept ending without a verdict (\"Approve\", the pull request is still open): the reviewers check the pull request's latest commit again, with a fresh set of tries for the reviewer that gave up (an Approve is a person's choice to try again), and an item with no open pull request is built again instead; at `in_progress` with nothing running: the pipeline checks whether the build opened a pull request (found: the reviewers run on it; none: the item goes to `needs_human`); at `pr_opened`, `changes_requested` or `review_passed`: the reviewers check the pull request's latest commit, the executor fixes what they ask for, and the merge is checked), and the outcome of the request arrives through `GET /api/v1/run-actions/{id}`. " +
+      "Session only, owner or admin; a token is refused. Takes no request body. `Idempotency-Key` is optional. Answers 202 `{ action_id, state }`, with a `notice` sentence when the review stopped because a reviewer could not run the tests and this press cannot start it again (it reported findings, or has used its runs): the pipeline starts working on the work item (at `triaged`: it is triaged, then a critical or feature item is discussed by the panel and given a Spec, and a small, bug or doc item gets a short Spec from the project manager and is built; a small, bug or doc item that was triaged earlier and has no Spec gets the short Spec again; at `discussing`: the panel and the Spec run again (a Spec that already exists is superseded by the new version); at `spec_ready`: the executor builds it and opens a pull request; at `needs_human` with a published Spec (\"Build again\"): a fresh build from the same Spec, unless a pull request is still open for the issue's branch, which stops it with nothing started; at `needs_human` because a reviewer kept ending without a verdict (\"Approve\", the pull request is still open): the reviewers check the pull request's latest commit again, with a fresh set of tries for the reviewer that gave up (an Approve is a person's choice to try again), and an item with no open pull request is built again instead; at `in_progress` with nothing running: the pipeline checks whether the build opened a pull request (found: the reviewers run on it; none: the item goes to `needs_human`); at `pr_opened`, `changes_requested` or `review_passed`: the reviewers check the pull request's latest commit, the executor fixes what they ask for, and the merge is checked), and the outcome of the request arrives through `GET /api/v1/run-actions/{id}`. " +
       "Only an internal work item that has a repository and a GitHub issue behind it, has no live run (pending, running or paused) and either sits at `triaged` and has not been triaged by the pipeline yet (or was, is small, bug or doc and has no Spec), or sits at `discussing` with a panel kind (critical or feature), or sits at `needs_human` with a published Spec of a kind that is built, or sits at `spec_ready` with a published Spec of a kind that is built (not a question or a project), or sits at `in_progress` (with a published Spec), or sits at one of the three pull-request stages with a published Spec, can be approved. A second approval of the same work item while the first is still being processed returns the same `action_id`, and so does a repeat of a keyed request (with `Idempotent-Replayed: true`).",
     principals: ["session"],
     minRole: "admin",
     idempotency: "optional",
     rateClass: "write",
     paramsSchema: idParamsSchema,
-    responseSchema: acceptedSchema,
+    responseSchema: approvedSchema,
     successStatus: 202,
     extraResponses: {
       "403": "Error `session_required`, `insufficient_role` or `external_requires_human`: the work item came from an outside author, and only a person moving it starts it. There is no override.",

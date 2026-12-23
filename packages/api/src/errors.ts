@@ -253,10 +253,20 @@ export class RunNotRetryableError extends ApiError {
   }
 }
 
-/** A review that recorded its verdict is never retried. */
+export const RETRY_HAS_VERDICT_SENTENCE = "This review already gave an answer, so it can't be run again. Read what it found on the run. To act on it, press Request changes on the card or push a commit to the pull request: a new commit gets a new review.";
+export const RETRY_ENVIRONMENT_SENTENCE = "This reviewer could not run the tests, so Retry does not apply. Once the tests can run, press Approve and review or Continue the review for this item: it starts this reviewer again on the same commit, up to 3 runs in all. If it reported findings, or has used its 3 runs, press Request changes or push a commit instead.";
+
+/** A review that gave an answer (a verdict word or a finding) is never retried. */
 export class RetryHasVerdictError extends ApiError {
   constructor() {
-    super(409, "retry_has_verdict", "This review already gave its verdict, so it can't be run again.");
+    super(409, "retry_has_verdict", RETRY_HAS_VERDICT_SENTENCE);
+  }
+}
+
+/** A reviewer that could not run the tests is started again by the item's review button, not by Retry. */
+export class RetryEnvironmentError extends ApiError {
+  constructor() {
+    super(409, "retry_environment", RETRY_ENVIRONMENT_SENTENCE);
   }
 }
 

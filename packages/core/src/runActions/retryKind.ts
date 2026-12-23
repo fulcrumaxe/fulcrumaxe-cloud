@@ -20,7 +20,7 @@ export const originKeySql = (runId: string): string => `(WITH RECURSIVE up(id, a
   SELECT k.idempotency_key FROM up JOIN agent_run_idempotency_keys k ON k.account_id = up.account_id AND k.run_id = up.id AND starts_with(k.idempotency_key, 'advance:')
    ORDER BY up.depth LIMIT 1)`;
 
-export type RetryRefusal = 'retry_stage' | 'retry_fix_round' | 'retry_delta' | 'retry_build_again' | 'retry_moved_on' | 'retry_newer_run' | 'retry_has_verdict';
+export type RetryRefusal = 'retry_stage' | 'retry_fix_round' | 'retry_delta' | 'retry_build_again' | 'retry_moved_on' | 'retry_newer_run' | ReviewRetryAnswer;
 
 export type RetryKind =
   | { kind: 'review'; headSha: string; rereview: number }
@@ -31,34 +31,97 @@ export type RetryKind =
 /** Roles whose run needs a pinned checkout and a record of its own that a retry cannot remake. */
 const NEVER_ROLES: readonly string[] = ['deploy-verifier', 'proposal-verifier', 'discovery-analyst'];
 const REVIEWER_ROLES: readonly string[] = ['code-reviewer', 'security-reviewer', 'acceptance-tester', 'debater'];
-/**
- * The words that are a reviewer's verdict. A run recorded one when it SUCCEEDED and its envelope holds one of these; a missing, empty or unreadable word is no
- * verdict, so that run may be retried. A reviewer that could not run the tests answers `fail`, which the merge gate counts like any `fail`, so it is one too.
- */
-const VERDICT_WORDS = "'pass', 'needs-fix', 'fail', 'unverifiable'";
+/** A reviewer is started afresh after an environment failure only while the head has had fewer than this many such runs of its role. */
+export const ENVIRONMENT_RUNS_MAX = 3;
 
-/** SQL, true when the run row `alias` recorded a verdict. */
-export const recordedVerdictSql = (alias: string): string => `(${alias}.status = 'succeeded' AND COALESCE(${alias}.envelope ->> 'verdict', '') IN (${VERDICT_WORDS}))`;
+const REVIEWER_ROLES_SQL = "'code-reviewer', 'security-reviewer', 'acceptance-tester', 'debater'";
+
+/** SQL, true when the run row `a` reported findings, in any form: a list with an entry, a non-empty text or a non-empty object. */
+export const findingsSql = (a: string): string =>
+  `(CASE jsonb_typeof(${a}.envelope -> 'findings') WHEN 'array' THEN jsonb_array_length(${a}.envelope -> 'findings') > 0 WHEN 'string' THEN btrim(${a}.envelope ->> 'findings') <> '' WHEN 'object' THEN ${a}.envelope -> 'findings' <> '{}'::jsonb ELSE false END)`;
+
+/** The characters trimmed from a verdict word before it is read, the same set in SQL and here. */
+const WORD_TRIM_SQL = "E' \\t\\n\\r\\f\\x0B'";
+const wordSql = (a: string): string => `btrim(COALESCE(${a}.envelope ->> 'verdict', ''), ${WORD_TRIM_SQL})`;
+
+/** `pass` in any case with space around it means pass; no other word does. The one rule for the gate, the listing, the retry and the pipeline's reader. */
+export const isPassWord = (raw: unknown): boolean => typeof raw === 'string' && /^[ \t\n\r\f\v]*pass[ \t\n\r\f\v]*$/i.test(raw);
+/** `isPassWord` in SQL, over the run `a`'s word. */
+export const passWordSql = (a: string): string => `(lower(${wordSql(a)}) = 'pass')`;
+
+/** SQL, true when the run `a` answered: it SUCCEEDED with a non-empty verdict word, known or not, or with any finding. Such a review is never retried. */
+export const answeredSql = (a: string): string => `(${a}.status = 'succeeded' AND (${wordSql(a)} <> '' OR ${findingsSql(a)}))`;
+
+/** SQL, true when the run `a` said it could not run the tests (the exact JSON `true`). */
+export const environmentSql = (a: string): string => `(${a}.status = 'succeeded' AND COALESCE(${a}.envelope -> 'environment_failure' = 'true'::jsonb, false))`;
 
 /**
- * SQL, true when the run `runId` is a reviewer's and it, or a run on the same line (the run it retried or continued, and the retries of that), recorded a verdict.
- * Such a review is never run again: the retry's answer would take the place of the one already given. A run the pipeline started itself begins a line of its own.
+ * SQL, true when a later `pass` must not hide what the run `a` said: any answer other than the exact word `pass`. A reviewer that could not run the tests
+ * said nothing about the code, whatever word it wrote, unless it also reported findings.
  */
-export const verdictGivenSql = (runId: string): string => `(EXISTS (WITH RECURSIVE line(id, account_id, role, head_sha, parent_run_id, pipeline) AS (
+export const rejectsSql = (a: string): string =>
+  `((${environmentSql(a)} AND ${findingsSql(a)}) OR (NOT ${environmentSql(a)} AND ${answeredSql(a)} AND NOT ${passWordSql(a)}))`;
+
+/** SQL, the word a rejecting run `a` stands for: its own, or `fail` where it wrote none, or wrote one that reads as a pass. */
+export const rejectionWordSql = (a: string): string => `(CASE WHEN ${passWordSql(a)} OR ${wordSql(a)} = '' THEN 'fail' ELSE ${wordSql(a)} END)`;
+
+/**
+ * SQL, true when the reviewer run `x` (an `agent_runs` row) could not run the tests and a person has since asked for the item to go on, so that this reviewer is
+ * started again on the same head. Not where it reported findings on this head (they stand, and another start could not clear them), and not once the head has
+ * had `ENVIRONMENT_RUNS_MAX` such runs of the role. Nothing but a person's own start counts: a refused press does not.
+ */
+export const environmentRestartSql = (x: string): string => `(${x}.role IN (${REVIEWER_ROLES_SQL}) AND ${environmentSql(x)}
+  AND (SELECT count(*) FILTER (WHERE ${findingsSql('er')}) = 0 AND count(*) < ${ENVIRONMENT_RUNS_MAX} FROM agent_runs er
+        WHERE er.account_id = ${x}.account_id AND er.work_item_id = ${x}.work_item_id AND er.role = ${x}.role AND er.head_sha IS NOT DISTINCT FROM ${x}.head_sha AND ${environmentSql('er')})
+  AND EXISTS (SELECT 1 FROM run_action_requests q WHERE q.account_id = ${x}.account_id AND q.kind = 'advance_work_item' AND q.target_id = ${x}.work_item_id
+        AND q.principal_kind = 'session' AND q.state IN ('accepted', 'claimed', 'done') AND q.created_at > COALESCE(${x}.ended_at, ${x}.updated_at)))`;
+
+/**
+ * True when a person's press on the item can start no reviewer again: its review last stopped because a reviewer could not run the tests, no newer commit has
+ * been seen, and that reviewer either reported findings or has had its `ENVIRONMENT_RUNS_MAX` runs on the commit.
+ */
+export async function environmentRestartSpent(client: Querier, workItemId: string): Promise<boolean> {
+  const { rows } = await client.query(
+    `WITH stop AS (
+       SELECT account_id, head_sha, seq, created_at FROM work_item_driver_events
+        WHERE work_item_id = $1::uuid AND kind = 'stopped' AND code = 'reviewer_environment' ORDER BY seq DESC LIMIT 1
+     ), runs AS (
+       SELECT a.id, a.role, a.status, a.envelope, a.created_at FROM stop s JOIN agent_runs a ON a.account_id = s.account_id AND a.work_item_id = $1::uuid AND a.head_sha = s.head_sha
+        WHERE a.role IN (${REVIEWER_ROLES_SQL}) AND a.status <> 'refused_spend'
+     )
+     SELECT 1 FROM stop s
+      WHERE NOT EXISTS (SELECT 1 FROM work_item_driver_events p WHERE p.work_item_id = $1::uuid AND p.kind = 'pr_head_pushed' AND p.seq > s.seq AND p.head_sha IS DISTINCT FROM s.head_sha)
+        AND NOT EXISTS (SELECT 1 FROM agent_runs n WHERE n.account_id = s.account_id AND n.work_item_id = $1::uuid AND n.role IN (${REVIEWER_ROLES_SQL}) AND n.head_sha <> s.head_sha AND n.created_at > s.created_at)
+        AND EXISTS (SELECT 1 FROM runs x WHERE ${environmentSql('x')} AND (${findingsSql('x')}
+              OR ((SELECT count(*) FROM runs c WHERE c.role = x.role AND ${environmentSql('c')}) >= ${ENVIRONMENT_RUNS_MAX}
+                  AND x.id = (SELECT l.id FROM runs l WHERE l.role = x.role ORDER BY l.created_at DESC, l.id DESC LIMIT 1))))`,
+    [workItemId],
+  );
+  return rows.length > 0;
+}
+
+export type ReviewRetryAnswer = 'retry_has_verdict' | 'retry_environment';
+
+/**
+ * SQL, why the reviewer run `runId` is not retried for what its line already said, or NULL. A line is the run, the run it retried or continued, and the
+ * retries of that; a run the pipeline started itself begins a line of its own. `retry_environment` is a reviewer that could not run the tests.
+ */
+export const reviewAnswerSql = (runId: string): string => `(WITH RECURSIVE line(id, account_id, role, head_sha, parent_run_id, pipeline) AS (
     SELECT o.id, o.account_id, o.role, o.head_sha, o.parent_run_id, EXISTS (SELECT 1 FROM agent_run_idempotency_keys k WHERE k.account_id = o.account_id AND k.run_id = o.id AND starts_with(k.idempotency_key, 'advance:'))
-      FROM agent_runs o WHERE o.id = ${runId} AND o.role IN ('code-reviewer', 'security-reviewer', 'acceptance-tester', 'debater')
+      FROM agent_runs o WHERE o.id = ${runId} AND o.role IN (${REVIEWER_ROLES_SQL})
     UNION
     SELECT n.id, n.account_id, n.role, n.head_sha, n.parent_run_id, EXISTS (SELECT 1 FROM agent_run_idempotency_keys k WHERE k.account_id = n.account_id AND k.run_id = n.id AND starts_with(k.idempotency_key, 'advance:'))
       FROM line l JOIN agent_runs n ON n.account_id = l.account_id AND n.role = l.role AND n.head_sha IS NOT DISTINCT FROM l.head_sha AND (n.id = l.parent_run_id OR n.parent_run_id = l.id)
      WHERE (n.id = l.parent_run_id AND NOT l.pipeline)
         OR (n.parent_run_id = l.id AND NOT EXISTS (SELECT 1 FROM agent_run_idempotency_keys k WHERE k.account_id = n.account_id AND k.run_id = n.id AND starts_with(k.idempotency_key, 'advance:')))
   )
-  SELECT 1 FROM line l JOIN agent_runs v ON v.account_id = l.account_id AND v.id = l.id WHERE ${recordedVerdictSql('v')}))`;
+  SELECT CASE WHEN bool_or(${answeredSql('v')} AND NOT ${environmentSql('v')}) THEN 'retry_has_verdict' WHEN bool_or(${environmentSql('v')}) THEN 'retry_environment' END
+    FROM line l JOIN agent_runs v ON v.account_id = l.account_id AND v.id = l.id)`;
 
-/** `verdictGivenSql` for one run, on the caller's own tenant transaction. */
-export async function reviewVerdictGiven(client: Querier, runId: string): Promise<boolean> {
-  const { rows } = await client.query(`SELECT ${verdictGivenSql('$1::uuid')} AS given`, [runId]);
-  return rows[0]?.given === true;
+/** `reviewAnswerSql` for one run, on the caller's own tenant transaction. */
+export async function reviewRetryAnswer(client: Querier, runId: string): Promise<ReviewRetryAnswer | null> {
+  const { rows } = await client.query(`SELECT ${reviewAnswerSql('$1::uuid')} AS answer`, [runId]);
+  return (rows[0]?.answer as ReviewRetryAnswer | null | undefined) ?? null;
 }
 
 /** 0643: at most one live reviewer per work item, head and role. A second start of one meets it, which means that reviewer is already running. */

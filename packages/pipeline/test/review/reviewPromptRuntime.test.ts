@@ -45,6 +45,8 @@ describe("buildReviewPrompt by runtime", () => {
 
   it.each(ROLES)("D#598 P7d: the runner prompt for %s tells the reviewer how to report that the tests could not run, and the sandbox prompt is unchanged", (role) => {
     expect(buildReviewPrompt({ ...BASE, role, runtime: "runner" })).toContain('set "environment_failure" to true');
+    // Findings keep a reviewer from being started again, so what stopped it goes in the summary.
+    expect(buildReviewPrompt({ ...BASE, role, runtime: "runner" })).toContain("Leave `findings` empty then, also when an install failed");
     expect(buildReviewPrompt({ ...BASE, role })).not.toContain("environment_failure");
   });
 

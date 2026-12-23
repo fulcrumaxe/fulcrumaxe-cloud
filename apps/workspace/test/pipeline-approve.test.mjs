@@ -159,6 +159,13 @@ describe("createApprove", () => {
     expect(actionPath("a/b c")).toBe("/api/v1/run-actions/a%2Fb%20c");
   });
 
+  it("a press the server says can start no reviewer again shows the server's sentence, not Started", async () => {
+    const call = vi.fn((method) => Promise.resolve(method === "GET" ? { state: "done" } : { action_id: "a", state: "accepted", notice: "It has used its runs." }));
+    const a = make({ call });
+    await a.approve(ITEM);
+    expect(a.state).toMatchObject({ phase: "stopped", text: "It has used its runs." });
+  });
+
   it("goes sending then started, with the fixed sentences, and reports each change", async () => {
     let release;
     const call = vi.fn((method) => (method === "GET" ? Promise.resolve({ state: "done" }) : new Promise((r) => (release = r))));

@@ -147,6 +147,10 @@ describe("recordRound [pg]", () => {
     const again = await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts }, SETTLED);
     expect(again.decision).toBe("environment_failure");
     expect((await events(accountId, workItemId)).filter((e) => e.kind === "stopped")).toHaveLength(1);
+    // The reviewer a person started again on the same head still cannot run: that stop is written too.
+    const more = await gatherEnv(accountId, workItemId, [["code-reviewer", "needs-fix", false], ["acceptance-tester", "fail", true]]);
+    await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts: more }, SETTLED);
+    expect((await events(accountId, workItemId)).filter((e) => e.kind === "stopped")).toHaveLength(2);
   });
 
   it("a normal needs-fix without the flag still starts a fix round (P7d changes nothing for it)", async () => {

@@ -261,8 +261,8 @@ const CASES: Case[] = [
   },
   ...(
     [
-      ["upper-case PASS", "PASS"],
-      ["padded ' pass'", " pass"],
+      ["'pass.'", "pass."],
+      ["'pass with changes'", "pass with changes"],
       ["'passed'", "passed"],
       ["'approved'", "approved"],
       ["empty string", ""],
@@ -291,6 +291,13 @@ const CASES: Case[] = [
       runs: [pass("code-reviewer", { envelope }), pass("acceptance-tester")],
       expect: "human",
       reasons: ["verdict_not_pass_code_reviewer"],
+    }),
+  ),
+  ...["PASS", " pass", "Pass \n"].map(
+    (verdict): Case => ({
+      name: `the word ${JSON.stringify(verdict)} is a pass`,
+      runs: [pass("code-reviewer", { verdict }), pass("acceptance-tester")],
+      expect: "merge",
     }),
   ),
   {
@@ -452,7 +459,7 @@ const CASES: Case[] = [
   ...(
     [
       ["fail", "fail"],
-      ["PASS", "PASS"],
+      ["passed", "passed"],
       ["reject", "reject"],
       ["true", true],
     ] as const

@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PREVIEW_WORKDIR, insertAgentRun, recordBuildBranch, startAgentRun, writeRunStatus, type ExecutionRun, type ExecutionTarget, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { PREVIEW_WORKDIR, insertAgentRun, recordBuildBranch, writeRunStatus, type ExecutionRun, type ExecutionTarget, type ExecutionTargetRegistry } from "@fx/runner";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { createAdvanceModule } from "../src/advance.js";
 import { getRun } from "@fx/core/src/runs/read.js";
 import { createRunActionFacade, type PerformResult } from "../src/runActions.js";
+import { createRunStarter } from "../src/starter.js";
 import { createRetryModule, type RetrySeatConfig } from "../src/retry.js";
+import { environmentRestartSpent } from "@fx/core/src/runActions/retryKind.js";
 import { loadRunsOnSha, reviewerReasons } from "../../pipeline/src/build/mergeGate.js";
 
 /**
@@ -67,7 +69,8 @@ describe("retry of a pipeline run [pg]", { timeout: 60_000 }, () => {
     const registry = { [mode]: target } as ExecutionTargetRegistry;
     const resolveRunSeat = async () => ({ ok: true as const, seat: seatFor(a.repoId) });
     const advance = createAdvanceModule(writerPool, {
-      starter: { start: async (input: StartAgentRunInput) => ({ runId: (await startAgentRun(writerPool, registry, input)).id }) },
+      // The production starter: a key that already has a run answers with that run.
+      starter: createRunStarter({ pool: writerPool, registry, follow: async () => {}, queued: "accept" }),
       resolveRunSeat,
       startAdvance: async () => undefined,
       triage: null,
@@ -79,6 +82,7 @@ describe("retry of a pipeline run [pg]", { timeout: 60_000 }, () => {
     const retry = createRetryModule(writerPool, registry, {
       seats: { retrySeat: async () => (await github.beforeSeat(), resolveRunSeat()) },
       authorCheck: () => null,
+      follow: async () => {},
       branchHead: async ({ branch }) => {
         github.asked.push(branch);
         if (github.down) throw new Error("GitHub 503");
@@ -214,28 +218,243 @@ describe("retry of a pipeline run [pg]", { timeout: 60_000 }, () => {
     expect(await read(t, first)).toMatchObject({ retry_offered: false });
   });
 
-  it.each([
+  /** Every form a finished review's answer can take that is not the three words. */
+  const ANSWERS: Array<[string, unknown]> = [
     ["fail", { verdict: "fail" }],
     ["unverifiable", { verdict: "unverifiable" }],
-    // The gate counts a reviewer that could not run the tests as the `fail` it wrote, so it is an answer.
-    ["could not run the tests", { verdict: "fail", environment_failure: true }],
-  ])("an answer of %s is a verdict too", async (_name, envelope) => {
+    ["needs_fix", { verdict: "needs_fix" }],
+    ["NEEDS-FIX", { verdict: "NEEDS-FIX" }],
+    ["Fail", { verdict: "Fail" }],
+    ["changes-requested", { verdict: "changes-requested" }],
+    ["looks good", { verdict: "looks good" }],
+    ["a number", { verdict: 0 }],
+    ["an empty word with findings", { verdict: "", findings: ["a.ts:1 - wrong"] }],
+    ["findings and no word", { findings: ["a.ts:1 - wrong"] }],
+    ["findings as one text", { findings: "a.ts:1 - wrong" }],
+    ["findings as an object", { findings: { "a.ts": "wrong" } }],
+  ];
+  it.each(GATED.flatMap((role) => ANSWERS.map(([name, envelope]) => [role, name, envelope] as const)))("a %s answer of %s is an answer: never retried", async (role, _name, envelope) => {
     const t = await world();
-    const first = await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded");
+    const first = await reviewed(t, role, `review:${HEAD}:${role}`, "succeeded");
     await answered(first, envelope);
     expect(await retryOf(t, first)).toEqual({ result: "refused", errorCode: "retry_has_verdict" });
+    expect(await read(t, first)).toMatchObject({ retry_offered: false });
+    expect(await children(first)).toBe(0);
   });
 
   it.each([
-    ["no answer", null],
-    ["no verdict in it", { summary: "x" }],
-    ["an empty verdict", { verdict: "" }],
-    ["an unreadable verdict", { verdict: "looks good" }],
-  ])("a succeeded review with %s gave none, so it is retried", async (_name, envelope) => {
+    ["nothing", null],
+    ["no verdict and no findings", { summary: "x" }],
+    ["an empty word", { verdict: "" }],
+    ["a blank word and an empty list", { verdict: "  ", findings: [] }],
+    ["a null word and empty findings", { verdict: null, findings: "" }],
+    ["not an object", "I think it is fine"],
+  ])("a succeeded review that answered %s gave nothing, so it is retried", async (_name, envelope) => {
     const t = await world();
     const first = await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded");
     await answered(first, envelope);
-    idOf(await retryOf(t, first));
+    expect(idOf(await retryOf(t, first))).toBeTruthy();
+  });
+
+  // Both orders: the broken answer lands before the retry's pass, and after it.
+  it.each(GATED.flatMap((role) => ANSWERS.flatMap(([name, envelope]) => [[role, name, envelope, "before"] as const, [role, name, envelope, "after"] as const])))(
+    "a %s answer of %s that lands %s the retry passes holds in the gate and the listing",
+    async (role, _name, envelope, order) => {
+      const t = await world();
+      const first = await reviewed(t, role);
+      const second = idOf(await retryOf(t, first));
+      await writeRunStatus(writerPool, { accountId: t.a.accountId, runId: second, from: "running", to: "succeeded" });
+      const pass = () => answered(second, { verdict: "pass" });
+      const late = () => answered(first, envelope);
+      for (const land of order === "before" ? [late, pass] : [pass, late]) await land();
+      expect(reviewerReasons([role as "code-reviewer"], await loadRunsOnSha(writerPool, t.a.accountId, t.w, HEAD))).toEqual([`verdict_not_pass_${role.replace("-", "_")}`]);
+      expect((await t.listed())[0]!.runId).toBe(first);
+    },
+  );
+
+  /** A person presses Approve and review / Continue the review on the item. */
+  async function goOn(t: World): Promise<void> {
+    await withTenant(appPool, t.a.accountId, t.a.userId, undefined, (c) => c.query("SELECT * FROM run_action_request('advance_work_item', $1, NULL, $2)", [t.w, "h".repeat(64)]));
+  }
+  /** The review step of the workflow that press starts: adopt what the listing names, start the reviewers it does not. */
+  async function reviewStepFor(t: World, roles: readonly string[], attempt = 0): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const r of await t.listed()) if (roles.includes(r.role)) out[r.role] = r.runId;
+    for (const role of roles.filter((r) => !(r in out))) {
+      const s = await t.advance.advanceStartRun({ accountId: t.a.accountId, workItemId: t.w, haltEpoch: 0, step: `review:${HEAD}:${role}${attempt > 0 ? `:s${attempt}` : ""}`, role, prompt: "again", clone: true, headSha: HEAD, expectedExecutionMode: t.mode });
+      if (!s.ok) throw new Error(s.reason);
+      out[role] = s.runId;
+    }
+    return out;
+  }
+  const ENVIRONMENT = { verdict: "fail", environment_failure: true, summary: "the test command did not start" };
+  async function ends(runId: string, envelope: unknown): Promise<void> {
+    await writeRunStatus(writerPool, { accountId: (await admin.query("SELECT account_id FROM agent_runs WHERE id = $1", [runId])).rows[0].account_id, runId, from: "running", to: "succeeded" });
+    await answered(runId, envelope);
+  }
+  const runsOf = async (t: World, role: string) => (await admin.query("SELECT id FROM agent_runs WHERE work_item_id = $1 AND role = $2", [t.w, role])).rows.length;
+
+  it.each(GATED)("a %s that could not run the tests is refused Retry, stays listed until a person goes on, and is then started afresh: one new run, the others kept", async (role) => {
+    const t = await world();
+    const other = role === "code-reviewer" ? "security-reviewer" : "code-reviewer";
+    const kept = await reviewed(t, other, `review:${HEAD}:${other}`, "succeeded");
+    await answered(kept, { verdict: "pass" });
+    const first = await reviewed(t, role, `review:${HEAD}:${role}`, "succeeded");
+    await answered(first, ENVIRONMENT);
+    expect(await retryOf(t, first)).toEqual({ result: "refused", errorCode: "retry_environment" });
+    expect(await read(t, first)).toMatchObject({ retry_offered: false });
+    // Nothing restarts by itself: with no press, the run is adopted again as it is.
+    const before = t.admitted.length;
+    expect(await reviewStepFor(t, [role, other])).toEqual({ [role]: first, [other]: kept });
+    expect(t.admitted.length).toBe(before);
+    await goOn(t);
+    const again = await reviewStepFor(t, [role, other]);
+    expect(again[other]).toBe(kept);
+    expect(again[role]).not.toBe(first);
+    expect(t.admitted.length).toBe(before + 1);
+    expect(t.admitted.at(-1)).toMatchObject({ workdir: PREVIEW_WORKDIR, headSha: HEAD, cloneRepo: { owner: "acme", name: "widgets" } });
+    // The step again (a replay, or a second look) starts nothing more.
+    expect(await reviewStepFor(t, [role, other])).toEqual(again);
+    expect(t.admitted.length).toBe(before + 1);
+    // The new run is not a pass until it says so.
+    const reasons = async () => reviewerReasons([role as "code-reviewer"], await loadRunsOnSha(writerPool, t.a.accountId, t.w, HEAD));
+    expect(await reasons()).not.toEqual([]);
+    await ends(again[role]!, { verdict: "pass" });
+    expect(await reasons()).toEqual([]);
+    // A caller still asking the first attempt (a step replayed after the new run ended) gets the new run, not the older one, and starts nothing.
+    const replay = await t.advance.advanceStartRun({ accountId: t.a.accountId, workItemId: t.w, haltEpoch: 0, step: `review:${HEAD}:${role}`, role, prompt: "again", clone: true, headSha: HEAD, expectedExecutionMode: t.mode });
+    expect(replay).toEqual({ ok: true, runId: again[role] });
+    expect(t.admitted.length).toBe(before + 1);
+  });
+
+  it("a reviewer that still cannot run is started at most 3 times on one head, and only once per press", async () => {
+    const t = await world();
+    let run = await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded");
+    await answered(run, ENVIRONMENT);
+    for (let n = 2; n <= 3; n++) {
+      await goOn(t);
+      await admin.query("UPDATE run_action_requests SET state = 'done', finished_at = now() WHERE target_id = $1", [t.w]);
+      const next = (await reviewStepFor(t, ["code-reviewer"]))["code-reviewer"]!;
+      expect(next).not.toBe(run);
+      await ends(next, ENVIRONMENT);
+      run = next;
+      // The press that started it does not start another.
+      expect((await reviewStepFor(t, ["code-reviewer"]))["code-reviewer"]).toBe(run);
+    }
+    await goOn(t);
+    expect((await reviewStepFor(t, ["code-reviewer"]))["code-reviewer"]).toBe(run);
+    expect(await runsOf(t, "code-reviewer")).toBe(3);
+    expect(await gate(t)).toEqual(["verdict_not_pass_code_reviewer"]);
+  });
+
+  it("after a run that gave nothing, the restart is found at the next attempt too", async () => {
+    const t = await world();
+    await reviewed(t);
+    const second = await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer:s1`, "succeeded");
+    await answered(second, ENVIRONMENT);
+    await goOn(t);
+    expect(await t.listed()).toEqual([]);
+    const third = (await reviewStepFor(t, ["code-reviewer"], 1))["code-reviewer"]!;
+    expect(third).not.toBe(second);
+    expect((await t.listed())[0]!.runId).toBe(third);
+  });
+
+  it.each(["needs-fix", "pass", "", undefined])("findings from a reviewer that could not run (word %s) still count: no restart, and no later pass hides them", async (verdict) => {
+    const t = await world();
+    const first = await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded");
+    await answered(first, { ...ENVIRONMENT, verdict, findings: ["a.ts:1 - wrong"] });
+    expect(await gate(t)).toEqual(["verdict_not_pass_code_reviewer"]);
+    await goOn(t);
+    expect((await reviewStepFor(t, ["code-reviewer"]))["code-reviewer"]).toBe(first);
+    expect(await runsOf(t, "code-reviewer")).toBe(1);
+    const later = await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer:s1`, "succeeded");
+    await answered(later, { verdict: "pass" });
+    expect(await gate(t)).toEqual(["verdict_not_pass_code_reviewer"]);
+    expect((await t.listed())[0]!.runId).toBe(first);
+  });
+
+  it.each([[{ findings: ["a.ts:1 - wrong"] }, 0], [{ environment_failure: true }, 0], [{ summary: "x" }, 1]])("the automatic second look counts %o as %i ends without a verdict", async (envelope, ends) => {
+    const t = await world();
+    await answered(await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded"), envelope);
+    expect((await t.listed())[0]!.noVerdictEnds).toBe(ends);
+  });
+
+  const PASSES = ["PASS", "Pass ", "pass\n", "\t pAsS \r\n"];
+  it.each(PASSES)("%j is a pass to the gate, the listing and the retry, like the exact word", async (word) => {
+    const t = await world();
+    const first = await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded");
+    await answered(first, { verdict: word });
+    expect(await gate(t)).toEqual([]);
+    expect(await retryOf(t, first)).toEqual({ result: "refused", errorCode: "retry_has_verdict" });
+    // A later pass does not stand in for it, and it does not hide an earlier rejection.
+    const other = await world();
+    const run = await reviewed(other);
+    const second = idOf(await retryOf(other, run));
+    await writeRunStatus(writerPool, { accountId: other.a.accountId, runId: second, from: "running", to: "succeeded" });
+    await answered(second, { verdict: word });
+    expect((await other.listed())[0]!.runId).toBe(second);
+    await answered(run, { verdict: "needs-fix" });
+    expect(await gate(other)).toEqual(["verdict_not_pass_code_reviewer"]);
+    expect((await other.listed())[0]!.runId).toBe(run);
+  });
+
+  it.each(["approved", "passed", "pass.", "pass with changes", "not pass", "PA\u017fS", "pass\u00a0"])("%j is still not a pass", async (word) => {
+    const t = await world();
+    await answered(await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded"), { verdict: word });
+    expect(await gate(t)).toEqual(["verdict_not_pass_code_reviewer"]);
+  });
+
+  it("an environment failure that wrote PASS is still no pass, and a failed run that wrote it is none either", async () => {
+    const t = await world();
+    await answered(await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded"), { ...ENVIRONMENT, verdict: "PASS " });
+    expect(await gate(t)).toEqual(["verdict_not_pass_code_reviewer"]);
+    const u = await world();
+    const run = await reviewed(u);
+    await admin.query("UPDATE agent_runs SET envelope = '{\"verdict\":\"PASS\"}'::jsonb WHERE id = $1", [run]);
+    expect(await gate(u)).not.toEqual([]);
+  });
+
+  const spent = (t: World) => withTenant(appPool, t.a.accountId, t.a.userId, undefined, (c) => environmentRestartSpent(c, t.w));
+  const stop = (t: World) => event2(t, "stopped", "reviewer_environment", HEAD);
+  const event2 = (t: World, kind: string, code: string, head: string) =>
+    admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, $3, $4, $5, 12, $6)", [t.a.accountId, t.w, kind, code, head, randomUUID()]);
+
+  it("a press is spent once the reviewer that could not run has had 3 runs, until a newer commit is seen", async () => {
+    const t = await world();
+    for (let n = 0; n < 3; n++) {
+      expect(await spent(t)).toBe(false);
+      await answered(await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer${n ? `:s${n}` : ""}`, "succeeded"), ENVIRONMENT);
+      await stop(t);
+    }
+    expect(await spent(t)).toBe(true);
+    await event2(t, "pr_head_pushed", "x", OTHER);
+    expect(await spent(t)).toBe(false);
+  });
+
+  it("a press is spent when the reviewer that could not run reported findings, and not without a stop", async () => {
+    const t = await world();
+    await answered(await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded"), { ...ENVIRONMENT, findings: ["a.ts:1 - wrong"] });
+    expect(await spent(t)).toBe(false);
+    await stop(t);
+    expect(await spent(t)).toBe(true);
+  });
+
+  it("in a later round, round 0 still lists its needs-fix, so a fix round comes before the reviewer starts again (what the card says)", async () => {
+    const t = await world();
+    const first = await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded");
+    await answered(first, { verdict: "needs-fix" });
+    const later = await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer:rr1`, "succeeded");
+    await answered(later, ENVIRONMENT);
+    await goOn(t);
+    expect((await t.listed(HEAD, 0)).map((r) => r.runId)).toEqual([first]);
+    expect(await t.listed(HEAD, 1)).toEqual([]);
+  });
+
+  it("an environment failure that wrote pass is still no pass", async () => {
+    const t = await world();
+    const first = await reviewed(t, "code-reviewer", `review:${HEAD}:code-reviewer`, "succeeded");
+    await answered(first, { ...ENVIRONMENT, verdict: "pass" });
+    expect(await gate(t)).toEqual(["verdict_not_pass_code_reviewer"]);
   });
 
   it("a verdict that arrives between the press and the start stops the start", async () => {
