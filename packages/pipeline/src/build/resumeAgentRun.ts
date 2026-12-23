@@ -13,6 +13,7 @@ import {
   QUEUE_TTL_MS,
   DispatchAbortedError,
   DispatchFailedError,
+  AgentStartError,
   EXECUTOR_ROLE,
   DEFAULT_BACKEND,
   type DispatchResult,
@@ -95,7 +96,8 @@ async function resumeOrCleanup(
       runId,
       from: "pending",
       to: "failed",
-      failureReason: "internal_error",
+      // An agent that never started has its own fixed reason (a sandbox another session holds is the usual one), as for a fresh start.
+      failureReason: err instanceof AgentStartError ? err.failureReason : "internal_error",
     }).catch(() => {});
     await target.cancel(run).catch(() => {});
     throw new DispatchFailedError(runId, err);

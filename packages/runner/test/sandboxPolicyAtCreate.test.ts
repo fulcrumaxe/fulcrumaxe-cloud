@@ -67,11 +67,8 @@ function strictFake() {
       get status() {
         return entry.status;
       },
-      persistent: entry.params.persistent,
       image: entry.params.image,
-      vcpus: entry.params.resources.vcpus,
       timeout: entry.params.timeout,
-      keepLastSnapshots: entry.params.keepLastSnapshots,
     };
   }
 
@@ -144,16 +141,16 @@ describe("every sandbox is created with its network policy", () => {
     expect(fake.state.size).toBe(0);
   });
 
-  it("a woken persistent sandbox has the run's policy applied and confirmed before the handle is returned", async () => {
+  it("a sandbox made in place of a stopped one is created with the run's policy", async () => {
     const fake = strictFake();
     const p = port(fake.sdk);
     const exec = KINDS[0]!.opts;
     await p.createSandbox(exec);
-    fake.state.get(exec.sandboxName)!.status = "stopped"; // the first build ended; fix rounds wake it
-    const woken = p.createSandbox(exec);
+    fake.state.get(exec.sandboxName)!.status = "stopped"; // the first build ended
+    const again = p.createSandbox(exec);
     await vi.advanceTimersByTimeAsync(APPLY_DELAY_MS * 3);
-    await woken;
-    expect(fake.creates).toHaveLength(2); // the second create was refused as taken; the sandbox itself was reused
+    await again;
+    expect(fake.creates).toHaveLength(3); // the first, the one refused as taken, and the replacement
     expect(fake.state.get(exec.sandboxName)!.effective).toEqual(sdkNetworkPolicy(exec.networkPolicy!));
   });
 });

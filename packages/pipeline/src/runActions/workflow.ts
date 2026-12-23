@@ -12,7 +12,7 @@ import { performerFor, type ClaimedAction, type PerformResult, type RunActionsWo
  * argument: a step reaches it through apps/web's memoised getWorker()).
  */
 
-/** Seconds a claim holds the lease: longer than one perform (a preview perform waits for the agent to start, up to the runner's 3-minute start window, after the sandbox is created; worker/test/claimLease.test.ts pins the margin), short enough that a crashed worker is re-run by the next sweep. */
+/** Seconds a claim holds the lease: longer than one perform (a preview perform waits for the agent to start, up to the runner's 3-minute start window, after the sandbox is created; a resumed round may first wait for its kept sandbox to stop and then, on an old image, start a new one; worker/test/claimLease.test.ts pins the margin), short enough that a crashed worker is re-run by the next sweep. */
 export const CLAIM_LEASE_SECONDS = 300;
 /** The retry delay is 2^attempts x 5 s, never more than this (the definer's own limit is 86400). */
 const MAX_RETRY_SECONDS = 3600;

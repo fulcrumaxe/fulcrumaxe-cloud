@@ -30,10 +30,7 @@ export interface SdkSandbox {
   stop(opts?: { signal?: AbortSignal }): Promise<unknown>;
   delete(opts?: { deleteOrphanSnapshots?: boolean; signal?: AbortSignal }): Promise<void>;
   readonly status: string;
-  readonly persistent?: boolean;
   readonly image?: string;
-  readonly vcpus?: number;
-  readonly keepLastSnapshots?: { count?: number };
   readonly timeout?: number;
   /** When the sandbox was created: the port tells a kept sandbox from one its own create may have made. */
   readonly createdAt?: Date;

@@ -111,7 +111,6 @@ interface Meta {
   name: string;
   persistent: boolean;
   image: string;
-  vcpus: number;
   timeoutMs: number;
   sessions: Session[];
   commands: Map<string, SandboxdCommand>;
@@ -218,9 +217,7 @@ export function createDaemonSdk(config: AdapterConfig): DaemonSdk {
       get status() {
         return meta.ready ? statusOf(daemon.stateOf(id)) : "pending";
       },
-      persistent: meta.persistent,
       image: meta.image,
-      vcpus: meta.vcpus,
       get timeout() {
         return meta.timeoutMs;
       },
@@ -297,7 +294,7 @@ export function createDaemonSdk(config: AdapterConfig): DaemonSdk {
   }
 
   function bring(params: SdkCreateParams, id: string): Promise<SdkSandbox> {
-    const meta: Meta = { name: params.name, persistent: params.persistent, image: params.image, vcpus: params.resources.vcpus, timeoutMs: params.timeout, sessions: [], commands: new Map(), createdAt: now(), updatedAt: now(), ready: false };
+    const meta: Meta = { name: params.name, persistent: params.persistent, image: params.image, timeoutMs: params.timeout, sessions: [], commands: new Map(), createdAt: now(), updatedAt: now(), ready: false };
     if (metas.has(id)) throw new SandboxdSdkError(400, "bad_request"); // a taken name, as the daemon answers it; the existing entry is left alone
     metas.set(id, meta); // before the boot, so a list or get during it sees the sandbox as pending
     return exclusive(id, async () => {
