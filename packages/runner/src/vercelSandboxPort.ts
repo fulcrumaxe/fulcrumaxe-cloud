@@ -1162,9 +1162,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       await new Promise((resolve) => setTimeout(resolve, settlePollMs));
       kept = await open(handle, "resume", false);
     }
-    if (stopped()) return; // the caller ends the launch: nothing is judged and nothing is woken
-    // Not woken by us, so nothing of this run's is running in it.
-    if (kept.status === "stopping" || kept.status === "snapshotting") throw new SandboxBusyError(handle.sandboxName);
+    // Not woken by us, so nothing of this run's is running in it, and it is not waited for any more. A round stopped here woke nothing either: the same answer,
+    // which closes its compute hold at $0. Nothing is judged.
+    if (stopped() || kept.status === "stopping" || kept.status === "snapshotting") throw new SandboxBusyError(handle.sandboxName);
     const digest = (ref: string | undefined): string | undefined => /@(sha256:[0-9a-f]{64})$/.exec(ref ?? "")?.[1];
     const recorded = digest(kept.image);
     if (recorded !== undefined && recorded !== digest(sandboxImage)) throw new SandboxStaleImageError(handle.sandboxName);
@@ -1437,11 +1437,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
 
     const hookFired = (async (): Promise<NormalizedEvent | undefined | SliceEnd> => {
       // A slice re-attaching to a command already running takes the sandbox as it is; only a new command on a kept sandbox asks which image it is.
-      const wake = async (): Promise<SdkSandbox | undefined> => {
-        if (resuming && attach === undefined) {
-          await refuseOtherImage(handle, () => run.stopped);
-          if (run.stopped) return undefined; // stopped during the wait: waking it now would start what was just stopped
-        }
+      const wake = async (): Promise<SdkSandbox> => {
+        // Throws for a round stopped during the wait: waking it then would start what was just stopped.
+        if (resuming && attach === undefined) await refuseOtherImage(handle, () => run.stopped);
         return open(handle, attach ? "readSlice" : resuming ? "resume" : "startDetached", resuming);
       };
       const sandbox = await wake().catch((err: unknown) => {
@@ -1452,7 +1450,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         }
         throw err;
       });
-      if (sandbox === undefined || run.stopped) return undefined;
+      // A stop that arrived while the sandbox was being made ready does not end the launch here: the session exists and is billed, so it is named below first.
       // R-UNK: a sandbox this port instance did not create (a restart) has no recorded timeout; ask the SDK.
       // Failing that, fail closed: no extension (an extension is a longer run than the sandbox is known to allow),
       // and no run longer than the port's own default.
@@ -2457,7 +2455,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     sandboxTimeouts.delete(name);
     let recreated: SdkSandbox;
     try {
-      recreated = await sdk.create(params);
+      // Its own time limit: the first create's began before the look and the delete, and a slow delete would leave the old sandbox gone and no new one. The delete and
+      // this create are bounded at one call's time each, both inside the room a resumed round's claim lease leaves for them (`claimLease.test.ts`).
+      recreated = await sdk.create({ ...params, signal: signal() });
     } catch (err) {
       // The old sandbox is gone by now, whatever became of the new one: the failure says so.
       if (statusOf(err) === 409) throw markOldSandboxRemoved(new SandboxNameConflictError(name));

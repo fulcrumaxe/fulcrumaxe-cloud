@@ -464,6 +464,34 @@ describe("name conflicts (C15-4)", () => {
       expect(fake.store.size).toBe(1);
     });
 
+    it("a delete slower than one call's time limit leaves the second create its own limit", async () => {
+      const fake = createSdkFake();
+      await newPort(fake).createSandbox(exOpts);
+      entryOf(fake).status = "stopped";
+      const sdk: VercelSandboxSdk = {
+        // As the real client: a request whose signal has already ended is never sent.
+        create: async (params) => {
+          if (params.signal?.aborted) throw new Error("aborted before it was sent");
+          return fake.sdk.create(params);
+        },
+        get: async (params) => {
+          const found = await fake.sdk.get(params);
+          return new Proxy(found, {
+            get: (box, key) =>
+              key === "delete"
+                ? async (o: Parameters<typeof box.delete>[0]) => {
+                    await new Promise((resolve) => setTimeout(resolve, 120));
+                    return box.delete(o);
+                  }
+                : Reflect.get(box, key),
+          });
+        },
+      };
+      const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, callTimeoutMs: 60 });
+      await expect(port.createSandbox(exOpts)).resolves.toMatchObject({ sandboxName: EX_NAME });
+      expect(fake.store.size).toBe(1);
+    });
+
     it("refuses with SandboxBusyError, touching nothing, when another session is running in it", async () => {
       const fake = createSdkFake();
       const port = newPort(fake);
