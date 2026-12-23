@@ -1090,7 +1090,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
           : branchStop
           ? { kind: rebuildStop?.code && PUBLIC_UPDATE_STOP_CODES.includes(rebuildStop.code) ? 'public_update_stopped' : 'needs_human', reason: rebuildStop?.code && Object.hasOwn(FIX_ROUND_STOP_SENTENCE, rebuildStop.code) ? FIX_ROUND_STOP_SENTENCE[rebuildStop.code]! : rebuildStop?.code === CHECK_FAILED_OUTSIDE_CHANGE ? CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE : rebuildStop?.code === CHECK_NOT_RUN_OUT_OF_SCOPE ? CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE : rebuildStop?.code === PUBLIC_BRANCH_MOVED ? PUBLIC_BRANCH_MOVED_SENTENCE : rebuildStop?.code === PUBLIC_HEAD_UNAVAILABLE ? PUBLIC_HEAD_UNAVAILABLE_SENTENCE : CHECK_FIX_BRANCH_SENTENCE }
           : scanHalt
-          ? { kind: 'needs_human', reason: publishScanHaltSentence(scanHalt.code, scanHalt.refusals) }
+          ? { kind: 'needs_human', reason: publishScanHaltSentence(scanHalt.code, scanHalt.refusals, ctx.principal.role === 'owner' || ctx.principal.role === 'admin') }
           : unverifiableSentence
           ? { kind: 'needs_human', reason: unverifiableSentence }
           : roundsUsed

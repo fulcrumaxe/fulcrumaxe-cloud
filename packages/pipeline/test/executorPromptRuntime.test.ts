@@ -44,17 +44,29 @@ describe("promptRuntimeOf", () => {
 });
 
 describe("buildExecutorPrompt by runtime", () => {
-  it("the runner prompt forbids copying private plan data, in the platform's own lines ahead of the untrusted Spec; the sandbox prompt is unchanged", () => {
+  it("the runner prompt forbids copying private plan data, on both runtimes, in the platform's own lines ahead of the untrusted Spec", () => {
     for (const rebuild of [false, true]) {
-      const p = buildExecutorPrompt({ ...BUILD, rebuild, runtime: "runner" });
-      expect(p).toContain(PRIVATE_PLAN_DATA_LINE);
-      expect(p.indexOf(PRIVATE_PLAN_DATA_LINE)).toBeLessThan(p.indexOf(UNTRUSTED_DELIMITER_START));
+      for (const runtime of ["runner", "sandbox"] as const) {
+        const p = buildExecutorPrompt({ ...BUILD, rebuild, runtime });
+        expect(p).toContain(PRIVATE_PLAN_DATA_LINE);
+        expect(p.indexOf(PRIVATE_PLAN_DATA_LINE)).toBeLessThan(p.indexOf(UNTRUSTED_DELIMITER_START));
+      }
     }
     expect(PRIVATE_PLAN_DATA_LINE).toContain("`config/private/`");
     expect(PRIVATE_PLAN_DATA_LINE).toContain("config loader");
     expect(PRIVATE_PLAN_DATA_LINE).toContain("neutral placeholder");
     expect(PRIVATE_PLAN_DATA_LINE).not.toMatch(/\d/);
-    expect(buildExecutorPrompt(BUILD)).not.toContain(PRIVATE_PLAN_DATA_LINE);
+    expect(PRIVATE_PLAN_DATA_LINE).toContain("odd cents");
+    expect(PRIVATE_PLAN_DATA_LINE).toContain("even by chance, blocks publishing");
+  });
+
+  it("every fix round that writes code carries the line too; the Replace round's fixed words do not change", () => {
+    for (const runtime of ["runner", "sandbox"] as const) {
+      expect(buildFixPrompt({ ...FIX, runtime })).toContain(PRIVATE_PLAN_DATA_LINE);
+      const refused = buildFixPrompt({ ...FIX, runtime, findings: [], publishRefused: true });
+      expect(refused).toContain(PRIVATE_PLAN_DATA_LINE);
+      expect(buildFixPrompt({ ...FIX, runtime, findings: [], replace: true })).not.toContain(PRIVATE_PLAN_DATA_LINE);
+    }
   });
 
   it("A2: the sandbox prompt is byte-identical to the one before this change, with or without an explicit runtime, plain and rebuild", () => {

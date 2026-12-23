@@ -1,3 +1,4 @@
+import { loadPlanData } from "@fx/plan-data";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -1161,6 +1162,133 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
       expect(await due()).toBeNull();
     });
 
+    const due = () => withTenant(adminPool, A.accountId, (c) => readScanFixDue(c, A.accountId, A.workItemId));
+    const activityAs = (role: "owner" | "member") => getWorkItemActivity({ pool: adminPool, principal: { accountId: A.accountId, userId: A.userId, role } }, A.workItemId);
+    /** A push of this record made before the refused one: a runner's outcome is on the attempt, a sandbox's in its publish run's envelope. */
+    async function earlierPush(path: "runner" | "sandbox", code: string): Promise<void> {
+      let runId: string | null = null;
+      if (path === "sandbox") {
+        runId = randomUUID();
+        await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, created_at) VALUES ($1, $2, $3, 'plane_publish', 'production', 'succeeded', $4::jsonb, now() - interval '1 hour')", [runId, A.accountId, A.workItemId, JSON.stringify({ publish: { outcome: code } })]);
+      }
+      await admin.query(
+        "INSERT INTO plane_push_attempts (account_id, plane_push_id, run_id, runtime, kind, attempt_no, lease_generation, created_at, finished_at, outcome) SELECT account_id, id, $2, $3, 'push', 2, $5, now() - interval '1 hour', now(), $4 FROM plane_pushes WHERE work_item_id = $1",
+        [A.workItemId, runId, path, path === "runner" ? code : null, path === "runner" ? 9 : null],
+      );
+    }
+
+    it.each(["runner", "sandbox"] as const)("%s: a push refused for a moved main before the scan's first refusal does not use up the fix round", async (path) => {
+      await firstRefused();
+      await setStage("pr_opened");
+      await earlierPush(path, "base_diverged");
+      expect(await due()).toEqual(refusals);
+    });
+
+    it.each(["runner", "sandbox"] as const)("%s: a second refusal by the scan in the same build is not fixed automatically", async (path) => {
+      await firstRefused();
+      await setStage("pr_opened");
+      await earlierPush(path, "scan_refused");
+      expect(await due()).toBeNull();
+    });
+
+    it("two refusals at once are one round's work; the card names both, rule names only for an owner, and an older record keeps today's sentence", async () => {
+      await firstRefused();
+      await setStage("pr_opened");
+      // The seeded account's own run is still live.
+      await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE work_item_id = $1", [A.workItemId]);
+      const two = [...refusals, { kind: "plan_data", place: "apps/b.ts:7", rule_key: "pricing.example.inputUsd" }];
+      await admin.query("UPDATE plane_pushes SET refusals = $2::jsonb WHERE work_item_id = $1", [A.workItemId, JSON.stringify(two)]);
+      expect(await due()).toEqual(two);
+      const owner = (await activityAs("owner")).public_change!.sentence;
+      expect(owner).toContain("apps/a.ts:333 (pricing.example.outputUsd), apps/b.ts:7 (pricing.example.inputUsd)");
+      expect(owner).toContain("One automatic fix round is still owed. It has not started");
+      const member = (await activityAs("member")).public_change!.sentence;
+      expect(member).toContain("Found at: apps/a.ts:333, apps/b.ts:7.");
+      expect(member).not.toContain("pricing.example");
+      await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'runner', 'pending')", [randomUUID(), A.accountId, A.workItemId]);
+      expect((await activityAs("owner")).public_change!.sentence).toContain("The app is fixing it now.");
+      await admin.query("UPDATE agent_runs SET status = 'failed' WHERE work_item_id = $1 AND status = 'pending'", [A.workItemId]);
+      expect((await activityAs("owner")).public_change!.sentence).toContain("A person is needed");
+      await admin.query("UPDATE plane_pushes SET refusals = '[]'::jsonb WHERE work_item_id = $1", [A.workItemId]);
+      expect((await activityAs("owner")).public_change!.sentence).not.toMatch(/Found at|person is needed|still owed|fixing/);
+    });
+
+    it("never asks for a person while the fix round's change is being published, or about to be", async () => {
+      await firstRefused();
+      await setStage("pr_opened");
+      await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE work_item_id = $1", [A.workItemId]);
+      await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'runner', 'succeeded')", [randomUUID(), A.accountId, A.workItemId]);
+      const sentence = async () => (await activityAs("owner")).public_change!.sentence;
+      expect(await sentence()).toContain("has not been published yet");
+      expect(await sentence()).not.toContain("person is needed");
+      const publish = randomUUID();
+      await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'plane_publish', 'production', 'running')", [publish, A.accountId, A.workItemId]);
+      await admin.query("INSERT INTO plane_push_attempts (account_id, plane_push_id, run_id, runtime, kind, attempt_no) SELECT account_id, id, $2, 'sandbox', 'push', 2 FROM plane_pushes WHERE work_item_id = $1", [A.workItemId, publish]);
+      expect(await sentence()).toContain("The push is being tried again now");
+      expect(await sentence()).not.toMatch(/person is needed|still owed|published yet|\.\./);
+    });
+
+    it("says nothing about a person on a finished item, and calls no round owed past the plan's limit", async () => {
+      await firstRefused();
+      await setStage("pr_opened");
+      await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE work_item_id = $1", [A.workItemId]);
+      const sentence = async () => (await activityAs("owner")).public_change!.sentence;
+      for (let n = 0; n < loadPlanData().caps.maxFixRounds; n++) {
+        await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, dedupe_key) VALUES ($1, $2, 'fix_round_started', $3)", [A.accountId, A.workItemId, `fix:${HEAD}:${randomUUID()}`]);
+      }
+      expect(await sentence()).toContain("A person is needed");
+      expect(await sentence()).not.toContain("still owed");
+      for (const stage of ["merged", "closed_unmerged"]) {
+        await setStage(stage);
+        expect(await sentence()).toContain("Found at:");
+        expect(await sentence()).not.toMatch(/person is needed|still owed|fixing/);
+      }
+    });
+
+    it("the private paths sentence gets one full stop, not two", async () => {
+      await firstRefused();
+      await setStage("needs_human");
+      await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE work_item_id = $1", [A.workItemId]);
+      await admin.query("UPDATE plane_pushes SET code = 'private_path_change' WHERE work_item_id = $1", [A.workItemId]);
+      const sentence = (await activityAs("owner")).public_change!.sentence;
+      expect(sentence).toContain("A person is needed");
+      expect(sentence).not.toContain("..");
+    });
+
+    it("with the spending question open the card says that is what holds the fix, and promises no round", async () => {
+      await firstRefused();
+      await setStage("pr_opened");
+      await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE work_item_id = $1", [A.workItemId]);
+      await admin.query(
+        `INSERT INTO decision_asks (account_id, work_item_id, decision_type, options, proposed, rationale, input_trust_classes, answer_due_at, timeout_outcome)
+         VALUES ($1, $2, 'spend_past_envelope', '[{"id":"raise_limit","label":"Raise"},{"id":"stop_item","label":"Stop"}]', 'stop_item', 'why', '[]', now() + interval '1 day', 'stop_and_flag')`, [A.accountId, A.workItemId]);
+      const sentence = (await activityAs("owner")).public_change!.sentence;
+      expect(sentence).toContain("the spending question on this item is still open");
+      expect(sentence).not.toContain("still owed");
+    });
+
+    it.each([
+      ["the item is halted", () => admin.query("UPDATE work_items SET halted_at = now(), halt_action_id = $2 WHERE id = $1", [A.workItemId, randomUUID()])],
+      ["the item is at Needs a person", () => setStage("needs_human")],
+      ["no push is left", () => admin.query("INSERT INTO plane_push_attempts (account_id, plane_push_id, runtime, kind, attempt_no, finished_at, outcome, created_at) SELECT account_id, id, 'sandbox', 'push', n, now(), 'base_diverged', now() - interval '1 hour' FROM plane_pushes, generate_series(2, 3) n WHERE work_item_id = $1", [A.workItemId])],
+      ["the automatic start that launched it no longer holds", async () => {
+        // The record says the dial launched it and no person pressed since; nothing now lets the product start it again by itself.
+        await admin.query("INSERT INTO audit_log (account_id, actor, action, payload) VALUES ($1, 'policy', 'child_launch.dial', $2::jsonb)", [A.accountId, JSON.stringify({ child_id: A.workItemId })]);
+      }],
+      ["the spending question was answered stop", async () => {
+        const ask = (await admin.query(
+          `INSERT INTO decision_asks (account_id, work_item_id, decision_type, options, proposed, rationale, input_trust_classes, answer_due_at, timeout_outcome)
+           VALUES ($1, $2, 'spend_past_envelope', '[{"id":"raise_limit","label":"Raise"},{"id":"stop_item","label":"Stop"}]', 'stop_item', 'why', '[]', now() + interval '1 day', 'stop_and_flag') RETURNING id`, [A.accountId, A.workItemId])).rows[0].id;
+        await admin.query("UPDATE decision_asks SET state = 'answered', answered_option = 'stop_item', answered_by = $2, answered_at = now() WHERE id = $1", [ask, A.userId]);
+      }],
+    ])("no round is due while %s", async (_why, hold) => {
+      await firstRefused();
+      await setStage("pr_opened");
+      expect(await due()).toEqual(refusals);
+      await hold();
+      expect(await due()).toBeNull();
+    });
+
     it("a fix round refused by the scan again goes to Needs a person, and the notice names place and rule key only", async () => {
       await firstRefused();
       const run = await fixRound();
@@ -1168,9 +1296,10 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
       expect((await report(run, refusedReport)).status).toBe(200);
       expect(await stageOf()).toBe("needs_human");
       expect(await moves()).toEqual([{ from_stage: "changes_requested", source_ref: `build_failed:scan_refused:${run.id}` }]);
-      const shown = await notice();
+      const shown = (await activityAs("owner")).notice;
       expect(shown).toMatchObject({ kind: "needs_human" });
       expect(JSON.stringify(shown)).toContain("apps/a.ts:333 (pricing.example.outputUsd)");
+      expect(JSON.stringify(await notice())).not.toContain("pricing.example");
       expect((shown as { reason: string }).reason).toContain(PUBLIC_CHANGE_REFUSAL_REASON.scan_refused);
     });
 
@@ -1245,8 +1374,7 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
         prompt: buildFixPrompt({ owner: "acme", name: "widgets", issue: ISSUE, branch: `fx/issue-${ISSUE}`, pr: 41, headSha: HEAD, version: 1, spec: "SPEC: show totals.", findings: [], runtime: "runner", publishRefused: true }),
       });
 
-      /** The build's publish is refused, then the scan round is started on the runner. */
-      async function scanRound(): Promise<{ id: string; generation: number }> {
+      async function refusedOnce(): Promise<void> {
         prompts = [];
         runs = [];
         await admin.query("UPDATE work_items SET gh_number = $2, stage = 'in_progress' WHERE id = $1", [A.workItemId, ISSUE]);
@@ -1261,6 +1389,10 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
         await admin.query("UPDATE agent_runs SET status = 'succeeded', cc_session_id = 'cc-1', envelope = $2::jsonb WHERE id = $1", [first.id, JSON.stringify({ verdict: "done", summary: `set the price to ${FIGURE}` })]);
         await admin.query("UPDATE plane_pushes SET refusals = jsonb_set(refusals, '{0}', (refusals -> 0) || $2::jsonb) WHERE work_item_id = $1", [A.workItemId, JSON.stringify({ value: String(FIGURE) })]);
         await setStage("pr_opened");
+      }
+      /** The build's publish is refused, then the scan round is started on the runner. */
+      async function scanRound(): Promise<{ id: string; generation: number }> {
+        await refusedOnce();
         const out = await advance().advanceStartFix(who(), request());
         expect(out).toEqual({ ok: true, runId: expect.any(String) });
         return runs[0]!;
@@ -1280,6 +1412,18 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
         expect(prompts[0]).not.toContain(String(FIGURE));
         expect(prompts[0]).not.toContain("set the price");
         expect(await stageOf()).toBe("changes_requested");
+      });
+
+      it("the reviewers' own fix round started while it is still due is told the list as well, and no second round follows", async () => {
+        await refusedOnce();
+        const out = await advance().advanceStartFix(who(), { ...request(), scan: undefined, failingRunId: runs[0]?.id ?? randomUUID(), prompt: "REVIEWER FINDINGS: the label is wrong" });
+        expect(out).toEqual({ ok: true, runId: expect.any(String) });
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toContain("the label is wrong");
+        expect(prompts[0]).toContain("apps/a.ts:333: pricing.example.outputUsd");
+        expect(prompts[0]).not.toContain("set the price");
+        expect(await advance().advanceStartFix(who(), request())).toMatchObject({ ok: false });
+        expect(runs).toHaveLength(1);
       });
 
       it.skipIf(!hasPlanScan)("its whole assembled prompt passes the platform's plan-data scan", async () => {

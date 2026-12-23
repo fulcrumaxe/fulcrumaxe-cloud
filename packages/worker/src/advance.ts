@@ -2017,7 +2017,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (req.scan === true && (await liveExecutor())) return refuse("already_running");
 
     // The automatic scan round: still due as the rows stand now (never a second one), and its list is read here, from the push record, not from the caller.
-    const scanRefusals = req.scan === true ? await withTenant(runnerPool, who.accountId, (client) => readScanFixDue(client, who.accountId, who.workItemId)) : null;
+    // Any other fix round that starts while that one is still due (the reviewers' round after a wait, a person's) is that round too: it is told the same list.
+    const scanRefusals = conflict || req.mergeBase === true ? null : await withTenant(runnerPool, who.accountId, (client) => readScanFixDue(client, who.accountId, who.workItemId));
     if (req.scan === true && scanRefusals === null) return refuse("scan_fix_not_due");
     // The merge round: still owed as the rows stand now (never a second one).
     if (req.mergeBase === true && !(await withTenant(runnerPool, who.accountId, (client) => readBaseFixDue(client, who.accountId, who.workItemId)))) return refuse("base_fix_not_due");

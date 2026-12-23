@@ -1,8 +1,10 @@
 import type { PoolClient } from 'pg';
+import { loadPlanData } from '@fx/plan-data';
 import { operatorVerdict, type OperatorFacts } from '../work-items/operatorActions.js';
-import { RESTACK_CURES, readBaseFixDue, readPlanePush, readRestackFailed, restackBlock } from './planePushRecord.js';
+import { RESTACK_CURES, readBaseFixDue, readPlanePush, readRestackFailed, restackBlock, type PlanePushRow } from './planePushRecord.js';
+import { SCAN_FIXABLE, readScanFixDue } from './scanFixDue.js';
 import { readWakeCheck } from './publishWakeCheck.js';
-import { NEWER_MAIN_REFUSALS, OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, isPublicChangeState, publicChangeNextStep, publicChangeSentence, type PublicChangeState } from './publicChangeCopy.js';
+import { NEWER_MAIN_REFUSALS, OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, SCAN_FIX_NEXT, isPublicChangeState, scanRefusalPlaces, publicChangeNextStep, publicChangeSentence, type PublicChangeState } from './publicChangeCopy.js';
 
 /** What the caller may do to a public change. `build_again` is reserved for the runner-run refusal: the item's top-level `actions` already lists it. */
 export type PublicChangeAction = 'retry_push' | 'open_pr' | 'build_again';
@@ -78,6 +80,9 @@ function mergeRoundSentence(owed: boolean, facts: OperatorFacts | null): string 
   return '. The branch and main conflict, so Try the push again sends nothing yet: an owner or admin can press Request changes, once no agents are working, to run a round that merges main, resolves the conflict and publishes again';
 }
 
+/** Appends a tail that opens with a full stop. A sentence that already ends in one (the private paths one) does not get a second. */
+const joinSentence = (said: string, tail: string): string => said + (said.endsWith('.') && tail.startsWith('.') ? tail.slice(1) : tail);
+
 /** What happens next for a refused push: that it is being tried right now, or for a refusal a newer main cures, what the cloud and the person do. */
 function nextStepSentence(state: string, code: string | null, latest: { runtime: string; kind: string; finished_at: Date | null; auto: boolean; live: boolean; pushes: number; stacked: boolean } | undefined, owed: boolean, blocked: string | null): string {
   if (state !== 'refused' || latest === undefined || latest.kind !== 'push') return '';
@@ -86,6 +91,48 @@ function nextStepSentence(state: string, code: string | null, latest: { runtime:
   if (latest.runtime !== 'sandbox' || code === null || !NEWER_MAIN_REFUSALS.includes(code) || owed) return '';
   const next = publicChangeNextStep({ code, pushes: latest.pushes, autoAt: latest.auto && latest.pushes > 1 ? latest.finished_at : null, stacked: latest.stacked, blocked });
   return next === '' ? '' : `. ${next}`;
+}
+
+/** The same open question the worker reads before it asks another: the driver starts nothing past the limit while it stands. */
+async function spendQuestionOpen(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<boolean> {
+  const { rows } = await client.query("SELECT 1 FROM decision_asks WHERE account_id = $1 AND work_item_id = $2 AND decision_type = 'spend_past_envelope' AND state IN ('open', 'overdue') LIMIT 1", [accountId, workItemId]);
+  return rows.length > 0;
+}
+
+/**
+ * For a change the scan refused and never published: where the hits are and whether the app or a person fixes it. Empty for every other state, and for a record with
+ * no entries (an older one), which keeps the plain sentence.
+ */
+async function scanRefusalSentence(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string, push: PlanePushRow, code: string | null, pushing: boolean, facts: OperatorFacts | null): Promise<string> {
+  if (push.state !== 'refused' || code === null || !SCAN_FIXABLE.includes(code) || push.prNumber !== null || push.refusals.length === 0) return '';
+  const next = await scanFixNext(client, accountId, workItemId, push.id, pushing, facts);
+  // The private-paths sentence already names its paths.
+  const places = code === 'private_path_change' ? '' : scanRefusalPlaces(push.refusals, facts?.role === 'owner' || facts?.role === 'admin');
+  return `${places === '' ? '' : `. Found at: ${places}`}${next === '' ? '' : `. ${next}`}`;
+}
+
+/**
+ * The second half of that sentence. A person is asked for only when nothing is running or about to run: not while a push is live (the card says so), not on a
+ * finished item, and not between the fix round ending and its change being pushed. A round the plan's limit no longer allows is not called owed.
+ */
+async function scanFixNext(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string, pushId: string, pushing: boolean, facts: OperatorFacts | null): Promise<string> {
+  if (pushing) return '';
+  const { rows } = await client.query<{ stage: string; halted: boolean; running: boolean; unpublished: boolean }>(
+    `SELECT w.stage, w.halted_at IS NOT NULL AS halted,
+            EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = w.account_id AND r.work_item_id = w.id AND r.role = 'executor' AND r.status IN ('pending', 'running')) AS running,
+            EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = w.account_id AND r.work_item_id = w.id AND r.role = 'executor' AND r.status = 'succeeded'
+                       AND r.created_at > (SELECT max(a.created_at) FROM plane_push_attempts a WHERE a.account_id = w.account_id AND a.plane_push_id = $3 AND a.kind = 'push')) AS unpublished
+       FROM work_items w WHERE w.account_id = $1 AND w.id = $2`,
+    [accountId, workItemId, pushId],
+  );
+  const item = rows[0];
+  if (item === undefined || ['merged', 'closed_unmerged', 'closed'].includes(item.stage)) return '';
+  if (item.running) return SCAN_FIX_NEXT.fixing;
+  if ((await readScanFixDue(client as PoolClient, accountId, workItemId)) === null) {
+    return item.unpublished && !item.halted && item.stage !== 'needs_human' ? SCAN_FIX_NEXT.publishing : SCAN_FIX_NEXT.person;
+  }
+  if (facts?.fix_rounds_started !== undefined && facts.fix_rounds_started + 1 > loadPlanData().caps.maxFixRounds) return SCAN_FIX_NEXT.person;
+  return (await spendQuestionOpen(client, accountId, workItemId)) ? SCAN_FIX_NEXT.spendQuestion : SCAN_FIX_NEXT.due;
 }
 
 /**
@@ -108,6 +155,7 @@ export async function readPublicChange(client: Pick<PoolClient, 'query'>, accoun
   const code = shownCode(push);
   const paths = push.refusals.filter((r) => r.kind === OVERLAY_PATH_REFUSAL_KIND && r.place !== '' && r.place !== '-').map((r) => r.place);
   const owed = push.state === 'refused' && code === 'base_diverged' && (await readBaseFixDue(client, accountId, workItemId));
+  const scan = await scanRefusalSentence(client, accountId, workItemId, push, code, latest?.live === true, facts);
   // What stands against the one automatic push, from the same check the wake itself makes: the card promises only what can still come.
   let blocked: string | null = null;
   if (push.state === 'refused' && code !== null && NEWER_MAIN_REFUSALS.includes(code) && latest?.runtime === 'sandbox' && latest.kind === 'push' && !latest.live && !owed) {
@@ -121,7 +169,7 @@ export async function readPublicChange(client: Pick<PoolClient, 'query'>, accoun
     code: push.state === 'refused' ? code : null,
     sentence: restackFailed
       ? await restackFailedSentence(client, accountId, workItemId, push, latest?.live === true, actions.includes('retry_push'))
-      : publicChangeSentence(push.state, code, latest?.runtime ?? null, [...new Set(paths)]) + nextStepSentence(push.state, code, latest, owed, blocked) + mergeRoundSentence(owed, facts) + failureClassSentence(push, facts),
+      : [scan, nextStepSentence(push.state, code, latest, owed, blocked), mergeRoundSentence(owed, facts)].reduce(joinSentence, publicChangeSentence(push.state, code, scan === '' ? (latest?.runtime ?? null) : null, [...new Set(paths)])) + failureClassSentence(push, facts),
     repo: push.codeRepo,
     branch: push.branch,
     pr_number: push.prNumber,

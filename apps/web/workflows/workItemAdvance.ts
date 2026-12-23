@@ -1540,7 +1540,7 @@ const PUBLISH_HALTED = "publish_halted";
  * restart of it by the sweep) are used as they are and never asked for again. After the four hours a pause is still the answer: the caller ends `review_paused:<pause>`,
  * which is no failure, and the sweep starts the review again when the limit allows it.
  */
-async function runReviewers(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { number: number; headSha: string; baseRef: string; branch: string }, roles: string[], prior: Array<{ role: string; runId: string }>, round: number, rereview = 0): Promise<{ verdicts: Verdict[]; refused: string[]; refusedWhy: Record<string, string>; paused: { pause: string; attempt: number } | null; end?: Result }> {
+async function runReviewers(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { number: number; headSha: string; baseRef: string; branch: string }, roles: string[], prior: Array<{ role: string; runId: string }>, round: number, rereview = 0, askDue = false): Promise<{ verdicts: Verdict[]; refused: string[]; refusedWhy: Record<string, string>; paused: { pause: string; attempt: number } | null; end?: Result; scanDue?: true }> {
   const { accountId, userId, workItemId } = args;
   const answers = new Map<string, StartedReviewer>();
   const attemptOf = new Map<string, number>();
@@ -1564,6 +1564,11 @@ async function runReviewers(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { number
     if (outOfTime(clocks, pause)) return { verdicts: [], refused: [], refusedWhy: {}, paused: { pause, attempt } };
     if (waitedOn(clocks, pause) === 0) await advanceLogStep("advance.stage_waiting", { work_item_id: workItemId, at: "review_start", reason: pause });
     if (await sleepOn(clocks, pause)) attempt += 1;
+    // The wait may have outlasted what the review was loaded with: while nobody of this round has started, ask again whether the scan's fix round is due.
+    if (askDue && [...answers.values()].every((a) => a.runId === null)) {
+      const now = await advanceReviewLoadStep(accountId, userId, workItemId, args.haltEpoch, null);
+      if (now.ok && now.scanFixPending) return { verdicts: [], refused: [], refusedWhy: {}, paused: null, scanDue: true };
+    }
     pending = denied.map((d) => d.role);
   }
   const started = roles.map((role) => answers.get(role) as StartedReviewer);
@@ -2203,6 +2208,8 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
   // `again` is that pending look; `lookedAgain` holds the heads already given theirs (workflow state, rebuilt by a replay from the same step results).
   let again: { head: string; roles: string[]; passes: Array<{ role: string; runId: string }>; n: number } | null = null;
   const lookedAgain = new Set<string>();
+  // Asked at most once after a wait: a round that could not start then is not asked for again by this workflow.
+  let askDue = true;
   for (let attempt = 0; attempt < MAX_REVIEW_ROUNDS; attempt++) {
     let found = await advanceFindPrStep(ctx);
     if (!found.ok) {
@@ -2246,8 +2253,15 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       }
     }
     const roundOne = again !== null ? again.roles.filter((r) => r !== "debater") : plan.roles.filter((r) => r !== "debater");
-    const first = await runReviewers(args, ctx, pr, roundOne, [], attempt, rereview);
+    const first = await runReviewers(args, ctx, pr, roundOne, [], attempt, rereview, askDue);
     if (first.end) return first.end;
+    if (first.scanDue) {
+      askDue = false;
+      const scan = await scanFixRound(args, ctx);
+      if ("end" in scan) return scan.end;
+      ctx = scan.ctx;
+      continue;
+    }
     if (first.paused !== null) return pausedEnd(workItemId, "review", first.paused.pause, first.paused.attempt);
     const verdicts = [...first.verdicts];
     let refused = [...first.refused];
