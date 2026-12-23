@@ -1374,6 +1374,10 @@
                           "failure_reason": {
                             "type": "string"
                           },
+                          "retry_offered": {
+                            "type": "boolean",
+                            "const": false
+                          },
                           "created_at": {
                             "type": "string"
                           },
@@ -1863,6 +1867,10 @@
                     },
                     "failure_reason": {
                       "type": "string"
+                    },
+                    "retry_offered": {
+                      "type": "boolean",
+                      "const": false
                     },
                     "created_at": {
                       "type": "string"

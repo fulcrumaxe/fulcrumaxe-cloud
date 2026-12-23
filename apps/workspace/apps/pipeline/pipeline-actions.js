@@ -61,7 +61,18 @@ say("This repository's verified-copy consent is out of date, so the retry did no
 say("This kind of step can't run on your own runner, so the retry did not start.", "role_not_runner_eligible");
 say("The chosen backend can't run this step, so the retry did not start.", "backend_not_selectable");
 say("None of your runners that cover this repository can take this step yet. Update the runner on your machine to the latest version, then retry.", "no_capable_runner");
+say("The review has moved on since this run (the pull request or the round changed), so retrying it would not count. Nothing was started.", "retry_moved_on");
+say("A newer run of this step already exists, so this one was not retried.", "retry_newer_run");
+say("A fix round can't be retried on its own. Start the work again from the item's actions.", "retry_fix_round");
+say("This kind of step can't be retried on its own, because its result would not be used. Start it again from the item's actions.", "retry_stage", "retry_delta");
+say("This build pushes a branch named after its own run, so it can't be retried. Use Build again.", "retry_build_again");
+say("A change to the public repository was refused and this item is halted, so no new review was started.", "publish_halted");
+say("The repository moved between the sandbox and your runner since this run, so it can't be repeated. Start the review again from the item's actions.", "execution_mode_changed");
 say("All build slots are in use right now. Try again when one frees up.", "waiting_for_capacity");
+say("This review already gave its verdict, so it can't be run again.", "retry_has_verdict");
+say("This review is already running. Nothing more was started.", "already_running");
+say("This build's branch is already on GitHub, so the run can't be retried on it. If its pull request is open, press Request changes on the card. If there is no pull request, press Build again: it uses a new branch and leaves this one as it is.", "retry_branch_exists");
+say("GitHub couldn't be asked about this build's branch, so nothing was started. Try again in a moment.", "retry_branch_unread");
 const GENERIC = "That didn't work. Nothing was changed.";
 export const sentenceFor = (code) => (Object.prototype.hasOwnProperty.call(SENTENCES, code) ? SENTENCES[code] : GENERIC);
 
@@ -115,7 +126,7 @@ export function controlsFor(run, runs, pending = false) {
   const newest = runs.find((r) => r.role === run.role);
   return {
     cancel: LIVE_STATUSES.includes(run.status),
-    retry: RETRYABLE_STATUSES.includes(run.status) && !NEVER_RETRY_REASONS.includes(run.failure_reason) && !!newest && newest.id === run.id,
+    retry: RETRYABLE_STATUSES.includes(run.status) && run.retry_offered !== false && !NEVER_RETRY_REASONS.includes(run.failure_reason) && !!newest && newest.id === run.id,
   };
 }
 
@@ -135,6 +146,7 @@ export function dialogLines(d) {
     if (d.info.caveat) out.push(d.info.caveat);
   } else out.push("The expected spend isn't available right now.");
   out.push("A retry may use a stronger model, which can cost more.");
+  if (d.run && d.run.role === "executor") out.push("Work the earlier run had not pushed is not carried over.");
   return out;
 }
 

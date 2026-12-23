@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { reportError } from "@fx/telemetry";
+import { recordedVerdictSql } from "@fx/core/src/runActions/retryKind.js";
 import { MAX_REFRESHES } from "../mergeQueue/policy.js";
 import { effectiveRunRows, type HeadRuns } from "../mergeQueue/carryForward.js";
 import { requiredReviewers, shouldDispatchDebater } from "./requiredReviewers.js";
@@ -803,7 +804,28 @@ export async function readRunsOnSha(client: PoolClient, accountId: string, workI
   // (infinity) that node-pg returns as strings, and a throw on one row
   // must not wedge the step's retry loop.
   const { rows } = await client.query<RunRow>(
-    `SELECT role, status, runtime, envelope ->> 'verdict' AS verdict,
+    // A retry (or follow-up) never hides the verdict its line already gave: where a run on the same line rejected the change, a later `pass` on that line reads as
+    // that rejection. A line is a run and the runs made from it (`parent_run_id`, same role and head); a run the pipeline itself started begins a new one.
+    `WITH RECURSIVE rows_on_head AS (
+       SELECT a.id, a.role, a.head_sha, a.parent_run_id, a.status, a.envelope,
+              EXISTS (SELECT 1 FROM agent_run_idempotency_keys k WHERE k.account_id = a.account_id AND k.run_id = a.id AND starts_with(k.idempotency_key, 'advance:')) AS pipeline
+         FROM agent_runs a
+        WHERE a.account_id = $1 AND a.work_item_id = $2 AND a.head_sha = ANY($3::text[]) AND a.role = ANY($4::text[])
+     ), line(id, root) AS (
+       SELECT c.id, c.id FROM rows_on_head c
+        WHERE c.pipeline OR NOT EXISTS (SELECT 1 FROM rows_on_head p WHERE p.id = c.parent_run_id AND p.role = c.role AND p.head_sha = c.head_sha)
+       UNION
+       SELECT c.id, l.root FROM line l JOIN rows_on_head p ON p.id = l.id
+         JOIN rows_on_head c ON c.parent_run_id = p.id AND c.role = p.role AND c.head_sha = p.head_sha AND NOT c.pipeline
+     ), rejected(root, verdict) AS (
+       SELECT l.root, min(r.envelope ->> 'verdict') FROM line l JOIN rows_on_head r ON r.id = l.id
+        WHERE ${recordedVerdictSql("r")} AND r.envelope ->> 'verdict' <> 'pass'
+        GROUP BY l.root
+     )
+     SELECT role, status, runtime,
+            CASE WHEN status = 'succeeded' AND envelope ->> 'verdict' = 'pass'
+                 THEN COALESCE((SELECT x.verdict FROM line l JOIN rejected x ON x.root = l.root WHERE l.id = ar.id), 'pass')
+                 ELSE envelope ->> 'verdict' END AS verdict,
             COALESCE(created_at = max(created_at) OVER (PARTITION BY role), false) AS is_latest,
             COALESCE(
               (status IS NULL OR status <> ALL($5::text[]))
