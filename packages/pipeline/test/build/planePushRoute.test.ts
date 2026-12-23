@@ -31,8 +31,10 @@ const OVERLAY_FILES: Record<string, string> = { "docs/ops/plan.md": "private pla
 const TOKEN = "ghs_" + "planepushtoken1"; // gitleaks:allow
 
 const cleanEnv = (): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+/** No automatic housekeeping after the test's own git calls: a detached process would still be writing while the repository is removed. The repositories' config must stay as `git init` wrote it (the product refuses anything else). */
+const NO_HOUSEKEEPING = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 const sh = (dir: string, ...args: string[]): string =>
-  execFileSync("git", ["-C", dir, "-c", "user.name=Item Author", "-c", "user.email=private-author@example.test", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: cleanEnv() }).trim();
+  execFileSync("git", ["-C", dir, ...NO_HOUSEKEEPING, "-c", "user.name=Item Author", "-c", "user.email=private-author@example.test", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: cleanEnv() }).trim();
 const put = (dir: string, files: Record<string, string | Buffer>): void => {
   for (const [p, c] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, p)), { recursive: true });
@@ -121,7 +123,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await server.close();
-  for (const d of [root, pubWork, priv]) rmSync(d, { recursive: true, force: true });
+  // The product's own git calls may still leave detached housekeeping writing for a moment; only these retries cover it. The wait grows by retryDelay each time: 5.5 s in all.
+  for (const d of [root, pubWork, priv]) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   vi.mocked(scanModule.scanPlanePush).mockClear();
 });
 

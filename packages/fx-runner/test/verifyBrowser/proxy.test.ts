@@ -1,5 +1,5 @@
 import { createServer, request, type Server } from "node:http";
-import { connect, createServer as createTcpServer, type AddressInfo, type Server as TcpServer } from "node:net";
+import { connect, createServer as createTcpServer, type AddressInfo, type Server as TcpServer, type Socket } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseBase } from "../../src/verifyBrowser/pin.js";
 import { startOriginProxy, type OriginProxy } from "../../src/verifyBrowser/proxy.js";
@@ -188,5 +188,183 @@ describe("the origin proxy", () => {
     clearInterval(timer);
     expect(out).toBe(50 * (1 << 20));
     expect(peak - before).toBeLessThan(150 * 1024 * 1024);
+  });
+});
+
+/**
+ * How a CONNECT tunnel ends, on plain sockets. The proxy's side of the client socket is half-open (an http server socket), so it is gone only once the proxy has read the client's
+ * end: a tunnel whose upstream ended first used to leave the client paused, and `close()` then waited for ever.
+ */
+describe("the origin proxy's tunnels end", () => {
+  const within = async <T>(work: Promise<T>, what: string, ms = 5_000): Promise<T> => {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([work, new Promise<never>((_resolve, reject) => (timer = setTimeout(() => reject(new Error(`not within ${ms} ms: ${what}`)), ms)))]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  /** An upstream of its own, a proxy pinned to it, and a client that does not end its side until told to (as a browser's socket may not). */
+  async function tunnelTo(onUpstream: (socket: Socket) => void, closeGraceMs: number) {
+    const sockets: Socket[] = [];
+    const server = createTcpServer({ allowHalfOpen: true }, (socket) => {
+      sockets.push(socket);
+      socket.on("error", () => undefined);
+      onUpstream(socket);
+    });
+    const port = await listen(server);
+    const pinned = await startOriginProxy(parseBase(`http://127.0.0.1:${port}`)!, { closeGraceMs });
+    const client = connect({ port: pinned.port, host: "127.0.0.1", allowHalfOpen: true });
+    const parts: Buffer[] = [];
+    client.on("error", () => undefined);
+    const ended = new Promise<void>((resolve) => client.once("end", () => resolve()));
+    const open = new Promise<void>((resolve) => {
+      client.on("data", (c: Buffer) => {
+        parts.push(c);
+        if (Buffer.concat(parts).includes("\r\n\r\n")) resolve();
+      });
+    });
+    client.write(`CONNECT 127.0.0.1:${port} HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\n\r\n`);
+    await within(open, "the tunnel opens");
+    const body = (): Buffer => {
+      const all = Buffer.concat(parts);
+      return all.subarray(all.indexOf("\r\n\r\n") + 4);
+    };
+    const done = (): void => {
+      client.destroy();
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    };
+    return { pinned, client, ended, body, sockets, done };
+  }
+
+  it("the upstream ends first: the client's later end is still read, so close needs to cut nothing", async () => {
+    const t = await tunnelTo((socket) => socket.end("bye"), 30_000);
+    try {
+      await within(t.ended, "the tunnel's end reaches the client");
+      expect(t.body().toString()).toBe("bye");
+      // The client says something more into a tunnel that has no far side, and only then ends.
+      t.client.end("late");
+      expect(await within(t.pinned.close(), "close")).toBe(false);
+    } finally {
+      t.done();
+    }
+  });
+
+  it("the client ends first: what the upstream still has to say arrives", async () => {
+    const t = await tunnelTo((socket) => {
+      socket.resume();
+      socket.on("end", () => setTimeout(() => socket.end("after your end"), 50));
+    }, 30_000);
+    try {
+      t.client.end();
+      await within(t.ended, "the upstream's answer and end");
+      expect(t.body().toString()).toBe("after your end");
+      expect(await within(t.pinned.close(), "close")).toBe(false);
+    } finally {
+      t.done();
+    }
+  });
+
+  it("a slow reader gets every byte, also when close is called while they are on their way", async () => {
+    const size = 8 * (1 << 20);
+    const t = await tunnelTo((socket) => socket.end(Buffer.alloc(size, 98)), 30_000);
+    try {
+      t.client.pause();
+      await new Promise((r) => setTimeout(r, 100));
+      const closed = t.pinned.close();
+      await new Promise((r) => setTimeout(r, 100));
+      t.client.resume();
+      await within(t.ended, "all the bytes and the end");
+      expect(t.body().length).toBe(size);
+      t.client.end();
+      expect(await within(closed, "close")).toBe(false);
+    } finally {
+      t.done();
+    }
+  });
+
+  it("a client that never ends does not hold close: after the grace time the connection is cut, and close says so", async () => {
+    const t = await tunnelTo((socket) => socket.end("bye"), 200);
+    try {
+      await within(t.ended, "the tunnel's end reaches the client");
+      expect(await within(t.pinned.close(), "close")).toBe(true);
+    } finally {
+      t.done();
+    }
+  });
+
+  it("an idle open tunnel is cut on both sides at close", async () => {
+    const gone: Promise<unknown>[] = [];
+    const t = await tunnelTo((socket) => {
+      socket.resume();
+      gone.push(new Promise((resolve) => socket.once("close", resolve)));
+      socket.on("end", () => socket.end());
+    }, 200);
+    try {
+      for (let i = 0; i < 100 && t.sockets.length === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+      expect(await within(t.pinned.close(), "close")).toBe(true);
+      await within(Promise.all([...gone, t.ended]), "both sides see the end");
+    } finally {
+      t.done();
+    }
+  });
+
+  it("an error on either side ends the other, and close cuts nothing", async () => {
+    for (const side of ["upstream", "client"] as const) {
+      const gone: Promise<unknown>[] = [];
+      const t = await tunnelTo((socket) => {
+        socket.resume();
+        socket.on("end", () => socket.end());
+        gone.push(new Promise((resolve) => socket.once("close", resolve)));
+      }, 30_000);
+      try {
+        for (let i = 0; i < 100 && t.sockets.length === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+        const clientGone = new Promise((resolve) => t.client.once("close", resolve));
+        if (side === "upstream") t.sockets[0]!.resetAndDestroy();
+        else t.client.resetAndDestroy();
+        if (side === "upstream") {
+          await within(t.ended.then(() => t.client.end()), "the client sees the end");
+        }
+        await within(Promise.all([...gone, clientGone]), `both sides are gone after an error on the ${side} side`);
+        expect(await within(t.pinned.close(), "close")).toBe(false);
+      } finally {
+        t.done();
+      }
+    }
+  });
+
+  it("a refused tunnel reads the client's end, so close needs to cut nothing", async () => {
+    const pinned = await startOriginProxy(parseBase(`http://127.0.0.1:${appPort}`)!, { closeGraceMs: 30_000 });
+    const client = connect({ port: pinned.port, host: "127.0.0.1", allowHalfOpen: true });
+    client.on("error", () => undefined);
+    try {
+      const parts: Buffer[] = [];
+      client.on("data", (c: Buffer) => parts.push(c));
+      const ended = new Promise<void>((resolve) => client.once("end", () => resolve()));
+      client.write("CONNECT example.test:443 HTTP/1.1\r\nhost: example.test:443\r\n\r\n");
+      await within(ended, "the refusal and the proxy's end");
+      expect(Buffer.concat(parts).toString()).toContain("403");
+      // Bytes sent into the refused tunnel and then the end: unread, they would hide the end behind them.
+      client.end("late");
+      expect(await within(pinned.close(), "close")).toBe(false);
+    } finally {
+      client.destroy();
+    }
+  });
+
+  it("a refused tunnel whose client never ends does not hold close", async () => {
+    const pinned = await startOriginProxy(parseBase(`http://127.0.0.1:${appPort}`)!, { closeGraceMs: 200 });
+    const client = connect({ port: pinned.port, host: "127.0.0.1", allowHalfOpen: true });
+    client.on("error", () => undefined);
+    try {
+      const answer = new Promise<string>((resolve) => client.once("data", (c: Buffer) => resolve(c.toString())));
+      client.write("CONNECT example.test:443 HTTP/1.1\r\nhost: example.test:443\r\n\r\n");
+      expect(await within(answer, "the refusal")).toContain("403");
+      await within(pinned.close(), "close");
+    } finally {
+      client.destroy();
+    }
   });
 });

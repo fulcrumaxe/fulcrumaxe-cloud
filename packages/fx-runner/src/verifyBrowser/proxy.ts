@@ -14,8 +14,12 @@ export interface OriginProxy {
   port: number;
   /** How many requests were refused so far. */
   refused(): number;
-  close(): Promise<void>;
+  /** Stops the proxy. Ends within the grace time with every connection gone; true when connections still open then had to be cut. */
+  close(): Promise<boolean>;
 }
+
+/** How long `close` waits for open tunnels to end by themselves before it cuts them; kept under the limits a caller puts on closing the browser. */
+export const CLOSE_GRACE_MS = 5_000;
 
 const HOP_BY_HOP = new Set(["proxy-connection", "proxy-authorization", "connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade"]);
 
@@ -37,8 +41,14 @@ function closeOnReset(socket: Socket): (err: NodeJS.ErrnoException) => void {
   };
 }
 
-export function startOriginProxy(base: BasePin): Promise<OriginProxy> {
+export function startOriginProxy(base: BasePin, opts: { closeGraceMs?: number } = {}): Promise<OriginProxy> {
   const want = target(base);
+  // Both ends of every CONNECT. The http server hands a CONNECT socket over and forgets it (`closeAllConnections` does not reach it), yet `server.close` still waits for it.
+  const tunnels = new Set<Socket>();
+  const track = (socket: Socket): void => {
+    tunnels.add(socket);
+    socket.once("close", () => tunnels.delete(socket));
+  };
   let refused = 0;
   const refuse = (res: ServerResponse): void => {
     refused += 1;
@@ -70,11 +80,13 @@ export function startOriginProxy(base: BasePin): Promise<OriginProxy> {
 
   server.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {
     const [host, port] = (req.url ?? "").split(":");
+    track(client);
     const same = host !== undefined && host.replace(/^\[|\]$/g, "") === want.host.replace(/^\[|\]$/g, "") && Number(port) === want.port;
     if (!same) {
       refused += 1;
       client.on("error", closeOnReset(client));
       client.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
+      client.resume();
       return;
     }
     const upstream = connect(want.port, want.host, () => {
@@ -82,7 +94,11 @@ export function startOriginProxy(base: BasePin): Promise<OriginProxy> {
       if (head.length > 0) upstream.write(head);
       upstream.pipe(client);
       client.pipe(upstream);
+      // An upstream that ended without an error leaves `client.pipe` with nowhere to write, which pauses the client: its end would never be read and the socket never close. What the
+      // client still sends has no far side, so it is read and dropped. The client is not destroyed: `upstream.pipe` has ended it, and what is still buffered for it is written out.
+      upstream.once("close", () => client.resume());
     });
+    track(upstream);
     const drop = (): void => {
       upstream.destroy();
       client.destroy();
@@ -98,9 +114,18 @@ export function startOriginProxy(base: BasePin): Promise<OriginProxy> {
         port: (server.address() as AddressInfo).port,
         refused: () => refused,
         close: () =>
-          new Promise<void>((done) => {
+          new Promise<boolean>((done) => {
+            let cut = false;
+            const timer = setTimeout(() => {
+              cut = tunnels.size > 0;
+              for (const socket of tunnels) socket.destroy();
+              server.closeAllConnections();
+            }, opts.closeGraceMs ?? CLOSE_GRACE_MS);
+            server.close(() => {
+              clearTimeout(timer);
+              done(cut);
+            });
             server.closeAllConnections();
-            server.close(() => done());
           }),
       });
     });

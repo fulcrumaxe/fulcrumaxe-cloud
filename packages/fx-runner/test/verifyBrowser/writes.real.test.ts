@@ -165,7 +165,12 @@ afterAll(async () => {
 // A teardown that cannot hang the run: every browser, server and socket these tests open is closed under a time limit.
 const bounded = async (done: Promise<unknown>, ms = 15_000): Promise<void> => {
   let timer: NodeJS.Timeout | undefined;
-  await Promise.race([done.catch(() => undefined), new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+  const limit = (resolve: () => void): void =>
+    void (timer = setTimeout(() => {
+      console.warn(`a teardown did not finish within ${ms} ms and was left behind`);
+      resolve();
+    }, ms));
+  await Promise.race([done.catch(() => undefined), new Promise<void>(limit)]);
   clearTimeout(timer);
 };
 // How many times the test server has received `entry` ("GET /api/hold"), and a bounded wait until it has received one more than `before`: a click returns before the page's request is sent, so a test that
@@ -187,8 +192,15 @@ const serverWrites = (): number => seen.filter((s) => /^(POST|PUT|PATCH|DELETE) 
 
 describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count against a real browser", () => {
   const open = async (): Promise<PageDriver> => {
-    const d = await launchDriver({ base, executablePath: EXE!, jobDir: work, hostEnv: { PATH: process.env.PATH }, onConsole: () => undefined });
-    await d.go(`${base.origin}/`);
+    // Its own job directory: a launch refuses one that still holds a browser HOME, so one slow close must not fail the launches after it.
+    const jobDir = mkdtempSync(path.join(work, "job-"));
+    const d = await launchDriver({ base, executablePath: EXE!, jobDir, hostEnv: { PATH: process.env.PATH }, onConsole: () => undefined });
+    try {
+      await d.go(`${base.origin}/`);
+    } catch (error) {
+      await bounded(d.close());
+      throw error;
+    }
     return d;
   };
 
