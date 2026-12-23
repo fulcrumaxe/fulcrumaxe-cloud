@@ -302,7 +302,7 @@ export const FULCSystemTray = {};
     });
 
     popup.querySelector('#st-mute-btn').addEventListener('click', function () {
-      fetch('/api/system/volume/mute', { method: 'POST' });
+      fetch('/api/system/volume/mute', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
       statusData.muted = !statusData.muted;
       // render() rebuilds the tray, so the anchor this popup was opened from is
       // gone; removePopup() skips the focus restore for a disconnected anchor

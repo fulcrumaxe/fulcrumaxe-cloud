@@ -153,7 +153,8 @@ export async function loadLibrary(doFetch = fetch) {
 /** True when the wallpaper is gone afterwards (deleted now, or already missing). */
 export async function deleteWallpaper(uuid, doFetch = fetch) {
   try {
-    const res = await doFetch(API + '/' + encodeURIComponent(uuid), { method: 'DELETE', credentials: 'include', headers: { Accept: 'application/json' } });
+    // The server refuses any mutation without the JSON content type, one with no body included.
+    const res = await doFetch(API + '/' + encodeURIComponent(uuid), { method: 'DELETE', credentials: 'include', headers: { Accept: 'application/json', 'Content-Type': 'application/json' } });
     return res.ok || res.status === 404;
   } catch (e) {
     return false;

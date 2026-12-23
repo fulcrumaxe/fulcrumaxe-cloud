@@ -13,7 +13,7 @@ async function fetchList() {
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 async function postUninstall(appId) {
-  const res = await fetch(`/api/v1/apps/${encodeURIComponent(appId)}/uninstall`, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json" } });
+  const res = await fetch(`/api/v1/apps/${encodeURIComponent(appId)}/uninstall`, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json", "Content-Type": "application/json" } });
   if (!res.ok) throw new Error(`uninstall answered ${res.status}`);
 }
 

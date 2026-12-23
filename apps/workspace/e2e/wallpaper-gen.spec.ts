@@ -77,6 +77,8 @@ class Fake {
     const base = "/api/v1/account/wallpapers";
     const json = (status: number, body: unknown, headers: Record<string, string> = {}) => route.fulfill({ status, contentType: "application/json", headers, body: JSON.stringify(body) });
     const err = (status: number, code: string, headers: Record<string, string> = {}) => json(status, { error: { code, message: "provider text PROVIDERLEAK should never be shown", request_id: "r1" } }, headers);
+    // As the server does (apps/web/lib/shell/csrf.ts): a mutation without the JSON content type is refused, whether or not it has a body.
+    if (!["GET", "HEAD"].includes(req.method()) && !((await req.allHeaders())["content-type"] ?? "").startsWith("application/json")) return err(403, "csrf_rejected");
     if (path === base + "/generate" && req.method() === "POST") {
       this.sent.push({ url: req.url(), headers: await req.allHeaders(), body: req.postData() });
       if (this.gate) await this.gate;
