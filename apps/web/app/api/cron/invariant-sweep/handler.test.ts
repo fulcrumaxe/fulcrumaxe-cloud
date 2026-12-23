@@ -173,3 +173,42 @@ describe("GET /api/cron/invariant-sweep: ops alert (D#6)", () => {
     expect(loud.log).toHaveBeenCalledWith("invariant sweep: ops alert not delivered");
   });
 });
+
+describe("the backstop for refused publishes", () => {
+  /** No recent last-connect: the half-hour backstop is what opens the gate. */
+  const backstopDue = () => region.entries.delete("lastrun:invariant-sweep");
+  it.each([1, 10])("on a platform where a run finishes every %i minutes, it runs once in every half hour", async (everyMinutes) => {
+    const at: number[] = [];
+    const s = setup({ retryRefusedPublishes: async () => void at.push(clock.value) });
+    // From a half-hour boundary (earlier tests have moved the shared clock).
+    const start = (Math.floor(clock.value / (30 * 60_000)) + 1) * 30 * 60_000;
+    clock.value = start;
+    for (let minute = 0; minute < 6 * 60; minute++) {
+      clock.value = start + minute * 60_000;
+      if (minute % everyMinutes === 0) await markWorkPending("invariant-sweep", { now: clock.value });
+      await run(s);
+    }
+    expect(at.map((t) => Math.floor((t - start) / (30 * 60_000)))).toEqual(Array.from({ length: 12 }, (_, i) => i));
+  });
+  it("runs once, after a tick the backstop opened", async () => {
+    const retryRefusedPublishes = vi.fn(async () => 1);
+    backstopDue();
+    const s = setup({ retryRefusedPublishes });
+    await run(s);
+    expect(s.sweepInvariants).toHaveBeenCalled();
+    expect(retryRefusedPublishes).toHaveBeenCalledTimes(1);
+  });
+  it("does not run on a tick that never connected", async () => {
+    const retryRefusedPublishes = vi.fn(async () => 1);
+    const s = setup({ retryRefusedPublishes });
+    await run(s);
+    expect(s.sweepInvariants).not.toHaveBeenCalled();
+    expect(retryRefusedPublishes).not.toHaveBeenCalled();
+  });
+  it("a failure to start is one line and leaves the sweep's answer as it is", async () => {
+    backstopDue();
+    const s = setup({ retryRefusedPublishes: async () => { throw new Error("no"); } });
+    expect((await run(s)).status).toBe(200);
+    expect(s.log).toHaveBeenCalledWith("invariant sweep: refused publish retry not started");
+  });
+});

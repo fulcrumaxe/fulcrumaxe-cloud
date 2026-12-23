@@ -21,6 +21,12 @@ import { FIX_BASE_EVENT } from "../src/fixRoundBase.js";
 import { BASE_FIX_ROUND, baseMovedNote, readBaseFixDue } from "../src/publishRecovery.js";
 import { createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
 import { createRunPullRequestPort } from "@fx/runner-cloud";
+import { createRefusedPublishScan, refusedPublishItems, WAKE_WINDOW_DAYS } from "../src/publishWake.js";
+import { mainHoldsChange } from "../../pipeline/src/build/planeParity.js";
+import { surfaceOnFor } from "@fx/features/src/surfaceGuard.js";
+import { clearSurfaceMemo } from "@fx/features/src/surfaceRead.js";
+import { onlyBaseMerges } from "../../pipeline/src/build/platformMerges.js";
+import type { GitHubHttp } from "../../pipeline/src/build/githubMergePort.js";
 import { RESTACK_EVENT, restackDue, restackState, restackNote, wakeRestacks, type RestackWakeDeps } from "../src/restack.js";
 
 /**
@@ -40,6 +46,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
   let adminPool: Pool;
   let admin: PoolClient;
   let writerPool: Pool;
+  let opsPool: Pool;
   let appPool: Pool;
   let A: SeedRefs;
   const noRuntime = { start: async () => undefined, stop: async () => undefined, resume: async () => undefined } as unknown as AgentRuntime;
@@ -95,7 +102,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       const head = git(work, "rev-parse", "HEAD");
       if (git(work, "merge-base", head, baseSha) === baseSha) return { kind: "up_to_date", baseSha, baseRef, stacked };
       try {
-        git(work, "merge", "-q", "--no-ff", "-m", "bring up to date", baseSha);
+        git(work, "merge", "-q", "--no-ff", "-m", `Bring ${i.branch} up to date with ${baseRef}`, baseSha);
       } catch {
         return { kind: "conflict", baseSha, baseRef, stacked };
       }
@@ -114,6 +121,31 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     const onMain = new Set(files("main"));
     return files(parentHead).every((f) => onMain.has(f));
   };
+
+  /** GitHub's repository, ref and tree reads on a bare repository: the only calls a `plane_parity` client may make. */
+  const treeHttp = (bare: string): GitHubHttp => ({
+    request: async ({ method, path: at, query }: { method: string; path: string; query?: Record<string, unknown> }) => {
+      expect(method).toBe("GET");
+      const rest = at.replace(/^\/repos\/[^/]+\/[^/]+/, "");
+      if (rest === "") return { status: 200, body: { default_branch: "main" } };
+      if (rest === "/git/ref/heads/main") return { status: 200, body: { object: { sha: rev(bare, "main") } } };
+      if (rest === "/commits") {
+        const { sha: from, per_page: per, page = 1 } = query as { sha: string; per_page: number; page?: number };
+        const rows = git(bare, "log", "--date-order", "--format=%H%x1f%P%x1f%s", `--max-count=${per}`, `--skip=${per * (page - 1)}`, from).split("\n").filter(Boolean).map((line) => {
+          const [id, parents, message] = line.split("\x1f");
+          return { sha: id, parents: parents!.split(" ").filter(Boolean).map((p) => ({ sha: p })), commit: { message } };
+        });
+        return { status: 200, body: rows };
+      }
+      const sha = /^\/git\/trees\/([0-9a-f]{40})$/.exec(rest)?.[1];
+      if (sha === undefined) return { status: 404, body: {} };
+      const tree = git(bare, "ls-tree", "-r", "--full-tree", sha).split("\n").filter(Boolean).map((line) => {
+        const [mode, type, id, file] = line.split(/[ \t]/);
+        return { path: file, mode, type, sha: id };
+      });
+      return { status: 200, body: { tree, truncated: false } };
+    },
+  }) as unknown as GitHubHttp;
 
   function deps(): PlanePublishDeps {
     const port = fake.port;
@@ -150,6 +182,10 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       },
       fixHeads: { syncBase, privateHead: async (i) => head(i.branch), stackBase: { readParent: async () => parentFacts!() }, retargetToDefault: async () => void (retargeted = true), holdsParent: async (i) => holds(i.parentHead) },
       stackBase: { readParent: async () => parentFacts!() },
+      // As the composition root reads it: on the platform login, since the run writer's may not read surfaces.
+      pipelineOn: (accountId) => (clearSurfaceMemo(), surfaceOnFor(opsPool, accountId, "pipeline")),
+      onlyBaseMerges: (i) =>onlyBaseMerges({ http: treeHttp(priv), repo: { owner: "acme", name: "widgets" }, branch: i.branch, from: i.from, head: i.head }),
+      mainHoldsChange: (i) => mainHoldsChange({ privateHttp: treeHttp(priv), publicHttp: treeHttp(pub), pairing: { privateRepo: { owner: "acme", name: "widgets" }, publicRepo: { owner: "acme", name: "widgets-public" }, overlayGlobs: i.overlayGlobs }, base: i.base, head: i.head }),
     };
   }
   const worker = (over: Partial<PlanePublishDeps> = {}) => createPlanePublish({ ...deps(), ...over });
@@ -160,10 +196,11 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     admin = await adminPool.connect();
     writerPool = createPool(process.env.WORKER_DATABASE_URL_RUN_WRITER!);
     appPool = createPool(process.env.WORKER_DATABASE_URL_APP_USER!);
+    opsPool = createPool(process.env.WORKER_DATABASE_URL_PLATFORM_OPS!);
   });
   afterAll(async () => {
     admin.release();
-    for (const p of [adminPool, writerPool, appPool]) await p.end();
+    for (const p of [adminPool, writerPool, appPool, opsPool]) await p.end();
   });
 
   const planeRow = async (item = A.workItemId) => (await admin.query("SELECT * FROM plane_pushes WHERE work_item_id = $1", [item])).rows[0];
@@ -909,4 +946,378 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     expect(await restackState(writerPool, deps().fixHeads, who(), repo())).toEqual({ parentHead: rev(priv, PARENT_BRANCH) });
     expect(await wake(wakeDeps())).toBe(1);
   });
+
+  describe("retried with nobody pressing, once a main branch moved on", () => {
+    /** The account's own row for the paired public repository: the two mains are compared through it. */
+    const publicRepoRow = () => admin.query("INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product, gh_owner, gh_name) SELECT $1, account_id, installation_id, gh_repo_id + 1, product, 'acme', 'widgets-public' FROM repos WHERE id = $2", [randomUUID(), A.repoId]);
+    const wake = (item = A.workItemId, over: Partial<PlanePublishDeps> = {}) => worker(over).autoRetryPublish({ accountId: A.accountId, workItemId: item });
+    const items = () => refusedPublishItems(writerPool, { accountId: A.accountId, repoId: A.repoId });
+    const change = { [GEN]: gen("one", "OTHER") };
+    /** A finished build refused because the public main moved and the private main does not have the change yet. */
+    async function refused(): Promise<void> {
+      await publicRepoRow();
+      const build = await built();
+      land(change, true);
+      expect((await settle(build)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
+      expect(await attempts()).toEqual(["push:base_diverged"]);
+      publishes = [];
+    }
+    const caughtUp = () => commit(priv, "main", change);
+    /** The public change as an owner sees it: the card's sentence and buttons. */
+    const card = () => withTenant(appPool, A.accountId, async (c) => (await readPublicChange(c, A.accountId, A.workItemId, await readOperatorFacts(c, A.workItemId, "owner")))!);
+    const PROMISE = /tries once more by itself/;
+
+    it("a private push that does not carry the public change costs reads only; the one that does publishes the item", async () => {
+      await refused();
+      commit(priv, "main", { "docs/ops/notes.md": "unrelated\n" });
+      commit(priv, "main", { "src/other.txt": "unrelated\n" });
+      const before = rev(priv, BRANCH);
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect({ attempts: await attempts(), branch: rev(priv, BRANCH), published: publishes.length }).toEqual({ attempts: ["push:base_diverged"], branch: before, published: 0 });
+      expect(await items()).toEqual([A.workItemId]);
+      expect((await card()).sentence).toMatch(PROMISE);
+      expect((await card()).actions).toEqual(["retry_push"]);
+      caughtUp();
+      expect(await wake()).toEqual({ kind: "published", state: "pr_opened", attemptNo: 2 });
+      expect(fileAt(pub, await publicBranch(), GEN)).toBe(gen("ITEM", "OTHER"));
+      expect(await items()).toEqual([]);
+    });
+
+    it("a refusal for a public tip that moved is retried the same way", async () => {
+      await refused();
+      // The race itself (the public main moving between the hook's read and its push) is not staged: the recorded code is what the retry reads.
+      await admin.query("UPDATE plane_pushes SET code = 'public_tip_moved' WHERE work_item_id = $1", [A.workItemId]);
+      expect(await wake()).toMatchObject({ kind: "skipped" });
+      caughtUp();
+      expect(await wake()).toEqual({ kind: "published", state: "pr_opened", attemptNo: 2 });
+    });
+
+    it("only one push is made by itself: a retry refused again is left, and a person's press still has the third", async () => {
+      await refused();
+      caughtUp();
+      beforePublish = () => land({ [GEN]: gen("one", "AGAIN") }, true);
+      // While the retry's sandbox is running: the card says so, offers no press, and a press that arrives anyway spends nothing.
+      let during: { sentence: string; actions: string[]; pressed: unknown; attempts: string[] } | undefined;
+      const port = deps().port;
+      const watched = {
+        ...port,
+        runCommand: async (...args: Parameters<typeof port.runCommand>) => {
+          const shown = await card();
+          const pressed = await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId });
+          during = { sentence: shown.sentence, actions: shown.actions, pressed, attempts: await attempts() };
+          return port.runCommand(...args);
+        },
+      };
+      expect(await wake(A.workItemId, { port: watched })).toEqual({ kind: "refused", code: "base_diverged", attemptNo: 2 });
+      expect(during!.sentence).toMatch(/being tried again now/);
+      expect(during!.actions).toEqual([]);
+      expect(during!.pressed).toEqual({ kind: "skipped", why: "busy" });
+      expect(during!.attempts).toHaveLength(2);
+      const after = await card();
+      expect(after.sentence).toMatch(/The cloud tried once more by itself at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC and was refused again\. Press Try the push again/);
+      expect(after.sentence).not.toMatch(PROMISE);
+      expect(after.actions).toEqual(["retry_push"]);
+      commit(priv, "main", { [GEN]: gen("one", "AGAIN") });
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect(await items()).toEqual([]);
+      beforePublish = () => undefined;
+      expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toEqual({ kind: "published", state: "pr_opened", attemptNo: 3 });
+    });
+
+    it("five pieces waiting on one advance all get through on it, one at a time", async () => {
+      await publicRepoRow();
+      const lanes = [A.workItemId];
+      for (let n = 1; n < 5; n++) {
+        const item = randomUUID();
+        await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, gh_number, title, stage) VALUES ($1, $2, $3, 'bug', 'internal', $4, 'Another', 'changes_requested')", [item, A.accountId, A.repoId, 50 + n]);
+        await withTenant(appPool, A.accountId, (c) => stampPlanePush(c, { accountId: A.accountId, workItemId: item, repoId: A.repoId }));
+        lanes.push(item);
+      }
+      const proxies = new Map<string, PublishProxyFake>();
+      await proxy.close();
+      const builds: string[] = [];
+      for (const [n, item] of lanes.entries()) {
+        const target = (await planeRow(item)).branch as string;
+        proxies.set(target, await startPublishProxy({ root, privateRepo: { owner: "acme", repo: "widgets" }, publishTarget: { codeRepo: "acme/widgets-public", branch: target }, env: cleanEnv() }));
+        const base = rev(priv, "main");
+        const branch = n === 0 ? BRANCH : `fx/issue-${50 + n}`;
+        commit(priv, branch, { [GEN]: gen("one", "nine").replace("four", n === 0 ? "ITEM" : "four"), [`src/lane${n}.txt`]: "lane\n" }, "main");
+        builds.push(await run({ item, head: base, marker: 10 + n }));
+      }
+      proxy = proxies.get((await planeRow()).branch)!;
+      beforePublish = () => {
+        proxy = proxies.get(publishes.at(-1)!.branch)!;
+      };
+      land(change, true);
+      for (const [n, id] of builds.entries()) {
+        // The fake proxy serves one branch at a time, so each lane's own is put in place for its settle.
+        proxy = proxies.get((await planeRow(lanes[n])).branch)!;
+        if (n > 0) commit(priv, `fx/issue-${50 + n}`, { [GEN]: gen("one", "nine").replace("four", `LANE${n}`) });
+        await settle(id);
+      }
+      const listed = await items();
+      expect(listed.sort()).toEqual([...lanes].sort());
+      caughtUp();
+      let most = 0;
+      let live = 0;
+      beforePublish = () => {
+        proxy = proxies.get(publishes.at(-1)!.branch)!;
+      };
+      for (const item of listed) {
+        most = Math.max(most, ++live);
+        expect(await wake(item)).toMatchObject({ kind: "published", state: "pr_opened" });
+        live--;
+      }
+      expect(most).toBe(1);
+      expect(await items()).toEqual([]);
+      for (const p of proxies.values()) await p.close();
+    });
+
+    /** What must be true of a look that pushed nothing: the refusal as it was, one attempt, nothing sent. */
+    const untouched = async () => ({ code: (await planeRow()).code, attempts: await attempts(), published: publishes.length });
+    const AS_REFUSED = { code: "base_diverged", attempts: ["push:base_diverged"], published: 0 };
+    const published = { kind: "published", state: "pr_opened", attemptNo: 2 };
+
+    it("a read that fails before the push writes nothing, and the next look publishes", async () => {
+      await refused();
+      caughtUp();
+      expect(await wake(A.workItemId, { privateDefaultHead: async () => Promise.reject(new Error("down")) })).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect(await untouched()).toEqual(AS_REFUSED);
+      expect(await items()).toEqual([A.workItemId]);
+      expect(await wake()).toEqual(published);
+    });
+
+    it("a crash after the private branch took main in does not lose the push", async () => {
+      await refused();
+      caughtUp();
+      const before = rev(priv, BRANCH);
+      const dies: PlanePublishDeps["fixHeads"] = { ...deps().fixHeads!, syncBase: async (i) => {
+        const merged = await syncBase(i);
+        if (!i.readOnly) throw new Error("died");
+        return merged;
+      } };
+      await wake(A.workItemId, { fixHeads: dies });
+      expect(rev(priv, BRANCH)).not.toBe(before);
+      expect(await untouched()).toEqual(AS_REFUSED);
+      // A second merge on top of the first is still only the platform's own.
+      commit(priv, "main", { "docs/ops/notes.md": "later\n" });
+      await wake(A.workItemId, { fixHeads: dies });
+      expect(await wake()).toEqual(published);
+    });
+
+    it("a person's own merge of main into the branch is not sent", async () => {
+      await refused();
+      caughtUp();
+      const work = mkdtempSync(path.join(root, "p-"));
+      git(root, "clone", "-q", priv, work);
+      git(work, "checkout", "-q", "-B", BRANCH, `origin/${BRANCH}`);
+      git(work, "merge", "-q", "--no-ff", "-m", "Merge branch 'main'", "origin/main");
+      git(work, "push", "-q", "origin", BRANCH);
+      rmSync(work, { recursive: true, force: true });
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect(await untouched()).toEqual(AS_REFUSED);
+    });
+
+    it("a branch that moves between the merge and the push is not sent", async () => {
+      await refused();
+      caughtUp();
+      const moving: Partial<PlanePublishDeps> = { networkPolicy: async () => (commit(priv, BRANCH, { "src/added.txt": "by someone\n" }), deps().networkPolicy()) };
+      expect(await wake(A.workItemId, moving)).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect(await untouched()).toEqual(AS_REFUSED);
+    });
+
+    it("a commit pushed after the head check and before the merge is not sent", async () => {
+      await refused();
+      caughtUp();
+      const sync = deps().fixHeads!.syncBase!;
+      const fixHeads = { ...deps().fixHeads!, syncBase: async (i: Parameters<typeof sync>[0]) => {
+        if (!i.readOnly) commit(priv, BRANCH, { "src/added.txt": "by someone\n" });
+        return sync(i);
+      } };
+      expect(await wake(A.workItemId, { fixHeads })).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect(fileAt(priv, rev(priv, BRANCH), "src/added.txt")).toBe("by someone\n");
+      expect(await untouched()).toEqual(AS_REFUSED);
+    });
+
+    const press = () => worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId });
+    const tipMoved = () => admin.query("UPDATE plane_pushes SET code = 'public_tip_moved' WHERE work_item_id = $1", [A.workItemId]);
+
+    it("Try the push again on a moved public tip merges main first: a conflict pushes nothing and owes the merge round", async () => {
+      await refused();
+      await tipMoved();
+      commit(priv, "main", { [GEN]: gen("OTHER") });
+      expect(await press()).toEqual({ kind: "refused", code: "base_diverged", attemptNo: null });
+      expect(await untouched()).toEqual(AS_REFUSED);
+      expect(await due()).toBe(true);
+    });
+
+    it("after that press the card names Request changes, and no longer promises a push", async () => {
+      await refused();
+      await tipMoved();
+      commit(priv, "main", { [GEN]: gen("OTHER") });
+      await press();
+      const after = await withTenant(appPool, A.accountId, async (c) => (await readPublicChange(c, A.accountId, A.workItemId, await readOperatorFacts(c, A.workItemId, "owner")))!);
+      expect(after.sentence).toMatch(/Request changes/);
+      expect(after.sentence).not.toMatch(/by itself/);
+    });
+
+    it("the merge round that press owes is published once its conflict is resolved, as attempt 2", async () => {
+      await refused();
+      await tipMoved();
+      // Both mains now carry the public change (the last line) and a further one (the first), which is what conflicts with the item.
+      land({ [GEN]: gen("OTHER", "OTHER") });
+      await press();
+      resolve(BRANCH, gen("ITEM and OTHER", "OTHER"));
+      expect((await settle(await run({ events: [BASE_FIX_ROUND] }))).publish).toEqual({ kind: "published", state: "pr_opened", attemptNo: 2 });
+      expect(fileAt(pub, await publicBranch(), GEN)).toBe(gen("ITEM and OTHER", "OTHER"));
+    });
+
+    it("Try the push again on a moved public tip still sends when there is nothing newer on main", async () => {
+      await refused();
+      await tipMoved();
+      expect((await press()) as { attemptNo: number }).toMatchObject({ attemptNo: 2 });
+      expect(await attempts()).toHaveLength(2);
+    });
+
+    const halt = () => admin.query("UPDATE work_items SET halted_at = now(), halt_action_id = $2 WHERE id = $1", [A.workItemId, randomUUID()]);
+    const toRunner = () =>admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [A.repoId]);
+    const toVerified = () => admin.query("UPDATE repos SET execution_mode = 'runner_verified' WHERE id = $1", [A.repoId]);
+    async function pipelineOff(): Promise<void> {
+      const staff = randomUUID();
+      await admin.query("INSERT INTO platform_staff (id, email, display_name, active) VALUES ($1, $2, 'Test Person', true)", [staff, `${staff}@example.test`]);
+      await admin.query("INSERT INTO account_surfaces (account_id, surface_key, state, changed_by_staff, reason) VALUES ($1, 'pipeline', 'off', $2, 'test')", [A.accountId, staff]);
+    }
+    const switched: Array<[string, () => Promise<unknown>]> = [["a repository switched to the person's machine", toRunner], ["a repository switched to a cloud-verified runner", toVerified], ["a pipeline surface that is off", pipelineOff]];
+    it.each(switched)("nothing is pushed for %s, found at the start or while the push was being prepared", async (_l, make) => {
+      await refused();
+      caughtUp();
+      expect(await wake(A.workItemId, { networkPolicy: async () => (await make(), deps().networkPolicy()) })).toEqual({ kind: "skipped", why: "busy" });
+      expect(await untouched()).toEqual(AS_REFUSED);
+      const before = rev(priv, BRANCH);
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect({ ...(await untouched()), branch: rev(priv, BRANCH) }).toEqual({ ...AS_REFUSED, branch: before });
+    });
+
+    it("an item stopped while the two main branches were being compared gets no merge into its branch", async () => {
+      await refused();
+      caughtUp();
+      const before = rev(priv, BRANCH);
+      const stopping: Partial<PlanePublishDeps> = { mainHoldsChange: async (i) => {
+        const held = await deps().mainHoldsChange!(i);
+        await halt();
+        return held;
+      } };
+      expect(await wake(A.workItemId, stopping)).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect({ ...(await untouched()), branch: rev(priv, BRANCH) }).toEqual({ ...AS_REFUSED, branch: before });
+    });
+
+    /** The push row's clock trigger stamps every write; it is off only inside this one transaction. */
+    async function eightDaysAgo(): Promise<void> {
+      await admin.query("BEGIN");
+      await admin.query("ALTER TABLE plane_pushes DISABLE TRIGGER plane_pushes_clock");
+      await admin.query(`UPDATE plane_pushes SET updated_at = now() - interval '${WAKE_WINDOW_DAYS + 1} days' WHERE work_item_id = $1`, [A.workItemId]);
+      await admin.query("ALTER TABLE plane_pushes ENABLE TRIGGER plane_pushes_clock");
+      await admin.query("COMMIT");
+    }
+    const noPush: Array<[string, () => Promise<unknown>]> = [
+      ["closed", () => admin.query("UPDATE work_items SET stage = 'closed' WHERE id = $1", [A.workItemId])],
+      ["stopped", halt],
+      ["taken over", () => admin.query("UPDATE plane_pushes SET state = 'refused', managed_by_person_at = now() WHERE work_item_id = $1", [A.workItemId])],
+      ["given a newer Spec", () => admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 99, 'new', encode(sha256(convert_to('new', 'UTF8')), 'hex'), 'agent')", [A.accountId, A.workItemId])],
+      ["without its public repository", () => admin.query("DELETE FROM repos WHERE account_id = $1 AND gh_name = 'widgets-public'", [A.accountId])],
+      ["older than the window", eightDaysAgo],
+      ["switched to the person's machine", toRunner],
+      ["behind a pipeline surface that is off", pipelineOff],
+    ];
+    it.each(noPush)("the card of a piece %s promises no push", async (_l, make) => {
+      await refused();
+      expect((await card()).sentence).toMatch(PROMISE);
+      await make();
+      // The surface answer is memoised for half a minute.
+      clearSurfaceMemo();
+      expect((await card()).sentence).not.toMatch(PROMISE);
+    });
+
+    it("the card stops promising once a look found the branch changed", async () => {
+      await refused();
+      caughtUp();
+      commit(priv, BRANCH, { "src/added.txt": "by someone\n" });
+      await wake();
+      const shown = await card();
+      expect(shown.sentence).not.toMatch(PROMISE);
+      expect(shown.sentence).toMatch(/The branch has changed since the build/);
+    });
+
+    it("where main holds the public change and conflicts with the piece, the card says a press starts the merge round", async () => {
+      await publicRepoRow();
+      const build = await built();
+      const clash = { [GEN]: gen("CLASH") };
+      land(clash, true);
+      expect((await settle(build)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
+      publishes = [];
+      commit(priv, "main", clash);
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect(await untouched()).toEqual(AS_REFUSED);
+      const shown = await card();
+      expect(shown.sentence).not.toMatch(PROMISE);
+      expect(shown.sentence).toMatch(/conflict.*Press Try the push again.*merges main/);
+      expect(shown.actions).toEqual(["retry_push"]);
+    });
+
+    const left: Array<[string, () => Promise<unknown>]> = [
+      ...stops.slice(0, 2),
+      ["a person has taken over", () => admin.query("UPDATE plane_pushes SET state = 'refused', managed_by_person_at = now() WHERE work_item_id = $1", [A.workItemId])],
+      ["whose Spec changed since the build", () => admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 99, 'new', encode(sha256(convert_to('new', 'UTF8')), 'hex'), 'system')", [A.accountId, A.workItemId])],
+      ["whose branch changed since the refusal", async () => commit(priv, BRANCH, { "src/added.txt": "by someone\n" })],
+      ["refused for its content", () => admin.query("UPDATE plane_pushes SET code = 'scan_refused' WHERE work_item_id = $1", [A.workItemId])],
+      ["refused for a permission", () => admin.query("UPDATE plane_pushes SET code = 'app_not_installed' WHERE work_item_id = $1", [A.workItemId])],
+      ["whose public repository cannot be read", () => admin.query("DELETE FROM repos WHERE account_id = $1 AND gh_name = 'widgets-public'", [A.accountId])],
+    ];
+    it.each(left)("nothing is merged or pushed for a piece %s", async (_l, make) => {
+      await refused();
+      caughtUp();
+      await make();
+      const before = rev(priv, BRANCH);
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect({ attempts: await attempts(), branch: rev(priv, BRANCH), published: publishes.length }).toEqual({ attempts: ["push:base_diverged"], branch: before, published: 0 });
+    });
+
+    it("waits while another publish of the repository is running", async () => {
+      await refused();
+      caughtUp();
+      await admin.query("INSERT INTO agent_runs (id, account_id, role, runtime, status, execution_mode, dispatch_repo_id) VALUES ($1, $2, 'plane_publish', 'production', 'running', 'sandbox', $3)", [randomUUID(), A.accountId, A.repoId]);
+      expect(await wake()).toEqual({ kind: "skipped", why: "busy" });
+      expect(await attempts()).toEqual(["push:base_diverged"]);
+    });
+
+    it("starts no restack and leaves a stacked piece to the restack and its parent's landing", async () => {
+      await publicRepoRow();
+      const s = await stackedOnParent({ "src/parent.txt": "parent\n" }, { [GEN]: gen("ITEM") });
+      land(change, true);
+      expect((await settle(s.piece)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
+      caughtUp();
+      expect(await items()).toEqual([]);
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+    });
+
+    it("the backstop finds the repository of a waiting refusal, and forgets one older than its window", async () => {
+      await refused();
+      const scan = async () => {
+        const once = createRefusedPublishScan({ platformOpsPool: adminPool, runnerPool: writerPool });
+        const found: string[] = [];
+        for (let i = 0; i < 50; i++) found.push(...(await once()).filter((t) => t.accountId === A.accountId).map((t) => t.repoId));
+        return [...new Set(found)];
+      };
+      expect(await scan()).toEqual([A.repoId]);
+      // The row's clock trigger stamps every write; it is off only inside this one transaction, which holds the table meanwhile.
+      await admin.query("BEGIN");
+      await admin.query("ALTER TABLE plane_pushes DISABLE TRIGGER plane_pushes_clock");
+      await admin.query(`UPDATE plane_pushes SET updated_at = now() - interval '${WAKE_WINDOW_DAYS + 1} days' WHERE work_item_id = $1`, [A.workItemId]);
+      await admin.query("ALTER TABLE plane_pushes ENABLE TRIGGER plane_pushes_clock");
+      await admin.query("COMMIT");
+      expect(await items()).toEqual([]);
+      expect(await scan()).toEqual([]);
+    });
+  });
+
 });

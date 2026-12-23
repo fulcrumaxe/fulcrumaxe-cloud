@@ -224,6 +224,26 @@ describe("buildWorker (C15 / C26 / C59 §5)", () => {
     expect(queries[5]?.sql).toContain("outside_meter_list_due");
   });
 
+  it("the verify closer on the compute settle tick and the publish backstop on its own slot share no tick: neither waits on, or fails with, the other", async () => {
+    const never = () => new Promise<never>(() => {});
+    const seen: string[] = [];
+    const pool = (query: (sql: string) => Promise<unknown>) => ({ query: async (sql: string) => (seen.push(sql), query(sql)) }) as unknown as Pool;
+    // The backstop's account walk hangs, then throws: the compute settle tick, the closer included, still answers and never asks for it.
+    for (const ops of [never, async () => { throw new Error("ops down"); }]) {
+      seen.length = 0;
+      const worker = await buildWorker(options({ createPools: async () => ({ ...fakePools(), runnerPool: pool(async () => ({ rows: [] })), platformOpsPool: pool(ops) }) }));
+      await worker.sweepComputeSettle();
+      expect(seen.some((sql) => sql.includes("verify_run_list_dead"))).toBe(true);
+      expect(seen.some((sql) => sql.includes("FROM accounts"))).toBe(false);
+    }
+    // The closer's lists hang: the backstop's own work still answers and never asks for them.
+    seen.length = 0;
+    const worker = await buildWorker(options({ createPools: async () => ({ ...fakePools(), runnerPool: pool((sql) => (sql.includes("verify_") ? never() : Promise.resolve({ rows: [] }))), platformOpsPool: pool(async () => ({ rows: [] })) }) }));
+    await worker.settleStalePublishes();
+    expect(await worker.refusedPublishRepos()).toEqual([]);
+    expect(seen.some((sql) => sql.includes("verify_"))).toBe(false);
+  });
+
   it("a pool guard refusal stops the worker before anything else is built", async () => {
     await expect(
       buildWorker(options({ createPools: async () => { throw new StartupGuardError("OPS-4"); } })),

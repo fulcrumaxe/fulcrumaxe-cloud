@@ -1,0 +1,77 @@
+import { withTenant } from "@fx/db/src/withTenant.js";
+import type { Pool, PoolClient } from "pg";
+import { PUBLISH_ATTEMPT_LIMIT } from "@fx/core/src/repos/planePushRecord.js";
+import { WAKE_WINDOW_DAYS } from "@fx/core/src/repos/publishWakeCheck.js";
+import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
+import { PLANE_PUBLISH_ROLE } from "@fx/runner";
+import { PUBLISH_LOST_AFTER_MS, WAKE_RETRY_CODES } from "./planePublish.js";
+
+/**
+ * Which refused publishes are worth looking at after a main branch moved on. These are only the lists: what may actually be pushed is decided item by item in
+ * `planePublish.ts` (`wakeRetry`, over `publishWakeCheck.ts`). A refusal older than `WAKE_WINDOW_DAYS` is left to a person.
+ */
+export { WAKE_WINDOW_DAYS };
+/** The most items one list holds. */
+export const WAKE_LIST_LIMIT = 50;
+/** The most accounts one backstop pass looks at; the next pass goes on from there. */
+export const WAKE_ACCOUNT_PAGE = 200;
+
+const CANDIDATE_SQL = `FROM plane_pushes p JOIN work_items w ON w.account_id = p.account_id AND w.id = p.work_item_id
+  WHERE p.account_id = $1 AND p.state = 'refused' AND p.code = ANY($2::text[]) AND p.managed_by_person_at IS NULL
+    AND p.updated_at > now() - make_interval(days => $3::integer)
+    AND w.halted_at IS NULL AND w.stack_parent_id IS NULL AND w.stage <> ALL($4::text[])
+    AND (SELECT count(*) FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'push') < $5`;
+const candidateArgs = (accountId: string): unknown[] => [accountId, WAKE_RETRY_CODES, WAKE_WINDOW_DAYS, TERMINAL_WORK_ITEM_STAGES, PUBLISH_ATTEMPT_LIMIT - 1];
+
+/** The refused items of one repository, oldest refusal first. */
+export async function refusedPublishItems(pool: Pool, input: { accountId: string; repoId: string }): Promise<string[]> {
+  const { rows } = await withTenant(pool, input.accountId, (c) =>
+    c.query<{ id: string }>(`SELECT w.id ${CANDIDATE_SQL} AND w.repo_id = $6 ORDER BY p.updated_at, w.id LIMIT $7`, [...candidateArgs(input.accountId), input.repoId, WAKE_LIST_LIMIT]),
+  );
+  return rows.map((r) => r.id);
+}
+
+/**
+ * A walk over all accounts, a page at a time (the same walk the backend tombstone sweep makes). The account list is read on the platform pool; everything
+ * about an account is read under its own tenant.
+ */
+function accountWalk<T>(pools: { platformOpsPool: Pool; runnerPool: Pool }, event: string, read: (c: PoolClient, accountId: string) => Promise<T[]>): () => Promise<T[]> {
+  const start = "00000000-0000-0000-0000-000000000000";
+  let cursor = start;
+  return async () => {
+    const page = (await pools.platformOpsPool.query<{ id: string }>("SELECT id FROM accounts WHERE id > $1 ORDER BY id LIMIT $2", [cursor, WAKE_ACCOUNT_PAGE])).rows;
+    cursor = page.length < WAKE_ACCOUNT_PAGE ? start : page[page.length - 1]!.id;
+    const found: T[] = [];
+    for (const { id: accountId } of page) {
+      try {
+        found.push(...(await withTenant(pools.runnerPool, accountId, (c) => read(c, accountId))));
+      } catch {
+        // fx-swallow-ok: one account that cannot be read must not stop the others; the next pass reads it again
+        console.warn(JSON.stringify({ event, account_id: accountId }));
+      }
+    }
+    return found;
+  };
+}
+
+/** The backstop for a lost push event: the repositories that hold a refused item. */
+export function createRefusedPublishScan(pools: { platformOpsPool: Pool; runnerPool: Pool }): () => Promise<Array<{ accountId: string; repoId: string }>> {
+  return accountWalk(pools, "plane.refused_publish_scan_failed", async (c, accountId) =>
+    (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${CANDIDATE_SQL}`, candidateArgs(accountId))).rows.map((r) => ({ accountId, repoId: r.repo_id })),
+  );
+}
+
+/**
+ * Publish runs that never left `pending`: their worker died between creating the run and starting it, and while one stands no other push of its repository
+ * starts. The lost-run check lists `running` runs only, so these are found here and settled by the same settler, at the same age.
+ */
+export function createStalePublishScan(pools: { platformOpsPool: Pool; runnerPool: Pool }): () => Promise<Array<{ accountId: string; runId: string }>> {
+  return accountWalk(pools, "plane.stale_publish_scan_failed", async (c, accountId) =>
+    (
+      await c.query<{ id: string }>(
+        "SELECT id FROM agent_runs WHERE account_id = $1 AND role = $2 AND status = 'pending' AND sandbox_requested_at < now() - make_interval(secs => $3) ORDER BY sandbox_requested_at LIMIT $4",
+        [accountId, PLANE_PUBLISH_ROLE, PUBLISH_LOST_AFTER_MS / 1000, WAKE_LIST_LIMIT],
+      )
+    ).rows.map((r) => ({ accountId, runId: r.id })),
+  );
+}

@@ -55,6 +55,8 @@ export interface RetryFacts {
   code?: string | null;
   /** True when a run that pushed or updated this row's branch recorded a scope refusal (`run.scope_refused`): the branch holds refused content, so no public pull request is opened from it. */
   scopeRefused?: boolean;
+  /** True while a push attempt of this row is running: the retry is not offered beside it. */
+  publishing?: boolean;
 }
 
 /**
@@ -89,7 +91,7 @@ export async function readBaseFixDue(client: Pick<PoolClient, 'query'>, accountI
  * would be refused. (A `pushed_pr_not_opened` item is not here: that retry opens the PR with no sandbox, and its action is `open_pr`.)
  */
 export function mayRetryPublish(f: RetryFacts): boolean {
-  return f.state === 'refused' && f.lastPushRuntime === 'sandbox' && f.pushAttempts < PUBLISH_ATTEMPT_LIMIT && !f.managedByPerson && !(f.code != null && DETERMINISTIC_PUBLISH_REFUSALS.includes(f.code));
+  return f.state === 'refused' && f.lastPushRuntime === 'sandbox' && f.publishing !== true && f.pushAttempts < PUBLISH_ATTEMPT_LIMIT && !f.managedByPerson && !(f.code != null && DETERMINISTIC_PUBLISH_REFUSALS.includes(f.code));
 }
 
 /**
@@ -493,8 +495,10 @@ export const SCOPE_REFUSED_BRANCH_SQL = `COALESCE((SELECT EXISTS (SELECT 1 FROM 
  * has no attempt yet; its executor ran in the sandbox, so the retry is a sandbox retry (the worker's reader makes the same reading). Null for an item with no row.
  */
 export async function readRetryFacts(client: Queryable, workItemId: string): Promise<RetryFacts | null> {
-  const { rows } = await client.query<{ state: PlanePushState; code: string | null; managed: boolean; n: number; last: RetryFacts['lastPushRuntime']; sandbox_side: boolean | null; scope_refused: boolean }>(
+  const { rows } = await client.query<{ state: PlanePushState; code: string | null; managed: boolean; publishing: boolean; n: number; last: RetryFacts['lastPushRuntime']; sandbox_side: boolean | null; scope_refused: boolean }>(
     `SELECT p.state, p.code, p.managed_by_person_at IS NOT NULL AS managed,
+            EXISTS (SELECT 1 FROM plane_push_attempts a JOIN agent_runs r ON r.account_id = a.account_id AND r.id = a.run_id
+                     WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'push' AND a.finished_at IS NULL AND r.status IN ('pending', 'running')) AS publishing,
             (SELECT count(*)::int FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'push') AS n,
             (SELECT (array_agg(a.runtime ORDER BY a.attempt_no DESC))[1] FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'push') AS last,
             (SELECT r.job_signed IS NULL AND r.runtime = 'production' FROM agent_runs r WHERE r.account_id = p.account_id AND r.work_item_id = p.work_item_id AND r.role = 'executor'
@@ -505,5 +509,5 @@ export async function readRetryFacts(client: Queryable, workItemId: string): Pro
   );
   const r = rows[0];
   if (!r) return null;
-  return { state: r.state, code: r.code, managedByPerson: r.managed === true, pushAttempts: r.n, lastPushRuntime: r.last ?? (r.sandbox_side === true ? 'sandbox' : null), scopeRefused: r.scope_refused === true };
+  return { state: r.state, code: r.code, managedByPerson: r.managed === true, publishing: r.publishing === true, pushAttempts: r.n, lastPushRuntime: r.last ?? (r.sandbox_side === true ? 'sandbox' : null), scopeRefused: r.scope_refused === true };
 }

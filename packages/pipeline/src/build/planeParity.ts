@@ -178,3 +178,29 @@ export async function computePlaneParity(input: PlaneParityInput): Promise<Plane
     return { ...out, result: err instanceof Stop ? err.result : "unavailable", paths: [], pathCount: 0, limitSide: err instanceof Stop ? err.side : null };
   }
 }
+
+/**
+ * Whether the two main branches now agree on every path a change touches, so publishing it would not meet the difference it was refused for. The paths are
+ * those that differ between `base` and `head` (both commits of the private repository), overlay paths left out. A path agrees when public main has what private
+ * main has, or already has what the change wants. This is what the publish step's own base-gap check finds once private main is merged into the branch.
+ * False also when it cannot be told (a repository that cannot be read, a tree too large to list, an overlay that does not compile).
+ */
+export async function mainHoldsChange(input: Pick<PlaneParityInput, "privateHttp" | "publicHttp" | "pairing" | "deadline" | "now" | "limits"> & { base: string; head: string }): Promise<boolean> {
+  const overlay = compileOverlay(input.pairing.overlayGlobs);
+  if ("error" in overlay || !SHA40.test(input.base) || !SHA40.test(input.head)) return false;
+  const { tipOf, readTree } = parityReads(input);
+  const { privateRepo, publicRepo } = input.pairing;
+  try {
+    const publicTip = await tipOf(input.publicHttp, publicRepo, "public");
+    const privateTip = await tipOf(input.privateHttp, privateRepo, "private");
+    const base = await readTree(input.privateHttp, privateRepo, input.base, "private");
+    const head = await readTree(input.privateHttp, privateRepo, input.head, "private");
+    const ours = await readTree(input.privateHttp, privateRepo, privateTip, "private");
+    const theirs = await readTree(input.publicHttp, publicRepo, publicTip, "public");
+    const show = (e: TreeEntry | undefined): string => (e === undefined ? "" : `${e.mode}:${e.type}:${e.sha}`);
+    return diffTreeEntries(base, head, (path) => !overlay.match(path)).paths.every((path) => show(theirs.get(path)) === show(ours.get(path)) || show(theirs.get(path)) === show(head.get(path)));
+  } catch {
+    // fx-swallow-ok: "could not know" is answered as not cured, so nothing is pushed; the next push of the default branch asks again
+    return false;
+  }
+}

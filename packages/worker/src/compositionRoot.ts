@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { guardStartAdvance } from "./startAdvanceGuard.js";
+import { surfaceOnFor } from "@fx/features/src/surfaceGuard.js";
 import type { BranchSyncPort } from "@fx/github";
 import { envKekSource, type KekSource } from "@fx/model-connection";
 import { contextWindowTokensFor, outsideMeterOn } from "@fx/spend";
@@ -72,6 +73,7 @@ import { createRunnerMemorySyncFacade, type RunnerMemorySyncFacade } from "./run
 import { createRunnerAppPublishFacade, type RunnerAppPublishDeps, type RunnerAppPublishFacade } from "./runnerAppPublish.js";
 import { createRunnerPlaneMergeStore, type RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
 import { RESTACK_CURES, wakeRestack, wakeRestacks } from "./restack.js";
+import { createRefusedPublishScan, createStalePublishScan, refusedPublishItems } from "./publishWake.js";
 import { SIBLING_ENTRY } from "./siblingConflictWake.js";
 import { stageApprovalGate } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { createPlanePublish, createPublishSettler, type PlanePublish, type PlanePublishDeps } from "./planePublish.js";
@@ -179,7 +181,7 @@ export interface WorkerPorts {
   /** D#598 P1f-5b: what the paired-publish step needs from outside the worker (the built hook, the commit identity, the GitHub reads). Absent, the step answers `not_configured` and starts nothing. */
   /** D#473 FA-10b2: a `repo_map` tree reader for one repository (apps/web supplies the live one). Absent, a runner-signed app publish is refused `not_configured` (503). */
   appPublishTree?: RunnerAppPublishDeps["openTree"];
-  planePublish?: Pick<PlanePublishDeps, "hook" | "identity" | "privateHead" | "privateDefaultHead" | "hosted" | "pullRequests" | "stackBase">;
+  planePublish?: Pick<PlanePublishDeps, "hook" | "identity" | "privateHead" | "privateDefaultHead" | "hosted" | "pullRequests" | "stackBase" | "mainHoldsChange" | "onlyBaseMerges">;
   /** Restack (restack.ts): sets a stacked piece's private pull request base to the default branch. Absent: no restack is planned. */
   retargetToDefault?: FixRoundHeadPorts["retargetToDefault"];
   /** Restack: whether the private default branch holds a merged parent's work. Absent: no restack is planned. */
@@ -256,6 +258,12 @@ export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurv
   registry: ExecutionTargetRegistry;
   /** Restack (restack.ts): the default branch of a repository was pushed; answers how many workflows it started. */
   wakeRestacks(input: { accountId: string; repoId: string }): Promise<number>;
+  /** The refused publishes of one repository that may be retried by themselves (`autoRetryPublish` decides each). */
+  refusedPublishItems(input: { accountId: string; repoId: string }): Promise<string[]>;
+  /** The backstop for a lost push event: the repositories holding such a refusal, a page of accounts at a time. */
+  refusedPublishRepos(): Promise<Array<{ accountId: string; repoId: string }>>;
+  /** Publish runs that never left `pending`, settled by the lost-run settler at its own age; a page of accounts at a time. Each failure is one line and the rest go on. */
+  settleStalePublishes(): Promise<void>;
   /** EB-8a: signs an engine bridge command with the job-signing key; null while that key is not configured (the pull route then answers 503). */
   engineCommandSigner: Pick<JobSigner, "keyId" | "signEngineCommand" | "signSandboxCommand" | "signMachineJob" | "signAppBackendJob" | "signMachineCommand"> | null;
   /** D#2 H14c-3-2d-2: resolves one run's card, model, limits, sandbox timeout and spend facts, or refuses with a fixed reason. Starts nothing. */
@@ -578,7 +586,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     // D#6 PUBLIC-MERGE PR2b: the merge-order store, over the same login.
     const planeMerge = createRunnerPlaneMergeStore(pools.runnerPool);
     // D#598 P1f-5b: the sandbox publish step and "Try the push again". The pool, the port and the proxy-only policy are the worker's own.
-    const planePublish = createPlanePublish(options.ports.planePublish ? { ...options.ports.planePublish, fixHeads: fixRoundHeadPorts(options.ports), pool: pools.runnerPool, port: sandboxPort, networkPolicy: () => buildPublishFirewallPolicy({ githubForward, lookup: options.lookup }) } : null);
+    const planePublish = createPlanePublish(options.ports.planePublish ? { ...options.ports.planePublish, fixHeads: fixRoundHeadPorts(options.ports), pool: pools.runnerPool, port: sandboxPort, pipelineOn: (accountId: string) => surfaceOnFor(pools.platformOpsPool, accountId, "pipeline"),networkPolicy: () => buildPublishFirewallPolicy({ githubForward, lookup: options.lookup }) } : null);
     // Restack (restack.ts): a refused stacked piece takes its merged parent in with nobody pressing (the default branch was pushed), and on "Try the push again".
     const restackDeps = { startAdvance, approval: (client: PoolClient, accountId: string, workItemId: string) => stageApprovalGate(client, accountId, workItemId, SIBLING_ENTRY) };
     const retryPublish: PlanePublish["retryPublish"] = async (i) => {
@@ -586,11 +594,24 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       if (result.kind === "refused" && RESTACK_CURES.includes(result.code)) await wakeRestack(pools.runnerPool, fixRoundHeadPorts(options.ports), restackDeps, i, true).catch(() => console.warn(JSON.stringify({ event: "plane.restack_wake_failed", work_item_id: i.workItemId })));
       return result;
     };
+    const refusedPublishRepos = createRefusedPublishScan({ platformOpsPool: pools.platformOpsPool, runnerPool: pools.runnerPool });
     const runnerLeaseSweep = createRunnerLeaseSweeper(pools.runnerPool, { followUp, onError: (runId) => console.warn(JSON.stringify({ event: "runner.lease_sweep_failed", run_id: runId })) });
     // A publish run is settled by its recorded pp- name and attempt, never by a name derived from the role.
     const publishSettler = createPublishSettler({ pool: pools.runnerPool, port: sandboxPort });
     // D#6 P5: verify rows no pass will look at again, and verifier runs nobody is going to end, across accounts. On this tick whether or not a stage is wired here.
     const closeAbandonedVerify = createVerifyCloser(pools.runnerPool, (accountId, runId, rowFinished) => endUnstartedRun(pools.runnerPool, accountId, runId, registry, { rowFinished }));
+    const stalePublishes = createStalePublishScan({ platformOpsPool: pools.platformOpsPool, runnerPool: pools.runnerPool });
+    // On the backstop's slot: finding them walks the accounts on the platform_ops login, which the compute settle's tick never uses.
+    const settleStalePublishes = async (): Promise<void> => {
+      for (const stale of await stalePublishes()) {
+        try {
+          await publishSettler.settleIfLost({ id: stale.runId, accountId: stale.accountId });
+        } catch {
+          // fx-swallow-ok: a fixed-code line; this run is tried again, and the others are not held up by it
+          console.warn(JSON.stringify({ event: "plane.stale_publish_sweep_failed", run_id: stale.runId }));
+        }
+      }
+    };
     const runSweepComputeSettle = async (): Promise<ComputeSettleSweepResult & { lost: LostSweepResult; outside: OutsideMeterResult }> => {
       // The lost-run check goes first and spends part of the tick's time; the settle gets what is left of its budget.
       const began = performance.now();
@@ -652,6 +673,9 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     return {
       ...planePublish,
       retryPublish,
+      refusedPublishItems: (input: { accountId: string; repoId: string }) => refusedPublishItems(pools.runnerPool, input),
+      refusedPublishRepos,
+      settleStalePublishes,
       ...runActions,
       ...runnerLeases,
       ...runnerClaims,
@@ -773,6 +797,10 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
       completeHandoffOnDone,
       publishPairedChange,
       retryPublish,
+      autoRetryPublish,
+      refusedPublishItems,
+      refusedPublishRepos,
+      settleStalePublishes,
       settlePairedBuild,
       openPublicPullRequest,
       sweepRunnerQueue,
@@ -870,6 +898,10 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
         planePushReportContext,
         publishPairedChange,
         retryPublish,
+        autoRetryPublish,
+        refusedPublishItems,
+        refusedPublishRepos,
+        settleStalePublishes,
         settlePairedBuild,
         openPublicPullRequest,
         planePushRecordReport,

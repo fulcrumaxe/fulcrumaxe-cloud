@@ -25,7 +25,7 @@ export const PUBLIC_CHANGE_REFUSAL_REASON: Readonly<Record<string, string>> = {
   base_unavailable: "the run's last commit and the branch it is based on have no common starting point, so the change cannot be published from this build; retrying will not help, so close the item and start the change as a new one",
   base_not_on_parent: "the run started from a commit its parent no longer has (the parent was rewound), so its change cannot be told apart from the parent's dropped work; retrying will not help, so close the item and start the change as a new one",
   stack_base_unavailable: "the item this change is stacked on is closed, was merged into a branch other than the default branch, or could not be read; if it is closed or merged elsewhere, if reading it keeps failing, or once the push has been tried three times, close this item and start the change as a new one; otherwise try the push again",
-  merge_in_change: "the change holds a merge that cannot be shown to carry only the finished work of the item it builds on or of the default branch (other work was merged, or the merge was edited by hand), so it cannot be told apart from work that is not merged yet; if the item it builds on has merged, try the push again: the cloud first moves this change onto the default branch in a round of its own and then publishes it; if it is still refused the same way after that, close the item and start the change as a new one",
+  merge_in_change: "the change holds a merge that cannot be shown to carry only the finished work of the item it builds on or of the default branch (other work was merged, or the merge was edited by hand), so it cannot be told apart from work that is not merged yet; if the item it builds on has merged, try the push again; if it is refused the same way, close the item and start the change as a new one",
   base_not_on_default: "the run started from a commit that is not on the default branch, so its change cannot be told apart from work that is not merged yet; retrying will not help, so close the item and start the change as a new one",
   pairing_self: 'the public repository is this repository',
   pairing_changed: 'the pairing changed while the change was being prepared',
@@ -104,6 +104,27 @@ export function publishScanHaltSentence(code: string, refusals: ReadonlyArray<{ 
   const more = refusals.length > MAX_SHOWN_PATHS ? ` and ${refusals.length - MAX_SHOWN_PATHS} more` : '';
   const where = shown.length === 0 ? '' : `: ${shown.join(', ')}${more}`;
   return `The public change was refused, so nothing was published and no further review or fix was started. Refused: ${reason}${where}. If the item's pull request is still open, close it on GitHub, then press Build again.`;
+}
+
+/** The refusals a newer main can cure, so their card says what happens next (the worker's `wakeRetry` retries the same two). */
+export const NEWER_MAIN_REFUSALS: readonly string[] = ['base_diverged', 'public_tip_moved'];
+
+/**
+ * What to do next on the card of a sandbox build refused for one of those. The one automatic push is promised only while it can still come (`blocked` is what
+ * the wake's own check, publishWakeCheck.ts, says against it); after it, the card says when it was made and promises nothing. `pushes` is how many of the three push attempts were made; `autoAt` is when the latest one, made with nobody
+ * pressing, ended. Only for the refused item's card, never inside another sentence.
+ */
+export function publicChangeNextStep(f: { code: string; pushes: number; autoAt: Date | null; stacked: boolean; blocked?: string | null }): string {
+  if (f.blocked === 'closed') return '';
+  if (f.blocked === 'stopped') return 'This item is stopped, so the cloud does not push it by itself';
+  if (f.blocked === 'taken_over') return 'A person has taken the branch over, so the cloud does not push it';
+  if (f.blocked === 'conflict') return 'The branch and main now conflict, so the cloud does not push by itself. Press Try the push again: that asks for the round that merges main, and the card then says how to run it';
+  const close ='close this item and start the change as a new one';
+  const press = f.pushes < 3 ? `Press Try the push again, or ${close}` : `The push has been tried three times, so ${close}`;
+  if (f.autoAt !== null) return `The cloud tried once more by itself at ${f.autoAt.toISOString().slice(0, 16).replace('T', ' ')} UTC and was refused again. ${press}`;
+  if (f.blocked === 'branch_changed') return `The branch has changed since the build, so the cloud does not push by itself. ${press}`;
+  if (f.pushes === 1 && !f.stacked && !f.blocked) return `The cloud tries once more by itself when the default branch of this repository holds those public changes. If this stays, ${press.charAt(0).toLowerCase()}${press.slice(1)}`;
+  return press;
 }
 
 /**

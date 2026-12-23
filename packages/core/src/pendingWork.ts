@@ -490,6 +490,27 @@ export async function readTickGate(name: SweepName, now: number = Date.now(), pa
 }
 
 /**
+ * A half-hour slot of its own for work a connected tick starts beside its sweep: true for the first caller in each slot, whatever opened the gate. The
+ * gate's `backstop` reason cannot serve: a marker answers first, and every connected tick moves the last-connected time, so a busy platform never sees it.
+ * With no store, or one that cannot be read, only a call in the slot's first minute is true.
+ */
+export async function claimSlot(key: string, now: number = Date.now(), slotMs: number = BACKSTOP_MS): Promise<boolean> {
+  const hooks = getPendingHooks();
+  const fallback = now % slotMs < 60_000;
+  if (!hooks) return fallback;
+  const last = await read(hooks.store, `slot:${key}`);
+  if (last.state === "error") return fallback;
+  if (last.value !== null && last.value <= now + CLOCK_SKEW_MS && slotOf(last.value, slotMs) >= slotOf(now, slotMs)) return false;
+  try {
+    await bounded(Promise.resolve(hooks.store.set(`slot:${key}`, now, (2 * slotMs) / 1000)));
+  } catch (err) {
+    hooks.reportError?.(err, "pending_work.finish");
+    return fallback;
+  }
+  return true;
+}
+
+/**
  * Called after a tick that connected. `nextDueAt` is when work known to remain becomes due (epoch ms), or null when
  * nothing remains. The marker is rewritten or cleared only if it still holds the value this tick read, so a writer that
  * stored a marker meanwhile is never overwritten; a marker newer than MARKER_GRACE_MS is kept even when nothing
