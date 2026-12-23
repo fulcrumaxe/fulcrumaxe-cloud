@@ -9,9 +9,11 @@ import path from "node:path";
 import { CliError } from "./cliError.js";
 import { cacheRootsFor } from "./daemon/mirror.js";
 import { pathsOverlap } from "./sandbox/sandboxSettings.js";
+import { BYPASS_HEADER } from "./verifyBrowser/bypass.js";
 
 export const BYPASS_ENV_NAME = "FX_RUNNER_PROTECTION_BYPASS_FILE";
-export const BYPASS_HEADER = "x-vercel-protection-bypass";
+// Defined beside the browser code, which the sandbox bundles without this module's imports.
+export { BYPASS_HEADER };
 const MAX_SECRET_LENGTH = 256;
 
 /** The closed refusal codes. The text never contains the file's content. */

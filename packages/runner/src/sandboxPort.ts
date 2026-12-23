@@ -5,6 +5,7 @@ import type { ExtensionPolicy } from "./runLimitDecision.js";
 import type { GuardSnapshot, RunLimits } from "./meteringGuard.js";
 import type { PortReaderState, SideEffects } from "./readerState.js";
 import { SANDBOX_PINNED_VCPUS } from "@fx/spend";
+import type { SandboxVerifySpec } from "./sandboxVerify.js";
 import type { ContextLedgerMeasure, ContextSpill } from "@fulcrumaxe/runner-protocol";
 
 /**
@@ -100,6 +101,11 @@ export type ReaderFlag = "record_mismatch" | "record_trailer_missing" | "record_
 
 export interface StartDetachedOptions extends Omit<StartOptions, "onEvent" | "sandboxSpec"> {
   role: Role;
+  /**
+   * D#6 P4a: required for the deploy verifier, which the port refuses without it, and refused for every other role. Such a run takes no clone, no dependency
+   * install, no context spill and no resume. A run read in slices must pass it again on every slice.
+   */
+  verify?: SandboxVerifySpec;
   /** D#2 COMPUTE-SETTLE CS-1: awaited with the id of the session the command runs in, before the command starts. */
   onSession?: (sessionId: string) => void | Promise<void>;
   /**

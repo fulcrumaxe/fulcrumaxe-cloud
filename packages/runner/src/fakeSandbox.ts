@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { AgentRuntime, NormalizedEvent, Role } from "./types.js";
 import { OPERATOR_OAUTH_ENV_NAME, buildSandboxEnv, type GuestEngine } from "./sandboxEnv.js";
 import { PLANE_PUBLISH_ROLE } from "./sandboxNaming.js";
-import { toolsForRole } from "./agentConfig.js";
+import { assertSandboxVerifyLaunch } from "./sandboxVerify.js";
 // A cycle with vercelSandboxPort.ts (it imports assertSandboxEnvMatchesRole from here); the class is only used when a scripted create fails, never at load.
 import { SandboxPortError } from "./vercelSandboxPort.js";
 import { RUN_COMMAND_MAX_OUTPUT_CHARS, assertNoAgentInPublishSandbox, assertRunCommandOptions, assertWriteFiles, vcpusForCreate } from "./runCommand.js";
@@ -203,7 +203,7 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
     refusePublishAgent(handle, opts.role);
     assertSandboxEnvMatchesRole(opts.role, opts.env);
     // As the real port: a role with no tool list is refused before anything starts.
-    toolsForRole(opts.role);
+    assertSandboxVerifyLaunch(opts, false);
     if (hungLaunchNames.has(handle.sandboxName)) {
       return { handle, hookFired: new Promise<NormalizedEvent | undefined>(() => {}), launched: new Promise<void>(() => {}) };
     }
@@ -302,7 +302,7 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
     resume(handle, sessionId, prompt, opts) {
       refusePublishAgent(handle, opts.role);
       assertSandboxEnvMatchesRole(opts.role, opts.env);
-      toolsForRole(opts.role);
+      assertSandboxVerifyLaunch(opts, true);
       if (notFoundOnResume.has(handle.sandboxName)) {
         throw new SandboxNotFoundError(handle.sandboxName);
       }

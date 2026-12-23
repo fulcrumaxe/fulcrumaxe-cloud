@@ -18,7 +18,7 @@
  * nor use a tool its role was not given. The boundary that matters is still the sandbox VM, the egress firewall and the
  * gh-proxy's push and PR rules; these lists are least privilege on top of them, not a replacement.
  */
-import { CONFINED_READ_ROLES, CONTEXT_WARNING_CODE, CONTEXT_WARNING_TEXT, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_ROLE, DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, PROPOSAL_VERIFIER_RUNNER_TOOLS, RESEARCHER_ROLE, RESEARCHER_RUNNER_TOOLS, SURVEY_ROLE, deployVerifierToolsFor, excludeDenyRules, verifierReadGuardHook, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
+import { CONFINED_READ_ROLES, CONTEXT_WARNING_CODE, CONTEXT_WARNING_TEXT, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS, DEPLOY_VERIFIER_ROLE, DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, PROPOSAL_VERIFIER_RUNNER_TOOLS, RESEARCHER_ROLE, RESEARCHER_RUNNER_TOOLS, SURVEY_ROLE, deployVerifierToolsFor, excludeDenyRules, verifierReadGuardHook, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
 // D#600 CX-5c: the exclude helpers live in the protocol package, so the local runner writes the very same rules. Re-exported here under the names this package always had.
 export { EXCLUDE_PROMPT_LINE, MAX_EXCLUDE_RULES, disabledToolsFor, escapeRulePath, excludeDenyRules } from "@fulcrumaxe/runner-protocol";
 
@@ -124,10 +124,28 @@ export class UnknownRoleError extends Error {
 }
 
 /**
+ * D#6 P4a: the one way the sandbox runs the deploy verifier. The caller names this method on every launch; without it the role stays refused (`RUNNER_ONLY_ROLES`
+ * below), and no other role takes a method. The tools are the runner-owned browser server's and nothing else: no shell, no file tool, no web tool.
+ */
+export const SANDBOX_VERIFY_METHOD = "playwright_sandbox";
+export type SandboxVerifyMethod = typeof SANDBOX_VERIFY_METHOD;
+export const SANDBOX_VERIFY_TOOLS: readonly string[] = Object.freeze([...DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, ...DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS]);
+/** Built-in tools denied by name as well as left out, so a wrong allow rule could not grant one. */
+const SANDBOX_VERIFY_DENIED = ["Bash", "Read", "Glob", "Grep", "LS", "Edit", "MultiEdit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"] as const;
+
+function assertSandboxVerify(role: string, method: unknown): void {
+  if (role !== DEPLOY_VERIFIER_ROLE || method !== SANDBOX_VERIFY_METHOD) throw new UnknownRoleError(role);
+}
+
+/**
  * The tool allow list for a role. Fails closed: a role not named above throws `UnknownRoleError`; there is no fallback
  * list. Own-property lookup only, so names like `constructor` and `__proto__` are unknown too.
  */
-export function toolsForRole(role: string): readonly string[] {
+export function toolsForRole(role: string, verify?: SandboxVerifyMethod): readonly string[] {
+  if (verify !== undefined) {
+    assertSandboxVerify(role, verify);
+    return SANDBOX_VERIFY_TOOLS;
+  }
   // D#749 V2b: the deploy verifier is a confined read role (runner-protocol) but a runner job only: the sandbox has no list for it, as before.
   if (RUNNER_ONLY_ROLES.includes(role)) throw new UnknownRoleError(role);
   // D#845 ON-10a/ON-10c: the survey reads the checkout and nothing else (no write tool, no Bash). It is a confined role (the machine adds the read guard and a read-only workspace), and its list is its own, so this test comes first.
@@ -204,7 +222,12 @@ export const VERIFIER_READ_GUARD = verifierReadGuardHook(VERIFIER_WORKDIR);
  * The built-in tools the command line offers a confined role (`--tools`): the names of its allow list, so the two cannot disagree. Every other
  * role gets `undefined`, and its command line carries no `--tools`.
  */
-export function cliToolSetFor(role: string): readonly string[] | undefined {
+export function cliToolSetFor(role: string, verify?: SandboxVerifyMethod): readonly string[] | undefined {
+  // The verifier in a sandbox has no built-in tool at all: its browser tools are granted by the allow rule, not named here.
+  if (verify !== undefined) {
+    assertSandboxVerify(role, verify);
+    return [];
+  }
   return CONFINED_READ_ROLES.has(role) ? VERIFIER_ALLOW.map((entry) => entry.replace(/\(.*$/, "")) : undefined;
 }
 
@@ -212,7 +235,12 @@ export function cliToolSetFor(role: string): readonly string[] | undefined {
  * The settings file for one role: the runner's hook, the role's allow list and `defaultMode: "dontAsk"`. The same bytes
  * are written before a fresh run and before a resumed one, so a resume has exactly the permissions of a start.
  */
-export function agentSettingsFor(role: string, excludes: readonly string[] = []): Record<string, unknown> {
+export function agentSettingsFor(role: string, excludes: readonly string[] = [], verify?: SandboxVerifyMethod): Record<string, unknown> {
+  if (verify !== undefined) {
+    const allow = [...toolsForRole(role, verify)];
+    // The read rules stay: an `@/path` in the prompt attaches a file with no tool call.
+    return { ...FX_AGENT_SETTINGS, permissions: { defaultMode: "dontAsk", allow, deny: [...SANDBOX_VERIFY_DENIED, ...VERIFIER_DENY, ...excludeDenyRules(excludes)], blockReadsOutsideWorkingDirectories: true } };
+  }
   if (RUNNER_ONLY_ROLES.includes(role)) throw new UnknownRoleError(role);
   if (CONFINED_READ_ROLES.has(role)) {
     return {
