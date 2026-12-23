@@ -82,6 +82,11 @@ const CASES: Record<Validation["type"], { validation: Validation; good: string[]
     good: ["https://oidc.vercel.com/team_abc123/.well-known/jwks"],
     bad: [["https://oidc.vercel.com/team_abc123", "not_an_oidc_jwks_url"], ["https://evil.test/team_abc123/.well-known/jwks", "not_an_oidc_jwks_url"], ["https://oidc.vercel.com/acme/.well-known/jwks", "not_an_oidc_jwks_url"]],
   },
+  uuid: {
+    validation: { type: "uuid" },
+    good: ["11111111-1111-4111-8111-111111111111", " 11111111-1111-4111-8111-111111111111 "],
+    bad: [["not-a-uuid", "not_a_uuid"], ["11111111-1111-4111-8111-111111111111,22222222-2222-4222-8222-222222222222", "not_a_uuid"], ["11111111-1111-4111-8111-111111111111,", "not_a_uuid"]],
+  },
   "uuid-list": {
     validation: { type: "uuid-list" },
     good: ["11111111-1111-4111-8111-111111111111", "11111111-1111-4111-8111-111111111111, 22222222-2222-4222-8222-222222222222"],

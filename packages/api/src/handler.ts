@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { reportError } from "@fx/telemetry";
 import { matchRoute, NO_CONTENT, RawBody, type RouteEntry } from "./registry.js";
-import { assertRouteAccess } from "./access.js";
+import { assertRouteAccess, recordingVerifyRefusal, refuseVerifyCookie } from "./access.js";
+import { isVerifyTokenShaped } from "@fx/core/src/auth/verifyRunSession.js";
 import { ROUTES } from "./routes/index.js";
-import { principalIdOf, resolvePrincipal } from "./principal.js";
+import { principalIdOf, resolvePrincipal, sessionCookieFromHeader } from "./principal.js";
 import { ApiError, RateLimitedError, mapError } from "./errors.js";
 import { withIdempotency } from "./idempotency.js";
 import { bucketKeyForAnonIp, clientIpFromRequest, enforceTokenRateLimits } from "./ratelimit/limits.js";
-import { enforceSessionRateLimits, sessionLimitFor } from "./ratelimit/session.js";
+import { enforceSessionRateLimits, sessionLimitFor, sessionCharge } from "./ratelimit/session.js";
 import { PgRateLimitStore, type RateLimitStore } from "./ratelimit/store.js";
 import { bodySurface } from "./routeSurfaces.js";
 import { requireBodySurface, requireOperationSurface } from "./surfaceGate.js";
@@ -220,6 +221,9 @@ export async function handleApiRequest(
     const { entry, params } = match;
 
     if (entry.anonymous && entry.anonymousHandler) {
+      // D#6: a route for a caller with no credential has no class a verification session may use.
+      const cookie = sessionCookieFromHeader(req);
+      if (cookie && isVerifyTokenShaped(cookie)) await refuseVerifyCookie({ pool, platformOpsPool }, cookie, { method: entry.method, route: entry.operationId });
       // No account yet: the environment level decides, before the per-IP bucket is charged or the body is read.
       await requireOperationSurface(pool, null, entry.operationId);
       return await handleAnonymous(req, entry, entry.anonymousHandler, params, pool, rateLimitStore, requestId);
@@ -245,7 +249,7 @@ export async function handleApiRequest(
       });
     }
 
-    assertRouteAccess(principal, entry);
+    await recordingVerifyRefusal({ pool, platformOpsPool }, principal, { method: entry.method, route: entry.operationId }, () => assertRouteAccess(principal, entry));
 
     // D#893: the surface gate. After the caller is known and allowed in, before anything is read, charged,
     // stored or run: a product area the account does not have answers 404 `surface_off` and does no work.
@@ -260,7 +264,8 @@ export async function handleApiRequest(
     if (principal.kind === "session") {
       const sessionLimit = sessionLimitFor(entry);
       if (sessionLimit) {
-        await enforceSessionRateLimits(rateLimitStore, pool, principal, sessionLimit);
+        // D#6: a verification run is charged to its own per-user bucket, never the one its user's own browser draws from.
+        await enforceSessionRateLimits(rateLimitStore, pool, ...sessionCharge(principal, principal.verify?.runId, sessionLimit));
       }
     }
 

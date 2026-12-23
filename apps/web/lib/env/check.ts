@@ -154,6 +154,8 @@ export function validateValue(validation: Validation, value: string): string | n
       return ISSUER_RE.test(value) ? null : "not_a_team_oidc_issuer";
     case "oidc-jwks-url":
       return /^https:\/\/oidc\.vercel\.com\/team_[A-Za-z0-9]+\/\.well-known\/jwks$/.test(value) ? null : "not_an_oidc_jwks_url";
+    case "uuid":
+      return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.trim()) ? null : "not_a_uuid";
     case "uuid-list":
       return value.split(",").every((part) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(part.trim())) ? null : "not_a_uuid_list";
     case "repo-id-list":

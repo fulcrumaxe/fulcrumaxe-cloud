@@ -2,12 +2,12 @@ import type { NextRequest } from "next/server";
 import type { Pool } from "pg";
 import { listPickerRepos, requirePickerRole, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "@fx/runner-cloud";
 import { RateLimitedError } from "@fx/api/src/errors.js";
-import { pgSessionLimiter, SESSION_LIMITS, type SessionSubject } from "@fx/api/src/ratelimit/session.js";
+import { pgSessionLimiter, sessionCharge, SESSION_LIMITS, type SessionLimit, type SessionSubject } from "@fx/api/src/ratelimit/session.js";
 import { handleSessionRequest } from "../../../../../lib/runnerRoutes";
 
 /** Counts one picker read against the account's budget; throws `RateLimitedError` over it. */
-export type PickerLimiter = (pool: Pool, subject: SessionSubject) => Promise<void>;
-const defaultLimiter: PickerLimiter = (pool, subject) => pgSessionLimiter(pool, SESSION_LIMITS.runnerRepoPicker)(subject);
+export type PickerLimiter = (pool: Pool, subject: SessionSubject, rule: SessionLimit) => Promise<void>;
+const defaultLimiter: PickerLimiter = (pool, subject, rule) => pgSessionLimiter(pool, rule)(subject);
 
 /**
  * The picker read behind the limit. The owner/admin check runs first, so a member's refused call spends none of the account's budget; the limit is charged next, so an over-limit call reads neither the picker data nor GitHub; a limiter that cannot run is a 500, never an
@@ -17,7 +17,8 @@ export function pickerRun(limit: PickerLimiter = defaultLimiter, read: typeof li
   return async (deps: RunnerCloudDeps, principal: SessionPrincipal): Promise<RunnerHttpResponse> => {
     await gate(deps, principal);
     try {
-      await limit(deps.appUserPool, { accountId: principal.accountId, userId: principal.userId });
+      // A verification run draws on its own bucket, never the one the person's browser uses.
+      await limit(deps.appUserPool, ...sessionCharge({ accountId: principal.accountId, userId: principal.userId }, principal.verifyRunId, SESSION_LIMITS.runnerRepoPicker));
     } catch (err) {
       if (!(err instanceof RateLimitedError)) throw err;
       const retryAfter = Math.max(1, Math.ceil(err.retryAfterSeconds));

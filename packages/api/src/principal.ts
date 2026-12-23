@@ -3,6 +3,7 @@ import { getMemberRole, type MembershipRole } from "@fx/core/src/tenancy/authori
 import { getSessionEpochAndRevocation } from "@fx/core/src/auth/identity.js";
 import { verifySession } from "@fx/core/src/auth/session.js";
 import { readSessionCookie } from "@fx/core/src/auth/sessionCookie.js";
+import { isVerifyTokenShaped, resolveVerifySession } from "@fx/core/src/auth/verifyRunSession.js";
 import { UnauthenticatedError } from "./errors.js";
 import type { PrincipalKind, Scope } from "./registry.js";
 import { clientIpFromRequest } from "./ratelimit/limits.js";
@@ -24,6 +25,8 @@ export interface Principal {
   delegation?: { repoId: string; clientId: string };
   /** FA-05a: set only on the principal an apps-bridge call hands an inner route: the install and app the call came through. Attribution only; it grants nothing. */
   viaApp?: { installId: string; appId: string };
+  /** D#6: set only for a verification session (verifyRunSession.ts). `assertRouteAccess` then lets it read what the route classes allow and nothing else. */
+  verify?: { runId: string };
 }
 
 /**
@@ -121,7 +124,8 @@ export function principalIdOf(principal: Principal): string {
     }
     return `token:${principal.tokenId}`;
   }
-  return `session:${principal.userId}`;
+  // A verification run never shares a repeat-request binding with the person it signs in as.
+  return principal.verify ? `verify:${principal.verify.runId}` : `session:${principal.userId}`;
 }
 
 export async function resolvePrincipal(
@@ -142,7 +146,12 @@ export async function resolvePrincipal(
 
   // sessionCookieFromHeader refuses (401) a header that names the session cookie more than once, whatever the values.
   const cookieToken = sessionCookieFromHeader(req);
-  if (cookieToken) {
+  if (cookieToken && isVerifyTokenShaped(cookieToken)) {
+    const verify = await resolveVerifySession({ pool, platformOpsPool }, cookieToken);
+    if (verify) {
+      return { kind: "session", accountId: verify.accountId, userId: verify.userId, role: verify.role, scopes: [], verify: { runId: verify.runId } };
+    }
+  } else if (cookieToken) {
     const session = await verifySession(cookieToken);
     if (session) {
       const live = await getSessionEpochAndRevocation(platformOpsPool, session.userId, session.sid);

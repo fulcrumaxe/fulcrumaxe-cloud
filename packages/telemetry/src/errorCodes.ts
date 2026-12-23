@@ -267,6 +267,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "not_found",
   // Product surfaces (D#893): a call to a product area the account does not have, refused before any work is done.
   "surface_off",
+  // D#6: a verification run asked for something its restricted session may not do.
+  "verify_refused",
   "not_pausable",
   "not_paused",
   "not_reorderable",

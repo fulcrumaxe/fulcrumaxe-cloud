@@ -98,7 +98,7 @@ async function workspaceAccessForSession(session: VerifiedSession, deps: Session
  * parallel shell preloads stay parallel and no serial round-trip is
  * added.
  */
-async function meResponse(session: VerifiedSession, deps: SessionRouteDeps): Promise<NextResponse> {
+async function meResponse(session: VerifiedSession, deps: SessionRouteDeps, forVerification: boolean): Promise<NextResponse> {
   const [profile, role, workspaceAccess] = await Promise.all([
     getUserProfile(deps.platformOpsPool, session.userId),
     getMemberRole(deps.appUserPool, session.accountId, session.userId),
@@ -114,7 +114,8 @@ async function meResponse(session: VerifiedSession, deps: SessionRouteDeps): Pro
   if (profile === null || profile.githubLogin === null) return empty401();
   const body = {
     username: profile.githubLogin,
-    email: profile.email,
+    // D#6: a verification run reads the page, and what it reads reaches a model: the email is left out.
+    email: forVerification ? "" : profile.email,
     is_admin: role === "owner" || role === "admin",
     id: opaqueUserId(session.userId),
     storage_ns: storageNamespace(session.accountId),
@@ -226,10 +227,11 @@ async function resourceResponse(
   session: VerifiedSession,
   req: NextRequest,
   deps: SessionRouteDeps,
+  forVerification: boolean,
 ): Promise<NextResponse> {
   switch (resource) {
     case "me":
-      return meResponse(session, deps);
+      return meResponse(session, deps, forVerification);
     case "entitlements":
       return entitlementsResponse(session, deps);
     case "plans":
@@ -258,9 +260,9 @@ export async function shellSessionHandler(
   // Node-runtime handler that honours this cookie now uses. Item 4
   // wires refreshSession into it too: a successful resolution slides
   // the idle deadline forward, applied to the outgoing response below.
-  const resolved = await resolveActiveSession(req, { platformOpsPool: deps.platformOpsPool }, options);
+  const resolved = await resolveActiveSession(req, { platformOpsPool: deps.platformOpsPool, appUserPool: deps.appUserPool }, { ...options, verification: true });
   if (!resolved) return empty401();
 
-  const res = await resourceResponse(resource, resolved.session, req, deps);
+  const res = await resourceResponse(resource, resolved.session, req, deps, resolved.verify !== undefined);
   return applyRefreshedSessionCookie(res, resolved.refreshedToken);
 }

@@ -102,6 +102,9 @@ export const catalogSchema = z.object({
 });
 export const serverListSchema = z.object({ servers: z.array(serverSchema) });
 
+/** D#6: a verification run reads the page, and what it reads reaches a model: a machine's public address is left out. */
+const forViewer = <T extends { public_ipv4: string | null }>(ctx: RouteContext, server: T): T =>
+  ctx.principal.kind === "session" && ctx.principal.verify ? { ...server, public_ipv4: null } : server;
 const serverCtx = (ctx: RouteContext): ServerCtx => ({ pool: ctx.pool, principal: { accountId: ctx.principal.accountId, userId: ctx.principal.userId, role: ctx.principal.role } });
 const CREATE_409 = "Error `server_creating`: another server is already being made for this account (any key); wait and try again.";
 const EXTRA = {
@@ -125,7 +128,7 @@ export const machineServerRoutes: RouteEntry[] = [
     responseSchema: serverListSchema,
     async handler(ctx, input) {
       const q = (input.query ?? {}) as z.infer<typeof listQuery>;
-      return { servers: await listServers(serverCtx(ctx), q.repo_id?.toLowerCase()) };
+      return { servers: (await listServers(serverCtx(ctx), q.repo_id?.toLowerCase())).map((server) => forViewer(ctx, server)) };
     },
   },
   {
@@ -222,7 +225,7 @@ export const machineServerRoutes: RouteEntry[] = [
       if (!UUID.test(id)) throw new ApiError(400, "invalid_request", "the server id is not valid");
       const server = await getServer(serverCtx(ctx), id.toLowerCase());
       if (!server) throw new ApiError(404, "not_found", "no such server");
-      return server;
+      return forViewer(ctx, server);
     },
   },
   {

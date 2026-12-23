@@ -54,6 +54,7 @@ export type Validation =
   | { type: "stripe-price-list" }
   | { type: "oidc-issuer" }
   | { type: "oidc-jwks-url" }
+  | { type: "uuid" }
   | { type: "uuid-list" }
   | { type: "repo-id-list" }
   | { type: "subscription-token" }
@@ -126,6 +127,8 @@ export const ENV_MANIFEST: readonly EnvVar[] = [
   { name: "FX_SESSION_SECRET_ROTATED_AT", scope: "web", requiredIn: NONE, secret: true, feature: "Session secret rotation", validation: { type: "iso-timestamp" }, whenMissing: "none", note: "When the rotation was made, ISO 8601 with a zone (2026-10-11T12:00:00Z). Set together with FX_SESSION_SECRET_PREVIOUS and FX_SESSION_SECRET_PREVIOUS_UNTIL; the window ends no later than this plus the absolute session lifetime. Missing while either of them is set, or set without them, or later than now, is a health error and the previous secret is not used" },
   { name: "FX_APP_ORIGIN", scope: "web", requiredIn: SP, secret: false, feature: "Sign-in, CSRF origin check and the runner API", validation: { type: "origin" }, whenMissing: "request_fails", note: "Browser requests that rely on the Origin header are refused, sign-in does not hop to the canonical host, and every /api/runner/* route answers 503 not_configured (the runner API checks request signatures against this origin). Must equal the browser's Origin exactly: no trailing slash" },
   { name: "FX_SIGNIN_ALLOWLIST", scope: "web", requiredIn: NONE, secret: false, feature: "Sign-in allowlist", validation: any, whenMissing: "default_used", note: "No restriction: any GitHub login may sign in" },
+  { name: "FX_VERIFY_SESSION_REPO_IDS", scope: "web", requiredIn: NONE, secret: false, feature: "Verification sessions (staging)", validation: { type: "uuid-list" }, whenMissing: "feature_disabled", note: "Off: no verification session can be signed or accepted. The repository ids (repos.id) whose merged changes may be checked with one. Used only when FX_DEPLOY_KIND and FX_DEPLOY_ENV are both staging, FX_SIGNIN_ALLOWLIST is set and the account is in FX_OPERATOR_ACCOUNT_IDS. One bad entry turns it off. Never set in production" },
+  { name: "FX_VERIFY_SESSION_USER_ID", scope: "web", requiredIn: NONE, secret: false, feature: "Verification sessions (staging)", validation: { type: "uuid" }, whenMissing: "feature_disabled", note: "Off: no verification session can be signed or accepted. The one user (users.id) a verification session signs in as; exactly one id, anything else is off. Never set in production" },
   { name: "FX_GITHUB_CLIENT_ID", scope: "web", requiredIn: SP, secret: false, feature: "GitHub sign-in", validation: any, whenMissing: "request_fails", note: "GitHub sign-in throws on start" },
   { name: "FX_GITHUB_CLIENT_SECRET", scope: "web", requiredIn: SP, secret: true, feature: "GitHub sign-in", validation: any, whenMissing: "request_fails", note: "GitHub sign-in throws on start" },
   { name: "FX_GITHUB_CALLBACK_URL", scope: "web", requiredIn: SP, secret: false, feature: "GitHub sign-in", validation: { type: "https-url" }, whenMissing: "request_fails", note: "GitHub sign-in throws on start; repo creation cannot build its redirect" },

@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import type { RunnerCloudDeps } from "@fx/runner-cloud";
 import { RunnerHttpError } from "@fx/runner-cloud";
 import { RateLimitedError } from "@fx/api/src/errors.js";
+import { SESSION_LIMITS } from "@fx/api/src/ratelimit/session.js";
 import { pickerRun } from "../app/api/runners/repos/picker/handler";
 
 /** D#845 FU-240: the picker read is charged to the account first; a refused read touches neither the database nor GitHub. No network, no database. */
@@ -16,8 +17,15 @@ describe("GET /api/runners/repos/picker limit", () => {
     const limit = vi.fn(async () => undefined);
     const read = vi.fn(async () => ok);
     expect(await pickerRun(limit, read, null, allowed)(deps, principal)).toBe(ok);
-    expect(limit).toHaveBeenCalledWith(deps.appUserPool, principal);
+    expect(limit).toHaveBeenCalledWith(deps.appUserPool, principal, SESSION_LIMITS.runnerRepoPicker);
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("charges a verification run its own bucket, never the person's", async () => {
+    const limit = vi.fn(async () => undefined);
+    const runId = "00000000-0000-4000-8000-0000000000c1";
+    await pickerRun(limit, vi.fn(async () => ok), null, allowed)(deps, { ...principal, verifyRunId: runId });
+    expect(limit).toHaveBeenCalledWith(deps.appUserPool, { accountId: principal.accountId, userId: runId }, { ...SESSION_LIMITS.runnerRepoPicker, name: "verify-runner-repo-picker" });
   });
 
   it("over the cap: 429 rate_limited with retry_after and the header, and nothing is read", async () => {

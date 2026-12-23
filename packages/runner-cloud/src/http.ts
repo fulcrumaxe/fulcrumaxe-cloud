@@ -618,6 +618,8 @@ export function parseMessage<T>(schema: { safeParse(value: unknown): { success: 
 export interface SessionPrincipal {
   accountId: string;
   userId: string;
+  /** D#6: set when the caller is a verification run, not the person: it has its own rate buckets and sees no personal data. */
+  verifyRunId?: string;
 }
 
 /** The Postgres error code of a thrown error, if it has one. */

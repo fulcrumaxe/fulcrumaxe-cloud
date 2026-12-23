@@ -11,7 +11,8 @@ import { ApiError, CrossSiteRefusedError, mapError } from "../errors.js";
 import { principalIdOf, resolvePrincipal, type Principal } from "../principal.js";
 import { enforceTokenRateLimits } from "../ratelimit/limits.js";
 import { PgRateLimitStore, type RateLimitStore } from "../ratelimit/store.js";
-import { assertRouteAccess } from "../access.js";
+import { assertRouteAccess, recordingVerifyRefusal } from "../access.js";
+import { isVerifyTokenShaped, resolveVerifySession } from "@fx/core/src/auth/verifyRunSession.js";
 import { ROLE_RANK } from "../registry.js";
 import { hashToken } from "../tokens/resolve.js";
 import { EVENT_ROUTE_ACCESS, RUN_EVENT_ROUTE_ACCESS } from "../routes/events.js";
@@ -183,7 +184,10 @@ async function authenticate(req: Request, deps: StreamDeps, target: StreamTarget
       tokenBucketKey: principalIdOf(principal),
     });
   }
-  assertRouteAccess(principal, target.kind === "run" ? RUN_EVENT_ROUTE_ACCESS : EVENT_ROUTE_ACCESS);
+  const operationId = target.kind === "run" ? "listRunEvents" : "listEvents";
+  const path = target.kind === "run" ? "/api/v1/runs/{id}/events" : "/api/v1/events";
+  const access = { ...(target.kind === "run" ? RUN_EVENT_ROUTE_ACCESS : EVENT_ROUTE_ACCESS), operationId, method: "GET" as const, path };
+  await recordingVerifyRefusal(deps, principal, { method: "GET", route: operationId }, () => assertRouteAccess(principal, access));
   return principal;
 }
 
@@ -234,7 +238,8 @@ async function openStream(req: Request, target: StreamTarget, deps: StreamDeps, 
   const subject: LeaseSubject = {
     kind: principal.kind,
     accountId: principal.accountId,
-    principalKey: principal.kind === "token" ? principal.tokenId! : principal.userId,
+    principalKey: principal.kind === "token" ? principal.tokenId! : (principal.verify?.runId ?? principal.userId),
+    ...(principal.verify ? { verifyUserId: principal.userId } : {}),
   };
   const leaseId = await acquireLease(deps.pool, subject, clock.now());
 
@@ -242,7 +247,8 @@ async function openStream(req: Request, target: StreamTarget, deps: StreamDeps, 
     // D#845 ON-24b: `?watch=<lease id>` ties this account stream to a watch lease the person took through the watch route. Only a session's own, live lease counts: it is renewed now
     // (a stream that reconnects after its lifetime must not wait a whole re-check for it) and by every re-check, and removed when the stream closes. A malformed id is ignored.
     const watchParam = target.kind === "account" && principal.kind === "session" ? new URL(req.url).searchParams.get("watch") : null;
-    const watchLeaseId = watchParam !== null && WATCH_LEASE_ID.test(watchParam) ? watchParam.toLowerCase() : null;
+    // D#6: a verification session opens no live engine view, so a watch id from one renews and releases nothing.
+    const watchLeaseId = !principal.verify && watchParam !== null && WATCH_LEASE_ID.test(watchParam) ? watchParam.toLowerCase() : null;
     if (watchLeaseId !== null) {
       await withTenant(deps.pool, principal.accountId, principal.userId, (client) => renewWatchLeaseById(client, { accountId: principal.accountId, userId: principal.userId, leaseId: watchLeaseId }));
     }
@@ -432,6 +438,13 @@ function buildStreamResponse(a: BuildArgs): Response {
     let outcome;
     if (a.credential.kind === "token") {
       outcome = await recheckToken(deps.pool, subject, hashToken(a.credential.bearer), leaseId, nowMs);
+    } else if (isVerifyTokenShaped(a.credential.cookie)) {
+      // D#6: the run ending, the 45 minutes passing, a revocation and the settings being removed all end an open stream here.
+      const verify = await resolveVerifySession(deps, a.credential.cookie);
+      if (!verify || verify.userId !== principal.userId || verify.accountId !== principal.accountId || verify.runId !== principal.verify?.runId) {
+        return "revoked";
+      }
+      outcome = await recheckSessionMembership(deps.pool, subject, leaseId, nowMs, a.watchLeaseId);
     } else {
       const session = await verifySession(a.credential.cookie);
       if (!session || session.userId !== principal.userId || session.accountId !== principal.accountId) {

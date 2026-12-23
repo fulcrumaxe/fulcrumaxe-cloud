@@ -6,6 +6,7 @@ import { csrfStep } from "./lib/shell/csrf";
 import { SHELL_SECURITY_HEADERS } from "./lib/shell/headers";
 import { SHELL_PATH_HEADER, shellSessionRewriteStep } from "./lib/shell/shell-paths";
 import { usercontentHostStep } from "./lib/usercontent/step";
+import { VERIFY_REFUSED_HEADER, verifyStep } from "./lib/shell/verify-step";
 
 /**
  * D#2607 X3.1: "H06 apps/web/middleware.ts runs an ordered array of
@@ -51,7 +52,7 @@ async function sessionStep(req: NextRequest, headers: Headers): Promise<void> {
   headers.set("x-fx-account-id", payload.accountId);
 }
 
-// D#31 API-1 (correction C1): csrfStep runs first -- CSRF classification
+// D#6: verifyStep is ahead of everything, and only ever refuses. D#31 API-1 (correction C1): after it, csrfStep runs first -- CSRF classification
 // happens "before any other step". D#2607 X3.1: hostBrandStep sits right after it.
 // shellSessionRewriteStep (D#37 WS-C criterion 5) runs last: it only ever
 // rewrites the destination the request continues to, and both CSRF
@@ -72,7 +73,7 @@ function renderPathCaseStep(req: NextRequest): NextResponse | void {
   return res;
 }
 
-const STEPS: MiddlewareStep[] = [csrfStep, usercontentHostStep, renderPathCaseStep, hostBrandStep, sessionStep, shellSessionRewriteStep];
+const STEPS: MiddlewareStep[] = [verifyStep, csrfStep, usercontentHostStep, renderPathCaseStep, hostBrandStep, sessionStep, shellSessionRewriteStep];
 
 export async function middleware(req: NextRequest): Promise<NextResponse> {
   const headers = new Headers(req.headers);
@@ -99,6 +100,7 @@ export async function middleware(req: NextRequest): Promise<NextResponse> {
   // a client that hit `/api/shell/session` directly (bypassing the
   // rewrite) could otherwise claim to be any of the 5 rewritten paths.
   headers.delete(SHELL_PATH_HEADER);
+  headers.delete(VERIFY_REFUSED_HEADER);
   for (const step of STEPS) {
     const result = await step(req, headers);
     if (result) {
