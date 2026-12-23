@@ -27,7 +27,8 @@ import { surfaceOnFor } from "@fx/features/src/surfaceGuard.js";
 import { clearSurfaceMemo } from "@fx/features/src/surfaceRead.js";
 import { onlyBaseMerges } from "../../pipeline/src/build/platformMerges.js";
 import type { GitHubHttp } from "../../pipeline/src/build/githubMergePort.js";
-import { RESTACK_EVENT, restackDue, restackState, restackNote, wakeRestacks, type RestackWakeDeps } from "../src/restack.js";
+import { RESTACK_EVENT, restackDue, restackState, restackNote, wakeRestack, wakeRestacks, type RestackWakeDeps } from "../src/restack.js";
+import { gateRestackStart, restartHeldRestacks } from "../src/restackHeld.js";
 
 /**
  * [pg] PUBLISH-BASE-RECOVERY: the public main moves in a file the item changes. Both repositories are real git (bare repositories), the publish hook runs for real behind the proxy fake that applies the real
@@ -910,6 +911,263 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     expect(spent.actions).not.toContain("retry_push");
     expect(spent.sentence).toBe(`${moved} The push has been tried three times, so close this item and start the change as a new one.`);
     expect(await wake(wakeDeps())).toBe(0);
+  });
+
+  describe("a restack nobody pressed for, on an item the product may not start", () => {
+    // The pass reads every account: an item one test leaves held is taken out of it, so the next one counts only its own.
+    afterEach(async () => {
+      await admin.query("UPDATE plane_pushes SET managed_by_person_at = now() WHERE account_id = $1 AND managed_by_person_at IS NULL", [A.accountId]);
+    });
+    /** A piece refused while its parent was open (nothing owed then), whose parent has since merged. `launched`: the product launched it as a planned pull request and no person has started it. */
+    async function ready(launched = false) {
+      const s = await stackedOnParent({ [GEN]: gen("PARENT") }, { [GEN]: gen("PARENT", "ITEM") });
+      land({ [GEN]: PARENT_FIXED });
+      await settle(s.piece);
+      s.merged();
+      if (launched) {
+        // The key is fixed at creation for the app; the seeded item is given one past that trigger.
+        await admin.query("SET session_replication_role = replica");
+        try {
+          await admin.query("UPDATE work_items SET planned_pr_key = 'a', parent_id = $2, gh_number = NULL WHERE id = $1", [A.workItemId, s.parentItem]);
+        } finally {
+          await admin.query("SET session_replication_role = DEFAULT");
+        }
+        await admin.query("INSERT INTO audit_log (account_id, actor, action, payload) VALUES ($1, 'system', 'child_launch.released', $2::jsonb)", [A.accountId, JSON.stringify({ child_id: A.workItemId })]);
+      }
+      const d = wakeDeps();
+      return { s, d, gated: gateRestackStart(writerPool, d) };
+    }
+    const dial = (disposition: "ask" | "act", version: number) =>
+      admin.query("INSERT INTO decision_settings (account_id, repo_id, decision_type, disposition, preset, version, changed_by) VALUES ($1, $2, 'launch_sub_item', $3, 'balanced', $4, $5)", [A.accountId, A.repoId, disposition, version, A.userId]);
+    const question = async (): Promise<string> =>
+      (await admin.query<{ id: string }>(
+        `INSERT INTO decision_asks (account_id, work_item_id, decision_type, options, proposed, rationale, input_trust_classes, answer_due_at, timeout_outcome)
+         VALUES ($1, $2, 'spend_past_envelope', '[{"id":"raise_limit","label":"Raise"},{"id":"stop_item","label":"Stop"}]', 'stop_item', 'why', '[]', now() + interval '1 day', 'stop_and_flag') RETURNING id`,
+        [A.accountId, A.workItemId],
+      )).rows[0]!.id;
+    const answer = (id: string, option: string) => admin.query("UPDATE decision_asks SET state = 'answered', answered_option = $2, answered_by = $3, answered_at = clock_timestamp() WHERE id = $1", [id, option, A.userId]);
+    const sweep = async (d: RestackWakeDeps) => {
+      const ops = createPool(process.env.WORKER_DATABASE_URL_PLATFORM_OPS!);
+      try {
+        return await restartHeldRestacks({ runnerPool: writerPool, platformOpsPool: ops, ports: deps().fixHeads, wake: d });
+      } finally {
+        await ops.end();
+      }
+    };
+    const card = () => withTenant(appPool, A.accountId, async (c) => (await readPublicChange(c, A.accountId, A.workItemId))!.sentence);
+    const WAITS = "The cloud is not doing that by itself: ";
+
+    it("is held for a piece the product launched once the dial asks, the card says why, and it starts when the dial allows it again, once", async () => {
+      await dial("ask", 1);
+      const { d, gated } = await ready(true);
+      await wake(gated);
+      expect(d.started).toEqual([]);
+      expect(await due()).toBe(true);
+      expect(await card()).toContain(`${WAITS}your settings no longer allow this pull request to be started for you`);
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 1 });
+      expect(d.started).toEqual([]);
+      await dial("act", 2);
+      expect(await card()).not.toContain(WAITS);
+      expect(await sweep(d)).toEqual({ started: 1, waiting: 0 });
+      expect(d.started).toEqual([A.workItemId]);
+      // The run that start creates ends the hold.
+      await restackRun(rev(priv, PARENT_BRANCH), undefined);
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 0 });
+    });
+
+    it("is held while a spending question about it is open, and starts after the limit is raised", async () => {
+      const { d, gated } = await ready();
+      const ask = await question();
+      await wake(gated);
+      expect(d.started).toEqual([]);
+      expect(await card()).toContain(`${WAITS}a spending question about it is not answered yet`);
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 1 });
+      await answer(ask, "raise_limit");
+      expect(await sweep(d)).toEqual({ started: 1, waiting: 0 });
+      expect(d.started).toEqual([A.workItemId]);
+    });
+
+    it("is held after the question was answered with stop, until a person starts the item again", async () => {
+      const { d, gated } = await ready();
+      await answer(await question(), "stop_item");
+      await wake(gated);
+      expect(d.started).toEqual([]);
+      expect(await card()).toContain(`${WAITS}you stopped this item at its spending question`);
+      // Only their own start lifts it, and that start takes the round in: the sweep does not stay awake for it.
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 0 });
+      expect(d.started).toEqual([]);
+      await asked();
+      expect(await card()).not.toContain(WAITS);
+    });
+
+    /** A Start request for the item, as the person's route files one unless `over` says otherwise. */
+    const asked = (over: { key?: string; state?: string; ago?: string } = {}) =>
+      admin.query(
+        `INSERT INTO run_action_requests (account_id, kind, target_id, requested_by, principal_kind, idempotency_key, request_hash, state, finished_at, created_at)
+         VALUES ($1, 'advance_work_item', $2, $3, 'session', $4, 'h', $5::text, CASE WHEN $5::text = 'accepted' THEN NULL ELSE clock_timestamp() END, clock_timestamp() - $6::interval)`,
+        [A.accountId, A.workItemId, `session:${A.userId}`, over.key ?? randomUUID(), over.state ?? "accepted", over.ago ?? "0 seconds"],
+      );
+
+    it.each([
+      ["the dial's launch", { key: "dial:r1", state: "done" }],
+      ["a launched piece", { key: "child:p1:1", state: "done" }],
+      ["a reversal's rebuild", { key: "reversal:c1", state: "done" }],
+      ["a setup check's restart", { key: "setup_request_restart:s1:1", state: "done" }],
+      ["a refused request", { state: "refused" }],
+      ["a failed request", { state: "failed" }],
+      ["a request older than the hold", { state: "done", ago: "1 day" }],
+    ])("is not lifted by %s", async (_label, over) => {
+      const { d, gated } = await ready();
+      await answer(await question(), "stop_item");
+      await wake(gated);
+      await asked(over);
+      expect(await card()).toContain(`${WAITS}you stopped this item at its spending question`);
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 0 });
+      expect(d.started).toEqual([]);
+    });
+
+    /** `ready`, held for the dial, with the dial then allowing it: the next pass may start it. */
+    async function heldAndFree() {
+      await dial("ask", 1);
+      const r = await ready(true);
+      await wake(r.gated);
+      await dial("act", 2);
+      return r;
+    }
+
+    it("is started once by passes that overlap or come before its run exists", async () => {
+      const { d } = await heldAndFree();
+      const both = await Promise.all([sweep(d), sweep(d)]);
+      expect(both[0]!.started + both[1]!.started).toBe(1);
+      // Its run does not exist yet: nothing starts, and the pass is wanted again in case the start was lost.
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 1 });
+      expect(d.started).toEqual([A.workItemId]);
+    });
+
+    it("is not started by a pass after a person's own start, before that start's run exists", async () => {
+      const { d } = await heldAndFree();
+      await asked();
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 0 });
+      expect(d.started).toEqual([]);
+    });
+
+    it("is kept for the next pass when the start fails", async () => {
+      const { d } = await heldAndFree();
+      expect(await sweep({ ...d, startAdvance: async () => Promise.reject(new Error("down")) })).toEqual({ started: 0, waiting: 1 });
+      expect(await sweep(d)).toEqual({ started: 1, waiting: 0 });
+      expect(d.started).toEqual([A.workItemId]);
+    });
+
+    it("leaves the pass when its approval no longer stands, and the card says what to press", async () => {
+      const { d } = await heldAndFree();
+      const gone = { ...d, approval: async () => ({ skip: "approval_gone" }) };
+      expect(await sweep(gone)).toEqual({ started: 0, waiting: 0 });
+      expect(await card()).toContain(`${WAITS}the approval it was started under no longer stands, so an owner or admin presses Request changes to run it.`);
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 0 });
+      expect(d.started).toEqual([]);
+    });
+
+    it("leaves the pass when its restack rounds are used, and the card says so while held and after", async () => {
+      const { d, s } = await heldAndFree();
+      for (const seq of [100, 101]) await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, $3, $4, '{}')", [A.accountId, s.piece, seq, RESTACK_EVENT]);
+      const byHand = `${WAITS}it has no round left for that, so merge main into the branch on its pull request yourself, then press Try the push again.`;
+      expect(await card()).toContain(byHand);
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 0 });
+      expect(await card()).toContain(byHand);
+      expect(d.started).toEqual([]);
+    });
+
+    it("leaves the pass with no push attempt left, and the card offers no retry", async () => {
+      await dial("ask", 1);
+      const { d, gated } = await ready(true);
+      await wake(gated);
+      await admin.query(
+        `INSERT INTO plane_push_attempts (account_id, plane_push_id, runtime, kind, attempt_no, finished_at)
+         SELECT p.account_id, p.id, 'sandbox', 'push', last.n + more.i, now()
+           FROM plane_pushes p, generate_series(1, 3) AS more(i),
+                LATERAL (SELECT max(attempt_no) AS n, count(*) FILTER (WHERE kind = 'push') AS pushes FROM plane_push_attempts x WHERE x.plane_push_id = p.id) last
+          WHERE p.work_item_id = $1 AND more.i <= 3 - last.pushes`,
+        [A.workItemId],
+      );
+      const spent = "The push has been tried three times, so close this item and start the change as a new one.";
+      // Said while the hold still stands.
+      expect(await card()).toContain(spent);
+      await dial("act", 2);
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 0 });
+      expect(await card()).toContain(spent);
+      expect(d.started).toEqual([]);
+    });
+
+    const age = async (interval: string) => {
+      await admin.query("SET session_replication_role = replica");
+      try {
+        // Every record the pass orders against moves together, so what came before the hold still does.
+        for (const table of ["run_events", "agent_runs", "work_item_driver_events", "audit_log"]) await admin.query(`UPDATE ${table} SET created_at = created_at - $2::interval WHERE account_id = $1`, [A.accountId, interval]);
+      } finally {
+        await admin.query("SET session_replication_role = DEFAULT");
+      }
+    };
+
+    it("claimed for a start that never ran is started once more after a while, and no third time", async () => {
+      await dial("ask", 1);
+      const { d, gated } = await ready(true);
+      await wake(gated);
+      await dial("act", 2);
+      expect(await sweep(d)).toEqual({ started: 1, waiting: 0 });
+      // No run follows: the next pass leaves a young claim alone and asks to be made again.
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 1 });
+      expect(d.started).toHaveLength(1);
+      await age("31 minutes");
+      expect(await sweep(d)).toEqual({ started: 1, waiting: 0 });
+      await age("31 minutes");
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 0 });
+      expect(d.started).toHaveLength(2);
+    });
+
+    it("that cannot be decided stops asking for a pass after a day, and still starts when a pass can decide it", async () => {
+      await dial("ask", 1);
+      const { d, gated } = await ready(true);
+      await wake(gated);
+      await dial("act", 2);
+      const ops = createPool(process.env.WORKER_DATABASE_URL_PLATFORM_OPS!);
+      try {
+        const unreadable = () => restartHeldRestacks({ runnerPool: writerPool, platformOpsPool: ops, ports: { ...deps().fixHeads!, holdsParent: async () => Promise.reject(new Error("unreadable")) }, wake: d });
+        expect(await unreadable()).toEqual({ started: 0, waiting: 1 });
+        await age("2 days");
+        expect(await unreadable()).toEqual({ started: 0, waiting: 0 });
+      } finally {
+        await ops.end();
+      }
+      expect(await sweep(d)).toEqual({ started: 1, waiting: 0 });
+    });
+
+    it("that throws does not stop the account's others", async () => {
+      const { d, s } = await heldAndFree();
+      const other = randomUUID();
+      const cols = async (table: string) => (await admin.query<{ c: string }>("SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position) AS c FROM information_schema.columns WHERE table_name = $1 AND is_generated = 'NEVER'", [table])).rows[0]!.c;
+      const [item, push] = [await cols("work_items"), await cols("plane_pushes")];
+      await admin.query("SET session_replication_role = replica");
+      try {
+        await admin.query(`INSERT INTO work_items (${item}) SELECT ${item} FROM (SELECT (jsonb_populate_record(w, jsonb_build_object('id', $2::text, 'planned_pr_key', 'b'))).* FROM work_items w WHERE w.id = $1) x`, [A.workItemId, other]);
+        await admin.query(`INSERT INTO plane_pushes (${push}) SELECT ${push} FROM (SELECT (jsonb_populate_record(p, jsonb_build_object('id', gen_random_uuid(), 'work_item_id', $2::text))).* FROM plane_pushes p WHERE p.work_item_id = $1) x`, [A.workItemId, other]);
+      } finally {
+        await admin.query("SET session_replication_role = DEFAULT");
+      }
+      const its = await run({ item: other });
+      await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'plane.restack_held', '{}')", [A.accountId, its]);
+      expect(s.piece).not.toBe(its);
+      let asked = 0;
+      const first = { ...d, approval: async (...a: Parameters<RestackWakeDeps["approval"]>) => { if (asked++ === 0) throw new Error("unreadable"); return d.approval(...a); } };
+      expect(await sweep(first)).toEqual({ started: 1, waiting: 1 });
+      expect(d.started).toHaveLength(1);
+    });
+
+    it("starts at once when a person presses, whatever the dial says", async () => {
+      await dial("ask", 1);
+      const { d } = await ready(true);
+      expect(await wakeRestack(writerPool, deps().fixHeads, d, who(), true)).toBe(true);
+      expect(d.started).toEqual([A.workItemId]);
+    });
   });
 
   it("a wait check that cannot be read counts as waiting", async () => {

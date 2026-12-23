@@ -105,6 +105,10 @@ export function restackBlock(f: { stage: string; halted: boolean; managedByPerso
   return f.halted ? 'stopped' : null;
 }
 
+/** `plane.restack` is written on a restack round's run; a piece gets `MAX_RESTACKS` rounds that ran (worker restack.ts). */
+export const RESTACK_EVENT = 'plane.restack';
+export const MAX_RESTACKS = 2;
+
 /** On the item's newest executor run: the piece could not take its merged stack parent in (worker restack.ts), and the event that says a later look got through. */
 export const RESTACK_FAILED_EVENT = 'plane.restack_failed';
 export const RESTACK_CLEARED_EVENT = 'plane.restack_cleared';
