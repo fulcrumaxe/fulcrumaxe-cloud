@@ -290,6 +290,8 @@ function mountApp(contentEl, launchArg) {
   }
 
   function onClear() {
+    roleSel.value = "";
+    statusSel.value = "";
     fromInput.value = "";
     toInput.value = "";
     onFilterChange();
