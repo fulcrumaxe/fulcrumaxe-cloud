@@ -263,6 +263,11 @@ export type ReadSliceResult = { kind: "slice" } | { kind: "lost" } | { kind: "en
 export interface StartDetachedResult {
   handle: AgentHandle;
   /**
+   * Ends THIS launch's agent command and nothing else: the sandbox is not stopped, and a later launch under the same name is untouched. For a round that was
+   * ended while it started, when the name may already be another run's. Waits, bounded, for the stream to end, so what the command spent has reached `onEvent`.
+   */
+  abandon?(): Promise<void>;
+  /**
    * Resolves once the sandbox's hook fires with the run's terminal event
    * (its last `NormalizedEvent`, `undefined` if the run produced none).
    * "Detached" means `startDetached` itself does NOT await this -- it

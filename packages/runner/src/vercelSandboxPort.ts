@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { READ_OUTAGE_MS, READ_PAUSE_MAX_MS } from "./readerConfig.js";
 import { Sandbox } from "@vercel/sandbox";
 import { reportError } from "@fx/telemetry";
 import type { NetworkPolicy, NetworkPolicyRule as SdkNetworkPolicyRule } from "@vercel/sandbox";
@@ -679,10 +680,9 @@ export const ECHO_REPLAY_TIMEOUT_MS = 120_000;
  * look at the command that follows it, counted once; a provider outage of a minute or two is waited out, a sandbox that is gone is still noticed in minutes.
  */
 export const READ_FAILURE_LIMIT = 3;
-export const READ_OUTAGE_MS = 180_000;
+export { READ_OUTAGE_MS, READ_PAUSE_MAX_MS };
 /** The pause after a failed pass: this long after the first, doubled for each further one, never more than `READ_PAUSE_MAX_MS`. */
 export const READ_PAUSE_MS = 1_000;
-export const READ_PAUSE_MAX_MS = 20_000;
 /** After the command has exited the reader asks for what is left at most this many times. */
 export const DRAIN_READS = 4;
 /** What a read's stdout may hold beyond its cap: the 0xff byte, `@` and up to 15 digits. */
@@ -1134,6 +1134,20 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     return sandbox;
   }
 
+  /** What the provider says of the named sandbox, never waking it. "gone" is only its definite 404 or 410; any doubt is "unknown". */
+  async function stateOf(handle: SandboxHandle): Promise<"running" | "stopped" | "gone" | "unknown"> {
+    try {
+      const sandbox = await bounded("sandboxState", open(handle, "sandboxState", false));
+      // The SDK's session statuses; anything else (a stop in progress, a snapshot) is "unknown" and looked at again later.
+      if (sandbox.status === "running" || sandbox.status === "pending") return "running";
+      if (sandbox.status === "stopped" || sandbox.status === "failed" || sandbox.status === "aborted") return "stopped";
+      return "unknown";
+    } catch (err) {
+      // fx-swallow-ok: the provider's failure is the answer ("gone" for a definite 404/410, "unknown" for any doubt); callers act on neither doubt nor a read error
+      return err instanceof SandboxPortError && (err.status === 404 || err.status === 410) ? "gone" : "unknown";
+    }
+  }
+
   /** Runs `fn` on the named sandbox, treating "already gone" as done. */
   async function tolerateGone(
     handle: SandboxHandle,
@@ -1327,7 +1341,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     sessionId: string | undefined,
     attach?: ReadSliceOptions,
     phase?: { attached: boolean },
-  ): { handle: AgentHandle; hookFired: Promise<NormalizedEvent | undefined | SliceEnd>; launched: Promise<void> } {
+  ): { handle: AgentHandle; hookFired: Promise<NormalizedEvent | undefined | SliceEnd>; launched: Promise<void>; abandon: () => Promise<void> } {
     assertName(handle.sandboxName);
     // D#221 R1a: a backend that is not registered (with the hostile-config contract) is not selectable; nothing starts.
     const backend = backends.select(opts.backend);
@@ -1945,6 +1959,11 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         failedReads = 0;
         failingSince = undefined;
       };
+      /** Counts a failed pass and says whether to give up: the outage bound has passed, or, from the third failed pass, the provider says the sandbox is gone. */
+      const giveUp = async (): Promise<boolean> => {
+        if (noteFailure()) return true;
+        return failedReads >= READ_FAILURE_LIMIT && (await orStopped(stateOf(handle))) === "gone";
+      };
       /** The growing pause after a failed pass. A stop or a limit cuts it short, and so does the end of the slice. */
       const backOff = async (): Promise<void> => {
         let ms = Math.min(pauseMs * 2 ** Math.min(Math.max(failedReads - 1, 0), 16), READ_PAUSE_MAX_MS);
@@ -1993,27 +2012,44 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         for (let i = base; i < fileRecords.count; i++) merged.addDigest(fileRecords.at(i)!);
         return (crossed = { ledger: merged, prefixTrusted: false, base, unreadable });
       };
-      const crossLedger = async (): Promise<NonNullable<typeof crossed>> => {
+      const crossLedger = async (patient: boolean): Promise<NonNullable<typeof crossed>> => {
         if (crossed) return crossed;
         const base = fileRecords.base;
         if (base === 0) return (crossed = { ledger: fileRecords, prefixTrusted: true, base, unreadable: false });
-        const held = await bounded("reader_live", live()).catch(() => undefined);
-        if (held === undefined) return untrustedCross(base, true);
         const prefix: Buffer[] = [];
         let off = 0;
         let want = 0;
         let ok = true;
+        // A read that fails is tried again from where it got to. `patient` (the command ended by itself) holds it to the reader's own rule; after a kill or a stop the
+        // exit must not wait out an outage, so it gets the same number of tries and no more.
+        let tries = 0;
+        const again = async (): Promise<boolean> => {
+          if (patient) {
+            if (await giveUp()) return false;
+            await backOff();
+          } else {
+            if (++tries >= READ_FAILURE_LIMIT) return false;
+            await new Promise<void>((resolve) => setTimeout(resolve, pauseMs));
+          }
+          return !patient || (!run.stopped && limitHit === undefined);
+        };
         try {
           await bounded(
             "reader_rebuild",
             (async () => {
-              for (let reads = 0; want < base && reads < REBUILD_MAX_READS; reads++) {
-                const out = await readRecords(held.sandbox, { recordPath, offset: off, nextSeq: want, timeoutMs: callTimeoutMs, abandon: (c) => killQuietly(handle.sandboxName, c, runSessionId) });
+              for (let reads = 0; want < base && reads < REBUILD_MAX_READS; ) {
+                const held = await bounded("reader_live", live()).catch(() => undefined);
+                const out = held && (await readRecords(held.sandbox, { recordPath, offset: off, nextSeq: want, timeoutMs: callTimeoutMs, abandon: (c) => killQuietly(handle.sandboxName, c, runSessionId) }));
+                if (out === undefined || out.fault === "read_failed") {
+                  if (await again()) continue;
+                  throw new SandboxPortError("readRecords");
+                }
                 if (out.fault !== null) {
-                  if (out.fault === "read_failed") throw new SandboxPortError("readRecords");
                   ok = false; // a file that is shorter, oversize or not the recorder's: not the file that was consumed
                   return;
                 }
+                readRecovered();
+                reads++;
                 for (const r of out.records) {
                   if (want >= base) break;
                   prefix.push(digestOf(r));
@@ -2023,7 +2059,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
                 if (out.records.length === 0) return;
               }
             })(),
-            echoTimeoutMs,
+            echoTimeoutMs + (patient ? outageMs : 0),
           );
         } catch {
           // fx-swallow-ok: a file that cannot be read again is the answer (untrusted and unreadable): the exit then raises reader_unavailable, replays the echo in full for that part, and the run does not succeed
@@ -2089,7 +2125,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           const held = await bounded("reader_live", live()).catch(() => undefined);
           const gone = held === undefined ? undefined : await awaitExit(held);
           if (held === undefined || !gone?.exited) return raiseFlag("reader_unavailable");
-          const file = await crossLedger();
+          const file = await crossLedger(false);
           // A consumed part that cannot be read again is "untrusted", not "skipped": the echo below is still replayed and metered for it.
           if (file.unreadable) raiseFlag("reader_unavailable");
           const replayMs = Math.min(echoTimeoutMs, Math.max(callTimeoutMs - exitWaitMs, 1_000));
@@ -2149,7 +2185,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
             if (probe === undefined) failed = true;
             else if (fileTrailer !== null) fail("record_file_tampered", "trailer on a running command"); // RLR-0c condition 6: wait() did not agree within seconds
             if (failed) {
-              if (noteFailure()) fail("reader_unavailable", "reader unavailable");
+              if (await giveUp()) fail("reader_unavailable", "reader unavailable");
               await maybeCheckpoint();
               await backOff();
             }
@@ -2162,7 +2198,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
               const r = await step();
               if (r === "stopped" || limitHit !== undefined) break;
               if (r.failed) {
-                if (noteFailure()) break;
+                if (await giveUp()) break;
                 await backOff();
                 continue;
               }
@@ -2178,7 +2214,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
               const held = await orStopped(bounded("reader_live", live())).catch(() => undefined);
               if (held === "stopped") return "stopped";
               if (held === undefined) return unreadableEcho;
-              const file = await orStopped(crossLedger().catch(() => untrustedCross(fileRecords.base, true)));
+              const file = await orStopped(crossLedger(true).catch(() => untrustedCross(fileRecords.base, true)));
               if (file === "stopped") return "stopped";
               // Records in the part an earlier slice consumed, when the file's copy of it can no longer be trusted, are metered and nothing more.
               return orStopped(crossCheckEcho(held.command, { ledger: file.ledger, trailer: fileTrailer }, { timeoutMs, onEchoOnly: (r) => (file.prefixTrusted || r.seq >= file.base ? deliverRecord(r) : meterOnly(r)) }));
@@ -2302,7 +2338,18 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     );
     // A launch that ended without a command (stopped early, or failed) settles `launched` the same way `hookFired` did.
     hookFired.then(markLaunched, failLaunch);
-    return { handle, hookFired, launched };
+    const abandon = async (): Promise<void> => {
+      run.stopped = true;
+      run.signalStop();
+      await bounded(
+        "abandon",
+        (async () => {
+          if (run.command) await killQuietly(handle.sandboxName, run.command, run.sessionId);
+          await run.started;
+        })(),
+      ).catch(() => undefined);
+    };
+    return { handle, hookFired, launched, abandon };
   }
 
   function handleOfCreated(opts: CreateSandboxOptions, created: SdkSandbox): SandboxHandle {
@@ -2648,18 +2695,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       }
     },
 
-    async sandboxState(handle) {
-      try {
-        const sandbox = await open(handle, "sandboxState", false);
-        // The SDK's session statuses; anything else (a stop in progress, a snapshot) is "unknown" and looked at again later.
-        if (sandbox.status === "running" || sandbox.status === "pending") return "running";
-        if (sandbox.status === "stopped" || sandbox.status === "failed" || sandbox.status === "aborted") return "stopped";
-        return "unknown";
-      } catch (err) {
-        // fx-swallow-ok: the provider's failure is the answer ("gone" for a definite 404/410, "unknown" for any doubt); callers act on neither doubt nor a read error
-        return err instanceof SandboxPortError && (err.status === 404 || err.status === 410) ? "gone" : "unknown";
-      }
-    },
+    sandboxState: (handle) => stateOf(handle),
 
     async listSandboxes(opts: ListSandboxesOptions): Promise<SandboxListPage> {
       // Checked before any request: only our own two prefixes are ever asked for, so a caller cannot enumerate the project.

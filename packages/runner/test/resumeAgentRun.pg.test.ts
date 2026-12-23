@@ -195,7 +195,7 @@ describe("D#2 H09b2, H09.9: resume [pg]", () => {
 describe("a resumed round cancelled between the wake request and its answer [pg]", () => {
   const db = pgHarness();
 
-  async function scenario(o: { cancelAt: "waking" | "awake" | "never"; newerSibling?: boolean }) {
+  async function scenario(o: { cancelAt: "waking" | "awake" | "started" | "never"; newerSibling?: boolean; spend?: boolean; lookFails?: number; ownerFails?: boolean; startFails?: boolean }) {
     const accountId = randomUUID();
     const repoId = randomUUID();
     const workItemId = randomUUID();
@@ -213,7 +213,7 @@ describe("a resumed round cancelled between the wake request and its answer [pg]
       return buildExecutionRun(id, input);
     };
     const run = await newRun();
-    const vm = { awake: false, agentRunning: false, agentStarts: 0, stops: [] as boolean[] };
+    const vm = { awake: false, agentRunning: false, agentStarts: 0, abandoned: 0, stops: [] as boolean[] };
     const otherServer = new SandboxTarget({ ...harness.deps, sandboxPort: undefined as never });
     let cancel = async (): Promise<void> => undefined;
     const port: typeof harness.deps.sandboxPort = {
@@ -233,9 +233,16 @@ describe("a resumed round cancelled between the wake request and its answer [pg]
           vm.awake = true; // a command on a stopped sandbox wakes it
           vm.agentRunning = true;
           vm.agentStarts++;
+          if (o.startFails) throw new Error("no agent");
+          if (o.spend) await opts.onEvent({ runId: run.id, role: "executor", seq: 1, type: "assistant", ts: new Date().toISOString(), messageId: "m1", messageModel: "haiku-4.5", usage: { inputTokens: 100_000, outputTokens: 1_000 } });
+          if (o.cancelAt === "started") await cancel();
         })();
         launched.catch(() => undefined);
-        return { handle, launched, hookFired: launched.then(() => new Promise<never>(() => undefined)) };
+        const abandon = async (): Promise<void> => {
+          vm.abandoned++;
+          vm.agentRunning = false;
+        };
+        return { handle, launched, abandon, hookFired: launched.then(() => new Promise<never>(() => undefined)) };
       },
     };
     const target = new SandboxTarget({ ...harness.deps, sandboxPort: port });
@@ -246,8 +253,23 @@ describe("a resumed round cancelled between the wake request and its answer [pg]
       await otherServer.cancel(run);
     };
     await target.admit(run, db.admin); // the reservation a cancel on another server finds open, and stops by
-    const settled = await target.resume(run, "cc-session-42").then(() => "started", (e: Error) => e.name);
-    return { vm, settled };
+    // The durable reads the round makes after the wake, failed on demand: the nth look at the run's status, and the look for a newer owner of the name.
+    const reads = target as unknown as { isRunStillPending: (a: string, r: string) => Promise<boolean>; hasNewerLiveSibling: () => Promise<boolean> };
+    const look = reads.isRunStillPending.bind(target);
+    let looks = 0;
+    reads.isRunStillPending = async (a, r) => {
+      if (++looks === o.lookFails) throw new Error("db down");
+      return look(a, r);
+    };
+    if (o.ownerFails) reads.hasNewerLiveSibling = async () => Promise.reject(new Error("db down"));
+    const settled = await target.resume(run, "cc-session-42").then(() => "started", (e: Error) => (e.message === "db down" ? "db down" : e.name));
+    // What `resumeAgentRun` does with a round that threw.
+    if (settled !== "started") {
+      if (settled !== "DispatchAbortedError") await db.admin.query("UPDATE agent_runs SET status = 'failed' WHERE id = $1 AND status = 'pending'", [run.id]);
+      await target.cancel(run);
+    }
+    const booked = await db.admin.query<{ usd: string }>("SELECT usd::text AS usd FROM ledger WHERE run_id = $1 AND budget = 'model'", [run.id]);
+    return { vm, settled, booked: booked.rows.map((r) => Number(r.usd)) };
   }
 
   it("cancel while waking: the sandbox is stopped after the wake answers, and no agent starts", async () => {
@@ -278,5 +300,48 @@ describe("a resumed round cancelled between the wake request and its answer [pg]
     expect(settled).toBe("started");
     expect(vm.agentRunning).toBe(true);
     expect(vm.stops).toEqual([]);
+  });
+
+  it.each([false, true])("a round cancelled once its agent runs has its command killed and its spend booked once (newer run owns the name: %s)", async (newerSibling) => {
+    const { vm, settled, booked } = await scenario({ cancelAt: "started", spend: true, newerSibling });
+    expect(settled).toBe("DispatchAbortedError");
+    expect(vm.agentRunning).toBe(false);
+    expect(vm.abandoned).toBe(1);
+    expect(vm.stops.includes(true)).toBe(!newerSibling); // a newer run's sandbox is never stopped
+    expect(booked).toHaveLength(1);
+    expect(booked[0]).toBeGreaterThan(0);
+  });
+
+  it.each(["never", "awake"] as const)("the second look at the run cannot be read: the round is ended, its command killed and its sandbox stopped (cancelled: %s)", async (cancelAt) => {
+    // Cancelled elsewhere, that server has already closed the round's reservations: nothing but this round itself would stop the sandbox the agent woke.
+    const { vm, settled, booked } = await scenario({ cancelAt, spend: true, lookFails: 2 });
+    expect(settled).toBe("db down");
+    expect(vm.agentRunning).toBe(false);
+    expect(vm.awake).toBe(false);
+    expect(booked).toHaveLength(1);
+    expect(booked[0]).toBeGreaterThan(0);
+  });
+
+  it.each([{ cancelAt: "awake", newerSibling: true }, { cancelAt: "never", ownerFails: true }] as const)("the second look cannot be read and the name is, or may be, a newer run's (%o): only the command is killed", async (owner) => {
+    const { vm, settled, booked } = await scenario({ spend: true, lookFails: 2, ...owner });
+    expect(settled).toBe("db down");
+    expect(vm.agentRunning).toBe(false);
+    expect(vm.abandoned).toBe(1);
+    expect(vm.stops).not.toContain(true);
+    expect(booked).toHaveLength(1);
+  });
+
+  it.each([{ cancelAt: "awake", startFails: true }, { cancelAt: "waking", lookFails: 1 }] as const)("an older run that fails to start while a newer run owns the name leaves the newer run's sandbox on (%o)", async (failure) => {
+    const { vm, settled } = await scenario({ newerSibling: true, ...failure });
+    expect(settled).toBe("AgentStartError");
+    expect(vm.stops).not.toContain(true);
+    expect(vm.awake).toBe(true);
+    expect(vm.abandoned).toBe(1); // only its own command is ended
+  });
+
+  it("a run that fails to start and owns the name has its sandbox stopped", async () => {
+    const { vm, settled } = await scenario({ cancelAt: "never", startFails: true });
+    expect(settled).toBe("AgentStartError");
+    expect(vm.awake).toBe(false);
   });
 });

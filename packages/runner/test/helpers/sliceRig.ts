@@ -2,7 +2,7 @@ import { createUsageMeter, type RunLimits, type UsageMeterSnapshot } from "../..
 import { CLAUDE_CLI_VERSION, agentRecorderFiles, createVercelSandboxPort, recordPathFor, startAgentCommand, type SdkSandbox, type VercelSandboxSdk } from "../../src/vercelSandboxPort.js";
 import { retentionPolicyFor } from "../../src/sandboxNaming.js";
 import type { NormalizedEvent } from "../../src/types.js";
-import type { EventMeta, ReaderFlag, ReadSliceOptions, SandboxHandle, SliceCheckpoint, StartDetachedOptions } from "../../src/sandboxPort.js";
+import type { EventMeta, ReaderFlag, ReadSliceOptions, SandboxHandle, SandboxPort, SliceCheckpoint, StartDetachedOptions } from "../../src/sandboxPort.js";
 import { buildSandboxEnv } from "../../src/sandboxEnv.js";
 import { networkPolicy } from "../../src/networkPolicy.js";
 import { keyedPolicy } from "./keyedPolicy.js";
@@ -80,6 +80,10 @@ export interface SliceRigOptions {
   stopAbove?: number;
   runId?: string;
   sandboxName?: string;
+  /** Given each in-process launch as the port answered it. */
+  onLaunch?: (launched: ReturnType<SandboxPort["startDetached"]>) => void;
+  /** While this answers a status, every look-up of the sandbox fails with it, as the provider's API answers (404 and 410: there is no such sandbox). */
+  lookupStatus?: () => number | undefined;
   /** Called once the agent command is started and nothing has been read, with the VM: where a test plays the agent. */
   afterStart?: (vm: RecordingVm) => void;
 }
@@ -101,7 +105,14 @@ export function sliceRig(o: SliceRigOptions) {
   const name = o.sandboxName ?? SLICE_NAME;
   const vm = createRecordingVm(o.vm);
   const inner = scriptedAgent(o.script, name);
-  const raw: VercelSandboxSdk = { create: async () => inner, get: async () => inner };
+  const raw: VercelSandboxSdk = {
+    create: async () => inner,
+    get: async () => {
+      const status = o.lookupStatus?.();
+      if (status !== undefined) throw Object.assign(new Error("provider"), { response: { status } });
+      return inner;
+    },
+  };
   const sdk = recordingSdk(raw, vm);
   const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, reader: { probeMs: 20, trailerWaitMs: 60, outageMs: 0, pauseMs: 1, exitWaitMs: 40, ...o.reader } });
   const flags: ReaderFlag[] = [];
@@ -160,7 +171,9 @@ export function sliceRig(o: SliceRigOptions) {
       onModelCalls: (n) => (sink.modelCalls = n),
       limits,
     };
-    const settled = await port.startDetached(handle, opts).hookFired.then(
+    const launched = port.startDetached(handle, opts);
+    o.onLaunch?.(launched);
+    const settled = await launched.hookFired.then(
       (v) => ({ v }),
       (e: unknown) => ({ e }),
     );

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { READER_SLICE_DEFAULT_MS, READER_SLICE_MAX_MS, READER_SLICE_MIN_MS, SLICE_EXIT_RESERVE_MS, ReaderFaultRefusedError, readerConfigFromEnv, sliceEndMs } from "../src/readerConfig.js";
+import { READ_OUTAGE_MS, READ_PAUSE_MAX_MS } from "../src/vercelSandboxPort.js";
 
 describe("the reader settings", () => {
   it("off a deployment, is off without FX_READER_SLICE_MS, and a bad value is off too", () => {
@@ -45,8 +46,18 @@ describe("the reader settings", () => {
     const cfg = { sliceMs: 300_000, faults: {} };
     expect(sliceEndMs(cfg, 1000, undefined)).toBe(301_000);
     expect(sliceEndMs(cfg, 1000, 1000 + 10_000_000)).toBe(301_000);
-    expect(sliceEndMs(cfg, 1000, 1000 + 200_000)).toBe(1000 + 200_000 - SLICE_EXIT_RESERVE_MS);
+    expect(sliceEndMs(cfg, 1000, 1000 + 500_000)).toBe(1000 + 500_000 - SLICE_EXIT_RESERVE_MS);
     expect(sliceEndMs(cfg, 1000, 1001)).toBe(1000 + READER_SLICE_MIN_MS / 2);
+  });
+});
+
+describe("what a slice leaves of its invocation", () => {
+  it("covers a provider outage waited out after the command exited, and still the exit sequence and finalize after it", () => {
+    expect(SLICE_EXIT_RESERVE_MS).toBeGreaterThanOrEqual(READ_OUTAGE_MS + READ_PAUSE_MAX_MS + 150_000);
+  });
+
+  it("leaves a default slice its full length in an invocation of 800 seconds", () => {
+    expect(sliceEndMs({ sliceMs: READER_SLICE_DEFAULT_MS, faults: {} }, 1000, 1000 + 800_000)).toBe(1000 + READER_SLICE_DEFAULT_MS);
   });
 });
 
