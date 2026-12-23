@@ -311,6 +311,8 @@ export async function answerAskIn(client: PoolClient, input: { askId: string; ch
 
 /** Why an ask was withdrawn (migration 0826). Stored on the row as `withdrawn_reason`. */
 export const ASK_WITHDRAW_REASONS = ['item_closed', 'item_halted', 'superseded', 'run_moved_on'] as const;
+/** The two reasons only a spending question is closed with (migration 1234, `decision_ask_withdraw_spend`); the sweep above never returns them. */
+export const SPEND_ASK_CLOSE_REASONS = ['work_moved_on', 'limit_covered'] as const;
 export type AskWithdrawReason = (typeof ASK_WITHDRAW_REASONS)[number];
 
 export interface WithdrawnAsk {

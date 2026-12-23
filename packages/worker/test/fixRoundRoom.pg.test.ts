@@ -290,7 +290,7 @@ describe("a fix round refused by the spend limit [pg]", { timeout: 60_000 }, () 
     await expect(raise(s.a, (await asks(s.second))[0].id)).rejects.toMatchObject({ code: "raise_stale" });
     expect(await sweep(s.second)).toBe(false);
     const rows = await asks(s.second);
-    expect(rows.map((r) => r.state)).toEqual(["open", "open"]);
+    expect(rows.map((r) => r.state)).toEqual(["withdrawn", "open"]); // the newer question replaces the old one
     await raise(s.a, rows[1].id);
     expect(await sweep(s.second)).toBe(true);
   });

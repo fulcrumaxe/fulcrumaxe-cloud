@@ -175,6 +175,8 @@ interface Facts {
   approver: string | null;
   /** The item has had a check fix round asked: its waiting round is that one, not a resume of the build. */
   checkFix: boolean;
+  /** The item is split into planned pieces (follow-ups included). */
+  splitParent: boolean;
   /** A parked fix round's own record: the head it fixed, its round, and the review that asked for it. Null when the item is not at a fix round or the record is missing. */
   fix: { headSha: string; round: number; reviewer: string; failingRunId: string; prNumber: number | null } | null;
 }
@@ -193,7 +195,7 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
           [askId, accountId],
         )
       ).rows[0];
-      const empty: Facts = { ask, item: undefined, request: undefined, parked: undefined, newerExecutor: false, started: undefined, deniedStarts: 0, liveOther: false, approver: null, fix: null, checkFix: false };
+      const empty: Facts = { ask, item: undefined, request: undefined, parked: undefined, newerExecutor: false, started: undefined, deniedStarts: 0, liveOther: false, approver: null, fix: null, checkFix: false, splitParent: false };
       if (!ask) return empty;
       const item = (await client.query<NonNullable<Facts["item"]>>("SELECT stage, halted_at IS NOT NULL AS halted, halt_epoch, repo_id FROM work_items WHERE id = $1 AND account_id = $2", [ask.work_item_id, accountId])).rows[0];
       const req = (
@@ -238,6 +240,7 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
       }
       const live = await client.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND NOT (status = ANY($3::text[])) AND NOT (id = ANY($4::uuid[])) LIMIT 1", [accountId, ask.work_item_id, TERMINAL, ownIds]);
       const checkFix = await client.query("SELECT 1 FROM agent_run_idempotency_keys WHERE account_id = $1 AND starts_with(idempotency_key, $2) LIMIT 1", [accountId, `advance:${ask.work_item_id}:checkfix:`]);
+      const pieces = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND parent_id = $2 AND planned_pr_key IS NOT NULL LIMIT 1", [accountId, ask.work_item_id]);
       let fix: Facts["fix"] = null;
       if (item?.stage === "changes_requested" && ask.run_id !== null) {
         const round = (await client.query<{ head_sha: string | null; round: number | null; pr_number: number | null }>("SELECT head_sha, round, pr_number FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'fix_round_started' AND run_id = $3 ORDER BY seq DESC LIMIT 1", [accountId, ask.work_item_id, ask.run_id])).rows[0];
@@ -272,6 +275,7 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
         approver: approver ?? null,
         fix,
         checkFix: checkFix.rows.length > 0,
+        splitParent: pieces.rows.length > 0,
       };
     });
   }
@@ -335,6 +339,13 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
     // A raised spend limit on an item at a fix round starts nothing here: the round that was refused is asked again by its workflow, or by the parked-stage sweep,
     // with the findings and notes it had. The ask's run is an older one, so a start from it would be another round.
     if (f.ask.decision_type === "spend_past_envelope" && (FIX_WAIT_STAGES.includes(f.item.stage) || (f.item.stage === "in_progress" && f.checkFix))) return { result: "done", outcome: { work_item_id: workItemId, run_id: f.ask.run_id, cause: ctx.cause } };
+
+    // D#6: a split item's spending question is about its pieces, which the released-pieces pass starts. A start from the ask's own run would be another run of the
+    // parent, for work already done.
+    if (f.ask.decision_type === "spend_past_envelope" && f.splitParent) {
+      void markWorkPending("proposal-verify-sweep", { kick: true });
+      return { result: "done", outcome: { work_item_id: workItemId, run_id: f.ask.run_id, cause: ctx.cause } };
+    }
 
     // A replay: the first perform started the run. Answer from it, and follow it again while it is still going, or while the item still sits where the park
     // left it (a run that ended in the crash window between its start and the workflow's has an outcome nobody has read yet; every workflow step is keyed).

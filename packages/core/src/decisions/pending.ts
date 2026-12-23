@@ -3,6 +3,7 @@ import { assertActiveMembership } from '../tenancy/scopedAccess.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { cleanWorkItemTitle } from '../work-items/title.js';
 import { ENVELOPE_ASK_RAISE, keepLimitLabel, limitCoversSentence, raiseLimitFromLabel } from './envelopeRaise.js';
+import { readSpendAskFacts, spendAskStillWaits, type SpendAskFacts } from './spendAskState.js';
 
 /** D#7 DP11b: the asks waiting for an answer. Only `open` and `overdue` asks are ever returned (R6). */
 export interface PendingAsk {
@@ -50,11 +51,26 @@ interface Row extends Omit<PendingAsk, 'workItemId' | 'decisionType' | 'answerDu
   /** The current limit of the envelope a spend question was asked about, while the item still draws on it; null for every other ask. */
   limit_usd: string | null;
   plan_holder: { id: string | null; name: string } | null;
+  /** What replaces the stored words of a spending question they no longer describe; absent while they still do. */
+  spend_now?: { rationale: string; moved: boolean } | null;
   work_item_id: string;
   decision_type: string;
   answer_due_at: Date;
   due_text: string;
   timeout_outcome: PendingAsk['timeoutOutcome'];
+}
+
+const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
+
+/** Fixed words and figures for a spending question whose stored words are out of date, or null while they are still true (same limit, something still waits). */
+function spendAskWords(facts: SpendAskFacts, waits: boolean): { rationale: string; moved: boolean } | null {
+  // `moved` also takes the "nothing needs raising" notice away: there is nothing left to do at all.
+  if (!waits) return { moved: true, rationale: 'Nothing is waiting for this answer. This question closes by itself.' };
+  if (facts.askedUsd !== null && facts.limitUsd >= facts.askedUsd) return { moved: false, rationale: 'This was asked under earlier figures, and some of the work has not started yet.' };
+  if (facts.askedVersion !== null && facts.askedVersion !== facts.version) {
+    return { moved: false, rationale: `The limit was changed after this was asked. It is now ${dollars(facts.limitUsd)}${facts.askedUsd === null ? '' : `, below the ${dollars(facts.askedUsd)} this question asked for`}. Set the limit on the item, or stop the item.` };
+  }
+  return null;
 }
 
 /**
@@ -95,6 +111,12 @@ export async function listPendingAsks(
         LIMIT $2::integer`,
       [accountId, limit + 1, c ? c.overdue : null, c ? c.answerDueAt : null, c ? c.id : null],
     );
+    // What is true now about each spending question (bounded by the page).
+    for (const r of res.rows) {
+      if (r.decision_type !== 'spend_past_envelope') continue;
+      const facts = await readSpendAskFacts(client, accountId, r.id);
+      if (facts !== null) r.spend_now = spendAskWords(facts, await spendAskStillWaits(client, accountId, facts));
+    }
     return res.rows;
   });
   const page = rows.slice(0, limit);
@@ -115,9 +137,9 @@ export async function listPendingAsks(
         number: r.item_number === null ? null : Number(r.item_number),
         title: cleanWorkItemTitle(r.item_title),
       },
-      notice: covered ? limitCoversSentence(limit) : null,
+      notice: covered && r.spend_now?.moved !== true ? limitCoversSentence(limit) : null,
       proposed: r.proposed,
-      rationale: r.rationale,
+      rationale: r.spend_now?.rationale ?? r.rationale,
       answerDueAt: r.answer_due_at,
       timeoutOutcome: r.timeout_outcome,
       state: r.state,

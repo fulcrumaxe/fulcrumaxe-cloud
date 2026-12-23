@@ -16,13 +16,14 @@ import { runAfterReceipt, type AfterReceiptHook } from './receiptHook.js';
 import { fileAllowedReversal, type AllowedReversalPlanner } from './reversalRequest.js';
 import { REVERSAL_ASK_ALLOW } from './reversalOverCap.js';
 import { ENVELOPE_ASK_RAISE, raiseLimitFromLabel, type EnvelopeRaiser } from './envelopeRaise.js';
+import { readSpendAskFacts, spendAskStillWaits } from './spendAskState.js';
 
 /**
  * D#7 DP11b (DP-C9): the answer service. One transaction on the RECEIPT pool, under `withTenant` with the
  * person's user id set, so the receipt's actor is that person. It writes no run-action request (DP11c's).
  */
 export type AskAnswerErrorCode =
-  | 'session_required' | 'forbidden' | 'not_found' | 'already_answered' | 'invalid_choice' | 'ask_no_run' | 'ask_receipt_mismatch' | 'runner_gone' | 'run_moved_on' | 'raise_over_budget' | 'raise_unavailable' | 'raise_conflict' | 'raise_stale';
+  | 'session_required' | 'forbidden' | 'not_found' | 'already_answered' | 'invalid_choice' | 'ask_no_run' | 'ask_receipt_mismatch' | 'runner_gone' | 'run_moved_on' | 'raise_over_budget' | 'raise_unavailable' | 'raise_conflict' | 'raise_stale' | 'ask_moved_on';
 
 /** `status` is the HTTP status a route answers with. Branch on `code`, never on the message. */
 export class AskAnswerError extends Error {
@@ -92,6 +93,7 @@ export async function answerAsk(ctx: AskAnswerCtx, input: AskAnswerInput): Promi
   let startActionId: string | null = null;
   let receiptWorkItemId: string | null = null;
   let wakeRunners = false;
+  let spendAsk = false;
   // 1. Principal checks.
   if (tokenId !== undefined) throw new AskAnswerError(403, 'session_required');
   try {
@@ -108,9 +110,19 @@ export async function answerAsk(ctx: AskAnswerCtx, input: AskAnswerInput): Promi
       const ask = found.rows[0];
       if (ask === undefined) throw new AskAnswerError(404, 'not_found');
       receiptWorkItemId = ask.work_item_id;
+      spendAsk = ask.decision_type === 'spend_past_envelope';
       // 3-5. Only a pending ask; a choice of this ask's or 'deny'; a run to hang the receipt on (DP-C3 3b-2).
-      if (ask.state !== 'open' && ask.state !== 'overdue') throw new AskAnswerError(409, 'already_answered');
+      if (ask.state !== 'open' && ask.state !== 'overdue') {
+        // A spending question that was withdrawn was never answered, so it does not say "already answered".
+        if (ask.decision_type === 'spend_past_envelope' && ask.state === 'withdrawn') throw new AskAnswerError(409, 'ask_moved_on');
+        throw new AskAnswerError(409, 'already_answered');
+      }
       if (typeof choice !== 'string' || (choice !== 'deny' && !ask.options.some((o) => o.id === choice))) throw new AskAnswerError(422, 'invalid_choice');
+      // D#6: a spending question nothing waits on any more (an old tab, a second person) answers nothing, so it can start nothing again. The tick closes it.
+      if (ask.decision_type === 'spend_past_envelope') {
+        const facts = await readSpendAskFacts(client, accountId, ask.id);
+        if (facts !== null && !(await spendAskStillWaits(client, accountId, facts))) throw new AskAnswerError(409, 'ask_moved_on');
+      }
       // A member-plan ask (D#7 DW-R7): only the plan holder answers, and "approve" approves the run for them. No resume request: the claim takes an approved run.
       if (isMemberPlanAsk(ask.decision_type)) {
         wakeRunners = await answerMemberPlanAsk(client, { askId: ask.id, runId: ask.run_id, userId, choice }, (why) => (why === 'moot' ? new AskAnswerError(409, 'run_moved_on') : why === 'runner_gone' ? new AskAnswerError(409, 'runner_gone') : new AskAnswerError(403, 'forbidden')));
@@ -197,7 +209,14 @@ export async function answerAsk(ctx: AskAnswerCtx, input: AskAnswerInput): Promi
     if (startActionId !== null && ctx.signal) await announceNewRunAction({ signal: ctx.signal }, { actionId: startActionId, accountId, kind: 'advance_work_item' });
     return result;
   } catch (err) {
-    if (err instanceof AskAnswerDefinerError) throw new AskAnswerError(...DEFINER_ERRORS[err.code]);
+    if (err instanceof AskAnswerDefinerError) {
+      // The tick closed the spending question between the check above and the write (nothing was written): say that, not "already answered".
+      if (spendAsk && err.code === 'ask_already_answered') {
+        const now = await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => (await client.query<{ state: string }>('SELECT state FROM decision_asks WHERE id = $1::uuid AND account_id = $2::uuid', [input.askId, accountId])).rows[0]?.state);
+        if (now === 'withdrawn') throw new AskAnswerError(409, 'ask_moved_on');
+      }
+      throw new AskAnswerError(...DEFINER_ERRORS[err.code]);
+    }
     throw err;
   }
 }

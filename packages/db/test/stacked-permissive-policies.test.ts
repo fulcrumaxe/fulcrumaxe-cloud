@@ -28,6 +28,7 @@ const CROSS_ACCOUNT_PRUNE = 'one account-fenced read-write arm plus a retention 
 /** `table|role|COMMAND` to a one-line reason the stacking is acceptable (or the open finding it is tracked under). */
 const ALLOWED_STACKED_POLICIES: Record<string, string> = {
   'audit_log|onboarding_ops|INSERT': ACCOUNT_FENCED_ARMS,
+  'audit_log|receipt_writer|INSERT': ACCOUNT_FENCED_ARMS,
   'audit_log|runner_concurrency_definer|INSERT': ACCOUNT_FENCED_ARMS,
   'audit_log|runner_provisioning_definer|INSERT':
     'the second arm (member-removal revoke) has no account predicate by design: it only writes the one action with actor system:membership',

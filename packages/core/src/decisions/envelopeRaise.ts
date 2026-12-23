@@ -18,7 +18,7 @@ export function keepLimitLabel(usd: number): string {
 
 /** The sentence beside such a question. Fixed words and a figure. */
 export function limitCoversSentence(usd: number): string {
-  return `The current limit of $${usd.toFixed(2)} already covers what was asked for. Nothing needs raising.`;
+  return `The current limit of $${usd.toFixed(2)} already covers what this question asked for.`;
 }
 
 /** The dollar figure the person chose, read back from the label they saw; null when the label does not carry exactly one well-formed figure. */

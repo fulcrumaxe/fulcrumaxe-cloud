@@ -611,6 +611,7 @@ describe("decision asks", () => {
       [fail(409, "already_answered"), WORDS.alreadyAnswered],
       [fail(409, "runner_gone"), WORDS.runnerGone],
       [fail(409, "run_moved_on"), WORDS.runMovedOn],
+      [fail(409, "ask_moved_on"), WORDS.askMovedOn],
       [fail(422, "invalid_choice"), WORDS.failed],
       [fail(404, "not_found"), WORDS.failed],
       [fail(503, "decision_answers_unavailable"), WORDS.failed],
@@ -1295,6 +1296,6 @@ describe("an ask names its item", () => {
     expect(readAsk({ ...ASK, item: { title } })).toMatchObject({ itemRef: "", itemTitle: title, itemName: title });
     expect(readAsk({ ...ASK, item: { repository: "acme/widgets" } })).toMatchObject({ itemName: "acme/widgets" });
     for (const item of [undefined, null, {}, { repository: null, number: null, title: null }, { number: 0 }]) expect(readAsk({ ...ASK, item }).itemName).toBe("");
-    expect(readAsk({ ...ASK, notice: "The current limit of $8.40 already covers what was asked for. Nothing needs raising." }).notice).toContain("$8.40");
+    expect(readAsk({ ...ASK, notice: "The current limit of $8.40 already covers what this question asked for." }).notice).toContain("$8.40");
   });
 });

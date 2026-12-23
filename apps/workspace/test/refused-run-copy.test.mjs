@@ -72,6 +72,7 @@ describe("the Needs-you card words for a refused raise", () => {
     expect(failureSentence(e("raise_conflict"))).toBe("The limit was changed at the same moment, so it was not raised. Look at the new limit and answer again.");
     expect(failureSentence(e("raise_over_budget"))).toBe("That limit is more than your account can still spend this month, so it was not raised. Nothing changed; the question is still here.");
     expect(failureSentence(e("raise_unavailable"))).toBe("This item no longer has a spend limit to raise. Nothing changed.");
+    expect(failureSentence(e("ask_moved_on"))).toBe("That question no longer takes an answer, so nothing was started.");
     const all = ["raise_stale", "raise_conflict", "raise_over_budget", "raise_unavailable"].map((c) => failureSentence(e(c)));
     expect(new Set(all).size).toBe(4);
   });
