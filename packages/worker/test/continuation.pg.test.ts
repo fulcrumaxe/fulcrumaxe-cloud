@@ -70,6 +70,8 @@ describe("continuationStartInput [pg]", () => {
     if ("refused" in input) throw new Error(`refused: ${input.refused}`);
     const seat = await okSeat(a, "executor");
     expect(input).toMatchObject({ ...seat, repoId: a.repoId, product: "team", pr: 7, prompt: CONTINUE_PROMPT, workdir: PREVIEW_WORKDIR, expectedExecutionMode: "sandbox" });
+    // For the fresh session only: a kept workspace that is gone or from another image leaves nothing checked out.
+    expect(input.cloneRepo).toEqual({ owner: "acme", name: "widgets" });
     expect(CONTINUE_PROMPT).toBe("Your previous run of this task stopped at a run limit. Continue the same task from where it stopped.");
     expect(input.prompt).not.toContain("NOTES-OF-THE-ENDED-RUN"); // only the fresh-session fallback below carries the note
     expect(input).not.toHaveProperty("extensionsUsed");

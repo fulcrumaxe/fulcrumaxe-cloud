@@ -16,6 +16,7 @@ import type { RunStarter } from "./preview.js";
 import type { FixRoundRoom } from "./fixRoundRoom.js";
 import { CAPACITY_WAIT, CapacityWaitingError } from "./capacityGate.js";
 import type { SeatRequest, SeatResult } from "./seat.js";
+import { basePrompt } from "./continuation.js";
 
 /**
  * D#6 R-CHK-3 (C47): the fix round that follows a run whose approved check failed.
@@ -271,6 +272,21 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
   // The receipt of a widening, written with the round's own run in its create transaction: it is the person-readable fact (activity shows its text) and the marker the once-per-item cap reads.
   const widenEvent = widenPaths === null ? undefined : (client: PoolClient, runId: string) => insertRunEvent(client, who.accountId, runId, SCOPE_WIDENED_EVENT, { paths: widenPaths, from_run: failedRunId, text: scopeWidenedSentence(widenPaths) });
   const idempotency = { key: runKey, requestHash: createHash("sha256").update(`${runKey}:executor`).digest("hex") };
+  // A sandbox round continues a kept workspace. When that cannot be used (gone, or made from another image) the same run starts in a new one, which needs the
+  // repository cloned, the branch by name and the task the change was built for: none of it is in the resume prompt.
+  let inNewWorkspace: { fallbackPrompt: string; cloneRepo: { owner: string; name: string } } | undefined;
+  if (bound === null && row.run_mode === "sandbox" && row.gh_owner && row.gh_name) {
+    const branch = target?.pr.branch ?? itemBranch;
+    const built = await withTenant(deps.pool, who.accountId, (c) => basePrompt(c, who.accountId, { id: failedRunId, workItemId: who.workItemId, role: "executor" }));
+    inNewWorkspace = {
+      cloneRepo: { owner: row.gh_owner, name: row.gh_name },
+      fallbackPrompt: [
+        prompt,
+        `The change is on branch ${branch}. Check it out first: git fetch origin "+refs/heads/${branch}:refs/remotes/origin/${branch}" && git checkout -B ${branch} origin/${branch}`,
+        ...(built ? [`For reference, the task this change was built for, as it was first given. It is built already: do not start it again.\n\n${built.prompt}`] : []),
+      ].join("\n\n"),
+    };
+  }
   try {
     if (bound !== null) {
       if (!deps.starter) return { ok: false, reason: "starter_unavailable" };
@@ -326,6 +342,7 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
             : undefined,
         ),
         workdir: PREVIEW_WORKDIR,
+        ...inNewWorkspace,
         idempotency,
       }),
     );

@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { readItemRules } from "@fx/core/src/context/contextRules.js";
 import { RUN_LIMIT_BOUNDS } from "@fx/core/src/run-limits/limits.js";
+import { WORKSPACE_REPLACED_EVENT, WORKSPACE_REPLACED_SENTENCE } from "@fx/core/src/work-items/workspaceReplaced.js";
 import { sandboxTimeFor } from "../runTime.js";
 import type { HostLookup } from "@fx/net-guard";
 import {
@@ -57,7 +58,7 @@ import { savedSessionId } from "../savedSession.js";
 import { RunProgressRecorder } from "../runProgress.js";
 import { CloneError } from "../repoClone.js";
 import { detectModelFailure, type ModelFailureCode } from "../modelFailure.js";
-import { pauseQueuedRuns, recordAgentOutputCapped, recordLimitExtended, writeRunStatus } from "../runStatusWriter.js";
+import { insertRunEvent, pauseQueuedRuns, recordAgentOutputCapped, recordLimitExtended, writeRunStatus } from "../runStatusWriter.js";
 import { noteReaderFlag } from "../runEndReason.js";
 import type { ExtensionPolicy, ExtensionPolicyInput } from "../runLimitDecision.js";
 import { BACKENDS } from "../backends.js";
@@ -215,6 +216,10 @@ export interface SandboxTargetDeps {
 
 const DEFAULT_SANDBOX_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 const KILL_OWNERSHIP_WAIT_MS = 5_000;
+
+/** Put at the head of the prompt of a round that was to continue in a kept workspace and starts in a new one. */
+export const NEW_WORKSPACE_LINE =
+  "You are starting in a new workspace: the one from the earlier round could not be used. Only what was pushed to the remote repository is there. If the branch this task works on already exists on origin, fetch it and continue on it; do not start it again.";
 
 /**
  * How long after the sandbox is created the agent command may take to exist (the launch: attach, firewall policy, CLI
@@ -1024,7 +1029,7 @@ export class SandboxTarget implements ExecutionTarget {
         // to resume -- dispatch a fresh sandbox under this same run
         // instead of failing the whole fix round. D#600 CX-2: that fresh session holds nothing the resumed one did, so a
         // round that sent only "Spec unchanged" supplies the prompt that carries the Spec body for exactly this case.
-        return this.dispatch(this.freshSessionRun(run));
+        return this.startInNewWorkspace(run);
       }
       throw err;
     }
@@ -1049,7 +1054,7 @@ export class SandboxTarget implements ExecutionTarget {
     const started = launched?.catch((err: unknown) => {
       if (!endedInWake) throw err;
     });
-    if ((await this.awaitAgentStart(run, bk, handle, startResult, started, notFound)) === "not_found") return this.dispatch(this.freshSessionRun(run));
+    if ((await this.awaitAgentStart(run, bk, handle, startResult, started, notFound)) === "not_found") return this.startInNewWorkspace(run);
     // A look that cannot be answered ends the round like one that says "not pending": an agent nobody may be following must not run on.
     let unread: { err: unknown } | undefined;
     const pending = await this.isRunStillPending(run.accountId, run.id).catch((err: unknown) => {
@@ -1345,9 +1350,26 @@ export class SandboxTarget implements ExecutionTarget {
 
   /** The run as a fresh session sees it: a round that sent only "Spec unchanged" supplies the prompt that carries the Spec body (D#600 CX-2). */
   private freshSessionRun(run: ExecutionRun): ExecutionRun {
-    return run.fallbackPrompt === undefined
+    const fresh = run.fallbackPrompt === undefined
       ? run
       : { ...run, prompt: run.fallbackPrompt, contextSections: run.fallbackContextSections, contextSpill: run.fallbackContextSpill };
+    // The agent is told what a new workspace does not hold: the task may name a branch an earlier round already pushed.
+    const told = (prompt: string): string => `${NEW_WORKSPACE_LINE}\n\n${prompt}`;
+    const spill = fresh.contextSpill;
+    return { ...fresh, prompt: told(fresh.prompt), ...(spill && { contextSpill: { ...spill, uncut: { ...spill.uncut, prompt: told(spill.uncut.prompt) } } }) };
+  }
+
+  /**
+   * The kept workspace cannot be used (gone, or made from another image): the same run starts in a new one. Nothing was woken or spent on the old one. The loss of
+   * whatever was only in it is recorded on the run first; a record that fails is reported and does not stop the round.
+   */
+  private async startInNewWorkspace(run: ExecutionRun): Promise<{ hookToken: string; startedMs?: number }> {
+    try {
+      await this.withAccount(run.accountId, (client) => insertRunEvent(client, run.accountId, run.id, WORKSPACE_REPLACED_EVENT, { text: WORKSPACE_REPLACED_SENTENCE }));
+    } catch (err) {
+      reportError(err, { stage: "run.workspace_replaced" });
+    }
+    return this.dispatch(this.freshSessionRun(run));
   }
 
   /**
