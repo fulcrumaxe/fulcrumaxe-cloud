@@ -36,7 +36,7 @@ import {
   type TerminalReport,
 } from "../executionTarget.js";
 import { connectionEntitlement, ensureReportTag, keyRefOf } from "../outsideMeterSweep.js";
-import { buildFirewallPolicy, buildOperatorFirewallPolicy, type DecryptTenantKey, type EncryptedTenantKey } from "../firewallPolicy.js";
+import { buildFirewallPolicy, buildOperatorFirewallPolicy, buildVerifyFirewallPolicy, type DecryptTenantKey, type EncryptedTenantKey, type VerifyRouteEntry, type VerifyTarget } from "../firewallPolicy.js";
 import type { GithubForwardConfig } from "../githubForwardConfig.js";
 import { defaultResolvePayer } from "../funding.js";
 import {
@@ -129,7 +129,17 @@ export interface ModelConnectionPort {
   get(accountId: string): Promise<{ provider: ModelProvider; encryptedKey: EncryptedTenantKey; connectionId: string }>;
 }
 
+/**
+ * D#6 P5: the deploy verifier's sign-in. `open` answers only when every condition of a verification session holds (null: no session and no sandbox). The token
+ * and the bypass secret go to the firewall policy and nowhere else: never a log, an error, a stored value or a workflow argument. The session's id is the run id.
+ */
+export interface VerifyAccessPort {
+  open(run: { accountId: string; runId: string; baseUrl: string }): Promise<{ sessionToken: string; bypassSecret?: string; target: VerifyTarget; routes: readonly VerifyRouteEntry[] } | null>;
+  revoke(runId: string): Promise<void>;
+}
+
 export interface SandboxTargetDeps {
+  verifyAccess?: VerifyAccessPort;
   pool: Pool;
   sandboxPort: SandboxPort;
   decryptTenantKey: DecryptTenantKey;
@@ -591,6 +601,7 @@ export class SandboxTarget implements ExecutionTarget {
       ...(run.backend !== undefined && { backend: run.backend }),
       workdir: run.workdir,
       ...(run.cloneRepo && { clone: run.cloneRepo }),
+      ...(run.verify && { verify: run.verify }),
       capUsd: perSpawnCapUsd(run),
       networkPolicy: networkPolicyRules,
       installPolicy,
@@ -1121,6 +1132,7 @@ export class SandboxTarget implements ExecutionTarget {
         model: run.model,
         ...(run.backend !== undefined && { backend: run.backend }),
         workdir: run.workdir,
+        ...(run.verify && { verify: run.verify }),
         ...this.extensionOf(run, bk),
         ...(excludes.length > 0 && { excludes }),
         ...(run.limits && { limits: run.limits }),
@@ -1433,11 +1445,20 @@ export class SandboxTarget implements ExecutionTarget {
   private async buildRunMaterials(
     run: ExecutionRun,
     payerAccountId: string,
-  ): Promise<{ networkPolicyRules: Awaited<ReturnType<typeof buildFirewallPolicy>>; env: Record<string, string>; installPolicy: () => Promise<NetworkPolicyRule[]> }> {
+  ): Promise<{ networkPolicyRules: Awaited<ReturnType<typeof buildFirewallPolicy>>; env: Record<string, string>; installPolicy?: () => Promise<NetworkPolicyRule[]> }> {
     // The operator exception: our own subscription, for our own accounts only. The token lives in this
     // local for the length of the policy build; the sandbox gets a placeholder and no connection row is read.
     const operatorToken = this.deps.operatorToken?.(run.accountId, payerAccountId);
     const bk = this.bookkeeping(run.id);
+    if (run.verify !== undefined) {
+      // A hook resumed before the finalize carries the agent's own "succeeded", which nothing has checked against the answer file.
+      if (this.deps.finalizeBeforeResume === false) throw new Error("sandbox target: a verifier run is finalized before its hook is resumed");
+      // D#6 P5: our subscription only, one app, no GitHub, registry or install. Any condition that fails throws before a sandbox exists.
+      const access = operatorToken === undefined || run.role !== DEPLOY_VERIFIER_ROLE ? null : await this.deps.verifyAccess?.open({ accountId: run.accountId, runId: run.id, baseUrl: run.verify.baseUrl });
+      if (operatorToken === undefined || !access) throw new Error("sandbox target: no verification session");
+      bk.operatorSubscription = true;
+      return { networkPolicyRules: buildVerifyFirewallPolicy(operatorToken, { product: run.product, ...access }), env: buildSandboxEnv(run.role, "operator_subscription") };
+    }
     if (operatorToken !== undefined) {
       const operatorPolicy = (phase: "run" | "install") =>
         buildOperatorFirewallPolicy(operatorToken, { role: run.role, product: run.product, phase }, { githubForward: this.deps.githubForward, lookup: this.deps.lookup });
@@ -1567,6 +1588,7 @@ export class SandboxTarget implements ExecutionTarget {
 
     // CS-1: the run is over, so stop its VM now (it used to run to the sandbox timeout): stop, measure, delete.
     const measured = await this.endSandbox(run);
+    await this.revokeVerify(run);
 
     // H14c-3-2c: output rows (and the one "capped" row, if any) land before the terminal status row.
     await this.runs.get(run.id)?.output?.finish();
@@ -1726,6 +1748,16 @@ export class SandboxTarget implements ExecutionTarget {
     }
     const envelope = sandboxAnswerEnvelope(run.id, read);
     return read.ok ? { ...rest, status: "succeeded", failureReason: undefined, envelope } : { ...rest, status: "failed", failureReason: "empty_agent_output", envelope };
+  }
+
+  /** D#6 P5: ends a deploy verifier's session once its run is over. A failure is reported and changes nothing: the session ends by itself in 45 minutes. */
+  private async revokeVerify(run: ExecutionRun): Promise<void> {
+    if (run.role !== DEPLOY_VERIFIER_ROLE) return;
+    try {
+      await this.deps.verifyAccess?.revoke(run.id);
+    } catch (err) {
+      reportError(err, { stage: "run.verify_revoke" });
+    }
   }
 
   private async savedMeterUsd(run: ExecutionRun): Promise<number | undefined> {
@@ -2189,6 +2221,7 @@ export class SandboxTarget implements ExecutionTarget {
   }
 
   async cancel(run: ExecutionRun): Promise<CancelResult> {
+    await this.revokeVerify(run);
     const bk = this.bookkeeping(run.id);
     const payerAccountId = this.payerFor(run);
 

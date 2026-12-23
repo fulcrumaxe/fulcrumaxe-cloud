@@ -189,3 +189,15 @@ describe("the Vercel port's readVerifyAnswer", () => {
     expect(s.seen.kills).toBe(kills);
   }, 20_000);
 });
+
+describe("the answer as it is stored", () => {
+  const origin = "https://app.example.test";
+  it("replaces what jsonb refuses, in texts and in names: NUL and half characters", () => {
+    const envelope = sandboxAnswerEnvelope("r", { ok: true, origin, answer: { journeys: ["a\u0000b", "c\ud83d", "\u{1F600}"], "k\u0000": 1 } });
+    expect(envelope).toMatchObject({ fx_sandbox_answer: { answer: { journeys: ["a\ufffdb", "c\ufffd", "\u{1F600}"], "k\ufffd": 1 } } });
+  });
+  it("refuses an answer nested too deeply", () => {
+    const deep = JSON.parse(`${"[".repeat(100_000)}${"]".repeat(100_000)}`) as unknown;
+    expect(sandboxAnswerEnvelope("r", { ok: true, origin, answer: { journeys: deep } })).toMatchObject({ fx_sandbox_answer: { problem: "malformed" } });
+  });
+});

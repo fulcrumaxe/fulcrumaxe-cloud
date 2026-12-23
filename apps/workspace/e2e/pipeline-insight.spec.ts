@@ -461,9 +461,11 @@ test.describe("D#483 P4: what the pipeline is doing (mocked API)", () => {
   });
 
   test("the panel's source has no HTML sink and makes no direct network call", async () => {
-    const code = readFileSync(join(SCRIPT_DIR, "..", "apps", "pipeline", "pipeline-insight.js"), "utf8");
-    expect(code).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
-    expect(code).not.toMatch(/fetch\(/);
+    for (const file of ["pipeline-insight.js", "pipeline-verify.js"]) {
+      const code = readFileSync(join(SCRIPT_DIR, "..", "apps", "pipeline", file), "utf8");
+      expect(code, file).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
+      expect(code, file).not.toMatch(/fetch\(/);
+    }
   });
 });
 

@@ -53,6 +53,12 @@ export interface VerifyJourneyView {
   evidence: { page_fact: boolean; undo_checked: boolean; reloaded: boolean };
   console_errors: number;
   steps: VerifyStepView[];
+  /** D#6 P5: what the check was refused on this journey, by the app's own names; absent when nothing was. */
+  refused?: string[];
+  /** Present when not every refused name was kept. */
+  refused_more?: boolean;
+  /** D#6 P5: present when the tester saw this journey fail while part of the check was refused; its status is then `blocked`, its last step `failed`. */
+  reported_fail?: boolean;
 }
 export interface VerifyAttemptSummary {
   attempt: number;
@@ -113,18 +119,21 @@ function viewJourney(held: { id?: unknown; source?: unknown; persistence?: unkno
     return { ...base, status: 'skipped', reason: finished ? 'not_answered' : null, steps_done: 0, evidence: { page_fact: false, undo_checked: false, reloaded: false }, console_errors: 0, steps: [] };
   }
   const status: JourneyStatus = unjudged !== null ? 'not_judged' : answered.result === 'pass' ? (evidenced(answered, held.persistence) ? 'passed' : 'unproven') : answered.result === 'fail' ? 'failed' : answered.result === 'blocked' ? 'blocked' : 'unproven';
-  const reason: JourneyReason | null = status === 'passed' ? null : status === 'not_judged' ? (unjudged as JourneyReason) : status === 'failed' ? 'defect_found' : status === 'blocked' ? 'blocked' : 'no_evidence';
+  const reportedFail = status === 'blocked' && answered.reported_fail === true;
+  const reason: JourneyReason | null = status === 'passed' || reportedFail ? null : status === 'not_judged' ? (unjudged as JourneyReason) : status === 'failed' ? 'defect_found' : status === 'blocked' ? 'blocked' : 'no_evidence';
   const raw = answered.steps.slice(0, 20);
   const steps: VerifyStepView[] = raw.map((s, i) => {
     const last = i === raw.length - 1;
-    const failedHere = last && status === 'failed';
-    const blockedHere = last && status === 'blocked';
+    const failedHere = last && (status === 'failed' || reportedFail);
+    const blockedHere = last && status === 'blocked' && !reportedFail;
     const note = last && status !== 'passed' && status !== 'not_judged' ? cleanVerifyText(s?.dom_fact, STEP_NOTE_MAX) : '';
-    return { index: i + 1, label: cleanVerifyText(s?.did, STEP_LABEL_MAX), result: failedHere ? 'failed' : blockedHere ? 'not_passed' : 'passed', reason: failedHere ? 'defect_found' : blockedHere ? 'blocked' : null, note: note === '' ? null : note };
+    return { index: i + 1, label: cleanVerifyText(s?.did, STEP_LABEL_MAX), result: failedHere ? 'failed' : blockedHere ? 'not_passed' : 'passed', reason: failedHere && !reportedFail ? 'defect_found' : blockedHere ? 'blocked' : null, note: note === '' ? null : note };
   });
   const pageFact = raw.some(stepProves);
   const consoleErrors = Number.isInteger(answered.console_errors) && answered.console_errors >= 0 ? Math.min(answered.console_errors, 100_000) : 0;
-  return { ...base, status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true }, console_errors: consoleErrors, steps };
+  const refused = (Array.isArray(answered.refused) ? answered.refused : []).slice(0, 20).map((n) => cleanVerifyText(n, STEP_LABEL_MAX)).filter((n) => n !== '');
+  const refusedMore = answered.refused_more === true;
+  return { ...base, ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(reportedFail ? { reported_fail: true } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true }, console_errors: consoleErrors, steps };
 }
 
 /**

@@ -1,21 +1,25 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { readVerifyRefusedNames } from "@fx/core/src/work-items/itemVerify.js";
 import { DEPLOY_VERIFIER_ROLE, isBrowserMethod, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
 import { overRepoDailyUsd, verifyStageRunKey } from "@fx/core/src/plan/proposalVerifyLimits.js";
-import { fileBugItem } from "@fx/core/src/verify/bugItem.js";
-import type { Journey } from "@fx/core/src/verify/journeys.js";
-import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, finishVerifyRow, isVerifyDetailCode, parkVerifyRow, readVerifyRow, setVerifyHold, startRunning, type FinishInput, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
+import { BugItemNotAttachedError, fileBugItem } from "@fx/core/src/verify/bugItem.js";
+import { VerifyInputError, type Journey } from "@fx/core/src/verify/journeys.js";
+import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, finishVerifyRow, isVerifyDetailCode, parkVerifyRow, readVerifyRow, setVerifyHold, startRunning, runFailureReasonSql, verifyWaitOf, type FinishInput, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { RUNNER_EVENT_KIND } from "@fx/core/src/onboarding/previewProgress.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readSignInReports, signInGate } from "@fx/core/src/verify/signIn.js";
 import { readVerifyTurn } from "@fx/core/src/verify/queue.js";
 import { cancelOpenOrders } from "@fx/core/src/verify/orders.js";
-import { RunPrecheckRefusedError, VERIFIER_WORKDIR, isRunnerMode, readExecutionMode, type StartAgentRunInput } from "@fx/runner";
+import { DispatchFailedError, RunPrecheckRefusedError, SANDBOX_ANSWER_KEY, SANDBOX_VERIFY_METHOD, VERIFIER_WORKDIR, isRunnerMode, readExecutionMode, type StartAgentRunInput } from "@fx/runner";
 import { reportError } from "@fx/telemetry";
+import { checkHeadroom } from "@fx/spend";
+import { headroomSpendFor } from "./panelHeadroom.js";
 import type { RunStarter } from "./preview.js";
 import type { SeatResult } from "./seat.js";
-import type { ReadyOutcome, VerifyStageDeps } from "./verifyStage.js";
+import type { VerifySandbox } from "./verifySandbox.js";
+import type { ReadyOutcome, Requalify, VerifyStageDeps } from "./verifyStage.js";
 
 /**
  * D#749 V3b: the verify stage's two hand-offs, the pieces `verifyStage.ts` calls once a row is ready and while it is running.
@@ -33,6 +37,41 @@ import type { ReadyOutcome, VerifyStageDeps } from "./verifyStage.js";
  * cancelled deploy order and the bug item, and imports no merge call site.
  */
 const ENDED = new Set(["succeeded", "refused_spend", "failed", "timed_out", "killed_spend", "cancelled"]);
+
+/** Each journey's result as the browser server's answer file has it, before any rule of ours changed it. */
+function reportedResults(envelope: unknown): Map<string, JourneyResult["result"]> {
+  const journeys = (envelope as { [SANDBOX_ANSWER_KEY]?: { answer?: { journeys?: unknown } } } | null | undefined)?.[SANDBOX_ANSWER_KEY]?.answer?.journeys;
+  return new Map((Array.isArray(journeys) ? (journeys as Array<{ id: string; result: JourneyResult["result"] } | null>) : []).flatMap((j) => (j === null ? [] : [[j.id, j.result] as const])));
+}
+
+/** D#6 P5: how long a sandbox check waits after the sandbox capacity refused it before it asks again. Capacity can only be asked by trying, and each try leaves a run row. */
+export const RUN_WAIT_RETRY_MINUTES = 30;
+
+/** D#6 P5: how long a sandbox run may stay unstarted. A start is timed out at 15 minutes, so past this nobody is starting it, and its sign-in is still alive to be revoked. */
+export const UNSTARTED_RUN_BOUND_SECONDS = 20 * 60;
+
+/** How often a result the database refuses is tried before the row ends without it. */
+const RESULT_TRIES = 3;
+/**
+ * How long after its run ended a row is still tried when saving fails in a way not known to be permanent (a lost grant, an internal error). Long on purpose: an
+ * outage ends and the next try saves the real verdict, so only a fault that outlasts it ends a row without one.
+ */
+export const SAVE_GIVE_UP_SECONDS = 6 * 60 * 60;
+/** A fault in working out a verdict from the stored answer: it reads nothing else, so it would fail the same way next time. */
+class UnjudgeableAnswerError extends Error {}
+type SettleInput = Parameters<Required<Pick<VerifyStageDeps, "settle">>["settle"]>[0];
+const judge = <T>(work: () => T): T => {
+  try {
+    return work();
+  } catch {
+    throw new UnjudgeableAnswerError("verdict");
+  }
+};
+/** A failure that the same input will meet again: data or a constraint the database refuses, a rule of our own, or a fault judging the stored answer. Anything else (an outage) is retried. */
+const isRefusedResult = (err: unknown): boolean => {
+  const code = (err as { code?: unknown } | null)?.code;
+  return err instanceof VerifyInputError || err instanceof BugItemNotAttachedError || err instanceof UnjudgeableAnswerError || (typeof code === "string" && /^(?:2[23]|54)[0-9A-Z]{3}$|^P0001$/.test(code));
+};
 
 const PLAN_DATA_CODES: ReadonlySet<string> = new Set(["deploy_verify_unconfigured", "deploy_verify_run_over_daily"]);
 /** The hold reason each plan-data refusal is stored as on the row (migration 1013): the code without its `deploy_verify_` prefix. */
@@ -55,6 +94,12 @@ export interface VerifyOutcome {
 }
 
 export interface VerifyRunDeps {
+  /** D#6 P5: absent, no repository is checked in our sandbox. */
+  sandbox?: VerifySandbox;
+  /** D#6 P5: `@fx/runner`'s `endUnstartedRun`, for a sandbox run that stayed `pending` or `paused` past its bound. */
+  endUnstarted?: (accountId: string, runId: string) => Promise<boolean>;
+  /** pipeline's `sandboxVerdict`, injected like `outcome`. */
+  sandboxOutcome?: (journeys: readonly Journey[], envelope: unknown, context: { runId: string; origin: string; testAccountLabel: string }) => VerifyOutcome;
   /** The runner login's pool. */
   pool: Pool;
   /** A starter that leaves a queued runner run pending for a runner to claim (`queued: "accept"`). */
@@ -94,14 +139,19 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
   const reportedDailyHold = new Set<string>();
 
   /** Ends a deploying row `unverified` and calls off its deploy order; true when this call ended it. */
-  async function endUnverified(accountId: string, rowId: string, reason: VerifyReasonCode, why?: string): Promise<boolean> {
+  async function endUnverified(accountId: string, rowId: string, reason: VerifyReasonCode, why?: string, accountCheck?: "unverifiable"): Promise<boolean> {
     return tenant(accountId, async (client) => {
       // A refused start says why beside the reason, when the card has words for it.
-      const r = await finishVerifyRow(client, accountId, rowId, { status: "unverified", reason, ...(isVerifyDetailCode(why) ? { detail: why } : {}) });
+      const r = await finishVerifyRow(client, accountId, rowId, { status: "unverified", reason, ...(accountCheck ? { accountCheck } : {}), ...(isVerifyDetailCode(why) ? { detail: why } : {}) });
       if (r.moved) await cancelOpenOrders(client, accountId, [rowId]);
       return r.moved;
     });
   }
+
+  /** Ends a run's sign-in. A failure is reported and nothing more: the sign-in ends by itself. */
+  const revoke = async (runId: string): Promise<void> => {
+    await deps.sandbox?.revoke(runId).catch((err: unknown) => reportError(err, { stage: "verify_run.revoke" }));
+  };
 
   /**
    * Writes why this row is waiting (or, with null, that it no longer waits on one of the three limits) so the card can say so. A write that fails is reported and never changes what the pass does:
@@ -117,12 +167,21 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
 
   const ready: Required<Pick<VerifyStageDeps, "ready">>["ready"] = async ({ accountId, repoId, row, deployedCommit }): Promise<ReadyOutcome> => {
     const mode = await readExecutionMode(deps.pool, accountId, repoId);
-    if (!isRunnerMode(mode)) {
+    // D#6 P5: a repository with no runner is checked in our sandbox when verification sessions are on for it, and not at all otherwise.
+    const sandbox = !isRunnerMode(mode) && deps.sandbox?.enabled(repoId) === true ? deps.sandbox : undefined;
+    if (!isRunnerMode(mode) && sandbox === undefined) {
       await endUnverified(accountId, row.id, "no_browser");
       return "ended";
     }
     // D#749 VERIFY-SIGNIN-EXPIRY: a row parked and started again takes a key of its own (the first job's key would replay the first job).
-    const key = verifyStageRunKey(row.id, row.sign_in_parks);
+    let key = verifyStageRunKey(row.id, row.sign_in_parks);
+    let budgetRefused = false;
+    if (sandbox !== undefined) {
+      // A run the budget or the capacity refused keeps its key, so the next ask takes a key of its own, one per refusal.
+      const next = await nextSandboxKey(accountId, key);
+      if (next === null) return "held";
+      ({ key, budgetRefused } = next);
+    }
     let limits: VerifyRunLimits;
     try {
       limits = deps.limits();
@@ -153,7 +212,8 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     const ownHold = state.current.hold_reason === "needs_sign_in" && state.current.hold_since !== null ? state.current.hold_since : null;
     const parkedBefore = ownHold !== null ? null : (await tenant(accountId, (client) => readVerifyTurn(client, accountId, repoId))).parked.find((p) => p.id !== row.id)?.hold_since ?? null;
     const heldForSignIn = ownHold !== null || parkedBefore !== null ? { since: ownHold ?? parkedBefore! } : null;
-    if (signInGate(await tenant(accountId, (client) => readSignInReports(client, accountId)), heldForSignIn) === "park") {
+    // The sandbox's session is made for the run: no runner's saved sign-in plays any part.
+    if (sandbox === undefined && signInGate(await tenant(accountId, (client) => readSignInReports(client, accountId)), heldForSignIn) === "park") {
       if (heldForSignIn !== null && Date.now() - heldForSignIn.since.getTime() > SIGN_IN_WAIT_HOURS * 3_600_000) {
         await endUnverified(accountId, row.id, "sign_in_expired");
         return "ended";
@@ -180,7 +240,20 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     const [codeOwner, codeName] = state.codeRepo === null ? [] : state.codeRepo.split("/");
     // The merge commit lives on the public repository when the repository is paired with one.
     const clone = codeOwner && codeName ? { owner: codeOwner, name: codeName } : state.repo?.gh_owner && state.repo.gh_name ? { owner: state.repo.gh_owner, name: state.repo.gh_name } : null;
-    if (clone === null || state.settings.baseUrl === null) return "held";
+    if ((sandbox === undefined && clone === null) || state.settings.baseUrl === null) return "held";
+    const baseUrl = state.settings.baseUrl;
+    if (sandbox !== undefined) {
+      // No named test account to compare with: the check could never be judged, so nothing is paid for.
+      if (state.settings.testAccountLabel === null) {
+        await endUnverified(accountId, row.id, "account_unverifiable", undefined, "unverifiable");
+        return "ended";
+      }
+      const problem = await sandbox.check(accountId, baseUrl);
+      if (problem !== null) {
+        await endUnverified(accountId, row.id, problem === "target_not_allowed" || problem === "sandbox_not_set_up" ? "run_failed" : "sign_in_refused", problem);
+        return "ended";
+      }
+    }
 
     // The prompt refuses a journey whose id or source is not ours. The row's journeys never change, so that refusal never clears: the row ends rather than being tried every tick.
     let prompt: string;
@@ -192,9 +265,9 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       return "ended";
     }
 
-    let browserMethod: BrowserMethod;
+    let browserMethod: BrowserMethod | undefined;
     try {
-      browserMethod = chooseBrowserMethod(deps.browserDriver === undefined ? null : await deps.browserDriver({ accountId, repoId }));
+      if (sandbox === undefined) browserMethod = chooseBrowserMethod(deps.browserDriver === undefined ? null : await deps.browserDriver({ accountId, repoId }));
     } catch (err) {
       reportError(err, { stage: "verify_run.browser_driver" });
       return "held";
@@ -206,18 +279,23 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       return "held";
     }
     if (seat.seat.capUsd !== limits.runUsd || seat.seat.spend.estimateModelUsd !== limits.runUsd || seat.seat.spend.perSpawnCapUsd !== limits.runUsd) return "held";
+    // Once the budget refused a run, ask by reading before writing another: a sandbox check runs on the operator subscription, so no model money is in it.
+    if (budgetRefused) {
+      const room = await checkHeadroom(deps.pool, { accountId, ...headroomSpendFor({ ...seat.seat.spend, repoId }, true) });
+      if (room.decision === "deny" && verifyWaitOf("refused_spend", room.reason) !== null) return "held";
+    }
 
     const input: StartAgentRunInput = {
       ...seat.seat,
       accountId,
       repoId,
       role: DEPLOY_VERIFIER_ROLE,
-      browserMethod,
+      // D#6 P5: a runner is never asked for the sandbox's method; the sandbox run takes no checkout.
+      ...(sandbox === undefined ? { browserMethod, cloneRepo: { owner: clone!.owner, name: clone!.name, sha: row.merge_sha } } : { verify: { method: SANDBOX_VERIFY_METHOD, baseUrl } }),
       product: "team",
       expectedExecutionMode: mode,
       prompt,
       workdir: VERIFIER_WORKDIR,
-      cloneRepo: { owner: clone.owner, name: clone.name, sha: row.merge_sha },
       headSha: row.merge_sha,
       idempotency: { key, requestHash: requestHash(row, deployedCommit) },
     };
@@ -225,15 +303,31 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     try {
       started = await deps.starter.start(input);
     } catch (err) {
+      if (sandbox !== undefined && err instanceof DispatchFailedError) {
+        // No room for a sandbox: the row waits, and its card reads that from the run. Any other start failure ends the row; a person may ask again.
+        await revoke(err.runId);
+        if (err.failureReason === "provider_capacity") return "held";
+        await endUnverified(accountId, row.id, "run_failed", "sandbox_not_started");
+        return "ended";
+      }
       if (!(err instanceof RunPrecheckRefusedError)) throw err;
       // Refused before a run row exists: the row cannot be verified. A throw would leave it `deploying` and asked again on every pass, ahead of the repository's other rows.
       await endUnverified(accountId, row.id, "run_failed", err.reason);
       return "ended";
     }
+    // A run that was refused never started: no sign-in of it may stay good.
+    if (sandbox !== undefined && started.refused !== undefined) await revoke(started.runId);
+    // The account's budget is full: the row waits (its card reads that from the run) and asks again later.
+    if (sandbox !== undefined && started.refused !== undefined && verifyWaitOf("refused_spend", started.refused) !== null) return "held";
     if (started.refused !== undefined) {
       // Refused at admit: the run row exists and nothing was spent; the row cannot be verified.
       await endUnverified(accountId, row.id, "run_failed", started.refused);
       return "ended";
+    }
+    if (sandbox !== undefined) {
+      // The method is set here, by the cloud: there is no job, and nothing the run reports can name it.
+      await tenant(accountId, (client) => startRunning(client, accountId, row.id, { method: SANDBOX_VERIFY_METHOD, deployedCommit, runId: started.runId }));
+      return "started";
     }
     // The row's method is read back from the job the run was signed with: the value the claim gated on and the tool digest covers. Nothing a run reports can reach it. A run without a valid one cannot be
     // checked (the issuer never signs such a job), so the row ends rather than carry a guess.
@@ -249,7 +343,117 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     return "started";
   };
 
-  const settle: Required<Pick<VerifyStageDeps, "settle">>["settle"] = async ({ accountId, row }) => {
+  /** The key of the row's next sandbox run: the one in use, or a new one after each refusal for room. Null: the capacity refused too recently to ask again. */
+  async function nextSandboxKey(accountId: string, base: string): Promise<{ key: string; budgetRefused: boolean } | null> {
+    const { rows } = await tenant(accountId, (client) =>
+      client.query<{ key: string; status: string; failure_reason: string | null; recent: boolean }>(
+        `SELECT k.idempotency_key AS key, r.status, ${runFailureReasonSql("r")} AS failure_reason, r.created_at > now() - make_interval(mins => $3::int) AS recent
+           FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id
+          WHERE k.account_id = $1 AND (k.idempotency_key = $2::text OR k.idempotency_key LIKE $2::text || ':w%') ORDER BY r.created_at DESC, r.id DESC`,
+        [accountId, base, RUN_WAIT_RETRY_MINUTES],
+      ),
+    );
+    const live = rows.find((r) => verifyWaitOf(r.status, r.failure_reason) === null);
+    if (live !== undefined) return { key: live.key, budgetRefused: false };
+    const last = rows[0] === undefined ? null : verifyWaitOf(rows[0].status, rows[0].failure_reason);
+    if (last === "sandbox_capacity" && rows[0]!.recent) return null;
+    return { key: rows.length === 0 ? base : `${base}:w${rows.length}`, budgetRefused: last === "account_budget" };
+  }
+
+  /** D#6 P5: a sandbox row's end. The verdict reads the stored run only (a cancel or the watchdog may have won the race), never a status someone resumed with. */
+  /**
+   * Files the bug item of a failed row in the same transaction, and never at the price of the result: when the database refuses the item (or, with `giveUp`, when it
+   * has kept failing past the bound) the item alone is undone, the failed result is kept, and the card says the item is missing.
+   */
+  async function fileBug(client: PoolClient, accountId: string, rowId: string, failed: readonly string[], giveUp: boolean): Promise<void> {
+    await client.query("SAVEPOINT verify_bug_item");
+    try {
+      await fileBugItem(client, accountId, rowId, failed);
+    } catch (err) {
+      if (!giveUp && !isRefusedResult(err)) throw err;
+      await client.query("ROLLBACK TO SAVEPOINT verify_bug_item");
+      reportError(new Error("verify_bug_item_not_filed"), { stage: "verify_run.bug_item", code: "verify_bug_item_not_filed" });
+    }
+  }
+
+  async function settleSandbox(accountId: string, row: VerifyRow, requalify: Requalify, giveUpBug: boolean): Promise<"settled" | "waiting"> {
+    const read = await tenant(accountId, async (client) => {
+      const run = row.run_id === null ? undefined : (await client.query<{ status: string; envelope: unknown; failure_reason: string | null; overdue: boolean }>(`SELECT r.status, r.envelope, ${runFailureReasonSql("r")} AS failure_reason, now() - r.created_at >= make_interval(secs => $5) AS overdue FROM agent_runs r WHERE r.account_id = $1 AND r.id = $2 AND r.role = $3 AND r.head_sha = $4`, [accountId, row.run_id, DEPLOY_VERIFIER_ROLE, row.merge_sha, UNSTARTED_RUN_BOUND_SECONDS])).rows[0];
+      return { run, settings: await readVerifySettings(client, row.repo_id) };
+    });
+    const { run, settings } = read;
+    // A run that never started has no end of its own: the pass that was making its sandbox may have died. Past the bound it is ended
+    // here (compare-and-set: a start still in flight reads that and stops its sandbox) and the row with it. The closing sweep (verifyCloser.ts) ends it
+    // too, also where no pass lists the repository.
+    if (run !== undefined && (run.status === "pending" || run.status === "paused")) {
+      if (!run.overdue || deps.endUnstarted === undefined || !(await deps.endUnstarted(accountId, row.run_id!))) return "waiting";
+      await revoke(row.run_id!);
+      await endUnverified(accountId, row.id, "run_failed", "sandbox_not_started");
+      return "settled";
+    }
+    if (run !== undefined && run.status !== "succeeded" && !ENDED.has(run.status)) return "waiting";
+
+    let input: FinishInput;
+    let failed: string[] = [];
+    // A run whose answer file could not be taken is stored as failed, with why: the verdict's own table says what that means.
+    const problem = (run?.envelope as { fx_sandbox_answer?: { problem?: unknown } } | null | undefined)?.fx_sandbox_answer?.problem;
+    const context = { runId: row.run_id ?? "", origin: settings.baseUrl ?? "", testAccountLabel: settings.testAccountLabel ?? "" };
+    if (run !== undefined && run.status !== "succeeded" && typeof problem === "string") {
+      const judged = judge(() => deps.sandboxOutcome!(row.journeys, run.envelope, context)).input;
+      input = judged.status === "unverified" ? judged : { status: "unverified", reason: "run_failed" };
+      if (problem === "sandbox_stopped") input = { status: "unverified", reason: "run_failed", detail: "sandbox_stopped" };
+    } else if (run === undefined || run.status !== "succeeded") {
+      const detail = run === undefined ? "sandbox_stopped" : sandboxRunEnd(run.status, run.failure_reason);
+      input = { status: "unverified", reason: "run_failed", ...(detail === null ? {} : { detail }) };
+    } else {
+      // Two records of refusals: our app's `verify.refused` rows (read here) and the browser server's own list in the answer (read by `sandboxOutcome`). Where they
+      // differ, neither outranks the other: a refusal in EITHER that is not excused means no pass. Both excuse only the reads in SANDBOX_EXCUSED_READS; the app's own
+      // shell asks for those, so they say nothing about a journey. Every other name, and any not matched exactly, counts.
+      const refusals = (await tenant(accountId, (client) => readVerifyRefusedNames(client, accountId, row.run_id!))).filter((name) => !deps.sandbox?.excused.has(name));
+      const outcome = judge(() => deps.sandboxOutcome!(row.journeys, run.envelope, context));
+      input = outcome.input;
+      failed = outcome.failedJourneyIds;
+      // The app refused this run's session something: a click that was refused can never be part of a pass.
+      if (input.status === "verified" && refusals.length > 0) input = { status: "unverified", reason: "journey_blocked", result: input.result, accountCheck: input.accountCheck };
+      const refused = refusals.length > 0 || ("result" in input && (input.result ?? []).some((j) => (j.refused?.length ?? 0) > 0 || j.refused_more === true));
+      // A failure seen while part of the check was refused may be our own limit's doing: the row is blocked and no bug item is opened. What the tester saw stays on
+      // the row, marked `reported_fail`, for a person to judge. The browser server's record shows here as a journey `sandboxOutcome` turned from its answer to blocked.
+      const reported = reportedResults(run.envelope);
+      const turned = "result" in input && (input.result ?? []).some((j) => j.result === "blocked" && reported.get(j.id) !== "blocked");
+      // With no refusal by the app behind it, the browser server's record holds a request our own rule stopped, or one that got no answer.
+      if (input.status === "failed" && (refused || turned)) input = { status: "unverified", reason: "journey_blocked", result: input.result, accountCheck: input.accountCheck, detail: "request_not_completed" };
+      if (input.status === "unverified" && input.reason === "journey_blocked") {
+        if (input.result != null) input = { ...input, result: input.result.map((j) => (reported.get(j.id) === "fail" && (refused || j.result === "blocked") ? { ...j, result: "blocked" as const, reported_fail: true } : j)) };
+        if (refused) input = { ...input, detail: "person_step" };
+        else if (turned) input = { ...input, detail: "request_not_completed" };
+        failed = [];
+      }
+      // The app did not know the session: a new run with a new session, through the bounded counter a runner's lost sign-in uses.
+      if (input.status === "unverified" && input.reason === "sign_in_refused" && row.sign_in_parks < MAX_SIGN_IN_PARKS) {
+        const parked = await tenant(accountId, (client) => parkVerifyRow(client, accountId, row.id));
+        return parked.moved ? "waiting" : "settled";
+      }
+      if (input.status !== "unverified") {
+        // The app may have moved on while the check ran: the verdict stands only for a build that still holds the merge.
+        const now = await requalify();
+        if (now !== "qualified") {
+          input = { status: "unverified", reason: now };
+          failed = [];
+        }
+      }
+    }
+    await tenant(accountId, async (client) => {
+      const done = await finishVerifyRow(client, accountId, row.id, input);
+      if (done.moved && input.status === "failed") await fileBug(client, accountId, row.id, failed, giveUpBug);
+    });
+    // Backstop for an end the sandbox target did not see (a watchdog or a lost run). The session ends by itself in 45 minutes if this fails.
+    if (row.run_id !== null) await revoke(row.run_id);
+    return "settled";
+  }
+
+  const settleRow = async ({ accountId, row, requalify }: SettleInput, giveUpBug = false): Promise<"settled" | "waiting"> => {
+    // Only a row the cloud itself started in the sandbox says this: no runner may name the method.
+    if (row.method === SANDBOX_VERIFY_METHOD) return settleSandbox(accountId, row, requalify ?? (async () => "deployment_unreachable"), giveUpBug);
     return tenant(accountId, async (client) => {
       const fresh = await readVerifyRow(client, accountId, row.id);
       if (fresh === null || fresh.status !== "running") return fresh === null ? "waiting" : "settled";
@@ -263,7 +467,8 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       } else if (run.status !== "succeeded") {
         return "waiting";
       } else {
-        const outcome = deps.outcome(fresh.journeys, run.envelope, { testAccountLabel: (await readVerifySettings(client, fresh.repo_id)).testAccountLabel, method: fresh.method });
+        const { testAccountLabel } = await readVerifySettings(client, fresh.repo_id);
+        const outcome = judge(() => deps.outcome(fresh.journeys, run.envelope, { testAccountLabel, method: fresh.method }));
         input = outcome.input.status === "unverified" && outcome.input.reason === "envelope_rejected" && isVerifyDetailCode(outcome.rejection) ? { ...outcome.input, detail: outcome.rejection } : outcome.input;
         failed = outcome.failedJourneyIds;
         // D#749 VERIFY-SIGNIN-EXPIRY: the runner's own marker says the app no longer knew the saved sign-in. The row waits (running -> pending, `needs_sign_in`) and the next ticks start it again once a
@@ -275,12 +480,67 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       }
       const done = await finishVerifyRow(client, accountId, row.id, input);
       if (!done.moved) return "settled";
-      if (input.status === "failed") await fileBugItem(client, accountId, row.id, failed);
+      if (input.status === "failed") await fileBug(client, accountId, row.id, failed, giveUpBug);
       return "settled";
     });
   };
 
+  /** True when the row's run ended longer ago than the bound. A read that fails says no: then the failure is an outage and is retried. */
+  const endedLongAgo = async ({ accountId, row }: SettleInput): Promise<boolean> => {
+    try {
+      const { rows } = await tenant(accountId, (client) =>
+        client.query<{ long: boolean }>("SELECT ended_at <= now() - make_interval(secs => $3) AS long FROM agent_runs WHERE account_id = $1 AND id = $2", [accountId, row.run_id, SAVE_GIVE_UP_SECONDS]),
+      );
+      return rows[0]?.long === true;
+    } catch {
+      // fx-swallow-ok: the caller rethrows the failure it already has
+      return false;
+    }
+  };
+
+  /**
+   * Saving a result must never be able to leave a row `running`. What the database will never take is tried a few times; any other failure is retried by each pass
+   * until the run ended `SAVE_GIVE_UP_SECONDS` ago. Then the row ends without the result, as not verified, with its own code and none of the text. The run ended
+   * already (its holds are closed by its own end); its sign-in is revoked as on the normal path.
+   */
+  const settle: Required<Pick<VerifyStageDeps, "settle">>["settle"] = async (input) => {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await settleRow(input);
+      } catch (err) {
+        if (isRefusedResult(err)) {
+          if (tries >= RESULT_TRIES) break;
+          continue;
+        }
+        if (!(await endedLongAgo(input))) throw err;
+        // Past the bound: where only the bug item fails, the failed result is still kept.
+        try {
+          return await settleRow(input, true);
+        } catch {
+          // fx-swallow-ok: the report below says the result was not saved
+          break;
+        }
+      }
+    }
+    // A fresh error: the failure's own message may quote the text.
+    reportError(new Error("verify_result_not_saved"), { stage: "verify_run.result_refused", code: "verify_result_not_saved" });
+    await endUnverified(input.accountId, input.row.id, "run_failed", "result_not_saved");
+    if (input.row.run_id !== null) await revoke(input.row.run_id);
+    return "settled";
+  };
+
   return { ready, settle };
+}
+
+/** The closed detail of a sandbox run that ended without succeeding, from the stored status and the platform's own failure code. */
+function sandboxRunEnd(status: string, failureReason: string | null): VerifyDetailCode | null {
+  // Before the status: a run ended because it never started carries this reason, as `timed_out` or `cancelled`.
+  if (failureReason === "agent_start_timeout") return "sandbox_not_started";
+  if (status === "timed_out") return "run_timed_out";
+  if (status === "cancelled") return "run_cancelled";
+  if (failureReason === "empty_agent_output") return "verify_answer_missing";
+  if (failureReason === "sandbox_stopped" || failureReason === "sandbox_error") return "sandbox_stopped";
+  return failureReason === "sandbox_busy" || failureReason === "internal_error" ? "sandbox_not_started" : null;
 }
 
 /**

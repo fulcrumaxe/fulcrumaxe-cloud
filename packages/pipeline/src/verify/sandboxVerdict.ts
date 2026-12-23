@@ -1,6 +1,6 @@
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
-import type { Journey } from '@fx/core/src/verify/journeys.js';
-import { isVerifyDetailCode, type JourneyResult, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
+import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
+import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
 import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './rules.js';
 
 /**
@@ -9,7 +9,8 @@ import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './r
  * the same rules as a runner's (`outcomeFromAnswer`; the same server wrote it), after three things are taken from a pass that cannot be evidence:
  *   - a step whose page fact is our own removal marker, or a piece of it;
  *   - a journey the server has no record of having begun in its browser;
- *   - everything, when the answer holds no readable record of which requests were refused. The browser server writes that record (`refusals`), never the model.
+ *   - everything, when the answer holds no readable record of which requests were refused (a missing one, a key we do not know, a value of the wrong type). The
+ *     browser server writes that record (`refusals`), never the model. A reported fail is then `blocked` too.
  * A journey with a refused write or document, a refused read that is not excused, an unknown result or an overflowing record is `blocked`, passed or failed: a
  * refused click shows only that our limit works. The row then names what was refused, for a person to do. Nothing says that a journey is about being refused,
  * so one that is stays blocked too.
@@ -95,9 +96,13 @@ const KINDS = ['document', 'write', 'read'];
 const WHYS = ['401', '403', 'rule', 'no_response'];
 const excused = (e: Refusal): boolean => e.kind === 'read' && (e.why === '401' || e.why === '403') && SANDBOX_EXCUSED_READS.some((r) => r.method === e.method && isPath(r.path, e.path));
 
+/** Only these keys: a key we do not know may hold something we would be ignoring, so it makes the record unreadable. */
+const only = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
+
 function refusalList(value: unknown): RefusalList | undefined {
-  if (!isObject(value) || !Array.isArray(value.entries) || typeof value.more !== 'boolean') return undefined;
-  const fits = (e: unknown): boolean => isObject(e) && typeof e.method === 'string' && typeof e.path === 'string' && KINDS.includes(e.kind as string) && WHYS.includes(e.why as string);
+  if (!isObject(value) || !only(value, ['entries', 'more']) || !Array.isArray(value.entries) || typeof value.more !== 'boolean') return undefined;
+  const fits = (e: unknown): boolean =>
+    isObject(e) && only(e, ['method', 'path', 'kind', 'why', 'count']) && (e.count === undefined || typeof e.count === 'number') && typeof e.method === 'string' && typeof e.path === 'string' && KINDS.includes(e.kind as string) && WHYS.includes(e.why as string);
   return value.entries.every(fits) ? { entries: value.entries as Refusal[], more: value.more } : undefined;
 }
 
@@ -106,7 +111,7 @@ function refusalList(value: unknown): RefusalList | undefined {
  * of it is not in the expected shape: nothing is then known to have been allowed.
  */
 function refusalsByJourney(value: unknown, row: ReadonlySet<string>): { lists: Map<string, RefusalList>; stray: RefusalList } | null {
-  if (!isObject(value) || !isObject(value.journeys)) return null;
+  if (!isObject(value) || !only(value, ['journeys', 'outside']) || !isObject(value.journeys)) return null;
   const outside = refusalList(value.outside);
   if (outside === undefined) return null;
   const stray: RefusalList = { entries: [...outside.entries], more: outside.more };
@@ -126,29 +131,16 @@ function refusalsByJourney(value: unknown, row: ReadonlySet<string>): { lists: M
 /** An app's own refusal, which a person can do the step for. A stop by our browser rule or a request with no answer is not one. */
 const byApp = (e: Refusal): boolean => e.why === '401' || e.why === '403';
 
-/** The table's limit on the stored result, in bytes, and how many names a journey keeps at most. */
-const RESULT_MAX_BYTES = 262_144;
 const NAMES_MAX = 20;
-/** Never less than the database's own text of the value: it has a space where this has a line break. */
-const storedBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value, null, 1)).length;
 
-/** The result with each journey's refused names, cut with `refused_more` where the row has no room: the update must never fail on their account. */
+/** The result with each journey's refused names, at most `NAMES_MAX` (`refused_more` says there were more), and cut to what the row can hold. */
 function withNames(result: readonly JourneyResult[], named: ReadonlyMap<string, readonly string[]>): JourneyResult[] {
-  const count = result.filter((r) => named.has(r.id)).length;
-  // Room for the flag and the list's own punctuation is taken off each journey's share first.
-  const share = count === 0 ? 0 : Math.floor((RESULT_MAX_BYTES - storedBytes(result)) / count) - 100;
-  return result.map((r) => {
+  const full = result.map((r) => {
     const names = named.get(r.id);
     if (names === undefined) return r;
-    const kept: string[] = [];
-    let used = 0;
-    for (const name of names.slice(0, NAMES_MAX)) {
-      used += storedBytes(name) + 8;
-      if (used > share) break;
-      kept.push(name);
-    }
-    return { ...r, ...(kept.length > 0 ? { refused: kept } : {}), ...(kept.length < names.length ? { refused_more: true as const } : {}) };
+    return { ...r, refused: names.slice(0, NAMES_MAX), ...(names.length > NAMES_MAX ? { refused_more: true as const } : {}) };
   });
+  return [...fitVerifyResult(full)];
 }
 
 const PROBLEM_REASON: Record<VerifyAnswerProblem, { reason: VerifyReasonCode; detail?: VerifyDetailCode }> = {
@@ -211,12 +203,14 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
           const list = refusals?.lists.get(journey.id);
           const blocking = [...(list?.entries.filter((e) => !excused(e)) ?? []), ...stray];
           if (strayMore || (list?.more ?? false) || blocking.length > 0) {
-            const names = blocking.filter(byApp).map((e) => `${e.method} ${e.path}`.slice(0, 220));
+            const names = blocking.filter(byApp).map((e) => cleanVerifyText(`${e.method} ${e.path}`, 220));
             if (names.length > 0) named.set(journey.id, [...new Set(names)]);
             appRefused ||= names.length > 0;
             notCompleted ||= blocking.some((e) => !byApp(e));
             return { ...journey, result: 'blocked' };
           }
+          // With no readable record nothing shows that a failure was the app's doing: it is held as blocked, never a defect.
+          if (refusals === null && journey.result === 'fail') return { ...journey, result: 'blocked' };
           if (journey.result !== 'pass') return journey;
           const recorded = list !== undefined && Object.hasOwn(begun, journey.id);
           return {

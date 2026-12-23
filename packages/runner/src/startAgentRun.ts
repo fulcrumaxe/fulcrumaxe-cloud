@@ -23,6 +23,7 @@ import {
   type PrecheckDenyReason,
 } from "./executionTarget.js";
 import { executorDispatchKey } from "./executorDispatchKey.js";
+import type { SandboxVerifySpec } from "./sandboxVerify.js";
 import { defaultResolvePayer, type RunFunding } from "./funding.js";
 import { insertAgentRun, insertRunEvent, writeRunStatus, type InsertAgentRunParams } from "./runStatusWriter.js";
 import { providerCapacityOf } from "./providerCapacity.js";
@@ -133,6 +134,8 @@ export interface StartAgentRunInput {
   conflictRound?: { fromSha: string; baseSha: string; baseRef: string };
   /** D#749 V2c-1: see `ExecutionRun.browserMethod`. Only the verify stage's deploy verifier start sets it. */
   browserMethod?: BrowserMethod;
+  /** D#6 P5: see `ExecutionRun.verify`. */
+  verify?: SandboxVerifySpec;
   /** D#6 RUNNER-CHECK-SKIP-NO-COMMIT: see `ExecutionRun.fixRoundKind`. Only a check-fix or review-fix round's start sets it. */
   fixRoundKind?: FixRoundKind;
   /** D#6 CHECK-FIX-SCOPE: see `ExecutionRun.scopeExtra`. Only a check-fix round's start sets it. */
@@ -221,6 +224,7 @@ export function buildExecutionRun(id: string, input: StartAgentRunInput): Execut
     ...(input.continues ? { continuesBranch: input.continues.branch, continuesFresh: true, ...(input.continues.prNumber === undefined ? {} : { continuesPrNumber: input.continues.prNumber }), ...(input.continues.baseSha === undefined ? {} : { continuesBaseSha: input.continues.baseSha, continuesBaseBranch: input.continues.branch }) } : input.base ? { continuesBaseSha: input.base.sha, continuesBaseBranch: input.base.branch } : {}),
     ...(input.conflictRound ? { conflictRound: input.conflictRound } : {}),
     ...(input.browserMethod ? { browserMethod: input.browserMethod } : {}),
+    ...(input.verify ? { verify: input.verify } : {}),
     ...(input.fixRoundKind ? { fixRoundKind: input.fixRoundKind } : {}),
     ...(input.scopeExtra && input.scopeExtra.length > 0 ? { scopeExtra: input.scopeExtra } : {}),
     workdir: input.workdir,

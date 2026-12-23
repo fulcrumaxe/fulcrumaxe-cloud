@@ -1,0 +1,481 @@
+import { randomUUID } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { DEPLOY_VERIFIER_ROLE } from "@fulcrumaxe/runner-protocol";
+import { DispatchFailedError, type StartAgentRunInput } from "@fx/runner";
+import { createPool } from "@fx/db/src/pool.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
+import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
+import { placeDeployOrder } from "@fx/core/src/verify/orders.js";
+import { openVerifyRow, readVerifyRow, startDeploying, type VerifyRow } from "@fx/core/src/verify/rows.js";
+import { readSignInNeeds } from "@fx/core/src/verify/signInNeeds.js";
+import { readItemVerify } from "@fx/core/src/work-items/itemVerify.js";
+import { readVerifyAttempt } from "@fx/core/src/work-items/verifyDetail.js";
+import { verifyExcusedNames } from "../../api/src/verifyExcusedNames.js";
+import { ROUTES } from "../../api/src/routes/index.js";
+import { buildVerifyPrompt } from "../../pipeline/src/verify/prompt.js";
+import { outcomeFromAnswer } from "../../pipeline/src/verify/rules.js";
+import { SANDBOX_EXCUSED_READS, sandboxVerdict } from "../../pipeline/src/verify/sandboxVerdict.js";
+import { SANDBOX_ANSWER_SCHEMA } from "../../runner/src/sandboxAnswer.js";
+import type { RunStarter } from "../src/preview.js";
+import type { SeatResult } from "../src/seat.js";
+import { RUN_WAIT_RETRY_MINUTES, createVerifyRun, type VerifyRunDeps } from "../src/verifyRun.js";
+import type { VerifySandbox } from "../src/verifySandbox.js";
+import { createVerifyStageSweep } from "../src/verifyStage.js";
+
+/**
+ * [pg] D#6 P5: a repository with no runner checked in our sandbox, through the verify stage's hand-offs against a real Postgres. The starter is a strict fake of the
+ * cloud start (a launch spec, no checkout, no browser method, a `verify-stage:` key, idempotent on it); the session is a fake of `createVerifySandbox` (its own
+ * conditions: verifySandbox.pg.test.ts). What it cannot fake: the sandbox, the browser and the app.
+ */
+const RUN_USD = 1.25;
+const BASE = "https://app.example.test";
+const KEY_RE = /^verify-stage:[0-9a-f-]{36}(:[1-9])?(:w\d+)?$/;
+const sha = (c: string): string => c.repeat(40);
+const shaN = (n: number): string => n.toString(16).padStart(40, "0");
+
+type StartResult = "running" | "budget" | "capacity" | "not_started";
+
+async function statusEvent(admin: PoolClient, accountId: string, runId: string, to: string, failureReason: string | null): Promise<void> {
+  await event(admin, accountId, runId, "run.status_changed", { from: "running", to, ...(failureReason === null ? {} : { failureReason }) });
+}
+async function event(admin: PoolClient, accountId: string, runId: string, kind: string, payload: unknown): Promise<void> {
+  await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, (SELECT coalesce(max(seq), 0) + 1 FROM run_events WHERE run_id = $2), $3, $4::jsonb)", [accountId, runId, kind, JSON.stringify(payload)]);
+}
+
+class SandboxStarter implements RunStarter {
+  calls: StartAgentRunInput[] = [];
+  next: StartResult = "running";
+  constructor(private readonly admin: () => PoolClient) {}
+  async start(input: StartAgentRunInput) {
+    const key = input.idempotency?.key ?? "";
+    if (input.role !== DEPLOY_VERIFIER_ROLE || !KEY_RE.test(key)) throw new Error("starter: wrong role or key");
+    if (input.verify?.method !== "playwright_sandbox" || input.verify.baseUrl !== BASE) throw new Error("starter: no launch spec");
+    if (input.browserMethod !== undefined || input.cloneRepo !== undefined) throw new Error("starter: a sandbox check takes no browser method and no checkout");
+    if (input.expectedExecutionMode !== "sandbox") throw new Error("starter: not the sandbox mode");
+    this.calls.push(input);
+    const admin = this.admin();
+    const existing = await admin.query<{ run_id: string }>("SELECT run_id FROM agent_run_idempotency_keys WHERE account_id = $1 AND idempotency_key = $2", [input.accountId, key]);
+    if (existing.rows[0] !== undefined) return { runId: existing.rows[0].run_id };
+    const runId = randomUUID();
+    const [status, reason] = { running: ["running", null], budget: ["refused_spend", "model_budget_exceeded"], capacity: ["cancelled", "provider_capacity"], not_started: ["failed", "sandbox_busy"] }[this.next];
+    await admin.query(`INSERT INTO agent_runs (id, account_id, role, runtime, status, head_sha) VALUES ($1, $2, $3, 'local', $4, $5)`, [runId, input.accountId, input.role, status, input.headSha]);
+    await statusEvent(admin, input.accountId, runId, status!, reason ?? null);
+    await admin.query(`INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)`, [input.accountId, key, runId, input.idempotency!.requestHash]);
+    if (this.next === "budget") return { runId, refused: "model_budget_exceeded" };
+    if (this.next === "capacity") throw new DispatchFailedError(runId, new Error("429"), "provider_capacity");
+    if (this.next === "not_started") throw new DispatchFailedError(runId, new Error("busy"), "sandbox_busy");
+    return { runId };
+  }
+}
+
+describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () => {
+  let adminPool: Pool;
+  let admin: PoolClient;
+  let writerPool: Pool;
+  let a: SeedRefs;
+  let starter: SandboxStarter;
+  let on: boolean;
+  let problem: Awaited<ReturnType<VerifySandbox["check"]>>;
+  let revoked: string[];
+  let revokeFails: boolean;
+
+  const sandbox: VerifySandbox = {
+    enabled: () => on,
+    excused: verifyExcusedNames(),
+    check: async () => problem,
+    open: async () => null,
+    revoke: async (runId) => {
+      revoked.push(runId);
+      if (revokeFails) throw new Error("revoke down");
+    },
+  };
+  const seatOf = (repoId: string): SeatResult =>
+    ({
+      ok: true,
+      seat: { repoId, product: "team", roleCard: "card", model: "sonnet-5", capUsd: RUN_USD, timeoutMs: 600_000, limits: { maxRunMs: 600_000 }, maxExtensions: 0, spend: { purpose: "run", trigger: "foreground", estimateModelUsd: RUN_USD, estimateComputeUsd: 0, plan: "starter", monthlyModelBudgetUsd: 10, perSpawnCapUsd: RUN_USD } },
+    }) as unknown as SeatResult;
+  const deps = (): VerifyRunDeps => ({
+    pool: writerPool,
+    starter,
+    resolveSeat: async (req) => seatOf(req.repoId),
+    limits: () => ({ runUsd: RUN_USD, perRepoDailyUsd: 100 }),
+    prompt: buildVerifyPrompt,
+    outcome: outcomeFromAnswer,
+    sandbox,
+    sandboxOutcome: sandboxVerdict,
+  });
+  const run = () => createVerifyRun(deps());
+  const tenant = <T>(who: SeedRefs, fn: (c: PoolClient) => Promise<T>) => withTenant(writerPool, who.accountId, fn);
+  async function newRepo(who: SeedRefs, o: { mode?: string; codeRepo?: string } = {}): Promise<string> {
+    const id = randomUUID();
+    await admin.query(`INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product, gh_owner, gh_name) VALUES ($1, $2, $3, $4, 'team', 'acme', $5)`, [id, who.accountId, who.installationId, Math.floor(Math.random() * 1e9) + 10, `widgets-${id.slice(0, 8)}`]);
+    await admin.query("UPDATE repos SET execution_mode = $2 WHERE id = $1", [id, o.mode ?? "sandbox"]);
+    await admin.query(`INSERT INTO verify_settings (repo_id, account_id, enabled, base_url, eligibility) VALUES ($1, $2, true, 'https://app.example.test', 'all')`, [id, who.accountId]);
+    if (o.codeRepo !== undefined) await admin.query(`INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, $3, $4)`, [id, who.accountId, o.codeRepo, ["private/**"]]);
+    return id;
+  }
+  /** A merged, product-merged item with a two-criterion Spec, its row opened and moved to `deploying` by an order (the state a qualified row is in when `ready` is called). */
+  async function deployingRow(who: SeedRefs, repo: string, pr = 7, mergeSha = sha("c")): Promise<{ row: VerifyRow; itemId: string }> {
+    const itemId = randomUUID();
+    await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'feature', 'internal', 'merged')`, [itemId, who.accountId, repo]);
+    await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merged_by_gate', 'merged', $3, $4, 'k')`, [who.accountId, itemId, mergeSha, pr]);
+    const body = "1. Open the page\n2. Save a note";
+    await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), 'agent')`, [who.accountId, itemId, body]);
+    const opened = await tenant(who, (c) => openVerifyRow(c, who.accountId, { workItemId: itemId, prNumber: pr, mergeSha }));
+    if (!opened.opened) throw new Error(`not opened: ${opened.reason}`);
+    await tenant(who, async (c) => {
+      await startDeploying(c, who.accountId, opened.rowId, true);
+      await placeDeployOrder(c, who.accountId, { rowId: opened.rowId, repoId: repo, mergeSha });
+    });
+    return { row: (await tenant(who, (c) => readVerifyRow(c, who.accountId, opened.rowId)))!, itemId };
+  }
+  const reread = (id: string) => tenant(a, (c) => readVerifyRow(c, a.accountId, id));
+  let n = 0;
+  async function fresh(o: { label?: string | null; mode?: string } = {}) {
+    n += 1;
+    const repo = await newRepo(a, o.mode === undefined ? {} : { mode: o.mode });
+    await admin.query("UPDATE verify_settings SET test_account_label = $2 WHERE repo_id = $1", [repo, o.label === undefined ? "octo" : o.label]);
+    const made = await deployingRow(a, repo, 7, shaN(n));
+    return { repo, ...made };
+  }
+  const ready = (repo: string, row: VerifyRow) => run().ready({ accountId: a.accountId, repoId: repo, row, deployedCommit: row.merge_sha });
+  async function running(o: Parameters<typeof fresh>[0] = {}) {
+    const made = await fresh(o);
+    expect(await ready(made.repo, made.row)).toBe("started");
+    return { ...made, row: (await reread(made.row.id))! };
+  }
+  async function end(row: VerifyRow, status: string, envelope: unknown, failureReason: string | null = null) {
+    await admin.query("UPDATE agent_runs SET status = $2, envelope = $3::jsonb, ended_at = now() WHERE id = $1", [row.run_id, status, envelope === null ? null : JSON.stringify(envelope)]);
+    await statusEvent(admin, a.accountId, row.run_id!, status, failureReason);
+  }
+  const settle = (repo: string, row: VerifyRow, now: "qualified" | "commit_not_deployed" | "deployment_unreachable" = "qualified") => run().settle({ accountId: a.accountId, repoId: repo, row, requalify: async () => now });
+  const journey = (id: string, result = "pass") => ({ id, result, steps: [{ did: "opened the page", dom_fact: "the heading reads Hello", number: 1 }], console_errors: 0, undo_checked: true, reloaded: true });
+  /** The browser server's own record: a list for every journey it began, `names` against the first. */
+  const refused = (row: VerifyRow, names: Array<{ method: string; path: string; why?: string }> = []) => ({ journeys: Object.fromEntries(row.journeys.map((j, i) => [j.id, { entries: (i === 0 ? names : []).map((n) => ({ ...n, kind: n.method === "GET" ? "read" : "write", why: n.why ?? "403" })), more: false }])), outside: { entries: [], more: false } });
+  const answer = (row: VerifyRow, over: Record<string, unknown> = {}) => ({
+    fx_sandbox_answer: { v: 1, run_id: row.run_id, origin: BASE, answer: { schema: SANDBOX_ANSWER_SCHEMA, refusals: refused(row), journeys: row.journeys.map((j) => journey(j.id)), signed_in_as: "octo", reloads_seen: Object.fromEntries(row.journeys.map((j) => [j.id, 1])), ...over } },
+  });
+  const refuse = (row: VerifyRow, method = "POST", route = "workItemApprove") => event(admin, a.accountId, row.run_id!, "verify.refused", { method, route });
+  const view = (itemId: string) => tenant(a, (c) => readItemVerify(c, itemId));
+
+  beforeAll(async () => {
+    adminPool = createPool(process.env.WORKER_DATABASE_URL!);
+    admin = await adminPool.connect();
+    writerPool = createPool(process.env.WORKER_DATABASE_URL_RUN_WRITER!);
+    a = await seedAccount(admin, randomUUID());
+  });
+  afterAll(async () => {
+    admin.release();
+    await adminPool.end();
+    await writerPool.end();
+  });
+  beforeEach(() => {
+    starter = new SandboxStarter(() => admin);
+    on = true;
+    problem = null;
+    revoked = [];
+    revokeFails = false;
+  });
+
+  it("off for the repository: ends no_browser, exactly as with no sandbox at all", async () => {
+    on = false;
+    const off = await fresh();
+    const none = await fresh();
+    expect(await ready(off.repo, off.row)).toBe("ended");
+    const { sandbox: _s, sandboxOutcome: _o, ...bare } = deps();
+    expect(await createVerifyRun(bare).ready({ accountId: a.accountId, repoId: none.repo, row: none.row, deployedCommit: none.row.merge_sha })).toBe("ended");
+    const stored = async (id: string) => {
+      const { id: _i, work_item_id: _w, merge_sha: _m, repo_id: _r, batch_id: _b, pr_number: _p, created_at: _c, updated_at: _u, finished_at: _f, journeys: _j, ...rest } = (await reread(id)) as VerifyRow & Record<string, unknown>;
+      return rest;
+    };
+    expect(await stored(off.row.id)).toEqual(await stored(none.row.id));
+    expect((await reread(off.row.id))!.reason_code).toBe("no_browser");
+    expect(starter.calls).toEqual([]);
+  });
+
+  it("on: starts one sandbox run with the launch spec, and the row is running by playwright_sandbox", async () => {
+    const r = await running();
+    expect(r.row).toMatchObject({ status: "running", method: "playwright_sandbox" });
+    expect(starter.calls).toHaveLength(1);
+  });
+
+  it("one run per row when a tick repeats and when two overlap", async () => {
+    const r = await fresh();
+    await Promise.allSettled([ready(r.repo, r.row), ready(r.repo, r.row)]);
+    await ready(r.repo, r.row);
+    const { rows } = await admin.query("SELECT DISTINCT run_id FROM agent_run_idempotency_keys WHERE idempotency_key LIKE $1", [`verify-stage:${r.row.id}%`]);
+    expect(rows).toHaveLength(1);
+    expect(new Set(starter.calls.map((c) => c.idempotency!.key)).size).toBe(1);
+  });
+
+  it.each([
+    ["test_account_missing", "sign_in_refused"],
+    ["test_account_not_member", "sign_in_refused"],
+    ["test_account_not_allowed", "sign_in_refused"],
+    ["target_not_allowed", "run_failed"],
+  ] as const)("%s ends the row before any run", async (detail, reason) => {
+    problem = detail;
+    const r = await fresh();
+    expect(await ready(r.repo, r.row)).toBe("ended");
+    expect(await view(r.itemId)).toMatchObject({ status: "unverified", reason, detail });
+    expect(starter.calls).toEqual([]);
+  });
+
+  it("no test account named: nothing is paid for", async () => {
+    const r = await fresh({ label: null });
+    expect(await ready(r.repo, r.row)).toBe("ended");
+    expect(await reread(r.row.id)).toMatchObject({ status: "unverified", reason_code: "account_unverifiable" });
+    expect(starter.calls).toEqual([]);
+  });
+
+  /** A run's creation time is immutable to every writer; the test stands in for time passing with triggers off, in its own transaction. */
+  async function age(rowId: string): Promise<void> {
+    await admin.query("BEGIN");
+    await admin.query("SET LOCAL session_replication_role = replica");
+    await admin.query("UPDATE agent_runs SET created_at = now() - make_interval(mins => $2::int) WHERE id IN (SELECT run_id FROM agent_run_idempotency_keys WHERE idempotency_key = $1)", [`verify-stage:${rowId}`, RUN_WAIT_RETRY_MINUTES + 1]);
+    await admin.query("COMMIT");
+  }
+
+  it("no budget: the row waits, the card says so, and no further run row is made while the budget is still full", async () => {
+    starter.next = "budget";
+    const r = await fresh();
+    expect(await ready(r.repo, r.row)).toBe("held");
+    expect(await reread(r.row.id)).toMatchObject({ status: "deploying" });
+    expect((await view(r.itemId))?.hold?.reason).toBe("account_budget");
+    // The run was refused, so no sign-in of it stays good.
+    expect(revoked).toEqual([(await reread(r.row.id))!.run_id ?? expect.any(String)]);
+    // A seat whose compute cannot fit: the read-only check refuses, so nothing is written.
+    const full = createVerifyRun({ ...deps(), resolveSeat: async (req) => {
+      const seat = seatOf(req.repoId) as Extract<SeatResult, { ok: true }>;
+      return { ...seat, seat: { ...seat.seat, spend: { ...seat.seat.spend, estimateComputeUsd: 1_000_000 } } };
+    } });
+    expect(await full.ready({ accountId: a.accountId, repoId: r.repo, row: r.row, deployedCommit: r.row.merge_sha })).toBe("held");
+    expect(starter.calls).toHaveLength(1);
+    starter.next = "running";
+    expect(await ready(r.repo, r.row)).toBe("started");
+    expect(starter.calls.at(-1)!.idempotency!.key).toBe(`verify-stage:${r.row.id}:w1`);
+  });
+
+  it("no sandbox capacity: the row waits, the card says so, and it asks again after the wait with a new key", async () => {
+    starter.next = "capacity";
+    const r = await fresh();
+    expect(await ready(r.repo, r.row)).toBe("held");
+    expect((await view(r.itemId))?.hold?.reason).toBe("sandbox_capacity");
+    expect(revoked).toHaveLength(1);
+    expect(await ready(r.repo, r.row)).toBe("held");
+    expect(starter.calls).toHaveLength(1);
+    await age(r.row.id);
+    starter.next = "running";
+    expect(await ready(r.repo, r.row)).toBe("started");
+    expect(starter.calls.at(-1)!.idempotency!.key).toBe(`verify-stage:${r.row.id}:w1`);
+  });
+
+  /** Each excused read in both records: as our app stores a refusal of it, and by its path as the browser server lists it. */
+  const stored = SANDBOX_EXCUSED_READS.map(({ path }) => ({ path, route: ROUTES.find((x) => x.method === "GET" && x.path === path)?.operationId ?? path }));
+
+  it.each(stored)("the shell's own refused read of $path neither blocks nor shows; a write on the same path blocks", async ({ path, route }) => {
+    const read = await running();
+    await refuse(read.row, "GET", route);
+    await end(read.row, "succeeded", answer(read.row, { refusals: refused(read.row, [{ method: "GET", path: path.replace("{id}", "r1") }]) }));
+    await settle(read.repo, read.row);
+    expect(await reread(read.row.id)).toMatchObject({ status: "verified" });
+    const write = await running();
+    await refuse(write.row, "PUT", route);
+    await end(write.row, "succeeded", answer(write.row));
+    await settle(write.repo, write.row);
+    expect(await view(write.itemId)).toMatchObject({ status: "unverified", reason: "journey_blocked", detail: "person_step" });
+  });
+
+  it.each([["GET", "getAccountBuildConcurrency"], ["GET", "/api/v1/account"], ["GET", "(unlisted)"], ["HEAD", "getAccount"]])("a refusal that is not exactly an excused one (%s %s) blocks", async (method, route) => {
+    const r = await running();
+    await refuse(r.row, method, route);
+    await end(r.row, "succeeded", answer(r.row));
+    await settle(r.repo, r.row);
+    expect(await reread(r.row.id)).toMatchObject({ status: "unverified", reason_code: "journey_blocked" });
+  });
+
+  it("a sandbox that does not start ends the row, with no automatic retry", async () => {
+    starter.next = "not_started";
+    const r = await fresh();
+    expect(await ready(r.repo, r.row)).toBe("ended");
+    expect(await view(r.itemId)).toMatchObject({ status: "unverified", reason: "run_failed", detail: "sandbox_not_started" });
+    expect(revoked).toHaveLength(1);
+  });
+
+  it("a reported failure with no readable record of refusals is blocked, kept, and opens no bug item", async () => {
+    const r = await running();
+    const journeys = r.row.journeys.map((j) => journey(j.id, "fail"));
+    await end(r.row, "succeeded", answer(r.row, { journeys, refusals: undefined }));
+    await settle(r.repo, r.row);
+    const stored = await reread(r.row.id);
+    expect(stored).toMatchObject({ status: "unverified", reason_code: "journey_blocked", bug_item_id: null });
+    expect(stored!.result![0]).toMatchObject({ result: "blocked", reported_fail: true, steps: [{ dom_fact: "the heading reads Hello" }] });
+    expect(await view(r.itemId)).toMatchObject({ detail: "request_not_completed" });
+  });
+
+  it("verifies an evidenced answer, and keeps the result when the revoke fails", async () => {
+    revokeFails = true;
+    const r = await running();
+    await end(r.row, "succeeded", answer(r.row));
+    expect(await settle(r.repo, r.row)).toBe("settled");
+    expect(await reread(r.row.id)).toMatchObject({ status: "verified" });
+    expect(revoked).toEqual([r.row.run_id]);
+  });
+
+  it.each(["commit_not_deployed", "deployment_unreachable"] as const)("the app has moved on at the end (%s): no verdict", async (now) => {
+    const r = await running();
+    await end(r.row, "succeeded", answer(r.row));
+    await settle(r.repo, r.row, now);
+    expect(await reread(r.row.id)).toMatchObject({ status: "unverified", reason_code: now });
+  });
+
+  it("the stage reads the deployed commit again at the end", async () => {
+    const r = await running();
+    await end(r.row, "succeeded", answer(r.row));
+    await createVerifyStageSweep({
+      pool: writerPool,
+      host: { mergeCommit: async () => null, commit: async () => null, relation: async () => "unknown" },
+      health: async () => ({ kind: "ok", commit: shaN(999_999) }),
+      list: async () => [{ account_id: a.accountId, repo_id: r.repo }],
+      ...run(),
+    })();
+    expect(await reread(r.row.id)).toMatchObject({ status: "unverified", reason_code: "commit_not_deployed" });
+  });
+
+  it("a refused write in our app's rows blocks a pass though the browser's record is empty for every journey of the row, and the card names it", async () => {
+    const r = await running();
+    await refuse(r.row);
+    await refuse(r.row);
+    // The second line of defence: whatever the browser server failed to record against a journey, our app's own rows still hold.
+    const clean = answer(r.row);
+    expect(Object.values(clean.fx_sandbox_answer.answer.refusals.journeys).map((list) => list.entries)).toEqual(r.row.journeys.map(() => []));
+    await end(r.row, "succeeded", clean);
+    await settle(r.repo, r.row);
+    expect(await view(r.itemId)).toMatchObject({ status: "unverified", reason: "journey_blocked", detail: "person_step", refused: ["POST workItemApprove"] });
+  });
+
+  it("a refusal only the browser server saw is no pass, though our app recorded none", async () => {
+    const r = await running();
+    await end(r.row, "succeeded", answer(r.row, { refusals: refused(r.row, [{ method: "POST", path: "/api/v1/work-items/{id}/approve" }]) }));
+    await settle(r.repo, r.row);
+    const card = await view(r.itemId);
+    expect(card).toMatchObject({ status: "unverified", reason: "journey_blocked", detail: "person_step" });
+    expect(card?.refused).toBeUndefined();
+    expect((await tenant(a, (c) => readVerifyAttempt(c, r.itemId)))?.journeys[0]?.refused).toEqual(["POST /api/v1/work-items/{id}/approve"]);
+  });
+
+  it("a journey recorded as refused keeps the names for the card, and the row asks for a person", async () => {
+    const r = await running();
+    await end(r.row, "succeeded", answer(r.row));
+    const journeys = r.row.journeys.map((j) => ({ ...journey(j.id, "blocked"), result: "blocked" as const, refused: ["GET billing"] }));
+    await createVerifyRun({ ...deps(), sandboxOutcome: () => ({ input: { status: "unverified", reason: "journey_blocked", result: journeys }, failedJourneyIds: [] }) }).settle({ accountId: a.accountId, repoId: r.repo, row: r.row, requalify: async () => "qualified" });
+    expect((await view(r.itemId))?.detail).toBe("person_step");
+    expect((await tenant(a, (c) => readVerifyAttempt(c, r.itemId)))?.journeys[0]?.refused).toEqual(["GET billing"]);
+  });
+
+  it("a journey that fails with evidence fails the row", async () => {
+    const r = await running();
+    await end(r.row, "succeeded", answer(r.row, { journeys: r.row.journeys.map((j) => journey(j.id, "fail")) }));
+    await settle(r.repo, r.row);
+    const stored = await reread(r.row.id);
+    expect(stored).toMatchObject({ status: "failed" });
+    expect(stored!.bug_item_id).not.toBeNull();
+    expect(stored!.result![0]).not.toHaveProperty("reported_fail");
+  });
+
+  it.each(["our app's rows", "the browser server's record"])("a failure seen while something was refused (in %s) is blocked, keeps what the tester saw, and opens no bug item", async (where) => {
+    const r = await running();
+    const server = where === "our app's rows";
+    if (server) await refuse(r.row);
+    const journeys = r.row.journeys.map((j) => journey(j.id, "fail"));
+    await end(r.row, "succeeded", answer(r.row, { journeys, ...(server ? {} : { refusals: refused(r.row, [{ method: "POST", path: "/api/v1/work-items/{id}/approve" }]) }) }));
+    await settle(r.repo, r.row);
+    const stored = await reread(r.row.id);
+    expect(stored).toMatchObject({ status: "unverified", reason_code: "journey_blocked", bug_item_id: null });
+    expect(stored!.result![0]).toMatchObject({ result: "blocked", reported_fail: true, steps: [{ did: "opened the page", dom_fact: "the heading reads Hello" }] });
+    expect((await view(r.itemId))?.detail).toBe("person_step");
+    const seen = (await tenant(a, (c) => readVerifyAttempt(c, r.itemId)))!.journeys[0]!;
+    expect(seen).toMatchObject({ status: "blocked", reported_fail: true, reason: null });
+    expect(seen.steps.at(-1)).toMatchObject({ result: "failed", reason: null, note: "the heading reads Hello" });
+  });
+
+  it.each(["rule", "no_response"])("a failure seen while a request was stopped (%s) is blocked as not completed, keeps what the tester saw, and opens no bug item", async (why) => {
+    const r = await running();
+    const journeys = r.row.journeys.map((j) => journey(j.id, "fail"));
+    await end(r.row, "succeeded", answer(r.row, { journeys, refusals: refused(r.row, [{ method: "POST", path: "/api/v1/work-items/{id}/approve", why }]) }));
+    await settle(r.repo, r.row);
+    const stored = await reread(r.row.id);
+    expect(stored).toMatchObject({ status: "unverified", reason_code: "journey_blocked", bug_item_id: null });
+    expect(stored!.result![0]).toMatchObject({ result: "blocked", reported_fail: true, steps: [{ dom_fact: "the heading reads Hello" }] });
+    expect(await view(r.itemId)).toMatchObject({ detail: "request_not_completed" });
+  });
+
+  it("another account is wrong_account", async () => {
+    const r = await running();
+    await end(r.row, "succeeded", answer(r.row, { signed_in_as: "someone-else" }));
+    await settle(r.repo, r.row);
+    expect(await reread(r.row.id)).toMatchObject({ status: "unverified", reason_code: "wrong_account" });
+  });
+
+  it("an app that does not know the session gets a new run at most three times, then sign_in_refused", async () => {
+    let r = await running();
+    const runs = new Set<string>();
+    for (let i = 0; i <= 3; i++) {
+      runs.add(r.row.run_id!);
+      await end(r.row, "succeeded", answer(r.row, { signed_in_as: undefined, signed_in_as_unavailable: "sign_in_expired" }));
+      await settle(r.repo, r.row);
+      const after = (await reread(r.row.id))!;
+      if (i === 3) {
+        expect(after).toMatchObject({ status: "unverified", reason_code: "sign_in_refused" });
+        break;
+      }
+      expect(after).toMatchObject({ status: "pending", hold_reason: "needs_sign_in" });
+      // Nothing is asked of a person: a parked sandbox row is no sign-in wait.
+      expect((await tenant(a, (c) => readSignInNeeds(c, a.accountId))).filter((need) => need.repoId === r.repo && need.kind === "waiting")).toEqual([]);
+      await tenant(a, async (c) => {
+        await startDeploying(c, a.accountId, after.id, true);
+        await placeDeployOrder(c, a.accountId, { rowId: after.id, repoId: r.repo, mergeSha: after.merge_sha });
+      });
+      expect(await ready(r.repo, (await reread(after.id))!)).toBe("started");
+      r = { ...r, row: (await reread(after.id))! };
+    }
+    expect(runs.size).toBe(4);
+  });
+
+  it.each([
+    ["failed", "sandbox_stopped", { problem: "sandbox_stopped" }, "run_failed", "sandbox_stopped"],
+    ["failed", "empty_agent_output", { problem: "sandbox_stopped" }, "run_failed", "sandbox_stopped"],
+    ["failed", "empty_agent_output", { problem: "missing" }, "run_failed", "verify_answer_missing"],
+    ["failed", "empty_agent_output", { problem: "too_large" }, "envelope_rejected", "too_large"],
+    ["failed", "sandbox_error", null, "run_failed", "sandbox_stopped"],
+    ["failed", "agent_start_timeout", null, "run_failed", "sandbox_not_started"],
+    ["timed_out", null, null, "run_failed", "run_timed_out"],
+    ["cancelled", null, null, "run_failed", "run_cancelled"],
+  ] as const)("a run stored %s (%s, %j) ends %s / %s", async (status, failureReason, record, reason, detail) => {
+    const r = await running();
+    await end(r.row, status, record === null ? null : { fx_sandbox_answer: { v: 1, run_id: r.row.run_id, ...record } }, failureReason);
+    await settle(r.repo, r.row);
+    expect(await view(r.itemId)).toMatchObject({ status: "unverified", reason, detail });
+    expect(revoked).toEqual([r.row.run_id]);
+  });
+  it("a sandbox answer with an emoji across the limit and a lone half in a refused path ends the row", async () => {
+    const r = await running();
+    const journeys = r.row.journeys.map((j) => ({ ...journey(j.id), steps: [{ did: "opened", dom_fact: `${"f".repeat(299)}\u{1F600}`, number: 1 }] }));
+    const path = `/api/${"p".repeat(213)}\u{1F600}`;
+    await end(r.row, "succeeded", answer(r.row, { journeys, refusals: refused(r.row, [{ method: "POST", path }]) }));
+    await settle(r.repo, r.row);
+    const stored = (await reread(r.row.id))!;
+    expect(stored).toMatchObject({ status: "unverified", reason_code: "journey_blocked" });
+    expect(stored.result![0]!.steps[0]!.dom_fact).toBe("f".repeat(299));
+  });
+
+  it("a verdict that cannot be worked out from the stored answer ends the row and its sign-in", async () => {
+    const r = await running();
+    await end(r.row, "succeeded", answer(r.row));
+    await createVerifyRun({ ...deps(), sandboxOutcome: () => { throw new TypeError("x is not a function"); } }).settle({ accountId: a.accountId, repoId: r.repo, row: r.row, requalify: async () => "qualified" });
+    expect(await reread(r.row.id)).toMatchObject({ status: "unverified", reason_code: "run_failed" });
+    expect(revoked).toEqual([r.row.run_id]);
+  });
+
+});

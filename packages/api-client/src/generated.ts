@@ -703,7 +703,7 @@ export interface Operations {
       verify?: {
         status: "pending" | "deploying" | "running" | "verified" | "failed" | "unverified";
         reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
-        detail: ("too_large" | "not_json" | "bad_shape" | "extra_key" | "duplicate_journey" | "bad_value" | "unknown_journey" | "browser_not_connected" | "verify_signin_missing" | "verify_browser_unavailable" | "verify_answer_missing" | "public_repo" | "repo_visibility_unknown" | "verified_consent_stale" | "person_step" | "request_not_completed") | (null);
+        detail: ("too_large" | "not_json" | "bad_shape" | "extra_key" | "duplicate_journey" | "bad_value" | "unknown_journey" | "browser_not_connected" | "verify_signin_missing" | "verify_browser_unavailable" | "verify_answer_missing" | "public_repo" | "repo_visibility_unknown" | "verified_consent_stale" | "sandbox_stopped" | "sandbox_not_started" | "run_timed_out" | "test_account_missing" | "test_account_not_member" | "test_account_not_allowed" | "target_not_allowed" | "sandbox_not_set_up" | "run_cancelled" | "person_step" | "request_not_completed" | "result_not_saved" | "repo_not_reachable" | "account_inactive") | (null);
         method: ("chrome_runner" | "playwright_runner" | "playwright_sandbox") | (null);
         journeys: ({
           total: number;
@@ -717,9 +717,10 @@ export interface Operations {
           checks: Array<number>;
         };
         hold?: {
-          reason: "unconfigured" | "run_over_daily" | "daily_cap" | "needs_sign_in";
+          reason: "unconfigured" | "run_over_daily" | "daily_cap" | "needs_sign_in" | "account_budget" | "sandbox_capacity";
           since: string;
         };
+        refused?: Array<string>;
         waits_for?: {
           pr_number: number;
           issue_number: (number) | (null);
@@ -758,6 +759,9 @@ export interface Operations {
               reloaded: boolean;
             };
             console_errors: number;
+            refused?: Array<string>;
+            refused_more?: boolean;
+            reported_fail?: boolean;
             steps: Array<{
               index: number;
               label: string;
@@ -825,6 +829,9 @@ export interface Operations {
           reloaded: boolean;
         };
         console_errors: number;
+        refused?: Array<string>;
+        refused_more?: boolean;
+        reported_fail?: boolean;
         steps: Array<{
           index: number;
           label: string;

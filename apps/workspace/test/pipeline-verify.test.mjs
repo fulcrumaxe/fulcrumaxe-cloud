@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildInsight, verifySection, verifyAttemptView, VERIFY_BUG_LABEL, VERIFY_DETAIL_SENTENCES, VERIFY_HEADING, VERIFY_HOLD_SENTENCES, VERIFY_METHOD_WORDS, VERIFY_REASON_SENTENCES, VERIFY_REASON_UNKNOWN, VERIFY_STATUS_WORDS, VERIFY_STEP_WORDS } from "../apps/pipeline/pipeline-insight.js";
+import { buildInsight } from "../apps/pipeline/pipeline-insight.js";
+import { verifySection, verifyAttemptView, VERIFY_REFUSED_LEAD, VERIFY_REPORTED_FAIL_SENTENCE, VERIFY_SANDBOX_SIGN_IN_SENTENCE, VERIFY_BUG_LABEL, VERIFY_DETAIL_SENTENCES, VERIFY_HEADING, VERIFY_HOLD_SENTENCES, VERIFY_METHOD_WORDS, VERIFY_REASON_SENTENCES, VERIFY_REASON_UNKNOWN, VERIFY_STATUS_WORDS, VERIFY_STEP_WORDS } from "../apps/pipeline/pipeline-verify.js";
 
 const PACKAGES = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages");
 const fx = (name) => JSON.parse(readFileSync(join(PACKAGES, "api", "fixtures", "v1", "getWorkItemActivity", name), "utf8"));
@@ -122,9 +123,9 @@ describe("D#749 V4b: verify section states", () => {
     expect(verifySection(fx("200-verify-waiting.json")).text).toBe("Waiting to start.");
   });
 
-  it("a waiting row held by one of the four holds says why, in a fixed sentence and with when the wait began; never the code", () => {
-    const codes = coreList("VERIFY_HOLD_REASONS");
-    expect(codes).toEqual(["unconfigured", "run_over_daily", "daily_cap", "needs_sign_in"]);
+  it("a waiting row held by a hold or waiting for room says why, in a fixed sentence and with when the wait began; never the code", () => {
+    const codes = [...coreList("VERIFY_HOLD_REASONS"), ...coreList("VERIFY_RUN_WAITS")];
+    expect(codes).toEqual(["unconfigured", "run_over_daily", "daily_cap", "needs_sign_in", "account_budget", "sandbox_capacity"]);
     expect(Object.keys(VERIFY_HOLD_SENTENCES).sort()).toEqual([...codes].sort());
     expect(new Set(Object.values(VERIFY_HOLD_SENTENCES)).size).toBe(codes.length);
     for (const status of ["pending", "deploying"]) {
@@ -278,5 +279,41 @@ describe("D#749: the journeys and steps of an attempt", () => {
 
   it("reads nothing from an answer that is not an attempt", () => {
     for (const bad of [null, "x", {}, { attempt: 1, status: "mystery", journeys: [] }, { attempt: 1, status: "failed", journeys: "no" }]) expect(verifyAttemptView(bad)).toBeNull();
+  });
+});
+
+describe("D#6 P5: a check run in the sandbox", () => {
+  const ends = { sandbox_stopped: "The check's sandbox stopped before it finished.", result_not_saved: null, repo_not_reachable: null, account_inactive: null, sandbox_not_started: null, run_timed_out: null, person_step: null, test_account_missing: null, test_account_not_member: null, test_account_not_allowed: null, target_not_allowed: null, sandbox_not_set_up: null, run_cancelled: "The check was cancelled before it finished." };
+
+  it("has its own sentence for each way it ends", () => {
+    for (const [code, exact] of Object.entries(ends)) {
+      const s = verifySection(row({ method: "playwright_sandbox", detail: code }));
+      expect(s.method.label, code).toBe("Playwright in the sandbox");
+      expect(s.detail, code).toBe(VERIFY_DETAIL_SENTENCES[code]);
+      expect(s.detail, code).not.toMatch(/_|null|undefined|runner/);
+      if (exact) expect(s.detail).toBe(exact);
+    }
+    expect(new Set(Object.keys(ends).map((c) => VERIFY_DETAIL_SENTENCES[c])).size).toBe(Object.keys(ends).length);
+  });
+
+  it("never tells anyone to sign in on a runner when the app did not know its session", () => {
+    const held = (method) => verifySection({ verify: { status: "pending", reason: null, method, journeys: null, account: null, bug_item_id: null, pr_number: 57, at: "2026-11-10T12:00:00.000Z", hold: { reason: "needs_sign_in", since: "2026-11-10T12:00:00.000Z" } } });
+    expect(held("playwright_sandbox").hold.startsWith(VERIFY_SANDBOX_SIGN_IN_SENTENCE)).toBe(true);
+    expect(held("playwright_sandbox").hold).not.toMatch(/runner/);
+    expect(held("playwright_runner").hold).toMatch(/runner/);
+  });
+
+  it("names what the app refused, for the row and for a journey, and nothing when there is nothing", () => {
+    expect(verifySection(row({ refused: ["POST workItemApprove", 7, ""] })).refused).toBe(VERIFY_REFUSED_LEAD + "POST workItemApprove.");
+    expect(verifySection(row({})).refused).toBeNull();
+    const attempt = { attempt: 1, status: "unverified", reason: "journey_blocked", method: "playwright_sandbox", started_at: null, finished_at: null, attempts: [], journeys: [{ id: "c1", source: "criterion", criterion: 1, status: "blocked", reason: "blocked", steps_done: 0, evidence: {}, console_errors: 0, steps: [], refused: ["GET billing"] }] };
+    expect(verifyAttemptView(attempt).journeys[0].refused).toBe(VERIFY_REFUSED_LEAD + "GET billing.");
+    // D#6 P5: a failure seen while something was refused is said as what it is, beside what was refused.
+    const seen = { ...attempt, journeys: [{ ...attempt.journeys[0], reason: null, reported_fail: true }] };
+    expect(verifyAttemptView(seen).journeys[0]).toMatchObject({ reason: VERIFY_REPORTED_FAIL_SENTENCE, refused: VERIFY_REFUSED_LEAD + "GET billing." });
+    const line = (patch) => verifyAttemptView({ ...attempt, journeys: [{ ...attempt.journeys[0], ...patch }] }).journeys[0].refused;
+    expect(line({ refused: ["GET billing", "GET billing"], refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "GET billing and more.");
+    expect(line({ refused: undefined, refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "more actions than can be listed here.");
+    expect(line({ refused: Array.from({ length: 21 }, (_, i) => "GET n" + i) })).toMatch(/GET n19 and more\.$/);
   });
 });

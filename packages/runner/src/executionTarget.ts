@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import type { SandboxVerifySpec } from "./sandboxVerify.js";
 import type { Product, Role } from "./types.js";
 import type { BrowserMethod, ContextSection, ContextSpill, FixRoundKind, JobMemory } from "@fulcrumaxe/runner-protocol";
 import type { ContextAssembly } from "./contextLedgerWriter.js";
@@ -301,6 +302,8 @@ export interface ExecutionRun {
   conflictRound?: { fromSha: string; baseSha: string; baseRef: string };
   /** D#749 V2c-1: how a deploy verifier run drives its browser. Set by the verify stage's start (the cloud's own choice) on that role's run and on no other; the job issuer signs it as `browser_method`. */
   browserMethod?: BrowserMethod;
+  /** D#6 P5: a deploy verifier run in our sandbox. The method and the app's address; never a credential. */
+  verify?: SandboxVerifySpec;
   /**
    * D#6 RUNNER-CHECK-SKIP-NO-COMMIT: which kind of fix round this run is, set only by the cloud's own check-fix or review-fix start and never taken from a runner. The issuer signs it as `fix_round_kind` on an
    * executor job that continues a branch; any other start leaves it unset and its job carries no such key.

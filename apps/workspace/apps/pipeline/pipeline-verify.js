@@ -1,0 +1,404 @@
+// D#749 V4b: the check on the deployed app, for the Pipeline item card: its words, its pure model and the part of the panel that draws it.
+// Loaded with import() the first time a card with a check is opened (pipeline-insight.js, `loadVerifyCard`), so none of it counts at boot.
+// Model and page text is drawn with textContent only; this file never builds markup from it.
+import { h } from "../_lib/dom.js";
+import { approveSentenceFor } from "./pipeline-actions.js";
+import { VERIFY_HEADING, formatWhen } from "./pipeline-insight.js";
+
+export { VERIFY_HEADING };
+
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const ITEM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * D#749 V4b: the check on the deployed app, for the card. The server sends `verify` only while the post-merge check is on for the item's repository and the
+ * item has a row, so a repository without it draws nothing, and switching it off takes the section away on the next refresh. Everything shown is words: a
+ * row that has not started reads "Waiting to start" with no reason, a finished row says verified, failed or not verified, and a row that could not be checked
+ * says why in a plain sentence for each of the closed reasons (a reason this build does not know gets the general sentence; the code itself is never shown).
+ * The method is a badge, the step counts are numbers from the row, and the bug item a failed row filed is a button that opens it.
+ */
+export const VERIFY_STATUS_WORDS = {
+  pending: "Waiting to start.",
+  deploying: "Waiting to start.",
+  running: "Being checked now.",
+  verified: "Verified on the deployed app.",
+  failed: "Failed: the deployed app has a problem.",
+  unverified: "Not verified: the check could not be made.",
+};
+export const VERIFY_REASON_SENTENCES = {
+  no_browser: "No browser was available to drive, so the app was not checked.",
+  chrome_not_connected: "Chrome was not connected on your runner, so the app was not checked.",
+  wrong_account: "The browser was signed in as a different account than the one set for checking, so nothing it did counts.",
+  sign_in_refused: "The app refused the sign-in for the checking account, so it could not be checked.",
+  deploy_failed: "The new version did not deploy, so there was nothing to check.",
+  deployment_unreachable: "The deployed app could not be reached, so it was not checked.",
+  commit_not_deployed: "The app was still running a different version than this merge, so it was not checked.",
+  envelope_rejected: "The tester's answer could not be read, so its result was not trusted.",
+  hollow_pass: "The tester said everything passed without showing its work, so the pass does not count.",
+  journey_blocked: "A step could not be completed, so the check reached no verdict.",
+  journeys_missing: "The tester did not report on every step it was given, so its result was not trusted.",
+  run_failed: "The checking run itself failed before it gave an answer.",
+  verify_disabled: "Checking was switched off before this one finished.",
+  account_unverifiable: "The signed-in account could not be confirmed with this browser method, so the result was not trusted.",
+  sign_in_expired: "The checking account's saved sign-in ended and was not renewed in time, so the check was not made.",
+  no_visible_journeys: "Nothing in this request's checklist is something a browser can check, so only the code checks and reviews covered it.",
+};
+export const VERIFY_REASON_UNKNOWN = "The check could not be made.";
+/**
+ * D#749: the closed code the server sends beside an `unverified` reason (`verify.detail`): why the tester's answer was refused, or how the runner ended a check that could not be made.
+ * Fixed text; the code itself is never shown, and a code this build does not know draws no line.
+ */
+/** A failed check whose bug item the database would not take: the result is kept, and the card says what is missing. */
+export const VERIFY_NO_BUG_SENTENCE = "The bug item for this could not be filed.";
+export const VERIFY_DETAIL_SENTENCES = {
+  too_large: "The answer was too large to read.",
+  not_json: "The answer was not in the expected form.",
+  bad_shape: "The answer was missing parts it must have.",
+  extra_key: "The answer held parts it must not have.",
+  duplicate_journey: "The answer reported the same step twice.",
+  bad_value: "The answer held a value that is not allowed.",
+  unknown_journey: "The answer reported a step it was not given.",
+  browser_not_connected: "The runner's browser was not ready when the check was due to start.",
+  verify_signin_missing: "The runner's saved sign-in for the checking account is missing or expired. Run fx-runner verify-login on the runner, then Verify again.",
+  verify_browser_unavailable: "The runner's test browser did not start, so the tester had no browser to use.",
+  verify_answer_missing: "The tester finished without handing in an answer through the browser, so there was nothing to judge.",
+  public_repo: "The check did not start because this repository is public, and a runner doesn't run on a public repository.",
+  repo_visibility_unknown: "The check did not start because GitHub did not say whether this repository is public or private. Verify again in a few minutes.",
+  verified_consent_stale: "The check did not start because this repository's verified-copy consent is out of date. Confirm it in the repository settings, then Verify again.",
+  sandbox_stopped: "The check's sandbox stopped before it finished.",
+  sandbox_not_started: "The check's sandbox did not start, so nothing was checked.",
+  run_timed_out: "The check ran out of time.",
+  person_step: "A step needs something the checking sign-in is not allowed to do, so a person has to do it.",
+  test_account_missing: "The account set for the check does not exist.",
+  test_account_not_member: "The account set for the check is no longer a member of this workspace.",
+  test_account_not_allowed: "The account set for the check is not allowed to sign in this way.",
+  target_not_allowed: "The configured app address is not one a sandbox check may visit.",
+  sandbox_not_set_up: "Sandbox checks are not fully set up on our side, so nothing was checked.",
+  result_not_saved: "The check's run ended, but its outcome could not be recorded, so nothing was decided. Verify again starts a new check.",
+  repo_not_reachable: "The repository lost its GitHub name before the check finished.",
+  account_inactive: "The account stopped being active before the check finished.",
+  run_cancelled: "The check was cancelled before it finished.",
+  request_not_completed: "A step's request was stopped by the checking browser's own rule or got no answer, so it could not be checked.",
+};
+export const VERIFY_METHOD_WORDS = {
+  chrome_runner: "Chrome on your runner",
+  playwright_runner: "Playwright on your runner",
+  playwright_sandbox: "Playwright in the sandbox",
+};
+/**
+ * Why a check that has not started is waiting (the server's `verify.hold.reason`, a closed word). Fixed text; the word itself is never shown. A reason this build does not know draws no line,
+ * so the card then says only "Waiting to start". The line is drawn only while the row waits: a started or finished check carries no hold.
+ */
+export const VERIFY_HOLD_SENTENCES = {
+  unconfigured: "The check has not started: the spending limits for checking the deployed app are not set up yet.",
+  run_over_daily: "The check has not started: the limit for one check is set higher than the daily limit, so none can start until that is changed.",
+  daily_cap: "The check has not started: this repository's daily checking budget is used. It starts when the day's budget renews.",
+  needs_sign_in: "The check is waiting for a new sign-in of the checking account on the runner. It runs again once the runner has a fresh one.",
+  account_budget: "The check has not started: the account's budget has no room for it. It starts when there is room.",
+  sandbox_capacity: "The check has not started: there is no room for another sandbox right now. It starts when there is room.",
+};
+/** A sandbox check signs in by itself: a parked one asks nothing of a person or a runner. */
+export const VERIFY_SANDBOX_SIGN_IN_SENTENCE = "The app did not recognise the check's sign-in. The check runs again by itself with a new one.";
+export const VERIFY_REFUSED_LEAD = "The app refused the check: ";
+export const VERIFY_PAGE_SHOWED_LEAD = "What the page showed: ";
+export const VERIFY_REPORTED_FAIL_SENTENCE = "The tester saw this journey fail, but part of the check may have been refused or got no answer, so this may not be a fault in the app and no bug was opened. A person needs to judge it.";
+/** What the app refused as one line of text, or null: only strings, each once, bounded; "and more" when names are left out. */
+function refusedLine(list, more) {
+  const names = [...new Set((Array.isArray(list) ? list : []).filter((n) => typeof n === "string" && n !== ""))];
+  const cut = more === true || names.length > 20;
+  if (names.length === 0) return cut ? VERIFY_REFUSED_LEAD + "more actions than can be listed here." : null;
+  return VERIFY_REFUSED_LEAD + names.slice(0, 20).join(", ") + (cut ? " and more." : ".");
+}
+export const VERIFY_BUG_LABEL = "Open the bug item";
+/** Verify again: drawn in this section only while the server lists `verify_again` among the item's actions (a finished check that ended failed or not verified). */
+export const VERIFY_AGAIN_LABEL = "Verify again";
+export const VERIFY_AGAIN_NOTE = "Verify again checks the deployed app once more for the same merge. This result stays in the history, and a merge that needed it does not count as a hands-free pass.";
+export const VERIFY_AGAIN_STARTED = "Started. The deployed app is being checked again, and this section shows the new result when it is done.";
+const criterionNumbers = (list) => (Array.isArray(list) ? list.filter((n) => Number.isInteger(n) && n >= 1 && n <= 30) : []);
+const criterionList = (list) => (list.length === 1 ? "criterion " + list[0] : "criteria " + list.join(", "));
+/** Which Spec criteria the browser covered and which were left to the code checks (numbers only; the server sends no Spec text). Null when neither list has an entry. */
+export function verifyCriteriaLines(criteria) {
+  if (!isObj(criteria)) return null;
+  const browser = criterionNumbers(criteria.browser);
+  const checks = criterionNumbers(criteria.checks);
+  if (browser.length === 0 && checks.length === 0) return null;
+  return {
+    browser: browser.length > 0 ? "Checked in the browser: " + criterionList(browser) + "." : null,
+    checks: checks.length > 0 ? "Left to the code checks and reviews: " + criterionList(checks) + "." : null,
+  };
+}
+/**
+ * D#749: what each attempt of the check did, journey by journey and step by step (the server's `verify.attempt_detail`, or `GET .../verify-attempts/{n}` for an older
+ * attempt). Closed words come from here; the only free text is each step's label and, on the last step of a journey that did not pass, a note. Both are model and page
+ * text: they are cut again and drawn as text only, never as markup.
+ */
+export const VERIFY_JOURNEY_WORDS = { passed: "Passed", failed: "Failed", blocked: "Blocked", unproven: "Not proven", skipped: "Not run", not_judged: "Not judged" };
+/** A step is "Recorded" when the tester wrote it down: nothing checked that step on its own, so it is not called passed. Only the stopping or failing step carries a verdict word. */
+export const VERIFY_STEP_WORDS = { passed: "Recorded", failed: "Failed", not_passed: "Blocked here", not_reached: "Not reached" };
+export const VERIFY_JOURNEY_REASON_WORDS = {
+  defect_found: "A problem was found.",
+  blocked: "The tester was stopped before finishing this journey.",
+  no_evidence: "The tester did not show a page fact, an undo and a reload, so the pass does not count.",
+  not_answered: "The tester gave no answer for this one.",
+  wrong_account: "Not judged: the account check failed. The browser was signed in as a different account than the checking account, so nothing it recorded is counted.",
+  account_unverifiable: "Not judged: the account check could not confirm which account the browser was signed in as, so nothing it recorded is counted.",
+};
+/** The same closed reasons, said about one step: only the failing and the stopping step carry one. */
+export const VERIFY_STEP_REASON_WORDS = { defect_found: "A problem was found on this step.", blocked: "The tester was stopped on this step." };
+export const VERIFY_ATTEMPT_LOADING = "Loading this attempt.";
+export const VERIFY_ATTEMPT_UNAVAILABLE = "This attempt could not be read.";
+export const VERIFY_NO_JOURNEYS = "No steps were recorded for this attempt.";
+export const VERIFY_TIMES_NOTE = "Times are for the whole attempt.";
+const STEP_LABEL_CAP = 120;
+const STEP_NOTE_CAP = 200;
+const shortText = (t, cap) => (typeof t === "string" ? t.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]/g, " ").replace(/\s+/g, " ").trim().slice(0, cap) : "");
+const yesNo = (b) => (b === true ? "yes" : "no");
+function journeyTitle(j) {
+  const n = Number.isInteger(j.criterion) && j.criterion >= 1 && j.criterion <= 30 ? j.criterion : null;
+  if (j.source === "criterion" && n !== null) return "Criterion " + n;
+  if (j.source === "recheck" && n !== null) return "Re-check of criterion " + n;
+  if (j.source === "standing") return "Standing check " + shortText(j.id, 40);
+  return "Check " + shortText(j.id, 40);
+}
+/** One attempt for display, or null when the answer is not one this build can draw. */
+export function verifyAttemptView(d) {
+  if (!isObj(d) || !Number.isInteger(d.attempt) || typeof d.status !== "string" || !Object.hasOwn(VERIFY_STATUS_WORDS, d.status) || !Array.isArray(d.journeys)) return null;
+  const journeys = [];
+  for (const j of d.journeys.slice(0, 60)) {
+    if (!isObj(j) || typeof j.id !== "string" || typeof j.status !== "string" || !Object.hasOwn(VERIFY_JOURNEY_WORDS, j.status)) continue;
+    const ev = isObj(j.evidence) ? j.evidence : {};
+    const steps = [];
+    for (const s of (Array.isArray(j.steps) ? j.steps : []).slice(0, 20)) {
+      if (!isObj(s) || typeof s.result !== "string" || !Object.hasOwn(VERIFY_STEP_WORDS, s.result)) continue;
+      steps.push({
+        index: Number.isInteger(s.index) ? s.index : steps.length + 1,
+        label: shortText(s.label, STEP_LABEL_CAP),
+        result: s.result,
+        resultWord: VERIFY_STEP_WORDS[s.result],
+        reason: typeof s.reason === "string" && Object.hasOwn(VERIFY_STEP_REASON_WORDS, s.reason) ? VERIFY_STEP_REASON_WORDS[s.reason] : null,
+        note: shortText(s.note, STEP_NOTE_CAP) || null,
+      });
+    }
+    journeys.push({
+      id: j.id.slice(0, 40),
+      title: journeyTitle(j),
+      status: j.status,
+      statusWord: VERIFY_JOURNEY_WORDS[j.status],
+      reason: j.reported_fail === true ? VERIFY_REPORTED_FAIL_SENTENCE : typeof j.reason === "string" && Object.hasOwn(VERIFY_JOURNEY_REASON_WORDS, j.reason) ? VERIFY_JOURNEY_REASON_WORDS[j.reason] : null,
+      stepsText: (Number.isInteger(j.steps_done) ? j.steps_done : steps.length) + (steps.length === 1 ? " step recorded" : " steps recorded"),
+      // A journey that was not judged has no evidence verdict: the three facts are not shown, so they cannot read as a result.
+      evidence: j.status === "not_judged" ? [] : ["Page fact seen: " + yesNo(ev.page_fact), "Undo checked: " + yesNo(ev.undo_checked), "Reload checked: " + yesNo(ev.reloaded)],
+      steps,
+      refused: refusedLine(j.refused, j.refused_more),
+    });
+  }
+  const times = [typeof d.started_at === "string" ? "Started " + formatWhen(d.started_at) : null, typeof d.finished_at === "string" ? "Finished " + formatWhen(d.finished_at) : null].filter((t) => t);
+  const attempts = (Array.isArray(d.attempts) ? d.attempts : [])
+    .filter((a) => isObj(a) && Number.isInteger(a.attempt) && typeof a.status === "string" && Object.hasOwn(VERIFY_STATUS_WORDS, a.status))
+    .slice(-20)
+    .map((a) => ({ n: a.attempt, label: "Attempt " + a.attempt + ": " + VERIFY_STATUS_WORDS[a.status].replace(/\.$/, "") }));
+  return { attempt: d.attempt, title: "Attempt " + d.attempt, times: times.length > 0 ? times.join(". ") + ". " + VERIFY_TIMES_NOTE : null, journeys, attempts };
+}
+const countOf = (n) => (Number.isInteger(n) && n >= 0 ? n : null);
+/** Bug 176: the server's own fixed sentence from a `{ sentence }` object (`verify.waits_for`, `waits_for_sibling`, `with_sibling`), shown as given; anything else draws nothing. */
+export function verifyOwnSentence(o) {
+  return isObj(o) && typeof o.sentence === "string" && o.sentence.trim() !== "" && o.sentence.length <= 300 ? o.sentence : null;
+}
+export function verifySection(data) {
+  const v = data && data.verify;
+  if (!isObj(v) || typeof v.status !== "string" || !Object.hasOwn(VERIFY_STATUS_WORDS, v.status)) return null;
+  const held = v.status === "pending" || v.status === "deploying";
+  const finished = v.status === "verified" || v.status === "failed";
+  const total = isObj(v.journeys) ? countOf(v.journeys.total) : null;
+  const passed = isObj(v.journeys) ? countOf(v.journeys.passed) : null;
+  const failed = isObj(v.journeys) ? countOf(v.journeys.failed) : null;
+  const counts = finished && total !== null && passed !== null && failed !== null ? passed + " of " + total + " steps passed" + (failed > 0 ? ", " + failed + " failed" : "") + "." : null;
+  const reason = v.status === "unverified" ? (typeof v.reason === "string" && Object.hasOwn(VERIFY_REASON_SENTENCES, v.reason) ? VERIFY_REASON_SENTENCES[v.reason] : VERIFY_REASON_UNKNOWN) : null;
+  const when = !held && typeof v.at === "string" ? formatWhen(v.at) : "";
+  const holdWhy = held && isObj(v.hold) && typeof v.hold.reason === "string" && Object.hasOwn(VERIFY_HOLD_SENTENCES, v.hold.reason) ? (v.hold.reason === "needs_sign_in" && v.method === "playwright_sandbox" ? VERIFY_SANDBOX_SIGN_IN_SENTENCE : VERIFY_HOLD_SENTENCES[v.hold.reason]) : null;
+  const holdWhen = holdWhy !== null && typeof v.hold.since === "string" ? formatWhen(v.hold.since) : "";
+  // A waiting row says what it waits for in the server's sentence instead of the bare "Waiting to start."; a row folded into a sibling's check says so beside the shared verdict.
+  const waitsFor = held ? (verifyOwnSentence(v.waits_for) ?? verifyOwnSentence(v.waits_for_sibling)) : null;
+  return {
+    heading: VERIFY_HEADING,
+    status: held ? "waiting" : v.status,
+    text: waitsFor !== null ? waitsFor : VERIFY_STATUS_WORDS[v.status] + (when !== "" ? " " + when + "." : ""),
+    together: verifyOwnSentence(v.with_sibling),
+    reason,
+    detail: v.status === "unverified" && typeof v.detail === "string" && Object.hasOwn(VERIFY_DETAIL_SENTENCES, v.detail) ? VERIFY_DETAIL_SENTENCES[v.detail] : null,
+    hold: holdWhy === null ? null : holdWhy + (holdWhen !== "" ? " Waiting since " + holdWhen + "." : ""),
+    counts,
+    method: !held && typeof v.method === "string" && Object.hasOwn(VERIFY_METHOD_WORDS, v.method) ? { id: v.method, label: VERIFY_METHOD_WORDS[v.method] } : null,
+    criteria: verifyCriteriaLines(v.criteria),
+    account: v.account === "matched" ? "Signed in as the account set for checking." : null,
+    attempt: verifyAttemptView(v.attempt_detail),
+    refused: refusedLine(v.refused),
+    bugItemId: v.status === "failed" && typeof v.bug_item_id === "string" && ITEM_ID.test(v.bug_item_id) ? v.bug_item_id.toLowerCase() : null,
+    // The server decides (its list of actions); this only checks the status is one the button belongs to.
+    again: (v.status === "failed" || v.status === "unverified") && Array.isArray(data.actions) && data.actions.includes("verify_again"),
+  };
+}
+
+/**
+ * The check section of one panel: the state of its own buttons, and the draw. `itemId` answers the item the panel shows now; `render`, `load` and `fold`
+ * are the panel's own, `el` its root.
+ */
+export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
+  let vAgain = { phase: "idle", text: "" }; // the Verify again press: idle | sending | started | error
+  async function verifyAgainCall() {
+    const id = itemId();
+    if (id === null || vAgain.phase === "sending") return;
+    vAgain = { phase: "sending", text: "" };
+    render();
+    try {
+      await deps.call("POST", "/api/v1/work-items/" + encodeURIComponent(id) + "/verify-again", undefined);
+      if (itemId() !== id) return;
+      vAgain = { phase: "started", text: VERIFY_AGAIN_STARTED };
+    } catch (e) {
+      if (itemId() !== id) return;
+      vAgain = { phase: "error", text: approveSentenceFor(e && e.status === 429 ? "rate_limited" : e && e.code) };
+    }
+    render();
+    const say = el.querySelector('[data-testid="pl-verify-again-say"]');
+    if (say) say.focus({ preventScroll: true });
+    load();
+  }
+
+  /** An older attempt the person picked: { n, phase: "loading" | "ready" | "error", view }. Null shows the newest, which the activity read carries. */
+  let vPick = null;
+
+  async function pickAttempt(n, newest) {
+    const id = itemId();
+    if (id === null) return;
+    if (n === newest) {
+      vPick = null;
+      render();
+      return;
+    }
+    vPick = { n, phase: "loading", view: null };
+    render();
+    try {
+      const view = verifyAttemptView(await deps.call("GET", "/api/v1/work-items/" + encodeURIComponent(id) + "/verify-attempts/" + encodeURIComponent(String(n))));
+      if (itemId() !== id || vPick === null || vPick.n !== n) return;
+      vPick = view === null ? { n, phase: "error", view: null } : { n, phase: "ready", view };
+    } catch {
+      // fx-swallow-ok: the card says the attempt could not be read, in its own words; the error text is not shown
+      if (itemId() !== id || vPick === null || vPick.n !== n) return;
+      vPick = { n, phase: "error", view: null };
+    }
+    render();
+    const pick = el.querySelector('[data-testid="pl-verify-attempt-select"]');
+    if (pick) pick.focus({ preventScroll: true });
+  }
+
+  function journeyRow(j, attemptNo) {
+    return fold(
+      "verify-journey:" + attemptNo + ":" + j.id,
+      j.status === "failed" || j.status === "blocked" || j.status === "not_judged",
+      { class: "pl-verify-journey", "data-testid": "pl-verify-journey", "data-journey": j.id, "data-status": j.status },
+      [
+        h("span", { class: "pl-verify-chip", "data-testid": "pl-verify-journey-status", "data-status": j.status }, j.statusWord),
+        " ",
+        h("span", { "data-testid": "pl-verify-journey-title" }, j.title),
+        " ",
+        h("span", { class: "pl-muted", "data-testid": "pl-verify-journey-steps" }, j.stepsText),
+      ],
+      j.reason ? h("p", { "data-testid": "pl-verify-journey-reason" }, j.reason) : null,
+      j.refused ? h("p", { "data-testid": "pl-verify-journey-refused" }, j.refused) : null,
+      j.evidence.length > 0 ? h("p", { class: "pl-muted", "data-testid": "pl-verify-journey-evidence" }, j.evidence.join(". ") + ".") : null,
+      j.steps.length > 0
+        ? h(
+            "ol",
+            { class: "pl-verify-steps", "data-testid": "pl-verify-steps" },
+            j.steps.map((s) =>
+              h(
+                "li",
+                { "data-testid": "pl-verify-step", "data-result": s.result },
+                h("span", { class: "pl-verify-chip", "data-result": s.result }, s.resultWord),
+                " ",
+                h("span", { "data-testid": "pl-verify-step-label" }, s.label),
+                s.reason ? h("span", { class: "pl-muted", "data-testid": "pl-verify-step-reason" }, " " + s.reason) : null,
+                s.note ? h("span", { class: "pl-muted", "data-testid": "pl-verify-step-note-lead" }, " " + VERIFY_PAGE_SHOWED_LEAD) : null,
+                s.note ? h("span", { class: "pl-muted", "data-testid": "pl-verify-step-note" }, " " + s.note) : null
+              )
+            )
+          )
+        : h("p", { class: "pl-muted", "data-testid": "pl-verify-no-steps" }, VERIFY_NO_JOURNEYS)
+    );
+  }
+
+  function attemptBlock(newestView) {
+    if (!newestView) return null;
+    if (vPick !== null && vPick.n === newestView.attempt) vPick = null;
+    const shown = vPick !== null && vPick.phase === "ready" ? vPick.view : newestView;
+    const options = newestView.attempts;
+    return h(
+      "div",
+      { class: "pl-verify-attempt", "data-testid": "pl-verify-attempt", "data-attempt": String(vPick !== null ? vPick.n : newestView.attempt) },
+      options.length > 1
+        ? h(
+            "label",
+            { class: "pl-muted" },
+            "Attempt ",
+            h(
+              "select",
+              {
+                "data-testid": "pl-verify-attempt-select",
+                onChange: (e) => pickAttempt(Number(e.target.value), newestView.attempt),
+              },
+              options.map((o) => h("option", { value: String(o.n), selected: o.n === (vPick !== null ? vPick.n : newestView.attempt) ? true : null }, o.label))
+            )
+          )
+        : null,
+      vPick !== null && vPick.phase === "loading" ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-verify-attempt-loading" }, VERIFY_ATTEMPT_LOADING) : null,
+      vPick !== null && vPick.phase === "error" ? h("p", { role: "status", "data-testid": "pl-verify-attempt-error" }, VERIFY_ATTEMPT_UNAVAILABLE) : null,
+      vPick === null || vPick.phase === "ready"
+        ? [
+            shown.times ? h("p", { class: "pl-muted", "data-testid": "pl-verify-attempt-times" }, shown.times) : null,
+            shown.journeys.length > 0 ? h("div", { "data-testid": "pl-verify-journeys" }, shown.journeys.map((j) => journeyRow(j, shown.attempt))) : null,
+          ]
+        : null
+    );
+  }
+
+  function verifyBlock(v) {
+    return h(
+      "section",
+      { class: "pl-ins-verify", "data-testid": "pl-verify", "data-status": v.status },
+      h("h3", { class: "pl-detail-sub", "data-testid": "pl-verify-heading" }, v.heading),
+      h("p", { role: "status", "data-testid": "pl-verify-status" }, v.text, v.method ? [" ", h("span", { class: "pl-verify-badge", "data-testid": "pl-verify-method", "data-method": v.method.id }, v.method.label)] : null),
+      v.together ? h("p", { "data-testid": "pl-verify-together" }, v.together) : null,
+      v.reason ? h("p", { "data-testid": "pl-verify-reason" }, v.reason) : null,
+      v.detail ? h("p", { class: "pl-muted", "data-testid": "pl-verify-detail" }, v.detail) : null,
+      v.hold ? h("p", { "data-testid": "pl-verify-hold" }, v.hold) : null,
+      v.refused ? h("p", { "data-testid": "pl-verify-refused" }, v.refused) : null,
+      v.counts ? h("p", { class: "pl-muted", "data-testid": "pl-verify-counts" }, v.counts) : null,
+      v.criteria && v.criteria.browser ? h("p", { class: "pl-muted", "data-testid": "pl-verify-criteria-browser" }, v.criteria.browser) : null,
+      v.criteria && v.criteria.checks ? h("p", { class: "pl-muted", "data-testid": "pl-verify-criteria-checks" }, v.criteria.checks) : null,
+      v.account ? h("p", { class: "pl-muted", "data-testid": "pl-verify-account" }, v.account) : null,
+      attemptBlock(v.attempt),
+      v.status === "failed" && v.bugItemId === null ? h("p", { class: "pl-muted", "data-testid": "pl-verify-no-bug" }, VERIFY_NO_BUG_SENTENCE) : null,
+      v.bugItemId && deps.onOpenItem ? h("button", { type: "button", class: "pl-act", "data-testid": "pl-verify-bug", onClick: () => deps.onOpenItem(v.bugItemId) }, VERIFY_BUG_LABEL) : null,
+      v.again
+        ? [
+            h("button", { type: "button", class: "pl-act", "data-testid": "pl-verify-again", "aria-disabled": vAgain.phase === "sending" ? "true" : "false", onClick: () => vAgain.phase !== "sending" && verifyAgainCall() }, VERIFY_AGAIN_LABEL),
+            h("p", { class: "pl-muted", "data-testid": "pl-verify-again-note" }, VERIFY_AGAIN_NOTE),
+          ]
+        : null,
+      vAgain.text !== "" ? h("p", { role: "status", tabindex: "-1", "data-testid": "pl-verify-again-say", "data-phase": vAgain.phase }, vAgain.text) : null
+    );
+  }
+
+  return {
+    /** The section for one activity answer, or null when it holds no check this build can draw. */
+    block(data) {
+      const v = verifySection(data);
+      return v === null ? null : verifyBlock(v);
+    },
+    /** The panel moved to another item. */
+    reset() {
+      vAgain = { phase: "idle", text: "" };
+      vPick = null;
+    },
+  };
+}

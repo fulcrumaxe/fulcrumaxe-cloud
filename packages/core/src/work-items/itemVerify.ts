@@ -1,7 +1,8 @@
 import type { PoolClient } from 'pg';
+import { verifyStageRunKey } from '../plan/proposalVerifyLimits.js';
 import { readWaitsFor } from '../verify/queue.js';
 import { readFamily, resolveVerifyHome, unfinishedSibling, type FamilyMember } from '../verify/siblings.js';
-import { ACCOUNT_CHECKS, VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, isVerifyDetailCode, type AccountCheck, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
+import { ACCOUNT_CHECKS, VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, isVerifyDetailCode, runFailureReasonSql, verifyWaitOf, type VerifyRunWait, type AccountCheck, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
 
 /**
  * D#749 V4b: the verify section of an item's activity read. The newest verify row of the item (one row per merge), read only, from `verify_rows` and
@@ -44,7 +45,9 @@ export interface ItemVerify {
    * per-run figure is above the daily one; `daily_cap`: the repository's daily budget is used). Present only on a `pending` or `deploying` row that is held for one of them; absent
    * otherwise, so the card then says only that the row is waiting. `since` is when this wait began.
    */
-  hold?: { reason: VerifyHoldReason; since: string };
+  hold?: { reason: VerifyHoldReason | VerifyRunWait; since: string };
+  /** D#6 P5: present only when the app refused a sandbox check's session something: the app's own route names (`POST workItemApprove`), never a request's path or query. */
+  refused?: string[];
   /**
    * Present only on a `pending` or `deploying` row that is not the one the repository is working on: it waits for another row's deploy or check to finish (the stage never runs two at once). Names
    * that row's pull request and its item's issue number (null when the item has none). Derived on each read from the unfinished rows (core's verify/queue.ts), never stored; a row parked for a
@@ -82,6 +85,7 @@ interface Row {
   pr_number: number;
   finished_at: Date | null;
   created_at: Date;
+  run_id: string | null;
   account_check: AccountCheck | null;
   journeys: { id: string; source: string }[];
   checks_only: number[];
@@ -155,7 +159,7 @@ async function readSiblingWait(client: Pick<PoolClient, 'query'>, workItemId: st
 
 async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<ItemVerify | null> {
   const { rows } = await client.query<Row>(
-    `SELECT r.id, r.account_id, r.repo_id, r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.hold_reason, r.hold_since,
+    `SELECT r.id, r.account_id, r.repo_id, r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.hold_reason, r.hold_since, r.run_id,
             (SELECT e.reasons[1] FROM work_item_driver_events e
               WHERE e.account_id = r.account_id AND e.work_item_id = r.work_item_id AND e.kind = 'verify_unverified' AND e.dedupe_key = 'verify:' || r.id::text || ':unverified') AS detail
        FROM verify_rows r
@@ -170,6 +174,8 @@ async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: stri
   const finishedWithResult = r.status === 'verified' || r.status === 'failed';
   const reason = r.status === 'unverified' && r.reason_code !== null && VERIFY_REASON_CODES.includes(r.reason_code) ? r.reason_code : null;
   const waitsFor = r.status === 'pending' || r.status === 'deploying' ? await readWaitsFor(client, r.account_id, r.repo_id, r.id) : null;
+  const wait = (r.status === 'pending' || r.status === 'deploying') && r.hold_reason === null ? await readRunWait(client, r.account_id, r.id) : undefined;
+  const refused = r.run_id === null ? [] : await readVerifyRefusedNames(client, r.account_id, r.run_id);
   return {
     status: r.status,
     reason,
@@ -179,9 +185,32 @@ async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: stri
     account: r.account_check !== null && ACCOUNT_CHECKS.includes(r.account_check) ? r.account_check : null,
     criteria: criteriaOf(r),
     ...((r.status === 'pending' || r.status === 'deploying') && r.hold_reason !== null && r.hold_since !== null && VERIFY_HOLD_REASONS.includes(r.hold_reason) ? { hold: { reason: r.hold_reason, since: r.hold_since.toISOString() } } : {}),
+    ...(wait === undefined ? {} : { hold: wait }),
+    ...(refused.length === 0 ? {} : { refused: refused.slice(0, 50) }),
     ...(waitsFor === null ? {} : { waits_for: waitsFor }),
     bug_item_id: r.bug_item_id,
     pr_number: r.pr_number,
     at: (r.finished_at ?? r.created_at).toISOString(),
   };
+}
+
+/** D#6 P5: the wait a sandbox check's newest run left (account budget or sandbox capacity), read from the run: nothing is stamped on the row. */
+async function readRunWait(client: Pick<PoolClient, 'query'>, accountId: string, rowId: string): Promise<ItemVerify['hold']> {
+  const { rows } = await client.query<{ status: string; failure_reason: string | null; created_at: Date }>(
+    `SELECT r.status, ${runFailureReasonSql('r')} AS failure_reason, r.created_at FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id
+      WHERE k.account_id = $1 AND (k.idempotency_key = $2::text OR k.idempotency_key LIKE $2::text || ':%') ORDER BY r.created_at DESC, r.id DESC LIMIT 1`,
+    [accountId, verifyStageRunKey(rowId)],
+  );
+  const run = rows[0];
+  const reason = run === undefined ? null : verifyWaitOf(run.status, run.failure_reason);
+  return reason === null ? undefined : { reason, since: run!.created_at.toISOString() };
+}
+
+/** What the run's verification session was refused (`verify.refused` events, written by our own app). All of them (one per method and route), each a method and a route name: the verdict reads the whole list. */
+export async function readVerifyRefusedNames(client: Pick<PoolClient, 'query'>, accountId: string, runId: string): Promise<string[]> {
+  const { rows } = await client.query<{ name: string | null }>(
+    `SELECT concat_ws(' ', payload->>'method', payload->>'route') AS name FROM run_events WHERE account_id = $1 AND run_id = $2::uuid AND kind = 'verify.refused' ORDER BY seq`,
+    [accountId, runId],
+  );
+  return [...new Set(rows.flatMap((r) => (r.name ? [r.name.slice(0, 120)] : [])))];
 }

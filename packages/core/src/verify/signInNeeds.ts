@@ -31,7 +31,7 @@ export async function readSignInNeeds(client: Pick<PoolClient, 'query'>, account
   const states = (await client.query<{ s: string }>(`SELECT DISTINCT verify_sign_in AS s FROM runners WHERE account_id = $1 AND revoked_at IS NULL AND verify_sign_in IS NOT NULL`, [accountId])).rows.map((r) => r.s);
   const { rows } = await client.query<{ repo_id: string; gh_owner: string | null; gh_name: string | null; base_url: string; parked_since: Date | null }>(
     `SELECT s.repo_id, r.gh_owner, r.gh_name, s.base_url,
-            (SELECT min(v.hold_since) FROM verify_rows v WHERE v.account_id = s.account_id AND v.repo_id = s.repo_id AND v.status = 'pending' AND v.hold_reason = 'needs_sign_in') AS parked_since
+            (SELECT min(v.hold_since) FROM verify_rows v WHERE v.account_id = s.account_id AND v.repo_id = s.repo_id AND v.status = 'pending' AND v.hold_reason = 'needs_sign_in' AND v.method IS DISTINCT FROM 'playwright_sandbox') AS parked_since
        FROM verify_settings s JOIN repos r ON r.id = s.repo_id AND r.account_id = s.account_id
       WHERE s.account_id = $1 AND s.enabled AND s.base_url IS NOT NULL
       ORDER BY r.gh_owner, r.gh_name, s.repo_id LIMIT $2::int`,

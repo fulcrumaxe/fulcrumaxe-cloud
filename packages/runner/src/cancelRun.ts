@@ -147,19 +147,7 @@ export async function cancelRun(
   // via a `work_items`/`repos` join -- that join can come back NULL (a
   // deleted repo) or simply disagree with what dispatch actually used (a
   // `work_items.gh_number` edited afterwards).
-  const run: ExecutionRun = {
-    id: runId,
-    accountId: principal.accountId,
-    role: row.role,
-    product: row.product ?? "team",
-    repoId: row.dispatch_repo_id ?? undefined,
-    pr: row.dispatch_pr_number ? Number(row.dispatch_pr_number) : undefined,
-    roleCard: "",
-    prompt: "",
-    model: "",
-    capUsd: 0,
-    spend: { plan: "starter" },
-  };
+  const run = runOf(runId, principal.accountId, row);
 
   // Only attempt the compare-and-set write when `cancelled` is
   // reachable from the row's current status. Any other terminal state
@@ -180,6 +168,30 @@ export async function cancelRun(
     status = write.updated ? "cancelled" : write.currentStatus ?? row.status;
   }
 
+  const totals = await stopAndRelease(pool, principal.accountId, runId, row, run, registry);
+
+  return { status, settled_usd: totals.settled_usd, released_usd: totals.released_usd };
+}
+
+/** roleCard/prompt/model/capUsd/spend are dispatch-time inputs `target.cancel` never reads: placeholders. */
+function runOf(runId: string, accountId: string, row: RunRow): ExecutionRun {
+  return {
+    id: runId,
+    accountId,
+    role: row.role,
+    product: row.product ?? "team",
+    repoId: row.dispatch_repo_id ?? undefined,
+    pr: row.dispatch_pr_number ? Number(row.dispatch_pr_number) : undefined,
+    roleCard: "",
+    prompt: "",
+    model: "",
+    capUsd: 0,
+    spend: { plan: "starter" },
+  };
+}
+
+/** After the status is committed: the run's target stops the work, ends its sign-in and closes its holds. Never throws over a target that cannot. */
+async function stopAndRelease(pool: Pool, accountId: string, runId: string, row: RunRow, run: ExecutionRun, registry: ExecutionTargetRegistry): Promise<CancelResult> {
   // PR #85 fix round item 4 (CWE-636): NO
   // `COALESCE(execution_mode, 'sandbox')`. A NULL or unregistered mode --
   // a legacy row from before this column existed, or a genuinely
@@ -196,14 +208,30 @@ export async function cancelRun(
     }
   }
 
-  const totals: CancelResult = target
+  return target
     ? await target.cancel(run).catch((err: unknown) => {
         reportError(err, { stage: "run.cancel_target" });
-        return fallbackRelease(pool, principal.accountId, runId);
+        return fallbackRelease(pool, accountId, runId);
       })
-    : await fallbackRelease(pool, principal.accountId, runId);
+    : await fallbackRelease(pool, accountId, runId);
 
-  return { status, settled_usd: totals.settled_usd, released_usd: totals.released_usd };
+}
+
+/**
+ * D#6 P5: ends a run nobody is going to end, for the cloud's own sweep, with no person asking: one that never started (`pending` or `paused`), or, with
+ * `rowFinished`, one whose work is already over, `running` included. Compare-and-set: false when the run has moved on, and then nothing is stopped. A start still
+ * in flight reads the new status before it starts an agent, and stops its sandbox. A sandbox that was made and never recorded is stopped by its name, which is the run's own.
+ */
+export async function endUnstartedRun(pool: Pool, accountId: string, runId: string, registry: ExecutionTargetRegistry, opts: { rowFinished?: boolean } = {}): Promise<boolean> {
+  const row = await withTenant(pool, accountId, (client) => fetchRunRow(client, runId, accountId));
+  if (row === undefined) return false;
+  // `timed_out` rather than `failed`: it is the end a late launcher stops itself on. A paused or running run may only be cancelled.
+  const to = row.status === "pending" ? "timed_out" : row.status === "paused" || (row.status === "running" && opts.rowFinished === true) ? "cancelled" : undefined;
+  if (to === undefined) return false;
+  const write = await writeRunStatus(pool, { accountId, runId, from: row.status, to, failureReason: "agent_start_timeout" });
+  if (!write.updated) return false;
+  await stopAndRelease(pool, accountId, runId, row, runOf(runId, accountId, row), registry);
+  return true;
 }
 
 async function fetchRunRow(client: PoolClient, runId: string, accountId: string): Promise<RunRow | undefined> {

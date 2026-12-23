@@ -16,7 +16,7 @@ import { buildVerifyPrompt } from "../../pipeline/src/verify/prompt.js";
 import { outcomeFromAnswer } from "../../pipeline/src/verify/rules.js";
 import type { RunStarter } from "../src/preview.js";
 import type { SeatResult } from "../src/seat.js";
-import { chooseBrowserMethod, createVerifyRun, readBrowserDriver, type VerifyRunDeps, type VerifyRunLimits } from "../src/verifyRun.js";
+import { SAVE_GIVE_UP_SECONDS, chooseBrowserMethod, createVerifyRun, readBrowserDriver, type VerifyRunDeps, type VerifyRunLimits } from "../src/verifyRun.js";
 import { createVerifyStageSweep } from "../src/verifyStage.js";
 
 /**
@@ -1106,4 +1106,129 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       expect(await itemsOf(repo)).toEqual([]);
     });
   });
+  it("text the database could refuse never leaves a row running: an emoji across the limit, in the Spec at intake and in the runner's answer", async () => {
+    const repo = await newRepo(a);
+    const long = `${"x".repeat(399)}\u{1F600} tail`;
+    const item = randomUUID();
+    await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'feature', 'internal', 'merged')`, [item, a.accountId, repo]);
+    await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merged_by_gate', 'merged', $3, 9, 'k')`, [a.accountId, item, sha("9")]);
+    const body = `1. ${long}\n2. Save a note`;
+    await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), 'agent')`, [a.accountId, item, body]);
+    const opened = await tenant(a, (c) => openVerifyRow(c, a.accountId, { workItemId: item, prNumber: 9, mergeSha: sha("9") }));
+    if (!opened.opened) throw new Error(opened.reason);
+    await tenant(a, async (c) => {
+      await startDeploying(c, a.accountId, opened.rowId, true);
+      await placeDeployOrder(c, a.accountId, { rowId: opened.rowId, repoId: repo, mergeSha: sha("9") });
+    });
+    const row = (await reread(a, opened.rowId))!;
+    expect(row.journeys[0]!.text).toBe("x".repeat(399));
+    expect(await run().ready(readyInput(a, repo, row))).toBe("started");
+    const running = (await reread(a, opened.rowId))!;
+    const steps = [{ did: `${"d".repeat(299)}\u{1F600}`, dom_fact: `${"f".repeat(299)}\u{1F600}` }];
+    const journeys = running.journeys.map((j) => pass(j.id, { steps }));
+    await endRun(running.run_id!, "succeeded", { journeys });
+    await run().settle({ accountId: a.accountId, repoId: repo, row: running });
+    const done = (await reread(a, opened.rowId))!;
+    expect(done.status).not.toBe("running");
+    expect(done.result![0]!.steps[0]!.dom_fact).toBe("f".repeat(299));
+  });
+
+  it("a result the database refuses ends the row without it, with a fixed code; an outage is retried", async () => {
+    const repo = await newRepo(a);
+    const { row, itemId } = await runningRow(a, repo);
+    await endRun(row.run_id!, "succeeded", { journeys: row.journeys.map((j) => pass(j.id)) });
+    let tries = 0;
+    const down = () => Promise.reject(Object.assign(new Error("terminating connection"), { code: "57P01" }));
+    const outage = createVerifyRun({ ...deps(), pool: { connect: () => (tries++, down()), query: () => (tries++, down()) } as unknown as Pool });
+    await expect(outage.settle({ accountId: a.accountId, repoId: repo, row })).rejects.toThrow("terminating connection");
+    expect(await reread(a, row.id)).toMatchObject({ status: "running" });
+    // The save, and the read of how long ago the run ended: both fail, so it is taken for an outage.
+    expect(tries).toBe(2);
+    tries = 0;
+    // Text the cleaner never saw: the database itself refuses the write, three times.
+    const bad = createVerifyRun({ ...deps(), outcome: (journeys) => (tries++, { input: { status: "verified", result: journeys.map((j) => ({ ...pass(j.id), result: "pass" as const, steps: [{ did: "SECRET-TEXT \ud83d", dom_fact: "x", number: 1 }] })) }, failedJourneyIds: [] }) });
+    const lines: string[] = [];
+    configureErrorReporter({ service: "worker", write: (line) => void lines.push(line) });
+    expect(await bad.settle({ accountId: a.accountId, repoId: repo, row })).toBe("settled");
+    expect(tries).toBe(3);
+    expect(await reread(a, row.id)).toMatchObject({ status: "unverified", reason_code: "run_failed", result: null });
+    expect(await tenant(a, (c) => readItemVerify(c, itemId))).toMatchObject({ detail: "result_not_saved" });
+    expect(lines.join("\n")).toContain("verify_result_not_saved");
+    expect(lines.join("\n")).not.toContain("SECRET-TEXT");
+  });
+
+  /** Stands in for a fault in the database: the named write raises `code` until the returned call removes it. */
+  async function faulty(table: string, when: string, code: string): Promise<() => Promise<void>> {
+    await admin.query(`CREATE OR REPLACE FUNCTION fx_test_fault() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'SECRET-TEXT refused' USING ERRCODE = '${code}'; END $f$`);
+    await admin.query(`CREATE TRIGGER fx_test_fault BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION fx_test_fault()`);
+    return async () => void (await admin.query(`DROP TRIGGER fx_test_fault ON ${table}`));
+  }
+  const endedAgo = async (runId: string, seconds: number) => {
+    await admin.query("BEGIN");
+    await admin.query("SET LOCAL session_replication_role = replica");
+    await admin.query("UPDATE agent_runs SET ended_at = now() - make_interval(secs => $2) WHERE id = $1", [runId, seconds]);
+    await admin.query("COMMIT");
+  };
+  async function failedRun() {
+    const repo = await newRepo(a);
+    const made = await runningRow(a, repo);
+    await endRun(made.row.run_id!, "succeeded", { journeys: made.row.journeys.map((j, i) => pass(j.id, i === 0 ? { result: "fail" } : {})) });
+    return { repo, ...made };
+  }
+
+  it("a bug item the database refuses leaves the failed result kept, without it", async () => {
+    const { repo, row } = await failedRun();
+    const lift = await faulty("work_items", "NEW.title LIKE 'Verify failed%'", "23514");
+    try {
+      expect(await run().settle({ accountId: a.accountId, repoId: repo, row })).toBe("settled");
+    } finally {
+      await lift();
+    }
+    const stored = (await reread(a, row.id))!;
+    expect(stored).toMatchObject({ status: "failed", reason_code: null, bug_item_id: null });
+    expect(stored.result![0]!.result).toBe("fail");
+    expect(await itemsOf(repo)).toEqual([]);
+  });
+
+  it("a fault not known to be permanent is retried while the run ended recently, and after the bound keeps a failed result without its bug item", async () => {
+    const { repo, row } = await failedRun();
+    const lift = await faulty("work_items", "NEW.title LIKE 'Verify failed%'", "42501");
+    try {
+      await endedAgo(row.run_id!, SAVE_GIVE_UP_SECONDS - 60);
+      await expect(run().settle({ accountId: a.accountId, repoId: repo, row })).rejects.toMatchObject({ code: "42501" });
+      expect(await reread(a, row.id)).toMatchObject({ status: "running" });
+      await endedAgo(row.run_id!, SAVE_GIVE_UP_SECONDS + 1);
+      expect(await run().settle({ accountId: a.accountId, repoId: repo, row })).toBe("settled");
+    } finally {
+      await lift();
+    }
+    expect(await reread(a, row.id)).toMatchObject({ status: "failed", bug_item_id: null });
+  });
+
+  it("past the bound a result that still cannot be saved ends the row not verified, with its own code; a fault that lifts keeps the verdict", async () => {
+    const repo = await newRepo(a);
+    const { row, itemId } = await runningRow(a, repo);
+    await endRun(row.run_id!, "succeeded", { journeys: row.journeys.map((j) => pass(j.id)) });
+    await endedAgo(row.run_id!, SAVE_GIVE_UP_SECONDS + 1);
+    const lift = await faulty("verify_rows", "NEW.status = 'verified'", "XX000");
+    const lines: string[] = [];
+    configureErrorReporter({ service: "worker", write: (line) => void lines.push(line) });
+    try {
+      expect(await run().settle({ accountId: a.accountId, repoId: repo, row })).toBe("settled");
+    } finally {
+      await lift();
+    }
+    expect(await tenant(a, (c) => readItemVerify(c, itemId))).toMatchObject({ status: "unverified", reason: "run_failed", detail: "result_not_saved" });
+    expect(lines.join("\n")).toContain("verify_result_not_saved");
+    expect(lines.join("\n")).not.toContain("SECRET-TEXT");
+
+    // Past the bound but with the fault gone, the real verdict is saved: an outage, however long, costs nothing.
+    const later = await newRepo(a);
+    const two = await runningRow(a, later);
+    await endRun(two.row.run_id!, "succeeded", { journeys: two.row.journeys.map((j) => pass(j.id)) });
+    await endedAgo(two.row.run_id!, SAVE_GIVE_UP_SECONDS + 1);
+    await run().settle({ accountId: a.accountId, repoId: later, row: two.row });
+    expect(await reread(a, two.row.id)).toMatchObject({ status: "verified" });
+  });
+
 });

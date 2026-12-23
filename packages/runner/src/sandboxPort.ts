@@ -220,7 +220,7 @@ export interface SliceRestore {
  * on `false` the slice stops at once and touches nothing (no finalize, no stop).
  */
 export interface ReadSliceOptions
-  extends Pick<StartDetachedOptions, "runId" | "role" | "model" | "backend" | "workdir" | "extension" | "excludes" | "limits" | "onModelCalls" | "onReaderFlag" | "onContextLedger" | "onContextFigure" | "onEvent"> {
+  extends Pick<StartDetachedOptions, "runId" | "role" | "model" | "backend" | "workdir" | "extension" | "excludes" | "limits" | "onModelCalls" | "onReaderFlag" | "onContextLedger" | "onContextFigure" | "onEvent" | "verify"> {
   /** The agent command and the VM session it runs in. */
   cmdId: string;
   sessionId: string;

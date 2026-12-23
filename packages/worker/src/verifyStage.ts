@@ -65,6 +65,8 @@ export interface VerifyHostPort {
   /** How `head` relates to `base`, read from the host (`ahead`: head descends from base). */
   relation(target: VerifyTarget, base: string, head: string): Promise<CommitRelation>;
 }
+/** D#6 P5: read the deployed commit again: does the build on the app still hold the row's merge? */
+export type Requalify = () => Promise<"qualified" | "commit_not_deployed" | "deployment_unreachable">;
 export type ReadyOutcome = "started" | "held" | "ended";
 export type HealthRead = { kind: "ok"; commit: string | null } | { kind: "unreachable" };
 
@@ -80,7 +82,7 @@ export interface VerifyStageDeps {
    */
   ready?: (input: { accountId: string; repoId: string; row: VerifyRow; deployedCommit: string }) => Promise<ReadyOutcome | void>;
   /** Reads a `running` row's tester job and, when it ended, writes the row's outcome (verifyRun.ts). Absent: a running row is left alone. `settled`: the row is finished. */
-  settle?: (input: { accountId: string; repoId: string; row: VerifyRow }) => Promise<"settled" | "waiting">;
+  settle?: (input: { accountId: string; repoId: string; row: VerifyRow; requalify?: Requalify }) => Promise<"settled" | "waiting">;
   /** Tests only: replaces the cross-account list. */
   list?: () => Promise<Array<{ account_id: string; repo_id: string }>>;
   now?: () => number;
@@ -195,6 +197,19 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
     return qualifyDeployedCommit({ ...input, namedRelation: relation }).qualifies ? "sync_descends" : `relation_${relation}`;
   }
 
+  /** The same commit as the one checked, a sync that holds the merge, or a later commit of the merge's own repository keeps the verdict. */
+  async function requalified(accountId: string, target: VerifyTarget, baseUrl: string, row: VerifyRow): ReturnType<Requalify> {
+    const health = await deps.health(baseUrl, { accountId });
+    const deployed = health.kind === "ok" ? health.commit?.toLowerCase() : null;
+    if (!deployed) return "deployment_unreachable";
+    try {
+      if (deployed === row.deployed_commit || QUALIFIED.has(await qualifies(target, row, deployed)) || (!target.codeRepo && (await deps.host.relation(target, row.merge_sha, deployed)) === "ahead")) return "qualified";
+    } catch (err) {
+      reportError(err, { stage: "verify_stage.requalify" });
+    }
+    return "commit_not_deployed";
+  }
+
   async function readiness(accountId: string, repoId: string, target: VerifyTarget, baseUrl: string, row: VerifyRow, order: DeployOrder, counts: VerifyStageCounts): Promise<boolean> {
     const capped = order.finished_at !== null && order.db_now.getTime() - order.finished_at.getTime() > READINESS_CAP_MINUTES * 60_000;
     const health = await deps.health(baseUrl, { accountId });
@@ -254,7 +269,7 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
     if (row === null) return false;
     counts.active += 1;
     if (row.status === "running") {
-      if (deps.settle !== undefined && (await deps.settle({ accountId, repoId, row })) === "settled") {
+      if (deps.settle !== undefined && (await deps.settle({ accountId, repoId, row, requalify: () => requalified(accountId, target, baseUrl, row) })) === "settled") {
         counts.settled += 1;
         return true;
       }
@@ -297,7 +312,7 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
       return { settings, repo: repo.rows[0], codeRepo: pairing.rows[0]?.code_repo ?? null };
     });
     const info: RepoInfo | null = state.repo?.gh_owner && state.repo.gh_name ? { owner: state.repo.gh_owner, name: state.repo.gh_name } : null;
-    // Switched off (or never given an address) since the list was read: nothing to do. Its unstarted rows were ended, with their orders, by the switch itself.
+    // Switched off (or never given an address) since the list was read: nothing to do. The switch itself ends its unstarted rows, with their orders; the closing sweep (verifyCloser.ts) ends whatever else is left.
     if (!state.settings.enabled || state.settings.baseUrl === null || info === null) return;
     const [codeOwner, codeName] = state.codeRepo === null ? [] : state.codeRepo.split("/");
     const target: VerifyTarget = { repoId, ...info, ...(codeOwner && codeName ? { codeRepo: { owner: codeOwner, name: codeName } } : {}) };

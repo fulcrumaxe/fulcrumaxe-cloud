@@ -56,7 +56,8 @@ import {
   type SweepResult as ComputeSettleSweepResult,
   type VercelSandboxSdk,
 } from "@fx/runner";
-import { ensureSpecAnchorRun } from "@fx/runner";
+import { endUnstartedRun, ensureSpecAnchorRun } from "@fx/runner";
+import { createVerifyCloser } from "./verifyCloser.js";
 import { createExtensionPolicyFor } from "./extensionPolicy.js";
 import { createVercelKeepAlive, slotWaitUntil } from "./keepAlive.js";
 import { createConnectionStatusPort, createDecryptTenantKey, createModelConnectionPort } from "./ports.js";
@@ -113,6 +114,7 @@ import { createPreviewHints, type PreviewResultParser } from "./previewHints.js"
 import { createDocsCodeAnalysisSweep, type DocsCodeAnalysisCounts, type DocsCodeAnalysisDeps } from "./docsCodeAnalysis.js";
 import { createVerifyStageSweep, type VerifyStageCounts, type VerifyStageDeps } from "./verifyStage.js";
 import { createVerifyRun, readBrowserDriver, type VerifyRunDeps } from "./verifyRun.js";
+import { createVerifySandbox, type VerifySandboxHooks } from "./verifySandbox.js";
 import { createAutoStartSweep, type AutoStartCounts, type AutoStartDeps } from "./autoStartSweep.js";
 import { PREVIEW_ROLE, createPreviewModule, type PreviewFacade, type PreviewSeatSource } from "./preview.js";
 import { createRetryModule, type RetryFacade, type RetrySeatSource } from "./retry.js";
@@ -223,7 +225,7 @@ export interface CreateWorkerOptions {
    * @fx/pipeline nor plan data's figures). The seat (the real resolver), the starter (the one that accepts a run queued for a runner) and the repository's browser driver (its verify setting)
    * are wired here. With `run`, the stage's `ready` and `settle` are the real ones (an explicit `ready` or `settle` wins, for a test); without it a qualified row stays `deploying`.
    */
-  verifyStage?: Pick<VerifyStageDeps, "host" | "health" | "ready" | "settle"> & { run?: Pick<VerifyRunDeps, "prompt" | "outcome" | "limits"> };
+  verifyStage?: Pick<VerifyStageDeps, "host" | "health" | "ready" | "settle"> & { run?: Pick<VerifyRunDeps, "prompt" | "outcome" | "limits" | "sandboxOutcome">; /** D#6 P5: present, a repository with no runner may be checked in our sandbox (the settings of #1956 decide which). */ sandbox?: VerifySandboxHooks };
   /** D#483 S5-b1a-2: the auto-start gate's injected price of an item's first run (pipeline's `firstRunReservationUsd`). Absent, `sweepAutoStart` starts nothing and answers `idle: "not_configured"`. */
   autoStart?: Pick<AutoStartDeps, "firstRunUsd" | "child" | "followUp">;
   /**
@@ -473,6 +475,9 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       // The operator exception: the token is read here, per call, only for accounts the operator decision admits.
       operatorToken: (accountId, payerAccountId) => operatorTokenFor(env, accountId, payerAccountId),
     };
+    // D#6 P5: one object signs, checks and revokes the deploy verifier's session, for the target and for the stage.
+    const verifySandbox = options.verifyStage?.sandbox ? createVerifySandbox({ pool: pools.runnerPool, platformOpsPool: pools.platformOpsPool, env, hooks: options.verifyStage.sandbox }) : undefined;
+    if (verifySandbox) targetDeps.verifyAccess = verifySandbox;
     const sandboxTarget = new SandboxTarget(targetDeps);
     // D#6 R3a: the runner target holds no money and starts nothing; it queues a run for a runner. It needs the runner login's pool only to count the day's runs.
     // D#6 R3b: the job-signing key is read here, once, and goes straight into the signer. Without it the issuer stays unwired and a runner run cannot be dispatched.
@@ -535,7 +540,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     // the next pass's read) and the repository's browser driver, read from its verify settings. With no follower there is no starter, so nothing could start a job and no hand-off is wired.
     const verifyRun =
       options.verifyStage?.run && advanceStarter
-        ? createVerifyRun({ pool: pools.runnerPool, starter: advanceStarter, resolveSeat: resolveRunSeat, browserDriver: (q) => readBrowserDriver(pools.runnerPool, q), ...options.verifyStage.run })
+        ? createVerifyRun({ pool: pools.runnerPool, starter: advanceStarter, resolveSeat: resolveRunSeat, browserDriver: (q) => readBrowserDriver(pools.runnerPool, q), ...(verifySandbox ? { sandbox: verifySandbox, endUnstarted: (accountId: string, runId: string) => endUnstartedRun(pools.runnerPool, accountId, runId, registry) } : {}), ...options.verifyStage.run })
         : undefined;
     const stageReady = options.verifyStage?.ready ?? verifyRun?.ready;
     const stageSettle = options.verifyStage?.settle ?? verifyRun?.settle;
@@ -584,6 +589,8 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     const runnerLeaseSweep = createRunnerLeaseSweeper(pools.runnerPool, { followUp, onError: (runId) => console.warn(JSON.stringify({ event: "runner.lease_sweep_failed", run_id: runId })) });
     // A publish run is settled by its recorded pp- name and attempt, never by a name derived from the role.
     const publishSettler = createPublishSettler({ pool: pools.runnerPool, port: sandboxPort });
+    // D#6 P5: verify rows no pass will look at again, and verifier runs nobody is going to end, across accounts. On this tick whether or not a stage is wired here.
+    const closeAbandonedVerify = createVerifyCloser(pools.runnerPool, (accountId, runId, rowFinished) => endUnstartedRun(pools.runnerPool, accountId, runId, registry, { rowFinished }));
     const runSweepComputeSettle = async (): Promise<ComputeSettleSweepResult & { lost: LostSweepResult; outside: OutsideMeterResult }> => {
       // The lost-run check goes first and spends part of the tick's time; the settle gets what is left of its budget.
       const began = performance.now();
@@ -594,6 +601,8 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
         // fx-swallow-ok: the list itself failed (a fixed-code line is logged); the compute settle below must still run this tick
         console.warn(JSON.stringify({ event: "run.lost_sweep_list_failed" }));
       }
+      // Before the settle, so that a compute hold of a run ended here is its to close.
+      await closeAbandonedVerify();
       const left = Math.max(SWEEP_TIME_BUDGET_MS - (performance.now() - began), 0);
       const settled = await sweepComputeSettle({ pool: pools.runnerPool, target: sandboxTarget, timeBudgetMs: left });
       // D#221 OM-2b: the outside meter rides the same tick. It never fails the settle above.

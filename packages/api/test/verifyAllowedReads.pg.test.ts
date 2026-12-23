@@ -73,6 +73,7 @@ describe("D#6 P3b: the allowed reads change nothing", () => {
     await admin.query(`UPDATE users SET github_login = $2, github_user_id = $3 WHERE id = $1`, [userId, login, Math.floor(Math.random() * 1e9)]);
     const one = async (sql: string, values: unknown[]): Promise<string> => (await admin.query<{ id: string }>(`${sql} RETURNING id`, values)).rows[0]!.id;
     const repoId = await one(`INSERT INTO repos (account_id, installation_id, gh_repo_id, product, gh_owner, gh_name) VALUES ($1, NULL, $2, 'web', 'acme', 'w')`, [accountId, Math.floor(Math.random() * 1e9)]);
+    await admin.query(`INSERT INTO verify_settings (account_id, repo_id, enabled, base_url) VALUES ($1, $2, true, 'https://staging.example')`, [accountId, repoId]);
     const runId = await one(`INSERT INTO agent_runs (account_id, role, runtime, status, dispatch_repo_id) VALUES ($1, 'deploy-verifier', 'production', 'running', $2)`, [accountId, repoId]);
     const workItemId = await one(`INSERT INTO work_items (account_id, repo_id, kind, gh_number, state, provenance) VALUES ($1, $2, 'issue', 1, 'open', 'internal')`, [accountId, repoId]);
     await one(`INSERT INTO audit_log (account_id, actor, action) VALUES ($1, 'seed', 'seed')`, [accountId]);

@@ -84,8 +84,26 @@ export function parseVerifyAnswerOutput(output: string): VerifyAnswerRead {
   }
 }
 
+/** No answer of ours is nested deeper than this. */
+const ANSWER_MAX_DEPTH = 32;
+
+/** The answer as `jsonb` can hold it: the NUL character and half characters are replaced, in texts and in names. Throws past the depth. */
+function storable(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return value.replace(/\u0000|\p{Surrogate}/gu, "\ufffd");
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= ANSWER_MAX_DEPTH) throw new Error("answer nested too deeply");
+  if (Array.isArray(value)) return value.map((v) => storable(v, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [storable(k) as string, storable(v, depth + 1)]));
+}
+
 export function sandboxAnswerEnvelope(runId: string, read: VerifyAnswerRead): Record<string, unknown> {
   const head = { v: SANDBOX_ANSWER_VERSION, run_id: runId } as const;
-  const record: SandboxAnswerRecord = read.ok ? { ...head, origin: read.origin, answer: read.answer } : { ...head, problem: read.reason };
+  let record: SandboxAnswerRecord;
+  try {
+    record = read.ok ? { ...head, origin: read.origin, answer: storable(read.answer) as Record<string, unknown> } : { ...head, problem: read.reason };
+  } catch {
+    // fx-swallow-ok: an answer that cannot be stored is refused with a closed word; its text is not echoed
+    record = { ...head, problem: "malformed" };
+  }
   return { [SANDBOX_ANSWER_KEY]: record };
 }

@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APPROVE_SENTENCES, OPERATOR_ORDER, operatorActions } from "../apps/pipeline/pipeline-actions.js";
-import { createInsightPanel, verifySection, VERIFY_AGAIN_LABEL, VERIFY_AGAIN_NOTE, VERIFY_AGAIN_STARTED } from "../apps/pipeline/pipeline-insight.js";
+import { createInsightPanel, loadVerifyCard } from "../apps/pipeline/pipeline-insight.js";
+import { verifySection, VERIFY_AGAIN_LABEL, VERIFY_AGAIN_NOTE, VERIFY_AGAIN_STARTED } from "../apps/pipeline/pipeline-verify.js";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1");
 const fx = (dir, name) => JSON.parse(readFileSync(join(FIXTURES, dir, name), "utf8"));
@@ -65,7 +66,8 @@ const byId = (root, id) => findAll(root, (e) => e.getAttribute("data-testid") ==
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
 describe("D#749: Verify again, the button", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await loadVerifyCard();
     vi.useFakeTimers();
     vi.stubGlobal("Node", FakeNode);
     vi.stubGlobal("document", { hidden: false, activeElement: null, createElement: (t) => new FakeEl(t), createTextNode: (text) => ({ text }) });

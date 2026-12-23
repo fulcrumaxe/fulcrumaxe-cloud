@@ -37,11 +37,15 @@ const STANDING_ID_RE = /^[a-z][a-z0-9_]{0,31}$/;
 // Control characters, line and paragraph separators, the byte-order mark, zero-width and bidi controls.
 const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
 
-/** Text from a Spec, a page or a model, made safe to store and show as text: no control or invisible characters, no markdown link or image (its label stays), one line, cut to `max`. */
+/**
+ * Text from a Spec, a page or a model, made safe to store and show as text: always whole characters (the database refuses half of one, which would fail the write
+ * that holds it), no control or invisible characters, no markdown link or image (its label stays), one line, cut to `max`. */
 export function cleanVerifyText(raw: unknown, max: number = MAX_JOURNEY_TEXT): string {
   if (typeof raw !== 'string') return '';
-  const noLinks = raw.replace(/!?\[([^\]\n]{0,400})\]\([^)\n]{0,2000}\)/g, '$1');
-  return noLinks.replace(INVISIBLE, ' ').replace(/\s+/g, ' ').trim().slice(0, max).trim();
+  const noLinks = raw.replace(/\p{Surrogate}/gu, '\ufffd').replace(/!?\[([^\]\n]{0,400})\]\([^)\n]{0,2000}\)/g, '$1');
+  const cut = noLinks.replace(INVISIBLE, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  // The cut counts UTF-16 units: a first half left at the end goes with its second.
+  return cut.replace(/[\ud800-\udbff]$/, '').trim();
 }
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;

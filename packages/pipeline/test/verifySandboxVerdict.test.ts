@@ -1,3 +1,4 @@
+import { fitVerifyResult } from '@fx/core/src/verify/rows.js';
 import { describe, expect, it } from 'vitest';
 import type { Journey } from '@fx/core/src/verify/journeys.js';
 import { sandboxAnswerEnvelope } from '@fx/runner';
@@ -34,6 +35,9 @@ describe('sandboxVerdict', () => {
     }
     // Without this function the record verifies nothing either.
     expect(outcomeFromAnswer(JOURNEYS, stored(answer()), { testAccountLabel: 'octo', method: 'playwright_sandbox' }).input.status).toBe('unverified');
+    // D#6 P5: the sandbox's browser server is a source for the account and the write counts, as the runner's is.
+    const { schema: _schema, refusals: _refusals, ...plain } = answer();
+    expect(outcomeFromAnswer(JOURNEYS, plain, { testAccountLabel: 'octo', method: 'playwright_sandbox' }).input.status).toBe('verified');
   });
 
   it('rejects another version, run or address', () => {
@@ -80,9 +84,9 @@ describe('sandboxVerdict', () => {
     ['absent', undefined], ['null', null], ['a list', []], ['true', true], ['a word', 'x'], ['no journeys', { outside: list() }], ['journeys as a list', { journeys: [], outside: list() }],
     ['no outside list', { journeys: { c1: list(), c2: list() } }], ['a list with no more flag', record({ entries: [] })], ['an entry that is not one', record(list([null]))],
     ['an unknown kind', record(list([refused('POST', '/api/x', { kind: 'other' })]))], ['an unknown cause', record(list([refused('POST', '/api/x', { why: '500' })]))],
-  ])('with the record of refusals %s nothing passes, nothing throws, and a failure still fails', (_name, refusals) => {
+  ])('with the record of refusals %s nothing passes, nothing throws, and a failure is blocked, never a defect', (_name, refusals) => {
     expect(judge(stored(answer({ refusals })))).toMatchObject({ status: 'unverified', reason: 'hollow_pass' });
-    expect(judge(stored(answer({ refusals }, { result: 'fail' })))).toMatchObject({ status: 'failed' });
+    expect(judge(stored(answer({ refusals }, { result: 'fail' })))).toMatchObject({ status: 'unverified', result: [{ id: 'c1', result: 'blocked' }, {}] });
   });
 
   it('a journey the record has no list for cannot pass', () => {
@@ -147,6 +151,62 @@ describe('sandboxVerdict', () => {
   it('a list under another id that is not in the expected shape means no record', () => {
     const refusals = { journeys: { c1: list(), c2: list(), scratch: 'x' }, outside: list() };
     expect(judge(stored(answer({ refusals })))).toMatchObject({ status: 'unverified', reason: 'hollow_pass' });
+  });
+
+  it.each([
+    ['a list under an unknown key', { ...record(), inside: list([refused('POST', '/api/x')]) }],
+    ['an unknown key in a list', record({ ...list(), dropped: 3 })],
+    ['an unknown key in an entry', record(list([{ ...refused('GET', '/api/plans'), note: 'x' }]))],
+    ['a count that is no number', record(list([refused('GET', '/api/plans', { count: '1' })]))],
+    ['outside of the wrong type', { ...record(), outside: [] }],
+    ['no record', undefined],
+  ])('%s passes nothing, and a reported fail beside it is blocked', (_name, refusals) => {
+    expect(judge(stored(answer({ refusals })))).toMatchObject({ status: 'unverified', reason: 'hollow_pass' });
+    const out = sandboxVerdict(JOURNEYS, stored(answer({ refusals }, { result: 'fail' })), CONTEXT);
+    expect(out.input).toMatchObject({ result: [{ id: 'c1', result: 'blocked' }, {}] });
+    expect(out.input.status).not.toBe('failed');
+    expect(out.failedJourneyIds).toEqual([]);
+  });
+
+  it.each([1, 3, 40])('steps at their longest (%i refused names each) are cut to fit the row, longest first, and nothing else is lost', (names) => {
+    const ids = Array.from({ length: 60 }, (_, i) => `c${i}`);
+    const rows: Journey[] = ids.map((id) => ({ id, source: 'criterion', text: 'The list shows its count' }));
+    // As long as a step may be, and the whole answer still under the 1 MiB an answer may be.
+    const long = 'x'.repeat(250) + 'é'.repeat(50);
+    const entries = Array.from({ length: names }, (_, i) => refused('POST', `/api/${'é'.repeat(150)}/${i}`));
+    const a = {
+      ...answer({ refusals: { journeys: {}, outside: list(entries) } }),
+      journeys: ids.map((id) => journey(id, { result: 'fail', steps: [{ did: 'short', dom_fact: 'kept whole' }, ...Array.from({ length: 19 }, () => ({ did: long, dom_fact: long }))] })),
+    };
+    const out = sandboxVerdict(rows, stored(a), CONTEXT).input as { status: string; result: Array<{ result: string; steps: Array<{ did: string; dom_fact: string }>; refused?: string[] }> };
+    expect(out.result).toHaveLength(60);
+    expect(out.result.every((r) => r.result === 'blocked' && r.refused!.length > 0)).toBe(true);
+    expect(new TextEncoder().encode(JSON.stringify(out.result, null, 1)).length).toBeLessThanOrEqual(262_144);
+    expect(out.result[0]!.steps[0]).toEqual({ did: 'short', dom_fact: 'kept whole' });
+    expect(out.result[0]!.steps[1]!.dom_fact.endsWith('… [cut]')).toBe(true);
+  });
+
+  it('drops middle steps before refused names', () => {
+    const rows: Journey[] = Array.from({ length: 60 }, (_, i) => ({ id: `c${i}`, source: 'criterion' as const, text: 'The list shows its count' }));
+    const entries = Array.from({ length: 12 }, (_, i) => refused('POST', `/api/${'é'.repeat(100)}/${i}`));
+    const a = {
+      ...answer({ refusals: { journeys: {}, outside: list(entries) } }),
+      journeys: rows.map((r) => journey(r.id, { steps: Array.from({ length: 20 }, () => ({ did: 'd'.repeat(100), dom_fact: 'f'.repeat(100) })) })),
+    };
+    const out = sandboxVerdict(rows, stored(a), CONTEXT).input as { result: Array<{ steps: unknown[]; refused?: string[]; refused_more?: boolean }> };
+    expect(out.result.every((r) => r.steps.length === 2 && r.refused!.length === 12 && r.refused_more === undefined)).toBe(true);
+  });
+
+  it('a text that reads like a tiny number costs no more than its letters', () => {
+    const rows: Journey[] = Array.from({ length: 60 }, (_, i) => ({ id: `c${i}`, source: 'criterion' as const, text: 'The list shows its count' }));
+    const text = '1e-9 '.repeat(20);
+    const result = rows.map((r) => ({ journey_id: r.id, result: 'pass' as const, steps: Array.from({ length: 10 }, () => ({ did: text, dom_fact: text, number: 1 })) }));
+    expect(fitVerifyResult(result as never)).toEqual(result);
+  });
+
+  it('a result that fits is left as it is', () => {
+    const out = judge(stored(answer({}, { steps: [{ did: 'd'.repeat(300), dom_fact: 'f'.repeat(300) }] }))) as { result: Array<{ steps: unknown[] }> };
+    expect(JSON.stringify(out.result[0]!.steps)).not.toContain('[cut]');
   });
 
   it('cuts the names, and says so, rather than pass the stored row\'s size limit', () => {

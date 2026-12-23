@@ -44,11 +44,12 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
   const health: HealthRead = { kind: "ok", commit: MERGE };
   const signed: Array<{ runId: string; role: string; method: string | undefined }> = [];
   let withRun = true;
+  let sandboxEnv: Record<string, string> = {};
   let figures: () => { runUsd: number; perRepoDailyUsd: number } = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
 
   async function build(): Promise<Worker> {
     const options: BuildWorkerOptions = {
-      env: { FX_GH_FORWARD_SUFFIX: "fixture.test", FX_GH_FORWARD_HOST: "gh-proxy.fixture.test" },
+      env: { FX_GH_FORWARD_SUFFIX: "fixture.test", FX_GH_FORWARD_HOST: "gh-proxy.fixture.test", ...sandboxEnv },
       vercel: { teamId: "team_1", projectId: "prj_1", getToken: async () => "tok" },
       ports: {
         decryptTenantKey: async () => "fake-key",
@@ -77,6 +78,8 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
       verifyStage: {
         host: new FakeHost(),
         health: async () => health,
+        // D#6 P5: the app's own host is in no list, so a repository checked in the sandbox is refused by name.
+        sandbox: { ownHosts: () => new Set<string>(), bypassSecretFor: () => undefined, routes: () => [], excused: () => new Set<string>() },
         ...(withRun ? { run: { prompt: buildVerifyPrompt, outcome: outcomeFromAnswer, limits: () => figures() } } : {}),
       },
       createPools: async () => ({ runnerPool: writerPool, platformOpsPool: adminPool, receiptPool: adminPool, close: async () => undefined }),
@@ -157,6 +160,21 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
     // A pass again starts nothing: the row is the tester's now.
     expect((await worker.sweepVerifyStage()).started).toBe(0);
     expect((await admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE account_id = $1 AND role = $2", [a.accountId, DEPLOY_VERIFIER_ROLE])).rows[0].n).toBe(1);
+  });
+
+  it("D#6 P5: a sandbox repository with verification sessions on reaches the sandbox check, not no_browser", async () => {
+    const { repo } = await world();
+    await admin.query("UPDATE repos SET execution_mode = 'sandbox' WHERE id = $1", [repo]);
+    await admin.query("UPDATE verify_settings SET test_account_label = 'octo' WHERE repo_id = $1", [repo]);
+    sandboxEnv = { FX_DEPLOY_KIND: "staging", FX_DEPLOY_ENV: "staging", FX_VERIFY_SESSION_REPO_IDS: repo, FX_VERIFY_SESSION_USER_ID: a.userId };
+    try {
+      worker = await build();
+      await toDeployed(repo);
+      await worker.sweepVerifyStage();
+      expect(await rowOf(repo)).toMatchObject({ status: "unverified", reason_code: "run_failed" });
+    } finally {
+      sandboxEnv = {};
+    }
   });
 
   it("the repository's stored browser driver reaches the job: chrome signs chrome_runner into the job and the row copies it from there", async () => {

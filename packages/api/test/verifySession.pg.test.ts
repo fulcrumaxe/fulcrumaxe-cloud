@@ -77,6 +77,7 @@ describe("D#6 P3b: verification session", () => {
     const { accountId, userId } = await seedAccountWithMember(admin, { role: "owner" });
     await admin.query(`UPDATE users SET github_login = $2, github_user_id = $3 WHERE id = $1`, [userId, `${LOGIN}-${userId.slice(0, 8)}`, Math.floor(Math.random() * 1e9)]);
     const repoId = (await admin.query<{ id: string }>(`INSERT INTO repos (account_id, installation_id, gh_repo_id, product, gh_owner, gh_name) VALUES ($1, NULL, $2, 'web', 'acme', 'w') RETURNING id`, [accountId, Math.floor(Math.random() * 1e9)])).rows[0]!.id;
+    await admin.query(`INSERT INTO verify_settings (account_id, repo_id, enabled, base_url) VALUES ($1, $2, true, 'https://staging.example')`, [accountId, repoId]);
     const runId = await newRun(accountId, repoId);
     Object.assign(process.env, {
       FX_DEPLOY_KIND: "staging",
@@ -221,6 +222,16 @@ describe("D#6 P3b: verification session", () => {
       await admin.query(`UPDATE agent_runs SET status = $2 WHERE id = $1`, [w.runId, status]);
       expect(await accepted(token)).toBe(false);
       expect((await call(token, op("listRepos"))).status).toBe(401);
+      expect(await signVerifySession(pools(), w)).toBeNull();
+    });
+
+    it("ends at once when the repository's checking is switched off, and nothing is signed for it while it is off", async () => {
+      const w = await world();
+      const token = await sign(w);
+      expect(await accepted(token)).toBe(true);
+      await admin.query(`UPDATE verify_settings SET enabled = false WHERE repo_id = $1`, [w.repoId]);
+      // The run is still running and the repository is still listed: the switch alone refuses.
+      expect(await accepted(token)).toBe(false);
       expect(await signVerifySession(pools(), w)).toBeNull();
     });
 
