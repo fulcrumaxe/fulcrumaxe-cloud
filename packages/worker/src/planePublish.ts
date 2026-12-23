@@ -7,7 +7,7 @@ import { safeChildTitle } from "@fx/core/src/work-items/childTitle.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND } from "@fx/core/src/repos/publicChangeCopy.js";
 import { PUBLISH_ATTEMPT_LIMIT, isDeterministicScanRefusal, mayRetryPublish, pairingDigest, publicPullRequestUrlMatches, readPlanePush, recordUpdatedHead, SCOPE_REFUSED_BRANCH_SQL, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlanePushState, type RetryFacts, type VerifiedOutcome } from "@fx/core/src/repos/planePushRecord.js";
-import { REPLACE_ROUND_CODES, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
+import { BASE_SYNCED, REPLACE_ROUND_CODES, REPUBLISH_BRANCH_MOVED,REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { readWakeCheck, WAKE_NOTE_EVENT, type WakeNote } from "@fx/core/src/repos/publishWakeCheck.js";
 import { resolveBuildIdentity, type BuildIdentity, type BuildPurpose } from "@fx/core/src/work-items/buildIdentity.js";
@@ -93,9 +93,9 @@ export interface PlanePublishDeps {
   mainHoldsChange?: (input: { repo: { id: string; owner: string; name: string }; publicRepoId: string; codeRepo: string; overlayGlobs: readonly string[]; base: string; head: string }) => Promise<boolean>;
   /**
    * Whether the private branch moved from `from` to `head` only by the platform's own merges of the default branch (platformMerges.ts). It lets the wake go on
-   * after a crash between such a merge and its push. Absent: a branch that moved at all is left to a person.
+   * after a crash between such a merge and its push. `made` is the ids of the merges our base sync recorded for the item. Absent: a branch that moved at all is left to a person.
    */
-  onlyBaseMerges?: (input: { repo: { id: string; owner: string; name: string }; branch: string; from: string; head: string }) => Promise<boolean>;
+  onlyBaseMerges?: (input: { repo: { id: string; owner: string; name: string }; branch: string; from: string; head: string; made: readonly string[] }) => Promise<boolean>;
   /** Whether the account's pipeline surface is on, read on a login that may read it. The composition root provides it; absent, the wake reads it on `pool`. */
   pipelineOn?: (accountId: string) => Promise<boolean>;
   /** D#598 P1f-5c: a stacked item's pull request opens against its parent's branch, read through the build step's own port. */
@@ -904,6 +904,14 @@ async function retry(deps: PlanePublishDeps, accountId: string, workItemId: stri
   return attempt(deps, accountId, { workItemId }, mode);
 }
 
+/** The merge commits our own base sync made on the item's branch, as `syncRunBranch` wrote them from GitHub's answer to its merge call (`base_synced:<first>..<merge>`). */
+async function recordedMerges(pool: Pool, accountId: string, workItemId: string): Promise<string[]> {
+  const { rows } = await withTenant(pool, accountId, (c) =>
+    c.query<{ head_sha: string }>("SELECT head_sha FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'pr_head_pushed' AND code = $3 AND head_sha IS NOT NULL", [accountId, workItemId, BASE_SYNCED]),
+  );
+  return rows.map((r) => r.head_sha);
+}
+
 /**
  * One refused publish, retried with nobody pressing, after a main branch moved on. Nothing is pushed, and no attempt is spent, unless all of this holds:
  * the rows say a push can still come (`readWakeCheck`, the same answer the card gives); no run of the item is going; its branch is at the commit that was
@@ -934,7 +942,7 @@ async function wakeRetry(deps: PlanePublishDeps, accountId: string, workItemId: 
   try {
     const head = await deps.privateHead({ repo: facts.repo, branch });
     if (head === null) return no("not_retryable");
-    if (head !== state.refusedHead && !(await deps.onlyBaseMerges?.({ repo: facts.repo, branch, from: state.refusedHead, head }))) return await note("branch_changed");
+    if (head !== state.refusedHead && !(await deps.onlyBaseMerges?.({ repo: facts.repo, branch, from: state.refusedHead, head, made: await recordedMerges(deps.pool, accountId, facts.workItemId) }))) return await note("branch_changed");
     // What the item changes is read at the refused commit: a merge of main on top of it is main's content, not the item's.
     if (!(await deps.mainHoldsChange({ repo: facts.repo, publicRepoId: state.publicRepoId, codeRepo: facts.codeRepo, overlayGlobs: facts.pairing.overlayGlobs, base: facts.baseSha, head: state.refusedHead }))) return no("not_retryable");
   } catch {
@@ -948,7 +956,7 @@ async function wakeRetry(deps: PlanePublishDeps, accountId: string, workItemId: 
   if (fresh !== "newer" || found.head === undefined) return fresh === "conflict" ? note("conflict") : no("not_retryable");
   try {
     // The head read after the merge also holds anything pushed since the check above: everything from the refused commit to it must be the platform's merges.
-    if (!(await deps.onlyBaseMerges?.({ repo: facts.repo, branch, from: state.refusedHead, head: found.head }))) return await note("branch_changed");
+    if (!(await deps.onlyBaseMerges?.({ repo: facts.repo, branch, from: state.refusedHead, head: found.head, made: await recordedMerges(deps.pool, accountId, facts.workItemId) }))) return await note("branch_changed");
   } catch {
     // fx-swallow-ok: GitHub could not be asked; nothing is pushed and the next push of the default branch asks again
     return no("not_retryable");
