@@ -148,6 +148,11 @@
 .pl-op-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
 .pl-op-notes p { margin: 0 0 4px; overflow-wrap: anywhere; }
 
+/* D#483 S5-e2: the open card's spend-limit line and its "Raise the limit" field. */
+.pl-envelope { margin: 0 0 12px; }
+.pl-envelope[hidden] { display: none; }
+.pl-envelope-raise { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+
 /* ── phone: one column, grouped by stage; the detail takes the whole window ── */
 
 @container (max-width: 640px) {

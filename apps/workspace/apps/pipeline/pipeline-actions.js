@@ -874,6 +874,68 @@ export function checkAmount(text, est) {
   return { ok: true, amount: n };
 }
 
+// D#483 S5-e2: the spend-limit line in the open card, and the owner/admin "Raise the limit" field (PUT /api/v1/envelopes/{id}).
+/** The same cap the route's own `amountField` holds `amount_usd` to (packages/api/src/routes/proposal-envelopes.ts). */
+const MAX_ENVELOPE_AMOUNT_USD = 99_999_999;
+
+/** What the raise field holds, checked before anything is sent: a bad amount never costs a request. */
+export function checkEnvelopeAmount(text) {
+  const t = typeof text === "string" ? text.trim() : "";
+  if (!AMOUNT_RE.test(t)) return { ok: false, sentence: "Enter a limit in dollars, like 12.50." };
+  const n = Number(t);
+  if (/\.\d{3}/.test(t)) return { ok: false, sentence: "Enter at most two decimals, like 12.50." };
+  if (!(n > 0)) return { ok: false, sentence: "Enter a limit above $0." };
+  if (n > MAX_ENVELOPE_AMOUNT_USD) return { ok: false, sentence: "Enter a limit of $" + MAX_ENVELOPE_AMOUNT_USD.toLocaleString("en-US", { minimumFractionDigits: 2 }) + " or less." };
+  return { ok: true, amount: n };
+}
+
+/** Criterion 9: the card's existing "N agent runs finished" line is this item's own run total; this says whose spending the envelope's `used` figure counts, so the two are not read as a contradiction. */
+export const SPEND_SCOPE_WORDS = { item: "Used by this item and its planned PRs.", batch: "Shared with the other items approved with it." };
+/** Criterion 17: the weekly auto-start envelope is changed from the Autonomy app, not this field (PUT /api/v1/envelopes/{id} refuses it, 409 envelope_scope). */
+export const WEEKLY_SPEND_NOTE = "This is the weekly auto-start limit. Change it from Autonomy, not here.";
+
+/** Criterion 10: how many planned PRs this limit holds back; null (no line) when none do. */
+export function waitingItemsLine(n) {
+  if (!Number.isInteger(n) || n < 1) return null;
+  return n + (n === 1 ? " planned PR is" : " planned PRs are") + " waiting on this limit.";
+}
+
+const ENVELOPE_GENERIC = "That didn't work. The limit wasn't changed.";
+/** Criterion 16: every refusal `PUT /api/v1/envelopes/{id}` can answer, worded for a limit (not REFUSALS' proposal wording). */
+export const ENVELOPE_REFUSALS = {
+  over_account_budget: "That limit is more than this account can still spend this month.",
+  setting_changed: "The limit changed while you saved. Check the figure above, then try again.",
+  envelope_scope: WEEKLY_SPEND_NOTE,
+  insufficient_role: "Only an owner or an admin can raise a spend limit.",
+  not_found: "This item's spend limit isn't there any more. Close and reopen the card.",
+  offline: OFFLINE_MESSAGE,
+  timeout: TIMEOUT_MESSAGE,
+  server_error: SERVER_ERROR_MESSAGE,
+};
+/** The sentence for a refused or failed raise, by the code the server (or the network) answered with; the figures are never touched here. */
+export function envelopeRefusalSentence(e) {
+  if (isRateLimited(e)) return "You're changing things too fast. " + retryWords(waitSeconds(e));
+  const code = e && typeof e.code === "string" ? e.code : "";
+  if (code === "envelope_below_first_run") {
+    const floor = isNum(e.minimumUsd) ? e.minimumUsd : null;
+    return floor !== null ? TOO_LOW_PREFIX + " Enter at least " + dollarsUp(floor) + "." : REFUSALS.envelope_below_first_run;
+  }
+  if (has(ENVELOPE_REFUSALS, code)) return ENVELOPE_REFUSALS[code];
+  if (e && e.kind === "server_error") return ENVELOPE_REFUSALS.server_error;
+  return ENVELOPE_GENERIC;
+}
+
+const ENVELOPE_UNCHECKED = "The current limit couldn't be read, so nothing was sent. Try again.";
+const ENVELOPE_UNKNOWN = "The answer was lost, and it isn't known whether the limit changed. Close and reopen the card to check.";
+const ENVELOPE_NOT_REREAD = "The limit was raised. The rest couldn't be read again; close and reopen the card to see it.";
+const notAboveSentence = (limit) => "The limit is " + money(limit) + " now. Enter more than that. Nothing was changed.";
+/** What a lost answer turned out to mean, from the limit read afterwards. */
+function lostReplySentence(limit, asked, before) {
+  if (limit === asked) return "The answer was lost, but the limit is now " + money(limit) + ": the change went through.";
+  if (limit === before) return "The answer was lost. The limit is still " + money(limit) + ", so the change has not gone through.";
+  return "The answer was lost. The limit is now " + money(limit) + ", which is not the amount you entered.";
+}
+
 /** True when the failure leaves the outcome unknown (the call may have been processed), so a retry must replay its key. */
 export const outcomeUnknown = (e) => !!e && (e.status === 0 || e.status >= 500);
 
@@ -2868,6 +2930,218 @@ export function createFollowUpsPanel({ itemId, onOpenItem }) {
     destroy() {
       closed = true;
       el.replaceChildren();
+    },
+  };
+}
+
+/**
+ * D#483 S5-e2: the spend-limit line for the open card, and the "Raise the limit" field an owner or admin presses open beside it. Keeps its own copy
+ * of `GET /api/v1/work-items/{id}`'s `envelope` (pipeline-app.js's `openItem` is the board's list row, which carries no `envelope`, and a list
+ * reload would lose one if it were kept there instead) — read when the card opens, on each of the card's activity reads and around a raise, never once
+ * per board row. Hidden while the item draws on no envelope (criterion 13): no empty line, no "Limit $0", no button. A first read that fails says so.
+ */
+export function createEnvelopePanel({ itemId, call = api } = {}) {
+  const ac = new AbortController();
+  let destroyed = false;
+  let st = { status: "loading", envelope: null, raiseOpen: false, phase: "idle", note: "" };
+  let draft = ""; // the raise field's text; read only when Save is pressed, so typing never redraws the field (focus and caret stay put)
+  const el = h("div", { class: "pl-envelope", "data-testid": "pl-envelope", hidden: true });
+
+  function set(patch) {
+    if (destroyed) return;
+    st = { ...st, ...patch };
+    draw();
+  }
+
+  async function readEnvelope() {
+    const body = await call("GET", "/api/v1/work-items/" + encodeURIComponent(itemId), undefined, ac.signal);
+    return body && body.envelope ? body.envelope : null;
+  }
+
+  let reading = false;
+  let asked = 0; // bumped by each card read and by Save, so an answer asked for before a raise never overwrites what followed it
+  async function load() {
+    if (destroyed || reading || st.phase === "sending") return;
+    reading = true;
+    const mine = ++asked;
+    try {
+      const envelope = await readEnvelope();
+      if (destroyed || mine !== asked) return;
+      // An unchanged answer is not redrawn.
+      if (st.status === "ready" && JSON.stringify(envelope) === JSON.stringify(st.envelope)) return;
+      set({ status: "ready", envelope });
+    } catch (e) {
+      // fx-swallow-ok: before a first answer the panel says the limit could not be read; after one the figures stay as they were
+      if (destroyed || mine !== asked || (e && e.name === "AbortError")) return;
+      if (st.status !== "ready") set({ status: "error" });
+    } finally {
+      reading = false;
+    }
+  }
+
+  // Kept across redraws, so a success is announced to a screen reader.
+  const live = h("p", { class: "pl-sr", role: "status", "aria-live": "polite", "data-testid": "pl-envelope-live" });
+  const announce = (amount) => sayLive(live, "The limit is now " + money(amount) + ".");
+
+  /** Called before the card redraws around the panel (which moves it): returns the function that puts the focus back. */
+  function hold() {
+    const inside = el.contains(document.activeElement) ? document.activeElement : null;
+    return () => {
+      if (inside) inside.focus({ preventScroll: true });
+    };
+  }
+
+  function openRaise() {
+    const env = st.envelope;
+    if (!env || st.phase === "sending") return;
+    if (st.raiseOpen) return set({ raiseOpen: false, note: "" });
+    // Criterion 11: pre-filled with the figure that releases the waiting planned PRs; with none waiting there is no such figure, so the field starts at
+    // the current limit. A needed_usd at or below the current limit releases nothing either, so it is never offered: the field still starts at the
+    // current limit (it can only ever be below it by construction, but the read is never trusted past this screen's own invariant).
+    const pre = isNum(env.needed_usd) && env.needed_usd > env.amount_usd ? env.needed_usd : env.amount_usd;
+    draft = (Math.ceil(pre * 100 - 1e-6) / 100).toFixed(2); // up to the cent: rounding down would not release what waits
+    set({ raiseOpen: true, note: "" });
+  }
+
+  function cancelRaise() {
+    if (st.phase === "sending") return;
+    draft = "";
+    set({ raiseOpen: false, note: "" });
+  }
+
+  /** The item read again: `{ envelope }`, or null when the read itself failed (the figures on screen then stay as they were). */
+  async function reread() {
+    try {
+      return { envelope: await readEnvelope() };
+    } catch {
+      // fx-swallow-ok: each caller says in words what a failed read leaves unknown
+      return null;
+    }
+  }
+
+  async function save() {
+    const env = st.envelope;
+    if (!env || st.phase === "sending") return;
+    const checked = checkEnvelopeAmount(draft);
+    if (!checked.ok) return set({ note: checked.sentence });
+    asked++;
+    set({ phase: "sending", note: "" });
+    // Read right before the write: the card may be old, and the route takes any amount, a lower one included. A change between this read and the
+    // write is still possible.
+    const now = await reread();
+    if (destroyed) return;
+    if (!now) return set({ phase: "error", note: ENVELOPE_UNCHECKED });
+    const fresh = now.envelope;
+    if (!fresh || fresh.id !== env.id) return set({ envelope: fresh, phase: "error", note: ENVELOPE_REFUSALS.not_found });
+    if (!(checked.amount > fresh.amount_usd)) return set({ envelope: fresh, phase: "error", note: notAboveSentence(fresh.amount_usd) });
+    let res;
+    try {
+      // Criterion 15: the body is { amount_usd } and nothing else; no version is sent (putEnvelopeBody stays .strict() with no from_version).
+      res = await call("PUT", "/api/v1/envelopes/" + encodeURIComponent(fresh.id), { amount_usd: checked.amount });
+    } catch (e) {
+      if (destroyed || (e && e.name === "AbortError")) return;
+      const after = await reread();
+      if (destroyed) return;
+      const envelope = after ? after.envelope : fresh;
+      if (!outcomeUnknown(e)) return set({ envelope, phase: "error", note: envelopeRefusalSentence(e) });
+      if (!after || !envelope) return set({ phase: "error", note: ENVELOPE_UNKNOWN });
+      const through = envelope.amount_usd === checked.amount;
+      if (through) draft = "";
+      if (through) announce(envelope.amount_usd);
+      return set({ envelope, raiseOpen: !through, phase: through ? "idle" : "error", note: lostReplySentence(envelope.amount_usd, checked.amount, fresh.amount_usd) });
+    }
+    if (destroyed) return;
+    draft = "";
+    const after = await reread();
+    if (destroyed) return;
+    announce(isNum(res && res.amount_usd) ? res.amount_usd : checked.amount);
+    if (after) return set({ envelope: after.envelope, raiseOpen: false, phase: "idle", note: "" });
+    // The write was answered and the read was not: show the new limit, and nothing about waiting PRs that may be out of date.
+    set({ envelope: { ...fresh, amount_usd: isNum(res && res.amount_usd) ? res.amount_usd : checked.amount, waiting_items: 0, needed_usd: null }, raiseOpen: false, phase: "idle", note: ENVELOPE_NOT_REREAD });
+  }
+
+  function draw() {
+    const env = st.envelope;
+    if (st.status === "error") {
+      el.hidden = false;
+      el.replaceChildren(
+        h("p", { class: "pl-muted", role: "status", "data-testid": "pl-envelope-unread" }, "The spend limit couldn't be read."),
+        h("button", { type: "button", class: "pl-act", "data-testid": "pl-envelope-again", onClick: load }, "Try again")
+      );
+      return;
+    }
+    if (st.status !== "ready" || !env) {
+      el.hidden = true;
+      el.replaceChildren();
+      return;
+    }
+    el.hidden = false;
+    const active = el.contains(document.activeElement) ? document.activeElement : null;
+    const held = active && active.dataset ? active.dataset.testid : null;
+    const caret = held === "pl-envelope-input" ? [active.selectionStart, active.selectionEnd] : null;
+    const waiting = waitingItemsLine(env.waiting_items);
+    const busy = st.phase === "sending";
+    const fieldId = "pl-envelope-amount-" + itemId;
+    el.replaceChildren(
+      h("p", { "data-testid": "pl-envelope-line" }, "Limit " + money(env.amount_usd) + ", used " + money(env.spent_usd) + "."),
+      env.scope === "weekly_autostart"
+        ? h("p", { class: "pl-muted", "data-testid": "pl-envelope-weekly" }, WEEKLY_SPEND_NOTE)
+        : h("p", { class: "pl-muted", "data-testid": "pl-envelope-scope" }, SPEND_SCOPE_WORDS[env.scope] || ""),
+      ...(waiting ? [h("p", { class: "pl-muted", "data-testid": "pl-envelope-waiting" }, waiting)] : []),
+      ...(env.may_raise
+        ? [
+            h(
+              "div",
+              { class: "pl-envelope-raise" },
+              h("button", { type: "button", class: "pl-act", "data-testid": "pl-envelope-raise", "aria-expanded": String(st.raiseOpen), "aria-disabled": busy ? "true" : "false", onClick: openRaise }, "Raise the limit"),
+              ...(st.raiseOpen
+                ? [
+                    h(
+                      "label",
+                      { class: "pl-inbox-amountlabel", for: fieldId },
+                      "New limit (USD)",
+                      h("input", {
+                        type: "text",
+                        id: fieldId,
+                        class: "pl-inbox-amount",
+                        inputMode: "decimal",
+                        autocomplete: "off",
+                        value: draft,
+                        "data-testid": "pl-envelope-input",
+                        onInput: (e) => (draft = e.target.value),
+                        onKeydown: (e) => {
+                          if (e.key !== "Enter" || e.repeat) return; // a held Enter saves once
+                          e.preventDefault();
+                          save();
+                        },
+                      })
+                    ),
+                    h("button", { type: "button", class: "pl-act", "data-testid": "pl-envelope-save", "aria-disabled": busy ? "true" : "false", onClick: save }, "Save"),
+                    h("button", { type: "button", class: "pl-act", "data-testid": "pl-envelope-cancel", "aria-disabled": busy ? "true" : "false", onClick: cancelRaise }, "Cancel"),
+                  ]
+                : []),
+              ...(st.note ? [h("p", { class: "pl-muted", role: "alert", "data-testid": "pl-envelope-note" }, st.note)] : [])
+            ),
+          ]
+        : []),
+      live
+    );
+    if (held) {
+      const again = el.querySelector('[data-testid="' + held + '"]') || el.querySelector('[data-testid="pl-envelope-raise"]');
+      if (again) again.focus();
+      if (again && caret && again.setSelectionRange) again.setSelectionRange(...caret); // a redraw from a new read must not move the caret
+    }
+  }
+
+  load();
+  return {
+    el,
+    itemId,
+    refresh: load,
+    hold,
+    destroy() {
+      destroyed = true;
+      ac.abort();
     },
   };
 }
