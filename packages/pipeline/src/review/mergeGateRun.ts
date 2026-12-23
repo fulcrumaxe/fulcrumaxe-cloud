@@ -379,7 +379,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
           // instead of stopping as foreign or passing for want of one.
           if (waiting) return { ...snap, statuses: hasStatus(snap) ? snap.statuses.map((s) => (s.context === GATE1_CONTEXT ? { ...s, state: "pending" } : s)) : [...snap.statuses, { context: GATE1_CONTEXT, state: "pending" }], ...(hasStatus(snap) ? {} : { statusesTotalCount: snap.statusesTotalCount + 1 }) };
           if (who === null) return snap;
-          if (who.ours && who.state === "SUCCESS") return snap;
+          if (who.ours && who.state === "SUCCESS") return { ...snap, gate1ByOurApp: true as const };
           if (!who.ours) foreign();
           return { ...snap, statuses: snap.statuses.map((s) => (s.context === GATE1_CONTEXT ? { ...s, state: "failure" } : s)) };
         },

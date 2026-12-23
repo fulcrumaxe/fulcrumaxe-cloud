@@ -24,7 +24,7 @@ import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence 
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
 import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
-import { UNVERIFIABLE_ESCALATION_CODE } from './reviewHold.js';
+import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
 import { readUnverifiable } from './unverifiable.js';
@@ -407,8 +407,10 @@ export function reviewerUnverifiableSentence(reasons: readonly string[], stored:
     const reason = safeModelText(item.reason, 300);
     return `${i + 1}. ${criterion}${reason === '' ? '' : ` (could not verify because: ${reason})`}`;
   });
+  const it = items.length === 1 ? 'it' : 'them';
+  const why = noCoverSentence(reasons);
   return capText([
-    `The ${name} could not verify ${items.length === 1 ? 'this criterion' : 'these criteria'} where it ran, so no changes were requested and nothing was sent back to the builder. A person needs to verify ${items.length === 1 ? 'it' : 'them'}, then merge or close the pull request on GitHub:`,
+    `The ${name} could not verify ${items.length === 1 ? 'this criterion' : 'these criteria'} where it ran, so no changes were requested and nothing was sent back to the builder. ${why === null ? '' : `${why} `}${why === null ? `A person needs to verify ${it}, then merge or close the pull request on GitHub:` : `Once the tests have run on the pull request, press Continue the review on the Needs you page, or verify ${it} yourself:`}`,
     ...lines,
   ].join('\n'), 3500);
 }

@@ -274,7 +274,7 @@ describe("recordRound [pg]", () => {
     };
 
     it("CI entirely green on the head: the unverifiable counts as a pass, the item is at review_passed and no person is asked", async () => {
-      const { out, accountId, workItemId } = await roundWith(ciOf({ state: "settled", reasons: [], allGreen: true }));
+      const { out, accountId, workItemId } = await roundWith(ciOf({ state: "settled", reasons: [], allGreen: true, suitesRan: true }));
       expect(out.decision).toBe("all_passed");
       expect(await stageOf(accountId, workItemId)).toBe("review_passed");
       expect((await events(accountId, workItemId)).filter((e) => e.kind === "escalated")).toEqual([]);
@@ -285,7 +285,7 @@ describe("recordRound [pg]", () => {
       const unverifiable = await reviewerRun(accountId, workItemId, "code-reviewer", "fail");
       const pass = await reviewerRun(accountId, workItemId, "acceptance-tester", "pass");
       const verdicts: GatheredVerdict[] = [{ role: "code-reviewer", runId: unverifiable, verdict: "fail", unverifiable: true }, { role: "acceptance-tester", runId: pass, verdict: "pass" }];
-      const out = await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts }, ciOf({ state: "settled", reasons: [], allGreen: true }));
+      const out = await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts }, ciOf({ state: "settled", reasons: [], allGreen: true, suitesRan: true }));
       expect(out.decision).toBe("unverifiable");
       expect(await stageOf(accountId, workItemId)).toBe("needs_human");
     });

@@ -1107,6 +1107,21 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1c: a cloud item counts fx-gate1 only when
     }
   });
 
+  it("an untested criterion with a skipped check: our App's fx-gate1 covers it at the gate, a person's does not, and nor does any on a pair that is not listed", async () => {
+    const untested = async (creator: typeof OURS) => {
+      const t = await posted(creator);
+      t.w.pub.checks[PUB_HEAD] = [green, { name: "tests", status: "completed", conclusion: "skipped" }];
+      await h.admin.query("UPDATE agent_runs SET envelope = '{\"verdict\":\"unverifiable\"}'::jsonb WHERE work_item_id = $1 AND role = 'acceptance-tester'", [t.w.workItemId]);
+      return t;
+    };
+    const ours = await untested(OURS);
+    expect(await ours.run(LISTED)).toMatchObject({ outcome: "merge_delegated", headSha: PUB_HEAD });
+    for (const [t, listed] of [[await untested(AGENT), LISTED], [await untested(OURS), undefined]] as const) {
+      expect(reasons(await t.run(listed))).toContain("verdict_not_pass_acceptance_tester");
+      expect(t.calls).toEqual([]);
+    }
+  });
+
   it("our App's bot posted it: green, delegated (go phase, and the order phase on the attester's client)", async () => {
     const go = await posted(OURS);
     expect(await go.run(LISTED)).toMatchObject({ outcome: "merge_delegated", headSha: PUB_HEAD });

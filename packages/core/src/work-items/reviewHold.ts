@@ -14,10 +14,25 @@ export const NO_VERDICT_ESCALATION_CODE = 'reviewer_no_verdict';
 
 /**
  * A reviewer said it could not verify some criteria in its environment (`escalated`, code `reviewer_unverifiable`; reasons: the roles; run_id: the reviewer's run,
- * whose stored envelope holds the criteria and why). The item is at Needs a person and no fix round was started. It is NOT a review hold: pressing Approve would
- * ask the same reviewer in the same environment, so the person verifies the criteria themselves and merges or closes on GitHub.
+ * whose stored envelope holds the criteria and why). The item is at Needs a person and no fix round was started. The person verifies the criteria themselves and
+ * merges or closes on GitHub. It is a review hold only with a reason below: otherwise pressing Approve would read the same answer and nothing else could change.
  */
 export const UNVERIFIABLE_ESCALATION_CODE = 'reviewer_unverifiable';
+
+/**
+ * Added to that escalation's reasons, after the roles. With one of them Approve re-enters the review: the stored answers are reused and the checks are read again,
+ * so checks that have since run on the same commit count. It also lets the card say why the checks did not stand in for the test: they did not run the suites for this
+ * change (`ci_no_cover`), or the only checks were those of a paired item's private copy, which leaves the product suites out (`ci_private_copy`).
+ */
+export const UNVERIFIABLE_NO_COVER_REASON = 'ci_no_cover';
+export const UNVERIFIABLE_PRIVATE_COPY_REASON = 'ci_private_copy';
+
+/** The card's words for those reasons, or null when the stop carries neither. Fixed text. */
+export function noCoverSentence(reasons: readonly string[]): string | null {
+  if (reasons.includes(UNVERIFIABLE_PRIVATE_COPY_REASON)) return "There is no public pull request yet, and the private copy's checks leave the tests out, so nothing has tested this: it is not a pass. The change to merge is the public pull request, once it is open.";
+  if (reasons.includes(UNVERIFIABLE_NO_COVER_REASON)) return 'The checks on this commit do not show that the tests for this change ran (a check was skipped, or the public copy was not built from this commit), so they do not stand in: it is not a pass.';
+  return null;
+}
 
 /**
  * D#694 B6-5: escalations the merge queue made (a used-up retry, or the host's silence for the bound). The pull request is open and nothing is wrong with the build, so
@@ -26,20 +41,25 @@ export const UNVERIFIABLE_ESCALATION_CODE = 'reviewer_unverifiable';
 export const QUEUE_ESCALATION_CODES: readonly string[] = ['merge_queue_retry_used', 'merge_queue_no_answer'];
 
 export async function readReviewHold(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<boolean> {
-  const code = await readEscalationCode(client, workItemId);
+  const { code, reasons } = await readEscalation(client, workItemId);
+  if (code === UNVERIFIABLE_ESCALATION_CODE) return noCoverSentence(reasons) !== null;
   return code === NO_VERDICT_ESCALATION_CODE || (code !== null && QUEUE_ESCALATION_CODES.includes(code)) || (code !== null && BRANCH_QUESTION_CODES.includes(code) && (await readBranchAnswerHold(client, workItemId)));
 }
 
 /** The newest escalation's code since the item last reached Needs a person, or null. */
 export async function readEscalationCode(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<string | null> {
-  const { rows } = await client.query<{ code: string | null }>(
-    `SELECT e.code FROM work_item_driver_events e
+  return (await readEscalation(client, workItemId)).code;
+}
+
+async function readEscalation(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<{ code: string | null; reasons: readonly string[] }> {
+  const { rows } = await client.query<{ code: string | null; reasons: string[] | null }>(
+    `SELECT e.code, e.reasons FROM work_item_driver_events e
       WHERE e.work_item_id = $1::uuid AND e.kind = 'escalated'
         AND e.created_at >= COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz)
       ORDER BY e.seq DESC LIMIT 1`,
     [workItemId],
   );
-  return rows[0]?.code ?? null;
+  return { code: rows[0]?.code ?? null, reasons: rows[0]?.reasons ?? [] };
 }
 
 /**

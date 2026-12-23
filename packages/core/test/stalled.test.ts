@@ -227,3 +227,23 @@ describe('R6: the action is the card\'s top button', () => {
     expect(TRANSIENT_GATE_REASONS).toContain('public_pr_not_open');
   });
 });
+
+describe('a reviewer that could not run the tests: the sentence names the button this stage draws', () => {
+  const words = (stage: string) => classifyStall(facts({ stage, last: last('stopped', 'reviewer_environment', ['acceptance_tester']) }))!.why;
+  it.each(['pr_opened', 'changes_requested', 'review_passed', 'needs_human'])('at %s', (stage) => {
+    // At Needs a person the stage is held for the review, which is the one way such a stop happens there.
+    const button = stallActionLabel(stage, { discussionId: 'd', kind: 'feature', hasSpec: true, noVerdictHold: stage === 'needs_human' })!;
+    expect(words(stage)).toContain(`press ${button}: that reviewer starts again`);
+    for (const other of ['Approve and review', 'Continue the review', 'Check the merge']) if (other !== button) expect(words(stage)).not.toContain(other);
+  });
+});
+
+describe('a reviewer could not verify, and the checks did not stand in: the card says why', () => {
+  const why = (reasons: string[]) => classifyStall(facts({ stage: 'needs_human', last: last('escalated', 'reviewer_unverifiable', reasons) }))!.why;
+  it('a private copy', () => {
+    expect(why(['acceptance_tester', 'ci_private_copy'])).toContain('nothing has tested this: it is not a pass');
+    expect(why(['acceptance_tester', 'ci_private_copy'])).toContain('Press Continue the review to read the checks again');
+  });
+  it('a skipped check', () => expect(why(['acceptance_tester', 'ci_no_cover'])).toContain('do not show that the tests for this change ran'));
+  it('neither: the sentence is as before', () => expect(why(['code_reviewer'])).toBe('A reviewer could not check some of the criteria in its environment.'));
+});

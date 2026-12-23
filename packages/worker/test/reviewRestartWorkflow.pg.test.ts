@@ -4,6 +4,9 @@ import type { Pool, PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { InstallationHttp } from "@fx/github";
 import { decideRound } from "@fx/pipeline";
+import { readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
+import type { CiGate, CiWaitReading } from "../../pipeline/src/review/ciWait.js";
+import { recordRound } from "../../pipeline/src/review/roundDecision.js";
 import { writeRunStatus, type ExecutionTarget, type ExecutionTargetRegistry } from "@fx/runner";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -160,7 +163,15 @@ describe("continuing a review after a reviewer could not run the tests [pg]", { 
     const go = () => advanceWorkflow({ ...ids, userId: a.userId, actionId: randomUUID(), haltEpoch: 0 });
     const runs = async (role: string) => (await admin.query("SELECT a.status, k.idempotency_key AS key FROM agent_runs a JOIN agent_run_idempotency_keys k ON k.run_id = a.id WHERE a.work_item_id = $1 AND a.role = $2 ORDER BY a.created_at", [itemId, role])).rows as Array<{ status: string; key: string }>;
     const tails = async (role: string) => (await runs(role)).map((r) => `${r.key.slice(r.key.indexOf(role) + role.length)} ${r.status}`);
-    return { scripts, denials, press, go, tails };
+    const stage = async () => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [itemId])).rows[0].stage as string;
+    // The item's stage and whether it is held for the review are read from the database, as the worker reads them.
+    const faked = t.worker.advanceLoadItem.getMockImplementation()!;
+    t.worker.advanceLoadItem.mockImplementation(async () => {
+      const now = await stage();
+      return { ...(await faked()), stage: now, reviewHold: now === "needs_human" && (await withTenant(writerPool, a.accountId, (c) => readReviewHold(c, itemId))) };
+    });
+    const useRealRound = (gate: CiGate) => t.worker.advanceRecordRound.mockImplementation(async (_who, input) => recordRound(writerPool, registry, { ...input, ...ids, prNumber: 41, headSha: H1 } as never, gate) as never);
+    return { scripts, denials, press, go, tails, stage, useRealRound };
   }
 
   it("after two runs that gave nothing, the press that follows an environment failure starts the reviewer again, each time up to 3", async () => {
@@ -200,5 +211,23 @@ describe("continuing a review after a reviewer could not run the tests [pg]", { 
     const after = await t.tails("code-reviewer");
     expect(after.length).toBe(first.length + 1);
     expect(after.at(-1)).toContain("succeeded");
+  });
+
+  it("unverifiable on a private copy stops for a person; Continue the review reads the checks again and the stored answers pass, with no reviewer run again", async () => {
+    const t = await world();
+    const UNVERIFIABLE = { verdict: "unverifiable", unverifiable: [{ criterion: "AC1: the footer shows the year", reason: "no browser here" }], findings: [], summary: "could not check" };
+    t.scripts["acceptance-tester"] = [{ envelope: UNVERIFIABLE }];
+    // The real round: its verdicts, its escalation and its stage moves. Only the CI reading is scripted.
+    let reading: CiWaitReading = { state: "settled", reasons: [], allGreen: true, privateCopy: true };
+    t.useRealRound({ read: async () => reading });
+    await t.press();
+    expect(await t.go()).toEqual({ status: "needs_human", detail: "reviewer_unverifiable" });
+    expect(await t.stage()).toBe("needs_human");
+    const before = await t.tails("acceptance-tester");
+    reading = { state: "settled", reasons: [], allGreen: true, suitesRan: true };
+    await t.press();
+    expect(await t.go()).toEqual({ status: "merged", detail: undefined });
+    expect(await t.stage()).toBe("review_passed");
+    expect(await t.tails("acceptance-tester")).toEqual(before);
   });
 });

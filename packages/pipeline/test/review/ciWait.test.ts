@@ -55,7 +55,7 @@ describe("readCiWait", () => {
     expect({ state: named.state, reasons: named.reasons }).toEqual(readCiWait(s, HEAD));
     // Reported ones are not named; with nothing missing there is no `missing` at all (an unfinished check is named under `running`).
     expect(readCiWaitNamed(snap({ requiredContexts: ["build", "guard"], checkRuns: [run("build", "completed", "success"), run("guard", "queued")] }), HEAD)).toEqual({ state: "pending", reasons: ["check_running"], running: ["guard"] });
-    expect(readCiWaitNamed(snap(), HEAD)).toEqual({ state: "settled", reasons: [], allGreen: true });
+    expect(readCiWaitNamed(snap(), HEAD)).toEqual({ state: "settled", reasons: [], allGreen: true, suitesRan: true });
   });
 
   it("readCiWaitNamed names the finished checks that failed: failure and timed_out check runs, failure and error statuses (never cancelled or action_required, never our own status)", () => {
@@ -73,6 +73,18 @@ describe("readCiWait", () => {
     expect(named.state).toBe("settled");
     expect(named.failed).toBeUndefined();
     expect(named.allGreen).toBeUndefined();
+  });
+
+  it("suitesRan: every check run succeeded, or our own App posted Gate 1 on the head; a skipped or neutral check, or no check run, is never proof of testing", () => {
+    const ran = (checkRuns: ReturnType<typeof run>[], statuses: { context: string; state: string }[] = []) => readCiWaitNamed(snap({ checkRuns, statuses }), HEAD).suitesRan;
+    const skipped = [run("a", "completed", "success"), run("b", "completed", "skipped")];
+    expect(ran([run("a", "completed", "success")])).toBe(true);
+    expect(ran(skipped)).toBeUndefined();
+    expect(ran([run("a", "completed", "neutral")])).toBeUndefined();
+    // Who posted fx-gate1 is not in a snapshot: a bare success is anyone's.
+    expect(ran(skipped, [{ context: "fx-gate1", state: "success" }])).toBeUndefined();
+    expect(readCiWaitNamed({ ...snap({ checkRuns: skipped, statuses: [{ context: "fx-gate1", state: "success" }] }), gate1ByOurApp: true }, HEAD).suitesRan).toBe(true);
+    expect(ran([], [{ context: "ci/x", state: "success" }])).toBeUndefined();
   });
 
   it("allGreen: every check run success, skipped or neutral and every status success; a head with no check run is not all green; a pending head reports neither", () => {

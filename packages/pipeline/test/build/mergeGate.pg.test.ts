@@ -64,6 +64,11 @@ interface Case {
     | "green_on_old_pending_on_head"
     | "none"
     | "own_status_only"
+    | "all_succeeded"
+    | "one_skipped"
+    | "one_skipped_gate1_status"
+    | "one_skipped_gate1_ours"
+    | "statuses_only"
     | "one_failing"
     | "pending_status"
     | "wrong_sha_data"
@@ -563,7 +568,41 @@ const CASES: Case[] = [
   {
     name: "acceptance-tester `unverifiable` with CI entirely green on the head is covered by CI",
     runs: [pass("code-reviewer"), { role: "acceptance-tester", verdict: "unverifiable" }],
+    ci: "all_succeeded",
     expect: "merge",
+  },
+  {
+    name: "acceptance-tester `unverifiable` with a skipped check is not covered: green, but the suites may not have run",
+    runs: [pass("code-reviewer"), { role: "acceptance-tester", verdict: "unverifiable" }],
+    ci: "one_skipped",
+    expect: "human",
+    reasons: ["verdict_not_pass_acceptance_tester"],
+  },
+  {
+    name: "acceptance-tester `unverifiable` with a neutral check is not covered",
+    runs: [pass("code-reviewer"), { role: "acceptance-tester", verdict: "unverifiable" }],
+    expect: "human",
+    reasons: ["verdict_not_pass_acceptance_tester"],
+  },
+  {
+    name: "acceptance-tester `unverifiable` with a skipped check and an fx-gate1 our App posted is covered",
+    runs: [pass("code-reviewer"), { role: "acceptance-tester", verdict: "unverifiable" }],
+    ci: "one_skipped_gate1_ours",
+    expect: "merge",
+  },
+  {
+    name: "acceptance-tester `unverifiable` with a skipped check and an fx-gate1 success nobody showed our App posted is not covered",
+    runs: [pass("code-reviewer"), { role: "acceptance-tester", verdict: "unverifiable" }],
+    ci: "one_skipped_gate1_status",
+    expect: "human",
+    reasons: ["verdict_not_pass_acceptance_tester"],
+  },
+  {
+    name: "acceptance-tester `unverifiable` with a green commit status and no check run at all is not covered",
+    runs: [pass("code-reviewer"), { role: "acceptance-tester", verdict: "unverifiable" }],
+    ci: "statuses_only",
+    expect: "human",
+    reasons: ["verdict_not_pass_acceptance_tester"],
   },
   {
     name: "acceptance-tester `unverifiable` with a red check is not covered: both reasons stay",
@@ -783,6 +822,16 @@ describe("H14b merge gate: table [pg]", () => {
       case "none":
         return { ciBySha: { [HEAD]: snap(HEAD, [], []) } };
       // Green by our own review status alone: the repository has no check of its own that passed.
+      case "all_succeeded":
+        return { ciBySha: { [HEAD]: snap(HEAD, [ok], []) } };
+      case "one_skipped":
+        return { ciBySha: { [HEAD]: snap(HEAD, [ok, { name: "tests", status: "completed", conclusion: "skipped" }], []) } };
+      case "one_skipped_gate1_status":
+        return { ciBySha: { [HEAD]: snap(HEAD, [ok, { name: "tests", status: "completed", conclusion: "skipped" }], [{ context: "fx-gate1", state: "success" }]) } };
+      case "one_skipped_gate1_ours":
+        return { ciBySha: { [HEAD]: { ...snap(HEAD, [ok, { name: "tests", status: "completed", conclusion: "skipped" }], [{ context: "fx-gate1", state: "success" }]), gate1ByOurApp: true } } };
+      case "statuses_only":
+        return { ciBySha: { [HEAD]: snap(HEAD, [], [{ context: "ci/unit", state: "success" }]) } };
       case "own_status_only":
         return { ciBySha: { [HEAD]: snap(HEAD, [], [{ context: REVIEW_STATUS_CONTEXT, state: "success" }]) } };
       case "one_failing":

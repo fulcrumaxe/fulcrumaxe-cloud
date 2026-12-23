@@ -6,6 +6,7 @@ import type { GitHubHttp } from "../../src/build/githubMergePort.js";
 import { createCiGate, type CiGate } from "../../src/review/ciWait.js";
 import { readPublicPullRequest } from "../../src/review/publicPullRequest.js";
 import { recordRound } from "../../src/review/roundDecision.js";
+import { readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import { discussingItem } from "../plan/helpers/panelFixtures.js";
 import { createFakeExecutionTarget } from "../build/helpers/fakeExecutionTarget.js";
 import { seedAccount, seedRepo } from "../build/helpers/seed.js";
@@ -321,6 +322,118 @@ describe("a paired item: the wait reads the public pull request's CI", () => {
     });
     return { w, pub, gate, opened, privLocal, pubLocal };
   }
+
+  /** The code reviewer passed; the acceptance tester could not run a criterion's test where it ran. */
+  async function recordUnverifiable(w: World, gate: CiGate, role: "code-reviewer" | "acceptance-tester" = "acceptance-tester") {
+    const out: import("../../src/review/verdicts.js").GatheredVerdict[] = [];
+    for (const r of REQUIRED) {
+      const id = randomUUID();
+      const envelope = r === role ? { verdict: "unverifiable", unverifiable: [{ criterion: "AC1: the footer shows the year", reason: "no browser here" }] } : { verdict: "pass" };
+      await h.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, $4, 'production', 'succeeded', $5::jsonb, $6)", [id, w.accountId, w.workItemId, r, JSON.stringify(envelope), HEAD]);
+      out.push({ role: r, verdict: r === role ? ("fail" as const) : ("pass" as const), runId: id, ...(r === role ? { unverifiable: true } : {}) });
+    }
+    const again = () => recordRound(h.runWriterPool, registry, { accountId: w.accountId, workItemId: w.workItemId, headSha: HEAD, prNumber: PR, requiredRoles: REQUIRED, verdicts: out }, gate);
+    return { out: await again(), again };
+  }
+  const stops = async (w: World) => (await withTenant(h.runWriterPool, w.accountId, (c) => listDriverEvents(c, w.workItemId))).filter((e) => e.code === "reviewer_unverifiable");
+  const holds = (w: World) => withTenant(h.runWriterPool, w.accountId, (c) => readReviewHold(c, w.workItemId));
+  const skippedToo = [...green, { name: "tests", status: "completed", conclusion: "skipped" }];
+
+  it("no public pull request: the private copy's green is no cover, the item waits for a person, and nothing is a pass or a complaint", async () => {
+    const t = await pairedWorld({ priv: { [HEAD]: green }, prNumber: null });
+    const { out } = await recordUnverifiable(t.w, t.gate);
+    expect(out.decision).toBe("unverifiable");
+    expect(t.opened).toEqual(["private"]);
+    expect(await stageOf(t.w)).toBe("needs_human");
+    expect(await transitions(t.w)).toEqual([]);
+    expect((await verdictEvents(t.w)).flatMap((e) => e.reasons ?? []).sort()).toEqual(["acceptance_tester_unverifiable", "code_reviewer_pass"]);
+    expect((await stops(t.w))[0]!.reasons).toEqual(["acceptance_tester", "ci_private_copy"]);
+    expect(await holds(t.w)).toBe(true);
+  });
+
+  it("the way on: once the public pull request is open and green on a head built from the reviewed one, the same stored verdicts are read as passed", async () => {
+    const t = await pairedWorld({ priv: { [HEAD]: green }, prNumber: null });
+    const round = await recordUnverifiable(t.w, t.gate);
+    expect(round.out.decision).toBe("unverifiable");
+    await h.admin.query("UPDATE plane_pushes SET state = 'pr_opened', head_sha = $2, tip_sha = $2, source_head = $3, pr_number = $4, pr_url = $5 WHERE work_item_id = $1", [t.w.workItemId, PUB_HEAD, HEAD, PUB_PR, `https://github.com/customer-co/storefront-public/pull/${PUB_PR}`]);
+    expect((await round.again()).decision).toBe("all_passed");
+    expect(await stageOf(t.w)).toBe("review_passed");
+  });
+
+  it.each([
+    ["built from the reviewed head, all green", HEAD, {}, "all_passed"],
+    ["built from another head", "d".repeat(40), {}, "unverifiable"],
+    ["with no recorded source head", null, {}, "unverifiable"],
+    ["taken over by a person", HEAD, { managed: true }, "unverifiable"],
+    ["with a skipped check", HEAD, { pub: { [PUB_HEAD]: skippedToo } }, "unverifiable"],
+  ] as const)("a public pull request %s: %s", async (_name, source, opts, decision) => {
+    const t = await pairedWorld({ ...opts });
+    await h.admin.query("UPDATE plane_pushes SET source_head = $2 WHERE work_item_id = $1", [t.w.workItemId, source]);
+    expect((await recordUnverifiable(t.w, t.gate)).out.decision).toBe(decision);
+  });
+
+  it.each([
+    ["every check succeeded", green, [], "all_passed"],
+    ["one check was skipped", skippedToo, [], "unverifiable"],
+    ["one check was neutral", [...green, { name: "tests", status: "completed", conclusion: "neutral" }], [], "unverifiable"],
+    ["every check was skipped", [skippedToo[1]!], [], "unverifiable"],
+    ["a check was skipped and someone set an fx-gate1 success, which no App of ours can post here", skippedToo, [{ context: "fx-gate1", state: "success" }], "unverifiable"],
+  ] as const)("a repository with one plane where %s: %s", async (_name, checks, statuses, decision) => {
+    const w = await world({ repo: { checks: { [HEAD]: [...checks] }, statuses: { [HEAD]: Object.fromEntries(statuses.map((s) => [s.context, s.state])) } } });
+    expect((await recordUnverifiable(w, gateOver(w))).out.decision).toBe(decision);
+    expect((await stops(w)).flatMap((e) => e.reasons ?? [])).toEqual(decision === "unverifiable" ? ["acceptance_tester", "ci_no_cover"] : []);
+  });
+
+  it("a runner_local repository with one plane and green checks is covered as before", async () => {
+    const w = await localWorld({ checks: { [HEAD]: green } });
+    expect((await recordUnverifiable(w, localGate(w))).out.decision).toBe("all_passed");
+  });
+
+  it("a code reviewer that could not verify is never covered, so the stop says nothing about the checks", async () => {
+    const w = await world({ repo: { checks: { [HEAD]: green } } });
+    expect((await recordUnverifiable(w, gateOver(w), "code-reviewer")).out.decision).toBe("unverifiable");
+    expect((await stops(w))[0]!.reasons).toEqual(["code_reviewer"]);
+    expect(await holds(w)).toBe(false);
+  });
+
+  const OUR_APP = { __typename: "Bot", login: "fx-cloud-app[bot]" };
+  const PUB_SLUG = "customer-co/storefront-public";
+  it.each([
+    ["our App", OUR_APP, PUB_SLUG, "all_passed"],
+    ["a person", { __typename: "User", login: "autonomous-agent-7" }, PUB_SLUG, "unverifiable"],
+    ["another app's bot", { __typename: "Bot", login: "other-app[bot]" }, PUB_SLUG, "unverifiable"],
+    ["our App, on a repository that is not listed", OUR_APP, "someone/else", "unverifiable"],
+  ] as const)("a skipped check and an fx-gate1 success posted by %s: %s", async (_who, creator, listed, decision) => {
+    for (const local of [false, true]) {
+      const t = await pairedWorld({ local, pub: { [PUB_HEAD]: skippedToo }, gate1World: gate1World({ creators: { [PUB_HEAD]: creator } }), gate1Repos: listed });
+      await h.admin.query("UPDATE plane_pushes SET source_head = $2 WHERE work_item_id = $1", [t.w.workItemId, HEAD]);
+      t.pub.statuses[PUB_HEAD] = { "fx-gate1": "success" };
+      expect((await recordUnverifiable(t.w, t.gate)).out.decision, `runner_local ${local}`).toBe(decision);
+      expect(t.pubLocal?.denied ?? []).toEqual([]);
+    }
+  });
+
+  it("a runner_local pair where only a ruleset requires fx-gate1: the round reads it, asks for the full run, waits, and then passes", async () => {
+    const g = gate1World({ now: "2026-11-07T10:00:00Z" });
+    const full = (startedAt: string) => [
+      ...GATE1_WORKFLOW_CONTEXTS.map((name) => ({ name, status: "completed", conclusion: "success", startedAt, app: { id: ACTIONS_APP_ID } })),
+      { name: "rerun-ci-at-full-scope", status: "completed", conclusion: "skipped", startedAt, app: { id: ACTIONS_APP_ID } },
+    ];
+    const t = await pairedWorld({ local: true, pub: { [PUB_HEAD]: full("2026-11-07T09:00:00Z") }, gate1World: g, gate1Repos: PUB_SLUG });
+    await h.admin.query("UPDATE plane_pushes SET source_head = $2 WHERE work_item_id = $1", [t.w.workItemId, HEAD]);
+    const rule = { type: "required_status_checks", parameters: { required_status_checks: [{ context: "fx-gate1" }] } };
+    t.pub.rulesetRules = [rule];
+    const round = await recordUnverifiable(t.w, t.gate);
+    expect(round.out).toMatchObject({ decision: "ci_pending", ciReasons: ["required_missing", "gate1_waiting"] });
+    expect(g.labelAdds).toBe(1);
+    await expectNothingRecorded(t.w);
+    t.pub.checks[PUB_HEAD] = full("2026-11-07T10:05:00Z");
+    expect((await round.again()).decision).toBe("all_passed");
+    expect(await stageOf(t.w)).toBe("review_passed");
+    expect(t.pub.posts.filter((p) => p.body.context === "fx-gate1")).toHaveLength(1);
+    expect(t.pubLocal!.denied).toEqual([]);
+    expect(t.pubLocal!.refused).toEqual([]);
+  });
 
   it("the private copy's CI never finishes but the public one is green: the round proceeds and the pass is recorded", async () => {
     const t = await pairedWorld({});
