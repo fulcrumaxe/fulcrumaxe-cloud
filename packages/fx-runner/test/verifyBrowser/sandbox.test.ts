@@ -11,6 +11,7 @@ import { toolList } from "../../src/verifyBrowser/server.js";
 import { SNAPSHOT_SCRIPT } from "../../src/verifyBrowser/snapshot.js";
 import { tempDir } from "../helpers/tempTree.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
+import { authorityFile } from "./authorityFile.js";
 import { BASE, FakeDriver, type FakePage, type Rpc } from "./harness.js";
 import { PLANTED, PLANTED_EMAIL, PLANTED_KEY, PLANTED_PAT } from "./planted.js";
 
@@ -42,6 +43,7 @@ function sandboxRig(pages: Record<string, FakePage>) {
     redactShapes,
     playwright: { load: async () => Promise.reject(new Error("unused")), available: () => false },
     executablePath: "/nonexistent/chrome",
+    firewallCaFile: authorityFile(),
     openDriver: async (cfg) => ((config = cfg), (made = new FakeDriver(pages, cfg))),
   });
   const waiting: Array<(m: Rpc) => void> = [];

@@ -60,6 +60,9 @@ const FORBIDDEN_MODULE_FILES = new Set([
   // firewallPolicy.ts and targets/sandboxTarget.ts, and it already
   // type-imports networkPolicy.ts, so it belongs to this cluster.
   "githubForwardConfig.ts",
+  // D#6 P2: the launch check both sandbox ports call. It takes the model rule's host and header from networkPolicy.ts rather than keeping a second
+  // copy; only the two ports import it for its values, and it already type-imports networkPolicy.ts.
+  "sandboxVerify.ts",
   // D#483 S5-p: the sandbox's run-time arithmetic and compute price (the pinned vCPUs, the timeout margin, @fx/spend's rates). It is the one
   // price source for the seat's reservation and the pipeline estimate; no restricted file (the run starter, the runner target) imports it.
   "runTime.ts",

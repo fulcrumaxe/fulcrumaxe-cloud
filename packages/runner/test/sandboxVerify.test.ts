@@ -22,8 +22,9 @@ import {
 import { FX_VERIFY_SERVER_SCRIPT } from "../src/verifyServerScript.js";
 import { PROMPT_WRAPPER, createVercelSandboxPort, type SdkCommand, type SdkSandbox, type VercelSandboxSdk } from "../src/vercelSandboxPort.js";
 import { createFakeSandbox } from "../src/fakeSandbox.js";
-import type { SandboxHandle, StartDetachedOptions } from "../src/sandboxPort.js";
+import { SliceAttachError, type ReadSliceOptions, type SandboxHandle, type StartDetachedOptions } from "../src/sandboxPort.js";
 import { buildSandboxEnv, isForbiddenSandboxEnvName } from "../src/sandboxEnv.js";
+import { VERIFY_HEADER_NAMES, buildVerifyFirewallPolicy } from "../src/firewallPolicy.js";
 import { networkPolicy } from "../src/networkPolicy.js";
 import { retentionPolicyFor } from "../src/sandboxNaming.js";
 import { keyedPolicy } from "./helpers/keyedPolicy.js";
@@ -32,6 +33,13 @@ import { createStubRuntime } from "./helpers/stubRuntime.js";
 /** D#6 P4a: the deploy verifier in a sandbox. Refused unless the method is passed; with it, browser tools only and launch files that hold no secret. */
 const NAME = "rn-8-deploy-verifier-run-1";
 const VERIFY: SandboxVerifySpec = { method: SANDBOX_VERIFY_METHOD, baseUrl: "https://staging.example.test" };
+// What a verifier launches with: the model rule and the app rule, from their own builder. The values are stand-ins.
+const VERIFY_POLICY = buildVerifyFirewallPolicy(`sk-ant-oat01-${"a".repeat(40)}`, {
+  product: "team",
+  target: { baseUrl: VERIFY.baseUrl, deployKind: "staging", ownHosts: new Set(["staging.example.test"]) },
+  routes: [{ method: "GET", path: "/", open: true }],
+  sessionToken: `${Buffer.from(JSON.stringify({ alg: "HS256", kid: VERIFY_HEADER_NAMES.tokenKid })).toString("base64url")}.cGxhbnRlZA.c2ln`,
+});
 const BUILT_IN = ["Bash", "Read", "Glob", "Grep", "LS", "Edit", "MultiEdit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"];
 
 type Written = { path: string; content: string; mode?: number };
@@ -71,7 +79,7 @@ function startOpts(overrides: Partial<StartDetachedOptions> = {}): StartDetached
     prompt: "check the journeys",
     model: "sonnet-5",
     capUsd: 5,
-    networkPolicy: keyedPolicy(networkPolicy("code-reviewer", "team", { provider: "ai_gateway" })),
+    networkPolicy: VERIFY_POLICY,
     env: buildSandboxEnv(DEPLOY_VERIFIER_ROLE),
     onEvent: () => {},
     ...overrides,
@@ -121,6 +129,19 @@ describe("refused unless the method is passed", () => {
     for (const extra of extras) expect(() => f.port.startDetached(f.handle, startOpts({ verify: VERIFY, ...extra }))).toThrow(/no clone/);
     expect(() => f.port.resume(f.handle, "sess-1", "go", startOpts({ verify: VERIFY }))).toThrow(/no clone/);
     expect(f.written).toEqual([]);
+  });
+
+  it("a launch with no rules is refused by both ports; a re-attach, which carries none, gets past the check", async () => {
+    const f = await made();
+    const fake = createFakeSandbox(createStubRuntime()).port;
+    const handle = (await fake.createSandbox({ sandboxName: NAME, retention: retentionPolicyFor("code-reviewer"), timeoutMs: 7_200_000 })) as SandboxHandle;
+    const none = startOpts({ verify: VERIFY, networkPolicy: [] });
+    expect(() => f.port.startDetached(f.handle, none)).toThrow(/exactly one model rule and one app rule/);
+    expect(() => fake.startDetached(handle, none)).toThrow(/exactly one model rule and one app rule/);
+    expect(f.written).toEqual([]);
+    // The stand-in SDK has no command to find, so the re-attach fails after the check, as a failed attach.
+    const slice = { ...none, cmdId: "cmd-1", sessionId: "sess-1", cursor: { byteOffset: 0, nextSeq: 0, readFailures: 0 }, untilMs: Date.now() + 1000, commit: async () => true };
+    await expect(f.port.readSlice!(f.handle, slice as unknown as ReadSliceOptions)).rejects.toThrow(SliceAttachError);
   });
 
   it("a GitHub rule or a package registry rule is refused by both ports before anything is written", async () => {

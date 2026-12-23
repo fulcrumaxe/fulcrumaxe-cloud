@@ -1,5 +1,6 @@
 import { stripControlTokens } from "../assistant/fence.js";
 import { launchDriver, REF, type DriverConfig, type PageDriver } from "./driver.js";
+import { firewallCaSpki, SANDBOX_FIREWALL_CA_FILE } from "./firewallCa.js";
 import { setPlaywrightLoader, type PlaywrightLoader } from "./loadPlaywright.js";
 import { startVerifyBrowserServer, type ServerOptions } from "./server.js";
 import { cleanPageText, MAX_ELEMENTS, type RawElement } from "./snapshot.js";
@@ -130,6 +131,8 @@ export interface SandboxServerHost {
   openDriver?: (cfg: DriverConfig) => Promise<PageDriver>;
   /** Tests only: where to look for a browser. */
   executablePath?: string;
+  /** Tests only: a sandbox always reads `SANDBOX_FIREWALL_CA_FILE`. */
+  firewallCaFile?: string;
 }
 
 /** Fixed, not read from the process: the browser is the image's, and nothing else of the sandbox's environment is handed to it. */
@@ -144,6 +147,9 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
   setPlaywrightLoader(host.playwright);
   const redact = pageRedactor(host.redactShapes);
   const open = host.openDriver ?? launchDriver;
+  // Read once, at start: a file that is missing, or is not one authority's certificate, stops the server. Without that authority the browser
+  // could reach nothing.
+  const trustedCaSpki = firewallCaSpki(host.firewallCaFile ?? SANDBOX_FIREWALL_CA_FILE);
   return startVerifyBrowserServer({
     baseUrl: flag("base-url"),
     jobDir: flag("job-dir"),
@@ -156,6 +162,7 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
       redactingDriver(
         await open({
           ...cfg,
+          trustedCaSpki,
           onConsole: (type, text) => cfg.onConsole(type, redact(cut(text, PAGE_CUT_TEXT))),
           // Before the name is cut to its safe letters: that drops the `@` an email address is known by.
           cleanFilename: (name) => redact(cut(name, PAGE_CUT_NAME)),

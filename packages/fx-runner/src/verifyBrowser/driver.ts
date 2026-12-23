@@ -139,6 +139,11 @@ export interface DriverConfig {
   hostEnv: Readonly<Record<string, string | undefined>>;
   /** Tests only: accept the self-signed certificate of a local https server. Nothing in production sets it. */
   ignoreHttpsErrors?: boolean | undefined;
+  /**
+   * D#6 P2: the public key hash (SPKI, SHA-256, base64) of the one certificate authority whose chains are accepted: a cloud sandbox's
+   * firewall, which opens the connection to add headers. Every other certificate is checked as usual.
+   */
+  trustedCaSpki?: string | undefined;
   /** The Vercel protection bypass secret, only when the server found the base origin to be the registered cloud origin. Sent to the base origin alone (bypass.ts); never logged or reported. */
   bypassSecret?: string | undefined;
   onConsole(type: string, text: string): void;
@@ -191,6 +196,8 @@ async function removeBrowserFolders(home: string, tmp: string | undefined, recor
 }
 
 export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
+  // One hash and nothing else: the flag takes a comma-separated list.
+  if (cfg.trustedCaSpki !== undefined && !/^[A-Za-z0-9+/]{43}=$/.test(cfg.trustedCaSpki)) throw new ToolError("action_failed");
   const info = await fs.lstat(cfg.jobDir);
   if (!path.isAbsolute(cfg.jobDir) || !info.isDirectory() || info.isSymbolicLink()) throw new ToolError("bad_job_dir");
   // The saved sign-in is read once, here, and refused when it holds anything of another origin (an older or hand-written file could carry a GitHub session); the browser is given
@@ -240,7 +247,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     // The Chromium sandbox stays on (never --no-sandbox). SharedWorker requests bypass the route, so they are off. Every host but the base host fails to resolve.
     // WebRTC would let page script send UDP to any host (a TURN or STUN server, the local network, a metadata address) past every layer below, so it gets no
     // non-proxied UDP and the constructors are removed from each page.
-    browser = await pw.chromium.launch({ executablePath: cfg.executablePath, headless: true, chromiumSandbox: true, env, args: ["--disable-shared-workers", NO_POPUPS_FLAG, `--proxy-server=http://127.0.0.1:${proxy.port}`, PROXY_BYPASS_FLAG, hostRulesArg(cfg.base), WEBRTC_FLAG], timeout: NAVIGATION_MS });
+    browser = await pw.chromium.launch({ executablePath: cfg.executablePath, headless: true, chromiumSandbox: true, env, args: ["--disable-shared-workers", NO_POPUPS_FLAG, `--proxy-server=http://127.0.0.1:${proxy.port}`, PROXY_BYPASS_FLAG, hostRulesArg(cfg.base), WEBRTC_FLAG, ...(cfg.trustedCaSpki === undefined ? [] : [`--ignore-certificate-errors-spki-list=${cfg.trustedCaSpki}`])], timeout: NAVIGATION_MS });
     const context: BrowserContext = await browser.newContext({
       serviceWorkers: "block",
       acceptDownloads: false,

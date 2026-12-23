@@ -161,7 +161,7 @@ export function generateSelfSignedCert(
   commonName = '127.0.0.1',
   days = 1,
   /** Subject Alternative Names (IPv4 only for `ipAddresses`). Give them when the client verifies the certificate (the cert is then passed as `ca`). */
-  alt: { dnsNames?: readonly string[]; ipAddresses?: readonly string[] } = {},
+  alt: { dnsNames?: readonly string[]; ipAddresses?: readonly string[]; ca?: boolean } = {},
 ): GeneratedCert {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -180,8 +180,12 @@ export function generateSelfSignedCert(
     seq(utcTime(notBefore), utcTime(notAfter)), // validity
     distinguishedName(commonName), // subject (self-signed: same as issuer)
     publicKey, // subjectPublicKeyInfo -- already a complete DER SPKI
-    ...(alt.dnsNames?.length || alt.ipAddresses?.length
-      ? [explicit(3, seq(subjectAltNameExtension(alt.dnsNames ?? [], alt.ipAddresses ?? [])))] // extensions
+    ...(alt.dnsNames?.length || alt.ipAddresses?.length || alt.ca
+      ? [explicit(3, seq(
+          ...(alt.dnsNames?.length || alt.ipAddresses?.length ? [subjectAltNameExtension(alt.dnsNames ?? [], alt.ipAddresses ?? [])] : []),
+          // basicConstraints, critical, CA:TRUE
+          ...(alt.ca ? [seq(oid('2.5.29.19'), tlv(0x01, Buffer.from([0xff])), octetString(seq(tlv(0x01, Buffer.from([0xff])))))] : []),
+        ))] // extensions
       : []),
   );
 

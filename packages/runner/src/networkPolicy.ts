@@ -1,3 +1,4 @@
+import { DEPLOY_VERIFIER_ROLE } from "@fulcrumaxe/runner-protocol";
 import { isOperatorTokenShape } from "@fx/runtime/src/operatorSubscription.js";
 import type { ConnectionKind, Product, Role } from "./types.js";
 
@@ -41,6 +42,12 @@ const MODEL_AUTH_HEADER_BY_PROVIDER: Readonly<Record<ConnectionKind, string>> = 
   operator_subscription: "Authorization",
 });
 
+/** The one host and header the operator's subscription token may be attached to. `assertSandboxVerifyLaunch` holds a verifier's model rule to them. */
+export const OPERATOR_SUBSCRIPTION_MODEL = Object.freeze({
+  host: MODEL_HOST_BY_PROVIDER.operator_subscription,
+  authHeader: MODEL_AUTH_HEADER_BY_PROVIDER.operator_subscription,
+});
+
 /** Package registries allowed only during the `fx test` dependency-install
  * phase (Spec pass/fail 2) -- never during the run itself.
  *
@@ -57,8 +64,9 @@ export const INSTALL_PHASE_REGISTRY_ALLOWLIST: readonly string[] = Object.freeze
   "npm.pkg.github.com",
 ]);
 
-/** `github_download` and `customer_domain` are the environment's (D#5 E6): exact hosts only, never carrying a header. */
-export type NetworkPolicyPurpose = "model" | "github_proxy" | "package_registry" | "github_download" | "customer_domain";
+/** `github_download` and `customer_domain` are the environment's (D#5 E6): exact hosts only, never carrying a header.
+ * `verify_target` is the one app a deploy verifier checks (D#6 P2). */
+export type NetworkPolicyPurpose = "model" | "github_proxy" | "package_registry" | "github_download" | "customer_domain" | "verify_target";
 
 export interface NetworkPolicyRule {
   /** Exact host this rule allows -- never a wildcard, never a pattern. */
@@ -82,6 +90,21 @@ export interface NetworkPolicyRule {
    * `authValue`, so a serialised or spread policy never shows it, and set on an `ai_gateway` model rule only.
    */
   readonly reportTag?: string;
+  /**
+   * D#6 P2: the headers of a `verify_target` rule (the run's sign-in among them). Non-enumerable like `authValue`: a serialised,
+   * spread, logged or printed policy never shows a value.
+   */
+  readonly secretHeaders?: Readonly<Record<string, string>>;
+  /** D#6 P2: a `verify_target` rule's requests, in the order the firewall tries them. What none of them claims is answered 403. */
+  readonly requests?: readonly VerifyRequestRule[];
+}
+
+export interface VerifyRequestRule {
+  readonly method: "GET" | "POST";
+  /** An anchored RE2 expression over the request path, without its query. */
+  readonly path: string;
+  /** Add the headers and let it through; otherwise answer 403. */
+  readonly send: boolean;
 }
 
 /** The header value the model host expects for `key`: a bearer token for the
@@ -244,12 +267,11 @@ export function networkPolicy(
   connection: Connection,
   phase: NetworkPolicyPhase = "run",
 ): NetworkPolicyRule[] {
-  void role; // Reserved for a future per-role narrowing (e.g. a read-only
-  // role that should never reach the package registry even during
-  // install). No H09 pass/fail item narrows by role today -- every role
-  // gets the same three categories -- so this parameter is accepted (the
-  // Spec's own signature: `networkPolicy(role, product, connection)`) but
-  // not yet used to vary the result.
+  // D#6 P2: the deploy verifier reads untrusted pages, so it gets no GitHub access and no registry, whatever the caller asked for. It is
+  // refused, not silently narrowed, so a caller that wired it like other roles finds out. Every other role gets the same three categories.
+  if (role === DEPLOY_VERIFIER_ROLE && (connection.githubForwardHost !== undefined || phase !== "run")) {
+    throw new Error("networkPolicy: the deploy verifier takes no GitHub forward host and no install phase");
+  }
   void product; // Same: reserved, not yet used to vary the result -- Sitekit
   // ("sitekit" product) has no different network shape from "team" in any
   // H09 pass/fail item.
