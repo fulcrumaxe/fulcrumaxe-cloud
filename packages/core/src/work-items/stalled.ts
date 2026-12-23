@@ -2,6 +2,7 @@ import type { Pool } from 'pg';
 import { assertActiveMembership } from '../tenancy/scopedAccess.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { advanceActionFor } from './advance.js';
+import { SESSION_OVERWRITTEN_SENTENCE } from './baseSync.js';
 import { CONFLICT_ROUND_UNAVAILABLE_SENTENCE } from './conflictRound.js';
 import { CI_MISSING_PREFIX, CI_RUNNING_PREFIX } from './driverEvents.js';
 import { blockingReasons, isQueuedSql, removedByPerson } from './mergeReadiness.js';
@@ -54,6 +55,8 @@ const PERSON_HEAD_WORDS: Readonly<Record<string, string>> = Object.freeze({
 const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   merge_queue_unreadable: "GitHub's merge queue state could not be read; try again or merge by hand",
   merge_repo_busy: 'another merge on this repository was still finishing',
+  protected_file_outside_spec: "the change touches a protected file that the Spec's file list does not name, so a person has to merge it",
+  file_list_incomplete: 'the list of changed files could not be read in full, so a person has to merge it',
   ordered_resource_unreadable: "the order of this repository's migrations could not be checked",
   // D#6 CLOUD-POSTS-FX-GATE1 PR 1c: not transient; the item waits for a person.
   gate1_status_foreign: "the public pull request's Gate 1 check was posted by someone other than the platform",
@@ -107,6 +110,8 @@ export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   build_wait_timeout: 'The build ran out of time and was stopped.',
   build_check_rounds_used: "The build's checks kept failing and the automatic fixes are used up.",
   build_scope_violation: "The build changed files outside the Spec's file list, so the pull request was closed and its branch kept. Open the card for the files.",
+  fix_cannot_in_code: 'A fix round changed nothing: the agent says the finding cannot be fixed in the code. Open the card for the reason.',
+  session_overwritten: SESSION_OVERWRITTEN_SENTENCE,
   build_scope_unknown: "The build contained a file change the Spec's file list check cannot judge, so the pull request was closed and its branch kept. Open the card for the details.",
   max_fix_rounds: 'The reviewers asked for changes more times than the automatic fix rounds allow.',
   branch_answer_rounds_used: "Your answer about the public branch was recorded, but the automatic fix rounds are used up, so the pull request was not updated. Keep their version, or update the branch yourself.",

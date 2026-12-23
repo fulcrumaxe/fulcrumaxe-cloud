@@ -23,6 +23,7 @@ import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHEC
 import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence } from './dispatchRefusal.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
+import { FIX_CANNOT_IN_CODE, fixCannotSentence, fixCannotStep, fixRoundsUsedSentence, type Objection } from './fixStuck.js';
 import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
 import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
@@ -446,6 +447,19 @@ export function runnerCheckedInAt(status: string, leaseExpiresAt: Date | null): 
 }
 
 /** `text` cut to `max` characters, ending in an ellipsis when it was cut. */
+/** Each reviewer's newest finished run on a head (null: the newest head reviewed), for the notices that quote what they objected to. */
+async function reviewerObjections(client: Pick<PoolClient, 'query'>, workItemId: string, headSha: string | null): Promise<Objection[]> {
+  const { rows } = await client.query<Objection>(
+    `SELECT DISTINCT ON (e.reasons[1]) e.reasons[1] AS role, r.envelope
+       FROM work_item_driver_events e JOIN agent_runs r ON r.id = e.run_id AND r.work_item_id = e.work_item_id AND r.status = 'succeeded'
+      WHERE e.work_item_id = $1::uuid AND e.kind = 'review_started'
+        AND e.head_sha = COALESCE($2::text, (SELECT k.head_sha FROM work_item_driver_events k WHERE k.work_item_id = $1::uuid AND k.kind = 'review_started' ORDER BY k.seq DESC LIMIT 1))
+      ORDER BY e.reasons[1], e.seq DESC`,
+    [workItemId, headSha],
+  );
+  return rows;
+}
+
 /**
  * Model text leaving the API: credential shapes are redacted (CWE-532/200: a run's summary or a PM's reason can quote a
  * token it saw), then the text is cut. Redacting first means a cut can never leave half of a token behind.
@@ -957,14 +971,14 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       // Build again was pressed and the driver stopped before starting anything (an open pull request, or GitHub could not be asked):
       // the newest such stop since the item reached Needs a person, by a fixed code.
       const rebuildStop = (
-        await client.query<{ code: string | null; reasons: string[] | null }>(
-          `SELECT e.code, e.reasons FROM work_item_driver_events e
+        await client.query<{ code: string | null; reasons: string[] | null; run_id: string | null }>(
+          `SELECT e.code, e.reasons, e.run_id FROM work_item_driver_events e
             WHERE e.work_item_id = $1::uuid AND e.kind IN ('stopped', 'escalated') AND e.code = ANY($2::text[])
               -- An escalation is written in the same transaction as the move to Needs a person, so its stamp equals the move's: it counts with >=, as the reviewer_no_verdict lookup below does. A stop is written after the move.
               AND CASE WHEN e.kind = 'escalated' THEN e.created_at >= COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz)
                        ELSE e.created_at > COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz) END
             ORDER BY e.seq DESC LIMIT 1`,
-          [workItemId, ['rebuild_pr_open', 'rebuild_check_unavailable', CHECK_FIX_BRANCH_STOP_CODE, PUBLIC_BRANCH_MOVED, PUBLIC_HEAD_UNAVAILABLE, BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, REPUBLISH_BASE_MISSING, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, SESSION_OVERWRITTEN, RUN_LIMIT_PARKED_STOP, MONTHLY_BUDGET_PARKED_STOP]],
+          [workItemId, ['rebuild_pr_open', 'rebuild_check_unavailable', CHECK_FIX_BRANCH_STOP_CODE, PUBLIC_BRANCH_MOVED, PUBLIC_HEAD_UNAVAILABLE, BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, REPUBLISH_BASE_MISSING, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, SESSION_OVERWRITTEN, RUN_LIMIT_PARKED_STOP, MONTHLY_BUDGET_PARKED_STOP, FIX_CANNOT_IN_CODE]],
         )
       ).rows[0];
       // The update of the public pull request was refused or failed: the newest finished attempt on the item's push record stored why, as a closed code. Only a code with fixed words is shown.
@@ -981,7 +995,10 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       // C88 section 3: a build parked at a run limit shows the fixed sentence of its refused_by (or "Needs your attention" for one this code does not know).
       const contStopSentence = continuationStopSentence(rebuildStop?.code, rebuildStop?.reasons);
       const rebuildSentence = rebuildStop?.code && Object.hasOwn(CHECK_FAILED_SENTENCES, rebuildStop.code) ? CHECK_FAILED_SENTENCES[rebuildStop.code] : undefined;
-      const branchStop = rebuildStop?.code === CHECK_FIX_BRANCH_STOP_CODE || rebuildStop?.code === PUBLIC_BRANCH_MOVED || rebuildStop?.code === PUBLIC_HEAD_UNAVAILABLE || rebuildStop?.code === BASE_SYNC_CONFLICT || rebuildStop?.code === BASE_SYNC_UNAVAILABLE || rebuildStop?.code === REPUBLISH_BASE_MISSING || rebuildStop?.code === REPUBLISH_STACKED_UNSUPPORTED || rebuildStop?.code === REPUBLISH_STACK_PARENT_ENDED || rebuildStop?.code === REPUBLISH_STACK_PARENT_CLOSED || rebuildStop?.code === REPUBLISH_STACK_PARENT_OPEN || rebuildStop?.code === REPUBLISH_STACK_PARENT_OFF_MAIN || rebuildStop?.code === REPUBLISH_STACK_PARENT_NO_PULL_REQUEST || rebuildStop?.code === REPUBLISH_BRANCH_MOVED || rebuildStop?.code === REPUBLISH_FAILED || rebuildStop?.code === REPUBLISH_NO_CHANGE || rebuildStop?.code === REPUBLISH_REPLACE_NO_CHANGE || rebuildStop?.code === REPUBLISH_REPLACE_FAILED || rebuildStop?.code === REPUBLISH_REPLACE_TIP_MOVED || rebuildStop?.code === REPUBLISH_TIP_MOVED || rebuildStop?.code === REPUBLISH_PAIRING_OFF || rebuildStop?.code === REPUBLISH_PR_CLOSED || rebuildStop?.code === REPUBLISH_PR_MERGED || rebuildStop?.code === CHECK_FAILED_OUTSIDE_CHANGE || rebuildStop?.code === CHECK_NOT_RUN_OUT_OF_SCOPE || rebuildStop?.code === SESSION_OVERWRITTEN || contStopSentence !== null;
+      const branchStop = rebuildStop?.code === CHECK_FIX_BRANCH_STOP_CODE || rebuildStop?.code === PUBLIC_BRANCH_MOVED || rebuildStop?.code === PUBLIC_HEAD_UNAVAILABLE || rebuildStop?.code === BASE_SYNC_CONFLICT || rebuildStop?.code === BASE_SYNC_UNAVAILABLE || rebuildStop?.code === REPUBLISH_BASE_MISSING || rebuildStop?.code === REPUBLISH_STACKED_UNSUPPORTED || rebuildStop?.code === REPUBLISH_STACK_PARENT_ENDED || rebuildStop?.code === REPUBLISH_STACK_PARENT_CLOSED || rebuildStop?.code === REPUBLISH_STACK_PARENT_OPEN || rebuildStop?.code === REPUBLISH_STACK_PARENT_OFF_MAIN || rebuildStop?.code === REPUBLISH_STACK_PARENT_NO_PULL_REQUEST || rebuildStop?.code === REPUBLISH_BRANCH_MOVED || rebuildStop?.code === REPUBLISH_FAILED || rebuildStop?.code === REPUBLISH_NO_CHANGE || rebuildStop?.code === REPUBLISH_REPLACE_NO_CHANGE || rebuildStop?.code === REPUBLISH_REPLACE_FAILED || rebuildStop?.code === REPUBLISH_REPLACE_TIP_MOVED || rebuildStop?.code === REPUBLISH_TIP_MOVED || rebuildStop?.code === REPUBLISH_PAIRING_OFF || rebuildStop?.code === REPUBLISH_PR_CLOSED || rebuildStop?.code === REPUBLISH_PR_MERGED || rebuildStop?.code === CHECK_FAILED_OUTSIDE_CHANGE || rebuildStop?.code === CHECK_NOT_RUN_OUT_OF_SCOPE || rebuildStop?.code === SESSION_OVERWRITTEN || rebuildStop?.code === FIX_CANNOT_IN_CODE || contStopSentence !== null;
+      const fixCannot = rebuildStop?.code === FIX_CANNOT_IN_CODE
+        ? fixCannotSentence((await client.query<{ envelope: unknown }>(`SELECT envelope FROM agent_runs WHERE id = $1::uuid AND work_item_id = $2::uuid`, [rebuildStop.run_id, workItemId])).rows[0]?.envelope, await reviewerObjections(client, workItemId, null))
+        : null;
       // A reviewer that kept ending without a verdict handed the item over: the notice names it and how it ended, never the executor's summary.
       const noVerdict = rebuildSentence || branchStop
         ? undefined
@@ -1000,8 +1017,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       const newestEscalation = rebuildSentence || branchStop
         ? undefined
         : (
-            await client.query<{ code: string | null; reasons: string[]; stored: unknown }>(
-              `SELECT e.code, e.reasons, r.envelope->'unverifiable' AS stored
+            await client.query<{ code: string | null; reasons: string[]; stored: unknown; head_sha: string | null }>(
+              `SELECT e.code, e.reasons, e.head_sha, r.envelope->'unverifiable' AS stored
                  FROM work_item_driver_events e
                  LEFT JOIN agent_runs r ON r.id = e.run_id AND r.work_item_id = e.work_item_id
                 WHERE e.work_item_id = $1::uuid AND e.kind = 'escalated'
@@ -1011,6 +1028,10 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
             )
           ).rows[0];
       const unverifiableSentence = newestEscalation?.code === UNVERIFIABLE_ESCALATION_CODE ? reviewerUnverifiableSentence(newestEscalation.reasons, newestEscalation.stored) : null;
+      // Rounds used up: the card gives what the reviewers of that head objected to, never the builder's account of its last round.
+      const roundsUsed = newestEscalation?.code === 'max_fix_rounds'
+        ? fixRoundsUsedSentence(await reviewerObjections(client, workItemId, newestEscalation.head_sha), newestEscalation.reasons.includes('ci_red'))
+        : null;
       // The newest executor run's own summary says why the build ended without a pull request.
       const ex = (
         await client.query<{ id: string; summary: string | null; status: string }>(
@@ -1056,6 +1077,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       const scanHalt = rebuildSentence || branchStop || contStopSentence !== null ? null : await readPublishScanHalt(client, accountId, workItemId);
       notice = rebuildSentence
         ? { kind: 'check_failed', reason: rebuildSentence }
+        : fixCannot
+          ? { kind: 'needs_human', reason: fixCannot }
         : contStopSentence !== null
           ? { kind: 'needs_human', reason: contStopSentence }
           : branchStop
@@ -1064,6 +1087,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
           ? { kind: 'needs_human', reason: publishScanHaltSentence(scanHalt.code, scanHalt.refusals) }
           : unverifiableSentence
           ? { kind: 'needs_human', reason: unverifiableSentence }
+          : roundsUsed
+          ? { kind: 'needs_human', reason: roundsUsed }
           : noVerdictSentence
           ? { kind: 'needs_human', reason: noVerdictSentence }
           : scopeRefusal
@@ -1210,7 +1235,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
         }))
         .reverse(),
       // D#6 REPUBLISH-FAILED-DEADEND: Build again stops at an open pull request, so these sentences name the step the viewer's card really lists (any kind of notice that carries one).
-      notice: notice ? { ...notice, reason: notice.reason === REPUBLISH_FAILED_SENTENCE ? republishFailedSentence(changeVerdict?.ok === true, requestChangesBlocked === 'rounds', republishReason?.text ?? null, republishReason?.terminal === true) : openPrStopSentence(notice.reason, changeVerdict?.ok === true, requestChangesBlocked === 'rounds') } : notice,
+      notice: notice ? { ...notice, reason: notice.reason === REPUBLISH_FAILED_SENTENCE ? republishFailedSentence(changeVerdict?.ok === true, requestChangesBlocked === 'rounds', republishReason?.text ?? null, republishReason?.terminal === true) : fixCannotStep(openPrStopSentence(notice.reason, changeVerdict?.ok === true, requestChangesBlocked === 'rounds'), changeVerdict?.ok === true, requestChangesBlocked === 'rounds') } : notice,
       review_recheck: reviewRecheck,
       public_change: await readPublicChange(client, accountId, workItemId, facts),
       branch_cleanup: await readBranchCleanup(client, workItemId, item.stage),

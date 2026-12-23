@@ -61,7 +61,7 @@ function setup(script: Script = {}) {
     // The first read is the workflow's load; later ones are the stage looks after the executor run ended (the pull request is open by then).
     advanceLoadItem: vi.fn(async () => (++loads === 1 ? (script.item ?? AT_PR) : AT_PR)),
     advanceBuild: vi.fn(async (..._args: unknown[]) => script.build?.() ?? { status: "started", runId: "run-b", branch: "fx/issue-7" }),
-    advanceLoadReview: vi.fn(async () => ({ ok: true as const, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: "feature", specVersion: 3, debaterEnabled: false, executionMode: "sandbox", recordedPr: null } })),
+    advanceLoadReview: vi.fn(async () => ({ ok: true as const, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: "feature", specVersion: 3, acceptanceFiles: ["*", "src/**", "docs/**"], debaterEnabled: false, executionMode: "sandbox", recordedPr: null } })),
     advanceLoadSpecText: vi.fn(async (_who: unknown, v: number) => (v === 3 ? { version: 3, body: "SPEC BODY" } : null)),
     advanceReviewRuns: vi.fn(async (_who: unknown, _req: { headSha: string; rereview: number }) => script.known ?? []),
     advanceRecordMergeOnly: vi.fn(async () => ({ decision: "full_review", reason: "no_prior_review" })),

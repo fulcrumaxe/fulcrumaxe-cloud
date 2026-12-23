@@ -61,7 +61,7 @@ export function deltaReviewPorts<S extends mergeQueue.RoundSubject = mergeQueue.
     async startRole({ entry, role, delta, attempt }) {
       const l = await load(entry);
       if (!("who" in l)) return { ok: false, reason: l.reason };
-      const started = await startReviewerBody(deps.worker, l.who, l.ctx, { number: l.pr.number, headSha: delta.mergeCommitSha, baseRef: l.pr.baseRef, branch: l.pr.branch }, role, [], 0, attempt, delta);
+      const started = await startReviewerBody(deps.worker, l.who, l.ctx, { number: l.pr.number, headSha: delta.mergeCommitSha, baseRef: l.pr.baseRef, branch: l.pr.branch, ...(l.pr.outsideSpec ? { outsideSpec: l.pr.outsideSpec } : {}) }, role, [], 0, attempt, delta);
       if (started.runId !== null) return { ok: true, runId: started.runId };
       // A spending limit (named pause) or an envelope denial is a refused spend; a wait for capacity is its own answer (not started, nothing spent, the entry is not stopped and is asked again on the next pass); every other refusal keeps its own code.
       return { ok: false, reason: isReservationPause(started.reason) || started.reason === "refused_spend" ? "refused_spend" : (started.reason ?? "invalid_input") };

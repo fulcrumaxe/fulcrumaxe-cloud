@@ -101,6 +101,8 @@ export interface BuildRunOutcome {
   checkNotRun?: "out_of_scope";
   /** The public main moved where this change is and the merge conflicts: the driver owes one fix round that merges it. */
   baseFixOwed?: true;
+  /** A fix round's envelope says it changed nothing because it cannot fix the finding (`cannot_fix`). The words stay in the run. */
+  cannotFix?: true;
 }
 
 /** D#6 R-CHK-3: what the driver keeps of a check fix round: fixed words and a run id. `escalated` is the plan's fix-round limit (the item goes to Needs human). */
@@ -138,8 +140,12 @@ export async function buildOutcomeBody(worker: (AdvanceWorker & BuildSettler) | 
     }
   }
   const summary = out.envelope?.summary;
-  return { status: out.status, done: out.done, hasSummary: typeof summary === "string" && summary.trim().length > 0, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason ? { failureReason: out.failureReason } : {}), ...(out.checkNotRun === "out_of_scope" ? { checkNotRun: out.checkNotRun } : {}), ...(baseFixOwed ? { baseFixOwed: true as const } : {}) };
+  const gaveUp = out.envelope?.cannot_fix;
+  return { status: out.status, done: out.done, hasSummary: typeof summary === "string" && summary.trim().length > 0, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason ? { failureReason: out.failureReason } : {}), ...(out.checkNotRun === "out_of_scope" ? { checkNotRun: out.checkNotRun } : {}), ...(baseFixOwed ? { baseFixOwed: true as const } : {}), ...(isReason(gaveUp) ? { cannotFix: true } : {}) };
 }
+
+/** A `cannot_fix` that says something: at least three words. A placeholder ("n/a", "none", a single word) is not a reason. */
+const isReason = (value: unknown): boolean => typeof value === "string" && value.trim().split(/\s+/).length >= 3;
 
 /**
  * D#483 S5-b2d-1: a succeeded executor run whose pull request was found records its follow-ups. Nothing comes back into the workflow, and nothing here can fail or

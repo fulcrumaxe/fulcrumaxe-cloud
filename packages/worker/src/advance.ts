@@ -365,6 +365,8 @@ export interface AdvanceReviewContext extends AdvancePrSource {
   /** critical | feature | small | bug | doc */
   tier: string;
   specVersion: number;
+  /** That version's stored `acceptance_files`: a sandbox change that leaves it needs the security reviewer. Required, so a loader that builds this field by field cannot drop it unnoticed. */
+  acceptanceFiles: unknown;
   /** Fix rounds already started (the driver events); the security reviewer's step-back starts at review round 3. */
   fixRoundsStarted?: number;
   debaterEnabled: boolean;

@@ -1354,6 +1354,12 @@ describe("markBuildNeedsHuman", () => {
     expect(await markBuildNeedsHuman(h.runWriterPool, u.accountId, u.workItemId, u.runId, "check_not_run_out_of_scope")).toEqual({ status: "unchanged", stage: "review_passed" });
   });
 
+  it.each(["pr_opened", "changes_requested"])("item 64: an item at %s whose fix round cannot fix the finding goes to Needs a person, naming the run", async (stage) => {
+    const t = await inProgress();
+    await h.admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [t.workItemId, stage]);
+    expect(await markBuildNeedsHuman(h.runWriterPool, t.accountId, t.workItemId, t.runId, "fix_cannot_in_code")).toEqual({ status: "recorded", stage: "needs_human" });
+  });
+
   // D#6 SCOPE-REFUSAL-FOLLOWUPS: a run that failed after the cloud closed the pull request it opened (it recorded `run.cloud_pr_closed` first) leaves the item at PR opened when the opened delivery came first.
   it("an item at PR opened whose run recorded a cloud close goes to Needs a person on run_failed; a run with no such record, another code, and another stage stay where they are", async () => {
     const t = await inProgress();

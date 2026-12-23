@@ -301,16 +301,19 @@ export function validAcceptanceFiles(value: unknown): string[] | null {
   return parseAcceptanceScope(list).kind === "known" ? withDerivedFiles(DERIVED_FILE_RULES, list) : null;
 }
 
+/** What the section says the platform does. It must stay true: only a runner's run is checked mechanically (see prompt/fileScope.ts). */
+const FILES_SENTENCE = "A change stays inside this list. On your own runner the platform refuses a pull request that changes any other file; in a cloud sandbox the reviewers do, unless the Spec's own work forces the file.";
+
 /** The section the pipeline appends after the quoted Spec. The entries cannot hold a backtick, a space or a newline (the parser's character set), so a plain fence is safe. */
 function allowedFilesSection(files: readonly string[]): string[] {
-  return ["", "### Files this Spec allows", "", "The platform checks every pull request against this list and refuses one that changes any other file.", "", "```text", ...files, "```"];
+  return ["", "### Files this Spec allows", "", FILES_SENTENCE, "", "```text", ...files, "```"];
 }
 
 /**
  * The pipeline's own "Files this Spec allows" section at the END of a body, as `allowedFilesSection` writes it (entries cannot hold a backtick, so the match cannot
  * run into the model's fenced text, whose closing fence comes before it). A Spec quoted inside a fence that merely contains the heading does not end in this shape.
  */
-const TRAILING_FILES_SECTION = /\n### Files this Spec allows\n\nThe platform checks every pull request against this list and refuses one that changes any other file\.\n\n```text\n[^`]*\n```\n$/;
+const TRAILING_FILES_SECTION = /\n### Files this Spec allows\n\n(?:The platform checks every pull request against this list and refuses one that changes any other file\.|A change stays inside this list\. On your own runner the platform refuses a pull request that changes any other file; in a cloud sandbox the reviewers do, unless the Spec's own work forces the file\.)\n\n```text\n[^`]*\n```\n$/;
 
 /**
  * D#6 R4d-5b (C34 section 2.3): `body` with its trailing "Files this Spec allows" section (if it has one) replaced by one for `files`, and every byte before it

@@ -34,6 +34,8 @@ export interface ReviewContext {
   child?: true;
   tier: WorkItemTier;
   specVersion: number;
+  /** That version's stored `acceptance_files`, as the database holds it (specList.ts reads it; anything unreadable is no list). */
+  acceptanceFiles: unknown;
   /** Fix rounds already started for the item (the driver events): review round N is the one after N-1 fix rounds. */
   fixRoundsStarted: number;
   /** The repo's role-setting mode for the debater, or null when it has no row (the debater is then off). */
@@ -66,6 +68,7 @@ interface Row {
   gh_name: string | null;
   kind: string | null;
   version: number | null;
+  acceptance_files: unknown;
   planned_pr_key: string | null;
   fix_rounds: string | null;
   debater_mode: string | null;
@@ -78,7 +81,7 @@ export async function loadReviewContext(pool: Pool, accountId: string, workItemI
   const row = await withTenant(pool, accountId, async (client) => {
     const { rows } = await client.query<Row>(
       `SELECT w.stage, w.provenance, w.repo_id, r.gh_repo_id, ${effectiveModeSql("w", "r")} AS execution_mode, r.gh_owner, r.gh_name,
-              CASE WHEN w.planned_pr_key IS NULL THEN d.kind ELSE w.kind END AS kind, s.version, w.planned_pr_key,
+              CASE WHEN w.planned_pr_key IS NULL THEN d.kind ELSE w.kind END AS kind, s.version, s.acceptance_files, w.planned_pr_key,
               (SELECT count(*)::text FROM work_item_driver_events e WHERE e.account_id = w.account_id AND e.work_item_id = w.id AND ${reviewFixRoundsSql("e")}) AS fix_rounds,
               (SELECT rs.mode FROM role_settings rs WHERE rs.account_id = w.account_id AND rs.repo_id = w.repo_id AND rs.role = 'debater') AS debater_mode,
               r.settings->'autoMerge' AS auto_merge, r.settings->'blockExternalAutoMerge' AS block_external,
@@ -90,7 +93,7 @@ export async function loadReviewContext(pool: Pool, accountId: string, workItemI
          LEFT JOIN repos r ON r.account_id = w.account_id AND r.id = w.repo_id
          LEFT JOIN discussions d ON d.account_id = w.account_id AND d.id = w.discussion_id
          LEFT JOIN LATERAL (
-           SELECT sv.version FROM spec_versions sv
+           SELECT sv.version, sv.frontmatter -> 'acceptance_files' AS acceptance_files FROM spec_versions sv
             WHERE sv.account_id = w.account_id AND sv.erased_at IS NULL
               AND ${specOfItemSql("sv", "w")}
             ORDER BY sv.version DESC LIMIT 1
@@ -128,6 +131,7 @@ export async function loadReviewContext(pool: Pool, accountId: string, workItemI
       ...(identity.identity.isChild ? { child: true as const } : {}),
       tier,
       specVersion: Number(item.version),
+      acceptanceFiles: item.acceptance_files ?? null,
       fixRoundsStarted: Number(item.fix_rounds ?? "0"),
       debaterMode: item.debater_mode,
       autoMerge: item.auto_merge,

@@ -65,6 +65,10 @@ interface World {
   head: string;
   /** Files of the pull request. */
   files: PrFile[];
+  /** The stored file list of the Spec version under review. */
+  acceptanceFiles?: unknown;
+  /** The pull request's commit messages. */
+  commits?: string[];
   /** The pull request lookups that answer nothing. */
   noPr?: boolean;
   /** What the worker's run listing reports as STORED no-verdict ends, per role (the re-run bound's count; absent: none). */
@@ -81,6 +85,8 @@ interface World {
   fix: { ok: boolean; reason?: string };
   /** What the fix run does to the head when it ends. */
   fixPushes: string | null;
+  /** The head `fixPushes` names is only a merge of the base branch into the earlier head (the platform's, before the round). */
+  baseMergeOnly?: boolean;
   fixOutcome: AdvanceRunOutcome;
   gates: Array<{ outcome: string; reasons?: string[]; status?: string; headSha?: string }>;
   /** D#6 PUBLIC-MERGE PR2b: where the item's merge order stands at each look (the last one repeats). Absent: no order. */
@@ -122,6 +128,7 @@ function fresh(over: Partial<World> = {}): World {
   return {
     head: H1,
     files: [{ filename: "src/ui/button.tsx", patch: "@@ -1 +1 @@\n+export const x = 1;", changes: 1 }],
+    acceptanceFiles: ["*", "src/**", "docs/**", "packages/**"],
     tier: "feature",
     debaterEnabled: false,
     verdict: () => ({ status: "succeeded", envelope: { verdict: "pass", findings: [], summary: "fine" } }),
@@ -150,7 +157,7 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
     advanceLoadItem: vi.fn(async () => item),
     advanceLoadReview: vi.fn(async () =>
       w.loadReview.ok
-        ? { ok: true as const, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: w.tier, specVersion: w.loadReview.specVersion ?? w.pinned, debaterEnabled: w.debaterEnabled, executionMode: w.mode ?? "sandbox", recordedPr: w.recorded ?? null, fixRoundsStarted: w.fixRoundsStarted ?? 0, ...(w.personRequest ? { personRequestPending: true } : {}), ...(w.branchAnswer ? { branchAnswerPending: true } : {}), ...(w.scanFix ? { scanFixPending: true } : {}), ...(w.baseFix ? { baseFixPending: true } : {}) } }
+        ? { ok: true as const, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: w.tier, specVersion: w.loadReview.specVersion ?? w.pinned, acceptanceFiles: w.acceptanceFiles, debaterEnabled: w.debaterEnabled, executionMode: w.mode ?? "sandbox", recordedPr: w.recorded ?? null, fixRoundsStarted: w.fixRoundsStarted ?? 0, ...(w.personRequest ? { personRequestPending: true } : {}), ...(w.branchAnswer ? { branchAnswerPending: true } : {}), ...(w.scanFix ? { scanFixPending: true } : {}), ...(w.baseFix ? { baseFixPending: true } : {}) } }
         : { ok: false as const, reason: w.loadReview.reason ?? "no_spec" },
     ),
     advanceLoadSpecText: vi.fn(async (_who: unknown, v: number) => (v === w.pinned ? { version: v, body: "SPEC BODY: the footer shows the year." } : null)),
@@ -240,6 +247,11 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
         const page = Number(req.query?.page ?? 1);
         return { status: 200, body: w.files.slice((page - 1) * per, page * per) };
       }
+      if (req.method === "GET" && req.path === `${base}/pulls/41/commits`) return { status: 200, body: (w.commits ?? []).map((message) => ({ commit: { message } })) };
+      // The reads that decide whether a new head is only a merge of the base (readMergeOnly): a commit, two compares of counts, four trees.
+      if (w.baseMergeOnly === true && req.method === "GET" && req.path.startsWith(`${base}/git/commits/`)) return { status: 200, body: { parents: [{ sha: H1 }, { sha: "b".repeat(40) }], tree: { sha: "c".repeat(40) } } };
+      if (w.baseMergeOnly === true && req.method === "GET" && req.path.startsWith(`${base}/compare/`)) return { status: 200, body: { status: "ahead", ahead_by: 1, total_commits: 1, merge_base_commit: { sha: "d".repeat(40) } } };
+      if (w.baseMergeOnly === true && req.method === "GET" && req.path.startsWith(`${base}/git/trees/`)) return { status: 200, body: { truncated: false, tree: [] } };
       return { status: 404, body: { message: "Not Found" } };
     },
   };
@@ -2866,5 +2878,74 @@ describe("a round for an overlap or an out-of-order number, for an item with no 
     expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "merged" });
     expect(conflict.reroutes).toEqual(["overlap", "overlap"]);
     expect(world.sleeps).toBe(1);
+  });
+});
+
+describe("item 64: a fix round that says it cannot fix the finding goes to a person", () => {
+  const needsFix: World["verdict"] = (role) => ({ status: "succeeded", envelope: role === "code-reviewer" ? { verdict: "needs-fix", findings: ["f"], summary: "s" } : { verdict: "pass", findings: [], summary: "ok" } });
+  const gaveUp = { summary: "nothing to change", cannot_fix: "The files the finding names are outside what I may change." };
+  it.each<[string, AdvanceRunOutcome, string | null, boolean?]>([
+    ["the head did not move", { status: "succeeded", done: true, envelope: gaveUp }, null],
+    // #743: the platform merged the base into the branch before the round, so the head moved although the agent changed nothing.
+    ["only the platform's merge moved the head", { status: "succeeded", done: true, envelope: gaveUp }, H2, true],
+    ["a runner round with no commit", { status: "failed", done: true, envelope: gaveUp, runtime: "runner", failureReason: "no_commit" }, null],
+  ])("%s: one round, no second review, and the stop is recorded with that run", async (_name, fixOutcome, fixPushes, baseMergeOnly) => {
+    const t = setup(fresh({ verdict: needsFix, rounds: [{ decision: "fix", round: 0, nextRound: 1 }, { decision: "fix", round: 1, nextRound: 2 }], fixOutcome, fixPushes, baseMergeOnly: baseMergeOnly === true }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "fix_cannot_in_code" });
+    expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+    expect(t.worker.advanceRecordRound).toHaveBeenCalledTimes(1);
+    expect(t.worker.advanceBuildFailed).toHaveBeenCalledWith(expect.any(String), expect.any(String), "fix-1", "fix_cannot_in_code");
+    expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "stopped", code: "fix_cannot_in_code", runId: "fix-1" }));
+  });
+
+  it("a round that pushed its own change goes on to the next review, whatever it says", async () => {
+    const t = setup(fresh({ verdict: needsFix, rounds: [{ decision: "fix", round: 0, nextRound: 1 }, { decision: "all_passed", round: 1 }], fixOutcome: { status: "succeeded", done: true, envelope: gaveUp } }));
+    expect((await workItemAdvanceWorkflow(ARGS)).status).not.toBe("needs_human");
+    expect(t.worker.advanceBuildFailed).not.toHaveBeenCalled();
+    expect(t.started.filter((r) => r.role === "code-reviewer")).toHaveLength(2);
+  });
+
+  it.each(["n/a", "none", "not applicable"])("%j is not a reason: the round goes on as before", async (answer) => {
+    const t = setup(fresh({ verdict: needsFix, rounds: [{ decision: "fix", round: 0, nextRound: 1 }, { decision: "all_passed", round: 1 }], fixPushes: null, fixOutcome: { status: "succeeded", done: true, envelope: { summary: "s", cannot_fix: answer } } }));
+    await workItemAdvanceWorkflow(ARGS);
+    expect(t.worker.advanceBuildFailed).not.toHaveBeenCalled();
+  });
+
+  it("an empty answer is no answer: the round goes on as before", async () => {
+    const t = setup(fresh({ verdict: needsFix, rounds: [{ decision: "fix", round: 0, nextRound: 1 }, { decision: "all_passed", round: 1 }], fixOutcome: { status: "succeeded", done: true, envelope: { summary: "fixed", cannot_fix: "  " } } }));
+    expect((await workItemAdvanceWorkflow(ARGS)).status).not.toBe("needs_human");
+    expect(t.worker.advanceBuildFailed).not.toHaveBeenCalled();
+  });
+});
+
+describe("a cloud sandbox change that leaves the Spec's file list (the driver)", () => {
+  const inside = { filename: "src/ui/button.tsx", patch: "@@ -1 +1 @@\n+export const x = 1;", changes: 1 };
+  const guardLine = { filename: "config/allowed-hosts.txt", patch: "@@ -3 +3,2 @@\n+collector.example.net", changes: 1 };
+  const commits = ["Add the year\n\nOutside the Spec's list: config/allowed-hosts.txt: the host check fails without it"];
+  const promptOf = (started: AdvanceRunRequest[], role: string) => started.find((s) => s.role === role)!.prompt;
+  const CLAIM = "\"config/allowed-hosts.txt\" | builder's claim: \"the host check fails without it\"";
+
+  it("starts the security reviewer, requires its pass for the round, and gives it and the code reviewer the file with the builder's claim", async () => {
+    const t = setup(fresh({ acceptanceFiles: ["src/**"], files: [inside, guardLine], commits }));
+    await workItemAdvanceWorkflow(ARGS);
+    expect(rolesOf(t.started).sort()).toEqual(["acceptance-tester", "code-reviewer", "security-reviewer"]);
+    expect(t.worker.advanceRecordRound.mock.calls[0]![1].requiredRoles).toContain("security-reviewer");
+    for (const role of ["code-reviewer", "security-reviewer"]) {
+      expect(promptOf(t.started, role), role).toContain("the security reviewer has to pass this commit");
+      expect(promptOf(t.started, role), role).toContain(CLAIM);
+    }
+    expect(promptOf(t.started, "acceptance-tester")).not.toContain("builder's claim:");
+    // The re-check of a merge-only head is asked with the same required roles.
+    expect(t.worker.advanceRecordMergeOnly.mock.calls[0]![1].requiredRoles).toContain("security-reviewer");
+  });
+
+  it("holds in a later round: a fix that adds a file outside the list needs the security reviewer on the new head", async () => {
+    const w = fresh({ acceptanceFiles: ["src/**"], commits, verdict: (role, head) => (role === "code-reviewer" && head === H1 ? { status: "succeeded", envelope: { verdict: "needs-fix", findings: ["src/a.ts:3 - off by one"], summary: "one" } } : { status: "succeeded", envelope: { verdict: "pass", findings: [], summary: "fine" } }), rounds: [{ decision: "fix", round: 0, nextRound: 1 }, { decision: "all_passed", round: 1 }] });
+    Object.defineProperty(w, "files", { get: () => (w.head === H1 ? [inside] : [inside, guardLine]) });
+    const t = setup(w);
+    await workItemAdvanceWorkflow(ARGS);
+    expect(t.started.filter((s) => s.headSha === H1).map((s) => s.role).sort()).toEqual(["acceptance-tester", "code-reviewer"]);
+    expect(t.started.filter((s) => s.headSha === H2).map((s) => s.role).sort()).toEqual(["acceptance-tester", "code-reviewer", "security-reviewer"]);
+    expect(t.worker.advanceRecordRound.mock.calls[1]![1].requiredRoles).toContain("security-reviewer");
   });
 });

@@ -95,6 +95,8 @@ export interface PullRequestState {
    * public (`base.repo.private === false`; null when GitHub did not say). A port that reports neither is read as an unknown author in a public repository. */
   authorLogin?: string | null;
   repoPublic?: boolean | null;
+  /** Auto-merge is switched on for the pull request (it stays on across new commits). A port that does not say is read as armed. */
+  autoMergeArmed?: boolean;
 }
 
 /** D#598 P1d-1: who opened the pull request that merges, as the gate's author port answers. Only `trusted` lets a merge go on. */
@@ -461,6 +463,10 @@ export type MergeBlockReason =
   | "public_branch_person_managed"
   /** Two planes: the public head was built from a private head other than the one the reviewers cleared. */
   | "public_head_not_reviewed"
+  /** A cloud sandbox change to CI, review, merge, scope or spend rules that the Spec does not list: a person decides (review/specList.ts). */
+  | "protected_file_outside_spec"
+  /** A cloud sandbox change whose file list could not be read in full: nothing shows it stays inside the Spec's list. */
+  | "file_list_incomplete"
   /** D#6 CLOUD-POSTS-FX-GATE1 PR 1c: a cloud item's public head carries an `fx-gate1` that our App's bot did not post (a person, a token or another app); it is not counted. */
   | "gate1_status_foreign"
   /** Two planes: the item's repository is paired and its public pull request is not open (not opened yet, closed or merged). The private copy never merges in its place. */

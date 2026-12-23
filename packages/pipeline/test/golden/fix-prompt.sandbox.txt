@@ -19,6 +19,7 @@ summary: one problem
 <<END UNTRUSTED>>
 
 Your final block must include a `summary`: what you changed for each finding, and how you tested it.
+If you changed nothing because no change you are allowed to make can fix a finding, add "cannot_fix": "<which finding, and why>" to the final block, and a person takes over. If the code is already right, say so in `summary` instead.
 End your final message with this block, and nothing after it:
 <!-- AGENT_OUTPUT -->
 ```json

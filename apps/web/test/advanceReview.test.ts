@@ -24,7 +24,7 @@ import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, ENQUEUE_PULL
 import { GATE1_STATUS_DOCUMENTS } from "@fx/runner-cloud";
 import { createReviewDeps } from "../lib/advanceReview";
 import { readRepoAppLogin } from "../lib/github/installationHttp";
-import { reviewLoadBody } from "../lib/advanceReviewSteps";
+import { findPrBody, reviewLoadBody, reviewPlanBody, startReviewerBody } from "../lib/advanceReviewSteps";
 
 const ACCOUNT = "0f8a4c2e-9d1b-4e7a-8c35-6a1f2b3c4d5e";
 const REPO = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
@@ -335,5 +335,61 @@ describe("D#598 P7c: the merge-only re-check reads GitHub the way the CI wait do
     expect(await createReviewDeps(async () => ({}) as never).recordMergeOnly!(pool, input)).toEqual({ decision: "full_review", reason: "code_changed" });
     mocks.loadReviewContext.mockResolvedValue({ ok: false, reason: "no_spec" });
     expect(await createReviewDeps(async () => ({}) as never).recordMergeOnly!(pool, input)).toEqual({ decision: "full_review", reason: "no_spec" });
+  });
+});
+
+// Nothing here builds the review context by hand: it is what the production loader makes of the stored row, so a field the loader drops fails here.
+describe("the production loader carries the Spec's file list into the review (a cloud sandbox change)", () => {
+  const HEAD = "a".repeat(40);
+  const WHO = { accountId: ACCOUNT, userId: ACCOUNT, workItemId: ITEM } as never;
+  const CLAIM = "\"config/allowed-hosts.txt\" | builder's claim: \"the host check fails without it\"";
+
+  async function review(changed: string[]) {
+    mocks.loadReviewContext.mockReset();
+    mocks.loadReviewContext.mockResolvedValue({ ok: true, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: "feature", specVersion: 3, acceptanceFiles: ["src/**"], fixRoundsStarted: 0, debaterMode: "off", personRequestPending: false, branchAnswerPending: false } });
+    const http = {
+      async request(req: { path: string }) {
+        if (req.path === "/repos/acme/widgets/pulls") return { status: 200, body: [{ number: 41, state: "open", head: { sha: HEAD, ref: "fx/issue-7", repo: { full_name: "acme/widgets" } }, base: { ref: "main" } }] };
+        if (req.path === "/repos/acme/widgets/pulls/41/files") return { status: 200, body: changed.map((filename) => ({ filename, patch: "@@ -1 +1 @@\n+export const x = 1;", changes: 1 })) };
+        if (req.path === "/repos/acme/widgets/pulls/41/commits") return { status: 200, body: [{ commit: { message: "Add the year\n\nOutside the Spec's list: config/allowed-hosts.txt: the host check fails without it" } }] };
+        return { status: 404, body: {} };
+      },
+    };
+    const open = async () => http as never;
+    const deps = createReviewDeps(open);
+    const prompts = new Map<string, string>();
+    const worker = {
+      advanceLoadReview: async () => {
+        const out = await deps.load(fakePool(false).pool, ACCOUNT, ITEM);
+        return out.ok ? { ok: true as const, ctx: { ...out.ctx, executionMode: "sandbox" as const, recordedPr: null } } : out;
+      },
+      advanceLoadSpecText: async () => ({ version: 3, body: "SPEC BODY\n\n### Files this Spec allows\n- src/**" }),
+      advanceStartRun: async (req: { role: string; prompt: string }) => {
+        prompts.set(req.role, req.prompt);
+        return { ok: true as const, runId: `run-${req.role}` };
+      },
+      advanceRecordEvent: async () => ({ recorded: true }),
+    } as never;
+    const loaded = await reviewLoadBody(worker, WHO, 3);
+    if (!loaded.ok) throw new Error(loaded.reason);
+    const pr = await findPrBody(open, loaded as never);
+    if (!pr.ok) throw new Error(pr.reason);
+    const plan = await reviewPlanBody(worker, WHO, loaded as never, pr, false);
+    for (const role of plan.roles) await startReviewerBody(worker, WHO, loaded as never, pr, role, []);
+    return { pr, roles: plan.roles, prompts };
+  }
+
+  it("a change inside its list needs no extra review", async () => {
+    const t = await review(["src/ui/button.tsx"]);
+    expect(t.roles).not.toContain("security-reviewer");
+    expect(t.pr.securityCodes).toEqual([]);
+    expect(t.prompts.get("code-reviewer")).not.toContain("the security reviewer has to pass this commit");
+  });
+
+  it("a change outside it requires the security reviewer, and both reviewers are shown the file with the builder's claim", async () => {
+    const t = await review(["src/ui/button.tsx", "config/allowed-hosts.txt"]);
+    expect(t.roles).toContain("security-reviewer");
+    expect(t.pr.securityCodes).toContain("outside_spec_list");
+    for (const role of ["code-reviewer", "security-reviewer"]) expect(t.prompts.get(role), role).toContain(CLAIM);
   });
 });

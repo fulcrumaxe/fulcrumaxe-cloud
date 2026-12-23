@@ -134,3 +134,14 @@ describe("D#519 MQ3-b-2: startReviewerBody with a delta", () => {
     expect(g.started).not.toHaveBeenCalled();
   });
 });
+
+describe("item 64: the red-CI finding", () => {
+  it("asks whether the test or the change is wrong, and never offers editing the test as the easy way out", async () => {
+    const f = fixture("sandbox");
+    await startFixBody(f.worker, WHO, f.ctx, PR, "act", 1, [{ role: "ci", runId: "ci-failed:check-static" }]);
+    const req = f.started.mock.calls[0]!.at(-1) as { prompt: string };
+    expect(req.prompt).toContain("decide whether the test or the change is wrong");
+    expect(req.prompt).toContain("Fix the code when the test is right");
+    expect(req.prompt).not.toContain("fix the code or the test so every listed check passes");
+  });
+});

@@ -19,6 +19,7 @@ const ctx = (over: Partial<ReviewCtx> = {}): ReviewCtx => ({
   branch: "fx/issue-12",
   tier: "standard",
   specVersion: 3,
+  acceptanceFiles: null,
   debaterEnabled: false,
   executionMode: "sandbox",
   prExecutionMode: "runner_local",

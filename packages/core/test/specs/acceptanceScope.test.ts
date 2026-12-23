@@ -203,6 +203,10 @@ describe("pathInScope", () => {
     expect(pathsOutsideScope(scope("src/a.ts", "package.json"), ["src/a.ts", "pnpm-lock.yaml", "docs/x.md"])).toEqual(["docs/x.md"]);
   });
 
+  it("a wildcard that merely matches package.json does not put a root lockfile in the list", () => {
+    for (const entry of ["*", "apps/web/*", "packages/a/*.json", "packages/a/pack*"]) expect(inScope([entry], "pnpm-lock.yaml"), entry).toBe(false);
+  });
+
   it("pathsOutsideScope lists the paths that are not in scope, in order", () => {
     expect(pathsOutsideScope(scope("src/**", "README.md"), ["src/a.ts", ".github/workflows/ci.yml", "README.md", "package.json"])).toEqual([".github/workflows/ci.yml", "package.json"]);
     expect(pathsOutsideScope(scope("src/**"), [])).toEqual([]);

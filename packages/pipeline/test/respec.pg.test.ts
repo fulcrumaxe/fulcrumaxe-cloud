@@ -51,9 +51,14 @@ describe("withAllowedFilesSection", () => {
   it("replaces an older section and never duplicates it; applying it twice with the same list changes nothing", () => {
     const once = withAllowedFilesSection("Spec text\n", ["a/b.ts"]);
     const twice = withAllowedFilesSection(once, ["c/d.ts", "e/**"]);
-    expect(twice).toBe("Spec text\n\n### Files this Spec allows\n\nThe platform checks every pull request against this list and refuses one that changes any other file.\n\n```text\nc/d.ts\ne/**\n```\n");
+    expect(twice).toBe("Spec text\n\n### Files this Spec allows\n\nA change stays inside this list. On your own runner the platform refuses a pull request that changes any other file; in a cloud sandbox the reviewers do, unless the Spec's own work forces the file.\n\n```text\nc/d.ts\ne/**\n```\n");
     expect(twice.match(/### Files this Spec allows/g)).toHaveLength(1);
     expect(withAllowedFilesSection(twice, ["c/d.ts", "e/**"])).toBe(twice);
+  });
+
+  it("replaces the section of a Spec published with the earlier sentence", () => {
+    const earlier = "Spec text\n\n### Files this Spec allows\n\nThe platform checks every pull request against this list and refuses one that changes any other file.\n\n```text\na/b.ts\n```\n";
+    expect(withAllowedFilesSection(earlier, ["c.ts"])).toBe(withAllowedFilesSection("Spec text\n", ["c.ts"]));
   });
 
   it("does not take a heading that sits inside the quoted Spec for the section: the text before the real section is kept whole", () => {

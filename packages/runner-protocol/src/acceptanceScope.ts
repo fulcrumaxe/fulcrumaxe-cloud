@@ -195,31 +195,34 @@ export function parseAcceptanceScope(value: unknown): AcceptanceScope {
 export const WORKSPACE_LOCKFILES: readonly string[] = Object.freeze(["pnpm-lock.yaml", "package-lock.json"]);
 
 /**
- * Whether the scope can change at least one package manifest: an entry that names a `package.json` (exactly, or with `*` in its
- * last segment). A directory subtree does not count: the Spec has to name the manifest it changes. Only a known scope can.
+ * Whether the scope can change at least one package manifest: an entry whose last segment is exactly `package.json`. A wildcard
+ * that merely happens to match the name (`*`, `apps/web/*`) and a directory subtree do not count: the Spec has to name the manifest.
  */
 function scopeIncludesManifest(scope: AcceptanceScope): boolean {
   if (scope.kind !== "known") return false;
   return scope.entries.some((entry) => {
     const c = compile(entry);
     if (c === null) return false;
-    return !c.subtree && segmentMatches(c.segments[c.segments.length - 1]!, "package.json");
+    return !c.subtree && c.segments[c.segments.length - 1] === "package.json";
   });
 }
 
 /**
  * Whether `path` (a changed file's path, as GitHub reports it) is inside the scope. An unknown scope holds nothing. One extra rule:
  * a root workspace lockfile (`WORKSPACE_LOCKFILES`) is in scope whenever the scope includes a package manifest, because a
- * dependency change to a manifest cannot be installed without the lockfile moving with it. With no manifest in scope it is out.
+ * dependency change to a manifest cannot be installed without the lockfile moving with it, or when an entry names it. A wildcard does not.
  */
 export function pathInScope(scope: AcceptanceScope, path: string): boolean {
   if (scope.kind !== "known" || typeof path !== "string" || path.length === 0) return false;
   const parts = path.split("/");
   if (parts.some((s) => s === "" || s === "." || s === "..")) return false;
-  if (WORKSPACE_LOCKFILES.includes(path) && scopeIncludesManifest(scope)) return true;
+  // A root lockfile is never taken in by a wildcard: it follows a listed manifest, or an entry names it.
+  const lockfile = WORKSPACE_LOCKFILES.includes(path);
+  if (lockfile && scopeIncludesManifest(scope)) return true;
   return scope.entries.some((entry) => {
     const c = compile(entry);
     if (c === null) return false;
+    if (lockfile) return !c.subtree && c.segments.length === 1 && c.segments[0] === path;
     if (c.subtree ? parts.length <= c.segments.length : parts.length !== c.segments.length) return false;
     return c.segments.every((pattern, i) => segmentMatches(pattern, parts[i]!));
   });

@@ -84,6 +84,13 @@ describe("startRole: the metered start and its refusals", () => {
     expect(pr).toMatchObject({ number: 41, headSha: DELTA.mergeCommitSha });
     expect([role, prior, rereview, attempt, delta]).toEqual(["code-reviewer", [], 0, 2, DELTA]);
   });
+  it("hands the reviewer the pull request's files outside the Spec's list, as a full review gets them", async () => {
+    const outsideSpec = [{ path: "config/allowed-hosts.txt", reason: "the host check fails without it" }];
+    h.pr = { ...h.pr, securityCodes: ["outside_spec_list"], outsideSpec };
+    const { p } = ports();
+    await p.startRole({ entry, role: "security-reviewer", delta: DELTA as never, attempt: 0 });
+    expect(h.starts[0]![3]).toMatchObject({ outsideSpec });
+  });
   it.each(["refused_spend", ...RESERVATION_PAUSE_REASONS])("a spend refusal (%s) is refused_spend, whatever its wording", async (reason) => {
     h.start = { runId: null, reason };
     expect(await start()).toEqual({ ok: false, reason: "refused_spend" });

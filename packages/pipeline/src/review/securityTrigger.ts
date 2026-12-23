@@ -17,6 +17,8 @@
  * It errs toward running the review: a false positive costs one review run, a miss lets a risky change merge with one
  * reviewer less. Two inputs it cannot judge also fire it: a changed file whose patch GitHub left out (too large to
  * show), and a file list the caller could not read to the end.
+ *
+ * One input is not about surfaces: a cloud sandbox change that leaves the Spec's file list (`outside_spec_list`, see specList.ts).
  */
 
 export const SECURITY_TRIGGER_CODES = [
@@ -35,6 +37,8 @@ export const SECURITY_TRIGGER_CODES = [
   'setup_requests',
   'diff_unavailable',
   'files_truncated',
+  'outside_spec_list',
+  'protected_path',
 ] as const;
 export type SecurityTriggerCode = (typeof SECURITY_TRIGGER_CODES)[number];
 
@@ -155,12 +159,18 @@ export interface SecurityTriggerInput {
   files: readonly ChangedFile[];
   /** True when the caller could not read the whole file list (a very large pull request). */
   truncated?: boolean;
+  /** The change leaves the Spec's file list (specList.ts; cloud sandbox changes only). */
+  outsideSpecList?: boolean;
+  /** The change touches a protected place (specList.ts), listed or not. */
+  protectedPath?: boolean;
 }
 
 /** The codes of every surface this pull request touches, in the order of SECURITY_TRIGGER_CODES. Empty means none. */
 export function securityTriggers(input: SecurityTriggerInput): SecurityTriggerCode[] {
   const found = new Set<SecurityTriggerCode>();
   if (input.truncated === true) found.add('files_truncated');
+  if (input.outsideSpecList === true) found.add('outside_spec_list');
+  if (input.protectedPath === true) found.add('protected_path');
   for (const f of input.files) {
     if (typeof f.path !== 'string') continue;
     for (const c of codesForPath(f.path)) found.add(c);
