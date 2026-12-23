@@ -5,6 +5,7 @@ import { MAX_FINDINGS, MAX_FINDING_CHARS } from "./findingCaps.js";
 import { isSafeRepoPath } from "../discovery/verifierOutput.js";
 import { BOT_EMAIL, BOT_NAME, RUNNER_TESTS_LINE, type PromptRuntime } from "../advance/build.js";
 import { REVIEWER_FOLLOW_UPS_LINE } from "./followUps.js";
+import { PROBE_REPORT_LINE, probes, reviewCheckLines } from "./reviewChecks.js";
 import { fixPrivatePathsLine, reviewerPrivatePathsLine } from "../prompt/privatePaths.js";
 
 /**
@@ -12,6 +13,8 @@ import { fixPrivatePathsLine, reviewerPrivatePathsLine } from "../prompt/private
  * identity from its own table, the pull request's head commit from GitHub, the stored Spec). Every one ends with the
  * AGENT_OUTPUT block the runner reads, built by `agentOutputBlock`, and exactly one genuine block is in a prompt because
  * everything written by a person or a model goes through `sanitize` first.
+ *
+ * The code reviewer and the acceptance tester are also asked for `probe`, `undone` and `not_checked` (reviewChecks.ts); no reader requires them.
  *
  * Reviewer envelope: `{ verdict, findings[], summary }`. The verdict is exactly one of `pass`, `needs-fix` or `fail`; the
  * driver reads those exact words and counts anything else as `fail`. The code reviewer's envelope also carries
@@ -254,8 +257,11 @@ export function assembleReviewPrompt(input: ReviewPromptInput): AssembledPrompt 
     });
   }
   const prior = role === "debater" && input.prior && input.prior.length > 0 ? input.prior.slice(0, 6) : [];
+  const job = role === "security-reviewer" && round >= SECURITY_STEP_BACK_ROUND ? `${JOBS[role]} ${stepBack(round)}` : JOBS[role];
+  // The delta review keeps the shorter `example`: it looks at one merge commit and is not asked to probe.
+  const answer = probes(role) ? example.replace('"findings":', '"probe":"<set-up, path, result>","undone":"<what, and the test that failed>","not_checked":"<what>","findings":') : example;
   return assemblePrompt({
-    roleLine: role === "security-reviewer" && round >= SECURITY_STEP_BACK_ROUND ? `${JOBS[role]} ${stepBack(round)}` : JOBS[role],
+    roleLine: [job, ...reviewCheckLines(role)].join("\n"),
     boundary: [
       `Pull request #${pr} on ${owner}/${name} implements issue #${issue}. Its branch is ${branch}; review exactly commit ${headSha} and no other.`,
       ...checkout,
@@ -273,8 +279,9 @@ export function assembleReviewPrompt(input: ReviewPromptInput): AssembledPrompt 
       ...(role === "debater" ? [] : [REVIEWER_FOLLOW_UPS_LINE]),
       ...(role === "acceptance-tester" ? [UNVERIFIABLE_LINE] : []),
       ...(input.retryReason !== undefined ? [retryLine(input.retryReason)] : []),
+      ...(probes(role) ? [PROBE_REPORT_LINE] : []),
       FINAL_MESSAGE_LINE,
-      ...agentOutputBlock(example),
+      ...agentOutputBlock(answer),
     ].join("\n"),
   });
 }
