@@ -4,6 +4,7 @@ import { seedF2, type F2Fixture } from "@fx/db/test/helpers/members.js";
 import { RunnerHttpError, draftRoute, issueProjectSetup, type RunnerCloudDeps } from "../src/index.js";
 import { signMachineJob, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { HELLO_PATH, runnerHello } from "../src/index.js";
+import { lockEngineQuantity } from "@fx/core/src/onboarding/liveEngines.js";
 import { harness, newKey, registerKey, respond, signed, type Harness } from "./helpers.js";
 
 const row = (key: string, over: Record<string, unknown> = {}) => ({ row_key: key, title: `Row ${key}`, summary: "s", size: "S", depends_on: [], keep: true, ...over });
@@ -209,7 +210,8 @@ describe("plan draft [pg]", () => {
     /** A rig whose install can really be issued: a machine holding the placement, a release, the approver's login, a signer and a GitHub port. */
     async function installRig(pullRequests?: unknown) {
       const r = await rig();
-      await h.admin.query("UPDATE users SET github_login = 'boss-login' WHERE id = $1", [r.f.o1]);
+      // Everyone signs in through GitHub, so whoever approves has a login; the plan names the one whose approval landed.
+      await h.admin.query("UPDATE users SET github_login = CASE WHEN id = $1 THEN 'boss-login' ELSE 'admin-login' END WHERE id IN ($1, $2)", [r.f.o1, r.f.a1]);
       const key = newKey();
       const runnerId = await registerKey(h.admin, r.f.accountId, r.f.o1, key);
       const hello = await respond(() => runnerHello(h.deps(), signed(key, HELLO_PATH, { protocol_version: 22, binary_version: "0.5.0", model_auth_present: true, isolation: "host_sandbox", capabilities: ["project_setup_v1"], facts: { os: "linux", arch: "x64", mem_gb_bucket: 16, cpus: 8, sandbox_engine: "os_sandbox" } })));
@@ -221,6 +223,45 @@ describe("plan draft [pg]", () => {
       return { r, over };
     }
     const jobs = async (r: Rig) => (await h.admin.query<{ attempt: number; state: string }>("SELECT attempt, state FROM machine_jobs WHERE setup_id = $1 ORDER BY attempt", [r.setupId])).rows;
+
+    /** Waits until `n` sessions of this database are queued for a lock of the kind named by `where` (a predicate on pg_locks). */
+    async function queued(where: string, n: number): Promise<void> {
+      for (let i = 0; i < 500; i++) {
+        const { rows } = await h.admin.query<{ n: string }>(`SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND ${where}`);
+        if (Number(rows[0]!.n) >= n) return;
+        await new Promise((done) => setTimeout(done, 10));
+      }
+      throw new Error(`fewer than ${n} sessions queued for ${where}`);
+    }
+
+    it.each([["the owner's", "o1", "a1"], ["the admin's", "a1", "o1"]] as const)("two approves that have both committed before either issues, %s first: one install, and the other says setup_phase", async (_who, first, second) => {
+      const { r, over } = await installRig();
+      // Approve takes the account's engine count lock before it writes, and only the issue reads the engine releases: holding both fixes the order.
+      const [counted, releases] = [await h.adminPool.connect(), await h.adminPool.connect()];
+      let calls: Array<ReturnType<typeof call>> = [];
+      try {
+        await counted.query("BEGIN");
+        await lockEngineQuantity(counted, r.f.accountId);
+        await releases.query("BEGIN");
+        await releases.query("LOCK TABLE engine_releases IN ACCESS EXCLUSIVE MODE");
+        calls = [call(r, "POST", "approve", { version: 1 }, r.f[first], r.setupId, over)];
+        await queued("locktype = 'advisory'", 1);
+        calls.push(call(r, "POST", "approve", { version: 1 }, r.f[second], r.setupId, over));
+        await queued("locktype = 'advisory'", 2);
+        await counted.query("COMMIT");
+        await queued("locktype = 'relation' AND relation = 'engine_releases'::regclass", 2);
+      } finally {
+        await counted.query("ROLLBACK");
+        await releases.query("ROLLBACK");
+        counted.release();
+        releases.release();
+      }
+      const bodies = (await Promise.all(calls)).map((x) => x.body as { install: unknown; install_error: { code: string } | null });
+      expect((await draftRow(r.draftId)).approved_by).toBe(r.f[first]);
+      expect(bodies.filter((b) => b.install !== null)).toHaveLength(1);
+      expect(bodies.find((b) => b.install === null)!.install_error).toMatchObject({ code: "setup_phase" });
+      expect(await jobs(r)).toEqual([{ attempt: 1, state: expect.not.stringMatching(/^superseded$/) }]);
+    });
 
     it("two approves at once issue the install once: no second attempt, nothing superseded; the loser meets setup_phase", async () => {
       const { r, over } = await installRig();
