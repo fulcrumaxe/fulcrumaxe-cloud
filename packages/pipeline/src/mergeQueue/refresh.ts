@@ -1,7 +1,8 @@
 import type { PoolClient } from "pg";
-import type { CommitInfo, CommitReaderPort } from "../build/githubMergePort.js";
+import type { CommitInfo, CommitReaderPort, OrderedResourceReaderPort } from "../build/githubMergePort.js";
 import type { MergeGateGitHubPort } from "../build/mergeGate.js";
 import type { PullRequestRef } from "../build/types.js";
+import { readTouchedPaths } from "../build/treeMerge.js";
 import { decideCarryForward } from "./carryForward.js";
 import { MAX_REFRESHES } from "./policy.js";
 import { attachWorkRun, finishWork, listHeadRefreshes, markRefreshRequested, readRefreshRequested, recordHeadRefresh, refreshTip, releaseForWork, renewSlot, returnToReview, stopEntry } from "./store.js";
@@ -31,7 +32,7 @@ import type { MergeQueueEntry } from "./types.js";
  * if the real commit differs, change those two together.
  */
 
-export type RefreshGitHubPort = Pick<MergeGateGitHubPort, "getMergeability" | "updateBranch" | "compareToBase" | "requiresUpToDateBranch"> & CommitReaderPort;
+export type RefreshGitHubPort = Pick<MergeGateGitHubPort, "getMergeability" | "updateBranch" | "compareToBase" | "requiresUpToDateBranch"> & CommitReaderPort & Partial<Pick<OrderedResourceReaderPort, "readCommitTree">>;
 
 export type StartDeltaReview = (
   client: PoolClient,
@@ -214,7 +215,10 @@ async function afterHeadChange<G>(deps: RefreshStepDeps<G>, input: RefreshStepIn
   }
   // The PR's own files, read against the default branch at the new head (a rename lists both names), and the files the merge brought in.
   const prSide = await deps.github.compareToBase(pr, toSha, { files: true });
-  const decision = decideCarryForward(prSide.files, verdict.commit.files);
+  // A merge that brought in more files than GitHub lists for a commit: the two heads' trees say which of the PR's own paths it changed.
+  const brought =
+    verdict.commit.files === null && verdict.commit.filesTruncated && prSide.files !== null ? await readTouchedPaths(deps.github, pr, fromSha, toSha, prSide.files) : verdict.commit.files;
+  const decision = decideCarryForward(prSide.files, brought);
   const refresh = { accountId, entryId, holder, fromSha, toSha, baseSha: verdict.baseSha, filesOverlap: !decision.carry };
 
   if (decision.carry) {

@@ -3,7 +3,8 @@ import { isDetailPath, isDetailRef } from "@fulcrumaxe/runner-protocol";
 import { COVERED_COMMITS_MAX, coveredCommits } from "@fulcrumaxe/runner-protocol/planePush";
 import { PUBLIC_BRANCH_MOVED } from "@fx/core/src/repos/planePushRecord.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
-import type { CommitInfo, CommitReaderPort, ConflictReaderPort, DefaultBranchReaderPort } from "../build/githubMergePort.js";
+import type { CommitInfo, CommitReaderPort, ConflictReaderPort, DefaultBranchReaderPort, OrderedResourceReaderPort } from "../build/githubMergePort.js";
+import { readTouchedPaths } from "../build/treeMerge.js";
 import type { PullRequestRef } from "../build/types.js";
 import { isSafeRepoPath } from "../discovery/verifierOutput.js";
 import { MAX_CONFLICT_ROUNDS } from "./policy.js";
@@ -86,7 +87,7 @@ export { coveredCommits };
 export type RoundStart = { ok: true; runId: string } | { ok: false; reason: string };
 
 export interface ConflictPorts<S extends RoundSubject = MergeQueueEntry> {
-  github: CommitReaderPort & ConflictReaderPort & DefaultBranchReaderPort;
+  github: CommitReaderPort & ConflictReaderPort & DefaultBranchReaderPort & Partial<Pick<OrderedResourceReaderPort, "readCommitTree">>;
   inTenant<T>(accountId: string, fn: (client: PoolClient) => Promise<T>): Promise<T>;
   /** The proof for the entry's commits `shas` (see `PlatformCommitProofReader`). Null while unread: no round starts (the entry stops as it does today). */
   platformCommits(entry: S, shas: readonly string[]): Promise<PlatformCommitProof | null>;
@@ -132,8 +133,10 @@ export async function decideConflict<S extends RoundSubject>(ports: ConflictPort
   const mine = await ports.github.compareCommits(pr, tip.sha, headSha, { files: true });
   if (mine.files === null || mine.filesTruncated) return no("unreadable", [], tip.branch);
   const theirs = await ports.github.compareCommits(pr, mine.mergeBaseSha, tip.sha, { files: true });
-  if (theirs.files === null || theirs.filesTruncated) return no("unreadable", [], tip.branch);
-  const main = new Set(theirs.files);
+  // At GitHub's compare cap the default branch's side is read from the two trees, as the merge gate's overlap check reads it.
+  const gained = theirs.files === null || theirs.filesTruncated ? await readTouchedPaths(ports.github, pr, mine.mergeBaseSha, tip.sha, mine.files) : theirs.files;
+  if (gained === null) return no("unreadable", [], tip.branch);
+  const main = new Set(gained);
   const files = [...new Set(mine.files.filter((f) => main.has(f)))].sort();
   if (files.length === 0 || files.length > CONFLICT_FILES_MAX || !files.every(isSafeRepoPath)) return no("no_conflict_files", files, tip.branch);
 

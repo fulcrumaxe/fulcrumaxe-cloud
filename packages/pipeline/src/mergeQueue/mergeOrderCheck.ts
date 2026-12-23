@@ -3,6 +3,7 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { reportError } from "@fx/telemetry";
 import type { ConflictReaderPort, DefaultBranchReaderPort, OrderedResourceReaderPort } from "../build/githubMergePort.js";
 import type { MergeBlockReason, MergeGateDeps, MergeGateGitHubPort } from "../build/mergeGate.js";
+import { readTouchedPaths } from "../build/treeMerge.js";
 import type { PullRequestRef } from "../build/types.js";
 import type { GoAttestation } from "../review/mergeGateRun.js";
 import { resolveOrdered } from "./orderedCheck.js";
@@ -20,7 +21,8 @@ import { readHostQueued } from "./store.js";
  *  - overlap: when the head is behind the base, the files the tip gained since the merge base (a compare of the head to the tip) against the files the pull request changed.
  *    A shared path is `overlap_unreviewed`. A head the platform refreshed already holds the commit it merged in, and the merge base moves up to it, so a review of that
  *    merge is not counted again: only what the base gained after it can overlap. A disjoint change is a clean merge and no overlap.
- *  - any failed read, cut-short tree, file list at its ceiling, or compare list at its cap is `ordered_resource_unreadable`. Nothing is read as "in order" on a doubt.
+ *    When the list of what the tip gained is at GitHub's compare cap, the trees of the merge base and the tip are read instead and the pull request's own paths looked up in both.
+ *  - any failed read, cut-short tree, file list at its ceiling, or the pull request's own compare list at its cap is `ordered_resource_unreadable`. Nothing is read as "in order" on a doubt.
  *
  * `runner_local` item: the cloud never reads the repository (the fence). Until the runner attests migration order (rows c1 to d), an item with another live item on its repository,
  * or one that saw another item of the repository reach `merged` after its own build started (that item's file is on a tip the cloud cannot read), is `runner_ordered_unsupported`.
@@ -99,10 +101,16 @@ export function createMergeOrder(deps: { pool: Pool; github: MergeOrderReads; ru
       const own = await github.compareToBase(pr, headSha, { files: true });
       if (own.behindBy === 0) return [];
       if (own.files === null) return ["ordered_resource_unreadable"];
-      const gained = await github.compareCommits(pr, headSha, (await github.getDefaultBranchTip(pr)).sha, { files: true });
-      if (gained.files === null) return ["ordered_resource_unreadable"];
-      const mine = new Set(own.files);
-      return gained.files.some((f) => mine.has(f)) ? ["overlap_unreviewed"] : [];
+      const tip = (await github.getDefaultBranchTip(pr)).sha;
+      const gained = await github.compareCommits(pr, headSha, tip, { files: true });
+      if (gained.files !== null) {
+        const mine = new Set(own.files);
+        return gained.files.some((f) => mine.has(f)) ? ["overlap_unreviewed"] : [];
+      }
+      if (!gained.filesTruncated) return ["ordered_resource_unreadable"];
+      const touched = await readTouchedPaths(github, pr, gained.mergeBaseSha, tip, own.files);
+      if (touched === null) return ["ordered_resource_unreadable"];
+      return touched.length > 0 ? ["overlap_unreviewed"] : [];
     };
     const reasons = new Set<MergeBlockReason>();
     for (const part of [ordering, overlap]) {
