@@ -371,9 +371,39 @@ describe("D#519 MQ3-a refresh and carry-forward [pg]", () => {
       expect((await step(unrelated)).outcome).toBe("refreshed");
     });
 
-    it("a file list cut at GitHub's cap is unknown, not disjoint", async () => {
-      const many = Array.from({ length: 300 }, (_, i) => ({ filename: `gen/f${i}.ts` }));
-      const s = await setup({ behindBy: 1, classicStrict: true, files: [{ filename: "src/a.ts" }], mainFiles: many });
+    /** A refresh that brought in `count` files: the trees of the previous head and of the refreshed one, a clean merge of the two sides. */
+    async function broughtIn(count: number, over: { prFiles?: number; ownFromMain?: boolean } = {}) {
+      const gained = Array.from({ length: count }, (_, i) => `gen/f${i}.ts`);
+      const own = over.prFiles === undefined ? ["src/a.ts"] : Array.from({ length: over.prFiles }, (_, i) => `src/own${i}.ts`);
+      // `ownFromMain`: the merge brought a change to the PR's own path, so the refreshed head differs from the previous one there.
+      const mainFiles = over.ownFromMain ? [...gained.slice(0, -1), "src/a.ts"] : gained;
+      const s = await setup({ behindBy: 1, classicStrict: true, files: own.map((filename) => ({ filename })), mainFiles: mainFiles.map((filename) => ({ filename })) });
+      const blob = (c: string) => `100644 blob ${c.repeat(40)}`;
+      const onMain = Object.fromEntries(mainFiles.map((p) => [p, blob("3")]));
+      const before = { "src/a.ts": blob(over.ownFromMain ? "1" : "2") };
+      s.g.world.trees = {
+        [s.g.world.mergeBaseSha]: { "src/a.ts": blob("1") },
+        [HEAD]: before,
+        [s.g.world.baseTipSha]: { "src/a.ts": blob("1"), ...onMain },
+        [REFRESHED]: { ...before, ...onMain },
+      };
+      return s;
+    }
+
+    it.each([299, 300, 344])("%i files brought in, none of them the PR's: the reviews carry, at the cap by the two trees", async (count) => {
+      const s = await broughtIn(count);
+      expect((await step(s)).outcome).toBe("refreshed");
+      expect((await refreshRows(s.accountId))[0]!.files_overlap).toBe(false);
+      expect(s.deltaStarts).toEqual([]);
+    });
+
+    it("344 files brought in, the PR's own path among them beyond the 300th: a delta review, nothing carried", async () => {
+      const s = await broughtIn(344, { ownFromMain: true });
+      expect(await step(s)).toMatchObject({ outcome: "needs_delta_review", reason: "files_overlap" });
+    });
+
+    it("the PR's own list cut at GitHub's cap stays unknown, not disjoint", async () => {
+      const s = await broughtIn(344, { prFiles: 300 });
       expect(await step(s)).toMatchObject({ outcome: "needs_delta_review", reason: "files_unknown" });
     });
 

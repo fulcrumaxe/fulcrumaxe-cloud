@@ -225,6 +225,66 @@ describe("overlap (test 5)", () => {
   });
 });
 
+describe("the tip gained as many files as GitHub's compare lists, or more: the two trees decide", () => {
+  const file = (c: string): string => `100644 blob ${c.repeat(40)}`;
+  const OWN = "src/a.ts";
+
+  /** The default branch gains `count` files, one of them `change.at` (in place of a filler), with the trees before and after as given. */
+  async function grown(count: number, over: { changed?: string[]; before?: Record<string, string>; after?: Record<string, string>; at?: Record<number, string> } = {}) {
+    const r = await newRepo();
+    const it = await addItem(r, 41, [], { changed: over.changed ?? [OWN] });
+    const gained = Array.from({ length: count }, (_, i) => over.at?.[i] ?? `gained/f${i}.ts`);
+    const before: Record<string, string> = { ...treeOf(r.tipPaths), [OWN]: file("a"), ...over.before };
+    const after: Record<string, string> = { ...before, ...Object.fromEntries(gained.map((p) => [p, file("b")])), ...over.after };
+    for (const [path, entry] of Object.entries(after)) if (entry === "") delete after[path];
+    const [from, to] = [tipOf(1), tipOf(2)];
+    advanceTip(r, gained);
+    it.g.world.trees = { [from]: before, [to]: after };
+    return { r, it, from };
+  }
+  const commitsRead = (r: Repo, sha: string): number => r.calls.filter((c) => c.endsWith(`/git/commits/${sha}`)).length;
+
+  it.each([299, 300, 344])("%i files gained, none of them the pull request's: merged; the merge base's tree is read only at the cap", async (count) => {
+    const { r, it, from } = await grown(count);
+    expect(await gate(r, it)).toMatchObject({ outcome: "merged" });
+    expect(commitsRead(r, from)).toBe(count < 300 ? 0 : 1);
+  });
+
+  it.each([[299, 298], [300, 299], [344, 320]])("%i files gained with the pull request's own at place %i: overlap_unreviewed, nothing merged", async (count, at) => {
+    const { r, it } = await grown(count, { at: { [at]: OWN } });
+    expect(reasonsOf(await gate(r, it))).toEqual(["overlap_unreviewed"]);
+    expect(merged(it)).toBe(false);
+  });
+
+  it.each([
+    ["renamed away", { after: { [OWN]: "" } }],
+    ["renamed to the pull request's new name", { changed: ["src/old.ts", "src/new.ts"], after: { "src/new.ts": file("c") } }],
+    ["with its mode changed only", { after: { [OWN]: `100755 blob ${"a".repeat(40)}` } }],
+    ["turned into a directory", { after: { [OWN]: "", [`${OWN}/x.ts`]: file("c") } }],
+    ["a directory where the pull request's file sits in one that became a file", { changed: ["lib/deep/x.ts"], before: { "lib/y.ts": file("a") }, after: { "lib/y.ts": "", lib: file("c") } }],
+    ["a new file that became a directory on the default branch", { changed: ["src/n"], after: { "src/n/x.ts": file("c") } }],
+    ["a submodule that moved", { changed: ["vendor/dep"], before: { "vendor/dep": `160000 commit ${"a".repeat(40)}` }, after: { "vendor/dep": `160000 commit ${"b".repeat(40)}` } }],
+  ])("the pull request's path %s: overlap_unreviewed", async (_label, change) => {
+    const { r, it } = await grown(344, change);
+    expect(reasonsOf(await gate(r, it))).toEqual(["overlap_unreviewed"]);
+    expect(merged(it)).toBe(false);
+  });
+
+  it.each([1, 2])("a tree GitHub cut short (tree %i) is a stop, never a merge", async (which) => {
+    const { r, it } = await grown(344);
+    it.g.world.truncatedTrees = [tipOf(which)];
+    expect(reasonsOf(await gate(r, it))).toEqual(["ordered_resource_unreadable"]);
+    expect(merged(it)).toBe(false);
+  });
+
+  it("a tree read that fails is a stop", async () => {
+    const { r, it } = await grown(344);
+    it.g.world.treeStatus = 500;
+    expect(reasonsOf(await gate(r, it))).toEqual(["ordered_resource_unreadable"]);
+    expect(merged(it)).toBe(false);
+  });
+});
+
 describe("a check that cannot answer is a stop, never a merge (test 7)", () => {
   const unreadable = ["ordered_resource_unreadable"];
 
@@ -266,13 +326,6 @@ describe("a check that cannot answer is a stop, never a merge (test 7)", () => {
     advanceTip(r, ["src/other.ts"]);
     expect(reasonsOf(await gate(r, it))).toEqual(unreadable);
     expect(merged(it)).toBe(false);
-  });
-
-  it("the tip's compare capped at 300 files is unknown as well", async () => {
-    const r = await newRepo();
-    const it = await addItem(r, 41, [], { changed: ["src/a.ts"] });
-    advanceTip(r, Array.from({ length: 300 }, (_, i) => `src/g${i}.ts`));
-    expect(reasonsOf(await gate(r, it))).toEqual(unreadable);
   });
 
   it("a check that throws is the same stop, and a port that answers outside its list is too", async () => {

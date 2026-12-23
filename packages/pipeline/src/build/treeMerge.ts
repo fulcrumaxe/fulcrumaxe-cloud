@@ -47,6 +47,32 @@ export async function readTreeEntries(http: GitHubHttp, repo: { owner: string; n
 }
 
 /**
+ * Which of `own` the commits between `base` and `tip` touched, read from their two trees (complete where GitHub's compare list stops at its cap): the path's content, mode, kind or
+ * existence differs, or something under it differs (it became a directory, or was one), or a directory above it became or stopped being a file, symlink or submodule.
+ */
+export function touchedPaths(base: TreeEntries, tip: TreeEntries, own: readonly string[]): string[] {
+  const changed = new Set<string>();
+  const above = new Set<string>();
+  const parents = (path: string): string[] => path.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"));
+  for (const path of new Set([...base.keys(), ...tip.keys()])) {
+    if (base.get(path) === tip.get(path)) continue;
+    changed.add(path);
+    for (const dir of parents(path)) above.add(dir);
+  }
+  return own.filter((path) => changed.has(path) || above.has(path) || parents(path).some((dir) => changed.has(dir)));
+}
+
+/**
+ * `touchedPaths` over two commits read from GitHub (two calls each), for a comparison whose file list is at its cap. Null, never "nothing touched", when a tree cannot be read
+ * whole or the port has no such read.
+ */
+export async function readTouchedPaths<P>(github: { readCommitTree?(pr: P, sha: string): Promise<TreeReading> }, pr: P, base: string, tip: string, own: readonly string[]): Promise<string[] | null> {
+  if (!github.readCommitTree) return null;
+  const [before, after] = await Promise.all([github.readCommitTree(pr, base), github.readCommitTree(pr, tip)]);
+  return before.ok && after.ok ? touchedPaths(before.entries, after.entries, own) : null;
+}
+
+/**
  * Whether `head` is the clean three-way merge of `from` (the reviewed head) and `other` (the second parent) over `base`, path by path.
  * Where the base side did not change a path the reviewed head's entry stands; where the pull request did not change it the second
  * parent's does; where both changed it the result must equal what they both made. Anything else is not the clean merge.

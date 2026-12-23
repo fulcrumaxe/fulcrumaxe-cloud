@@ -577,6 +577,30 @@ describe("D#519 MQ4-b conflict decision and round start [pg]", () => {
       expect(out.events[0]).toMatchObject({ reasons: ["unreadable"] });
     });
 
+    /** The default branch's side of the comparison at GitHub's compare cap: the two trees say what it changed. */
+    const capped = (cut: boolean): Partial<MergeWorld> => {
+      const w = base();
+      const key = Object.keys(w.compares!)[1]!;
+      const [mergeBase, tip] = key.split("...") as [string, string];
+      const gained = Array.from({ length: 320 }, (_, i) => `f/${i}.ts`);
+      w.compares![key]!.files = gained.map((filename) => ({ filename }));
+      const before = { "src/a.ts": `100644 blob ${"a".repeat(40)}` };
+      w.trees = { [mergeBase]: before, [tip]: { "src/a.ts": `100644 blob ${"b".repeat(40)}` } };
+      if (cut) w.truncatedTrees = [tip];
+      return w;
+    };
+
+    it("the default branch's list at its cap: the trees give the file changed on both sides, and the round starts", async () => {
+      const out = await stops(capped(false));
+      expect(out.started).toMatchObject([{ files: ["src/a.ts"] }]);
+    });
+
+    it("the default branch's list at its cap and a tree cut short: unreadable, no round", async () => {
+      const out = await stops(capped(true));
+      expect(out.started).toEqual([]);
+      expect(out.events[0]).toMatchObject({ reasons: ["unreadable"] });
+    });
+
     it("no file changed on both sides", async () => {
       const out = await stops(conflictWorld(7, { commits: [{ author: BOT, files: ["src/a.ts"] }], prFiles: ["src/a.ts"], mainFiles: ["docs/x.md"] }));
       expect(out.started).toEqual([]);

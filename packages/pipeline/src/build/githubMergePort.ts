@@ -21,7 +21,7 @@ import {
   type RequiredAppCheck,
 } from "./mergeGate.js";
 import { hasUnmatchablePath, MAX_PATH, type ResourceRule } from "../mergeQueue/orderedResources.js";
-import { readCleanMerge, readTreeEntries, type CleanMergeReading } from "./treeMerge.js";
+import { readCleanMerge, readTreeEntries, type CleanMergeReading, type TreeReading } from "./treeMerge.js";
 import { settleCheckRun } from "./checkRunSettle.js";
 import type { PullRequestRef } from "./types.js";
 
@@ -223,10 +223,12 @@ export interface DefaultBranchReaderPort {
  * `complete` is false when the list reached that ceiling (`incompleteBecause: "files_cap"`), or when a path is past the glob matcher's bound (`MAX_PATH`) and a configured resource applies
  * (`"path_too_long"`): a configured glob never matches such a path, so the list cannot be order-checked. Given the repository's `resources`, only a configured one (one with a `spec`) counts, as in the
  * runner's check; the detected default has no such bound. Not given, any path past the bound counts (fail closed). `listDefaultBranchPaths`: every path of the default branch's tip; a truncated tree is `ok: false`.
+ * `readCommitTree`: every entry of one commit's tree, for a comparison whose file list is at GitHub's cap; a truncated tree is `ok: false`.
  */
 export interface OrderedResourceReaderPort {
   listPullRequestAdds(pr: PullRequestRef, resources?: readonly ResourceRule[]): Promise<{ paths: readonly string[]; complete: boolean; incompleteBecause?: "files_cap" | "path_too_long" }>;
   listDefaultBranchPaths(pr: PullRequestRef): Promise<{ ok: true; branch: string; paths: readonly string[] } | { ok: false }>;
+  readCommitTree(pr: PullRequestRef, sha: string): Promise<TreeReading>;
 }
 /** GitHub lists at most this many files of one pull request. */
 export const PULL_FILES_CAP = 3000;
@@ -952,6 +954,12 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
       const capped = listed >= PULL_FILES_CAP;
       const tooLong = resources === undefined ? paths.some((p) => p.length > MAX_PATH) : hasUnmatchablePath(resources, paths);
       return { paths, complete: !capped && !tooLong, ...(capped ? { incompleteBecause: "files_cap" as const } : tooLong ? { incompleteBecause: "path_too_long" as const } : {}) };
+    },
+
+    async readCommitTree(pr, sha) {
+      if (deps.local) throw new Error(`GitHub commit tree: ${LOCAL_REFUSED}`);
+      const { owner, name } = await deps.resolveRepo(pr.repoId);
+      return readTreeEntries(deps.http, { owner, name }, sha);
     },
 
     async listDefaultBranchPaths(pr) {
