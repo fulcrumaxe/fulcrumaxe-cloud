@@ -116,6 +116,8 @@ describe("why a sandbox run failed is stored and shown [pg]", () => {
     const e = await ended(d.run.id);
     expect(e.failureReason).toBe("run_log_damaged");
     expect((e.endDetail as { reader_flags: string[] }).reader_flags).toContain("record_mismatch");
+    // The cause travels beside the flags into the stored facts and the log line.
+    expect(["echo_differs", "echo_hidden", "trailer_exit"]).toContain((e.endDetail as { reader_cause?: string }).reader_cause);
     expect(e.endDetail).not.toHaveProperty("exit_code");
     expect(e.endDetail).not.toHaveProperty("signal");
   }, 60_000);

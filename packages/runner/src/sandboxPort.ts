@@ -100,6 +100,9 @@ export interface CreateSandboxOptions {
  */
 export type ReaderFlag = "record_mismatch" | "record_trailer_missing" | "record_file_tampered" | "reader_unavailable" | "log_oversize" | "record_launch_refused";
 
+/** Which check raised `record_file_tampered` or `record_mismatch`: closed words that name the reader's own test, never anything from the file. */
+export type ReaderCause = "file_truncated" | "read_over_cap" | "record_over_cap" | "run_id" | "record_head" | "trailer_unconfirmed" | "prefix_changed" | "trailer_exit" | "echo_differs" | "echo_hidden";
+
 export interface StartDetachedOptions extends Omit<StartOptions, "onEvent" | "sandboxSpec"> {
   role: Role;
   /**
@@ -145,7 +148,7 @@ export interface StartDetachedOptions extends Omit<StartOptions, "onEvent" | "sa
    * D#2 RLR-3b: called when the run-log reader meets something it must not trust (see `ReaderFlag`). The caller adds the flag to the run's
    * meter flags, which settle with the run. Called at most once per flag; it must not throw (a throw is reported, never ends the run).
    */
-  onReaderFlag?: (flag: ReaderFlag) => void;
+  onReaderFlag?: (flag: ReaderFlag, cause?: ReaderCause) => void;
   /** D#600 CX-1a: called once when this command's stream ends, with what the stream said about the run's context (turn sizes,
    * cache tokens, tool output bytes, compactions). Integers only; the caller merges the measures of a run's commands. Best effort. */
   onContextLedger?: (measure: ContextLedgerMeasure) => void;

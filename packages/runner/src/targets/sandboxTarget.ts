@@ -58,6 +58,7 @@ import { RunProgressRecorder } from "../runProgress.js";
 import { CloneError } from "../repoClone.js";
 import { detectModelFailure, type ModelFailureCode } from "../modelFailure.js";
 import { pauseQueuedRuns, recordAgentOutputCapped, recordLimitExtended, writeRunStatus } from "../runStatusWriter.js";
+import { noteReaderFlag } from "../runEndReason.js";
 import type { ExtensionPolicy, ExtensionPolicyInput } from "../runLimitDecision.js";
 import { BACKENDS } from "../backends.js";
 import { buildSandboxEnv } from "../sandboxEnv.js";
@@ -76,6 +77,8 @@ import {
   type SandboxPort,
   type SandboxSessionUsage,
   type StartDetachedResult,
+  type ReaderFlag,
+  type ReaderCause,
 } from "../sandboxPort.js";
 import { reportError } from "@fx/telemetry";
 import { DEPLOY_VERIFIER_ROLE, SURVEY_ROLE, mergeContextLedgerMeasures, type ContextLedgerMeasure, type ContextSection, type ContextSpill } from "@fulcrumaxe/runner-protocol";
@@ -629,7 +632,7 @@ export class SandboxTarget implements ExecutionTarget {
       env,
       ...this.extensionOf(run, bk),
       onModelCalls: (n) => (bk.meteredModelCalls += n),
-      onReaderFlag: (flag) => void bk.meterFlags.add(flag),
+      onReaderFlag: (flag, cause) => noteReaderFlag(bk.meterFlags, flag, cause),
       onContextLedger: (m) => (bk.contextLedger = mergeContextLedgerMeasures(bk.contextLedger, m)),
       onContextFigure: this.figureOf(run, bk),
       ...this.spillOf(run, bk),
@@ -1000,7 +1003,7 @@ export class SandboxTarget implements ExecutionTarget {
         env,
         ...this.extensionOf(run, bk),
         onModelCalls: (n) => (bk.meteredModelCalls += n),
-        onReaderFlag: (flag) => void bk.meterFlags.add(flag),
+        onReaderFlag: (flag, cause) => noteReaderFlag(bk.meterFlags, flag, cause),
         onContextLedger: (m) => (bk.contextLedger = mergeContextLedgerMeasures(bk.contextLedger, m)),
         onContextFigure: this.figureOf(run, bk),
         ...this.spillOf(run, bk),
@@ -1219,7 +1222,7 @@ export class SandboxTarget implements ExecutionTarget {
         ...(excludes.length > 0 && { excludes }),
         ...(run.limits && { limits: run.limits }),
         onModelCalls: (n: number) => (bk.meteredModelCalls += n),
-        onReaderFlag: (flag: string) => void bk.meterFlags.add(flag),
+        onReaderFlag: (flag: ReaderFlag, cause?: ReaderCause) => noteReaderFlag(bk.meterFlags, flag, cause),
         onContextLedger: (m: ContextLedgerMeasure) => (bk.contextLedger = mergeContextLedgerMeasures(bk.contextLedger, m)),
         onContextFigure: this.figureOf(run, bk),
         onEvent,
