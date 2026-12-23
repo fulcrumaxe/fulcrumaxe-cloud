@@ -1,6 +1,10 @@
+import { readdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { findChromium } from "../../src/verifyBrowser/driver.js";
 import { chromiumSandboxRefused, chromiumStartsWithSandbox } from "./chromiumSandbox.js";
+import { tempDir } from "./tempTree.js";
+import { tmpRoot } from "./tmpRoot.js";
 
 const EXE = findChromium(process.env);
 const insideSandbox = process.env.FX_RUNNER_CHECK === "1" || process.env.FX_RUNNER_JOB === "1";
@@ -25,6 +29,14 @@ describe("the Chromium sandbox skip for the real-browser suites", () => {
 
   it.skipIf(EXE === undefined || insideSandbox)("the real probe says a browser starts with its sandbox on a developer host and in CI", () => {
     expect(chromiumStartsWithSandbox(EXE!)).toBe(true);
+  });
+
+  it("what the probed browser leaves in its temp directory goes with the probe, not into the run's temp root", () => {
+    const dir = tempDir("chromium-stub-", tmpRoot());
+    const stub = path.join(dir, "chrome");
+    writeFileSync(stub, '#!/bin/sh\n: > "$TMPDIR/.org.chromium.Chromium.stubbed"\n', { mode: 0o755 });
+    expect(chromiumStartsWithSandbox(stub)).toBe(true);
+    expect(readdirSync(tmpRoot()).filter((name) => name.startsWith(".org.chromium."))).toEqual([]);
   });
 
   it("a missing binary is a probe that answers 'does not start', not an error", () => {
