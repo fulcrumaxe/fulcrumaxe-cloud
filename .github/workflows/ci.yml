@@ -72,20 +72,22 @@ env:
 # everywhere in this file, by github.event.repository.private.
 #
 # PAIRED COPIES (private repository only). A cloud-built item on a paired repository opens a private pull request (from
-# the same repository, authored by the cloud's GitHub App) beside its public one; its head is a run branch (fx/<run>-g1)
-# or, for a planned child of a split item, fx/<parent issue#>-<key>. The merge gate and the CI wait judge the PUBLIC pull
-# request's CI, and the private copy is closed after the public merge. Running its full CI here only duplicates the public
-# run and holds the one runner. The `Paired copy`
+# the same repository, authored by the cloud's GitHub App) beside its public one; its head is the item's branch
+# (fx/issue-<n>, or fx/<parent issue#>-<key> for a planned child of a split item) or a run branch (fx/<run id>-g<generation>).
+# The merge gate judges only the PUBLIC pull request: with none open it stops at `public_pr_not_open` and never merges the
+# private copy. Running the copy's full CI here only duplicates the public run and holds the one runner. The copy is opened
+# BEFORE the publish, so one whose publish is refused, or has nothing public, has no public run until a later round publishes;
+# an overlay-only change still gets "Overlay checks" on the copy. The `Paired copy`
 # step in `check-static`, `check-tests`, `workspace-e2e` and `e2e-runner` recognises such a pull request from facts GitHub supplies
 # and an outside contributor cannot forge: the head repository is this repository (not a fork), the author is the App's
 # bot account (its login is the repository variable FX_APP_BOT_LOGIN; unset means no pull request is ever a copy), and the head
-# branch starts with fx/ and has one of those two forms (the step's script checks the form, an `if:` cannot). It then sets
+# branch starts with fx/ and has one of those three forms (the step's script checks the form, an `if:` cannot). It then sets
 # CI_PAIRED_COPY: `check-static` and the check-tests shards skip "Run checks" (the Node 22
 # step by setting CI_SCOPE_RUNNER_PROTOCOL=false after the scope step: it needs the install "Run checks" does, and its test guard allows only the scope condition), `e2e-runner` skips its test, `workspace-e2e` skips its scope step (so every later step skips). The secret scan,
 # the migration lint and the CI script tests still run, and every job finishes `success` under its real name (none is
 # skipped at job level). The `ci:full` label (read from the API at that step), CI_PAIRED_COPY_FULL=true and CI_FORCE_FULL=true
 # each turn this off. Nothing here can tell whether a public pull request exists: with the repository not paired, the private
-# pull request of a run branch or of a planned child is the only one and is still treated as a copy, so label it `ci:full`
+# pull request of any of these branches is the only one and is still treated as a copy, so label it `ci:full`
 # or set CI_PAIRED_COPY_FULL=true. Every other pull request, and every public run, is unchanged.
 #
 # The e2e jobs never skip at job level. A matrix job skipped by its own `if:` reports under the unexpanded
@@ -382,10 +384,11 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          # The head branch must be one of the two forms the cloud opens a paired copy from: a run branch (fx/...-g1), or a planned
-          # child's fx/<parent issue#>-<key> (childBranchFor, packages/core/src/work-items/buildIdentity.ts; the key is 1 to 32 of
-          # a-z 0-9 -, never fix- or check-). An `if:` has no regex, so it is matched here. Anything else runs in full.
-          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; [[ $ref == *-g1 ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
+          # The head branch must be one of the three forms the cloud opens a paired copy from: fx/issue-<n> (the first build of a top-level
+          # item, branchFor), fx/<parent issue#>-<key> (a planned child, childBranchFor; the key is 1 to 32 of a-z 0-9 -, never fix-
+          # or check-), or a run branch fx/<run id>-g<generation> (RUNNER_RUN_BRANCH, packages/runner-protocol/src/job.ts). An `if:`
+          # has no regex, so it is matched here. Anything else runs in full, the cloud's other fx/ branches (engine, twin sync) included.
+          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; run='^fx/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-g[1-9][0-9]{0,8}$'; [[ $ref =~ $run ]] || [[ $ref =~ ^fx/issue-[1-9][0-9]{0,11}$ ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
             echo "CI scope: full (the head branch is not a paired copy's)" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -582,10 +585,11 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          # The head branch must be one of the two forms the cloud opens a paired copy from: a run branch (fx/...-g1), or a planned
-          # child's fx/<parent issue#>-<key> (childBranchFor, packages/core/src/work-items/buildIdentity.ts; the key is 1 to 32 of
-          # a-z 0-9 -, never fix- or check-). An `if:` has no regex, so it is matched here. Anything else runs in full.
-          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; [[ $ref == *-g1 ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
+          # The head branch must be one of the three forms the cloud opens a paired copy from: fx/issue-<n> (the first build of a top-level
+          # item, branchFor), fx/<parent issue#>-<key> (a planned child, childBranchFor; the key is 1 to 32 of a-z 0-9 -, never fix-
+          # or check-), or a run branch fx/<run id>-g<generation> (RUNNER_RUN_BRANCH, packages/runner-protocol/src/job.ts). An `if:`
+          # has no regex, so it is matched here. Anything else runs in full, the cloud's other fx/ branches (engine, twin sync) included.
+          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; run='^fx/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-g[1-9][0-9]{0,8}$'; [[ $ref =~ $run ]] || [[ $ref =~ ^fx/issue-[1-9][0-9]{0,11}$ ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
             echo "CI scope: full (the head branch is not a paired copy's)" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -733,10 +737,11 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          # The head branch must be one of the two forms the cloud opens a paired copy from: a run branch (fx/...-g1), or a planned
-          # child's fx/<parent issue#>-<key> (childBranchFor, packages/core/src/work-items/buildIdentity.ts; the key is 1 to 32 of
-          # a-z 0-9 -, never fix- or check-). An `if:` has no regex, so it is matched here. Anything else runs in full.
-          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; [[ $ref == *-g1 ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
+          # The head branch must be one of the three forms the cloud opens a paired copy from: fx/issue-<n> (the first build of a top-level
+          # item, branchFor), fx/<parent issue#>-<key> (a planned child, childBranchFor; the key is 1 to 32 of a-z 0-9 -, never fix-
+          # or check-), or a run branch fx/<run id>-g<generation> (RUNNER_RUN_BRANCH, packages/runner-protocol/src/job.ts). An `if:`
+          # has no regex, so it is matched here. Anything else runs in full, the cloud's other fx/ branches (engine, twin sync) included.
+          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; run='^fx/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-g[1-9][0-9]{0,8}$'; [[ $ref =~ $run ]] || [[ $ref =~ ^fx/issue-[1-9][0-9]{0,11}$ ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
             echo "CI scope: full (the head branch is not a paired copy's)" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -935,10 +940,11 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          # The head branch must be one of the two forms the cloud opens a paired copy from: a run branch (fx/...-g1), or a planned
-          # child's fx/<parent issue#>-<key> (childBranchFor, packages/core/src/work-items/buildIdentity.ts; the key is 1 to 32 of
-          # a-z 0-9 -, never fix- or check-). An `if:` has no regex, so it is matched here. Anything else runs in full.
-          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; [[ $ref == *-g1 ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
+          # The head branch must be one of the three forms the cloud opens a paired copy from: fx/issue-<n> (the first build of a top-level
+          # item, branchFor), fx/<parent issue#>-<key> (a planned child, childBranchFor; the key is 1 to 32 of a-z 0-9 -, never fix-
+          # or check-), or a run branch fx/<run id>-g<generation> (RUNNER_RUN_BRANCH, packages/runner-protocol/src/job.ts). An `if:`
+          # has no regex, so it is matched here. Anything else runs in full, the cloud's other fx/ branches (engine, twin sync) included.
+          if ! ( LC_ALL=C; ref="$GITHUB_HEAD_REF"; run='^fx/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-g[1-9][0-9]{0,8}$'; [[ $ref =~ $run ]] || [[ $ref =~ ^fx/issue-[1-9][0-9]{0,11}$ ]] || { [[ $ref =~ ^fx/[1-9][0-9]{0,11}-[a-z0-9-]{1,32}$ ]] && ! [[ $ref =~ ^fx/[0-9]+-(fix|check)- ]]; } ); then
             echo "CI scope: full (the head branch is not a paired copy's)" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
