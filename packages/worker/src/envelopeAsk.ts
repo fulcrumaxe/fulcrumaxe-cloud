@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { clampRuleOutcome, evaluateRules, platformAskRequest, tightenAskDisposition, usdCeilCents } from "@fx/decisions";
 import { resolveActionRules } from "@fx/db/src/actionRules.js";
+import type { ChildLaunchDeps } from "@fx/core/src/decisions/childLaunch.js";
 import { raiseLimitLabel } from "@fx/core/src/decisions/envelopeRaise.js";
 import { raiseAskMarked } from "@fx/core/src/decisions/raiseAskMarked.js";
 import { getCurrentDialSetting } from "@fx/db/src/decisions.js";
@@ -23,8 +24,8 @@ import { childEnvelopeRoom, currentEnvelope, envelopeSpentUsd, itemEnvelopeId, r
  * question is only ever written when what is used plus what is needed is above the limit, and the figure it offers is above the limit too.
  */
 
-/** `fits`: the step fits the limit by the time the question would be written, so there is nothing to ask. `denied_by_rule`: a customer rule said not to ask. The item stays paused (not cancelled) and the decision is recorded once per envelope version. */
-export type EnvelopeAskOutcome = "raised" | "already_asked" | "fits" | "no_envelope" | "no_run" | "denied_by_rule";
+/** `fits`: the step fits the limit by the time the question would be written, so there is nothing to ask. `unpriced`: the launch check can no longer price the part, so no figure could be offered; nothing is asked and a later pass tries again. `denied_by_rule`: a customer rule said not to ask. The item stays paused (not cancelled) and the decision is recorded once per envelope version. */
+export type EnvelopeAskOutcome = "raised" | "already_asked" | "fits" | "unpriced" | "no_envelope" | "no_run" | "denied_by_rule";
 
 const FINISHED = ["succeeded", "failed", "timed_out", "killed_spend"];
 const cents = (usd: number): string => `$${(Math.ceil(usd * 100 - 1e-9) / 100).toFixed(2)}`;
@@ -33,8 +34,9 @@ export function createEnvelopeAsk(receiptPool: Pool) {
   /**
    * `runUsd` is what the denied run would have reserved: the labelled new limit is what covers it on top of what the envelope has already spent or holds.
    * `childId` is the planned part that had no room in its parent's envelope: its room also leaves a first run for every other part launched and not yet started.
+   * `room` is the launch check that refused it; the figures asked with are read from it again here.
    */
-  return async function raiseEnvelopeAskOnce(input: { accountId: string; workItemId: string; runUsd: number; childId?: string }): Promise<EnvelopeAskOutcome> {
+  return async function raiseEnvelopeAskOnce(input: { accountId: string; workItemId: string; runUsd: number; childId?: string; room?: ChildLaunchDeps["room"] }): Promise<EnvelopeAskOutcome> {
     const { accountId, workItemId } = input;
     return withTenant(receiptPool, accountId, async (client) => {
       const envelopeId = await itemEnvelopeId(client, accountId, workItemId);
@@ -51,10 +53,20 @@ export function createEnvelopeAsk(receiptPool: Pool) {
       ).rows[0];
       if (!run) return "no_run";
       const spent = await envelopeSpentUsd(client, accountId, envelopeId);
-      const nextRun = Math.max(0, input.runUsd);
-      const waiting = input.childId === undefined ? 0 : (await childEnvelopeRoom(client, { accountId, envelopeId, childId: input.childId, firstRunUsd: nextRun, lock: false })).pendingItems;
+      let nextRun = Math.max(0, input.runUsd);
+      let waitingUsd = 0;
+      if (input.childId !== undefined) {
+        const repoId = (await client.query<{ repo_id: string | null }>("SELECT repo_id FROM work_items WHERE account_id = $1 AND id = $2", [accountId, input.childId])).rows[0]?.repo_id;
+        const read = input.room && repoId ? await input.room(client, { accountId, repoId, envelopeId, childId: input.childId }) : undefined;
+        // Without a price the check set nothing aside for the other parts either, so any figure offered from it could be too small.
+        if (read && read.priceUsd === null) return "unpriced";
+        nextRun = read?.priceUsd ?? nextRun;
+        waitingUsd =
+          read?.waitingUsd ??
+          (await childEnvelopeRoom(client, { accountId, envelopeId, childId: input.childId, firstRunUsd: nextRun, lock: false })).pendingItems * nextRun;
+      }
       // Whole ten-thousandths, the unit the money columns hold and admission compares in: one read of `spent` decides both whether to ask and the figures asked with.
-      const need = (Math.round(nextRun * 10_000) * (1 + waiting)) / 10_000;
+      const need = (Math.round(nextRun * 10_000) + Math.round(waitingUsd * 10_000)) / 10_000;
       const proposed = (Math.round(spent * 10_000) + Math.round(need * 10_000)) / 10_000;
       if (Math.round(proposed * 10_000) <= Math.round(envelope.amountUsd * 10_000)) {
         console.info(JSON.stringify({ event: "envelope_ask.step_fits", work_item_id: workItemId }));
@@ -113,7 +125,7 @@ export function createEnvelopeAsk(receiptPool: Pool) {
           { id: "stop_item", label: "Stop this item" },
         ],
         proposed: "raise_limit",
-        rationale: `This item has used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waiting > 0 ? ", with the parts already waiting to start," : ""} needs about ${cents(need)} more. Nothing more starts until you raise the limit or stop the item.`,
+        rationale: `This item has used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already waiting to start," : ""} needs about ${cents(need)} more. Nothing more starts until you raise the limit or stop the item.`,
         quotedInputs: [],
         ruleSetVersion: rules.version,
       });

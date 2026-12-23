@@ -3,7 +3,7 @@ import { getWorkItem, listWorkItems, OWN_PLAN_USAGE_STATES, WORK_ITEM_PRIORITIES
 import { WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import type { PoolClient } from "pg";
-import { childFirstRunNeedUsd, childFirstRunUsd } from "@fx/pipeline";
+import { childFirstRunNeedUsd, childFirstRunUsd, firstRunRoleOf } from "@fx/pipeline";
 import { envelopeWaitingList, readItemEnvelope, type EnvelopeWaitingItem } from "@fx/spend";
 import { usdCeilCents } from "@fx/decisions";
 import type { RouteEntry } from "../registry.js";
@@ -70,7 +70,7 @@ async function roomForWaiting(
   const needs: number[] = [];
   for (const w of waiting) {
     const repoId = w.repoId ?? fallbackRepoId;
-    const role = w.plannedPr ? "executor" : "project-manager";
+    const role = firstRunRoleOf(w.plannedPr);
     const { placement, executionMode: repoMode } = w;
     const key = `${repoId}:${role}:${placement}:${repoMode}`;
     // fx-swallow-ok: a price that cannot be read (no plan data, a repo that went away) is "unknown" on this screen, not a failed read of the envelope

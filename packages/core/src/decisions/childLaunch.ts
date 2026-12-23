@@ -123,8 +123,11 @@ const isChildCode = (c: string): c is ChildLaunchCode => (CHILD_LAUNCH_CODES as 
 export interface ChildLaunchDeps {
   /** `CHILD_BUILD_SUPPORTED` from the pipeline. False or absent: nothing is filed. */
   buildSupported: boolean;
-  /** Room under the parent's envelope for the child's first run, decided under the envelope's lock. `priceUsd` is p(executor) for the repo. */
-  room(client: PoolClient, input: { accountId: string; repoId: string; envelopeId: string; childId: string }): Promise<{ fits: boolean; remainingUsd: number; priceUsd: number }>;
+  /**
+   * Room under the parent's envelope for the child's first run, decided under the envelope's lock. `priceUsd` is what that run will reserve (null: cannot
+   * be priced); `waitingUsd` is what was set aside for the other launched and unstarted items.
+   */
+  room(client: PoolClient, input: { accountId: string; repoId: string; envelopeId: string; childId: string }): Promise<{ fits: boolean; remainingUsd: number; priceUsd: number | null; waitingUsd?: number }>;
 }
 
 interface ChildRow { id: string; parent_id: string | null; repo_id: string | null; planned_pr_key: string; planned_pr_spec_version_id: string | null; title: string | null; kind: string | null }
@@ -480,7 +483,7 @@ async function gateChildLaunchInner(client: PoolClient, input: { accountId: stri
   if (facts === undefined) return { outcome: 'held_by_rule', code: 'respec_needs_approval', why: 'no_approval' };
 
   const room = await deps.room(client, { accountId, repoId: child.repo_id, envelopeId, childId });
-  if (!Number.isFinite(room.priceUsd) || room.priceUsd <= 0) return { outcome: 'not_ready', why: 'price_unknown' };
+  if (room.priceUsd === null || !Number.isFinite(room.priceUsd) || room.priceUsd <= 0) return { outcome: 'not_ready', why: 'price_unknown' };
   const dial = await getCurrentDialSetting(client, child.repo_id, 'launch_sub_item');
   const decision = resolveSubItemLaunch({
     preset: presetOf(dial?.disposition),

@@ -7,6 +7,7 @@ import { currentEnvelope, envelopeLockKey, envelopeSpentUsd } from './envelope.j
  * reservations: `envelopeSpentUsd`, the same sum `reserve()` uses), minus one first-run price for every OTHER item on the envelope that was launched but has not
  * started a run yet (it will reserve, so it is spoken for; `autostartRoom` counts its pending items the same way). That last term is what makes two children
  * launched at once unable to pass an envelope with room for one: the first sees the envelope whole, the second sees it with the first's run already counted.
+ * With `waitingNeedUsd` each of those items is counted at its own figure (a follow-up's first run is not a build), else all at `firstRunUsd`.
  *
  * The check is a pre-check. `reserve()` still admits the run itself and is the binding one. Fails closed: no envelope, or a price that is not a positive number,
  * is `fits: false`. Must run inside a `withTenant` transaction.
@@ -61,6 +62,9 @@ export async function envelopeHeldBackChildren(client: PoolClient, input: { acco
   return rows[0]!.n;
 }
 
+const WAITING_COLUMNS = `w.repo_id AS "repoId", w.placement, (SELECT r.execution_mode FROM repos r WHERE r.id = w.repo_id AND r.account_id = w.account_id) AS "executionMode",
+        (w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL) AS "plannedPr"`;
+
 export interface EnvelopeWaitingItem {
   /** Null for an item with no repository. */
   repoId: string | null;
@@ -71,12 +75,10 @@ export interface EnvelopeWaitingItem {
 
 /** Both halves as rows, for a read that prices each waiting item's first run. Lock-free. */
 export async function envelopeWaitingList(client: PoolClient, input: { accountId: string; envelopeId: string; excludeItemId: string }): Promise<EnvelopeWaitingItem[]> {
-  const columns = `w.repo_id AS "repoId", w.placement, (SELECT r.execution_mode FROM repos r WHERE r.id = w.repo_id AND r.account_id = w.account_id) AS "executionMode",
-        (w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL) AS "plannedPr"`;
   const { rows } = await client.query<EnvelopeWaitingItem>(
-    `SELECT ${columns} FROM work_items w WHERE ${ADMITTED_SQL}
+    `SELECT ${WAITING_COLUMNS} FROM work_items w WHERE ${ADMITTED_SQL}
       UNION ALL
-     SELECT ${columns} FROM work_items w JOIN work_items p ON p.id = w.parent_id AND p.account_id = w.account_id WHERE ${HELD_BACK_SQL}`,
+     SELECT ${WAITING_COLUMNS} FROM work_items w JOIN work_items p ON p.id = w.parent_id AND p.account_id = w.account_id WHERE ${HELD_BACK_SQL}`,
     [input.accountId, input.envelopeId, input.excludeItemId],
   );
   return rows;
@@ -84,7 +86,7 @@ export async function envelopeWaitingList(client: PoolClient, input: { accountId
 
 export async function childEnvelopeRoom(
   client: PoolClient,
-  input: { accountId: string; envelopeId: string; childId: string; firstRunUsd: number; now?: Date; /** False only for a screen that decides nothing: the same sum, without the lock. */ lock?: boolean },
+  input: { accountId: string; envelopeId: string; childId: string; firstRunUsd: number; now?: Date; /** The figure the launched-but-unstarted items need together; read after the lock is taken. */ waitingNeedUsd?: (items: EnvelopeWaitingItem[]) => Promise<number>; /** False only for a screen that decides nothing: the same sum, without the lock. */ lock?: boolean },
 ): Promise<ChildEnvelopeRoom> {
   const { accountId, envelopeId, childId } = input;
   if (input.lock !== false) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [envelopeLockKey(accountId, envelopeId)]);
@@ -94,6 +96,11 @@ export async function childEnvelopeRoom(
   const pendingItems = await envelopeWaitingItems(client, { accountId, envelopeId, excludeItemId: childId });
   const price = tt(input.firstRunUsd);
   if (!Number.isFinite(input.firstRunUsd) || price <= 0) return { fits: false, remainingUsd: 0, pendingItems };
-  const left = tt(cur.amountUsd) - tt(spent) - pendingItems * price;
+  let pending = pendingItems * price;
+  if (input.waitingNeedUsd !== undefined) {
+    const { rows } = await client.query<EnvelopeWaitingItem>(`SELECT ${WAITING_COLUMNS} FROM work_items w WHERE ${ADMITTED_SQL}`, [accountId, envelopeId, childId]);
+    pending = tt(await input.waitingNeedUsd(rows));
+  }
+  const left = tt(cur.amountUsd) - tt(spent) - pending;
   return { fits: price <= left, remainingUsd: Math.max(0, left) / 10_000, pendingItems };
 }

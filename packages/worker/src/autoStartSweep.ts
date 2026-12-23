@@ -131,7 +131,7 @@ export interface AutoStartDeps {
   /** D#587 bug 164: raises the parent's "raise the limit or stop it" ask (default: the real one, on the receipt pool). */
   /** D#587 bug 164: records the anchor run of a Spec version that has none (an amendment published before it recorded one). Absent, such a child is held and logged. */
   ensureAnchor?(input: { accountId: string; workItemId: string; specVersionId: string }): Promise<void>;
-  raiseEnvelopeAsk?(input: { accountId: string; workItemId: string; runUsd: number; childId?: string }): Promise<string>;
+  raiseEnvelopeAsk?(input: { accountId: string; workItemId: string; runUsd: number; childId?: string; room?: ChildLaunchDeps["room"] }): Promise<string>;
 }
 
 export interface Facts {
@@ -267,7 +267,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
   async function reportHold(event: string, accountId: string, childId: string, decided: ChildGateResult): Promise<void> {
     if (decided.outcome !== "asked") warn(JSON.stringify({ event, outcome: decided.outcome, reason: decided.why ?? decided.code ?? null }));
     if (decided.outcome === "no_room" && decided.parentId !== undefined && decided.priceUsd !== undefined) {
-      const asked = await raiseLimitAsk({ accountId, workItemId: decided.parentId, runUsd: decided.priceUsd, childId });
+      const asked = await raiseLimitAsk({ accountId, workItemId: decided.parentId, runUsd: decided.priceUsd, childId, ...(deps.child ? { room: deps.child.room } : {}) });
       warn(JSON.stringify({ event: "auto_start.released_limit_ask", result: asked }));
     }
   }

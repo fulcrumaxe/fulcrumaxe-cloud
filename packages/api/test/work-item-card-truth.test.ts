@@ -60,7 +60,7 @@ describe('activity read: approve_blocked and split_children [pg]', { timeout: 12
     expect(s.started + s.closed + s.held.reduce((n, g) => n + g.count, 0)).toBe(s.made);
   };
   async function splitParent(o: { envelopeUsd?: number | null } = {}): Promise<{ f: PlannedFixture; who: Who }> {
-    const f = await plannedFixture(admin, appUserPool, { envelopeUsd: o.envelopeUsd === undefined ? 20 : o.envelopeUsd });
+    const f = await plannedFixture(admin, appUserPool, { envelopeUsd: o.envelopeUsd === undefined ? 200 : o.envelopeUsd });
     await admin.query(`UPDATE work_items SET stage = 'spec_ready', gh_number = 13 WHERE id = $1`, [f.parent]);
     return { f, who: { accountId: f.t.accountId, userId: f.t.userId } };
   }
@@ -116,7 +116,7 @@ describe('activity read: approve_blocked and split_children [pg]', { timeout: 12
   });
 
   it('a split parent: how many planned PRs have not started and why, with the sentences their own cards show; a started one is counted; an ordinary item has none', async () => {
-    const f = await plannedFixture(admin, appUserPool, { envelopeUsd: 20 });
+    const f = await plannedFixture(admin, appUserPool, { envelopeUsd: 200 });
     const who = { accountId: f.t.accountId, userId: f.t.userId };
     await admin.query(`UPDATE work_items SET stage = 'spec_ready', gh_number = 13 WHERE id = $1`, [f.parent]);
     const first = (await read(who, f.parent)).split_children!;
@@ -219,7 +219,7 @@ describe('activity read: approve_blocked and split_children [pg]', { timeout: 12
 
   /** A parent of one PR with a follow-up item, both on the parent's approved Spec. */
   async function singleWithFollowUp(): Promise<{ f: PlannedFixture; who: Who; child: string }> {
-    const f = await plannedFixture(admin, appUserPool, { table: [] });
+    const f = await plannedFixture(admin, appUserPool, { table: [], envelopeUsd: 200 });
     await admin.query(`UPDATE work_items SET stage = 'spec_ready', gh_number = 13 WHERE id = $1`, [f.parent]);
     return { f, who: { accountId: f.t.accountId, userId: f.t.userId }, child: await followUp(f) };
   }
