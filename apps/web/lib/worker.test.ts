@@ -13,6 +13,9 @@ import "../app/api/v1/[...path]/route";
  * over a database, is packages/worker/test/vercelCredentials.pg.test.ts.
  */
 
+const openQueue = vi.hoisted(() => vi.fn(async () => "the port"));
+vi.mock("./mergeQueue", async (original) => ({ ...(await original<typeof import("./mergeQueue")>()), openQueueGitHub: openQueue }));
+
 afterEach(() => {
   vi.unstubAllEnvs();
   setWorkerWiringForTests();
@@ -47,6 +50,16 @@ describe("either id absent: the state the routes already handle", () => {
 });
 
 describe("both ids present", () => {
+  it("the worker is given the port that takes an armed merge back: without it Stop takes nothing back from GitHub", async () => {
+    vi.stubEnv("VERCEL_TEAM_ID", "team_1");
+    vi.stubEnv("VERCEL_PROJECT_ID", "prj_1");
+    const { seen } = captureFactory();
+    await getWorker();
+    const target = { accountId: "a", repoId: "r", code: null };
+    expect(await seen[0]!.mergeArm?.({} as never, target)).toBe("the port");
+    expect(openQueue).toHaveBeenCalledWith({}, expect.any(Function), target);
+  });
+
   it("the worker is built with the production credentials, the production hooks port and the follower starter", async () => {
     vi.stubEnv("VERCEL_TEAM_ID", "team_1");
     vi.stubEnv("VERCEL_PROJECT_ID", "prj_1");

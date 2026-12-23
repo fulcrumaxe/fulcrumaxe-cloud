@@ -73,11 +73,13 @@ import { createRunnerMemorySyncFacade, type RunnerMemorySyncFacade } from "./run
 import { createRunnerAppPublishFacade, type RunnerAppPublishDeps, type RunnerAppPublishFacade } from "./runnerAppPublish.js";
 import { createRunnerPlaneMergeStore, type RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
 import { RESTACK_CURES, wakeRestack, wakeRestacks } from "./restack.js";
-import { createRefusedPublishScan, createStalePublishScan, refusedPublishItems } from "./publishWake.js";
+import { createHeldArmScan, createRefusedPublishScan, createStalePublishScan, refusedPublishItems } from "./publishWake.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
 import { SIBLING_ENTRY } from "./siblingConflictWake.js";
 import { stageApprovalGate } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { createPlanePublish, createPublishSettler, type PlanePublish, type PlanePublishDeps } from "./planePublish.js";
 import { createRunActionFacade, type RunActionFacade } from "./runActions.js";
+import { disarmHeld, heldArms, type OpenDisarmGitHub } from "./holdDisarm.js";
 import { createRunnerLeaseFacade, type RunnerLeaseFacade } from "./runnerLeases.js";
 import { sweepInvariants, type InvariantSweeper } from "./invariantSweep.js";
 import { runAskWindowTick } from "./askWindowTick.js";
@@ -230,6 +232,8 @@ export interface CreateWorkerOptions {
   verifyStage?: Pick<VerifyStageDeps, "host" | "health" | "ready" | "settle"> & { run?: Pick<VerifyRunDeps, "prompt" | "outcome" | "limits" | "sandboxOutcome">; /** D#6 P5: present, a repository with no runner may be checked in our sandbox (the settings of #1956 decide which). */ sandbox?: VerifySandboxHooks };
   /** D#483 S5-b1a-2: the auto-start gate's injected price of an item's first run (pipeline's `firstRunReservationUsd`). Absent, `sweepAutoStart` starts nothing and answers `idle: "not_configured"`. */
   autoStart?: Pick<AutoStartDeps, "firstRunUsd" | "child" | "followUp">;
+  /** The merge gate's GitHub client for taking back an armed merge after a hold (holdDisarm.ts). Absent, Stop takes nothing back from GitHub. */
+  mergeArm?: OpenDisarmGitHub;
   /**
    * D#7 DP6a-WIRING: the client for the receipt block on an item's pull request (apps/web opens it with the `receipt_block` token purpose). Absent, no block is
    * written and nothing else changes.
@@ -264,6 +268,8 @@ export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurv
   refusedPublishRepos(): Promise<Array<{ accountId: string; repoId: string }>>;
   /** Publish runs that never left `pending`, settled by the lost-run settler at its own age; a page of accounts at a time. Each failure is one line and the rest go on. */
   settleStalePublishes(): Promise<void>;
+  /** Takes back the armed merges of held items (holdDisarm.ts), a page of accounts at a time. Nothing without `mergeArm`. */
+  sweepHeldArms(): Promise<void>;
   /** EB-8a: signs an engine bridge command with the job-signing key; null while that key is not configured (the pull route then answers 503). */
   engineCommandSigner: Pick<JobSigner, "keyId" | "signEngineCommand" | "signSandboxCommand" | "signMachineJob" | "signAppBackendJob" | "signMachineCommand"> | null;
   /** D#2 H14c-3-2d-2: resolves one run's card, model, limits, sandbox timeout and spend facts, or refuses with a fixed reason. Starts nothing. */
@@ -500,7 +506,8 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     const registry: ExecutionTargetRegistry = Object.freeze({ sandbox: guardedSandbox, runner_local: guardWorkdir(runnerTarget), runner_verified: new VerifiedTarget(guardWorkdir(runnerVerifiedTarget), guardedSandbox) });
     // The runner's workflow steps and the follower's bodies reach the pool and the registry through this, never through arguments.
     configureAgentRunWiring({ pool: pools.runnerPool, registry });
-    const runActions = createRunActionFacade(pools.runnerPool, registry);
+    const openArm = options.mergeArm;
+    const runActions = createRunActionFacade(pools.runnerPool, registry, openArm && ((accountId, workItemId) => disarmHeld({ pool: pools.runnerPool, openGitHub: openArm }, { accountId, workItemId })));
     const runnerLeases = createRunnerLeaseFacade(pools.runnerPool);
     const runnerQueue = createRunnerQueueSweeper(pools.runnerPool, { onError: (runId) => console.warn(JSON.stringify({ event: "runner.queue_sweep_failed", run_id: runId })) });
     // D#6 RUNNER-WAKE: the wake gate is the one minting uses (a usable FX_RUNNER_WAKE_KEY), read on each call so a changed setting applies at once.
@@ -612,6 +619,24 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
         }
       }
     };
+    // Holds that no press of Stop reports (a stage, auto-merge turned off) and take-backs that failed: the backstop's slot, and each gate wake of a repository.
+    const disarmAll = async (arms: Awaited<ReturnType<typeof heldArms>>): Promise<void> => {
+      if (!openArm) return;
+      for (const arm of arms) await disarmHeld({ pool: pools.runnerPool, openGitHub: openArm }, arm);
+    };
+    const heldArmScan = createHeldArmScan({ platformOpsPool: pools.platformOpsPool, runnerPool: pools.runnerPool });
+    const sweepHeldArms = async (): Promise<void> => {
+      if (openArm) await disarmAll(await heldArmScan());
+    };
+    const wakeMergeGate: GateReask["wakeMergeGate"] = async (input) => {
+      try {
+        if (openArm) await disarmAll(await withTenant(pools.runnerPool, input.accountId, (c) => heldArms(c, input.accountId, input.repoId)));
+      } catch {
+        // fx-swallow-ok: a fixed-code line; the sweep looks again, and the gate's own wake goes on
+        console.warn(JSON.stringify({ event: "hold.wake_disarm_failed", account_id: input.accountId }));
+      }
+      return gateReask.wakeMergeGate(input);
+    };
     const runSweepComputeSettle = async (): Promise<ComputeSettleSweepResult & { lost: LostSweepResult; outside: OutsideMeterResult }> => {
       // The lost-run check goes first and spends part of the tick's time; the settle gets what is left of its budget.
       const began = performance.now();
@@ -688,7 +713,8 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       ...runnerLeaseSweep,
       sweepRunHandoffs: runHandoffs.sweepRunHandoffs,
       sweepParkedStages: stageResume.sweepParkedStages,
-      wakeMergeGate: gateReask.wakeMergeGate,
+      wakeMergeGate,
+      sweepHeldArms,
       wakeConflictingSiblings: gateReask.wakeConflictingSiblings,
       wakeRestacks: (input: { accountId: string; repoId: string }) => wakeRestacks(pools.runnerPool, fixRoundHeadPorts(options.ports), restackDeps, input),
       sweepSetupRequestChecks,
@@ -801,6 +827,7 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
       refusedPublishItems,
       refusedPublishRepos,
       settleStalePublishes,
+      sweepHeldArms,
       settlePairedBuild,
       openPublicPullRequest,
       sweepRunnerQueue,
@@ -902,6 +929,7 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
         refusedPublishItems,
         refusedPublishRepos,
         settleStalePublishes,
+        sweepHeldArms,
         settlePairedBuild,
         openPublicPullRequest,
         planePushRecordReport,

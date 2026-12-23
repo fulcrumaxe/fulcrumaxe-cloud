@@ -31,10 +31,14 @@ describe("what starts the retry of refused publishes", () => {
     const startRetry = vi.fn(async () => undefined);
     const found = [target, { accountId: "b", repoId: "s" }];
     const order: string[] = [];
-    const worker = { settleStalePublishes: async () => void order.push("settled"), refusedPublishRepos: async () => (order.push("listed"), found) };
+    const sweepHeldArms = async () => {
+      order.push("disarmed");
+      throw new Error("ops pool down");
+    };
+    const worker = { sweepHeldArms, settleStalePublishes: async () => void order.push("settled"), refusedPublishRepos: async () => (order.push("listed"), found) };
     expect(await startBackstopRefusedPublishRetries({ worker, startRetry })).toBe(2);
-    // A run that never started is settled before the retries, which it would otherwise hold up.
-    expect(order).toEqual(["settled", "listed"]);
+    // Held arms are looked at in the same slot, and their failure stops nothing. A run that never started is settled before the retries, which it would otherwise hold up.
+    expect(order).toEqual(["settled", "listed", "disarmed"]);
     expect(startRetry.mock.calls).toEqual(found.map((t) => [t]));
     expect(await startBackstopRefusedPublishRetries({ worker: null, startRetry })).toBe(0);
   });

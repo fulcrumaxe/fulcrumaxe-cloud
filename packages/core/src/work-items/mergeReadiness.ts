@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { DEQUEUE_SUCCESS_CODES, DEQUEUE_UNSPECIFIED } from './driverEvents.js';
+import { DEQUEUE_SUCCESS_CODES, DEQUEUE_UNSPECIFIED, PLATFORM_HOLD_CODE } from './driverEvents.js';
 import { ACTOR_YOU } from './queueIntent.js';
 
 /**
@@ -132,6 +132,8 @@ export async function readMergeQueueState(client: Pick<PoolClient, 'query'>, acc
   );
   for (const f of after.rows) {
     if (f.kind === 'merged_via_queue') return null;
+    // Taken back for a hold: not waiting in the queue, and not a removal by anyone there. The hold's own sentence says what happened.
+    if (f.kind === 'merge_dequeued' && f.head_sha === enq.head_sha && f.code === PLATFORM_HOLD_CODE) return null;
     if (f.kind === 'merge_dequeued' && f.head_sha === enq.head_sha && !DEQUEUE_SUCCESS_CODES.includes(f.code ?? '')) {
       const removed_by = f.reasons.includes(ACTOR_YOU) ? 'you' : f.reasons.includes('actor_user') ? 'person' : 'github';
       const reason = removed_by === 'github' && f.code !== null && f.code !== DEQUEUE_UNSPECIFIED ? { reason: f.code } : {};

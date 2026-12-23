@@ -5,7 +5,8 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ENQUEUE_PULL_REQUEST_DOCUMENT as RUNNER_ENQUEUE_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT as RUNNER_ENQUEUE_JUMP_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT as RUNNER_QUEUE_READ_DOCUMENT } from "@fulcrumaxe/runner-protocol/planePush";
 import { InstallationTokenCache, type AccessTokenRequester } from "../src/installationToken.js";
 import { createInstallationHttp, InstallationHttpError, type InstallationHttpKind } from "../src/installationHttp.js";
-import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_GATE_GRAPHQL_MAX_BYTES, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT, pinnedMergeGateBody } from "../src/mergeGateGraphql.js";
+import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_ARM_READ_DOCUMENT, MERGE_GATE_GRAPHQL_MAX_BYTES, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT, pinnedMergeGateBody } from "../src/mergeGateGraphql.js";
+import { DISABLE_AUTO_MERGE_DOCUMENT } from "../src/leakDetector.js";
 
 /** D#694 B5a: the pinned-document GraphQL allowance, through the real client and a local HTTP server (the call log is the server's own). */
 const TARGET = { repoId: "11111111-1111-4111-8111-111111111111", owner: "acme", name: "widgets" };
@@ -28,7 +29,9 @@ async function setup() {
     req.on("end", () => {
       calls.push({ method: req.method ?? "", url: req.url ?? "", body: Buffer.concat(chunks).toString("utf8") });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ data: {} }));
+      // The arm read answers a pull request of the repository it was asked about; its node id says which.
+      const sent = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { query?: string; variables?: { name?: string } };
+      res.end(JSON.stringify(sent.query === MERGE_ARM_READ_DOCUMENT ? { data: { repository: { pullRequest: { id: `PR_of_${sent.variables!.name}` } } } } : { data: {} }));
     });
   });
   servers.push(server);
@@ -50,7 +53,12 @@ type Doc = { query: string; variables: Record<string, unknown> };
 const read: Doc = { query: MERGE_QUEUE_READ_DOCUMENT, variables: { owner: "acme", name: "widgets", branch: "main" } };
 const enqueue: Doc = { query: ENQUEUE_PULL_REQUEST_DOCUMENT, variables: { pullRequestId: "PR_kwDOAAAAAc4AAAAH", expectedHeadOid: OID } };
 const jump: Doc = { query: ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, variables: { pullRequestId: "PR_kwDOAAAAAc4AAAAH", expectedHeadOid: OID } };
-const auto: Doc = { query: ENABLE_AUTO_MERGE_DOCUMENT, variables: { pullRequestId: "PR_kwDOAAAAAc4AAAAH", expectedHeadOid: OID, mergeMethod: "SQUASH" } };
+/** The auto-merge ENABLE the client used to send: no longer pinned, so it is written out here. */
+const ENABLE_AUTO_MERGE =
+  "mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID!, $mergeMethod: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid, mergeMethod: $mergeMethod }) { pullRequest { id } } }";
+const arm: Doc = { query: MERGE_ARM_READ_DOCUMENT, variables: { owner: "acme", name: "widgets", number: 7 } };
+const disable: Doc = { query: DISABLE_AUTO_MERGE_DOCUMENT, variables: { id: "PR_of_widgets" } };
+const auto: Doc = { query: ENABLE_AUTO_MERGE, variables: { pullRequestId: "PR_kwDOAAAAAc4AAAAH", expectedHeadOid: OID, mergeMethod: "SQUASH" } };
 const dequeue: Doc = { query: DEQUEUE_PULL_REQUEST_DOCUMENT, variables: { pullRequestId: "PR_kwDOAAAAAc4AAAAH" } };
 const entry: Doc = { query: MERGE_QUEUE_ENTRY_DOCUMENT, variables: { owner: "acme", name: "widgets", number: 7 } };
 const removal: Doc = { query: MERGE_QUEUE_REMOVAL_DOCUMENT, variables: { owner: "acme", name: "widgets", number: 7 } };
@@ -61,13 +69,14 @@ const without = (d: Doc, key: string): Doc => {
   return { query: d.query, variables };
 };
 
-describe("the seven pinned documents (snapshot: changing one is a reviewed edit)", () => {
+describe("the eight pinned documents (snapshot: changing one is a reviewed edit)", () => {
   it("are exactly these strings", () => {
-    expect([MERGE_QUEUE_READ_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, DEQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT]).toMatchInlineSnapshot(`
+    expect([MERGE_QUEUE_READ_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, MERGE_ARM_READ_DOCUMENT, DISABLE_AUTO_MERGE_DOCUMENT,DEQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT]).toMatchInlineSnapshot(`
       [
         "query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { id } } }",
         "mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid }) { mergeQueueEntry { id position } } }",
-        "mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID!, $mergeMethod: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid, mergeMethod: $mergeMethod }) { pullRequest { id } } }",
+        "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id state merged headRefOid autoMergeRequest { enabledBy { __typename login ... on Bot { id } } } mergeQueueEntry { id enqueuer { __typename login ... on Bot { id } } } } } }",
+        "mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
         "mutation($pullRequestId: ID!) { dequeuePullRequest(input: { id: $pullRequestId }) { mergeQueueEntry { id } } }",
         "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state merged headRefOid mergeQueueEntry { id state position } } } }",
         "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { createdAt reason actor { __typename } beforeCommit { oid } } } } } } }",
@@ -101,7 +110,7 @@ describe("the size cap", () => {
 });
 
 describe("merge_gate POST /graphql allowance", () => {
-  it.each([["mergeQueue read", read], ["enqueuePullRequest", enqueue], ["enqueuePullRequest with jump", jump], ["enablePullRequestAutoMerge", auto], ["dequeuePullRequest", dequeue], ["mergeQueueEntry read", entry], ["removal event read", removal]])("lets %s through to the server unchanged", async (_n, body) => {
+  it.each([["mergeQueue read", read], ["enqueuePullRequest", enqueue], ["enqueuePullRequest with jump", jump], ["the arm read", arm], ["dequeuePullRequest", dequeue], ["mergeQueueEntry read", entry], ["removal event read", removal]])("lets %s through to the server unchanged", async (_n, body) => {
     const { open, calls } = await setup();
     const http = await open("merge_gate", TARGET);
     const res = await http.request({ method: "POST", path: "/graphql", body });
@@ -115,7 +124,14 @@ describe("merge_gate POST /graphql allowance", () => {
     ["an added trailing space in the query", { body: { ...enqueue, query: enqueue.query + " " } }],
     ["a removed last character of the query", { body: { ...enqueue, query: enqueue.query.slice(0, -1) } }],
     ["a leading space", { body: { ...read, query: " " + read.query } }],
-    ["a trailing newline", { body: { ...auto, query: auto.query + "\n" } }],
+    ["a trailing newline", { body: { ...arm, query: arm.query + "\n" } }],
+    ["switching auto-merge on, with the text it was once pinned with", { body: auto }],
+    ["switching auto-merge off for a node id no arm read of this client answered", { body: disable }],
+    ["switching auto-merge off with a second variable", { body: withVars(disable, { extra: "x" }) }],
+    ["an arm read for another owner", { body: withVars(arm, { owner: "other" }) }],
+    ["an arm read for another repository", { body: withVars(arm, { name: "gadgets" }) }],
+    ["an arm read with an unknown variable", { body: withVars(arm, { extra: "x" }) }],
+    ["an arm read with number 0", { body: withVars(arm, { number: 0 }) }],
     ["a pinned document plus a second operation", { body: { ...enqueue, query: enqueue.query + ' mutation { mergePullRequest(input:{pullRequestId:"x"}) { clientMutationId } }' } }],
     ["a different query", { body: { query: "{ viewer { login } }", variables: {} } }],
     ["a direct merge mutation", { body: { query: "mutation($id: ID!) { mergePullRequest(input: { pullRequestId: $id }) { clientMutationId } }", variables: { id: "PR_kwDOAAAAAc4AAAAH" } } }],
@@ -132,8 +148,6 @@ describe("merge_gate POST /graphql allowance", () => {
     ["an unknown variable (read)", { body: withVars(read, { extra: "x" }) }],
     ["a missing pullRequestId", { body: without(enqueue, "pullRequestId") }],
     ["a missing expectedHeadOid (enqueue)", { body: without(enqueue, "expectedHeadOid") }],
-    ["a missing expectedHeadOid (auto merge)", { body: without(auto, "expectedHeadOid") }],
-    ["a missing mergeMethod", { body: without(auto, "mergeMethod") }],
     ["a missing branch", { body: without(read, "branch") }],
     ["a wrongly typed variable", { body: withVars(enqueue, { pullRequestId: 7 }) }],
     ["a null variables value", { body: { query: enqueue.query, variables: null } }],
@@ -143,11 +157,8 @@ describe("merge_gate POST /graphql allowance", () => {
     ["an upper-case expectedHeadOid", { body: withVars(enqueue, { expectedHeadOid: "A".repeat(40) }) }],
     ["a 39-character expectedHeadOid", { body: withVars(enqueue, { expectedHeadOid: "a".repeat(39) }) }],
     ["a 41-character expectedHeadOid", { body: withVars(enqueue, { expectedHeadOid: "a".repeat(41) }) }],
-    ["a non-hex expectedHeadOid", { body: withVars(auto, { expectedHeadOid: "g".repeat(40) }) }],
+    ["a non-hex expectedHeadOid", { body: withVars(enqueue, { expectedHeadOid: "g".repeat(40) }) }],
     ["a ref name as expectedHeadOid", { body: withVars(enqueue, { expectedHeadOid: "main" }) }],
-    ["mergeMethod MERGE", { body: withVars(auto, { mergeMethod: "MERGE" }) }],
-    ["mergeMethod REBASE", { body: withVars(auto, { mergeMethod: "REBASE" }) }],
-    ["mergeMethod squash in lower case", { body: withVars(auto, { mergeMethod: "squash" }) }],
     ["a read for another owner", { body: withVars(read, { owner: "other" }) }],
     ["a read for another repository", { body: withVars(read, { name: "gadgets" }) }],
     ["a bad owner", { body: withVars(read, { owner: "-acme" }) }],
@@ -205,6 +216,23 @@ describe("merge_gate POST /graphql allowance", () => {
     expect(calls).toEqual([]);
   });
 
+  it("switches auto-merge off only for a node id its own arm read of its own repository answered", async () => {
+    const { open, calls } = await setup();
+    const ours = await open("merge_gate", TARGET);
+    const theirs = await open("merge_gate", { ...TARGET, name: "gadgets" });
+    await ours.request({ method: "POST", path: "/graphql", body: arm });
+    await theirs.request({ method: "POST", path: "/graphql", body: withVars(arm, { name: "gadgets" }) });
+    const sent = calls.length;
+    // The other repository's pull request, and one nothing read: refused before anything is sent.
+    for (const id of ["PR_of_gadgets", "PR_kwDOAAAAAc4AAAAH"]) await expect(ours.request({ method: "POST", path: "/graphql", body: withVars(disable, { id }) })).rejects.toBeInstanceOf(InstallationHttpError);
+    expect(calls).toHaveLength(sent);
+    expect((await ours.request({ method: "POST", path: "/graphql", body: disable })).status).toBe(200);
+    expect(JSON.parse(calls.at(-1)!.body)).toEqual(disable);
+    // A second client of the same repository has read nothing.
+    const fresh = await open("merge_gate", TARGET);
+    await expect(fresh.request({ method: "POST", path: "/graphql", body: disable })).rejects.toBeInstanceOf(InstallationHttpError);
+  });
+
   it("accepts a large but legal body (127 four-byte characters in the branch)", async () => {
     const { open, calls } = await setup();
     const http = await open("merge_gate", TARGET);
@@ -239,7 +267,7 @@ describe("merge_gate POST /graphql allowance", () => {
       const { open, calls } = await setup();
       const http = await open(kind, { ...TARGET, ...extra } as never);
       // D#694 B7-2: the one exception is the `read` kind's own queue read (its allowance is tested below).
-      for (const body of [read, enqueue, auto, dequeue, entry, removal].filter((b) => !(kind === "read" && b === read))) {
+      for (const body of [read, enqueue, auto, arm, disable, dequeue, entry, removal].filter((b) => !(kind === "read" && b === read))) {
         await expect(http.request({ method: "POST", path: "/graphql", body }), kind).rejects.toBeInstanceOf(InstallationHttpError);
       }
       expect(calls, kind).toEqual([]);

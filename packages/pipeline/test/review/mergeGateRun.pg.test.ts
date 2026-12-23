@@ -4,7 +4,7 @@ import { reportError } from "@fx/telemetry";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { listDriverEvents, listHeadRemovals } from "@fx/core/src/work-items/driverEvents.js";
 import { queueAgainPending } from "@fx/core/src/work-items/queueIntent.js";
-import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "../../../github/src/mergeGateGraphql.js";
+import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "../../../github/src/mergeGateGraphql.js";
 import { clearMergeQueueModeCache } from "../../src/build/githubMergePort.js";
 import { applyQueueEvent } from "../../src/mergeQueue/index.js";
 import { recordMergeReceipt, runMergeGateForItem } from "../../src/review/mergeGateRun.js";
@@ -498,7 +498,7 @@ describe("D#598 P3b: a stacked child's pull request is never merged by the gate 
 });
 
 describe("D#694 B5: a base branch behind GitHub's merge queue", () => {
-  const queueDocuments = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
+  const queueDocuments = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
   const queued = (w: World) => runMergeGateForItem({ pool: h.runWriterPool, repoVisibility: async () => "private" as const, http: fakeGitHubRest(w.gh), queueDocuments }, { accountId: w.accountId, workItemId: w.workItemId, prNumber: w.gh.prNumber });
   const withQueue = (q: Partial<NonNullable<FakeRepoState["mergeQueue"]>> = {}, rules: FakeRepoState["rulesetRules"] = [{ type: "merge_queue", enforcement: "active" }]): Partial<FakeRepoState> => ({
     mergeQueue: { exists: true, mutations: [], ...q },
@@ -705,21 +705,14 @@ describe("D#694 B5: a base branch behind GitHub's merge queue", () => {
     expect((await events(w)).map((e) => e.kind)).toEqual(["review_status", "merge_gate"]);
   });
 
-  it("the app may not use the queue: auto-merge is switched on instead and reported identically, with no entry id", async () => {
+  it("the app may not use the queue: auto-merge is not switched on in its place, and a person decides", async () => {
     const w = await world({ repo: withQueue({ enqueue: "forbidden" }) });
     await passBoth(w);
-    expect(await queued(w)).toMatchObject({ outcome: "merge_enqueued" });
-    expect(w.gh.mergeQueue!.mutations.map((m) => m.kind)).toEqual(["enqueue", "auto_merge"]);
-    expect(w.gh.mergeQueue!.mutations[1]!.variables).toEqual({ pullRequestId: "PR_kwDOfake41", expectedHeadOid: HEAD, mergeMethod: "SQUASH" });
-    const { rows } = await h.admin.query("SELECT code, queue_entry_id FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_enqueued'", [w.workItemId]);
-    expect(rows).toEqual([{ code: "auto_merge", queue_entry_id: null }]);
-  });
-
-  it("neither is allowed: merge_queue_unavailable, a person decides", async () => {
-    const w = await world({ repo: withQueue({ enqueue: "forbidden", autoMerge: "forbidden" }) });
-    await passBoth(w);
     expect(await queued(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["merge_queue_unavailable"] });
+    expect(w.gh.mergeQueue!.mutations.map((m) => m.kind)).toEqual(["enqueue"]);
     expect(w.gh.merges).toEqual([]);
+    const { rows } = await h.admin.query("SELECT code FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_enqueued'", [w.workItemId]);
+    expect(rows).toEqual([]);
   });
 
   it("head moved between the reads and the enqueue: GitHub refuses the stale expectedHeadOid, the gate reports head_moved, nothing is enqueued", async () => {
@@ -909,11 +902,11 @@ describe("D#694 B5: a base branch behind GitHub's merge queue", () => {
       expect(await lease(w)).toEqual([]);
     });
 
-    it("R-C35: a pull request waiting on auto-merge (the queue refused the enqueue) has no entry until its checks pass: its lapsed hold is not gone while it is open; closed, it is", async () => {
-      const w = await enqueued(true, { mergeQueue: { exists: true, mutations: [], enqueue: "forbidden" } });
-      const { rows } = await h.admin.query("SELECT code FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_enqueued'", [w.workItemId]);
-      expect(rows).toEqual([{ code: "auto_merge" }]);
-      expect(w.gh.mergeQueue!.mutations.map((m) => m.kind)).toEqual(["enqueue", "auto_merge"]);
+    it("R-C35: a pull request still waiting on an auto-merge armed before has no entry until its checks pass: its lapsed hold is not gone while it is open; closed, it is", async () => {
+      const w = await enqueued(true);
+      // Nothing arms auto-merge any more; an arm recorded before is still honoured.
+      await h.admin.query("UPDATE work_item_driver_events SET code = 'auto_merge', queue_entry_id = NULL WHERE work_item_id = $1 AND kind = 'merge_enqueued'", [w.workItemId]);
+      w.gh.mergeQueue = { ...w.gh.mergeQueue!, entry: null };
       await lapseHold(w);
       expect(await queued(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["merge_repo_busy"] });
       expect(await lease(w)).toHaveLength(1);

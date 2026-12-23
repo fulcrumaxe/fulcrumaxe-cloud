@@ -120,6 +120,22 @@ export type DriverEventKind = (typeof DRIVER_EVENT_KINDS)[number];
 
 /** D#694 B6-2: the stored code of a pull request's `dequeued` reason when GitHub gave none. */
 export const DEQUEUE_UNSPECIFIED = 'unspecified';
+/** `merge_dequeued`: the platform took its own arm back because a hold was saved after it (holdDisarm.ts). Not a removal: it uses up no retry. */
+export const PLATFORM_HOLD_CODE = 'platform_hold';
+/** `platform_check`: a hold left a person's own auto-merge or queue entry standing, and the card says so. */
+export const PERSON_ARM_LEFT_CODE = 'person_arm_left';
+/**
+ * `platform_check`: what a hold's read of GitHub last found, when it did not take everything back (`queuedAgain` is instead GitHub's delivery of an enqueue the arm's own key already holds). The card is made from the newest of these, so each state ends with
+ * the next reading. `owner_unknown` is also `escalated`, so a person is told.
+ */
+export const HOLD_SEEN = Object.freeze({ nothingArmed: 'hold_nothing_armed', couldNot: 'hold_could_not', retrying: 'hold_retrying', ownerUnknown: 'hold_owner_unknown', merged: 'hold_merged', queuedAgain: 'hold_queued_again', personLeft: PERSON_ARM_LEFT_CODE });
+/** On a `merge_enqueued` fact read back from GitHub's queue, not made by the merge gate: the entry is not known to be ours. */
+export const SEEN_IN_QUEUE_REASON = 'seen_in_queue';
+
+/** SQL, true when removal `r` answers a hold's take-back: GitHub reports our dequeue as a removal of its own, before or after the hold's fact, with no enqueue between. */
+export const answersPlatformHoldSql = (r: string): string =>
+  `EXISTS (SELECT 1 FROM work_item_driver_events h WHERE h.account_id = ${r}.account_id AND h.work_item_id = ${r}.work_item_id AND h.kind = 'merge_dequeued' AND h.code = '${PLATFORM_HOLD_CODE}' AND h.head_sha = ${r}.head_sha
+     AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND n.kind = 'merge_enqueued' AND n.seq > least(h.seq, ${r}.seq) AND n.seq < greatest(h.seq, ${r}.seq)))`;
 /** D#694 B6-2: dequeue reasons that are the queue's success (GitHub dequeues an entry it merged): they end nothing and stop nothing. */
 export const DEQUEUE_SUCCESS_CODES: readonly string[] = ['merge', 'already_merged'];
 /**
@@ -157,6 +173,7 @@ export async function listHeadRemovals(client: Pick<PoolClient, 'query'>, accoun
   const { rows } = await client.query<{ reasons: string[] }>(
     `SELECT r.reasons FROM work_item_driver_events r
       WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.kind = 'merge_dequeued' AND r.head_sha = $3 AND r.pr_number = $5 AND NOT (COALESCE(r.code, '') = ANY($4::text[]))
+        AND ($6::boolean OR NOT ${answersPlatformHoldSql('r')})
         AND ($6::boolean
              OR (r.seq > COALESCE((SELECT max(q.seq) FROM work_item_driver_events q WHERE q.account_id = $1 AND q.work_item_id = $2 AND q.kind = 'merge_enqueued' AND q.head_sha = $3 AND q.pr_number = $5 AND $7 = ANY(q.reasons)), 0)
                  AND r.created_at > COALESCE(${queueAuditAtSql(QUEUE_AGAIN_ACTION, '$2', '$5', '$3')}, '-infinity'::timestamptz)))

@@ -285,6 +285,14 @@ export async function readPlanePush(client: Queryable, accountId: string, workIt
   return rows[0] ? toRow(rows[0]) : null;
 }
 
+/** A paired item's public pull request (the one GitHub's merge holds), from its publish record. Null for an unpaired item, or one with no public pull request yet. */
+export async function readPublicPull(client: Queryable, accountId: string, workItemId: string): Promise<{ owner: string; name: string; prNumber: number } | null> {
+  const push = await readPlanePush(client, accountId, workItemId);
+  if (push === null || push.prNumber == null) return null;
+  const [owner, name] = push.codeRepo.split('/');
+  return owner && name ? { owner, name, prNumber: push.prNumber } : null;
+}
+
 /**
  * The publish refusal an item is halted for: it is at Needs a person, the newest move there was recorded for a scan refusal (`build_failed:<code>:...`), and the
  * refusal it names. Null otherwise. Derived from the rows as they are, so Build again (which leaves Needs a person) ends it.

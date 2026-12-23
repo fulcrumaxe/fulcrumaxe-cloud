@@ -69,6 +69,16 @@ describe('merge-queue deliveries [pg]', () => {
     expect(await events(gated.workItemId, 'merge_enqueued')).toHaveLength(1);
   });
 
+  it('an enqueue the key already holds is noted once per delivery when a hold has spoken about that arm, and never becomes a second enqueue fact', async () => {
+    const it1 = await item();
+    await apply(payload('enqueued', it1.gh), 'before-the-hold');
+    expect(await events(it1.workItemId, 'platform_check')).toEqual([]);
+    await withTenant(appUserPool, refs.accountId, (c) => recordDriverEvent(c, refs.accountId, { workItemId: it1.workItemId, kind: 'merge_dequeued', dedupeKey: 'hold:test', code: 'platform_hold', headSha: GATED, prNumber: 800 + it1.gh }));
+    for (let i = 0; i < 3; i++) await apply(payload('enqueued', it1.gh), 'after-the-hold');
+    expect(await events(it1.workItemId, 'platform_check')).toMatchObject([{ code: 'hold_queued_again', head_sha: GATED }]);
+    expect(await events(it1.workItemId, 'merge_enqueued')).toHaveLength(1);
+  });
+
   it('dequeued is one row per delivery (a replay x3 adds none), names the entry of that head, keeps the reason as a code and the actor kind; a second removal is a second row', async () => {
     const it1 = await item();
     const dq = payload('dequeued', it1.gh, { reason: 'MERGE_CONFLICT', sender: { type: 'User' } });

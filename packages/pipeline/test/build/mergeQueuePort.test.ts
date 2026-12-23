@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { clearMergeQueueModeCache, createGitHubMergeGatePort, MERGE_QUEUE_MODE_CACHE_MAX, MERGE_QUEUE_MODE_TTL_MS, type GitHubHttp, type GitHubHttpRequest } from "../../src/build/githubMergePort.js";
 import {
   DEQUEUE_PULL_REQUEST_DOCUMENT,
-  ENABLE_AUTO_MERGE_DOCUMENT,
   ENQUEUE_PULL_REQUEST_DOCUMENT,
   MERGE_QUEUE_ENTRY_DOCUMENT,
   MERGE_QUEUE_READ_DOCUMENT,
@@ -18,7 +17,7 @@ import {
 const HEAD = "a".repeat(40);
 const NEW = "c".repeat(40);
 const PR = { repoId: "repo-1", prNumber: 7 };
-const DOCS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT, removal: MERGE_QUEUE_REMOVAL_DOCUMENT };
+const DOCS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT, removal: MERGE_QUEUE_REMOVAL_DOCUMENT };
 
 interface Fake {
   /** `Repository.mergeQueue` answer for the read document. */
@@ -30,7 +29,6 @@ interface Fake {
   nodeId: unknown;
   /** Answers per mutation document: a GraphQL `errors` list or data. */
   enqueue: { errors?: unknown[]; data?: unknown };
-  autoMerge: { errors?: unknown[]; data?: unknown };
   /** B6-1: the dequeue mutation's answer, and the entry read's `pullRequest` answer. */
   dequeue: { errors?: unknown[]; data?: unknown };
   pullRequest: unknown;
@@ -53,7 +51,6 @@ const fresh = (): Fake => ({
   graphqlErrors: undefined,
   nodeId: "PR_kwDOabc123",
   enqueue: { data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_kwDOentry1", position: 3 } } } },
-  autoMerge: { data: { enablePullRequestAutoMerge: { pullRequest: { id: "PR_kwDOabc123" } } } },
   dequeue: { data: { dequeuePullRequest: { mergeQueueEntry: { id: "MQE_kwDOentry1" } } } },
   pullRequest: { state: "OPEN", merged: false, headRefOid: HEAD, mergeQueueEntry: { id: "MQE_kwDOentry1", state: "AWAITING_CHECKS", position: 2 } },
   removalPr: { timelineItems: { nodes: [] } },
@@ -80,7 +77,7 @@ function httpFor(f: Fake): GitHubHttp {
         if (query === DOCS.dequeue) return { status: 200, body: f.dequeue };
         if (query === DOCS.entry) return { status: 200, body: { data: { repository: { pullRequest: f.pullRequest } } } };
         if (query === DOCS.removal) return { status: 200, body: { data: { repository: { pullRequest: f.removalPr } } } };
-        return { status: 200, body: f.autoMerge };
+        throw new Error(`a document the port should not send: ${query}`);
       }
       f.reached.push(req);
       if (req.method === "PUT" && /\/pulls\/7\/merge$/.test(req.path)) return f.mergeAnswer;
@@ -303,20 +300,11 @@ describe("enqueuePullRequest", () => {
     expect(f.reached.filter((r) => r.path === "/graphql")).toHaveLength(1);
   });
 
-  it("permission refused: auto-merge is tried with SQUASH, bound to the same head, and reported as auto_merge", async () => {
+  it("permission refused: unavailable, and nothing else is tried (no auto-merge, which would stay armed past a hold)", async () => {
     const f = fresh();
     f.enqueue = { errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] };
-    expect(await portFor(f).enqueuePullRequest!(PR, { expectedHeadOid: HEAD })).toEqual({ enqueued: true, via: "auto_merge", entryId: null, position: null });
-    const bodies = f.reached.filter((r) => r.path === "/graphql").map((r) => r.body);
-    expect(bodies[1]).toEqual({ query: ENABLE_AUTO_MERGE_DOCUMENT, variables: { pullRequestId: "PR_kwDOabc123", expectedHeadOid: HEAD, mergeMethod: "SQUASH" } });
-  });
-
-  it("permission refused twice: unavailable, and nothing else is tried", async () => {
-    const f = fresh();
-    f.enqueue = { errors: [{ message: "Resource not accessible by integration" }] };
-    f.autoMerge = { errors: [{ message: "Resource not accessible by integration" }] };
     expect(await portFor(f).enqueuePullRequest!(PR, { expectedHeadOid: HEAD })).toEqual({ enqueued: false, reason: "unavailable" });
-    expect(f.reached.filter((r) => r.path === "/graphql")).toHaveLength(2);
+    expect(f.reached.filter((r) => r.path === "/graphql")).toHaveLength(1);
   });
 
   it("any other GraphQL error throws and does not fall back to auto-merge", async () => {

@@ -11,7 +11,7 @@ import {
 import { classifyAuthor } from '@fx/trust';
 import { recordStage } from '@fx/core/src/work-items/recordStage.js';
 import { cleanWorkItemTitle } from '@fx/core/src/work-items/title.js';
-import { DEQUEUE_SUCCESS_CODES, dequeueReasonCode, queueRemovalActor, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
+import { DEQUEUE_SUCCESS_CODES, HOLD_SEEN, PLATFORM_HOLD_CODE, dequeueReasonCode, queueRemovalActor, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
 import { removeIntentRecent } from '@fx/core/src/work-items/queueIntent.js';
 import { reportError } from '@fx/telemetry';
 import { IllegalStageTransitionError } from '@fx/core/src/work-items/stages.js';
@@ -736,6 +736,18 @@ const PR_URL_BASE = 'https://github.com';
  * fails this is omitted from any emitted event payload. */
 const REPO_FULL_NAME_RE = /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/;
 
+/** An enqueue delivery the arm's key already holds, after a hold had recorded something about that arm (packages/worker holdDisarm.ts). One row per delivery. */
+async function recordQueuedAgain(client: PoolClient, accountId: string, workItemId: string, at: { deliveryId: string; headSha: string; prNumber: number }): Promise<void> {
+  const { rows } = await client.query(
+    `SELECT 1 FROM work_item_driver_events s WHERE s.account_id = $1 AND s.work_item_id = $2
+        AND ((s.kind = 'platform_check' AND s.code = ANY($3)) OR (s.kind = 'merge_dequeued' AND s.code = $4))
+        AND s.seq > COALESCE((SELECT max(e.seq) FROM work_item_driver_events e WHERE e.account_id = $1 AND e.work_item_id = $2 AND e.kind = 'merge_enqueued'), 0) LIMIT 1`,
+    [accountId, workItemId, Object.values(HOLD_SEEN), PLATFORM_HOLD_CODE],
+  );
+  if (rows.length === 0) return;
+  await recordDriverEvent(client, accountId, { workItemId, kind: 'platform_check', dedupeKey: `hold:queued_again:${at.deliveryId}`, code: HOLD_SEEN.queuedAgain, headSha: at.headSha, prNumber: at.prNumber });
+}
+
 /** D#694 B6-2: the newest `merge_enqueued` fact of an item: the head the gate (or a person) sent to the host's queue, and the entry GitHub named for it (null when it named none). */
 async function latestEnqueue(client: PoolClient, accountId: string, workItemId: string): Promise<{ headSha: string | null; queueEntryId: string | null } | null> {
   const { rows } = await client.query<{ head_sha: string | null; queue_entry_id: string | null }>(
@@ -1173,6 +1185,9 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
       if (mapped.action === 'enqueued') {
         // The gate's own row for this head has the same key, so whichever arrives first is the one row (a manual enqueue has no gate row).
         const { recorded } = await recordDriverEvent(client, ctx.accountId, { workItemId, kind: 'merge_enqueued', dedupeKey: `enqueued:${mapped.headSha}`, code: 'queue', headSha: mapped.headSha, prNumber: mapped.prNumber });
+        // The key is taken (by the gate, or an earlier enqueue of this head). Where a hold has since said something about the arm, say that it is queued again, as its own
+        // fact: not a second enqueue fact, so a replayed old delivery cannot make a removed head read as queued. The hold's sweep then reads GitHub and corrects it.
+        if (!recorded) await recordQueuedAgain(client, ctx.accountId, workItemId, { deliveryId: ctx.deliveryId, headSha: mapped.headSha, prNumber: mapped.prNumber });
         return { applied: 'queue_event_recorded', workItemId, recorded };
       }
       // One row per delivery: a second removal of the same head is a second row (the retry rule counts them), a redelivery is not.

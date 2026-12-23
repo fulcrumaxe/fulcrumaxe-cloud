@@ -1,17 +1,18 @@
 import type { Pool } from "pg";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { reportError } from "@fx/telemetry";
+import { readPublicPull } from "@fx/core/src/repos/planePushRecord.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { createGitHubMergeGatePort, createPgLocalReviewOptIn, mergeQueue, mergeRecordedHead, readReviewJudgement, type GitHubHttp } from "@fx/pipeline";
 import type { AdvanceReviewDeps, RunnerPlaneMergeStore } from "@fx/worker";
-import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT, type GithubWebhookPayload, type GithubWebhookEventName } from "@fx/github";
+import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, DISABLE_AUTO_MERGE_DOCUMENT, MERGE_ARM_READ_DOCUMENT,MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT, type GithubWebhookPayload, type GithubWebhookEventName } from "@fx/github";
 import { createReviewDeps } from "./advanceReview";
 import { bindCompleteDeltaReview, bindStartDeltaReview, deltaReviewPorts } from "./mergeQueueDeltaReview";
 import { bindCompleteConflictRound, bindCompleteEntryless, bindOnConflict, completeRunnerEntryless, endRoundWithoutPr, endRunnerRoundIfTargetChanged, readEntrylessSubject } from "./mergeQueueConflict";
 import { RUNNER_CONFLICT_START_ENABLED } from "./mergeQueueWait";
 import { bindOnRenumber } from "./mergeQueueRenumber";
 import { getWorker } from "./worker";
-import { openInstallationHttp, readRepoAppLogin } from "./github/installationHttp";
+import { openInstallationHttp, readRepoAppLogin, readRepoAppIdentity } from "./github/installationHttp";
 import { openForRepo } from "./github/localOnlyHttp";
 
 /**
@@ -52,21 +53,28 @@ export interface MergeQueueTickerDeps {
 }
 
 /** The merge gate's own GitHub client for the repository (the installation's `merge_gate` token). Null for a repository the cloud does not tick: no owner and name, or `runner_local`. */
-export async function openQueueGitHub(pool: Pool, open: typeof openInstallationHttp, target: { accountId: string; repoId: string }): Promise<ReturnType<typeof createGitHubMergeGatePort> | null> {
+export async function openQueueGitHub(pool: Pool, open: typeof openInstallationHttp, target: { accountId: string; repoId: string; code?: { owner: string; name: string } | null }): Promise<ReturnType<typeof createGitHubMergeGatePort> | null> {
   const repo = await withTenant(pool, target.accountId, async (c) =>
     (await c.query<{ gh_owner: string | null; gh_name: string | null; execution_mode: string }>(`SELECT gh_owner, gh_name, execution_mode FROM repos WHERE account_id = $1 AND id = $2`, [target.accountId, target.repoId])).rows[0],
   );
   if (!repo?.gh_owner || !repo.gh_name || repo.execution_mode === "runner_local") return null;
-  const owner = repo.gh_owner;
-  const name = repo.gh_name;
+  // A paired item's queued pull request is in the public repository, reached through the same repository's installation.
+  const { owner, name } = target.code ?? { owner: repo.gh_owner, name: repo.gh_name };
   const http = (await openForRepo(open, repo.execution_mode, "merge_gate", { repoId: target.repoId, owner, name })) as GitHubHttp;
-  return createGitHubMergeGatePort({
+  const port = createGitHubMergeGatePort({
     http,
     resolveRepo: async () => ({ owner, name }),
     markReadyForHumanMerge: async () => undefined,
     mergeMethod: "squash",
     // D#694 B6-3: without the pinned documents the port answers `direct` before any read, so the tick would update queue-mode branches and never see the rule's batch size.
-    queueDocuments: { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT, removal: MERGE_QUEUE_REMOVAL_DOCUMENT },
+    queueDocuments: { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, armRead: MERGE_ARM_READ_DOCUMENT, disableAutoMerge: DISABLE_AUTO_MERGE_DOCUMENT,dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT, removal: MERGE_QUEUE_REMOVAL_DOCUMENT },
+  });
+  // Who queued a pull request is compared with this (holdDisarm.ts). Asked of GitHub with the App's own key, never taken from a delivery.
+  return Object.assign(port, {
+    appBot: async () => {
+      const bot = await readRepoAppIdentity({ id: target.repoId, owner, name });
+      return { id: bot.node_id, login: bot.login };
+    },
   });
 }
 
@@ -75,11 +83,14 @@ export async function openQueueGitHub(pool: Pool, open: typeof openInstallationH
  * A refusal to remove (`unavailable`: the app may not) is a throw, so the route answers 503 and the item still reads as queued.
  */
 export async function dequeueQueuedItem(pool: Pool, input: { accountId: string; workItemId: string; prNumber: number }, open: typeof openInstallationHttp = openInstallationHttp): Promise<"dequeued" | "not_queued"> {
-  const repoId = await withTenant(pool, input.accountId, async (c) => (await c.query<{ repo_id: string | null }>(`SELECT repo_id FROM work_items WHERE account_id = $1 AND id = $2`, [input.accountId, input.workItemId])).rows[0]?.repo_id ?? null);
+  const { repoId, paired } = await withTenant(pool, input.accountId, async (c) => ({
+    repoId: (await c.query<{ repo_id: string | null }>(`SELECT repo_id FROM work_items WHERE account_id = $1 AND id = $2`, [input.accountId, input.workItemId])).rows[0]?.repo_id ?? null,
+    paired: await readPublicPull(c, input.accountId, input.workItemId),
+  }));
   if (repoId === null) throw new Error("dequeue: the work item has no repository");
-  const github = await openQueueGitHub(pool, open, { accountId: input.accountId, repoId });
+  const github = await openQueueGitHub(pool, open, { accountId: input.accountId, repoId, code: paired });
   if (!github?.dequeuePullRequest) throw new Error("dequeue: the repository is not read by the cloud");
-  const out = await github.dequeuePullRequest({ repoId, prNumber: input.prNumber });
+  const out = await github.dequeuePullRequest({ repoId, prNumber: paired?.prNumber ?? input.prNumber });
   if (out.dequeued) return "dequeued";
   if (out.reason === "not_queued") return "not_queued";
   throw new Error("dequeue: the host refused");

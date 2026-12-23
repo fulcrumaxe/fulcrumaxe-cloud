@@ -60,3 +60,4 @@ export type { PrStateOpen, PrStateHttp, PrSlotSweepCounts } from "./prSlotReconc
 export type { PrCloseOpen, PrCloseHttp } from "./privatePrClose.js";
 export type { ReversalGitOpeners } from "./reversalCompensate.js";
 export { reverifyRefusedPush, type ReverifyHosted } from "./planePushReverify.js";
+export { disarmHeld, type OpenDisarmGitHub } from "./holdDisarm.js";

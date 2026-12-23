@@ -3,7 +3,7 @@ import { ADD_DISCUSSION_COMMENT_DOCUMENT, type RetractionSurface } from "./retra
 import { GH_OWNER_LOGIN_RE, GH_REPO_NAME_RE } from "./eventMapper.js";
 import { getInstallationToken, ISSUE_READ_PERMISSIONS, PLANE_PARITY_PERMISSIONS, RECEIPT_BLOCK_PERMISSIONS, RETRACTION_PERMISSIONS, REVERT_PR_PERMISSIONS, SETUP_FINISH_PERMISSIONS, SETUP_LABELS_PERMISSIONS, SETUP_READY_PERMISSIONS, type AccessTokenRequester, type InstallationTokenCache } from "./installationToken.js";
 import { REVERT_PR_DOCUMENT, revertPrVariables } from "./revertPr.js";
-import { pinnedMergeGateBody, pinnedMergeQueueReadBody } from "./mergeGateGraphql.js";
+import { MERGE_ARM_READ_DOCUMENT, pinnedMergeGateBody, pinnedMergeQueueReadBody } from "./mergeGateGraphql.js";
 import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetector.js";
 
 /**
@@ -322,6 +322,8 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
     /** `revert_pr` only: the pinned pull request's node id, read from the answer to the one GET; the mutation may name nothing else. */
     let revertNodeId: string | undefined;
     let revertSent = false;
+    /** `merge_gate` only: node ids this client's own arm read of its own repository answered. Auto-merge is switched off for these and no other. */
+    const readNodeIds = new Set<string>();
 
     return {
       async close() {
@@ -349,10 +351,12 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
         const req = { method: method as typeof raw.method, path, query: queryText, body: snapBody };
         const graphql = (kind === "runner_pr" || kind === "setup_finish" || kind === "setup_ready" || kind === "retraction" || target.allowGraphql === true) && req.method === "POST" && req.path === GRAPHQL_PATH;
         // `revert_pr` may name `/graphql` too, but only the one exact mutation checked below.
-        // D#694 B5a: the hosted `merge_gate` client may send `POST /graphql` only for one of seven pinned documents (mergeGateGraphql.ts); never a blanket flag.
+        // D#694 B5a: the hosted `merge_gate` client may send `POST /graphql` only for one of eight pinned documents (mergeGateGraphql.ts); never a blanket flag.
         // D#694 B7-2: the hosted `read` client may send the one queue read (MERGE_QUEUE_READ_DOCUMENT) and no other document, with the same checks.
         const pinnedBody = (kind === "merge_gate" || kind === "read") && req.method === "POST" && req.path === GRAPHQL_PATH && req.query === undefined ? (kind === "merge_gate" ? pinnedMergeGateBody : pinnedMergeQueueReadBody)(req.body, { owner: target.owner, name: target.name }) : undefined;
         const pinnedGate = pinnedBody !== undefined;
+        // The one pinned document that names a pull request by node id: never one from a row, a webhook or a request, only one read here just before.
+        if (pinnedBody !== undefined && pinnedBody["query"] === DISABLE_AUTO_MERGE_DOCUMENT && !readNodeIds.has((pinnedBody["variables"] as { id: string }).id)) throw new InstallationHttpError("path_refused");
         const allowed = graphql || pinnedGate || ((kind === "revert_pr" || kind === "leak_response") && req.method === "POST" && req.path === GRAPHQL_PATH) || (req.method === "GET" && req.path === repoRoot) || (req.path.startsWith(prefix) && PATH_RE.test(req.path));
         if (!allowed || (req.path.includes("..") && !((kind === "merge_gate" && mergeGateCompareAllowed(req.method, req.path, req.query, req.body, prefix)) || (kind === "runner_pr" && runnerPrCompareAllowed(req.method, req.path, req.query, req.body, prefix)) || (kind === "repo_map" && repoMapCompareAllowed(req.method, req.path, req.query, req.body, prefix))))) throw new InstallationHttpError("path_refused");
         // `plane_parity` holds contents:read, so it gets its own EXACT list (no compare, no contents, no other ref).
@@ -507,6 +511,12 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
           body = null;
         }
         const message = !QUIET_ERROR_KINDS.has(kind) && res.status >= 400 && body !== null && typeof body === "object" && "message" in body && typeof (body as { message: unknown }).message === "string" ? (body as { message: string }).message.replace(MESSAGE_RE, "").slice(0, 120) : null;
+        if (kind === "merge_gate" && res.status === 200 && pinnedBody?.["query"] === MERGE_ARM_READ_DOCUMENT) {
+          const data = isRecord(body) && isRecord(body["data"]) ? body["data"] : undefined;
+          const repository = data !== undefined && isRecord(data["repository"]) ? data["repository"] : undefined;
+          const pull = repository !== undefined && isRecord(repository["pullRequest"]) ? repository["pullRequest"] : undefined;
+          if (pull !== undefined && typeof pull["id"] === "string") readNodeIds.add(pull["id"]);
+        }
         if (kind === "revert_pr" && req.method === "GET" && res.status === 200 && isRecord(body) && typeof body["node_id"] === "string" && /^[A-Za-z0-9_=-]{4,100}$/.test(body["node_id"])) revertNodeId = body["node_id"];
         deps.log?.({ method: req.method, path: req.path.replace(/^\/repos\/[^/]+\/[^/]+/, "/repos/:o/:r").replace(/\/collaborators\/[^/]+\/permission$/, "/collaborators/:login/permission"), status: res.status, message });
         return { status: res.status, body };

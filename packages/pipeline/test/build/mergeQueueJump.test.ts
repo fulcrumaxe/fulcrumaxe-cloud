@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { clearMergeQueueModeCache, createGitHubMergeGatePort } from "../../src/build/githubMergePort.js";
 import {
   DEQUEUE_PULL_REQUEST_DOCUMENT,
-  ENABLE_AUTO_MERGE_DOCUMENT,
   ENQUEUE_PULL_REQUEST_DOCUMENT,
   ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT,
   MERGE_QUEUE_ENTRY_DOCUMENT,
@@ -16,7 +15,7 @@ import { fakeGitHubRest, freshRepo } from "../review/helpers/fakeGitHubRest.js";
  * write, and an allowed jump rebuilds every entry already in progress. What it cannot fake faithfully: GitHub's real ordering of the queue after a jump, and the exact
  * text of a transient error; the fake answers position 1 and a generic error class.
  */
-const DOCS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, enqueueJump: ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
+const DOCS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, enqueueJump: ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
 
 beforeEach(() => clearMergeQueueModeCache());
 
@@ -87,11 +86,11 @@ describe("enqueuePullRequest with jump", () => {
     expect(kinds(s)).toEqual(["enqueue_jump"]);
   });
 
-  it("a refused jump and a refused plain enqueue (the app may not use the queue at all) fall to auto-merge exactly as the plain path does; no jump is reported", async () => {
+  it("a refused jump and a refused plain enqueue (the app may not use the queue at all) leave it to a person: auto-merge is never switched on", async () => {
     const s = freshRepo({ mergeQueue: { exists: true, jumpAllowed: false, enqueue: "forbidden", mutations: [] } });
     const out = await portOver(s).enqueuePullRequest!(ref(s), { expectedHeadOid: s.headSha, jump: true });
-    expect(out).toEqual({ enqueued: true, via: "auto_merge", entryId: null, position: null });
-    expect(kinds(s)).toEqual(["enqueue_jump", "enqueue", "auto_merge"]);
+    expect(out).toEqual({ enqueued: false, reason: "unavailable" });
+    expect(kinds(s)).toEqual(["enqueue_jump", "enqueue"]);
   });
 
   it("a jumping document that is not the pinned one is refused like the hosted client does, and nothing reaches the host", async () => {

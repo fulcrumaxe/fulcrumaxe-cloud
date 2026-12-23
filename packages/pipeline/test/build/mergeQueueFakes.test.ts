@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { clearMergeQueueModeCache, createGitHubMergeGatePort } from "../../src/build/githubMergePort.js";
 import {
   DEQUEUE_PULL_REQUEST_DOCUMENT,
-  ENABLE_AUTO_MERGE_DOCUMENT,
   ENQUEUE_PULL_REQUEST_DOCUMENT,
   MERGE_QUEUE_ENTRY_DOCUMENT,
   MERGE_QUEUE_READ_DOCUMENT,
@@ -14,7 +13,7 @@ import { FakeGitHub } from "./helpers/fakeGitHub.js";
  * D#694 B6-1: the two strict fakes that model the new calls. The REST-level fake answers the pinned documents the way the hosted client lets them through
  * (anything else throws), and the port-level fake is what B6-2 onwards will drive the pipeline with.
  */
-const DOCS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
+const DOCS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
 const ENTRY = { id: "MQE_kwDOfake1", state: "QUEUED", position: 1 };
 
 beforeEach(() => clearMergeQueueModeCache());

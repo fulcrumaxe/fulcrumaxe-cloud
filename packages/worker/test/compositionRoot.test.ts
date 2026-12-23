@@ -240,6 +240,7 @@ describe("buildWorker (C15 / C26 / C59 §5)", () => {
     seen.length = 0;
     const worker = await buildWorker(options({ createPools: async () => ({ ...fakePools(), runnerPool: pool((sql) => (sql.includes("verify_") ? never() : Promise.resolve({ rows: [] }))), platformOpsPool: pool(async () => ({ rows: [] })) }) }));
     await worker.settleStalePublishes();
+    await worker.sweepHeldArms();
     expect(await worker.refusedPublishRepos()).toEqual([]);
     expect(seen.some((sql) => sql.includes("verify_"))).toBe(false);
   });
