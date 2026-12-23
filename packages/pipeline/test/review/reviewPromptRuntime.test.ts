@@ -59,7 +59,7 @@ describe("buildReviewPrompt by runtime", () => {
       }
       expect(p).toContain('A fourth verdict word, "unverifiable"');
       expect(p).toContain('{"verdict":"unverifiable","unverifiable":[{"criterion"');
-      expect(p).toContain("do not ask for changes, because the builder cannot change your environment");
+      expect(p).toContain("do not ask for changes: the builder cannot fix that");
       // The old rule that made a skipped test a failure is gone; an unrun criterion is still never a pass.
       expect(p).not.toContain("A criterion you could not verify is a failure");
       expect(p).toContain("A criterion you could not verify is never a pass");

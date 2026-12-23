@@ -18,7 +18,16 @@ describe("the code reviewer and the acceptance tester", () => {
     expect(p).toContain("Take the change at its word about what it shows, allows or does: use what it offers as offered and see that the result really happens");
     expect(p).toContain("judged by the code that has the last say, not a copy of its logic");
     expect(p).toContain("Try an edge too (empty, full, boundary)");
-    expect(p).toContain("two at most");
+    expect(p).toContain("Write a probe or two of the MAIN case");
+  });
+
+  it.each(cases)("$role ($runtime): must try the main case in each mode, and never passes over a mode or a mismatch silently", ({ role, runtime }) => {
+    const p = buildReviewPrompt({ ...BASE, role, runtime });
+    expect(p).toContain("MODES: if behaviour depends on a mode");
+    expect(p).toContain("list the modes a customer can use, from the code too");
+    expect(p).toContain("try the MAIN case in the two or three most used that the change reaches");
+    expect(p).toContain('A mismatch seen in code is "needs-fix" until a check rules it out');
+    expect(p).toContain('Name the modes not tried, and why, in "not_checked" and "summary": never a silent pass');
   });
 
   it.each(cases)("$role ($runtime): must undo the change, name a failing test, and leave no trace", ({ role, runtime }) => {
@@ -51,6 +60,17 @@ describe("the code reviewer and the acceptance tester", () => {
   });
 });
 
+describe("a real defect is never hidden behind a check the tester could not run", () => {
+  const delta = { mergeCommitSha: HEAD, parents: ["c".repeat(40), "d".repeat(40)] as const, parentRoles: ["pr_side", "main_side"] as const, changedFiles: ["src/a.ts"], trigger: "refresh_overlap" as const };
+  it.each(RUNTIMES)("%s: the full and the delta tester prompt both say a defect is needs-fix even when something else was unverifiable", (runtime) => {
+    for (const over of [{}, { delta }]) {
+      const p = buildReviewPrompt({ ...BASE, role: "acceptance-tester", runtime, ...over });
+      expect(p).toContain('If you found a real defect, use "needs-fix" (or "fail") as before, even when other criteria were unverifiable');
+    }
+    expect(buildReviewPrompt({ ...BASE, role: "acceptance-tester", runtime })).toContain('Any defect is "needs-fix". If only your environment stops a check');
+  });
+});
+
 describe("the security reviewer and the debater", () => {
   it.each(RUNTIMES)("security (%s): its own short questions, no probe duty and no extra fields", (runtime) => {
     const p = buildReviewPrompt({ ...BASE, role: "security-reviewer", runtime });
@@ -59,6 +79,7 @@ describe("the security reviewer and the debater", () => {
     expect(p).toContain("What does a second or concurrent request do");
     expect(p).toContain("and fail without the guard?");
     expect(p).not.toContain("PROBE (required");
+    expect(p).not.toContain("MODES:");
     expect(p).not.toContain('"probe"');
   });
 
