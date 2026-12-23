@@ -8,14 +8,15 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../apps/_lib/api.js";
-import { createInsightPanel, REVERSE_WORDS, RX_REFUSALS, RX_RETRY_REFUSALS, confirmPrompt, outcomeNote, reversalRows, rxRefusal, rxRetryRefusal } from "../apps/pipeline/pipeline-insight.js";
+import { createInsightPanel, REVERSE_WORDS, REVIEW_WORDS, RX_REFUSALS, RX_RETRY_REFUSALS, confirmPrompt, outcomeNote, reversalRows, rxRefusal, rxRetryRefusal } from "../apps/pipeline/pipeline-insight.js";
 
-const base = { id: "r1", label: "Starting a small piece of work", class: 2, at: "2026-10-20T09:30:00.000Z", by: "person", chosen: "start", rejected: "hold", reverses_receipt_id: null, reverses_text: "", free_until: null, deadline_text: "No free window.", price_kind: "not_yet_priced", price_usd: null, price_text: "No price yet.", can_reverse: true, reversal: null };
+const base = { id: "r1", label: "Starting a small piece of work", class: 2, at: "2026-10-20T09:30:00.000Z", by: "person", chosen: "start", rejected: "hold", reverses_receipt_id: null, reverses_text: "", free_until: null, deadline_text: "No free window.", price_kind: "not_yet_priced", price_usd: null, price_text: "No price yet.", can_reverse: true, reversal: null, reviewed_at: null, reviewed_by_name: null, can_review: false };
 const rev = (state, over) => ({ id: "c1", state, kind: "rerun", reason_code: null, estimate_usd: null, pr_number: null, text: "Waiting to start.", ...over });
 const ROWS = {
-  free: { ...base, price_kind: "free_until", deadline_text: "Free to reverse until 2026-10-31 14:05:09 UTC." },
-  priced: { ...base, price_kind: "estimate", price_usd: 1.5, price_text: "About $1.50 of your model spend so far on this item." },
-  unpriced: base,
+  // D#7 part 1 of 2: an open, unreversed class 2 row is exactly the shape the server marks `can_review`, whatever its price.
+  free: { ...base, price_kind: "free_until", deadline_text: "Free to reverse until 2026-10-31 14:05:09 UTC.", can_review: true },
+  priced: { ...base, price_kind: "estimate", price_usd: 1.5, price_text: "About $1.50 of your model spend so far on this item.", can_review: true },
+  unpriced: { ...base, can_review: true },
   refused: { ...base, can_reverse: false, price_kind: "unavailable", price_text: "This decision cannot be reversed." },
   pending: { ...base, can_reverse: false, reversal: rev("pending") },
   awaiting: { ...base, can_reverse: false, reversal: rev("awaiting_confirm", { estimate_usd: 2.25, text: "Waiting for you to confirm the estimate. Nothing has been spent." }) },
@@ -34,6 +35,16 @@ const ROWS = {
   failedNoText: { ...base, can_reverse: false, reversal: { id: "c9", state: "failed", text: null } },
   refusedNoText: { ...base, can_reverse: false, price_kind: "unavailable", price_text: "" },
   reversalNoText: { ...base, id: "r5", can_reverse: false, reverses_receipt_id: "r1", reverses_text: "" },
+  // D#7 part 1 of 2: a receipt someone already reviewed; the line replaces the control even though canReview also reads false.
+  reviewed: { ...base, id: "r6", reviewed_at: "2026-11-01T12:00:00.000Z", reviewed_by_name: "Ada Lovelace" },
+  // A blank or missing reviewer name falls back to fixed words; a missing or unparseable time drops the time clause, not the sentence.
+  reviewedBlankName: { ...base, id: "r7", reviewed_at: "2026-11-01T12:00:00.000Z", reviewed_by_name: "" },
+  reviewedNullName: { ...base, id: "r12", reviewed_at: "2026-11-01T12:00:00.000Z", reviewed_by_name: null },
+  reviewedBadTime: { ...base, id: "r8", reviewed_at: "not a time", reviewed_by_name: "Grace Hopper" },
+  // A row something has already reversed (any state) is never offered for review, even though it was never itself marked reviewed.
+  reversed: { ...base, id: "r11", can_reverse: false, reversal: rev("done", { text: "We opened a revert for you to review. Nothing changes until you merge it." }) },
+  // canReview ignores the free-reversal deadline: the record is still worth having after the window closes.
+  expiredWindow: { ...base, id: "r10", price_kind: "estimate", price_usd: 4, price_text: "About $4.00 of your model spend so far on this item.", can_review: true },
 };
 const rowFor = (k) => reversalRows({ receipts: [ROWS[k]], total: 1 }).items[0];
 
@@ -43,7 +54,31 @@ describe("D#7 DP7-2f: the Reverse control model", () => {
     expect(actions).toEqual({
       free: "reverse", priced: "reverse", unpriced: "reverse", refused: null, pending: null, awaiting: "confirm", running: null, done: null, failed: null,
       reversal: null, reversalOfRemoved: null, blankEverything: "reverse", failedRetry: "retry", failedTick: null, failedRetryNoId: null, doneCanRetry: null, unknownState: null, failedNoText: null, refusedNoText: null, reversalNoText: null,
+      reviewed: "reverse", reviewedBlankName: "reverse", reviewedNullName: "reverse", reviewedBadTime: "reverse", reversed: null, expiredWindow: "reverse",
     });
+  });
+
+  it("D#7 part 1 of 2: canReview is true only where the server says so, and reviewed is the line text, empty when unreviewed", () => {
+    const got = Object.fromEntries(Object.keys(ROWS).map((k) => [k, rowFor(k).canReview]));
+    expect(got).toEqual({
+      free: true, priced: true, unpriced: true, refused: false, pending: false, awaiting: false, running: false, done: false, failed: false,
+      reversal: false, reversalOfRemoved: false, blankEverything: false, failedRetry: false, failedTick: false, failedRetryNoId: false, doneCanRetry: false,
+      unknownState: false, failedNoText: false, refusedNoText: false, reversalNoText: false,
+      reviewed: false, reviewedBlankName: false, reviewedNullName: false, reviewedBadTime: false, reversed: false, expiredWindow: true,
+    });
+    for (const k of Object.keys(ROWS)) {
+      if (k === "reviewed" || k === "reviewedBlankName" || k === "reviewedNullName" || k === "reviewedBadTime") expect(rowFor(k).reviewed, k).not.toBe("");
+      else expect(rowFor(k).reviewed, k).toBe("");
+    }
+  });
+
+  it("the reviewed line names the reviewer and the time, with fixed-word fallbacks for a blank, missing or unparseable field", () => {
+    expect(rowFor("reviewed").reviewed).toMatch(/^Reviewed by Ada Lovelace, .+\.$/);
+    expect(rowFor("reviewedBlankName").reviewed).toMatch(new RegExp(`^Reviewed by ${REVIEW_WORDS.fallbackName}, .+\\.$`));
+    expect(rowFor("reviewedNullName").reviewed).toMatch(new RegExp(`^Reviewed by ${REVIEW_WORDS.fallbackName}, .+\\.$`));
+    // A time that cannot be parsed drops the clause and keeps the sentence -- no comma, no "Invalid Date".
+    expect(rowFor("reviewedBadTime").reviewed).toBe("Reviewed by Grace Hopper.");
+    expect(rowFor("reviewedBadTime").reviewed).not.toMatch(/null|undefined|NaN|Invalid/);
   });
 
   it("Try again is offered only on a failed reversal the server marks can_retry and names, and it targets that same reversal", () => {
@@ -103,11 +138,11 @@ describe("D#7 DP7-2f: the Reverse control model", () => {
         expect(it[k], `${it.state} ${k}`).not.toMatch(/null|undefined|NaN|\[object|_/);
       }
     }
-    for (const w of [...Object.values(REVERSE_WORDS), ...Object.values(RX_REFUSALS)]) {
+    for (const w of [...Object.values(REVERSE_WORDS), ...Object.values(RX_REFUSALS), ...Object.values(REVIEW_WORDS)]) {
       expect(w.trim()).not.toBe("");
       expect(w).not.toMatch(/null|undefined/);
     }
-    expect(all.more).toBe("Showing the newest 20 of 40.");
+    expect(all.more).toBe(`Showing the newest ${Object.keys(ROWS).length} of 40.`);
   });
 
   it("answers each refusal with a fixed sentence, an owner-or-admin one for a member", () => {
@@ -227,6 +262,90 @@ describe("D#7 DP7-2f: the confirm handlers send the figure the person was shown"
     expect(byId(panel.el, "pl-reverse-estimate")[0].textContent).toContain("$2.75");
     await press(panel, "pl-reverse-confirm");
     expect(posts[1]).toEqual({ path: "/api/v1/receipts/r1/reverse", body: { confirmEstimateUsd: 2.75 } });
+  });
+});
+
+describe("D#7 part 1 of 2: the review control is a second, independent control", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("Node", FakeNode);
+    vi.stubGlobal("document", { hidden: false, activeElement: null, createElement: (t) => new FakeEl(t), createTextNode: (text) => ({ text }) });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  /** A panel on one receipt; POSTs are answered in order from `answers` (an Error is thrown, anything else returned); counts how many times the receipts list itself is read. */
+  function make(receipt, answers) {
+    const posts = [];
+    let reads = 0;
+    const call = vi.fn(async (method, url, body) => {
+      if (method === "POST") {
+        posts.push({ path: url, body });
+        const a = answers.shift();
+        if (a instanceof Error) throw a;
+        return a;
+      }
+      if (url.endsWith("/receipts")) reads += 1;
+      return structuredClone(url.endsWith("/receipts") ? { total: 1, receipts: [receipt] } : ACTIVITY);
+    });
+    const panel = createInsightPanel({ call, setInterval: () => 1, clearInterval: () => {} });
+    return { panel, posts, reads: () => reads };
+  }
+  const press = async (panel, id) => {
+    byId(panel.el, id)[0].on.click();
+    await flush();
+  };
+
+  it("renders both controls with distinct keys; a successful review press leaves the Reverse control and its note exactly as they were", async () => {
+    const { panel, posts } = make({ ...ROWS.free }, [new Error("server words"), { reviewed_at: "2026-11-02T09:00:00.000Z", reviewed_by_name: "Marie Curie" }]);
+    panel.start("item-1");
+    await flush();
+    const reverseRx = byId(panel.el, "pl-reverse")[0].getAttribute("data-rx");
+    const reviewRx = byId(panel.el, "pl-review")[0].getAttribute("data-rx");
+    expect(reverseRx).not.toBe(reviewRx);
+    expect(reverseRx).toBe("r1:pl-reverse");
+    expect(reviewRx).toBe("r1:review");
+
+    // A failed Reverse press leaves a reversal note; the review press that follows must not touch it.
+    await press(panel, "pl-reverse");
+    const reverseNoteBefore = byId(panel.el, "pl-reverse-note")[0].textContent;
+    expect(reverseNoteBefore.trim()).not.toBe("");
+
+    await press(panel, "pl-review");
+    expect(posts[1]).toEqual({ path: "/api/v1/receipts/r1/reviewed", body: undefined });
+    // Reviewing never changes can_reverse: the Reverse control and its note stand exactly as the failed press left them.
+    expect(byId(panel.el, "pl-reverse")).toHaveLength(1);
+    expect(byId(panel.el, "pl-reverse-note")[0].textContent).toBe(reverseNoteBefore);
+    expect(byId(panel.el, "pl-review")).toHaveLength(0);
+    expect(byId(panel.el, "pl-receipt-reviewed")[0].textContent).toContain("Marie Curie");
+  });
+
+  it("one POST and no refetch on success: the row updates in place from the response", async () => {
+    const { panel, posts, reads } = make({ ...ROWS.free }, [{ reviewed_at: "2026-11-02T09:00:00.000Z", reviewed_by_name: "Marie Curie" }]);
+    panel.start("item-1");
+    await flush();
+    expect(reads()).toBe(1);
+    await press(panel, "pl-review");
+    expect(posts).toEqual([{ path: "/api/v1/receipts/r1/reviewed", body: undefined }]);
+    expect(reads()).toBe(1); // no load() refetch
+    expect(byId(panel.el, "pl-review")).toHaveLength(0);
+    const line = byId(panel.el, "pl-receipt-reviewed")[0].textContent;
+    expect(line).toContain("Marie Curie");
+    expect(line).toMatch(/^ ?Reviewed by Marie Curie, .+\.$/);
+  });
+
+  it("a failed press shows one fixed sentence and leaves the row as it was: the control stays, no reviewed line appears", async () => {
+    const { panel, posts } = make({ ...ROWS.free }, [Object.assign(new Error("server words"), { status: 500, code: "boom" })]);
+    panel.start("item-1");
+    await flush();
+    await press(panel, "pl-review");
+    expect(posts).toEqual([{ path: "/api/v1/receipts/r1/reviewed", body: undefined }]);
+    expect(byId(panel.el, "pl-review-note")[0].textContent.trim()).toBe(REVIEW_WORDS.failed);
+    expect(byId(panel.el, "pl-review")).toHaveLength(1); // still offered
+    expect(byId(panel.el, "pl-receipt-reviewed")).toHaveLength(0);
+    expect(byId(panel.el, "pl-reverse")).toHaveLength(1); // untouched
   });
 });
 
@@ -369,5 +488,99 @@ describe("the receipts read is spared on every ten-second tick (a per-account li
     await fire();
     expect(state.reads).toBe(2); // not hammered while refused
     expect(byId(panel.el, "pl-reverse")).toHaveLength(1);
+  });
+});
+
+// -- what is drawn, and where the keyboard goes. The stand-in above has no focus, so this one adds it: focus() is remembered, and
+// Enter presses whatever button holds focus and is still on the card, as a browser would.
+class FocusEl extends FakeEl {
+  querySelectorAll(selector) { return selector === "[data-rx]" ? findAll(this, (e) => e !== this && e.getAttribute("data-rx") !== null) : []; }
+  focus() { document.activeElement = this; }
+  closest() { return null; }
+}
+
+describe("D#7 part 1 of 2: the review control as drawn, and focus after it goes", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("Node", FakeNode);
+    vi.stubGlobal("document", { hidden: false, activeElement: null, createElement: (t) => new FocusEl(t), createTextNode: (text) => ({ text }) });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  /** A started panel on one receipt. POSTs wait until `answer` releases them. */
+  async function draw(receipt) {
+    const posts = [];
+    const waiting = [];
+    const call = vi.fn(async (method, url) => {
+      if (method === "POST") {
+        posts.push(url);
+        return new Promise((resolve) => waiting.push(resolve));
+      }
+      return structuredClone(url.endsWith("/receipts") ? { total: 1, receipts: [receipt] } : ACTIVITY);
+    });
+    const panel = createInsightPanel({ call, setInterval: () => 1, clearInterval: () => {} });
+    panel.start("item-1");
+    await flush();
+    const answer = async (body) => {
+      waiting.splice(0).forEach((resolve) => resolve(body));
+      await flush();
+    };
+    const enter = () => {
+      const a = document.activeElement;
+      if (a && a.tag === "button" && panel.el.contains(a)) a.on.click();
+    };
+    return { panel, posts, answer, enter };
+  }
+  const one = (panel, id) => byId(panel.el, id)[0];
+  const reviewed = { reviewed_at: "2026-11-01T12:00:00.000Z", reviewed_by_name: "Ada Lovelace" };
+
+  it("draws no Mark reviewed button on a class 3 row, a reversed row or a reviewed row, even one the server also marks reviewable", async () => {
+    const rows = { classThree: { ...base, class: 3 }, reversed: ROWS.reversed, reviewed: ROWS.reviewed, reviewedAndFlagged: { ...ROWS.reviewed, can_review: true } };
+    for (const [name, receipt] of Object.entries(rows)) {
+      const { panel } = await draw(receipt);
+      expect(byId(panel.el, "pl-receipt"), name).toHaveLength(1);
+      expect(byId(panel.el, "pl-review"), name).toHaveLength(0);
+    }
+    expect(byId((await draw(ROWS.free)).panel.el, "pl-review")).toHaveLength(1);
+  });
+
+  it("two presses while the first is still out send one request", async () => {
+    const { panel, posts, answer } = await draw(ROWS.free);
+    one(panel, "pl-review").on.click();
+    one(panel, "pl-review").on.click();
+    await flush();
+    expect(posts).toEqual(["/api/v1/receipts/r1/reviewed"]);
+    await answer(reviewed);
+  });
+
+  it("Enter pressed twice, or held, sends one request and never reverses; focus ends on the reviewed line", async () => {
+    const { panel, posts, answer, enter } = await draw(ROWS.free);
+    expect(byId(panel.el, "pl-reverse")).toHaveLength(1);
+    one(panel, "pl-review").focus();
+    enter();
+    enter(); // the key repeats while the request is out
+    enter();
+    await answer(reviewed);
+    enter(); // and after the button has gone
+    enter();
+    await flush();
+    expect(posts).toEqual(["/api/v1/receipts/r1/reviewed"]);
+    expect(document.activeElement).toBe(one(panel, "pl-receipt-reviewed"));
+    expect(document.activeElement.getAttribute("tabindex")).toBe("-1");
+  });
+
+  it("any other control that goes away hands focus to the receipt's row, never to a button", async () => {
+    // Reverse on a priced receipt opens the confirm step: a second Enter must not confirm it.
+    const { panel, posts, enter } = await draw(ROWS.priced);
+    one(panel, "pl-reverse").focus();
+    enter();
+    enter();
+    await flush();
+    expect(byId(panel.el, "pl-reverse-confirm")).toHaveLength(1);
+    expect(posts).toEqual([]);
+    expect(document.activeElement).toBe(one(panel, "pl-receipt"));
   });
 });

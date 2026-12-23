@@ -41,6 +41,7 @@ const ADDED_APP_OPERATIONS = [
   "listAppBridgeCalls",
   "listApps",
   "listWallpapers",
+  "markReceiptReviewed",
   "rejectAppVersion",
   "requestAccountDeletion",
   "revokeAppScope",

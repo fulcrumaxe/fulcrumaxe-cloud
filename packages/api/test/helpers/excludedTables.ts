@@ -19,7 +19,7 @@ export const EXCLUDED_TABLES: readonly string[] = [
   "ask_routes", "assistant_conversation_holds", "assistant_conversations", "assistant_link_codes", "attestations",
   "board_listings", "board_repo_settings", "branch_cleanups", "build_concurrency_settings", "capacity_queue",
   "claim_attestations", "claim_fundings", "claims", "context_budget_overrides", "context_rules",
-  "decision_ask_settings", "decision_asks", "decision_receipts", "discovery_analyses",
+  "decision_ask_settings", "decision_asks", "decision_receipts", "discovery_analyses", "receipt_reviews",
   "discovery_runs", "discovery_settings", "discussion_counters", "domain_events",
   "engine_agent_usage", "engine_agents", "engine_asks", "engine_bridge_repos", "engine_bridge_settings",
   "engine_commands", "engine_decision_answers", "engine_decisions", "engine_events", "engine_gate_receipts",

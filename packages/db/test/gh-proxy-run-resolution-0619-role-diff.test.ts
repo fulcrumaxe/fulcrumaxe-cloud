@@ -113,6 +113,8 @@ describe('migration 0619: app_user and partner_user column privileges are unchan
     NEEDS_0619_COLUMNS.push('1215_twin_create_requests.sql');
     // 1217 (D#473 FA-17) restates 1215's account_purge_tables() and grants account_purger on its three new tables, so it goes with 1185.
     NEEDS_0619_COLUMNS.push('1217_app_marketplace_submissions.sql');
+    // 1233 (D#7) restates 1217's account_purge_tables() and grants account_purger on its new table, so it goes with 1185.
+    NEEDS_0619_COLUMNS.push('1233_receipt_reviews.sql');
     // 1221 (D#587 Scaleway S1) rewrites 1136's managed_servers_ssh_key_check, so it goes with 1136.
     NEEDS_0619_COLUMNS.push('1221_machine_provider_scaleway.sql');
     beforeMigrationsDir = mkdtempSync(path.join(tmpdir(), 'fx-614-diff-migrations-'));

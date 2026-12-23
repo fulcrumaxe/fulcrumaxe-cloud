@@ -1,7 +1,10 @@
+import type { PoolClient } from "pg";
 import { z } from "zod";
 import { ReversalRequestError, type ReversalOutcome, type ReversalPrincipal } from "@fx/core/src/decisions/index.js";
 import { readItemReceipts } from "@fx/core/src/work-items/itemReceipts.js";
+import { FORMER_MEMBER } from "@fx/core/src/corrections/history.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { markReceiptReviewed } from "@fx/db/src/receiptReviews.js";
 import { COMPENSATION_COPY, compensationSentence, createLedgerPort, loadReversalPricePort, type ReversalPrice } from "@fx/receipts";
 import { ApiError } from "../errors.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
@@ -78,8 +81,15 @@ const receiptSchema = z.object({
   price_text: z.string(),
   can_reverse: z.boolean(),
   reversal: reversalSchema.nullable(),
+  /** D#7 part 1 of 2: when a person marked this receipt reviewed, or null. */
+  reviewed_at: z.string().nullable(),
+  /** The reviewer's name, or fixed words ("a former member") once they are no longer visible. Null exactly when `reviewed_at` is null, or when the principal is a delegation token -- the assistant is not shown reviewer names. */
+  reviewed_by_name: z.string().nullable(),
+  /** True only when a review press on this receipt would be accepted right now: class 2, not yet reviewed, not itself a reversal, and nothing reverses it. Ignores the free-reversal deadline -- the record is still worth having after it. */
+  can_review: z.boolean(),
 });
 const listResponseSchema = z.object({ receipts: z.array(receiptSchema), total: z.number() });
+const reviewedSchema = z.object({ reviewed_at: z.string(), reviewed_by_name: z.string() });
 const outcomeSchema = z.object({
   status: z.enum(["done", "started", "awaiting_confirm", "refused", "failed", "needs_ask"]),
   reversal_id: z.string().nullable(),
@@ -146,6 +156,25 @@ function mapError(error: unknown, messages: Record<string, string> = MESSAGES): 
   }
   return new ApiError(error.status, error.code, messages[error.code] ?? "this reversal cannot be made");
 }
+
+/** D#7 part 1 of 2: `receipt_review_mark`'s refusals reach here as pg codes; no database message, SQLSTATE or receipt column reaches the response body. */
+function mapReviewError(error: unknown): unknown {
+  const code = (error as { code?: string } | null)?.code;
+  if (code === "P0002") return notFound();
+  if (code === "22023") return new ApiError(409, "not_reviewable", "this receipt cannot be reviewed");
+  if (code === "42501") return new ApiError(403, "forbidden", "only an active member can mark a receipt reviewed");
+  return error;
+}
+
+/** A visible reviewer's name: the first of name and GitHub login that is not blank, else fixed words. Never empty or whitespace. */
+const shownName = (name: string | null, login: string | null): string => name?.trim() || login?.trim() || "A team member";
+
+/** The reviewer's name, built the same way `reviewed_by_name` is on the list route: fixed words once the `users` row is no longer visible (deleted, or no longer a member). */
+async function reviewerNameFor(client: PoolClient, reviewedBy: string | null): Promise<string> {
+  if (reviewedBy === null) return FORMER_MEMBER;
+  const { rows } = await client.query<{ name: string | null; github_login: string | null }>("SELECT name, github_login FROM users WHERE id = $1::uuid", [reviewedBy]);
+  return rows[0] === undefined ? FORMER_MEMBER : shownName(rows[0].name, rows[0].github_login);
+}
 async function service(): Promise<ReversalService> {
   const svc = await receiptReversalDeps.getService();
   if (svc === null) throw new ApiError(503, "reversal_unavailable", "reversals are not available right now");
@@ -167,6 +196,13 @@ interface ExtraRow {
   comp_estimate: string | null;
   comp_pr: number | null;
   comp_attempts: number | null;
+  /** D#7 part 1 of 2: from the two added LEFT JOINs (receipt_reviews, users). `reviewer_visible` is false both for a deleted reviewer and for one `member_visible` now hides (a former member) -- the two are indistinguishable here, same as history.ts's FORMER_MEMBER fallback. */
+  review_at: Date | null;
+  reviewer_visible: boolean;
+  reviewer_name: string | null;
+  reviewer_github_login: string | null;
+  /** Whether any receipt of the account reverses this one, any chosen -- the same predicate countUnreviewedClass2 uses, read from the existing `rr` join so no new join is added for it. */
+  has_reverser: boolean;
 }
 
 /** A failed re-run or revert the worker's own tick will not take (it takes `tooling_error` below the cap of three attempts): the person's to retry. Mirrors migration 0945. */
@@ -208,13 +244,18 @@ export const receiptRoutes: RouteEntry[] = [
         if (item === undefined) throw notFound();
         const list = await readItemReceipts(client, id);
         if (list === null) return { receipts: [], total: 0 };
+        const isDelegation = ctx.principal.delegation != null;
         const extra = new Map((await client.query<ExtraRow>(
           `SELECT o.id, o.decision_type, o.created_at, o.reversal_free_until, o.reverses_receipt_id, orig.decision_type AS orig_type, orig.created_at AS orig_at,
-                  c.id AS comp_id, c.kind AS comp_kind, c.state AS comp_state, c.reason_code AS comp_reason, c.estimate_usd AS comp_estimate, c.pr_number AS comp_pr, c.attempts AS comp_attempts
+                  c.id AS comp_id, c.kind AS comp_kind, c.state AS comp_state, c.reason_code AS comp_reason, c.estimate_usd AS comp_estimate, c.pr_number AS comp_pr, c.attempts AS comp_attempts,
+                  rev.reviewed_at AS review_at, (u.id IS NOT NULL) AS reviewer_visible, u.name AS reviewer_name, u.github_login AS reviewer_github_login,
+                  (rr.id IS NOT NULL) AS has_reverser
              FROM decision_receipts o
              LEFT JOIN decision_receipts orig ON orig.id = o.reverses_receipt_id
              LEFT JOIN decision_receipts rr ON rr.reverses_receipt_id = o.id
              LEFT JOIN reversal_compensations c ON c.reversal_receipt_id = rr.id
+             LEFT JOIN receipt_reviews rev ON rev.receipt_id = o.id AND rev.account_id = o.account_id
+             LEFT JOIN users u ON u.id = rev.reviewed_by
             WHERE o.id = ANY($1::uuid[]) AND o.account_id = $2::uuid`, [list.receipts.map((r) => r.id), accountId])).rows.map((r) => [r.id, r]));
         const labels = new Map(list.receipts.map((r) => [r.id, r.label]));
         // One bounded GitHub read per revert row, all in parallel, after the database work is done. A reader that is not installed or a read that fails reads `unknown`.
@@ -262,9 +303,46 @@ export const receiptRoutes: RouteEntry[] = [
               price_text: priceText(price),
               can_reverse: price.kind !== "unavailable" && reversal === null,
               reversal,
+              reviewed_at: x?.review_at == null ? null : new Date(x.review_at).toISOString(),
+              reviewed_by_name: x?.review_at == null || isDelegation ? null : x.reviewer_visible ? shownName(x.reviewer_name, x.reviewer_github_login) : FORMER_MEMBER,
+              can_review: r.class === 2 && x?.review_at == null && !isReversal && !(x?.has_reverser ?? false),
             };
           }),
         };
+      });
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/v1/receipts/{id}/reviewed",
+    operationId: "markReceiptReviewed",
+    summary: "Mark a class 2 receipt reviewed: records that a person looked, once, for good",
+    description:
+      "Session only, any active member (unlike a reversal, reviewing has no owner-or-admin gate); a token, delegation included, is 403 `session_required`. No body. Records the press once, through a SECURITY DEFINER function: a second " +
+      "press -- by the same member or a different one -- changes nothing and answers the first press's `reviewed_at` and `reviewed_by_name`. `reviewed_by_name` is the reviewer's name, or fixed words (\"a former member\") once they are no " +
+      "longer visible (deleted, or no longer a member); never null, empty or whitespace on a 200. There is no way to unmark a review. 409 `not_reviewable` for a receipt whose class is not 2 (an answered ask or an automated decision); " +
+      "404 for an unknown receipt, a receipt of another account, or an id that is not a UUID.",
+    principals: ["session"],
+    minRole: "member",
+    idempotency: "optional",
+    rateClass: "write",
+    paramsSchema: idParamsSchema,
+    responseSchema: reviewedSchema,
+    extraResponses: {
+      "403": "Error `session_required`.",
+      "409": "Error `not_reviewable`: this receipt's class is not 2.",
+    },
+    async handler(ctx, input) {
+      const id = input.params.id!;
+      if (!UUID_RE.test(id)) throw notFound();
+      const { accountId, userId } = ctx.principal;
+      return withTenant(ctx.pool, accountId, userId, async (client) => {
+        try {
+          const { reviewedAt, reviewedBy } = await markReceiptReviewed(client, id);
+          return { reviewed_at: reviewedAt, reviewed_by_name: await reviewerNameFor(client, reviewedBy) };
+        } catch (error) {
+          throw mapReviewError(error);
+        }
       });
     },
   },

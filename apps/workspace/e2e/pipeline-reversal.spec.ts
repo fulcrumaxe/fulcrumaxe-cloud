@@ -22,7 +22,7 @@ const tid = (page: Page, id: string) => page.locator(`${WIN} [data-testid="${id}
 const [FREE, PRICED, STUCK, FAILED, WAITING, RETRY, CLOSED] = ["01", "02", "03", "04", "05", "06", "07"].map((n) => `6b1f6c1e-3f5a-4e0e-9a55-0a7b1c2d3e${n}`);
 
 type Reversal = { id: string; state: string; kind: string; reason_code: string | null; estimate_usd: number | null; pr_number: number | null; pr_state?: string | null; can_retry?: boolean; text: string };
-interface Rx { id: string; label: string; price_kind: string; price_usd: number | null; price_text: string; deadline_text: string; can_reverse: boolean; reversal: Reversal | null }
+interface Rx { id: string; label: string; price_kind: string; price_usd: number | null; price_text: string; deadline_text: string; can_reverse: boolean; reversal: Reversal | null; can_review?: boolean; reviewed_at?: string; reviewed_by_name?: string }
 interface Mock {
   receipts: Rx[];
   posts: { path: string; body: unknown }[];
@@ -62,6 +62,7 @@ function listBody(m: Mock) {
     receipts: m.receipts.map((r) => ({
       id: r.id, label: r.label, class: 2, at: "2026-10-23T10:00:00.000Z", name: r.label + ", 2026-10-23 10:00:00 UTC", by: "person", chosen: "yes", rejected: "no",
       reverses_receipt_id: null, reverses_text: "", free_until: null, deadline_text: r.deadline_text, price_kind: r.price_kind, price_usd: r.price_usd, price_text: r.price_text, can_reverse: r.can_reverse, reversal: r.reversal,
+      can_review: r.can_review ?? false, reviewed_at: r.reviewed_at ?? null, reviewed_by_name: r.reviewed_by_name ?? null,
     })),
   };
 }
@@ -97,6 +98,13 @@ async function mockApi(page: Page): Promise<Mock> {
         if (typeof sent !== "number" || sent < mock.live) return send(route, 409, { error: { code: "estimate_changed", message: "server words that must never be shown", request_id: "r" }, data: { current_estimate_usd: mock.live } });
         r.reversal = { ...r.reversal, state: "running", estimate_usd: sent, text: "In progress." };
         return send(route, 200, outcome("started", "Reversal recorded.", r.id));
+      }
+      const rd = p.match(/\/receipts\/([^/]+)\/reviewed$/);
+      if (rd) {
+        const r = rec(rd[1]);
+        if (!r) return send(route, 404, { error: { code: "not_found", message: "x", request_id: "r" } });
+        Object.assign(r, { can_review: false, reviewed_at: "2026-10-23T11:00:00.000Z", reviewed_by_name: "Ada Lovelace" });
+        return send(route, 200, { reviewed_at: r.reviewed_at, reviewed_by_name: r.reviewed_by_name });
       }
       const rv = p.match(/\/receipts\/([^/]+)\/reverse$/);
       if (rv) {
@@ -361,6 +369,21 @@ test.describe("D#7 DP7-2f: the Reverse control (mocked API)", () => {
     await page.keyboard.press("Enter");
     await expect.poll(() => mock.posts.length).toBe(1);
     expect(mock.posts[0].path).toBe(`/api/v1/receipts/${FREE}/reverse`);
+    expect(errors).toEqual([]);
+  });
+
+  test("Mark reviewed by keyboard: focus lands on the reviewed line, and a second Enter does not reverse the decision", async ({ page }) => {
+    const { mock, errors } = await setup(page);
+    mock.receipts[0].can_review = true;
+    await reload(page);
+    const free = line(page, "Undoing an earlier decision");
+    await free.getByTestId("pl-review").focus();
+    await page.keyboard.press("Enter");
+    await expect(free.getByTestId("pl-receipt-reviewed")).toContainText("Reviewed by Ada Lovelace");
+    await expect(free.getByTestId("pl-receipt-reviewed")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(free.getByTestId("pl-reverse")).toBeVisible();
+    expect(mock.posts.map((p) => p.path)).toEqual([`/api/v1/receipts/${FREE}/reviewed`]);
     expect(errors).toEqual([]);
   });
 });

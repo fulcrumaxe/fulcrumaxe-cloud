@@ -148,7 +148,7 @@ describe('launching a follow-up child [pg]', { timeout: 90_000 }, () => {
         expect(await receipts(f)).toEqual([{ work_item_id: f.p.parent, sub_item_key: f.key, spec_version_id: f.p.specV1, approval_id: f.p.approvalId, actor: 'policy', chosen: dial === 'act' ? 'launch' : 'announce' }]);
         const reqs = await requests(f);
         expect(reqs).toHaveLength(1);
-        expect(reqs[0].idempotency_key).toBe(`dial:${(await admin.query(`SELECT id FROM decision_receipts WHERE account_id = $1`, [f.p.t.accountId])).rows[0].id}`);
+        expect(reqs[0].idempotency_key).toBe(`dial:${(await admin.query(`SELECT id FROM decision_receipts WHERE account_id = $1 AND decision_type = 'launch_sub_item'`, [f.p.t.accountId])).rows[0].id}`);
         // the child draws on the parent's envelope
         const env = await admin.query(`SELECT c.envelope_id = p.envelope_id AS same FROM work_items c JOIN work_items p ON p.id = c.parent_id WHERE c.id = $1`, [f.child]);
         expect(env.rows[0].same).toBe(true);
