@@ -11,6 +11,7 @@ import { startSandboxVerifyServer } from "../../src/verifyBrowser/sandbox.js";
 import { chromiumSandboxRefused } from "../helpers/chromiumSandbox.js";
 import { tempDir } from "../helpers/tempTree.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
+import { authorityFile } from "./authorityFile.js";
 import { PLANTED, PLANTED_EMAIL, PLANTED_KEY, PLANTED_PAT } from "./planted.js";
 
 /** D#6 P4a, against a real Chromium: a hostile page's values are not handed on, and no way off the one origin reaches the other server. */
@@ -58,6 +59,7 @@ describe.skipIf(EXE === undefined || chromiumSandboxRefused(EXE))("the sandbox's
       redactShapes,
       playwright: { load: async () => require("playwright-core"), available: () => true },
       executablePath: EXE!,
+      firewallCaFile: authorityFile(),
     });
     const waiting: Array<(text: string) => void> = [];
     let buffer = "";

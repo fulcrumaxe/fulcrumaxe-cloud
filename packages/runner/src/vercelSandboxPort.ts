@@ -463,6 +463,22 @@ export function sdkNetworkPolicy(rules: readonly NetworkPolicyRule[]): NetworkPo
       continue;
     }
     claim(rule.host);
+    // D#6 P2: the app under test. SDK 3.5.1 network-policy.d.ts: rules run in declaration order, and the last one, with no `match`, answers
+    // what none claimed. So the sign-in headers reach only the listed requests, and nothing else reaches the app at all. `Host` is set too:
+    // the firewall picks its rules by the connection's name, and the request must not ask that address for another one.
+    if (rule.purpose === "verify_target") {
+      const { secretHeaders, requests, host } = rule;
+      if (!secretHeaders || !requests?.length) throw new Error("createVercelSandboxPort: the verify target rule is incomplete");
+      allow[host] = [
+        ...verifyRefusals(),
+        ...requests.map(({ method, path, send }): SdkNetworkPolicyRule => {
+          const match = { method: [method], path: { regex: path } };
+          return send ? { match, transform: [{ headers: { ...secretHeaders, host } }] } : { match, response: { statusCode: 403 } };
+        }),
+        { response: { statusCode: 403 } },
+      ];
+      continue;
+    }
     if (rule.purpose !== "model") {
       allow[rule.host] = [];
       continue;
@@ -472,6 +488,29 @@ export function sdkNetworkPolicy(rules: readonly NetworkPolicyRule[]): NetworkPo
     allow[rule.host] = [{ transform: [{ headers: { [rule.authHeader]: rule.authValue, ...(rule.reportTag && { "ai-reporting-tags": rule.reportTag }) } }] }];
   }
   return { allow };
+}
+
+/**
+ * D#6 P2: what may not ride on any request to the app under test, whatever its path: a page must not be able to steer the platform in front
+ * of the app, or the app's router, on a signed request.
+ *   - `x-vercel-*` and `_vercel_*`: deployment protection's own controls. `x-vercel-set-bypass-cookie` answers with a cookie that holds the
+ *     bypass, inside the sandbox; `x-vercel-protection-bypass` and `_vercel_share` are other ways in.
+ *   - the headers and query names Next reads as routing instructions when Vercel runs it (`x-matched-path` picks the handler).
+ *   - a `%` in a query NAME: no name the app uses needs one, and it would hide any of the above from a matcher that does not decode.
+ * The answer's own headers cannot be changed: SDK 3.5.1's transform sets request headers only.
+ */
+const VERIFY_REFUSED_HEADERS = "(?i)^(?:x-vercel-.*|x-matched-path|x-now-route-matches|x-invoke-.*|x-middleware-.*|x-next-resume.*|next-resume)$";
+const VERIFY_REFUSED_QUERY_NAMES = "(?i)^(?:x-vercel-.*|_vercel_.*|nxt[pi].*|__next.*)$";
+const VERIFY_ENCODED_QUERY_NAME = "^.*%.*$";
+
+function verifyRefusals(): SdkNetworkPolicyRule[] {
+  const response = { statusCode: 403 };
+  return [
+    { match: { headers: [{ key: { regex: VERIFY_REFUSED_HEADERS } }] }, response },
+    // One rule each: several matchers in one `match` must all hold.
+    { match: { queryString: [{ key: { regex: VERIFY_REFUSED_QUERY_NAMES } }] }, response },
+    { match: { queryString: [{ key: { regex: VERIFY_ENCODED_QUERY_NAME } }] }, response },
+  ];
 }
 
 const SANDBOX_NAME_RE = /^(ex|rn|pp)-[A-Za-z0-9._-]{1,200}$/;
@@ -1277,7 +1316,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     // A re-attach carries no environment: it starts no process the environment could reach.
     if (attach === undefined) assertSandboxEnvMatchesRole(opts.role, opts.env, guestEngineOf(opts.networkPolicy));
     // A role with no tool list is refused here (UnknownRoleError, `unknown_role`), before any agent file is written or command run.
-    assertSandboxVerifyLaunch(opts, sessionId !== undefined);
+    assertSandboxVerifyLaunch(opts, sessionId !== undefined, attach !== undefined);
     // This run's limits: the port's defaults under whatever the run carries. Invalid values throw here, before anything starts.
     // A run that carries limits (they come from a tenant's settings) is held to the platform bounds as well.
     const limits = resolveRunLimits({ ...portLimits, ...opts.limits }, { bounded: opts.limits !== undefined });
