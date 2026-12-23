@@ -1,7 +1,9 @@
 import type { PoolClient } from "pg";
 import { resolveRunLimits } from "@fx/core/src/run-limits/resolve.js";
-import { isRunnerMode, roleRunComputeUpperBoundUsd, runnerLimitsFrom } from "@fx/runner";
-import { modelPaidFor } from "@fx/spend";
+import { estimateRunModelUsd } from "@fx/core/src/role-settings/runPrice.js";
+import { effectiveExecutionMode, isRunnerMode, roleRunComputeUpperBoundUsd, runnerLimitsFrom, runsInOurSandbox } from "@fx/runner";
+import { envelopeRunUsd, modelPaidFor } from "@fx/spend";
+import { childFirstRunUsd } from "./estimateItem.js";
 
 /**
  * D#483 S5-e1: what the first run of an item reserves, the smallest spend envelope that could ever admit the item's first run (a limit below it is
@@ -44,4 +46,27 @@ export async function firstRunTerms(client: PoolClient, input: { accountId: stri
 
 export async function firstRunReservationUsd(client: PoolClient, input: { accountId: string; repoId: string }): Promise<number> {
   return (await firstRunTerms(client, input)).reservationUsd;
+}
+
+/**
+ * The room an item's limit must have left for the first run of a waiting child to start. `role` is that run's role (the executor build for a planned PR
+ * child, the project manager's short Spec for a follow-up child). `placement` is the child's own and `repoMode` its repository's; where the runs go follows from the two.
+ *
+ * The larger of two figures, because a start has to pass both. What `reserve()` counts against the limit when the run starts in our sandbox: the per-run
+ * model cap (an operator account: the estimated model price) plus the compute upper bound, summed by `envelopeRunUsd` as admission sums it; a run on the
+ * person's own machine calls no `reserve()`. And the price the launch check asks for (`childFirstRunUsd`).
+ *
+ * Null when it cannot be priced. Must run inside a `withTenant` transaction for `accountId`.
+ */
+export async function childFirstRunNeedUsd(client: PoolClient, input: { accountId: string; repoId: string; role: string; placement: string | null; repoMode: string | null; operator: boolean }): Promise<number | null> {
+  const { accountId, repoId, role, operator } = input;
+  const launchPrice = await childFirstRunUsd(client, { accountId, repoId });
+  if (!(launchPrice > 0)) return null;
+  if (!runsInOurSandbox(effectiveExecutionMode(input.placement, input.repoMode), role)) return launchPrice;
+  const reserved = envelopeRunUsd({
+    estimateModelUsd: operator ? 0 : runnerLimitsFrom(await resolveRunLimits(client, { accountId, role })).perRunUsd,
+    estimateComputeUsd: await roleRunComputeUpperBoundUsd(client, { accountId, role }),
+    ...(operator && { envelopeFloorUsd: await estimateRunModelUsd(client, { accountId, repoId, role }) }),
+  });
+  return reserved === null ? null : Math.max(reserved, launchPrice);
 }

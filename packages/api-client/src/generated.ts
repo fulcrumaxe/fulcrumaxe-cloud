@@ -295,6 +295,9 @@ export interface Operations {
         amount_usd: number;
         spent_usd: number;
         next_run_need_usd: number | null;
+        may_raise: boolean;
+        waiting_items: number;
+        needed_usd: number | null;
       }) | (null);
     };
   };

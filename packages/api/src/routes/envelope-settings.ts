@@ -144,6 +144,8 @@ export const envelopeSettingRoutes: RouteEntry[] = [
         const out = await withTenant(ctx.pool, accountId, userId, (client) =>
           changeEnvelope(client, { accountId, envelopeId: id.toLowerCase(), amountUsd: body.amount_usd, firstRunUsd: (repoId) => firstRunReservationUsd(client, { accountId, repoId }), operator: envelopeDeps.isOperatorAccount(accountId) }),
         );
+        // A raise may release a planned PR child a launch refused parent_envelope_reached: wake the sweep now instead of at the backstop. A lower or unchanged limit releases nothing.
+        if (out.amountUsd > out.fromAmountUsd) void markWorkPending("proposal-verify-sweep", { kick: true });
         return { envelope_id: out.envelopeId, scope: out.scope as "item" | "batch", version: out.version, amount_usd: out.amountUsd, from_amount_usd: out.fromAmountUsd, from_version: out.fromVersion };
       } catch (error) {
         throw mapError(error);
