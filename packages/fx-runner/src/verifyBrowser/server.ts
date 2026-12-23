@@ -219,9 +219,13 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     }
   };
 
+  // How many refused loads the model has been told about. One refused between two calls (a page's timer) belongs to neither, so the next `open` names it.
+  let refusalsTold = 0;
   /** After an action: the page must still be on the base origin. If it is not, it is parked on about:blank and the journey is over. */
   const afterAction = async (d: PageDriver, blockedBefore: number): Promise<Reply | undefined> => {
     if (base === undefined) return undefined;
+    const refusals = d.blocked().navigations;
+    if (!isAllowedUrl(d.url(), base) || refusals > blockedBefore) refusalsTold = refusals;
     if (!isAllowedUrl(d.url(), base)) {
       try {
         await d.go("about:blank");
@@ -230,7 +234,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       }
       return fail("left_origin");
     }
-    return d.blocked().navigations > blockedBefore ? fail("left_origin") : undefined;
+    return refusals > blockedBefore ? fail("left_origin") : undefined;
   };
 
   const run = async (name: string, a: Record<string, unknown>): Promise<Reply> => {
@@ -280,7 +284,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           const target = base === undefined ? undefined : resolveOpenPath(str("path"), base);
           if (target === undefined) return fail("bad_path");
           await d.go(target);
-          reply = shown("opened", where(d));
+          reply = shown(blockedBefore > refusalsTold ? "opened (before this, the page tried to load an address outside the app and was refused)" : "opened", where(d));
+          refusalsTold = blockedBefore;
           break;
         }
         case "snapshot": {

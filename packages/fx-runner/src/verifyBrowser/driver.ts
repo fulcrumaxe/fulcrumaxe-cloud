@@ -288,6 +288,9 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       blockedRequests += 1;
       if (pageLoad) blockedNavigations += 1;
     };
+    // The page's newest document load, and whether it was refused and its error page is still to come. That page would cancel a load started before it lands, so `go` waits for it first.
+    let mainLoad: { url(): string } | undefined;
+    let errorPageDue = false;
     await context.addInitScript(NO_WEBRTC_SCRIPT);
     await context.route("**/*", async (route) => {
       const request = route.request();
@@ -300,6 +303,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         return cfg.bypassSecret === undefined ? route.continue() : route.continue({ headers: headersWithBypass(request.headers(), request.url(), cfg.base, cfg.bypassSecret) });
       }
       recordBlocked(request.isNavigationRequest());
+      if (request === mainLoad) errorPageDue = true;
       return route.abort("blockedbyclient");
     });
     // A WebSocket is not a request the route sees. Its address is judged here as the http(s) origin it would be, and nothing else is connected.
@@ -367,12 +371,16 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     let navPending = false;
     const isMainNavigation = (r: { isNavigationRequest(): boolean; frame(): unknown }): boolean => r.isNavigationRequest() && r.frame() === page.mainFrame();
     page.on("request", (r) => {
-      if (isMainNavigation(r)) navPending = true;
+      if (!isMainNavigation(r)) return;
+      navPending = true;
+      mainLoad = r;
+      errorPageDue = false;
     });
     page.on("requestfailed", (r) => {
       if (isMainNavigation(r)) navPending = false;
     });
     page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame() && page.url().startsWith("chrome-error:")) errorPageDue = false;
       if (frame !== page.mainFrame() || !navPending) return;
       navPending = false;
       for (const r of [...inFlight] as Array<{ isNavigationRequest(): boolean }>) if (!r.isNavigationRequest()) inFlight.delete(r);
@@ -434,6 +442,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         }
       }
       if (!allowed) recordBlocked(e.resourceType === "Document");
+      if (!allowed && e.resourceType === "Document" && e.request.url === mainLoad?.url()) errorPageDue = true;
       const answer = allowed ? cdp.send("Fetch.continueResponse", { requestId: e.requestId }) : cdp.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "BlockedByClient" });
       answer.catch(() => undefined);
     });
@@ -457,6 +466,10 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     return {
       go: (url) =>
         guard(async () => {
+          // A load the page itself started (a click, a key, a timer) was refused a moment ago: let its error page land first. Not `waitForURL`: that gives
+          // up when the refused load reports its failure, which comes before the page. Once per refusal, so an error page that never lands costs a single wait.
+          for (const end = Date.now() + ACTION_MS; errorPageDue && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 10));
+          errorPageDue = false;
           try {
             // Bug 177: opening the address the page is already on is a reload as far as "did it persist" goes.
             const sameUrl = sameAddress(url, page.url());
@@ -474,6 +487,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
               // and the error page would land during the caller's next navigation and cancel it. Wait for the error page to commit, so the page is never left mid-navigation.
               if (NET_LOAD_FAILED.test(error instanceof Error ? error.message : "") && !page.url().startsWith("chrome-error:")) {
                 await page.waitForURL(/^chrome-error:/, { timeout: ACTION_MS }).catch(() => undefined);
+                errorPageDue = false;
               }
               throw error;
             }

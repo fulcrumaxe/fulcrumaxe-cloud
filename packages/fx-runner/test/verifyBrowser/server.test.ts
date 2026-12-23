@@ -201,6 +201,20 @@ describe("the origin pin after every action", () => {
     await r.call("open", { path: "/" });
     await r.call("snapshot");
     expect((await r.call("click", { ref: "e6" })).text).toContain("error: left_origin");
+    // Told once: the next open does not say it again.
+    expect((await r.call("open", { path: "/" })).text).toMatch(/^opened\n/);
+    await r.server.stop();
+  });
+
+  it("a load refused between two calls is named by the next open, once", async () => {
+    const r = rig(PAGES);
+    await r.call("open", { path: "/" });
+    r.driver()!.blockedNav += 1;
+    await r.call("snapshot");
+    const out = await r.call("open", { path: "/" });
+    expect(out.isError).toBe(false);
+    expect(out.text).toContain("opened (before this, the page tried to load an address outside the app and was refused)");
+    expect((await r.call("open", { path: "/" })).text).toMatch(/^opened\n/);
     await r.server.stop();
   });
 });
