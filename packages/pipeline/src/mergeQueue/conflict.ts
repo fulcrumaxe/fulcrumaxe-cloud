@@ -161,8 +161,16 @@ export async function provePlatformAuthored<S extends RoundSubject>(
   const infos: CommitInfo[] = [];
   for (const c of list.commits) {
     const info = await ports.github.getCommit(pr, c.sha);
-    if (info.files === null || info.filesTruncated) return "unreadable";
-    infos.push(info);
+    if (info.files !== null && !info.filesTruncated) {
+      infos.push(info);
+      continue;
+    }
+    // At GitHub's cap on one commit's file list (a merge of the default branch reaches it easily) the conflict files it touched are read from its tree and its first
+    // parent's: the same diff GitHub lists. Only `files` are asked about, and a commit found to touch one still has to be proved the platform's own, itself.
+    const parent = info.parents[0];
+    const touched = info.filesTruncated && parent !== undefined ? await readTouchedPaths(ports.github, pr, parent, info.sha, files) : null;
+    if (touched === null) return "unreadable";
+    infos.push({ ...info, files: touched });
   }
   const shas = list.commits.map((c) => c.sha);
   const proof = await ports.platformCommits(entry, shas);

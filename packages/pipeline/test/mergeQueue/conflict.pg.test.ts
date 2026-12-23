@@ -614,11 +614,37 @@ describe("D#519 MQ4-b conflict decision and round start [pg]", () => {
       expect(out.events[0]).toMatchObject({ reasons: ["unreadable"] });
     });
 
-    it("a commit whose file list is cut at GitHub's cap", async () => {
-      const w = base();
-      const sha = w.pullCommits![0]!.sha;
-      w.commits![sha]!.files = Array.from({ length: 320 }, (_, i) => ({ filename: `big/${i}.ts` }));
-      const out = await stops(w);
+    /** The build's commit, then a merge of the default branch whose file list (320 new files and `gained`) is past GitHub's cap for one commit. The trees hold what each commit changed. */
+    const bigMerge = (merger: { author: string; verified?: boolean; pushed?: boolean }, gained: string[], cut = false) => {
+      const first = commitShaOf(7, 0);
+      const merge = commitShaOf(7, 1);
+      const filler = Array.from({ length: 320 }, (_, i) => `big/${i}.ts`);
+      const w = conflictWorld(7, { commits: [{ author: BOT, files: ["src/a.ts"] }, { ...merger, parents: [first, "d".repeat(40)], files: [...filler, ...gained] }] });
+      const blob = (c: string) => `100644 blob ${c.repeat(40)}`;
+      const before: Record<string, string> = { "src/a.ts": blob("a"), "src/other.ts": blob("a") };
+      w.trees = { [first]: before, [merge]: { ...before, ...Object.fromEntries(filler.map((f) => [f, blob("c")])), ...Object.fromEntries(gained.map((f) => [f, blob("b")])) } };
+      if (cut) w.truncatedTrees = [merge];
+      return w;
+    };
+
+    it("a commit past GitHub's cap that left the conflict file alone: its trees say so, and the round starts", async () => {
+      const out = await stops(bigMerge({ author: "mallory" }, ["src/other.ts"]));
+      expect(out.started).toMatchObject([{ files: ["src/a.ts"] }]);
+    });
+
+    it("a commit past the cap that changed the conflict file and is not the platform's: foreign, as under the cap", async () => {
+      const out = await stops(bigMerge({ author: "mallory" }, ["src/a.ts"]));
+      expect(out.started).toEqual([]);
+      expect(out.events[0]).toMatchObject({ reasons: ["foreign_commits"] });
+    });
+
+    it("a commit past the cap that changed the conflict file and is the platform's by its push record: the round starts", async () => {
+      const out = await stops(bigMerge({ author: "someone", pushed: true }, ["src/a.ts"]));
+      expect(out.started).toMatchObject([{ files: ["src/a.ts"] }]);
+    });
+
+    it("a commit past the cap whose tree is cut short: unreadable, no round", async () => {
+      const out = await stops(bigMerge({ author: BOT }, ["src/a.ts"], true));
       expect(out.started).toEqual([]);
       expect(out.events[0]).toMatchObject({ reasons: ["unreadable"] });
     });
