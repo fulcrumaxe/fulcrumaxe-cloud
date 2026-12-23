@@ -70,11 +70,10 @@ describe("runner_pr: the one compare of two commit ids", () => {
     expect(t.calls).toEqual([]);
   });
 
-  it("no other kind gains it: the read, repo map, branch and receipt kinds and the token-minting ones still refuse a compare", async () => {
+  it("no other kind gains it: the read, branch and receipt kinds and the token-minting ones still refuse a compare", async () => {
     const t = setup();
     const others: Array<[InstallationHttpKind, Record<string, unknown>]> = [
       ["read", {}],
-      ["repo_map", {}],
       ["plane_parity", {}],
       ["setup_labels", {}],
       ["setup_finish", {}],

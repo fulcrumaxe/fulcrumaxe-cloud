@@ -163,6 +163,7 @@ describe("C70 / CARRY-8: what createWorker hands a web route", () => {
       "sweepVerifyStage",
       "wakeConflictingSiblings",
       "wakeMergeGate",
+      "wakeRestacks",
       "withRunnerPool",
     ]);
     // With no follower and no prompt builder given, a request is refused up front.

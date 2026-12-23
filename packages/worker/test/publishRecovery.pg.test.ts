@@ -20,6 +20,7 @@ import { startPublishProxy, type PublishProxyFake } from "../../runner/test/help
 import { FIX_BASE_EVENT } from "../src/fixRoundBase.js";
 import { BASE_FIX_ROUND, baseMovedNote, readBaseFixDue } from "../src/publishRecovery.js";
 import { createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
+import { RESTACK_EVENT, restackDue, restackState, restackNote, wakeRestacks, type RestackWakeDeps } from "../src/restack.js";
 
 /**
  * [pg] PUBLISH-BASE-RECOVERY: the public main moves in a file the item changes. Both repositories are real git (bare repositories), the publish hook runs for real behind the proxy fake that applies the real
@@ -52,6 +53,8 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
   let beforePublish: (n: number) => void;
   let parentFacts: (() => StackParentFacts) | null;
   let merges: number;
+  /** The piece's private pull request was pointed at the default branch. */
+  let retargeted: boolean;
 
   /** One commit on `branch` of the bare repository, made in a throwaway clone. */
   const commit = (bare: string, branch: string, files: Record<string, string>, from = branch): string => {
@@ -79,7 +82,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
 
   /** GitHub's `POST /merges` of the pull request's base into its branch, on real git. */
   const syncBase: NonNullable<NonNullable<PlanePublishDeps["fixHeads"]>["syncBase"]> = async (i) => {
-    const baseRef = i.prNumber === 6 ? "fx/issue-40" : "main";
+    const baseRef = i.prNumber === 6 && !retargeted ? "fx/issue-40" : "main";
     const stacked = baseRef !== "main";
     if (i.publicCopy === true && stacked && i.stackBranch !== baseRef) return { kind: "stacked", baseRef };
     const baseSha = rev(priv, baseRef);
@@ -101,6 +104,14 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
+  };
+
+  /** The wait check of apps/web on this repository: every file the parent changed has changed on main too. */
+  const holds = (parentHead: string): boolean => {
+    const fork = git(priv, "merge-base", parentHead, "main");
+    const files = (to: string) => git(priv, "diff", "--name-only", fork, to).split("\n").filter(Boolean);
+    const onMain = new Set(files("main"));
+    return files(parentHead).every((f) => onMain.has(f));
   };
 
   function deps(): PlanePublishDeps {
@@ -136,7 +147,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
         pullRequestState: async () => "open",
         openPullRequest: async () => ({ number: 9, url: "https://github.com/acme/widgets-public/pull/9" }),
       },
-      fixHeads: { syncBase, privateHead: async (i) => head(i.branch), stackBase: { readParent: async () => parentFacts!() } },
+      fixHeads: { syncBase, privateHead: async (i) => head(i.branch), stackBase: { readParent: async () => parentFacts!() }, retargetToDefault: async () => void (retargeted = true), holdsParent: async (i) => holds(i.parentHead) },
       stackBase: { readParent: async () => parentFacts!() },
     };
   }
@@ -161,11 +172,11 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
   const due = () => withTenant(writerPool, A.accountId, (c) => readBaseFixDue(c, A.accountId, A.workItemId));
 
   /** A finished sandbox executor run of an item; `base` is the fix round's signed base (absent for the build). */
-  async function run(o: { item?: string; head?: string; base?: { sha: string; branch: string }; events?: string[]; marker?: number } = {}): Promise<string> {
+  async function run(o: { item?: string; head?: string | null; base?: { sha: string; branch: string }; events?: string[]; marker?: number; parent?: string } = {}): Promise<string> {
     const id = randomUUID();
     await admin.query(
-      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, head_sha) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', 'sandbox', $4, $5)`,
-      [id, A.accountId, o.item ?? A.workItemId, A.repoId, o.head ?? rev(priv, "main")],
+      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, head_sha, parent_run_id) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', 'sandbox', $4, $5, $6)`,
+      [id, A.accountId, o.item ?? A.workItemId, A.repoId, o.head === null ? null : o.head ?? rev(priv, "main"), o.parent ?? null],
     );
     let seq = 0;
     const event = (kind: string, payload: unknown) => admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, $3, $4, $5)", [A.accountId, id, ++seq, kind, JSON.stringify(payload)]);
@@ -197,6 +208,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     beforePublish = () => undefined;
     parentFacts = null;
     merges = 0;
+    retargeted = false;
     A = await seedAccount(admin, randomUUID());
     // The seed leaves a run going on the item; an item with a live run is one the automatic retry leaves alone.
     await admin.query("UPDATE agent_runs SET status = 'cancelled' WHERE account_id = $1", [A.accountId]);
@@ -615,4 +627,231 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     git(work, "push", "-q", "origin", branch);
     rmSync(work, { recursive: true, force: true });
   }
+
+  /**
+   * The restack round, end to end without the driver: the parent's public pull request was corrected before it merged, so the piece holds an older version of a file both changed. The agent is faked by running the
+   * commands of the round's own note in a real clone; everything that reads the result is real (the publish step, the hook, the proxy rules).
+   */
+  const PARENT_FIXED = gen("PARENT, corrected in review");
+  async function correctedParent() {
+    const s = await stackedOnParent({ [GEN]: gen("PARENT") }, { [GEN]: gen("PARENT", "ITEM"), "src/feature.txt": "feature\n" });
+    land({ [GEN]: PARENT_FIXED });
+    s.merged();
+    return s;
+  }
+  /** The agent's side of a restack round: the note's own shell block, run in a clone, then pushed as a fast-forward. */
+  function agentRestacks(): { base: string; parentHead: string; head: string } {
+    const base = rev(priv, "main");
+    const parentHead = rev(priv, PARENT_BRANCH);
+    const note = restackNote(BRANCH, "main", base, rev(priv, BRANCH), parentHead);
+    const script = /```sh\n([\s\S]*?)\n```/.exec(note)![1]!;
+    const work = mkdtempSync(path.join(root, "agent-"));
+    git(root, "clone", "-q", priv, work);
+    git(work, "checkout", "-q", "-B", BRANCH, `origin/${BRANCH}`);
+    execFileSync("bash", ["-ec", script], { cwd: work, env: { ...cleanEnv(), GIT_AUTHOR_NAME: "Agent", GIT_AUTHOR_EMAIL: "a@example.test", GIT_COMMITTER_NAME: "Agent", GIT_COMMITTER_EMAIL: "a@example.test" }, stdio: "pipe" });
+    git(work, "push", "-q", "origin", BRANCH);
+    const head = git(work, "rev-parse", "HEAD");
+    rmSync(work, { recursive: true, force: true });
+    return { base, parentHead, head };
+  }
+  /** The finished restack run as the driver records it: linked to the run before it, with no `head_sha` (a fix round's row carries none). `startedAt` is the branch head its event recorded. */
+  async function restackRun(parentHead: string, previous: string | undefined, startedAt?: string): Promise<string> {
+    const id = await run({ ...(previous === undefined ? {} : { parent: previous }), head: null });
+    await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, $3, $4)", [A.accountId, id, RESTACK_EVENT, JSON.stringify({ parent_head: parentHead, head: startedAt ?? rev(priv, BRANCH) })]);
+    return id;
+  }
+  const who = () => ({ accountId: A.accountId, workItemId: A.workItemId });
+  const repo = () => ({ id: A.repoId, owner: "acme", name: "widgets" });
+  function wakeDeps(): RestackWakeDeps & { started: string[] } {
+    const started: string[] = [];
+    return { started, startAdvance: async (i) => void started.push(i.workItemId), approval: async () => ({ approval: { id: randomUUID(), userId: A.userId }, haltEpoch: 0 }) };
+  }
+  const wake = (d: RestackWakeDeps) => wakeRestacks(writerPool, deps().fixHeads, d, { accountId: A.accountId, repoId: A.repoId });
+
+  it("a piece holding an older version of its corrected parent owes a restack round by itself, and that round's commit publishes only the piece's change", async () => {
+    const s = await correctedParent();
+    expect(await settle(s.piece)).toMatchObject({ publish: { kind: "refused", code: "base_diverged" }, baseFixOwed: true });
+    expect(await due()).toBe(true);
+    const made = agentRestacks();
+    const second = await restackRun(made.parentHead, s.piece);
+    expect((await settle(second)).publish).toMatchObject({ kind: "published", state: "pr_opened" });
+    const branch = await publicBranch();
+    expect(git(pub, "diff", "--name-only", "main", branch).split("\n").sort()).toEqual([GEN, "src/feature.txt"]);
+    expect(fileAt(pub, branch, GEN)).toBe(gen("PARENT, corrected in review", "ITEM"));
+    expect(await due()).toBe(false);
+  });
+
+  it("the default branch's push starts the restack of a refused piece with nobody pressing, once", async () => {
+    const s = await stackedOnParent({ [GEN]: gen("PARENT") }, { [GEN]: gen("PARENT", "ITEM") });
+    land({ [GEN]: PARENT_FIXED });
+    // Refused while the parent was still open, so nothing was owed then.
+    expect(await settle(s.piece)).toEqual(expect.not.objectContaining({ baseFixOwed: true }));
+    const d = wakeDeps();
+    expect(await wake(d)).toBe(0);
+    s.merged();
+    expect(await wake(d)).toBe(1);
+    expect(await wake(d)).toBe(0);
+    expect(d.started).toEqual([A.workItemId]);
+    expect(await due()).toBe(true);
+  });
+
+  it.each(stops)("the restack is not started for a piece %s", async (_l, stop) => {
+    const s = await stackedOnParent({ [GEN]: gen("PARENT") }, { [GEN]: gen("PARENT", "ITEM") });
+    land({ [GEN]: PARENT_FIXED });
+    await settle(s.piece);
+    s.merged();
+    await stop();
+    const d = wakeDeps();
+    expect(await wake(d)).toBe(0);
+    expect(d.started).toEqual([]);
+    expect(retargeted).toBe(false);
+  });
+
+  it("a crash after the pull request was retargeted and before a run exists leaves the restack due", async () => {
+    const s = await correctedParent();
+    await settle(s.piece);
+    retargeted = true;
+    expect(await restackDue(writerPool, deps().fixHeads, who(), repo())).toEqual({ parentHead: rev(priv, PARENT_BRANCH) });
+  });
+
+  it("a round that left the branch where it was may be tried once more; a third is neither owed nor woken", async () => {
+    const s = await correctedParent();
+    await settle(s.piece);
+    const head = rev(priv, PARENT_BRANCH);
+    const first = await restackRun(head, s.piece);
+    expect(await restackDue(writerPool, deps().fixHeads, who(), repo())).toEqual({ parentHead: head });
+    const third = await restackRun(head, first);
+    expect(await restackDue(writerPool, deps().fixHeads, who(), repo())).toBeNull();
+    expect(await settle(third)).not.toHaveProperty("baseFixOwed");
+    expect(await wake(wakeDeps())).toBe(0);
+  });
+
+  it("nothing is planned or pushed until the private default branch holds the merged parent; its push then starts one round that publishes", async () => {
+    const s = await stackedOnParent({ [GEN]: gen("PARENT") }, { [GEN]: gen("PARENT", "ITEM"), "src/feature.txt": "feature\n" });
+    land({ [GEN]: PARENT_FIXED }, true);
+    s.merged();
+    expect(await settle(s.piece)).toEqual(expect.not.objectContaining({ baseFixOwed: true }));
+    expect(await due()).toBe(false);
+    const d = wakeDeps();
+    expect(await wake(d)).toBe(0);
+    expect(await restackState(writerPool, deps().fixHeads, who(), repo())).toBe("waiting");
+    expect((await planeRow()).code).toBe("parent_not_on_default");
+    // Pressing "Try the push again" meanwhile pushes nothing.
+    expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused", code: "parent_not_on_default" });
+    // A round asked for meanwhile ends without a push of its own.
+    const review = await run({ parent: s.piece, head: rev(priv, BRANCH) });
+    expect((await settle(review)).publish).toMatchObject({ kind: "skipped" });
+    expect((await attempts()).filter((a) => a.startsWith("push:"))).toHaveLength(1);
+    // The sync's push.
+    commit(priv, "main", { [GEN]: PARENT_FIXED });
+    expect(await wake(d)).toBe(1);
+    expect(d.started).toEqual([A.workItemId]);
+    const made = agentRestacks();
+    const last = await restackRun(made.parentHead, review);
+    expect((await settle(last)).publish).toMatchObject({ kind: "published", state: "pr_opened" });
+    expect((await attempts()).filter((a) => a.startsWith("push:"))).toHaveLength(2);
+  });
+
+  it("a wait check that cannot be read counts as waiting", async () => {
+    const s = await correctedParent();
+    await settle(s.piece);
+    const ports = { ...deps().fixHeads!, holdsParent: async () => Promise.reject(new Error("holds_parent_unreadable")) };
+    expect(await restackState(writerPool, ports, who(), repo())).toBe("waiting");
+  });
+
+  it("after a committed restack, main moving again is taken in by the next round's ordinary merge: no second restack is planned, and the piece publishes", async () => {
+    const s = await correctedParent();
+    await settle(s.piece);
+    const before = rev(priv, BRANCH);
+    const made = agentRestacks();
+    land({ [GEN]: gen("PARENT, corrected in review").replace("five", "five, by someone else") });
+    const second = await restackRun(made.parentHead, s.piece, before);
+    // Refused because main moved; the last of the three pushes is a person's.
+    expect((await settle(second)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
+    expect(await restackState(writerPool, deps().fixHeads, who(), repo())).toBeNull();
+    // The round a person asks for merges main the ordinary way, and its end publishes.
+    resolve(BRANCH, fileAt(priv, BRANCH, GEN).replace("five", "five, by someone else"));
+    const asked = await run({ parent: second, head: rev(priv, BRANCH) });
+    expect((await settle(asked)).publish).toMatchObject({ kind: "published", state: "pr_opened" });
+    expect(fileAt(pub, await publicBranch(), GEN)).toContain("five, by someone else");
+  });
+
+  it("a restack commit that edits a file only the default branch changed is refused by the publish of the linked run", async () => {
+    const s = await stackedOnParent({ [GEN]: gen("PARENT") }, { [GEN]: gen("PARENT", "ITEM") });
+    land({ [GEN]: PARENT_FIXED, "src/other.txt": "theirs\n" });
+    s.merged();
+    await settle(s.piece);
+    const made = agentRestacks();
+    const work = mkdtempSync(path.join(root, "bad-"));
+    git(root, "clone", "-q", priv, work);
+    git(work, "checkout", "-q", "-B", BRANCH, `origin/${BRANCH}`);
+    writeFileSync(path.join(work, "src/other.txt"), "smuggled\n");
+    git(work, "add", "-A");
+    git(work, "commit", "-q", "--amend", "--no-edit");
+    git(work, "push", "-q", "-f", "origin", BRANCH);
+    rmSync(work, { recursive: true, force: true });
+    const second = await restackRun(made.parentHead, s.piece);
+    expect((await settle(second)).publish).toMatchObject({ kind: "refused", code: "merge_in_change" });
+  });
+
+  it("a restack run with no link to the run before it publishes nothing", async () => {
+    const s = await correctedParent();
+    await settle(s.piece);
+    const made = agentRestacks();
+    const pushed = publishes.length;
+    const lone = await restackRun(made.parentHead, undefined);
+    expect((await settle(lone)).publish).toMatchObject({ kind: "refused", code: "bad_input" });
+    expect(publishes).toHaveLength(pushed);
+  });
+
+  it("pieces that cannot be started do not fill the ten the default branch's push looks at", async () => {
+    const s = await stackedOnParent({ [GEN]: gen("PARENT") }, { [GEN]: gen("PARENT", "ITEM") });
+    land({ [GEN]: PARENT_FIXED });
+    await settle(s.piece);
+    s.merged();
+    // Every column the database does not generate itself, so the copies are whole rows.
+    const cols = async (table: string) => (await admin.query<{ c: string }>("SELECT column_name AS c FROM information_schema.columns WHERE table_name = $1 AND is_generated = 'NEVER' ORDER BY ordinal_position", [table])).rows.map((r) => `"${r.c}"`).join(", ");
+    const [item, push] = [await cols("work_items"), await cols("plane_pushes")];
+    for (let n = 0; n < 10; n++) {
+      const id = `00000000-0000-4000-8000-0000000001${String(n).padStart(2, "0")}`;
+      await admin.query(`INSERT INTO work_items (${item}) SELECT ${item} FROM (SELECT (jsonb_populate_record(w, jsonb_build_object('id', $2::text, 'github_number', 900 + $3::int))).* FROM work_items w WHERE w.id = $1) x`, [A.workItemId, id, n]);
+      await admin.query(`INSERT INTO plane_pushes (${push}) SELECT ${push} FROM (SELECT (jsonb_populate_record(p, jsonb_build_object('id', gen_random_uuid(), 'work_item_id', $2::text, 'managed_by_person_at', now()))).* FROM plane_pushes p WHERE p.work_item_id = $1) x`, [A.workItemId, id]);
+    }
+    expect(await wake(wakeDeps())).toBe(1);
+  });
+
+  it("a push that does not stand refused for something a restack cures plans no restack and holds nothing", async () => {
+    await correctedParent();
+    expect(await restackState(writerPool, deps().fixHeads, who(), repo())).toBeNull();
+  });
+
+  const lines = (five: string, extra: string): string => ["one", "2", "3", "4", five, "6", "7", "8", ...(extra === "" ? [] : [extra]), "end"].join("\n") + "\n";
+  it.each(["failed", "succeeded", "cancelled", "refused_spend"])("a round that pushed its restack commit and ended %s is the piece's one restack: a line the review dropped and that landed later on its own is kept", async (status) => {
+    land({ "src/s.txt": lines("5", "") });
+    const s = await stackedOnParent({ "src/s.txt": lines("5", "LINE") }, { "src/s.txt": lines("5", "LINE").replace("one", "one by the piece") });
+    land({ "src/s.txt": lines("5 parent", "") });
+    s.merged();
+    expect((await settle(s.piece)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
+    const before = rev(priv, BRANCH);
+    const made = agentRestacks();
+    const round = await restackRun(made.parentHead, s.piece, before);
+    await admin.query("UPDATE agent_runs SET status = $2 WHERE id = $1", [round, status]);
+    land({ "src/s.txt": lines("5 parent", "LINE") });
+    expect(await restackState(writerPool, deps().fixHeads, who(), repo())).toBeNull();
+    expect(await wake(wakeDeps())).toBe(0);
+    // Made anyway, a second one stops in the shell block and nothing is committed.
+    const head = rev(priv, BRANCH);
+    expect(() => agentRestacks()).toThrow(/Command failed/);
+    expect(rev(priv, BRANCH)).toBe(head);
+  });
+
+  it("a succeeded round that made no commit leaves the restack due, and the push of main wakes it", async () => {
+    const s = await stackedOnParent({ [GEN]: gen("PARENT") }, { [GEN]: gen("PARENT", "ITEM") });
+    land({ [GEN]: PARENT_FIXED });
+    await settle(s.piece);
+    s.merged();
+    await restackRun(rev(priv, PARENT_BRANCH), s.piece);
+    expect(await restackState(writerPool, deps().fixHeads, who(), repo())).toEqual({ parentHead: rev(priv, PARENT_BRANCH) });
+    expect(await wake(wakeDeps())).toBe(1);
+  });
 });

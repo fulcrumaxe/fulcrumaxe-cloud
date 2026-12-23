@@ -43,6 +43,6 @@ describe("createPrCloseOpener", () => {
   });
 
   it("runnerPullRequest.ts exports no function that returns the raw client: only the fenced close opener and the port factories", () => {
-    expect(Object.keys(runnerPullRequest).sort()).toEqual(["createAppBranchSync", "createAppContinuationBase", "createAppRunPullRequestPort", "openFencedPrCloseClient"]);
+    expect(Object.keys(runnerPullRequest).sort()).toEqual(["createAppBranchSync", "createAppContinuationBase", "createAppPrRetarget", "createAppRunPullRequestPort", "openFencedPrCloseClient"]);
   });
 });

@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { createFakeSandbox } from "../src/fakeSandbox.js";
+import { restackBase, restackScript, restackSides } from "@fulcrumaxe/runner-protocol/restackBase";
 import { runPublishSandbox } from "../src/planePublish/run.js";
 import { runPlanePublish, BROKERED, classifyPrivateRead } from "../src/planePublish/hook.js";
 import { PLANE_PUBLISH_INPUT_PATH, parsePhaseLines, parsePlanePublishInput, phaseLine, terminalLine, type PlanePublishInput, type PlanePublishLine } from "../src/planePublish/protocol.js";
@@ -1311,4 +1312,417 @@ describe("a stacked piece that merged its parent's branch, published after the p
     expect(parsePlanePublishInput(JSON.stringify({ ...merged, parentFinalHead: "fx/parent" }))).toBeUndefined();
     expect(parsePlanePublishInput(JSON.stringify({ ...base, parentFinalHead: "c".repeat(40) }))).toBeUndefined();
   });
+});
+
+/**
+ * The restack round's merge commit R: parents [the piece's head, the default branch], the tree the piece's own changes (measured from the parent head it holds) laid on the
+ * default branch. The case is a piece whose parent was corrected on the public side before it merged, so the piece holds an older version of files both of them changed.
+ */
+describe("a stacked piece restacked onto the default branch after its parent merged", () => {
+  const lines = (first: string, last: string): string => `${first}\n\n\n\n\n\n\n\n${last}\n`;
+  const PARENT_V1 = lines("export const q = 1;", "export const tail = 0;");
+  const MERGED = lines("export const q = 1; // corrected in review", "export const tail = 0;");
+  let start: string;
+  let parentFinal: string;
+  const on = (branch: string): void => void sh(world.priv, "checkout", "-q", branch);
+  const work = (files: Record<string, string>, message: string): string => {
+    put(world.priv, files);
+    return commitAll(world.priv, message);
+  };
+  const push = (...bs: string[]): void => {
+    for (const b of bs) sh(world.priv, "push", "-q", "-f", world.privBare, b);
+  };
+  const landed = (files: Record<string, string>): void => {
+    on("main");
+    work(files, "parent, squashed, with the correction");
+    push("main");
+    const pubWork = path.join(world.root, "pubwork");
+    put(pubWork, files);
+    commitAll(pubWork, "parent, squashed (public)");
+    sh(pubWork, "push", "-q", world.pubBare, "main");
+  };
+  const child = (files: Record<string, string>): void => {
+    sh(world.priv, "checkout", "-q", "-B", "fx/child", parentFinal);
+    work(files, "child work");
+  };
+  /** The shell block the restack round is given. `resolve` is what a person or an agent does to the conflicted files before amending. */
+  const restack = (resolve?: Record<string, string>, extra?: Record<string, string>): string => {
+    push("fx/parent");
+    on("fx/child");
+    sh(world.priv, "config", "remote.origin.url", world.privBare);
+    execFileSync("bash", ["-c", restackScript(parentFinal, sh(world.priv, "rev-parse", "main"))], { cwd: world.priv, env: agentEnv(), stdio: "pipe" });
+    if (resolve !== undefined || extra !== undefined) {
+      put(world.priv, { ...resolve, ...extra });
+      sh(world.priv, "add", "-A");
+      sh(world.priv, "commit", "-q", "--amend", "--no-edit");
+    }
+    return sh(world.priv, "rev-parse", "HEAD");
+  };
+  const agentEnv = (): NodeJS.ProcessEnv => ({ ...cleanEnv(), GIT_AUTHOR_NAME: "Agent", GIT_AUTHOR_EMAIL: "a@example.test", GIT_COMMITTER_NAME: "Agent", GIT_COMMITTER_EMAIL: "a@example.test" });
+  /** Other people's work lands on both default branches; null deletes a file. */
+  const mainMoves = (files: Record<string, string | null>, message: string): void => {
+    const pubWork = path.join(world.root, "pubwork");
+    on("main");
+    for (const [dir, push_] of [[world.priv, () => push("main")], [pubWork, () => sh(pubWork, "push", "-q", world.pubBare, "main")]] as const) {
+      for (const [file, content] of Object.entries(files)) if (content === null) sh(dir, "rm", "-q", file);
+      put(dir, Object.fromEntries(Object.entries(files).filter((e): e is [string, string] => e[1] !== null)));
+      commitAll(dir, message);
+      push_();
+    }
+  };
+  const publish = async () => {
+    push("fx/child", "fx/parent");
+    const mainTip = sh(world.priv, "rev-parse", "main");
+    const publicTip = sh(world.pubBare, "rev-parse", "main");
+    const before = branches();
+    const { lines: out } = await runHook(inputFor(sh(world.priv, "rev-parse", "fx/child"), { privateBase: start, privateDefaultTip: mainTip, baseIsDefaultMergeBase: true, parentMerged: true, parentFinalHead: parentFinal }));
+    const line = terminalLine(out)!;
+    if (line.phase !== "pr_opened") expect(branches()).toBe(before);
+    return { line, paths: () => sh(world.pubBare, "diff", "--name-only", publicTip, BRANCH).split("\n").filter(Boolean).sort(), at: (file: string) => sh(world.pubBare, "show", `${BRANCH}:${file}`) };
+  };
+
+  beforeEach(() => {
+    sh(world.priv, "checkout", "-q", "-B", "fx/parent", world.base);
+    start = work({ "src/q.ts": PARENT_V1 }, "parent work");
+    parentFinal = start;
+    child({ "src/q.ts": lines("export const q = 1;", "export const tail = 2;"), "src/c.ts": "export const c = 3;\n" });
+  });
+
+  it("as it stands the piece cannot be published: the public side holds a file differently from the piece's base", async () => {
+    landed({ "src/q.ts": MERGED });
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "base_diverged" });
+  }, 60_000);
+
+  it("a clean restack publishes only the piece's own changes, on top of the correction", async () => {
+    landed({ "src/q.ts": MERGED });
+    restack();
+    const { line, paths, at } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts", "src/q.ts"]);
+    expect(at("src/q.ts")).toBe(lines("export const q = 1; // corrected in review", "export const tail = 2;").trim());
+  }, 60_000);
+
+  it("a restack whose conflict was resolved in the conflicted file is accepted", async () => {
+    child({ "src/q.ts": lines("export const q = 2;", "export const tail = 0;") });
+    landed({ "src/q.ts": MERGED });
+    restack({ "src/q.ts": lines("export const q = 2; // corrected in review", "export const tail = 0;") });
+    const { line, paths } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/q.ts"]);
+  }, 60_000);
+
+  it("a conflict left in the file with its markers is refused", async () => {
+    child({ "src/q.ts": lines("export const q = 2;", "export const tail = 0;") });
+    landed({ "src/q.ts": MERGED });
+    restack();
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  it("a hand edit outside the conflicted files, smuggled into the restack, is refused", async () => {
+    child({ "src/q.ts": lines("export const q = 2;", "export const tail = 0;") });
+    landed({ "src/q.ts": MERGED });
+    restack({ "src/q.ts": lines("export const q = 2;", "export const tail = 0;") }, { "src/a.ts": "export const a = 'smuggled';\n" });
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  it("a hand edit in a clean restack is refused", async () => {
+    landed({ "src/q.ts": MERGED });
+    restack(undefined, { "src/a.ts": "export const a = 'smuggled';\n" });
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  it("the old parent branch merged in after the restack is refused", async () => {
+    landed({ "src/q.ts": MERGED });
+    restack();
+    on("fx/parent");
+    parentFinal = work({ "src/s.ts": "export const s = 1;\n" }, "parent, later");
+    on("fx/child");
+    sh(world.priv, "merge", "-q", "--no-ff", "-m", "merge the old parent", "fx/parent");
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  it("work after the restack, and a later merge of the default branch, still publish", async () => {
+    landed({ "src/q.ts": MERGED });
+    restack();
+    work({ "src/c2.ts": "export const c2 = 2;\n" }, "child fix after the restack");
+    on("main");
+    work({ "docs/ops/plan.md": "private, later\n" }, "default branch moves, privately");
+    push("main");
+    on("fx/child");
+    sh(world.priv, "merge", "-q", "--no-ff", "-m", "merge main", "main");
+    const { line, paths } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts", "src/c2.ts", "src/q.ts"]);
+  }, 60_000);
+
+  it("a piece stacked on the restacked one, which took it in, still publishes only its own file while that one is open", async () => {
+    landed({ "src/q.ts": MERGED });
+    const restacked = restack();
+    sh(world.priv, "checkout", "-q", "-B", "fx/grandchild", `${restacked}~1`);
+    const begun = sh(world.priv, "rev-parse", "HEAD");
+    work({ "src/g.ts": "export const g = 1;\n" }, "grandchild work");
+    sh(world.priv, "merge", "-q", "--no-ff", "-m", "merge the parent piece", "fx/child");
+    push("fx/child", "fx/grandchild");
+    const mainTip = sh(world.priv, "rev-parse", "main");
+    const publicTip = sh(world.pubBare, "rev-parse", "main");
+    const { lines: out } = await runHook(inputFor(sh(world.priv, "rev-parse", "fx/grandchild"), { privateBase: begun, privateDefaultTip: mainTip, privateBaseTip: restacked }));
+    expect(terminalLine(out)).toMatchObject({ phase: "pr_opened" });
+    expect(sh(world.pubBare, "diff", "--name-only", publicTip, BRANCH).split("\n")).toEqual(["src/g.ts"]);
+  }, 60_000);
+
+  // After a restack the next move of main is taken in by an ordinary merge: a second restack over a corrected parent cannot be told apart from the piece's own work, so it is refused.
+  const mergeMain = (extra?: Record<string, string>): void => {
+    push("main");
+    on("fx/child");
+    sh(world.priv, "merge", "-q", "--no-ff", "-m", "ordinary merge of main", "main");
+    if (extra !== undefined) {
+      put(world.priv, extra);
+      sh(world.priv, "add", "-A");
+      sh(world.priv, "commit", "-q", "--amend", "--no-edit");
+    }
+  };
+
+  it("after a restack, an ordinary merge leaves deleted what main deleted and keeps a line main reverted", async () => {
+    landed({ "src/q.ts": MERGED, "src/other.ts": "export const other = 1;\n", "src/shared.ts": "export const s = 'broken';\n" });
+    restack();
+    mainMoves({ "src/other.ts": null, "src/shared.ts": "export const s = 'good';\n" }, "someone removes one file and reverts another");
+    mergeMain();
+    const { line, paths, at } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts", "src/q.ts"]);
+    expect(at("src/shared.ts")).toBe("export const s = 'good';");
+  }, 60_000);
+
+  it("a second restack after main moved stops and commits nothing", () => {
+    landed({ "src/q.ts": MERGED });
+    const first = restack();
+    mainMoves({ "src/other.ts": "export const other = 1;\n" }, "main moves on");
+    expect(() => restack()).toThrow(/Command failed/);
+    expect(sh(world.priv, "rev-parse", "HEAD")).toBe(first);
+  }, 60_000);
+
+  it("a file only main changed cannot be hand edited in the merge that follows a restack", async () => {
+    landed({ "src/q.ts": MERGED, "src/shared.ts": "export const s = 'one';\n" });
+    restack();
+    mainMoves({ "src/shared.ts": "export const s = 'two';\n" }, "someone changes it again");
+    mergeMain({ "src/shared.ts": "export const s = 'smuggled';\n" });
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  const body = (one: string, five: string, nine: string): string => [one, "2", "3", "4", five, "6", "7", "8", nine].join("\n") + "\n";
+  /** The piece holds the parent's first version of `s.txt` (line 1 "UNSAFE") and has merged main, where other work changed line 9 of the same file, before the parent was there. */
+  const sharedNames = (): void => {
+    mainMoves({ "src/s.txt": body("safe", "5", "9") }, "s.txt exists before the parent");
+    sh(world.priv, "checkout", "-q", "-B", "fx/parent", "main");
+    start = work({ "src/s.txt": body("UNSAFE", "5", "9") }, "parent, first version");
+    parentFinal = start;
+    child({ "src/c.ts": "export const c = 3;\n" });
+    on("fx/parent");
+    parentFinal = work({ "src/p2.ts": "export const p2 = 1;\n" }, "parent, second version");
+    mainMoves({ "src/s.txt": body("safe", "5", "9 other") }, "other work in the same file");
+    mergeMain();
+  };
+  const dropped = (): void => mainMoves({ "src/s.txt": body("safe", "5 parent", "9 other"), "src/p2.ts": "export const p2 = 1;\n" }, "parent merged, UNSAFE dropped in review");
+  const reverted = (): void => {
+    mainMoves({ "src/s.txt": body("UNSAFE", "5", "9 other"), "src/p2.ts": "export const p2 = 1;\n" }, "parent merged as it was");
+    mainMoves({ "src/s.txt": body("safe", "5", "9 other") }, "somebody reverts UNSAFE");
+  };
+
+  it.each([["the parent's review dropped a line", dropped], ["somebody reverted it after the merge", reverted]])("main changed the parent's files for another reason and then %s: the restack does not bring the line back", async (_l, merge) => {
+    sharedNames();
+    merge();
+    restack();
+    const { line, paths, at } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts"]);
+    expect(at("src/s.txt")).toMatch(/^safe\n/);
+  }, 60_000);
+
+  const runner = async (args: string[], env?: Record<string, string>): Promise<string> => execFileSync("git", args, { cwd: world.priv, env: { ...cleanEnv(), ...env }, stdio: "pipe" }).toString().trim();
+  const who = { GIT_AUTHOR_NAME: "A", GIT_AUTHOR_EMAIL: "a@example.test", GIT_COMMITTER_NAME: "A", GIT_COMMITTER_EMAIL: "a@example.test" };
+  /** A restack commit made by hand, measured from `base`. */
+  const byHand = (base: string): void => {
+    on("fx/child");
+    const [ontoSide, headSide] = restackSides("HEAD", "main", base);
+    const tree = sh(world.priv, "merge-tree", "--write-tree", "--no-messages", sh(world.priv, ...ontoSide), sh(world.priv, ...headSide)).split("\n")[0]!;
+    sh(world.priv, "merge", "-q", "--ff-only", sh(world.priv, "commit-tree", tree, "-p", "HEAD", "-p", "main", "-m", "by hand"));
+  };
+
+  it("the parent's work and newer main work that conflict: no base, so a restack made from the parent commit alone is refused by the hook", async () => {
+    on("fx/parent");
+    parentFinal = work({ "src/p2.ts": "export const p2 = 1;\n" }, "parent work, second file");
+    child({ "src/c.ts": "export const c = 3;\n" });
+    mainMoves({ "src/q.ts": lines("export const q = 7;", "export const tail = 0;") }, "someone else writes the parent's line first");
+    on("fx/child");
+    sh(world.priv, "merge", "-q", "--no-ff", "-X", "ours", "-m", "merge main", "main");
+    landed({ "src/p2.ts": "export const p2 = 2;\n" });
+    push("fx/parent");
+    expect(await restackBase(runner, "fx/child", "main", parentFinal, who)).toBeNull();
+    byHand(parentFinal);
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  it("several possible bases with main: the block stops, and the hook refuses a restack made anyway", async () => {
+    mainMoves({ "src/base.txt": "0\n" }, "base");
+    const pubWork = path.join(world.root, "pubwork");
+    // Two commits side by side, both in main; the piece merges them one by one, so neither is the only newest one it shares with main.
+    for (const dir of [world.priv, pubWork]) {
+      sh(dir, "checkout", "-q", "-B", "side", "main");
+      put(dir, { "src/b.txt": "b\n" });
+      commitAll(dir, "side work");
+      sh(dir, "checkout", "-q", "main");
+      put(dir, { "src/a.txt": "a\n" });
+      commitAll(dir, "main work");
+    }
+    const [a, b] = [sh(world.priv, "rev-parse", "main"), sh(world.priv, "rev-parse", "side")];
+    for (const dir of [world.priv, pubWork]) sh(dir, "merge", "-q", "--no-ff", "-m", "join", "side");
+    push("main");
+    sh(pubWork, "push", "-q", world.pubBare, "main");
+    on("fx/child");
+    for (const commit of [b, a]) sh(world.priv, "merge", "-q", "--no-ff", "-m", "merge", commit);
+    landed({ "src/q.ts": MERGED });
+    push("fx/parent");
+    expect(sh(world.priv, "merge-base", "--all", "fx/child", "main").split("\n")).toHaveLength(2);
+    expect(await restackBase(runner, "fx/child", "main", parentFinal, who)).toBeNull();
+    const before = sh(world.priv, "rev-parse", "fx/child");
+    expect(() => restack()).toThrow(/Command failed/);
+    expect(sh(world.priv, "rev-parse", "HEAD")).toBe(before);
+    byHand(parentFinal);
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  const droppedLine = (): void => {
+    mainMoves({ "src/s.txt": body("safe", "5", "9") }, "s.txt");
+    sh(world.priv, "checkout", "-q", "-B", "fx/parent", "main");
+    start = work({ "src/s.txt": body("LINE", "5", "9") }, "parent");
+    parentFinal = start;
+    child({ "src/c.ts": "export const c = 3;\n" });
+    mainMoves({ "src/s.txt": body("safe", "5 parent", "9") }, "parent merged, LINE dropped in review");
+    restack();
+  };
+  const lineLandsAlone = (): void => mainMoves({ "src/s.txt": body("LINE", "5 parent", "9") }, "LINE lands on its own later");
+
+  it("two restacks in one history are refused: the script stops, and the hook refuses one made by hand, which would have removed a line that landed since", async () => {
+    droppedLine();
+    lineLandsAlone();
+    const first = sh(world.priv, "rev-parse", "fx/child");
+    expect(() => restack()).toThrow(/Command failed/);
+    expect(sh(world.priv, "rev-parse", "fx/child")).toBe(first);
+    push("fx/parent");
+    const found = await restackBase(runner, "fx/child", "main", parentFinal, who);
+    byHand(found!.base);
+    expect(sh(world.priv, "show", "HEAD:src/s.txt")).not.toContain("LINE");
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  it("an ordinary merge after a restack keeps the line that landed on its own", async () => {
+    droppedLine();
+    lineLandsAlone();
+    mergeMain();
+    const { line, paths } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts"]);
+    expect(sh(world.priv, "show", "fx/child:src/s.txt")).toContain("LINE");
+  }, 60_000);
+
+  it.each([["alone", false], ["followed by an ordinary merge of the merged parent", true]])("a restack onto a main that does not have the parent yet, %s, publishes only the piece's file", async (_l, then) => {
+    mainMoves({ "src/s.txt": body("safe", "5", "9") }, "s.txt");
+    sh(world.priv, "checkout", "-q", "-B", "fx/parent", "main");
+    start = work({ "src/s.txt": body("UNSAFE", "5", "9") }, "parent");
+    parentFinal = start;
+    child({ "src/c.ts": "export const c = 3;\n" });
+    mainMoves({ "src/s.txt": body("safe", "5", "9 other") }, "other");
+    restack();
+    if (then) {
+      mainMoves({ "src/s.txt": body("safe", "5 parent", "9 other") }, "parent merged, UNSAFE dropped");
+      mergeMain();
+    }
+    const { line, paths } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts"]);
+  }, 60_000);
+
+  it("an older parent commit merged after a restack is refused", async () => {
+    on("fx/parent");
+    parentFinal = work({ "src/p2.ts": "export const p2 = 1;\n" }, "parent 2");
+    landed({ "src/q.ts": MERGED, "src/p2.ts": "export const p2 = 1;\n" });
+    restack();
+    sh(world.priv, "merge", "-q", "--ff-only", sh(world.priv, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", parentFinal, "-m", "parent again"));
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  it("a merge of main settled by hand after a restack is refused", async () => {
+    landed({ "src/q.ts": MERGED });
+    restack();
+    mainMoves({ "src/q.ts": lines("export const q = 1; // corrected in review", "export const tail = 5;") }, "main edits the piece's line");
+    on("fx/child");
+    expect(() => sh(world.priv, "merge", "-q", "--no-ff", "-m", "m", "main")).toThrow();
+    put(world.priv, { "src/q.ts": lines("export const q = 1; // corrected in review", "export const tail = 7;") });
+    sh(world.priv, "add", "-A");
+    sh(world.priv, "commit", "-q", "-m", "m");
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  // Histories with no restack commit are decided exactly as they were before restack existed: each outcome here was checked against that hook.
+  it.each<[string, () => void, Record<string, unknown>]>([
+    ["other work in the parent's file merged while it was open, then the parent merged with a line dropped", () => { sharedNames(); dropped(); }, { phase: "pr_opened", paths: ["src/c.ts"] }],
+    ["the same, merged as it was", () => { sharedNames(); mainMoves({ "src/s.txt": body("UNSAFE", "5", "9 other"), "src/p2.ts": "export const p2 = 1;\n" }, "parent merged"); }, { phase: "pr_opened", paths: ["src/c.ts"] }],
+    ["the parent merged corrected, and main merged the ordinary way with the conflict settled by hand", () => { landed({ "src/q.ts": MERGED }); on("fx/child"); sh(world.priv, "merge", "-q", "--no-ff", "-X", "theirs", "-m", "settled", "main"); }, { phase: "refused", code: "merge_in_change" }],
+    ["the parent merged unchanged and main merged the ordinary way", () => { child({ "src/c.ts": "export const c = 3;\n" }); landed({ "src/q.ts": PARENT_V1 }); mergeMain(); }, { phase: "pr_opened", paths: ["src/c.ts"] }],
+    ["unrelated main work merged, then the parent merged corrected", () => { mainMoves({ "src/z.txt": "z\n" }, "unrelated"); mergeMain(); landed({ "src/q.ts": MERGED }); }, { phase: "refused", code: "base_diverged" }],
+  ])("no restack: %s", async (_l, build, expected) => {
+    build();
+    const { line, paths } = await publish();
+    const { paths: published, ...wanted } = expected;
+    expect(line).toMatchObject(wanted);
+    if (published !== undefined) expect(paths()).toEqual(published);
+  }, 60_000);
+
+  it("a first restack after an ordinary merge of main leaves deleted what main deleted since", async () => {
+    mainMoves({ "src/other.ts": "export const other = 1;\n" }, "unrelated, before the parent merged");
+    on("fx/child");
+    sh(world.priv, "merge", "-q", "--no-ff", "-m", "merge main", "main");
+    mainMoves({ "src/other.ts": null }, "someone removes other.ts");
+    landed({ "src/q.ts": MERGED });
+    restack();
+    const { line, paths } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts", "src/q.ts"]);
+  }, 60_000);
+
+  it("a restack measured from the old parent commit alone, when the piece holds newer main work, is refused", async () => {
+    mainMoves({ "src/other.ts": "export const other = 1;\n" }, "unrelated");
+    on("fx/child");
+    sh(world.priv, "merge", "-q", "--no-ff", "-m", "merge main", "main");
+    mainMoves({ "src/other.ts": null }, "someone removes other.ts");
+    landed({ "src/q.ts": MERGED });
+    on("fx/child");
+    const onto = sh(world.priv, "commit-tree", "main^{tree}", "-p", parentFinal, "-m", "onto");
+    const tree = sh(world.priv, "merge-tree", "--write-tree", "--no-messages", onto, "HEAD").split("\n")[0]!;
+    sh(world.priv, "merge", "-q", "--ff-only", sh(world.priv, "commit-tree", tree, "-p", "HEAD", "-p", "main", "-m", "stale restack"));
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  it("the parent's work and newer main work that conflict cannot be combined: the block stops and commits nothing", () => {
+    // The parent also changed a second file, so main changing the first one is not mistaken for main holding the parent.
+    on("fx/parent");
+    parentFinal = work({ "src/p2.ts": "export const p2 = 1;\n" }, "parent work, second file");
+    child({ "src/c.ts": "export const c = 3;\n" });
+    mainMoves({ "src/q.ts": lines("export const q = 7;", "export const tail = 0;") }, "someone else writes the parent's line first");
+    on("fx/child");
+    const before = sh(world.priv, "rev-parse", "HEAD");
+    // The piece holds that main work beside the parent's, with its own side kept.
+    sh(world.priv, "merge", "-q", "--no-ff", "-X", "ours", "-m", "merge main", "main");
+    const merged = sh(world.priv, "rev-parse", "HEAD");
+    expect(merged).not.toBe(before);
+    expect(() => restack()).toThrow(/STOP|Command failed/);
+    expect(sh(world.priv, "rev-parse", "HEAD")).toBe(merged);
+  }, 60_000);
+
+  it.each([["the closing lines", "=======\n>>>>>>> x\n"], ["the middle line", "a\n=======\nb\n"]])("a conflicted file left with %s is refused", async (_l, left) => {
+    child({ "src/q.ts": lines("export const q = 2;", "export const tail = 0;") });
+    landed({ "src/q.ts": MERGED });
+    restack({ "src/q.ts": left });
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
 });

@@ -15,6 +15,7 @@ import { FIX_BASE_EVENT, attemptWord, recordRepublishRefusal } from "./fixRoundB
 import { haltOnScanRefusal } from "./publishHalt.js";
 import { raiseAfterLeaseFailure, type FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { BASE_FIX_OWED, MAX_UPDATE_RECOVERIES, bringUpToDate, hasRunEvent, oweBaseFix } from "./publishRecovery.js";
+import { RESTACK_CURES, RESTACK_EVENT, RESTACK_WAITING, markRestackWaiting, oweRestackAfterRefusal, restackedParentHead } from "./restack.js";
 
 // The retry predicate and the attempt limit live in @fx/core (the item view and the operator actions list themselves from them); re-exported so this module keeps its names.
 export { PUBLISH_ATTEMPT_LIMIT, mayRetryPublish, type RetryFacts };
@@ -167,7 +168,9 @@ async function readFacts(client: PoolClient, accountId: string, which: { runId: 
      ) SELECT head_sha FROM chain ORDER BY depth DESC LIMIT 1`,
     [accountId, r.run_id, r.work_item_id],
   );
-  const buildBase = roots[0] ? roots[0].head_sha : r.head_sha;
+  // A restack round is always a later round: one with no link to the run before it would read its own start as the build's, and the publish hook would skip the restack check. It has no base.
+  const { rows: unlinked } = await client.query("SELECT 1 FROM agent_runs x JOIN run_events e ON e.account_id = x.account_id AND e.run_id = x.id AND e.kind = $3 WHERE x.account_id = $1 AND x.id = $2 AND x.parent_run_id IS NULL LIMIT 1", [accountId, r.run_id, RESTACK_EVENT]);
+  const buildBase = unlinked.length > 0 ? null : roots[0] ? roots[0].head_sha : r.head_sha;
   const { rows: pairs } = await client.query<{ code_repo: string; overlay_globs: string[]; identifier_rules_path: string | null; plan_data_rules_path: string | null; pr_footer: string | null }>(
     "SELECT code_repo, overlay_globs, identifier_rules_path, plan_data_rules_path, pr_footer FROM repo_pairing WHERE repo_id = $1 AND account_id = $2",
     [r.dispatch_repo_id, accountId],
@@ -313,7 +316,7 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
     try {
       if (deps.stackBase && (parentRow.prNumber !== null || parentRow.publicPr !== null)) {
         const decided = decideStackStart(await retryTransientRead(() => deps.stackBase!.readParent(parentReadInput(accountId, facts.repo, parentRow))));
-        if (decided.ok) baseMode = decided.base !== null && SHA.test(decided.base.sha) ? { privateBaseTip: decided.base.sha } : decided.base === null ? { baseIsDefaultMergeBase: true, parentMerged: true, ...(await parentPublishedHead(deps, accountId, parentRow.parentId)) } : null;
+        if (decided.ok) baseMode = decided.base !== null && SHA.test(decided.base.sha) ? { privateBaseTip: decided.base.sha } : decided.base === null ? { baseIsDefaultMergeBase: true, parentMerged: true, ...(await parentPublishedHead(deps, accountId, parentRow.parentId, facts.workItemId)) } : null;
       }
     } catch {
       // fx-swallow-ok: the parent could not be read; the publish is refused with the fixed reason and nothing from GitHub is kept
@@ -797,7 +800,10 @@ async function freshenForPush(deps: PlanePublishDeps, accountId: string, facts: 
 }
 
 /** The parent's last published private head, as our own push record has it: never read from the piece's branch or from anything an agent wrote. Absent, the hook refuses a piece that holds a merge commit. */
-async function parentPublishedHead(deps: PlanePublishDeps, accountId: string, parentId: string): Promise<{ parentFinalHead?: string }> {
+async function parentPublishedHead(deps: PlanePublishDeps, accountId: string, parentId: string, workItemId: string): Promise<{ parentFinalHead?: string }> {
+  // A restacked piece is compared against the parent commit its restack round was told, so the hook recomputes the same commit.
+  const restacked = await withTenant(deps.pool, accountId, (c) => restackedParentHead(c, { accountId, workItemId }));
+  if (restacked !== null && SHA.test(restacked)) return { parentFinalHead: restacked };
   const push = await withTenant(deps.pool, accountId, (c) => readPlanePush(c, accountId, parentId));
   return push?.sourceHead != null && SHA.test(push.sourceHead) ? { parentFinalHead: push.sourceHead } : {};
 }
@@ -808,6 +814,8 @@ async function recoverPush(deps: PlanePublishDeps, accountId: string, runId: str
   const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId }));
   if (!facts || facts.state !== "refused" || facts.managedByPerson || facts.pushAttempts >= PUBLISH_ATTEMPT_LIMIT - 1) return result;
   if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, facts.workItemId)))) return result;
+  // While the merged parent is not on the default branch yet, nothing merges that branch in.
+  if (await markRestackWaiting(deps.pool, deps.fixHeads, { accountId, workItemId: facts.workItemId }, facts.repo)) return result;
   if ((await freshenForPush(deps, accountId, facts)) !== "newer") return result;
   console.info(JSON.stringify({ event: "plane.base_recovery", work_item_id: facts.workItemId, attempt: facts.pushAttempts }));
   const next = await attempt(deps, accountId, { runId }, "recover");
@@ -850,6 +858,8 @@ async function retryStackedPieces(deps: PlanePublishDeps, accountId: string, wor
  */
 async function retry(deps: PlanePublishDeps, accountId: string, workItemId: string, mode: "retry" | "auto" = "retry"): Promise<PublishResult> {
   const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { workItemId }));
+  // A piece waiting for its merged parent has nothing a push could change: none is made, so none of the three attempts is used.
+  if (facts !== null && RESTACK_CURES.includes(facts.code ?? "") && mayRetryPublish(facts) && (await markRestackWaiting(deps.pool, deps.fixHeads, { accountId, workItemId: facts.workItemId }, facts.repo))) return { kind: "refused", code: RESTACK_WAITING, attemptNo: null };
   if (facts !== null && facts.code === "base_diverged" && deps.fixHeads && mayRetryPublish(facts)) {
     const fresh = await freshenForPush(deps, accountId, facts);
     if (fresh === "same" || (mode === "auto" && fresh === "unknown")) return { kind: "refused", code: "base_diverged", attemptNo: null };
@@ -1126,8 +1136,10 @@ export function createPlanePublish(deps: PlanePublishDeps | null): PlanePublish 
     if (facts !== null && facts.sandboxSide && facts.status === "succeeded" && facts.state === "refused" && isDeterministicScanRefusal(facts.code) && !facts.managedByPerson && facts.runPushAttempts === 0) {
       return { privatePullRequest: "skipped", publish: await publishAfterScanRefusal(deps, i.accountId, facts) };
     }
-    // A later executor run on a first publish refused for a moved base (the merge round, or any fix round that merged the base): publish its change.
-    if (facts !== null && facts.sandboxSide && facts.status === "succeeded" && facts.state === "refused" && facts.code === "base_diverged" && !facts.managedByPerson && facts.runPushAttempts === 0 && facts.pushAttempts < PUBLISH_ATTEMPT_LIMIT) {
+    // A later executor run on a first publish refused for a moved base (the merge round, or any fix round that merged the base): publish its change. Not while its merged parent is still on its way
+    // to the private default branch: the push would be refused again and use one of the three attempts (restack.ts wakes the piece when that branch is pushed).
+    if (facts !== null && facts.sandboxSide && facts.status === "succeeded" && facts.state === "refused" && RESTACK_CURES.includes(facts.code ?? "") && !facts.managedByPerson && facts.runPushAttempts === 0 && facts.pushAttempts < PUBLISH_ATTEMPT_LIMIT
+      && !(await markRestackWaiting(deps.pool, deps.fixHeads, { accountId: i.accountId, workItemId: facts.workItemId }, facts.repo))) {
       return { privatePullRequest: "skipped", publish: await recoverPush(deps, i.accountId, i.executorRunId, await attempt(deps, i.accountId, { runId: i.executorRunId }, "after_refusal")) };
     }
     // A recovery cut off after the refusal was recorded: the run's one push is there and nothing followed it. A replay of the step takes it up.
@@ -1147,6 +1159,11 @@ export function createPlanePublish(deps: PlanePublishDeps | null): PlanePublish 
       if (settled.publish.kind === "updated" || (settled.publish.kind === "published" && settled.publish.state === "pr_opened")) {
         const done = await withTenant(deps.pool, i.accountId, (c) => readFacts(c, i.accountId, { runId: i.executorRunId }));
         if (done !== null) await retryStackedPieces(deps, i.accountId, done.workItemId);
+      }
+      // A stacked piece refused for holding an older version of its merged parent owes a restack round (restack.ts).
+      if (settled.publish.kind === "refused" && RESTACK_CURES.includes(settled.publish.code)) {
+        const facts = await withTenant(deps.pool, i.accountId, (c) => readFacts(c, i.accountId, { runId: i.executorRunId }));
+        if (facts !== null && facts.sandboxSide) await oweRestackAfterRefusal(deps.pool, deps.fixHeads, { accountId: i.accountId, workItemId: facts.workItemId }, facts.repo, i.executorRunId);
       }
       // Said on every call, replays included: the driver starts the merge round the refusal owes.
       return (await hasRunEvent(deps.pool, i.accountId, i.executorRunId, BASE_FIX_OWED)) ? { ...settled, baseFixOwed: true as const } : settled;

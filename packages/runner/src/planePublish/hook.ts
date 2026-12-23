@@ -7,6 +7,8 @@ import {
   assertSafeLocalConfig,
   createGitTransport,
   planePushGit,
+  restackBase,
+  restackSides,
   routeAndPush,
   type PlaneRefusalCode,
   type PublicApi,
@@ -146,6 +148,10 @@ const refusedMerge = (): PlaneRouteError => new PlaneRouteError("merge_in_change
  * Accepted only when, for every merge commit that is neither in the parent's final head nor on the default branch: it has two parents, the merged-in one is in one of those two histories, and its tree is exactly what git makes of the two
  * without help (no conflict resolved by hand, nothing added in the merge); and the recorded start is on the head's first-parent line. The base is then what the head already holds of both: the merge of (head's merge base with the parent's final head) and (head's merge base with the default
  * branch). The route's own checks run on the diff from it, so a path the public repo holds differently from that base is refused rather than overwritten.
+ *
+ * One other merge is accepted: the restack. Its second parent is on the default branch, and its tree is the piece's own changes, measured from the base `restackBase` defines, laid on that commit of the default branch. That is how a piece holding an older version of a
+ * since-merged parent takes the merged version. Where the two conflict, only the conflicted files may differ from what git computes, each must be a file the piece itself changed from that same base, and none may keep a conflict marker line. After a restack verified here, the piece
+ * is compared with the default branch alone, and the parent's branch may not be merged in again.
  */
 async function baseAfterParentMerges(work: string, input: PlanePublishInput, gitOrigin: string, unreadable: (cls: PrivateReadClass) => void): Promise<string> {
   if (input.parentFinalHead === undefined) throw refusedMerge();
@@ -156,6 +162,42 @@ async function baseAfterParentMerges(work: string, input: PlanePublishInput, git
       return true;
     } catch {
       // fx-swallow-ok: not an ancestor (or unreadable) is the answer "no", which only ever refuses
+      return false;
+    }
+  };
+  const names = (out: string): string[] => out.split("\0").filter(Boolean);
+  const who = { GIT_AUTHOR_NAME: input.identity.name, GIT_AUTHOR_EMAIL: input.identity.email, GIT_COMMITTER_NAME: input.identity.name, GIT_COMMITTER_EMAIL: input.identity.email };
+  const isRestack = async (commit: string, first: string, second: string): Promise<boolean> => {
+    try {
+      const found = await restackBase(git, first, second, "refs/fx/parentfinal", who);
+      // A parent commit the default branch holds was not squashed: there is nothing to restack.
+      if (found === null || (await inHistory(found.held, second))) return false;
+      const [ontoSide, headSide] = restackSides(first, second, found.base);
+      const sides = [await git(ontoSide, who), await git(headSide, who)];
+      let out: string;
+      try {
+        out = await git(["-c", "merge.renames=true", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ...sides]);
+      } catch (error) {
+        // fx-swallow-ok: exit 1 is merge-tree's answer "conflicts", read from its output; anything else is "not a restack", which only refuses
+        const failed = error as { exitCode?: unknown; stdout?: Buffer };
+        if (failed.exitCode !== 1 || failed.stdout === undefined) return false;
+        out = failed.stdout.toString("utf8");
+      }
+      const [tree, ...conflicts] = names(out);
+      if (tree === undefined || !/^[0-9a-f]{40}$/.test(tree)) return false;
+      const own = new Set(names(await git(["diff", "--name-only", "--no-renames", "-z", found.base, first])));
+      const conflicted = new Set(conflicts);
+      if (conflicts.some((file) => !own.has(file))) return false;
+      if (names(await git(["diff", "--name-only", "--no-renames", "-z", tree, `${commit}^{tree}`])).some((file) => !conflicted.has(file))) return false;
+      for (const file of conflicted) {
+        // A conflicted file the restack deleted has nothing to read.
+        if ((await git(["ls-tree", "--name-only", commit, "--", file])) === "") continue;
+        // Only in files that conflicted: a line of equals signs is ordinary text elsewhere.
+        if (/^(<{7} |={7}\r?$|>{7} |\|{7} )/m.test(await git(["cat-file", "blob", `${commit}:${file}`]))) return false;
+      }
+      return true;
+    } catch {
+      // fx-swallow-ok: not shown to be a restack is the answer "no", which only ever refuses
       return false;
     }
   };
@@ -180,12 +222,32 @@ async function baseAfterParentMerges(work: string, input: PlanePublishInput, git
   const line = await git(["rev-list", "--first-parent", "--parents", "refs/fx/head", `^${input.privateBase}`]);
   if (line !== "" && line.split("\n").at(-1)!.split(" ")[1] !== input.privateBase) throw refusedMerge();
   const merges = await git(["rev-list", "--parents", "--merges", "refs/fx/head", "^refs/fx/parentfinal", "^refs/fx/default"]);
+  const restacks: string[] = [];
+  /** Merges that brought in the parent's branch rather than the default branch. */
+  const ofParentBranch: string[] = [];
   for (const line of merges === "" ? [] : merges.split("\n")) {
     const [commit, first, second, ...more] = line.split(" ");
-    if (first === undefined || second === undefined || more.length > 0) throw refusedMerge();
-    if (!(await inHistory(second, "refs/fx/parentfinal")) && !(await inHistory(second, "refs/fx/default"))) throw refusedMerge();
-    if ((await git(["rev-parse", `${commit}^{tree}`])) !== (await mergedTree(first, second))) throw refusedMerge();
+    if (commit === undefined || first === undefined || second === undefined || more.length > 0) throw refusedMerge();
+    const fromDefault = await inHistory(second, "refs/fx/default");
+    if (!fromDefault) {
+      if (!(await inHistory(second, "refs/fx/parentfinal"))) throw refusedMerge();
+      ofParentBranch.push(commit);
+    }
+    // A plain merge git cannot make is a conflict: only a restack may resolve one.
+    let plain: string | null = null;
+    try {
+      plain = await mergedTree(first, second);
+    } catch {
+      // fx-swallow-ok: no plain merge; the commit must then be shown to be a restack, or it is refused below
+      plain = null;
+    }
+    if ((await git(["rev-parse", `${commit}^{tree}`])) === plain) continue;
+    if (!fromDefault || !(await isRestack(commit, first, second))) throw refusedMerge();
+    restacks.push(commit);
   }
+  // One restack in a piece's life: a second would measure from a base holding lines the parent's review dropped, and read their absence as the piece removing them.
+  if (restacks.length > 1) throw refusedMerge();
+  for (const restack of restacks) for (const merge of ofParentBranch) if (await inHistory(restack, merge)) throw refusedMerge();
   // One best common ancestor each: with several, one of them would leave part of the parent's work in the diff.
   const held = async (ref: string): Promise<string> => {
     let found = "";
@@ -197,12 +259,13 @@ async function baseAfterParentMerges(work: string, input: PlanePublishInput, git
     if (!/^[0-9a-f]{40}$/.test(found)) throw refusedMerge();
     return found;
   };
-  const ofParent = await held("refs/fx/parentfinal");
   const ofDefault = await held("refs/fx/default");
+  // A restacked piece holds the parent's work as the default branch has it: the default branch alone is what it is compared with.
+  if (restacks.length > 0) return ofDefault;
+  const ofParent = await held("refs/fx/parentfinal");
   if (await inHistory(ofParent, ofDefault)) return ofDefault;
   if (await inHistory(ofDefault, ofParent)) return ofParent;
   // A commit of its own, never pushed or referenced: it only gives the two histories one name for the diff.
-  const who = { GIT_AUTHOR_NAME: input.identity.name, GIT_AUTHOR_EMAIL: input.identity.email, GIT_COMMITTER_NAME: input.identity.name, GIT_COMMITTER_EMAIL: input.identity.email };
   return git(["commit-tree", await mergedTree(ofParent, ofDefault), "-p", ofParent, "-p", ofDefault, "-m", "diff base"], who);
 }
 

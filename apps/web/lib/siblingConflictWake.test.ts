@@ -115,3 +115,20 @@ describe("wakeSiblingConflicts", () => {
     expect(worker.wakeConflictingSiblings).not.toHaveBeenCalled();
   });
 });
+
+describe("a push of the default branch", () => {
+  const push = (over: Record<string, unknown> = {}) => ({ accountId: "a", repoId: "r", eventName: "push" as never, payload: { ref: "refs/heads/main", repository: { default_branch: "main" }, ...over } as never });
+  it("asks the worker to take merged parents into refused stacked pieces, and reads nothing", async () => {
+    const worker = { wakeConflictingSiblings: vi.fn(), wakeRestacks: vi.fn(async () => 1) };
+    const readConflicting = vi.fn();
+    expect(await wakeSiblingConflicts({} as never, push(), { worker, readConflicting })).toBe(1);
+    expect(worker.wakeRestacks).toHaveBeenCalledWith({ accountId: "a", repoId: "r" });
+    expect(worker.wakeConflictingSiblings).not.toHaveBeenCalled();
+    expect(readConflicting).not.toHaveBeenCalled();
+  });
+  it.each([["another branch", { ref: "refs/heads/fx/issue-1" }], ["a deletion", { deleted: true }], ["no default branch named", { repository: {} }]])("does nothing for %s", async (_l, over) => {
+    const worker = { wakeConflictingSiblings: vi.fn(), wakeRestacks: vi.fn(async () => 1) };
+    expect(await wakeSiblingConflicts({} as never, push(over), { worker })).toBe(0);
+    expect(worker.wakeRestacks).not.toHaveBeenCalled();
+  });
+});
