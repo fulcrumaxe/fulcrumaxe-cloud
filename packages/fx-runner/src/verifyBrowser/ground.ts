@@ -68,6 +68,11 @@ export function groundAnswer(raw: unknown, trace: Pick<Trace, "sawFact" | "sawNu
     if (opts.signedInAs !== true) return { ok: false, reason: "signed_in_as_unavailable_not_allowed" };
     if (value.signed_in_as_unavailable !== SIGNED_IN_AS_UNAVAILABLE || Object.hasOwn(value, "signed_in_as")) return { ok: false, reason: "bad_value" };
   }
+  // The server's word that no browser was started: the model's own answer never says it.
+  if (isObject(value) && Object.hasOwn(value, "browser_not_started")) {
+    if (opts.signedInAs !== true) return { ok: false, reason: "browser_not_started_not_allowed" };
+    if (value.browser_not_started !== true || Object.hasOwn(value, "signed_in_as") || Object.hasOwn(value, "signed_in_as_unavailable")) return { ok: false, reason: "bad_value" };
+  }
   // Bug 175: the count of writes per journey is the server's, like the account: the model's own answer never carries one, the runner's reader of the finished file accepts it.
   if (isObject(value) && Object.hasOwn(value, "writes_seen")) {
     if (opts.signedInAs !== true) return { ok: false, reason: "writes_seen_not_allowed" };
@@ -80,7 +85,7 @@ export function groundAnswer(raw: unknown, trace: Pick<Trace, "sawFact" | "sawNu
     const w = value.reloads_seen;
     if (!isObject(w) || Object.entries(w).some(([id, n]) => !JOURNEY_ID.test(id) || typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_WRITES_SEEN)) return { ok: false, reason: "bad_value" };
   }
-  if (!isObject(value) || !onlyKeys(value, ["journeys", "signed_in_as", "signed_in_as_unavailable", "writes_seen", "reloads_seen"], ["journeys"]) || !Array.isArray(value.journeys) || value.journeys.length > MAX_JOURNEYS) return { ok: false, reason: "bad_shape" };
+  if (!isObject(value) || !onlyKeys(value, ["journeys", "signed_in_as", "signed_in_as_unavailable", "browser_not_started", "writes_seen", "reloads_seen"], ["journeys"]) || !Array.isArray(value.journeys) || value.journeys.length > MAX_JOURNEYS) return { ok: false, reason: "bad_shape" };
   const seen = new Set<string>();
   for (const [j, entry] of value.journeys.entries()) {
     if (!isObject(entry) || !onlyKeys(entry, JOURNEY_KEYS, JOURNEY_KEYS)) return { ok: false, reason: `journey ${j}: bad_shape` };

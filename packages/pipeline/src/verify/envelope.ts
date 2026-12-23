@@ -7,7 +7,7 @@ import { JOURNEY_RESULTS, type JourneyResult, type JourneyResultWord } from '@fx
  *   { "journeys": [ { "id": "c1", "result": "pass" | "fail" | "blocked", "steps": [ { "did": "...", "dom_fact": "...", "number": 3 } ],
  *                    "console_errors": 0, "undo_checked": true, "reloaded": true } ] }
  *
- * Every key is required except a step's `number`, the top-level `writes_seen` (an object of journey id to the whole number of state-changing requests the verify server's browser saw, written only by it) and the top-level `signed_in_as` (a string of 1 to 100 characters with no control character, written only by the trusted verify server) and `signed_in_as_unavailable` (the one word `sign_in_expired`, the same writer, never beside `signed_in_as`); any other key, at any depth, rejects the whole envelope. An answer over one megabyte is rejected unread.
+ * Every key is required except a step's `number`, the top-level `writes_seen` (an object of journey id to the whole number of state-changing requests the verify server's browser saw, written only by it) and the top-level `signed_in_as` (a string of 1 to 100 characters with no control character, written only by the trusted verify server) and `signed_in_as_unavailable` (the one word `sign_in_expired`, the same writer, never beside `signed_in_as`) and `browser_not_started` (`true`, the same writer, never beside either); any other key, at any depth, rejects the whole envelope. An answer over one megabyte is rejected unread.
  * What a page showed (`did`, `dom_fact`) is data: it is cut, stripped of control and invisible characters and markdown links, and kept as text. It never
  * decides anything and nothing here forwards it to a prompt.
  */
@@ -18,11 +18,11 @@ export const MAX_CONSOLE_ERRORS = 100_000;
 
 export type EnvelopeRejection = 'too_large' | 'not_json' | 'bad_shape' | 'extra_key' | 'duplicate_journey' | 'bad_value';
 /** `signedInAs` is present only when the envelope carried the optional top-level `signed_in_as`. */
-export type ParsedEnvelope = { ok: true; journeys: JourneyResult[]; signedInAs?: string; /** D#749 VERIFY-SIGNIN-EXPIRY: the verify server's own word that the app gave the saved sign-in no account. Never beside `signedInAs`. */ signInUnavailable?: true } | { ok: false; rejection: EnvelopeRejection };
+export type ParsedEnvelope = { ok: true; journeys: JourneyResult[]; signedInAs?: string; /** D#749 VERIFY-SIGNIN-EXPIRY: the verify server's own word that the app gave the saved sign-in no account. Never beside `signedInAs`. */ signInUnavailable?: true; /** The verify server's own word that it never started a browser, so there was no sign-in to read. Never beside the two above. */ browserNotStarted?: true } | { ok: false; rejection: EnvelopeRejection };
 
 const TOP_REQUIRED = ['journeys'];
 /** `signed_in_as` is optional and written only by the trusted verify server (the account it read from the signed-in browser), never by the model. */
-const TOP_KEYS = ['journeys', 'signed_in_as', 'signed_in_as_unavailable', 'writes_seen', 'reloads_seen'];
+const TOP_KEYS = ['journeys', 'signed_in_as', 'signed_in_as_unavailable', 'browser_not_started', 'writes_seen', 'reloads_seen'];
 /** Bug 175: `writes_seen` is optional and written only by the trusted verify server: for each journey it names, the count of state-changing requests its browser sent to the app (a whole number, at most this). */
 export const MAX_WRITES_SEEN = 1_000_000_000;
 /** The only value `signed_in_as_unavailable` may hold (D#749 VERIFY-SIGNIN-EXPIRY): written only by the trusted verify server when the app's identity route gave the saved sign-in no account. */
@@ -79,6 +79,11 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
     if (value.signed_in_as_unavailable !== SIGNED_IN_AS_UNAVAILABLE || signedInAs !== undefined) return { ok: false, rejection: 'bad_value' };
     signInUnavailable = true;
   }
+  let browserNotStarted = false;
+  if (Object.hasOwn(value, 'browser_not_started')) {
+    if (value.browser_not_started !== true || signedInAs !== undefined || signInUnavailable) return { ok: false, rejection: 'bad_value' };
+    browserNotStarted = true;
+  }
   const list = value.journeys;
   if (!Array.isArray(list) || list.length > MAX_JOURNEYS) return { ok: false, rejection: 'bad_shape' };
 
@@ -128,5 +133,5 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
     }
     for (const j of journeys) j.reloads_seen = Object.hasOwn(w, j.id) ? (w[j.id] as number) : 0;
   }
-  return { ok: true, journeys, ...(signedInAs === undefined ? {} : { signedInAs }), ...(signInUnavailable ? { signInUnavailable: true as const } : {}) };
+  return { ok: true, journeys, ...(signedInAs === undefined ? {} : { signedInAs }), ...(signInUnavailable ? { signInUnavailable: true as const } : {}), ...(browserNotStarted ? { browserNotStarted: true as const } : {}) };
 }

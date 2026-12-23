@@ -472,7 +472,7 @@ describe("a browser that cannot start (D#749)", () => {
     }
     const blocked = { journeys: [{ id: "c1", result: "blocked", steps: [], console_errors: 0, undo_checked: false, reloaded: false }] };
     expect(await r.call("submit_answer", { envelope: blocked })).toEqual({ text: "answer accepted", isError: false });
-    expect(JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8"))).toEqual(blocked);
+    expect(JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8"))).toEqual({ ...blocked, browser_not_started: true });
   });
 
   it("a failure of one action on a page that loaded keeps the plain code and no hint", async () => {

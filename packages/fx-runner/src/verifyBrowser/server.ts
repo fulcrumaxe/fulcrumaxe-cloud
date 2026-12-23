@@ -258,8 +258,9 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       const waiting = opts.refusals?.waiting();
       const login = driver === undefined ? undefined : await driver.identity().catch(() => undefined);
       // D#749 VERIFY-SIGNIN-EXPIRY: a browser that was started and got no account from the app's identity route holds a sign-in the app no longer knows. The server says so with one fixed word, so the
-      // cloud waits for a new sign-in instead of calling it the wrong account. With no browser started there is nothing to say, and the field is left out as before.
-      const extra = login !== undefined ? { signed_in_as: login } : driver !== undefined ? { signed_in_as_unavailable: SIGNED_IN_AS_UNAVAILABLE } : undefined;
+      // cloud waits for a new sign-in instead of calling it the wrong account. With no browser started there was no sign-in to read, and the server says that instead (`browser_not_started`), so the cloud
+      // does not call it the wrong account either.
+      const extra = login !== undefined ? { signed_in_as: login } : driver !== undefined ? { signed_in_as_unavailable: SIGNED_IN_AS_UNAVAILABLE } : { browser_not_started: true };
       // Bug 175: for every journey this answer names that was begun, how many writes the browser saw while it was checked. Left out when no browser ever started (nothing was observed).
       const named = (JSON.parse(verdict.json) as { journeys: Array<{ id: string }> }).journeys.map((j) => j.id).filter((id) => journeyWrites.has(id) && !unknownJourneys.has(id));
       const writes = driver === undefined || named.length === 0 ? undefined : { writes_seen: Object.fromEntries(named.map((id) => [id, journeyWrites.get(id)!])) };
@@ -268,7 +269,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       const reloads = driver === undefined || reloaded.length === 0 ? undefined : { reloads_seen: Object.fromEntries(reloaded.map((id) => [id, journeyReloads.get(id)!])) };
       // Set after what the model sent, so neither key can be its own.
       const record = opts.refusals === undefined ? undefined : { schema: ANSWER_SCHEMA, refusals: opts.refusals.report(waiting) };
-      const json = extra === undefined && writes === undefined && reloads === undefined && record === undefined ? verdict.json : JSON.stringify({ ...(JSON.parse(verdict.json) as Record<string, unknown>), ...extra, ...writes, ...reloads, ...record });
+      const json = JSON.stringify({...(JSON.parse(verdict.json) as Record<string, unknown>), ...extra, ...writes, ...reloads, ...record });
       await fs.writeFile(path.join(opts.jobDir, "answer.json"), scrub(opts.answerFilter?.(json) ?? json), { flag: "wx", mode: 0o600 });
       accepted = true;
       return ok("answer accepted");
