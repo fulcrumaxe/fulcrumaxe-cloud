@@ -7,6 +7,7 @@ import { loadPlaywright } from "./loadPlaywright.js";
 import { isDownloadResponse, proofFromHeaders, type DownloadProof } from "./download.js";
 import { readScopedState } from "./stateScope.js";
 import { headersWithBypass } from "./bypass.js";
+import type { RefusalLog, SeenRequest } from "./refusals.js";
 import { hostRulesArg, isAllowedUrl, type BasePin } from "./pin.js";
 import { startOriginProxy, type OriginProxy } from "./proxy.js";
 import { SNAPSHOT_SCRIPT, type RawElement } from "./snapshot.js";
@@ -147,6 +148,8 @@ export interface DriverConfig {
   /** The Vercel protection bypass secret, only when the server found the base origin to be the registered cloud origin. Sent to the base origin alone (bypass.ts); never logged or reported. */
   bypassSecret?: string | undefined;
   onConsole(type: string, text: string): void;
+  /** When set, told of every request the browser sends and how it ended (refusals.ts). The sandbox server sets it; a runner does not. */
+  refusals?: RefusalLog | undefined;
   /** Run on a download's file name before it is reduced to the safe alphabet. The sandbox server removes values with it; a runner sets nothing. */
   cleanFilename?: ((name: string) => string) | undefined;
   /** One line for whoever runs the server (its stderr), never the page's console, which the model reads. */
@@ -289,7 +292,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       if (pageLoad) blockedNavigations += 1;
     };
     // The page's newest document load, and whether it was refused and its error page is still to come. That page would cancel a load started before it lands, so `go` waits for it first.
-    let mainLoad: { url(): string } | undefined;
+    let mainLoad: SeenRequest | undefined;
     let errorPageDue = false;
     await context.addInitScript(NO_WEBRTC_SCRIPT);
     await context.route("**/*", async (route) => {
@@ -303,10 +306,19 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         return cfg.bypassSecret === undefined ? route.continue() : route.continue({ headers: headersWithBypass(request.headers(), request.url(), cfg.base, cfg.bypassSecret) });
       }
       recordBlocked(request.isNavigationRequest());
+      cfg.refusals?.refused(request, "rule", false);
       if (request === mainLoad) errorPageDue = true;
       return route.abort("blockedbyclient");
     });
     // A WebSocket is not a request the route sees. Its address is judged here as the http(s) origin it would be, and nothing else is connected.
+    const refusals = cfg.refusals;
+    if (refusals !== undefined) {
+      // The browser's own account of each request: page script cannot change it, and with a route set there is no HTTP cache to answer from.
+      const own = (r: SeenRequest): boolean => isAllowedUrl(r.url(), cfg.base);
+      context.on("request", (r) => refusals.sent(r, own(r)));
+      context.on("response", (res) => refusals.answered(res.request(), res.status(), own(res.request())));
+      context.on("requestfailed", (r) => refusals.failed(r));
+    }
     // Bug 178: an EventSource stream is held open for good by design and says nothing about a save on its way, so it is not tracked. Every other same-origin request is: a GET can be the first step of a save
     // (fetch a token, then POST), so one still open as a journey ends may be about to write. A long poll made with fetch therefore still makes the journey unknown, which fails closed.
     context.on("request", (r) => {
@@ -349,6 +361,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         return;
       }
       recordBlocked(false);
+      cfg.refusals?.refused({ method: () => "GET", url: () => socket.url(), isNavigationRequest: () => false }, "rule", false);
       return void socket.close();
     });
     // A worker can open sockets and make requests the driver cannot fully see (a socket opened inside a dedicated worker does not pass routeWebSocket), so while any worker is alive the
@@ -383,6 +396,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       if (frame === page.mainFrame() && page.url().startsWith("chrome-error:")) errorPageDue = false;
       if (frame !== page.mainFrame() || !navPending) return;
       navPending = false;
+      cfg.refusals?.newDocument(mainLoad);
       for (const r of [...inFlight] as Array<{ isNavigationRequest(): boolean }>) if (!r.isNavigationRequest()) inFlight.delete(r);
       // The old document's sockets are gone with it, whether or not the browser reports each close.
       handshaken.clear();
@@ -415,6 +429,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       settle(): void;
     }
     let capture: Capture | undefined;
+    const pausedRequest = (e: { resourceType: string; request: { url: string; method: string } }): SeenRequest => ({ method: () => e.request.method, url: () => e.request.url, isNavigationRequest: () => e.resourceType === "Document" });
     cdp.on("Fetch.requestPaused", (e) => {
       const status = e.responseStatusCode ?? 0;
       if (capture !== undefined && ["Document", "XHR", "Fetch", "Other"].includes(e.resourceType) && isAllowedUrl(e.request.url, cfg.base) && status >= 200 && !(status >= 300 && status < 400)) {
@@ -422,7 +437,10 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         if (capture.file === undefined && isDownloadResponse(headers)) {
           capture.file = proofFromHeaders(status, headers, cfg.cleanFilename);
           capture.settle();
+          cfg.refusals?.dropping(e.request.url);
           cdp.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Aborted" }).catch(() => undefined);
+          // This response is dropped here, so the browser's events never show its status.
+          if (status === 401 || status === 403) cfg.refusals?.refused(pausedRequest(e), status === 401 ? "401" : "403", true);
           return;
         }
         if (status >= 400 && capture.failure === undefined) {
@@ -441,7 +459,10 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
           allowed = false;
         }
       }
-      if (!allowed) recordBlocked(e.resourceType === "Document");
+      if (!allowed) {
+        recordBlocked(e.resourceType === "Document");
+        cfg.refusals?.refused(pausedRequest(e), "rule", false);
+      }
       if (!allowed && e.resourceType === "Document" && e.request.url === mainLoad?.url()) errorPageDue = true;
       const answer = allowed ? cdp.send("Fetch.continueResponse", { requestId: e.requestId }) : cdp.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "BlockedByClient" });
       answer.catch(() => undefined);
@@ -473,7 +494,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
           try {
             // Bug 177: opening the address the page is already on is a reload as far as "did it persist" goes.
             const sameUrl = sameAddress(url, page.url());
-            const response = await page.goto(url, { waitUntil: "domcontentloaded" });
+            cfg.refusals?.opening(true);
+            const response = await page.goto(url, { waitUntil: "domcontentloaded" }).finally(() => cfg.refusals?.opening(false));
             // A fragment jump on the page already open is a same-document navigation: no request, no new document, and goto answers null. Only a real document load of the same address is a reload.
             if (sameUrl && response !== null) {
               reloadsSeen += 1;
@@ -547,7 +569,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         }),
       reload: () =>
         guard(async () => {
-          await page.reload({ waitUntil: "domcontentloaded" });
+          cfg.refusals?.opening(true);
+          await page.reload({ waitUntil: "domcontentloaded" }).finally(() => cfg.refusals?.opening(false));
           reloadsSeen += 1;
           reloadsSinceWrite += 1;
         }),

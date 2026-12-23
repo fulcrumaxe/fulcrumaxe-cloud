@@ -584,6 +584,8 @@ export const VERIFY_DETAIL_SENTENCES = {
   public_repo: "The check did not start because this repository is public, and a runner doesn't run on a public repository.",
   repo_visibility_unknown: "The check did not start because GitHub did not say whether this repository is public or private. Verify again in a few minutes.",
   verified_consent_stale: "The check did not start because this repository's verified-copy consent is out of date. Confirm it in the repository settings, then Verify again.",
+  person_step: "A step needs something the checking sign-in is not allowed to do, so a person has to do it.",
+  request_not_completed: "A step's request was stopped by the checking browser's own rule or got no answer, so it could not be checked.",
 };
 export const VERIFY_METHOD_WORDS = {
   chrome_runner: "Chrome on your runner",

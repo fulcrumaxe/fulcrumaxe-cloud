@@ -5,6 +5,7 @@ import { bypassAllowedFor } from "./bypass.js";
 import { proofLine, proofValues } from "./download.js";
 import { findChromium, launchDriver, ToolError, type DriverConfig, type PageDriver } from "./driver.js";
 import { SIGNED_IN_AS_UNAVAILABLE, groundAnswer } from "./ground.js";
+import { ANSWER_SCHEMA, REFUSAL_SETTLE_MS, type RefusalLog } from "./refusals.js";
 import { isAllowedUrl, parseBase, resolveOpenPath, type BasePin } from "./pin.js";
 import { cleanPageText, fenced, MAX_RESULT_CHARS, snapshotBody } from "./snapshot.js";
 import { MAX_JOB_MS, Trace, numbersIn } from "./trace.js";
@@ -41,7 +42,7 @@ export const TOOLS: Readonly<Record<string, ToolDef>> = {
   read_number: { description: "Read the element with this ref and return its text and the number it holds.", props: { ref: REF }, required: ["ref"] },
   download_check: { description: "Click a download control (a button or link that downloads a file, for example \"Download this list\") by its ref, and report what the file response's headers said: status, content-type, file name and length. No file is saved and the body is never read; the transfer is stopped once the headers are in. Only a response from the app itself counts. Use it for a journey whose point is that a download works; quote the status, content-type or file name it returns as a dom_fact or number.", props: { ref: REF }, required: ["ref"] },
   console: { description: "The count of console errors since the start and the first few console messages.", props: {}, required: [] },
-  submit_answer: { description: "Submit the final JSON answer once. Every dom_fact must be a short piece of text copied exactly, word for word, from one snapshot taken in that journey (for example `Local-only`), with no description or commentary around it; every number must be one the page showed. Explanations go in did.", props: { envelope: { type: "json" } }, required: ["envelope"] },
+  submit_answer: { description: "Submit the final JSON answer once. Every dom_fact must quote the whole line, copied exactly, word for word, from one snapshot taken in that journey (for example `Local-only`), with no description or commentary around it; every number must be one the page showed. Explanations go in did.", props: { envelope: { type: "json" } }, required: ["envelope"] },
 };
 
 export function toolList(): Array<{ name: string; description: string; inputSchema: unknown }> {
@@ -71,6 +72,9 @@ function checkArgs(def: ToolDef, args: unknown): Record<string, unknown> | undef
   return given;
 }
 
+/** The tools that act on the page, so what it sends afterwards may be the current journey's doing. */
+const ACTIONS: ReadonlySet<string> = new Set(["open", "click", "type", "select", "press", "reload", "download_check"]);
+
 export interface ServerOptions {
   /** The app under test. Everything the browser may reach is this origin. */
   baseUrl: string;
@@ -92,6 +96,8 @@ export interface ServerOptions {
   openDriver?: (cfg: DriverConfig) => Promise<PageDriver>;
   /** Applied to the answer's JSON just before it is written; the sandbox entry removes credentials and email addresses with it (sandbox.ts). */
   answerFilter?: (json: string) => string;
+  /** When set, the answer carries `schema` and `refusals`: what was refused during each journey. The sandbox entry sets it; a runner's answer is unchanged. */
+  refusals?: RefusalLog;
   /** The longest the server waits for a quiet moment at a journey boundary (default 3000 ms); tests shorten it. */
   quietMaxMs?: number;
   /** One line for whoever runs the server; the entries write it to stderr. Handed to the driver, never to the model. */
@@ -127,6 +133,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   const unknownJourneys = new Set<string>();
   let socketBase = 0;
   const QUIET_MS = 500;
+  // Where refusals are recorded, a journey is not over until its last action has had this long to send what it started (a delayed or debounced request).
+  const settleMs = opts.refusals === undefined ? QUIET_MS : REFUSAL_SETTLE_MS;
   // When the last browser action ended: what a click starts (a debounced or slow first fetch) may not have reached the network yet, so a quiet network right after an action is not yet quiet.
   let lastActionAt = 0;
   // At a journey boundary the browser may still be partway through what the last click started (a delayed fetch, a token request before a save). Wait until no same-origin request is in flight and none has started
@@ -138,7 +146,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       const act = driver.activity();
       // The write age is judged with the start age: the driver stamps a start when the browser reports the request and a write when its route handler runs, a moment later (longer on a loaded machine), so a
       // start can be QUIET_MS old while its write is not. settleWrites calls such a boundary unknown, so the wait must outlast both.
-      const quiet = act.inFlight === 0 && (act.lastStartAgoMs === null || act.lastStartAgoMs >= QUIET_MS) && (act.lastWriteAgoMs === null || act.lastWriteAgoMs >= QUIET_MS) && act.socketsOpen === 0 && Date.now() - lastActionAt >= QUIET_MS;
+      const quiet = act.inFlight === 0 && (act.lastStartAgoMs === null || act.lastStartAgoMs >= QUIET_MS) && (act.lastWriteAgoMs === null || act.lastWriteAgoMs >= QUIET_MS) && act.socketsOpen === 0 && Date.now() - lastActionAt >= settleMs;
       if (quiet || Date.now() >= limit) return;
       await new Promise<void>((resolve) => setTimeout(resolve, 50));
     }
@@ -189,7 +197,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     if (driver !== undefined) return driver;
     const executablePath = opts.executablePath ?? findChromium(opts.hostEnv);
     if (executablePath === undefined) throw new ToolError("no_browser");
-    const started = await open({ base, executablePath, jobDir: opts.jobDir, storageStatePath: opts.storageStatePath, hostEnv: opts.hostEnv, ignoreHttpsErrors: opts.ignoreHttpsErrors, ...(opts.bypassSecret !== undefined && bypassAllowedFor(base, opts.cloudOrigin) ? { bypassSecret: opts.bypassSecret } : {}), ...(opts.log === undefined ? {} : { log: opts.log }), onConsole: (t, x) => trace.console(t, cleanPageText(x, 300)) });
+    const started = await open({ base, executablePath, jobDir: opts.jobDir, storageStatePath: opts.storageStatePath, hostEnv: opts.hostEnv, ignoreHttpsErrors: opts.ignoreHttpsErrors, ...(opts.bypassSecret !== undefined && bypassAllowedFor(base, opts.cloudOrigin) ? { bypassSecret: opts.bypassSecret } : {}), ...(opts.log === undefined ? {} : { log: opts.log }), onConsole: (t, x) => trace.console(t, cleanPageText(x, 300)), ...(opts.refusals === undefined ? {} : { refusals: opts.refusals }) });
     // The job may have been stopped while the browser was starting: nothing launched after a stop is kept.
     if (stopped) {
       await started.close().catch(() => undefined);
@@ -241,11 +249,13 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     if (name === "submit_answer") {
       if (accepted) return fail("already_submitted");
       const verdict = groundAnswer(a.envelope, trace);
-      if (!verdict.ok) return fail("answer_rejected", verdict.reason.endsWith("dom_fact_not_seen") ? `${verdict.reason}: that dom_fact is not text from a snapshot of this journey. Copy a short piece of the page text exactly (no quotes around it, no description) and submit again.` : verdict.reason.endsWith("bad_value") ? `${verdict.reason}: keep each did and dom_fact under 300 characters, result one of the allowed words, and submit again.` : verdict.reason);
+      if (!verdict.ok) return fail("answer_rejected", verdict.reason.endsWith("dom_fact_not_seen") ? `${verdict.reason}: that dom_fact is not text from a snapshot of this journey. Copy the whole line the page shows, exactly (no quotes around it, no description) and submit again.` : verdict.reason.endsWith("bad_value") ? `${verdict.reason}: keep each did and dom_fact under 300 characters, result one of the allowed words, and submit again.` : verdict.reason);
       // The signed-in account is recorded here, by the server, from the app's own identity route through the saved session. The model cannot set it (a `signed_in_as` of its own was
       // refused above); when the lookup gives nothing the field is left out, and the cloud then fails the row closed.
       await quietWait();
       settleWrites(true);
+      // Noted here: the identity call below takes a while, and a read the page starts during it is not one with no answer.
+      const waiting = opts.refusals?.waiting();
       const login = driver === undefined ? undefined : await driver.identity().catch(() => undefined);
       // D#749 VERIFY-SIGNIN-EXPIRY: a browser that was started and got no account from the app's identity route holds a sign-in the app no longer knows. The server says so with one fixed word, so the
       // cloud waits for a new sign-in instead of calling it the wrong account. With no browser started there is nothing to say, and the field is left out as before.
@@ -256,7 +266,9 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       // Bug 177: the reloads the driver performed, for every journey this answer names that was begun (0 when none). Left out when no browser ever started, like the writes. A journey never begun has no entry.
       const reloaded = (JSON.parse(verdict.json) as { journeys: Array<{ id: string }> }).journeys.map((j) => j.id).filter((id) => journeyReloads.has(id));
       const reloads = driver === undefined || reloaded.length === 0 ? undefined : { reloads_seen: Object.fromEntries(reloaded.map((id) => [id, journeyReloads.get(id)!])) };
-      const json = extra === undefined && writes === undefined && reloads === undefined ? verdict.json : JSON.stringify({ ...(JSON.parse(verdict.json) as Record<string, unknown>), ...extra, ...writes, ...reloads });
+      // Set after what the model sent, so neither key can be its own.
+      const record = opts.refusals === undefined ? undefined : { schema: ANSWER_SCHEMA, refusals: opts.refusals.report(waiting) };
+      const json = extra === undefined && writes === undefined && reloads === undefined && record === undefined ? verdict.json : JSON.stringify({ ...(JSON.parse(verdict.json) as Record<string, unknown>), ...extra, ...writes, ...reloads, ...record });
       await fs.writeFile(path.join(opts.jobDir, "answer.json"), scrub(opts.answerFilter?.(json) ?? json), { flag: "wx", mode: 0o600 });
       accepted = true;
       return ok("answer accepted");
@@ -267,6 +279,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       settleWrites(true);
       trace.begin(a.id as string);
       currentJourney = a.id as string;
+      opts.refusals?.journey(currentJourney);
       if (!journeyWrites.has(currentJourney)) journeyWrites.set(currentJourney, 0);
       if (!journeyReloads.has(currentJourney)) journeyReloads.set(currentJourney, 0);
       return ok("journey started");
@@ -278,6 +291,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     const blockedBefore = d.blocked().navigations;
     const str = (k: string): string => a[k] as string;
     let reply: Reply;
+    if (ACTIONS.has(name as string)) opts.refusals?.acted();
     try {
       switch (name) {
         case "open": {
