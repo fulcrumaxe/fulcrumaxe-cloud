@@ -75,7 +75,7 @@ export interface SliceRigOptions {
   script: SliceScript;
   vm?: RecordingVmOptions;
   limits?: Partial<RunLimits>;
-  reader?: { probeMs?: number; trailerWaitMs?: number; echoTimeoutMs?: number; exitWaitMs?: number };
+  reader?: { probeMs?: number; trailerWaitMs?: number; echoTimeoutMs?: number; exitWaitMs?: number; outageMs?: number; pauseMs?: number };
   /** The test's spend rule: once the metered total passes this, the handler stops the sandbox and throws (the target's spend kill). */
   stopAbove?: number;
   runId?: string;
@@ -103,7 +103,7 @@ export function sliceRig(o: SliceRigOptions) {
   const inner = scriptedAgent(o.script, name);
   const raw: VercelSandboxSdk = { create: async () => inner, get: async () => inner };
   const sdk = recordingSdk(raw, vm);
-  const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, reader: { probeMs: 20, trailerWaitMs: 60, exitWaitMs: 40, ...o.reader } });
+  const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, reader: { probeMs: 20, trailerWaitMs: 60, outageMs: 0, pauseMs: 1, exitWaitMs: 40, ...o.reader } });
   const flags: ReaderFlag[] = [];
   const limits = { ...SLICE_LIMITS, ...o.limits };
   let handle!: SandboxHandle;

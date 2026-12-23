@@ -197,6 +197,8 @@ export interface LastResultState {
  */
 export interface PortReaderState {
   file: { count: number; chain: string };
+  /** When the streak of failed reads the cursor counts began (ms since 1970); absent when the last read worked. */
+  failingSince?: number;
   trailer: { seq: number; code: number | null; sig: string | null; lines: number; bytes: number } | null;
   seq: number;
   lastResult: LastResultState | null;
@@ -244,7 +246,8 @@ export function parsePortReaderState(raw: unknown): PortReaderState {
   if (lr !== null && lr.type !== "result" && lr.type !== "error") throw new Error("reader state: bad lastResult");
   if (!isCountN(r.seq)) throw new Error("reader state: bad seq");
   if (r.lastResultSubtype !== null && typeof r.lastResultSubtype !== "string") throw new Error("reader state: bad subtype");
-  return { file: { count: file.count, chain: file.chain }, trailer, seq: r.seq, lastResult: lr, lastEnvelope: obj(r.lastEnvelope, "lastEnvelope"), lastResultSubtype: r.lastResultSubtype as string | null };
+  if (r.failingSince !== undefined && !isCountN(r.failingSince)) throw new Error("reader state: bad failing time");
+  return { ...(r.failingSince !== undefined && { failingSince: r.failingSince as number }), file: { count: file.count, chain: file.chain }, trailer, seq: r.seq, lastResult: lr, lastEnvelope: obj(r.lastEnvelope, "lastEnvelope"), lastResultSubtype: r.lastResultSubtype as string | null };
 }
 
 /**

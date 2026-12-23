@@ -85,7 +85,7 @@ function fakeSdk(reads: SdkSession[][][] = [[[]]]) {
 }
 
 const newPort = (f: ReturnType<typeof fakeSdk>, callTimeoutMs?: number) =>
-  createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: f.sdk, measureRetryDelayMs: 0, callTimeoutMs });
+  createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: f.sdk, measureRetryDelayMs: 0, callTimeoutMs, reader: { outageMs: 0, pauseMs: 1 } });
 
 const handle: SandboxHandle = { runId: "", sandboxName: NAME };
 

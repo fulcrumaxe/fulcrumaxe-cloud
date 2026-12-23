@@ -67,7 +67,7 @@ function fakeSdk(knobs: { status?: string; agentCommandError?: Error; getError?:
   return { sdk, events, calls, release };
 }
 
-const newPort = (sdk: VercelSandboxSdk) => createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, measureRetryDelayMs: 0 });
+const newPort = (sdk: VercelSandboxSdk) => createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, measureRetryDelayMs: 0, reader: { outageMs: 0, pauseMs: 1 } });
 
 function startOpts(overrides: Partial<StartDetachedOptions> = {}): StartDetachedOptions {
   return {

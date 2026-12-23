@@ -360,7 +360,7 @@ function portRig(script: Script, vmOpts: RecordingVmOptions = {}, readerTiming: 
     sdk: extra.wrapSdk ? extra.wrapSdk(sdk) : sdk,
     ...(extra.callTimeoutMs !== undefined && { callTimeoutMs: extra.callTimeoutMs }),
     ...(extra.limits !== undefined && { limits: extra.limits }),
-    reader: { probeMs: 20, trailerWaitMs: 60, ...readerTiming },
+    reader: { probeMs: 20, trailerWaitMs: 60, outageMs: 0, pauseMs: 1, ...readerTiming },
   });
   const events: NormalizedEvent[] = [];
   const flags: ReaderFlag[] = [];

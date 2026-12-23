@@ -379,7 +379,7 @@ export interface CreateVercelSandboxPortOptions {
   /** Pause between `measure`'s reads while a session's figures are not reported yet. Default 2 s. */
   measureRetryDelayMs?: number;
   /** D#2 RLR-3b: the run-log reader's waits (tests shorten them). Defaults: `PROBE_EXIT_MS`, `TRAILER_WAIT_MS`, `ECHO_REPLAY_TIMEOUT_MS`, `EXIT_WAIT_MS`. */
-  reader?: { probeMs?: number; trailerWaitMs?: number; echoTimeoutMs?: number; exitWaitMs?: number };
+  reader?: { probeMs?: number; trailerWaitMs?: number; echoTimeoutMs?: number; exitWaitMs?: number; outageMs?: number; pauseMs?: number };
 }
 
 /**
@@ -673,8 +673,15 @@ export const TRAILER_WAIT_MS = 5_000;
 export const EXIT_WAIT_MS = 8_000;
 /** The exit replay of the recorder's echo is bounded; 50 MB replayed in about 2 s in the spike. */
 export const ECHO_REPLAY_TIMEOUT_MS = 120_000;
-/** Reads that fail in a row, with the command still running, before the reader gives up (`reader_unavailable`). */
+/**
+ * The reader gives up (`reader_unavailable`) when this many passes in a row have failed AND the failures have lasted `READ_OUTAGE_MS`. A pass is one read with the
+ * look at the command that follows it, counted once; a provider outage of a minute or two is waited out, a sandbox that is gone is still noticed in minutes.
+ */
 export const READ_FAILURE_LIMIT = 3;
+export const READ_OUTAGE_MS = 180_000;
+/** The pause after a failed pass: this long after the first, doubled for each further one, never more than `READ_PAUSE_MAX_MS`. */
+export const READ_PAUSE_MS = 1_000;
+export const READ_PAUSE_MAX_MS = 20_000;
 /** After the command has exited the reader asks for what is left at most this many times. */
 export const DRAIN_READS = 4;
 /** What a read's stdout may hold beyond its cap: the 0xff byte, `@` and up to 15 digits. */
@@ -1012,6 +1019,10 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
   assertPositiveInt(echoTimeoutMs, "reader.echoTimeoutMs");
   const exitWaitMs = options.reader?.exitWaitMs ?? Math.min(EXIT_WAIT_MS, callTimeoutMs);
   assertPositiveInt(exitWaitMs, "reader.exitWaitMs");
+  const outageMs = options.reader?.outageMs ?? READ_OUTAGE_MS;
+  const pauseMs = options.reader?.pauseMs ?? READ_PAUSE_MS;
+  if (!Number.isSafeInteger(outageMs) || outageMs < 0) throw new Error("createVercelSandboxPort: reader.outageMs must not be negative");
+  assertPositiveInt(pauseMs, "reader.pauseMs");
   /** The port-wide defaults. A launch resolves its own on top (D#2 H14c-3-2d-1, C56 s1). */
   const portLimits = resolveRunLimits(options.limits);
   /** Each sandbox's `timeoutMs` as created here; a launch is checked against it. */
@@ -1759,8 +1770,10 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       let offset = attach?.cursor.byteOffset ?? 0;
       let nextSeq = attach?.cursor.nextSeq ?? 0;
       let headStreak = 0;
-      // A streak of failed reads is carried across slices (the saved count), so many short slices that all fail still reach the limit.
+      // A streak of failed passes is carried across slices (the saved count and when it began), so many short slices that all fail still reach the limit, and an
+      // outage that spans a hand-over is measured from its start.
       let failedReads = attach?.cursor.readFailures ?? 0;
+      let failingSince = restored?.failingSince;
       let exitCode: number | undefined;
       let trailerMissing = false;
       let launchRefused = false;
@@ -1842,6 +1855,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           lastResult: lr,
           lastEnvelope: env,
           lastResultSubtype: typeof lastResultSubtype === "string" ? lastResultSubtype : null,
+          ...(failingSince !== undefined && { failingSince }),
         };
       };
       /** One checkpoint: the cursor, the guard, the monotone effects and the port's own state, committed by the caller together with its parts. */
@@ -1912,6 +1926,23 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           await maybeCheckpoint();
         }
         return { progressed: out.records.length > 0, caughtUp: out.size !== null && offset >= out.size, failed: false };
+      };
+      /** Counts a failed pass; true when the streak is long enough, in passes and in time, to give the reader up. */
+      const noteFailure = (): boolean => {
+        failedReads++;
+        failingSince ??= Date.now();
+        return failedReads >= READ_FAILURE_LIMIT && Date.now() - failingSince >= outageMs;
+      };
+      const readRecovered = (): void => {
+        failedReads = 0;
+        failingSince = undefined;
+      };
+      /** The growing pause after a failed pass. A stop or a limit cuts it short, and so does the end of the slice. */
+      const backOff = async (): Promise<void> => {
+        let ms = Math.min(pauseMs * 2 ** Math.min(Math.max(failedReads - 1, 0), 16), READ_PAUSE_MAX_MS);
+        if (attach !== undefined && !exiting) ms = Math.min(ms, Math.max(attach.untilMs - Date.now(), 0));
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await orStopped(new Promise<void>((resolve) => void (timer = setTimeout(resolve, ms)))).finally(() => clearTimeout(timer));
       };
       /** `work`, or "stopped" when `stop()` or the runner's own limit comes first (the abandoned work is left to settle). */
       const orStopped = async <T,>(work: Promise<T>): Promise<T | "stopped"> => {
@@ -2086,11 +2117,14 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
               break;
             }
             await maybeCheckpoint();
+            let failed = false;
             if (fileTrailer === null) {
               const r = await step();
               if (r === "stopped" || limitHit !== undefined) break;
-              failedReads = r.failed ? failedReads + 1 : 0;
+              failed = r.failed;
+              if (!failed) readRecovered();
               if (sliceOver()) {
+                if (failed) noteFailure(); // the next slice decides; this one only leaves it counted
                 sliceEnd = "slice"; // the budget ran out inside the read: hand over before asking the command, the next slice picks up from the cursor
                 break;
               }
@@ -2104,22 +2138,27 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
               exiting = true;
               break;
             }
-            if (probe === undefined) failedReads++;
+            if (probe === undefined) failed = true;
             else if (fileTrailer !== null) fail("record_file_tampered", "trailer on a running command"); // RLR-0c condition 6: wait() did not agree within seconds
-            if (failedReads >= READ_FAILURE_LIMIT) fail("reader_unavailable", "reader unavailable");
+            if (failed) {
+              if (noteFailure()) fail("reader_unavailable", "reader unavailable");
+              await maybeCheckpoint();
+              await backOff();
+            }
           }
           if (sliceEnd === undefined) startBeat(); // the loop ended for good: what follows is the exit sequence, which keeps the lease alive
           if (exitCode !== undefined && !run.stopped && limitHit === undefined) {
             // The command has exited: read what is left, up to the trailer.
-            // A read that fails is tried again (as in the loop above, up to READ_FAILURE_LIMIT in a row) before the trailer is given up on.
-            for (let reads = 0, failures = 0; reads < DRAIN_READS && fileTrailer === null; ) {
+            // A read that fails is tried again (with the same pauses and the same bound as in the loop above) before the trailer is given up on.
+            for (let reads = 0; reads < DRAIN_READS && fileTrailer === null; ) {
               const r = await step();
               if (r === "stopped" || limitHit !== undefined) break;
               if (r.failed) {
-                if (++failures >= READ_FAILURE_LIMIT) break;
+                if (noteFailure()) break;
+                await backOff();
                 continue;
               }
-              failures = 0;
+              readRecovered();
               if (!r.progressed) break;
               reads++;
             }

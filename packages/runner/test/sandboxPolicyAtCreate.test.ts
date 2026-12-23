@@ -98,7 +98,7 @@ function strictFake() {
   return { sdk, creates, unenforcedCommands, everAllowAll, commands, state, getCalls: () => getCalls };
 }
 
-const port = (sdk: VercelSandboxSdk) => createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk });
+const port = (sdk: VercelSandboxSdk) => createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, reader: { outageMs: 0, pauseMs: 1 } });
 const agentPolicy = () => keyedPolicy(networkPolicy("code-reviewer", "team", { provider: "ai_gateway", githubForwardHost: GH_HOST }));
 
 const KINDS: Array<{ kind: string; opts: CreateSandboxOptions }> = [

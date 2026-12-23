@@ -937,10 +937,19 @@ export class SandboxTarget implements ExecutionTarget {
 
     let startResult: StartDetachedResult;
     const handOff = this.handOffOf(run, bk);
+    // A cancel on another server can land while the wake is being answered: its stop finds nothing running yet, and no other follows. So the run is looked at
+    // again once the wake has answered, before any command, and once more when the agent has started.
+    let endedInWake = false;
     await this.beforeSandbox(run, bk, () => this.markRequested(run, sandboxName));
     try {
       startResult = this.deps.sandboxPort.resume(handle, sessionId, run.prompt, {
-        onSession: (id) => this.recordSession(run, bk, id),
+        onSession: async (id) => {
+          await this.recordSession(run, bk, id);
+          if (await this.isRunStillPending(run.accountId, run.id)) return;
+          endedInWake = true;
+          bk.hookResumed = true; // no agent will run: the stream's finalize must not write an outcome
+          throw new DispatchAbortedError(run.id); // the launch ends here; the stop is below, outside the launch it would otherwise wait for
+        },
         runId: run.id,
         role: run.role,
         roleCard: run.roleCard,
@@ -984,16 +993,25 @@ export class SandboxTarget implements ExecutionTarget {
     const notFound = (err: unknown): boolean => err instanceof SandboxNotFoundError;
     const finalizing = hookFired
       .then((lastEvent) =>
-        bk.handedOff ? undefined : this.finalizeAndResume(run, buildTerminalReport(lastEvent, getSessionId() ?? sessionId, bk.cumulativeModelUsd, snapshotOf(bk))),
+        bk.handedOff || endedInWake ? undefined : this.finalizeAndResume(run, buildTerminalReport(lastEvent, getSessionId() ?? sessionId, bk.cumulativeModelUsd, snapshotOf(bk))),
       )
       .catch((err: unknown) =>
-        notFound(err) ? undefined : this.finalizeAndResume(
+        notFound(err) || endedInWake ? undefined : this.finalizeAndResume(
           run,
           buildAbortTerminalReport(abortOf(bk, err), getSessionId() ?? sessionId, bk.cumulativeModelUsd, snapshotOf(bk)),
         ),
       );
     this.keepAlive(finalizing);
-    if ((await this.awaitAgentStart(run, bk, handle, launched, notFound)) === "not_found") return this.dispatch(this.freshSessionRun(run));
+    const started = launched?.catch((err: unknown) => {
+      if (!endedInWake) throw err;
+    });
+    if ((await this.awaitAgentStart(run, bk, handle, started, notFound)) === "not_found") return this.dispatch(this.freshSessionRun(run));
+    if (!(await this.isRunStillPending(run.accountId, run.id))) {
+      bk.stoppedDirectly = true; // the cancel that follows must not stop (and re-measure) it again
+      // A newer run of this persistent name may own the sandbox by now; then it is left alone.
+      if (await this.mayStopByName(run, bk).catch(() => true)) await this.stopAndMeasure(run, bk, handle, true);
+      throw new DispatchAbortedError(run.id);
+    }
 
     return { hookToken, ...(handOff?.startedMs !== undefined && { startedMs: handOff.startedMs }) };
   }
