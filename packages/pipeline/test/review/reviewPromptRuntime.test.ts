@@ -51,7 +51,15 @@ describe("buildReviewPrompt by runtime", () => {
     expect(buildReviewPrompt({ ...BASE, role })).not.toContain("environment_failure");
   });
 
-  it.each(ROLES)("%s: only the acceptance tester is told about the `unverifiable` outcome, on both runtimes, and it is never told to ask for changes for what its environment cannot run", (role) => {
+  it.each(["code-reviewer"] as const)("%s: a probe its environment stops has the `unverifiable` word, with the list it needs, and a defect stays needs-fix", (role) => {
+    for (const runtime of [undefined, "runner"] as const) {
+      const p = buildReviewPrompt({ ...BASE, role, ...(runtime ? { runtime } : {}) });
+      expect(p).toContain('A fourth word, "unverifiable": only your environment stopped a required check and you found no defect (a defect is "needs-fix")');
+      expect(p).toContain('Add `unverifiable`: [{"criterion":"<behaviour>","reason":"<what could not run>"}]. A person checks it.');
+    }
+  });
+
+  it.each(ROLES.filter((r) => r !== "code-reviewer"))("%s: only the acceptance tester is told about its `unverifiable` outcome, on both runtimes, and it is never told to ask for changes for what its environment cannot run", (role) => {
     for (const runtime of [undefined, "runner"] as const) {
       const p = buildReviewPrompt({ ...BASE, role, ...(runtime ? { runtime } : {}) });
       if (role !== "acceptance-tester") {
