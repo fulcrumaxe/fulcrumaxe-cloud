@@ -53,6 +53,7 @@ import {
   overlapsAgentConfigDir,
 } from "./agentConfig.js";
 import { assertSandboxVerifyLaunch, sandboxVerifyFiles, sandboxVerifyMcpConfig } from "./sandboxVerify.js";
+import { VERIFY_ANSWER_MAX_OUTPUT_CHARS, VERIFY_ANSWER_TIMEOUT_MS, parseVerifyAnswerOutput, verifyAnswerCommand, type VerifyAnswerRead } from "./sandboxAnswer.js";
 import {
   SandboxBusyError,
   markNothingCreated,
@@ -2564,6 +2565,39 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         reportError(err, { stage: "sandbox.counters" });
         if (held.command) await killQuietly(handle.sandboxName, held.command, held.sessionId);
         return undefined;
+      }
+    },
+
+    async readVerifyAnswer(handle): Promise<VerifyAnswerRead> {
+      const held: { command?: SdkCommand; sessionId?: string } = {};
+      // The command and its output are dropped on any failure: the run then has no answer.
+      const abandon = async (reason: "too_large" | "unreadable"): Promise<VerifyAnswerRead> => {
+        if (held.command) await killQuietly(handle.sandboxName, held.command, held.sessionId);
+        return { ok: false, reason };
+      };
+      try {
+        return await bounded(
+          "readVerifyAnswer",
+          (async (): Promise<VerifyAnswerRead> => {
+            const sandbox = await open(handle, "readVerifyAnswer", false);
+            // Never wake a stopped sandbox: a woken one holds no answer of this session and starts a new, unrecorded one.
+            if (sandbox.status !== "running") return { ok: false, reason: "sandbox_stopped" };
+            held.sessionId = sandbox.currentSession().sessionId;
+            held.command = await sandbox.runCommand({ ...verifyAnswerCommand(), detached: true, signal: AbortSignal.timeout(VERIFY_ANSWER_TIMEOUT_MS) });
+            let out = "";
+            for await (const entry of held.command.logs()) {
+              if (entry.stream !== "stdout" || typeof entry.data !== "string") continue;
+              if (out.length + entry.data.length > VERIFY_ANSWER_MAX_OUTPUT_CHARS) return abandon("too_large");
+              out += entry.data;
+            }
+            if ((await held.command.wait()).exitCode !== 0) return { ok: false, reason: "unreadable" };
+            return parseVerifyAnswerOutput(out);
+          })(),
+          Math.min(VERIFY_ANSWER_TIMEOUT_MS, callTimeoutMs),
+        );
+      } catch (err) {
+        reportError(err, { stage: "sandbox.verify_answer" });
+        return abandon("unreadable");
       }
     },
 

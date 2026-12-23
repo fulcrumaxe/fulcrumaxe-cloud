@@ -376,6 +376,12 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
       return existence.get(handle.sandboxName) !== false;
     },
 
+    // D#6 P4b: no browser server runs in the fake, so there is never an answer file.
+    async readVerifyAnswer(handle) {
+      calls.push(`readVerifyAnswer:${handle.sandboxName}`);
+      return { ok: false, reason: "missing" };
+    },
+
     async readCounters(handle) {
       calls.push(`readCounters:${handle.sandboxName}`);
       const c = counters.get(handle.sandboxName);

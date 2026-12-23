@@ -64,6 +64,7 @@ import { buildSandboxEnv } from "../sandboxEnv.js";
 import { registryOnly } from "../depsInstall.js";
 import type { NetworkPolicyRule } from "../networkPolicy.js";
 import { isPersistentRole, retentionPolicyFor, sandboxNameFor } from "../sandboxNaming.js";
+import { sandboxAnswerEnvelope, type VerifyAnswerRead } from "../sandboxAnswer.js";
 import {
   SandboxBusyError,
   nothingWasCreated,
@@ -77,7 +78,7 @@ import {
   type StartDetachedResult,
 } from "../sandboxPort.js";
 import { reportError } from "@fx/telemetry";
-import { SURVEY_ROLE, mergeContextLedgerMeasures, type ContextLedgerMeasure, type ContextSection, type ContextSpill } from "@fulcrumaxe/runner-protocol";
+import { DEPLOY_VERIFIER_ROLE, SURVEY_ROLE, mergeContextLedgerMeasures, type ContextLedgerMeasure, type ContextSection, type ContextSpill } from "@fulcrumaxe/runner-protocol";
 import { recordContextFigure, recordContextLedger } from "../contextLedgerWriter.js";
 import { modelIdForCliName } from "../vercelSandboxPort.js";
 import type { BrokenConnectionCode, ConnectionStatusPort } from "../connectionStatusPort.js";
@@ -362,12 +363,20 @@ export type RunAbortReason =
   /** MP-PLAUS: a line no model could have produced, killed under the cap. */
   | { kind: "implausible" };
 
+/** How a run can have ended: a report's status, or the `cancelled` that only its row can say. */
+export type EndedStatus = TerminalReport["status"] | "cancelled";
+
+/** The status a verifier's caller is told when the row, not the report, decides. Anything that is not an end reads as a failure. */
+function endedStatus(row: string | undefined): EndedStatus {
+  return row === "succeeded" || row === "timed_out" || row === "killed_spend" || row === "cancelled" ? row : "failed";
+}
+
 /** What one `readSlice` call tells its caller (the follower loop): the run is over (`done`), whether this call held the lease, and a failed attach. */
 export interface ReadSliceStep {
   done: boolean;
   held: boolean;
   failed?: boolean;
-  status?: TerminalReport["status"];
+  status?: EndedStatus;
 }
 
 /** D#2 RLR-5: the saved state of a sliced run is not one a reader may continue from (see `readSlice`). */
@@ -1151,6 +1160,7 @@ export class SandboxTarget implements ExecutionTarget {
       // The run is over: the rows of the lines read are in the last save; the one `capped` row follows them, then the stop, the measure and the terminal status.
       // The finalize can outlast the lease (a stop, up to three measure reads, the settle), and the port's own renewals ended with the port call: a lapsed lease lets another
       // invocation take the run mid-finalize and end it a second time. So the lease is renewed for as long as the finalize runs.
+      let status: EndedStatus = report.status;
       const beat = setInterval(() => void renewLease(this.deps.pool, { accountId: run.accountId, runId: run.id, epoch }).catch(() => undefined), opts.renewEveryMs ?? FINALIZE_RENEW_MS);
       try {
         if (budget.droppedMessages > 0) {
@@ -1159,11 +1169,12 @@ export class SandboxTarget implements ExecutionTarget {
           );
         }
         await this.untilRunning(run);
-        if (!bk.cancelled) await this.finalize(run, report, { leaseEpoch: epoch });
+        if (!bk.cancelled) status = (await this.finalize(run, report, { leaseEpoch: epoch })).status ?? status;
+        else if (run.role === DEPLOY_VERIFIER_ROLE) status = endedStatus(await this.runStatus(run));
       } finally {
         clearInterval(beat);
       }
-      return { done: true, held: true, status: report.status };
+      return { done: true, held: true, status };
     } finally {
       if (!crashed) await releaseLease(this.deps.pool, { accountId: run.accountId, runId: run.id, epoch }).catch(() => undefined);
     }
@@ -1530,8 +1541,11 @@ export class SandboxTarget implements ExecutionTarget {
   }
 
   /** `opts.leaseEpoch`: the caller is the run's reader and holds that epoch (its own figure and the saved one are then booked guarded by it); without it this is an off-lease end, which fences first (`modelBooking`). */
-  async finalize(run: ExecutionRun, report: TerminalReport, opts: { leaseEpoch?: number } = {}): Promise<CancelResult> {
+  async finalize(run: ExecutionRun, report: TerminalReport, opts: { leaseEpoch?: number } = {}): Promise<CancelResult & { status?: EndedStatus }> {
     const payerAccountId = this.payerFor(run);
+
+    // D#6 P4b: a verifier's answer is in its sandbox and is taken before the stop below; what the model said is replaced, never stored.
+    if (run.role === DEPLOY_VERIFIER_ROLE) report = await this.verifierReport(run, report);
 
     // CS-1: the run is over, so stop its VM now (it used to run to the sandbox timeout): stop, measure, delete.
     const measured = await this.endSandbox(run);
@@ -1628,7 +1642,9 @@ export class SandboxTarget implements ExecutionTarget {
       this.runs.delete(run.id);
     }
 
-    return this.totalsFor(payerAccountId, run.id);
+    const totals = await this.totalsFor(payerAccountId, run.id);
+    // D#6 P4b: a verifier's status is what its row holds, never only what the caller reported: a write that lost to a cancel or a watchdog names that end.
+    return run.role === DEPLOY_VERIFIER_ROLE ? { ...totals, status: write.updated ? report.status : endedStatus(write.currentStatus) } : totals;
   }
 
   /**
@@ -1675,6 +1691,25 @@ export class SandboxTarget implements ExecutionTarget {
    * happens to cancel it or to find it lost. This reads it back: the spend the last save holds, or undefined when there is none (no reader row, nothing metered).
    * A row that cannot be read is reported and counts as none (the money is then released, as for a run that never metered); a database error is the caller's.
    */
+  /**
+   * D#6 P4b: a sandbox deploy verifier's terminal report. The envelope comes from the browser server's answer file or says why there is none; the model's envelope, its
+   * checkpoint summary with it, is dropped. An end that was not a clean agent exit keeps its status and carries nothing. No readable answer is a failed run.
+   */
+  private async verifierReport(run: ExecutionRun, report: TerminalReport): Promise<TerminalReport> {
+    const { agentCheckpoint, ...rest } = report;
+    const ended = rest.status === "succeeded" || rest.failureReason === "empty_agent_output" || agentCheckpoint !== undefined;
+    if (!ended) return { ...rest, envelope: null };
+    let read: VerifyAnswerRead = { ok: false, reason: "unavailable" };
+    try {
+      const handle = this.runs.get(run.id)?.handle ?? { runId: run.id, sandboxName: sandboxNameFor({ role: run.role, runId: run.id, accountId: run.accountId, repoId: run.repoId, pr: run.pr }) };
+      read = (await this.deps.sandboxPort.readVerifyAnswer?.(handle)) ?? read;
+    } catch (err) {
+      reportError(err, { stage: "run.verify_answer" });
+    }
+    const envelope = sandboxAnswerEnvelope(run.id, read);
+    return read.ok ? { ...rest, status: "succeeded", failureReason: undefined, envelope } : { ...rest, status: "failed", failureReason: "empty_agent_output", envelope };
+  }
+
   private async savedMeterUsd(run: ExecutionRun): Promise<number | undefined> {
     const raw = await readSavedState(this.deps.pool, { accountId: run.accountId, runId: run.id });
     if (raw === null) return undefined;
@@ -1972,8 +2007,11 @@ export class SandboxTarget implements ExecutionTarget {
         await this.deps.hooks.resume(bk.hookToken, { ...report, runId: run.id });
       } else {
         await this.untilRunning(run);
-        if (!bk.cancelled) await this.finalize(run, report);
-        await this.deps.hooks.resume(bk.hookToken, { runId: run.id, status: report.status });
+        const done = bk.cancelled ? undefined : await this.finalize(run, report);
+        const cancelled = done === undefined && run.role === DEPLOY_VERIFIER_ROLE ? endedStatus(await this.runStatus(run)) : undefined;
+        const status = done?.status ?? cancelled ?? report.status;
+        // A hook carries a report's statuses only, so a cancelled verifier wakes its waiter as failed; the row, which the workflow reads, says `cancelled`.
+        await this.deps.hooks.resume(bk.hookToken, { runId: run.id, status: status === "cancelled" ? "failed" : status });
       }
     } catch (err) {
       reportError(err, { stage: "run.finalize_resume" });
