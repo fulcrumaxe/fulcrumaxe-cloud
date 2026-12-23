@@ -1372,7 +1372,7 @@ export class SandboxTarget implements ExecutionTarget {
    */
   private async startInNewWorkspace(run: ExecutionRun): Promise<{ hookToken: string; startedMs?: number }> {
     // Recorded once it is known what became of the old workspace: when the new sandbox exists, or when its create failed after the old one had been deleted.
-    // A start refused before anything was deleted says nothing: the kept workspace is still there.
+    // A start refused before it deleted anything records nothing here. The old workspace may still be there, or may already have been gone; the next try finds out.
     return this.dispatch(this.freshSessionRun(run), async (made) => {
       try {
         const text = made ? WORKSPACE_REPLACED_SENTENCE : WORKSPACE_REMOVED_SENTENCE;
