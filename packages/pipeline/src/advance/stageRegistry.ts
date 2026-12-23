@@ -217,7 +217,7 @@ export const PARKED_STAGE_REGISTRY: Readonly<Partial<Record<WaitingStage, Parked
 export const CHECK_FIX_PARK: ParkedStageEntry = Object.freeze({
   stage: "fix_round",
   itemStages: Object.freeze(["in_progress"]) as readonly string[],
-  pauses: Object.freeze([CAPACITY_WAIT]) as readonly StartWait[],
+  pauses: SPEND_AND_CAPACITY_PAUSES,
   role: "executor",
   approval: BUILD_STAGE_GATE.approval,
   needsSpec: true,

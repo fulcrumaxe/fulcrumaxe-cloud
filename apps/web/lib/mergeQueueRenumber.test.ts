@@ -108,7 +108,7 @@ describe("D#483 S5-j2e: the same start for an item with no queue entry", () => {
   });
 
   it("a spend refusal stays refused_spend and a capacity wait stays a wait", async () => {
-    for (const [reason, want] of [["refused_spend", "refused_spend"], ["waiting_for_capacity", "waiting_for_capacity"]] as const) {
+    for (const [reason, want] of [["refused_spend", "refused_spend"], ["waiting_for_capacity", "waiting_for_capacity"], ["envelope_exceeded", "refused_spend"]] as const) {
       const ports = entrylessRenumberPorts({ pool: {} as never, worker: { advanceStartFix: async () => ({ ok: false, reason }) } as never, open: (async () => ({})) as never, github: {} as never });
       expect(await ports.startRenumberRound({ entry: subject, round, resource: "migrations", highest: "0712" })).toEqual({ ok: false, reason: want });
     }

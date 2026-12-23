@@ -108,10 +108,11 @@ describe("the waiting stages", () => {
 });
 
 describe("D#483 C24 item 2: the check-fix round's capacity park", () => {
-  it("is scoped to the capacity wait at in_progress only, never to in_progress as a whole, and no spend pause or build-slot reason parks there", () => {
+  it("is scoped to in_progress only, for the same pauses as the review fix round (spending limits and capacity), never to in_progress as a whole", () => {
     expect(CHECK_FIX_PARK.stage).toBe("fix_round");
     expect([...CHECK_FIX_PARK.itemStages]).toEqual(["in_progress"]);
-    expect([...CHECK_FIX_PARK.pauses]).toEqual([CAPACITY_WAIT]);
+    expect([...CHECK_FIX_PARK.pauses]).toEqual([...PARKED_STAGE_REGISTRY.fix_round!.pauses]);
+    expect(CHECK_FIX_PARK.pauses).toContain(CAPACITY_WAIT);
     expect(registeredStages()).toContain(CHECK_FIX_PARK);
     // A registry handed in by a caller does not gain it (it is the real registry's, not a stage of the table).
     expect(registeredStages({})).toEqual([]);
