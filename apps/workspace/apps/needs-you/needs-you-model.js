@@ -1056,7 +1056,7 @@ export function createNeedsYou({ call = api, signal, onChange = () => {}, now = 
     try {
       const res = await call("POST", approveUrl(row.workItemId), undefined, signal);
       if (!res || typeof res.action_id !== "string") throw new Error("shape");
-      st = { ...st, announce: WORDS.stalledStarted };
+      st = { ...st, announce: typeof res.notice === "string" ? res.notice : WORDS.stalledStarted };
     } catch (e) {
       busy.delete(id);
       if (cancelled(e)) return;

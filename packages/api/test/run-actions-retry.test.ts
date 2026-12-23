@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { RETRY_ENVIRONMENT_SENTENCE, RETRY_HAS_VERDICT_SENTENCE } from '../src/errors.js';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -164,9 +165,26 @@ describe('D#31 API-6b-1: retry route', () => {
       const run = await seedReview(m.accountId, role, { verdict });
       const res = await call(m, `/runs/${run}/retry`);
       expect(res.status).toBe(409);
-      expect(((await res.json()) as ErrBody).error).toMatchObject({ code: 'retry_has_verdict', message: "This review already gave its verdict, so it can't be run again." });
+      expect(((await res.json()) as ErrBody).error).toMatchObject({ code: 'retry_has_verdict', message: RETRY_HAS_VERDICT_SENTENCE });
       await expectNothingWritten(m.accountId);
     });
+
+  it.each([[{ verdict: 'needs_fix' }], [{ verdict: '', findings: ['a.ts:1 - wrong'] }]])('a review with a broken answer %o is 409 retry_has_verdict', async (envelope) => {
+    const m = await member();
+    const run = await seedReview(m.accountId, 'code-reviewer', envelope);
+    const res = await call(m, `/runs/${run}/retry`);
+    expect(((await res.json()) as ErrBody).error).toMatchObject({ code: 'retry_has_verdict' });
+    await expectNothingWritten(m.accountId);
+  });
+
+  it('a reviewer that could not run the tests is 409 retry_environment with the way on, and nothing is written', async () => {
+    const m = await member();
+    const run = await seedReview(m.accountId, 'code-reviewer', { verdict: 'fail', environment_failure: true });
+    const res = await call(m, `/runs/${run}/retry`);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as ErrBody).error).toMatchObject({ code: 'retry_environment', message: RETRY_ENVIRONMENT_SENTENCE });
+    await expectNothingWritten(m.accountId);
+  });
 
   it('a review that succeeded without a readable verdict is still accepted', async () => {
     const m = await member();

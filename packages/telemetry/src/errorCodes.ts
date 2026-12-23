@@ -295,6 +295,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "rate_limited",
   "reauth_required",
   "repo_not_connected",
+  "retry_environment",
   "retry_has_verdict",
   "run_actions_unavailable",
   "run_not_retryable",

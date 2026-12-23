@@ -572,10 +572,17 @@ describe("D#598 P7c: a head that is only a merge of the base branch gets the del
 });
 
 describe("verdicts: anything but the exact words is a fail", () => {
+  it.each(["Pass", "PASS", " pass", "pass\n"])("%j is recorded as pass", async (verdict) => {
+    const w = fresh({ verdict: () => ({ status: "succeeded", envelope: { verdict } }) });
+    const t = setup(w);
+    await workItemAdvanceWorkflow(ARGS);
+    expect(t.worker.advanceRecordRound.mock.calls[0]![1].verdicts.map((v) => v.verdict)).toEqual(["pass", "pass"]);
+  });
+
   it.each([
-    ["Pass", { verdict: "Pass" }],
-    ["PASS", { verdict: "PASS" }],
-    [" pass", { verdict: " pass" }],
+    ["approved", { verdict: "approved" }],
+    ["pass.", { verdict: "pass." }],
+    ["Fail", { verdict: "Fail" }],
     ["passed", { verdict: "passed" }],
     ["true", { verdict: true }],
     ["1", { verdict: 1 }],

@@ -174,7 +174,7 @@ describe("the status is posted only when the reviewers clear THIS head by our re
       ["failed run", async (w: World) => { await run(w, "code-reviewer", "pass"); await run(w, "acceptance-tester", "pass", { status: "failed" }); }],
       ["local runtime", async (w: World) => { await run(w, "code-reviewer", "pass"); await run(w, "acceptance-tester", "pass", { runtime: "local" }); }],
       ["no envelope", async (w: World) => { await run(w, "code-reviewer", "pass"); await run(w, "acceptance-tester", null); }],
-      ["a PASS in capitals", async (w: World) => { await run(w, "code-reviewer", "PASS"); await run(w, "acceptance-tester", "pass"); }],
+      ["'approved'", async (w: World) => { await run(w, "code-reviewer", "approved"); await run(w, "acceptance-tester", "pass"); }],
     ] as const) {
       const w = await world();
       await apply(w);

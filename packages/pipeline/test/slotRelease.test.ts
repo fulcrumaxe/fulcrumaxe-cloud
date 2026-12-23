@@ -15,7 +15,7 @@ describe("slot release (a stopped pull request holds no build slot)", () => {
 
   it("the reviewer-environment sentence says the slot is given up and what restarts the item", () => {
     expect(STOP_WORDS.reviewer_environment).toMatch(/gives up its build slot/);
-    expect(STOP_WORDS.reviewer_environment).toMatch(/continue the review/);
+    expect(STOP_WORDS.reviewer_environment).toMatch(/Continue the review/);
   });
 
   it("the SQL takes no parameters of its own and names the alias throughout", () => {

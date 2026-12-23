@@ -69,7 +69,8 @@ say("This build pushes a branch named after its own run, so it can't be retried.
 say("A change to the public repository was refused and this item is halted, so no new review was started.", "publish_halted");
 say("The repository moved between the sandbox and your runner since this run, so it can't be repeated. Start the review again from the item's actions.", "execution_mode_changed");
 say("All build slots are in use right now. Try again when one frees up.", "waiting_for_capacity");
-say("This review already gave its verdict, so it can't be run again.", "retry_has_verdict");
+say("This review already gave an answer, so it can't be run again. Read what it found on the run. To act on it, press Request changes on the card or push a commit to the pull request: a new commit gets a new review.", "retry_has_verdict");
+say("This reviewer could not run the tests, so Retry does not apply. Once the tests can run, press Approve and review or Continue the review for this item: it starts this reviewer again on the same commit, up to 3 runs in all. If it reported findings, or has used its 3 runs, press Request changes or push a commit instead.", "retry_environment");
 say("This review is already running. Nothing more was started.", "already_running");
 say("This build's branch is already on GitHub, so the run can't be retried on it. If its pull request is open, press Request changes on the card. If there is no pull request, press Build again: it uses a new branch and leaves this one as it is.", "retry_branch_exists");
 say("GitHub couldn't be asked about this build's branch, so nothing was started. Try again in a moment.", "retry_branch_unread");
@@ -2380,6 +2381,8 @@ export function createApprove({ call = api, onChange = () => {}, sleep = pause, 
         const { refusal, waiting } = await follow(accepted);
         if (st.itemId === item.id) {
           if (refusal !== null) set({ itemId: item.id, phase: "error", text: approveSentenceFor(refusal) });
+          // The server says this press can start no reviewer again: its sentence, not "Started".
+          else if (typeof accepted?.notice === "string") set({ itemId: item.id, phase: "stopped", text: accepted.notice });
           else set({ itemId: item.id, phase: "started", text: waiting ? APPROVE_SENTENCES.waiting_for_slot : startedFor(item) });
         }
       } catch (e) {

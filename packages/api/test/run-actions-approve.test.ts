@@ -1,3 +1,4 @@
+import { STOP_WORDS } from '@fx/core/src/work-items/stalled.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -164,6 +165,25 @@ describe('D#483 P1: approve route', () => {
     expect(res.status).toBe(403);
     expect(await code(res)).toBe('insufficient_role');
     await expectNothingWritten(p.accountId);
+  });
+
+  it('a press that can start no reviewer again is accepted and answered with the card sentence; one that can is answered without it', async () => {
+    const p = await person('owner');
+    const item = await seedSpecReady(p.accountId, { stage: 'pr_opened' });
+    const head = 'a'.repeat(40);
+    await admin.query(
+      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, head_sha, envelope) VALUES ($1, $2, $3, 'code-reviewer', 'local', 'succeeded', $4, $5::jsonb)`,
+      [randomUUID(), p.accountId, item, head, JSON.stringify({ verdict: 'fail', environment_failure: true })],
+    );
+    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'stopped', 'reviewer_environment', $3, 12, $4)", [p.accountId, item, head, randomUUID()]);
+    const first = await post(p, `/work-items/${item}/approve`);
+    expect(first.status).toBe(202);
+    expect(await first.json()).not.toHaveProperty('notice');
+    await admin.query("UPDATE run_action_requests SET state = 'done', finished_at = now() WHERE account_id = $1", [p.accountId]);
+    await admin.query(`UPDATE agent_runs SET envelope = envelope || '{"findings":["a.ts:1 - wrong"]}'::jsonb WHERE work_item_id = $1`, [item]);
+    const spent = await post(p, `/work-items/${item}/approve`);
+    expect(spent.status).toBe(202);
+    expect(await spent.json()).toMatchObject({ state: 'accepted', notice: STOP_WORDS.reviewer_environment });
   });
 
   it('any token is 403 session_required, whatever its scope, and nothing is written', async () => {

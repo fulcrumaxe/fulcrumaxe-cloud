@@ -3,11 +3,14 @@ import { MAX_FINDINGS, MAX_FINDING_CHARS, MAX_SUMMARY_CHARS, MAX_UNVERIFIABLE, M
 import { decideRound, maxFixRounds } from "../../src/review/roundDecision.js";
 
 /** D#483 P3: reading a reviewer's verdict (fail closed), the recording order, and the round decision. */
-describe("normalizeVerdict: only the exact words", () => {
+describe("normalizeVerdict: the three words; pass in any case with space around it", () => {
   it.each(["pass", "needs-fix", "fail"])("%s is itself", (v) => {
     expect(normalizeVerdict(v)).toBe(v);
   });
-  it.each([["Pass"], ["PASS"], [" pass"], ["pass "], ["passed"], ["needs_fix"], ["needs fix"], ["NEEDS-FIX"], ["ok"], [""], [null], [undefined], [1], [true], [{}], [["pass"]], [Symbol.iterator.toString()]])("%j is fail", (v) => {
+  it.each([["Pass"], ["PASS"], [" pass"], ["pass "], ["pass\n"]])("%j is pass", (v) => {
+    expect(normalizeVerdict(v)).toBe("pass");
+  });
+  it.each([["passed"], ["approved"], ["pass."], ["Fail"], ["needs_fix"], ["needs fix"], ["NEEDS-FIX"], ["ok"], [""], [null], [undefined], [1], [true], [{}], [["pass"]], [Symbol.iterator.toString()]])("%j is fail", (v) => {
     expect(normalizeVerdict(v)).toBe("fail");
   });
 });
@@ -21,9 +24,13 @@ describe("readVerdict", () => {
   });
   it("only a succeeded run with a `verdict` key produced a verdict; a wrong word is still one (a fail), a missing key or envelope is none", () => {
     expect(readVerdict("succeeded", { verdict: "pass" }).hasVerdict).toBe(true);
-    expect(readVerdict("succeeded", { verdict: "PASS" })).toMatchObject({ verdict: "fail", hasVerdict: true });
+    for (const word of ["PASS", "Pass ", "pass\n"]) expect(readVerdict("succeeded", { verdict: word }), JSON.stringify(word)).toMatchObject({ verdict: "pass", hasVerdict: true });
+    for (const word of ["approved", "passed", "NEEDS-FIX", "Fail", "pass with changes"]) expect(readVerdict("succeeded", { verdict: word }), word).toMatchObject({ verdict: "fail", hasVerdict: true });
     expect(readVerdict("succeeded", { summary: "ran out of memory" })).toMatchObject({ verdict: "fail", hasVerdict: false });
     expect(readVerdict("succeeded", null).hasVerdict).toBe(false);
+    // Findings, or a reviewer that could not run, with no word: an answer (never run again by itself), and not a pass.
+    for (const env of [{ findings: ["a.ts:1"] }, { findings: "a.ts:1" }, { findings: { "a.ts": 1 } }, { environment_failure: true }]) expect(readVerdict("succeeded", env), JSON.stringify(env)).toMatchObject({ verdict: "fail", hasVerdict: true });
+    for (const env of [{ findings: [] }, { findings: " " }, { findings: {} }, { findings: null }]) expect(readVerdict("succeeded", env).hasVerdict, JSON.stringify(env)).toBe(false);
     expect(readVerdict("succeeded", Object.create({ verdict: "pass" }) as Record<string, unknown>).hasVerdict).toBe(false);
   });
   it("a missing or non-object envelope is a fail", () => {
