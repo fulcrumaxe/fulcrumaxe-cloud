@@ -48,6 +48,24 @@ export async function confirmAction(message, options) {
   return (await (options && options.cancelFirst === true ? window.fulcConfirm(message, { focus: "no" }) : window.fulcConfirm(message))) === true;
 }
 
+/**
+ * For a part of the page that can redraw into something else under a press already under way (a new price, a relabelled choice): the second click of a
+ * double click and the repeats of a held Enter press nothing inside `el`. A browser restarts its click count after three, so a run of clicks or taps is
+ * followed until it has been quiet for half a second; a press after that is a new one. Told from the events' own times, with no timer.
+ */
+export function guardPresses(el) {
+  const drop = (e) => (e.preventDefault(), e.stopPropagation());
+  let dropped = -Infinity; // when the run last pressed a button
+  const second = (e) => {
+    if (!(e.detail > 1 || (e.detail === 1 && e.timeStamp - dropped < 500)) || !e.target.closest("button")) return;
+    dropped = e.timeStamp;
+    drop(e);
+  };
+  el.addEventListener("mousedown", second, true); // nor does it move focus to whatever button is there now
+  el.addEventListener("click", second, true);
+  el.addEventListener("keydown", (e) => e.repeat && e.key === "Enter" && e.target.tagName === "BUTTON" && drop(e), true);
+}
+
 /** "10:03:30 UTC" for an ISO time, or null when it is not one. UTC, like the other times the runner screens word (a reset time). */
 export function clockText(iso) {
   const t = typeof iso === "string" ? Date.parse(iso) : NaN;

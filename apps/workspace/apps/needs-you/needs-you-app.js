@@ -3,7 +3,7 @@
 // The page draws what needs-you-model.js reads. Every node is built with h(), so text from an agent (a request's title, reason and status sentence)
 // is a text node and never markup. Controls use aria-disabled, not disabled, so a pressed control keeps focus while its request is in flight and a
 // second press is ignored. When a row changes under the person, focus goes to the same control, else to the row's heading.
-import { h } from "../_lib/dom.js";
+import { guardPresses, h } from "../_lib/dom.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { WORDS, canMarkDone, confirmWords, createNeedsYou, engineWords, isBranchRow, notShownWords, nowAtWords, waitingHolderWords } from "./needs-you-model.js";
 import { answerView } from "./needs-you-answer.js";
@@ -18,6 +18,7 @@ function mountApp(contentEl) {
   const list = createNeedsYou({ signal: ac.signal, onChange: () => paint() });
   const root = h("div", { class: "ny-app", "data-testid": "ny-app" });
   contentEl.replaceChildren(root);
+  guardPresses(root);
 
   const button = (row, verb, label) => {
     const working = list.busyVerb(row.id);
@@ -278,10 +279,15 @@ function mountApp(contentEl) {
     if (s.status === "ready" && s.moreAsks) content.appendChild(h("p", { class: "ny-muted", "data-testid": "ny-more-asks" }, WORDS.moreAsks));
     if (s.status === "ready" && s.moreItems) content.appendChild(h("p", { class: "ny-muted", "data-testid": "ny-more-items" }, WORDS.moreItems));
     if (s.status === "ready" && s.truncated) content.appendChild(h("p", { class: "ny-muted", "data-testid": "ny-older" }, WORDS.older));
+    // A control keeps focus only while it says what it said: one that now says something else (raise, now keep) must not get the press already under way.
+    const control = (row, act) => {
+      const b = row && act ? [...row.querySelectorAll("[data-act]")].find((x) => x.getAttribute("data-act") === act) : null;
+      return b && heldKey && heldKey[0] === row.getAttribute("data-id") && heldKey[1] === act && b.textContent !== held.textContent ? null : b;
+    };
     if (s.focusAct) {
       // A choice that swaps the buttons (Replace asks, Cancel goes back): focus goes to the control that now answers it.
       const row = [...content.querySelectorAll("[data-id]")].find((r) => r.getAttribute("data-id") === s.focusAct.id);
-      const target = row ? [...row.querySelectorAll("[data-act]")].find((b) => b.getAttribute("data-act") === s.focusAct.act) : null;
+      const target = control(row, s.focusAct.act);
       (target || (row && row.querySelector("h3")) || heading).focus();
       list.clearAnnounce();
     } else if (focusId !== null) {
@@ -290,7 +296,7 @@ function mountApp(contentEl) {
       (next ? next.querySelector("h3") : heading).focus();
     } else if (heldKey) {
       const row = [...content.querySelectorAll("[data-id]")].find((r) => r.getAttribute("data-id") === heldKey[0]);
-      const again = row && heldKey[1] ? [...row.querySelectorAll("[data-act]")].find((b) => b.getAttribute("data-act") === heldKey[1]) : null;
+      const again = control(row, heldKey[1]);
       (again || (row && row.querySelector("h3")) || heading).focus();
       if (again && caret && again.tagName === "INPUT") again.setSelectionRange(caret[0], caret[1]);
     }

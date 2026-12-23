@@ -10,7 +10,7 @@
 //     (a dial set back, a preset applied again, or "Use the default" on an answer setting).
 //   * A member sees the same page with no controls. The server's 403 stays authoritative.
 //   * A refresh never overwrites a change you have typed but not saved (drafts are drawn in preference to the server's value).
-import { h } from "../_lib/dom.js";
+import { guardPresses, h } from "../_lib/dom.js";
 import { api } from "../_lib/api.js";
 import { onRefresh } from "../../core/cloud-live.js";
 import { getItem, setItem } from "../../core/storage-ns.js";
@@ -192,6 +192,7 @@ export function mountLimits(host) {
 
   const status = h("p", { class: "au-status", role: "status", "aria-live": "polite", "data-testid": "lim-status" });
   const body = h("div", { class: "au-body", "data-testid": "lim-body" });
+  guardPresses(body); // "Accept and save" can redraw with new figures: the rest of a double click accepts nothing
   host.replaceChildren(h("section", { class: "au-section", "aria-labelledby": "lim-h" }, h("h3", { class: "au-h", id: "lim-h" }, LIM_COPY.heading), status, body));
 
   const draft = (key, fallback) => (drafts.has(key) ? drafts.get(key) : fallback);

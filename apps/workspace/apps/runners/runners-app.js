@@ -5,7 +5,7 @@
 // The words and every decision come from GET /api/runners (runners-fleet.js words them). Every node is built with h(), so server text renders as text.
 // Controls use aria-disabled, not disabled, so a pressed control keeps focus while its request is in flight, and a second press is ignored.
 // After a dialog closes, focus goes back to the control that opened it, found by id because the list is rebuilt after every read.
-import { h, surfaceOn, timeNode } from "../_lib/dom.js";
+import { guardPresses, h, surfaceOn, timeNode } from "../_lib/dom.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import {
   CHECK_READ_FAILED, SANDBOX_ACTION, MODE_WORDS, ONLY_ADMINS, TTL_CHOICES, FLEET_REFRESH_MS, accountText, agoText, capacityText, controlList, createAdder, createFleet, factsText, NO_PREFLIGHT, PREFLIGHT_OK, preflightLines, heldBackText, loadRepoChoices, provText, runnerLimitText, sandboxCommandText, sandboxConfirm, sandboxControls, sandboxLine, sandboxQuotaLines, sandboxStatusText, stateParts, versionText,
@@ -584,6 +584,7 @@ function mountApp(contentEl, launchArg) {
     keyNote = "";
     keys.load();
     createEl = h("div", { class: "runners-create", "data-testid": "runners-create" });
+    guardPresses(createEl);
     openDialog({ title: "Create a server", from, body: createEl, actions: [], labelId: "runners-create-h" });
     creator.open();
     paintCreate();
@@ -651,9 +652,10 @@ function mountApp(contentEl, launchArg) {
           h("fieldset", { class: "runners-fieldset" }, h("legend", null, "Size"), preset("Small", cat.presets.small), preset("Medium", cat.presets.medium),
             button(c.all ? "Show fewer types" : "Show all types", { id: "runners-create-all", "aria-expanded": c.all ? "true" : "false", "data-testid": "runners-create-all" }, () => creator.toggleAll()),
             c.all ? h("div", { "data-testid": "runners-create-types" }, rest.map((t) => radio(t, t.label + " · " + specsText(t), !availableIn(t, c.location)))) : null),
-          h("p", { class: "runners-price", role: "status", "data-testid": "runners-create-price" }, price)),
+          h("p", { class: "runners-price", role: "status", id: "runners-create-price", tabindex: "-1", "data-testid": "runners-create-price" }, c.unseen && ready ? ["New price: " + totalText(q.price) + ". ", price] : price)),
       said ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-create-error" }, said) : null,
       h("div", { class: "runners-actions" },
+        c.unseen ? button("Review new price", { id: "runners-create-review", "aria-disabled": ready && !c.wait ? "false" : "true", "data-testid": "runners-create-review" }, () => ready && !c.wait && creator.review()) :
         button(c.sending ? "Creating…" : ready ? "Create server, " + totalText(q.price) : loading ? "Loading price…" : "Create server", { id: "runners-create-go", "aria-disabled": off ? "true" : "false", "data-testid": "runners-create-go" }, async () => {
           if (off) return;
           const r = await creator.submit();
@@ -666,6 +668,8 @@ function mountApp(contentEl, launchArg) {
         c.reused ? button("Create a new one", { id: "runners-create-new", "data-testid": "runners-create-new" }, () => creator.startOver()) : null,
         button("Cancel", { id: "runners-create-cancel", "data-testid": "runners-create-cancel" }, closeDialog))));
     if (held) focusId(held);
+    // The control that had focus is gone: the price, which is not a control, never whatever took its place.
+    if (held && !createEl.contains(root.ownerDocument.activeElement)) focusId("runners-create-price");
   }
 
   // ── D#845 MC-10b2: what each server card adds: its elapsed-time lines, projects, Claude sign-in panel and buttons ──

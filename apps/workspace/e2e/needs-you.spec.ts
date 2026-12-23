@@ -503,6 +503,7 @@ test.describe("D#598 P8c: Needs you", () => {
     await expect(page.locator(`${WIN} h2`)).toHaveText("Needs you (1)");
     await expect(t(page, "ny-title")).toHaveText("Second decision");
     expect(await focusedTestId(page)).toBe("ny-title");
+    await page.waitForTimeout(600); // past the run of clicks of the double click above
     await press(t(page, `ny-choice-a-2-deny`));
     await expect(page.locator(`${WIN} h2`)).toHaveText("Needs you (0)");
     expect(await page.evaluate(() => document.activeElement?.id)).toBe("ny-heading");
@@ -543,6 +544,55 @@ test.describe("D#598 P8c: Needs you", () => {
     await expect(t(page, "ny-action-error")).toHaveText("Only owners and admins can do this.");
     await expect(t(page, "ny-row")).toHaveAttribute("data-state", "open");
     expect(await focusedTestId(page)).toBe(`ny-choice-${A1}-leave_it`);
+    await clean(page, errors);
+  });
+
+  for (const [how, press_] of [
+    ["a held Enter", "held"],
+    ["the second click of a double click", "double"],
+  ] as const) {
+    test(`a refused raise that comes back as "keep": ${how} under way answers nothing, and focus leaves the relabelled button`, async ({ page }) => {
+      const raise = (label: string) => ask({ decision_type: "spend_past_envelope", label: "Spending past an item's budget", proposed: "raise_limit", options: [{ id: "raise_limit", label }] });
+      const { mock, errors } = await setup(page, { requests: [], asks: [raise("Raise the limit to $0.70")], answerReply: 409, answerCode: "raise_conflict" });
+      await open(page);
+      const button = t(page, `ny-choice-${A1}-raise_limit`);
+      await expect(button).toHaveText("Raise the limit to $0.70");
+      mock.asks = [raise("Keep the $1.00 limit and continue")]; // someone raised it meanwhile
+      if (press_ === "held") {
+        await button.focus();
+        await page.keyboard.down("Enter");
+        await expect(button).toHaveText("Keep the $1.00 limit and continue");
+        expect(await focusedTestId(page)).toBe("ny-title");
+        for (let n = 0; n < 5; n++) await page.keyboard.down("Enter");
+        await page.keyboard.up("Enter");
+        await page.keyboard.press("Space");
+      } else {
+        await button.click();
+        await expect(button).toHaveText("Keep the $1.00 limit and continue");
+        await button.scrollIntoViewIfNeeded();
+        const box = (await button.boundingBox())!; // where the relabelled button is now
+        const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+        expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-testid]")?.getAttribute("data-testid"), at)).toBe(`ny-choice-${A1}-raise_limit`);
+        await page.mouse.move(...at);
+        await page.mouse.down({ clickCount: 2 });
+        await page.mouse.up({ clickCount: 2 });
+      }
+      await page.waitForTimeout(500); // long enough for a second answer to have been sent
+      expect(mock.answers.map((a) => a.body)).toEqual([{ choice: "raise_limit" }]);
+      await clean(page, errors);
+    });
+  }
+
+  test("a held Enter on Replace asks the second question and does not answer it", async ({ page }) => {
+    const { mock, errors } = await setup(page, { requests: [request({ kind: "branch_pushed_by_person" })] });
+    await open(page);
+    await t(page, `ny-replace-${R1}`).focus();
+    await page.keyboard.down("Enter");
+    await expect(t(page, `ny-replace-yes-${R1}`)).toBeFocused();
+    for (let n = 0; n < 5; n++) await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(t(page, "ny-confirm")).toBeVisible();
+    expect(mock.branchPosts).toEqual([]);
     await clean(page, errors);
   });
 
