@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { isEvidencedPass, type JourneyResult } from '../src/verify/rows.js';
 
-// Bug 175 (D#587): whether a journey needs a reload is decided by the writes the runner's browser saw while it ran; the text classification is only the fallback when no count was observed.
+// A persisted journey needs a reload; so does a view-only one that was seen to write (bug 175, D#587). A count of 0 never waives it: a save started later from a timer can be counted elsewhere or lost.
 const base: JourneyResult = { id: 'c13', result: 'pass', steps: [{ did: 'set From and To', dom_fact: 'No runs match these filters.' }], console_errors: 0, undo_checked: true, reloaded: false };
 const withWrites = (n: number | undefined, over: Partial<JourneyResult> = {}): JourneyResult => ({ ...base, ...(n === undefined ? {} : { writes_seen: n }), ...over });
 
 describe('isEvidencedPass with the observed writes', () => {
   // writes: 0, >0, unknown  x  persistence: view_only, persisted, none  x  reloaded: false, true
   const table: Array<[string, number | undefined, unknown, boolean, boolean]> = [
-    // observed 0: nothing was written, so no reload is needed whatever the text said
-    ['0 writes, text persisted, no reload', 0, 'persisted', false, true],
-    ['0 writes, no classification, no reload', 0, undefined, false, true],
+    // observed 0: proves nothing, so the text still decides
+    ['0 writes, text persisted, no reload', 0, 'persisted', false, false],
+    ['0 writes, no classification, no reload', 0, undefined, false, false],
     ['0 writes, text view_only, no reload', 0, 'view_only', false, true],
     ['0 writes, reloaded', 0, 'persisted', true, true],
     // observed more than 0: a reload is needed whatever the text said
@@ -19,7 +19,7 @@ describe('isEvidencedPass with the observed writes', () => {
     ['1 write, no classification, no reload', 1, undefined, false, false],
     ['3 writes, reloaded', 3, 'view_only', true, true],
     ['1 write, reloaded, text persisted', 1, 'persisted', true, true],
-    // not observed: the text decides, as before
+    // not observed: the text decides
     ['unknown, text view_only, no reload', undefined, 'view_only', false, true],
     ['unknown, text persisted, no reload', undefined, 'persisted', false, false],
     ['unknown, no classification, no reload', undefined, undefined, false, false],
@@ -46,9 +46,11 @@ describe('isEvidencedPass with the observed writes', () => {
     }
   });
 
-  it('the live shape: the date-window journey with no write and no reload passes; the same journey with a POST and no reload is not evidenced', () => {
+  it('the live shape: the date-window journey needs a reload when it reads as persisted, whatever the count, and none when it is view only and wrote nothing', () => {
     const c13 = { ...base, steps: [{ did: 'set From and To, pressed Show more', dom_fact: 'Runs in window' }] };
-    expect(isEvidencedPass({ ...c13, writes_seen: 0 }, 'persisted')).toBe(true);
+    expect(isEvidencedPass({ ...c13, writes_seen: 0 }, 'persisted')).toBe(false);
+    expect(isEvidencedPass({ ...c13, writes_seen: 0, reloaded: true }, 'persisted')).toBe(true);
+    expect(isEvidencedPass({ ...c13, writes_seen: 0 }, 'view_only')).toBe(true);
     expect(isEvidencedPass({ ...c13, writes_seen: 1 }, 'persisted')).toBe(false);
     expect(isEvidencedPass({ ...c13, writes_seen: 1, reloaded: true }, 'persisted')).toBe(true);
   });

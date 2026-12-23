@@ -446,14 +446,13 @@ export async function finishVerifyRow(client: PoolClient, accountId: string, row
  * A pass that shows its work: some step states what the tester did and either the page fact that showed it or a number, with an undo check and, unless nothing could have been saved, a reload.
  * A number or a page fact without a stated action is not evidence. The one definition; the answer rules and the store both use it.
  *
- * Whether a reload is needed is decided by what the journey DID when the runner observed it (bug 175): `writes_seen` is the count of state-changing requests the browser sent to the app. 0 means
- * nothing was written, so there is nothing a reload could show (a filter, a window, a download): no reload is needed. Any more than 0, even a POST that only reads (a search or GraphQL call), needs
- * the reload, which errs safe. When the count was not observed (an older runner, another browser method, a stored answer from before the field) the text classification decides as it always did
- * (D#749): a view-only journey needs no reload, any other classification, or none, is persisted and needs one.
+ * A journey needs a reload unless it is `view_only` (D#749), and a view-only one needs it too when the runner saw it write (bug 175). Any other classification, or none, is persisted.
+ * `writes_seen` is the count of state-changing requests the browser sent to the app, and it may only tighten: 0 proves nothing, because a save the page starts later, from a timer, can be
+ * counted for the next journey or not at all, so a journey that did persist something can read 0.
  */
 export function isEvidencedPass(r: JourneyResult, persistence?: unknown): boolean {
   const observed = typeof r.writes_seen === 'number' && Number.isInteger(r.writes_seen) && r.writes_seen >= 0;
-  const needsReload = observed ? r.writes_seen! > 0 : readPersistence(persistence) !== 'view_only';
+  const needsReload = readPersistence(persistence) !== 'view_only' || (observed && r.writes_seen! > 0);
   // Bug 177: a claimed reload counts only when the runner's driver recorded one for this journey. With no record at all (an older runner) the claim stands as before.
   const reloadSeen = typeof r.reloads_seen === 'number' && Number.isInteger(r.reloads_seen) && r.reloads_seen >= 0;
   const reloaded = r.reloaded === true && (!reloadSeen || r.reloads_seen! > 0);

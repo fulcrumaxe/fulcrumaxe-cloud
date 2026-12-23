@@ -14,7 +14,8 @@ describe('isEvidencedPass and the observed reloads', () => {
     ['claimed, 2 seen', { writes_seen: 2, reloads_seen: 2 }, 'persisted', true],
     ['not claimed, 1 seen', { writes_seen: 1, reloaded: false, reloads_seen: 1 }, undefined, false],
     ['claimed, not observed (older runner), persisted', {}, 'persisted', true],
-    ['claimed, 0 seen but 0 writes: nothing to reload', { writes_seen: 0, reloads_seen: 0 }, 'persisted', true],
+    ['claimed, 0 seen and 0 writes, persisted: the count of 0 waives nothing', { writes_seen: 0, reloads_seen: 0 }, 'persisted', false],
+    ['claimed, 0 seen and 0 writes, view_only: nothing to reload', { writes_seen: 0, reloads_seen: 0 }, 'view_only', true],
     ['claimed, 0 seen, view_only text', { reloads_seen: 0 }, 'view_only', true],
   ];
   it.each(table)('%s', (_n, over, persistence, want) => expect(isEvidencedPass(j(over), persistence)).toBe(want));

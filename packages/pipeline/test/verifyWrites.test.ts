@@ -39,12 +39,31 @@ describe('parseEnvelope and writes_seen', () => {
 });
 
 describe('outcomeFromAnswer and the writes a playwright runner counted', () => {
-  it('no write and no reload on a persisted journey verifies (the date window shape)', () => {
+  it('no write and no reload on a persisted journey does not verify: a count of 0 cannot waive the reload (the date window shape)', () => {
     const out = outcomeFromAnswer(journeys, env({ writes_seen: { c13: 0, c14: 0 } }), playwright);
-    expect(out.input.status).toBe('verified');
+    expect(out.input.status).toBe('unverified');
+    if (out.input.status === 'unverified') expect(out.input.reason).toBe('hollow_pass');
+  });
+  it('a download journey verifies when answered as the card says (one reload), and not with no reload', () => {
+    const download: Journey[] = [{ id: 'c13', source: 'criterion', text: 'The Download this list button downloads the filtered rows.' }];
+    const answer = (reloaded: boolean) => ({
+      journeys: [answered('c13', { steps: [{ did: 'called download_check on Download this list', dom_fact: 'text/csv' }], reloaded })],
+      writes_seen: { c13: 0 },
+      reloads_seen: { c13: reloaded ? 1 : 0 },
+    });
+    expect(outcomeFromAnswer(download, answer(true), playwright).input.status).toBe('verified');
+    const old = outcomeFromAnswer(download, answer(false), playwright);
+    expect(old.input.status).toBe('unverified');
+    if (old.input.status === 'unverified') expect(old.input.reason).toBe('hollow_pass');
+  });
+  it('a view-only journey with no write and no reload still verifies', () => {
+    const viewOnly = journeys.map((j): Journey => ({ ...j, persistence: 'view_only' }));
+    expect(outcomeFromAnswer(viewOnly, env({ writes_seen: { c13: 0, c14: 0 } }), playwright).input.status).toBe('verified');
   });
   it('a POST with no reload is an unproven pass, and the row is not verified', () => {
-    const out = outcomeFromAnswer(journeys, env({ writes_seen: { c13: 0, c14: 1 } }), playwright);
+    // c13 is view only and wrote nothing, so only c14's write is what fails here.
+    const mixed: Journey[] = [{ ...journeys[0]!, persistence: 'view_only' }, journeys[1]!];
+    const out = outcomeFromAnswer(mixed, env({ writes_seen: { c13: 0, c14: 1 } }), playwright);
     expect(out.input.status).toBe('unverified');
     if (out.input.status === 'unverified') {
       expect(out.input.reason).toBe('hollow_pass');
