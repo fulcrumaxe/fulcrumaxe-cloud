@@ -3,8 +3,8 @@
   "platform": "linux/amd64",
   "image": {
     "repository": "fx-agent",
-    "digest": "sha256:1be43ccc6f19a623fef054ab2c4df3cc2bff97f3004cd2a95475ea1c4cecc03b",
-    "built_from_commit": "74463f93"
+    "digest": "sha256:e8cf673c972954613213851a9e4f94e8de9f0c0c2562c705b7fc4a98697ca10a",
+    "built_from_commit": "b8da32d9"
   },
   "artifacts": {
     "node": {
@@ -13,9 +13,9 @@
       "sha256": "fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6"
     },
     "claude": {
-      "version": "2.1.295",
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.295/linux-x64/claude",
-      "sha256": "4503bfe11a6c7fcc1e0b39b5e0d347c04248f750b03b0977b3ad6b531fe6f358"
+      "version": "2.1.354",
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.354/linux-x64/claude",
+      "sha256": "90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5"
     },
     "codex": {
       "version": "0.160.0",
