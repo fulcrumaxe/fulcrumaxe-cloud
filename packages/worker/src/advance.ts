@@ -21,7 +21,7 @@ import { attachRunNotes, correctionReasonCode, listRunNoteIds, readPendingRunNot
 import { cancelRun, ensureSpecAnchorRun, DuplicateExecutorRunError, ExecutionModeChangedError, IdempotencyKeyTakenError, RunPrecheckRefusedError, NoSpecVersionError, SandboxReapingError, WorkItemHaltedError, PREVIEW_WORKDIR, readRecordedRunnerPullRequest, readSandboxBoundPullRequest, recordSandboxContinuesBound, recordRunStage, insertRunEvent, recordChildPullRequestForItem, readChildBoundPullRequest, recordBuildBranch, DispatchFailedError, JobIssueError, RUNNER_RUN_BRANCH, RUNNER_REPLACE_ROUND_KIND, readExecutionMode, effectiveModeSql, sideOfMode, isRunnerMode, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { reportError } from "@fx/telemetry";
 import { assembleFixNotePrompt, recordRunFollowUps } from "@fx/pipeline";
-import { LIVE_REVIEWER_INDEX, environmentRestartSql, environmentSql, findingsSql, originKeySql, passWordSql, rejectsSql, retryKind } from "@fx/core/src/runActions/retryKind.js";
+import { LIVE_REVIEWER_INDEX, environmentRestartSql, environmentSql, findingsSql, originKeySql, installUnknownSql, passNotCountedSql, passWordSql, rejectsSql, retryKind } from "@fx/core/src/runActions/retryKind.js";
 import { nearestExecutorNote, withNoteSection } from "./fixRoundNote.js";
 import { checkFixRound, envelopeRunUsd } from "@fx/spend";
 import { checkRoundHeadroom } from "./panelHeadroom.js";
@@ -1395,8 +1395,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const outcome = await withTenant(runnerPool, accountId, async (client) => {
       let currentId = runId;
       for (let seen = 1; ; seen++) {
-        const r = await client.query<{ status: string; envelope: unknown; runtime: string; running_ms: string | null }>(
-          "SELECT status, envelope, runtime, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::bigint AS running_ms FROM agent_runs WHERE id = $1 AND account_id = $2",
+        const r = await client.query<{ status: string; envelope: unknown; runtime: string; running_ms: string | null; not_counted: boolean; install_unknown: boolean }>(
+          `SELECT status, envelope, runtime, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::bigint AS running_ms, ${passNotCountedSql("r.id", "r.account_id")} AS not_counted, ${installUnknownSql("r.id", "r.account_id")} AS install_unknown FROM agent_runs r WHERE id = $1 AND account_id = $2`,
           [currentId, accountId],
         );
         const row = r.rows[0];
@@ -1453,7 +1453,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
           // read's own transaction, so the driver falls through to the check-fix step, where `startCheckFixRound` makes the real decision (cap, crowd-out) and stops the item itself on refusal.
           if (notRun && chk && (await scopeWidening(client, { accountId, workItemId: chk.work_item_id }, { runner_protocol: chk.proto, summary: chk.summary, timed_out: chk.timed_out })) !== null) notRun = false;
         }
-        const envelope = row.envelope !== null && typeof row.envelope === "object" && !Array.isArray(row.envelope) ? (row.envelope as Record<string, unknown>) : null;
+        // A pass the platform does not count is read as a run that gave no verdict, so the reviewer is run again within the usual bound.
+        if (row.not_counted) reason = row.install_unknown ? "deps_install_unknown" : "deps_install_failed";
+        const envelope = !row.not_counted && row.envelope !== null && typeof row.envelope === "object" && !Array.isArray(row.envelope) ? (row.envelope as Record<string, unknown>) : null;
         return { status: row.status, done: TERMINAL.has(row.status), envelope, ...(notRun ? { checkNotRun: "out_of_scope" as const } : {}), runtime: row.runtime, ...(row.runtime === "runner" ? { runningMs: row.running_ms === null ? null : Math.max(Number(row.running_ms), 0) } : {}), tailRunId: currentId, failureReason: reason };
       }
     });
@@ -2492,8 +2494,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
          )
          SELECT a.idempotency_key, a.run_id, (a.status = 'refused_spend') AS refused,
                 (a.status = ANY($4::text[]) AND a.status <> 'refused_spend'
-                  AND NOT (a.status = 'succeeded' AND jsonb_typeof(a.envelope) = 'object' AND (a.envelope ? 'verdict' OR ${findingsSql("a")} OR ${environmentSql("a")}))) AS ended_no_verdict,
-                (a.status = 'succeeded' AND ${passWordSql("a")}) AS passed,
+                  AND NOT (a.status = 'succeeded' AND jsonb_typeof(a.envelope) = 'object' AND (a.envelope ? 'verdict' OR ${findingsSql("a")} OR ${environmentSql("a")}) AND NOT ${passNotCountedSql("a.run_id", "$1")})) AS ended_no_verdict,
+                (a.status = 'succeeded' AND ${passWordSql("a")} AND NOT ${passNotCountedSql("a.run_id", "$1")}) AS passed,
                 ${rejectsSql("a")} AS rejected,
                 (${environmentSql("a")} AND ${findingsSql("a")}) AS found_in_environment,
                 EXISTS (SELECT 1 FROM agent_runs x WHERE x.account_id = $1 AND x.id = a.run_id AND ${environmentRestartSql("x")}) AS restart,

@@ -389,6 +389,11 @@ export function reviewerNoVerdictSentence(reasons: readonly string[]): string | 
   const key = reasons[0] ?? '';
   const name = Object.hasOwn(REVIEWER_NAMES, key) ? REVIEWER_NAMES[key] : undefined;
   if (name === undefined) return null;
+  // A pass the platform did not count: the person is told what failed and what to do about it, not only that there is no verdict.
+  if (reasons[1] === 'deps_install_failed' || reasons[1] === 'deps_install_unknown') {
+    const what = reasons[1] === 'deps_install_failed' ? "the project's dependencies did not install where it ran" : 'we could not tell whether the project was installed where it ran';
+    return `The ${name}'s pass did not count: ${what}, so it may not have run the project. It was tried again and still gave no verdict that counts. No changes were requested. The platform did not record why: check that a clean install from the committed lockfile works with only the public package registry. On a local runner, its terminal names the cause; if the registry is not allowed there, add registry.npmjs.org to .fulcrumaxe/runner-sandbox.json and have an owner or admin approve it under Sandbox allowances in the Repos app. Then an owner or admin can press Continue the review for this item on the Needs you page. Or review it yourself and merge or close it on GitHub.`;
+  }
   const end = reasons[1] !== undefined && Object.hasOwn(NO_VERDICT_ENDS, reasons[1]) ? NO_VERDICT_ENDS[reasons[1]] : 'its run ended without a verdict';
   return `The ${name} could not finish reviewing this pull request: ${end}, every time it was tried. No verdict was recorded and no changes were requested. An owner or admin can press Continue the review for this item on the Needs you page; a reviewer you retried is counted then if it gave a verdict. Or review it yourself and merge or close it on GitHub.`;
 }

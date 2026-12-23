@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { emitDomainEvent } from "@fx/core/src/domain-events/emit.js";
+import { PASS_NOT_COUNTED_STAGE, uncountedPassSql } from "@fx/core/src/runActions/retryKind.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { DISCOVERY_ANALYST_RUN_ROLE, PROPOSAL_VERIFIER_RUN_ROLE, VERIFY_TESTER_ROLE, isTerminalRunStatus, wakeVerifyStage } from "@fx/core/src/verify/wake.js";
 import { setDeferredRoleEventWriter } from "@fx/core/src/memory/deferredRole.js";
@@ -1036,6 +1037,11 @@ export async function writeRunStatusOn(client: PoolClient, params: WriteRunStatu
         reported_usd: params.metering.reportedUsd,
         flags: params.metering.flags,
       });
+    }
+    // A reviewer's pass from a run whose install failed is marked here, in the transaction that stores it, so no reader can see the pass without the mark.
+    if (params.to === "succeeded") {
+      const uncounted = await client.query(`SELECT 1 FROM agent_runs a WHERE a.account_id = $1 AND a.id = $2 AND ${uncountedPassSql("a")}`, [params.accountId, params.runId]);
+      if ((uncounted.rowCount ?? 0) > 0) await recordRunStageOn(client, { accountId: params.accountId, runId: params.runId, stage: PASS_NOT_COUNTED_STAGE });
     }
     await emitRunStatusDomainEvent(client, params);
     // D#597 CC-8: a run that just ended wakes the invariant sweep for the next few minutes (its gate is this marker; nothing else keeps it awake).

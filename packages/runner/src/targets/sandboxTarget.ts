@@ -1254,7 +1254,7 @@ export class SandboxTarget implements ExecutionTarget {
     slice?: { restoreUsage?: unknown; collect: (text: string, sourceLine: number | undefined) => void },
   ): Promise<{
     onEvent: (event: NormalizedEvent, meta?: EventMeta) => Promise<void>;
-    onStage: (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_install_failed") => void;
+    onStage: (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_install_failed" | "deps_install_unknown") => void;
     getSessionId: () => string | undefined;
     usageSnapshot: () => UsageMeterSnapshot;
   }> {

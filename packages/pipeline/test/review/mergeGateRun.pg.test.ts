@@ -1299,3 +1299,33 @@ describe("a cloud sandbox change that leaves the Spec's file list (the gate, on 
     expect((await gate(w)).outcome).toBe("merged");
   });
 });
+
+describe("`unverifiable` beside a defect is needs-fix at the gate, whatever CI says", () => {
+  const unverifiable = [{ criterion: "AC1: the footer shows the year", reason: "no browser here" }];
+  const green = () => world({ repo: { checks: { [HEAD]: [greenCheck] } } });
+
+  it("code reviewer passes, tester says unverifiable with a real defect, CI green: not merged", async () => {
+    const w = await green();
+    await run(w, "code-reviewer", "pass");
+    await run(w, "acceptance-tester", "unverifiable", { extra: { unverifiable, findings: ["src/footer.ts:3 - the year is last year's - read the clock"] } });
+    const out = await gate(w);
+    expect(out).toMatchObject({ outcome: "ready_human_merges" });
+    expect(out.outcome === "ready_human_merges" && out.reasons).toContain("verdict_not_pass_acceptance_tester");
+    expect(w.gh.merges).toEqual([]);
+    expect(w.gh.posts).toEqual([]);
+  });
+
+  it.each([[["none of the totals add up"]], ["no findings, apart from the header"]])("findings %j hold a sentence: not merged", async (findings) => {
+    const w = await green();
+    await run(w, "code-reviewer", "pass");
+    await run(w, "acceptance-tester", "unverifiable", { extra: { unverifiable, findings } });
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges" });
+  });
+
+  it.each([[[]], [""], ["none"], [["None."]], [["", " none "]], [[null]], [{}], [["n/a"]], [["-."]], [["No findings.", "no defects found"]]])("findings %j name no defect: still covered by a green run of every suite", async (findings) => {
+    const w = await green();
+    await run(w, "code-reviewer", "pass");
+    await run(w, "acceptance-tester", "unverifiable", { extra: { unverifiable, findings } });
+    expect(await gate(w)).toMatchObject({ outcome: "merged" });
+  });
+});

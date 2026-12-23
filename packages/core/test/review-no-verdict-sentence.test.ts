@@ -2,6 +2,23 @@ import { describe, expect, it } from 'vitest';
 import { reviewerNoVerdictSentence } from '../src/work-items/activity.js';
 
 describe('reviewerNoVerdictSentence', () => {
+  it('an install check that never answered is said in those words', () => {
+    const s = reviewerNoVerdictSentence(['code_reviewer', 'deps_install_unknown'])!;
+    expect(s).toContain("did not count: we could not tell whether the project was installed");
+    expect(s).not.toMatch(/did not install|null|undefined/);
+  });
+
+  it('a pass that was not counted says the install failed, that the cause was not recorded, and what a person can do', () => {
+    const s = reviewerNoVerdictSentence(['code_reviewer', 'deps_install_failed'])!;
+    expect(s).toContain("The code reviewer's pass did not count: the project's dependencies did not install");
+    expect(s).toContain('The platform did not record why');
+    expect(s).toContain('add registry.npmjs.org to .fulcrumaxe/runner-sandbox.json');
+    expect(s).toContain('Sandbox allowances in the Repos app');
+    expect(s).toContain('a clean install from the committed lockfile');
+    expect(s).toContain('press Continue the review');
+    expect(s).not.toMatch(/null|undefined/);
+  });
+
   it('names the reviewer and how it ended, and names the button that reviews again', () => {
     const s = reviewerNoVerdictSentence(['security_reviewer', 'resource_limit']);
     expect(s).toContain('The security reviewer could not finish reviewing this pull request: it was stopped at its memory limit');

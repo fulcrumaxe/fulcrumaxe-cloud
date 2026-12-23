@@ -149,7 +149,7 @@ const SETUP_LINES = {
   git_ticket_unavailable: "The cloud is not set up for Cloud-verified runs yet (it cannot sign git access for your runner). An admin needs to finish the setup; your runner is fine.",
   sandbox_stub_committed: "The agent committed empty placeholder files the sandbox makes, so the runner did not publish it. Build again.",
 };
-const STAGE_LINES = { workspace_ready: "The secure sandbox is ready", cloned: "Repository cloned", deps_installed: "Dependencies installed", deps_install_failed: "Dependencies did not install", base_updated: "The branch was brought up to date with the default branch", writing_result: "Writing up the result" };
+const STAGE_LINES = { workspace_ready: "The secure sandbox is ready", cloned: "Repository cloned", deps_installed: "Dependencies installed", deps_install_failed: "Dependencies did not install", deps_install_unknown: "Whether dependencies installed could not be checked", pass_not_counted: "This pass does not count: the dependencies were not installed", base_updated: "The branch was brought up to date with the default branch", writing_result: "Writing up the result" };
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const num = (v) => (Number.isFinite(v) ? v : null);
 

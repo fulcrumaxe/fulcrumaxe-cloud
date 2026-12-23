@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordDriverEvent, toCode } from "@fx/core/src/work-items/driverEvents.js";
 import { MAX_UNVERIFIABLE, MAX_UNVERIFIABLE_CHARS, UNVERIFIABLE_WORD, readUnverifiable, type UnverifiableItem } from "@fx/core/src/work-items/unverifiable.js";
+import { namesDefect } from "@fx/core/src/runActions/retryKind.js";
 import type { ExecutionTargetRegistry } from "@fx/runner";
 import { recordReviewVerdict } from "../build/fixLoop.js";
 import type { ReviewVerdict, ReviewerAgentRole } from "../build/types.js";
@@ -80,17 +81,19 @@ export function readVerdict(status: string, envelope: Record<string, unknown> | 
   const flag = env && Object.hasOwn(env, "security_review_needed") ? env.security_review_needed : undefined;
   const envFlag = env && Object.hasOwn(env, "environment_failure") ? env.environment_failure : undefined;
   const unverifiable = raw === UNVERIFIABLE_WORD && readUnverifiable(env && Object.hasOwn(env, "unverifiable") ? env.unverifiable : undefined).length > 0;
+  // A defect it reports beside "could not verify" is not hidden by it: it reads as `needs-fix` (`namesDefect`: findings carry no severity or type).
+  const defect = unverifiable && namesDefect(findingsRaw);
   const followUps = readFollowUps(status, envelope);
   const fullFindings = Array.isArray(findingsRaw) ? findingsRaw.filter((f): f is string => typeof f === "string").slice(0, MAX_FINDINGS) : [];
   return {
-    verdict: normalizeVerdict(raw),
+    verdict: defect ? "needs-fix" : normalizeVerdict(raw),
     findings: fullFindings.map((f) => f.slice(0, MAX_FINDING_CHARS)),
     fullFindings,
     summary: typeof summaryRaw === "string" ? summaryRaw.slice(0, MAX_SUMMARY_CHARS) : "",
     securityNeeded: flag === true,
     environmentFailure: envFlag === true,
     // Present only when true, so every other verdict keeps exactly the shape it always had.
-    ...(unverifiable ? { unverifiable: true as const } : {}),
+    ...(unverifiable && !defect ? { unverifiable: true as const } : {}),
     hasVerdict: env !== null && (Object.hasOwn(env, "verdict") || hasFindings(findingsRaw) || env.environment_failure === true),
     ...(followUps.length > 0 ? { followUps } : {}),
   };

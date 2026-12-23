@@ -132,7 +132,11 @@ export function retryLine(reason: string): string {
   const how =
     reason === "succeeded" || reason === "no_verdict" || reason === "missing" || reason === "empty_agent_output"
       ? "it finished without a final verdict block"
-      : `it ended early (${reason.replaceAll("_", " ")})`;
+      : reason === "deps_install_failed"
+        ? "the project's dependencies did not install, so its pass did not count"
+        : reason === "deps_install_unknown"
+        ? "could not tell whether the project was installed, so its pass did not count"
+        : `it ended early (${reason.replaceAll("_", " ")})`;
   return `Your previous run on this commit gave no verdict: ${how}. Review again and end with the verdict block below as the last thing in your final message. If a command you started is still running, wait for it before you write that message.`;
 }
 
@@ -299,7 +303,7 @@ export function assembleReviewPrompt(input: ReviewPromptInput): AssembledPrompt 
  * that can be unable to. An older agent that never uses the word behaves as before.
  */
 const UNVERIFIABLE_LINE =
-  'A fourth verdict word, "unverifiable", is for one case only: a criterion\'s test was skipped or could not run in your environment, and you found no defect. Use it instead of "needs-fix" then, and list each such criterion in an `unverifiable` array of {"criterion": "<the criterion>", "reason": "<what could not run and why>"} next to the verdict, for example {"verdict":"unverifiable","unverifiable":[{"criterion":"<criterion>","reason":"<why it could not be checked here>"}],"findings":[],"summary":"<what you did verify>"}. If you found a real defect, use "needs-fix" (or "fail") as before, even when other criteria were unverifiable. A criterion you simply did not get to is not unverifiable.';
+  'A fourth verdict word, "unverifiable", is for one case only: a criterion\'s test was skipped or could not run in your environment, and you found no defect. Use it instead of "needs-fix" then, and list each such criterion in an `unverifiable` array of {"criterion": "<the criterion>", "reason": "<what could not run and why>"} next to the verdict, for example {"verdict":"unverifiable","unverifiable":[{"criterion":"<criterion>","reason":"<why it could not be checked here>"}],"findings":[],"summary":"<what you did verify>"}. If you found a real defect, use "needs-fix" (or "fail") as before, even when other criteria were unverifiable. A criterion you simply did not get to is not unverifiable. `findings` holds defects only; what you could not check goes in `unverifiable`, `not_checked` or `summary`, never there.';
 
 export interface FixFinding {
   role: string;

@@ -50,6 +50,8 @@ interface Knobs {
   lock?: Lock;
   installExit?: number;
   installHangs?: boolean;
+  /** The detect command throws, or answers with this exit code instead of the one `lock` gives. */
+  detect?: "throws" | "throws_once" | number;
   /** 1-based index of the policy update that throws, and for how many consecutive updates. */
   failUpdate?: { at: number; times: number };
   /** A simulated postinstall run as the agent's own user: it rewrites a config file and/or replaces the CLI. */
@@ -58,6 +60,7 @@ interface Knobs {
 
 function fakeSdk(knobs: Knobs = {}) {
   const log: string[] = [];
+  let detects = 0;
   const envs: Record<string, Record<string, string> | undefined> = {};
   const writes: { path: string; content: string }[] = [];
   const killed: string[] = [];
@@ -87,10 +90,11 @@ function fakeSdk(knobs: Knobs = {}) {
       let hang = false;
       let out = "";
       if (name === "fx-deps-detect") {
+        if (knobs.detect === "throws" || (knobs.detect === "throws_once" && ++detects === 1)) throw new Error("the sandbox did not answer");
         const lock = knobs.lock ?? "none";
         // "installed" is a workspace carrying the marker: honoured on resume only (args: workdir, mode).
         const resume = params.args?.[4] === "resume";
-        exitCode = lock === "pnpm" ? DETECT_PNPM : lock === "npm" ? DETECT_NPM : lock === "installed" ? (resume ? DETECT_SKIP : DETECT_PNPM) : DETECT_NONE;
+        exitCode = typeof knobs.detect === "number" ? knobs.detect : lock === "pnpm" ? DETECT_PNPM : lock === "npm" ? DETECT_NPM : lock === "installed" ? (resume ? DETECT_SKIP : DETECT_PNPM) : DETECT_NONE;
       } else if (name === "fx-deps-install") {
         // The registry is reachable only under the install policy.
         exitCode = active === "install" ? (knobs.installExit ?? 0) : 1;
@@ -388,6 +392,27 @@ describe("a failed install is a named outcome and never leaves the install firew
     // The held tail is redacted and capped before it goes anywhere.
     expect(r.tail).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
     expect(r.tail.length).toBeLessThanOrEqual(500);
+  });
+
+  it.each([
+    ["the check command throws", { detect: "throws" as const }, "deps_install_unknown"],
+    ["the check answers with no exit code the script gives", { detect: 127 }, "deps_install_unknown"],
+    ["the lockfile is too large", { detect: DETECT_TOO_BIG }, "deps_install_failed"],
+    ["the lockfile cannot be hashed", { detect: 1 }, "deps_install_failed"],
+  ])("%s", async (_name, knob, stage) => {
+    const f = fakeSdk({ lock: "pnpm", ...knob });
+    const { run, stages } = await launch(f);
+    await run.launched;
+    expect(stages).toEqual(["sandbox_ready", stage]);
+    expect(lastPrompt(f)).toContain(DEPS_FAILED_LINE);
+  });
+
+  it("the check command failing once is asked again, and the project is installed", async () => {
+    const f = fakeSdk({ lock: "pnpm", detect: "throws_once" });
+    const { run, stages } = await launch(f);
+    await run.launched;
+    expect(stages).toEqual(["sandbox_ready", "deps_installed"]);
+    expect(f.log.filter((entry) => entry.includes("fx-deps-detect"))).toHaveLength(2);
   });
 
   it("timeout: the install command is killed, the firewall is put back, the agent still starts", async () => {
