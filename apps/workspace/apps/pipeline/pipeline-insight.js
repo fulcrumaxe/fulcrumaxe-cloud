@@ -183,6 +183,7 @@ const REASON_WORDS = {
   run_timestamp_invalid: "a review run has an invalid time",
   ci_not_green: "CI is not green",
   auto_merge_not_allowed: "auto-merge is not allowed",
+  private_paths_left: "the Spec also asks for private-only files, so a person merges",
   public_repo_clamp: "this repository is public or could not be checked, so a person merges",
   human_merge_only: "the operator set this repository so that a person merges",
   local_reviews_passed_advisory: "Reviews passed on your machine. A person merges this pull request.",
@@ -309,6 +310,7 @@ export const SPEC_REFUSED_SENTENCES = Object.freeze({
   light_answer_missing: "The Spec writer finished, but its answer had no readable final block, so no Spec was published." + SPEC_REFUSED_TAIL,
   light_answer_too_large: "The Spec writer's answer was too large to keep, so no Spec was published." + SPEC_REFUSED_TAIL,
   light_spec_empty: "The Spec writer's answer had an empty Spec, so no Spec was published." + SPEC_REFUSED_TAIL,
+  light_private_unclassified: "The Spec writer named a private-only path without saying whether it needs a change, so it was asked again." + SPEC_REFUSED_TAIL,
   light_split_flag_missing: "The Spec writer's answer didn't say whether the work should be split into several pull requests, so no Spec was published." + SPEC_REFUSED_TAIL,
   invalid_file_scope: "The Spec writer didn't give a readable list of the files the change may touch, so no Spec was published." + SPEC_REFUSED_TAIL,
   spec_list_unreadable: "The Spec could not be published: it did not list the files it allows. Press Try the Spec again.",
@@ -727,6 +729,7 @@ export const PERSON_MERGES_REASONS = [
   "public_branch_person_managed",
   "review_round_cap",
   "review_compute_cap",
+  "private_paths_left",
 ];
 
 /** One fixed sentence per blocking gate reason. Only the cloud's own words: never model text, GitHub text or a raw code. */
@@ -1012,7 +1015,13 @@ export function readyBanner(data) {
   const stop = personMergeStop(data);
   if (stop !== null) return { blocked: true, personMerges: true, title: "A person needs to merge this", detail: stop.detail, autoMerge: false, autoMergeText: "", url: stop.url };
   const blocked = mergeBlockSentence(data);
-  if (blocked !== null) return { blocked: true, title: "Not ready to merge yet", detail: bannerDetail(blocked), autoMerge: false, autoMergeText: "", url: null };
+  // The server's sentence for a paired change that leaves private-only work behind (`private_hold`). It replaces "Ready to merge", and joins whatever else still blocks.
+  const hold = isObj(data.private_hold) && typeof data.private_hold.sentence === "string" ? data.private_hold.sentence : "";
+  if (blocked !== null) return { blocked: true, title: "Not ready to merge yet", detail: bannerDetail(blocked) + (hold === "" ? "" : " " + hold), autoMerge: false, autoMergeText: "", url: null };
+  if (hold !== "") {
+    const pub = publicChangeView(data);
+    return { blocked: true, personMerges: true, title: "A person needs to finish this", detail: hold, autoMerge: false, autoMergeText: "", url: pub !== null && pub.prUrl !== null ? pub.prUrl : pullUrl(data) };
+  }
   return {
     blocked: false,
     title: "Ready to merge",

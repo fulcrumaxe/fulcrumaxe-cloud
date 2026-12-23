@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { CRITERION_TAG_RULES } from "@fx/core/src/verify/criteria.js";
 import { WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
 import { parsePlannedPrs, publishSpec, type DiscussionsContext } from "@fx/discussions";
@@ -6,6 +7,7 @@ import { systemPrincipal } from "@fx/discussions/server";
 import { sanitize } from "@fx/trust";
 import { ACCEPTANCE_FILES_RULES, agentOutputBlock } from "../plan/envelope.js";
 import { ownData } from "../plan/ownData.js";
+import { privateListsOf, specPrivatePathsLines, unclassifiedPrivatePaths } from "../prompt/privatePaths.js";
 import { PLANNED_PRS_RULES, assembleSpecBodyChecked, validAcceptanceFiles } from "../plan/spec.js";
 
 /**
@@ -30,7 +32,7 @@ export function isLightCategory(category: unknown): category is LightSpecCategor
  * The checks of the PM's answer that name their own refusal. Each is a fixed code, so the card can say which check failed and the second ask can name it. A refusal
  * with one of these codes is asked for ONCE more (the workflow), with the failed check named in the prompt; any other refusal stops at once.
  */
-export const LIGHT_SPEC_RETRY_CODES = ["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing"] as const;
+export const LIGHT_SPEC_RETRY_CODES = ["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing", "light_private_unclassified"] as const;
 export type LightSpecRetryCode = (typeof LIGHT_SPEC_RETRY_CODES)[number];
 
 export function isLightRetryCode(code: unknown): code is LightSpecRetryCode {
@@ -43,9 +45,10 @@ const RETRY_NOTES: Readonly<Record<LightSpecRetryCode, string>> = Object.freeze(
   light_answer_too_large: "Your previous answer was too large to keep, so nothing could be used. Keep the whole final block well under 100 KB: shorter Spec text, no quoted code beyond what an engineer needs.",
   light_spec_empty: 'Your previous answer had an empty "spec". Unless the request is not feasible, "spec" must hold the numbered acceptance criteria and the tests to add.',
   light_split_flag_missing: 'Your previous answer left out "split_proposed", or it was not a JSON true or false. Give it as a bare boolean, true only when "planned_prs" lists two or more rows.',
+  light_private_unclassified: 'Your previous answer named a private-only path without classifying it. For each private-only path you name: does it need a change there (then list it in "private_files"), or is it only mentioned (then list it in "private_mentioned")? Answer again with the whole Spec and both lists.',
 });
 
-export function buildLightSpecPrompt(input: { category: LightSpecCategory; title: string; body: string; retry?: LightSpecRetryCode }): string {
+export function buildLightSpecPrompt(input: { category: LightSpecCategory; title: string; body: string; retry?: LightSpecRetryCode; privatePaths?: readonly string[] }): string {
   return [
     ...(input.retry === undefined ? [] : [RETRY_NOTES[input.retry], ""]),
     `You are the project-manager. This work item was triaged as "${input.category}", so it skips the consensus panel.`,
@@ -58,6 +61,8 @@ export function buildLightSpecPrompt(input: { category: LightSpecCategory; title
     '(the owner reads the summary); then "spec" may be empty.',
     "Do not write the file list into the Spec text: the pipeline adds it.",
     "",
+    // A paired repository: the same words the full Spec writer gets, so private work is written where a person will read it.
+    ...(input.privatePaths && input.privatePaths.length > 0 ? [...specPrivatePathsLines(input.privatePaths), ""] : []),
     ACCEPTANCE_FILES_RULES,
     "",
     CRITERION_TAG_RULES,
@@ -86,7 +91,8 @@ export type LightSpecOutcome =
 /** Only a plain code ever leaves as a refusal reason. */
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
-export async function publishLightSpec(pool: Pool, accountId: string, workItemId: string, output: unknown): Promise<LightSpecOutcome> {
+/** `retried`: this answer is the second ask's, which is published as it stands (a path still unclassified then holds the merge as unclear). */
+export async function publishLightSpec(pool: Pool, accountId: string, workItemId: string, output: unknown, retried = false): Promise<LightSpecOutcome> {
   const o = output !== null && typeof output === "object" && !Array.isArray(output) ? (output as Record<string, unknown>) : null;
   // The answer the runner kept is an object. No object at all, or the marker the runner stores in place of an answer over its size cap, is its own named check.
   if (o === null) return { status: "refused", reason: "light_answer_missing" };
@@ -112,11 +118,17 @@ export async function publishLightSpec(pool: Pool, accountId: string, workItemId
   if (typeof proposed !== "boolean") return { status: "refused", reason: "light_split_flag_missing" };
   if (proposed && plannedPrs === undefined) return { status: "refused", reason: "planned_split_missing" };
   if (!proposed && plannedPrs !== undefined) return { status: "refused", reason: "planned_split_unflagged" };
-  const assembled = assembleSpecBodyChecked({ expectedRoles: [], postedRoles: new Set(), missingReasons: {}, round2Ran: false, summary, spec, acceptanceFiles, ...(plannedPrs === undefined ? {} : { plannedPrs }) });
+  const overlay = await withTenant(pool, accountId, (client) =>
+    client.query<{ overlay_globs: string[] }>("SELECT p.overlay_globs FROM work_items w JOIN repo_pairing p ON p.account_id = w.account_id AND p.repo_id = w.repo_id WHERE w.account_id = $1 AND w.id = $2", [accountId, workItemId]),
+  );
+  const globs = overlay.rows[0]?.overlay_globs;
+  if (globs && !retried && unclassifiedPrivatePaths(globs, o, acceptanceFiles).length > 0) return { status: "refused", reason: "light_private_unclassified" };
+  const privateLists = globs ? privateListsOf(o) : { privateWork: [], privateMentioned: [] };
+  const assembled = assembleSpecBodyChecked({ privateLists, expectedRoles: [], postedRoles: new Set(), missingReasons: {}, round2Ran: false, summary, spec, acceptanceFiles,...(plannedPrs === undefined ? {} : { plannedPrs }) });
   if (!assembled.ok) return { status: "refused", reason: assembled.reason };
   const ctx: DiscussionsContext = { pool, principal: systemPrincipal(accountId, "pipeline.light_spec") };
   try {
-    const published = await publishSpec(ctx, { workItemId, body: assembled.body, acceptanceFiles, ...(plannedPrs === undefined ? {} : { plannedPrs }) });
+    const published = await publishSpec(ctx, { workItemId, body: assembled.body, acceptanceFiles, ...privateLists,...(plannedPrs === undefined ? {} : { plannedPrs }) });
     return { status: "published", version: published.version };
   } catch (err) {
     // A halted item gets no Spec from the pipeline: nothing was written.

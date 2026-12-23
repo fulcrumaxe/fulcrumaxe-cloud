@@ -242,7 +242,7 @@ const LIGHT_SPEC_WAIT_MS = 20 * 60_000;
 /** The Spec step's answer when the PM's deadline fired before its run had done the work (same value as the pipeline's refusal code; a test pins it). */
 const PM_TIMED_OUT_EARLY = "pm_timed_out_early";
 /** The short Spec's named answer checks that earn a second ask. Same values as `LIGHT_SPEC_RETRY_CODES` in @fx/pipeline (a workflow body imports no value from a package; a test pins the two equal). */
-const LIGHT_SPEC_RETRY_CODES: readonly string[] = ["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing"];
+const LIGHT_SPEC_RETRY_CODES: readonly string[] = ["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing", "light_private_unclassified"];
 
 export async function advanceLoadStep(accountId: string, workItemId: string): Promise<LoadedAdvance> {
   "use step";
@@ -1892,6 +1892,14 @@ async function baseFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ c
     return failed("wait_timeout");
   }
   await advanceLogStep("advance.fixed", { work_item_id: workItemId, round, run_id: runId, run_status: fixed.status, base: true });
+  // The prompt offers `cannot_fix` here too: a round that says so and left the branch where it was goes to a person, as in the review loop. A base merge that did move the head goes on.
+  const noCommit = fixed.status === "failed" && fixed.failureReason === "no_commit";
+  if (fixed.cannotFix === true && (fixed.status === "succeeded" || noCommit)) {
+    let now = noCommit ? null : await advanceFindPrStep(ctx);
+    // The head decides whether the round pushed: a read that fails is made once more, and if it fails again a person gets the item rather than the answer being dropped.
+    if (now !== null && !now.ok) now = await advanceFindPrStep(ctx);
+    if (now === null || !now.ok || now.headSha === pr.headSha) return { end: await stopCannotFix(args, runId, fixed.tailRunId) };
+  }
   if (fixed.status !== "succeeded") return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"));
   const decision = await advanceDecisionStep(accountId, userId, workItemId, args.haltEpoch, fixed.tailRunId);
   if (isHaltReason(decision)) return { end: await haltedEnd(args, "decision") };
@@ -2376,8 +2384,10 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     if (fixed.cannotFix === true && (fixed.status === "succeeded" || noCommit)) {
       let pushedNothing = noCommit;
       if (!pushedNothing) {
-        const now = await advanceFindPrStep(ctx);
-        pushedNothing = now.ok && (now.headSha === pr.headSha || (await advanceOnlyBaseMergedStep(ctx, now.baseRef, pr.headSha, now.headSha)));
+        let now = await advanceFindPrStep(ctx);
+        // A read that fails is made once more; failing again, a person gets the item rather than the answer being dropped.
+        if (!now.ok) now = await advanceFindPrStep(ctx);
+        pushedNothing = !now.ok || now.headSha === pr.headSha || (await advanceOnlyBaseMergedStep(ctx, now.baseRef, pr.headSha, now.headSha));
       }
       if (pushedNothing) return stopCannotFix(args, followed.runId, fixed.tailRunId);
     }

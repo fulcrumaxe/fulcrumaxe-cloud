@@ -666,6 +666,9 @@ export interface Operations {
         reasons: Array<string>;
         at: string;
       };
+      private_hold?: {
+        sentence: string;
+      };
       setup_pause?: ({
         state: "open" | "withdrawn";
         sentence: string | null;

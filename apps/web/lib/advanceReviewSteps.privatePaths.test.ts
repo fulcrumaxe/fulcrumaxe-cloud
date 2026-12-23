@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { startLightSpecBody } from "./advanceLightSteps";
 import { startFixBody, startReviewerBody, type ReviewCtx } from "./advanceReviewSteps";
 
 /**
@@ -38,6 +39,23 @@ describe("reviewers of a paired repository are told the builder's private-only r
       });
     }
   }
+
+  it("the review of a merge commit alone gets the same rule", async () => {
+    const f = fixture("sandbox", PRIVATE);
+    const delta = { mergeCommitSha: HEAD, parents: ["c".repeat(40), "d".repeat(40)] as const, parentRoles: ["pr_side", "main_side"] as const, changedFiles: ["src/a.ts"], trigger: "refresh_overlap" as const };
+    await startReviewerBody(f.worker, WHO, f.ctx, PR, "code-reviewer", [], 0, 0, delta);
+    expect(f.prompt()).toContain("`tools/private/`, `notes/internal/`");
+    expect(f.prompt()).toContain("Left for a person");
+  });
+
+  it("the short Spec's writer is told, in a paired repository only", async () => {
+    for (const paths of [PRIVATE, []]) {
+      const f = fixture("sandbox");
+      await startLightSpecBody({ ...(f.worker as object), advancePrivatePaths: async () => paths } as never, WHO, { category: "small", title: "t", body: "b" }, "act");
+      if (paths.length > 0) expect(f.prompt()).toContain("Left for a person (private paths, not built here):");
+      else expect(f.prompt()).not.toContain("private-only");
+    }
+  });
 
   it("an unpaired repository's review prompt says nothing about it", async () => {
     const f = fixture("sandbox");

@@ -286,6 +286,37 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
     expect((await of(itemId, mine)).merge_gate_stop).toBeUndefined();
   });
 
+  it('private_hold: a paired item at review_passed whose Spec asks for private-only files says so, to its own account only', async () => {
+    const mine = await seedAccountWithMember(admin, { role: 'owner' });
+    const { itemId, repoId } = await seedItem(mine.accountId, { stage: 'review_passed' });
+    const of = async () => (await (await get(itemId, mine)).json()) as Activity & { private_hold?: { sentence: string } };
+    const spec = 'Left for a person (private paths, not built here): `docs/ops/a.md`, the new row.';
+    await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', '{}')`,[mine.accountId, itemId, spec, createHash('sha256').update(spec).digest('hex')]);
+    expect((await of()).private_hold).toBeUndefined();
+    await admin.query(`INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/docs-public', ARRAY['docs/ops/**'])`, [repoId, mine.accountId]);
+    const answer = await of();
+    expect(answer.private_hold?.sentence).toContain('changes to docs/ops/a.md in the private repository');
+    expect(activityResponseSchema.parse(answer)).toBeTruthy();
+    await admin.query(`UPDATE work_items SET stage = 'merged' WHERE id = $1`, [itemId]);
+    expect((await of()).private_hold).toBeUndefined();
+  });
+
+  it('private_hold: every piece of a split item carries the hold and says it is the whole item\'s; the parent shows none', async () => {
+    const f = await plannedFixture(admin, appUserPool, { dial: null, weeklyUsd: null });
+    const mine = { userId: f.t.userId, accountId: f.t.accountId };
+    const of = async (id: string) => (await (await get(id, mine)).json()) as Activity & { private_hold?: { sentence: string } };
+    await admin.query('UPDATE spec_versions SET frontmatter = frontmatter || $2::jsonb WHERE id = $1', [f.specV1, JSON.stringify({ private_work: ['docs/ops/a.md'] })]);
+    await admin.query(`INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/split-public', ARRAY['docs/ops/**'])`, [f.t.repoId, f.t.accountId]);
+    await admin.query(`UPDATE work_items SET stage = 'review_passed' WHERE parent_id = $1`, [f.parent]);
+    for (const kid of Object.values(f.kids)) {
+      const answer = await of(kid);
+      expect(answer.private_hold?.sentence).toContain('docs/ops/a.md');
+      expect(answer.private_hold?.sentence).toContain('the whole split item');
+      expect(activityResponseSchema.parse(answer)).toBeTruthy();
+    }
+    expect((await of(f.parent)).private_hold).toBeUndefined();
+  });
+
   // MQ5-c1-6 through the route and the real `mergeQueue.countAhead`: two accounts, a repository of the same name each, a different number of entries ahead in each.
   it('queue_wait: each caller\'s `ahead` counts only its own account\'s entries, and the other account\'s item answers 404', async () => {
     const accts = [await seedAccountWithMember(admin, { role: 'owner' }), await seedAccountWithMember(admin, { role: 'owner' })];

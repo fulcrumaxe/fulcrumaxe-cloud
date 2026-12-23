@@ -25,6 +25,24 @@ const PAIRED = {
 };
 const stop = (reasons) => ({ ...PAIRED, merge_gate_stop: { reasons, at: "2026-12-15T14:38:00.000Z" } });
 
+describe("a paired change that leaves private-only work to a person", () => {
+  const sentence = "Do not count this as finished yet. The approved Spec also asks for changes to docs/ops/a.md in the private repository, which this change does not make. Make any change needed there, then merge on GitHub.";
+
+  it("replaces Ready to merge with the server's sentence and links the public pull request, auto-merge on or off", () => {
+    for (const auto of [true, false]) {
+      for (const reasons of [["private_paths_left"], ["auto_merge_not_allowed"]]) {
+        const b = readyBanner({ ...stop(reasons), auto_merge: auto, private_hold: { sentence } });
+        expect(b).toMatchObject({ blocked: true, title: "A person needs to finish this", detail: sentence, url: PUBLIC_PR, autoMergeText: "" });
+      }
+    }
+  });
+
+  it("is said together with whatever else still blocks", () => {
+    const b = readyBanner({ ...stop(["ci_not_green"]), private_hold: { sentence } });
+    expect(b.detail).toBe("Checks haven't passed yet. " + sentence);
+  });
+});
+
 describe("the banner says a person has to merge, and why", () => {
   it("public_head_unrecorded: no auto-merge claim, the reason in words, the public pull request link", () => {
     const b = readyBanner(stop(["public_head_unrecorded"]));
