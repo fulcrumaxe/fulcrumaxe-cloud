@@ -22,9 +22,12 @@ import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetecto
  *                  method and path is `path_refused` (D#845 ON-27d3 adds one read: `GET compare/<40 hex>...<40 hex>`, no query). Which GraphQL documents and bodies are sent is `localOnlyGithub`'s job
  *                  (runner-cloud's `createRunPullRequestPort` applies it itself), since this package cannot see them.
  *
+ *                  A restack also uses it for a stacked piece's private pull request (apps/web/lib/github/runnerPullRequest.ts `createAppPrRetarget`): list the open pull requests of one head, and `PATCH` the base to the default branch.
+ *
  *   - `repo_map`   D#600 CX-3a: the repository's file tree at one commit, for the prompt's repository map. Token: metadata:read and
  *                  contents:read, one repository. Because contents:read could otherwise reach file contents, this kind has its own
- *                  exact list, GET only: the repository, one branch ref, one tree and one blob by id. Not commits, not `contents`.
+ *                  exact list, GET only: the repository, one branch ref, one tree and one blob by id, and one compare of two commit ids. Not commits, not `contents`.
+ *                  Also read by the restack's wait (apps/web/lib/github/defaultHoldsParent.ts): the default branch's ref, the one compare for the merge base and three trees.
  *
  *   - `branch_delete` D#598 P1f-5d: removes ONE branch of a private repository and nothing else. Token: the `branch_delete` purpose
  *                  (`contents: write`, one repository, minted fresh and revoked by `close()`). The client is pinned to the one branch it was
@@ -201,6 +204,14 @@ export function runnerPrCompareAllowed(method: string, path: string, query: Read
   return method === "GET" && body === undefined && (query === undefined || Object.keys(query).length === 0) && path.startsWith(prefix) && RUNNER_PR_COMPARE_RE.test(path.slice(prefix.length));
 }
 
+/**
+ * The one compare a `repo_map` client may read, `compare/<40 hex>...<40 hex>` with no query and no body: the restack's wait asks it for a merge base. The token
+ * holds contents:read and may already read any blob by id, so the answer's patches reach nothing it could not.
+ */
+export function repoMapCompareAllowed(method: string, path: string, query: Readonly<Record<string, string>> | undefined, body: unknown, prefix: string): boolean {
+  return runnerPrCompareAllowed(method, path, query, body, prefix);
+}
+
 /** The only REST calls a `runner_pr` client may make (the allowlist A2 to A5 of runner-cloud's `localOnlyGithub`, at path level). */
 function runnerPrAllowed(method: string, path: string, prefix: string): boolean {
   const repoRoot = prefix.slice(0, -1);
@@ -215,7 +226,7 @@ function setupFinishAllowed(method: string, path: string, prefix: string): boole
   return path === `${prefix}issues` && (method === "GET" || method === "POST");
 }
 
-/** The only REST calls a `repo_map` client may make: the repository, one branch ref, one tree and one blob (by 40-hex id). */
+/** The only REST calls a `repo_map` client may make: the repository, one branch ref, one tree and one blob (by 40-hex id), and `repoMapCompareAllowed`. */
 function repoMapAllowed(method: string, path: string, prefix: string): boolean {
   if (method !== "GET") return false;
   if (path === prefix.slice(0, -1)) return true;
@@ -343,7 +354,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
         const pinnedBody = (kind === "merge_gate" || kind === "read") && req.method === "POST" && req.path === GRAPHQL_PATH && req.query === undefined ? (kind === "merge_gate" ? pinnedMergeGateBody : pinnedMergeQueueReadBody)(req.body, { owner: target.owner, name: target.name }) : undefined;
         const pinnedGate = pinnedBody !== undefined;
         const allowed = graphql || pinnedGate || ((kind === "revert_pr" || kind === "leak_response") && req.method === "POST" && req.path === GRAPHQL_PATH) || (req.method === "GET" && req.path === repoRoot) || (req.path.startsWith(prefix) && PATH_RE.test(req.path));
-        if (!allowed || (req.path.includes("..") && !((kind === "merge_gate" && mergeGateCompareAllowed(req.method, req.path, req.query, req.body, prefix)) || (kind === "runner_pr" && runnerPrCompareAllowed(req.method, req.path, req.query, req.body, prefix))))) throw new InstallationHttpError("path_refused");
+        if (!allowed || (req.path.includes("..") && !((kind === "merge_gate" && mergeGateCompareAllowed(req.method, req.path, req.query, req.body, prefix)) || (kind === "runner_pr" && runnerPrCompareAllowed(req.method, req.path, req.query, req.body, prefix)) || (kind === "repo_map" && repoMapCompareAllowed(req.method, req.path, req.query, req.body, prefix))))) throw new InstallationHttpError("path_refused");
         // `plane_parity` holds contents:read, so it gets its own EXACT list (no compare, no contents, no other ref).
         if (kind === "plane_parity" && !planeParityAllowed(req.method, req.path, req.query, prefix)) throw new InstallationHttpError("path_refused");
         // `repo_signals` holds contents:read (and issues:read, which `preview_read` carries), so it gets its own EXACT list: the languages, the root listing and the few named files.
@@ -380,8 +391,8 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
             Array.isArray(b["labels"]) && b["labels"].length === 1 && b["labels"][0] === "from-public";
           if (!copy) throw new InstallationHttpError("path_refused");
         }
-        // `repo_map` holds contents:read, so it too gets an exact list (no `contents`, commits, archives or `..`).
-        if (kind === "repo_map" && !repoMapAllowed(req.method, req.path, prefix)) throw new InstallationHttpError("path_refused");
+        // `repo_map` holds contents:read, so it too gets an exact list (no `contents`, commits or archives, and no `..` but the one compare of two commit ids).
+        if (kind === "repo_map" && !(repoMapAllowed(req.method, req.path, prefix) || repoMapCompareAllowed(req.method, req.path, req.query, req.body, prefix))) throw new InstallationHttpError("path_refused");
         // `branch_delete` holds contents:write, so it gets the narrowest list there is: read the one branch, delete the one branch, once.
         if (kind === "branch_delete") {
           const read = req.method === "GET" && (req.path === repoRoot || req.path === `${prefix}git/ref/heads/${target.branch}`);

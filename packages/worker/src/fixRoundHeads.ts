@@ -33,6 +33,10 @@ export interface FixRoundHeadPorts {
   syncBase?: (input: { repo: { id: string; owner: string; name: string }; branch: string; prNumber: number; publicCopy?: boolean; readOnly?: boolean; stackBranch?: string }) => Promise<BranchSyncOutcome>;
   /** D#6 FIXROUND-REPUBLISH-STACKED: reads the pull request a stacked change is stacked on, so a sandbox fix round can go on while it is open. Absent: a stacked change with a public copy is refused. */
   stackBase?: StackBasePort;
+  /** Restack: whether the private default branch holds the merged parent's work yet. Absent: no restack is planned. */
+  holdsParent?: (input: { repo: { id: string; owner: string; name: string }; parentHead: string }) => Promise<boolean>;
+  /** Restack: sets the private pull request's base to the default branch. A base that is already the default branch is left as it is. Absent: no restack is planned. */
+  retargetToDefault?: (input: { repo: { id: string; owner: string; name: string }; prNumber: number; branch: string }) => Promise<void>;
 }
 
 export const PR_HEAD_UNAVAILABLE = "pr_head_unavailable";

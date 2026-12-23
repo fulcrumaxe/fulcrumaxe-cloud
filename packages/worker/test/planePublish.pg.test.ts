@@ -293,7 +293,7 @@ describe("the paired publish step [pg]", () => {
       output = () => say({ phase: "refused", code: "merge_in_change" });
       await publish().publishPairedChange({ accountId: A.accountId, executorRunId });
       expect(mayRetryPublish({ state: "refused", lastPushRuntime: "sandbox", pushAttempts: 1, managedByPerson: false, code: "merge_in_change" })).toBe(true);
-      expect(publicChangeSentence("refused", "merge_in_change")).toMatch(/try the push again once, and if it is refused the same way, close the item/);
+      expect(publicChangeSentence("refused", "merge_in_change")).toMatch(/try the push again: the cloud first moves this change onto the default branch.*close the item/);
     });
 
     it("base_not_ancestor is recorded as its own code", async () => {

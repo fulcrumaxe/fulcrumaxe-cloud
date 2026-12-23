@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { guardStartAdvance } from "./startAdvanceGuard.js";
 import type { BranchSyncPort } from "@fx/github";
 import { envKekSource, type KekSource } from "@fx/model-connection";
@@ -70,6 +70,9 @@ import { createRunnerMemoryProposalsFacade, type RunnerMemoryProposalsFacade } f
 import { createRunnerMemorySyncFacade, type RunnerMemorySyncFacade } from "./runnerMemorySync.js";
 import { createRunnerAppPublishFacade, type RunnerAppPublishDeps, type RunnerAppPublishFacade } from "./runnerAppPublish.js";
 import { createRunnerPlaneMergeStore, type RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
+import { RESTACK_CURES, wakeRestack, wakeRestacks } from "./restack.js";
+import { SIBLING_ENTRY } from "./siblingConflictWake.js";
+import { stageApprovalGate } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { createPlanePublish, createPublishSettler, type PlanePublish, type PlanePublishDeps } from "./planePublish.js";
 import { createRunActionFacade, type RunActionFacade } from "./runActions.js";
 import { createRunnerLeaseFacade, type RunnerLeaseFacade } from "./runnerLeases.js";
@@ -175,6 +178,10 @@ export interface WorkerPorts {
   /** D#473 FA-10b2: a `repo_map` tree reader for one repository (apps/web supplies the live one). Absent, a runner-signed app publish is refused `not_configured` (503). */
   appPublishTree?: RunnerAppPublishDeps["openTree"];
   planePublish?: Pick<PlanePublishDeps, "hook" | "identity" | "privateHead" | "privateDefaultHead" | "hosted" | "pullRequests" | "stackBase">;
+  /** Restack (restack.ts): sets a stacked piece's private pull request base to the default branch. Absent: no restack is planned. */
+  retargetToDefault?: FixRoundHeadPorts["retargetToDefault"];
+  /** Restack: whether the private default branch holds a merged parent's work. Absent: no restack is planned. */
+  holdsParent?: FixRoundHeadPorts["holdsParent"];
 }
 
 export interface CreateWorkerOptions {
@@ -245,6 +252,8 @@ export interface CreateWorkerOptions {
  */
 export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurveyRun" | "endSurveyAtDeadline">, RunActionFacade, RunnerLeaseFacade, RunnerClaimFacade, RunnerDoneFacade, RunnerGitTicketFacade, RunnerPlanePushFacade, RunnerMemoryProposalsFacade, RunnerMemorySyncFacade, RunnerAppPublishFacade, RunnerQueueSweeper, RunnerLeaseSweeper, Pick<RunHandoffs, "sweepRunHandoffs" | "completeRunHandoff" | "completeHandoffOnDone">, RunnerNoticeSweeper, InvariantSweeper, Pick<StageResume, "sweepParkedStages">, Pick<GateReask, "wakeMergeGate" | "wakeConflictingSiblings">, PreviewFacade, RetryFacade, AdvanceFacade, ResumeFacade, ContinueFacade {
   registry: ExecutionTargetRegistry;
+  /** Restack (restack.ts): the default branch of a repository was pushed; answers how many workflows it started. */
+  wakeRestacks(input: { accountId: string; repoId: string }): Promise<number>;
   /** EB-8a: signs an engine bridge command with the job-signing key; null while that key is not configured (the pull route then answers 503). */
   engineCommandSigner: Pick<JobSigner, "keyId" | "signEngineCommand" | "signSandboxCommand" | "signMachineJob" | "signAppBackendJob" | "signMachineCommand"> | null;
   /** D#2 H14c-3-2d-2: resolves one run's card, model, limits, sandbox timeout and spend facts, or refuses with a fixed reason. Starts nothing. */
@@ -350,7 +359,7 @@ export interface BuildWorkerOptions extends CreateWorkerOptions {
  * FIXROUND-REFRESH-HEAD: the reads a fix round makes before it starts, from ports the worker already has: the private branch head through the continuation
  * base read (the issuer's own port), and the paired public branch head through the hosted publish reads (a `plane_push` token minted and revoked per read).
  */
-export function fixRoundHeadPorts(ports: Pick<WorkerPorts, "continuationBase" | "planePublish" | "branchSync">): FixRoundHeadPorts {
+export function fixRoundHeadPorts(ports: Pick<WorkerPorts, "continuationBase" | "planePublish" | "branchSync" | "retargetToDefault" | "holdsParent">): FixRoundHeadPorts {
   const base = ports.continuationBase;
   const hosted = ports.planePublish?.hosted;
   return {
@@ -358,6 +367,8 @@ export function fixRoundHeadPorts(ports: Pick<WorkerPorts, "continuationBase" | 
     ...(ports.branchSync ? { syncBase: (input: Parameters<BranchSyncPort["sync"]>[0]) => ports.branchSync!.sync(input) } : {}),
     ...(hosted?.branchHead ? { publicHead: hosted.branchHead.bind(hosted) } : {}),
     ...(ports.planePublish?.stackBase ? { stackBase: ports.planePublish.stackBase } : {}),
+    ...(ports.retargetToDefault ? { retargetToDefault: ports.retargetToDefault } : {}),
+    ...(ports.holdsParent ? { holdsParent: ports.holdsParent } : {}),
   };
 }
 
@@ -563,6 +574,13 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     const planeMerge = createRunnerPlaneMergeStore(pools.runnerPool);
     // D#598 P1f-5b: the sandbox publish step and "Try the push again". The pool, the port and the proxy-only policy are the worker's own.
     const planePublish = createPlanePublish(options.ports.planePublish ? { ...options.ports.planePublish, fixHeads: fixRoundHeadPorts(options.ports), pool: pools.runnerPool, port: sandboxPort, networkPolicy: () => buildPublishFirewallPolicy({ githubForward, lookup: options.lookup }) } : null);
+    // Restack (restack.ts): a refused stacked piece takes its merged parent in with nobody pressing (the default branch was pushed), and on "Try the push again".
+    const restackDeps = { startAdvance, approval: (client: PoolClient, accountId: string, workItemId: string) => stageApprovalGate(client, accountId, workItemId, SIBLING_ENTRY) };
+    const retryPublish: PlanePublish["retryPublish"] = async (i) => {
+      const result = await planePublish.retryPublish(i);
+      if (result.kind === "refused" && RESTACK_CURES.includes(result.code)) await wakeRestack(pools.runnerPool, fixRoundHeadPorts(options.ports), restackDeps, i, true).catch(() => console.warn(JSON.stringify({ event: "plane.restack_wake_failed", work_item_id: i.workItemId })));
+      return result;
+    };
     const runnerLeaseSweep = createRunnerLeaseSweeper(pools.runnerPool, { followUp, onError: (runId) => console.warn(JSON.stringify({ event: "runner.lease_sweep_failed", run_id: runId })) });
     // A publish run is settled by its recorded pp- name and attempt, never by a name derived from the role.
     const publishSettler = createPublishSettler({ pool: pools.runnerPool, port: sandboxPort });
@@ -624,6 +642,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     const runSandboxInventory = (input: SandboxInventoryInput): Promise<SandboxInventoryResult> => sandboxInventory({ pool: pools.runnerPool, port: sandboxPort }, input);
     return {
       ...planePublish,
+      retryPublish,
       ...runActions,
       ...runnerLeases,
       ...runnerClaims,
@@ -638,6 +657,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       sweepParkedStages: stageResume.sweepParkedStages,
       wakeMergeGate: gateReask.wakeMergeGate,
       wakeConflictingSiblings: gateReask.wakeConflictingSiblings,
+      wakeRestacks: (input: { accountId: string; repoId: string }) => wakeRestacks(pools.runnerPool, fixRoundHeadPorts(options.ports), restackDeps, input),
       sweepSetupRequestChecks,
       approveSubItem: (input) => approveSubItem({ pool: pools.receiptPool, principal: input.principal, ...(afterReceipt ? { afterReceipt } : {}), ...(options.autoStart?.child ? { child: options.autoStart.child } : {}) }, { workItemId: input.workItemId, key: input.key, ...(input.viaParentApproval === true ? { viaParentApproval: true } : {}), ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) }),
       requestReversal: (input) => requestReversalFor({ pool: pools.receiptPool, planner: createReversalPlanner(pools.receiptPool) }, input.principal, { receiptId: input.receiptId, ...(input.confirmEstimateUsd === undefined ? {} : { confirmEstimateUsd: input.confirmEstimateUsd }) }),
@@ -752,6 +772,7 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
       sweepParkedStages,
       wakeMergeGate,
       wakeConflictingSiblings,
+      wakeRestacks,
       sweepSetupRequestChecks,
       answerDecisionAsk,
       requestReversal,
@@ -858,6 +879,7 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
         sweepParkedStages,
         wakeMergeGate,
         wakeConflictingSiblings,
+        wakeRestacks,
         sweepSetupRequestChecks,
         answerDecisionAsk,
         requestReversal,

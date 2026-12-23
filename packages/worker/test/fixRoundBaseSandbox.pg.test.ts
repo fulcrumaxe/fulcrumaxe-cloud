@@ -21,6 +21,7 @@ import type { SeatResult } from "../src/seat.js";
  * uses, with the same outcomes and the same facts. The GitHub port is a stand-in with the contract of the real one (204 / 201 with parents / 409 / a throw), whose
  * own calls are exercised over TLS in fixRoundHeads.pg.test.ts. The resume is the pipeline's as a stand-in that writes the keyed run row the real one writes.
  */
+import { RESTACK_EVENT } from "../src/restack.js";
 describe("FIXROUND-BASE-SYNC-SANDBOX: the sandbox side gets the same base sync [pg]", { timeout: 60_000 }, () => {
   let adminPool: Pool;
   let admin: PoolClient;
@@ -658,6 +659,70 @@ describe("FIXROUND-BASE-SYNC-SANDBOX: the sandbox side gets the same base sync [
       // The step the sentence names exists from this state: the owner's card lists Request changes. Build again would stop at the open pull request.
       const card = await getWorkItemActivity({ pool: adminPool, principal: { accountId: t.a.accountId, userId: t.a.userId, role: "owner" } }, t.w);
       expect(card.actions).toContain("request_changes");
+    });
+
+    // Restack (restack.ts): once the parent has merged, Request changes on a piece whose push stands refused makes the round that moves it onto the default branch.
+    /** A stacked piece with nothing published: its push stands refused for something a restack cures. */
+    async function refusedPiece() {
+      const t = await stacked();
+      await admin.query("UPDATE plane_pushes SET state = 'refused', code = 'base_diverged', head_sha = NULL, tip_sha = NULL, pr_number = NULL, pr_url = NULL WHERE work_item_id = $1", [t.w]);
+      return t;
+    }
+    it("the parent merged: Request changes points the pull request at main, merges nothing, and the round is told the restack commands and records the parent commit", async () => {
+      const t = await refusedPiece();
+      const merges = vi.fn();
+      const syncBase = retargeted(merges);
+      const retargetToDefault = vi.fn(async () => undefined);
+      const parentHead = "7".repeat(40);
+      const h = harness({ privateHead: async (i) => (i.branch === t.branch ? ASKED : parentHead), syncBase: syncBase as never, stackBase: parentPort(async () => ({ ...openParent, state: "closed" as const, merged: true })), retargetToDefault, holdsParent: async () => true });
+      const out = await h.module.advanceStartFix(who(t), fixReq(t));
+      expect(out.ok).toBe(true);
+      expect(retargetToDefault).toHaveBeenCalledWith({ repo: { id: t.a.repoId, owner: "acme", name: "widgets" }, prNumber: PR, branch: t.branch });
+      expect(merges).not.toHaveBeenCalled();
+      expect(h.resumed[0]!.prompt).toContain(`git merge --ff-only "$(git commit-tree "$tree" -p HEAD -p ${BASE} -m "Restack onto main")"`);
+      expect((await admin.query("SELECT payload FROM run_events WHERE run_id = $1 AND kind = $2", [(out as { runId: string }).runId, RESTACK_EVENT])).rows.map((r) => r.payload)).toEqual([{ parent_head: parentHead, head: ASKED }]);
+    });
+
+    it.each([
+      ["does not hold it yet", async () => false],
+      ["cannot be read", async () => Promise.reject(new Error("holds_parent_unreadable"))],
+    ])("the parent merged but the default branch %s: the round waits, nothing is merged and nothing starts", async (_l, holdsParent) => {
+      const t = await refusedPiece();
+      const merges = vi.fn();
+      const retargetToDefault = vi.fn(async () => undefined);
+      const h = harness({ privateHead: async (i) => (i.branch === t.branch ? ASKED : "7".repeat(40)), syncBase: retargeted(merges) as never, stackBase: parentPort(async () => ({ ...openParent, state: "closed" as const, merged: true })), retargetToDefault, holdsParent });
+      expect(await h.module.advanceStartFix(who(t), fixReq(t))).toEqual({ ok: false, reason: "base_sync_unavailable" });
+      expect(merges).not.toHaveBeenCalled();
+      expect(retargetToDefault).not.toHaveBeenCalled();
+      expect(h.resumed).toHaveLength(0);
+    });
+
+    it.each([
+      ["refuses the change for good", "retarget_refused", true],
+      ["only fails in passing", "retarget_unavailable", false],
+    ])("GitHub %s when pointing the pull request at main: the round does not start and nothing throws", async (_l, message, toPerson) => {
+      const t = await refusedPiece();
+      const h = harness({ privateHead: async (i) => (i.branch === t.branch ? ASKED : "7".repeat(40)), syncBase: retargeted(vi.fn()) as never, stackBase: parentPort(async () => ({ ...openParent, state: "closed" as const, merged: true })), retargetToDefault: async () => { throw new Error(message); }, holdsParent: async () => true });
+      expect(await h.module.advanceStartFix(who(t), fixReq(t))).toEqual({ ok: false, reason: "base_sync_unavailable" });
+      expect(h.resumed).toHaveLength(0);
+      expect((await admin.query("SELECT stage FROM work_items WHERE id = $1", [t.w])).rows[0].stage === "needs_human").toBe(toPerson);
+    });
+
+    it.each([
+      ["a merge queue conflict round on it", "conflict"],
+      ["a review round on a piece whose public pull request is open", "review"],
+    ])("the parent merged and the default branch does not hold it yet: %s runs as it did before", async (_l, kind) => {
+      const t = await stacked();
+      const merges = vi.fn();
+      const holdsParent = vi.fn(async () => false);
+      const retargetToDefault = vi.fn(async () => undefined);
+      const h = harness({ privateHead: async (i) => (i.branch === t.branch ? ASKED : "7".repeat(40)), syncBase: retargeted(merges) as never, stackBase: parentPort(async () => ({ ...openParent, state: "closed" as const, merged: true })), retargetToDefault, holdsParent });
+      const out = await h.module.advanceStartFix(who(t), kind === "conflict" ? { kind: "conflict" as const, issue: t.n, headSha: ASKED, prompt: "merge main", round: 1, actionId: randomUUID(), baseSha: "1".repeat(40), pr: { number: PR, branch: t.branch } } : fixReq(t));
+      expect(out.ok).toBe(true);
+      expect(h.resumed).toHaveLength(1);
+      expect(h.resumed[0]!.prompt).not.toContain("Restack onto");
+      expect(holdsParent).not.toHaveBeenCalled();
+      expect(retargetToDefault).not.toHaveBeenCalled();
     });
 
     it("every sentence of this change names Request changes and carries no raw code, null or Build again; the closed one says the work would be published and names reopening", () => {

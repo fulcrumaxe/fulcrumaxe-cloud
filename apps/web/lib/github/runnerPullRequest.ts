@@ -73,3 +73,35 @@ export function createAppContinuationBase(port: RunPullRequestPort = createAppRu
 export function createAppBranchSync(open: typeof openInstallationHttp = openInstallationHttp): BranchSyncPort {
   return createBranchSyncPort(open);
 }
+
+/**
+ * Restack (packages/worker restack.ts): points a stacked piece's private pull request at the default branch once its parent has merged. Over the same pull-request client, one read and at most one `PATCH` whose only key is
+ * `base`; a pull request already on the default branch is left alone, so asking again changes nothing. Any other answer throws a fixed word.
+ */
+export function createAppPrRetarget(open: typeof openInstallationHttp = openInstallationHttp, pauseMs = 300): (input: { repo: { id: string; owner: string; name: string }; prNumber: number; branch: string }) => Promise<void> {
+  return async ({ repo, prNumber, branch }) => {
+    const http = await openRunnerPrHttp(open, { repoId: repo.id, owner: repo.owner, name: repo.name });
+    // A passing fault is tried a few times; a lasting refusal is answered at once.
+    const send = async (request: Parameters<typeof http.request>[0]) => {
+      for (let attempt = 0; ; attempt++) {
+        const res = await http.request(request);
+        if (res.status < 500 && res.status !== 429) return res;
+        if (attempt === 2) throw new Error("retarget_unavailable");
+        await new Promise((resolve) => setTimeout(resolve, pauseMs * (attempt + 1)));
+      }
+    };
+    try {
+      const path = `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}`;
+      const read = await send({ method: "GET", path: `/repos/${repo.owner}/${repo.name}/pulls`, query: { state: "open", head: `${repo.owner}:${branch}`, per_page: 30 } });
+      const pulls = read.status === 200 && Array.isArray(read.body) ? (read.body as Array<{ number?: unknown; base?: { ref?: unknown; repo?: { default_branch?: unknown } } }>) : null;
+      const pull = pulls?.find((p) => p.number === prNumber);
+      const main = pull?.base?.repo?.default_branch;
+      if (typeof main !== "string" || main === "") throw new Error("retarget_unreadable");
+      if (pull!.base!.ref === main) return;
+      const patched = await send({ method: "PATCH", path, body: { base: main } });
+      if (patched.status !== 200) throw new Error("retarget_refused");
+    } finally {
+      await http.close?.();
+    }
+  };
+}

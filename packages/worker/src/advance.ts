@@ -48,6 +48,7 @@ import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { haltUnpublishedScanRefusal } from "./publishHalt.js";
 import { readScanFixDue, scanRefusalNote } from "./scanFix.js";
 import { BASE_FIX_ROUND, baseMovedNote, readBaseFixDue } from "./publishRecovery.js";
+import { RESTACK_EVENT, restackState, restackNote, type RestackDue } from "./restack.js";
 import { BASE_SYNCED_PROMPT_LINE, BASE_SYNCED_STAGE, FIX_BASE_EVENT, awaitsFirstPublish, checkFixBeforeStart, hasPublicCopy, recordBaseSyncUnavailable, republishGate, syncRunBranch } from "./fixRoundBase.js";
 import { BRANCH_MOVED_STAGE, checkPrivateHead, checkPublicBranch, refreshWaitingBranch, type FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { RunActionInputError, type PerformResult } from "./runActions.js";
@@ -2070,6 +2071,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     let republishes = false;
     /** A sandbox round that must end by updating the public pull request: the base it was brought up to date with is recorded in the run's create transaction (the sandbox has no signed job to carry it). */
     let sandboxRepublish = false;
+    /** The parent commit this round restacks the piece against (restack.ts). */
+    let restack: (RestackDue & { from: string }) | null = null;
     if (req.mergeBase === true && isRunnerMode(effective)) return refuse("execution_mode_changed");
     {
       // FIXROUND-BASE-SYNC-SANDBOX: the sync is the cloud's, so a sandbox round gets the same head check and sync (its prompt starts from the fetched branch tip).
@@ -2108,7 +2111,33 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         headMoved = head.moved;
         // FIXROUND-BASE-SYNC: bring the branch up to date with its base before anything starts; a conflict goes to a person, any other failure refuses the round.
         // A conflict round skips the sync (D#519 R-519-C6-1): the executor merges the default branch itself, and a conflict there is the very work it was asked to do.
-        if (mergesBase && !runnerSide) {
+        const repoRef = { id: repoId, owner: found.coords.gh_owner, name: found.coords.gh_name };
+        // A piece whose stack parent merged takes the merged work in by one restack commit, made by this round, instead of the ordinary merge of its base (restack.ts).
+        // Only a sandbox round on a piece with nothing published yet, and never a merge queue conflict round; `restackState` also asks that its push stands refused for something a restack cures.
+        const state = !runnerSide && !conflict && awaitingFirstPublish ? await restackState(runnerPool, deps.fixHeads, who, repoRef) : null;
+        // The merged parent is not on the default branch yet: the round waits, because any way of running it would take that branch in without the parent.
+        if (state === "waiting") {
+          await recordBaseSyncUnavailable(runnerPool, who, attemptKey, head.head, pr.number);
+          return refuse("base_sync_unavailable");
+        }
+        if (state !== null) restack = { ...state, from: head.head };
+        if (restack !== null) {
+          try {
+            await deps.fixHeads!.retargetToDefault!({ repo: repoRef, prNumber: pr.number, branch: pr.branch });
+          } catch (error) {
+            // fx-swallow-ok: a retarget GitHub refuses must end as a recorded reason on the card, not throw out of the step; the cause can carry a repository name
+            console.warn(JSON.stringify({ event: "plane.restack_retarget_failed", work_item_id: who.workItemId }));
+            // Only a lasting refusal goes to a person; a fault that passes leaves the item where it is, and the next round tries again.
+            const lasting = error instanceof Error && (error.message === "retarget_refused" || error.message === "retarget_unreadable");
+            await recordBaseSyncUnavailable(runnerPool, who, attemptKey, head.head, pr.number, lasting);
+            return refuse("base_sync_unavailable");
+          }
+          const read = await syncRunBranch(runnerPool, deps.fixHeads, who, { repo: repoRef, pr, liveHead: head.head, moveToNeedsPerson: true, attempt: attemptKey, readOnly: true });
+          if (!read.ok) return refuse(read.reason);
+          baseTip = read.baseSha;
+          syncedBranch = pr.branch;
+          mergeNote = restackNote(pr.branch, read.baseRef!, read.baseSha, head.head, restack.parentHead);
+        } else if (mergesBase && !runnerSide) {
           // The merge itself is the round's work (GitHub could not do it), so the base is only read: its tip is what the round is signed with and what the update is built from.
           const read = await syncRunBranch(runnerPool, deps.fixHeads, who, { repo: { id: repoId, owner: found.coords.gh_owner, name: found.coords.gh_name }, pr, liveHead: head.head, moveToNeedsPerson: true, attempt: attemptKey, publicCopy: publicCopy || awaitingFirstPublish, readOnly: true, stackedOk: false });
           if (!read.ok) return refuse(read.reason);
@@ -2243,10 +2272,11 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
           parentRunId: parent,
           // D#598 P1g-3a-3: the fresh-session start of a confirmed Replace's round carries the marker in the same create transaction.
           inCreateTransaction: dec.inCreateTransaction(
-            answered || mergesBase
+            answered || mergesBase || restack !== null
               ? async (client: PoolClient, runId: string) => {
                   await bindTransaction?.(client, runId);
-                  await insertRunEvent(client, who.accountId, runId, answered ? RUNNER_REPLACE_ROUND_KIND : BASE_FIX_ROUND, {});
+                  if (answered || mergesBase) await insertRunEvent(client, who.accountId, runId, answered ? RUNNER_REPLACE_ROUND_KIND : BASE_FIX_ROUND, {});
+                  if (restack !== null) await insertRunEvent(client, who.accountId, runId, RESTACK_EVENT, { parent_head: restack.parentHead, head: restack.from });
                 }
               : bindTransaction,
           ),

@@ -26,7 +26,7 @@ export const afterPrReason = (prNumber: number): string => `after_pr_${prNumber}
 export const SIBLING_WAKE_MAX_ITEMS = 10;
 
 /** Stages with an open pull request. `needs_human` only counts when the stage gate says it is held for a missing verdict (a review re-entered there); any other cause is a build. */
-const SIBLING_ENTRY: StageGateEntry = Object.freeze({
+export const SIBLING_ENTRY: StageGateEntry = Object.freeze({
   stage: "review",
   itemStages: Object.freeze(["pr_opened", "review_passed", "changes_requested", "needs_human"]) as readonly string[],
   approval: Object.freeze({ kind: "advance_work_item", from: "self" }) as { kind: "advance_work_item"; from: "self" },

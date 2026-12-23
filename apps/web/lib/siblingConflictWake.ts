@@ -79,7 +79,7 @@ export async function readPullConflicting(http: PullReadHttp, repo: { owner: str
 }
 
 export interface SiblingWakeDeps {
-  worker?: Pick<AppWorker, "wakeConflictingSiblings"> | null;
+  worker?: (Pick<AppWorker, "wakeConflictingSiblings"> & Partial<Pick<AppWorker, "wakeRestacks">>) | null;
   /** The GitHub read for one pull request of the delivery's repository. Absent: the installation's `read` client. */
   readConflicting?: (pool: Pool, target: { accountId: string; repoId: string }, prNumber: number) => Promise<boolean | null>;
 }
@@ -94,12 +94,23 @@ async function readWithInstallation(pool: Pool, target: { accountId: string; rep
   return readPullConflicting(http, { owner: repo.gh_owner, name: repo.gh_name }, prNumber);
 }
 
+/** A delivery that says this repository's own default branch was pushed. Pure. */
+export function isDefaultBranchPush(eventName: string, payload: unknown): boolean {
+  if (eventName !== "push") return false;
+  const p = (typeof payload === "object" && payload !== null ? payload : {}) as { ref?: unknown; deleted?: unknown; repository?: { default_branch?: unknown } };
+  const main = p.repository?.default_branch;
+  return p.deleted !== true && typeof main === "string" && main !== "" && p.ref === `refs/heads/${main}`;
+}
+
 /** The webhook's trigger: how many review workflows it started. The delivery has already committed, and a throw is logged by the caller as a fixed line. */
 export async function wakeSiblingConflicts(pool: Pool, event: { accountId: string; repoId: string; eventName: GithubWebhookEventName; payload: GithubWebhookPayload }, deps: SiblingWakeDeps = {}): Promise<number> {
   const merged = readSiblingMerge(event.eventName, event.payload);
-  if (merged === null) return 0;
+  // A push of the default branch is when a merged parent reaches it: a stacked piece waiting for that takes it in (packages/worker restack.ts).
+  const pushed = merged === null && isDefaultBranchPush(event.eventName, event.payload);
+  if (merged === null && !pushed) return 0;
   const worker = deps.worker === undefined ? await getWorker() : deps.worker;
   if (!worker) return 0;
+  if (merged === null) return (await worker.wakeRestacks?.({ accountId: event.accountId, repoId: event.repoId })) ?? 0;
   const read = deps.readConflicting ?? readWithInstallation;
   try {
     return await worker.wakeConflictingSiblings({
