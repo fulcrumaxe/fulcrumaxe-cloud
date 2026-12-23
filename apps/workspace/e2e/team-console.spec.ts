@@ -181,7 +181,7 @@ test.describe("Console tab", () => {
     await openConsole(page);
     const why = t(page, "tc-event").filter({ hasText: "blocked" }).getByTestId("tc-why");
     await why.click();
-    await expect(t(page, "tc-event").filter({ hasText: "blocked" }).getByTestId("tc-why-text")).toHaveText("The explanation could not be loaded. Try again.");
+    await expect(t(page, "tc-event").filter({ hasText: "blocked" }).getByTestId("tc-why-text")).toHaveText("The explanation could not be loaded. Reload the page to see it.");
   });
 
   test("axe finds nothing serious (its contrast rule holds 4.5 for the text) and the tab shows a focus ring of 2 px or more, in three themes", async ({ page }) => {

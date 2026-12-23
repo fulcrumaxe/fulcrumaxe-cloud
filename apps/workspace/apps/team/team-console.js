@@ -173,7 +173,7 @@ export function createConsole({ call = api, signal, now = Date.now, setTimer = s
 const bdi = (v) => h("bdi", null, v);
 let whySeq = 0;
 const whyOpen = new Set(); // rows whose "Why?" is open: kept across a rebuild of the list
-const WHY_FAILED = "The explanation could not be loaded. Try again.";
+const WHY_FAILED = "The explanation could not be loaded. Reload the page to see it."; // the browser keeps a failed import(), so trying again cannot help
 /** A "Why?" link and the region it opens. The table (team-why.js) is fetched by a literal import() on the first click, so it is not counted at boot. A failed fetch says so. */
 const whyLink = (key, w) => {
   const id = "tc-why-" + ++whySeq, region = h("p", { class: "tm-muted tm-why", id, hidden: true, "data-testid": "tc-why-text" });
@@ -201,7 +201,7 @@ export function mountConsole(host, deps) {
     asksFor = id;
     if (asks) { asks.show(id); return; }
     if (id === "") return;
-    asksLoad = asksLoad || import("./team-console-asks.js").then((m) => { asks = m.mountAsks(asksHost, deps); asks.show(asksFor); }).catch(() => { asksLoad = null; asksHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-asks-unavailable" }, "The open asks could not be loaded.")); });
+    asksLoad = asksLoad || import("./team-console-asks.js").then((m) => { asks = m.mountAsks(asksHost, deps); asks.show(asksFor); }).catch(() => { asksLoad = null; asksHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-asks-unavailable" }, "The open asks could not be loaded. Reload the page to see them.")); });
   };
   // The repository settings check (team-console-preflight.js): its own lazy module, fetched when the tab first shows a repo. It reads nothing until its button is pressed.
   const preHost = h("div", { "data-testid": "tc-pre-host" });
@@ -210,7 +210,7 @@ export function mountConsole(host, deps) {
     preFor = id;
     if (pre) { pre.show(id); return; }
     if (id === "") return;
-    preLoad = preLoad || import("./team-console-preflight.js").then((m) => { pre = m.mountPreflight(preHost, deps); pre.show(preFor); }).catch(() => { preLoad = null; preHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-pre-unavailable" }, "The settings check could not be loaded.")); });
+    preLoad = preLoad || import("./team-console-preflight.js").then((m) => { pre = m.mountPreflight(preHost, deps); pre.show(preFor); }).catch(() => { preLoad = null; preHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-pre-unavailable" }, "The settings check could not be loaded. Reload the page to see it.")); });
   };
   // The item an email link names (team-console-item.js): its own lazy module, fetched only when a link asks for it.
   const itemHost = h("div", { "data-testid": "tc-item-host" });
@@ -252,7 +252,7 @@ export function mountConsole(host, deps) {
     open: (repoId, item) => {
       itemRepo = repoId;
       itemLoad = itemLoad || import("./team-console-item.js").then((m) => { itemCtl = m.mountItem(itemHost, { signal: deps.signal, call: deps.call, root: host }); });
-      itemLoad.then(() => { if (itemRepo === repoId) itemCtl.show(repoId, item); }).catch(() => { itemLoad = null; itemHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-item-unavailable" }, "The linked item could not be loaded.")); });
+      itemLoad.then(() => { if (itemRepo === repoId) itemCtl.show(repoId, item); }).catch(() => { itemLoad = null; itemHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-item-unavailable" }, "The linked item could not be loaded. Reload the page to see it.")); });
     },
     destroy: () => { ctl.stop(); if (asks) asks.destroy(); if (pre) pre.destroy(); if (itemCtl) itemCtl.destroy(); asks = null; asksLoad = null; pre = null; preLoad = null; itemCtl = null; itemLoad = null; host.replaceChildren(); },
   };

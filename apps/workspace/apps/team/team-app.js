@@ -100,8 +100,8 @@ function mountApp(contentEl, launchArg) {
   }
   function selectTab(id) {
     tab = id;
-    if (id === "console") consoleLoad = consoleLoad || import("./team-console.js").then((m) => { if (ac.signal.aborted) return; consoleCtl = m.mountConsole(consoleBox, { signal: ac.signal, subscribe: onRefresh, listen: on, hidden: () => document.hidden, visibility: onVisible }); paint();  openPending(); }).catch(() => { consoleLoad = null; if (!ac.signal.aborted) consoleBox.replaceChildren(h("p", { class: "tm-error", role: "alert", "data-testid": "tm-console-unavailable" }, "The Console could not be loaded. Choose the tab to try again.")); });
-    if (id === "console") barLoad = barLoad || import("./team-command-bar.js").then((m) => { if (ac.signal.aborted) return; barCtl = m.mountCommandBar(cmdBox, { signal: ac.signal, subscribe: onRefresh, listen: on, hidden: () => document.hidden, getState: () => team.state }); paint(); }).catch(() => { barLoad = null; if (!ac.signal.aborted) cmdBox.replaceChildren(h("p", { class: "tm-error", role: "alert", "data-testid": "tm-cmdbar-unavailable" }, "The command bar could not be loaded. Choose the tab to try again.")); });
+    if (id === "console") consoleLoad = consoleLoad || import("./team-console.js").then((m) => { if (ac.signal.aborted) return; consoleCtl = m.mountConsole(consoleBox, { signal: ac.signal, subscribe: onRefresh, listen: on, hidden: () => document.hidden, visibility: onVisible }); paint();  openPending(); }).catch(() => { consoleLoad = null; if (!ac.signal.aborted) consoleBox.replaceChildren(h("p", { class: "tm-error", role: "alert", "data-testid": "tm-console-unavailable" }, "The Console could not be loaded. Reload the page to see it.")); });
+    if (id === "console") barLoad = barLoad || import("./team-command-bar.js").then((m) => { if (ac.signal.aborted) return; barCtl = m.mountCommandBar(cmdBox, { signal: ac.signal, subscribe: onRefresh, listen: on, hidden: () => document.hidden, getState: () => team.state }); paint(); }).catch(() => { barLoad = null; if (!ac.signal.aborted) cmdBox.replaceChildren(h("p", { class: "tm-error", role: "alert", "data-testid": "tm-cmdbar-unavailable" }, "The command bar could not be loaded. Reload the page to see it.")); });
     paint();
   }
   // The operate half (owners and admins): built once, so what is typed in a field survives every refresh. A control that is locked keeps its place in the
@@ -600,7 +600,7 @@ function mountApp(contentEl, launchArg) {
   const whyLink = (key, code, group = "refusal") => {
     const id = "tm-cmd-why-" + ++whySeq, region = h("p", { class: "tm-muted tm-why", id, hidden: true, "data-testid": "tm-cmd-why-text" });
     const btn = h("button", { type: "button", class: "tm-why-btn", "aria-expanded": "false", "aria-controls": id, "data-focus": "why-" + key, "data-testid": "tm-cmd-why", onClick: () => run() }, "Why?");
-    const run = (want) => import("./team-why.js").then((m) => { if (m.toggleWhy(btn, region, group, code, undefined, want)) whyOpen.add(key); else whyOpen.delete(key); }).catch(() => { region.replaceChildren(h("span", null, "The explanation could not be loaded. Try again.")); region.hidden = false; btn.setAttribute("aria-expanded", "true"); });
+    const run = (want) => import("./team-why.js").then((m) => { if (m.toggleWhy(btn, region, group, code, undefined, want)) whyOpen.add(key); else whyOpen.delete(key); }).catch(() => { region.replaceChildren(h("span", null, "The explanation could not be loaded. Reload the page to see it.")); region.hidden = false; btn.setAttribute("aria-expanded", "true"); });
     if (whyOpen.has(key)) run(true);
     return [" ", btn, region];
   };
