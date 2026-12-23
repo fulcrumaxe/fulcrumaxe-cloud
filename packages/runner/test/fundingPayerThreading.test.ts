@@ -295,6 +295,8 @@ describe("C16.2: an injected resolvePayer threads through reserve/release/settle
       },
       // The end of a run reads its role to decide whether the verify stage is woken (an executor's wakes nothing).
       { match: /SELECT role FROM agent_runs/i, respond: () => ({ rows: [{ role: "executor" }], rowCount: 1 }) },
+      // A successful end asks whether this run is a reviewer's pass that does not count: it installed (or had nothing to), so no row.
+      { match: /^SELECT 1 FROM agent_runs a WHERE a\.account_id = \$1 AND a\.id = \$2 AND \(a\.status = 'succeeded' AND a\.role IN/, respond: () => ({ rows: [], rowCount: 0 }) },
       // An unsliced run has no reader row: the saved-meter read and the fenced acquire of an end find none.
       { match: /run_log_readers/i, respond: () => ({ rows: [], rowCount: 0 }) },
       { match: /SELECT COALESCE\(MAX\(seq\)/i, respond: () => ({ rows: [{ next: "1" }] }) },

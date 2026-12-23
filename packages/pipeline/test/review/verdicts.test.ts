@@ -66,6 +66,24 @@ describe("readVerdict", () => {
     expect(readVerdict("succeeded", Object.create({ verdict: "unverifiable", unverifiable: list }) as Record<string, unknown>).unverifiable).toBeUndefined();
     expect(readVerdict("succeeded", { verdict: "Unverifiable", unverifiable: list }).unverifiable).toBeUndefined();
   });
+  it("unverifiable with a defect in findings is needs-fix, in any form of findings; with none it stays unverifiable", () => {
+    const list = [{ criterion: "AC1", reason: "no browser" }];
+    for (const findings of [["src/a.ts:3 - wrong total - add the tax"], "wrong total", { one: "wrong total" }]) {
+      const v = readVerdict("succeeded", { verdict: "unverifiable", unverifiable: list, findings });
+      expect(v.verdict, JSON.stringify(findings)).toBe("needs-fix");
+      expect(v.unverifiable).toBeUndefined();
+    }
+    for (const findings of [[], "", "  ", {}, undefined, "none", "None.", [""], ["none"], [null], "n/a", "N/A.", "-", "-.", "No findings", "no findings.", ["No defects found."], ["no defects found", " NONE "]]) {
+      expect(readVerdict("succeeded", { verdict: "unverifiable", unverifiable: list, findings })).toMatchObject({ verdict: "fail", unverifiable: true });
+    }
+  });
+
+  it("only a whole string means nothing: a sentence that holds one of those words is a finding", () => {
+    for (const findings of [["none of the totals add up"], "no defects found in the footer, but the header is wrong", ["- the header is wrong"], ["n/a: the route 500s"], ["no findings!"]]) {
+      expect(readVerdict("succeeded", { verdict: "unverifiable", unverifiable: [{ criterion: "AC1", reason: "x" }], findings }).verdict, JSON.stringify(findings)).toBe("needs-fix");
+    }
+  });
+
   it("unverifiable items: at most 10, objects with a criterion, each text cut to 400", () => {
     const many = Array.from({ length: 15 }, (_, i) => ({ criterion: `c${i}`, reason: "r" }));
     expect(readUnverifiable(many)).toHaveLength(MAX_UNVERIFIABLE);

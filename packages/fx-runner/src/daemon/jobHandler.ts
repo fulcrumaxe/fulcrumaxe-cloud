@@ -526,6 +526,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
       const detail = depsDetail({ role: job.role, workspace, domains });
       if (detail === undefined) return;
       deps.onDepsDetail?.(detail);
+      mark("deps_install_failed"); // nothing can be installed, so a reviewer's pass from this run does not count
       notes.push(DEPS_REGISTRY_NOTE);
       return;
     }

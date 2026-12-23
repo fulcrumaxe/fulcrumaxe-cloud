@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { retryLine } from "../../src/review/reviewPrompts.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -129,5 +130,22 @@ describe("buildFixPrompt by runtime", () => {
     expect(noneOf(p)).toEqual([]);
     expect(p).toContain(HEAD);
     expectOneGenuineEnvelope(p);
+  });
+});
+
+describe("the re-run of a review whose pass was not counted", () => {
+  it("names the failed install, never a bare code", () => {
+    expect(retryLine("deps_install_failed")).toContain("the project's dependencies did not install, so its pass did not count");
+    expect(retryLine("deps_install_failed")).not.toContain("deps_install_failed");
+    expect(retryLine("deps_install_unknown")).toContain("could not tell whether the project was installed, so its pass did not count");
+  });
+});
+
+describe("the tester is told what `findings` is for", () => {
+  it.each([undefined, "runner"] as const)("%s: defects only, in the full and the delta prompt", (runtime) => {
+    const delta = { mergeCommitSha: HEAD, parents: ["c".repeat(40), "d".repeat(40)] as const, parentRoles: ["pr_side", "main_side"] as const, changedFiles: ["src/a.ts"], trigger: "refresh_overlap" as const };
+    for (const over of [{}, { delta }]) {
+      expect(buildReviewPrompt({ ...BASE, role: "acceptance-tester", ...(runtime ? { runtime } : {}), ...over })).toContain("`findings` holds defects only; what you could not check goes in `unverifiable`, `not_checked` or `summary`, never there.");
+    }
   });
 });

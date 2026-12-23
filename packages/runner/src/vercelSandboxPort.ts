@@ -11,6 +11,7 @@ import {
   DETECT_PNPM,
   DETECT_SCRIPT,
   DETECT_SKIP,
+  DETECT_TOO_BIG,
   INSTALL_OUTPUT_BUFFER_CHARS,
   INSTALL_SCRIPT,
   INSTALL_TAIL_MAX_CHARS,
@@ -1263,18 +1264,25 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     opts: StartDetachedOptions,
     workdir: string,
     resuming: boolean,
-  ): Promise<{ outcome: DepsOutcome; exitCode?: number | null; tail?: string }> {
+  ): Promise<{ outcome: DepsOutcome; exitCode?: number | null; tail?: string; unknown?: boolean }> {
     const where = { env: installEnv(workdir) };
-    let detected: number | undefined;
-    try {
-      detected = (await runScript(sandbox, { name: "fx-deps-detect", text: DETECT_SCRIPT, args: [workdir, resuming ? "resume" : "fresh"] }, where, callTimeoutMs)).exitCode;
-    } catch {
-      // fx-swallow-ok: a failed detect is reported as a failed install below; nothing was changed
-      detected = undefined;
-    }
+    const detect = async (): Promise<number | undefined> => {
+      try {
+        return (await runScript(sandbox, { name: "fx-deps-detect", text: DETECT_SCRIPT, args: [workdir, resuming ? "resume" : "fresh"] }, where, callTimeoutMs)).exitCode;
+      } catch {
+        // fx-swallow-ok: a failed detect is reported as a failed install below; nothing was changed
+        return undefined;
+      }
+    };
+    // The answers the script gives. Any other, or none, is asked for once more: it changes nothing, and one lost answer must not leave the project uninstalled.
+    const answers: ReadonlyArray<number | undefined> = [DETECT_NONE, DETECT_SKIP, DETECT_PNPM, DETECT_NPM, DETECT_TOO_BIG, 1];
+    let detected = await detect();
+    if (!answers.includes(detected)) detected = await detect();
     if (detected === DETECT_NONE) return { outcome: "none" };
     if (detected === DETECT_SKIP) return { outcome: "skipped" };
-    if (detected !== DETECT_PNPM && detected !== DETECT_NPM) return { outcome: "failed", exitCode: detected ?? null, tail: "" };
+    // `unknown`: the check itself did not answer (the command threw, or an exit no line of the script gives), so whether there is anything to install is not known.
+    // Exit 1 is a lockfile that could not be hashed and `DETECT_TOO_BIG` one that is too large: both found a lockfile.
+    if (detected !== DETECT_PNPM && detected !== DETECT_NPM) return { outcome: "failed", exitCode: detected ?? null, tail: "", ...(detected !== 1 && detected !== DETECT_TOO_BIG && { unknown: true }) };
 
     let installRules: NetworkPolicyRule[];
     try {
@@ -1482,7 +1490,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         await writeAgentFiles();
         // D#2 PREVIEW-RUNNER-EVENTS: the sandbox is up, locked down and loaded; the agent command is next. Best effort:
         // a progress mark that fails to record never fails the launch.
-        const mark = async (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_install_failed"): Promise<void> => {
+        const mark = async (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_install_failed" | "deps_install_unknown"): Promise<void> => {
           try {
             await opts.onStage?.(stage);
           } catch {
@@ -1508,7 +1516,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
             if (run.stopped) return undefined;
             promptBody = `${promptBody}\n\n${line}`;
             await writeAgentFiles();
-            await mark(deps.outcome === "failed" ? "deps_install_failed" : "deps_installed");
+            await mark(deps.unknown ? "deps_install_unknown" : deps.outcome === "failed" ? "deps_install_failed" : "deps_installed");
             try {
               opts.onInstall?.({ outcome: deps.outcome === "failed" ? "failed" : deps.outcome === "skipped" ? "skipped" : "installed", ...(deps.exitCode !== undefined && { exitCode: deps.exitCode }), ...(deps.tail !== undefined && { tail: deps.tail }) });
             } catch {

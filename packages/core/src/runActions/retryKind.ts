@@ -55,6 +55,25 @@ export const answeredSql = (a: string): string => `(${a}.status = 'succeeded' AN
 /** SQL, true when the run `a` said it could not run the tests (the exact JSON `true`). */
 export const environmentSql = (a: string): string => `(${a}.status = 'succeeded' AND COALESCE(${a}.envelope -> 'environment_failure' = 'true'::jsonb, false))`;
 
+/** The stage row the platform writes, with the status move, on a reviewer run whose `pass` does not count (see `uncountedPassSql`). */
+export const PASS_NOT_COUNTED_STAGE = 'pass_not_counted';
+
+const stageSql = (runId: string, accountId: string, ...stages: string[]): string =>
+  `EXISTS (SELECT 1 FROM run_events ps WHERE ps.account_id = ${accountId} AND ps.run_id = ${runId} AND ps.kind = 'run.stage' AND ps.payload ->> 'stage' IN (${stages.map((s) => `'${s}'`).join(', ')}))`;
+
+/** SQL, true when the run's install check never answered, so whether the project was installed is not known. */
+export const installUnknownSql = (runId: string, accountId: string): string => stageSql(runId, accountId, 'deps_install_unknown');
+
+/**
+ * SQL, true when the run `a`, as it ends, is a reviewer's `pass` that does not count: the platform's own record says the project's dependencies did not install (or could not be checked) where
+ * it ran. The agent's word is not asked. Read once, by the status writer, which marks such a run; a run that ended before this rule has no mark and keeps its pass.
+ */
+export const uncountedPassSql = (a: string): string =>
+  `(${a}.status = 'succeeded' AND ${a}.role IN (${REVIEWER_ROLES_SQL}) AND ${passWordSql(a)} AND NOT ${environmentSql(a)} AND ${stageSql(`${a}.id`, `${a}.account_id`, 'deps_install_failed', 'deps_install_unknown')})`;
+
+/** SQL, true when the run was marked so. Such a run is a review without a verdict: never a pass, and never an answer that stops the reviewer being run again. */
+export const passNotCountedSql = (runId: string, accountId: string): string => stageSql(runId, accountId, PASS_NOT_COUNTED_STAGE);
+
 /**
  * SQL, true when a later `pass` must not hide what the run `a` said: any answer other than the exact word `pass`. A reviewer that could not run the tests
  * said nothing about the code, whatever word it wrote, unless it also reported findings.
@@ -62,8 +81,32 @@ export const environmentSql = (a: string): string => `(${a}.status = 'succeeded'
 export const rejectsSql = (a: string): string =>
   `((${environmentSql(a)} AND ${findingsSql(a)}) OR (NOT ${environmentSql(a)} AND ${answeredSql(a)} AND NOT ${passWordSql(a)}))`;
 
+/** Whole findings that name no defect, each with or without a final period and in any case; an empty one too. Nothing is matched by part. */
+const NO_DEFECT_WORDS = ['none', 'n/a', '-', 'no findings', 'no defects found'];
+const NO_DEFECT_TEXTS: readonly string[] = ['', ...NO_DEFECT_WORDS.flatMap((w) => [w, `${w}.`])];
+const saysNothing = (text: string): boolean => NO_DEFECT_TEXTS.includes(text.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '').toLowerCase());
+const noDefectSql = (text: string): string => `(lower(btrim(${text}, ${WORD_TRIM_SQL})) IN (${NO_DEFECT_TEXTS.map((t) => `'${t}'`).join(', ')}))`;
+
+/** True when `findings`, in any form, names a defect. They are plain text with no severity or type, so any entry that says something counts. */
+export function namesDefect(findings: unknown): boolean {
+  if (typeof findings === 'string') return !saysNothing(findings);
+  if (Array.isArray(findings)) return findings.some((f) => (typeof f === 'string' ? !saysNothing(f) : f !== null));
+  return typeof findings === 'object' && findings !== null && Object.keys(findings).length > 0;
+}
+
+/**
+ * SQL, true when the run `a` wrote `unverifiable` and `findings` names a defect too (`namesDefect`, the same rule as `readVerdict`). It stands for `needs-fix`, so green
+ * CI never covers it.
+ */
+export const defectUnverifiableSql = (a: string): string =>
+  `(${a}.envelope ->> 'verdict' = 'unverifiable' AND CASE jsonb_typeof(${a}.envelope -> 'findings')
+      WHEN 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements(${a}.envelope -> 'findings') f(v) WHERE f.v <> 'null'::jsonb AND NOT (jsonb_typeof(f.v) = 'string' AND ${noDefectSql("f.v #>> '{}'")}))
+      WHEN 'string' THEN NOT ${noDefectSql(`${a}.envelope ->> 'findings'`)}
+      WHEN 'object' THEN ${a}.envelope -> 'findings' <> '{}'::jsonb
+      ELSE false END)`;
+
 /** SQL, the word a rejecting run `a` stands for: its own, or `fail` where it wrote none, or wrote one that reads as a pass. */
-export const rejectionWordSql = (a: string): string => `(CASE WHEN ${passWordSql(a)} OR ${wordSql(a)} = '' THEN 'fail' ELSE ${wordSql(a)} END)`;
+export const rejectionWordSql = (a: string): string => `(CASE WHEN ${passWordSql(a)} OR ${wordSql(a)} = '' THEN 'fail' WHEN ${defectUnverifiableSql(a)} THEN 'needs-fix' ELSE ${wordSql(a)} END)`;
 
 /**
  * SQL, true when the reviewer run `x` (an `agent_runs` row) could not run the tests and a person has since asked for the item to go on, so that this reviewer is
@@ -115,7 +158,7 @@ export const reviewAnswerSql = (runId: string): string => `(WITH RECURSIVE line(
      WHERE (n.id = l.parent_run_id AND NOT l.pipeline)
         OR (n.parent_run_id = l.id AND NOT EXISTS (SELECT 1 FROM agent_run_idempotency_keys k WHERE k.account_id = n.account_id AND k.run_id = n.id AND starts_with(k.idempotency_key, 'advance:')))
   )
-  SELECT CASE WHEN bool_or(${answeredSql('v')} AND NOT ${environmentSql('v')}) THEN 'retry_has_verdict' WHEN bool_or(${environmentSql('v')}) THEN 'retry_environment' END
+  SELECT CASE WHEN bool_or(${answeredSql('v')} AND NOT ${environmentSql('v')} AND NOT ${passNotCountedSql('v.id', 'v.account_id')}) THEN 'retry_has_verdict' WHEN bool_or(${environmentSql('v')}) THEN 'retry_environment' END
     FROM line l JOIN agent_runs v ON v.account_id = l.account_id AND v.id = l.id)`;
 
 /** `reviewAnswerSql` for one run, on the caller's own tenant transaction. */

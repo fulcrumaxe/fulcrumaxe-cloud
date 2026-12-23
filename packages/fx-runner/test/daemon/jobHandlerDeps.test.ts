@@ -89,6 +89,8 @@ describe("D#6 C44-4: deps_registry_not_allowed", () => {
     expect(r.details).toEqual(["deps_registry_not_allowed"]);
     expect(r.starts[0]!.prompt.split(DEPS_REGISTRY_NOTE).length - 1).toBe(1);
     expect(r.starts[0]!.prompt.indexOf(DEPS_REGISTRY_NOTE)).toBeLessThan(r.starts[0]!.prompt.indexOf("<untrusted>"));
+    // Nothing was installed, and the cloud is told, so a reviewer's pass from this run does not count.
+    expect(r.stages().filter((stage) => stage.startsWith("deps_"))).toEqual(["deps_install_failed"]);
   });
 
   it("a job with no signed allowances has no domains at all, so it gets the detail too", async () => {
@@ -102,6 +104,7 @@ describe("D#6 C44-4: deps_registry_not_allowed", () => {
     expect((await r.go({ ...allowances(NPM) })).status).toBe("completed");
     expect(r.details).toEqual([]);
     expect(r.starts[0]!.prompt).not.toContain(DEPS_REGISTRY_NOTE);
+    expect(r.stages()).not.toContain("deps_install_failed");
   });
 
   it("no lockfile: neither", async () => {
@@ -109,6 +112,7 @@ describe("D#6 C44-4: deps_registry_not_allowed", () => {
     expect((await r.go({ ...allowances(OTHER) })).status).toBe("completed");
     expect(r.details).toEqual([]);
     expect(r.starts[0]!.prompt).not.toContain(DEPS_REGISTRY_NOTE);
+    expect(r.stages()).not.toContain("deps_install_failed");
   });
 
   it("an empty lockfile (the sandbox's own stub) is not a lockfile", async () => {
@@ -209,7 +213,7 @@ describe("D#6 C44-4: the host-side dependency install", () => {
     expect((await r.go({ ...allowances(OTHER) })).status).toBe("completed");
     expect(calls).toHaveLength(0);
     expect(r.details).toEqual(["deps_registry_not_allowed"]);
-    expect(r.stages()).toEqual(["workspace_ready", "cloned"]);
+    expect(r.stages()).toEqual(["workspace_ready", "cloned", "deps_install_failed"]);
   });
 
   it("a role that does not run tests never installs", async () => {
