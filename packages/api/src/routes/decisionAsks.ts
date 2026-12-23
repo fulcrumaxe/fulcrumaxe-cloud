@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { AskAnswerError, listPendingAsks, type AskAnswerResult } from "@fx/core/src/decisions/index.js";
+import { AskAnswerError, ReversalRequestError, listPendingAsks, type AskAnswerResult } from "@fx/core/src/decisions/index.js";
 import type { RunActionSignal } from "@fx/core/src/runActions/index.js";
 import { ApiError } from "../errors.js";
 import { decodeAskCursor, encodeAskCursor, parseLimit } from "../pagination.js";
 import type { RouteEntry } from "../registry.js";
 import { decisionLabel } from "./decision-labels.js";
 import { runActionDeps } from "./run-actions.js";
+import { NO_OWN_PULL_REQUEST, PAIRED_REVERSAL_UNAVAILABLE } from "./receipts.js";
 
 /** What answering needs from the worker: it runs on the receipt login's pool, which this package never holds. */
 export type DecisionAskAnswerer = (input: {
@@ -87,6 +88,8 @@ const MESSAGES: Record<string, string> = {
 
 /** The core's named refusals as API answers; anything else is left to the generic mapper. */
 function mapError(error: unknown): unknown {
+  if (error instanceof ReversalRequestError && error.code === "no_own_pull_request") return new ApiError(error.status, error.code, NO_OWN_PULL_REQUEST);
+  if (error instanceof ReversalRequestError && error.code === "paired_reversal_unavailable") return new ApiError(error.status, error.code, PAIRED_REVERSAL_UNAVAILABLE);
   if (!(error instanceof AskAnswerError)) return error;
   if (error.status === 422) return new ApiError(422, "invalid_choice", "choice must be one of the ask's options or deny", [{ path: "choice", code: "invalid_choice" }]);
   return new ApiError(error.status, error.code, MESSAGES[error.code] ?? "this ask cannot be answered");

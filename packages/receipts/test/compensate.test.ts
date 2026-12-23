@@ -135,7 +135,7 @@ describe("compensate: the re-run, and when a cloud item is refused (C27 R4)", ()
   ] as const)("a cloud item with %s is refused with rerun_would_overwrite_branch before any port is called", async (_label, rerunBranch) => {
     const ports = counted(untouchable());
     const over = rerunBranch === undefined ? subject({ side: "cloud" }) : subject({ side: "cloud", rerunBranch });
-    expect(await compensate(plan(), over, { git: ports, rebuild: ports })).toEqual({ kind: "rerun", state: "failed", reasonCode: "rerun_would_overwrite_branch", prNumber: 7, runActionId: null });
+    expect(await compensate(plan(), over, { git: ports, rebuild: ports })).toEqual({ kind: "rerun", state: "failed", reasonCode: "rerun_would_overwrite_branch", prNumber: null, runActionId: null });
     expect(ports.count).toBe(0);
   });
 
@@ -202,7 +202,7 @@ describe("compensate: the re-run, and when a cloud item is refused (C27 R4)", ()
   it.each(["policy", "", "not-a-user"])("a reversal whose actor is %j files nothing in the orchestrator's name: no_person_actor, no port called", async (actor) => {
     const plan = planReversal(receipt(reversible), { stage: "built", pr: PR }, now);
     const ports = counted(untouchable());
-    expect(await compensate(plan, subject({ actor }), { git: ports, rebuild: ports })).toEqual({ kind: "rerun", state: "failed", reasonCode: "no_person_actor", prNumber: 7, runActionId: null });
+    expect(await compensate(plan, subject({ actor }), { git: ports, rebuild: ports })).toEqual({ kind: "rerun", state: "failed", reasonCode: "no_person_actor", prNumber: null, runActionId: null });
     expect(ports.count).toBe(0);
   });
 
@@ -226,14 +226,14 @@ describe("compensate: the re-run, and when a cloud item is refused (C27 R4)", ()
 describe("compensate: criterion 3, a head that moved or a person's takeover is left", () => {
   it("a head that moved ends failed with head_moved; nothing is closed and nothing is rebuilt", async () => {
     const { outcome, git, rebuild } = await run({ stage: "built", pr: PR }, reversible, {}, { head: MOVED });
-    expect(outcome).toEqual({ kind: "rerun", state: "failed", reasonCode: "head_moved", prNumber: 7, runActionId: null });
+    expect(outcome).toEqual({ kind: "rerun", state: "failed", reasonCode: "head_moved", prNumber: null, runActionId: null });
     expect(git.writes).toEqual([]);
     expect(rebuild.filed).toEqual([]);
   });
 
   it("a person's takeover ends failed with person_managed; nothing is closed and nothing is rebuilt", async () => {
     const { outcome, git, rebuild } = await run({ stage: "built", pr: PR }, reversible, {}, { managed: true });
-    expect(outcome).toEqual({ kind: "rerun", state: "failed", reasonCode: "person_managed", prNumber: 7, runActionId: null });
+    expect(outcome).toEqual({ kind: "rerun", state: "failed", reasonCode: "person_managed", prNumber: null, runActionId: null });
     expect(git.writes).toEqual([]);
     expect(rebuild.filed).toEqual([]);
   });
@@ -257,7 +257,7 @@ describe("compensate: criterion 2, a port failure is a fixed code and never a th
   it.each(["throw", "unavailable"] as const)("a GitPort that answers %s leaves the re-run and the revert failed with tooling_error, and keeps no error text", async (how) => {
     const a = await compensate(rerun, subject(), { git: failing(how), rebuild: rebuildOk });
     const b = await compensate(revert, subject(), { git: failing(how), rebuild: rebuildOk });
-    expect(a).toEqual({ kind: "rerun", state: "failed", reasonCode: "tooling_error", prNumber: 7, runActionId: null });
+    expect(a).toEqual({ kind: "rerun", state: "failed", reasonCode: "tooling_error", prNumber: null, runActionId: null });
     expect(b).toEqual({ kind: "revert_pr", state: "failed", reasonCode: "tooling_error", prNumber: null, runActionId: null });
     expect(JSON.stringify([a, b])).not.toMatch(/ECONNREFUSED|ghs_|10\.0\.0\.1/);
   });
@@ -311,10 +311,65 @@ describe("compensate: criterion 5, the copy (R-S1-3)", () => {
       }
     }
     expect(Object.keys(COMPENSATION_COPY.failed).sort()).toEqual([...COMPENSATE_REASONS].sort());
+    // The row keeps the number of the pull request it closed, and the sentence for a reopened one says so itself.
+    expect(compensationSentence({ kind: "rerun", state: "failed", reasonCode: "pr_reopened", prNumber: 7 })).toBe(COMPENSATION_COPY.failed.pr_reopened);
   });
 
   it("each failed reason reads differently, so a person can tell them apart", () => {
     const failed = Object.entries(COMPENSATION_COPY.failed).filter(([k]) => k !== "not_reversible" && k !== "retraction_unavailable");
     expect(new Set(failed.map(([, v]) => v)).size).toBe(failed.length);
+  });
+});
+
+describe("compensate: after the close was asked for, the row and the sentence say so", () => {
+  const AFTER = "No fresh build was started, and this reversal may have closed the pull request.";
+  const rerun = { kind: "rerun", pr: { number: 7, headSha: "a".repeat(40), branch: "fx/own" } } as const;
+  const run = (refusal: { git?: boolean; file?: "refused" | "state_changed" }, closeAsked: number | null = null) => {
+    const asked: unknown[] = [];
+    const ports = {
+      git: {
+        rerunAfterBuild: async (i: unknown) => (asked.push(i), refusal.git ? { ok: false as const, code: "unavailable" as const, closeAsked: true as const } : { ok: true as const, closed: true as const }),
+        openRevertPr: async () => ({ ok: false as const, code: "unavailable" as const }),
+      },
+      rebuild: { buildAgain: async () => (refusal.file ? { ok: false as const, code: refusal.file } : { ok: true as const, runActionId: "r" }) },
+    };
+    const subject = { side: "runner" as const, actor: "00000000-0000-4000-8000-000000000001", accountId: "a", workItemId: "w", repo: "acme/widgets", closeAsked };
+    return { asked, out: compensate(rerun, subject, ports) };
+  };
+
+  it.each([
+    [{ file: "state_changed" as const }, "state_changed", `${AFTER} The item has moved on.`],
+    [{ file: "refused" as const }, "rerun_refused", `${AFTER} An owner or admin can use Try again on this reversal once nothing else is running.`],
+    [{ git: true }, "tooling_error", `${AFTER} It can be tried again.`],
+  ])("%o keeps the number and says what was done", async (refusal, reasonCode, sentence) => {
+    const out = await run(refusal).out;
+    expect(out).toMatchObject({ state: "failed", reasonCode, prNumber: 7 });
+    expect(compensationSentence(out)).toBe(sentence);
+  });
+
+  it("the next attempt tells the git port the close was already asked for, and finishes", async () => {
+    const r = run({}, 7);
+    expect(await r.out).toMatchObject({ state: "done", prNumber: 7 });
+    expect(r.asked).toEqual([expect.objectContaining({ closeAsked: true })]);
+    const fresh = run({});
+    await fresh.out;
+    expect(fresh.asked).toEqual([expect.objectContaining({ closeAsked: false })]);
+  });
+
+  it("a re-run that closed nothing never says it closed a pull request", () => {
+    expect(compensationSentence({ kind: "rerun", state: "done", reasonCode: null, prNumber: null })).toBe("A fresh build has started on a new branch. No pull request was closed.");
+  });
+});
+
+describe("sentences that stay true in every state", () => {
+  it("a free reversal claims no build, started or not, whatever stage the item is at (a merged one too)", () => {
+    expect(compensationSentence({ kind: "none_before_build", state: "done", reasonCode: null })).toBe(
+      "Reversed. Nothing on GitHub was changed and nothing was built, so work already done stays as it is; decide again when you are ready.",
+    );
+  });
+  it.each(["head_moved", "person_managed", "rerun_would_overwrite_branch", "no_person_actor"] as const)("%s after an earlier close does not claim the pull request was left alone", (reasonCode) => {
+    const said = compensationSentence({ kind: "rerun", state: "failed", reasonCode, prNumber: 7 });
+    expect(said).toContain("this reversal may have closed the pull request");
+    expect(said).not.toMatch(/left it|as it is|closed nothing|Nothing was changed/);
   });
 });

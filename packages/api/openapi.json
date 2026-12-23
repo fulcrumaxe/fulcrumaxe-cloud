@@ -34613,7 +34613,7 @@
             }
           },
           "409": {
-            "description": "Error `estimate_changed`: the live estimate is now above the figure confirmed.",
+            "description": "Error `estimate_changed`: the live estimate is now above the figure confirmed. Error `no_own_pull_request`: the item's own pull request cannot be confirmed, and nothing is recorded. Error `paired_reversal_unavailable`: the item publishes to a public repository and the reversal could not be carried through there; nothing is recorded.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34810,7 +34810,7 @@
             }
           },
           "409": {
-            "description": "Error `estimate_changed`: the live estimate is now above the figure confirmed.",
+            "description": "Error `estimate_changed`: the live estimate is now above the figure confirmed. Error `no_own_pull_request`: the item's own pull request cannot be confirmed; the reversal stays waiting and nothing is started. Error `paired_reversal_unavailable`: the item publishes to a public repository and the reversal could not be carried through there; the reversal stays waiting and nothing is started.",
             "content": {
               "application/json": {
                 "schema": {

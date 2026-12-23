@@ -122,6 +122,7 @@ export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   stack_parent_closed: 'The pull request this work builds on was closed without merging, so this did not start. Reopen that pull request on GitHub, then start this one again.',
   stack_parent_merged_off_main: "The pull request this work builds on was merged into a branch other than main, so this did not start. Nothing can be done from here on this item: plan the change again as a new item once that work is in main.",
   stack_parent_branch_unusable: 'The branch this work builds on is not in this repository, so it cannot be built on and this did not start. Nothing can be done from here.',
+  stack_parent_merged_no_record: 'The item this work builds on is already merged, but no pull request on its branch is on record, so this did not start on top of it. Nothing can be done from here: plan this work as a new item.',
   stack_parent_head_moved: 'The pull request this work builds on changed while this was starting, so it did not start. Start it again once that pull request has settled.',
   stack_parent_unreadable: 'The pull request this work builds on could not be read, so this did not start. Start it again in a few minutes.',
   stack_parent_publish_refused: "That item's change wasn't published, so this did not start. Publish it again from that item, with Try the push again or Build again, whichever it offers, then start this one again.",

@@ -12,6 +12,7 @@ import { phaseLine } from "../../runner/src/planePublish/protocol.js";
 import { httpsRoundTrip, startStrictGithubServer, type LocalTlsServer } from "../../github/test/helpers/localTlsServer.js";
 import { ghError, type GhReply, type GhRequest } from "../../github/test/helpers/strictGithub.js";
 import { FIX_BASE_EVENT } from "../src/fixRoundBase.js";
+import { createBuildStatePort } from "@fx/receipts";
 import { childTextRefused, createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
 import { reconcileHolder, type PrStateOpen } from "../src/prSlotReconcile.js";
 
@@ -186,6 +187,10 @@ describe("a planned PR child's paired publish [pg]", { timeout: 90_000 }, () => 
     output = () => say(prOpened());
     const r = await createPlanePublish(deps()).settlePairedBuild({ accountId: k.f.t.accountId, executorRunId: k.run });
     expect(r).toEqual({ privatePullRequest: "opened", publish: { kind: "published", state: "pr_opened", attemptNo: 1 } });
+
+    // what a reversal reads from these rows: the child's private pull request at the head it was published from
+    await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [k.child]);
+    expect(await createBuildStatePort(appPool).stateOf(k.f.t.accountId, k.child)).toMatchObject({ stage: "built", pr: { headSha: PRIVATE_HEAD, branch: "fx/41-api" } });
 
     // the strict GitHub saw the child's branch (and the default branch), never the parent's
     const paths = server.seen.map((s) => `${s.method} ${s.path}`);

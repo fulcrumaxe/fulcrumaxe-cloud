@@ -44,7 +44,7 @@ function opener(fetchImpl: typeof fetch, noInstallation = false) {
 
 async function setup(pulls: FakePr[], o: { managed?: boolean; branch?: string | null; noInstallation?: boolean; merged?: boolean; conflicts?: boolean } = {}) {
   const pf = await startPullsFake("acme", "widgets", pulls);
-  const rf = await startRevertFake("acme", "widgets", [{ number: 7, nodeId: "PR_kwDOAAAAAc4AAAAH", merged: o.merged ?? true, ...(o.conflicts ? { conflicts: true } : {}) }]);
+  const rf = await startRevertFake("acme", "widgets", [{ number: 7, nodeId: "PR_kwDOAAAAAc4AAAAH", merged: o.merged ?? true, headRef: BRANCH, ...(o.conflicts ? { conflicts: true } : {}) }]);
   servers.push(pf, rf);
   const openPulls = opener(pf.fetchImpl, o.noInstallation);
   const deps: GitPortDeps = {
@@ -88,7 +88,7 @@ describe("createGitPort: rerunAfterBuild closes at exactly the recorded head", (
     noBranchWrites(two.pf);
     // The fixed name does not find run 2's pull request (it is another head), so a lookup by the item's fixed name leaves it open.
     const fixedForTwo = await setup(world(), { branch: FIXED });
-    expect(await fixedForTwo.git.rerunAfterBuild({ repo: "acme/widgets", number: 7, headSha: MOVED })).toEqual({ ok: false, code: "not_open" });
+    expect(await fixedForTwo.git.rerunAfterBuild({ repo: "acme/widgets", number: 7, headSha: MOVED })).toEqual({ ok: false, code: "not_own" });
     expect(fixedForTwo.pf.pulls.map((p) => p.state)).toEqual(["open", "open"]);
     // A first-run pull request is closed by the fixed name; a head that moved on run 2's branch is left.
     const one = await setup(world(), { branch: FIXED });
@@ -111,16 +111,16 @@ describe("createGitPort: rerunAfterBuild closes at exactly the recorded head", (
     expect(pf.requests).toEqual([]);
   });
 
-  it("a closed pull request, or none on that branch with that number, is not_open; nothing is closed", async () => {
+  it("a closed pull request, or none on that branch with that number, is not_open or not_own; nothing is closed", async () => {
     expect(await (await setup([openPr({ state: "closed" })])).git.rerunAfterBuild({ repo: "acme/widgets", number: 7, headSha: SHA })).toEqual({ ok: false, code: "not_open" });
     const other = await setup([openPr({ number: 8 })]);
-    expect(await other.git.rerunAfterBuild({ repo: "acme/widgets", number: 7, headSha: SHA })).toEqual({ ok: false, code: "not_open" });
+    expect(await other.git.rerunAfterBuild({ repo: "acme/widgets", number: 7, headSha: SHA })).toEqual({ ok: false, code: "not_own" });
     expect(seen(other.pf)).toEqual(["GET /repos/acme/widgets/pulls"]);
   });
 
   it("a pull request whose head is a fork's branch of the same name is not ours and is not closed", async () => {
     const { git, pf } = await setup([openPr({ headRepo: "mallory/widgets" })]);
-    expect(await git.rerunAfterBuild({ repo: "acme/widgets", number: 7, headSha: SHA })).toEqual({ ok: false, code: "not_open" });
+    expect(await git.rerunAfterBuild({ repo: "acme/widgets", number: 7, headSha: SHA })).toEqual({ ok: false, code: "not_own" });
     expect(pf.pulls[0]!.state).toBe("open");
   });
 
@@ -148,7 +148,19 @@ describe("createGitPort: rerunAfterBuild closes at exactly the recorded head", (
     expect(JSON.stringify(r)).not.toMatch(/private text/);
     const wrong = await setup([openPr()]);
     wrong.pf.override.patch = { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ number: 8, state: "closed" }) };
-    expect(await wrong.git.rerunAfterBuild({ repo: "acme/widgets", number: 7, headSha: SHA })).toEqual({ ok: false, code: "unavailable" });
+    expect(await wrong.git.rerunAfterBuild({ repo: "acme/widgets", number: 7, headSha: SHA })).toEqual({ ok: false, code: "unavailable", closeAsked: true });
+    const down = await setup([openPr()]);
+    down.pf.override.patch = ghError(502, "Bad Gateway");
+    expect(await down.git.rerunAfterBuild({ repo: "acme/widgets", number: 7, headSha: SHA })).toEqual({ ok: false, code: "unavailable", closeAsked: true });
+  });
+
+  it("a close this reversal asked for earlier counts as done when the pull request is closed, unmerged, at the recorded head; anything else does not", async () => {
+    const ask = { repo: "acme/widgets", number: 7, headSha: SHA, closeAsked: true };
+    const own = await setup([openPr({ state: "closed" })]);
+    expect(await own.git.rerunAfterBuild(ask)).toEqual({ ok: true, closed: true });
+    expect(seen(own.pf)).toEqual(["GET /repos/acme/widgets/pulls"]);
+    const movedOn = await setup([openPr({ state: "closed" })]);
+    expect(await movedOn.git.rerunAfterBuild({ ...ask, headSha: "f".repeat(40) })).toEqual({ ok: false, code: "not_open" });
   });
 
   it("a listing GitHub cannot be trusted (not an array, an entry with no head) is unavailable, and nothing is closed", async () => {
@@ -178,6 +190,14 @@ describe("createGitPort: openRevertPr is DP7-2w's revert", () => {
     expect(rf.mutations).toHaveLength(1);
     expect(pf.requests).toEqual([]);
     noBranchWrites(rf);
+  });
+
+  it("reverts nothing that is not on the item's own branch: another branch, or no branch known at all", async () => {
+    for (const branch of ["fx/another-item", null]) {
+      const { git, rf } = await setup([], { branch });
+      expect(await git.openRevertPr({ repo: "acme/widgets", number: 7 }), String(branch)).toEqual({ ok: false, code: "not_own" });
+      expect(rf.mutations).toEqual([]);
+    }
   });
 
   it("relays not_merged and revert_refused, and maps the rest to unavailable", async () => {

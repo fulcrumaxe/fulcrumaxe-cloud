@@ -110,7 +110,7 @@ describe('D#7 DP7-2e: receipts and reversals', () => {
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'bug', 'internal', $4)`, [itemId, f.refs.accountId, f.refs.repoId, stage]);
     const runId = randomUUID();
     await admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'runner', 'succeeded')`, [runId, f.refs.accountId, itemId]);
-    await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.status_changed', $3::jsonb)`, [f.refs.accountId, runId, JSON.stringify({ viaRunnerDone: true, to: 'succeeded', prNumber: '7', headOid: SHA })]);
+    await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.status_changed', $3::jsonb)`, [f.refs.accountId, runId, JSON.stringify({ viaRunnerDone: true, to: 'succeeded', branch: 'fx/own', prNumber: '7', headOid: SHA })]);
     return { itemId, runId };
   }
   /** A class 2 receipt, optionally aged past its free window so the reversal is priced. */
@@ -305,6 +305,34 @@ describe('D#7 DP7-2e: receipts and reversals', () => {
       expect(await reversalReceipts(w.itemId)).toEqual([{ decision_type: 'reversal_recorded', chosen: 'reverse_refused' }]);
       // Two real reversals after it still do not raise the question.
       for (let n = 0; n < 2; n += 1) expect(((await (await reverse(f.admin, await receipt(f, w))).json()) as Dto).status).not.toBe('needs_ask');
+    });
+
+    it('an item whose own pull request cannot be named is 409 no_own_pull_request with its sentence, and nothing is recorded', async () => {
+      const f = await fixture();
+      const w = await item(f, 'merged');
+      const id = await receipt(f, w);
+      // A rebuild on a new branch that opened no pull request: the earlier attempt's number must not be used.
+      const next = randomUUID();
+      await admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'runner', 'succeeded')`, [next, f.refs.accountId, w.itemId]);
+      await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'build.branch', $3::jsonb)`, [f.refs.accountId, next, JSON.stringify({ branch: 'fx/second' })]);
+      const res = await reverse(f.admin, id);
+      expect(res.status).toBe(409);
+      expect((await errOf(res)).error).toMatchObject({ code: 'no_own_pull_request', message: "we could not confirm this item's own pull request and the commit it was built at, so nothing was changed" });
+      expect(await rowFor(w.itemId)).toEqual([]);
+      expect((await admin.query('SELECT 1 FROM decision_receipts WHERE reverses_receipt_id = $1', [id])).rows).toEqual([]);
+    });
+
+    it('a paired item whose change is already public is 409 paired_reversal_unavailable with its sentence, and nothing is recorded', async () => {
+      const f = await fixture();
+      const w = await item(f, 'merged');
+      const id = await receipt(f, w);
+      await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) SELECT repo_id, account_id, 'acme/public', ARRAY['docs/ops/'] FROM work_items WHERE id = $1 ON CONFLICT (repo_id) DO NOTHING", [w.itemId]);
+      await admin.query("INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest) SELECT account_id, id, repo_id, 'acme/public', repeat('a', 64) FROM work_items WHERE id = $1", [w.itemId]);
+      const res = await reverse(f.admin, id);
+      expect(res.status).toBe(409);
+      expect((await errOf(res)).error).toMatchObject({ code: 'paired_reversal_unavailable', message: expect.stringContaining('nothing was closed, built or charged') });
+      expect(await rowFor(w.itemId)).toEqual([]);
+      expect((await admin.query('SELECT 1 FROM decision_receipts WHERE reverses_receipt_id = $1', [id])).rows).toEqual([]);
     });
 
     it('the third reversal on one item raises the question and writes no compensation row; a reversal cannot be reversed', async () => {

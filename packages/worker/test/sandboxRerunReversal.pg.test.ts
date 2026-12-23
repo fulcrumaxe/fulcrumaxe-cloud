@@ -102,8 +102,9 @@ describe("a sandbox reversal's re-run keeps the original branch [pg]", { timeout
     await admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = $2, execution_mode = 'sandbox' WHERE id = $1", [t.repoId, name]);
     await admin.query("UPDATE account_members SET role = 'owner' WHERE account_id = $1 AND user_id = $2", [t.accountId, t.userId]);
     const runId = randomUUID();
-    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', $4::jsonb)", [runId, t.accountId, itemId, JSON.stringify({ pr_number: "7", publish: { private_head: SHA } })]);
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', $4::jsonb)", [runId, t.accountId, itemId, JSON.stringify({ pr_number: "7" })]);
     await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'build.branch', $3::jsonb)", [t.accountId, runId, JSON.stringify({ branch })]);
+    await recordHead(t.accountId, itemId, runId, 7, SHA);
     const orig = await withTenant(receiptPool, t.accountId, t.userId, (c) => writeReceipt(c, { class: "human_over_the_loop", runId, workItemId: itemId, decisionType: "test_strategy_choice", chosen: "unit_tests", rejectedAlternative: "end_to_end_tests", dialVersion: 0, quotedInputs: [] }));
     if (orig.store !== "decision_receipts") throw new Error("expected the durable store");
     const asWho = o.actor === "policy" ? (fn: (c: PoolClient) => Promise<{ id: string }>) => withTenant(receiptPool, t.accountId, fn) : (fn: (c: PoolClient) => Promise<{ id: string }>) => withTenant(receiptPool, t.accountId, t.userId, fn);
@@ -124,6 +125,11 @@ describe("a sandbox reversal's re-run keeps the original branch [pg]", { timeout
     return { t, itemId, name, branch, compensationId: id, pf, git, http: async () => (await open("runner_pr", { repoId: t.repoId, owner: "acme", name })) as unknown as GitHubHttp };
   }
 
+  /** The platform's own record of a run's pull request and head, as a paired build leaves it (planePublish.ts): the `plane.private_pr` event, then the publish run. */
+  async function recordHead(accountId: string, itemId: string, runId: string, pr: number, head: string): Promise<void> {
+    await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 90, 'plane.private_pr', $3::jsonb)", [accountId, runId, JSON.stringify({ outcome: "opened", pr })]);
+    await admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, parent_run_id, envelope) VALUES ($1, $2, 'plane_publish', 'production', 'succeeded', $3, $4::jsonb)", [accountId, itemId, runId, JSON.stringify({ publish: { attempt_no: 1, outcome: "pr_opened", private_head: head } })]);
+  }
   const run = (w: World) => runReversalCompensations({ pool: receiptPool, git: w.git, warn: () => undefined, now: LATER });
   const rowOf = async (w: World) => (await admin.query("SELECT state, reason_code, pr_number FROM reversal_compensations WHERE id = $1", [w.compensationId])).rows[0];
   const stageOf = async (w: World) => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [w.itemId])).rows[0].stage as string;
@@ -196,7 +202,8 @@ describe("a sandbox reversal's re-run keeps the original branch [pg]", { timeout
     w.pf.push(out.branch, RUN2_HEAD);
     w.pf.pulls.push({ number: 8, ref: out.branch, sha: RUN2_HEAD, state: "open" });
     // Run 2 finished with pull request 8: its envelope says so, as run 1's did for 7.
-    await admin.query("UPDATE agent_runs SET status = 'succeeded', envelope = $2::jsonb WHERE id = $1", [out.runId, JSON.stringify({ pr_number: "8", publish: { private_head: RUN2_HEAD } })]);
+    await admin.query("UPDATE agent_runs SET status = 'succeeded', envelope = $2::jsonb WHERE id = $1", [out.runId, JSON.stringify({ pr_number: "8" })]);
+    await recordHead(w.t.accountId, w.itemId, out.runId, 8, RUN2_HEAD);
     await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [w.itemId]);
     const second = await withTenant(receiptPool, w.t.accountId, w.t.userId, async (c) => {
       const orig = await writeReceipt(c, { class: "human_over_the_loop", runId: out.runId, workItemId: w.itemId, decisionType: "test_strategy_choice", chosen: "unit_tests", rejectedAlternative: "end_to_end_tests", dialVersion: 0, quotedInputs: [] });

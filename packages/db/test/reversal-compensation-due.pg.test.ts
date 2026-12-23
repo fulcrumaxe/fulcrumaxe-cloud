@@ -25,6 +25,7 @@ const LOGIN = 'fx_reversal_due_test';
 const ALL_REASONS: CompensationReason[] = [
   'not_reversible', 'irreversible_effect', 'retraction_unavailable', 'revert_refused', 'rerun_refused', 'state_changed', 'head_moved', 'person_managed',
   'cap_allowed', 'tooling_error', 'no_installation', 'repo_gone', 'rerun_would_overwrite_branch', 'no_person_actor',
+  'pr_reopened',
 ];
 
 describe('reversal_compensations 0936 [pg]', () => {
@@ -70,7 +71,17 @@ describe('reversal_compensations 0936 [pg]', () => {
     expect(await finishCompensation(invokerPool, id, { state: 'failed', reasonCode })).toBe(true);
   };
 
-  it('the CHECK accepts the ten 0933 codes and the four new ones, and still refuses anything else', async () => {
+  it('1236: a finish that names no number keeps the one the row has', async () => {
+    const t = await seedAccount(admin, randomUUID());
+    const { id } = await row(t);
+    await claimCompensation(invokerPool, id);
+    await finishCompensation(invokerPool, id, { state: 'failed', reasonCode: 'tooling_error', prNumber: 7 });
+    await claimCompensation(invokerPool, id);
+    expect(await finishCompensation(invokerPool, id, { state: 'failed', reasonCode: 'tooling_error' })).toBe(true);
+    expect((await admin.query('SELECT pr_number FROM reversal_compensations WHERE id = $1', [id])).rows[0].pr_number).toBe(7);
+  });
+
+  it('the CHECK accepts the ten 0933 codes and the ones added since, and still refuses anything else', async () => {
     const t = await seedAccount(admin, randomUUID());
     for (const code of ALL_REASONS) {
       const { id } = await row(t);

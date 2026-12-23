@@ -1336,6 +1336,9 @@ importers:
 
   packages/receipts:
     dependencies:
+      '@fx/core':
+        specifier: workspace:*
+        version: link:../core
       '@fx/db':
         specifier: workspace:*
         version: link:../db

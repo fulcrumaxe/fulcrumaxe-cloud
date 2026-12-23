@@ -72,6 +72,7 @@ export type PublicPullFacts = { state: "open" | "closed"; merged: boolean; baseR
 /** The refusals a start can answer with for a stacked item. Fixed codes, never text. */
 export const STACK_START_REFUSALS = [
   "stack_parent_no_pull_request",
+  "stack_parent_merged_no_record",
   "stack_parent_closed",
   "stack_parent_merged_off_main",
   "stack_parent_branch_unusable",

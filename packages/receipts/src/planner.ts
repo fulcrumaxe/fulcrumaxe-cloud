@@ -1,7 +1,8 @@
-import { createBuildStatePort } from "./adapters/buildState.js";
+import { ReversalRequestError } from "@fx/core/src/decisions/reversalRequest.js";
+import { BuildStateUnreadableError, createBuildStatePort } from "./adapters/buildState.js";
 import { createLedgerPort } from "./adapters/ledger.js";
 import { loadReversalPricePort, type PricedReceipt } from "./price.js";
-import { planReversal } from "./reverse.js";
+import { planReversal, planWithoutBuild } from "./reverse.js";
 import { startingRowFor, type StartingRow } from "./rowFor.js";
 
 type BuildPool = Parameters<typeof createBuildStatePort>[0];
@@ -20,8 +21,17 @@ export interface ReversalFacts {
 
 export function createReversalPlanner(pool: BuildPool & LedgerPool, now: () => Date = () => new Date()): (facts: ReversalFacts) => Promise<StartingRow> {
   return async ({ accountId, workItemId, original }) => {
-    const state = await createBuildStatePort(pool).stateOf(accountId, workItemId);
-    const plan = planReversal(original, state, now);
+    // The build state is read only when it decides. With no pull request of its own to act on, nothing new is recorded and the person is told why.
+    let plan = planWithoutBuild(original, now);
+    if (plan === null) {
+      const state = await createBuildStatePort(pool).stateOf(accountId, workItemId).catch((err: unknown) => {
+        if (err instanceof BuildStateUnreadableError) throw new ReversalRequestError(409, "no_own_pull_request");
+        throw err;
+      });
+      plan = planReversal(original, state, now);
+      // Refused here, before anything is recorded: the worker could close the private pull request and file a build whose change could never be published.
+      if (state.publishBlocked === true && "pr" in plan) throw new ReversalRequestError(409, "paired_reversal_unavailable");
+    }
     const price = (await loadReversalPricePort(createLedgerPort(pool), accountId, workItemId, now)).priceFor(original);
     return startingRowFor(plan, price);
   };

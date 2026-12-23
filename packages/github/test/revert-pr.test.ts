@@ -36,7 +36,7 @@ async function run(pulls: FakePull[], prNumber: number, opts: { noInstallation?:
     cache: new InstallationTokenCache(),
     fetchImpl: f.fetchImpl,
   });
-  const result = await openRevertPullRequest({ open }, { repo: REPO, prNumber });
+  const result = await openRevertPullRequest({ open }, { repo: REPO, prNumber, headBranch: "fx/work" });
   return { result, fake: f };
 }
 
@@ -141,12 +141,17 @@ describe("openRevertPullRequest malformed answers and thrown errors (close() alw
       },
     };
   };
-  const okGet = { status: 200, body: { merged: true, node_id: NODE } };
-  const input = { repo: { id: "i", owner: "acme", name: "widgets" }, prNumber: 7 };
+  const head = { ref: "fx/work", repo: { full_name: "acme/widgets" } };
+  const okGet = { status: 200, body: { merged: true, node_id: NODE, head } };
+  const input = { repo: { id: "i", owner: "acme", name: "widgets" }, prNumber: 7, headBranch: "fx/work" };
   it.each([
-    ["GET 200 without merged", { status: 200, body: { node_id: NODE } }, "pr_unreadable"],
-    ["GET merged true without node_id", { status: 200, body: { merged: true } }, "pr_unreadable"],
-    ["GET node_id with bad characters", { status: 200, body: { merged: true, node_id: "a b;c" } }, "pr_unreadable"],
+    ["GET 200 without merged", { status: 200, body: { node_id: NODE, head } }, "pr_unreadable"],
+    ["GET merged true without node_id", { status: 200, body: { merged: true, head } }, "pr_unreadable"],
+    ["GET node_id with bad characters", { status: 200, body: { merged: true, node_id: "a b;c", head } }, "pr_unreadable"],
+    ["GET merged pull request on another branch", { status: 200, body: { merged: true, node_id: NODE, head: { ...head, ref: "someone-else" } } }, "not_own"],
+    ["GET merged pull request from a fork's branch of the same name", { status: 200, body: { merged: true, node_id: NODE, head: { ...head, repo: { full_name: "mallory/widgets" } } } }, "not_own"],
+    ["GET merged pull request whose head repository is gone", { status: 200, body: { merged: true, node_id: NODE, head: { ref: "fx/work", repo: null } } }, "not_own"],
+    ["GET merged without a head", { status: 200, body: { merged: true, node_id: NODE } }, "not_own"],
     ["GET body not an object", { status: 200, body: "x" }, "pr_unreadable"],
     ["GET 500", { status: 500, body: {} }, "pr_unreadable"],
   ])("%s -> %s and no mutation", async (_n, get, code) => {

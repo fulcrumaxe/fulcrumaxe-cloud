@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { defaultReversalPricePort, writeReceiptBlock, type BlockHttp, type BlockMeasurement, type ReversalPricePort } from "@fx/receipts";
-import { readItemPullNumber } from "@fx/core/src/work-items/stackParentPull.js";
+import { readItemPull } from "@fx/core/src/work-items/stackParentPull.js";
 import type { AfterReceiptHook } from "@fx/core/src/decisions/receiptHook.js";
 import { listReceiptsForWorkItem } from "@fx/db/src/decisions.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -10,8 +10,9 @@ import { InstallationHttpError } from "@fx/github";
  * D#7 DP6a-WIRING: the caller of `writeReceiptBlock`. After a decision receipt has committed for a work item, this puts the item's class-2 receipts into the
  * receipt block of the item's open pull request, and measures the write against that head's CI (C22 B3, reading b).
  *
- * Where each input comes from: the repository and the pull request NUMBER come from the platform's own rows for the item (`work_items.repo_id` and the number its
- * runs recorded, the rule the activity view uses), never from a receipt or from text a model wrote. The client opened for it is pinned to that one number (the
+ * Where each input comes from: the repository and the pull request NUMBER and BRANCH come from the item's own rows (`work_items.repo_id` and `readItemPull`),
+ * never from a receipt. The number can be only what a run reported, so nothing is written unless GitHub shows that pull request on the item's own branch
+ * of its own repository. The client opened for it is pinned to that one number (the
  * `receipt_block` token purpose and `installationHttp` kind, which allow a PATCH whose only key is `body` and a head's check-run list, nothing else). The receipts
  * come from `decision_receipts` through the tenant's own RLS. The block text is fixed words, option ids and times: no rationale or ask text reaches it.
  *
@@ -25,6 +26,7 @@ export type ReceiptBlockCode =
   | "no_work_item"
   | "no_repository"
   | "no_pull_request"
+  | "pr_not_own"
   | "no_class2_receipts"
   | "pr_not_open"
   | "block_unplaceable"
@@ -95,9 +97,10 @@ export function createReceiptBlockRefresher(deps: ReceiptBlockDeps): { refresh(i
           if (item.repo_id === null || item.owner === null || item.name === null || !OWNER_RE.test(item.owner) || !NAME_RE.test(item.name)) return { code: "no_repository" as const };
           const receipts = await listReceiptsForWorkItem(client, input.workItemId);
           if (!receipts.some((r) => r.class === "human_over_the_loop")) return { code: "no_class2_receipts" as const };
-          const prNumber = await readItemPullNumber(client, input.workItemId);
-          if (prNumber === null) return { code: "no_pull_request" as const };
-          return { code: "ready" as const, repoId: item.repo_id, owner: item.owner, name: item.name, prNumber, receipts };
+          const own = await readItemPull(client, input.workItemId);
+          if (own.prNumber === null) return { code: "no_pull_request" as const };
+          if (own.branch === null) return { code: "pr_not_own" as const };
+          return { code: "ready" as const, repoId: item.repo_id, owner: item.owner, name: item.name, prNumber: own.prNumber, headBranch: own.branch, receipts };
         });
       } catch {
         // fx-swallow-ok: a failed read is one fixed code; the decision already committed
@@ -118,6 +121,7 @@ export function createReceiptBlockRefresher(deps: ReceiptBlockDeps): { refresh(i
           owner: facts.owner,
           name: facts.name,
           prNumber: facts.prNumber,
+          headBranch: facts.headBranch,
           receipts: facts.receipts.map((r) => ({
             id: r.id,
             class: r.class,

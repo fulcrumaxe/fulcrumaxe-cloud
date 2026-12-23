@@ -22,8 +22,12 @@ export interface PullsHttp {
 
 export interface GitPortDeps {
   repo: { id: string; owner: string; name: string };
-  /** The head branch of the item's pull request, as its run recorded it; null when none was recorded. */
+  /** The item's own branch, from the same read as the pull request number; null when there is none. Neither write acts on a pull request on another branch. */
   branch: string | null;
+  /** Records, before the close is sent, that this reversal is about to close this pull request at this head. A throw sends nothing. */
+  closeIntent?: (number: number, headSha: string) => Promise<void>;
+  /** A pull request this reversal already asked to close, on an automatic retry: found open, it is left so and the step is refused `reopened`. */
+  leaveOpen?: number;
   /** Opens this repository's pull-request client (the cloud's pull-request installation client, behind the local-only fence for `runner_local`). */
   openPulls: () => Promise<PullsHttp>;
   /** The installation client opener `openRevertPullRequest` asks for its one revert client (packages/github `createInstallationHttp`). */
@@ -73,6 +77,7 @@ export function createGitPort(deps: GitPortDeps): GitPort {
         // fx-swallow-ok: no installation, a refused mint or a transport failure is one fixed code; its text is never passed on
         return refuse("unavailable");
       }
+      let sent = false;
       try {
         const list = await http.request({ method: "GET", path: `${base}/pulls`, query: { state: "all", head: `${owner}:${branch}`, per_page: 30 } });
         if (list.status !== 200 || !Array.isArray(list.body)) return refuse("unavailable");
@@ -84,17 +89,25 @@ export function createGitPort(deps: GitPortDeps): GitPort {
           if (!isObj(headRepo) || typeof headRepo.full_name !== "string" || headRepo.full_name.toLowerCase() !== here || p.head.ref !== branch) continue;
           if (p.number === input.number) found = p;
         }
-        if (found === null || found.state === "closed") return refuse("not_open");
-        if (found.state !== "open") return refuse("unavailable");
+        if (found === null) return refuse("not_own");
         const head = isObj(found.head) ? found.head.sha : undefined;
+        // An earlier attempt of this reversal asked for the close: unmerged and closed at the recorded head is that close, finished.
+        if (found.state === "closed") return input.closeAsked === true && !found.merged_at && head === input.headSha ? { ok: true, closed: true } : refuse("not_open");
+        if (found.state !== "open") return refuse("unavailable");
+        // Asked for before and open now: a person opened it again, or the close never went through, and nobody has asked since for it to be closed.
+        if (deps.leaveOpen === input.number) return refuse("reopened");
         if (typeof head !== "string" || !SHA.test(head)) return refuse("unavailable");
         if (head !== input.headSha) return refuse("stale_head");
+        await deps.closeIntent?.(input.number, input.headSha);
+        sent = true;
         const res = await http.request({ method: "PATCH", path: `${base}/pulls/${input.number}`, body: { state: "closed" } });
-        if (res.status !== 200 || !isObj(res.body) || res.body.number !== input.number || res.body.state !== "closed") return refuse("unavailable");
+        // A 4xx is GitHub saying it did not close it; anything else unexpected leaves that unknown.
+        if (res.status >= 400 && res.status < 500) return refuse("unavailable");
+        if (res.status !== 200 || !isObj(res.body) || res.body.number !== input.number || res.body.state !== "closed") return { ...refuse("unavailable"), closeAsked: true };
         return { ok: true, closed: true };
       } catch {
         // fx-swallow-ok: a refused request or a transport failure is one fixed code; the error's text can carry request details
-        return refuse("unavailable");
+        return sent ? { ...refuse("unavailable"), closeAsked: true } : refuse("unavailable");
       } finally {
         await http.close?.();
       }
@@ -102,9 +115,10 @@ export function createGitPort(deps: GitPortDeps): GitPort {
 
     async openRevertPr(input): Promise<GitResult<{ number: number }>> {
       check(input);
-      const r = await openRevertPullRequest({ open: deps.openRevert }, { repo: deps.repo, prNumber: input.number });
+      if (deps.branch === null) return refuse("not_own");
+      const r = await openRevertPullRequest({ open: deps.openRevert }, { repo: deps.repo, prNumber: input.number, headBranch: deps.branch });
       if (r.ok) return { ok: true, number: r.number };
-      return refuse(r.code === "not_merged" || r.code === "revert_refused" ? r.code : "unavailable");
+      return refuse(r.code === "not_merged" || r.code === "revert_refused" || r.code === "not_own" ? r.code : "unavailable");
     },
   };
 }

@@ -75,7 +75,7 @@ export async function fileAllowedReversal(
 
 // ---- The person's entry (D#7 DP7-2e): the reverse and confirm routes' service. Runs on the RECEIPT pool, under the session's tenant. ----
 
-export type ReversalRequestErrorCode = 'session_required' | 'forbidden' | 'not_found' | 'not_reversible' | 'estimate_changed' | 'not_retryable';
+export type ReversalRequestErrorCode = 'session_required' | 'forbidden' | 'not_found' | 'not_reversible' | 'estimate_changed' | 'not_retryable' | 'no_own_pull_request' | 'paired_reversal_unavailable';
 /** `status` is the HTTP status a route answers with. `estimateUsd` is the live figure on `estimate_changed`. Branch on `code`, never on the message. */
 export class ReversalRequestError extends Error {
   constructor(readonly status: 403 | 404 | 409 | 422, readonly code: ReversalRequestErrorCode, readonly estimateUsd?: number) {
@@ -107,6 +107,8 @@ export interface ReversalOutcome {
   /** The live estimate the person confirms (or confirmed), USD; null when the reversal is not priced. */
   estimateUsd: number | null;
   askId: string | null;
+  /** A finished or failed re-run only: the row's `pr_number`, which the sentence for it is chosen by. */
+  pullRequestNumber?: number | null;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -119,13 +121,14 @@ interface CompensationRow {
   state: CompensationState;
   reason_code: CompensationReason | null;
   estimate_usd: string | null;
+  pr_number?: number | null;
 }
-const ROW_SQL = 'SELECT id, reversal_receipt_id, kind, state, reason_code, estimate_usd FROM reversal_compensations WHERE id = $1::uuid';
+const ROW_SQL = 'SELECT id, reversal_receipt_id, kind, state, reason_code, estimate_usd, pr_number FROM reversal_compensations WHERE id = $1::uuid';
 
 function outcomeOf(row: CompensationRow): ReversalOutcome {
   const status: ReversalStatus = row.kind === 'refused' || row.kind === 'unavailable' ? 'refused'
     : row.state === 'awaiting_confirm' ? 'awaiting_confirm' : row.state === 'pending' || row.state === 'running' ? 'started' : row.state === 'failed' ? 'failed' : 'done';
-  return { status, reversalId: row.id, receiptId: row.reversal_receipt_id, kind: row.kind, reasonCode: row.reason_code, estimateUsd: row.estimate_usd === null ? null : Number(row.estimate_usd), askId: null };
+  return { status, reversalId: row.id, receiptId: row.reversal_receipt_id, kind: row.kind, reasonCode: row.reason_code, estimateUsd: row.estimate_usd === null ? null : Number(row.estimate_usd), askId: null, ...(row.kind === 'rerun' && (status === 'done' || status === 'failed') ? { pullRequestNumber: row.pr_number ?? null } : {}) };
 }
 
 /** A session of an owner or admin: the same people who may press Build again, which a re-run files in their name. */
@@ -186,7 +189,7 @@ export async function confirmReversal(ctx: ReversalRequestCtx, principal: Revers
     await requireAdmin(client, principal);
     if (!UUID_RE.test(input.reversalId)) throw new ReversalRequestError(404, 'not_found');
     const r = (await client.query<CompensationRow & { work_item_id: string; decision_type: string; created_at: Date; reversal_free_until: Date | null }>(
-      `SELECT c.id, c.reversal_receipt_id, c.kind, c.state, c.reason_code, c.estimate_usd, c.work_item_id, o.decision_type, o.created_at, o.reversal_free_until
+      `SELECT c.id, c.reversal_receipt_id, c.kind, c.state, c.reason_code, c.estimate_usd, c.pr_number, c.work_item_id, o.decision_type, o.created_at, o.reversal_free_until
          FROM reversal_compensations c JOIN decision_receipts rr ON rr.id = c.reversal_receipt_id JOIN decision_receipts o ON o.id = rr.reverses_receipt_id
         WHERE c.id = $1::uuid AND c.account_id = $2::uuid`, [input.reversalId, accountId])).rows[0];
     if (r === undefined) throw new ReversalRequestError(404, 'not_found');
