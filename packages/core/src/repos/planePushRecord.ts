@@ -1,3 +1,4 @@
+import { TERMINAL_WORK_ITEM_STAGES } from '../work-items/stages.js';
 import { SCOPE_REFUSAL_EVENT } from '../work-items/scopeRefusal.js';
 import type { PoolClient } from 'pg';
 import { pairingDigest } from '@fulcrumaxe/runner-protocol/pairingDigest';
@@ -85,13 +86,46 @@ export async function readBaseFixDue(client: Pick<PoolClient, 'query'>, accountI
   return rows[0]?.owed === true;
 }
 
+/** The publish refusals a restack can cure (worker restack.ts). */
+export const RESTACK_CURES: readonly string[] = ['base_diverged', 'merge_in_change', 'parent_not_on_default'];
+
+/** Whether another push may be made: "Try the push again" and the restack both need one to publish with. */
+export function hasPushAttemptLeft(pushAttempts: number): boolean {
+  return pushAttempts < PUBLISH_ATTEMPT_LIMIT;
+}
+
+/**
+ * THE one answer to "can a stacked piece still be moved onto the default branch", asked by the worker's restack wake (which the default branch's pushes and
+ * "Try the push again" both go through) and by the card before it promises either. Null: it can.
+ */
+export function restackBlock(f: { stage: string; halted: boolean; managedByPerson: boolean; pushAttempts: number }): 'closed' | 'taken_over' | 'attempts' | 'stopped' | null {
+  if ((TERMINAL_WORK_ITEM_STAGES as readonly string[]).includes(f.stage)) return 'closed';
+  if (f.managedByPerson) return 'taken_over';
+  if (!hasPushAttemptLeft(f.pushAttempts)) return 'attempts';
+  return f.halted ? 'stopped' : null;
+}
+
+/** On the item's newest executor run: the piece could not take its merged stack parent in (worker restack.ts), and the event that says a later look got through. */
+export const RESTACK_FAILED_EVENT = 'plane.restack_failed';
+export const RESTACK_CLEARED_EVENT = 'plane.restack_cleared';
+
+/** Whether the item's newest of those two events says the move failed. */
+export async function readRestackFailed(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<boolean> {
+  const { rows } = await client.query<{ kind: string }>(
+    `SELECT e.kind FROM run_events e JOIN agent_runs r ON r.account_id = e.account_id AND r.id = e.run_id
+      WHERE e.account_id = $1 AND r.work_item_id = $2 AND e.kind IN ($3, $4) ORDER BY e.created_at DESC, e.seq DESC LIMIT 1`,
+    [accountId, workItemId, RESTACK_FAILED_EVENT, RESTACK_CLEARED_EVENT],
+  );
+  return rows[0]?.kind === RESTACK_FAILED_EVENT;
+}
+
 /**
  * THE one predicate for "may this item try the push again now": a refused push of a sandbox build with fewer than three push attempts. The worker's
  * `retryPublish` enforces it, and the `retry_push` operator action and the item view's `actions` list themselves from it, so the page never offers a retry that
  * would be refused. (A `pushed_pr_not_opened` item is not here: that retry opens the PR with no sandbox, and its action is `open_pr`.)
  */
 export function mayRetryPublish(f: RetryFacts): boolean {
-  return f.state === 'refused' && f.lastPushRuntime === 'sandbox' && f.publishing !== true && f.pushAttempts < PUBLISH_ATTEMPT_LIMIT && !f.managedByPerson && !(f.code != null && DETERMINISTIC_PUBLISH_REFUSALS.includes(f.code));
+  return f.state === 'refused' && f.lastPushRuntime === 'sandbox' && f.publishing !== true && hasPushAttemptLeft(f.pushAttempts) && !f.managedByPerson && !(f.code != null && DETERMINISTIC_PUBLISH_REFUSALS.includes(f.code));
 }
 
 /**

@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { operatorVerdict, type OperatorFacts } from '../work-items/operatorActions.js';
-import { readBaseFixDue, readPlanePush } from './planePushRecord.js';
+import { RESTACK_CURES, readBaseFixDue, readPlanePush, readRestackFailed, restackBlock } from './planePushRecord.js';
 import { readWakeCheck } from './publishWakeCheck.js';
 import { NEWER_MAIN_REFUSALS, OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, isPublicChangeState, publicChangeNextStep, publicChangeSentence, type PublicChangeState } from './publicChangeCopy.js';
 
@@ -41,6 +41,31 @@ function failureClassSentence(push: { state: string; code: string | null; refusa
 function shownCode(push: { state: string; code: string | null; refusals: ReadonlyArray<{ kind: string; place: string }> }): string | null {
   if (push.state === 'refused' && push.code === 'scan_refused' && push.refusals.length > 0 && push.refusals.every((r) => r.kind === OVERLAY_PATH_REFUSAL_KIND)) return 'private_path_change';
   return push.code;
+}
+
+const RESTACK_FAILED = 'The pull request this change was stacked on has merged, but the cloud could not move this change onto the default branch.';
+/** Said while both ways of trying again are open to the person reading. */
+export const RESTACK_FAILED_SENTENCE = `${RESTACK_FAILED} It tries again when that branch is next updated, or press Try the push again.`;
+const RESTACK_BLOCKED: Readonly<Record<NonNullable<ReturnType<typeof restackBlock>>, string>> = {
+  closed: '',
+  taken_over: ' A person has taken the branch over, so the cloud does not move it.',
+  attempts: ' The push has been tried three times, so close this item and start the change as a new one.',
+  stopped: ' This item is stopped, so the cloud does not try again while it is.',
+};
+
+/** A piece whose merged parent could not be taken in (`readRestackFailed`): said in place of the refusal's own words, and promising only what `restackBlock` and the button still allow. */
+async function restackFailedSentence(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string, push: { id: string; managedByPersonAt: unknown }, live: boolean, button: boolean): Promise<string> {
+  const { rows } = await client.query<{ stage: string; halted: boolean; attempts: number }>(
+    `SELECT w.stage, w.halted_at IS NOT NULL AS halted,
+            (SELECT count(*)::int FROM plane_push_attempts a WHERE a.account_id = w.account_id AND a.plane_push_id = $3 AND a.kind = 'push') AS attempts
+       FROM work_items w WHERE w.account_id = $1 AND w.id = $2`,
+    [accountId, workItemId, push.id],
+  );
+  if (live) return `${RESTACK_FAILED} The push is being tried again now.`;
+  const item = rows[0];
+  const block = item === undefined ? 'closed' : restackBlock({ stage: item.stage, halted: item.halted, managedByPerson: push.managedByPersonAt !== null, pushAttempts: item.attempts });
+  if (block !== null) return RESTACK_FAILED + RESTACK_BLOCKED[block];
+  return button ? RESTACK_FAILED_SENTENCE : `${RESTACK_FAILED} It tries again when that branch is next updated.`;
 }
 
 /** A conflict with the default branch owes one merge round, and "Try the push again" sends nothing until the branch has changed: the card says what does change it. */
@@ -89,15 +114,19 @@ export async function readPublicChange(client: Pick<PoolClient, 'query'>, accoun
     const wake = await readWakeCheck(client, accountId, workItemId, push.id);
     blocked = wake.ok ? wake.note : wake.why;
   }
+  const actions = publicChangeActions(facts);
+  const restackFailed = push.state === 'refused' && RESTACK_CURES.includes(code ?? '') && (await readRestackFailed(client, accountId, workItemId));
   return {
     state: push.state,
     code: push.state === 'refused' ? code : null,
-    sentence: publicChangeSentence(push.state, code, latest?.runtime ?? null, [...new Set(paths)]) + nextStepSentence(push.state, code, latest, owed, blocked) + mergeRoundSentence(owed, facts) + failureClassSentence(push, facts),
+    sentence: restackFailed
+      ? await restackFailedSentence(client, accountId, workItemId, push, latest?.live === true, actions.includes('retry_push'))
+      : publicChangeSentence(push.state, code, latest?.runtime ?? null, [...new Set(paths)]) + nextStepSentence(push.state, code, latest, owed, blocked) + mergeRoundSentence(owed, facts) + failureClassSentence(push, facts),
     repo: push.codeRepo,
     branch: push.branch,
     pr_number: push.prNumber,
     pr_url: push.prUrl,
     head_sha: push.headSha,
-    actions: publicChangeActions(facts),
+    actions,
   };
 }

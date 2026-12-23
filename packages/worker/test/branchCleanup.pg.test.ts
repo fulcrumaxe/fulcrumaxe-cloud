@@ -34,12 +34,12 @@ describe("branch cleanup sweep [pg]", () => {
   const OTHER_RUN = randomUUID();
 
   /** acme/widgets and acme/gadgets: branch -> head. `calls` is every request the client sent. */
-  const gh = { refs: new Map<string, string>(), protectedRefs: new Set<string>(), calls: [] as string[], down: false, stuck: null as RegExp | null, noInstall: false, repoGone: false, prs: new Map<number, { branch: string; sha: string; state: "open" | "closed"; fork?: string }>(), fenced: [] as string[] };
+  const gh = { refs: new Map<string, string>(), protectedRefs: new Set<string>(), calls: [] as string[], down: false, stuck: null as RegExp | null, noInstall: false, repoGone: false, prs: new Map<number, { branch: string; sha: string; state: "open" | "closed"; fork?: string; base?: string }>(), listDown: false, fenced: [] as string[] };
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const inner = (async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
-    gh.calls.push(`${method} ${url.pathname}`);
+    gh.calls.push(`${method} ${url.pathname}${url.searchParams.has("base") ? "?base" : ""}`);
     if (gh.down) return json(503, { message: "Service Unavailable", documentation_url: "https://docs.github.com/rest", status: "503" });
     if (method === "DELETE" && url.pathname === "/installation/token") return new Response(null, { status: 204 });
     const pr = /^\/repos\/([^/]+)\/([^/]+)\/pulls(?:\/(\d+))?$/.exec(url.pathname);
@@ -47,6 +47,10 @@ describe("branch cleanup sweep [pg]", () => {
       const [, o, n, num] = pr;
       const view = (k: number, v: { branch: string; sha: string; state: string; fork?: string }) => ({ number: k, state: v.state, merged_at: null, closed_at: v.state === "closed" ? "2026-10-22T11:00:00Z" : null, head: { ref: v.branch, sha: v.sha, repo: { full_name: v.fork ?? `${o}/${n}` } } });
       if (method === "GET" && !num) {
+        if (gh.listDown) return json(502, { message: "Server Error" });
+        const base = url.searchParams.get("base");
+        // As the real list does: `base` is the base branch's name, and `state=open` leaves closed ones out.
+        if (base !== null) return json(200, [...gh.prs].filter(([, v]) => (v.base ?? "main") === base && v.state === (url.searchParams.get("state") ?? "open")).map(([k, v]) => view(k, v)));
         const want = url.searchParams.get("head");
         return json(200, [...gh.prs].filter(([, v]) => `${o}:${v.branch}` === want).map(([k, v]) => view(k, v)));
       }
@@ -103,14 +107,14 @@ describe("branch cleanup sweep [pg]", () => {
     if (mode !== "runner_local") return http;
     const fence = localOnlyGithub({
       async request(req) {
-        gh.fenced.push(`${req.method} ${req.path}`);
+        gh.fenced.push(`${req.method} ${req.path}${req.query && "base" in req.query ? "?base" : ""}`);
         return http.request({ method: req.method as "GET" | "PATCH", path: req.path, query: req.query, body: req.body });
       },
     });
     return { request: (req) => fence.request(req) };
   };
   const sweep = (over: { signer?: RunnerGitTicketSigner | null; withPr?: boolean } = {}): Promise<BranchCleanupCounts> =>
-    sweepBranchCleanups({ pool: writerPool, signer: over.signer === undefined ? signer : over.signer, github: open(), ...(over.withPr ? { closePr } : {}), now: () => Date.parse("2026-10-22T12:00:00Z"), log: (l) => void logs.push(l) });
+    sweepBranchCleanups({ pool: writerPool, signer: over.signer === undefined ? signer : over.signer, github: open(), dependents: closePr, ...(over.withPr ? { closePr } : {}), now: () => Date.parse("2026-10-22T12:00:00Z"), log: (l) => void logs.push(l) });
   const rowOf = async (t: SeedRefs) => (await admin.query<{ state: string; attempts: number }>("SELECT state, attempts FROM branch_cleanups WHERE work_item_id = $1 ORDER BY created_at", [t.workItemId])).rows;
   /** Makes every waiting retry due now (the backoff is real time; the database clock is not faked). */
   const dueNow = () => admin.query("UPDATE branch_cleanups SET next_attempt_at = now() - interval '1 second' WHERE state = 'retrying'");
@@ -159,6 +163,7 @@ describe("branch cleanup sweep [pg]", () => {
     gh.noInstall = false;
     gh.repoGone = false;
     gh.prs.clear();
+    gh.listDown = false;
     gh.fenced.length = 0;
     logs.length = 0;
   });
@@ -405,7 +410,7 @@ describe("branch cleanup sweep [pg]", () => {
       gh.prs.set(3, { branch: `fx/${run}-g1`, sha: prSha, state: prState });
       return run;
     }
-    const pulls = () => gh.calls.filter((c) => c.includes("/pulls"));
+    const pulls = () => gh.calls.filter((c) => c.includes("/pulls") && !c.endsWith("?base"));
 
     it.each([["runner_verified"], ["runner_local"]])("%s: once the public pull request merged, the open private copy at the recorded head is closed, then its branch is removed; a replay calls nothing", async (mode) => {
       const run = await paired(A, 70, mode, "pr_merged");
@@ -414,7 +419,7 @@ describe("branch cleanup sweep [pg]", () => {
       expect(gh.refs.has(`acme/widgets/fx/${run}-g1`)).toBe(false);
       expect(await cleanup(A)).toEqual([{ branch: "pr:3", outcome: "private_pr_closed" }, { branch: `fx/${run}-g1`, outcome: "deleted" }]);
       // The local-only fence saw exactly the allowlisted A3 and A5 on the private repository, and nothing else.
-      if (mode === "runner_local") expect(gh.fenced).toEqual(["GET /repos/acme/widgets/pulls", "PATCH /repos/acme/widgets/pulls/3"]);
+      if (mode === "runner_local") expect(gh.fenced).toEqual(["GET /repos/acme/widgets/pulls", "PATCH /repos/acme/widgets/pulls/3", "GET /repos/acme/widgets/pulls?base"]);
       else expect(gh.fenced).toEqual([]);
       gh.calls.length = 0;
       expect(await sweep({ withPr: true })).toMatchObject({ listed: 0 });
@@ -467,7 +472,7 @@ describe("branch cleanup sweep [pg]", () => {
       expect(await sweep({ withPr: true })).toMatchObject({ prsClosed: 0, recorded: 1 });
       expect(gh.prs.get(3)!.state).toBe("open");
       expect(pulls()).toEqual([]);
-      expect(gh.fenced).toEqual([]);
+      expect(gh.fenced.filter((c) => !c.endsWith("?base"))).toEqual([]);
       expect(await cleanup(A)).toEqual(expect.arrayContaining([{ branch: "pr:3", outcome: "private_pr_left_person_managed" }]));
     });
 
@@ -538,6 +543,87 @@ describe("branch cleanup sweep [pg]", () => {
       expect(await sweep()).toMatchObject({ prsClosed: 0, deleted: 1, recorded: 1 });
       expect(pulls()).toEqual([]);
       expect(gh.prs.get(3)!.state).toBe("open");
+    });
+  });
+
+  describe("a branch other pull requests are stacked on", () => {
+    const kept = async (t: SeedRefs) => (await rowOf(t)).at(-1);
+    /** A merged sandbox item whose branch is the base of an open pull request (#9, the piece stacked on it). */
+    async function parentWithChild(number: number) {
+      await setItem(A, number, "merged");
+      await publishRun(A, HEAD);
+      gh.refs.set(`acme/widgets/fx/issue-${number}`, HEAD);
+      gh.prs.set(9, { branch: "fx/child", sha: MOVED, state: "open", base: `fx/issue-${number}` });
+    }
+
+    it("is kept while that pull request is open, costs no attempt however long that is, and is deleted once it has moved off", async () => {
+      await parentWithChild(71);
+      for (let pass = 0; pass < 7; pass++) {
+        expect(await sweep()).toMatchObject({ listed: 1, deleted: 0, left: 1, recorded: 0, failed: 0, nextDueAt: Date.parse("2026-10-22T13:00:00Z") });
+        await dueNow();
+      }
+      expect(gh.refs.has("acme/widgets/fx/issue-71")).toBe(true);
+      expect(gh.calls.filter((c) => c.startsWith("DELETE /repos/"))).toEqual([]);
+      expect(await kept(A)).toEqual({ state: "retrying", attempts: 1 });
+      expect(await cleanup(A)).toEqual([]);
+      expect(logs.map((l) => JSON.parse(l) as object)).toContainEqual({ event: "branch_cleanup.kept", work_item_id: A.workItemId, why: "open_dependent" });
+      // Failures from before the wait are not carried through it, and a branch kept for days is asked about once a day.
+      await admin.query("UPDATE branch_cleanups SET attempts = 4, created_at = now() - interval '4 days' WHERE work_item_id = $1", [A.workItemId]);
+      await sweep();
+      expect(await kept(A)).toEqual({ state: "retrying", attempts: 1 });
+      const hours = (await admin.query<{ h: number }>("SELECT (extract(epoch FROM next_attempt_at - now()) / 3600)::float8 AS h FROM branch_cleanups WHERE work_item_id = $1", [A.workItemId])).rows[0]!.h;
+      expect(hours).toBeGreaterThan(23);
+      await dueNow();
+      gh.prs.get(9)!.base = "main";
+      expect(await sweep()).toMatchObject({ listed: 1, deleted: 1, recorded: 1, failed: 0 });
+      expect(gh.refs.size).toBe(0);
+      expect(await cleanup(A)).toEqual([{ branch: "fx/issue-71", outcome: "deleted" }]);
+    });
+
+    it("is deleted once that pull request is closed", async () => {
+      await parentWithChild(72);
+      expect(await sweep()).toMatchObject({ deleted: 0, left: 1 });
+      gh.prs.get(9)!.state = "closed";
+      await dueNow();
+      expect(await sweep()).toMatchObject({ deleted: 1, recorded: 1 });
+    });
+
+    it("is kept when GitHub cannot say what is stacked on it, and never given up", async () => {
+      await setItem(A, 73, "merged");
+      await publishRun(A, HEAD);
+      gh.refs.set("acme/widgets/fx/issue-73", HEAD);
+      gh.listDown = true;
+      for (let pass = 0; pass < 6; pass++) {
+        expect(await sweep()).toMatchObject({ listed: 1, deleted: 0, left: 1, failed: 0 });
+        await dueNow();
+      }
+      expect(await kept(A)).toEqual({ state: "retrying", attempts: 1 });
+      expect(logs.map((l) => JSON.parse(l) as object)).toContainEqual({ event: "branch_cleanup.kept", work_item_id: A.workItemId, why: "dependents_unreadable" });
+      gh.listDown = false;
+      expect(await sweep()).toMatchObject({ deleted: 1, recorded: 1 });
+    });
+
+    it("is kept when the sweep has no client to ask with", async () => {
+      await setItem(A, 74, "merged");
+      await publishRun(A, HEAD);
+      gh.refs.set("acme/widgets/fx/issue-74", HEAD);
+      expect(await sweepBranchCleanups({ pool: writerPool, signer, github: open(), log: () => undefined })).toMatchObject({ deleted: 0, left: 1 });
+      expect(gh.refs.size).toBe(1);
+    });
+
+    it("a sandbox build's private pull request, recorded by its publish, is closed once the public one merged", async () => {
+      await setItem(A, 75, "merged");
+      const build = randomUUID();
+      await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', 'sandbox', $4)", [build, A.accountId, A.workItemId, A.repoId]);
+      await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'plane.private_pr', $3::jsonb)", [A.accountId, build, JSON.stringify({ outcome: "opened", pr: 8 })]);
+      await publishRun(A, HEAD);
+      await admin.query("UPDATE agent_runs SET parent_run_id = $2 WHERE work_item_id = $1 AND role = 'plane_publish'", [A.workItemId, build]);
+      await admin.query("UPDATE plane_pushes SET state = 'pr_merged', code = NULL, pr_number = 5, pr_url = 'https://github.com/acme/widgets-public/pull/5' WHERE work_item_id = $1", [A.workItemId]);
+      gh.refs.set("acme/widgets/fx/issue-75", HEAD);
+      gh.prs.set(8, { branch: "fx/issue-75", sha: HEAD, state: "open" });
+      expect(await sweep({ withPr: true })).toMatchObject({ prsClosed: 1, deleted: 1, recorded: 1, failed: 0 });
+      expect(gh.prs.get(8)!.state).toBe("closed");
+      expect((await cleanup(A))!.map((o) => o.outcome)).toEqual(["private_pr_closed", "deleted"]);
     });
   });
 

@@ -3,7 +3,7 @@ import { restackScript } from "@fulcrumaxe/runner-protocol/restackBase";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { readStackParentForRead } from "@fx/core/src/work-items/stackParentPublish.js";
 import { retryTransientRead } from "@fx/core/src/github/transientRead.js";
-import { BASE_FIX_OWED, PUBLISH_ATTEMPT_LIMIT, readPlanePush } from "@fx/core/src/repos/planePushRecord.js";
+import { BASE_FIX_OWED, PUBLISH_ATTEMPT_LIMIT, readPlanePush, readRestackFailed, RESTACK_CLEARED_EVENT, RESTACK_CURES, RESTACK_FAILED_EVENT, restackBlock } from "@fx/core/src/repos/planePushRecord.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { checkoutBranchCommand, decideStackStart, parentReadInput } from "@fx/pipeline";
@@ -27,8 +27,7 @@ export const RESTACK_EVENT = "plane.restack";
 export const MAX_RESTACKS = 2;
 /** The push row's code while the merged parent is not on the private default branch yet. */
 export const RESTACK_WAITING = "parent_not_on_default";
-/** The publish refusals a restack can cure. */
-export const RESTACK_CURES: readonly string[] = ["base_diverged", "merge_in_change", RESTACK_WAITING];
+export { RESTACK_CURES };
 
 type Who = { accountId: string; workItemId: string };
 type Repo = { id: string; owner: string; name: string };
@@ -44,6 +43,23 @@ function failureWords(err: unknown): { error: string; code?: string } {
   const error = word(e.name) ? e.name : typeof err;
   const code = [e.reason, e.code].find(word);
   return code === undefined ? { error } : { error, code };
+}
+
+/**
+ * The card's note that a move failed (read by `readPublicChange`): one event when it starts failing, one when a later look gets through, on the item's newest executor run. A push that succeeds ends it too, as
+ * the card shows it only while the push stands refused. Its own failure is logged and changes nothing else.
+ */
+async function noteRestackFailed(pool: Pool, who: Who, failed: boolean): Promise<void> {
+  try {
+    await withTenant(pool, who.accountId, async (c) => {
+      const run = (await c.query<{ id: string }>("SELECT id FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' ORDER BY created_at DESC, id LIMIT 1", [who.accountId, who.workItemId])).rows[0];
+      if (run === undefined || (await readRestackFailed(c, who.accountId, who.workItemId)) === failed) return;
+      await insertRunEvent(c, who.accountId, run.id, failed ? RESTACK_FAILED_EVENT : RESTACK_CLEARED_EVENT, {});
+    });
+  } catch (err) {
+    // fx-swallow-ok: the card keeps what it said; only fixed words are logged
+    console.warn(JSON.stringify({ event: "plane.restack_note_failed", work_item_id: who.workItemId, ...failureWords(err) }));
+  }
 }
 
 /** Restack rounds of this item, newest first: the parent commit each was for, the branch head it started from, and its run's status. */
@@ -75,6 +91,8 @@ export async function restackState(pool: Pool, ports: FixRoundHeadPorts | null |
   if (!ports?.stackBase || !ports.privateHead || !ports.retargetToDefault || !ports.holdsParent) return null;
   // What was being read when something threw, for the log.
   let step = "read_records";
+  // Set once GitHub said the parent merged: from there on a stop is a move that failed, and the card says so.
+  let parentMerged = false;
   try {
     const rows = await withTenant(pool, who.accountId, async (c) => {
       const mine = await readPlanePush(c, who.accountId, who.workItemId);
@@ -87,30 +105,40 @@ export async function restackState(pool: Pool, ports: FixRoundHeadPorts | null |
     });
     if (rows === null) return null;
     // A run that a spending limit or a cancel stopped before it did anything does not use one of the two; what it pushed still counts, below.
-    if (rows.restacks.filter((r) => r.status !== "refused_spend" && r.status !== "cancelled").length >= MAX_RESTACKS) return null;
+    // No round is left, or one has moved the branch: a failed move noted earlier is over too.
+    const over = async (): Promise<null> => (await noteRestackFailed(pool, who, false), null);
+    if (rows.restacks.filter((r) => r.status !== "refused_spend" && r.status !== "cancelled").length >= MAX_RESTACKS) return over();
     if (rows.restacks.length > 0) {
       step = "read_piece_branch";
       const live = rows.ownBranch === null ? null : await ports.privateHead({ repo, branch: rows.ownBranch });
-      if (live === null || rows.restacks.some((r) => r.start !== live)) return null;
+      if (live === null) return null;
+      if (rows.restacks.some((r) => r.start !== live)) return over();
     }
     const stackBase = ports.stackBase;
     step = "read_parent";
     const decided = decideStackStart(await retryTransientRead(() => stackBase.readParent(parentReadInput(who.accountId, repo, rows.parent))));
     if (!decided.ok || decided.base !== null) return null;
+    parentMerged = true;
     step = "read_parent_branch";
     const parentHead = (rows.branch === null ? null : await ports.privateHead({ repo, branch: rows.branch })) ?? rows.published;
-    if (parentHead === null || !SHA.test(parentHead)) return null;
+    if (parentHead === null || !SHA.test(parentHead)) {
+      console.warn(JSON.stringify({ event: "plane.restack_unavailable", work_item_id: who.workItemId, step: "read_published_commit", error: "missing" }));
+      await noteRestackFailed(pool, who, true);
+      return null;
+    }
     step = "read_default_branch";
     const holds = await ports.holdsParent({ repo, parentHead }).catch((err: unknown) => {
       // fx-swallow-ok: an unreadable or cut-short answer is "not yet", so nothing merges the default branch in meanwhile
       console.warn(JSON.stringify({ event: "plane.restack_unavailable", work_item_id: who.workItemId, step, ...failureWords(err) }));
       return false;
     });
+    await noteRestackFailed(pool, who, false);
     if (!holds) return "waiting";
     return { parentHead };
   } catch (err) {
     // fx-swallow-ok: the cause can carry a repository name or a token; no restack is planned, and the round or the refusal goes on as it did without one
     console.warn(JSON.stringify({ event: "plane.restack_unavailable", work_item_id: who.workItemId, step, ...failureWords(err) }));
+    if (parentMerged) await noteRestackFailed(pool, who, true);
     return null;
   }
 }
@@ -189,17 +217,25 @@ export async function wakeRestack(pool: Pool, ports: FixRoundHeadPorts | null | 
     );
     return rows[0];
   });
-  if (!found || found.live || found.halted || found.run_id === null || found.attempts >= PUBLISH_ATTEMPT_LIMIT || (TERMINAL_WORK_ITEM_STAGES as readonly string[]).includes(found.stage) || deps.startAdvance === null) return false;
+  if (!found || found.live || found.run_id === null || restackBlock({ stage: found.stage, halted: found.halted, managedByPerson: false, pushAttempts: found.attempts }) !== null || deps.startAdvance === null) return false;
   at.step = "check_due";
-  const due = await restackDue(pool, ports, who, { id: found.repo_id, owner: found.owner, name: found.name });
+  // Read before the look below, which unsays it: a start that failed had already owed its round, so only this lets the next push of the default branch start it again, as the card says.
+  const failedBefore = await withTenant(pool, who.accountId, (c) => readRestackFailed(c, who.accountId, who.workItemId));
+  const repo = { id: found.repo_id, owner: found.owner, name: found.name };
+  const due = await restackDue(pool, ports, who, repo);
   if (due === null) return false;
   at.step = "read_approval";
   const approved = await withTenant(pool, who.accountId, (c) => deps.approval(c, who.accountId, who.workItemId));
   if ("skip" in approved) return false;
   at.step = "record_owed";
-  if (!(await oweRestack(pool, who, found.run_id)) && !pressed) return false;
-  at.step = "start_advance";
-  await deps.startAdvance({ accountId: who.accountId, userId: approved.approval.userId, workItemId: who.workItemId, actionId: approved.approval.id, haltEpoch: approved.haltEpoch });
+  try {
+    if (!(await oweRestack(pool, who, found.run_id)) && !pressed && !failedBefore) return false;
+    at.step = "start_advance";
+    await deps.startAdvance({ accountId: who.accountId, userId: approved.approval.userId, workItemId: who.workItemId, actionId: approved.approval.id, haltEpoch: approved.haltEpoch });
+  } catch (err) {
+    await noteRestackFailed(pool, who, true);
+    throw err;
+  }
   console.info(JSON.stringify({ event: "plane.restack_started", work_item_id: who.workItemId }));
   return true;
 }

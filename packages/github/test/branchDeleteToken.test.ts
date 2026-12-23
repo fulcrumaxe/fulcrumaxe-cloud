@@ -118,6 +118,17 @@ describe("deleteBranchWithToken", () => {
     expect(t.seen().some((c) => c.startsWith("DELETE /repos"))).toBe(false);
   });
 
+  it("reads the head again after the keep question, so a push that landed while it was asked keeps the branch", async () => {
+    const t = await setup({ refs: { [ITEM_BRANCH]: HEAD } });
+    const keep = async () => {
+      t.refs[ITEM_BRANCH] = MOVED;
+      return false;
+    };
+    expect(await deleteBranchWithToken(await mintBranchDeleteToken(grant(), signer, new Date()), t.deps, keep)).toBe("head_changed");
+    expect(t.refs).toEqual({ [ITEM_BRANCH]: MOVED });
+    expect(t.seen().some((c) => c.startsWith("DELETE /repos"))).toBe(false);
+  });
+
   it("leaves a protected branch (GitHub answers 422 and the ref is still there) and never forces it", async () => {
     const t = await setup({ refs: { [ITEM_BRANCH]: HEAD }, protectedRefs: [ITEM_BRANCH] });
     expect(await deleteBranchWithToken(await mintBranchDeleteToken(grant(), signer, new Date()), t.deps)).toBe("protected");

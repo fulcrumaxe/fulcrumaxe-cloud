@@ -87,3 +87,21 @@ export async function closePrivateCopy(open: PrCloseOpen, publicState: PublicPrS
   if (!isObj(res.body) || res.body.number !== t.number || res.body.state !== "closed") throw new PrCloseError("malformed");
   return "private_pr_closed";
 }
+
+/**
+ * Whether an open pull request uses this branch as its base, asked of GitHub now (A3 with `base`). Deleting such a branch leaves that pull request on a
+ * base that is gone: GitHub moves dependents itself only when the deleted branch's own pull request had merged. "unreadable" is every answer that is not a
+ * list, and a caller with no client to ask with: the branch must be kept for it too.
+ */
+export async function openDependents(open: PrCloseOpen | undefined, t: Pick<PrCloseTarget, "repo" | "branch" | "executionMode">): Promise<"none" | "some" | "unreadable"> {
+  if (!open) return "unreadable";
+  try {
+    const http = await open(t.executionMode, { repoId: t.repo.id, owner: t.repo.owner, name: t.repo.name });
+    const list = await http.request({ method: "GET", path: `/repos/${t.repo.owner}/${t.repo.name}/pulls`, query: { state: "open", base: t.branch, per_page: 1 } });
+    if (list.status !== 200 || !Array.isArray(list.body)) return "unreadable";
+    return list.body.length === 0 ? "none" : "some";
+  } catch {
+    // fx-swallow-ok: the cause can carry a repository name or a token; the answer is "unreadable", the branch is kept and the caller logs a fixed line
+    return "unreadable";
+  }
+}

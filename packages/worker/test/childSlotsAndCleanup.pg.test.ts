@@ -47,7 +47,10 @@ describe("a planned PR child's slot and branch cleanup [pg]", { timeout: 90_000 
     if (method === "DELETE" && req.path === "/installation/token") return { status: 204, headers: {}, body: "" };
     const list = /^\/repos\/acme\/widgets\/pulls$/.exec(req.path);
     if (method === "GET" && list) {
-      const head = new URLSearchParams(req.query ?? "").get("head") ?? "";
+      const asked = new URLSearchParams(req.query ?? "");
+      // The cleanup's question before a delete: the open pull requests based on the branch. None here is stacked on one.
+      if (asked.has("base") && asked.get("state") === "open") return json(200, []);
+      const head = asked.get("head") ?? "";
       const rows = gh.pulls.filter((p) => `acme:${p.branch}` === head).map((p) => ({
         number: p.number, state: p.state, closed_at: p.closed_at, merged_at: p.merged_at,
         head: { ref: p.branch, sha: "c".repeat(40), repo: { full_name: "acme/widgets" } }, base: { ref: "main", sha: "d".repeat(40), repo: { full_name: "acme/widgets" } },
@@ -184,7 +187,7 @@ describe("a planned PR child's slot and branch cleanup [pg]", { timeout: 90_000 
   });
 
   describe("S5b2c3-15: cleanup", () => {
-    const sweep = () => sweepBranchCleanups({ pool: writerPool, signer, github: openClient(), now: () => Date.parse("2026-10-22T12:00:00Z"), log: () => undefined });
+    const sweep = () => sweepBranchCleanups({ pool: writerPool, signer, github: openClient(), dependents: async (_mode, target) => openClient()("runner_pr", target), now: () => Date.parse("2026-10-22T12:00:00Z"), log: () => undefined });
     /** The child is paired (it has its own push row) and its sandbox build's publish run recorded the private head. */
     async function pairedChild(f: PlannedFixture, key: string, stage: string): Promise<string> {
       const child = f.kids[key]!;

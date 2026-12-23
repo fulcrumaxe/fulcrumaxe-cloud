@@ -113,9 +113,10 @@ export class BranchDeleteUnavailableError extends Error {
 
 /**
  * Redeems the token and removes its branch if, and only if, it still is what was recorded. GitHub's answers: ref read 200 (with the head) or 404;
- * delete 204, 404 (gone) or 422 (gone, or protected: told apart by reading the ref again). The default branch is never deleted.
+ * delete 204, 404 (gone) or 422 (gone, or protected: told apart by reading the ref again). The default branch is never deleted. `keep`, when given, is
+ * asked right before the delete; true leaves the branch (`kept`).
  */
-export async function deleteBranchWithToken(token: string, deps: BranchDeleteDeps): Promise<BranchDeleteOutcome> {
+export async function deleteBranchWithToken(token: string, deps: BranchDeleteDeps, keep?: () => Promise<boolean>): Promise<BranchDeleteOutcome | "kept"> {
   const { grant, http } = await redeemBranchDeleteToken(token, deps);
   const base = `/repos/${grant.repo.owner}/${grant.repo.name}`;
   const refPath = `${base}/git/ref/heads/${grant.branch}`;
@@ -135,6 +136,14 @@ export async function deleteBranchWithToken(token: string, deps: BranchDeleteDep
     const current = await head();
     if (current === null) return "already_gone";
     if (current !== grant.sha) return "head_changed";
+    // Asked last, with only the delete left to do: a branch that is gone or has moved is answered above without it.
+    if (keep) {
+      if (await keep()) return "kept";
+      // The question took a while: the delete takes no commit, so the head is read once more and a push that landed meanwhile keeps the branch.
+      const after = await head();
+      if (after === null) return "already_gone";
+      if (after !== grant.sha) return "head_changed";
+    }
     const res = await http.request({ method: "DELETE", path: `${base}/git/refs/heads/${grant.branch}` });
     if (res.status === 204) return "deleted";
     if (res.status === 404) return "already_gone";
