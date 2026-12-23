@@ -417,12 +417,13 @@ async function guarded(call: () => Promise<GithubResponse>): Promise<GithubRespo
   }
 }
 
-/** Runs a fixed document and answers its `data`. GraphQL errors arrive with status 200, so `errors` is read here. */
-async function query(gh: LocalOnlyGithub, op: GithubGraphqlOperation, variables: Record<string, unknown>): Promise<Record<string, unknown>> {
+/** Runs a fixed document and answers its `data`. GraphQL errors arrive with status 200, so `errors` is read here; `expected` names the ones that are an answer and not a failure. */
+async function query(gh: LocalOnlyGithub, op: GithubGraphqlOperation, variables: Record<string, unknown>, expected?: (error: Record<string, unknown>, data: unknown) => boolean): Promise<Record<string, unknown>> {
   const res = await guarded(() => gh.graphql(op, variables));
   checkStatus(res, [200]);
   if (!isObject(res.body)) throw new RunPullRequestError("malformed", res.status, { op });
-  if (Array.isArray(res.body.errors) && res.body.errors.length > 0) {
+  const data = res.body.data;
+  if (Array.isArray(res.body.errors) && res.body.errors.length > 0 && !(expected !== undefined && res.body.errors.every((e) => isObject(e) && expected(e, data)))) {
     const types = res.body.errors.map((e) => (isObject(e) && typeof e.type === "string" ? e.type : "UNTYPED"));
     const limited = types.some((t) => t === "RATE_LIMITED" || t === "SERVICE_UNAVAILABLE");
     // GraphQL reads a pull request from a replica that can be behind the REST call that created it: for a moment the number or the node id
@@ -474,6 +475,15 @@ function pullRequestRef(raw: unknown, branch: string, repo: PullRequestRepo, reu
 }
 
 /** Builds the port over `open`, which answers a client for one repository (the App's installation token for it; for the app, see apps/web). */
+/**
+ * `RunBranchState` compares the base with the branch. For a branch that is not there (never pushed, or deleted after its pull request merged) GitHub answers `ref: null` AND one NOT_FOUND error on that comparison.
+ * That is the answer "no such branch". Any other error, or this one beside a ref that exists, stays a failure.
+ */
+function isMissingHead(error: Record<string, unknown>, data: unknown): boolean {
+  const repository = isObject(data) ? data.repository : null;
+  return isObject(repository) && repository.ref === null && error.type === "NOT_FOUND" && Array.isArray(error.path) && error.path.join(".") === "repository.baseRef.compare";
+}
+
 export function createRunPullRequestPort(deps: {
   /**
    * A client for one repository. With no `purpose` it is the pull request client (find, open, read, close, GraphQL). `"setup_labels"` asks for the one that may create labels: the pull request
@@ -598,7 +608,7 @@ export function createRunPullRequestPort(deps: {
 
     async branchState({ repo, branch, base }) {
       const gh = await client(repo);
-      const data = await query(gh, "RunBranchState", { owner: repo.owner, name: repo.name, head: branch, base });
+      const data = await query(gh, "RunBranchState", { owner: repo.owner, name: repo.name, head: branch, base }, isMissingHead);
       const repository = need(isObject(data.repository) && data.repository);
       const defaultRef = repository.defaultBranchRef;
       const defaultBranch = isObject(defaultRef) && typeof defaultRef.name === "string" ? defaultRef.name : null;

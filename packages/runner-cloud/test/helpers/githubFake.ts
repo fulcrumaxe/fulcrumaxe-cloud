@@ -577,15 +577,16 @@ export class FakeGithub implements GithubClient {
     if (!repo) return ok({ data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository." }] });
     const head = repo.branches.get(String(v.head));
     const base = repo.branches.get(String(v.base));
-    return ok({
-      data: {
-        repository: {
-          defaultBranchRef: { name: repo.defaultBranch, target: { oid: repo.branches.get(repo.defaultBranch)!.oid } },
-          ref: head ? { name: String(v.head), target: { oid: head.oid } } : null,
-          baseRef: base ? { compare: head ? { aheadBy: head.aheadBy } : null } : null,
-        },
+    const data = {
+      repository: {
+        defaultBranchRef: { name: repo.defaultBranch, target: { oid: repo.branches.get(repo.defaultBranch)!.oid } },
+        ref: head ? { name: String(v.head), target: { oid: head.oid } } : null,
+        baseRef: base ? { compare: head ? { aheadBy: head.aheadBy } : null } : null,
       },
-    });
+    };
+    // As GitHub answers it: comparing a base that exists with a head that does not is a NOT_FOUND error beside the data, not only a null.
+    if (base && !head) return ok({ data, errors: [{ type: "NOT_FOUND", path: ["repository", "baseRef", "compare"], message: `Could not resolve head ref '${String(v.head)}'.` }] });
+    return ok({ data });
   }
 
   private gqlPullRequestFiles(v: Record<string, unknown>): GithubResponse {

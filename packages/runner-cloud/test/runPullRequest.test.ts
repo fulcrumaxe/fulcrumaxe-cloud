@@ -99,6 +99,24 @@ describe("branchState (A1 RunBranchState)", () => {
     expect(await port.branchState({ repo: REPO, branch: BRANCH, base: "main" })).toEqual({ exists: false, headOid: null, aheadBy: null, defaultBranch: "main" });
   });
 
+  it("only that one error, on a branch that is not there, reads as a missing branch", async () => {
+    const { fake, port } = setup();
+    const gone = { type: "NOT_FOUND", path: ["repository", "baseRef", "compare"], message: "Could not resolve head ref 'x'." };
+    const answer = (ref: unknown, errors: unknown[]) => ({ status: 200, body: { data: { repository: { defaultBranchRef: { name: "main" }, ref, baseRef: { compare: null } } }, errors } });
+    const present = { name: BRANCH, target: { oid: "b".repeat(40) } };
+    for (const reply of [
+      answer(present, [gone]),
+      answer(null, [gone, { type: "FORBIDDEN", path: ["repository", "ref"] }]),
+      answer(null, [{ ...gone, type: "FORBIDDEN" }]),
+      answer(null, [{ ...gone, path: ["repository", "ref"] }]),
+      answer(null, [{ ...gone, path: undefined }]),
+      { status: 200, body: { data: null, errors: [gone] } },
+    ]) {
+      fake.inject = { label: /RunBranchState/, reply };
+      expect(await reasonOf(port.branchState({ repo: REPO, branch: BRANCH, base: "main" })), JSON.stringify(reply.body)).toBe("rejected");
+    }
+  });
+
   it("a branch with no commit of its own reads aheadBy 0", async () => {
     const { port } = setup({ aheadBy: 0 });
     expect(await port.branchState({ repo: REPO, branch: BRANCH, base: "main" })).toMatchObject({ exists: true, aheadBy: 0 });
