@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Pool, PoolClient } from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
@@ -20,6 +20,7 @@ import { startPublishProxy, type PublishProxyFake } from "../../runner/test/help
 import { FIX_BASE_EVENT } from "../src/fixRoundBase.js";
 import { BASE_FIX_ROUND, baseMovedNote, readBaseFixDue } from "../src/publishRecovery.js";
 import { createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
+import { createRunPullRequestPort } from "@fx/runner-cloud";
 import { RESTACK_EVENT, restackDue, restackState, restackNote, wakeRestacks, type RestackWakeDeps } from "../src/restack.js";
 
 /**
@@ -640,9 +641,8 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     return s;
   }
   /** The agent's side of a restack round: the note's own shell block, run in a clone, then pushed as a fast-forward. */
-  function agentRestacks(): { base: string; parentHead: string; head: string } {
+  function agentRestacks(parentHead = rev(priv, PARENT_BRANCH)): { base: string; parentHead: string; head: string } {
     const base = rev(priv, "main");
-    const parentHead = rev(priv, PARENT_BRANCH);
     const note = restackNote(BRANCH, "main", base, rev(priv, BRANCH), parentHead);
     const script = /```sh\n([\s\S]*?)\n```/.exec(note)![1]!;
     const work = mkdtempSync(path.join(root, "agent-"));
@@ -750,6 +750,61 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     const last = await restackRun(made.parentHead, review);
     expect((await settle(last)).publish).toMatchObject({ kind: "published", state: "pr_opened" });
     expect((await attempts()).filter((a) => a.startsWith("push:"))).toHaveLength(2);
+  });
+
+  it("a restack that cannot be worked out says which read failed and the error's class and code, never its words", async () => {
+    const s = await correctedParent();
+    await settle(s.piece);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const boom = async (): Promise<never> => Promise.reject(Object.assign(new Error("acme/widgets ghs_secret"), { name: "RunPullRequestError", reason: "rejected", code: "ghs_123secret" }));
+    const logged = async (over: Partial<NonNullable<PlanePublishDeps["fixHeads"]>>): Promise<Record<string, unknown>> => {
+      warn.mockClear();
+      await restackState(writerPool, { ...deps().fixHeads!, ...over }, who(), repo());
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|widgets/);
+      return JSON.parse(String(warn.mock.calls[0]![0])) as Record<string, unknown>;
+    };
+    const words = { event: "plane.restack_unavailable", work_item_id: A.workItemId, error: "RunPullRequestError", code: "rejected" };
+    expect(await logged({ stackBase: { readParent: boom } })).toEqual({ ...words, step: "read_parent" });
+    expect(await logged({ privateHead: boom })).toEqual({ ...words, step: "read_parent_branch" });
+    expect(await logged({ holdsParent: boom })).toEqual({ ...words, step: "read_default_branch" });
+    warn.mockRestore();
+  });
+
+  /** The app's read of a private branch head (apps/web createAppContinuationBase), through the real port, against a GitHub that answers for `priv` in the real shape: a branch that is not there is a null ref AND an error. */
+  async function privateHeadThroughThePort({ branch }: { branch: string }): Promise<string | null> {
+    const oid = (name: string): string | null => git(priv, "for-each-ref", "--format=%(objectname)", `refs/heads/${name}`) || null;
+    const port = createRunPullRequestPort({
+      appLogin: async () => "app[bot]",
+      open: async () => ({
+        request: async (req) => {
+          if (req.path !== "/graphql") return { status: 200, body: { full_name: "acme/widgets", default_branch: "main" } };
+          const { head } = (req.body as { variables: { head: string } }).variables;
+          const found = oid(head);
+          const data = { repository: { defaultBranchRef: { name: "main", target: { oid: oid("main") } }, ref: found === null ? null : { name: head, target: { oid: found } }, baseRef: { compare: found === null ? null : { aheadBy: 1 } } } };
+          return { status: 200, body: { data, ...(found === null ? { errors: [{ type: "NOT_FOUND", path: ["repository", "baseRef", "compare"], message: `Could not resolve head ref '${head}'.` }] } : {}) } };
+        },
+      }),
+    });
+    const state = await port.branchState({ repo: repo(), branch, base: await port.defaultBranch(repo()) });
+    return state.exists ? state.headOid : null;
+  }
+
+  it("a parent whose private branch was deleted after its public merge is restacked from the commit the cloud last published for it", async () => {
+    const s = await correctedParent();
+    await settle(s.piece);
+    const parentHead = rev(priv, PARENT_BRANCH);
+    await withTenant(appPool, A.accountId, (c) => stampPlanePush(c, { accountId: A.accountId, workItemId: s.parentItem, repoId: A.repoId }));
+    await admin.query("UPDATE plane_pushes SET source_head = $2 WHERE work_item_id = $1", [s.parentItem, parentHead]);
+    // What the merge and the branch cleanup leave: the pull request's own ref, no branch, and the parent's end read from the public pull request.
+    git(priv, "update-ref", "refs/pull/31/head", parentHead);
+    git(priv, "branch", "-D", PARENT_BRANCH);
+    parentFacts = () => ({ state: "closed", merged: true, headSha: "", headRef: "", headInBaseRepo: false, branchTipSha: "", baseRef: "main", defaultBranch: "main" });
+    const ports = { ...deps().fixHeads!, privateHead: privateHeadThroughThePort };
+    expect(await restackState(writerPool, ports, who(), repo())).toEqual({ parentHead });
+    const made = agentRestacks(parentHead);
+    const second = await restackRun(made.parentHead, s.piece);
+    expect((await settle(second)).publish).toMatchObject({ kind: "published", state: "pr_opened" });
+    expect(git(pub, "diff", "--name-only", "main", await publicBranch()).split("\n").sort()).toEqual([GEN, "src/feature.txt"]);
   });
 
   it("a wait check that cannot be read counts as waiting", async () => {
