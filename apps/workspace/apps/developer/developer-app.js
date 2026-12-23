@@ -1,8 +1,8 @@
 // D#37 WS-F7a / WS-F7b: the Developer app. Registers the window with the
 // desktop and gives it three tabs: API tokens (developer-tokens.js), Webhooks
 // (developer-webhooks.js) and API reference (developer-apiref.js). The last two
-// are mounted the first time they are opened, so opening the app still makes
-// only the token requests.
+// are loaded and mounted the first time they are opened, so they cost nothing at
+// boot and opening the app still makes only the token requests.
 //
 // Registration goes through the FULC global that the shell's SDK script
 // (sdk/fulc-sdk.umd.js, loaded before every app) already provides, not through
@@ -12,8 +12,6 @@
 import { h } from "../_lib/dom.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { mountTokens } from "./developer-tokens.js";
-import { mountWebhooks } from "./developer-webhooks.js";
-import { mountApiRef } from "./developer-apiref.js";
 
 const FULC = window.FULC;
 if (!FULC || typeof FULC.register !== "function") {
@@ -22,10 +20,14 @@ if (!FULC || typeof FULC.register !== "function") {
 
 const TABS = [
   { id: "tokens", label: "API tokens", mount: mountTokens },
-  { id: "webhooks", label: "Webhooks", mount: mountWebhooks },
+  { id: "webhooks", label: "Webhooks", load: () => import("./developer-webhooks.js").then((m) => m.mountWebhooks) },
   // WS-F15b: gets show(), so its "Manage in Webhooks" buttons keep the secret guard.
-  { id: "apiref", label: "API reference", mount: mountApiRef },
+  { id: "apiref", label: "API reference", load: () => import("./developer-apiref.js").then((m) => m.mountApiRef) },
 ];
+
+export const TAB_LOADING = "Loading this tab.";
+// Chrome keeps a failed import(), so only a reload of the page asks the server again: the sentence promises no more than that.
+export const TAB_UNAVAILABLE = "This tab could not be loaded. Reload the page to see it.";
 
 let current = null;
 
@@ -62,6 +64,34 @@ function mountApp(contentEl) {
   const panels = {};
   const tabButtons = {};
   let active = "tokens";
+  const loading = new Set(); // tab ids whose module is on its way
+  let closed = false;
+
+  // Mounts a tab, loading its module first where it has one. Until then, and if the load fails, the tab's own panel says so.
+  function open(tab) {
+    const panel = panels[tab.id];
+    if (handles[tab.id] || loading.has(tab.id)) return;
+    if (tab.mount) {
+      handles[tab.id] = tab.mount(panel, show);
+      return;
+    }
+    loading.add(tab.id);
+    panel.replaceChildren(h("p", { class: "dev-tab-note", role: "status", "data-testid": "dev-tab-loading" }, TAB_LOADING));
+    tab.load().then(
+      (mount) => {
+        loading.delete(tab.id);
+        if (closed) return;
+        panel.replaceChildren();
+        handles[tab.id] = mount(panel, show);
+      },
+      () => {
+        // fx-swallow-ok: the panel says so; the error's text is not shown
+        loading.delete(tab.id);
+        if (closed) return;
+        panel.replaceChildren(h("p", { class: "dev-tab-note", role: "status", "data-testid": "dev-tab-unavailable" }, TAB_UNAVAILABLE));
+      }
+    );
+  }
 
   const notice = h("p", { class: "dev-tab-note", role: "status", "aria-live": "polite", "data-testid": "dev-tab-note" });
 
@@ -80,7 +110,7 @@ function mountApp(contentEl) {
       panels[tab.id].hidden = !on;
       tabButtons[tab.id].setAttribute("aria-selected", on ? "true" : "false");
       tabButtons[tab.id].tabIndex = on ? 0 : -1;
-      if (on && !handles[tab.id]) handles[tab.id] = tab.mount(panels[tab.id], show);
+      if (on) open(tab);
     }
   }
 
@@ -139,6 +169,7 @@ function mountApp(contentEl) {
 
   return {
     destroy() {
+      closed = true;
       for (const off of unsubscribe) off();
       for (const id of Object.keys(handles)) handles[id].destroy();
       contentEl.replaceChildren();
