@@ -131,7 +131,7 @@ describe("answering the envelope ask applies the raise [pg]", { timeout: 60_000 
     await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, amount_usd, version, created_by) VALUES ($1, $2, 'item', 0.6, 2, $3)`, [s.envelopeId, a.accountId, a.userId]);
     expect(await createEnvelopeAsk(receiptPool)({ accountId: a.accountId, workItemId: s.itemId, runUsd: 0.5 })).toBe("raised");
     const newer = (await admin.query(`SELECT id FROM decision_asks WHERE account_id = $1 AND work_item_id = $2 AND id <> $3`, [a.accountId, s.itemId, s.askId])).rows[0].id as string;
-    await expect(answerAsk(ctx(a), { askId: s.askId, choice: "raise_limit" })).rejects.toMatchObject({ status: 409, code: "raise_stale" });
+    await expect(answerAsk(ctx(a), { askId: s.askId, choice: "raise_limit" })).rejects.toMatchObject({ status: 409, code: "ask_moved_on" }); // the newer question closed it
     expect((await versions(a, s.envelopeId)).map((v) => v.version)).toEqual([1, 2]);
     await answerAsk(ctx(a), { askId: newer, choice: "raise_limit" });
     expect((await versions(a, s.envelopeId)).map((v) => v.version)).toEqual([1, 2, 3]);

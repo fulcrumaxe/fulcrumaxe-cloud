@@ -1,4 +1,6 @@
 import type { PoolClient } from 'pg';
+import { runNotReservedSql } from '@fx/core/src/decisions/spendAskState.js';
+import { QUEUE_TTL_MS } from '@fx/core/src/runs/dispatchLimit.js';
 import { currentEnvelope, envelopeLockKey, envelopeSpentUsd } from './envelope.js';
 
 /**
@@ -22,9 +24,12 @@ export interface ChildEnvelopeRoom {
 
 const tt = (usd: number): number => Math.round(usd * 10_000);
 
-/** Items admitted onto the envelope ($2) that have not started a run, one item ($3) excluded. */
+/**
+ * Items admitted onto the envelope ($2) that have not started a run, one item ($3) excluded. A run row that has not reserved its money yet counts as not started:
+ * it is in `envelopeSpentUsd` only once it has, so this counts it once, and a start that dies in between is still counted.
+ */
 const ADMITTED_SQL = `w.account_id = $1 AND w.envelope_id = $2 AND w.id <> $3 AND w.stage = 'triaged'
-        AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = w.account_id AND r.work_item_id = w.id AND r.status <> 'cancelled')`;
+        AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = w.account_id AND r.work_item_id = w.id AND r.status <> 'cancelled' AND NOT (${runNotReservedSql('r')} AND r.created_at > now() - make_interval(secs => ${QUEUE_TTL_MS / 1000})))`;
 
 /** Planned PR and follow-up children of a parent `p` on the envelope ($2), not yet admitted onto it, that only money (or a person's click) holds back. */
 const HELD_BACK_SQL = `w.account_id = $1 AND p.envelope_id = $2 AND w.envelope_id IS NULL AND w.planned_pr_key IS NOT NULL AND w.stage = 'triaged'

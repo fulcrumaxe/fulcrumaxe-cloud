@@ -25,7 +25,7 @@ import { childEnvelopeRoom, currentEnvelope, envelopeSpentUsd, itemEnvelopeId, r
  */
 
 /** `fits`: the step fits the limit by the time the question would be written, so there is nothing to ask. `unpriced`: the launch check can no longer price the part, so no figure could be offered; nothing is asked and a later pass tries again. `denied_by_rule`: a customer rule said not to ask. The item stays paused (not cancelled) and the decision is recorded once per envelope version. */
-export type EnvelopeAskOutcome = "raised" | "already_asked" | "fits" | "unpriced" | "no_envelope" | "no_run" | "denied_by_rule";
+export type EnvelopeAskOutcome = "raised" | "already_asked" | "item_stopped" | "fits" | "unpriced" | "no_envelope" | "no_run" | "denied_by_rule";
 
 const FINISHED = ["succeeded", "failed", "timed_out", "killed_spend"];
 const cents = (usd: number): string => `$${(Math.ceil(usd * 100 - 1e-9) / 100).toFixed(2)}`;
@@ -43,7 +43,16 @@ export function createEnvelopeAsk(receiptPool: Pool) {
       const envelope = envelopeId === null ? null : await currentEnvelope(client, accountId, envelopeId);
       if (envelopeId === null || envelope === null) return "no_envelope";
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`${accountId}:envelope_ask:${workItemId}:${envelopeId}:${envelope.version}`]);
-      const asked = await client.query("SELECT 1 FROM envelope_pause_asks WHERE account_id = $1 AND work_item_id = $2 AND envelope_id = $3 AND envelope_version = $4", [accountId, workItemId, envelopeId, envelope.version]);
+      // A finished or stopped item is not asked about: the withdrawal sweep would take the question back at once, and every later pass would ask it again.
+      const stopped = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND (stage IN ('merged', 'closed_unmerged', 'closed') OR halted_at IS NOT NULL)", [accountId, workItemId]);
+      if (stopped.rows.length > 0) return "item_stopped";
+      // A question that was withdrawn (whatever the reason), or answered "raise" or "keep the limit", is forgotten here: a refusal after it asks anew (migration 1234).
+      // An open one stands, and so does a person's "stop" or "deny" and a rule's deny under this version.
+      const asked = await client.query(
+        `SELECT 1 FROM envelope_pause_asks p WHERE p.account_id = $1 AND p.work_item_id = $2 AND p.envelope_id = $3 AND p.envelope_version = $4
+            AND NOT EXISTS (SELECT 1 FROM decision_asks a WHERE a.account_id = p.account_id AND a.id = p.ask_id AND (a.state = 'withdrawn' OR (a.state = 'answered' AND a.answered_option = 'raise_limit')))`,
+        [accountId, workItemId, envelopeId, envelope.version],
+      );
       if (asked.rows.length > 0) return "already_asked";
       const run = (
         await client.query<{ id: string }>(
@@ -125,12 +134,19 @@ export function createEnvelopeAsk(receiptPool: Pool) {
           { id: "stop_item", label: "Stop this item" },
         ],
         proposed: "raise_limit",
-        rationale: `This item has used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already waiting to start," : ""} needs about ${cents(need)} more. Nothing more starts until you raise the limit or stop the item.`,
+        // Past tense and dated to the asking: the figures are read once. A split item's figure covers only the parts already launched, and says so, because the item
+        // itself shows what every waiting part needs.
+        rationale: `When this was asked, this item had used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already launched and waiting to start," : ""} needed about ${cents(need)} more.${input.childId !== undefined ? " Parts not launched yet are not counted in that." : ""} Nothing more starts until you raise the limit or stop the item.`,
         quotedInputs: [],
         ruleSetVersion: rules.version,
       });
       // envelope_pause_ask_record (0865) is the only writer and refuses unless the ask just raised exists, so the memory never stands without its ask.
       await recordEnvelopePauseAsk(client, { workItemId, envelopeId, version: envelope.version, askId });
+      // One open question per item: an earlier one (asked under an earlier limit) is replaced by this one, in the same transaction.
+      await client.query(
+        "SELECT decision_ask_withdraw_spend(id, 'superseded') FROM decision_asks WHERE account_id = $1 AND work_item_id = $2 AND decision_type = 'spend_past_envelope' AND state IN ('open', 'overdue') AND id <> $3",
+        [accountId, workItemId, askId],
+      );
       return "raised";
     });
   };

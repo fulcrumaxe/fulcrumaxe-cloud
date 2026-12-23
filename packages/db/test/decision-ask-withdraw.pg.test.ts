@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '../src/pool.js';
 import { withTenant } from '../src/withTenant.js';
-import { ASK_WITHDRAW_REASONS, withdrawStaleAsks, type AskWithdrawReason } from '../src/decisionAsks.js';
+import { ASK_WITHDRAW_REASONS, SPEND_ASK_CLOSE_REASONS, withdrawStaleAsks, type AskWithdrawReason } from '../src/decisionAsks.js';
 import { seedAccount, type SeedRefs } from './helpers/seed.js';
 import { PG_ERROR } from './helpers/pgErrors.js';
 
@@ -336,8 +336,9 @@ describe('decision_ask_withdraw (0826)', () => {
 
     it('the vocabulary in SQL equals the one in TypeScript', async () => {
       const { rows } = await admin.query<{ def: string }>(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'decision_asks_withdrawn_reason_known'`);
-      for (const r of ASK_WITHDRAW_REASONS) expect(rows[0]!.def).toContain(`'${r}'`);
-      expect(rows[0]!.def.match(/'[a-z_]+'/g)).toHaveLength(ASK_WITHDRAW_REASONS.length);
+      const known = [...ASK_WITHDRAW_REASONS, ...SPEND_ASK_CLOSE_REASONS];
+      for (const r of known) expect(rows[0]!.def).toContain(`'${r}'`);
+      expect(rows[0]!.def.match(/'[a-z_]+'/g)).toHaveLength(known.length);
     });
   });
 

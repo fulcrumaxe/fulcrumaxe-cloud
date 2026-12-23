@@ -56,7 +56,7 @@ describe("the spend_past_envelope ask [pg]", { timeout: 60_000 }, () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ state: "open", run_id: s.runId, proposed: "raise_limit", timeout_outcome: "stop_and_flag" });
     expect(rows[0].options).toEqual([{ id: "raise_limit", label: "Raise the limit to $0.70" }, { id: "stop_item", label: "Stop this item" }]);
-    expect(rows[0].rationale).toBe("This item has used $0.30 of its $0.50 limit, and its next step needs about $0.40 more. Nothing more starts until you raise the limit or stop the item.");
+    expect(rows[0].rationale).toBe("When this was asked, this item had used $0.30 of its $0.50 limit, and its next step needed about $0.40 more. Nothing more starts until you raise the limit or stop the item.");
     expect(rows[0].rationale + JSON.stringify(rows[0].options)).not.toMatch(/NaN|undefined|null/);
   });
 

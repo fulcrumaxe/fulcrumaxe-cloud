@@ -233,7 +233,7 @@ describe('D#598 P8c-2a: decision asks', () => {
       const body = (await (await list(f.member)).json()) as { data: (AskDto & { notice?: string; options: { id: string; label: string }[] })[] };
       const by = (id: string) => body.data.find((a) => a.id === id)!;
       expect(by(covered).options).toEqual([{ id: 'raise_limit', label: 'Keep the $8.40 limit and continue' }, { id: 'stop_item', label: 'Stop this item' }]);
-      expect(by(covered).notice).toBe('The current limit of $8.40 already covers what was asked for. Nothing needs raising.');
+      expect(by(covered).notice).toBe('The current limit of $8.40 already covers what this question asked for.');
       expect(by(open).options[0]!.label).toBe('Raise the limit to $9.25');
       expect(by(open)).not.toHaveProperty('notice');
     });

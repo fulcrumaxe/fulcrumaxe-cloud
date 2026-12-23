@@ -82,6 +82,7 @@ const MESSAGES: Record<string, string> = {
   raise_stale: "the limit on this item changed after this question was asked, so this answer no longer applies",
   raise_unavailable: "this item has no spend limit to raise any more",
   run_moved_on: "the run this ask was about has moved on, so there is nothing to answer",
+  ask_moved_on: "this question no longer takes an answer, so this one started nothing",
 };
 
 /** The core's named refusals as API answers; anything else is left to the generic mapper. */
@@ -148,7 +149,7 @@ export const decisionAskRoutes: RouteEntry[] = [
     rateClass: "write",
     extraResponses: {
       "404": "No such ask in this account.",
-      "409": "The ask is already answered (`already_answered`), has no run to resume (`ask_no_run`), its run has moved on (`run_moved_on`: for a member-plan ask, the run was approved elsewhere, claimed, cancelled or finished; the sweep withdraws the ask), or, for a yes to a member-plan ask, the plan holder has no live subscription runner that lists the run's repository (`runner_gone`: the runner was removed or revoked, or never set up). Raising a spend limit is refused when the figure is above what the account can still spend this month (`raise_over_budget`) or the item no longer has a limit (`raise_unavailable`), the limit changed after the question was asked (`raise_stale`), or the limit was edited at the same moment (`raise_conflict`); nothing is written then either. Nothing is written and the ask stays open; the holder can add the repository to a runner on their plan, or set one up, and say yes again.",
+      "409": "The ask is already answered (`already_answered`), has no run to resume (`ask_no_run`), its run has moved on (`run_moved_on`: for a member-plan ask, the run was approved elsewhere, claimed, cancelled or finished; the sweep withdraws the ask), or, for a yes to a member-plan ask, the plan holder has no live subscription runner that lists the run's repository (`runner_gone`: the runner was removed or revoked, or never set up). Raising a spend limit is refused when the figure is above what the account can still spend this month (`raise_over_budget`) or the item no longer has a limit (`raise_unavailable`), the limit changed after the question was asked (`raise_stale`), or the limit was edited at the same moment (`raise_conflict`); nothing is written then either. Nothing is written and the ask stays open; the holder can add the repository to a runner on their plan, or set one up, and say yes again. A spending question that was closed, or that nothing waits on, is `ask_moved_on`: the answer starts nothing.",
       "503": "Answers are not available yet (`decision_answers_unavailable`).",
     },
     paramsSchema: idParamsSchema,

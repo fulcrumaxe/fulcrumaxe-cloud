@@ -5,6 +5,7 @@ import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { NotFoundError } from "@fx/core/src/tenancy/errors.js";
 import { DISPATCH_REFUSED_EVENT } from "@fx/core/src/work-items/dispatchRefusal.js";
+import { QUEUE_TTL_MS } from "@fx/core/src/runs/dispatchLimit.js";
 import { CLOUD_VERIFIED_COPY_SHA256, effectiveModeSql } from "./effectiveMode.js";
 import {
   resolveExecutionTarget,
@@ -46,7 +47,7 @@ import type { ContextAssembly } from "./contextLedgerWriter.js";
  */
 
 /** C10: "`QUEUE_TTL_MS` is an exported constant, 15 minutes by default." */
-export const QUEUE_TTL_MS = 15 * 60 * 1000;
+export { QUEUE_TTL_MS };
 
 /** What an admit refusal with an unrecognised reason is recorded as. */
 export const ADMIT_REFUSED_FALLBACK = "admit_refused";

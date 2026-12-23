@@ -130,7 +130,7 @@ describe("the envelope ask when the step fits after all [pg]", { timeout: 60_000
     expect(await raise({ accountId: s.a.accountId, workItemId: s.itemId, runUsd: 0.52, childId: next })).toBe("raised");
     const [ask] = await asks(s.a, s.itemId);
     expect(ask.options[0].label).toBe("Raise the limit to $1.56");
-    expect(ask.rationale).toBe("This item has used $0.52 of its $1.30 limit, and its next step, with the parts already waiting to start, needs about $1.04 more. Nothing more starts until you raise the limit or stop the item.");
+    expect(ask.rationale).toBe("When this was asked, this item had used $0.52 of its $1.30 limit, and its next step, with the parts already launched and waiting to start, needed about $1.04 more. Parts not launched yet are not counted in that. Nothing more starts until you raise the limit or stop the item.");
     const t = await setup();
     const alone = randomUUID();
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, envelope_id) VALUES ($1, $2, $3, 'feature', 'internal', 'triaged', $4)`, [alone, t.a.accountId, t.a.repoId, t.envelopeId]);

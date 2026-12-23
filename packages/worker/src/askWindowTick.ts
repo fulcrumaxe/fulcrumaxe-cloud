@@ -3,6 +3,7 @@ import { SWEEP_REAL_CLOCK, sweepOverdueAsks, type SweepClock } from "@fx/core/sr
 import type { AfterReceiptHook } from "@fx/core/src/decisions/receiptHook.js";
 import { nextAskDueAt } from "@fx/db/src/decisionAsks.js";
 import { sweepAskWithdrawals } from "./askWithdrawSweep.js";
+import { sweepSpendAsks } from "./spendAskSweep.js";
 import { notifyAsks, type NotifyAsksDeps } from "@fx/notify";
 import { reconcileResumes } from "./resumeDecision.js";
 import { runReversalCompensations, type ReversalCompensateDeps } from "./reversalCompensate.js";
@@ -16,6 +17,8 @@ import { runReversalCompensations, type ReversalCompensateDeps } from "./reversa
 export async function runAskWindowTick(deps: { pool: Pool; warn: (line: string) => void; clock?: SweepClock; afterReceipt?: AfterReceiptHook; notify?: Pick<NotifyAsksDeps, "env" | "makeTransport" | "windowSeconds" | "sendBoundMs">; reversals?: Omit<ReversalCompensateDeps, "pool" | "warn"> }): Promise<{ nextAskDueAt: number | null }> {
   const clock = deps.clock ?? SWEEP_REAL_CLOCK;
   await sweepAskWithdrawals({ pool: deps.pool, warn: deps.warn });
+  // D#6: spending questions nothing waits on any more, before the overdue pass so none of them is reminded about.
+  await sweepSpendAsks({ pool: deps.pool, warn: deps.warn });
   // D#7 DP12a-2: counts only, no ids or text.
   const ended = await sweepOverdueAsks(deps.pool, clock, undefined, deps.afterReceipt);
   if (ended.overdue + ended.proceeded + ended.failed > 0) deps.warn(JSON.stringify({ event: "decision.ask_window_sweep", overdue: ended.overdue, proceeded: ended.proceeded, failed: ended.failed }));

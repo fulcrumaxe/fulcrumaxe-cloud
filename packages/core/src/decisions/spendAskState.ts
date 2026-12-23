@@ -1,0 +1,129 @@
+import type { Pool, PoolClient } from 'pg';
+import { withTenant } from '@fx/db/src/withTenant.js';
+import { raiseLimitFromLabel, ENVELOPE_ASK_RAISE } from './envelopeRaise.js';
+
+/**
+ * D#6: what is true NOW about a "raise the limit or stop the item" question (spend_past_envelope), in one place. The worker's tick closes a question nothing
+ * waits on, the answer route refuses a press on one, and the read words it. Nothing is stored: it is all derived from the rows.
+ */
+
+/**
+ * A run row of ours that has not reserved its money yet (the row is written first, `reserve()` comes after it, and both its reservations and its estimated charge
+ * are one transaction). Such a run has started nothing: a start that dies here must not count as work under way. A runner run (the person's own machine) reserves
+ * nothing at all, so it is never in this state. `r` is the alias of the agent_runs row.
+ */
+export const runNotReservedSql = (r: string): string =>
+  `(${r}.status = 'pending' AND ${r}.runtime <> 'runner'
+     AND NOT EXISTS (SELECT 1 FROM spend_reservations nr WHERE nr.account_id = ${r}.account_id AND nr.run_id = ${r}.id)
+     AND NOT EXISTS (SELECT 1 FROM envelope_run_charges nc WHERE nc.account_id = ${r}.account_id AND nc.run_id = ${r}.id))`;
+
+/** A run that did start work: not refused, not cancelled, not paused (a pause happens only before a run runs) and not still waiting for its reservation. */
+const startedSql = (r: string): string => `(${r}.status NOT IN ('refused_spend', 'cancelled', 'paused') AND NOT ${runNotReservedSql(r)})`;
+
+export interface SpendAskFacts {
+  workItemId: string;
+  envelopeId: string;
+  /** The current limit and its version. */
+  limitUsd: number;
+  version: number;
+  /** The version the question was asked under, and the figure its button offered. */
+  askedVersion: number | null;
+  askedUsd: number | null;
+  raisedAt: Date;
+}
+
+/** The facts of one open or answered spending question, or null when it is not one or its item no longer draws on the limit it was asked about. */
+export async function readSpendAskFacts(client: PoolClient, accountId: string, askId: string): Promise<SpendAskFacts | null> {
+  const { rows } = await client.query<{ work_item_id: string; envelope_id: string; amount_usd: string; version: number; asked_version: number | null; options: { id: string; label: string }[]; raised_at: string }>(
+    `SELECT a.work_item_id, w.envelope_id, e.amount_usd::text, e.version, a.options,
+            to_char(a.raised_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS raised_at,
+            (SELECT p.envelope_version FROM envelope_pause_asks p WHERE p.account_id = a.account_id AND p.ask_id = a.id AND p.envelope_id = w.envelope_id LIMIT 1) AS asked_version
+       FROM decision_asks a
+       JOIN work_items w ON w.account_id = a.account_id AND w.id = a.work_item_id
+       JOIN LATERAL (SELECT v.amount_usd, v.version FROM approval_envelopes v WHERE v.account_id = a.account_id AND v.id = w.envelope_id ORDER BY v.version DESC LIMIT 1) e ON true
+      WHERE a.account_id = $1 AND a.id = $2 AND a.decision_type = 'spend_past_envelope'`,
+    [accountId, askId],
+  );
+  const r = rows[0];
+  if (r === undefined) return null;
+  return {
+    workItemId: r.work_item_id,
+    envelopeId: r.envelope_id,
+    limitUsd: Number(r.amount_usd),
+    version: r.version,
+    askedVersion: r.asked_version,
+    askedUsd: raiseLimitFromLabel(r.options.find((o) => o.id === ENVELOPE_ASK_RAISE)?.label ?? ''),
+    // The database's own microsecond text, so "after the question" is compared exactly.
+    raisedAt: r.raised_at as unknown as Date,
+  };
+}
+
+/**
+ * Does work of this question still wait? The work is the item and, for a split item, its planned pieces (follow-ups included). A finished item waits on nothing.
+ * Otherwise something waits when any of these holds:
+ *
+ *  1. a start was refused by a limit or otherwise and no later run of the same role on that item has started (`refused_spend` is every refused start);
+ *  2. a piece has not started at all, and either the limit does not cover what was asked, or only money holds it (it is on the limit, or nothing blocks it);
+ *  3. the item has no pieces and no run of it has started since the question was asked.
+ *
+ * A piece that ran and failed, waits for a person, and was never refused is not waiting on this question. Must run inside a `withTenant` transaction.
+ */
+export async function spendAskStillWaits(client: PoolClient, accountId: string, facts: Pick<SpendAskFacts, 'workItemId' | 'limitUsd' | 'askedUsd' | 'raisedAt'>): Promise<boolean> {
+  const covered = facts.askedUsd !== null && facts.limitUsd >= facts.askedUsd;
+  const { rows } = await client.query<{ waits: boolean }>(
+    `WITH x AS (SELECT w.id, w.stage FROM work_items w WHERE w.account_id = $1 AND w.id = $2),
+          items AS (
+            SELECT w.id, w.stage, w.envelope_id, w.planned_pr_key, w.follow_up_id, (w.id <> $2) AS piece FROM work_items w
+             WHERE w.account_id = $1 AND (w.id = $2 OR (w.parent_id = $2 AND w.planned_pr_key IS NOT NULL))
+               AND w.stage NOT IN ('merged', 'closed_unmerged', 'closed'))
+     SELECT EXISTS (SELECT 1 FROM x WHERE x.stage NOT IN ('merged', 'closed_unmerged', 'closed')) AND (
+       EXISTS (SELECT 1 FROM items i JOIN agent_runs f ON f.account_id = $1 AND f.work_item_id = i.id AND f.status = 'refused_spend'
+                WHERE NOT EXISTS (SELECT 1 FROM agent_runs l WHERE l.account_id = $1 AND l.work_item_id = i.id AND l.role = f.role AND l.created_at > f.created_at AND ${startedSql('l')}))
+       OR EXISTS (SELECT 1 FROM items i
+                   WHERE i.piece AND i.stage = 'triaged'
+                     AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = $1 AND r.work_item_id = i.id AND r.status NOT IN ('cancelled', 'paused') AND NOT ${runNotReservedSql('r')})
+                     AND (NOT $3::boolean OR i.envelope_id IS NOT NULL
+                          OR CASE WHEN i.follow_up_id IS NOT NULL THEN COALESCE(follow_up_child_blocker(i.id), 'needs_person_approval') = 'needs_person_approval'
+                                  ELSE planned_pr_child_blocker(i.id) IS NULL END))
+       OR (NOT EXISTS (SELECT 1 FROM work_items c WHERE c.account_id = $1 AND c.parent_id = $2 AND c.planned_pr_key IS NOT NULL)
+           AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.created_at > $4::timestamptz AND ${startedSql('r')}))
+     ) AS waits`,
+    [accountId, facts.workItemId, covered, facts.raisedAt],
+  );
+  return rows[0]!.waits;
+}
+
+/** A newer open question about the same item: only the newest is answered, the older ones are closed. */
+export async function hasNewerSpendAsk(client: PoolClient, accountId: string, askId: string): Promise<boolean> {
+  const { rows } = await client.query(
+    `SELECT 1 FROM decision_asks a JOIN decision_asks n ON n.account_id = a.account_id AND n.work_item_id = a.work_item_id AND n.decision_type = a.decision_type
+      WHERE a.account_id = $1 AND a.id = $2 AND n.id <> a.id AND n.state IN ('open', 'overdue') AND (n.raised_at, n.id) > (a.raised_at, a.id) LIMIT 1`,
+    [accountId, askId],
+  );
+  return rows.length > 0;
+}
+
+export type SpendAskClose = 'work_moved_on' | 'limit_covered' | 'superseded';
+
+/**
+ * Closes one open spending question when nothing waits on it (or a newer one stands), and says why; null when it stays. Runs on the RECEIPT login in one tenant
+ * transaction, under the same lock the question is raised under and then the limit's own lock, so a question is never closed between a refusal and its "already
+ * asked" answer, nor while a run is being admitted. The close itself is the database's (migration 1234): it writes the audit row and never touches an answer.
+ */
+export async function closeSpendAskIfDone(pool: Pool, accountId: string, askId: string): Promise<SpendAskClose | null> {
+  return withTenant(pool, accountId, async (client) => {
+    const before = await readSpendAskFacts(client, accountId, askId);
+    if (before === null) return null;
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${accountId}:envelope_ask:${before.workItemId}:${before.envelopeId}:${before.version}`]);
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${accountId}:envelope:${before.envelopeId}`]);
+    // Read again under the locks: a limit lowered in between is judged as it is now.
+    const facts = await readSpendAskFacts(client, accountId, askId);
+    if (facts === null) return null;
+    let reason: SpendAskClose;
+    if (!(await spendAskStillWaits(client, accountId, facts))) reason = facts.askedUsd !== null && facts.limitUsd >= facts.askedUsd ? 'limit_covered' : 'work_moved_on';
+    else if (await hasNewerSpendAsk(client, accountId, askId)) reason = 'superseded';
+    else return null;
+    const { rows } = await client.query<{ moved: boolean }>('SELECT decision_ask_withdraw_spend($1::uuid, $2::text) AS moved', [askId, reason]);
+    return rows[0]!.moved ? reason : null;
+  });
+}
