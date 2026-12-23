@@ -9,6 +9,7 @@ import { RUN_COMMAND_MAX_OUTPUT_CHARS, assertNoAgentInPublishSandbox, assertRunC
 import {
   LISTABLE_PREFIXES,
   SandboxNotFoundError,
+  SandboxStaleImageError,
   type CreateSandboxOptions,
   type DeleteSandboxOptions,
   type RunCommandOptions,
@@ -123,6 +124,8 @@ export interface FakeSandboxController {
    * `SandboxNotFoundError` -- Spec pass/fail 9's expired-snapshot
    * fallback scenario (H09b's own test). */
   failResumeWithNotFound(sandboxName: string): void;
+  /** A later `resume` of this name answers that the kept sandbox was made from another image. */
+  failResumeWithStaleImage(sandboxName: string): void;
   /** D#2 COMPUTE-SETTLE CS-1: what `measure` reports for this sandbox (filtered to the ids asked for); unscripted, every figure. */
   scriptUsage(sandboxName: string, usage: SandboxSessionUsage[]): void;
   /** What `readCounters` reports for this sandbox. */
@@ -166,6 +169,7 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
   /** A compute state a test scripted from outside (a stop the runner did not make). */
   const scriptedState = new Map<string, SandboxComputeState>();
   const notFoundOnResume = new Set<string>();
+  const staleOnResume = new Set<string>();
   const calls: string[] = [];
   const usage = new Map<string, SandboxSessionUsage[]>();
   const counters = new Map<string, Omit<SandboxCounters, "sessionId">>();
@@ -306,6 +310,7 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
       if (notFoundOnResume.has(handle.sandboxName)) {
         throw new SandboxNotFoundError(handle.sandboxName);
       }
+      if (staleOnResume.has(handle.sandboxName)) throw new SandboxStaleImageError(handle.sandboxName);
       // A resumed sandbox runs in a new session.
       newSession(handle.sandboxName);
       if (hungSandboxNames.has(handle.sandboxName)) {
@@ -401,6 +406,9 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
     },
     scriptComputeState(sandboxName, state) {
       scriptedState.set(sandboxName, state);
+    },
+    failResumeWithStaleImage(sandboxName) {
+      staleOnResume.add(sandboxName);
     },
     failResumeWithNotFound(sandboxName) {
       notFoundOnResume.add(sandboxName);

@@ -6,7 +6,7 @@ import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { listRunEvents } from "@fx/core/src/events/read.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
-import { PREVIEW_WORKDIR, SandboxTarget, sandboxNameFor, startAgentRun, writeRunStatus, type ExecutionRun, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { NEW_WORKSPACE_LINE, PREVIEW_WORKDIR, SandboxTarget, sandboxNameFor, startAgentRun, writeRunStatus, type ExecutionRun, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { PANEL_ROLES, assembleSeatPrompt, continueAfterLimit } from "@fx/pipeline";
 import { createSandboxTargetHarness, type SandboxTargetTestHarness } from "../../runner/test/helpers/sandboxTargetFakes.js";
 import { advanceContinue, type AdvanceContinueDeps } from "../src/advanceContinue.js";
@@ -304,7 +304,7 @@ describe("continued seats [pg]", () => {
       const out = await go(a, ended, "executor");
       expect(out).toEqual({ code: "continued", runId: expect.any(String), parkedAs: null });
       await vi.waitFor(() => expect(harness.runtime.startCalls.length).toBe(before + 1));
-      expect(harness.runtime.startCalls.at(-1)!.prompt).toBe(assembleSeatPrompt(BASE, SUMMARY.replace(/[\p{Cc}\p{Cf}]/gu, "")).prompt);
+      expect(harness.runtime.startCalls.at(-1)!.prompt).toBe(`${NEW_WORKSPACE_LINE}\n\n${assembleSeatPrompt(BASE, SUMMARY.replace(/[\p{Cc}\p{Cf}]/gu, "")).prompt}`);
       expect(harness.runtime.startCalls.at(-1)!.prompt).not.toBe(CONTINUE_PROMPT);
     });
 

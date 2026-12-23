@@ -16,7 +16,7 @@ import {
   type VercelCredentials,
   type VercelSandboxSdk,
 } from "../src/vercelSandboxPort.js";
-import { nothingWasCreated, SandboxBusyError, SandboxNotFoundError, type SandboxPort, type StartDetachedOptions } from "../src/sandboxPort.js";
+import { nothingWasCreated, SandboxBusyError, SandboxNotFoundError, SandboxStaleImageError, type SandboxPort, type StartDetachedOptions } from "../src/sandboxPort.js";
 import { buildSandboxEnv } from "../src/sandboxEnv.js";
 import { githubProxyForwardUrl, loadGithubForwardConfig } from "../src/githubForwardConfig.js";
 import { networkPolicy, type NetworkPolicyRule } from "../src/networkPolicy.js";
@@ -591,13 +591,13 @@ describe("name conflicts (C15-4)", () => {
     });
   });
 
-  it("resume keeps same-name semantics: it opens the existing sandbox with resume", async () => {
+  it("resume keeps same-name semantics: it looks at the existing sandbox, then opens it with resume", async () => {
     const fake = createSdkFake();
     fake.knobs.stdout = [JSON.stringify(event(1, "result")) + "\n"];
     const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: fake.sdk });
     const handle = await port.createSandbox(createOpts);
     await port.resume(handle, "sess", "again", startOpts()).hookFired;
-    expect(fake.calls.find((c) => c.op === "get")?.params).toMatchObject({ name: NAME, resume: true });
+    expect(fake.calls.filter((c) => c.op === "get").map((c) => [c.params.name, c.params.resume])).toEqual([[NAME, false], [NAME, true]]);
   });
 
   it("resume of a sandbox that is gone rejects hookFired with SandboxNotFoundError", async () => {
@@ -1925,5 +1925,65 @@ describe("D#600 CX-4a: the spill files and the uncut fallback", () => {
     const handle = await port.createSandbox(createOpts);
     await port.startDetached(handle, startOpts()).hookFired;
     expect(spillFiles(fake)).toEqual([]);
+  });
+});
+
+describe("a kept sandbox and the image in force", () => {
+  const OLD = `fx-agent@sha256:${"a".repeat(64)}`;
+  const NEW = `fx-agent@sha256:${"b".repeat(64)}`;
+  const NAME_EX = "ex-11111111-1111-4111-8111-111111111111-22222222-2222-4222-8222-222222222222-64";
+  const exOpts = { sandboxName: NAME_EX, retention: retentionPolicyFor("executor"), timeoutMs: 7_200_000, networkPolicy: createOpts.networkPolicy };
+  const portOn = (fake: ReturnType<typeof createSdkFake>, image: string) => createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: fake.sdk, image });
+  const again = (port: SandboxPort) => port.resume({ runId: "", sandboxName: NAME_EX }, "sess", "again", startOpts()).hookFired;
+
+  /** A sandbox made on `madeOn`, stopped between rounds. */
+  async function kept(madeOn: string) {
+    const fake = createSdkFake();
+    fake.knobs.stdout = [JSON.stringify(event(1, "result")) + "\n"];
+    await portOn(fake, madeOn).createSandbox(exOpts);
+    const entry = fake.store.get(`t/p/${NAME_EX}`)!;
+    entry.status = "stopped";
+    fake.calls.length = 0;
+    return { fake, entry };
+  }
+
+  it.each([
+    ["after an image bump", OLD, NEW],
+    ["after a rollback of the image", NEW, OLD],
+  ])("%s: the resume is refused as stale without waking it, and a fresh start remakes it on the image in force", async (_label, madeOn, inForce) => {
+    const { fake } = await kept(madeOn);
+    fake.knobs.version = "0.0.1 (Claude Code)";
+    const port = portOn(fake, inForce);
+    const err = await again(port).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SandboxStaleImageError);
+    expect(err).toBeInstanceOf(SandboxNotFoundError);
+    // One look, never a wake and never a command: nothing ran there, so nothing was spent there.
+    expect(fake.calls.map((c) => [c.op, c.params.resume])).toEqual([["get", false]]);
+
+    fake.calls.length = 0;
+    await port.createSandbox(exOpts);
+    expect(fake.calls.map((c) => c.op)).toEqual(["create", "get", "get", "delete", "create"]);
+    expect(fake.store.get(`t/p/${NAME_EX}`)!.image).toBe(inForce);
+  });
+
+  it.each([
+    ["the image in force", NEW],
+    ["no image at all", undefined],
+    ["an image with no digest to read", "fx-agent:latest"],
+  ])("a sandbox that records %s and fails the CLI check is a failure, never stale, and is not deleted", async (_label, recorded) => {
+    const { fake, entry } = await kept(NEW);
+    entry.image = recorded;
+    fake.knobs.version = "0.0.1 (Claude Code)";
+    const err = await again(portOn(fake, NEW)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SandboxPortError);
+    expect(err).not.toBeInstanceOf(SandboxNotFoundError);
+    expect(fake.calls.some((c) => c.op === "delete")).toBe(false);
+  });
+
+  it("the digest is what is compared: the same digest under another repository name resumes", async () => {
+    const { fake, entry } = await kept(NEW);
+    entry.image = `team/project/${NEW}`;
+    await again(portOn(fake, NEW));
+    expect(fake.calls.filter((c) => c.op === "get").map((c) => c.params.resume)).toEqual([false, true]);
   });
 });

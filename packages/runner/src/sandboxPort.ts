@@ -307,6 +307,19 @@ export class SandboxNotFoundError extends Error {
 }
 
 /**
+ * Thrown by `resume` when the kept sandbox records an image other than the one in force: it was made before an image bump (or before a rollback of one). It is
+ * a kind of "not found" on purpose, so the caller starts a fresh sandbox, whose create deletes and remakes the stale one. A sandbox that records the image in
+ * force and fails the CLI check is not this: that is damage or tampering, and stays a failure.
+ */
+export class SandboxStaleImageError extends SandboxNotFoundError {
+  constructor(sandboxName: string) {
+    super(sandboxName);
+    this.message = `sandbox was made from another image: "${sandboxName}"`;
+    this.name = "SandboxStaleImageError";
+  }
+}
+
+/**
  * A fresh executor build found its persistent sandbox name taken by a sandbox that is not stopped: another session is
  * using it (or it is mid-stop or mid-snapshot). It is never reused or stopped from here; the build is refused with the
  * fixed reason `sandbox_busy`.

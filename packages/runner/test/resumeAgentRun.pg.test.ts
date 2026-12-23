@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { startAgentRun, buildExecutionRun, type StartAgentRunInput } from "../src/startAgentRun.js";
 import { insertAgentRun } from "../src/runStatusWriter.js";
-import { SandboxTarget } from "../src/targets/sandboxTarget.js";
+import { NEW_WORKSPACE_LINE, SandboxTarget } from "../src/targets/sandboxTarget.js";
+import { WORKSPACE_REPLACED_SENTENCE } from "@fx/core/src/work-items/workspaceReplaced.js";
 import { sandboxNameFor } from "../src/sandboxNaming.js";
 import type { ExecutionTargetRegistry } from "../src/executionTarget.js";
 import { seedAccount, seedRepo, seedWorkItem } from "./helpers/seed.js";
@@ -166,7 +167,7 @@ describe("D#2 H09b2, H09.9: resume [pg]", () => {
     await target.admit(run, db.admin);
     await target.resume(run, "some-expired-session-id");
     await vi.waitFor(() => expect(harness.runtime.startCalls).toHaveLength(1));
-    expect(harness.runtime.startCalls[0]!.prompt).toBe("SPEC (version 3):\nthe whole Spec body");
+    expect(harness.runtime.startCalls[0]!.prompt).toBe(`${NEW_WORKSPACE_LINE}\n\nSPEC (version 3):\nthe whole Spec body`);
     expect(harness.runtime.startCalls[0]!.prompt).not.toContain("unchanged");
   });
 
@@ -184,7 +185,29 @@ describe("D#2 H09b2, H09.9: resume [pg]", () => {
     await target.admit(run, db.admin);
     await target.resume(run, "some-expired-session-id");
     await vi.waitFor(() => expect(harness.runtime.startCalls).toHaveLength(1));
-    expect(harness.runtime.startCalls[0]!.prompt).toBe("implement it");
+    expect(harness.runtime.startCalls[0]!.prompt).toBe(`${NEW_WORKSPACE_LINE}\n\nimplement it`);
+  });
+
+  it("a kept sandbox made from another image falls back the same way: one run, started once, and the loss of the old workspace is recorded on it", async () => {
+    const { accountId, repoId, workItemId } = await seedExecutorFixture();
+    const harness = createSandboxTargetHarness(db.runWriterPool);
+    const input = executorInput(accountId, repoId, workItemId);
+    const sandboxName = sandboxNameFor({ role: "executor", runId: "unused-for-persistent-roles", accountId, repoId, pr: 7 });
+    harness.fakeSandbox.failResumeWithStaleImage(sandboxName);
+    const target = new SandboxTarget(harness.deps);
+    const { id: runId } = await insertAgentRun(db.runWriterPool, {
+      id: randomUUID(), accountId, workItemId, role: "executor", runtime: "production", executionMode: "sandbox", dispatchRepoId: repoId, dispatchPrNumber: 7,
+    });
+    const run = buildExecutionRun(runId, input);
+    await target.admit(run, db.admin);
+    await target.resume(run, "a-session-from-the-old-image");
+    await vi.waitFor(() => expect(harness.runtime.startCalls).toHaveLength(1));
+    expect(harness.runtime.startCalls[0]!.prompt).toBe(`${NEW_WORKSPACE_LINE}\n\nimplement it`);
+    expect(harness.fakeSandbox.state.created.filter((c) => c.sandboxName === sandboxName)).toHaveLength(1);
+    const events = await db.admin.query("SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.workspace_replaced'", [runId]);
+    expect(events.rows).toEqual([{ payload: { text: WORKSPACE_REPLACED_SENTENCE } }]);
+    const runs = await db.admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE account_id = $1 AND work_item_id = $2", [accountId, workItemId]);
+    expect(runs.rows[0].n).toBe(1);
   });
 });
 

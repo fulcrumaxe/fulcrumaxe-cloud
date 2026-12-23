@@ -60,6 +60,7 @@ import {
   SandboxBusyError,
   markNothingCreated,
   SandboxNotFoundError,
+  SandboxStaleImageError,
   type CreateSandboxOptions,
   type DeleteSandboxOptions,
   LISTABLE_PREFIXES,
@@ -1137,6 +1138,18 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     return sandbox;
   }
 
+  /**
+   * A kept sandbox is looked at before it is woken: one that records another image than the one in force is from an earlier (or, after a rollback, a later)
+   * version of the sandbox, and is left asleep and reported stale. The digest is what is compared. A record with no digest to read is no claim either way:
+   * the resume goes on, and the CLI check holds as before.
+   */
+  async function refuseOtherImage(handle: SandboxHandle): Promise<void> {
+    const kept = await open(handle, "resume", false);
+    const digest = (ref: string | undefined): string | undefined => /@(sha256:[0-9a-f]{64})$/.exec(ref ?? "")?.[1];
+    const recorded = digest(kept.image);
+    if (recorded !== undefined && recorded !== digest(sandboxImage)) throw new SandboxStaleImageError(handle.sandboxName);
+  }
+
   /** What the provider says of the named sandbox, never waking it. "gone" is only its definite 404 or 410; any doubt is "unknown". */
   async function stateOf(handle: SandboxHandle): Promise<"running" | "stopped" | "gone" | "unknown"> {
     try {
@@ -1403,7 +1416,12 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     launched.catch(() => undefined); // the caller awaits it; `hookFired` carries the same failure
 
     const hookFired = (async (): Promise<NormalizedEvent | undefined | SliceEnd> => {
-      const sandbox = await open(handle, attach ? "readSlice" : resuming ? "resume" : "startDetached", resuming).catch((err: unknown) => {
+      // A slice re-attaching to a command already running takes the sandbox as it is; only a new command on a kept sandbox asks which image it is.
+      const wake = async (): Promise<SdkSandbox> => {
+        if (resuming && attach === undefined) await refuseOtherImage(handle);
+        return open(handle, attach ? "readSlice" : resuming ? "resume" : "startDetached", resuming);
+      };
+      const sandbox = await wake().catch((err: unknown) => {
         // Resuming a sandbox the platform no longer has is the one case
         // H09b's fallback keys on.
         if (resuming && err instanceof SandboxPortError && (err.status === 404 || err.status === 410)) {

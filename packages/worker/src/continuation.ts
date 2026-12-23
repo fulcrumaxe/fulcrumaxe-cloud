@@ -64,7 +64,7 @@ const storedInput = async (client: PoolClient, accountId: string, runId: string)
  * The prompt this run starts again from, with the run it came from. Executor: the nearest run on its own parent chain (at most 32 parents) that stored a start prompt.
  * Any other seat: the chain's first run, named by the ended run's own `continuation_base_run_id` (or the ended run itself), which must be the same item and the same role.
  */
-async function basePrompt(client: PoolClient, accountId: string, ended: { id: string; workItemId: string; role: string }): Promise<{ id: string; prompt: string } | undefined> {
+export async function basePrompt(client: PoolClient, accountId: string, ended: { id: string; workItemId: string; role: string }): Promise<{ id: string; prompt: string } | undefined> {
   if (ended.role === EXECUTOR_ROLE) {
     const { rows } = await client.query<{ id: string; payload: StoredInput }>(
       `WITH RECURSIVE chain AS (
@@ -144,6 +144,8 @@ export async function continuationStartInput(deps: ContinuationDeps, accountId: 
     ...(!isExecutor && ended.head_sha !== null ? { headSha: ended.head_sha } : {}),
     ...(ended.spec_version_id === null ? {} : { specVersionId: ended.spec_version_id }),
     ...(ended.run_mode === null ? {} : { expectedExecutionMode: ended.run_mode }),
-    ...(isExecutor ? { workdir: PREVIEW_WORKDIR } : rule.clone ? { workdir: PREVIEW_WORKDIR, cloneRepo: { owner: ended.gh_owner!, name: ended.gh_name! } } : {}),
+    // The executor's clone is for the fresh session only (its kept workspace is gone or from another image): a resume clones nothing.
+    ...(isExecutor || rule.clone ? { workdir: PREVIEW_WORKDIR } : {}),
+    ...((isExecutor || rule.clone) && ended.gh_owner !== null && ended.gh_name !== null ? { cloneRepo: { owner: ended.gh_owner, name: ended.gh_name } } : {}),
   };
 }

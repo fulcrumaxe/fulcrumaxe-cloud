@@ -143,7 +143,11 @@ describe("C88 3b-1: the runner half of a continuation [pg]", () => {
   });
 
   describe("CARRY-11: a resume whose sandbox is gone rejects asynchronously", () => {
-    it("falls back to one fresh dispatch under the same run; the run is not failed (real port over the SDK fake, the SDK's own error)", async () => {
+    // The port looks at a kept sandbox before it wakes it: the platform may say it is gone at either of the two.
+    it.each([
+      ["at the look", false, [false, false]],
+      ["only at the wake", true, [false, true, false]],
+    ])("gone %s: falls back to one fresh dispatch under the same run; the run is not failed (real port over the SDK fake, the SDK's own error)", async (_label, lookFindsIt, gets) => {
       const f = await fixture();
       const platform = { frozen: false };
       const sdk = createFrozenInvocationSdk(platform);
@@ -152,7 +156,7 @@ describe("C88 3b-1: the runner half of a continuation [pg]", () => {
       const getCalls: boolean[] = [];
       const port = createVercelSandboxPort({
         teamId: "t", projectId: "p", getToken: async () => "tok", measureRetryDelayMs: 0,
-        sdk: { ...sdk.sdk, get: async (params) => { getCalls.push(params.resume === true); if (params.resume === true) throw gone(); return sdk.sdk.get(params); } },
+        sdk: { ...sdk.sdk, get: async (params) => { getCalls.push(params.resume === true); if (params.resume === true) throw gone(); return lookFindsIt && getCalls.length === 1 ? ({ name: params.name } as never) : sdk.sdk.get(params); } },
       });
       const harness = createSandboxTargetHarness(db.runWriterPool);
       const target = new SandboxTarget({ ...harness.deps, sandboxPort: port, lostConfirmDelayMs: 20 });
@@ -166,8 +170,8 @@ describe("C88 3b-1: the runner half of a continuation [pg]", () => {
       expect(typeof hookToken).toBe("string");
       await writeRunStatus(db.runWriterPool, { accountId: f.accountId, runId: id, from: "pending", to: "running" });
 
-      // one resume attempt reached the provider, then exactly one fresh start: no second fallback
-      expect(getCalls.filter(Boolean)).toHaveLength(1);
+      // the look, the wake if the look found it, then the one fresh start opening its own sandbox: no second fallback
+      expect(getCalls).toEqual(gets);
       expect(sdk.calls.filter((c) => c === "create")).toHaveLength(1);
       await waitFor(() => harness.hooks.calls.some((c) => c.hookToken === hookToken), "the fresh session ending");
       const report = harness.hooks.calls.find((c) => c.hookToken === hookToken)!.report;
