@@ -374,7 +374,7 @@ describe("the auto-start sweep [pg]", { timeout: 90_000 }, () => {
       const f = await fixture();
       await rulesFor(f.t, [{ id: "other", outcome: "deny", when: { op: "equals", field: "/request/tool", value: "start_work_bug" } }]);
       expect(await gate.gateProposal(f.t.accountId, f.proposal)).toBe("started");
-      expect((await admin.query("SELECT rule_set_version FROM decision_receipts WHERE account_id = $1", [f.t.accountId])).rows[0].rule_set_version).toBe(1);
+      expect((await admin.query("SELECT rule_set_version FROM decision_receipts WHERE account_id = $1 AND rule_set_version IS NOT NULL", [f.t.accountId])).rows).toEqual([{ rule_set_version: 1 }]);
     });
     it("a stored rule set that cannot be read asks, never starts", async () => {
       const f = await fixture();

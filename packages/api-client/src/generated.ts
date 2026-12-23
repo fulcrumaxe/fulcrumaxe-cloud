@@ -3845,8 +3845,22 @@ export interface Operations {
           can_retry: boolean;
           text: string;
         }) | (null);
+        reviewed_at: string | null;
+        reviewed_by_name: string | null;
+        can_review: boolean;
       }>;
       total: number;
+    };
+  };
+  markReceiptReviewed: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      reviewed_at: string;
+      reviewed_by_name: string;
     };
   };
   reverseReceipt: {
@@ -10083,6 +10097,17 @@ export const operations = {
     scope: "read",
     tokenSelfOnly: false,
     idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  markReceiptReviewed: {
+    method: "POST",
+    path: "/api/v1/receipts/{id}/reviewed",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "optional",
     pathParams: ["id"],
     queryParams: [],
     hasBody: false,

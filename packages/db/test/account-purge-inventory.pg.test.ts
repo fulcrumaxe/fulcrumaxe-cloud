@@ -65,6 +65,7 @@ const USER_FK_ACTIONS: string[] = [
   'partner_members.user_id CASCADE',
   'plan_imports.requested_by_user_id SET NULL',
   'proposals.decided_by_user_id SET NULL',
+  'receipt_reviews.reviewed_by SET NULL',
   'repo_pairing.updated_by SET NULL',
   'repo_twins.created_by SET NULL',
   'repo_twins.rules_approved_by SET NULL',

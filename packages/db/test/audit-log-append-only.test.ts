@@ -623,6 +623,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1221_machine_provider_scaleway.sql',
         // 1222 (D#587 S4a) restates 1158's boot-report function over 0786's provisioning role and widens its CHECK on 1035's managed_servers, so it goes with them.
         '1222_boot_report_scaleway_stages.sql',
+        // 1233 (D#7) restates 1217's account_purge_tables() and grants account_purger on its new table, so it goes with 1185.
+        '1233_receipt_reviews.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

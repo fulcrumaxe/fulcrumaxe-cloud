@@ -18,7 +18,10 @@
       "price_usd": null,
       "price_text": "Free to reverse until 2026-10-21 10:00:00 UTC.",
       "can_reverse": true,
-      "reversal": null
+      "reversal": null,
+      "reviewed_at": null,
+      "reviewed_by_name": null,
+      "can_review": true
     }
   ]
 }

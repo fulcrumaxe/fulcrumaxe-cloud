@@ -34186,6 +34186,21 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "reviewed_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "reviewed_by_name": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "can_review": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -34205,7 +34220,10 @@
                           "price_usd",
                           "price_text",
                           "can_reverse",
-                          "reversal"
+                          "reversal",
+                          "reviewed_at",
+                          "reviewed_by_name",
+                          "can_review"
                         ],
                         "additionalProperties": false
                       }
@@ -34245,6 +34263,134 @@
           },
           "404": {
             "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/receipts/{id}/reviewed": {
+      "post": {
+        "operationId": "markReceiptReviewed",
+        "summary": "Mark a class 2 receipt reviewed: records that a person looked, once, for good",
+        "description": "Session only, any active member (unlike a reversal, reviewing has no owner-or-admin gate); a token, delegation included, is 403 `session_required`. No body. Records the press once, through a SECURITY DEFINER function: a second press -- by the same member or a different one -- changes nothing and answers the first press's `reviewed_at` and `reviewed_by_name`. `reviewed_by_name` is the reviewer's name, or fixed words (\"a former member\") once they are no longer visible (deleted, or no longer a member); never null, empty or whitespace on a 200. There is no way to unmark a review. 409 `not_reviewable` for a receipt whose class is not 2 (an answered ask or an automated decision); 404 for an unknown receipt, a receipt of another account, or an id that is not a UUID.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-fx-idempotency": "optional",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Mark a class 2 receipt reviewed: records that a person looked, once, for good",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "reviewed_at": {
+                      "type": "string"
+                    },
+                    "reviewed_by_name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "reviewed_at",
+                    "reviewed_by_name"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error `session_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error `not_reviewable`: this receipt's class is not 2.",
             "content": {
               "application/json": {
                 "schema": {

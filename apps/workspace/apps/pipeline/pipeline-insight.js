@@ -776,13 +776,32 @@ export const rxRefusal = (e) => (e && typeof e.code === "string" && has(RX_REFUS
 export const rxMoney = (usd) => (Number.isFinite(usd) ? "$" + usd.toFixed(2) : "");
 export const confirmPrompt = (usd) => "A fresh build would use about " + rxMoney(usd) + " of your model spend. " + REVERSE_WORDS.spent;
 
+/** D#7 part 1 of 2: the review control is final -- there is no unmark, so its only words are the press and the past-tense line, never a toggle. */
+export const REVIEW_WORDS = {
+  control: "Mark reviewed",
+  fallbackName: "a team member",
+  failed: "Couldn't mark this reviewed. Try again.",
+};
+
+/** "Reviewed by <name>, <when>." A blank or missing name falls back to fixed words; a missing or unparseable time just drops the clause. */
+function reviewedLine(r) {
+  const name = plain(r.reviewed_by_name) || REVIEW_WORDS.fallbackName;
+  const when = typeof r.reviewed_at === "string" ? formatWhen(r.reviewed_at) : "";
+  return "Reviewed by " + name + (when ? ", " + when : "") + ".";
+}
+
 export function reversalRows(data) {
   const list = data && data.receipts;
   if (!Array.isArray(list)) return null;
   const items = [];
   for (const r of list) {
     if (!isObj(r)) continue;
-    const it = { id: plain(r.id), text: receiptLine(r), class: r.class === 3 ? 3 : r.class === 2 ? 2 : 0, struck: false, state: "none", hint: "", action: null, targetId: "", figure: null };
+    const it = {
+      id: plain(r.id), text: receiptLine(r), class: r.class === 3 ? 3 : r.class === 2 ? 2 : 0, struck: false, state: "none", hint: "", action: null, targetId: "", figure: null,
+      // D#7 part 1 of 2: the server's own decision, ignoring the free-reversal deadline; the reviewed line always wins over the control when a reviewed_at is present.
+      canReview: r.can_review === true,
+      reviewed: typeof r.reviewed_at === "string" && r.reviewed_at !== "" ? reviewedLine(r) : "",
+    };
     const rv = isObj(r.reversal) ? r.reversal : null;
     const rvText = rv ? plain(rv.text) : "";
     if (typeof r.reverses_receipt_id === "string" && r.reverses_receipt_id !== "") {
@@ -1534,6 +1553,33 @@ export function createInsightPanel(deps) {
     load();
   }
 
+  /**
+   * D#7 part 1 of 2: a second control alongside Reverse, not a replacement -- its own `busy`/`notes` keys (`id + ":review"`) so a
+   * press here never touches the Reverse control, its confirm step or its note. On success the row is updated in place from the
+   * response and `render()` is called, with no `load()` refetch; a later reload gets the identical line from the list route. On
+   * failure one fixed sentence is shown and nothing else about the row changes -- the press is final, so there is nothing to undo.
+   */
+  async function reviewCall(it) {
+    const key = it.id + ":review";
+    if (busy.has(key)) return;
+    busy.add(key);
+    notes.delete(key);
+    render();
+    try {
+      const res = await deps.call("POST", "/api/v1/receipts/" + encodeURIComponent(it.id) + "/reviewed");
+      const row = rx && Array.isArray(rx.receipts) ? rx.receipts.find((r) => isObj(r) && r.id === it.id) : null;
+      if (row) {
+        if (typeof res.reviewed_at === "string") row.reviewed_at = res.reviewed_at;
+        if (typeof res.reviewed_by_name === "string") row.reviewed_by_name = res.reviewed_by_name;
+        row.can_review = false;
+      }
+    } catch {
+      notes.set(key, { text: REVIEW_WORDS.failed, needsYou: false });
+    }
+    busy.delete(key);
+    render();
+  }
+
   function receiptRow(row) {
     // The figure is the server's current one: a 409's live estimate wins over an older stored figure, never the reverse.
     const live = fresh.get(row.id);
@@ -1563,14 +1609,25 @@ export function createInsightPanel(deps) {
       });
     } else if (i.action === "confirm") control = act("pl-reverse-confirm-pending", REVERSE_WORDS.confirmEstimate, () => reverseCall(i, i.figure));
     else if (i.action === "retry") control = act("pl-reverse-retry", REVERSE_WORDS.retry, () => reverseCall(i, null));
+    // D#7 part 1 of 2: a reviewed line always wins over the button, even if the server ever sent both at once.
+    const reviewKey = i.id + ":review";
+    const reviewNote = notes.get(reviewKey);
+    const reviewBusy = busy.has(reviewKey);
+    const reviewControl =
+      !i.reviewed && i.canReview
+        ? h("button", { type: "button", class: "pl-act", "data-testid": "pl-review", "data-rx": reviewKey, "aria-disabled": reviewBusy ? "true" : null, onClick: () => reviewCall(i) }, REVIEW_WORDS.control)
+        : null;
     return h(
       "li",
-      { "data-testid": "pl-receipt", "data-class": String(i.class), "data-reversal": i.state },
+      { "data-testid": "pl-receipt", "data-class": String(i.class), "data-reversal": i.state, "data-rx": i.id, tabindex: "-1" },
       i.struck ? h("s", { "data-testid": "pl-receipt-struck" }, i.text) : i.text,
       i.hint && !asking ? h("span", { class: "pl-muted", "data-testid": "pl-receipt-hint" }, " " + i.hint) : null,
       control ? [" ", control] : null,
       note ? h("span", { role: "status", "data-testid": "pl-reverse-note" }, " " + note.text + " ") : null,
-      note && note.needsYou && needsYou ? h("button", { type: "button", class: "pl-act", "data-testid": NEEDS_YOU_TESTID, onClick: () => window.FULCWM.open(NEEDS_YOU_APP) }, NEEDS_YOU_LABEL) : null
+      note && note.needsYou && needsYou ? h("button", { type: "button", class: "pl-act", "data-testid": NEEDS_YOU_TESTID, onClick: () => window.FULCWM.open(NEEDS_YOU_APP) }, NEEDS_YOU_LABEL) : null,
+      i.reviewed ? h("span", { class: "pl-muted", "data-testid": "pl-receipt-reviewed", "data-rx": i.id + ":reviewed", tabindex: "-1" }, " " + i.reviewed) : null,
+      reviewControl ? [" ", reviewControl] : null,
+      reviewNote ? h("span", { role: "status", "data-testid": "pl-review-note" }, " " + reviewNote.text + " ") : null
     );
   }
 
@@ -1677,7 +1734,11 @@ export function createInsightPanel(deps) {
     draw();
     if (focusRx) {
       const all = [...el.querySelectorAll("[data-rx]")];
-      const target = all.find((n) => n.getAttribute("data-rx") === focusRx) || all.find((n) => n.getAttribute("data-rx").split(":")[0] === focusRx.split(":")[0]);
+      // A control that is gone never hands focus to another control: a second or held Enter would press it, and a reversal cannot be taken back.
+      // A finished review goes to its "Reviewed by" line; anything else goes to the receipt's own row.
+      const [receipt, part] = focusRx.split(":");
+      const byKey = (key) => all.find((n) => n.getAttribute("data-rx") === key);
+      const target = byKey(focusRx) || (part === "review" ? byKey(receipt + ":reviewed") : null) || byKey(receipt);
       if (target) target.focus({ preventScroll: true });
     }
     if (focusNeedsYou) {

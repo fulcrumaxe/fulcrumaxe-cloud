@@ -150,7 +150,7 @@ const REFUSE = [
   "setPlanWritebackSetting", // planWriteback
   "approveProposalBatch", // proposal-envelopes
   "approveProposal rejectProposal restoreProposal withdrawProposalApproval", // proposals
-  "reverseReceipt confirmReversal retryReversal", // receipts
+  "markReceiptReviewed reverseReceipt confirmReversal retryReversal", // receipts
   "setRepoGithubIdentity", // repo-github-identity
   "putRepoPairing deleteRepoPairing", // repoPairing
   "runRepoPreflight", // repoPreflight

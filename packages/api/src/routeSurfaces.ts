@@ -323,6 +323,7 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   // receipts (pipeline)
   confirmReversal: "pipeline",
   listWorkItemReceipts: "pipeline",
+  markReceiptReviewed: "pipeline",
   retryReversal: "pipeline",
   reverseReceipt: "pipeline",
   // repoPairing (pipeline)
