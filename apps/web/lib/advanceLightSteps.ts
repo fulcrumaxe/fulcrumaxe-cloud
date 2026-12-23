@@ -11,7 +11,7 @@ import type { StepWho } from "./advanceStageSteps";
  * code and the Spec version, never the PM's text. For a request judged not feasible, the PM's explanation is the run's
  * `summary`, which the card shows.
  */
-export type LightStartWorker = Pick<AdvanceFacade, "advanceStartRun">;
+export type LightStartWorker = Pick<AdvanceFacade, "advanceStartRun" | "advancePrivatePaths">;
 export type LightPublishWorker = Pick<AdvanceFacade, "advanceLightSpec">;
 
 /**
@@ -23,6 +23,7 @@ export async function startLightSpecBody(worker: LightStartWorker | null, who: S
   if (!isLightCategory(input.category)) return { ok: false, reason: "invalid_input" };
   if (retry !== undefined && !isLightRetryCode(retry)) return { ok: false, reason: "invalid_input" };
   const named: LightSpecRetryCode | undefined = retry;
+  const privatePaths = (await worker.advancePrivatePaths?.(who)) ?? [];
   // D#483 S5-k1c: a spending-limit denial is a named pause; each later ask is a new attempt with its own key.
   return pauseOnDenial(
     await worker.advanceStartRun({
@@ -31,7 +32,7 @@ export async function startLightSpecBody(worker: LightStartWorker | null, who: S
       haltEpoch: who.haltEpoch,
       step: siteStep("light_spec", named === undefined ? actionId : `${actionId}:rt`, attempt),
       role: "project-manager",
-      prompt: buildLightSpecPrompt({ category: input.category, title: input.title, body: input.body, ...(named === undefined ? {} : { retry: named }) }),
+      prompt: buildLightSpecPrompt({ category: input.category, title: input.title, body: input.body, ...(named === undefined ? {} : { retry: named }), ...(privatePaths.length > 0 ? { privatePaths } : {}) }),
       clone: true,
     }),
   );

@@ -13,6 +13,7 @@ import { discussingItem, expectOneGenuineEnvelope, fixtureClassifier, FixtureRun
 import { runTriageStep } from "../../src/plan/step.js";
 import { isWellFormedString } from "../../src/plan/unicode.js";
 import { MAX_BODY_BYTES, publishSpec } from "@fx/discussions";
+import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
 import { systemPrincipal } from "@fx/discussions/server";
 import { outsideFences } from "./helpers/specFences.js";
 import { VARIANTS } from "./helpers/specVariants.js";
@@ -128,6 +129,23 @@ describe("H15c criterion 5 (as replaced by C20): the Spec is a spec_versions row
     expect(await runSpecStep(deps, { workItemId })).toEqual({ status: "refused", reason: "not_discussing" });
     expect((await h.admin.query(`SELECT 1 FROM agent_runs WHERE work_item_id = $1 AND role = 'executor'`, [workItemId])).rowCount).toBe(1);
     console.log("H15c ROWS", JSON.stringify({ transitions: after.transitions.map((t) => [t.to_stage, t.source_ref.slice(0, 20)]), spec: { version: after.specs[0]!.version, body: after.specs[0]!.body }, executors: executors.rows }));
+  });
+
+  it("a paired item's Spec that leaves a private path unclassified is asked about once; still unclassified, it is published and holds as unclear", async () => {
+    const accountId = await tenant();
+    const repoId = randomUUID();
+    await seedRepo(h.admin, accountId, repoId);
+    await h.admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['docs/ops/**'])", [repoId, accountId]);
+    const { workItemId } = await discussingItem(h.runWriterPool, accountId, { ...TEXT, repoId });
+    const writer = new FixtureWriter(h.admin, accountId);
+    await h.admin.query("UPDATE work_items SET repo_id = $2 WHERE id = $1", [workItemId, repoId]);
+    const base = writer.output;
+    writer.output = (req) => ({ ...(base(req) as Record<string, unknown>), spec: "1. Nothing in `docs/ops/staging.md` changes." });
+    const out = await runSpecStep({ pool: h.runWriterPool, accountId, runner: new FixtureRunner(h.admin, accountId), writer, trigger: async () => {} }, { workItemId });
+    expect(out).toMatchObject({ status: "published" });
+    expect(writer.calls).toHaveLength(2);
+    expect(writer.calls[1]!.prompt).toContain("does it need a change there");
+    expect(await withTenant(h.runWriterPool, accountId, (c) => readPrivateOnlyNeeds(c, accountId, workItemId))).toEqual({ paths: [], unclear: ["docs/ops/staging.md"] });
   });
 
   it("DP-C6: a halted discussing item gets no Spec from the pipeline: refused item_halted, nothing published, no trigger, still discussing", async () => {

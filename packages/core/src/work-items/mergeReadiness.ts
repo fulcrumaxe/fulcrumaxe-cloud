@@ -28,6 +28,8 @@ export const PERSON_MERGES_REASONS: readonly string[] = Object.freeze([
   // No automatic review runs (the caps), a person reviews and merges.
   'review_round_cap',
   'review_compute_cap',
+  // A paired change whose Spec also asks for private-only files: the person does those, and merges (privateNeeds.ts).
+  'private_paths_left',
 ]);
 
 /** Pure: whether a gate answer's reasons leave only the person's press on Merge. No reasons counts as ready. */

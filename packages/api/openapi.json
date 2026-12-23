@@ -5353,6 +5353,18 @@
                       ],
                       "additionalProperties": false
                     },
+                    "private_hold": {
+                      "type": "object",
+                      "properties": {
+                        "sentence": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sentence"
+                      ],
+                      "additionalProperties": false
+                    },
                     "setup_pause": {
                       "anyOf": [
                         {

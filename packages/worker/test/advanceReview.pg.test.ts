@@ -1341,7 +1341,7 @@ describe("advance: reviews, fix rounds and the merge gate [pg]", { timeout: 60_0
       const l = lightDeps({ status: "published", version: 1 });
       const out = await build(l.deps).module.advanceLightSpec(who(a, w), run, action);
       expect(out).toEqual({ status: "published", reason: null, version: 1 });
-      expect(l.lightSpec.mock.calls[0]!.slice(1)).toEqual([a.accountId, w, { feasible: true, spec: "1. x", summary: "s" }]);
+      expect(l.lightSpec.mock.calls[0]!.slice(1)).toEqual([a.accountId, w, { feasible: true, spec: "1. x", summary: "s" }, false]);
       expect(await events(w)).toEqual([]);
     });
 
@@ -1372,9 +1372,11 @@ describe("advance: reviews, fix rounds and the merge gate [pg]", { timeout: 60_0
       const a = await seedAccount(admin, randomUUID());
       const w = await item(a, { stage: "triaged", kind: "bug", spec: false });
       const run = await pmRun(a, w, {});
-      const m = build(lightDeps({ status: "refused", reason: "light_spec_empty" }).deps).module;
+      const l = lightDeps({ status: "refused", reason: "light_spec_empty" });
+      const m = build(l.deps).module;
       expect(await m.advanceLightSpec(who(a, w), run, action)).toEqual({ status: "refused", reason: "light_spec_empty", version: null });
       expect(await m.advanceLightSpec(who(a, w), run, action, true)).toEqual({ status: "refused", reason: "light_spec_empty", version: null });
+      expect(l.lightSpec.mock.calls.map((c) => (c as unknown[])[4])).toEqual([false, true]);
       await m.advanceLightSpec(who(a, w), run, action);
       await m.advanceLightSpec(who(a, w), run, action, true);
       expect((await events(w)).filter((e) => e.kind === "stopped")).toEqual([expect.objectContaining({ code: "light_spec_empty" }), expect.objectContaining({ code: "light_spec_empty" })]);

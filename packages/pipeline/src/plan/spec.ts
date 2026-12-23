@@ -19,7 +19,7 @@ import { WaitBudget, type WaitClock } from "./waitBudget.js";
 import { DEFAULT_PANEL_TIMEOUT_MS, PanelYieldError, readPanelGeneration, runPanel, type MissingReason, type PanelDeps, type PanelRefusal, type PanelSeatResult } from "./panel.js";
 import { SpecWriterPausedError } from "../advance/stageStarts.js";
 import type { StartWait } from "../advance/reservationPauses.js";
-import { specPrivatePathsLines } from "../prompt/privatePaths.js";
+import { privateListsOf, privateListsSection, specPrivatePathsLines, unclassifiedPrivatePaths, type PrivateLists } from "../prompt/privatePaths.js";
 
 /**
  * D#2 H15c: the Spec, the stage marker and the trigger into H14.
@@ -283,6 +283,8 @@ export interface SpecBodyInput {
    * person reads it before approving; the file-list section stays last (`withAllowedFilesSection` finds it at the end of the body).
    */
   plannedPrs?: readonly PlannedPr[];
+  /** A paired repository's private work and private mentions, shown so the person sees both lists in the Spec they approve. */
+  privateLists?: PrivateLists;
   /** Test hook: the label on the opening fences. Default: fresh random bytes per call. */
   nonce?: string;
 }
@@ -374,6 +376,7 @@ export function assembleSpecBodyChecked(input: SpecBodyInput): SpecBody {
       "",
       "## Spec",
       ...quoted("Project-manager Spec (model text, quoted as data):", nonce, spec),
+      ...(input.privateLists === undefined ? [] : privateListsSection(input.privateLists)),
       ...(input.plannedPrs === undefined ? [] : plannedPrsSection(input.plannedPrs)),
       ...(input.acceptanceFiles === undefined ? [] : allowedFilesSection(input.acceptanceFiles)),
       "",
@@ -501,7 +504,7 @@ export const PLANNED_PRS_RULES = [
 ].join("\n");
 
 /** The PM prompt. The instructions are ours; the title, body and every comment are untrusted and each goes through `sanitize`. */
-export function buildSpecPrompt(input: { title: string; body: string; comments: ReadonlyArray<{ role: string; body: string }>; missingRoles: readonly PanelRole[]; retryFileList?: boolean; privatePaths?: readonly string[] }): string {
+export function buildSpecPrompt(input: { title: string; body: string; comments: ReadonlyArray<{ role: string; body: string }>; missingRoles: readonly PanelRole[]; retryFileList?: boolean; privatePaths?: readonly string[]; classify?: readonly string[] }): string {
   const lines = [
     "You are the project-manager on a software team. The consensus panel below has finished (or timed out).",
     "Your answer is read from the AGENT_OUTPUT block at the very end of this prompt: a JSON object with a `summary` (the consensus, one **<role>**: entry per panel comment), a `spec` (the Spec, acceptance criteria as a numbered pass/fail list) and an `acceptance_files` list. Optionally it has `planned_prs`, described below.",
@@ -516,6 +519,7 @@ export function buildSpecPrompt(input: { title: string; body: string; comments: 
     "",
     ...(input.privatePaths && input.privatePaths.length > 0 ? [...specPrivatePathsLines(input.privatePaths), ""] : []),
     ...(input.retryFileList === true ? ["Your previous answer was refused because `acceptance_files` was missing or unreadable, so no Spec was published. Answer again with a Spec and a valid `acceptance_files` list, following the rules above.", ""] : []),
+    ...(input.classify && input.classify.length > 0 ? [`Your previous Spec named these private-only paths without classifying them: ${input.classify.map((p) => `\`${p.replace(/\`/g, "")}\``).join(", ")}. For each: does it need a change there (then list it in \`private_files\`), or is it only mentioned (then list it in \`private_mentioned\`)? Answer again with the whole Spec and both lists.`, ""] : []),
     PLANNED_PRS_RULES,
     "",
     "TITLE:",
@@ -681,7 +685,7 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
 
   // One synthesis per panel, after the last round has finished or timed out. SPEC-REFUSED-SILENT: a PM answer with no readable file list is asked for ONCE more, with the
   // refusal named in the prompt, before the step stops. The second run has its own key (`:fl`), so a replay of this step follows both runs and never starts a third.
-  const askPm = async (retry: boolean): Promise<{ refused: SpecRefusal } | { out: unknown }> => {
+  const askPm = async (retry: boolean, classify?: readonly string[]): Promise<{ refused: SpecRefusal } | { out: unknown }> => {
     const controller = new AbortController();
     const totalMs = deps.writerTimeoutMs ?? DEFAULT_PANEL_TIMEOUT_MS;
     const budget = new WaitBudget(totalMs, () => controller.abort());
@@ -693,8 +697,8 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
           {
             workItemId: wi,
             discussionId: panel.discussionId,
-            prompt: buildSpecPrompt({ title: item.title ?? "", body: item.body ?? "", comments: signedForPrompt, missingRoles: panel.missingRoles, ...(retry ? { retryFileList: true } : {}), ...(item.private_paths ? { privatePaths: item.private_paths } : {}) }),
-            idempotencyKey: `spec:${panel.discussionId}${generation.n === 0 ? "" : `:g${generation.n}`}:pm${deps.pmAttempt ? `:${deps.pmAttempt}` : ""}${retry ? ":fl" : ""}`,
+            prompt: buildSpecPrompt({ title: item.title ?? "", body: item.body ?? "", comments: signedForPrompt, missingRoles: panel.missingRoles, ...(retry ? { retryFileList: true } : {}), ...(item.private_paths ? { privatePaths: item.private_paths } : {}), ...(classify ? { classify } : {}) }),
+            idempotencyKey: `spec:${panel.discussionId}${generation.n === 0 ? "" : `:g${generation.n}`}:pm${deps.pmAttempt ? `:${deps.pmAttempt}` : ""}${retry ? ":fl" : ""}${classify ? ":pv" : ""}`,
           },
           controller.signal,
           budget,
@@ -725,6 +729,14 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
     if ("refused" in again) return { status: "refused", reason: again.refused };
     asked = again;
   }
+  // A paired repository: a Spec that names a private path without classifying it is sent back once. An answer that cannot be used leaves the first, which then holds as unclear.
+  const listOf = (o: unknown): string[] | null => (wellFormed(o) ? validAcceptanceFiles(ownData(o as object, "acceptance_files")) : null);
+  const firstList = listOf(asked.out);
+  const unclassified = item.private_paths && firstList !== null ? unclassifiedPrivatePaths(item.private_paths, asked.out, firstList) : [];
+  if (unclassified.length > 0) {
+    const again = await askPm(false, unclassified);
+    if (!("refused" in again) && listOf(again.out) !== null) asked = again;
+  }
   const out: unknown = asked.out;
   const summary = out !== null && typeof out === "object" ? ownData(out, "summary") : undefined;
   const spec = out !== null && typeof out === "object" ? ownData(out, "spec") : undefined;
@@ -739,7 +751,9 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
   if (planned.kind === "too_large") return { status: "refused", reason: "planned_prs_too_large" };
   const plannedPrs = planned.kind === "ok" ? planned.rows : undefined;
 
+  const privateLists: PrivateLists = item.private_paths ? privateListsOf(out) : { privateWork: [], privateMentioned: [] };
   const assembled = assembleSpecBodyChecked({
+    privateLists,
     expectedRoles: panel.expectedRoles,
     postedRoles,
     missingReasons: panel.missingReasons,
@@ -765,7 +779,7 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
     if (now.stage === "spec_ready") return "replay";
     if (now.stage !== "discussing") return "not_discussing";
     try {
-      const published = await publishSpec(ctx, { workItemId: wi, body: assembled.body, acceptanceFiles, ...(plannedPrs === undefined ? {} : { plannedPrs }) });
+      const published = await publishSpec(ctx, { workItemId: wi, body: assembled.body, acceptanceFiles, ...privateLists, ...(plannedPrs === undefined ? {} : { plannedPrs }) });
       return { id: published.id, version: published.version };
     } catch (err) {
       if (err instanceof DiscussionsError && err.code === "external_requires_human") return "external";

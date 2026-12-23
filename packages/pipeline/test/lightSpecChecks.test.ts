@@ -60,8 +60,8 @@ describe("which check refused the PM's answer", () => {
 });
 
 describe("the second ask", () => {
-  it("the retried codes are exactly the four answer checks, each a listed refusal code, and only those", () => {
-    expect([...LIGHT_SPEC_RETRY_CODES].sort()).toEqual(["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing"]);
+  it("the retried codes are exactly the five answer checks, each a listed refusal code, and only those", () => {
+    expect([...LIGHT_SPEC_RETRY_CODES].sort()).toEqual(["light_answer_missing", "light_answer_too_large", "light_private_unclassified", "light_spec_empty", "light_split_flag_missing"]);
     for (const code of LIGHT_SPEC_RETRY_CODES) {
       expect(LIGHT_SPEC_REFUSAL_CODES).toContain(code);
       expect(isLightRetryCode(code)).toBe(true);

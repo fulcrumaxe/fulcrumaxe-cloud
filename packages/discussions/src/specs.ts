@@ -72,6 +72,9 @@ export interface PublishSpecInput {
    * Re-read here by the same parser the Spec step uses; an unreadable table is refused `invalid_planned_prs` before anything is written.
    */
   plannedPrs?: readonly PlannedPr[];
+  /** A paired repository's private-only paths the Spec needs changed (left for a person) and the ones it only mentions. Stored when non-empty. */
+  privateWork?: readonly string[];
+  privateMentioned?: readonly string[];
 }
 
 /** `spec.publish`. Inserts the next `spec_versions` row (previous
@@ -161,6 +164,12 @@ async function writeSpecVersion(
     if (planned.kind === "ok") plannedPrs = planned.rows;
   }
 
+  // A new version made from an older one (a Re-spec, an amendment) keeps its private lists: the text that carries them is kept too.
+  let privateLists: Record<string, unknown> = {
+    ...(!amend && input.privateWork?.length ? { private_work: input.privateWork } : {}),
+    ...(!amend && input.privateMentioned?.length ? { private_mentioned: input.privateMentioned } : {}),
+  };
+
   return withTenant(ctx.pool, accountIdOf(ctx.principal), async (client) => {
     const workItem = await lockWorkItem(client, workItemId);
     // A halted item gets no Spec from the pipeline (a person may still write one). Checked here and not only in recordStage:
@@ -188,13 +197,15 @@ async function writeSpecVersion(
       throw new DiscussionsError("spec_frozen", `the Spec is frozen while the work item is "${workItem.stage}"`);
     }
     if (respec !== null) {
-      const { rows: latest } = await client.query<{ version: number; acceptance_files: unknown; planned_prs: unknown }>(
-        `SELECT version, frontmatter -> 'acceptance_files' AS acceptance_files, frontmatter -> 'planned_prs' AS planned_prs FROM spec_versions
+      const { rows: latest } = await client.query<{ version: number; acceptance_files: unknown; planned_prs: unknown; private_lists: Record<string, unknown> | null }>(
+        `SELECT version, frontmatter -> 'acceptance_files' AS acceptance_files, frontmatter -> 'planned_prs' AS planned_prs,
+                jsonb_strip_nulls(jsonb_build_object('private_files', frontmatter -> 'private_files', 'private_work', frontmatter -> 'private_work', 'private_mentioned', frontmatter -> 'private_mentioned')) AS private_lists FROM spec_versions
           WHERE work_item_id = $1 AND erased_at IS NULL ORDER BY version DESC LIMIT 1`,
         [workItemId],
       );
       if (latest.length === 0) throw new DiscussionsError("no_spec_version", "this work item has no Spec version to add a file list to");
       if (Number(latest[0]!.version) !== respec.basedOnVersion) throw new DiscussionsError("spec_changed", "the Spec changed while the file list was being made");
+      privateLists = latest[0]!.private_lists ?? {};
       if (amend) {
         // The list is N's own, carried forward; a Spec with no readable list is re-specced first.
         if (parseAcceptanceScope(latest[0]!.acceptance_files).kind !== "known") throw new DiscussionsError("invalid_file_scope", "a Spec needs a readable list of the files it allows");
@@ -245,7 +256,7 @@ async function writeSpecVersion(
          (account_id, work_item_id, version, body, body_sha256, created_by_kind, created_by_user_id, frontmatter)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
        RETURNING id, created_at`,
-      [accountIdOf(ctx.principal), workItemId, version, body, bodySha256, actor.kind, actor.userId, JSON.stringify({ acceptance_files: acceptanceFiles, ...(plannedPrs === null ? {} : { planned_prs: plannedPrs }), ...(amend ? { amended_corrections: respec!.correctionIds } : {}) })],
+      [accountIdOf(ctx.principal), workItemId, version, body, bodySha256, actor.kind, actor.userId, JSON.stringify({ acceptance_files: acceptanceFiles, ...privateLists,...(plannedPrs === null ? {} : { planned_prs: plannedPrs }), ...(amend ? { amended_corrections: respec!.correctionIds } : {}) })],
     );
     const specVersionId = rows[0]!.id;
 

@@ -925,6 +925,14 @@ describe("what happens after the verdicts are recorded", () => {
       expect(t.worker.advanceStartFix.mock.calls.map((c) => Boolean((c[1] as AdvanceFixRequest).mergeBase))).toEqual([false, true]);
     });
 
+    it("a base round that still owes the merge, says it cannot fix it and pushed nothing goes to a person", async () => {
+      const t = setup(fresh({ baseFix: true, fixPushes: null, fixOutcome: { status: "succeeded", done: true, envelope: { summary: "s", cannot_fix: "The conflict is in files I may not change." } } }));
+      Object.assign(t.worker, { settlePairedBuild: vi.fn(async () => ({ baseFixOwed: true })) });
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "fix_cannot_in_code" });
+      expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+      expect(t.worker.advanceStartRun).not.toHaveBeenCalled();
+    });
+
     it("a round that cannot start leaves the review and the merge gate as they were; one already running ends the workflow without reviewing", async () => {
       const off = setup(fresh({ baseFix: true, fix: { ok: false, reason: "rounds_used" }, gates: [{ outcome: "refused", reasons: ["publish_halted"] }] }));
       await workItemAdvanceWorkflow(ARGS);
@@ -2896,6 +2904,15 @@ describe("item 64: a fix round that says it cannot fix the finding goes to a per
     expect(t.worker.advanceRecordRound).toHaveBeenCalledTimes(1);
     expect(t.worker.advanceBuildFailed).toHaveBeenCalledWith(expect.any(String), expect.any(String), "fix-1", "fix_cannot_in_code");
     expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "stopped", code: "fix_cannot_in_code", runId: "fix-1" }));
+  });
+
+  it("the head cannot be read after the round: the answer is not dropped, a person gets the item", async () => {
+    const w = fresh({ verdict: needsFix, rounds: [{ decision: "fix", round: 0, nextRound: 1 }, { decision: "all_passed", round: 1 }] });
+    // GitHub goes down at the moment the round's answer is read, and stays down.
+    w.fixOutcome = { status: "succeeded", done: true, envelope: { summary: "s", get cannot_fix() { w.githubDown = true; return gaveUp.cannot_fix; } } };
+    const t = setup(w);
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "fix_cannot_in_code" });
+    expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
   });
 
   it("a round that pushed its own change goes on to the next review, whatever it says", async () => {

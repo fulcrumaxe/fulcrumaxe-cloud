@@ -272,7 +272,7 @@ export interface AdvanceModuleDeps {
   /** D#597 CC-2b, injected from apps/web the same way: the pipeline's `publishAmendment`, the next Spec version (the old text plus the accepted amendments). `status` is published | already_published | refused. */
   amendSpec?: ((pool: Pool, accountId: string, workItemId: string, items: readonly AmendSpecItem[]) => Promise<{ status: string; reason?: string; version?: number }>) | null;
   /** D#483 P3, injected from apps/web: the pipeline's `publishLightSpec`: a small, bug or doc item's short Spec from the PM's result. */
-  lightSpec?: ((pool: Pool, accountId: string, workItemId: string, output: unknown) => Promise<{ status: string; reason?: string; version?: number }>) | null;
+  lightSpec?: ((pool: Pool, accountId: string, workItemId: string, output: unknown, retried?: boolean) => Promise<{ status: string; reason?: string; version?: number }>) | null;
   /** Records a build that ended without a pull request (in_progress -> needs_human). */
   buildFailed?: ((pool: Pool, accountId: string, workItemId: string, runId: string | null, code: string, attempt?: string) => Promise<AdvanceStepResult>) | null;
   /**
@@ -821,6 +821,8 @@ export interface AdvanceFacade {
   advanceLoadReview(who: AdvanceStepWho): Promise<AdvanceReviewLoad>;
   /** D#483 P3: the Spec's text for the version the person approved, or null (erased, or a newer version exists). Read inside the step that builds a prompt, never kept in the workflow. `privatePaths`: a paired repository's private-only paths, for the same prompt. */
   advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; sha256?: string; privatePaths?: string[] } | null>;
+  /** A paired repository's private-only paths, for a prompt written before there is a Spec to load (the short Spec's). Empty when the item's repository is not paired. */
+  advancePrivatePaths?(who: AdvanceStepWho): Promise<string[]>;
   /** D#483 P3: every verdict of one head recorded (passes first, non-passes last) and the decision that follows. */
   advanceRecordRound(who: AdvanceStepWho, input: Omit<AdvanceRoundInput, "accountId" | "workItemId">): Promise<AdvanceRoundResult | { decision: "refused"; reason: string }>;
   /** D#598 P7c: a new head that is only a merge of the base branch is recorded as re-checked (no reviewer runs), or answers `full_review` / `ci_pending`; nothing is written in those two. */
@@ -1827,6 +1829,17 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     });
   }
 
+  async function advancePrivatePaths(who: AdvanceStepWho): Promise<string[]> {
+    if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId)) return [];
+    return withTenant(runnerPool, who.accountId, async (client) => {
+      const r = await client.query<{ overlay_globs: string[] }>(
+        "SELECT p.overlay_globs FROM work_items w JOIN repo_pairing p ON p.repo_id = w.repo_id AND p.account_id = w.account_id WHERE w.id = $2 AND w.account_id = $1",
+        [who.accountId, who.workItemId],
+      );
+      return r.rows[0]?.overlay_globs ?? [];
+    });
+  }
+
   async function advanceRecordRound(who: AdvanceStepWho, input: Omit<AdvanceRoundInput, "accountId" | "workItemId">): Promise<AdvanceRoundResult | { decision: "refused"; reason: string }> {
     if (!deps.review || !deps.registry) return { decision: "refused", reason: "review_unavailable" };
     const sane =
@@ -2349,7 +2362,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     // A replay after the Spec was published: nothing more is published (a second publish would add a version).
     if (read.stage === "spec_ready" && read.version !== null) return { status: "published", reason: null, version: Number(read.version), ...(await specPlansSplit(who, Number(read.version))) };
     if (read.stage !== "triaged") return refusedWith(`stage_${read.stage ?? "gone"}`.replace(/[^a-z0-9_]/g, "_"));
-    const out = await deps.lightSpec(runnerPool, who.accountId, who.workItemId, read.run.envelope);
+    const out = await deps.lightSpec(runnerPool, who.accountId, who.workItemId, read.run.envelope, retried);
     const code = typeof out.reason === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(out.reason) ? out.reason : null;
     console.info(JSON.stringify({ event: "advance.light_spec", work_item_id: who.workItemId, status: out.status, reason: out.status === "refused" ? code : null, version: out.version ?? null }));
     if (out.status === "not_feasible" || out.status === "refused") {
@@ -2653,6 +2666,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     advanceRespec,
     advanceLoadReview,
     advanceLoadSpecText,
+    advancePrivatePaths,
     advanceRecordRound,
     advanceRecordMergeOnly,
     advanceStartFix,

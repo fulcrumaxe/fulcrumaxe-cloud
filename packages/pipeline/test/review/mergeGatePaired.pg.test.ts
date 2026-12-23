@@ -58,6 +58,10 @@ interface Opts {
   authorized?: string;
   pubChecks?: FakeRepoState["checks"];
   pubHead?: string;
+  /** The Spec's text, and `acceptance_files` entries on top of the usual ones. */
+  specBody?: string;
+  specFiles?: string[];
+  mentioned?: string[];
 }
 
 async function world(o: Opts = {}) {
@@ -68,8 +72,9 @@ async function world(o: Opts = {}) {
   await h.admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets', settings = $2::jsonb WHERE id = $1", [repoId, JSON.stringify(o.settings ?? { autoMerge: true })]);
   const { workItemId } = await discussingItem(h.runWriterPool, accountId, { title: "Add a footer", body: "Show the year in the footer.", category: "feature", repoId });
   await h.admin.query("UPDATE work_items SET gh_number = 7, repo_id = $2, stage = 'pr_opened', provenance = 'internal' WHERE id = $1", [workItemId, repoId]);
-  const body = "1. The footer shows the year.";
-  await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', '{\"acceptance_files\":[\"*\",\"src/**\",\"docs/**\",\"sql/**\",\"app/**\",\"apps/**\",\"lib/**\",\"packages/**\",\"test/**\",\"tests/**\",\"config/**\",\"scripts/**\",\"db/**\"]}')", [accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
+  const body = o.specBody ?? "1. The footer shows the year.";
+  const files = ["*", "src/**", "docs/**", "sql/**", "app/**", "apps/**", "lib/**", "packages/**", "test/**", "tests/**", "config/**", "scripts/**", "db/**", ...(o.specFiles ?? [])];
+  await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', $5::jsonb)", [accountId, workItemId, body, createHash("sha256").update(body).digest("hex"), JSON.stringify({ acceptance_files: files, ...(o.mentioned ? { private_mentioned: o.mentioned } : {}) })]);
   for (const role of ["code-reviewer", "acceptance-tester"]) {
     await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'production', 'succeeded', $4::jsonb, $5)", [accountId, workItemId, role, JSON.stringify({ verdict: "pass" }), HEAD]);
   }
@@ -330,6 +335,37 @@ describe("a paired item: the gate merges the public pull request", () => {
     expect(w.pub.merges).toEqual([]);
     expect(w.priv.merges).toEqual([]);
     expect((await events(w)).find((e) => e.kind === "merge_gate")).toMatchObject({ code: "ready_human_merges", reasons: ["auto_merge_not_allowed"] });
+  });
+
+  describe("a Spec that also asks for private-only files", () => {
+    const PRIVATE = { specFiles: [".autonomous-team/config.json"] };
+
+    it("everything passing and auto-merge on: the public change is held for a person", async () => {
+      const w = await world(PRIVATE);
+      expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["private_paths_left"], status: "posted" });
+      expect(w.pub.merges).toEqual([]);
+      expect((await events(w)).find((e) => e.kind === "merge_gate")).toMatchObject({ code: "ready_human_merges", reasons: ["private_paths_left"] });
+    });
+
+    it("a path the text names in no list is held, whatever the sentence says; listed as mentioned only: merged", async () => {
+      const body = "1. Do not change `.autonomous-team/config.json`.";
+      expect(await gate(await world({ specBody: body }))).toMatchObject({ reasons: ["private_paths_left"] });
+      expect(await gate(await world({ specBody: body, mentioned: [".autonomous-team/config.json"] }))).toMatchObject({ outcome: "merged" });
+    });
+
+    it("auto-merge off: the gate's answer is what it was", async () => {
+      const w = await world({ ...PRIVATE, settings: {} });
+      expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["auto_merge_not_allowed"], status: "posted" });
+    });
+
+    it("GitHub's auto-merge already switched on for the public pull request: no review status on the held head", async () => {
+      const w = await world(PRIVATE);
+      w.pub.autoMergeArmed = true;
+      expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["private_paths_left"], status: "skipped" });
+      expect(w.pub.posts).toEqual([]);
+      // Recorded, so the card can say why the person's own auto-merge is waiting.
+      expect((await events(w)).filter((e) => e.kind === "review_status").map((e) => e.code)).toContain("held_armed");
+    });
   });
 
   it("the reviewers' records are bound to the private head: a reviewer needs-fix there blocks the public merge", async () => {

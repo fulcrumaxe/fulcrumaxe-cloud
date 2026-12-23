@@ -5,6 +5,7 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { enqueueDedupeKey, listHeadRemovals, recordDriverEvent, toCode } from "@fx/core/src/work-items/driverEvents.js";
 import { PERSON_REQUEUE_REASON, queueAgainPending } from "@fx/core/src/work-items/queueIntent.js";
 import { readStackParentPull } from "@fx/core/src/work-items/stackParentPull.js";
+import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
 import { humanMergeOnly } from "@fx/db/src/humanMergeOnly.js";
 import { reportError } from "@fx/telemetry";
 import { decideQueueJump, JUMP_REFUSED_REASON, JUMP_THROTTLED_REASON, QUEUE_JUMP_REASON, type QueueJumpSettings } from "./queueJump.js";
@@ -407,6 +408,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   // not be read in full. Decided before the review status is posted: on a held head the status is withheld when auto-merge is switched on,
   // so it cannot complete on this head. Otherwise the status is posted as ever, so the person can merge where it is a required check.
   const personStops: Array<"protected_file_outside_spec" | "file_list_incomplete"> = [];
+  // A paired change never makes the Spec's private-only edits, so it is not the whole item: a person merges (privateNeeds.ts). Read from the Spec and the pairing each time, in every execution mode.
+  const privateLeft = publicPr !== null && (await withTenant(pool, accountId, (client) => readPrivateOnlyNeeds(client, accountId, workItemId))) !== null;
   if (readable) {
     // 2. Who is required on that head.
     // A paired item reads NO live file list: its changed files (for the security trigger and the tier) are the public change set at the bound commits, which the
@@ -462,7 +465,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
     // A paired item's public head is read once more right before the post: a status never goes on a head that moved after the checks above.
     const stillThere = publicPr === null || (await mergePort.getPullRequest(mergeRef)).headSha === mergeHead;
     // The go phase posts nothing: the status is the order phase's signal for a repository without CI, and never merge authority (the rows above decide).
-    const heldAndArmed = personStops.length > 0 && (await mergePort.getPullRequest(mergeRef)).autoMergeArmed !== false;
+    const heldAndArmed = (personStops.length > 0 || privateLeft) &&(await mergePort.getPullRequest(mergeRef)).autoMergeArmed !== false;
     if (go === undefined && reviewMode !== "runner_local_off" && extraBlockReasons.length === 0 && !heldAndArmed && stillThere && gateReviewerReasons(plan.roles, rows, reviewMode).length === 0) {
       const posted = await postReviewStatus(mergeHttp, { owner: mergeTarget.owner, name: mergeTarget.name, sha: mergeHead, local: reviewMode === "runner_local_on" });
       status = posted.ok ? "posted" : "failed";
@@ -471,6 +474,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       await withTenant(pool, accountId, (client) =>
         recordDriverEvent(client, accountId, { workItemId, kind: "review_status", dedupeKey: publicPr === null ? `status:${headSha}` : `status:${headSha}:${mergeHead}`, code: status, headSha, prNumber }),
       );
+      // The card says why a person's own auto-merge is waiting: the status was left unset for the private work (privateNeeds.ts).
+      if (privateLeft && heldAndArmed) await withTenant(pool, accountId, (client) => recordDriverEvent(client, accountId, { workItemId, kind: "review_status", dedupeKey: `armed:${mergeHead}`, code: "held_armed", headSha, prNumber }));
     }
   }
 
@@ -588,6 +593,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       // The go phase binds to the head the runner attested (the order's); the order phase to the head just read.
       ...(publicPr !== null ? { reviewedHeadSha: headSha, expectedHeadSha: go?.attestation.publicHead ?? mergeHead } : input.expectedHeadSha !== undefined ? { expectedHeadSha: input.expectedHeadSha } : {}),
       extraBlockReasons,
+      ...(privateLeft ? { autoMergeHolds: ["private_paths_left"] as const } : {}),
       // D#598 P1d-1: a paired item's public pull request has its author checked whatever its repository reports about itself.
       ...(publicPr !== null ? { pairedPublic: true } : {}),
       ...(input.expectedSignals !== undefined ? { expectedSignals: input.expectedSignals } : {}),

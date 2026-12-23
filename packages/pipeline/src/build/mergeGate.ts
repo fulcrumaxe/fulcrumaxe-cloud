@@ -406,6 +406,8 @@ export interface MergeGateInput {
   expectedHeadSha?: string;
   /** Stops the caller already knows (e.g. `public_head_unrecorded`); any entry means the gate does not merge and marks the pull request for a person. */
   extraBlockReasons?: readonly MergeBlockReason[];
+  /** Stops that apply only where the gate would otherwise merge: with auto-merge off the person merges anyway, and the answer (and any receipt) stays as it was. */
+  autoMergeHolds?: readonly MergeBlockReason[];
   /** D#519 MQ3-b: check-run names and status contexts that were green on the reviewed head; each must be present and green on the head gated (`missingExpectedSignals`). Absent: none expected. */
   expectedSignals?: readonly string[];
   /**
@@ -467,6 +469,8 @@ export type MergeBlockReason =
   | "protected_file_outside_spec"
   /** A cloud sandbox change whose file list could not be read in full: nothing shows it stays inside the Spec's list. */
   | "file_list_incomplete"
+  /** Two planes: the approved Spec asks for changes to private-only paths, which a paired change never makes: a person does them, and merges. */
+  | "private_paths_left"
   /** D#6 CLOUD-POSTS-FX-GATE1 PR 1c: a cloud item's public head carries an `fx-gate1` that our App's bot did not post (a person, a token or another app); it is not counted. */
   | "gate1_status_foreign"
   /** Two planes: the item's repository is paired and its public pull request is not open (not opened yet, closed or merged). The private copy never merges in its place. */
@@ -1052,6 +1056,7 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   const allowed = await deps.isAutoMergeAllowed({ accountId: input.accountId, workItemId: input.workItemId });
   if (allowed === PUBLIC_REPO_CLAMP_HOLD) reasons.push("public_repo_clamp");
   else if (allowed !== true) reasons.push("auto_merge_not_allowed");
+  if (allowed === true) reasons.push(...(input.autoMergeHolds ?? []));
   // D#6 M1G-a: the operator's lock. A reason is always added, so the merge call below is unreachable for a locked repo.
   if (input.humanMergeOnly === true) reasons.push("human_merge_only");
   for (const r of input.extraBlockReasons ?? []) if (!reasons.includes(r)) reasons.push(r);
@@ -1114,7 +1119,7 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
  * fix does not make worse. `public_head_unrecorded` is NOT here: the round's start answers review-again for a public head that is not the stamped one, so it would start nothing and loop the review. Every other stop (a reviewer, CI, the author, a draft, a stacked item, a person-managed branch, an unreviewed public head, order, a busy repository) keeps the gate's own
  * answer: no paid round runs for an item held for those. The stop itself stays in the reasons; the gate runs all its checks again once the round has put a new head up.
  */
-const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp"];
+const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left"];
 
 /** Bug 147: whether GitHub now calls the pull request conflicting at the gated head. Only a clear `dirty` with `mergeable: false` counts; a read that fails or is not settled is "no" (the stop stands as it was). */
 async function isConflicting(github: MergeGateGitHubPort, pr: PullRequestRef, headSha: string): Promise<boolean> {

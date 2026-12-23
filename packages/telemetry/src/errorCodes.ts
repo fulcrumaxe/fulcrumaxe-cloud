@@ -172,6 +172,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "light_answer_missing",
   "light_answer_too_large",
   "light_spec_empty",
+  "light_private_unclassified",
   "light_split_flag_missing",
   "planned_prs_too_large",
   "planned_split_missing",
