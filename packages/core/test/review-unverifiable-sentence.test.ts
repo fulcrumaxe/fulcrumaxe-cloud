@@ -30,3 +30,12 @@ describe('reviewerUnverifiableSentence', () => {
     expect(reviewerUnverifiableSentence([], [{ criterion: 'A', reason: 'r' }])).toBeNull();
   });
 });
+
+describe('the activity notice says why the checks did not stand in', () => {
+  const items = [{ criterion: 'AC1', reason: 'no browser' }];
+  it('a private copy, a check that did not run, and neither', () => {
+    expect(reviewerUnverifiableSentence(['acceptance_tester', 'ci_private_copy'], items)).toContain('nothing has tested this: it is not a pass. The change to merge is the public pull request');
+    expect(reviewerUnverifiableSentence(['acceptance_tester', 'ci_no_cover'], items)).toContain('do not show that the tests for this change ran');
+    expect(reviewerUnverifiableSentence(['acceptance_tester'], items)).not.toContain('not a pass');
+  });
+});

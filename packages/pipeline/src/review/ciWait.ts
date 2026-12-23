@@ -1,9 +1,10 @@
 import type { Pool } from "pg";
 import type { PublicPullRequestLookup } from "./publicPullRequest.js";
 import type { CiSnapshot } from "../build/mergeGate.js";
-import { SHA_PATTERN } from "../build/mergeGate.js";
+import { ranEverySuite, SHA_PATTERN } from "../build/mergeGate.js";
 import type { GitHubHttp } from "../build/githubMergePort.js";
-import { attestGate1Head, GATE1_CONTEXT } from "./gate1Attest.js";
+import { attestGate1Head, gate1AttestEnabled, GATE1_CONTEXT } from "./gate1Attest.js";
+import { readGate1CreatorFor } from "./gate1Creator.js";
 import { loadReviewContext } from "./context.js";
 import { REVIEW_STATUS_CONTEXT } from "./githubReads.js";
 import { createReviewGitHubPort } from "./mergeGateRun.js";
@@ -52,8 +53,16 @@ export interface CiWaitReading {
   running?: string[];
   /** When settled, the names of the finished checks and statuses that did not succeed (public names only). */
   failed?: string[];
-  /** Settled, and every check run and status on the head succeeded (success, skipped or neutral only; nothing cancelled or red). */
+  /** Settled, and every check run and status on the head succeeded (success, skipped or neutral only; nothing cancelled or red). Says nothing about what was tested. */
   allGreen?: boolean;
+  /**
+   * The only reading that may stand in for a test a reviewer could not run: `allGreen`, and the suites that would test this change can be said to have run on
+   * this head. A skipped or neutral check is a suite that may not have run, unless Gate 1 (`fx-gate1`, posted only for a full-scope run) is on the head. The
+   * gate also takes it away from a paired item's private copy, whose CI leaves the product suites out. Unknown is never true.
+   */
+  suitesRan?: boolean;
+  /** The reading is of a paired item's private copy (it has no open public pull request). */
+  privateCopy?: true;
 }
 
 const MAX_MISSING_NAMES = 5;
@@ -96,7 +105,10 @@ export function readCiWaitNamed(snapshot: CiSnapshot, headSha: string, opts: { f
     const GREEN = new Set(["success", "skipped", "neutral"]);
     const runs = Array.isArray(snapshot.checkRuns) ? snapshot.checkRuns : [];
     const sts = (Array.isArray(snapshot.statuses) ? snapshot.statuses : []).filter((st) => st.context !== REVIEW_STATUS_CONTEXT);
-    if (runs.length > 0 && runs.every((c) => c.status === "completed" && c.conclusion !== null && GREEN.has(c.conclusion)) && sts.every((st) => st.state === "success")) out.allGreen = true;
+    if (runs.length > 0 && runs.every((c) => c.status === "completed" && c.conclusion !== null && GREEN.has(c.conclusion)) && sts.every((st) => st.state === "success")) {
+      out.allGreen = true;
+      if (ranEverySuite(snapshot)) out.suitesRan = true;
+    }
   }
   return out;
 }
@@ -138,6 +150,9 @@ export function onlyGate1Missing(reading: CiWaitReading, snapshot: CiSnapshot): 
   return reading.state === "pending" && reading.reasons.length === 1 && reading.reasons[0] === "required_missing" && missing.length === 1 && missing[0] === GATE1_CONTEXT;
 }
 
+/** The same reading, saying nothing about what was tested. */
+const withoutSuites = ({ suitesRan: _, ...reading }: CiWaitReading): CiWaitReading => reading;
+
 /** What `recordRound` asks before it records anything. A throw is not an answer: the caller's step retries, and nothing is recorded. */
 export interface CiGate {
   read(input: { accountId: string; workItemId: string; prNumber: number; headSha: string }): Promise<CiWaitReading>;
@@ -178,24 +193,25 @@ export function createCiGate(deps: {
       if (!loaded.ok) throw new Error(`ci wait: ${loaded.reason}`);
       const ctx = loaded.ctx;
       // `pr` is null for a paired item whose public pull request is not open: the wait reads the private copy then, and the merge gate stops with `public_pr_not_open`.
-      const publicPr = deps.openPublicHttp !== undefined && deps.publicPullRequest !== undefined ? ((await deps.publicPullRequest(input.accountId, input.workItemId))?.pr ?? null) : null;
+      const paired = deps.openPublicHttp !== undefined && deps.publicPullRequest !== undefined ? await deps.publicPullRequest(input.accountId, input.workItemId) : null;
+      const publicPr = paired?.pr ?? null;
       if (publicPr !== null && deps.openPublicHttp !== undefined) {
         const http = await deps.openPublicHttp({ repoId: ctx.repoId, owner: publicPr.owner, name: publicPr.name, executionMode: ctx.executionMode });
-        const port = createReviewGitHubPort({ pool: deps.pool, http }, { ...ctx, owner: publicPr.owner, name: publicPr.name }, { accountId: input.accountId, workItemId: input.workItemId, prNumber: publicPr.number, recordedBranch: publicPr.branch });
+        // The code repository's branch rules are read too, as the merge gate reads them: `fx-gate1` may be required by a ruleset only, and the attester is asked from here.
+        const port = createReviewGitHubPort({ pool: deps.pool, http, pairedQueueReads: true }, { ...ctx, owner: publicPr.owner, name: publicPr.name }, { accountId: input.accountId, workItemId: input.workItemId, prNumber: publicPr.number, recordedBranch: publicPr.branch });
         const ref = { repoId: ctx.repoId, prNumber: publicPr.number };
         const live = (await port.getPullRequest(ref)).headSha;
         if (!SHA_PATTERN.test(live)) throw new Error("ci wait: malformed public head sha");
         // No stamp, or a republish in flight (the stamp may still equal the live head): wait before any checks read.
         if (!publicPr.managedByPerson && (publicPr.stampedHead === null || publicPr.pushState === "updating" || publicPr.pushState === "waiting_person_pushed")) return { state: "pending", reasons: ["wrong_head"] };
-        const snapshot = await port.getCiSnapshot(ref, live);
+        let snapshot = await port.getCiSnapshot(ref, live);
         let reading = readCiWaitNamed(snapshot, live);
         // D#6 CLOUD-POSTS-FX-GATE1: only a head the platform pushed is attested, and only while `fx-gate1` is still missing from it: either it is the one thing the wait
         // is for, or the reading is still pending for other reasons too (the first CI running). The second case lets the full-scope run start beside the first one
         // instead of after it: with no `ci:full` label the attester adds it at once; with the label on it can only wait or fail early. Once `fx-gate1` exists on the
         // head (ours or someone else's) the attester is not called again: a failure post is terminal and a foreign status is never overwritten. A pending reading keeps
         // its own reasons plus the Gate 1 one; after a post GitHub is read again.
-        // "Still missing" is read from the head's own statuses, not from the required list: the wait's port does not read repository rulesets (where `fx-gate1` is
-        // required), so its required list can be empty in production.
+        // "Still missing" is read from the head's own statuses, not from the required list: a repository need not require `fx-gate1` for the attester to be wanted.
         const gate1Absent = !(snapshot.statuses ?? []).some((s) => s.context === GATE1_CONTEXT);
         if ((onlyGate1Missing(reading, snapshot) || (reading.state === "pending" && gate1Absent && deps.gate1 !== undefined && deps.gate1.repos.size > 0)) && !publicPr.managedByPerson && publicPr.stampedHead === live) {
           const gate1 = deps.gate1;
@@ -204,16 +220,27 @@ export function createCiGate(deps: {
           } else {
             // Both paths (TL ruling 11-07 01:25): a runner_local pair's fenced client reads through its documents, a hosted pair's merge_gate client through REST.
             const out = await attestGate1Head(http, { repos: gate1.repos, owner: publicPr.owner, name: publicPr.name, number: publicPr.number, sha: live, ourLogin: () => gate1.ourLogin(ctx.repoId), readHead: async () => (await port.getPullRequest(ref)).headSha });
-            if (out.kind === "posted" || out.kind === "already") reading = readCiWaitNamed(await port.getCiSnapshot(ref, live), live);
-            else if (out.kind !== "off") reading = { ...reading, state: "pending", reasons: [...reading.reasons, "gate1_waiting"] };
+            if (out.kind === "posted" || out.kind === "already") {
+              snapshot = await port.getCiSnapshot(ref, live);
+              reading = readCiWaitNamed(snapshot, live);
+            } else if (out.kind !== "off") reading = { ...reading, state: "pending", reasons: [...reading.reasons, "gate1_waiting"] };
           }
         }
         if (reading.state === "settled" && !publicPr.managedByPerson && publicPr.stampedHead !== live) return { state: "pending", reasons: ["wrong_head"] };
-        return reading;
+        // A green with a check that did not run stands in only with our own `fx-gate1`: who posted it is read the way the merge gate reads it, for listed pairs only.
+        const g1 = deps.gate1;
+        if (reading.allGreen === true && reading.suitesRan !== true && g1 !== undefined && gate1AttestEnabled(g1.repos, publicPr.owner, publicPr.name) && (snapshot.statuses ?? []).some((s) => s.context === GATE1_CONTEXT && s.state === "success")) {
+          const who = await readGate1CreatorFor(http, { owner: publicPr.owner, name: publicPr.name, sha: live }, await g1.ourLogin(ctx.repoId));
+          if (who.ours && who.state === "SUCCESS") reading = { ...reading, suitesRan: true };
+        }
+        // The public checks test this change only when the public head was built from the reviewed one, and nobody else has written to that branch since.
+        return publicPr.managedByPerson || publicPr.sourceHead !== input.headSha ? withoutSuites(reading) : reading;
       }
       const http = await deps.openHttp({ repoId: ctx.repoId, owner: ctx.owner, name: ctx.name, executionMode: ctx.executionMode });
       const port = createReviewGitHubPort({ pool: deps.pool, http }, ctx, { accountId: input.accountId, workItemId: input.workItemId, prNumber: input.prNumber });
-      return readCiWaitNamed(await port.getCiSnapshot({ repoId: ctx.repoId, prNumber: input.prNumber }, input.headSha), input.headSha, { followsPullRequest: ctx.executionMode === "runner_local" });
+      const reading = readCiWaitNamed(await port.getCiSnapshot({ repoId: ctx.repoId, prNumber: input.prNumber }, input.headSha), input.headSha, { followsPullRequest: ctx.executionMode === "runner_local" });
+      // A paired item with no public pull request: what was just read is the private copy, whose CI leaves the product suites out.
+      return paired === null ? reading : { ...withoutSuites(reading), privateCopy: true };
     },
   };
 }

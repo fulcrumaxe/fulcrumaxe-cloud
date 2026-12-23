@@ -159,6 +159,8 @@ export interface CiSnapshot {
   /** The branch-protection read was refused (403) or answered 404 without GitHub's own messages, so the required checks are UNKNOWN,
    * not empty. CI is never green from such a snapshot, in any mode. */
   protectionUnreadable?: boolean;
+  /** `fx-gate1` = success on this commit was posted by our App's bot, as read by the caller (mergeGateRun.ts, ciWait.ts). Never set by a snapshot read. */
+  gate1ByOurApp?: true;
 }
 
 /**
@@ -572,6 +574,18 @@ export function hasRepoOwnCi(snapshot: CiSnapshot): boolean {
     snapshot.checkRuns.some((c) => c.name.toLowerCase() !== ours && c.status === "completed" && (c.conclusion === "success" || c.conclusion === "neutral")) ||
     snapshot.statuses.some((s) => s.context.toLowerCase() !== ours && s.state === "success")
   );
+}
+
+/**
+ * Whether the suites that would test a change can be said to have run on this commit: there is at least one check run and every one concluded `success`, or
+ * Gate 1's status (`fx-gate1`, posted only for a full-scope run) is a success on it AND our App posted it (`gate1ByOurApp`, set only by a caller that read
+ * the poster). A `skipped` or `neutral` run is a suite that may not have run, and a head with no check run shows none. This says nothing about green: the
+ * caller asks that first. It is what lets a green stand in for a test a reviewer could not run (the round decision and this gate).
+ */
+export function ranEverySuite(snapshot: CiSnapshot): boolean {
+  const ours = REVIEW_STATUS_CONTEXT_NAME.toLowerCase();
+  const runs = snapshot.checkRuns.filter((c) => c.name.toLowerCase() !== ours);
+  return snapshot.gate1ByOurApp === true || (runs.length > 0 && runs.every((c) => c.conclusion === "success"));
 }
 
 /**
@@ -1013,10 +1027,10 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   const ci = await deps.github.getCiSnapshot(input.pr, headSha);
   const ciGreen = isCiGreen(ci, headSha) && missingExpectedSignals(ci, input.expectedSignals ?? []).length === 0;
   if (!ciGreen) reasons.push("ci_not_green");
-  // The round decision counts the acceptance tester's `unverifiable` as covered when CI is entirely green on
-  // this head; the gate reads the tester's own run verdict, so it applies the same rule here: green CI, a succeeded latest tester run whose verdict is `unverifiable`.
+  // The round decision counts the acceptance tester's `unverifiable` as covered when CI is green on this head and ran the suites
+  // (`ranEverySuite`); the gate reads the tester's own run verdict, so it applies the same rule here: that green, a succeeded latest tester run whose verdict is `unverifiable`.
   // A check run or status the repository owns must be among the green signals: our own review status can never be the only one.
-  if (ciGreen && hasRepoOwnCi(ci) && reasons.includes("verdict_not_pass_acceptance_tester")) {
+  if (ciGreen && hasRepoOwnCi(ci) && ranEverySuite(ci) && reasons.includes("verdict_not_pass_acceptance_tester")) {
     const tester = rows.filter((r) => r.role === "acceptance-tester" && r.is_latest);
     if (tester.length > 0 && tester.every((r) => r.status === "succeeded" && r.verdict === "unverifiable")) {
       reasons.splice(reasons.indexOf("verdict_not_pass_acceptance_tester"), 1);

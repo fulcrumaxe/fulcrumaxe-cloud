@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordDriverEvent, reviewFixRoundsSql, toCode } from "@fx/core/src/work-items/driverEvents.js";
-import { UNVERIFIABLE_ESCALATION_CODE } from "@fx/core/src/work-items/reviewHold.js";
+import { UNVERIFIABLE_ESCALATION_CODE, UNVERIFIABLE_NO_COVER_REASON, UNVERIFIABLE_PRIVATE_COPY_REASON } from "@fx/core/src/work-items/reviewHold.js";
 import { checkFixRound, maxFixRounds } from "@fx/spend";
 import type { ExecutionTargetRegistry } from "@fx/runner";
 import { escalate } from "../build/fixLoop.js";
@@ -21,7 +21,7 @@ import { recordVerdictsInOrder, type GatheredVerdict, type RecordedVerdict, type
  *                no fix round starts, and the driver stops with the fact `reviewer_environment`. The same for every account.
  *   unverifiable  a required reviewer says it could not verify some criteria here (its test skipped or could not run in its environment): a fact about the
  *                environment, not a judgment of the code. Its verdict is not recorded, no fix round starts, and the item goes to Needs a person (`escalated`, code
- *                `reviewer_unverifiable`, reasons: the roles) with the criteria in the reviewer's run. Real problems the OTHER reviewers found still decide first
+ *                `reviewer_unverifiable`, reasons: the roles, then why the checks did not stand in, see reviewHold.ts) with the criteria in the reviewer's run. Real problems the OTHER reviewers found still decide first
  *                (a `fail` is reviewer_fail, a `needs-fix` is a fix round): a person is asked only when nothing else is wrong.
  *   reviewer_no_verdict  a required reviewer's runs on this head kept ending without a verdict (killed at a memory limit, a lost runner, cancelled,
  *                out of time) and the driver's bounded re-runs are used up. Its `fail` is not a verdict: nothing is recorded for it, no fix round
@@ -107,9 +107,9 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
   const ciRed = ciFailed !== null && input.verdicts.some((v) => v.role === "code-reviewer" && v.verdict === "pass");
   if (ciRed) input = { ...input, verdicts: input.verdicts.map((v) => (v.role === "code-reviewer" && v.verdict === "pass" ? { ...v, verdict: "needs-fix" as const } : v)) };
   // The acceptance tester's `unverifiable` (a criterion's test could not run in ITS
-  // environment) counts as covered when the pull request's CI on this exact head is entirely green; the post-merge browser verify still checks every visible criterion.
-  // Anything short of all-green (a red, cancelled, pending or missing check) keeps today's stop for a person. The cover is logged.
-  const ciCovers = wait.state === "settled" && wait.allGreen === true;
+  // environment) counts as covered when the suites that test this change ran and passed on this head (`suitesRan`, see ciWait.ts: a green that skipped them, or a
+  // private copy's green, is not that). Anything less keeps the stop for a person: not a pass, and not a complaint about the code. The cover is logged.
+  const ciCovers = wait.state === "settled" && wait.suitesRan === true;
   const coveredRoles = ciCovers ? input.verdicts.filter((v) => v.unverifiable === true && v.role === "acceptance-tester") : [];
   if (coveredRoles.length > 0) {
     console.log(JSON.stringify({ event: "review.unverifiable_covered_by_ci", work_item_id: input.workItemId, head: input.headSha.slice(0, 12), roles: coveredRoles.map((v) => v.role) }));
@@ -166,7 +166,10 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
   } else if (decision === "unverifiable") {
     const unverifiable = input.verdicts.filter((v) => v.unverifiable === true && input.requiredRoles.includes(v.role));
     const runId = unverifiable[0]!.runId;
-    const reasons = [...new Set(unverifiable.map((v) => toCode(v.role)))].slice(0, 4);
+    // Where only the acceptance tester could not verify, the checks could have stood in: say why they did not. A green that simply is not all green keeps no word.
+    const coverable = unverifiable.every((v) => v.role === "acceptance-tester");
+    const why = !coverable || wait.state !== "settled" ? [] : wait.privateCopy === true ? [UNVERIFIABLE_PRIVATE_COPY_REASON] : wait.allGreen === true ? [UNVERIFIABLE_NO_COVER_REASON] : [];
+    const reasons = [...[...new Set(unverifiable.map((v) => toCode(v.role)))].slice(0, 4), ...why];
     await withTenant(pool, input.accountId, async (client) => {
       // The same shape as reviewer_no_verdict: the move to Needs a person and the escalation fact are one transaction, and an item already there only gets the fact
       // (Needs a person has no edge to itself). The criteria and the reasons stay in the reviewer's run; the card reads them from there by this fact's run id.

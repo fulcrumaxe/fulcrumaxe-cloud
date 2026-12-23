@@ -6,7 +6,7 @@ import { CONFLICT_ROUND_UNAVAILABLE_SENTENCE } from './conflictRound.js';
 import { CI_MISSING_PREFIX, CI_RUNNING_PREFIX } from './driverEvents.js';
 import { blockingReasons, isQueuedSql, removedByPerson } from './mergeReadiness.js';
 import { CLOSE_ON_GITHUB_STAGES } from './operatorActions.js';
-import { readReviewHold } from './reviewHold.js';
+import { noCoverSentence, readReviewHold } from './reviewHold.js';
 import { cleanWorkItemTitle } from './title.js';
 
 /**
@@ -71,6 +71,11 @@ export const STALL_ACTION_LABELS: Readonly<Record<string, string>> = Object.free
 /** What a person shrinks when a job is too large to send to a runner; the build card and the reviewer-start card both say it. */
 const JOB_TOO_LARGE_SHRINK = "Shrink the Spec's file list or the context it pulls in (pinned files, memory, long task text)";
 
+/** The card's words for a reviewer that could not run the tests; `button` is what a person presses to start it again. */
+function reviewerEnvironmentWords(button: string): string {
+  return `A reviewer could not run the tests, so the review stopped. Once the tests can run, press ${button}: that reviewer starts again on the same commit, up to 3 runs in all. If an earlier review round on this commit asked for changes, those come first, in a fix round. If it reported findings, or has used its 3 runs, press Request changes or push a commit instead. This item gives up its build slot while it waits, and counts toward the limit again when you go on.`;
+}
+
 /** Code words that read badly as a sentence; every other code is shown with its underscores as spaces. */
 export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   split_envelope_short: "Waiting for the account's budget to cover the first run. The pull requests of this Spec are made as soon as it does.",
@@ -109,7 +114,7 @@ export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   reviewer_fail: "A reviewer could not approve this change. Open that reviewer's run to read what it found.",
   reviewer_no_verdict: 'A reviewer kept ending without a verdict.',
   reviewer_unverifiable: 'A reviewer could not check some of the criteria in its environment.',
-  reviewer_environment: 'A reviewer could not run the tests, so the review stopped. Once the tests can run, press Approve and review or Continue the review for this item: that reviewer starts again on the same commit, up to 3 runs in all. If an earlier review round on this commit asked for changes, those come first, in a fix round. If it reported findings, or has used its 3 runs, press Request changes or push a commit instead. This item gives up its build slot while it waits, and counts toward the limit again when you go on.',
+  reviewer_environment: reviewerEnvironmentWords("this item's review button (Approve and review, Continue the review or Check the merge)"),
   wait_timeout: 'A fix round ran out of time and was stopped.',
   halted: 'The work was halted.',
   conflict_round_unavailable: CONFLICT_ROUND_UNAVAILABLE_SENTENCE,
@@ -203,6 +208,10 @@ export function classifyStall(f: StallFacts): Stall | null {
   const last = f.last;
   const sentenceFor = (code: string | null, fallback: string, reasons: readonly string[] = []): string => {
     if (code === 'ci_wait_timeout') return ciWaitTimeoutWords(reasons);
+    const noCover = code === 'reviewer_unverifiable' ? noCoverSentence(reasons) : null;
+    if (noCover !== null) return `${STOP_WORDS.reviewer_unverifiable} ${noCover} Press Continue the review to read the checks again (no reviewer runs again), or verify it yourself and merge or close the pull request on GitHub, or press Request changes on its card.`;
+    // The sentence names the one button this stage really shows (Needs a person only gets here held for the review).
+    if (code === 'reviewer_environment') return reviewerEnvironmentWords(STALL_ACTION_LABELS[f.stage] ?? 'Continue the review');
     if (code !== null && STOP_WORDS[code] !== undefined) return STOP_WORDS[code]!;
     // `not_started_<reason>`: a reviewer was refused at the start (older facts end in the reviewer's role instead of a reason).
     if (code !== null && code.startsWith('not_started_')) return `A reviewer couldn't start (${humanise(code.slice('not_started_'.length))}), so the review stopped before it could finish.`;
@@ -213,7 +222,7 @@ export function classifyStall(f: StallFacts): Stall | null {
     return { code: 'stopped', why: sentenceFor(last.code, 'The pipeline stopped', last.reasons), since: last.at };
   }
   if (last !== null && last.kind === 'escalated') {
-    return { code: 'handed_over', why: sentenceFor(last.code, 'The pipeline handed this to a person'), since: last.at };
+    return { code: 'handed_over', why: sentenceFor(last.code, 'The pipeline handed this to a person', last.reasons), since: last.at };
   }
   if (last !== null && REFUSAL_KINDS.includes(last.kind)) {
     const base = last.kind === 'build_refused' ? "The build couldn't start" : last.kind === 'fix_round_failed' ? 'The fix round ended without finishing' : last.kind === 'resume_refused' ? "The work couldn't be resumed" : "The fix round couldn't start";
