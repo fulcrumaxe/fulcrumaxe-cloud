@@ -19,5 +19,6 @@ export type { WallpaperImage, WallpaperImageRefusal, WallpaperImageResult } from
 export {
   wallpaperPromptTurn, wallpaperPromptRequestBody, wallpaperPromptUserMessage, wallpaperNonce, WALLPAPER_NONCE_LENGTH, WALLPAPER_PROMPT_TEMPERATURE, WALLPAPER_PROMPT_MODEL, WALLPAPER_PROMPT_PROVIDER, WALLPAPER_PROMPT_PROVIDER_OPTIONS,
   WALLPAPER_PROMPT_MAX_TOKENS, WALLPAPER_PROMPT_TIMEOUT_MS, WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_PROMPT_SCHEMA,
+  WALLPAPER_IDEA_COUNT, WALLPAPER_EXISTING_MAX, WALLPAPER_EXISTING_CHARS, wallpaperPromptMaxUserBytes,
 } from './wallpaperPromptTurn.js';
 export type { WallpaperPromptTurnParams, WallpaperPromptTurnResult } from './wallpaperPromptTurn.js';
