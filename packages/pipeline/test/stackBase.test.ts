@@ -112,7 +112,7 @@ describe("createStackBasePort over the real installation client", () => {
   });
 
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-  const TARGET = { repoId: "11111111-1111-4111-8111-111111111111", owner: "acme", name: "widgets", prNumber: 41 };
+  const TARGET = { repoId: "11111111-1111-4111-8111-111111111111", owner: "acme", name: "widgets", prNumber: 41, headBranch: "fx/issue-41" };
 
   function setup(pull: unknown, ref: { status: number; body: unknown } | "unrequested" = { status: 200, body: { object: { sha: HEAD } } }, pullFailures = 0) {
     let failsLeft = pullFailures;
@@ -210,6 +210,20 @@ describe("createStackBasePort over the real installation client", () => {
     expect(down.calls.filter((c) => c.path === "/repos/acme/widgets/pulls/41")).toHaveLength(3);
   });
 
+  it.each([
+    ["an open pull request on another item's branch", pr({ head: { sha: HEAD, ref: "fx/issue-77", repo: { full_name: "acme/widgets" } } })],
+    ["a merged pull request on another branch", pr({ state: "closed", merged: true, head: { sha: HEAD, ref: "feature/other", repo: { full_name: "acme/widgets" } } })],
+    ["a merged pull request from a fork's branch of the same name", pr({ state: "closed", merged: true, head: { sha: HEAD, ref: "fx/issue-41", repo: { full_name: "forker/widgets" } } })],
+  ])("%s is not the parent's: no pull request to read, and no branch is read", async (_l, body) => {
+    const t = setup(body, "unrequested");
+    await expect(t.port.readParent(TARGET)).rejects.toBeInstanceOf(StackParentMissingError);
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it("a parent whose own branch cannot be established has no pull request to read", async () => {
+    await expect(setup(pr()).port.readParent({ ...TARGET, headBranch: null })).rejects.toBeInstanceOf(StackParentMissingError);
+  });
+
   it("a branch ref answer without an object sha throws", async () => {
     const t = setup(pr(), { status: 200, body: { object: {} } });
     await expect(t.port.readParent(TARGET)).rejects.toThrow("branch read answered 200");
@@ -275,7 +289,7 @@ describe("createStackBasePort: a parent with a public copy is asked about the pu
     });
     return { port, privateReads, publicReads };
   }
-  const TARGET = { repoId: "11111111-1111-4111-8111-111111111111", owner: "acme", name: "widgets", prNumber: 41 };
+  const TARGET = { repoId: "11111111-1111-4111-8111-111111111111", owner: "acme", name: "widgets", prNumber: 41, headBranch: "fx/issue-41" };
   const target = { ...TARGET, publicPr: PUB };
 
   it.each([

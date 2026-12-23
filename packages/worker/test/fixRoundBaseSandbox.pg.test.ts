@@ -522,7 +522,10 @@ describe("FIXROUND-BASE-SYNC-SANDBOX: the sandbox side gets the same base sync [
       const parent = randomUUID();
       await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number) VALUES ($1, $2, $3, 'issue', 'internal', 'pr_opened', $4)", [parent, t.a.accountId, t.a.repoId, nextNumber++]);
       if (parentPr !== null) {
-        await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, envelope) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', 'sandbox', $4, $5::jsonb)", [randomUUID(), t.a.accountId, parent, t.a.repoId, JSON.stringify({ summary: "built", pr_number: parentPr })]);
+        const run = randomUUID();
+        await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, envelope) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', 'sandbox', $4, $5::jsonb)", [run, t.a.accountId, parent, t.a.repoId, JSON.stringify({ summary: "built", pr_number: parentPr })]);
+        // The branch the platform recorded for the parent's build: its pull request counts only when it is on this branch.
+        await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'build.branch', $3::jsonb)", [t.a.accountId, run, JSON.stringify({ branch: "fx/parent" })]);
       }
       await admin.query("UPDATE work_items SET stack_parent_id = $1 WHERE id = $2", [parent, t.w]);
       return t;
@@ -553,7 +556,7 @@ describe("FIXROUND-BASE-SYNC-SANDBOX: the sandbox side gets the same base sync [
       const tip = "tip" in over ? over.tip : PARENT_TIP;
       const repo = { id: t.a.repoId, owner: "acme", name: "widgets" };
       expect(syncBase.mock.calls.map((c) => c[0])).toEqual([{ repo, branch: t.branch, prNumber: PR, publicCopy: true, readOnly: true }, { repo, branch: t.branch, prNumber: PR, publicCopy: true, stackBranch: "fx/parent" }]);
-      expect(stackBase.readParent).toHaveBeenCalledWith({ repoId: t.a.repoId, owner: "acme", name: "widgets", prNumber: PARENT_PR });
+      expect(stackBase.readParent).toHaveBeenCalledWith({ repoId: t.a.repoId, owner: "acme", name: "widgets", prNumber: PARENT_PR, headBranch: "fx/parent" });
       expect(merges).toHaveBeenCalledTimes(mergeCount);
       expect(h.resumed[0]!.base).toEqual({ sha: tip, branch: t.branch });
       expect(await fixBaseOf((out as { runId: string }).runId)).toEqual([{ base_sha: tip, branch: t.branch }]);
@@ -744,7 +747,7 @@ describe("FIXROUND-BASE-SYNC-SANDBOX: the sandbox side gets the same base sync [
         expect(await run(h, t), name).toEqual({ ok: false, reason: code });
         expect(merges, name).not.toHaveBeenCalled();
         expect(syncBase.mock.calls.every((c) => (c[0] as { readOnly?: boolean }).readOnly === true), name).toBe(true);
-        expect(stackBase.readParent, name).toHaveBeenCalledWith({ repoId: t.a.repoId, owner: "acme", name: "widgets", prNumber: PARENT_PR });
+        expect(stackBase.readParent, name).toHaveBeenCalledWith({ repoId: t.a.repoId, owner: "acme", name: "widgets", prNumber: PARENT_PR, headBranch: "fx/parent" });
         expect(h.resume, name).not.toHaveBeenCalled();
         expect(await runs(t.w), name).toBe(before);
         expect((await admin.query("SELECT 1 FROM agent_runs WHERE work_item_id = $1 AND role = 'plane_publish'", [t.w])).rows, name).toEqual([]);

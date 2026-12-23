@@ -42,9 +42,9 @@ class World implements AdvanceRunPorts {
 }
 
 class Github implements StackBasePort {
-  reads: Array<{ repoId: string; owner: string; name: string; prNumber: number | null; publicPr?: unknown }> = [];
+  reads: Array<{ repoId: string; owner: string; name: string; prNumber: number | null; headBranch: string | null; publicPr?: unknown }> = [];
   constructor(private readonly answer: () => Promise<StackParentFacts> | StackParentFacts) {}
-  async readParent(input: { repoId: string; owner: string; name: string; prNumber: number | null; publicPr?: unknown }): Promise<StackParentFacts> {
+  async readParent(input: { repoId: string; owner: string; name: string; prNumber: number | null; headBranch: string | null; publicPr?: unknown }): Promise<StackParentFacts> {
     this.reads.push(input);
     return this.answer();
   }
@@ -96,7 +96,7 @@ describe("D#598 P3b: a stacked child's executor starts from the parent's open pu
     const gh = new Github(() => openParent());
     const out = await start(t, gh);
     expect(out).toMatchObject({ status: "started", branch: "fx/issue-42" });
-    expect(gh.reads).toEqual([{ repoId: t.repoId, owner: "customer-co", name: "storefront", prNumber: 41 }]);
+    expect(gh.reads).toEqual([{ repoId: t.repoId, owner: "customer-co", name: "storefront", prNumber: 41, headBranch: "fx/issue-41" }]);
     const prompt = t.world.requests[0]!.prompt;
     expect(prompt).toContain(`test "$(git rev-parse origin/fx/issue-41)" = "${HEAD}"`);
     expect(prompt).toContain("BASE=fx/issue-41");
@@ -155,7 +155,7 @@ describe("D#598 P3b: a stacked child's executor starts from the parent's open pu
     await h.admin.query("INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, head_sha, tip_sha, pr_number, pr_url, state) VALUES ($1, $2, $3, 'customer-co/storefront-public', $4, $5, $6, 8, 'https://github.com/customer-co/storefront-public/pull/8', 'pr_merged')", [t.accountId, t.parentId, t.repoId, "d".repeat(64), "e".repeat(40), "f".repeat(40)]);
     const gh = new Github(() => openParent({ state: "closed", merged: true }));
     expect(await start(t, gh)).toMatchObject({ status: "started" });
-    expect(gh.reads).toEqual([{ repoId: t.repoId, owner: "customer-co", name: "storefront", prNumber: 41, publicPr: { accountId: t.accountId, codeRepo: "customer-co/storefront-public", number: 8 } }]);
+    expect(gh.reads).toEqual([{ repoId: t.repoId, owner: "customer-co", name: "storefront", prNumber: 41, headBranch: "fx/issue-41", publicPr: { accountId: t.accountId, codeRepo: "customer-co/storefront-public", number: 8 } }]);
     expect(t.world.requests[0]!.headSha).toBeUndefined();
   });
 
@@ -183,7 +183,7 @@ describe("D#598 P3b: a stacked child's executor starts from the parent's open pu
     const t = await stackedWorld();
     const gh = new Github(() => openParent());
     await start(t, gh);
-    expect(gh.reads).toEqual([{ repoId: t.repoId, owner: "customer-co", name: "storefront", prNumber: 41 }]);
+    expect(gh.reads).toEqual([{ repoId: t.repoId, owner: "customer-co", name: "storefront", prNumber: 41, headBranch: "fx/issue-41" }]);
   });
 
   it("GitHub cannot be read: refused as unreadable, never started from the default branch", async () => {

@@ -998,7 +998,12 @@ describe("check fix round [pg]", () => {
         await publicCopy();
         const parent = randomUUID();
         await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number) VALUES ($1, $2, $3, 'issue', 'internal', 'pr_opened', 9042)", [parent, A.accountId, A.repoId]);
-        if (over.noParentPr !== true) await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, envelope) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', 'sandbox', $4, $5::jsonb)", [randomUUID(), A.accountId, parent, A.repoId, JSON.stringify({ summary: "built", pr_number: 40 })]);
+        if (over.noParentPr !== true) {
+          const built = randomUUID();
+          await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, envelope) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', 'sandbox', $4, $5::jsonb)", [built, A.accountId, parent, A.repoId, JSON.stringify({ summary: "built", pr_number: 40 })]);
+          // The branch the platform recorded for the parent's build: its pull request counts only when it is on this branch.
+          await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'build.branch', $3::jsonb)", [A.accountId, built, JSON.stringify({ branch: "fx/parent" })]);
+        }
         await admin.query("UPDATE work_items SET stack_parent_id = $1 WHERE id = $2", [parent, A.workItemId]);
         if (over.stage !== undefined) await admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [parent, over.stage]);
         if (over.paired !== undefined) await admin.query("INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, head_sha, tip_sha, pr_number, pr_url, state) VALUES ($1, $2, $3, 'acme/widgets-public', $4, $5, $6, 8, 'https://github.com/acme/widgets-public/pull/8', $7)", [A.accountId, parent, A.repoId, "d".repeat(64), "e".repeat(40), "f".repeat(40), over.paired]);
@@ -1030,7 +1035,7 @@ describe("check fix round [pg]", () => {
         const { out, sync, merges, readParent } = await stackedRound("sandbox", async () => open);
         expect(out.ok).toBe(true);
         expect(sync.mock.calls.map((c) => c[0].stackBranch)).toEqual([undefined, "fx/parent"]);
-        expect(readParent).toHaveBeenCalledWith({ repoId: A.repoId, owner: "acme", name: "widgets", prNumber: 40 });
+        expect(readParent).toHaveBeenCalledWith({ repoId: A.repoId, owner: "acme", name: "widgets", prNumber: 40, headBranch: "fx/parent" });
         expect(merges).toHaveBeenCalledTimes(1);
         expect(resumed[0]!.base).toEqual({ sha: P, branch: "fx/issue-42" });
       });

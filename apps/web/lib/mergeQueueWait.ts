@@ -43,7 +43,8 @@ export async function enqueueBody(worker: QueueWorker | null, who: StepWho, inpu
     // D#598 P3c (C24): a stacked child is queued behind its parent only when the parent's pull request is known AND the queue has an entry for it (any state, same repo).
     // Otherwise the direct gate stops it with `stacked_on_open_pr`, as before: an entry whose parent never gets one would wait for ever.
     const parent = await withTenant(pool, who.accountId, (c) => readStackParentPull(c, who.workItemId));
-    const dependsOnPrNumber = parent === null ? null : parent.prNumber;
+    // A number only an agent reported never orders the queue: the child would wait for, and be retargeted after, a pull request that may not be its parent's.
+    const dependsOnPrNumber = parent === null || parent.claimOnly ? null : parent.prNumber;
     if (parent !== null && (dependsOnPrNumber === null || parent.parentRepoId !== loaded.ctx.repoId || !(await withTenant(pool, who.accountId, (c) => mergeQueue.hasEntryForPr(c, who.accountId, loaded.ctx.repoId, dependsOnPrNumber))))) return null;
     // `approved_at` is stamped here the first time and never again: an existing entry keeps its own.
     const entry = await withTenant(pool, who.accountId, (c) =>

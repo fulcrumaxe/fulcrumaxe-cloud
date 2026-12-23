@@ -12,6 +12,9 @@ import { SHA_PATTERN } from "../build/mergeGate.js";
  * of the parent's branch as fetched (a second, separate read). When they differ the parent is moving, or the read is stale, and the start
  * is refused with a reason; it is never "built from whichever one". The prompt carries the same sha and tells the sandbox to check it
  * again after its own fetch, because the branch may move between this read and the clone.
+ *
+ * The number read for a parent may be only what an agent reported, so it is never enough: the pull request's head branch must be the branch our
+ * records say is the parent's (`StackParentPull.branch`), in the repository itself. Anything else is not the parent's pull request.
  */
 
 /** What GitHub says about the parent's pull request and its branch, two reads. */
@@ -44,12 +47,12 @@ export interface StackBasePort {
    * Reads the parent's pull request and its branch tip. A read that cannot be made throws. With `publicPr` (the parent has a public copy), how the parent ENDED is asked of that public pull request, not of the
    * private one: the private copy is closed unmerged by the sweep, or stays open until it runs, and neither says where the public one merged.
    */
-  readParent(input: { repoId: string; owner: string; name: string; prNumber: number | null; publicPr?: PublicParentPull }): Promise<StackParentFacts>;
+  readParent(input: { repoId: string; owner: string; name: string; prNumber: number | null; headBranch: string | null; publicPr?: PublicParentPull }): Promise<StackParentFacts>;
 }
 
 /**
  * The parent has no pull request to read, and none will appear by reading again: no private number on record (needed for an unpaired parent, or a paired one whose public copy is still open, which is the branch the child builds on),
- * or the public pull request its push row names does not exist. Callers answer it with a fixed permanent code, not "unavailable".
+ * the number on record is of a pull request that is not the parent's, or the public pull request its push row names does not exist. Callers answer it with a fixed permanent code, not "unavailable".
  */
 export class StackParentMissingError extends Error {
   constructor() {
@@ -58,9 +61,9 @@ export class StackParentMissingError extends Error {
   }
 }
 
-/** The input a caller gives `readParent` for a parent read from our rows (`readStackParentForRead`): the private number (null when none is recorded), and the public copy when it has one. */
-export function parentReadInput(accountId: string, repo: { id: string; owner: string; name: string }, parent: { prNumber: number | null; publicPr: { codeRepo: string; number: number } | null }): Parameters<StackBasePort["readParent"]>[0] {
-  return { repoId: repo.id, owner: repo.owner, name: repo.name, prNumber: parent.prNumber, ...(parent.publicPr ? { publicPr: { accountId, ...parent.publicPr } } : {}) };
+/** The input a caller gives `readParent` for a parent read from our rows (`readStackParentForRead`): the private number (null when none is recorded), the branch that pull request must be on, and the public copy when it has one. */
+export function parentReadInput(accountId: string, repo: { id: string; owner: string; name: string }, parent: { prNumber: number | null; branch: string | null; publicPr: { codeRepo: string; number: number } | null }): Parameters<StackBasePort["readParent"]>[0] {
+  return { repoId: repo.id, owner: repo.owner, name: repo.name, prNumber: parent.prNumber, headBranch: parent.branch, ...(parent.publicPr ? { publicPr: { accountId, ...parent.publicPr } } : {}) };
 }
 
 /** What the public read says: `state`, the merge bit, the branch the pull request targeted and the repository's default branch (empty when not shown). Null: no such pull request. */
@@ -132,17 +135,17 @@ export function createStackBasePort(deps: { open(kind: "read" | "repo_map", r: {
     return { state: "closed", merged: pub.merged, headSha: "", headRef: "", headInBaseRepo: false, branchTipSha: "", baseRef: pub.baseRef, defaultBranch: pub.defaultBranch };
   }
   return {
-    async readParent({ repoId, owner, name, prNumber, publicPr }) {
+    async readParent({ repoId, owner, name, prNumber, headBranch, publicPr }) {
       const ended = publicPr ? await readPublicEnd(publicPr) : null;
       if (ended !== null) return ended;
       // The private copy is the branch the child builds on: needed for a parent with no public copy, and for one whose public copy is still open.
       if (prNumber === null) throw new StackParentMissingError();
-      const facts = await readPrivateParent({ repoId, owner, name, prNumber });
+      const facts = await readPrivateParent({ repoId, owner, name, prNumber, headBranch });
       // A parent whose public copy is still open has not merged, whatever its private copy says.
       return publicPr && facts.state === "closed" ? { ...facts, merged: false } : facts;
     },
   };
-  async function readPrivateParent({ repoId, owner, name, prNumber }: { repoId: string; owner: string; name: string; prNumber: number }): Promise<StackParentFacts> {
+  async function readPrivateParent({ repoId, owner, name, prNumber, headBranch }: { repoId: string; owner: string; name: string; prNumber: number; headBranch: string | null }): Promise<StackParentFacts> {
     if (!NAME.test(owner) || !NAME.test(name) || !Number.isSafeInteger(prNumber) || prNumber <= 0) throw new Error("stack parent: invalid repository or pull request number");
     const target = { repoId, owner, name };
     const http = await deps.open("read", target);
@@ -157,6 +160,8 @@ export function createStackBasePort(deps: { open(kind: "read" | "repo_map", r: {
     if (!isObj(head) || typeof head.sha !== "string" || typeof head.ref !== "string" || !isObj(base) || !isObj(base.repo) || typeof base.repo.full_name !== "string") throw new Error("stack parent: malformed pull request");
     if (b.state !== "open" && b.state !== "closed") throw new Error("stack parent: malformed pull request state");
     const headInBaseRepo = isObj(head.repo) && typeof head.repo.full_name === "string" && head.repo.full_name.toLowerCase() === base.repo.full_name.toLowerCase();
+    // Whatever named the number, it is the parent's only on the parent's own branch of this repository. Checked for a closed or merged one too: another pull request's merge says nothing about the parent's work.
+    if (headBranch === null || head.ref !== headBranch || (b.state === "closed" && !headInBaseRepo)) throw new StackParentMissingError();
     // The branch tip is only read for a branch we could use; a merged or closed pull request needs no tip.
     let branchTipSha = "";
     if (b.state === "open" && headInBaseRepo && isSafeBranchName(head.ref)) {
