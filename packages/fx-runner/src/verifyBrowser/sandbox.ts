@@ -2,6 +2,7 @@ import { stripControlTokens } from "../assistant/fence.js";
 import { launchDriver, REF, type DriverConfig, type PageDriver } from "./driver.js";
 import { firewallCaSpki, SANDBOX_FIREWALL_CA_FILE } from "./firewallCa.js";
 import { setPlaywrightLoader, type PlaywrightLoader } from "./loadPlaywright.js";
+import { RefusalLog } from "./refusals.js";
 import { startVerifyBrowserServer, type ServerOptions } from "./server.js";
 import { cleanPageText, MAX_ELEMENTS, type RawElement } from "./snapshot.js";
 
@@ -59,6 +60,12 @@ const decodeEscapes = (text: string): string =>
       return run.replace(/%([0-7][0-9a-f])/gi, (_escape, hex: string) => String.fromCharCode(parseInt(hex, 16)));
     }
   });
+
+/** A refused request's path as the record keeps it: unchanged unless it holds something to remove. */
+export const cleanRefusedPath = (redact: Redact) => (path: string): string => {
+  const plain = decodeEscapes(path);
+  return redact(plain) === plain ? path : "/redacted-address";
+};
 
 /** An address the page is on, unchanged unless its path or query holds something to remove (or is too long to check); the origin is kept so the pin still judges it. */
 function cleanAddress(address: string, redact: Redact): string {
@@ -173,5 +180,6 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
         redact,
       ),
     answerFilter: (json) => redactAnswer(json, redact),
+    refusals: new RefusalLog(cleanRefusedPath(redact)),
   });
 }

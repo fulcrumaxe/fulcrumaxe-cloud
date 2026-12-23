@@ -39,6 +39,10 @@ export const VERIFY_DETAIL_CODES = [
   'too_large', 'not_json', 'bad_shape', 'extra_key', 'duplicate_journey', 'bad_value', 'unknown_journey',
   'browser_not_connected', 'verify_signin_missing', 'verify_browser_unavailable', 'verify_answer_missing',
   'public_repo', 'repo_visibility_unknown', 'verified_consent_stale',
+  // D#6 P4c: with `journey_blocked`, a journey needs an action or page the checking session is refused; a person does that step.
+  'person_step',
+  // D#6 P4c: with `journey_blocked`, a request was stopped by the browser's own rule or got no answer.
+  'request_not_completed',
 ] as const;
 export type VerifyDetailCode = (typeof VERIFY_DETAIL_CODES)[number];
 export const isVerifyDetailCode = (value: unknown): value is VerifyDetailCode => typeof value === 'string' && (VERIFY_DETAIL_CODES as readonly string[]).includes(value);
@@ -76,6 +80,10 @@ export interface JourneyResult {
    * never by the model. Present on every journey once the runner sent the map; absent means not observed (an older runner, another browser method): the model's own `reloaded` then stands, as before.
    */
   reloads_seen?: number;
+  /** D#6 P4c: what the app refused while this journey was checked, as `METHOD /route`, recorded by the sandbox's browser server. A person has to do these. */
+  refused?: string[];
+  /** Some of those names are left out, to keep the stored row within its size limit. */
+  refused_more?: true;
 }
 
 /** The moves a row may make: the same graph the table's trigger holds. A finished row has none. */

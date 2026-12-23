@@ -241,7 +241,7 @@ describe("grounding", () => {
     const r = await seen();
     const invented = await r.call("submit_answer", { envelope: ENVELOPE("The page says the item was deleted") });
     expect(invented.text).toContain("dom_fact_not_seen");
-    expect(invented.text).toContain("Copy a short piece of the page text exactly");
+    expect(invented.text).toContain("Copy the whole line the page shows, exactly");
     const tooLong = await r.call("submit_answer", { envelope: ENVELOPE("x".repeat(301)) });
     expect(tooLong.text).toContain("bad_value");
     expect(tooLong.text).toContain("under 300 characters");

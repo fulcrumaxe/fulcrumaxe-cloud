@@ -15,6 +15,8 @@ export const VERIFY_ANSWER_MAX_OUTPUT_CHARS = Math.ceil(VERIFY_ANSWER_MAX_BYTES 
 export const VERIFY_ANSWER_TIMEOUT_MS = 15_000;
 export const SANDBOX_ANSWER_VERSION = 1;
 export const SANDBOX_ANSWER_KEY = "fx_sandbox_answer";
+/** The `schema` the browser server writes into answer.json (fx-runner `ANSWER_SCHEMA`; a test there holds the two together). */
+export const SANDBOX_ANSWER_SCHEMA = 1;
 
 /** Why there is no answer. Our own words; nothing from a page or the model. */
 export const VERIFY_ANSWER_PROBLEMS = ["missing", "too_large", "link", "not_file", "unreadable", "malformed", "sandbox_stopped", "unavailable"] as const;

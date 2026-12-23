@@ -5633,7 +5633,9 @@
                                 "verify_answer_missing",
                                 "public_repo",
                                 "repo_visibility_unknown",
-                                "verified_consent_stale"
+                                "verified_consent_stale",
+                                "person_step",
+                                "request_not_completed"
                               ]
                             },
                             {
