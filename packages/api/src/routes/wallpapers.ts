@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -7,7 +8,7 @@ import { reportError } from "@fx/telemetry";
 import { envKekSource, getStatus, NotFoundError as KeyNotFoundError, type KekSource } from "@fx/model-connection";
 import {
   ModelCallError, WALLPAPER_IMAGE_MODEL, WALLPAPER_MAX_TOKENS, WALLPAPER_PROMPT_MAX_TOKENS, WALLPAPER_PROMPT_MODEL, WALLPAPER_PROMPT_PROVIDER, WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_PROMPT_TIMEOUT_MS,
-  WALLPAPER_PROVIDER, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_TIMEOUT_MS, WRONG_PROVIDER, ZDR_NOT_CONFIRMED, WALLPAPER_NONCE_LENGTH, pricedModelOf, validateWallpaperDataUrl, wallpaperPromptTurn, wallpaperPromptUserMessage, wallpaperTurn,
+  WALLPAPER_PROVIDER, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_TIMEOUT_MS, WRONG_PROVIDER, ZDR_NOT_CONFIRMED, WALLPAPER_EXISTING_MAX, pricedModelOf, validateWallpaperDataUrl, wallpaperPromptTurn, wallpaperPromptMaxUserBytes, wallpaperTurn,
   type ModelCallCtx,
 } from "@fx/model-call";
 import { ApiError, RateLimitedError } from "../errors.js";
@@ -95,6 +96,11 @@ export function normalizeWallpaperPrompt(raw: string): string | null {
   const s = prompt0(raw);
   const n = Array.from(s).length;
   return n >= 1 && n <= 500 ? s : null;
+}
+/** One of the prompt writer's ideas, chosen by the server: uniform over the ones that pass the check a typed prompt gets; null when none does. `pick` is a test seam. */
+export function pickWallpaperIdea(ideas: readonly string[], pick: (n: number) => number = randomInt): string | null {
+  const usable = ideas.map(normalizeWallpaperPrompt).filter((s): s is string => s !== null);
+  return usable.length === 0 ? null : usable[pick(usable.length)]!;
 }
 /** The prompt cut to 60 characters with an ellipsis (a whole code point is never split). */
 export function wallpaperLabel(prompt: string): string {
@@ -191,7 +197,7 @@ export const wallpaperRoutes: RouteEntry[] = [
         const mw =
           mp === null || !isPriced("claude-code", mp)
             ? undefined
-            : worstCaseMicroUsd(mp, Buffer.byteLength(WALLPAPER_PROMPT_SYSTEM_PROMPT) + Buffer.byteLength(wallpaperPromptUserMessage("0".repeat(WALLPAPER_NONCE_LENGTH))), WALLPAPER_PROMPT_MAX_TOKENS);
+            : worstCaseMicroUsd(mp, Buffer.byteLength(WALLPAPER_PROMPT_SYSTEM_PROMPT) + wallpaperPromptMaxUserBytes(), WALLPAPER_PROMPT_MAX_TOKENS);
         const hasCeiling = mp !== null && (priceUsageMicroUsd(mp, { inputTokens: 1_000_000, outputTokens: 0 }) ?? 0) > 0 && (priceUsageMicroUsd(mp, { inputTokens: 0, outputTokens: 1_000_000 }) ?? 0) > 0;
         if (mp === null || mw === undefined || mw <= 0 || !hasCeiling) throw new ApiError(409, "unpriced_model", WORDS.unpriced);
         musePriced = mp;
@@ -201,7 +207,7 @@ export const wallpaperRoutes: RouteEntry[] = [
       const totalWorst = worst + museWorst;
 
       // The guards, all before the key is opened, under one lock per account so two calls cannot both pass. The attempt row is written (and committed) before the lock is released.
-      const attemptId = await withTenant(ctx.pool, accountId, userId, async (c: PoolClient) => {
+      const { attemptId, existing } = await withTenant(ctx.pool, accountId, userId, async (c: PoolClient) => {
         await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`wallpaper:${accountId}`]);
         const busy = await c.query("SELECT 1 FROM account_wallpaper_attempts WHERE account_id = $1 AND finished_at IS NULL AND started_at > now() - make_interval(secs => $2) LIMIT 1", [accountId, IN_FLIGHT_SECONDS]);
         if (busy.rowCount) throw new ApiError(409, "wallpaper_busy", WORDS.busy);
@@ -230,7 +236,11 @@ export const wallpaperRoutes: RouteEntry[] = [
           surprise ? `${WALLPAPER_PROMPT_MODEL} + ${WALLPAPER_IMAGE_MODEL}` : WALLPAPER_IMAGE_MODEL,
           surprise ? `${WALLPAPER_PROMPT_PROVIDER} + ${WALLPAPER_PROVIDER}` : WALLPAPER_PROVIDER,
         ]);
-        return ins.rows[0]!.id;
+        // What the prompt writer is steered away from: this account's own earlier Surprise descriptions, never a typed one.
+        const earlier = surprise
+          ? await c.query<{ prompt: string }>("SELECT prompt FROM account_wallpapers WHERE account_id = $1 AND prompt_source = 'surprise' ORDER BY created_at DESC, id LIMIT $2", [accountId, WALLPAPER_EXISTING_MAX])
+          : null;
+        return { attemptId: ins.rows[0]!.id, existing: earlier?.rows.map((r) => r.prompt) ?? [] };
       });
 
       /** What the Muse step has already cost (real, or its worst case when it reported no usage); added to every later close. Zero for a typed prompt. */
@@ -301,7 +311,7 @@ export const wallpaperRoutes: RouteEntry[] = [
       if (surprise) {
         let written: Awaited<ReturnType<typeof wallpaperPromptTurn>>;
         try {
-          written = await wallpaperPromptTurn(mc, { role: "wallpaper-prompt", timeoutMs: wallpaperDeps.promptTimeoutMs ?? WALLPAPER_PROMPT_TIMEOUT_MS });
+          written = await wallpaperPromptTurn(mc, { role: "wallpaper-prompt", existing, timeoutMs: wallpaperDeps.promptTimeoutMs ?? WALLPAPER_PROMPT_TIMEOUT_MS });
         } catch (err) {
           // fx-swallow-ok: failWith closes the attempt, reports an unexpected error and answers by code
           return failWith(err, museWorst, "prompt");
@@ -309,10 +319,10 @@ export const wallpaperRoutes: RouteEntry[] = [
         base = written.usage === null ? museWorst : (priceUsageMicroUsd(musePriced, written.usage) ?? museWorst);
         baseUsage = written.usage;
         // The same check a typed prompt gets. What the model wrote is data: it becomes the image call's user message and the stored prompt, nothing else.
-        prompt = written.prompt === null ? null : normalizeWallpaperPrompt(written.prompt);
+        prompt = written.ideas === null ? null : pickWallpaperIdea(written.ideas);
         if (prompt === null) {
           // One line naming the branch, the reply's finish reason and text length; never the text itself.
-          const branch = written.prompt === null ? "prompt_null" : `normalize_rejected:${Array.from(prompt0(written.prompt)).length === 0 ? "empty" : "too_long"}`;
+          const branch = written.ideas === null ? "prompt_null" : `normalize_rejected:${written.ideas.every((i) => prompt0(i) === "") ? "empty" : "too_long"}`;
           reportError(new Error(`wallpaper.prompt_step_failed: ${branch}`), { stage: "wallpaper.prompt_step", code: "prompt_step_failed", branch, finishReason: written.finishReason, textLength: written.textLength });
           return refuse("failed", 0, null, 502, "prompt_step_failed", WORDS.promptStep);
         }
