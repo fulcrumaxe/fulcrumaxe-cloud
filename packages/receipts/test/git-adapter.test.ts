@@ -5,7 +5,7 @@ import { startRevertFake, type RevertFake } from "../../github/test/helpers/reve
 import { ghError } from "../../github/test/helpers/strictGithub.js";
 import { compensate, createGitPort, type GitPortDeps } from "../src/index.js";
 import { fakeRebuild } from "./fakes.js";
-import { startPullsFake, type FakePr, type PullsFake } from "./helpers/pullsGithubFake.js";
+import { botCommit, personCommit, startPullsFake, type FakeCommit, type FakePr, type PullsFake } from "./helpers/pullsGithubFake.js";
 
 /**
  * D#7 DP7-2d: the real GitPort over the REAL installation clients and token minter, against strict HTTPS fakes of GitHub (real TLS through Node's
@@ -42,7 +42,7 @@ function opener(fetchImpl: typeof fetch, noInstallation = false) {
   });
 }
 
-async function setup(pulls: FakePr[], o: { managed?: boolean; branch?: string | null; noInstallation?: boolean; merged?: boolean; conflicts?: boolean } = {}) {
+async function setup(pulls: FakePr[], o: { managed?: boolean; branch?: string | null; noInstallation?: boolean; merged?: boolean; conflicts?: boolean; checked?: boolean } = {}) {
   const pf = await startPullsFake("acme", "widgets", pulls);
   const rf = await startRevertFake("acme", "widgets", [{ number: 7, nodeId: "PR_kwDOAAAAAc4AAAAH", merged: o.merged ?? true, headRef: BRANCH, ...(o.conflicts ? { conflicts: true } : {}) }]);
   servers.push(pf, rf);
@@ -53,6 +53,8 @@ async function setup(pulls: FakePr[], o: { managed?: boolean; branch?: string | 
     openPulls: () => openPulls("runner_pr", { repoId: REPO.id, owner: REPO.owner, name: REPO.name }),
     openRevert: opener(rf.fetchImpl, o.noInstallation),
     personManaged: async () => o.managed === true,
+    // The worker's rule is tested with the worker (`isPlatformCommit`); here only what the port does with its answer.
+    commits: o.checked !== true ? null : { open: () => openPulls("read", { repoId: REPO.id, owner: REPO.owner, name: REPO.name }), isOwn: (c) => (c as unknown as FakeCommit).commit.author.name === "fulcrumaxe-bot" },
   };
   return { git: createGitPort(deps), pf, rf };
 }
@@ -226,5 +228,53 @@ describe("compensate over the real GitPort", () => {
     expect(out).toMatchObject({ state: "failed", reasonCode: "head_moved" });
     expect(pf.pulls[0]!.state).toBe("open");
     expect(rebuild.filed).toEqual([]);
+  });
+});
+
+describe("createGitPort: a close reads every commit first and leaves a pull request with one that is not the platform's", () => {
+  const ask = { repo: "acme/widgets", number: 7, headSha: SHA };
+  const many = (n: number) => Array.from({ length: n }, (_, i) => botCommit(i === n - 1 ? SHA : i.toString(16).padStart(40, "0")));
+
+  it("all the platform's, over more than one page: closed, and the head is read once more right before the close", async () => {
+    const { git, pf } = await setup([openPr({ commits: many(150) })], { checked: true });
+    expect(await git.rerunAfterBuild(ask)).toEqual({ ok: true, closed: true });
+    expect(seen(pf)).toEqual([
+      "GET /repos/acme/widgets/pulls", "GET /repos/acme/widgets/pulls/7", "GET /repos/acme/widgets/pulls/7/commits", "GET /repos/acme/widgets/pulls/7/commits", "GET /repos/acme/widgets/pulls/7", "PATCH /repos/acme/widgets/pulls/7",
+    ]);
+  });
+
+  it.each([
+    ["a person's commit under the recorded head", [personCommit("1".repeat(40)), botCommit(SHA)]],
+    ["a person's commit at the recorded head", [botCommit("1".repeat(40)), personCommit(SHA)]],
+    ["a person's commit on the second page", [...many(100).slice(0, 99), botCommit("2".repeat(40)), personCommit("3".repeat(40)), botCommit(SHA)]],
+    ["more commits than GitHub lists", many(251)],
+  ])("%s: left open", async (_l, commits) => {
+    const { git, pf } = await setup([openPr({ commits })], { checked: true });
+    expect(await git.rerunAfterBuild(ask)).toEqual({ ok: false, code: "foreign_commits" });
+    expect(pf.pulls[0]!.state).toBe("open");
+    expect(pf.requests.some((r) => r.method === "PATCH")).toBe(false);
+  });
+
+  it("a push that lands while the commits are read is not closed", async () => {
+    const pulls = [openPr({ commits: [botCommit(SHA)] })];
+    const { pf } = await setup(pulls, { checked: true });
+    const client = opener(pf.fetchImpl);
+    const git = createGitPort({
+      repo: REPO, branch: BRANCH, openPulls: () => client("runner_pr", { repoId: REPO.id, owner: REPO.owner, name: REPO.name }), openRevert: client, personManaged: async () => false,
+      commits: { open: () => client("read", { repoId: REPO.id, owner: REPO.owner, name: REPO.name }), isOwn: () => { pf.pulls[0]!.sha = "f".repeat(40); return true; } },
+    });
+    expect(await git.rerunAfterBuild(ask)).toEqual({ ok: false, code: "stale_head" });
+    expect(pf.pulls[0]!.state).toBe("open");
+  });
+
+  it("a commit list GitHub does not answer is unavailable, and nothing is closed or said to have been asked", async () => {
+    const { pf } = await setup([openPr()], { checked: true });
+    const client = opener(pf.fetchImpl);
+    const git = createGitPort({
+      repo: REPO, branch: BRANCH, openPulls: () => client("runner_pr", { repoId: REPO.id, owner: REPO.owner, name: REPO.name }), openRevert: client, personManaged: async () => false,
+      commits: { open: async () => ({ request: async () => ({ status: 502, body: {} }) }), isOwn: () => true },
+    });
+    expect(await git.rerunAfterBuild(ask)).toEqual({ ok: false, code: "unavailable" });
+    expect(pf.pulls[0]!.state).toBe("open");
   });
 });

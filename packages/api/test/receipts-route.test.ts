@@ -335,6 +335,18 @@ describe('D#7 DP7-2e: receipts and reversals', () => {
       expect((await admin.query('SELECT 1 FROM decision_receipts WHERE reverses_receipt_id = $1', [id])).rows).toEqual([]);
     });
 
+    it('an item of a local-only repository past the free window is 409 local_only_reversal_unavailable with its sentence, and nothing is recorded', async () => {
+      const f = await fixture();
+      const w = await item(f);
+      const id = await receipt(f, w);
+      await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = (SELECT repo_id FROM work_items WHERE id = $1)", [w.itemId]);
+      const res = await reverse(f.admin, id);
+      expect(res.status).toBe(409);
+      expect((await errOf(res)).error).toMatchObject({ code: 'local_only_reversal_unavailable', message: expect.stringContaining('we cannot check on the code host whether its pull request may be closed') });
+      expect(await rowFor(w.itemId)).toEqual([]);
+      expect((await admin.query('SELECT 1 FROM decision_receipts WHERE reverses_receipt_id = $1', [id])).rows).toEqual([]);
+    });
+
     it('the third reversal on one item raises the question and writes no compensation row; a reversal cannot be reversed', async () => {
       const f = await fixture();
       const w = await item(f);

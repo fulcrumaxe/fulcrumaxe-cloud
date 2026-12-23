@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { writeReceipt, writeReversalReceipt } from "@fx/db/src/receiptWriter.js";
-import { insertCompensation, COMPENSATION_MAX_ATTEMPTS } from "@fx/db/src/reversalCompensation.js";
+import { claimCompensation, insertCompensation, COMPENSATION_MAX_ATTEMPTS } from "@fx/db/src/reversalCompensation.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { applyMappedEvent, createInstallationHttp, InstallationTokenCache, type AccessTokenRequester, type InstallationHttp } from "@fx/github";
 import type { PullsHttp } from "@fx/receipts";
@@ -61,7 +61,7 @@ describe("reversal compensation worker step [pg]", { timeout: 120_000 }, () => {
   async function seed(o: { stage?: string; mode?: string; actor?: "person" | "policy"; repo?: boolean } = {}): Promise<Item> {
     const t = await seedAccount(admin, randomUUID());
     const name = `widgets-${t.repoId.slice(0, 8)}`;
-    await admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = $2, execution_mode = $3 WHERE id = $1", [t.repoId, o.repo === false ? null : name, o.mode ?? "runner_local"]);
+    await admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = $2, execution_mode = $3 WHERE id = $1", [t.repoId, o.repo === false ? null : name, o.mode ?? "runner_verified"]);
     const itemId = randomUUID();
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number) VALUES ($1, $2, $3, 'bug', 'internal', $4, 41)`, [itemId, t.accountId, t.repoId, o.stage ?? "pr_opened"]);
     const discussion = randomUUID();
@@ -103,6 +103,7 @@ describe("reversal compensation worker step [pg]", { timeout: 120_000 }, () => {
         return wrapped;
       },
       openRevert: opener(rf.fetchImpl, o.installed ?? true),
+      openCommits: (target) => pulls("read", target),
     };
     return { pf, rf, git };
   }
@@ -125,7 +126,7 @@ describe("reversal compensation worker step [pg]", { timeout: 120_000 }, () => {
       const { pf, git } = await github(i);
       blocks.length = 0;
       expect(await runReversalCompensations(deps(git))).toEqual({ done: 1, failed: 0 });
-      expect(seen(pf)).toEqual([`GET /repos/acme/${i.name}/pulls`, `PATCH /repos/acme/${i.name}/pulls/7`]);
+      expect(seen(pf)).toEqual([`GET /repos/acme/${i.name}/pulls`, `GET /repos/acme/${i.name}/pulls/7`, `GET /repos/acme/${i.name}/pulls/7/commits`, `GET /repos/acme/${i.name}/pulls/7`, `PATCH /repos/acme/${i.name}/pulls/7`]);
       expect(pf.requests.some((r) => r.method === "DELETE" || /\/git\/refs|\/branches\//.test(r.path))).toBe(false);
       expect(await stageOf(i)).toBe("needs_human");
       expect(await advances(i)).toEqual([{ requested_by: `session:${i.userId}` }]);
@@ -304,7 +305,7 @@ describe("reversal compensation worker step [pg]", { timeout: 120_000 }, () => {
     });
 
     it("a failed re-run is retried the same way: the original is closed once and Build again is filed in the person's name", async () => {
-      const i = await seed({ mode: "runner_local" });
+      const i = await seed({ mode: "runner_verified" });
       const off = await github(i, { installed: false });
       expect(await runReversalCompensations(deps(off.git))).toEqual({ done: 0, failed: 1 });
       expect(await advances(i)).toHaveLength(0);
@@ -455,6 +456,98 @@ describe("reversal compensation worker step [pg]", { timeout: 120_000 }, () => {
     });
   });
 
+  describe("an attempt that was cut off (its row left running) is carried out again", () => {
+    /** Claims as a tick would, sends the close on record as that attempt would have, and then stops: no finish. */
+    async function cutOff(i: Item, events: ("sent" | "refused")[] = ["sent"]) {
+      await claimCompensation(receiptPool, i.compensationId);
+      for (const [n, e] of events.entries()) {
+        await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) SELECT account_id, id, $3, $4, $2::jsonb FROM agent_runs WHERE work_item_id = $1", [i.itemId, JSON.stringify({ reversal_id: i.compensationId, pr_number: 7, head_sha: SHA }), 50 + n, `reversal.close_${e}`]);
+      }
+      await admin.query("UPDATE reversal_compensations SET updated_at = clock_timestamp() - interval '601 seconds' WHERE id = $1", [i.compensationId]);
+    }
+
+    it("before any close was asked for: the next tick sends it and builds", async () => {
+      const i = await seed();
+      const { pf, git } = await github(i);
+      await cutOff(i, []);
+      expect(await runReversalCompensations(deps(git))).toEqual({ done: 1, failed: 0 });
+      expect(pf.pulls[0]!.state).toBe("closed");
+      expect(await advances(i)).toHaveLength(1);
+    });
+
+    it("a close was asked for and the pull request is open: the tick cannot tell a lost call from a reopening, so it leaves it open", async () => {
+      const i = await seed();
+      const { pf, git } = await github(i);
+      await cutOff(i);
+      expect(await runReversalCompensations(deps(git))).toEqual({ done: 0, failed: 1 });
+      expect(await rowOf(i)).toMatchObject({ state: "failed", reason_code: "pr_reopened", pr_number: 7 });
+      expect(pf.pulls[0]!.state).toBe("open");
+      expect(await advances(i)).toEqual([]);
+    });
+
+    it("this reversal's build is already asked for: the row is finished with it, and nothing is read from GitHub or touched", async () => {
+      const i = await seed();
+      await runReversalCompensations(deps((await github(i)).git));
+      const filed = (await rowOf(i)).run_action_id;
+      // The process stopped after filing and before ending the row.
+      await admin.query("UPDATE reversal_compensations SET state = 'running', run_action_id = NULL, updated_at = clock_timestamp() - interval '601 seconds' WHERE id = $1", [i.compensationId]);
+      const { pf, git } = await github(i);
+      expect(await runReversalCompensations(deps(git))).toEqual({ done: 1, failed: 0 });
+      expect(await rowOf(i)).toMatchObject({ state: "done", reason_code: null, pr_number: 7, run_action_id: filed });
+      expect(pf.requests).toEqual([]);
+      expect(await advances(i)).toHaveLength(1);
+    });
+
+    it("the ask, then a new build starts, then the retry: nothing is closed or filed, and the row tells the person", async () => {
+      const i = await seed();
+      const { pf, git } = await github(i);
+      await cutOff(i, []);
+      await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'runner', 'running')", [randomUUID(), i.accountId, i.itemId]);
+      expect(await runReversalCompensations(deps(git))).toEqual({ done: 0, failed: 1 });
+      const row = await rowOf(i);
+      expect(row).toMatchObject({ state: "failed", reason_code: "built_since" });
+      expect(pf.requests).toEqual([]);
+      expect(await advances(i)).toEqual([]);
+      expect(compensationSentence({ kind: "rerun", state: "failed", reasonCode: row.reason_code, prNumber: row.pr_number })).toBe(
+        "A build of this item started after this reversal was asked for, so we closed nothing and built nothing. If you still want to reverse it, an owner or admin can use Try again on this reversal, which closes the current pull request and builds again.",
+      );
+    });
+
+    it("after the close went out, the delivery already received: the close is this reversal's own, though the row never got the number", async () => {
+      const i = await seed();
+      const { pf, git } = await github(i);
+      await cutOff(i);
+      pf.pulls[0]!.state = "closed";
+      await admin.query("UPDATE work_items SET stage = 'closed_unmerged' WHERE id = $1", [i.itemId]);
+      expect(await runReversalCompensations(deps(git))).toEqual({ done: 1, failed: 0 });
+      expect(await rowOf(i)).toMatchObject({ state: "done", pr_number: 7 });
+    });
+
+    it("after a close GitHub refused: a person's close is still not ours", async () => {
+      const i = await seed();
+      const { pf, git } = await github(i);
+      await cutOff(i, ["sent", "refused"]);
+      pf.pulls[0]!.state = "closed";
+      await webhookClosed(i);
+      expect(await runReversalCompensations(deps(git))).toEqual({ done: 0, failed: 1 });
+      expect(await rowOf(i)).toMatchObject({ reason_code: "state_changed" });
+      expect(await advances(i)).toEqual([]);
+    });
+
+    it("an attempt that finds its row claimed again sends nothing, files nothing and ends nothing", async () => {
+      const i = await seed();
+      const { pf, git } = await github(i);
+      const lost: ReversalGitOpeners = { ...git, openPulls: async (t) => {
+        await admin.query("UPDATE reversal_compensations SET attempts = attempts + 1 WHERE id = $1", [i.compensationId]);
+        return git.openPulls(t);
+      } };
+      expect(await runReversalCompensations(deps(lost))).toEqual({ done: 0, failed: 0 });
+      expect(pf.requests.filter((r) => r.method === "PATCH")).toEqual([]);
+      expect(await advances(i)).toEqual([]);
+      expect(await rowOf(i)).toMatchObject({ state: "running" });
+    });
+  });
+
   describe("an old row walks around nothing: what changed since it was asked for stops it, with nothing closed or opened", () => {
     const refused = async (i: Item, gh: Awaited<ReturnType<typeof github>>, reason = "state_changed") => {
       expect(await runReversalCompensations(deps(gh.git))).toEqual({ done: 0, failed: 1 });
@@ -487,6 +580,48 @@ describe("reversal compensation worker step [pg]", { timeout: 120_000 }, () => {
       const i = await seed({ stage: "merged" });
       await admin.query("UPDATE account_members SET role = 'member' WHERE account_id = $1 AND user_id = $2", [i.accountId, i.userId]);
       await refused(i, await github(i));
+    });
+  });
+
+  describe("code that stays local: the pull request cannot be checked, so it is never closed", () => {
+    it("a merged item of a local-only repository still gets its revert pull request, and nothing is closed", async () => {
+      const i = await seed({ stage: "merged", mode: "runner_local" });
+      const { pf, rf, git } = await github(i);
+      expect(await runReversalCompensations(deps(git))).toEqual({ done: 1, failed: 0 });
+      expect(await rowOf(i)).toMatchObject({ state: "done", reason_code: null });
+      expect((await rowOf(i)).pr_number).toBeGreaterThan(0);
+      expect(rf.mutations).toHaveLength(1);
+      expect(pf.requests.filter((r) => r.method === "PATCH")).toEqual([]);
+      expect(pf.pulls[0]!.state).toBe("open");
+      expect(await advances(i)).toEqual([]);
+    });
+
+    it("a repository that is local-only from the start: the commits are not read and nothing is closed", async () => {
+      const i = await seed({ mode: "runner_local" });
+      const { pf, git } = await github(i);
+      expect(await runReversalCompensations(deps(git))).toEqual({ done: 0, failed: 1 });
+      expect(await rowOf(i)).toMatchObject({ state: "failed", reason_code: "local_only" });
+      expect(pf.requests).toEqual([]);
+      expect(pf.pulls[0]!.state).toBe("open");
+      expect(await advances(i)).toEqual([]);
+    });
+
+    it.each([
+      ["the repository became local-only after the reversal was asked for", (i: Item) => admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [i.repoId])],
+      ["the item was placed on the local runner of a repository that is not verified", async (i: Item) => {
+        await admin.query("UPDATE repos SET execution_mode = 'sandbox' WHERE id = $1", [i.repoId]);
+        await admin.query("UPDATE work_items SET placement = 'runner' WHERE id = $1", [i.itemId]);
+      }],
+    ] as const)("%s", async (_label, change) => {
+      const i = await seed();
+      const { pf, git } = await github(i);
+      await change(i);
+      expect(await runReversalCompensations(deps(git))).toEqual({ done: 0, failed: 1 });
+      const row = await rowOf(i);
+      expect(row).toMatchObject({ state: "failed", reason_code: "local_only", pr_number: null });
+      expect(pf.requests).toEqual([]);
+      expect(await advances(i)).toEqual([]);
+      expect(compensationSentence({ kind: "rerun", state: "failed", reasonCode: row.reason_code, prNumber: null })).toContain("we cannot check on the code host whether its pull request may be closed");
     });
   });
 

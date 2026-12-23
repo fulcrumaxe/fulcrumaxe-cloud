@@ -474,6 +474,7 @@ describe('D#598 P8c-2a: decision asks', () => {
     it.each([
       ['no_own_pull_request', "we could not confirm this item's own pull request and the commit it was built at, so nothing was changed"],
       ['paired_reversal_unavailable', 'this item was built to publish to a public repository and this reversal cannot be carried through there, so nothing was closed, built or charged; to change the work, use Request changes on the item where it is offered or make the change on GitHub, and if it is already merged, ask for the undo in a new item'],
+      ['local_only_reversal_unavailable', 'this repository keeps its code local, so we cannot check on the code host whether its pull request may be closed, and nothing was closed, built or charged; close the pull request yourself if you do not want the change, or use Request changes on the item where it is offered'],
     ] as const)('an answer the reversal planner refuses with %s is a 409 with its sentence, and the ask stays open', async (code, message) => {
       const f = await fixture();
       const id = await raise(f.refs);

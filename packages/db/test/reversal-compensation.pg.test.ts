@@ -15,7 +15,7 @@ import { PG_ERROR } from './helpers/pgErrors.js';
 const LOGIN = 'fx_reversal_compensation_test';
 const FUNCTIONS = [
   'reversal_compensation_claim(uuid)',
-  'reversal_compensation_finish(uuid,text,text,integer,uuid)',
+  'reversal_compensation_finish(uuid,text,text,integer,uuid,integer)',
   'reversal_compensation_insert(uuid,text,text,text,numeric,uuid)',
 ];
 const OPTIONS = [{ id: 'allow_reversal', label: 'Allow' }, { id: 'keep_as_is', label: 'Keep' }];

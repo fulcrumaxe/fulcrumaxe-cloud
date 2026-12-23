@@ -27,7 +27,7 @@ import { retryReversal } from "@fx/core/src/decisions/reversalRequest.js";
 import { insertCompensation } from "@fx/db/src/reversalCompensation.js";
 import { operatorVerdict, readOperatorFacts } from "@fx/core/src/work-items/operatorActions.js";
 import { applyMappedEvent, createInstallationHttp, InstallationTokenCache } from "@fx/github";
-import { startPullsFake, type PullsFake } from "../../receipts/test/helpers/pullsGithubFake.js";
+import { botCommit, personCommit, startPullsFake, type PullsFake } from "../../receipts/test/helpers/pullsGithubFake.js";
 import { runReversalCompensations, type ReversalGitOpeners } from "../src/reversalCompensate.js";
 import { readStackParentPull } from "@fx/core/src/work-items/stackParentPull.js";
 
@@ -359,6 +359,7 @@ describe("settling a paired sandbox build, and opening the public pull request a
           return { request: async (req) => { const res = await http.request(req); if (req.method === "PATCH") await onClose?.(); return res; } } as PullsHttp;
         },
         openRevert: async () => { throw new Error("no revert is opened here"); },
+        openCommits: async (target) => (await open("read", target)) as PullsHttp,
       };
       return { pf, git, onClose: (fn: () => Promise<unknown>) => void (onClose = fn) };
     }
@@ -501,6 +502,23 @@ describe("settling a paired sandbox build, and opening the public pull request a
         output = () => say(prOpened());
         expect(await rebuild()).toMatchObject({ publish: { kind: "published" } });
       });
+    });
+
+    // The paired head is the private branch's LIVE head at publish time, so a person's commit pushed there before a publish is recorded as the platform's.
+    it("a person's commit that the publish run recorded as the head is still not closed: the commit list shows it", async () => {
+      const PERSON_HEAD = "e".repeat(40);
+      output = refusedHook;
+      await worker({ privateHead: async () => PERSON_HEAD }).settlePairedBuild({ accountId: A.accountId, executorRunId });
+      await stage("needs_human");
+      expect((await createBuildStatePort(appPool).stateOf(A.accountId, A.workItemId)).pr).toMatchObject({ number: 7, headSha: PERSON_HEAD });
+      const r = await reversal();
+      const id = await row(r.reversalId);
+      const gh = await github();
+      Object.assign(gh.pf.pulls[0]!, { sha: PERSON_HEAD, commits: [botCommit(PRIVATE_HEAD), personCommit(PERSON_HEAD)] });
+      expect(await carryOut(gh.git)).toEqual({ done: 0, failed: 1 });
+      expect(await rowOf(id)).toEqual({ state: "failed", reason_code: "person_managed", pr_number: null });
+      expect(gh.pf.pulls[0]!.state).toBe("open");
+      expect(await advances()).toBe(0);
     });
 
     it.each(["building", "no_public_change"])("a record left at %s is re-stamped by a new build, which publishes: allowed", async (state) => {

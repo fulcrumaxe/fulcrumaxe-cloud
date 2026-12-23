@@ -294,6 +294,11 @@ describe("compensate: criterion 5, the copy (R-S1-3)", () => {
     expect(compensationSentence(done)).toMatch(/^We opened a revert for you to review\./);
   });
 
+  it("a re-run that failed with no number recorded may have closed the pull request, and says so; a revert does not", () => {
+    expect(compensationSentence({ kind: "rerun", state: "failed", reasonCode: "tooling_error", prNumber: null })).toBe("We could not finish this step, and the pull request may already be closed. It can be tried again.");
+    expect(compensationSentence({ kind: "revert_pr", state: "failed", reasonCode: "tooling_error", prNumber: null })).toBe(COMPENSATION_COPY.failed.tooling_error);
+  });
+
   it("no sentence anywhere says the change was undone by us", () => {
     for (const s of strings) expect(s).not.toMatch(/\bund(?:id|one|o)\b|rolled back|roll(?:ed)? it back|reverted (?:it|the|your)|we reverted/i);
   });
@@ -372,4 +377,10 @@ describe("sentences that stay true in every state", () => {
     expect(said).toContain("this reversal may have closed the pull request");
     expect(said).not.toMatch(/left it|as it is|closed nothing|Nothing was changed/);
   });
+});
+
+it("a pull request left open for commits the app did not make says so, and names no close", () => {
+  expect(compensationSentence({ kind: "rerun", state: "failed", reasonCode: "person_managed", prNumber: null })).toBe(
+    "This pull request has commits the app did not make, or ones we could not check, so we left it open. Merge it if you want the change, or close it on GitHub yourself.",
+  );
 });

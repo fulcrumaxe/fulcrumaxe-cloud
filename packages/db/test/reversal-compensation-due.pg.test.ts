@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPool } from '../src/pool.js';
@@ -25,7 +26,7 @@ const LOGIN = 'fx_reversal_due_test';
 const ALL_REASONS: CompensationReason[] = [
   'not_reversible', 'irreversible_effect', 'retraction_unavailable', 'revert_refused', 'rerun_refused', 'state_changed', 'head_moved', 'person_managed',
   'cap_allowed', 'tooling_error', 'no_installation', 'repo_gone', 'rerun_would_overwrite_branch', 'no_person_actor',
-  'pr_reopened',
+  'pr_reopened', 'local_only', 'built_since',
 ];
 
 describe('reversal_compensations 0936 [pg]', () => {
@@ -79,6 +80,21 @@ describe('reversal_compensations 0936 [pg]', () => {
     await claimCompensation(invokerPool, id);
     expect(await finishCompensation(invokerPool, id, { state: 'failed', reasonCode: 'tooling_error' })).toBe(true);
     expect((await admin.query('SELECT pr_number FROM reversal_compensations WHERE id = $1', [id])).rows[0].pr_number).toBe(7);
+  });
+
+  it('1237: rows already cut off when it is applied are left to a person, and an attempt that may still be alive is not touched', async () => {
+    const t = await seedAccount(admin, randomUUID());
+    const old = await row(t);
+    const live = await row(t);
+    for (const { id } of [old, live]) await claimCompensation(invokerPool, id);
+    await admin.query("UPDATE reversal_compensations SET updated_at = clock_timestamp() - interval '61 seconds' WHERE id = $1", [old.id]);
+    const sql = readFileSync(new URL('../migrations/1237_reversal_compensation_stale_running.sql', import.meta.url), 'utf8');
+    await admin.query(/^UPDATE reversal_compensations SET[^;]*;/m.exec(sql)![0]);
+    const state = async (id: string) => (await admin.query('SELECT state, reason_code, attempts FROM reversal_compensations WHERE id = $1', [id])).rows[0];
+    expect(await state(old.id)).toEqual({ state: 'failed', reason_code: 'tooling_error', attempts: 3 });
+    expect(await state(live.id)).toEqual({ state: 'running', reason_code: null, attempts: 1 });
+    expect(await due()).not.toContain(old.id);
+    expect(await claimCompensation(invokerPool, old.id)).toBeNull();
   });
 
   it('the CHECK accepts the ten 0933 codes and the ones added since, and still refuses anything else', async () => {
@@ -161,5 +177,59 @@ describe('reversal_compensations 0936 [pg]', () => {
     // Another account's tenant sees nothing to hold.
     const other = await seedAccount(admin, randomUUID());
     expect(await withTenant(appPool, other.accountId, other.userId, (c) => reversalHoldsClose(c, r.workItemId, 7))).toBe(false);
+  });
+
+  describe('1237: a row left running by a stopped attempt', () => {
+    const age = (id: string, seconds: number) => admin.query('UPDATE reversal_compensations SET updated_at = clock_timestamp() - make_interval(secs => $2) WHERE id = $1', [id, seconds]);
+    const stateOf = async (id: string) => (await admin.query('SELECT state, reason_code, attempts FROM reversal_compensations WHERE id = $1', [id])).rows[0];
+
+    it('is due and claimable only once untouched for 600 s, and two claims of it are one', async () => {
+      const t = await seedAccount(admin, randomUUID());
+      const { id } = await row(t);
+      expect(await claimCompensation(invokerPool, id)).toMatchObject({ attempts: 1 });
+      await age(id, 590);
+      expect(await due()).not.toContain(id);
+      expect(await claimCompensation(invokerPool, id)).toBeNull();
+      await age(id, 601);
+      expect(await due()).toContain(id);
+      const claims = await Promise.all([claimCompensation(invokerPool, id), claimCompensation(invokerPool, id)]);
+      expect(claims.filter((c) => c !== null)).toEqual([expect.objectContaining({ id, attempts: 2 })]);
+    });
+
+    it('a late finish of the earlier attempt changes nothing; the attempt that claimed it again ends it', async () => {
+      const t = await seedAccount(admin, randomUUID());
+      const { id } = await row(t);
+      await claimCompensation(invokerPool, id);
+      await age(id, 601);
+      await claimCompensation(invokerPool, id);
+      expect(await finishCompensation(invokerPool, id, { state: 'done', prNumber: 7 }, 1)).toBe(false);
+      expect(await stateOf(id)).toEqual({ state: 'running', reason_code: null, attempts: 2 });
+      expect(await finishCompensation(invokerPool, id, { state: 'done', prNumber: 7 }, 2)).toBe(true);
+    });
+
+    it('stale at the third attempt is ended tooling_error by the lister, not claimed again, and a late finish is refused', async () => {
+      const t = await seedAccount(admin, randomUUID());
+      const { id } = await row(t);
+      for (let attempt = 1; attempt <= COMPENSATION_MAX_ATTEMPTS; attempt++) {
+        expect(await claimCompensation(invokerPool, id)).toMatchObject({ attempts: attempt });
+        await age(id, 601);
+      }
+      expect(await due()).not.toContain(id);
+      expect(await stateOf(id)).toEqual({ state: 'failed', reason_code: 'tooling_error', attempts: 3 });
+      expect(await finishCompensation(invokerPool, id, { state: 'done' }, 3)).toBe(false);
+      expect(await claimCompensation(invokerPool, id)).toBeNull();
+    });
+
+    it('the new finish is the invoker\'s alone, and refused to a platform_ops login', async () => {
+      const t = await seedAccount(admin, randomUUID());
+      const { id } = await row(t);
+      await claimCompensation(invokerPool, id);
+      await expect(finishCompensation(appPool, id, { state: 'done' }, 1)).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
+      await expect(finishCompensation(opsPool, id, { state: 'done' }, 1)).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
+      const fn = await admin.query("SELECT pg_get_userbyid(proowner) AS owner, prosecdef, proconfig FROM pg_proc WHERE proname LIKE 'reversal\\_compensation\\_%' AND proname IN ('reversal_compensation_claim','reversal_compensation_due','reversal_compensation_finish')");
+      // One function of each name: no older signature of finish stays callable beside the fenced one.
+      expect(fn.rows).toHaveLength(3);
+      for (const f of fn.rows) expect(f).toEqual({ owner: 'platform_ops', prosecdef: true, proconfig: ['search_path=pg_catalog, public, pg_temp'] });
+    });
   });
 });

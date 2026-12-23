@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
+import { BOT_EMAIL, BOT_NAME, SANDBOX_RERUN_BRANCH_SCHEME, mergeQueue } from "@fx/pipeline";
 import type { Pool, PoolClient } from "pg";
-import { BuildStateUnreadableError, compensate, createBuildStatePort, createGitPort, planReversal, planWithoutBuild, readPersonManaged, sandboxRerunHasOwnBranch, type CompensateOutcome, type CompensateSubject, type PullsHttp, type RebuildPort, type ReversalPlan } from "@fx/receipts";
+import { BuildStateUnreadableError, compensate, createBuildStatePort, localOnlySql, createGitPort, planReversal, planWithoutBuild, readPersonManaged, sandboxRerunHasOwnBranch, type CompensateOutcome, type CompensateSubject, type PullsHttp, type RebuildPort, type ReversalPlan } from "@fx/receipts";
 import { claimCompensation, finishCompensation, listDueCompensations, type ClaimedCompensation, type CompensationReason } from "@fx/db/src/reversalCompensation.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
-import { SANDBOX_RERUN_BRANCH_SCHEME } from "@fx/pipeline";
 import { operatorVerdict, readOperatorFacts } from "@fx/core/src/work-items/operatorActions.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { isLegalStageTransition } from "@fx/core/src/work-items/stages.js";
@@ -38,6 +38,10 @@ import { effectiveModeSql, insertRunEvent, sideOfMode } from "@fx/runner";
 export interface ReversalGitOpeners {
   /** The pull-request client behind the local-only fence: the list of one head branch and the close of one pull request. */
   openPulls(target: { repoId: string; owner: string; name: string }): Promise<PullsHttp>;
+  /** A client that reads one pull request and its commits (GET only is used). Never asked for a `runner_local` repository. */
+  openCommits(target: { repoId: string; owner: string; name: string }): Promise<PullsHttp>;
+  /** Our App's bot login on the repository, for the commits GitHub makes in its name. Absent or a failed read: those count as not ours. */
+  appLogin?(repoId: string): Promise<string>;
   /** The installation opener `openRevertPullRequest` asks for its one revert client. */
   openRevert(kind: InstallationHttpKind, target: InstallationHttpTarget): Promise<InstallationHttp>;
 }
@@ -65,6 +69,8 @@ interface RowFacts {
   side: "runner" | "cloud";
   /** A cloud item only: false for a planned PR child whose build identity does not resolve for a start (C27 R4 case 2). */
   identityResolved: boolean;
+  /** The item's code stays local: this cloud does not read its commits, so its pull request is never closed here. */
+  localOnly: boolean;
 }
 
 async function readFacts(client: PoolClient, row: ClaimedCompensation): Promise<RowFacts | null> {
@@ -72,8 +78,8 @@ async function readFacts(client: PoolClient, row: ClaimedCompensation): Promise<
     `SELECT rr.actor, o.decision_type, o.created_at, o.reversal_free_until FROM decision_receipts rr JOIN decision_receipts o ON o.id = rr.reverses_receipt_id
       WHERE rr.id = $1::uuid AND rr.account_id = $2::uuid`, [row.reversalReceiptId, row.accountId])).rows[0];
   if (!r) return null;
-  const item = (await client.query<{ repo_id: string | null; owner: string | null; name: string | null; mode: string | null }>(
-    `SELECT w.repo_id, r.gh_owner AS owner, r.gh_name AS name, ${effectiveModeSql("w", "r")} AS mode
+  const item = (await client.query<{ repo_id: string | null; owner: string | null; name: string | null; mode: string | null; local_only: boolean }>(
+    `SELECT w.repo_id, r.gh_owner AS owner, r.gh_name AS name, ${effectiveModeSql("w", "r")} AS mode, ${localOnlySql("w", "r")} AS local_only
        FROM work_items w LEFT JOIN repos r ON r.id = w.repo_id AND r.account_id = w.account_id WHERE w.id = $1::uuid AND w.account_id = $2::uuid`,
     [row.workItemId, row.accountId])).rows[0];
   if (!item) return null;
@@ -90,7 +96,31 @@ async function readFacts(client: PoolClient, row: ClaimedCompensation): Promise<
     repo,
     side,
     identityResolved,
+    localOnly: item.local_only,
   };
+}
+
+type Json = Record<string, unknown>;
+const at = (v: unknown, k: string): unknown => (v !== null && typeof v === "object" ? (v as Json)[k] : undefined);
+const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+/**
+ * Whether one entry of a pull request's commit list is the platform's: the identity every build and fix prompt commits as (author AND committer), or a commit
+ * GitHub made for our App (its branch update: signed by GitHub, our App the author). Anything else, an unknown author included, is not. The first test is only
+ * two names anyone can set, so it protects a person's work from being closed by us and is never a permission for anything.
+ */
+export function isPlatformCommit(entry: Readonly<Record<string, unknown>>, appLogin: string | null): boolean {
+  const commit = at(entry, "commit");
+  const bot = (who: unknown): boolean => at(who, "name") === BOT_NAME && at(who, "email") === BOT_EMAIL;
+  if (bot(at(commit, "author")) && bot(at(commit, "committer"))) return true;
+  const verification = at(commit, "verification");
+  return (
+    appLogin !== null &&
+    mergeQueue.platformRefreshIdentity(
+      { authorLogin: text(at(at(entry, "author"), "login")), committerLogin: text(at(at(entry, "committer"), "login")), verified: at(verification, "verified") === true, verificationReason: text(at(verification, "reason")) ?? "" } as Parameters<typeof mergeQueue.platformRefreshIdentity>[0],
+      appLogin,
+    ).ok
+  );
 }
 
 /** Where the item is, and why Build again would be refused once it is at Needs a person (null: it would not be). */
@@ -111,10 +141,11 @@ async function verdictFor(client: PoolClient, workItemId: string, accountId: str
  * the legal edge, then `advance_work_item` filed in the person's own name (`run_action_request` under `withTenant(..., userId)`), keyed on the row so a
  * retry files nothing twice. A refusal by the table still moves the item (its pull request is closed by then), so a person can press Build again.
  */
-export function createRebuildPort(pool: Pool, compensationId: string): RebuildPort {
+export function createRebuildPort(pool: Pool, compensationId: string, attempt: number): RebuildPort {
   return {
     async buildAgain({ accountId, workItemId, userId, closedOwnPullRequest }) {
       const r = await withTenant(pool, accountId, userId, async (client) => {
+        await stillMine(client, compensationId, attempt);
         const v = await verdictFor(client, workItemId, accountId, userId, true, closedOwnPullRequest === true);
         if (v.refusal === "state_changed") return { ok: false as const, code: v.refusal };
         // Its own `sourceRef` after a close delivery: an earlier attempt may already have recorded this row's move to Needs a person, which would be taken as a repeat.
@@ -132,11 +163,24 @@ export function createRebuildPort(pool: Pool, compensationId: string): RebuildPo
   };
 }
 
+/** The platform's run event written when GitHub refused the close: it did not happen. */
+export const CLOSE_REFUSED_EVENT = "reversal.close_refused";
+
+/** The row is no longer this attempt's: it was taken for stopped and claimed again, or ended. */
+class ClaimLostError extends Error {}
+
+/** Every write an attempt makes is made only while the row is still its own (1237). */
+async function stillMine(client: PoolClient, rowId: string, attempt: number): Promise<void> {
+  const r = await client.query("SELECT 1 FROM reversal_compensations WHERE id = $1::uuid AND state = 'running' AND attempts = $2", [rowId, attempt]);
+  if (r.rows.length === 0) throw new ClaimLostError("the reversal row was claimed again");
+}
+
 /** The platform's run event written before a reversal sends a close: the reversal row's id, the pull request and the head it is closed at. */
 export const CLOSE_SENT_EVENT = "reversal.close_sent";
 
 /** Writes a close record on the item's newest executor run. With no run to write it on this throws, and nothing is sent. */
 async function recordClose(client: PoolClient, row: ClaimedCompensation, kind: string, number: number, headSha: string): Promise<void> {
+  await stillMine(client, row.id, row.attempts);
   const run = (await client.query<{ id: string }>("SELECT id FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' ORDER BY created_at DESC, id DESC LIMIT 1", [row.accountId, row.workItemId])).rows[0];
   if (!run) throw new Error("no run to record the close on");
   await insertRunEvent(client, row.accountId, run.id, kind, { reversal_id: row.id, pr_number: number, head_sha: headSha });
@@ -148,13 +192,14 @@ async function recordClose(client: PoolClient, row: ClaimedCompensation, kind: s
  * runner's own events carry one, so a runner cannot write this.
  */
 async function readCloseAsked(client: PoolClient, rowId: string): Promise<SentBefore | null> {
-  const r = (await client.query<{ pr_number: number; head_sha: string }>(
-    `SELECT c.pr_number, e.payload->>'head_sha' AS head_sha FROM reversal_compensations c
+  const r = (await client.query<{ kind: string; pr_number: string; head_sha: string }>(
+    `SELECT e.kind, e.payload->>'pr_number' AS pr_number, e.payload->>'head_sha' AS head_sha
+       FROM reversal_compensations c
        JOIN agent_runs r ON r.account_id = c.account_id AND r.work_item_id = c.work_item_id
-       JOIN run_events e ON e.account_id = r.account_id AND e.run_id = r.id AND e.kind = $2 AND e.runner_seq IS NULL
-        AND e.payload->>'reversal_id' = c.id::text AND e.payload->>'pr_number' = c.pr_number::text
-      WHERE c.id = $1::uuid ORDER BY e.created_at DESC, e.seq DESC LIMIT 1`, [rowId, CLOSE_SENT_EVENT])).rows[0];
-  return r ? { number: r.pr_number, headSha: r.head_sha } : null;
+       JOIN run_events e ON e.account_id = r.account_id AND e.run_id = r.id AND e.kind IN ($2, $3) AND e.runner_seq IS NULL
+        AND e.payload->>'reversal_id' = c.id::text AND (c.pr_number IS NULL OR e.payload->>'pr_number' = c.pr_number::text)
+      WHERE c.id = $1::uuid ORDER BY e.created_at DESC, e.seq DESC LIMIT 1`, [rowId, CLOSE_SENT_EVENT, CLOSE_REFUSED_EVENT])).rows[0];
+  return r && r.kind === CLOSE_SENT_EVENT ? { number: Number(r.pr_number), headSha: r.head_sha } : null;
 }
 
 /**
@@ -173,6 +218,15 @@ async function readSince(client: PoolClient, row: ClaimedCompensation, actor: st
 
 type SentBefore = { number: number; headSha: string };
 
+/** Whether this re-run's build request is filed already, and whether any build of the item started after the reversal was asked for. */
+async function readFiled(client: PoolClient, row: ClaimedCompensation): Promise<{ runActionId: string | null; builtSince: boolean }> {
+  const r = (await client.query<{ run_action_id: string | null; built_since: boolean }>(
+    `SELECT (SELECT q.id FROM run_action_requests q WHERE q.account_id = c.account_id AND q.target_id = c.work_item_id AND q.kind = 'advance_work_item' AND q.idempotency_key = 'reversal:' || c.id::text LIMIT 1) AS run_action_id,
+            EXISTS (SELECT 1 FROM agent_runs a WHERE a.account_id = c.account_id AND a.work_item_id = c.work_item_id AND a.role = 'executor' AND a.created_at > c.created_at) AS built_since
+       FROM reversal_compensations c WHERE c.id = $1::uuid`, [row.id])).rows[0];
+  return { runActionId: r?.run_action_id ?? null, builtSince: r?.built_since === true };
+}
+
 /** One claimed row, start to finish. Never throws. */
 async function runRow(deps: ReversalCompensateDeps, row: ClaimedCompensation, sentBefore: SentBefore | null, now: () => Date): Promise<Outcome> {
   const { pool } = deps;
@@ -181,6 +235,13 @@ async function runRow(deps: ReversalCompensateDeps, row: ClaimedCompensation, se
   const failed = (reasonCode: CompensationReason): Outcome => ({ kind: row.kind, state: "failed", reasonCode, prNumber: earlier, runActionId: null });
   const facts = await withTenant(pool, row.accountId, (c) => readFacts(c, row));
   if (facts === null) return failed("state_changed");
+  if (row.kind === "rerun") {
+    const done = await withTenant(pool, row.accountId, (c) => readFiled(c, row));
+    // This reversal's build is already asked for: an earlier attempt did everything and stopped before ending the row. Nothing is read from GitHub or touched.
+    if (done.runActionId !== null) return { kind: row.kind, state: "done", reasonCode: null, prNumber: earlier, runActionId: done.runActionId };
+    // An automatic retry plans from the item as it stands, so after a newer build it would close that build's pull request, with nobody asking.
+    if (row.attempts > 1 && done.builtSince) return failed("built_since");
+  }
   if (facts.repo === null) return failed("repo_gone");
   let plan: ReversalPlan | null = planWithoutBuild(facts.receipt, now);
   let blocked = false;
@@ -199,6 +260,8 @@ async function runRow(deps: ReversalCompensateDeps, row: ClaimedCompensation, se
   // build state (the free window) acts on nothing, so it passes.
   if (planWithoutBuild(facts.receipt, now) === null) {
     if (blocked && "pr" in plan) return failed("rerun_would_overwrite_branch");
+    // Read again here: the repository can have changed since the person asked.
+    if (facts.localOnly && plan.kind === "rerun" && plan.pr !== null) return failed("local_only");
     // The stage now calls for something else than this row was asked to do (merged since, or back before the build): its words would be untrue of that.
     if (plan.kind !== row.kind) return failed("state_changed");
     const since = await withTenant(pool, row.accountId, (c) => readSince(c, row, facts.actor));
@@ -225,20 +288,27 @@ async function runRow(deps: ReversalCompensateDeps, row: ClaimedCompensation, se
       throw err;
     });
   const repo = facts.repo;
+  // Only a re-run closes a pull request. A login that cannot be read makes GitHub's own commits for our App count as not ours, which only refuses.
+  const appLogin = plan.kind !== "rerun" ? null : await (deps.git.appLogin?.(repo.id) ?? Promise.resolve(null)).then((l) => l?.trim() || null, () => null);
   const git = createGitPort({
     repo,
     branch,
     openPulls: () => watch(() => deps.git.openPulls({ repoId: repo.id, owner: repo.owner, name: repo.name })),
     openRevert: (kind, target) => watch(() => deps.git.openRevert(kind, target)),
     personManaged: () => withTenant(pool, row.accountId, (c) => readPersonManaged(c, row.accountId, row.workItemId)),
+    // Code that stays local is refused above; should a close be reached anyway, the commits cannot be read and nothing is closed.
+    commits: { open: () => (facts.localOnly ? Promise.reject(new Error("local only")) : watch(() => deps.git.openCommits({ repoId: repo.id, owner: repo.owner, name: repo.name }))), isOwn: (c) => isPlatformCommit(c, appLogin) },
     closeIntent: async (number, headSha) => {
       await withTenant(pool, row.accountId, (c) => recordClose(c, row, CLOSE_SENT_EVENT, number, headSha));
+    },
+    closeRefused: async (number, headSha) => {
+      await withTenant(pool, row.accountId, (c) => recordClose(c, row, CLOSE_REFUSED_EVENT, number, headSha));
     },
     // A first claim is a person's own press (the reversal, or Try again, which starts the count over). A later one is the tick retrying on its own. Once a close has
     // been asked for, answered or not, it never sends one again for a pull request it finds open: a person may have opened it again.
     ...(row.attempts > 1 && sentBefore !== null ? { leaveOpen: sentBefore.number } : {}),
   });
-  const out = await compensate(plan, subject, { git, rebuild: createRebuildPort(pool, row.id) });
+  const out = await compensate(plan, subject, { git, rebuild: createRebuildPort(pool, row.id, row.attempts) });
   if (out.state !== "failed") return out;
   return { ...out, prNumber: out.prNumber ?? earlier, ...(gone ? { reasonCode: "no_installation" as const } : {}) };
 }
@@ -276,7 +346,9 @@ export async function runReversalCompensations(deps: ReversalCompensateDeps): Pr
       out = { kind: row.kind, state: "failed", reasonCode: "tooling_error", prNumber: sentBefore?.number ?? null, runActionId: null };
     }
     try {
-      await finishCompensation(deps.pool, row.id, { state: out.state, reasonCode: out.reasonCode, prNumber: out.prNumber, runActionId: out.runActionId });
+      const kept = await finishCompensation(deps.pool, row.id, { state: out.state, reasonCode: out.reasonCode, prNumber: out.prNumber, runActionId: out.runActionId }, row.attempts);
+      // Claimed again while this attempt was still at work: the row is the other one's to end.
+      if (!kept) continue;
     } catch {
       // fx-swallow-ok: the row stays running and is not listed again; the line names the code only
       deps.warn(JSON.stringify({ event: "reversal.compensation_finish_failed" }));

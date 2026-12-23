@@ -24,6 +24,8 @@ import type { ReversalPlan } from "./reverse.js";
 /** Every code a compensation can end with. `head_moved` and `person_managed` mean the pull request was left exactly as it was. */
 export const COMPENSATE_REASONS = [
   "pr_reopened",
+  "local_only",
+  "built_since",
   "not_reversible",
   "retraction_unavailable",
   "rerun_would_overwrite_branch",
@@ -85,6 +87,7 @@ const GIT_REASON: Record<GitRefusal, CompensateReason> = {
   stale_head: "head_moved",
   person_managed: "person_managed",
   reopened: "pr_reopened",
+  foreign_commits: "person_managed",
   not_open: "state_changed",
   not_merged: "state_changed",
   not_own: "state_changed",
@@ -157,13 +160,16 @@ const AFTER_CLOSE: Partial<Record<CompensateReason, string>> = {
   rerun_refused: "An owner or admin can use Try again on this reversal once nothing else is running.",
   // Reached after an earlier attempt's close: nothing more was done, but "left as it is" would claim the close never happened.
   head_moved: "The pull request has new commits since it was built.",
-  person_managed: "A person has taken this change over.",
+  person_managed: "It has commits the app did not make, or a person has taken the change over.",
   rerun_would_overwrite_branch: "A fresh build could not safely replace what is already there; change it on GitHub.",
   no_person_actor: "Only a person can ask for a fresh build.",
+  local_only: "This repository keeps its code local, so we cannot check the pull request on the code host; look at it there.",
+  built_since: "A build of this item started after this reversal was asked for, so we stopped there. An owner or admin can use Try again on this reversal to close the current pull request and build again.",
   no_installation: "Install the GitHub App again, then try again.",
   repo_gone: "Connect the repository again, then try again.",
 };
 const CLOSE_ASKED = "No fresh build was started, and this reversal may have closed the pull request.";
+const CUT_OFF = "We could not finish this step, and the pull request may already be closed. It can be tried again.";
 
 /**
  * What a person reads for each outcome: fixed words, no GitHub text and no item text. After a merge the change is not undone by us: we open a revert
@@ -183,7 +189,9 @@ export const COMPENSATION_COPY = {
     rerun_would_overwrite_branch: "This could not be carried through: what is already pushed or published for this item could not be safely replaced, so we started no build and closed nothing. Use Request changes on the item where it is offered, or make the change on GitHub.",
     no_person_actor: "Only a person can ask for a fresh build, so we did not start one. Nothing was changed.",
     head_moved: "The pull request has new commits since it was built, so we left it as it is.",
-    person_managed: "A person has taken this change over, so we left its pull request as it is.",
+    person_managed: "This pull request has commits the app did not make, or ones we could not check, so we left it open. Merge it if you want the change, or close it on GitHub yourself.",
+    local_only: "This repository keeps its code local, so we cannot check on the code host whether its pull request may be closed, and we left it as it is. Close it yourself if you do not want the change, or use Request changes on the item where it is offered.",
+    built_since: "A build of this item started after this reversal was asked for, so we closed nothing and built nothing. If you still want to reverse it, an owner or admin can use Try again on this reversal, which closes the current pull request and builds again.",
     pr_reopened: "This reversal tried to close the pull request, and it is open: it was opened again, or our close did not go through. We left it open and started no build. If nothing has been added to it, an owner or admin can use Try again on this reversal to close it and build again.",
     state_changed: "We could not match this reversal to how the item stands now, so nothing was changed.",
     revert_refused: "GitHub could not open a revert for this pull request, most likely because later changes conflict with it.",
@@ -200,6 +208,8 @@ export function compensationSentence(outcome: Pick<CompensateOutcome, "kind" | "
     const next = AFTER_CLOSE[outcome.reasonCode];
     if (next !== undefined) return `${CLOSE_ASKED} ${next}`;
   }
+  // A re-run that was cut off may have closed the pull request before it could record its number (migration 1237 ends such rows this way).
+  if (outcome.kind === "rerun" && outcome.state === "failed" && outcome.reasonCode === "tooling_error") return CUT_OFF;
   if (outcome.kind === "rerun" && outcome.state === "done" && outcome.prNumber === null) return COMPENSATION_COPY.rerun_without_close;
   if (outcome.state === "failed" || outcome.kind === "refused" || outcome.kind === "unavailable") {
     if (outcome.reasonCode !== null) return COMPENSATION_COPY.failed[outcome.reasonCode];

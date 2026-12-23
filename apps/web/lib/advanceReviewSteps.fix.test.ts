@@ -72,6 +72,15 @@ describe("startFixBody: the Spec in a fix round", () => {
 });
 
 describe("startReviewerBody", () => {
+  // A reversal of a sandbox build reads the pull request's number and head from this event (@fx/receipts `buildState.ts`), so both must be on it.
+  it("records review_started with the reviewed head and the pull request's number", async () => {
+    const f = fixture("sandbox");
+    const record = vi.fn(async (..._args: unknown[]) => undefined);
+    (f.worker as unknown as { advanceRecordEvent: typeof record }).advanceRecordEvent = record;
+    await startReviewerBody(f.worker, WHO, f.ctx, PR, "code-reviewer", [], 0);
+    expect(record.mock.calls[0]![1]).toMatchObject({ kind: "review_started", headSha: HEAD, prNumber: 41 });
+  });
+
   it("passes the review prompt's section list on the run request", async () => {
     const f = fixture("sandbox");
     await startReviewerBody(f.worker, WHO, f.ctx, PR, "code-reviewer", [], 0);

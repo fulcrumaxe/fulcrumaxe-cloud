@@ -40,6 +40,28 @@ const HEAD_SQL = `WITH built AS (
   ) heads
   WHERE head_sha IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`;
 
+/**
+ * The head of an unpaired item whose runs record none (an ordinary sandbox build): number AND head from ONE platform event, the newest by the table's own
+ * order (`seq`), written since the current attempt began. These kinds name a head the platform itself read from GitHub. A later push that wrote no event
+ * leaves an older head here, and the close refuses it (`head_moved`). The head can include a person's commits (a review started on their push), which is
+ * what the git port's commit check is for.
+ */
+const EVENT_HEAD_SQL = `SELECT e.pr_number, e.head_sha FROM work_item_driver_events e
+  WHERE e.account_id = $1 AND e.work_item_id = $2 AND e.kind IN ('review_started', 'review_verdicts', 'head_refresh')
+    AND e.pr_number IS NOT NULL AND e.head_sha IS NOT NULL
+    AND e.created_at >= (SELECT min(r.created_at) FROM agent_runs r WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.id = ANY($3::uuid[]))
+  ORDER BY e.seq DESC LIMIT 1`;
+
+/** Whether an item's code stays local, as SQL over its `work_items` and `repos` rows: the repository is local-only, or the item is placed on the local runner of one that is not verified. */
+export const localOnlySql = (item: string, repo: string): string =>
+  `COALESCE(${repo}.execution_mode = 'runner_local' OR (${item}.placement = 'runner' AND ${repo}.execution_mode IS DISTINCT FROM 'runner_verified'), false)`;
+const LOCAL_ONLY_SQL = `SELECT ${localOnlySql("w", "r")} AS local FROM work_items w LEFT JOIN repos r ON r.id = w.repo_id AND r.account_id = w.account_id WHERE w.account_id = $1 AND w.id = $2`;
+
+/** Whether an item's change is published through a pair: its events then carry the PUBLIC pull request's number, which is not the one acted on. */
+const PAIRED_SQL = "SELECT 1 FROM plane_pushes WHERE account_id = $1 AND work_item_id = $2 LIMIT 1";
+/** Whether a runner built any of these runs: its `done` report is where its head comes from, so "not reviewed" is not the reason it has none. */
+const RUNNER_SQL = "SELECT 1 FROM agent_runs WHERE account_id = $1 AND id = ANY($2::uuid[]) AND runtime = 'runner' LIMIT 1";
+
 const ANY_BUILD_SQL = "SELECT 1 FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' LIMIT 1";
 
 /**
@@ -55,7 +77,13 @@ const BLOCKED_SQL = `SELECT NOT (p.state = ANY($3::text[])
 
 /** The build state cannot name the item's own pull request and the commit it was built at, so nothing may be done to any pull request. */
 export class BuildStateUnreadableError extends Error {
+  /** True when the reason is that the change never reached review, so the platform has read no head for it. */
+  readonly neverReviewed: boolean;
   override readonly name = "BuildStateUnreadableError";
+  constructor(message: string, neverReviewed = false) {
+    super(message);
+    this.neverReviewed = neverReviewed;
+  }
 }
 
 /**
@@ -91,19 +119,29 @@ export function createBuildStatePort(pool: TenantPool): BuildStatePort {
         // A merged item has nothing a fresh build or a revert here could change on the public side.
         const push = (await client.query<{ blocked: boolean }>(BLOCKED_SQL, [accountId, workItemId, RESTAMPABLE, PUBLISH_ATTEMPT_LIMIT])).rows[0];
         const blocked = push !== undefined && (push.blocked || fixed === "merged") ? { publishBlocked: true } : {};
+        const local = (await client.query<{ local: boolean }>(LOCAL_ONLY_SQL, [accountId, workItemId])).rows[0]?.local === true ? { localOnly: true } : {};
         let pr: BuildPr | null = null;
-        if (own.prNumber !== null && own.branch !== null) {
-          const head = (await client.query<{ head_sha: string }>(HEAD_SQL, [accountId, workItemId, own.attemptRuns, own.prNumber])).rows[0]?.head_sha;
-          if (!head || !SHA.test(head)) throw new BuildStateUnreadableError("build state unreadable: the pull request has no recorded head");
-          pr = { number: own.prNumber, headSha: head, branch: own.branch };
+        if (own.branch !== null) {
+          let number = own.prNumber;
+          let head = number === null ? undefined : (await client.query<{ head_sha: string }>(HEAD_SQL, [accountId, workItemId, own.attemptRuns, number])).rows[0]?.head_sha;
+          let unreviewed = false;
+          if (head === undefined && (await client.query(PAIRED_SQL, [accountId, workItemId])).rows.length === 0) {
+            const event = (await client.query<{ pr_number: number; head_sha: string }>(EVENT_HEAD_SQL, [accountId, workItemId, own.attemptRuns])).rows[0];
+            if (event) ({ pr_number: number, head_sha: head } = event);
+            else unreviewed = (await client.query(RUNNER_SQL, [accountId, own.attemptRuns])).rows.length === 0;
+          }
+          if (number !== null) {
+            if (!head || !SHA.test(head)) throw new BuildStateUnreadableError("build state unreadable: the pull request has no recorded head", unreviewed && fixed !== "merged");
+            pr = { number, headSha: head, branch: own.branch };
+          }
         }
-        if (fixed === "building") return { stage: "building", pr, ...blocked };
+        if (fixed === "building") return { stage: "building", pr, ...blocked, ...local };
         if (fixed === "built" || fixed === "merged") {
           if (!pr) throw new BuildStateUnreadableError("build state unreadable: the item is built but no pull request is recorded");
-          return { stage: fixed, pr, ...blocked };
+          return { stage: fixed, pr, ...blocked, ...local };
         }
         // needs_human, closed_unmerged, closed
-        if (pr) return { stage: "built", pr, ...blocked };
+        if (pr) return { stage: "built", pr, ...blocked, ...local };
         const built = (await client.query(ANY_BUILD_SQL, [accountId, workItemId])).rows.length > 0;
         return built ? { stage: "building", pr: null, ...blocked } : { stage: "not_started", pr: null };
       });

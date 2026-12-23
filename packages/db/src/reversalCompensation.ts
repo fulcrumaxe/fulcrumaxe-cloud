@@ -28,7 +28,10 @@ export type CompensationReason =
   | 'rerun_would_overwrite_branch'
   | 'no_person_actor'
   // Migration 1236: an automatic retry found its own closed pull request opened again.
-  | 'pr_reopened';
+  | 'pr_reopened'
+  // Migration 1237: the item's code stays local; a build started after the reversal was asked for.
+  | 'local_only'
+  | 'built_since';
 
 export interface InsertCompensationInput {
   reversalReceiptId: string;
@@ -110,18 +113,21 @@ export async function retryCompensation(client: Pick<PoolClient, 'query'>, id: s
   return { found: r.o_found, moved: r.o_moved, state: r.o_state, kind: r.o_kind };
 }
 
-/** Record the end of a claimed row. True only for a row that was `running`; false on a repeat. */
+/** Record the end of a claimed row. True only for a row that is still `running` for attempt `attempt` (1237); false on a repeat, or once the row was claimed again. */
 export async function finishCompensation(
   client: Pick<PoolClient, 'query'>,
   id: string,
   outcome: { state: 'done' | 'failed'; reasonCode?: CompensationReason | null; prNumber?: number | null; runActionId?: string | null },
+  attempt?: number,
 ): Promise<boolean> {
-  const { rows } = await client.query<{ ok: boolean }>('SELECT reversal_compensation_finish($1::uuid, $2::text, $3::text, $4::integer, $5::uuid) AS ok', [
+  // No attempt is a call as the code before 1237 made it: unfenced. The worker always names one.
+  const { rows } = await client.query<{ ok: boolean }>('SELECT reversal_compensation_finish($1::uuid, $2::text, $3::text, $4::integer, $5::uuid, $6::integer) AS ok', [
     id,
     outcome.state,
     outcome.reasonCode ?? null,
     outcome.prNumber ?? null,
     outcome.runActionId ?? null,
+    attempt ?? null,
   ]);
   return rows[0]?.ok === true;
 }
