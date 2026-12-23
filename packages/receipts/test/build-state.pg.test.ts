@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { stampPlanePush } from "@fx/core/src/repos/planePushRecord.js";
+import { recordDriverEvent, type DriverEventInput } from "@fx/core/src/work-items/driverEvents.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
 import { BuildStateUnreadableError, createBuildStatePort, createReversalPlanner } from "../src/index.js";
 import { OWN_BRANCH, pools, seedAccount, seedItem, seedPairedBuild, seedRun, type Pool } from "./pgSeed.js";
 
@@ -157,9 +160,72 @@ describe("BuildStatePort against real rows (D#7 DP7-2c, criterion 5)", () => {
       const item = await seedItem(admin, acct, stage);
       await k.seed(acct, item);
       const got = plan(acct, item, "test_strategy_choice", new Date(Date.now() - 1000));
-      if (k.pr === null) return void (await expect(got).rejects.toMatchObject({ status: 409, code: "no_own_pull_request" }));
+      // With no head anywhere and no review, the sentence is that one; a merged item keeps the general one, since there is nothing to leave open.
+      if (k.pr === null) return void (await expect(got).rejects.toMatchObject({ status: 409, code: stage === "merged" ? "no_own_pull_request" : "pull_request_not_reviewed" }));
       expect(await got).toMatchObject({ kind: stage === "merged" ? "revert_pr" : "rerun" });
       expect((await state(acct, item)).pr).toEqual({ number: 7, headSha: HEAD, branch: OWN_BRANCH });
     });
+  });
+});
+
+describe("an ordinary sandbox build's head comes from one platform event (real writer: recordDriverEvent)", () => {
+  let admin: Pool;
+  let app: Pool;
+  beforeAll(() => ({ admin, app } = pools()));
+  afterAll(async () => {
+    await admin.end();
+    await app.end();
+  });
+  const A = "a".repeat(40);
+  const B = "b".repeat(40);
+  const C = "c".repeat(40);
+  const state = (acct: string, item: string) => createBuildStatePort(app).stateOf(acct, item);
+  const record = (acct: string, workItemId: string, e: Omit<DriverEventInput, "workItemId">) => withTenant(app, acct, (c) => recordDriverEvent(c, acct, { ...e, workItemId }));
+  async function built(o: { stage?: string; claim?: number | null; role?: string } = {}) {
+    const acct = await seedAccount(admin);
+    const item = await seedItem(admin, acct, o.stage ?? "pr_opened");
+    const run = await seedRun(admin, acct, item, { runtime: "production", ageMinutes: 30, envelope: o.claim === null ? {} : { pr_number: String(o.claim ?? 7) } });
+    return { acct, item, run };
+  }
+  // The shapes each writer uses: apps/web/lib/advanceReviewSteps.ts `startReviewerBody`, pipeline review/mergeOnly.ts, apps/web mergeQueueDeltaReview.
+  const started = (head: string, pr = 7, key = `review:${head}:code-reviewer`): Omit<DriverEventInput, "workItemId"> => ({ kind: "review_started", dedupeKey: key, reasons: ["code_reviewer"], headSha: head, prNumber: pr });
+  const mergeOnly = (head: string): Omit<DriverEventInput, "workItemId"> => ({ kind: "review_verdicts", dedupeKey: `merge_only:${head}`, code: "merge_only_recheck", reasons: [`from_${A}`], headSha: head, prNumber: 7 });
+  const refreshed = (head: string): Omit<DriverEventInput, "workItemId"> => ({ kind: "head_refresh", dedupeKey: `refresh:${head}:main_side_only`, code: "main_side_only", headSha: head, prNumber: 7 });
+
+  it("number and head are one event's, never the agent's claim; the newest by the table's order wins over every clock", async () => {
+    const { acct, item } = await built({ claim: 3 });
+    await record(acct, item, started(A, 41));
+    expect((await state(acct, item)).pr).toEqual({ number: 41, headSha: A, branch: OWN_BRANCH });
+    await record(acct, item, mergeOnly(B));
+    expect((await state(acct, item)).pr).toMatchObject({ number: 7, headSha: B });
+    await record(acct, item, refreshed(C));
+    await admin.query("UPDATE work_item_driver_events SET created_at = now() WHERE account_id = $1", [acct]);
+    expect((await state(acct, item)).pr).toMatchObject({ number: 7, headSha: C });
+    // A head seen before writes no new row, so the newest stays: the close then finds the head moved and refuses.
+    await record(acct, item, started(A, 41));
+    expect((await state(acct, item)).pr).toMatchObject({ headSha: C });
+  });
+
+  it("events of an earlier attempt, of another kind, without a number, or of another item or account are not read", async () => {
+    const { acct, item } = await built();
+    await record(acct, item, started(A));
+    await admin.query("UPDATE work_item_driver_events SET created_at = now() - interval '1 hour' WHERE account_id = $1", [acct]);
+    await record(acct, item, { kind: "pr_head_pushed", dedupeKey: "p", code: "synchronize", headSha: B, prNumber: 7 });
+    await record(acct, item, { kind: "review_verdicts", dedupeKey: "v", reasons: ["code_reviewer_pass"], headSha: B });
+    const other = await built();
+    await record(other.acct, other.item, started(C));
+    await expect(state(acct, item)).rejects.toMatchObject({ name: "BuildStateUnreadableError", neverReviewed: true });
+  });
+
+  it("a paired item's events carry the public number and are never read", async () => {
+    const { acct, item } = await built();
+    await record(acct, item, started(A, 9001));
+    const installation = randomUUID();
+    await admin.query("INSERT INTO installations (id, account_id, gh_installation_id, app_kind) VALUES ($1, $2, 991, 'team')", [installation, acct]);
+    const repo = (await admin.query<{ id: string }>("INSERT INTO repos (account_id, installation_id, gh_repo_id, product) VALUES ($1, $2, 991, 'team') RETURNING id", [acct, installation])).rows[0]!.id;
+    await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/public', ARRAY['docs/ops/'])", [repo, acct]);
+    await admin.query("UPDATE work_items SET repo_id = $2 WHERE id = $1", [item, repo]);
+    await withTenant(app, acct, (c) => stampPlanePush(c, { accountId: acct, workItemId: item, repoId: repo }));
+    await expect(state(acct, item)).rejects.toThrow(/no recorded head/);
   });
 });

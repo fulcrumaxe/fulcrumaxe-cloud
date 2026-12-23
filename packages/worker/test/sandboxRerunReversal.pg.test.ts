@@ -12,7 +12,7 @@ import { insertAgentRun, writeRunStatus, type CancelResult, type ExecutionRun, t
 import { findPullRequestForItem, loadReviewContext, type GitHubHttp } from "@fx/pipeline";
 import { startBuildForItem } from "@fx/pipeline/testing/build";
 import type { PullsHttp } from "@fx/receipts";
-import { startPullsFake, type PullsFake } from "../../receipts/test/helpers/pullsGithubFake.js";
+import { botCommit, personCommit, startPullsFake, type PullsFake } from "../../receipts/test/helpers/pullsGithubFake.js";
 import { createAdvanceModule } from "../src/advance.js";
 import type { RunStarter } from "../src/preview.js";
 import type { SeatResult } from "../src/seat.js";
@@ -42,6 +42,9 @@ const SEAT: SeatResult = {
     maxExtensions: 3,
   } as never,
 };
+
+/** The list, then every commit read between two reads of the pull request, then the close. */
+const CHECKED_CLOSE = ["GET /repos/acme/<repo>/pulls", "GET /repos/acme/<repo>/pulls/7", "GET /repos/acme/<repo>/pulls/7/commits", "GET /repos/acme/<repo>/pulls/7", "PATCH /repos/acme/<repo>/pulls/7"];
 
 describe("a sandbox reversal's re-run keeps the original branch [pg]", { timeout: 120_000 }, () => {
   let adminPool: Pool;
@@ -118,6 +121,7 @@ describe("a sandbox reversal's re-run keeps the original branch [pg]", { timeout
     const open = createInstallationHttp({ resolveInstallation: async () => ({ installationId: 9, appKind: "team" }), appCredentials: () => ({ appId: "app-1", privateKeyPem, webhookSecret: "unused" }), requester, cache: new InstallationTokenCache(), fetchImpl: pf.fetchImpl });
     const git: ReversalGitOpeners = {
       openPulls: async (target) => (await open("runner_pr", target)) as unknown as PullsHttp,
+      openCommits: async (target) => (await open("read", target)) as unknown as PullsHttp,
       openRevert: async () => {
         throw new Error("a re-run opens no revert");
       },
@@ -156,7 +160,7 @@ describe("a sandbox reversal's re-run keeps the original branch [pg]", { timeout
     const w = await world();
     expect(await run(w)).toEqual({ done: 1, failed: 0 });
     // The pull request was closed through the item's recorded branch (a list and a close, nothing else), and the item is at Needs a person with Build again filed.
-    expect(w.pf.requests.map((r) => `${r.method} ${r.path.replace(w.name, "<repo>")}`)).toEqual(["GET /repos/acme/<repo>/pulls", "PATCH /repos/acme/<repo>/pulls/7"]);
+    expect(w.pf.requests.map((r) => `${r.method} ${r.path.replace(w.name, "<repo>")}`)).toEqual(CHECKED_CLOSE);
     expect(w.pf.pulls.map((p) => p.state)).toEqual(["closed"]);
     expect(await stageOf(w)).toBe("needs_human");
     expect(await rowOf(w)).toMatchObject({ state: "done", reason_code: null, pr_number: 7 });
@@ -214,7 +218,7 @@ describe("a sandbox reversal's re-run keeps the original branch [pg]", { timeout
     w.pf.requests.length = 0;
     expect(await run(w)).toEqual({ done: 1, failed: 0 });
     expect(new URLSearchParams(w.pf.requests[0]!.query).get("head")).toBe(`acme:${out.branch}`);
-    expect(w.pf.requests.map((r) => r.method)).toEqual(["GET", "PATCH"]);
+    expect(w.pf.requests.map((r) => r.method)).toEqual(["GET", "GET", "GET", "GET", "PATCH"]);
     expect(w.pf.pulls.map((p) => `${p.number}:${p.state}`)).toEqual(["7:closed", "8:closed"]);
     expect((await admin.query("SELECT pr_number FROM reversal_compensations WHERE id = $1", [second.id])).rows[0].pr_number).toBe(8);
     expect(w.pf.refs.get(w.branch)).toBe(SHA);
@@ -227,6 +231,17 @@ describe("a sandbox reversal's re-run keeps the original branch [pg]", { timeout
     await run(w);
     expect(w.pf.requests).toEqual([]);
     expect(await rowOf(w)).toMatchObject({ state: "failed", reason_code: "no_person_actor" });
+  });
+
+  it("a commit on the pull request that the app did not make leaves it open, and nothing is filed", async () => {
+    const w = await world();
+    // A person's push that a platform event recorded as the head, under a later commit of ours or not.
+    w.pf.pulls[0]!.commits = [personCommit("d".repeat(40)), botCommit(SHA)];
+    expect(await run(w)).toEqual({ done: 0, failed: 1 });
+    expect(await rowOf(w)).toMatchObject({ state: "failed", reason_code: "person_managed", pr_number: null });
+    expect(w.pf.pulls[0]!.state).toBe("open");
+    expect(w.pf.requests.some((r) => r.method === "PATCH")).toBe(false);
+    expect((await admin.query("SELECT 1 FROM run_action_requests WHERE target_id = $1 AND kind = 'advance_work_item'", [w.itemId])).rowCount).toBe(0);
   });
 
   it("R4 case 2: a planned PR child whose build identity does not resolve (its parent is gone) is refused rerun_would_overwrite_branch, with no GitHub call; with its parent the branch is not what refuses it", async () => {
@@ -244,7 +259,7 @@ describe("a sandbox reversal's re-run keeps the original branch [pg]", { timeout
     const live = await world({ child: { parent: "x" } });
     expect(await run(live)).toEqual({ done: 1, failed: 0 });
     expect(await rowOf(live)).toMatchObject({ state: "done", reason_code: null });
-    expect(live.pf.requests.map((r) => `${r.method} ${r.path.replace(live.name, "<repo>")}`)).toEqual(["GET /repos/acme/<repo>/pulls", "PATCH /repos/acme/<repo>/pulls/7"]);
+    expect(live.pf.requests.map((r) => `${r.method} ${r.path.replace(live.name, "<repo>")}`)).toEqual(CHECKED_CLOSE);
     expect(await stageOf(live)).toBe("needs_human");
     expect((await admin.query("SELECT 1 FROM run_action_requests WHERE target_id = $1 AND kind = 'advance_work_item'", [live.itemId])).rowCount).toBe(1);
     expect(live.pf.refused).toEqual([]);

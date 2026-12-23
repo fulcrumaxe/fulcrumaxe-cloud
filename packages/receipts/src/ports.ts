@@ -26,6 +26,8 @@ export interface BuildState {
   pr: BuildPr | null;
   /** True for an item of a repository paired with a public one whose fresh build could not be published now, so a reversal that needs GitHub is refused before it does anything. */
   publishBlocked?: boolean;
+  /** True when the item's code stays local, so the pull request's commits cannot be read here and a reversal that would close it is refused. */
+  localOnly?: boolean;
 }
 
 /** Reads where a work item stands in its build. A reversal re-reads this when it runs, never when the request was made. */
@@ -37,7 +39,7 @@ export interface BuildStatePort {
  * Fixed result codes: no text from GitHub ever crosses a port. `person_managed`: a person took the item's public branch over (its newest push
  * record says so), so its pull request is left as it is. `not_own`: GitHub does not show the pull request on the item's own branch, so it is not acted on.
  */
-export type GitRefusal = "not_open" | "stale_head" | "not_merged" | "revert_refused" | "person_managed" | "not_own" | "reopened" | "unavailable";
+export type GitRefusal = "not_open" | "stale_head" | "not_merged" | "revert_refused" | "person_managed" | "not_own" | "reopened" | "foreign_commits" | "unavailable";
 /** `closeAsked`: the close had been sent to GitHub when the step failed, so the pull request may be closed. */
 export type GitResult<T> = ({ ok: true } & T) | { ok: false; code: GitRefusal; closeAsked?: true };
 

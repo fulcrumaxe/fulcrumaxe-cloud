@@ -113,6 +113,13 @@ export const PAIRED_REVERSAL_UNAVAILABLE =
 /** Also the answer to "Allow another reversal" (decisionAsks.ts). Nothing is started when this is said. */
 export const NO_OWN_PULL_REQUEST = "we could not confirm this item's own pull request and the commit it was built at, so nothing was changed";
 
+/** The refusal for a change that never reached review: why, and what the person can do. */
+export const PULL_REQUEST_NOT_REVIEWED =
+  "this change never reached review, so we have no record of what is on its pull request and have left it open; let the review run and try again, or close the pull request on GitHub yourself";
+
+/** The repository keeps its code local, so its pull request cannot be checked before a close. */
+export const LOCAL_ONLY_REVERSAL_UNAVAILABLE = "this repository keeps its code local, so we cannot check on the code host whether its pull request may be closed, and nothing was closed, built or charged; close the pull request yourself if you do not want the change, or use Request changes on the item where it is offered";
+
 const REVERSAL_TEXT = {
   pending: "Waiting to start.",
   running: "In progress.",
@@ -155,6 +162,7 @@ const MESSAGES: Record<string, string> = {
   not_reversible: "this receipt cannot be reversed",
   no_own_pull_request: NO_OWN_PULL_REQUEST,
   paired_reversal_unavailable: PAIRED_REVERSAL_UNAVAILABLE,
+  pull_request_not_reviewed: PULL_REQUEST_NOT_REVIEWED, local_only_reversal_unavailable: LOCAL_ONLY_REVERSAL_UNAVAILABLE,
 };
 function mapError(error: unknown, messages: Record<string, string> = MESSAGES): unknown {
   if (!(error instanceof ReversalRequestError)) return error;
@@ -374,7 +382,7 @@ export const receiptRoutes: RouteEntry[] = [
     responseSchema: outcomeSchema,
     extraResponses: {
       "403": "Error `session_required` or `forbidden` (owner or admin only).",
-      "409": "Error `estimate_changed`: the live estimate is now above the figure confirmed. Error `no_own_pull_request`: the item's own pull request cannot be confirmed, and nothing is recorded. Error `paired_reversal_unavailable`: the item publishes to a public repository and the reversal could not be carried through there; nothing is recorded.",
+      "409": "Error `estimate_changed`: the live estimate is now above the figure confirmed. Error `no_own_pull_request`: the item's own pull request cannot be confirmed, and nothing is recorded. Error `paired_reversal_unavailable`: the item publishes to a public repository and the reversal could not be carried through there; nothing is recorded. Error `pull_request_not_reviewed`: the change never reached review, so nothing is recorded. Error `local_only_reversal_unavailable`: the repository keeps its code local, so its pull request is not closed and nothing is recorded.",
     },
     async handler(ctx, input) {
       const body = (input.body ?? {}) as z.infer<typeof reverseBody>;
@@ -404,7 +412,7 @@ export const receiptRoutes: RouteEntry[] = [
     responseSchema: outcomeSchema,
     extraResponses: {
       "403": "Error `session_required` or `forbidden` (owner or admin only).",
-      "409": "Error `estimate_changed`: the live estimate is now above the figure confirmed. Error `no_own_pull_request`: the item's own pull request cannot be confirmed; the reversal stays waiting and nothing is started. Error `paired_reversal_unavailable`: the item publishes to a public repository and the reversal could not be carried through there; the reversal stays waiting and nothing is started.",
+      "409": "Error `estimate_changed`: the live estimate is now above the figure confirmed. Error `no_own_pull_request`: the item's own pull request cannot be confirmed; the reversal stays waiting and nothing is started. Error `paired_reversal_unavailable`: the item publishes to a public repository and the reversal could not be carried through there; the reversal stays waiting and nothing is started. Error `pull_request_not_reviewed`: the change never reached review; the reversal stays waiting and nothing is started. Error `local_only_reversal_unavailable`: the repository keeps its code local; the reversal stays waiting and nothing is started.",
     },
     async handler(ctx, input) {
       const body = input.body as z.infer<typeof confirmBody>;

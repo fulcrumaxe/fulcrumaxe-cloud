@@ -26,6 +26,8 @@ export interface GitPortDeps {
   branch: string | null;
   /** Records, before the close is sent, that this reversal is about to close this pull request at this head. A throw sends nothing. */
   closeIntent?: (number: number, headSha: string) => Promise<void>;
+  /** Records that GitHub answered the close with a refusal: it did not close the pull request. */
+  closeRefused?: (number: number, headSha: string) => Promise<void>;
   /** A pull request this reversal already asked to close, on an automatic retry: found open, it is left so and the step is refused `reopened`. */
   leaveOpen?: number;
   /** Opens this repository's pull-request client (the cloud's pull-request installation client, behind the local-only fence for `runner_local`). */
@@ -34,6 +36,12 @@ export interface GitPortDeps {
   openRevert: (kind: InstallationHttpKind, target: InstallationHttpTarget) => Promise<InstallationHttp>;
   /** Whether a person took the item's public branch over: `readPersonManaged`, read when the reversal runs. */
   personManaged: () => Promise<boolean>;
+  /**
+   * Read before a close: every commit on the pull request must be the platform's, else it is left open. Null: not checked, for a `runner_local` repository,
+   * whose commits this cloud does not read. `isOwn` judges one entry of GitHub's commit list. Author names can be set by anyone: this keeps a person's work
+   * from being closed by us, and must never be read as permission for anything.
+   */
+  commits: null | { open: () => Promise<PullsHttp>; isOwn: (commit: Readonly<Record<string, unknown>>) => boolean };
 }
 
 /** The item's newest push record, read as the branch sweep reads it: a takeover stamp, or the takeover state. */
@@ -52,6 +60,56 @@ const SHA = /^[0-9a-f]{40}$/;
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
 const refuse = (code: GitRefusal): { ok: false; code: GitRefusal } => ({ ok: false, code });
+
+/** GitHub lists at most this many commits of a pull request; one with more cannot be read whole. */
+const MAX_PR_COMMITS = 250;
+const PER_PAGE = 100;
+
+/**
+ * Null when every commit of pull request `number` was read and is the platform's, and the pull request still stands at `headSha` with that many commits.
+ * `foreign_commits`: one is not, or there are more than can be read. `stale_head`: the head moved. `unavailable`: GitHub could not be read or its answer not trusted.
+ */
+async function commitRefusal(commits: NonNullable<GitPortDeps["commits"]>, base: string, number: number, headSha: string): Promise<GitRefusal | null> {
+  let http: PullsHttp;
+  try {
+    http = await commits.open();
+  } catch {
+    // fx-swallow-ok: one fixed code; the opener's error text is never passed on
+    return "unavailable";
+  }
+  try {
+    const stand = async (): Promise<{ head: string; count: number } | null> => {
+      const r = await http.request({ method: "GET", path: `${base}/pulls/${number}` });
+      if (r.status !== 200 || !isObj(r.body) || !isObj(r.body.head) || typeof r.body.head.sha !== "string" || !Number.isSafeInteger(r.body.commits)) return null;
+      return { head: r.body.head.sha, count: r.body.commits as number };
+    };
+    const before = await stand();
+    if (before === null) return "unavailable";
+    if (before.head !== headSha) return "stale_head";
+    if (before.count > MAX_PR_COMMITS) return "foreign_commits";
+    const seen = new Set<string>();
+    for (let page = 1; seen.size < before.count; page++) {
+      const r = await http.request({ method: "GET", path: `${base}/pulls/${number}/commits`, query: { per_page: PER_PAGE, page } });
+      if (r.status !== 200 || !Array.isArray(r.body) || r.body.length === 0) return "unavailable";
+      for (const c of r.body) {
+        if (!isObj(c) || typeof c.sha !== "string") return "unavailable";
+        if (!commits.isOwn(c)) return "foreign_commits";
+        if (seen.has(c.sha)) return "unavailable";
+        seen.add(c.sha);
+      }
+    }
+    // The list is of the head compared: it names it. Then the head once more, as close to the close as a read can be.
+    if (seen.size !== before.count || !seen.has(headSha)) return "unavailable";
+    const after = await stand();
+    if (after === null) return "unavailable";
+    return after.head === headSha && after.count === before.count ? null : "stale_head";
+  } catch {
+    // fx-swallow-ok: a refused request or a transport failure is one fixed code
+    return "unavailable";
+  } finally {
+    await http.close?.();
+  }
+}
 
 export function createGitPort(deps: GitPortDeps): GitPort {
   const { owner, name } = deps.repo;
@@ -98,11 +156,18 @@ export function createGitPort(deps: GitPortDeps): GitPort {
         if (deps.leaveOpen === input.number) return refuse("reopened");
         if (typeof head !== "string" || !SHA.test(head)) return refuse("unavailable");
         if (head !== input.headSha) return refuse("stale_head");
+        if (deps.commits !== null) {
+          const no = await commitRefusal(deps.commits, base, input.number, input.headSha);
+          if (no !== null) return refuse(no);
+        }
         await deps.closeIntent?.(input.number, input.headSha);
         sent = true;
         const res = await http.request({ method: "PATCH", path: `${base}/pulls/${input.number}`, body: { state: "closed" } });
         // A 4xx is GitHub saying it did not close it; anything else unexpected leaves that unknown.
-        if (res.status >= 400 && res.status < 500) return refuse("unavailable");
+        if (res.status >= 400 && res.status < 500) {
+          await deps.closeRefused?.(input.number, input.headSha);
+          return refuse("unavailable");
+        }
         if (res.status !== 200 || !isObj(res.body) || res.body.number !== input.number || res.body.state !== "closed") return { ...refuse("unavailable"), closeAsked: true };
         return { ok: true, closed: true };
       } catch {

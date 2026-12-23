@@ -9,6 +9,21 @@ import { ghError, FETCH_DEFAULT_USER_AGENT, type GhReply, type GhRequest } from 
  * accept. It records every request, so a test can show that no branch was deleted and no ref was written.
  * What it cannot fake: GitHub's own ordering when a head moves between the list and the close, rate limits, and the wording of errors.
  */
+/** One entry of `GET /pulls/{n}/commits`: the fields a caller reads. */
+export interface FakeCommit {
+  sha: string;
+  commit: { author: { name: string; email: string }; committer: { name: string; email: string }; message: string; verification: { verified: boolean; reason: string } };
+  author: { login: string; type: string } | null;
+  committer: { login: string; type: string } | null;
+}
+
+/** A commit as a build or fix run pushes it: the identity its prompt commits as, unsigned, no GitHub account. */
+export const botCommit = (sha: string): FakeCommit => ({ sha, commit: { author: { name: "fulcrumaxe-bot", email: "bot@fulcrumaxe.dev" }, committer: { name: "fulcrumaxe-bot", email: "bot@fulcrumaxe.dev" }, message: "work", verification: { verified: false, reason: "unsigned" } }, author: null, committer: null });
+/** A person's own commit. */
+export const personCommit = (sha: string): FakeCommit => ({ sha, commit: { author: { name: "A Person", email: "person@example.com" }, committer: { name: "A Person", email: "person@example.com" }, message: "my change", verification: { verified: false, reason: "unsigned" } }, author: { login: "a-person", type: "User" }, committer: { login: "a-person", type: "User" } });
+/** The merge commit GitHub makes when our App updates a branch: signed by GitHub, the App the author. */
+export const appMergeCommit = (sha: string, appLogin: string): FakeCommit => ({ sha, commit: { author: { name: appLogin, email: `1+${appLogin}@users.noreply.github.com` }, committer: { name: "GitHub", email: "noreply@github.com" }, message: "Merge branch 'main'", verification: { verified: true, reason: "valid" } }, author: { login: appLogin, type: "Bot" }, committer: { login: "web-flow", type: "User" } });
+
 export interface FakePr {
   number: number;
   ref: string;
@@ -16,6 +31,8 @@ export interface FakePr {
   state: "open" | "closed";
   /** The head repository's full name; defaults to the repository served. */
   headRepo?: string;
+  /** The commits on the pull request, oldest first, as GitHub's list answers them; absent: one commit by the platform at `sha`. */
+  commits?: FakeCommit[];
 }
 
 export interface PullsFake {
@@ -62,6 +79,18 @@ export async function startPullsFake(owner: string, name: string, pulls: FakePr[
       const state = q.get("state") ?? "open";
       const hits = pulls.filter((p) => (head === null || `${owner}:${p.ref}` === head) && (state === "all" || p.state === state));
       return jsonReply(200, hits.map(shape));
+    }
+    const one = new RegExp(`^/repos/${full}/pulls/(\\d+)(/commits)?$`).exec(req.path);
+    if (req.method === "GET" && one) {
+      const p = pulls.find((x) => x.number === Number(one[1]));
+      if (!p) return ghError(404, "Not Found");
+      const commits = p.commits ?? [botCommit(p.sha)];
+      if (one[2] === undefined) return jsonReply(200, { ...shape(p), commits: commits.length });
+      // GitHub: 30 a page unless asked, 100 at most, and the list itself stops at 250.
+      const q = new URLSearchParams(req.query ?? "");
+      const per = Math.min(Number(q.get("per_page") ?? 30), 100);
+      const page = Number(q.get("page") ?? 1);
+      return jsonReply(200, commits.slice(0, 250).slice((page - 1) * per, page * per));
     }
     const ref = new RegExp(`^/repos/${full}/git/refs/heads/(.+)$`).exec(req.path);
     if (ref && (req.method === "PATCH" || req.method === "DELETE")) {

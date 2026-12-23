@@ -75,7 +75,7 @@ export async function fileAllowedReversal(
 
 // ---- The person's entry (D#7 DP7-2e): the reverse and confirm routes' service. Runs on the RECEIPT pool, under the session's tenant. ----
 
-export type ReversalRequestErrorCode = 'session_required' | 'forbidden' | 'not_found' | 'not_reversible' | 'estimate_changed' | 'not_retryable' | 'no_own_pull_request' | 'paired_reversal_unavailable';
+export type ReversalRequestErrorCode = 'session_required' | 'forbidden' | 'not_found' | 'not_reversible' | 'estimate_changed' | 'not_retryable' | 'no_own_pull_request' | 'paired_reversal_unavailable' | 'pull_request_not_reviewed' | 'local_only_reversal_unavailable';
 /** `status` is the HTTP status a route answers with. `estimateUsd` is the live figure on `estimate_changed`. Branch on `code`, never on the message. */
 export class ReversalRequestError extends Error {
   constructor(readonly status: 403 | 404 | 409 | 422, readonly code: ReversalRequestErrorCode, readonly estimateUsd?: number) {

@@ -25,12 +25,14 @@ export function createReversalPlanner(pool: BuildPool & LedgerPool, now: () => D
     let plan = planWithoutBuild(original, now);
     if (plan === null) {
       const state = await createBuildStatePort(pool).stateOf(accountId, workItemId).catch((err: unknown) => {
-        if (err instanceof BuildStateUnreadableError) throw new ReversalRequestError(409, "no_own_pull_request");
+        if (err instanceof BuildStateUnreadableError) throw new ReversalRequestError(409, err.neverReviewed ? "pull_request_not_reviewed" : "no_own_pull_request");
         throw err;
       });
       plan = planReversal(original, state, now);
       // Refused here, before anything is recorded: the worker could close the private pull request and file a build whose change could never be published.
       if (state.publishBlocked === true && "pr" in plan) throw new ReversalRequestError(409, "paired_reversal_unavailable");
+      // A pull request is closed only after its commits have been read, which is not done for code that stays local.
+      if (state.localOnly === true && plan.kind === "rerun" && plan.pr !== null) throw new ReversalRequestError(409, "local_only_reversal_unavailable");
     }
     const price = (await loadReversalPricePort(createLedgerPort(pool), accountId, workItemId, now)).priceFor(original);
     return startingRowFor(plan, price);

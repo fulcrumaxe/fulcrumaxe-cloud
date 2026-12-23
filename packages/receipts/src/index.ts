@@ -14,7 +14,7 @@ export type { ReversalFacts } from "./planner.js";
 export { startingRowFor } from "./rowFor.js";
 export type { StartingRow } from "./rowFor.js";
 export { createLedgerPort } from "./adapters/ledger.js";
-export { BuildStateUnreadableError, createBuildStatePort } from "./adapters/buildState.js";
+export { BuildStateUnreadableError, createBuildStatePort, localOnlySql } from "./adapters/buildState.js";
 export { compensate, compensationSentence, sandboxRerunHasOwnBranch, COMPENSATE_REASONS, COMPENSATION_COPY } from "./compensate.js";
 export type { CompensateOutcome, CompensatePorts, CompensateReason, CompensateSubject } from "./compensate.js";
 export { createGitPort, readPersonManaged, PERSON_MANAGED_SQL } from "./adapters/git.js";

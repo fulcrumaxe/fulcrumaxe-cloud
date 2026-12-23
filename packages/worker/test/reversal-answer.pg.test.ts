@@ -52,10 +52,10 @@ describe("allowing an over-cap reversal [pg]", { timeout: 120_000 }, () => {
   interface Item extends SeedRefs { itemId: string; runId: string; askId: string; name: string }
 
   /** A runner-built item at `pr_opened` whose run recorded pull request 7, with three reversals on it: the third raised the ask. */
-  async function seed(): Promise<Item> {
+  async function seed(mode = "runner_verified"): Promise<Item> {
     const t = await seedAccount(admin, randomUUID());
     const name = `widgets-${t.repoId.slice(0, 8)}`;
-    await admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = $2, execution_mode = 'runner_local' WHERE id = $1", [t.repoId, name]);
+    await admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = $2, execution_mode = $3 WHERE id = $1", [t.repoId, name, mode]);
     const itemId = randomUUID();
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number) VALUES ($1, $2, $3, 'bug', 'internal', 'pr_opened', 41)`, [itemId, t.accountId, t.repoId]);
     const runId = randomUUID();
@@ -87,6 +87,7 @@ describe("allowing an over-cap reversal [pg]", { timeout: 120_000 }, () => {
         return wrapped;
       },
       openRevert: opener(rf.fetchImpl),
+      openCommits: async () => ({ request: async () => ({ status: 500, body: {} }) }),
     };
     return { pf, rf, git };
   }
@@ -111,6 +112,12 @@ describe("allowing an over-cap reversal [pg]", { timeout: 120_000 }, () => {
     expect(pf.requests.filter((r) => r.method === "PATCH")).toEqual([]);
     expect(await advances(i)).toEqual([]);
     expect(await resumes(i)).toEqual([]);
+  });
+
+  it("an item of a local-only repository is not allowed: its pull request cannot be checked, so the answer is refused and nothing is recorded", async () => {
+    const i = await seed("runner_local");
+    await expect(allow(i)).rejects.toMatchObject({ status: 409, code: "local_only_reversal_unavailable" });
+    expect(await rowOf(i)).toEqual([]);
   });
 
   it("an item still unmerged is priced: the row waits for the person's confirmation with the live estimate, and the worker does nothing with it", async () => {
