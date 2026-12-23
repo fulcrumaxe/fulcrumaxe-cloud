@@ -26,19 +26,75 @@ import { readCronLiveness, type CronLiveness } from "./cronLiveness";
 export const DEPENDENCY_NAMES = ["database", "stripe", "github_app_team", "github_app_team_readonly", "github_app_sitekit", "runner_signer", "cron", "reconciler", "model_gateway_reachable"] as const;
 export type DependencyName = (typeof DEPENDENCY_NAMES)[number];
 
-export const DEPENDENCY_REASONS = ["ok", "unconfigured", "unconfigured_required", "unreachable", "timeout", "auth_failed", "invalid_config", "stale", "lap_breach", "never_completed", "error"] as const;
+export const DEPENDENCY_REASONS = ["ok", "unconfigured", "unconfigured_required", "unreachable", "timeout", "auth_failed", "invalid_config", "stale", "lap_breach", "never_completed", "failing", "setting_lost", "waiting_unknown", "switched_off", "error"] as const;
 export type DependencyReason = (typeof DEPENDENCY_REASONS)[number];
 
 export interface DependencyStatus {
   name: DependencyName;
   ok: boolean;
   reason: DependencyReason;
+  /** `reconciler` only: the names of the jobs that make it red. */
+  jobs?: string[];
+  /** `reconciler` only: the names of the jobs that are switched off or not configured. */
+  off?: string[];
+}
+
+/** One reconcile job as the probe reads it. */
+export interface LapRead {
+  name?: string;
+  breach: boolean;
+  neverCompleted: boolean;
+  off?: boolean;
+  lostSetting?: boolean;
+  /** A fixed code when the read of what is waiting for the job failed. */
+  waitingUnknown?: string | null;
+  lastResultCode?: string | null;
+}
+
+type Verdict = DependencyReason | { reason: DependencyReason; jobs?: string[]; off?: string[] };
+
+/** Stored result codes of a run that ended in a fault of its own, as opposed to one that ran out of time or was not reached. */
+const FAILING_CODES: ReadonlySet<string> = new Set(["error", "breaker_tripped", "retry"]);
+const JOB_NAME = /^[a-z][a-z0-9_]{0,28}$/;
+const MAX_JOBS_SHOWN = 32;
+/** Job names are seeded by migrations; anything else is not echoed, and the list is bounded. */
+const jobNames = (laps: readonly LapRead[]): string[] => laps.flatMap((l) => (l.name !== undefined && JOB_NAME.test(l.name) ? [l.name] : [])).slice(0, MAX_JOBS_SHOWN);
+
+function reconcilerVerdict(laps: readonly LapRead[]): Verdict {
+  // No job row at all means the reconciler has never run here.
+  if (laps.length === 0) return "never_completed";
+  const breached = laps.filter((l) => l.breach);
+  const off = jobNames(laps.filter((l) => l.off));
+  const extra = off.length > 0 ? { off } : {};
+  // Every job switched off is the reconciler's own kill switch: nothing is being reconciled.
+  if (laps.every((l) => l.lastResultCode === "disabled")) return { reason: "switched_off", ...extra };
+  if (breached.length === 0) return { reason: "ok", ...extra };
+  // The most actionable first. `unconfigured_required`: never set up, and work is waiting for it.
+  const reason: DependencyReason = breached.some((l) => FAILING_CODES.has(l.lastResultCode ?? ""))
+    ? "failing"
+    : breached.some((l) => l.lostSetting)
+      ? "setting_lost"
+      : breached.some((l) => Boolean(l.waitingUnknown))
+        ? "waiting_unknown"
+        : breached.some((l) => l.neverCompleted && l.lastResultCode === "not_configured")
+          ? "unconfigured_required"
+          : breached.some((l) => l.neverCompleted)
+            ? "never_completed"
+            : "lap_breach";
+  const jobs = jobNames(breached);
+  // Which reads of waiting work failed, by job, as fixed codes.
+  const unread = breached.flatMap((l) => (l.waitingUnknown && l.name !== undefined && JOB_NAME.test(l.name) ? [`${l.name}:${l.waitingUnknown.slice(0, 40)}`] : [])).slice(0, MAX_JOBS_SHOWN);
+  // At most one line per health cache period.
+  console.log(JSON.stringify({ event: "health.reconciler", reason, jobs, codes: breached.slice(0, MAX_JOBS_SHOWN).map((l) => String(l.lastResultCode ?? "none").slice(0, 40)), ...(unread.length > 0 ? { waiting_unknown: unread } : {}) }));
+  return { reason, ...(jobs.length > 0 ? { jobs } : {}), ...extra };
 }
 
 /** How long a verdict is reused, for every caller of the process. */
 export const DEPENDENCY_CACHE_MS = 30_000;
 /** The longest one check may take. */
 export const DEPENDENCY_TIMEOUT_MS = 3_000;
+/** The longest the reconciler probe's "is work waiting?" reads may take together: below the probe's own limit, so a slow one is named. */
+export const WAITING_READS_TIMEOUT_MS = 1_500;
 /** The default of FX_GATEWAY_HEALTH_URL. Unauthenticated: the model list is public, so the probe spends nothing. */
 export const DEFAULT_GATEWAY_HEALTH_URL = "https://ai-gateway.vercel.sh/v1/models";
 
@@ -53,7 +109,7 @@ export interface ProbeDeps {
   pool: (env: EnvLike) => Pick<Pool, "query"> | null;
   stripeClient: (key: string) => Promise<StripeProbeClient>;
   readCron: (pool: Pick<Pool, "query"> | null, env: EnvLike) => Promise<CronLiveness>;
-  readLaps: (pool: Pick<Pool, "query">, env: EnvLike) => Promise<ReadonlyArray<{ breach: boolean; neverCompleted: boolean }>>;
+  readLaps: (pool: Pick<Pool, "query">, env: EnvLike) => Promise<ReadonlyArray<LapRead>>;
   now: () => number;
   timeoutMs: number;
 }
@@ -63,7 +119,7 @@ interface Probe {
   /** Manifest settings whose requirement for this deploy kind makes an unconfigured dependency red. */
   requiredBy: readonly string[];
   configured(env: EnvLike, kind: ReturnType<typeof deployKindOf>): boolean;
-  run(env: EnvLike, deps: ProbeDeps, signal: AbortSignal): Promise<DependencyReason>;
+  run(env: EnvLike, deps: ProbeDeps, signal: AbortSignal): Promise<Verdict>;
 }
 
 let cachedPool: Pool | undefined;
@@ -235,11 +291,7 @@ const PROBES: readonly Probe[] = [
     async run(env, deps) {
       const pool = deps.pool(env);
       if (pool === null) return "unconfigured";
-      const laps = await deps.readLaps(pool, env);
-      const breached = laps.filter((l) => l.breach);
-      // No job row at all means the reconciler has never run here.
-      if (laps.length === 0 || breached.some((l) => l.neverCompleted)) return "never_completed";
-      return breached.length > 0 ? "lap_breach" : "ok";
+      return reconcilerVerdict(await deps.readLaps(pool, env));
     },
   },
   {
@@ -269,7 +321,7 @@ const defaultDeps = (): ProbeDeps => ({
   readCron: (pool, env) => readCronLiveness(Date.now(), pool, undefined, env as Record<string, string | undefined>),
   readLaps: async (pool, env) => {
     const { readLapState, parseSandboxReapMode } = await import("@fx/reconcile");
-    return (await readLapState(pool as Pool, { reapDeletes: parseSandboxReapMode(env.FX_SANDBOX_REAP_MODE).mode === "on" })).laps;
+    return (await readLapState(pool as Pool, { reapDeletes: parseSandboxReapMode(env.FX_SANDBOX_REAP_MODE).mode === "on", waitingTimeoutMs: WAITING_READS_TIMEOUT_MS })).laps;
   },
   now: Date.now,
   timeoutMs: DEPENDENCY_TIMEOUT_MS,
@@ -290,7 +342,7 @@ async function judge(probe: Probe, env: EnvLike, deps: ProbeDeps): Promise<Depen
       resolve("timeout");
     }, deps.timeoutMs);
   });
-  const reason = await Promise.race([
+  const verdict = await Promise.race<Verdict>([
     probe.run(env, deps, controller.signal).catch((): DependencyReason => {
       // fx-swallow-ok: the failure is the verdict; its message may carry a URL, a token or a connection string, so only the fixed reason survives
       return "error";
@@ -298,8 +350,9 @@ async function judge(probe: Probe, env: EnvLike, deps: ProbeDeps): Promise<Depen
     timedOut,
   ]);
   clearTimeout(timer);
+  const { reason, ...lists } = typeof verdict === "string" ? { reason: verdict } : verdict;
   if (reason === "unconfigured") return { name: probe.name, ok: true, reason };
-  return { name: probe.name, ok: reason === "ok", reason: (DEPENDENCY_REASONS as readonly string[]).includes(reason) ? reason : "error" };
+  return { name: probe.name, ok: reason === "ok", reason: (DEPENDENCY_REASONS as readonly string[]).includes(reason) ? reason : "error", ...lists };
 }
 
 interface Entry {

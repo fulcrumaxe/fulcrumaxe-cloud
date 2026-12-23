@@ -18,6 +18,7 @@ import {
   createAccountPurge,
   createStripeSubscriptionsJob,
   effectiveSandboxReapMode,
+  engineStartsWaiting,
   CREDITS_BACKED_OFF_CADENCE_SECONDS,
   FAST_RECONCILE_JOBS,
   parseSandboxReapMode,
@@ -103,7 +104,7 @@ async function engineGraceNextDueAt(pool: Pick<TickDeps["pool"], "query">, now: 
 async function fastJobsNextDueAt(pool: Pick<TickDeps["pool"], "query">, summary: TickSummary, now: number): Promise<number | null> {
   const pending: string[] = [];
   const terminal = summary.results.find((r) => r.job === TERMINAL_JOB)?.result;
-  if (terminal === "budget" || terminal === "not_due") pending.push(TERMINAL_JOB);
+  if (terminal === "budget" || terminal === "not_due" || terminal === "skipped") pending.push(TERMINAL_JOB);
   const credits = await readCreditsBreak(pool);
   if (credits.broken) pending.push(CREDITS_JOB);
   // D#845 ON-8f2a: a pushed install whose pull request is not yet opened (the pass failed to reach GitHub, or has not run since the push report marked us).
@@ -111,7 +112,7 @@ async function fastJobsNextDueAt(pool: Pick<TickDeps["pool"], "query">, summary:
   // setup that was only leased a moment ago, never lets the gate fall back to the slow backstop: the longest wait is the job's own cadence.
   const carried = (job: string): boolean => {
     const result = summary.results.find((r) => r.job === job)?.result;
-    return result === "not_due" || result === "budget";
+    return result === "not_due" || result === "budget" || result === "retry" || result === "skipped";
   };
   if (carried(INSTALL_JOB) || (await setupInstallPending(pool))) pending.push(INSTALL_JOB);
   // D#845 ON-13a4: a merged install whose Discussions and team-log issue are not made yet (or a seed failure inside its retry window).
@@ -328,6 +329,14 @@ export function logStartResults(cause: string, results: ReadonlyArray<{ account_
   }
 }
 
+/**
+ * Whether the start job says `not_configured`: the passes could not sign, and something is waiting to be started. An empty operate queue answers
+ * `not_configured: false` whatever the signer, so it cannot be part of the test. With nothing waiting the job ends as it always has.
+ */
+export async function startsUnconfigured(queued: { not_configured: boolean }, starts: ReadonlyArray<{ not_configured: boolean }>, waiting: () => Promise<boolean>): Promise<boolean> {
+  return starts.every((p) => p.not_configured) && (queued.not_configured || (await waiting()));
+}
+
 export function defaultReconcileDeps(): ReconcileHandlerDeps {
   if (!cachedPlatformOpsPool) {
     cachedPlatformOpsPool = createPool(requireEnv("DATABASE_URL_PLATFORM_OPS"));
@@ -368,7 +377,7 @@ export function defaultReconcileDeps(): ReconcileHandlerDeps {
       // Push, not poll: the runner learns of a start it was just given at once. The wake is written after the commit that holds the job (a hint; the next claim finds the job whatever happens to it).
       for (const accountId of new Set(results.filter((r) => r.result === "issued" || r.result === "engine_start_reissued").map((r) => r.account_id))) void markRunnerWork(accountId);
       return {
-        not_configured: queued.not_configured && first.not_configured && restarted.not_configured && carried.not_configured && switched.not_configured,
+        not_configured: await startsUnconfigured(queued, [first, restarted, carried, switched], () => engineStartsWaiting(cachedPlatformOpsPool!)),
         issued: queued.issued + first.issued + restarted.issued + carried.issued + switched.issued,
         results,
       };
@@ -463,13 +472,16 @@ export async function reconcileHandler(
     // unusable) the worker is never asked for, so nothing is built or opened. A worker that fails to build costs the sandbox jobs
     // their run (they report sandbox_reap_unconfigured) and nothing else.
     const sandbox = parseSandboxReapMode(deps.sandboxReapMode);
+    let workerFailed = false;
     const worker = !deps.enabled || sandbox.mode === "off" ? null : await (deps.getWorker?.() ?? Promise.resolve(null)).catch((err: unknown) => {
+      workerFailed = true;
       deps.reportError(err, { stage: "reconcile.sandbox_worker", route: RECONCILE_ROUTE });
       return null;
     });
     // C85: the mode in force for a reap pass is the stricter of the environment and the database setting, worked out at the start of each pass.
     const sandboxDeps = {
       mode: sandbox,
+      workerFailed,
       reportError: deps.reportError,
       effectiveMode: async () => effectiveSandboxReapMode(deps.sandboxReapMode, (await deps.readSandboxReapDbMode?.()) ?? null),
     };

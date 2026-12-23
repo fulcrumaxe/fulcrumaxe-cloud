@@ -127,12 +127,12 @@ describe('the sandbox reaper jobs (C82)', () => {
       for (const job of JOBS) expect((await row(job)).last_result_code).toBe('disabled');
     });
 
-    it.each(['ON', 'yes', 'true', '0', 'dry-run', 'disabled'])('%j is treated as off, reported as sandbox_reap_mode_invalid on each job of each pass, and never reaches the worker', async (raw) => {
+    it.each(['ON', 'yes', 'true', '0', 'dry-run', 'disabled'])('%j is treated as off, ends error, is reported as sandbox_reap_mode_invalid on each job of each pass, and never reaches the worker', async (raw) => {
       const worker = fakeWorker();
       for (let pass = 1; pass <= 2; pass++) {
         await admin.query(`UPDATE reconcile_jobs SET next_due_at = now() - interval '1 second' WHERE name = ANY($1)`, [[...JOBS]]);
         const result = await tick(jobsFor(worker, raw));
-        expect(result.results).toEqual(JOBS.map((job) => ({ job, result: 'disabled' })));
+        expect(result.results).toEqual(JOBS.map((job) => ({ job, result: 'error' })));
         expect(reports.filter((r) => r.ctx.code === 'sandbox_reap_mode_invalid').map((r) => r.ctx.stage).sort()).toEqual(JOBS.map((j) => `reconcile.${j}`).sort());
         reports.length = 0;
       }

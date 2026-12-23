@@ -85,53 +85,95 @@ export interface WorkOptions {
    * (`sandbox_reap_settings.mode`) is read here and can only turn this off. Absent means the environment allows it.
    */
   reapDeletes?: boolean;
+  /**
+   * How long all the "is work waiting?" reads of one call may take together. A read past it counts as failed. Absent means only the pool's own
+   * limits apply. A caller with a deadline of its own (the health probe) sets this below it, so a slow read is named and not a bare timeout.
+   */
+  waitingTimeoutMs?: number;
 }
 
-/** True when the reaper's terminal pass has settled sandboxes it could delete and is not stopped by the database setting. A failed read counts as no work (never a false alarm). */
+const WAITING_TIMED_OUT = new Error('waiting read timed out');
+
+/** A fixed code for a failed read: `timeout`, the database's five-character SQLSTATE, or `error`. Never its message. */
+function failureCode(err: unknown): string {
+  if (err === WAITING_TIMED_OUT) return 'timeout';
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : 'error';
+}
+
+/**
+ * Runs the "is work waiting?" reads of one call. A failed or late read answers false, which raises no stall alert, and is recorded under its job,
+ * so that health can say it does not know instead of reading it as "nothing is waiting". The time limit is shared: once it is spent, no further
+ * read is started.
+ */
+function waitingReads(limitMs: number | undefined) {
+  const failed = new Map<string, string>();
+  let left = limitMs;
+  const read = async (job: string, run: () => Promise<boolean>): Promise<boolean> => {
+    const started = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (left === undefined) return await run();
+      if (left <= 0) throw WAITING_TIMED_OUT;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(reject, left, WAITING_TIMED_OUT);
+      });
+      // The race also handles a rejection that arrives after the limit.
+      return await Promise.race([run(), late]);
+    } catch (err) {
+      // fx-swallow-ok: the failure is recorded as a fixed code and turns health red; the job itself reads the same list and reports its own failure
+      failed.set(job, failureCode(err));
+      return false;
+    } finally {
+      clearTimeout(timer);
+      if (left !== undefined) left -= Date.now() - started;
+    }
+  };
+  return { failed, read };
+}
+
+/** A one-boolean `pending` read. Throws when the database cannot answer. */
+async function pendingRead(pool: Pick<Pool, 'query'>, sql: string): Promise<boolean> {
+  const { rows } = await pool.query<{ pending: boolean }>(sql);
+  return rows[0]?.pending === true;
+}
+
+/** For callers outside the lap read: a failed read counts as no work (never a false alarm). */
+async function anyPending(pool: Pick<Pool, 'query'>, sql: string): Promise<boolean> {
+  return waitingReads(undefined).read('', () => pendingRead(pool, sql));
+}
+
+/** True when the reaper's terminal pass has settled sandboxes it could delete and is not stopped by the database setting. Throws when unreadable. */
 async function terminalReapPending(pool: Pick<Pool, 'query'>, opts: WorkOptions, since: Date | null): Promise<boolean> {
   if (opts.reapDeletes === false) return false;
-  try {
-    const mode = await pool.query<{ mode: string | null }>('SELECT mode FROM sandbox_reap_settings');
-    if (mode.rows.length !== 1 || mode.rows[0]?.mode === 'off' || mode.rows[0]?.mode === 'dry_run') return false;
-    const { rows } = await pool.query<{ pending: boolean }>('SELECT sandbox_reap_terminal_pending($1::timestamptz) AS pending', [since]);
-    return rows[0]?.pending === true;
-  } catch {
-    // fx-swallow-ok: an unreadable probe means "no extra work known"; the budget rule above still applies and a stall alert is never raised from a failed read
-    return false;
-  }
+  const mode = await pool.query<{ mode: string | null }>('SELECT mode FROM sandbox_reap_settings');
+  if (mode.rows.length !== 1 || mode.rows[0]?.mode === 'off' || mode.rows[0]?.mode === 'dry_run') return false;
+  const { rows } = await pool.query<{ pending: boolean }>('SELECT sandbox_reap_terminal_pending($1::timestamptz) AS pending', [since]);
+  return rows[0]?.pending === true;
 }
+
+const SETUP_INSTALL_SQL = 'SELECT (setup_install_pr_pending() OR engine_update_pr_pending()) AS pending';
+const SETUP_FINISH_SQL = 'SELECT setup_finish_pending() AS pending';
 
 /** True while any setup has its push recorded and no install pull request yet, or any engine update has (D#845 ON-15c). A failed read counts as no work (never a false alarm). */
 export async function setupInstallPending(pool: Pick<Pool, 'query'>): Promise<boolean> {
-  try {
-    const { rows } = await pool.query<{ pending: boolean }>('SELECT (setup_install_pr_pending() OR engine_update_pr_pending()) AS pending');
-    return rows[0]?.pending === true;
-  } catch {
-    // fx-swallow-ok: an unreadable probe means "no extra work known"; a stall alert is never raised from a failed read
-    return false;
-  }
+  return anyPending(pool, SETUP_INSTALL_SQL);
 }
 
 /** D#845 ON-13a4: true while any setup is at phase finish and due (or failed within its retry window). A failed read counts as no work. */
 export async function setupFinishPending(pool: Pick<Pool, 'query'>): Promise<boolean> {
-  try {
-    const { rows } = await pool.query<{ pending: boolean }>('SELECT setup_finish_pending() AS pending');
-    return rows[0]?.pending === true;
-  } catch {
-    // fx-swallow-ok: an unreadable probe means "no extra work known"; a stall alert is never raised from a failed read
-    return false;
-  }
+  return anyPending(pool, SETUP_FINISH_SQL);
 }
 
-async function workState(pool: Pick<Pool, 'query'>, opts: WorkOptions = {}): Promise<{ working: ReadonlySet<string>; creditsBackedOff: boolean }> {
+async function workState(pool: Pick<Pool, 'query'>, opts: WorkOptions = {}, reads = waitingReads(opts.waitingTimeoutMs)): Promise<{ working: ReadonlySet<string>; creditsBackedOff: boolean }> {
   const out = new Set<string>();
   const credits = await readCreditsBreak(pool);
   if (credits.broken) out.add('model_credits_revalidate');
   const { rows } = await pool.query<{ last_result_code: string | null; last_full_pass_at: Date | null }>("SELECT last_result_code, last_full_pass_at FROM reconcile_jobs WHERE name = 'sandbox_reap_terminal'");
   const job = rows[0];
-  if (await setupInstallPending(pool)) out.add('setup_install_pr');
-  if (await setupFinishPending(pool)) out.add('setup_finish');
-  if (job !== undefined && (job.last_result_code === 'budget' || (await terminalReapPending(pool, opts, job.last_result_code === 'ok' ? job.last_full_pass_at : null)))) out.add('sandbox_reap_terminal');
+  if (await reads.read('setup_install_pr', () => pendingRead(pool, SETUP_INSTALL_SQL))) out.add('setup_install_pr');
+  if (await reads.read('setup_finish', () => pendingRead(pool, SETUP_FINISH_SQL))) out.add('setup_finish');
+  if (job !== undefined && (job.last_result_code === 'budget' || STARVED_CODES.includes(job.last_result_code ?? '') || (await reads.read('sandbox_reap_terminal', () => terminalReapPending(pool, opts, job.last_result_code === 'ok' ? job.last_full_pass_at : null))))) out.add('sandbox_reap_terminal');
   return { working: out, creditsBackedOff: credits.backedOff };
 }
 
@@ -181,9 +223,9 @@ export interface JobResult {
    * `error`: the job already reported a failure and stopped, and its cursor (the progress made before it) is kept,
    * which a thrown error would not do. `breaker_tripped`: a job refused to apply a mass change (the installation job's detach
    * breaker); the job restarts its pass next time. `disabled`: the job's own switch is off (the sandbox reaper's mode), so it did nothing
-   * and kept its cursor. Each one means the pass did not complete, so `wrapped` is ignored.
+   * and kept its cursor. `retry`: the outside service could not be asked and the job left the item for a later pass. Each one means the pass did not complete, so `wrapped` is ignored.
    */
-  code?: 'not_configured' | 'error' | 'breaker_tripped' | 'disabled';
+  code?: 'not_configured' | 'error' | 'breaker_tripped' | 'disabled' | 'retry';
 }
 
 export interface ReconcileJob {
@@ -194,7 +236,37 @@ export interface ReconcileJob {
   run(ctx: JobContext): Promise<JobResult>;
 }
 
-export type JobOutcome = 'ok' | 'budget' | 'error' | 'disabled' | 'not_due' | 'skipped' | 'not_configured' | 'breaker_tripped';
+export type JobOutcome = 'ok' | 'budget' | 'error' | 'disabled' | 'not_due' | 'skipped' | 'not_configured' | 'breaker_tripped' | 'retry';
+
+/**
+ * The stored codes of a job the tick did not give its turn: `skipped` (the tick's budget was spent before it was reached) and `cut_short` (it was
+ * started with less than its own budget and did not finish). The next tick takes these first, so a fixed order cannot starve the jobs at its end.
+ */
+export const STARVED_CODES: readonly string[] = ['skipped', 'cut_short'];
+
+/** The stored codes of a job that says it is switched off (`disabled`) or lacks a setting (`not_configured`). */
+const OFF_CODES: ReadonlySet<string> = new Set(['not_configured', 'disabled']);
+
+/** The reconcile cron's own rhythm (apps/web/vercel.json: every 15 minutes). */
+export const RECONCILE_TICK_SECONDS = 15 * 60;
+
+const exists = (call: string): string => `EXISTS (SELECT 1 FROM ${call})`;
+
+const STOPS_WAITING_SQL = `SELECT ${exists('engine_system_stops_due(NULL::uuid, NULL::uuid, 1)')} AS pending`;
+const STARTS_WAITING_SQL = `SELECT (${[
+  ...['engine_system_starts_due', 'engine_operate_on_starts_due', 'engine_update_starts_due', 'state_carry_starts_due', 'engine_identity_switch_starts_due'].map((fn) => exists(`${fn}(NULL::uuid, NULL::uuid, 1)`)),
+  ...['first_start', 'operate_on', 'engine_update', 'identity_switched'].map((cause) => exists(`engine_start_reissues_due(NULL::uuid, NULL::uuid, '${cause}', 1)`)),
+].join(' OR ')}) AS pending`;
+
+/** True while a system cause says a session must be stopped and no stop has been issued for it (migration 1077's own list). */
+export async function engineStopsWaiting(pool: Pick<Pool, 'query'>): Promise<boolean> {
+  return anyPending(pool, STOPS_WAITING_SQL);
+}
+
+/** True while any of the start pass's own lists names a repo (the first starts, the four restart causes and their re-issues). */
+export async function engineStartsWaiting(pool: Pick<Pool, 'query'>): Promise<boolean> {
+  return anyPending(pool, STARTS_WAITING_SQL);
+}
 
 export interface TickSummary {
   enabled: boolean;
@@ -248,7 +320,8 @@ function newCallBudget(limit: number): CallBudget {
 const TIMED_OUT = Symbol('timed_out');
 
 /**
- * One cron tick. Jobs run in the order given, one at a time. A job runs only when this tick wins its lease with a
+ * One cron tick. Jobs run one at a time. First those whose last run said they are off (they return at once, so they cost nothing and are never
+ * starved of the chance to say otherwise), then those a tick starved (STARVED_CODES), the longest waiting first, then the rest as given. A job runs only when this tick wins its lease with a
  * single atomic UPDATE (due, and the lease empty or expired); a second tick running at the same moment gets no row back
  * and skips it. Every failure goes to `reportError`, and nothing here echoes an error message into the database: the result
  * column holds only a short code.
@@ -274,14 +347,49 @@ export async function runTick(deps: TickDeps): Promise<TickSummary> {
   }
 
   const tickStart = now();
-  for (const job of deps.jobs) {
+  for (const job of await inTurn()) {
     if (now() - tickStart >= tickBudgetMs) {
       results.push({ job: job.name, result: 'skipped' });
+      await markSkipped(job.name);
       continue;
     }
     results.push({ job: job.name, result: await runOne(job) });
   }
   return { enabled: true, results };
+
+  async function inTurn(): Promise<readonly ReconcileJob[]> {
+    try {
+      // `next_due_at` of a job that was not reached has not moved, and that of one that just ran is that run's time: oldest first is fair.
+      const { rows } = await deps.pool.query<{ name: string; code: string; due: number }>(
+        'SELECT name, last_result_code AS code, EXTRACT(EPOCH FROM next_due_at)::float8 AS due FROM reconcile_jobs WHERE last_result_code = ANY($1::text[])',
+        [[...STARVED_CODES, ...OFF_CODES]],
+      );
+      const marked = new Map(rows.map((r) => [r.name, r]));
+      const rank = (j: ReconcileJob): number => {
+        const row = marked.get(j.name);
+        return row === undefined ? 2 : OFF_CODES.has(row.code) ? 0 : 1;
+      };
+      const waited = (j: ReconcileJob): number => (rank(j) === 1 ? marked.get(j.name)!.due : 0);
+      return [...deps.jobs].sort((x, y) => rank(x) - rank(y) || waited(x) - waited(y));
+    } catch (err) {
+      deps.reportError(err, { stage: 'reconcile.order', route: RECONCILE_ROUTE });
+      return deps.jobs;
+    }
+  }
+
+  /** Only a job that was due and free counts as starved. One that said it is off keeps saying so. */
+  async function markSkipped(name: string): Promise<void> {
+    try {
+      await deps.pool.query(
+        `UPDATE reconcile_jobs SET last_result_code = 'skipped'
+          WHERE name = $1 AND next_due_at <= now() AND (lease_expires_at IS NULL OR lease_expires_at < now())
+            AND (last_result_code IS NULL OR last_result_code <> ALL($2::text[]))`,
+        [name, [...OFF_CODES]],
+      );
+    } catch (err) {
+      deps.reportError(err, { stage: `reconcile.${name}`, route: RECONCILE_ROUTE });
+    }
+  }
 
   async function runOne(job: ReconcileJob): Promise<JobOutcome> {
     const stage = `reconcile.${job.name}`;
@@ -348,13 +456,16 @@ export async function runTick(deps: TickDeps): Promise<TickSummary> {
       budgetTimer.cancel();
     }
 
+    // A run that had less than a full job budget and did not finish is saved as `cut_short`, so it goes first next time.
+    const stored = outcome === 'budget' && deadline < jobStart + jobBudgetMs ? 'cut_short' : outcome;
+
     try {
       // Guarded by the lease owner: a tick whose lease already expired and was taken over writes nothing.
       const done = await deps.pool.query(
         `UPDATE reconcile_jobs
             SET cursor = $3,
                 last_result_code = $4,
-                last_ok_at = CASE WHEN $4 IN ('ok', 'budget') THEN now() ELSE last_ok_at END,
+                last_ok_at = CASE WHEN $4 IN ('ok', 'budget', 'cut_short') THEN now() ELSE last_ok_at END,
                 last_full_pass_at = CASE WHEN $5::boolean THEN now() ELSE last_full_pass_at END,
                 next_due_at = CASE WHEN $5::boolean
                                    THEN greatest(now(), now() + make_interval(secs => interval_seconds)
@@ -362,7 +473,7 @@ export async function runTick(deps: TickDeps): Promise<TickSummary> {
                                    ELSE now() END,
                 lease_owner = NULL, lease_expires_at = NULL
           WHERE name = $1 AND lease_owner = $2`,
-        [job.name, me, cursor, outcome, wrapped, DUE_SLACK_SECONDS],
+        [job.name, me, cursor, stored, wrapped, DUE_SLACK_SECONDS],
       );
       if (done.rowCount === 0) {
         deps.reportError(new Error('reconcile lease lost before the result was saved'), { stage, route: RECONCILE_ROUTE, code: 'lease_lost' });
@@ -382,8 +493,14 @@ export interface LapTime {
   lapSeconds: number;
   /** True when no full pass has ever completed. */
   neverCompleted: boolean;
-  /** Lap time above twice the interval: the per-run budget is too small for the estate. */
+  /** `lostSetting`, `waitingUnknown`, or lap time above twice what the job is judged against (see readLapState) while the job is not `off`. */
   breach: boolean;
+  /** Nothing is waiting for the job, and it is switched off, or not configured and it has never completed a pass. */
+  off: boolean;
+  /** The job completed a pass before and now says it is not configured. */
+  lostSetting: boolean;
+  /** Null, or why the read of what is waiting for this job failed (a fixed code). Then the job is not `off`: nobody can say nothing waits. */
+  waitingUnknown: string | null;
   lastResultCode: string | null;
   lastOkAt: Date | null;
 }
@@ -399,7 +516,8 @@ export async function readLapTimes(pool: Pool, opts: WorkOptions = {}): Promise<
 
 /** The laps and the set of jobs with work from one read of the work state (the probe and the settings read run once). */
 export async function readLapState(pool: Pool, opts: WorkOptions = {}): Promise<{ laps: LapTime[]; working: ReadonlySet<string> }> {
-  const { working, creditsBackedOff } = await workState(pool, opts);
+  const reads = waitingReads(opts.waitingTimeoutMs);
+  const { working, creditsBackedOff } = await workState(pool, opts, reads);
   const { rows } = await pool.query<{
     name: string;
     interval_seconds: number;
@@ -413,14 +531,33 @@ export async function readLapState(pool: Pool, opts: WorkOptions = {}): Promise<
             EXTRACT(EPOCH FROM (now() - COALESCE(last_full_pass_at, created_at)))::float8 AS lap
        FROM reconcile_jobs ORDER BY name`,
   );
-  const laps = rows.map((row) => ({
-    name: row.name,
-    intervalSeconds: row.interval_seconds,
-    lapSeconds: row.lap,
-    neverCompleted: row.never,
-    breach: isLapBreach(row.lap, lapBasisSeconds(row.name, row.interval_seconds, working.has(row.name), creditsBackedOff)),
-    lastResultCode: row.last_result_code,
-    lastOkAt: row.last_ok_at,
-  }));
+  const laps: LapTime[] = [];
+  for (const row of rows) {
+    const code = row.last_result_code;
+    const unconfigured = code === 'not_configured';
+    // A job that has passed before and now lacks a setting is red at once: something was taken away.
+    const lostSetting = unconfigured && !row.never;
+    // What is waiting is read only where it changes the answer.
+    const stopsWaiting = row.name === 'engine_session_stops' && (code === 'ok' || unconfigured) && (await reads.read(row.name, () => pendingRead(pool, STOPS_WAITING_SQL)));
+    const startsWaiting = row.name === 'engine_session_starts' && unconfigured && (await reads.read(row.name, () => pendingRead(pool, STARTS_WAITING_SQL)));
+    const waitingUnknown = reads.failed.get(row.name) ?? null;
+    const off = waitingUnknown === null && !working.has(row.name) && (code === 'disabled' || (unconfigured && row.never && !stopsWaiting && !startsWaiting));
+    // The reconciler may connect only every IDLE_RECONCILE_CADENCE_SECONDS, so a job with a shorter interval whose last run ended `ok` is judged
+    // against that: its age only says the reconciler slept. With a session waiting to be stopped it is judged against the cron's own rhythm.
+    let basis = lapBasisSeconds(row.name, row.interval_seconds, working.has(row.name), creditsBackedOff);
+    if (!GATED_FAST_JOBS.has(row.name) && code === 'ok') basis = Math.max(basis, stopsWaiting ? RECONCILE_TICK_SECONDS : IDLE_RECONCILE_CADENCE_SECONDS);
+    laps.push({
+      name: row.name,
+      intervalSeconds: row.interval_seconds,
+      lapSeconds: row.lap,
+      neverCompleted: row.never,
+      breach: lostSetting || waitingUnknown !== null || (!off && isLapBreach(row.lap, basis)),
+      off,
+      lostSetting,
+      waitingUnknown,
+      lastResultCode: code,
+      lastOkAt: row.last_ok_at,
+    });
+  }
   return { laps, working };
 }

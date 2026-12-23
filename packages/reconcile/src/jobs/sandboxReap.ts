@@ -101,6 +101,8 @@ export interface SandboxReapJobDeps {
    */
   effectiveMode?: () => Promise<SandboxReapModeSetting>;
   reportError: ReportError;
+  /** The worker is configured and could not be built: the jobs end `error`, not `not_configured`. */
+  workerFailed?: boolean;
   /** Epoch milliseconds clock; tests pass a fake. */
   now?: () => number;
 }
@@ -123,10 +125,11 @@ export function sandboxJobGate(job: string, ctx: JobContext, worker: SandboxReap
   const stage = `reconcile.${job}`;
   if (deps.mode.unreadable) deps.reportError(new Error('the sandbox reaper setting in the database could not be read; the sandbox jobs are off'), { stage, route: RECONCILE_ROUTE, code: 'sandbox_reap_mode_unreadable' });
   if (!deps.mode.valid) deps.reportError(new Error('FX_SANDBOX_REAP_MODE is not off, dry_run or on; the sandbox jobs are off'), { stage, route: RECONCILE_ROUTE, code: 'sandbox_reap_mode_invalid' });
-  if (deps.mode.mode === 'off') return { cursor: ctx.cursor, wrapped: false, code: 'disabled' };
+  // Off because somebody set it is `disabled`; off because the setting is unusable is a fault.
+  if (deps.mode.mode === 'off') return { cursor: ctx.cursor, wrapped: false, code: deps.mode.unreadable || !deps.mode.valid ? 'error' : 'disabled' };
   if (worker === null) {
     deps.reportError(new Error('the sandbox worker is not configured; the sandbox jobs did nothing'), { stage, route: RECONCILE_ROUTE, code: 'sandbox_reap_unconfigured' });
-    return { cursor: ctx.cursor, wrapped: false, code: 'not_configured' };
+    return { cursor: ctx.cursor, wrapped: false, code: deps.workerFailed ? 'error' : 'not_configured' };
   }
   return null;
 }

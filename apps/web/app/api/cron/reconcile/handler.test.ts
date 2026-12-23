@@ -6,7 +6,7 @@ import { effectiveSandboxReapMode, RECONCILE_JOBS, type JobContext, type OpsAler
 import { reportError } from "@fx/telemetry";
 import { setPendingHooks } from "@fx/core/src/pendingWork";
 import { makeRegion, storeOf } from "../../../../test/support/runtimeCacheFake";
-import { accountPurgeJobFromEnv, defaultReconcileDeps, modelCreditsRevalidateJobFromEnv, modelKeyHealthJobFromEnv, readSandboxReapDbMode, reconcileHandler, stripeSubscriptionsJobFromEnv, type ReconcileHandlerDeps } from "./handler";
+import { accountPurgeJobFromEnv, defaultReconcileDeps, modelCreditsRevalidateJobFromEnv, modelKeyHealthJobFromEnv, readSandboxReapDbMode, reconcileHandler, startsUnconfigured, stripeSubscriptionsJobFromEnv, type ReconcileHandlerDeps } from "./handler";
 import { maxDuration } from "./route";
 import { getWorker } from "../../../../lib/worker";
 
@@ -182,6 +182,34 @@ describe("the real dependencies", () => {
       if (saved.url === undefined) delete process.env.DATABASE_URL_PLATFORM_OPS; else process.env.DATABASE_URL_PLATFORM_OPS = saved.url;
       if (saved.on === undefined) delete process.env.FX_RECONCILE_ENABLED; else process.env.FX_RECONCILE_ENABLED = saved.on;
     }
+  });
+});
+
+describe("what may end up `disabled` or `not_configured`", () => {
+  it.each([undefined, "", "1", "00", " 0", "false", "off", "O"])("FX_RECONCILE_ENABLED=%j leaves the jobs on: only the exact value 0 disables them", (value) => {
+    const saved = { url: process.env.DATABASE_URL_PLATFORM_OPS, on: process.env.FX_RECONCILE_ENABLED };
+    process.env.DATABASE_URL_PLATFORM_OPS = "postgres://platform_ops@127.0.0.1:1/none";
+    try {
+      if (value === undefined) delete process.env.FX_RECONCILE_ENABLED;
+      else process.env.FX_RECONCILE_ENABLED = value;
+      expect(defaultReconcileDeps().enabled).toBe(true);
+    } finally {
+      if (saved.url === undefined) delete process.env.DATABASE_URL_PLATFORM_OPS; else process.env.DATABASE_URL_PLATFORM_OPS = saved.url;
+      if (saved.on === undefined) delete process.env.FX_RECONCILE_ENABLED; else process.env.FX_RECONCILE_ENABLED = saved.on;
+    }
+  });
+
+  it("an empty FX_SANDBOX_REAP_MODE is dry_run, and only the exact value off is off and valid", () => {
+    expect(effectiveSandboxReapMode("", null)).toEqual({ mode: "dry_run", valid: true });
+    for (const bad of ["OFF", " off", "of", "false"]) expect(effectiveSandboxReapMode(bad, null)).toMatchObject({ mode: "off", valid: false });
+  });
+
+  it("the start job is not_configured when nothing can sign and something waits, though the operate queue was empty", async () => {
+    const cannot = [{ not_configured: true }, { not_configured: true }];
+    expect(await startsUnconfigured({ not_configured: false }, cannot, async () => true)).toBe(true);
+    expect(await startsUnconfigured({ not_configured: false }, cannot, async () => false)).toBe(false);
+    expect(await startsUnconfigured({ not_configured: true }, cannot, async () => false)).toBe(true);
+    expect(await startsUnconfigured({ not_configured: false }, [{ not_configured: false }], async () => true)).toBe(false);
   });
 });
 
@@ -387,11 +415,11 @@ describe("the sandbox reaper's wiring (C82 sections 2 and 3)", () => {
     ["off", "off"],
     ["an invalid value", "ON"],
     ["a typo", "dry-run"],
-  ])("%s: the worker is never even asked for, the jobs answer disabled, and an invalid value is reported", async (_label, raw) => {
+  ])("%s: the worker is never even asked for, off answers disabled, an invalid value answers error and is reported", async (_label, raw) => {
     const { w, sweeps, inventories } = worker();
     const getWorkerSpy = vi.fn(async () => w);
     const reports: { code?: string }[] = [];
-    expect(await drive({ sandboxReapMode: raw, getWorker: getWorkerSpy }, reports)).toEqual(SANDBOX_JOBS.map((n) => [n, "disabled"]));
+    expect(await drive({ sandboxReapMode: raw, getWorker: getWorkerSpy }, reports)).toEqual(SANDBOX_JOBS.map((n) => [n, raw === "off" ? "disabled" : "error"]));
     expect(getWorkerSpy).not.toHaveBeenCalled();
     expect(sweeps).toEqual([]);
     expect(inventories).toEqual([]);
@@ -418,6 +446,11 @@ describe("the sandbox reaper's wiring (C82 sections 2 and 3)", () => {
     expect(res.status).toBe(200);
     expect(runTickFn).toHaveBeenCalledTimes(1);
     expect(stages).toContain("reconcile.sandbox_worker");
+  });
+
+  it("a worker that fails to build ends the sandbox jobs error, so health does not excuse them as not configured", async () => {
+    const results = await drive({ sandboxReapMode: "on", getWorker: async () => Promise.reject(new Error("boom")) });
+    expect(results).toEqual(SANDBOX_JOBS.map((n) => [n, "error"]));
   });
 
   it("no worker dependency given at all (a test double) behaves as unconfigured", async () => {
@@ -476,7 +509,7 @@ describe("the reaper's kill switch also reads a database setting (C85)", () => {
     const { w, seen, inventories } = sweeps();
     const out = await pass(fakeDeps({ sandboxReapMode: raw, getWorker: async () => w, readSandboxReapDbMode: async () => db }));
     if (want === "off") {
-      for (const name of REAP_JOBS) expect(out[name]).toBe("disabled");
+      for (const name of REAP_JOBS) expect(out[name]).toBe(_label === "invalid" ? "error" : "disabled");
       expect(seen).toEqual([]);
     } else {
       expect(seen).toEqual([`terminal:${want}`, `ephemeral:${want}`, `idle:${want}`]);
@@ -521,7 +554,7 @@ describe("the reaper's kill switch also reads a database setting (C85)", () => {
     const { w, seen } = sweeps();
     const reports: string[] = [];
     const out = await pass(fakeDeps({ sandboxReapMode: "on", getWorker: async () => w, readSandboxReapDbMode: async () => "unreadable", reportError: (_e, c) => void reports.push(c.code ?? "") }));
-    expect(REAP_JOBS.map((n) => out[n])).toEqual(["disabled", "disabled", "disabled"]);
+    expect(REAP_JOBS.map((n) => out[n])).toEqual(["error", "error", "error"]);
     expect(seen).toEqual([]);
     expect(reports.filter((c) => c === "sandbox_reap_mode_unreadable")).toHaveLength(3);
   });
@@ -530,7 +563,7 @@ describe("the reaper's kill switch also reads a database setting (C85)", () => {
     const { w, seen } = sweeps();
     const reports: string[] = [];
     const out = await pass(fakeDeps({ sandboxReapMode: "on", getWorker: async () => w, readSandboxReapDbMode: async () => { throw new Error("boom"); }, reportError: (_e, c) => void reports.push(c.code ?? "") }));
-    expect(out.sandbox_reap_terminal).toBe("disabled");
+    expect(out.sandbox_reap_terminal).toBe("error");
     expect(seen).toEqual([]);
     expect(reports.filter((c) => c === "sandbox_reap_mode_unreadable")).toHaveLength(3);
   });
