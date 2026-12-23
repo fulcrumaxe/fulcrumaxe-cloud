@@ -107,6 +107,12 @@ const stamp = (d: Date): string => `${d.toISOString().slice(0, 19).replace("T", 
 const money = (usd: number): string => `$${usd.toFixed(2)}`;
 export const REMOVED_ITEM = "removed item";
 
+/** A paired repository, where a fresh build could not be published (or the change is already public): refused before anything is closed, built or charged. */
+export const PAIRED_REVERSAL_UNAVAILABLE =
+  "this item was built to publish to a public repository and this reversal cannot be carried through there, so nothing was closed, built or charged; to change the work, use Request changes on the item where it is offered or make the change on GitHub, and if it is already merged, ask for the undo in a new item";
+/** Also the answer to "Allow another reversal" (decisionAsks.ts). Nothing is started when this is said. */
+export const NO_OWN_PULL_REQUEST = "we could not confirm this item's own pull request and the commit it was built at, so nothing was changed";
+
 const REVERSAL_TEXT = {
   pending: "Waiting to start.",
   running: "In progress.",
@@ -129,9 +135,10 @@ function outcomeMessage(o: ReversalOutcome): string {
     case "started":
       return o.kind === "revert_pr" ? "Reversal recorded. We will open a revert for you to review." : "Reversal recorded. It will start shortly.";
     case "done":
-      return o.kind === "none_before_build" || o.kind === "rerun" || o.kind === "revert_pr" ? COMPENSATION_COPY[o.kind] : "Reversal recorded.";
+      if (o.kind === "rerun") return compensationSentence({ kind: "rerun", state: "done", reasonCode: null, prNumber: o.pullRequestNumber });
+      return o.kind === "none_before_build" || o.kind === "revert_pr" ? COMPENSATION_COPY[o.kind] : "Reversal recorded.";
     default:
-      return compensationSentence({ kind: o.kind ?? "refused", state: "failed", reasonCode: o.reasonCode as never });
+      return compensationSentence({ kind: o.kind ?? "refused", state: "failed", reasonCode: o.reasonCode as never, prNumber: o.pullRequestNumber });
   }
 }
 
@@ -146,6 +153,8 @@ const MESSAGES: Record<string, string> = {
   forbidden: "only an owner or admin can reverse a decision",
   not_found: "not found",
   not_reversible: "this receipt cannot be reversed",
+  no_own_pull_request: NO_OWN_PULL_REQUEST,
+  paired_reversal_unavailable: PAIRED_REVERSAL_UNAVAILABLE,
 };
 function mapError(error: unknown, messages: Record<string, string> = MESSAGES): unknown {
   if (!(error instanceof ReversalRequestError)) return error;
@@ -283,7 +292,7 @@ export const receiptRoutes: RouteEntry[] = [
               // The row stays `done`; only the words follow where the revert stands now.
               text: x.comp_state === "done" && x.comp_kind === "revert_pr" && prState === "closed_unmerged"
                 ? COMPENSATION_COPY.revert_pr_closed_unmerged
-                : x.comp_state === "done" || x.comp_state === "failed" ? compensationSentence({ kind: x.comp_kind as never, state: x.comp_state, reasonCode: x.comp_reason as never }) : REVERSAL_TEXT[x.comp_state],
+                : x.comp_state === "done" || x.comp_state === "failed" ? compensationSentence({ kind: x.comp_kind as never, state: x.comp_state, reasonCode: x.comp_reason as never, prNumber: x.comp_pr }) : REVERSAL_TEXT[x.comp_state],
             };
             return {
               id: r.id,
@@ -365,7 +374,7 @@ export const receiptRoutes: RouteEntry[] = [
     responseSchema: outcomeSchema,
     extraResponses: {
       "403": "Error `session_required` or `forbidden` (owner or admin only).",
-      "409": "Error `estimate_changed`: the live estimate is now above the figure confirmed.",
+      "409": "Error `estimate_changed`: the live estimate is now above the figure confirmed. Error `no_own_pull_request`: the item's own pull request cannot be confirmed, and nothing is recorded. Error `paired_reversal_unavailable`: the item publishes to a public repository and the reversal could not be carried through there; nothing is recorded.",
     },
     async handler(ctx, input) {
       const body = (input.body ?? {}) as z.infer<typeof reverseBody>;
@@ -395,7 +404,7 @@ export const receiptRoutes: RouteEntry[] = [
     responseSchema: outcomeSchema,
     extraResponses: {
       "403": "Error `session_required` or `forbidden` (owner or admin only).",
-      "409": "Error `estimate_changed`: the live estimate is now above the figure confirmed.",
+      "409": "Error `estimate_changed`: the live estimate is now above the figure confirmed. Error `no_own_pull_request`: the item's own pull request cannot be confirmed; the reversal stays waiting and nothing is started. Error `paired_reversal_unavailable`: the item publishes to a public repository and the reversal could not be carried through there; the reversal stays waiting and nothing is started.",
     },
     async handler(ctx, input) {
       const body = input.body as z.infer<typeof confirmBody>;

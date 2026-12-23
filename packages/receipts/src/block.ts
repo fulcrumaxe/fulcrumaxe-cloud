@@ -16,6 +16,8 @@ export interface WriteBlockInput {
    * never from a receipt, a run's prompt or model text; the client is pinned to this number, so it cannot reach another.
    */
   prNumber: number;
+  /** The head branch of the item's pull request, from the same read as `prNumber`. A pull request on any other branch, or on another repository's, is not the item's and is not written to. */
+  headBranch: string;
   /**
    * The head this block is written for: its check runs are what the write is measured against. Absent, it is the head of the pinned pull request
    * as GitHub answers the read the writer makes anyway, so a caller never has to keep a head of its own.
@@ -44,7 +46,7 @@ export interface BlockMeasurement {
 
 export type WriteBlockResult =
   | { written: true; changed: boolean; measurement: BlockMeasurement }
-  | { written: false; reason: "pr_not_open" | "block_unplaceable" | "pr_unreadable" | "pr_write_refused" | "check_runs_unreadable"; status?: number };
+  | { written: false; reason: "pr_not_own" | "pr_not_open" | "block_unplaceable" | "pr_unreadable" | "pr_write_refused" | "check_runs_unreadable"; status?: number };
 
 const MAX_PAGES = 10;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -86,9 +88,12 @@ export async function writeReceiptBlock(input: WriteBlockInput): Promise<WriteBl
   const pr = await input.http.request({ method: "GET", path: prPath });
   const prBody = pr.body as { state?: unknown; merged?: unknown; body?: unknown; updated_at?: unknown; head?: unknown } | null;
   if (pr.status !== 200 || prBody === null || typeof prBody !== "object") return { written: false, reason: "pr_unreadable", status: pr.status };
+  const head = isObject(prBody.head) ? prBody.head : undefined;
+  const headRepo = head !== undefined && isObject(head.repo) ? head.repo.full_name : undefined;
+  if (head?.ref !== input.headBranch || typeof headRepo !== "string" || headRepo.toLowerCase() !== `${input.owner}/${input.name}`.toLowerCase()) return { written: false, reason: "pr_not_own" };
   if (prBody.state !== "open") return { written: false, reason: "pr_not_open" };
   const current = typeof prBody.body === "string" ? prBody.body : "";
-  const headSha = input.headSha ?? (isObject(prBody.head) ? prBody.head.sha : undefined);
+  const headSha = input.headSha ?? head.sha;
   if (typeof headSha !== "string" || !SHA.test(headSha)) return { written: false, reason: "pr_unreadable", status: pr.status };
   let next: string;
   try {

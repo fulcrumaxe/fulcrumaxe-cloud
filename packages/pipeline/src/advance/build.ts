@@ -384,14 +384,20 @@ async function resolveStackBase(
   // A parent whose public change was refused is not a base to stack on. Derived from the parent's current push row on each start (a retried parent clears it); only a start with no run yet gets here.
   if (parent !== null && (await withTenant(pool, accountId, (client) => parentPublishRefused(client, accountId, parent.parentId)))) return { ok: false, reason: "stack_parent_publish_refused" };
   // A parent with a public pull request is read from it first; the private number is needed only when that one is still open (the port says so).
-  if (parent === null || (parent.prNumber === null && parent.publicPr === null)) return { ok: false, reason: "stack_parent_no_pull_request" };
+  if (parent === null) return { ok: false, reason: "stack_parent_no_pull_request" };
+  // "Build that item first" is no way out once it has merged: that case has its own words.
+  const noPullRequest = async (): Promise<{ ok: false; reason: StackStartRefusal }> => {
+    const merged = await withTenant(pool, accountId, async (client) => (await client.query("SELECT 1 FROM work_items WHERE id = $1::uuid AND stage = 'merged'", [parent.parentId])).rows.length > 0);
+    return { ok: false, reason: merged ? "stack_parent_merged_no_record" : "stack_parent_no_pull_request" };
+  };
+  if (parent.prNumber === null && parent.publicPr === null) return noPullRequest();
   if (port === undefined || facts.repo_id === null || !facts.gh_owner || !facts.gh_name) return { ok: false, reason: "stack_base_unavailable" };
   let read: StackParentFacts;
   try {
     read = await port.readParent(parentReadInput(accountId, { id: facts.repo_id, owner: facts.gh_owner, name: facts.gh_name }, parent));
   } catch (err) {
     // fx-swallow-ok: a read that cannot be made is a refusal with a fixed code, never a start from the default branch
-    return { ok: false, reason: err instanceof StackParentMissingError ? "stack_parent_no_pull_request" : "stack_parent_unreadable" };
+    return err instanceof StackParentMissingError ? noPullRequest() : { ok: false, reason: "stack_parent_unreadable" };
   }
   // A runner run cannot build on a pull request that is still open (the platform opens its pull request against the default branch), so an open parent stays refused. Once the parent has ended, the same
   // decision as for any item applies: merged into the default branch starts from it (base null), and closed unmerged or merged elsewhere is refused as before.

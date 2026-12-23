@@ -24,7 +24,7 @@ export interface PullsFake {
   pulls: FakePr[];
   fetchImpl: typeof fetch;
   /** `reply`: the next request's answer. `patch`: the next close's answer. */
-  override: { reply?: GhReply; patch?: GhReply };
+  override: { reply?: GhReply; patch?: GhReply; /** The next close takes effect and its answer is lost. */ patchApplied?: boolean };
   /**
    * The branches of the repository (name to head sha) and the ones GitHub must keep: a ref update or a delete on a protected one is answered 422 and recorded in `refused`.
    * `push` models a push of a commit that is new work (not a descendant of anything on the remote): a new name is created, an existing name is a non-fast-forward and is refused
@@ -87,6 +87,10 @@ export async function startPullsFake(owner: string, name: string, pulls: FakePr[
       const body = JSON.parse(req.body) as Record<string, unknown>;
       if (body["state"] !== "closed" && body["state"] !== "open") return ghError(422, "Validation Failed");
       p.state = body["state"];
+      if (override.patchApplied) {
+        delete override.patchApplied;
+        return ghError(502, "Server Error");
+      }
       return jsonReply(200, shape(p));
     }
     return ghError(404, "Not Found");

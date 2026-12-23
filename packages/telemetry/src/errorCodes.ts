@@ -188,6 +188,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "parent_not_approved",
   "parent_has_children",
   "stack_parent_no_pull_request",
+  "stack_parent_merged_no_record",
   "stack_parent_closed",
   "stack_parent_merged_off_main",
   "stack_parent_branch_unusable",

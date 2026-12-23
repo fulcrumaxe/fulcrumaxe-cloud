@@ -16,6 +16,9 @@ export interface FakePull {
   nodeId: string;
   merged: boolean;
   conflicts?: boolean;
+  /** The head branch and the repository it lives in; by default `fx/work` of this repository. */
+  headRef?: string;
+  headRepo?: string;
 }
 
 export interface RevertFake {
@@ -46,7 +49,7 @@ export async function startRevertFake(owner: string, name: string, pulls: FakePu
     const pull = /^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(req.path);
     if (req.method === "GET" && pull) {
       const found = pull[1] === owner && pull[2] === name ? pulls.find((p) => p.number === Number(pull[3])) : undefined;
-      return found ? jsonReply(200, { number: found.number, node_id: found.nodeId, merged: found.merged, state: found.merged ? "closed" : "open" }) : ghError(404, "Not Found");
+      return found ? jsonReply(200, { number: found.number, node_id: found.nodeId, merged: found.merged, state: found.merged ? "closed" : "open", head: { ref: found.headRef ?? "fx/work", repo: { full_name: found.headRepo ?? `${owner}/${name}` } } }) : ghError(404, "Not Found");
     }
     if (req.method === "POST" && req.path === "/graphql") {
       if (!/^Bearer \S+$/.test(req.headers["authorization"] ?? "")) return ghError(401, "Bad credentials");

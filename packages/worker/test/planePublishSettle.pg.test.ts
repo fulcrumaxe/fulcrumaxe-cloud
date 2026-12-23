@@ -1,5 +1,5 @@
 import { sandboxRunBranch } from "@fx/core/src/work-items/buildIdentity.js";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
@@ -21,6 +21,14 @@ import { upToDateHeads } from "./withIssuePr.js";
 import { hasPlanScan, planScanStatus } from "./planScan.js";
 import { buildFixPrompt, createStackBasePort, type AdvanceRunPorts, type AdvanceRunRequest } from "@fx/pipeline";
 import { startBuildForItem } from "@fx/pipeline/testing/build";
+import { compensationSentence, createBuildStatePort, createReversalPlanner, type PullsHttp } from "@fx/receipts";
+import { writeReceipt, writeReversalReceipt } from "@fx/db/src/receiptWriter.js";
+import { retryReversal } from "@fx/core/src/decisions/reversalRequest.js";
+import { insertCompensation } from "@fx/db/src/reversalCompensation.js";
+import { operatorVerdict, readOperatorFacts } from "@fx/core/src/work-items/operatorActions.js";
+import { applyMappedEvent, createInstallationHttp, InstallationTokenCache } from "@fx/github";
+import { startPullsFake, type PullsFake } from "../../receipts/test/helpers/pullsGithubFake.js";
+import { runReversalCompensations, type ReversalGitOpeners } from "../src/reversalCompensate.js";
 import { readStackParentPull } from "@fx/core/src/work-items/stackParentPull.js";
 
 /**
@@ -56,6 +64,8 @@ describe("settling a paired sandbox build, and opening the public pull request a
     existing: false,
     openError: false,
     readyError: false,
+    /** The number GitHub gives the next private pull request. */
+    number: 7,
     defaultBranch: "main",
   };
   const privatePort: RunPullRequestPort = {
@@ -65,7 +75,7 @@ describe("settling a paired sandbox build, and opening the public pull request a
       priv.calls.push("openDraft");
       if (priv.openError) throw new Error("github down");
       priv.opened.push({ branch: i.branch, base: i.base, run: i.run });
-      const ref: PullRequestRef = { number: 7, nodeId: "PR_7", draft: true, reused: priv.existing };
+      const ref: PullRequestRef = { number: priv.number, nodeId: `PR_${priv.number}`, draft: true, reused: priv.existing };
       return ref;
     },
     changedFiles: async () => ({ files: [], totalCount: 0, complete: true }),
@@ -163,7 +173,7 @@ describe("settling a paired sandbox build, and opening the public pull request a
     fake = createFakeSandbox(noRuntime);
     output = () => say(prOpened());
     identityMissing = false;
-    Object.assign(priv, { calls: [], opened: [], ready: [], existing: false, openError: false, readyError: false, defaultBranch: "main" });
+    Object.assign(priv, { calls: [], opened: [], ready: [], existing: false, openError: false, readyError: false, defaultBranch: "main", number: 7 });
     Object.assign(gh, { pushed: true, pr: { url: "https://github.com/acme/widgets-public/pull/9" }, opened: [], openError: undefined, calls: [], existing: null });
     parent = { state: "open", merged: false, headSha: "e".repeat(40), headRef: "fx/issue-40", headInBaseRepo: true, branchTipSha: "e".repeat(40), baseRef: "main", defaultBranch: "main" };
     A = await seedAccount(admin, randomUUID());
@@ -279,6 +289,228 @@ describe("settling a paired sandbox build, and opening the public pull request a
     });
   });
 
+  describe("what a reversal reads from these rows", () => {
+    const stateAfter = async (stage: string) => {
+      await admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [A.workItemId, stage]);
+      return createBuildStatePort(appPool).stateOf(A.accountId, A.workItemId);
+    };
+
+    it("the private pull request the publish step opened, with the head from its publish run, at every stage that can act on it", async () => {
+      await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 90, 'build.branch', $3::jsonb)", [A.accountId, executorRunId, JSON.stringify({ branch: "fx/issue-42" })]);
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId });
+      const pr = { number: 7, headSha: PRIVATE_HEAD, branch: "fx/issue-42" };
+      // Its public pull request is open, so a fresh build could not publish: the state says so beside the pull request.
+      expect(await stateAfter("in_progress")).toEqual({ stage: "building", pr, publishBlocked: true });
+      for (const stage of ["pr_opened", "needs_human", "closed_unmerged"]) expect(await stateAfter(stage), stage).toEqual({ stage: "built", pr, publishBlocked: true });
+      expect(await stateAfter("merged")).toEqual({ stage: "merged", pr, publishBlocked: true });
+    });
+  });
+
+  describe("a person's reversal of a paired item past the free window goes through only where the rebuild can publish (production writers)", () => {
+    const LOGIN = "fx_paired_reversal_test";
+    const LATER = () => new Date(Date.now() + 400 * 86_400_000);
+    const privateKeyPem = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } }).privateKey as unknown as string;
+    const fakes: PullsFake[] = [];
+    let receiptPool: Pool;
+    beforeAll(async () => {
+      await admin.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${LOGIN}') THEN CREATE ROLE ${LOGIN} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; END IF; END $$`);
+      await admin.query(`GRANT app_user, receipt_writer_invoker TO ${LOGIN}`);
+      const u = new URL(process.env.WORKER_DATABASE_URL_APP_USER!);
+      u.username = LOGIN;
+      u.password = "";
+      receiptPool = createPool(u.toString());
+    });
+    afterAll(async () => {
+      await receiptPool.end();
+      await Promise.all(fakes.splice(0).map((f) => f.close()));
+    });
+
+    const stage = (to: string) => admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [A.workItemId, to]);
+    const stageOf = async () => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [A.workItemId])).rows[0].stage as string;
+    const advances = async () => (await admin.query("SELECT 1 FROM run_action_requests WHERE target_id = $1 AND kind = 'advance_work_item'", [A.workItemId])).rows.length;
+
+    /** A Spec, then one reversal receipt the way the routes write it. */
+    async function reversal() {
+      // The account seed leaves a run of its own going; the item's build has finished.
+      await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE account_id = $1 AND status = 'running'", [A.accountId]);
+      const d = randomUUID();
+      await admin.query("UPDATE work_items SET kind = 'bug', provenance = 'internal' WHERE id = $1", [A.workItemId]);
+      await admin.query("INSERT INTO discussions (id, account_id, number, kind, title, root_work_item_id, provenance, created_by_kind) VALUES ($1, $2, 42, 'bug', 't', $3, 'internal', 'user')", [d, A.accountId, A.workItemId]);
+      await admin.query("UPDATE work_items SET discussion_id = $1 WHERE id = $2", [d, A.workItemId]);
+      await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, 'spec', encode(sha256(convert_to('spec', 'UTF8')), 'hex'), 'system') ON CONFLICT DO NOTHING", [A.accountId, A.workItemId]);
+      await admin.query("UPDATE account_members SET role = 'owner' WHERE account_id = $1 AND user_id = $2", [A.accountId, A.userId]);
+      await admin.query("UPDATE repos SET execution_mode = 'sandbox' WHERE id = $1", [A.repoId]);
+      const orig = await withTenant(receiptPool, A.accountId, A.userId, (c) => writeReceipt(c, { class: "human_over_the_loop", runId: executorRunId, workItemId: A.workItemId, decisionType: "test_strategy_choice", chosen: "unit_tests", rejectedAlternative: "end_to_end_tests", dialVersion: 0, quotedInputs: [] }));
+      if (orig.store !== "decision_receipts") throw new Error("expected the durable store");
+      const rev = await withTenant(receiptPool, A.accountId, A.userId, (c) => writeReversalReceipt(c, { reversesReceiptId: orig.id, runId: executorRunId, chosen: "reversed", rejectedAlternative: "reverse_refused", dialVersion: 0 }));
+      return { original: { id: orig.id, decisionType: "test_strategy_choice", createdAt: new Date(), reversalFreeUntil: new Date(Date.now() + 3_600_000) }, reversalId: rev.id };
+    }
+    const plan = (original: Parameters<ReturnType<typeof createReversalPlanner>>[0]["original"], now = LATER) => createReversalPlanner(receiptPool, now)({ accountId: A.accountId, workItemId: A.workItemId, original });
+
+    /** The private pull request #7 on GitHub as the settle step left it, and the clients the worker step opens. */
+    async function github() {
+      const pf = await startPullsFake("acme", "widgets", [{ number: 7, ref: "fx/issue-42", sha: PRIVATE_HEAD, state: "open" }]);
+      fakes.push(pf);
+      const open = createInstallationHttp({ resolveInstallation: async () => ({ installationId: 9, appKind: "team" }), appCredentials: () => ({ appId: "app-1", privateKeyPem, webhookSecret: "unused" }), requester: async (p) => ({ token: "ghs_faketoken", expiresAt: new Date(Date.now() + 3_600_000).toISOString(), permissions: { metadata: "read", ...(p.permissions as Record<string, string>) }, ...(p.repositories ? { repositories: p.repositories } : {}) }), cache: new InstallationTokenCache(), fetchImpl: pf.fetchImpl });
+      let onClose: (() => Promise<unknown>) | null = null;
+      const git: ReversalGitOpeners = {
+        openPulls: async (target) => {
+          const http = await open("runner_pr", target);
+          return { request: async (req) => { const res = await http.request(req); if (req.method === "PATCH") await onClose?.(); return res; } } as PullsHttp;
+        },
+        openRevert: async () => { throw new Error("no revert is opened here"); },
+      };
+      return { pf, git, onClose: (fn: () => Promise<unknown>) => void (onClose = fn) };
+    }
+    const row = async (reversalId: string) => (await withTenant(receiptPool, A.accountId, A.userId, (c) => insertCompensation(c, { reversalReceiptId: reversalId, kind: "rerun", state: "pending" }))).id;
+    const rowOf = async (id: string) => (await admin.query("SELECT state, reason_code, pr_number FROM reversal_compensations WHERE id = $1", [id])).rows[0];
+    const carryOut = (git: ReversalGitOpeners) => runReversalCompensations({ pool: receiptPool, git, warn: () => undefined, now: LATER });
+    const closedDelivery = () => withTenant(appPool, A.accountId, (c) =>
+      applyMappedEvent(c, { accountId: A.accountId, installationId: A.installationId, repoId: A.repoId, repo: { accountId: A.accountId, repoId: A.repoId, ghRepoId: 1, fullName: "acme/widgets" }, deliveryId: randomUUID() },
+        { kind: "transition_pr", toStage: "closed_unmerged", at: new Date(), prNumber: 7, linkedIssueNumber: null, trust: "trusted", isFork: false, headRef: "fx/issue-42", baseIsDefault: true }));
+    /** Build again as the build start does it: the record is stamped, a new executor run finishes, and the settle step runs on it. */
+    async function rebuild() {
+      await withTenant(appPool, A.accountId, (c) => stampPlanePush(c, { accountId: A.accountId, workItemId: A.workItemId, repoId: A.repoId }));
+      await stage("in_progress");
+      return worker().settlePairedBuild({ accountId: A.accountId, executorRunId: await executorRun() });
+    }
+    const refusedHook = () => say({ phase: "refused", code: "scan_refused", refusals: [{ kind: "path", place: "docs/ops/a.md", rule_key: "overlay" }] });
+
+    it("with the public pull request open: a rebuild would publish nothing, so planning and the worker both refuse, with nothing closed or filed", async () => {
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId });
+      expect((await planeRow()).state).toBe("pr_opened");
+      await stage("pr_opened");
+      const r = await reversal();
+      for (const at of ["pr_opened", "changes_requested", "review_passed", "needs_human", "in_progress", "closed_unmerged", "merged"]) {
+        await stage(at);
+        await expect(plan(r.original), at).rejects.toMatchObject({ status: 409, code: "paired_reversal_unavailable" });
+      }
+      // Inside the free window it stays free, and the sentence claims no build and no close.
+      await stage("pr_opened");
+      expect(await plan(r.original, () => new Date())).toMatchObject({ kind: "none_before_build", state: "done" });
+      // What the sentence offers instead is offered by the item's own table.
+      const facts = await withTenant(appPool, A.accountId, (c) => readOperatorFacts(c, A.workItemId, "owner", false));
+      expect(operatorVerdict("request_changes", facts!)).toEqual({ ok: true });
+      // A row recorded before this rule (or before the public pull request opened) is refused by the worker, before GitHub hears anything.
+      const id = await row(r.reversalId);
+      const gh = await github();
+      expect(await carryOut(gh.git)).toEqual({ done: 0, failed: 1 });
+      expect(gh.pf.requests).toEqual([]);
+      expect(await advances()).toBe(0);
+      expect(await rowOf(id)).toEqual({ state: "failed", reason_code: "rerun_would_overwrite_branch", pr_number: null });
+      expect(compensationSentence({ kind: "rerun", state: "failed", reasonCode: "rerun_would_overwrite_branch", prNumber: null })).toContain("closed nothing");
+      // The reason for the rule: a build filed from here would not have published.
+      expect(await rebuild()).toEqual({ privatePullRequest: "skipped", publish: { kind: "skipped", why: "not_paired" } });
+    });
+
+    it.each([
+      ["a pushed branch whose pull request did not open", () => setState("pushed_pr_not_opened")],
+      ["no push attempt left", async () => {
+        output = refusedHook;
+        let run = executorRunId;
+        for (let n = 0; n < 3; n++) {
+          await worker().settlePairedBuild({ accountId: A.accountId, executorRunId: run });
+          await withTenant(appPool, A.accountId, (c) => stampPlanePush(c, { accountId: A.accountId, workItemId: A.workItemId, repoId: A.repoId }));
+          run = await executorRun();
+        }
+      }],
+      ["the pairing removed", () => admin.query("DELETE FROM repo_pairing WHERE repo_id = $1", [A.repoId])],
+    ] as const)("%s: refused at planning", async (_label, arrange) => {
+      await arrange();
+      await stage("needs_human");
+      await expect(plan((await reversal()).original)).rejects.toMatchObject({ code: "paired_reversal_unavailable" });
+    });
+
+    it.each(["before the worker finishes", "after the row is done"])("after a refused publish the rebuild does publish: allowed, the private pull request closed, and the closed delivery %s changes nothing", async (order) => {
+      output = refusedHook;
+      await worker().settlePairedBuild({ accountId: A.accountId, executorRunId });
+      expect((await planeRow()).state).toBe("refused");
+      await stage("needs_human");
+      const r = await reversal();
+      expect(await plan(r.original)).toMatchObject({ kind: "rerun" });
+      const id = await row(r.reversalId);
+      const gh = await github();
+      if (order === "before the worker finishes") gh.onClose(closedDelivery);
+      const out = await carryOut(gh.git);
+      expect(out).toEqual({ done: 1, failed: 0 });
+      if (order === "after the row is done") await closedDelivery();
+      expect(await rowOf(id)).toEqual({ state: "done", reason_code: null, pr_number: 7 });
+      expect(gh.pf.pulls[0]!.state).toBe("closed");
+      expect(await stageOf()).toBe("needs_human");
+      expect(await advances()).toBe(1);
+      output = () => say(prOpened());
+      expect(await rebuild()).toMatchObject({ publish: { kind: "published", state: "pr_opened", attemptNo: 2 } });
+    });
+
+    describe("Try again on a reversal whose close went out and whose build was not filed checks what a new one would", () => {
+      const retryIt = async (id: string) => {
+        await retryReversal({ pool: receiptPool, planner: createReversalPlanner(receiptPool, LATER) }, { accountId: A.accountId, userId: A.userId }, { reversalId: id });
+      };
+      const role = (r: string) => admin.query("UPDATE account_members SET role = $3 WHERE account_id = $1 AND user_id = $2", [A.accountId, A.userId, r]);
+      /** A scan-refused publish, a reversal that closes the private pull request and cannot file its build (the person is only a member for that moment). */
+      async function closedNotFiled() {
+        output = refusedHook;
+        await worker().settlePairedBuild({ accountId: A.accountId, executorRunId });
+        await stage("needs_human");
+        const r = await reversal();
+        const id = await row(r.reversalId);
+        const gh = await github();
+        gh.onClose(() => role("member"));
+        expect(await carryOut(gh.git)).toEqual({ done: 0, failed: 1 });
+        await role("owner");
+        expect(await rowOf(id)).toEqual({ state: "failed", reason_code: "rerun_refused", pr_number: 7 });
+        return { id, gh };
+      }
+
+      it("the item was rebuilt and published since: the new private pull request stays open and nothing is filed", async () => {
+        const { id, gh } = await closedNotFiled();
+        // The second build, by the same writers: its own private pull request and head, and a public change that publishes.
+        const HEAD2 = "e".repeat(40);
+        priv.number = 8;
+        output = () => say(prOpened());
+        await withTenant(appPool, A.accountId, (c) => stampPlanePush(c, { accountId: A.accountId, workItemId: A.workItemId, repoId: A.repoId }));
+        const second = await executorRun();
+        await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 90, 'build.branch', $3::jsonb)", [A.accountId, second, JSON.stringify({ branch: sandboxRunBranch(second) })]);
+        expect(await worker({ privateHead: async () => HEAD2 }).settlePairedBuild({ accountId: A.accountId, executorRunId: second })).toMatchObject({ privatePullRequest: "opened", publish: { kind: "published" } });
+        expect((await createBuildStatePort(appPool).stateOf(A.accountId, A.workItemId)).pr).toMatchObject({ number: 8, headSha: HEAD2 });
+        gh.pf.pulls.push({ number: 8, ref: sandboxRunBranch(second), sha: HEAD2, state: "open" });
+        const before = gh.pf.requests.length;
+        await retryIt(id);
+        expect(await carryOut(gh.git)).toEqual({ done: 0, failed: 1 });
+        expect(gh.pf.requests.length).toBe(before);
+        expect(gh.pf.pulls.find((p) => p.number === 8)!.state).toBe("open");
+        expect(await advances()).toBe(0);
+        // The row still says a close was sent, of the first pull request.
+        expect(await rowOf(id)).toEqual({ state: "failed", reason_code: "rerun_would_overwrite_branch", pr_number: 7 });
+      });
+
+      it("the pairing was removed since: the close is this reversal's own and current, and still no build is filed that could not publish", async () => {
+        const { id, gh } = await closedNotFiled();
+        await admin.query("DELETE FROM repo_pairing WHERE repo_id = $1", [A.repoId]);
+        await retryIt(id);
+        expect(await carryOut(gh.git)).toEqual({ done: 0, failed: 1 });
+        expect(await advances()).toBe(0);
+        expect(await rowOf(id)).toEqual({ state: "failed", reason_code: "rerun_would_overwrite_branch", pr_number: 7 });
+      });
+
+      it("nothing changed since: the retry files the build and it publishes", async () => {
+        const { id, gh } = await closedNotFiled();
+        await retryIt(id);
+        expect(await carryOut(gh.git)).toEqual({ done: 1, failed: 0 });
+        expect(await advances()).toBe(1);
+        output = () => say(prOpened());
+        expect(await rebuild()).toMatchObject({ publish: { kind: "published" } });
+      });
+    });
+
+    it.each(["building", "no_public_change"])("a record left at %s is re-stamped by a new build, which publishes: allowed", async (state) => {
+      if (state === "no_public_change") await setState(state);
+      await stage("needs_human");
+      expect(await plan((await reversal()).original)).toMatchObject({ kind: "rerun" });
+      expect(await rebuild()).toMatchObject({ publish: { kind: "published", state: "pr_opened" } });
+    });
+  });
+
   describe("Build again: \"already settled\" is judged per executor run, not per record", () => {
     /** Build again: the record is re-stamped to building (its old attempts stay), the item is In progress, and a new executor run finishes. */
     async function buildAgain(): Promise<string> {
@@ -374,6 +606,9 @@ describe("settling a paired sandbox build, and opening the public pull request a
       expect(r.publish).toEqual({ kind: "published", state: "pr_opened", attemptNo: 2 });
       expect(await planeRow()).toMatchObject({ state: "pr_opened", pr_number: 9 });
       expect(await stageOf()).toBe("changes_requested");
+      // A reversal reads the head of the newest publish of this attempt: the fix round's.
+      await admin.query("UPDATE work_items SET gh_number = 42 WHERE id = $1", [A.workItemId]);
+      expect(await createBuildStatePort(appPool).stateOf(A.accountId, A.workItemId)).toMatchObject({ stage: "built", pr: { number: 7, headSha: "f".repeat(40) } });
     });
 
     it("a changed head the scan refuses again halts the item", async () => {

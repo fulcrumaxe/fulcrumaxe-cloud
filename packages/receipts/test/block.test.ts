@@ -26,6 +26,7 @@ interface Run {
 }
 interface World {
   state: string;
+  head: { ref: string; repo: { full_name: string } | null };
   body: string | null;
   /** The pull request's `updated_at` after a PATCH: GitHub's own clock, which the measurement uses. */
   patchAt: number;
@@ -35,12 +36,12 @@ interface World {
 }
 
 function setup(over: Partial<World> = {}) {
-  const w: World = { state: "open", body: "Adds a thing.\n\nCloses nothing.", patchAt: 5_000, runs: { [SHA]: [] }, patches: [], paths: [], ...over };
+  const w: World = { state: "open", head: { ref: "fx/own", repo: { full_name: "acme/widgets" } }, body: "Adds a thing.\n\nCloses nothing.", patchAt: 5_000, runs: { [SHA]: [] }, patches: [], paths: [], ...over };
   const fetchImpl = strictGithubFetch((async (input: string | URL, init?: RequestInit) => {
     const u = new URL(String(input));
     w.paths.push(`${init?.method ?? "GET"} ${u.pathname}${u.search}`);
     if (u.pathname === "/repos/acme/widgets/pulls/7") {
-      if ((init?.method ?? "GET") === "GET") return json(200, { number: 7, state: w.state, body: w.body, head: { sha: SHA } });
+      if ((init?.method ?? "GET") === "GET") return json(200, { number: 7, state: w.state, body: w.body, head: { sha: SHA, ...w.head } });
       const sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
       w.patches.push(sent);
       w.body = sent["body"] as string;
@@ -81,7 +82,7 @@ const receipt = (over: Partial<BlockReceipt> = {}): BlockReceipt => ({
 
 const now = () => new Date(T0 + 1_000);
 async function write(t: ReturnType<typeof setup>, over: Partial<Parameters<typeof writeReceiptBlock>[0]> = {}) {
-  return writeReceiptBlock({ http: await t.http(), owner: "acme", name: "widgets", prNumber: 7, headSha: SHA, receipts: [receipt()], price: defaultReversalPricePort(now), now, ...over });
+  return writeReceiptBlock({ http: await t.http(), owner: "acme", name: "widgets", prNumber: 7, headBranch: "fx/own", headSha: SHA, receipts: [receipt()], price: defaultReversalPricePort(now), now, ...over });
 }
 
 describe("writeReceiptBlock", () => {
@@ -165,8 +166,18 @@ describe("writeReceiptBlock", () => {
     expect(closed.w.patches).toEqual([]);
     const t = setup();
     const http = await t.http();
-    const res = await writeReceiptBlock({ http: { request: async (r) => (r.path.endsWith("/pulls/7") ? { status: 404, body: { message: "Not Found" } } : http.request(r)) }, owner: "acme", name: "widgets", prNumber: 7, headSha: SHA, receipts: [receipt()], price: defaultReversalPricePort(now), now });
+    const res = await writeReceiptBlock({ http: { request: async (r) => (r.path.endsWith("/pulls/7") ? { status: 404, body: { message: "Not Found" } } : http.request(r)) }, owner: "acme", name: "widgets", prNumber: 7, headBranch: "fx/own", headSha: SHA, receipts: [receipt()], price: defaultReversalPricePort(now), now });
     expect(res).toEqual({ written: false, reason: "pr_unreadable", status: 404 });
+  });
+
+  it.each([
+    ["on another branch", { ref: "someone-else", repo: { full_name: "acme/widgets" } }],
+    ["from a fork's branch of the same name", { ref: "fx/own", repo: { full_name: "mallory/widgets" } }],
+    ["whose head repository is gone", { ref: "fx/own", repo: null }],
+  ])("writes nothing to a pull request %s", async (_n, head) => {
+    const t = setup({ head });
+    expect(await write(t)).toEqual({ written: false, reason: "pr_not_own" });
+    expect(t.w.patches).toEqual([]);
   });
 
   it("a hostile rationale never reaches the body: only identifiers, labels and times are rendered", async () => {

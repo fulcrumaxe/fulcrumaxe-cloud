@@ -6,7 +6,7 @@ import { raiseAsk } from '@fx/db/src/decisionAsks.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
 import { insertRunner } from '@fx/db/test/helpers/runnerFixtures.js';
 import { withTenant } from '@fx/core/src/tenancy/withTenant.js';
-import { answerAsk } from '@fx/core/src/decisions/index.js';
+import { ReversalRequestError, answerAsk } from '@fx/core/src/decisions/index.js';
 import { insertApiToken } from '@fx/core/src/tokens/service.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { generateToken } from '../src/tokens/format.js';
@@ -469,6 +469,26 @@ describe('D#598 P8c-2a: decision asks', () => {
         expect(res.status, JSON.stringify(body)).toBe(422);
       }
       expect((await readAsk(id)).state).toBe('open');
+    });
+
+    it.each([
+      ['no_own_pull_request', "we could not confirm this item's own pull request and the commit it was built at, so nothing was changed"],
+      ['paired_reversal_unavailable', 'this item was built to publish to a public repository and this reversal cannot be carried through there, so nothing was closed, built or charged; to change the work, use Request changes on the item where it is offered or make the change on GitHub, and if it is already merged, ask for the undo in a new item'],
+    ] as const)('an answer the reversal planner refuses with %s is a 409 with its sentence, and the ask stays open', async (code, message) => {
+      const f = await fixture();
+      const id = await raise(f.refs);
+      const keep = decisionAskDeps.getAnswerer;
+      decisionAskDeps.getAnswerer = async () => async () => {
+        throw new ReversalRequestError(409, code);
+      };
+      try {
+        const res = await answer(f.admin, id);
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { error: unknown }).error).toMatchObject({ code, message });
+        expect((await readAsk(id)).state).toBe('open');
+      } finally {
+        decisionAskDeps.getAnswerer = keep;
+      }
     });
 
     it('answers 503 decision_answers_unavailable while no worker is available, and writes nothing', async () => {

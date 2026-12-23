@@ -21,7 +21,11 @@ export type ReversalPlan =
 export const UNKNOWN_TYPE_REASON = "this kind of decision is not one we know how to reverse";
 export const NO_MERGED_PR_REASON = "the merged pull request for this item could not be found, so there is nothing to revert";
 
-export function planReversal(receipt: PricedReceipt, buildState: BuildState, now: () => Date): ReversalPlan {
+/**
+ * The part of the plan that needs no build state: an entry that cannot be undone this way, and a redo inside the free window. Null when where the build
+ * stands decides. A caller asks this FIRST, so none of these depends on finding the item's pull request.
+ */
+export function planWithoutBuild(receipt: PricedReceipt, now: () => Date): ReversalPlan | null {
   const entry = getCatalogueEntry(receipt.decisionType);
   if (!entry) return { kind: "refused", reason: UNKNOWN_TYPE_REASON };
   const availability = entry.reversal;
@@ -30,6 +34,12 @@ export function planReversal(receipt: PricedReceipt, buildState: BuildState, now
   // reversible_before_build
   const until = receipt.reversalFreeUntil;
   if (until !== null && now().getTime() <= until.getTime()) return { kind: "free_redecide" };
+  return null;
+}
+
+export function planReversal(receipt: PricedReceipt, buildState: BuildState, now: () => Date): ReversalPlan {
+  const early = planWithoutBuild(receipt, now);
+  if (early !== null) return early;
   switch (buildState.stage) {
     case "not_started":
       return { kind: "free_redecide" };

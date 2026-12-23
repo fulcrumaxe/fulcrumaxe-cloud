@@ -4,12 +4,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
- * The dependency direction for @fx/receipts (D#7 DP7-2b, ruling R1). @fx/receipts may import @fx/decisions, @fx/db, @fx/spend and @fx/github.
+ * The dependency direction for @fx/receipts (D#7 DP7-2b, ruling R1). @fx/receipts may import @fx/core, @fx/decisions, @fx/db, @fx/spend and @fx/github.
  * None of those, and no apps/* client file, may import @fx/receipts. packages/worker and packages/api may. This is a source scan, not a
  * lint rule, so it fails in the same run as the other unit tests.
  */
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const FORBIDDEN_PACKAGES = ["db", "spend", "github", "decisions"];
+const FORBIDDEN_PACKAGES = ["core", "db", "spend", "github", "decisions"];
 const SOURCE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 const SKIP_DIRS = new Set(["node_modules", ".next", "dist", "build", ".turbo", "coverage"]);
 const IMPORT = /(?:from|import|require|import\()\s*\(?\s*["']@fx\/receipts(?:\/[^"']*)?["']/;

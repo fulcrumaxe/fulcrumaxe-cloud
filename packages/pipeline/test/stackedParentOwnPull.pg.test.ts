@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { readStackParentPull } from "@fx/core/src/work-items/stackParentPull.js";
+import { STOP_WORDS } from "@fx/core/src/work-items/stalled.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { startBuildForItem } from "../src/advance/buildTesting.js";
 import { createStackBasePort, type PublicPullFacts } from "../src/advance/stackBase.js";
@@ -315,5 +316,53 @@ describe("a parent in a paired repository", () => {
     const t = await world([{ ...build, claim: 8 }]);
     await paired(t);
     expect((await start(t, { 8: { ref: "fx/issue-8" } }, OPEN)).out).toEqual(NONE);
+  });
+});
+
+describe("a parent with a long review history", () => {
+  it("more than 100 reviewer runs after a rebuild: the build that made the branch is still read, and the child starts on it", async () => {
+    const rebuild: RunSeed = { events: built("fx/$run-g1") };
+    const t = await world([build, review(41), rebuild, ...Array.from({ length: 120 }, () => review(45))]);
+    const branch = `fx/${t.ids[2]}-g1`;
+    const r = await start(t, { 41: { ref: OWN }, 45: { ref: branch } });
+    expect(r.read).toEqual([45]);
+    expect(r.prompt).toContain(`BASE=${branch}`);
+  });
+
+  it("a number seen again after many others keeps the branch it was first seen on", async () => {
+    const t = await world([build, review(41), { events: built("fx/$run-g1") }, ...Array.from({ length: 110 }, () => review(45)), review(41)]);
+    const branch = `fx/${t.ids[2]}-g1`;
+    expect((await start(t, { 41: { ref: OWN }, 45: { ref: branch } })).read).toEqual([45]);
+  });
+});
+
+describe("a parent that has merged, with no record of a pull request on its branch", () => {
+  const MERGED_NONE = { status: "refused", reason: "stack_parent_merged_no_record" };
+  const merge = (t: Awaited<ReturnType<typeof world>>) => h.admin.query("UPDATE work_items SET stage = 'merged' WHERE id = $1", [t.parentId]);
+
+  it("no number at all: refused, and the words name the way out instead of asking for the parent to be built", async () => {
+    const t = await world([build]);
+    await merge(t);
+    expect((await start(t, {})).out).toEqual(MERGED_NONE);
+    expect(t.world.requests).toEqual([]);
+    expect(STOP_WORDS.stack_parent_merged_no_record).toContain("plan this work as a new item");
+    expect(STOP_WORDS.stack_parent_merged_no_record).not.toMatch(/Build that item/);
+  });
+
+  it("a number GitHub shows on another branch: the same words", async () => {
+    const t = await world([{ ...build, claim: 77 }]);
+    await merge(t);
+    expect((await start(t, { 77: { ref: "fx/issue-77", state: "closed", merged: true } })).out).toEqual(MERGED_NONE);
+  });
+
+  it("a merged parent whose pull request is on record is built on as before", async () => {
+    const t = await world([build, review(41)]);
+    await merge(t);
+    expect((await start(t, { 41: { ref: OWN, state: "closed", merged: true } })).out).toMatchObject({ status: "started" });
+  });
+
+  it("a parent that has not merged keeps the earlier words", async () => {
+    const t = await world([build]);
+    expect((await start(t, {})).out).toEqual(NONE);
   });
 });

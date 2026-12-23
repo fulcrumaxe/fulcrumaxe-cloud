@@ -23,6 +23,7 @@ import type { ReversalPlan } from "./reverse.js";
 
 /** Every code a compensation can end with. `head_moved` and `person_managed` mean the pull request was left exactly as it was. */
 export const COMPENSATE_REASONS = [
+  "pr_reopened",
   "not_reversible",
   "retraction_unavailable",
   "rerun_would_overwrite_branch",
@@ -56,6 +57,8 @@ export interface CompensateSubject {
    * `identityResolved` is false for a planned PR child whose build identity does not resolve for a start. Absent: the refusal stands.
    */
   rerunBranch?: { scheme: number | null; identityResolved: boolean };
+  /** The pull request an earlier attempt of this reversal asked GitHub to close (the row's `pr_number`); null or absent when none did. */
+  closeAsked?: number | null;
 }
 
 export interface CompensatePorts {
@@ -67,7 +70,10 @@ export interface CompensateOutcome {
   kind: CompensationKind;
   state: "done" | "failed";
   reasonCode: CompensateReason | null;
-  /** `rerun`: the original pull request. `revert_pr`: the revert we opened (absent until it is open). */
+  /**
+   * `revert_pr`: the revert we opened (absent until it is open). `rerun` done: the original pull request, now closed, or null when there was none. `rerun`
+   * failed: the original ONLY when this reversal asked GitHub to close it, which is what a retry and the sentence a person reads go by; else null.
+   */
   prNumber: number | null;
   /** The Build again request filed for a re-run. */
   runActionId: string | null;
@@ -78,8 +84,10 @@ const PERSON = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const GIT_REASON: Record<GitRefusal, CompensateReason> = {
   stale_head: "head_moved",
   person_managed: "person_managed",
+  reopened: "pr_reopened",
   not_open: "state_changed",
   not_merged: "state_changed",
+  not_own: "state_changed",
   revert_refused: "revert_refused",
   unavailable: "tooling_error",
 };
@@ -121,29 +129,50 @@ export async function compensate(plan: ReversalPlan, subject: CompensateSubject,
     }
     case "rerun": {
       const pr = plan.pr;
-      const prNumber = pr?.number ?? null;
-      if (subject.side === "cloud" && !sandboxRerunHasOwnBranch(subject.rerunBranch)) return row("rerun", "failed", "rerun_would_overwrite_branch", prNumber);
-      if (!PERSON.test(subject.actor)) return row("rerun", "failed", "no_person_actor", prNumber);
+      let asked = subject.closeAsked ?? null;
+      if (subject.side === "cloud" && !sandboxRerunHasOwnBranch(subject.rerunBranch)) return row("rerun", "failed", "rerun_would_overwrite_branch", asked);
+      if (!PERSON.test(subject.actor)) return row("rerun", "failed", "no_person_actor", asked);
       if (pr !== null) {
-        const closed = await attempt(() => ports.git.rerunAfterBuild({ repo: subject.repo, number: pr.number, headSha: pr.headSha }));
-        if (closed === null) return row("rerun", "failed", "tooling_error", prNumber);
-        if (!closed.ok) return row("rerun", "failed", GIT_REASON[closed.code], prNumber);
+        const closed = await attempt(() => ports.git.rerunAfterBuild({ repo: subject.repo, number: pr.number, headSha: pr.headSha, closeAsked: asked === pr.number }));
+        if (closed === null) return row("rerun", "failed", "tooling_error", asked);
+        if (!closed.ok) return row("rerun", "failed", GIT_REASON[closed.code], closed.closeAsked ? pr.number : asked);
+        asked = pr.number;
       }
-      const filed = await attempt(() => ports.rebuild.buildAgain({ accountId: subject.accountId, workItemId: subject.workItemId, userId: subject.actor }));
-      if (filed === null) return row("rerun", "failed", "tooling_error", prNumber);
-      if (!filed.ok) return row("rerun", "failed", filed.code === "refused" ? "rerun_refused" : "state_changed", prNumber);
-      return row("rerun", "done", null, prNumber, filed.runActionId);
+      const filed = await attempt(() => ports.rebuild.buildAgain({ accountId: subject.accountId, workItemId: subject.workItemId, userId: subject.actor, ...(pr !== null ? { closedOwnPullRequest: true } : {}) }));
+      if (filed === null) return row("rerun", "failed", "tooling_error", asked);
+      if (!filed.ok) return row("rerun", "failed", filed.code === "refused" ? "rerun_refused" : "state_changed", asked);
+      return row("rerun", "done", null, asked, filed.runActionId);
     }
   }
 }
+
+/**
+ * A failed re-run whose row names a pull request, so its close may have gone out (a row written before this rule may name one that was never asked): what
+ * is known, then what is left. The other reasons keep their own sentence, which claims nothing
+ * about the pull request having been left alone.
+ */
+const AFTER_CLOSE: Partial<Record<CompensateReason, string>> = {
+  tooling_error: "It can be tried again.",
+  state_changed: "The item has moved on.",
+  rerun_refused: "An owner or admin can use Try again on this reversal once nothing else is running.",
+  // Reached after an earlier attempt's close: nothing more was done, but "left as it is" would claim the close never happened.
+  head_moved: "The pull request has new commits since it was built.",
+  person_managed: "A person has taken this change over.",
+  rerun_would_overwrite_branch: "A fresh build could not safely replace what is already there; change it on GitHub.",
+  no_person_actor: "Only a person can ask for a fresh build.",
+  no_installation: "Install the GitHub App again, then try again.",
+  repo_gone: "Connect the repository again, then try again.",
+};
+const CLOSE_ASKED = "No fresh build was started, and this reversal may have closed the pull request.";
 
 /**
  * What a person reads for each outcome: fixed words, no GitHub text and no item text. After a merge the change is not undone by us: we open a revert
  * and the customer decides (R-S1-3), and the copy says so.
  */
 export const COMPENSATION_COPY = {
-  none_before_build: "Reversed before the build started. Nothing on GitHub was changed; decide again when you are ready.",
+  none_before_build: "Reversed. Nothing on GitHub was changed and nothing was built, so work already done stays as it is; decide again when you are ready.",
   rerun: "We closed the pull request and started a fresh build on a new branch. The original branch is kept.",
+  rerun_without_close: "A fresh build has started on a new branch. No pull request was closed.",
   revert_pr: "We opened a revert for you to review. Nothing changes until you merge it.",
   revert_pr_closed_unmerged: "The revert pull request was closed without being merged, so the change is still in place.",
   refused: "This decision cannot be reversed.",
@@ -151,13 +180,14 @@ export const COMPENSATION_COPY = {
   failed: {
     not_reversible: "This decision cannot be reversed.",
     retraction_unavailable: "This cannot be corrected automatically yet, so nothing was changed.",
-    rerun_would_overwrite_branch: "A fresh build here could not be given a branch of its own, so we did not start one and the original is untouched. Nothing was changed.",
+    rerun_would_overwrite_branch: "This could not be carried through: what is already pushed or published for this item could not be safely replaced, so we started no build and closed nothing. Use Request changes on the item where it is offered, or make the change on GitHub.",
     no_person_actor: "Only a person can ask for a fresh build, so we did not start one. Nothing was changed.",
     head_moved: "The pull request has new commits since it was built, so we left it as it is.",
     person_managed: "A person has taken this change over, so we left its pull request as it is.",
-    state_changed: "The item moved on after the reversal was asked for, so nothing was changed.",
+    pr_reopened: "This reversal tried to close the pull request, and it is open: it was opened again, or our close did not go through. We left it open and started no build. If nothing has been added to it, an owner or admin can use Try again on this reversal to close it and build again.",
+    state_changed: "We could not match this reversal to how the item stands now, so nothing was changed.",
     revert_refused: "GitHub could not open a revert for this pull request, most likely because later changes conflict with it.",
-    rerun_refused: "The fresh build could not be started: an owner or admin can start it once nothing else is running.",
+    rerun_refused: "The fresh build could not be started: an owner or admin can try this reversal again once nothing else is running.",
     tooling_error: "We could not finish this step. It can be tried again.",
     no_installation: "The GitHub App is no longer installed on this repository, so nothing was changed. Install it again, then try again.",
     repo_gone: "This repository can no longer be reached, so nothing was changed. Once it is connected again, try again.",
@@ -165,7 +195,12 @@ export const COMPENSATION_COPY = {
 } as const;
 
 /** The sentence for one outcome. */
-export function compensationSentence(outcome: Pick<CompensateOutcome, "kind" | "state" | "reasonCode">): string {
+export function compensationSentence(outcome: Pick<CompensateOutcome, "kind" | "state" | "reasonCode"> & { prNumber?: number | null }): string {
+  if (outcome.kind === "rerun" && outcome.state === "failed" && typeof outcome.prNumber === "number" && outcome.reasonCode !== null) {
+    const next = AFTER_CLOSE[outcome.reasonCode];
+    if (next !== undefined) return `${CLOSE_ASKED} ${next}`;
+  }
+  if (outcome.kind === "rerun" && outcome.state === "done" && outcome.prNumber === null) return COMPENSATION_COPY.rerun_without_close;
   if (outcome.state === "failed" || outcome.kind === "refused" || outcome.kind === "unavailable") {
     if (outcome.reasonCode !== null) return COMPENSATION_COPY.failed[outcome.reasonCode];
     return outcome.kind === "refused" ? COMPENSATION_COPY.refused : outcome.kind === "unavailable" ? COMPENSATION_COPY.unavailable : COMPENSATION_COPY.failed.tooling_error;

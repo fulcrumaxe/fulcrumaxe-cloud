@@ -77,7 +77,7 @@ describe("allowing an over-cap reversal [pg]", { timeout: 120_000 }, () => {
 
   async function github(i: Item) {
     const pf = await startPullsFake("acme", i.name, [{ number: 7, ref: `fx/${i.runId}-g1`, sha: SHA, state: "open" }]);
-    const rf = await startRevertFake("acme", i.name, [{ number: 7, nodeId: "PR_kwDOAAAAAc4AAAAH", merged: true }]);
+    const rf = await startRevertFake("acme", i.name, [{ number: 7, nodeId: "PR_kwDOAAAAAc4AAAAH", merged: true, headRef: `fx/${i.runId}-g1` }]);
     servers.push(pf, rf);
     const pulls = opener(pf.fetchImpl);
     const git: ReversalGitOpeners = {

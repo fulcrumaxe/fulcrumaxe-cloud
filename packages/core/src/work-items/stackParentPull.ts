@@ -56,18 +56,30 @@ export async function readStackParentPull(client: PoolClient, workItemId: string
   );
   if (parent.rows.length === 0) return null;
   const p = parent.rows[0]!;
-  return { parentId: p.id, parentRepoId: p.repo_id, ...(await readItemPull(client, p.id)) };
+  const { prNumber, claimOnly, branch } = await readItemPull(client, p.id);
+  return { parentId: p.id, parentRepoId: p.repo_id, prNumber, claimOnly, branch };
 }
 
 /**
- * The number of the pull request an item's own records name, or null (`readItemPull`). It is read from the item's runs only, never from a receipt or a
- * comment. D#7 DP6a-WIRING uses it to pin the receipt block's client to one pull request.
+ * The runs the rules below can tell apart, so a long review history never pushes the build that made the branch out of the read: every executor run, and of the other runs that carry
+ * a number (a dispatch at a pull request, or an envelope's `pr_number`) only the oldest and the newest of each number. The runs between those two change nothing.
  */
-export async function readItemPullNumber(client: PoolClient, workItemId: string): Promise<number | null> {
-  return (await readItemPull(client, workItemId)).prNumber;
-}
+const RUNS_THAT_MATTER = `SELECT n.id FROM (
+    SELECT c.id, c.role,
+           row_number() OVER (PARTITION BY c.role = 'executor', c.reviewed, c.claimed ORDER BY c.created_at, c.id) AS oldest,
+           row_number() OVER (PARTITION BY c.role = 'executor', c.reviewed, c.claimed ORDER BY c.created_at DESC, c.id DESC) AS newest
+      FROM (SELECT id, role, created_at,
+                   CASE WHEN role IN ${DISPATCHED_AT_PULL} THEN dispatch_pr_number END AS reviewed,
+                   CASE WHEN envelope->>'pr_number' ~ '^[0-9]{1,9}$' THEN envelope->>'pr_number' END AS claimed
+              FROM agent_runs WHERE account_id = $2::uuid AND work_item_id = $1::uuid) c
+     WHERE c.role = 'executor' OR c.reviewed IS NOT NULL OR c.claimed IS NOT NULL) n
+  WHERE n.role = 'executor' OR n.oldest = 1 OR n.newest = 1`;
+/** The newest of those that are read. An item's executor runs are tens at most. */
+const RUNS_READ = 200;
 
 interface RunPull {
+  id: string;
+  role: string;
   status: string;
   runtime: string;
   reviewed: string | null;
@@ -90,7 +102,8 @@ const platformNumber = (r: RunPull): number | null => positive(r.reviewed) ?? do
 const ownBranch = (r: RunPull): string | null => r.done_branch ?? r.bound_branch ?? r.child_branch ?? r.built_branch;
 
 /**
- * The item's pull request and its branch, always of ONE attempt. An attempt is a branch.
+ * The item's pull request and its branch, always of ONE attempt. An attempt is a branch. It is read from the item's own runs only, never from a receipt or a comment. Everything that
+ * acts on an item's pull request reads it here, and has to find `branch` as the head branch on GitHub before it writes: a stacked start, the receipt block and a reversal.
  *
  *   - A number the platform recorded belongs to the branch recorded on its run; a number with none there (a reviewer's dispatch) belongs to the
  *     branch that was current when it was first recorded. A pull request has one head branch, so a later record of the same number does not move it.
@@ -101,13 +114,17 @@ const ownBranch = (r: RunPull): string | null => r.done_branch ?? r.bound_branch
  *
  * With no branch recorded anywhere (a build from before those records) the branch is the item's fixed name, from the one module that makes it.
  */
-async function readItemPull(client: PoolClient, workItemId: string): Promise<{ prNumber: number | null; claimOnly: boolean; branch: string | null }> {
-  const item = await client.query<{ account_id: string }>('SELECT account_id FROM work_items WHERE id = $1', [workItemId]);
+export async function readItemPull(
+  client: PoolClient,
+  workItemId: string,
+): Promise<{ prNumber: number | null; claimOnly: boolean; branch: string | null; attemptRuns: string[] }> {
+  const accountId = (await client.query<{ account_id: string }>('SELECT account_id FROM work_items WHERE id = $1', [workItemId])).rows[0]?.account_id;
+  if (accountId === undefined) return { prNumber: null, claimOnly: false, branch: null, attemptRuns: [] };
   const name: { fixed?: string } = {};
-  if (item.rows[0]) await resolveBuildIdentity(client, item.rows[0].account_id, workItemId, 'observe', name);
+  await resolveBuildIdentity(client, accountId, workItemId, 'observe', name);
   const fixed = name.fixed ?? null;
   const { rows } = await client.query<RunPull>(
-    `SELECT status, runtime,
+    `SELECT id, role, status, runtime,
             CASE WHEN role IN ${DISPATCHED_AT_PULL} THEN dispatch_pr_number::text END AS reviewed,
             ${RUNNER_VERDICT_PR_SQL} AS done_pr,
             ${PRIVATE_PR_SQL} AS private_pr,
@@ -118,8 +135,10 @@ async function readItemPull(client: PoolClient, workItemId: string): Promise<{ p
             ${executorEventSql('branch', CHILD_PR_EVENT)} AS child_branch,
             ${executorEventSql('branch', BUILD_EVENT)} AS built_branch,
             CASE WHEN envelope->>'pr_number' ~ '^[0-9]{1,9}$' THEN envelope->>'pr_number' END AS claimed
-       FROM agent_runs WHERE work_item_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT 100`,
-    [workItemId],
+       FROM agent_runs
+      WHERE account_id = $2::uuid AND work_item_id = $1::uuid AND id IN (${RUNS_THAT_MATTER})
+      ORDER BY created_at DESC, id DESC LIMIT ${RUNS_READ}`,
+    [workItemId, accountId],
   );
   const runs = rows.reverse(); // oldest first
 
@@ -159,13 +178,15 @@ async function readItemPull(client: PoolClient, workItemId: string): Promise<{ p
     if (at > newest) [branch, newest] = [b, at];
   }
 
+  // The executor runs of the current attempt: whatever else is read about that attempt (its head) is read from these.
+  const attemptRuns = runs.filter((r, i) => r.role === 'executor' && attemptOfRun[i] === branch).map((r) => r.id);
   for (let i = runs.length - 1; i >= 0; i--) {
     const n = platformNumber(runs[i]!);
-    if (n !== null && attemptOfNumber(n) === branch) return { prNumber: n, claimOnly: false, branch };
+    if (n !== null && attemptOfNumber(n) === branch) return { prNumber: n, claimOnly: false, branch, attemptRuns };
   }
   for (let i = runs.length - 1; i >= 0; i--) {
     const n = positive(runs[i]!.claimed);
-    if (n !== null && attemptOfRun[i] === branch) return { prNumber: n, claimOnly: true, branch };
+    if (n !== null && attemptOfRun[i] === branch) return { prNumber: n, claimOnly: true, branch, attemptRuns };
   }
-  return { prNumber: null, claimOnly: false, branch };
+  return { prNumber: null, claimOnly: false, branch, attemptRuns };
 }

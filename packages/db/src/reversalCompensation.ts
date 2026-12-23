@@ -26,7 +26,9 @@ export type CompensationReason =
   | 'no_installation'
   | 'repo_gone'
   | 'rerun_would_overwrite_branch'
-  | 'no_person_actor';
+  | 'no_person_actor'
+  // Migration 1236: an automatic retry found its own closed pull request opened again.
+  | 'pr_reopened';
 
 export interface InsertCompensationInput {
   reversalReceiptId: string;
