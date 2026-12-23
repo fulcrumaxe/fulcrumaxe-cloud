@@ -51,7 +51,7 @@ describe("R7b: a job with allowances reaches the engine", () => {
     expect(env).toContain("pnpm_config_verify_store_integrity=true");
     expect(env).toContain("pnpm_config_pm_on_fail=ignore");
     expect(env).toContain("npm_config_manage_package_manager_versions=false");
-    expect(env).toMatch(new RegExp(`XDG_CACHE_HOME=${path.join(rig.root, "tmp").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/rn-[^/\\n]+/xdg-cache`));
+    expect(env).toMatch(new RegExp(`XDG_CACHE_HOME=${path.join(rig.root, "tmp").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/[0-9a-f]{12}/xdg-cache`));
     expect(settings.sandbox.network.allowedDomains).toEqual(["api.anthropic.com", "registry.npmjs.org"]);
   });
 
@@ -67,7 +67,7 @@ describe("R7b: a job with allowances reaches the engine", () => {
     expect(out).toMatchObject({ status: "done" });
     const tmp = path.join(rig.root, "tmp");
     const state = path.join(rig.root, "state").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    expect(env).toMatch(new RegExp(`(^|\\n)TMPDIR=${tmp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/rn-[^/\\n]+\\n`));
+    expect(env).toMatch(new RegExp(`(^|\\n)TMPDIR=${tmp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/[0-9a-f]{12}\\n`));
     expect(env).toMatch(new RegExp(`(^|\\n)CLAUDE_ENV_FILE=${state}/job-env/rn-[^/\\n]+/claude-env\\.sh\\n`));
   });
 });

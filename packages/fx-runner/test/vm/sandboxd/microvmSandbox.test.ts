@@ -695,11 +695,11 @@ describe("a sandbox does one thing at a time: the in-flight marker is set before
 describe("the fixed names are pinned to their exact values, and laid over every job's environment", () => {
   const refused = (code: string) => expect.objectContaining({ code }) as Error;
 
-  it("a wrong value for any FIXED_ENV name (the scrub flag set to 0 or empty, an inflated output limit, a changed marker) is refused on start, resume and runCommand", async () => {
+  it("a wrong value for any FIXED_ENV name (an empty scrub flag, an inflated output limit, a changed marker) is refused on start, resume and runCommand", async () => {
     const { port, log, built } = setup();
     const handle = await create(port, "e-pin");
     const before = [...log];
-    const wrong: Array<[string, string]> = [["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "0"], ["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", ""], ["FX_RUNNER_JOB", "0"], ["BASH_MAX_OUTPUT_LENGTH", "999999999"], ["BASH_MAX_OUTPUT_LENGTH", "1"], ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "100"]];
+    const wrong: Array<[string, string]> = [["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", ""],["FX_RUNNER_JOB", "0"], ["BASH_MAX_OUTPUT_LENGTH", "999999999"], ["BASH_MAX_OUTPUT_LENGTH", "1"], ["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "100"]];
     for (const name of Object.keys(FIXED_ENV)) wrong.push([name, `${FIXED_ENV[name] as string}x`], [name, ""]);
     for (const [name, value] of wrong) {
       const env = { [name]: value };
@@ -721,10 +721,19 @@ describe("the fixed names are pinned to their exact values, and laid over every 
     expect(envs).toHaveLength(1);
     expect(commands).toHaveLength(1);
     for (const env of [envs[0], commands[0]?.env]) {
-      expect(env).toMatchObject(FIXED_ENV);
       expect(env).toMatchObject(MICROVM_PINNED_ENV);
       expect(env?.["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"]).toBe("1");
     }
+  });
+
+  it("a host job's clean environment, which has the scrub off, is accepted, and the guest still gets it ON for a start and for a command", async () => {
+    const { port, envs, commands } = setup();
+    const handle = await create(port, "e-scrub");
+    const env = { ...FIXED_ENV };
+    expect(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"]).toBe("0");
+    await port.startDetached(handle, opts({ env })).hookFired;
+    await port.runCommand(handle, command({ env }));
+    for (const seen of [envs[0], commands[0]?.env]) expect(seen?.["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"]).toBe("1");
   });
 
   it("the guest's own PATH, HOME, USER, LOGNAME and TMPDIR replace the host's: no host value reaches the runtime or a command", async () => {

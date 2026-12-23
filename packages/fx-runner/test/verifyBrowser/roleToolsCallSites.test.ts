@@ -6,6 +6,7 @@ import { outcomeOf } from "../../src/engines/claude/engine.js";
 import { settingsFor, type VerifyServerSpec } from "../../src/engines/claude/settingsFile.js";
 import { sessionOfRun, takeoverCommand } from "../../src/engines/claude/takeover.js";
 import { buildPrompt } from "../../src/job/prompt.js";
+import { CREDENTIAL_ENV_NAMES } from "../../src/job/cleanEnv.js";
 import { protectedPaths } from "../../src/sandbox/sandboxSettings.js";
 import { RUN_ID, engineFor, makeRig } from "../engines/claude/rig.js";
 import { sampleJob } from "../helpers/sampleJob.js";
@@ -62,6 +63,7 @@ describe("each roleToolsFor call site passes the job's browser method", () => {
   it("takeover.ts: the resumed take-over command", async () => {
     const rig = makeRig();
     rig.config.verifyServer = () => SERVER;
+    rig.config.sandboxSettings = { ...rig.config.sandboxSettings, credentials: { envVars: CREDENTIAL_ENV_NAMES.map((name) => ({ name, mode: "deny" })) } };
     await outcomeOf((await engineFor(rig).start({ ...rig.startOptions({ role: DEPLOY_VERIFIER_ROLE }), browserMethod: "playwright_runner" } as never)).handle);
     // The session the run recorded and its workspace are what a take-over resumes.
     mkdirSync(rig.workdir, { recursive: true });

@@ -44,7 +44,7 @@ describe("the MCP file and the command line, per method and role", () => {
           type: "stdio",
           command: "/opt/fx/fx-runner",
           args: ["--flag-of-the-self-command", "verify-browser-server", "--job-dir", "/state/jobs/run1", "--base-url", "https://app.example.test/", "--executable", "/opt/chrome/chromium", "--storage-state", "/h/.config/fx-runner/verify/storage-state.json"],
-          env: {},
+          env: { ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "" },
         },
       },
     });
@@ -60,8 +60,10 @@ describe("the MCP file and the command line, per method and role", () => {
   });
 
   it("the entry carries no credential and no token in its arguments or its environment", () => {
-    const text = JSON.stringify(mcpConfigFor({ role: DEPLOY_VERIFIER_ROLE, browserMethod: "playwright_runner" }, "/j", SERVER));
-    expect(text).not.toMatch(/token|secret|api[_-]?key|password|cookie/i);
+    const entry = mcpConfigFor({ role: DEPLOY_VERIFIER_ROLE, browserMethod: "playwright_runner" }, "/j", SERVER).mcpServers["fxverify"] as { env: Record<string, string> };
+    // The environment names the credential variables only to empty them.
+    expect(Object.values(entry.env).every((value) => value === "")).toBe(true);
+    expect(JSON.stringify({ ...entry, env: {} })).not.toMatch(/token|secret|api[_-]?key|password|cookie/i);
   });
 
   it("the chrome flag is for the Chrome method alone: a playwright job carries --no-chrome and never --chrome", () => {

@@ -49,10 +49,16 @@ export const MICROVM_NETWORK_ENV: Readonly<Record<string, string>> = Object.free
 });
 
 /**
- * Every name a job may only repeat with exactly this value: the network names, and the fixed names the host engine pins too (`FIXED_ENV`: the
- * flag that keeps the CLI's credential out of its tool subprocesses, the job marker, the two context levers).
+ * Every name a job may only repeat with exactly this value: the network names, and the fixed names (`FIXED_ENV`: the job marker, the two context levers).
+ *
+ * The scrub is the one name whose guest value differs from the host's. In a guest it stays ON, so the guest's tool subprocesses never get the subscription
+ * token: the host engine turns it off because of what the outer sandbox it adds reaches on the person's own machine, and a guest is a disposable machine of
+ * its own.
  */
-export const MICROVM_PINNED_ENV: Readonly<Record<string, string>> = Object.freeze({ ...FIXED_ENV, ...MICROVM_NETWORK_ENV });
+export const MICROVM_PINNED_ENV: Readonly<Record<string, string>> = Object.freeze({ ...FIXED_ENV, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", ...MICROVM_NETWORK_ENV });
+
+/** The host's value of a name the guest pins differently: a job's clean environment may carry it, and `guestEnvOf` lays the guest's over it. */
+const HOST_VALUE_ACCEPTED: Readonly<Record<string, string>> = Object.freeze({ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: FIXED_ENV.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB as string });
 
 /**
  * The guest agent user's own values for the names the host engine copies from the host. They mirror the guest agent (`USER` and `BASE_ENV` in the
@@ -82,7 +88,7 @@ export function microvmEnvAllowed(env: unknown): boolean {
   for (const [name, value] of Object.entries(env)) {
     if (!MICROVM_ENV_NAMES.has(name) || typeof value !== "string" || value.length > MAX_VALUE_CHARS || CONTROL.test(value)) return false;
     const pinned = MICROVM_PINNED_ENV[name];
-    if (pinned !== undefined && value !== pinned) return false;
+    if (pinned !== undefined && value !== pinned && value !== HOST_VALUE_ACCEPTED[name]) return false;
   }
   return true;
 }

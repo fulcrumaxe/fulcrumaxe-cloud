@@ -7,6 +7,7 @@ import type { Job } from "@fulcrumaxe/runner-protocol";
 import { CHECKPOINT_PROMPT, noteFromEnvelope, type CheckpointNote } from "../job/checkpoint.js";
 import { cleanEnv, type CleanEnvOptions, type CredentialMode } from "../job/cleanEnv.js";
 import { cliModelFor } from "../job/runJob.js";
+import { startRefusalLine } from "../job/startRefusal.js";
 import type { SandboxPort } from "../sandbox/port.js";
 import { MODEL_HOST } from "../sandbox/sandboxSettings.js";
 
@@ -32,6 +33,8 @@ export interface CheckpointTurnInput {
   signal: AbortSignal;
   /** The most the sandbox may live, in ms, before the margin; capped at `CHECKPOINT_MAX_TURN_MS`. */
   limitMs: number;
+  /** One journal line about this run: the turn was not started, and why. */
+  onStep?: (text: string) => void;
 }
 
 /** `finished`: the agent ended its turn before the signal. `note`: what it wrote, cleaned and capped; undefined when it wrote none. */
@@ -77,8 +80,10 @@ export async function runCheckpointTurn(input: CheckpointTurnInput): Promise<Che
     if (ended === "aborted") return { finished: false };
     const note = ended?.type === "result" ? noteFromEnvelope(ended.agentOutput) : undefined;
     return { finished: true, ...(note === undefined ? {} : { note }) };
-  } catch {
-    // fx-swallow-ok: a turn that failed to run leaves no note; the failure is not reported as text
+  } catch (error) {
+    // fx-swallow-ok: a turn that failed to run leaves no note; only the engine's own refusal sentence is journalled
+    const refused = startRefusalLine("the handoff turn", error);
+    if (refused !== undefined) input.onStep?.(`${refused}; the branch is pushed without a note`);
     return { finished: false };
   } finally {
     await sandbox.stop(handle).catch(noop);

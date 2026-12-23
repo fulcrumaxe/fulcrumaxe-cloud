@@ -6,6 +6,7 @@ import { SURVEY_MAX_RUN_MS, SURVEY_ROLE, cliModelNameFor, repairPromptFor, struc
 import type { SandboxHandle, SandboxPort } from "../sandbox/port.js";
 import { MODEL_HOST } from "../sandbox/sandboxSettings.js";
 import type { WorkspaceStore } from "./workspace.js";
+import { startAdvice, startRefusalLine } from "./startRefusal.js";
 
 /** The job fields `runJob` reads. The daemon passes a job it has already verified (signature, expiry, repo visibility). */
 export type RunnableJob = HashCheckedJob & Pick<Job, "job_id" | "run_id" | "continues" | "model_hint"> & Partial<Pick<Job, "memory" | "excludes" | "context_window" | "check">> & { expires_at?: Job["expires_at"] };
@@ -51,6 +52,8 @@ export interface RunJobDeps {
   planSession: (continues: RunnableJob["continues"]) => SessionPlan;
   /** The CLI's `--model` value used when the job names no model. Passed through as given: the job's own `model_hint` is mapped, this is not. */
   defaultModel: string;
+  /** One journal line about this run: a turn that was not started, and why. Fixed words and closed codes only. */
+  onStep?: (text: string) => void;
   /** Every event of the run, with model text: stays on this machine. */
   onEvent?: (event: NormalizedEvent) => void | Promise<void>;
   /** How long a job may run before it is stopped. Default 2 h. */
@@ -183,10 +186,14 @@ export async function runJob(job: RunnableJob, deps: RunJobDeps): Promise<RunJob
     if (codes.length > 0 && ended.sessionId !== undefined) {
       const prompt = repairPromptFor(codes);
       let pending: Promise<NormalizedEvent | undefined> | undefined;
+      const kept = (error: unknown): undefined => {
+        deps.onStep?.(`${startRefusalLine("the repair turn", error) ?? "the repair turn did not finish"}; the first answer is kept`);
+      };
       try {
-        pending = deps.sandbox.resume(handle, ended.sessionId, prompt, { ...start, prompt }).hookFired.catch(() => undefined);
-      } catch {
-        // fx-swallow-ok: a repair that cannot start leaves the first answer in place; the error text could hold job content
+        pending = deps.sandbox.resume(handle, ended.sessionId, prompt, { ...start, prompt }).hookFired.catch(kept);
+      } catch (error) {
+        // fx-swallow-ok: a repair that cannot start leaves the first answer in place; only the engine's own refusal sentence is journalled, since other error text could hold job content
+        kept(error);
       }
       const repaired = pending === undefined ? undefined : await Promise.race([pending, clock]);
       if (repaired === "wall_clock") return { status: "failed", reason: "wall_clock", workspace };
@@ -195,7 +202,9 @@ export async function runJob(job: RunnableJob, deps: RunJobDeps): Promise<RunJob
     await deps.afterAgent?.(handle, workspace);
     return { status: "done", workspace, ...(final.sessionId === undefined ? {} : { sessionId: final.sessionId }), ...(final.agentOutput === undefined ? {} : { agentOutput: final.agentOutput }), ...(final.contextLedger === undefined ? {} : { contextLedger: final.contextLedger }) };
   } catch (error) {
-    // fx-swallow-ok: the failure is returned as a closed reason code; the error text could hold job content
+    // fx-swallow-ok: the failure is returned as a closed reason code; the error text could hold job content (an engine's refusal sentence holds none, and is journalled)
+    const refused = startRefusalLine("the agent", error);
+    if (refused !== undefined) deps.onStep?.(startAdvice(refused, plan.kind === "resume" ? workspace : undefined));
     return { status: "failed", reason: reasonOf(error), workspace };
   } finally {
     clearTimeout(timer);

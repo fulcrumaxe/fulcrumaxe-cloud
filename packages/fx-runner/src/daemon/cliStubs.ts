@@ -4,9 +4,9 @@
  * the home directory, the version-control entries `.git/config.worktree` (empty) and `.git/commondir` (`.`), and one block appended to
  * `.git/info/exclude`. Closed lists: a new name in a later build is a deliberate change to this file.
  *
- * Three uses: the short questions run with scrubbing off, in an empty launch directory (`shortQuestionEnv`, `launchDir.ts`); `doctor` warns
- * about these names where they sit empty (`findCliStubs`, nothing is deleted); and a job's workspace is cleared of the ones made during the
- * run before its check and its publish (`daemon/workspaceStubs.ts`).
+ * A host job now runs with scrubbing off (`FIXED_ENV`); the lists are still used. The short questions say "off" themselves and start in an empty launch
+ * directory (`shortQuestionEnv`, `launchDir.ts`); `doctor` warns about these names where an earlier run left them empty (`findCliStubs`, nothing is
+ * deleted); and a job's workspace is cleared of any made during the run before its check and its publish (`daemon/workspaceStubs.ts`).
  */
 import { closeSync, constants as fsConstants, lstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -27,7 +27,7 @@ export const CLI_HOME_STUB_DIRS: readonly string[] = Object.freeze([".config/gh"
 /**
  * The environment of a short question (`--version`, `--help`, `auth status`): the run's own, with subprocess scrubbing off. A short question
  * starts no tool subprocess, so the scrubbing protects nothing there, and with it on the CLI writes its placeholders into the home directory.
- * Model runs keep it on (`FIXED_ENV`).
+ * `FIXED_ENV` has it off too; it is set here again so a short question never depends on that.
  */
 export function shortQuestionEnv(env: Readonly<Record<string, string>>): Record<string, string> {
   return { ...env, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" };

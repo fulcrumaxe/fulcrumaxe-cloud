@@ -1,3 +1,4 @@
+import { GUEST_WORKSPACE_CHECK } from "../../src/vm/sandboxd/guestRuntime.js";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -333,6 +334,23 @@ describe("RT-3 criterion 18: launch (fake launch)", () => {
     const tools = roleToolsFor("executor");
     expect(args.slice(at + 1)).toEqual(claudeArgv({ cliModel: "sonnet", roleTools: tools, allowRules: confineFileTools(tools, WORKDIR), settingsPath: `/vercel/fx-job/${RUN_ID}/settings.json`, mcpPath: `/vercel/fx-job/${RUN_ID}/mcp.json`, chrome: false, ...(structuredSchemaFor("executor") === undefined ? {} : { jsonSchema: structuredSchemaFor("executor")! }) }));
     expect(args).not.toContain("--resume");
+  });
+  it("a resume first checks the working copy inside the guest, without the token, and starts no CLI when the check refuses", async () => {
+    const g = makeGuest();
+    const config = g.config();
+    const launch: typeof config.launch = async (spec) => {
+      const stream = await config.launch(spec);
+      if (spec.args?.[1] !== GUEST_WORKSPACE_CHECK) return stream;
+      return { frames: stream.frames, done: stream.done.then((done) => ({ ...done, exit: 1 })), kill: stream.kill.bind(stream), abort: stream.abort.bind(stream) } as typeof stream;
+    };
+    const rt = createGuestRuntime({ ...config, launch });
+    const first = await rt.start(startOpts());
+    await outcome(first.handle);
+    expect(await refusalOf(rt.resume(first.handle, "sess-0001", "again"))).toBe("bad_start_options");
+    expect(g.specs.filter((s) => s.withToken === true)).toHaveLength(1);
+    const check = g.specs.find((s) => s.args?.[1] === GUEST_WORKSPACE_CHECK)!;
+    expect(check.withToken).not.toBe(true);
+    expect(check.args?.at(-1)).toBe(WORKDIR);
   });
   it("a resume re-validates the session id and starts a new stream with --resume (and a new stream id)", async () => {
     const g = makeGuest();

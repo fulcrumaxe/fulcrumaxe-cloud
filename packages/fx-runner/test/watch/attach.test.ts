@@ -17,6 +17,7 @@ import { itNeedsHostSockets } from "../helpers/needsHostSockets.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { takeoverCommand } from "../../src/engines/claude/takeover.js";
 import { ROLE_TOOLS } from "../../src/job/roleTools.js";
+import { CREDENTIAL_ENV_NAMES } from "../../src/job/cleanEnv.js";
 import { EventEmitter } from "node:events";
 import { createClaudeKit } from "../../src/engines/claude/kit.js";
 import type { SpawnFn } from "../../src/engines/claude/capture.js";
@@ -271,12 +272,13 @@ describe("the transcript a watch pane renders (the renderer of `fx-runner logs`)
 });
 
 describe("the interactive resume of a taken-over run", () => {
+  const SETTINGS = { sandbox: { credentials: { envVars: CREDENTIAL_ENV_NAMES.map((name) => ({ name, mode: "deny" })) } } };
   async function jobFiles(logLines: string[]): Promise<string> {
     const workspace = path.join(root, "work", RUN_A);
     mkdirSync(workspace, { recursive: true });
     mkdirSync(path.join(stateDir, "jobs", RUN_A), { recursive: true });
     mkdirSync(path.join(stateDir, "logs"), { recursive: true });
-    writeFileSync(path.join(stateDir, "jobs", RUN_A, "settings.json"), "{}");
+    writeFileSync(path.join(stateDir, "jobs", RUN_A, "settings.json"), JSON.stringify(SETTINGS));
     writeFileSync(path.join(stateDir, "jobs", RUN_A, "mcp.json"), "{}");
     writeFileSync(path.join(stateDir, "logs", `${RUN_A}.jsonl`), logLines.join("\n") + "\n");
     await recordSession(path.join(stateDir, "sessions.json"), SESSION, workspace);
@@ -333,6 +335,21 @@ describe("the interactive resume of a taken-over run", () => {
     expect(existsSync(holdFile)).toBe(false);
   });
 
+  it("refuses a run whose stored settings leave a credential to the CLI, as an older runner wrote them", async () => {
+    await jobFiles([init]);
+    for (const old of ["{}", JSON.stringify({ sandbox: { credentials: { envVars: [] } } }), "not json"]) {
+      writeFileSync(path.join(stateDir, "jobs", RUN_A, "settings.json"), old);
+      expect(() => takeoverCommand({ stateDir, runId: RUN_A, role: "executor" }), old).toThrow(/older version/);
+    }
+  });
+
+  it("checks the working copy before the CLI starts in it again", async () => {
+    const workspace = await jobFiles([init]);
+    mkdirSync(path.join(workspace, ".git"));
+    writeFileSync(path.join(workspace, ".git", "commondir"), "../elsewhere\n");
+    expect(() => takeoverCommand({ stateDir, runId: RUN_A, role: "executor" })).toThrow(/working copy did not pass/);
+  });
+
   it("refuses a run with no session, no job files or no workspace left", async () => {
     await jobFiles([init]);
     expect(() => takeoverCommand({ stateDir, runId: RUN_B, role: "executor" })).toThrow();
@@ -364,6 +381,23 @@ describe("the take-over pane command passes the run's signed browser method (D#7
 
   it("a playwright run is taken over with its method, so the person's session has the playwright tool list", async () => {
     expect(await takeOverWith("playwright_runner")).toEqual([expect.objectContaining({ runId: RUN_A, role: "deploy-verifier", browserMethod: "playwright_runner" })]);
+  });
+
+  it("a take-over refused after the stop says where the run's work is", async () => {
+    const r = rig();
+    saveRegistration(stateDir, { version: 1, cloud_origin: "https://cloud.example.test", runner_id: randomUUID(), account_id: randomUUID(), credential_mode: "subscription", jkt: "k".repeat(43), registered_at: new Date().toISOString() });
+    writeEntry(stateDir, { run_id: RUN_A, role: "executor", repo: "acme/app", started: "2026-10-08T10:00:00.000Z", taken_over: true });
+    const engine = r.host.engine as unknown as Record<string, unknown>;
+    engine["locate"] = () => "/bin/claude";
+    engine["takeOver"] = async () => {
+      throw Object.assign(new Error("bad_start_options: no"), { workspace: "/work/kept" });
+    };
+    (r.host as { osrelease?: string }).osrelease = "6.1.0";
+    const said: string[] = [];
+    await expect(takeoverPaneCommand(flags([["run", RUN_A]]), { ...r.ctx, out: (line: string) => void said.push(line) }, r.host)).rejects.toThrow(/bad_start_options/);
+    expect(said.join("\n")).toContain("No agent session was opened: bad_start_options: no");
+    expect(said.join("\n")).toContain("working copy is at /work/kept");
+    expect(said.join("\n")).not.toContain("Commit and push");
   });
 
   it("control: a Chrome run and a run with no method are taken over with theirs", async () => {

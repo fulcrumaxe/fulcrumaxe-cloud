@@ -110,6 +110,7 @@ export function createClaudeKit(spawnFn: SpawnFn, options: { instructionCanary?:
     foreground: (command, args, env) => runForegroundLaunched(starter.spawn, launch, command, args, env),
     takeOver(input) {
       const { argv, cwd } = takeoverCommand(input);
+      input.onStart?.();
       return runHeldTakeover(cwd, input.pid, () => runForeground(starter.spawn, input.binaryPath, argv, cleanEnv(input.credentials, input.envOptions), cwd));
     },
     captureWithStderr: async (command, args, env, timeoutMs) => {

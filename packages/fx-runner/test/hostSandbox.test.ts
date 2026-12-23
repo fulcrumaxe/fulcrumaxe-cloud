@@ -339,6 +339,17 @@ describe("hostSandbox: the sandbox name is one plain segment", () => {
     await t.create("rn-0a1b2c3d-4e5f.6");
     expect(readdirSync(t.tempRoot)).toEqual(["rn-0a1b2c3d-4e5f.6"]);
   });
+
+  it("names a job's temp directory by a short hash, so a socket in it fits the 108-byte limit under a long home folder name", async () => {
+    const t = setup();
+    const run = "rn-11111111-2222-4333-8444-555555555555";
+    for (const name of [run, `${run}-ck`]) await t.create(name);
+    const made = readdirSync(t.tempRoot);
+    expect(made).toHaveLength(2);
+    for (const leaf of made) expect(leaf).toMatch(/^[0-9a-f]{12}$/);
+    // The longest socket the CLI is expected to put there is 35 bytes with its slash: a home folder name of 20 characters still fits.
+    for (const leaf of made) expect(`/home/${"u".repeat(20)}/.cache/fx-runner/tmp/${leaf}`.length + 35).toBeLessThanOrEqual(108);
+  });
 });
 
 describe("hostSandbox: the engine's outcome is carried through", () => {

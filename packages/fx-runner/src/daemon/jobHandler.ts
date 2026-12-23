@@ -919,7 +919,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
             }
             await (await hostSteps(sandboxHandle, workspace))?.();
           };
-          const runOptions: RunJobDeps = { ...deps.run, promptNotes: () => promptNotes, repoMap: () => repoMapHeld.map, pinned: () => pinsHeld.read?.items, ...(spillHeld === undefined ? {} : { taskPrompt: spillHeld.rewrite }), planSession, workspaces: filledWith(deps.run.workspaces, fill), sandbox: stopOnAbort(allowed, stopRun, held), ledger: deps.ledger };
+          const runOptions: RunJobDeps = { ...deps.run, onStep: step,promptNotes: () => promptNotes, repoMap: () => repoMapHeld.map, pinned: () => pinsHeld.read?.items, ...(spillHeld === undefined ? {} : { taskPrompt: spillHeld.rewrite }), planSession, workspaces: filledWith(deps.run.workspaces, fill), sandbox: stopOnAbort(allowed, stopRun, held), ledger: deps.ledger };
           const vm = vmRun ? deps.vm : undefined;
           if (vm === undefined) result = withAnswerFile(job, await run(job, { ...runOptions, afterAgent }), deps.verifyAnswer, claimed.runId);
           else {
@@ -1137,7 +1137,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
       const limit = new AbortController();
       void deps.clock.sleep(turnMs, limit.signal).then(() => limit.abort());
       try {
-        note = (await runCheckpointTurn({ job, sandbox: input.sandbox, credentials: deps.run.credentials, envOptions: deps.run.envOptions, defaultModel: deps.run.defaultModel, workspace: input.workspace, sessionId, signal: AbortSignal.any([input.stopRun, limit.signal]), limitMs: turnMs })).note;
+        note = (await runCheckpointTurn({ job, sandbox: input.sandbox, credentials: deps.run.credentials, envOptions: deps.run.envOptions, defaultModel: deps.run.defaultModel, workspace: input.workspace, sessionId, signal: AbortSignal.any([input.stopRun, limit.signal]), limitMs: turnMs, onStep: (text) => deps.onStep?.(`fx-runner: run ${claimed.runId}: ${text}`) })).note;
       } finally {
         limit.abort();
       }

@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
+import { CREDENTIAL_ENV_NAMES } from "../job/cleanEnv.js";
 
 /** The one model host every job may reach. */
 export const MODEL_HOST = "api.anthropic.com";
@@ -330,7 +331,7 @@ export function sandboxSettings(input: SandboxInput): Record<string, unknown> {
       denyRead: unique([home, path.normalize(input.stateDir), path.normalize(input.binaryDir), path.normalize(input.workspaceRoot), path.normalize(input.tempRoot), ...(storeRoot === undefined ? [] : [storeRoot]), ...(mirrorsRoot === undefined ? [] : [mirrorsRoot]), ...(spillRoot === undefined ? [] : [spillRoot]), ...toolchainDeny, ...SHARED_TEMP_DIRS.flatMap((dir) => [dir, realOf(dir)]), ...userRuntimeDeny(), ...denyReadRoots, ...wslDeny]),
       allowRead: unique([workspace, tempDir, ...extraRead, ...toolchainRead, ...allowRead, ...allowWrite, ...(store === undefined ? [] : [store])]),
     },
-    credentials: { files: [...floor, ...toolchainDeny].map((file) => ({ path: file, mode: "deny" })), envVars: [] as unknown[] },
+    credentials: { files: [...floor, ...toolchainDeny].map((file) => ({ path: file, mode: "deny" })), envVars: CREDENTIAL_ENV_NAMES.map((name) => ({ name, mode: "deny" })) },
     network: { allowedDomains: domains, strictAllowlist: true, allowLocalBinding: input.allowLoopbackBind === true },
   };
 }

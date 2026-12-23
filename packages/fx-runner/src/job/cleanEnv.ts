@@ -28,12 +28,22 @@ export const SUBSCRIPTION_TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN";
  * user's install keeps managing its updates, and the per-job version and flag checks catch a build that no longer fits.
  *  - `FX_RUNNER_JOB` marks a process running inside a runner job. The runner's own real-Nix and real-bubblewrap suites read it and skip: inside a job
  *    bubblewrap can create namespaces but the nested view fails (D#6 R7e). It is set here, so a host value cannot clear it.
- *  - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` removes the API key, auth token and OAuth token from the environment of every
- *    tool subprocess, so a shell command the agent runs does not inherit the credential the CLI itself needs.
+ *  - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is OFF (`0`). With it on, the CLI on Linux runs each shell command in an outer sandbox of its own that binds
+ *    whole system trees writable, so a command could reach far outside the two directories the job's settings grant. The credential is kept from a shell
+ *    command by the settings' own deny list instead (`CREDENTIAL_ENV_NAMES`, in `sandbox/sandboxSettings.ts`). That list covers the shell tool only:
+ *    anything else the CLI starts itself (an MCP server, a hook) inherits the credential unless its launch removes it.
+ *  - `CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS`: the CLI gathers no git status for its own instructions. It adds to the check of the working copy made before a
+ *    start (`engines/claude/workspaceStartCheck.ts`) and does not replace it.
  *  - `BASH_MAX_OUTPUT_LENGTH` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (D#600 CX-6a): the context levers, the same constants the cloud's sandbox sets
  *    (`CONTEXT_LEVER_ENV` in the runner protocol). They are also job variable names, and `cleanEnv` sets them again after a job's own values.
  */
-export const FIXED_ENV: Readonly<Record<string, string>> = Object.freeze({ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", FX_RUNNER_JOB: "1", ...CONTEXT_LEVER_ENV });
+export const FIXED_ENV: Readonly<Record<string, string>> = Object.freeze({ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0", CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1", FX_RUNNER_JOB: "1", ...CONTEXT_LEVER_ENV });
+
+/**
+ * The names a model credential can be given under. Every one is denied to the agent's shell by the job's settings, and emptied or removed where the CLI
+ * starts another program of ours. `cleanEnv` sets at most one of them per run; the list holds all of them so a later way of signing in is covered already.
+ */
+export const CREDENTIAL_ENV_NAMES: readonly string[] = Object.freeze(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", SUBSCRIPTION_TOKEN_VAR]);
 
 /**
  * How the run authenticates. Subscription mode has no field for an API key, so none can be passed. API-key mode takes

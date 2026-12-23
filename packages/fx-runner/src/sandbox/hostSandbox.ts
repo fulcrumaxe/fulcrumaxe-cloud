@@ -16,6 +16,19 @@ import { unixSocketFilter } from "./checkSeccomp.js";
 import { checkProtected } from "./checkProtected.js";
 import { AgentRunFailed, failureOf, firstLineOf, startFailureOf } from "./agentOutcome.js";
 
+/**
+ * The name of a job's temp directory: the sandbox name, or 12 hex digits of its hash when the name is long (a job's holds a run id and is 39 characters or
+ * more). The directory is the job's `TMPDIR`, programs make Unix sockets in it, and a socket path is limited to 108 bytes: with the whole run name in it, a
+ * home folder name of 8 characters was already too long for them.
+ */
+export function tempLeafOf(sandboxName: string): string {
+  if (sandboxName.length <= 24) return sandboxName;
+  // FNV-1a, 64 bits: this names a directory of the runner's own and protects nothing, so no cryptographic module is brought in for it.
+  let hash = 0xcbf29ce484222325n;
+  for (let i = 0; i < sandboxName.length; i++) hash = BigInt.asUintN(64, (hash ^ BigInt(sandboxName.charCodeAt(i))) * 0x100000001b3n);
+  return hash.toString(16).padStart(16, "0").slice(-12);
+}
+
 /** Where a Linux session keeps per-user sockets (the session bus among them). */
 export const USER_RUNTIME_ROOT = ["", "run", "user"].join("/");
 
@@ -345,7 +358,8 @@ export function createHostSandbox(config: HostSandboxConfig): HostSandbox {
     async createSandbox(opts: CreateSandboxOptions): Promise<SandboxHandle> {
       let tempDir: string;
       try {
-        tempDir = segmentUnder(config.tempRoot, opts.sandboxName);
+        segmentUnder(config.tempRoot, opts.sandboxName); // refuses a name that is not one plain path segment
+        tempDir = segmentUnder(config.tempRoot, tempLeafOf(opts.sandboxName));
       } catch (error) {
         if (error instanceof NotAPlainSegment) throw new HostSandboxRefused("bad_sandbox_name");
         throw error;

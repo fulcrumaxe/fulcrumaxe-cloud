@@ -22,6 +22,7 @@ import { missingFlags, modelTooNewFor, parseVersion, versionSupported, MIN_CLAUD
 import { DEFAULT_KILL_GRACE_MS } from "../../engines/claude/processGroup.js";
 import { EngineRefusal } from "../../engines/claude/refusal.js";
 import { createRunLog } from "../../engines/claude/stream.js";
+import { IMPLICIT_HOOKS, WORKSPACE_REFUSED } from "../../engines/claude/workspaceStartCheck.js";
 import { LOST_STREAM, endOfGuestExit, runAgentStream, textChunks, type AgentStreamEnd, type UsageLimits } from "../../engines/claude/streamRun.js";
 import { UnknownRoleError, roleToolsFor } from "../../job/roleTools.js";
 import { AgentError } from "./agentError.js";
@@ -45,6 +46,27 @@ export const FALLBACK_LIMIT_MS = 24 * 3600_000;
 /** The longest a guest command may be told to run, whatever limit is asked for. */
 export const MAX_TIMEOUT_S = 7 * 24 * 3600;
 const KILL_WAIT_MS = 5000;
+/** A line of a git config that the guest check accepts: blank, a comment, one of the sections a clone writes, or one of its keys. */
+// The last group is the three settings the guest's own unpack script writes (`vm/workspace/guestWorkspace.ts`), each with that one value.
+const GUEST_CONFIG_LINE = String.raw`^[[:space:]]*($|[#;]|\[(core|extensions|user|remote "origin"|branch "[^"\\]+")\][[:space:]]*$|(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|objectformat|refstorage|url|fetch|remote|merge)[[:space:]]*=|(name = fulcrumaxe|email = runner@localhost|autocrlf = false)$)`;
+/**
+ * The guest's form of `workspaceRefusal` (`engines/claude/workspaceStartCheck.ts`), for the copy inside the VM: exit 0 only for a git folder of the clone's shape.
+ * `$1` is the working copy. It reads files only and never runs git.
+ */
+export const GUEST_WORKSPACE_CHECK = [
+  'cd "$1" || exit 1',
+  'if [ ! -e .git ] && [ ! -L .git ]; then [ ! -e HEAD ] && [ ! -e commondir ]; exit; fi',
+  "[ -d .git ] && [ ! -L .git ] || exit 1",
+  '[ ! -e .git/commondir ] && [ ! -L .git/commondir ] || { [ -f .git/commondir ] && [ ! -L .git/commondir ] && [ "$(wc -c < .git/commondir)" -le 2 ] && case "$(cat .git/commondir)" in ""|.) true ;; *) false ;; esac; } || exit 1',
+  "[ ! -L .git/config.worktree ] && [ ! -s .git/config.worktree ] || exit 1",
+  "[ -f .git/HEAD ] && [ ! -L .git/HEAD ] && grep -qE '^(ref: refs/.+|[0-9a-f]{40}|[0-9a-f]{64})$' .git/HEAD || exit 1",
+  "[ -d .git/refs ] && [ ! -L .git/refs ] && [ -d .git/objects ] && [ ! -L .git/objects ] && [ ! -L .git/hooks ] || exit 1",
+  `for hook in ${IMPLICIT_HOOKS.join(" ")}; do [ ! -e ".git/hooks/$hook" ] && [ ! -L ".git/hooks/$hook" ] || exit 1; done`,
+  "[ -f .git/config ] && [ ! -L .git/config ] || exit 1",
+  "! grep -q '\\\\$' .git/config || exit 1",
+  `! grep -qivE '${GUEST_CONFIG_LINE}' .git/config || exit 1`,
+  'found=$(find . -mindepth 2 -iname .git -print) || exit 1; [ -z "$found" ]',
+].join("\n");
 /** Records the pid of the command that follows (made the run's temp directory first), then becomes it. */
 const WRAP = 'umask 077; mkdir -p "$2" && echo "$$" > "$1" && shift 2 && exec "$@"';
 /**
@@ -245,6 +267,11 @@ export function createGuestRuntime(config: GuestRuntimeConfig): AgentRuntime & {
     // D#845 ON-10c: the survey's TMPDIR is its own temp directory (the guest's pinned `/tmp` stays for every other role).
     const runEnv = opts.role === SURVEY_ROLE ? { ...env, TMPDIR: files.tempDir } : env;
     const log = createRunLog(config.logDir, opts.runId, []);
+    // Check the working copy before the CLI starts in it again (a first start's copy is the one carried in). Run in the guest as the ordinary user, without the token.
+    if (resumeSessionId !== undefined && (await ask("/bin/sh", ["-c", GUEST_WORKSPACE_CHECK, "fx-check", workdir], env, 4096)).code !== 0) {
+      log.write("meta", WORKSPACE_REFUSED);
+      throw new EngineRefusal("bad_start_options", WORKSPACE_REFUSED);
+    }
     const pidFile = `/tmp/fx-pid-${opts.runId}-${stamp()}`;
     const timeoutS = Math.min(Math.ceil(((config.timeoutMs?.() ?? FALLBACK_LIMIT_MS) + VM_BACKSTOP_MS) / 1000), MAX_TIMEOUT_S);
 

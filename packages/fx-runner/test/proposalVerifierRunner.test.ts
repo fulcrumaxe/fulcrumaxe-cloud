@@ -54,7 +54,7 @@ describe(`the ${ROLE} settings file`, () => {
     expect(file.hooks?.PreToolUse).toHaveLength(1);
     const hook = file.hooks!.PreToolUse![0]!;
     expect(hook.matcher).toBe("Read|Glob|Grep");
-    expect(hook.hooks).toEqual([{ type: "command", command: `/bin/sh -c '${VERIFIER_READ_GUARD_SCRIPT}' fx-read-guard ${WS}`, timeout: 5, onFailure: "block" }]);
+    expect(hook.hooks).toEqual([{ type: "command", command: `unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; exec /bin/sh -c '${VERIFIER_READ_GUARD_SCRIPT}' fx-read-guard ${WS}`, timeout: 5, onFailure: "block" }]);
     // The bytes written to disk carry it too: a timeout or crash of the guard refuses the call (CLI 2.1.295 or later, the runner's minimum).
     expect(JSON.parse(JSON.stringify(file)).hooks.PreToolUse[0].hooks.map((h: Record<string, unknown>) => h.onFailure)).toEqual(["block"]);
     expect(compareVersions(MIN_CLAUDE_VERSION, "2.1.295")).toBeGreaterThanOrEqual(0);

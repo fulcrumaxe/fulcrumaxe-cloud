@@ -56,7 +56,7 @@ describe("the survey role's settings file", () => {
     expect(file.hooks?.PreToolUse).toHaveLength(1);
     const hook = file.hooks!.PreToolUse![0]!;
     expect(hook.matcher).toBe("Read|Glob|Grep");
-    expect(hook.hooks).toEqual([{ type: "command", command: `/bin/sh -c '${VERIFIER_READ_GUARD_SCRIPT}' fx-read-guard ${WS}`, timeout: 5, onFailure: "block" }]);
+    expect(hook.hooks).toEqual([{ type: "command", command: `unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; exec /bin/sh -c '${VERIFIER_READ_GUARD_SCRIPT}' fx-read-guard ${WS}`, timeout: 5, onFailure: "block" }]);
   });
 
   it("confines reads to the checkout, denies .git, .env, the protected paths and LS (which the guard's script does not read), and allows nothing that writes", () => {

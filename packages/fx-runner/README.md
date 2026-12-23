@@ -68,21 +68,34 @@ It only calls out (no listening socket).
 
 ## The model credential, and what keeps it from the tools the agent runs
 
-The agent CLI holds the runner's model token in its environment. Two things keep that token away from the Bash tool and the other programs the CLI starts, and they
-do different jobs:
+The agent CLI holds the runner's model token in its environment. Two things keep that token away from the Bash tool, and they do different jobs:
 
-- **The scrub.** The runner starts the CLI with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which makes the CLI remove its credentials from the environment of every
-  program it starts. This is what stops the token reaching a tool by ordinary inheritance (a child gets its parent's environment).
+- **The deny list.** The job's sandbox settings name every model credential variable in `credentials.envVars` with mode `deny`, which makes the CLI leave it out of
+  the shell's environment. This is what stops the token reaching a shell command by ordinary inheritance (a child gets its parent's environment).
 - **`--unshare-pid`.** In the OS sandbox, the CLI starts its Bash tool under bubblewrap in a PID namespace of its own, so the tool cannot see the CLI's process and
-  cannot read its `/proc/<pid>/environ`. That is all it does for the token. It does **not** stop inheritance (the scrub does), it does not hide a copy that a
+  cannot read its `/proc/<pid>/environ`. That is all it does for the token. It does **not** stop inheritance (the deny list does), it does not hide a copy that a
   program writes to a file or the network on purpose, and it protects nothing if bubblewrap cannot start, in which case the run ends instead of running the tool
   unconfined.
+
+The deny list covers the shell tool only. The other programs the runner has the CLI start get the credential names removed where they are started: the verify
+browser's server has them emptied in the job's MCP file, and the read-guard hook unsets them before its script.
+
+The runner starts the CLI with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0`. With the CLI's scrub on, each shell command on Linux runs inside a second, outer sandbox
+that can write far outside the job's working copy and temp directory, whatever the job's settings say, so the scrub stays off on your machine.
+
+Reading is limited by the deny list in the settings (the shared temp directories, your home directory, the Windows drives on WSL2). In the Linux check another
+folder under `/home` was not visible to a shell command either; do not count on other places outside the list being unreadable.
+
+The runner checks the working copy before the CLI starts in it (a new session, a resume, a repair or handoff turn, a take-over), and does not start it when the
+check refuses. A take-over of a run made by an older runner is refused as well, since its stored settings have no deny list.
 
 In a microVM the guest changes this in three ways. The token is not in the CLI's environment when the VM starts: it is sent over the vsock to a private memory-only
 directory in the guest after the VM is up, and it reaches exactly one program, the CLI, started as the ordinary user (never root) in its own cgroup. After the
 job, and after a failed job, the runner removes the file and kills every process in the token's cgroups, and the VM is stopped or snapshotted only after the guest
 confirms that none is left; a wipe that is not confirmed ends the job as `vm_teardown_incomplete` and the VM is ended without a snapshot. The scrub stays on in
-the guest, so it is still what keeps the token from the tools. The runner never writes the token to the job's files, its command lines, its logs or its events.
+the guest (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`), and there it is what keeps the token from the tools. Inside the guest a shell command can therefore write more
+widely than on your machine; the VM is a disposable machine of its own, holding only the job's copy. The runner never
+writes the token to the job's files, its command lines, its logs or its events.
 
 ## Command line
 
