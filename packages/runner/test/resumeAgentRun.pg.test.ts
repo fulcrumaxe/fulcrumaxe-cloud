@@ -187,3 +187,96 @@ describe("D#2 H09b2, H09.9: resume [pg]", () => {
     expect(harness.runtime.startCalls[0]!.prompt).toBe("implement it");
   });
 });
+
+/**
+ * A resumed round cancelled by another server while its stopped sandbox is being woken. The provider behaviour assumed: `stop` on a sandbox with no session yet does
+ * nothing (the SDK answers "No active session to stop.", which the port treats as stopped), the wake then completes, and commands run in the new session.
+ */
+describe("a resumed round cancelled between the wake request and its answer [pg]", () => {
+  const db = pgHarness();
+
+  async function scenario(o: { cancelAt: "waking" | "awake" | "never"; newerSibling?: boolean }) {
+    const accountId = randomUUID();
+    const repoId = randomUUID();
+    const workItemId = randomUUID();
+    await seedAccount(db.admin, accountId);
+    await seedRepo(db.admin, accountId, repoId);
+    await seedWorkItem(db.admin, accountId, workItemId, repoId, { ghNumber: 7 });
+    const harness = createSandboxTargetHarness(db.runWriterPool, []);
+    const input: StartAgentRunInput = {
+      accountId, repoId, workItemId, pr: 7, role: "executor", product: "team", roleCard: "card", prompt: "fix it", model: "haiku-4.5", capUsd: 5,
+      spend: { plan: "starter", estimateComputeUsd: 1, trigger: "foreground" },
+    };
+    const newRun = async (): Promise<ReturnType<typeof buildExecutionRun>> => {
+      const id = randomUUID();
+      await insertAgentRun(db.runWriterPool, { id, accountId, workItemId, role: "executor", runtime: "production", executionMode: "sandbox", dispatchRepoId: repoId, dispatchPrNumber: 7 });
+      return buildExecutionRun(id, input);
+    };
+    const run = await newRun();
+    const vm = { awake: false, agentRunning: false, agentStarts: 0, stops: [] as boolean[] };
+    const otherServer = new SandboxTarget({ ...harness.deps, sandboxPort: undefined as never });
+    let cancel = async (): Promise<void> => undefined;
+    const port: typeof harness.deps.sandboxPort = {
+      ...harness.deps.sandboxPort,
+      async stop() {
+        vm.stops.push(vm.awake);
+        if (!vm.awake) return;
+        vm.awake = false;
+        vm.agentRunning = false;
+      },
+      resume(handle, _sessionId, _prompt, opts) {
+        const launched = (async () => {
+          if (o.cancelAt === "waking") await cancel(); // the wake is requested and not yet answered
+          vm.awake = true;
+          await opts.onSession?.("sess-woken");
+          if (o.cancelAt === "awake") await cancel();
+          vm.awake = true; // a command on a stopped sandbox wakes it
+          vm.agentRunning = true;
+          vm.agentStarts++;
+        })();
+        launched.catch(() => undefined);
+        return { handle, launched, hookFired: launched.then(() => new Promise<never>(() => undefined)) };
+      },
+    };
+    const target = new SandboxTarget({ ...harness.deps, sandboxPort: port });
+    Object.assign(otherServer, { deps: { ...harness.deps, sandboxPort: port } });
+    cancel = async () => {
+      await db.admin.query("UPDATE agent_runs SET status = 'cancelled' WHERE id = $1", [run.id]);
+      if (o.newerSibling) await db.admin.query("UPDATE agent_runs SET sandbox_requested_at = now() WHERE id = $1", [(await newRun()).id]);
+      await otherServer.cancel(run);
+    };
+    await target.admit(run, db.admin); // the reservation a cancel on another server finds open, and stops by
+    const settled = await target.resume(run, "cc-session-42").then(() => "started", (e: Error) => e.name);
+    return { vm, settled };
+  }
+
+  it("cancel while waking: the sandbox is stopped after the wake answers, and no agent starts", async () => {
+    const { vm, settled } = await scenario({ cancelAt: "waking" });
+    expect(settled).toBe("DispatchAbortedError");
+    expect(vm.agentStarts).toBe(0);
+    expect(vm.awake).toBe(false);
+    expect(vm.stops).toContain(false); // the other server's stop came too early
+    expect(vm.stops.at(-1)).toBe(true);
+  });
+
+  it("cancel after the wake and before the agent's command: the agent that started is stopped", async () => {
+    const { vm, settled } = await scenario({ cancelAt: "awake" });
+    expect(settled).toBe("DispatchAbortedError");
+    expect(vm.agentRunning).toBe(false);
+    expect(vm.awake).toBe(false);
+  });
+
+  it("a newer run of the same sandbox name owns it by then: it is not stopped, and the cancelled round starts no agent", async () => {
+    const { vm, settled } = await scenario({ cancelAt: "waking", newerSibling: true });
+    expect(settled).toBe("DispatchAbortedError");
+    expect(vm.agentStarts).toBe(0);
+    expect(vm.stops).not.toContain(true);
+  });
+
+  it("no cancel: the resumed agent runs and nothing is stopped", async () => {
+    const { vm, settled } = await scenario({ cancelAt: "never" });
+    expect(settled).toBe("started");
+    expect(vm.agentRunning).toBe(true);
+    expect(vm.stops).toEqual([]);
+  });
+});

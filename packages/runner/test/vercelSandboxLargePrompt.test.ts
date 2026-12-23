@@ -50,7 +50,7 @@ describe("a prompt longer than one argument string", () => {
       listSessions: async () => ({ sessions: [], pagination: { next: null } }),
     };
     const sdk: VercelSandboxSdk = { create: async (params: SdkCreateParams) => (void params, sandbox), get: async () => sandbox };
-    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, measureRetryDelayMs: 0 });
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, measureRetryDelayMs: 0, reader: { outageMs: 0, pauseMs: 1 } });
     const made = await port.createSandbox({ sandboxName: NAME, retention: retentionPolicyFor("code-reviewer"), timeoutMs: 7_200_000, networkPolicy: [] });
     const prompt = `START-${"x".repeat(3 * ARG_STRING_LIMIT)}-END`;
     const opts: StartDetachedOptions = {

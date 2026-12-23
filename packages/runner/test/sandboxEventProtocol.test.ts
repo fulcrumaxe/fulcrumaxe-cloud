@@ -38,7 +38,7 @@ const WINDOW_SONNET = contextWindowTokensFor("sonnet-5");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 /** The reader polls about as fast as the scripted agent prints, so a limit measured in milliseconds sees the lines the way the stream used to show them. */
-const FAST_READER = { probeMs: 5, trailerWaitMs: 50 };
+const FAST_READER = { probeMs: 5, trailerWaitMs: 50, outageMs: 0, pauseMs: 1 };
 import { setTimeout as realSleep } from "node:timers/promises";
 const NAME = "rn-9-reviewer-run-1";
 const PROMPT = "PROMPT-SECRET-7f3a: review the diff";
