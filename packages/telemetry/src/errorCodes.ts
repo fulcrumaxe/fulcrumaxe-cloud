@@ -631,6 +631,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "republish_stack_parent_open",
   "republish_stack_parent_off_main",
   "republish_stack_parent_no_pull_request",
+  "session_overwritten",
   "republish_branch_moved",
   "republish_failed",
   "republish_no_change",

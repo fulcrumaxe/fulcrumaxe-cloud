@@ -101,6 +101,27 @@ describe("a run whose starting process dies is still read [pg]", () => {
   }
   const slice = (a: FollowArgs) => followSliceBody(a.accountId, a.runId, a.slice);
 
+  it("a piece of a split item: the follower of its start and of its resume is told the key the run is on", async () => {
+    const w = await world();
+    // A planned piece has no issue number of its own: the caller passes its parent's (7).
+    // Only a person's approval may create one; a replica session stands in for that here.
+    await admin.query("SET session_replication_role = replica");
+    const piece = (await admin.query("INSERT INTO work_items (account_id, repo_id, kind, provenance, planned_pr_key) VALUES ($1, $2, 'feature', 'internal', 'api') RETURNING id", [w.refs.accountId, w.refs.repoId])).rows[0].id as string;
+    await admin.query("SET session_replication_role = DEFAULT");
+    w.input.workItemId = piece;
+    const storedKey = async (runId: string) => Number((await admin.query("SELECT dispatch_pr_number::text AS k FROM agent_runs WHERE id = $1", [runId])).rows[0].k);
+    const first = await start(w);
+    const key = await storedKey(first.runId);
+    expect(key).toBeGreaterThan(2 ** 31);
+    expect(first.slice!.run.pr).toBe(key);
+    await admin.query("UPDATE agent_runs SET status = 'succeeded', cc_session_id = 's1' WHERE id = $1", [first.runId]);
+    const out = await createRunLaunch(w.follow).resume(pool, w.startRegistry, w.input);
+    expect(out.status).toBe("running");
+    const resumed = w.follows.at(-1)!;
+    expect(await storedKey(resumed.runId)).toBe(key);
+    expect(resumed.slice!.run.pr).toBe(key);
+  });
+
   for (const [name, begin] of [["a first build", start], ["a continuation", continued]] as const) {
     it(`${name}: read to its end after the starting process died, never ended as silent, its session on record`, async () => {
       const w = await world();

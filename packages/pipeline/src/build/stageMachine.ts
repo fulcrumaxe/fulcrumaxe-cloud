@@ -83,30 +83,25 @@ export async function dispatchSpecReadyExecutor(
     // out of the step that already published the Spec. Same shape as the
     // reviewer path (`startReviewerRun`). The guard itself is untouched.
     //
-    // The unique index is keyed on (account, repo, PR), not on the work
-    // item, and only pending/running rows count (0625). So look up the live
-    // holder by that same key: if it belongs to THIS work item, an executor
-    // for this item exists and the loser reports already_dispatched. If it
-    // belongs to another work item, or no live row is left (the winner ended
-    // in between), nothing of ours is running: rethrow as a failed dispatch.
+    // Only pending/running rows count (0625). If this work item has a live
+    // executor, the loser reports already_dispatched. Otherwise (the holder
+    // is another item's, or the winner ended in between) nothing of ours is
+    // running: rethrow as a failed dispatch.
     // A loser still reports already_dispatched if its winner later ends
     // refused or timed out; the winner's own caller surfaces that.
     // A halted item gets no executor: the database refused the insert, so nothing exists.
     if (err instanceof RunHaltedError) return { status: "item_halted" };
     if (!(err instanceof DuplicateExecutorRunError)) throw err;
-    const holder = await withTenant(pool, input.accountId, async (client) => {
-      const { rows } = await client.query<{ id: string; work_item_id: string }>(
-        `SELECT id, work_item_id FROM agent_runs
-          WHERE account_id = $1 AND role = 'executor'
-            AND dispatch_repo_id = $2 AND dispatch_pr_number = $3
-            AND status IN ('pending', 'running')
+    const live = await withTenant(pool, input.accountId, async (client) => {
+      const { rows } = await client.query<{ id: string }>(
+        `SELECT id FROM agent_runs
+          WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' AND status IN ('pending', 'running')
           LIMIT 1`,
-        [input.accountId, input.executorInput.repoId, input.executorInput.pr],
+        [input.accountId, input.workItemId],
       );
-      return rows[0] ?? null;
+      return rows[0]?.id;
     });
-    if (holder === null || holder.work_item_id !== input.workItemId) throw err;
-    const live = holder.id;
+    if (live === undefined) throw err;
     return { status: "already_dispatched", id: live };
   }
 

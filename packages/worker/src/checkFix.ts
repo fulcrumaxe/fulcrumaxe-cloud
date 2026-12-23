@@ -4,6 +4,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { CHECK_FAILED_FILES_MAX, CHECK_FAILED_FILE_CHARS, CHECK_FIX_SCOPE_EXTRA_MAX, CHECK_HEADER_END_MIN_PROTOCOL, ITEM_PR_BRANCH, MAX_JOB_SCOPE_ENTRIES, OUT_OF_SCOPE_FILES_PROTOCOL, checkFixScopeExtra, parseAcceptanceScope, readCheckFailedFiles } from "@fulcrumaxe/runner-protocol";
 import { DispatchFailedError, IdempotencyKeyTakenError, ExecutionModeChangedError, JobIssueError, PREVIEW_WORKDIR, acceptQueuedRunnerRun, insertRunEvent, readBoundItemBranch, readRecordedRunnerPullRequest, RUNNER_RUN_BRANCH, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { escapeFenceLookalikes, fixPrivatePathsLine } from "@fx/pipeline";
+import { ForeignSessionError, SharedSandboxError } from "@fx/pipeline";
 import { decisionStartFor } from "./decisionStart.js";
 import { checkFixRound, maxFixRounds } from "@fx/spend";
 import { REPUBLISH_BASE_MISSING } from "@fx/core/src/work-items/baseSync.js";
@@ -347,6 +348,9 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
     if (refusal instanceof JobIssueError && refusal.code === "continues_without_branch") return { ok: false, reason: CHECK_FIX_BRANCH_UNKNOWN };
     // The base the cloud signed belongs to another branch than the one the issuer resolved: the round could not be republished, so it says so by name.
     if (refusal instanceof JobIssueError && refusal.code === "continues_base_invalid") return { ok: false, reason: REPUBLISH_BASE_MISSING };
+    // The saved session's sandbox has held another item's checkout since, or there is no session at all (the word a review fix round uses).
+    if (err instanceof SharedSandboxError) return { ok: false, reason: "session_overwritten" };
+    if (err instanceof ForeignSessionError) return { ok: false, reason: "no_session" };
     // fx-swallow-ok: only the error's name is logged; its message can carry text from the platform
     console.warn(JSON.stringify({ event: "advance.check_fix_failed", work_item_id: who.workItemId, name: err instanceof Error ? err.name.slice(0, 60) : null }));
     return { ok: false, reason: "resume_failed" };

@@ -26,7 +26,7 @@ import { RunActionInputError, guarded, type PerformResult } from "./runActions.j
 
 /** Every code this performer can settle with (C88 section 3; API-6c maps each to a fixed code). A seat refusal and the library's own refusals keep their words. */
 export const CONTINUE_FIXED_CODES = [
-  "not_continuable", "work_item_closed", "work_item_ceiling", "spend", "monthly_budget_reached", "foreign_session", "no_saved_session", "no_spec_version", "work_item_halted",
+  "not_continuable", "work_item_closed", "work_item_ceiling", "spend", "monthly_budget_reached", "foreign_session", "no_saved_session", "session_overwritten", "no_spec_version", "work_item_halted",
   "principal_not_authorised", "kind_mismatch", "target_not_found", "prompt_not_retained", "spec_changed", "no_repo", "execution_mode_changed",
   // The build slot a Continue needs is not free: the card's three wait codes (nothing was started).
   "waiting_for_build_slot_repo", "waiting_for_build_slot_account",
@@ -186,7 +186,7 @@ export function createContinueModule(runnerPool: Pool, registry: ExecutionTarget
         return refused(result.reason);
       case "parked":
         if (result.reason === "monthly_budget_reached") return refused("monthly_budget_reached");
-        return refused(result.refusedBy === "work_item_ceiling" || result.refusedBy === "spend" || result.refusedBy === "foreign_session" || result.refusedBy === "no_saved_session" ? result.refusedBy : "not_continuable");
+        return refused(result.refusedBy === "work_item_ceiling" || result.refusedBy === "spend" || result.refusedBy === "foreign_session" || result.refusedBy === "no_saved_session" || result.refusedBy === "session_overwritten" ? result.refusedBy : "not_continuable");
       default:
         return refused("not_continuable");
     }

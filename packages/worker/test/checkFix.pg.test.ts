@@ -10,9 +10,14 @@ import { sandboxRunBranch } from "@fx/core/src/work-items/buildIdentity.js";
 import { DispatchFailedError, ExecutionModeChangedError, IdempotencyKeyTakenError, JobIssueError, RUNNER_CONTINUES_BOUND_KIND, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { maxFixRounds } from "@fx/spend";
 import type { BranchSyncOutcome } from "@fx/github";
-import { createStackBasePort } from "@fx/pipeline";
+import { ForeignSessionError, SharedSandboxError, createStackBasePort } from "@fx/pipeline";
+import { FIX_ROUND_STOP_SENTENCE } from "@fx/core/src/work-items/baseSync.js";
+import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
+import { getWorkItemActivity } from "@fx/core/src/work-items/activity.js";
+import { markBuildNeedsHuman } from "@fx/pipeline";
 import { BASE_SYNCED_PROMPT_LINE, checkFixBeforeStart } from "../src/fixRoundBase.js";
 import { createAdvanceModule } from "../src/advance.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
 import { readRunLines } from "@fx/core/src/work-items/activity.js";
 const withSync = (beforeStart: ReturnType<typeof checkFixBeforeStart>) => ({ beforeStart, baseSync: () => beforeStart.state });
 import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_FIX_BRANCH_UNKNOWN, CHECK_ROUNDS_USED, checkFixPrompt, FAILED_FILES_PROMPT_LEAD, startCheckFixRound, type CheckFixDeps } from "../src/checkFix.js";
@@ -32,6 +37,8 @@ describe("check fix round [pg]", () => {
   const seen = new Set<string>();
   let seat: "ok" | "no_model" = "ok";
   let throwOnResume = false;
+  let sharedSandbox = false;
+  let noSession = false;
   let throwIssuer: string | null = null;
   const started: StartAgentRunInput[] = [];
   const never = {} as ExecutionTargetRegistry;
@@ -61,6 +68,8 @@ describe("check fix round [pg]", () => {
     },
     resolveRunSeat: async () => (seat === "ok" ? ({ ok: true, seat: { repoId: A.repoId, product: "team", limits: {}, timeoutMs: 1, maxExtensions: 0 } } as never) : { ok: false, reason: "no_model" }),
     resume: async (_pool, _registry, input) => {
+      if (noSession) throw new ForeignSessionError(input.workItemId!);
+      if (sharedSandbox) throw new SharedSandboxError(input.workItemId!);
       if (throwOnResume) throw new Error("boom with a secret ghp_000");
       if (throwIssuer !== null) throw new DispatchFailedError(randomUUID(), new JobIssueError(throwIssuer as never), "internal_error");
       if (input.role !== "executor" || !input.parentRunId || !input.workItemId || !Number.isSafeInteger(input.pr) || input.prompt === "" || input.prompt.length > 120_000) throw new Error("the real resume refuses this input");
@@ -100,6 +109,8 @@ describe("check fix round [pg]", () => {
     seen.clear();
     seat = "ok";
     throwOnResume = false;
+    sharedSandbox = false;
+    noSession = false;
     A = await seedAccount(admin, randomUUID());
     await admin.query("UPDATE repos SET execution_mode = 'runner_local', gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1", [A.repoId]);
     await admin.query("UPDATE work_items SET gh_number = 42 WHERE id = $1", [A.workItemId]);
@@ -713,6 +724,27 @@ describe("check fix round [pg]", () => {
       }
       expect(last).toBe(CHECK_ROUNDS_USED);
     });
+  });
+
+  it("a resume that finds no session to continue is refused no_session, not as a generic resume failure", async () => {
+    const failed = await ended({ reason: "check_failed" });
+    noSession = true;
+    expect(await startCheckFixRound(deps(), { accountId: A.accountId, workItemId: A.workItemId }, failed)).toEqual({ ok: false, reason: "no_session" });
+    expect(resumed).toEqual([]);
+  });
+
+  it("a saved session whose sandbox another item has used is refused under its own name, not as a session that was never saved", async () => {
+    const failed = await ended({ reason: "check_failed" });
+    sharedSandbox = true;
+    expect(await startCheckFixRound(deps(), { accountId: A.accountId, workItemId: A.workItemId }, failed)).toEqual({ ok: false, reason: "session_overwritten" });
+    expect(resumed).toEqual([]);
+    // The card: the build driver records the stop under this code, and the item view shows its sentence.
+    await admin.query("UPDATE work_items SET stage = 'in_progress' WHERE id = $1", [A.workItemId]);
+    expect(await markBuildNeedsHuman(writerPool, A.accountId, A.workItemId, failed, "session_overwritten")).toMatchObject({ stage: "needs_human" });
+    await withTenant(writerPool, A.accountId, (c) => recordDriverEvent(c, A.accountId, { workItemId: A.workItemId, kind: "stopped", dedupeKey: `build:${failed}`, code: "session_overwritten", runId: failed }));
+    const { notice } = await getWorkItemActivity({ pool: adminPool, principal: { accountId: A.accountId, userId: A.userId } }, A.workItemId);
+    expect(notice).toEqual({ kind: "needs_human", reason: FIX_ROUND_STOP_SENTENCE.session_overwritten });
+    expect(notice!.reason).toContain("used to build another part");
   });
 
   it("a replay of the step finds the run it started and starts nothing", async () => {

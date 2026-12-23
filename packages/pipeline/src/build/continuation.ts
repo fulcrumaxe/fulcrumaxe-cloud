@@ -14,7 +14,7 @@ import {
 import { SAME_SIDE_NOTES_SENTENCE, SAME_SIDE_NO_NOTES_SENTENCE } from "../review/reviewPrompts.js";
 import { escalate } from "./fixLoop.js";
 import { resumeAgentRun, type ResumeAgentRunResult } from "./resumeAgentRun.js";
-import { ForeignSessionError } from "./resumeOwnership.js";
+import { ForeignSessionError, SharedSandboxError } from "./resumeOwnership.js";
 
 /**
  * D#2 H14c-5d-1 (C48 section 5, C49, C56 section 4, C68): what happens to a
@@ -42,10 +42,10 @@ const LOCK_STATEMENT_TIMEOUT_MS = 5_000;
  */
 const LOCK_IDLE_TIMEOUT_MS = QUEUE_TTL_MS + 60_000;
 
-export type RefusedBy = "auto_resume_off" | "max_resumes" | "work_item_ceiling" | "spend" | "silence_twice" | "foreign_session" | "no_saved_session";
+export type RefusedBy = "auto_resume_off" | "max_resumes" | "work_item_ceiling" | "spend" | "silence_twice" | "foreign_session" | "no_saved_session" | "session_overwritten";
 
 /** C88 section 3 / R6: every `refused_by` a run-limit park can carry. Fixed text, none of it a platform-budget code (we never stop a customer over our own hosting spend). */
-export const REFUSED_BY_CODES: readonly RefusedBy[] = ["auto_resume_off", "max_resumes", "work_item_ceiling", "silence_twice", "spend", "foreign_session", "no_saved_session"];
+export const REFUSED_BY_CODES: readonly RefusedBy[] = ["auto_resume_off", "max_resumes", "work_item_ceiling", "silence_twice", "spend", "foreign_session", "no_saved_session", "session_overwritten"];
 /** The `reason` of every park `continueAfterLimit` and `continueWorkItem` can write. */
 export const PARK_REASONS = ["run_limit_reached", "monthly_budget_reached"] as const;
 
@@ -366,6 +366,8 @@ async function relaunch(
     if (err instanceof IdempotencyKeyTakenError || err instanceof DuplicateExecutorRunError || isLiveContinuationConflict(err)) return { outcome: "duplicate" };
     // D#6 R4d-5c (C36): the run being continued has no Spec version to inherit (built before the pin). No run row and no job exist.
     if (err instanceof NoSpecVersionError) return { outcome: "refused", reason: "no_spec_version" };
+    // The session is saved, but the sandbox holding it has been used by another item since. Nothing started.
+    if (err instanceof SharedSandboxError) return parkRefused(pool, input.accountId, ended, input.runId, input.at, "session_overwritten");
     // The guards of the run's own side refused it before a row was written: the reason is the answer.
     if (err instanceof RunPrecheckRefusedError) return { outcome: "refused", reason: err.reason };
     // C88 CARRY-24: no executor run of this work item has a saved session, so there is none it may resume. Nothing started (resumeOwnership throws before any row or reservation).

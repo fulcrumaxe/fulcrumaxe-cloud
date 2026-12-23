@@ -258,7 +258,7 @@ describe("a person Request changes after a failed round starts a new round [pg]"
     expect((await activity(w)).notice).toEqual({ kind: "check_failed", reason: ROUND_ALREADY_RUNNING_SENTENCE });
     // The notice only shows while no run is live, so it must not claim a round is still in progress.
     const shown = ((await activity(w)).notice as { reason: string }).reason;
-    expect(shown).toContain("record was in the way");
+    expect(shown).toContain("an agent run of this item was still working");
     expect(shown).not.toMatch(/in progress|still recorded/);
   });
 

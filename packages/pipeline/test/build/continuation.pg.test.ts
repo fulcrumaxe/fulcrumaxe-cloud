@@ -364,7 +364,7 @@ describe("H14c-5d-1 continuation [pg]", () => {
     });
 
     it("C88 R6 / item 8: every refusal and park the continuation can return is in the fixed list, and none is a platform-budget code", () => {
-      expect([...REFUSED_BY_CODES].sort()).toEqual(["auto_resume_off", "foreign_session", "max_resumes", "no_saved_session", "silence_twice", "spend", "work_item_ceiling"]);
+      expect([...REFUSED_BY_CODES].sort()).toEqual(["auto_resume_off", "foreign_session", "max_resumes", "no_saved_session", "session_overwritten", "silence_twice", "spend", "work_item_ceiling"]);
       expect([...PARK_REASONS].sort()).toEqual(["monthly_budget_reached", "run_limit_reached"]);
       for (const code of [...REFUSED_BY_CODES, ...PARK_REASONS]) expect(code).not.toMatch(/platform|hosting|our_|operator/i);
       // decideContinuation can only answer from the list, whatever the facts

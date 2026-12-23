@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { insertAgentRun, type CancelResult, type ExecutionRun, type ExecutionTargetRegistry } from "@fx/runner";
+import { executorDispatchKey, insertAgentRun, type CancelResult, type ExecutionRun, type ExecutionTargetRegistry } from "@fx/runner";
 import { createPool } from "@fx/db/src/pool.js";
 import { plannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
 import { createAdvanceModule, type AdvanceModuleDeps } from "../src/advance.js";
@@ -9,11 +9,11 @@ import type { RunStarter } from "../src/preview.js";
 import type { SeatResult } from "../src/seat.js";
 
 /**
- * [pg] D#483 S5-b2c-3: two children of one parent both dispatch on the parent's issue number (the build and the sandbox are keyed on it), so the database's one-live-executor-per-pull-request
- * index (0625) lets only one of them run at a time. When two start at once the second is refused `already_running` by that index: not corruption. The first child's run and its recorded
- * branch are untouched, and the second child has no run and no binding. The starter below writes the run row with the real `insertAgentRun`, which raises the real duplicate error.
+ * [pg] D#483 S5-b2c-3: every caller passes the parent's issue number for a child (the branch is built from it), but a child's run is keyed and its sandbox named on the child itself, so
+ * two children of one parent build at once. The database's one-live-executor index (0625) still refuses the SAME child twice, `already_running`, with nothing half written. The starter
+ * below keys the run the way `startAgentRun` does and writes it with the real `insertAgentRun`, which raises the real duplicate error.
  */
-describe("two children of one parent starting at once [pg]", { timeout: 60_000 }, () => {
+describe("children of one parent starting at once [pg]", { timeout: 60_000 }, () => {
   let adminPool: Pool;
   let admin: PoolClient;
   let writerPool: Pool;
@@ -40,7 +40,7 @@ describe("two children of one parent starting at once [pg]", { timeout: 60_000 }
   const PARENT_NUMBER = 41;
   const registry = { sandbox: { cancel: async (_run: ExecutionRun): Promise<CancelResult> => ({ settled_usd: 0, released_usd: 0 }) } } as unknown as ExecutionTargetRegistry;
 
-  it("the second start is refused already_running; the first run and its branch record are untouched; nothing is half written for the second", async () => {
+  it("a sibling starts beside the first; the same child again is refused already_running and nothing is half written for that second start", async () => {
     const f = await plannedFixture(admin, appPool, { dial: null, weeklyUsd: null });
     await admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets', execution_mode = 'sandbox' WHERE id = $1", [f.t.repoId]);
     await admin.query("UPDATE work_items SET gh_number = $2 WHERE id = $1", [f.parent, PARENT_NUMBER]);
@@ -49,7 +49,7 @@ describe("two children of one parent starting at once [pg]", { timeout: 60_000 }
       async start(input: { accountId: string; workItemId: string; repoId: string; pr?: number; idempotency?: { key: string; requestHash: string } }) {
         const { id } = await insertAgentRun(writerPool, {
           id: randomUUID(), accountId: input.accountId, workItemId: input.workItemId, specVersionId: f.specV1, role: "executor", runtime: "production", executionMode: "sandbox",
-          dispatchRepoId: input.repoId, dispatchPrNumber: input.pr ?? null, ...(input.idempotency ? { idempotency: input.idempotency } : {}),
+          dispatchRepoId: input.repoId, dispatchPrNumber: await executorDispatchKey(writerPool, { accountId: input.accountId, workItemId: input.workItemId, issueNumber: input.pr! }), ...(input.idempotency ? { idempotency: input.idempotency } : {}),
         });
         return { runId: id };
       },
@@ -63,14 +63,17 @@ describe("two children of one parent starting at once [pg]", { timeout: 60_000 }
     expect(first.ok).toBe(true);
     await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 900, 'child.binding', $3::jsonb)`, [f.t.accountId, (first as { runId: string }).runId, JSON.stringify({ branch: "fx/41-api" })]);
 
-    const second = await start(f.kids.ui!, "build:ui");
+    const sibling = await start(f.kids.ui!, "build:ui");
+    expect(sibling.ok).toBe(true);
+    // `exclusive` already refuses a second start of one item before the insert; without it the index is what refuses.
+    const second = await module.advanceStartRun({ accountId: f.t.accountId, workItemId: f.kids.api!, haltEpoch: 0, step: "build:api:again", role: "executor", prompt: "Build the planned PR.", clone: true, pr: PARENT_NUMBER, expectedExecutionMode: "sandbox" } as never);
     expect(second).toEqual({ ok: false, reason: "already_running" });
 
     const live = (await admin.query<{ work_item_id: string }>("SELECT work_item_id FROM agent_runs WHERE account_id = $1 AND role = 'executor' AND status IN ('pending', 'running')", [f.t.accountId])).rows;
-    expect(live).toEqual([{ work_item_id: f.kids.api }]);
+    expect(live.map((r) => r.work_item_id).sort()).toEqual([f.kids.api, f.kids.ui].sort());
     const bindings = (await admin.query<{ branch: string; work_item_id: string }>("SELECT e.payload->>'branch' AS branch, r.work_item_id FROM run_events e JOIN agent_runs r ON r.account_id = e.account_id AND r.id = e.run_id WHERE e.account_id = $1 AND e.kind = 'child.binding'", [f.t.accountId])).rows;
     expect(bindings).toEqual([{ branch: "fx/41-api", work_item_id: f.kids.api }]);
-    expect((await admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE work_item_id = $1", [f.kids.ui])).rows[0].n).toBe(0);
-    expect((await admin.query("SELECT count(*)::int AS n FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id WHERE r.work_item_id = $1", [f.kids.ui])).rows[0].n).toBe(0);
+    expect((await admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE work_item_id = $1", [f.kids.api])).rows[0].n).toBe(1);
+    expect((await admin.query("SELECT count(*)::int AS n FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id WHERE r.work_item_id = $1", [f.kids.api])).rows[0].n).toBe(1);
   });
 });

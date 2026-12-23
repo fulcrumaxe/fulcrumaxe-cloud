@@ -52,6 +52,19 @@ export class ResumeSideError extends Error {
   }
 }
 
+/**
+ * The session's sandbox has been used by another item since, so it holds that item's checkout. Pieces of one split item used to share their
+ * parent's sandbox; a session saved there can no longer be trusted once a sibling has built in it. A `ForeignSessionError`: for every caller
+ * it is "there is no session to resume".
+ */
+export class SharedSandboxError extends ForeignSessionError {
+  constructor(workItemId: string) {
+    super(workItemId);
+    this.message = `the saved session's sandbox for work item ${workItemId} has been used by another item since -- refusing to resume`;
+    this.name = "SharedSandboxError";
+  }
+}
+
 export interface OwnedExecutorSession {
   /** `agent_runs.execution_mode` of that run: the mode it ran in, whatever the repo or the item says now. */
   executionMode: string | null;
