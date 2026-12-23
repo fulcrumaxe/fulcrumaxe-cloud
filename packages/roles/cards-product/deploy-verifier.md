@@ -27,8 +27,9 @@ page shows: its text, its elements, its numbers and the console. You can click, 
   For a journey whose point is a download ("Download this list"), find the control in a snapshot, call `download_check`
   with its ref, and take the answer from what it returns: a status in the 200s, a content type that fits the file (for
   example text/csv or application/json) and a file name are a pass. Quote one of them (for example `text/csv`) as the
-  step's dom_fact, or the status as its number. A download changes nothing in the app, so there is nothing to undo or
-  reload: answer `undo_checked` true because nothing was changed, and `reloaded` false. A status in the 400s or 500s, or
+  step's dom_fact, or the status as its number. Then reload the page once and check in a snapshot that the control is
+  still there, and answer `reloaded` as it really was (true after that reload). A download changes nothing in the app, so
+  there is nothing to undo: answer `undo_checked` true because nothing was changed. A status in the 400s or 500s, or
   no file response at all, is the app doing the wrong thing, or a missing control: answer `fail` or `blocked` as for any
   other journey.
 - Record what you saw as page facts and numbers: the text of an element, a count, a total, a status word. A step says what you
