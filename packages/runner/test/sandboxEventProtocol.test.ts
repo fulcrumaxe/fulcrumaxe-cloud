@@ -498,7 +498,8 @@ describe("MP-SRC: usage and completion come only from the agent command's stdout
       const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
       expect(code).not.toMatch(/readFile|downloadFile|readFileToBuffer/);
     }
-    // Exactly eight command sites exist: the version check, (preview runs only) the repository
+    // Exactly nine command sites exist. The ninth (D#6 P4b) is the deploy verifier's answer read (`sandboxAnswer.ts`): one constant script whose bounded output is the browser
+    // server's answer file, never a usage source, run only for that role's run; a missing answer can only fail that run. The other eight are: the version check, (preview runs only) the repository
     // clone, whose output is drained and never read, (D#6 C44-6b) the fixed detect and install scripts, whose
     // output is held as a capped redacted tail for the operator only (one shared site), the agent, and (COMPUTE-SETTLE CS-1b) the
     // constant read-only counters read before a stop, whose output fills in COST figures only and is
@@ -507,7 +508,9 @@ describe("MP-SRC: usage and completion come only from the agent command's stdout
     const port = readFileSync(path.join(here, "..", "src", "vercelSandboxPort.ts"), "utf8");
     // RLR-3b: and the record file's read (`readRecords`), a fixed script whose output is parsed by the one parser; the agent command is started by `startAgentCommand`.
     // RLR-5: and the staging fault's one command (`FX_RECORDER_TAMPER`, which the worker refuses outside staging), which empties the record file and returns nothing that is read.
-    expect(port.match(/\.runCommand\(/g)).toHaveLength(8);
+    expect(port.match(/\.runCommand\(/g)).toHaveLength(9);
+    // The whole call, so no later key can replace the script's command or arguments.
+    expect(port.split(".runCommand({ ...verifyAnswerCommand(), detached: true, signal: AbortSignal.timeout(VERIFY_ANSWER_TIMEOUT_MS) });")).toHaveLength(2);
   });
 });
 

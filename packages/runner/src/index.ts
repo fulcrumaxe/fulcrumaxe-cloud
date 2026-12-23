@@ -24,6 +24,7 @@ export { BACKENDS, CLAUDE_CODE_BACKEND } from "./backends.js";
 export { DEFAULT_BACKEND } from "@fx/runtime/src/backends/types.js";
 export * from "./agentConfig.js";
 export * from "./sandboxVerify.js";
+export * from "./sandboxAnswer.js";
 export { FX_VERIFY_SERVER_SCRIPT } from "./verifyServerScript.js";
 export * from "./targets/sandboxTarget.js";
 export * from "./targets/runnerTarget.js";

@@ -6,6 +6,7 @@ import type { GuardSnapshot, RunLimits } from "./meteringGuard.js";
 import type { PortReaderState, SideEffects } from "./readerState.js";
 import { SANDBOX_PINNED_VCPUS } from "@fx/spend";
 import type { SandboxVerifySpec } from "./sandboxVerify.js";
+import type { VerifyAnswerRead } from "./sandboxAnswer.js";
 import type { ContextLedgerMeasure, ContextSpill } from "@fulcrumaxe/runner-protocol";
 
 /**
@@ -428,6 +429,11 @@ export interface SandboxPort {
    * port without a provider to ask (a test double) is treated as "unknown"; the real port and the fake implement it.
    */
   sandboxState?(handle: SandboxHandle): Promise<SandboxComputeState>;
+  /**
+   * D#6 P4b: the browser server's answer file of a deploy-verifier sandbox, read by one bounded command inside it (`sandboxAnswer.ts`), before the stop. Never wakes a
+   * stopped sandbox and never throws: every failure is a closed reason. Optional: a port without it yields no answer.
+   */
+  readVerifyAnswer?(handle: SandboxHandle): Promise<VerifyAnswerRead>;
   /**
    * D#2 SANDBOX-REAPER: one page of the project's sandboxes whose name starts with `prefix` ("ex-" or "rn-" only; any other
    * prefix throws before a request is made), with the cursor for the next page. A read: it never starts, resumes or changes
