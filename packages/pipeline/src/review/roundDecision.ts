@@ -103,9 +103,11 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
   if (wait.state === "pending") return { decision: "ci_pending", round, recorded: [], ciReasons: wait.reasons, ...(wait.missing ? { ciMissing: wait.missing } : {}), ...(wait.running ? { ciRunning: wait.running } : {}) };
   // CI that FINISHED red is a needs-fix of the head, as a reviewer's would be: the code reviewer's pass is recorded as needs-fix
   // (the same changes_requested move and fix-round bound), and the failed checks go to the fix prompt. Before this, a red head reached the merge gate and stopped for a person.
+  // Its `unverifiable` with no finding is read the same way here, and only here: the red check is the complaint. It is never a pass (a defect beside it already reads as needs-fix).
   const ciFailed = wait.state === "settled" && (wait.failed?.length ?? 0) > 0 ? wait.failed! : null;
-  const ciRed = ciFailed !== null && input.verdicts.some((v) => v.role === "code-reviewer" && v.verdict === "pass");
-  if (ciRed) input = { ...input, verdicts: input.verdicts.map((v) => (v.role === "code-reviewer" && v.verdict === "pass" ? { ...v, verdict: "needs-fix" as const } : v)) };
+  const saysNoDefect = (v: GatheredVerdict): boolean => v.role === "code-reviewer" && (v.verdict === "pass" || v.unverifiable === true);
+  const ciRed = ciFailed !== null && input.verdicts.some(saysNoDefect);
+  if (ciRed) input = { ...input, verdicts: input.verdicts.map((v) => (saysNoDefect(v) ? { ...v, unverifiable: false, verdict: "needs-fix" as const } : v)) };
   // The acceptance tester's `unverifiable` (a criterion's test could not run in ITS
   // environment) counts as covered when the suites that test this change ran and passed on this head (`suitesRan`, see ciWait.ts: a green that skipped them, or a
   // private copy's green, is not that). Anything less keeps the stop for a person: not a pass, and not a complaint about the code. The cover is logged.
