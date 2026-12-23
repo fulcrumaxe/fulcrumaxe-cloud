@@ -5,5 +5,9 @@
  */
 export const WORKSPACE_REPLACED_EVENT = 'run.workspace_replaced';
 
+/** The same event when the old workspace was removed and the round then got no new one: the loss is said all the same. */
+export const WORKSPACE_REMOVED_SENTENCE =
+  'The workspace kept from the earlier round was removed, and this round did not get a new one. Anything that had not been pushed to the branch was not carried over.';
+
 export const WORKSPACE_REPLACED_SENTENCE =
   'The workspace kept from the earlier round could not be used, so this round started in a new one. Anything that had not been pushed to the branch was not carried over.';

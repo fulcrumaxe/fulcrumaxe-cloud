@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { AGENT_START_TIMEOUT_MS } from "@fx/runner";
+import { AGENT_START_TIMEOUT_MS, RESUME_SETTLE_WAIT_MS } from "@fx/runner";
 
 /**
  * A preview's perform now waits for the agent command to exist (up to the start window) after the sandbox is created.
@@ -17,5 +17,13 @@ describe("run-action claim lease vs the agent start window", () => {
     expect(Number.isInteger(lease)).toBe(true);
     expect(lease * 1000).toBeGreaterThanOrEqual(AGENT_START_TIMEOUT_MS + 120_000);
     expect(lease).toBeLessThanOrEqual(3600); // the definer's own ceiling
+  });
+
+  // A resumed round has two waits in one perform: the first window, which on a kept sandbox from another image lasts as long as the wait for it to stop, and
+  // then the whole start window of the new sandbox. What is left (90 s here) is for the looks, the delete, the create and the writes between them.
+  it("holds a resumed round that waits for its old sandbox and then starts a new one", () => {
+    const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "pipeline", "src", "runActions", "workflow.ts"), "utf8");
+    const lease = Number(/export const CLAIM_LEASE_SECONDS = (\d+);/.exec(source)?.[1]);
+    expect(lease * 1000).toBeGreaterThanOrEqual(RESUME_SETTLE_WAIT_MS + AGENT_START_TIMEOUT_MS + 90_000);
   });
 });

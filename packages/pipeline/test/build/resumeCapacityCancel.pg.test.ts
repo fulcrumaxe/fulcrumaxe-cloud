@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DispatchFailedError, SandboxPortError, startAgentRun, writeRunStatus, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { AgentStartError, DispatchFailedError, SandboxPortError, startAgentRun, writeRunStatus, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { resumeAgentRun } from "../../src/build/resumeAgentRun.js";
 import { createFakeExecutionTarget } from "./helpers/fakeExecutionTarget.js";
 import { seedAccount, seedRepo, seedWorkItem } from "./helpers/seed.js";
@@ -42,7 +42,7 @@ describe("the resume's provider_capacity cancel write [pg]", () => {
   });
 
   /** An item whose executor run ended with a session, and a target whose resume the provider refuses with 429. */
-  async function seed(cancelFailures: number) {
+  async function seed(cancelFailures: number, refusal: (runId: string) => Error = () => new SandboxPortError("createSandbox", 429)) {
     const accountId = randomUUID();
     const repoId = randomUUID();
     const workItemId = randomUUID();
@@ -54,8 +54,8 @@ describe("the resume's provider_capacity cancel write [pg]", () => {
     if (started.status !== "running") throw new Error("test setup: dispatch failed");
     await writeRunStatus(db.runWriterPool, { accountId, runId: started.id, from: "running", to: "timed_out", result: { sessionId: "cc-owned" }, checkpoint: { kind: "run_time", ccSessionId: "cc-owned", meteredUsd: 1, extensionsUsed: 0 } });
     const full = createFakeExecutionTarget();
-    full.target.resume = async () => {
-      throw new SandboxPortError("createSandbox", 429);
+    full.target.resume = async (run) => {
+      throw refusal(run.id);
     };
     const v = Number((await db.admin.query(`SELECT nextval('fx_test_cancel_fault_seq') AS v`)).rows[0].v);
     await db.admin.query(`INSERT INTO fx_test_cancel_faults (account_id, upto) VALUES ($1, $2)`, [accountId, v + cancelFailures]);
@@ -63,6 +63,15 @@ describe("the resume's provider_capacity cancel write [pg]", () => {
     const round = async () => (await db.admin.query(`SELECT id, status FROM agent_runs WHERE account_id = $1 AND id <> $2`, [accountId, started.id])).rows[0] as { id: string; status: string };
     return { resume, round };
   }
+  it("a resume that finds the sandbox held by another session fails the round as sandbox_busy, not as an internal error", async () => {
+    const f = await seed(0, (runId) => new AgentStartError(runId, "sandbox_busy"));
+    await expect(f.resume()).rejects.toBeInstanceOf(DispatchFailedError);
+    const r = await f.round();
+    expect(r.status).toBe("failed");
+    const reason = (await db.admin.query(`SELECT payload->>'failureReason' AS r FROM run_events WHERE run_id = $1 AND kind = 'run.status_changed' AND payload->>'to' = 'failed'`, [r.id])).rows[0]?.r;
+    expect(reason).toBe("sandbox_busy");
+  });
+
   const lines = () => warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("run.capacity_cancel_write_failed"));
 
   it("the write fails once: the second try ends the round cancelled / provider_capacity, and nothing is logged", async () => {

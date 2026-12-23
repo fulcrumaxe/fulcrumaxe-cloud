@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { reserve } from "@fx/spend";
 import { markNothingCreated, SandboxBusyError, type SandboxHandle, type SandboxPort } from "../src/sandboxPort.js";
-import { createVercelSandboxPort, SandboxPortError, type VercelSandboxSdk } from "../src/vercelSandboxPort.js";
+import { SandboxPortError } from "../src/vercelSandboxPort.js";
 import { sweepComputeSettle } from "../src/computeSettleSweep.js";
 import { cancelRun } from "../src/cancelRun.js";
 import { DispatchFailedError } from "../src/executionTarget.js";
@@ -146,35 +146,6 @@ describe("a build refused because its sandbox is busy [pg]", () => {
     expect(result.atOnce).toBe("open");
     expect(result.ledger).toHaveLength(1);
     expect(result.ledger[0].usd).toBe(1);
-  });
-
-  /** The real port over a kept sandbox that only the wake brings up: the answer is lost, and the look then shows it running. */
-  function lostWake(): VercelSandboxSdk {
-    let kept: Record<string, unknown> | undefined;
-    let status = "stopped";
-    return {
-      async create(params: Record<string, unknown> & { resources: { vcpus: number }; keepLastSnapshots?: { count: number } }) {
-        kept = { name: params.name, persistent: params.persistent, image: params.image, vcpus: params.resources.vcpus, timeout: params.timeout, keepLastSnapshots: params.keepLastSnapshots, createdAt: new Date(Date.now() - 60 * 60_000) };
-        throw Object.assign(new Error("taken"), { response: { status: 409 } });
-      },
-      async get(params: { resume?: boolean }) {
-        if (params.resume) {
-          status = "running";
-          throw new Error("the answer did not come in time");
-        }
-        return { ...kept, status };
-      },
-    } as unknown as VercelSandboxSdk;
-  }
-
-  it("keeps the hold when a wake may have started a session before the sandbox was found busy", async () => {
-    const real = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: lostWake() });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const result = await failedStart((deps) => ({ sandboxPort: { ...deps.sandboxPort, createSandbox: (opts) => real.createSandbox(opts) } }));
-    warn.mockRestore();
-    expect(result.atOnce).toBe("open");
-    expect(result.ledger.map((l) => l.usd)).toEqual([1]);
-    expect(result.stops).toEqual([]);
   });
 
   it("still stops a run-unique sandbox by name after a refusal, while booking $0", async () => {

@@ -3,8 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import { startAgentRun, buildExecutionRun, type StartAgentRunInput } from "../src/startAgentRun.js";
 import { insertAgentRun } from "../src/runStatusWriter.js";
 import { NEW_WORKSPACE_LINE, SandboxTarget } from "../src/targets/sandboxTarget.js";
-import { WORKSPACE_REPLACED_SENTENCE } from "@fx/core/src/work-items/workspaceReplaced.js";
+import { WORKSPACE_REMOVED_SENTENCE, WORKSPACE_REPLACED_SENTENCE } from "@fx/core/src/work-items/workspaceReplaced.js";
 import { sandboxNameFor } from "../src/sandboxNaming.js";
+import { SandboxBusyError, markOldSandboxRemoved } from "../src/sandboxPort.js";
 import type { ExecutionTargetRegistry } from "../src/executionTarget.js";
 import { seedAccount, seedRepo, seedWorkItem } from "./helpers/seed.js";
 import { createSandboxTargetHarness } from "./helpers/sandboxTargetFakes.js";
@@ -208,6 +209,67 @@ describe("D#2 H09b2, H09.9: resume [pg]", () => {
     expect(events.rows).toEqual([{ payload: { text: WORKSPACE_REPLACED_SENTENCE } }]);
     const runs = await db.admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE account_id = $1 AND work_item_id = $2", [accountId, workItemId]);
     expect(runs.rows[0].n).toBe(1);
+  });
+
+  it("when the new sandbox cannot be made, nothing says the round started in one", async () => {
+    const { accountId, repoId, workItemId } = await seedExecutorFixture();
+    const harness = createSandboxTargetHarness(db.runWriterPool);
+    const input = executorInput(accountId, repoId, workItemId);
+    const sandboxName = sandboxNameFor({ role: "executor", runId: "unused-for-persistent-roles", accountId, repoId, pr: 7 });
+    harness.fakeSandbox.failResumeWithStaleImage(sandboxName);
+    const target = new SandboxTarget({
+      ...harness.deps,
+      sandboxPort: { ...harness.deps.sandboxPort, createSandbox: async () => Promise.reject(new SandboxBusyError(sandboxName)) },
+    });
+    const { id: runId } = await insertAgentRun(db.runWriterPool, {
+      id: randomUUID(), accountId, workItemId, role: "executor", runtime: "production", executionMode: "sandbox", dispatchRepoId: repoId, dispatchPrNumber: 7,
+    });
+    const run = buildExecutionRun(runId, input);
+    await target.admit(run, db.admin);
+    await expect(target.resume(run, "a-session-from-the-old-image")).rejects.toMatchObject({ failureReason: "sandbox_busy" });
+    const events = await db.admin.query("SELECT 1 FROM run_events WHERE run_id = $1 AND kind = 'run.workspace_replaced'", [runId]);
+    expect(events.rows).toEqual([]);
+  });
+
+  it("when the old sandbox was deleted and no new one could be made, the loss is still recorded, without saying the round started in one", async () => {
+    const { accountId, repoId, workItemId } = await seedExecutorFixture();
+    const harness = createSandboxTargetHarness(db.runWriterPool);
+    const input = executorInput(accountId, repoId, workItemId);
+    const sandboxName = sandboxNameFor({ role: "executor", runId: "unused-for-persistent-roles", accountId, repoId, pr: 7 });
+    harness.fakeSandbox.failResumeWithStaleImage(sandboxName);
+    const target = new SandboxTarget({
+      ...harness.deps,
+      sandboxPort: { ...harness.deps.sandboxPort, createSandbox: async () => Promise.reject(markOldSandboxRemoved(new Error("create refused"))) },
+    });
+    const { id: runId } = await insertAgentRun(db.runWriterPool, {
+      id: randomUUID(), accountId, workItemId, role: "executor", runtime: "production", executionMode: "sandbox", dispatchRepoId: repoId, dispatchPrNumber: 7,
+    });
+    const run = buildExecutionRun(runId, input);
+    await target.admit(run, db.admin);
+    await expect(target.resume(run, "a-session-from-the-old-image")).rejects.toThrow("create refused");
+    const events = await db.admin.query("SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.workspace_replaced'", [runId]);
+    expect(events.rows).toEqual([{ payload: { text: WORKSPACE_REMOVED_SENTENCE } }]);
+  });
+
+  it("a kept sandbox still being put away when the wait ends fails the start as busy, and is not stopped by name", async () => {
+    const { accountId, repoId, workItemId } = await seedExecutorFixture();
+    const harness = createSandboxTargetHarness(db.runWriterPool);
+    const input = executorInput(accountId, repoId, workItemId);
+    const sandboxName = sandboxNameFor({ role: "executor", runId: "unused-for-persistent-roles", accountId, repoId, pr: 7 });
+    const stop = vi.fn(async () => undefined);
+    const busy = Promise.reject(new SandboxBusyError(sandboxName));
+    busy.catch(() => undefined);
+    const target = new SandboxTarget({
+      ...harness.deps,
+      sandboxPort: { ...harness.deps.sandboxPort, stop, resume: (handle) => ({ handle, hookFired: busy, launched: busy as unknown as Promise<void> }) },
+    });
+    const { id: runId } = await insertAgentRun(db.runWriterPool, {
+      id: randomUUID(), accountId, workItemId, role: "executor", runtime: "production", executionMode: "sandbox", dispatchRepoId: repoId, dispatchPrNumber: 7,
+    });
+    const run = buildExecutionRun(runId, input);
+    await target.admit(run, db.admin);
+    await expect(target.resume(run, "a-session")).rejects.toMatchObject({ failureReason: "sandbox_busy" });
+    expect(stop).not.toHaveBeenCalled();
   });
 });
 

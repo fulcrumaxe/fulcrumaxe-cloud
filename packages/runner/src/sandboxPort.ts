@@ -351,6 +351,19 @@ export function nothingWasCreated(err: unknown): boolean {
   return typeof err === "object" && err !== null && NOTHING_CREATED.has(err);
 }
 
+const OLD_REMOVED = new WeakSet<object>();
+
+/** Marks a `createSandbox` failure that came after the kept sandbox under the name had already been deleted. */
+export function markOldSandboxRemoved<T>(err: T): T {
+  if (typeof err === "object" && err !== null) OLD_REMOVED.add(err);
+  return err;
+}
+
+/** Whether a failed `createSandbox` had already deleted the kept sandbox: what was only in it is lost. */
+export function oldSandboxWasRemoved(err: unknown): boolean {
+  return typeof err === "object" && err !== null && OLD_REMOVED.has(err);
+}
+
 /**
  * D#598 P1f-5a: one command in a sandbox, run to its end, with no agent launch. The argument shapes are checked by `assertRunCommandOptions`
  * (`runCommand.ts`) in every implementation: the `plane_publish` role only, a program from a short list run directly (never through a shell),

@@ -59,6 +59,7 @@ import { VERIFY_ANSWER_MAX_OUTPUT_CHARS, VERIFY_ANSWER_TIMEOUT_MS, parseVerifyAn
 import {
   SandboxBusyError,
   markNothingCreated,
+  markOldSandboxRemoved,
   SandboxNotFoundError,
   SandboxStaleImageError,
   type CreateSandboxOptions,
@@ -256,13 +257,10 @@ export interface SdkSandbox {
   /** The current session's status ("running", "stopped", ...). */
   readonly status: string;
   /**
-   * What the sandbox was created with, when the SDK reports it. Read only to decide whether a persistent sandbox found
-   * under a taken name may be reused; a value that is not reported counts as a mismatch.
+   * The image the sandbox was created from, when the SDK reports it. The real service puts the team and project before the pinned reference
+   * (`<team>/<project>/fx-agent@sha256:...`), so it is compared by digest, never as a whole string.
    */
-  readonly persistent?: boolean;
   readonly image?: string;
-  readonly vcpus?: number;
-  readonly keepLastSnapshots?: { count?: number };
   /** The sandbox's own timeout in ms, when the SDK reports it (D#2 H14c-3-2d-2, R-UNK). */
   readonly timeout?: number;
   /** When the sandbox was created (the real SDK always has it): tells a kept sandbox from one this create may have made. */
@@ -360,6 +358,8 @@ export interface CreateVercelSandboxPortOptions {
    * unpinned value is refused (`SandboxImageConfigError`), never replaced by a runtime.
    */
   image?: string;
+  /** How long `resume` waits for a sandbox that is still stopping or writing its snapshot, and how often it looks. Production leaves it unset. */
+  settle?: { waitMs?: number; pollMs?: number };
   teamId: string;
   projectId: string;
   /** Called before every SDK call: OIDC tokens rotate. */
@@ -987,6 +987,15 @@ const sandboxTokens = new WeakMap<SdkSandbox, string>();
 /** How far the provider's clock may run behind ours when telling a kept sandbox from one this create may have made. */
 const OWN_CREATE_SKEW_MS = 30_000;
 
+/**
+ * `resume`'s wait for a sandbox still being put away. Short on purpose: a run action holds a 300 s claim lease (`CLAIM_LEASE_SECONDS`), and after this wait the
+ * sandbox may turn out to be from another image, which spends a second whole start window (`AGENT_START_TIMEOUT_MS`, 180 s). A wait past the lease would let the
+ * sweep settle the action as refused while its run starts. A manual Continue also holds the account's build-slot lock and a database connection for the whole
+ * wait. Still busy when it ends: `sandbox_busy`, and Continue can be pressed again. `worker/test/claimLease.test.ts` pins the sum.
+ */
+export const RESUME_SETTLE_WAIT_MS = 30_000;
+const SETTLE_POLL_MS = 3_000;
+
 /** The opening marker of a verdict envelope; any message holding one, parsed or not, decides the fallback. */
 const ENVELOPE_MARKER = /<!--\s*AGENT_OUTPUT\s*-->/;
 
@@ -1003,6 +1012,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
   }
   const guestEngineOf = (rules: NetworkPolicyRule[]): GuestEngine => (options.guestEngine === "microvm" ? { kind: "microvm", rules } : { kind: "hosted" });
   const sandboxImage = resolveSandboxImage("image" in options ? options.image : SANDBOX_IMAGE_REF);
+  const settleWaitMs = options.settle?.waitMs ?? RESUME_SETTLE_WAIT_MS;
+  const settlePollMs = options.settle?.pollMs ?? SETTLE_POLL_MS;
   const sdk = options.sdk ?? realSdk;
   const backends = options.backends ?? BACKENDS;
   const callTimeoutMs = options.callTimeoutMs ?? DEFAULT_SDK_CALL_TIMEOUT_MS;
@@ -1143,8 +1154,17 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
    * version of the sandbox, and is left asleep and reported stale. The digest is what is compared. A record with no digest to read is no claim either way:
    * the resume goes on, and the CLI check holds as before.
    */
-  async function refuseOtherImage(handle: SandboxHandle): Promise<void> {
-    const kept = await open(handle, "resume", false);
+  async function refuseOtherImage(handle: SandboxHandle, stopped: () => boolean): Promise<void> {
+    let kept = await open(handle, "resume", false);
+    // A continue that follows a limit stop at once can find the sandbox still stopping or writing its snapshot. It cannot be woken or remade until that
+    // ends, so it is looked at again for a while. Still busy past the bound: the launch is refused as busy, whichever image it was made from.
+    for (const until = Date.now() + settleWaitMs; (kept.status === "stopping" || kept.status === "snapshotting") && !stopped() && Date.now() < until; ) {
+      await new Promise((resolve) => setTimeout(resolve, settlePollMs));
+      kept = await open(handle, "resume", false);
+    }
+    if (stopped()) return; // the caller ends the launch: nothing is judged and nothing is woken
+    // Not woken by us, so nothing of this run's is running in it.
+    if (kept.status === "stopping" || kept.status === "snapshotting") throw new SandboxBusyError(handle.sandboxName);
     const digest = (ref: string | undefined): string | undefined => /@(sha256:[0-9a-f]{64})$/.exec(ref ?? "")?.[1];
     const recorded = digest(kept.image);
     if (recorded !== undefined && recorded !== digest(sandboxImage)) throw new SandboxStaleImageError(handle.sandboxName);
@@ -1417,8 +1437,11 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
 
     const hookFired = (async (): Promise<NormalizedEvent | undefined | SliceEnd> => {
       // A slice re-attaching to a command already running takes the sandbox as it is; only a new command on a kept sandbox asks which image it is.
-      const wake = async (): Promise<SdkSandbox> => {
-        if (resuming && attach === undefined) await refuseOtherImage(handle);
+      const wake = async (): Promise<SdkSandbox | undefined> => {
+        if (resuming && attach === undefined) {
+          await refuseOtherImage(handle, () => run.stopped);
+          if (run.stopped) return undefined; // stopped during the wait: waking it now would start what was just stopped
+        }
         return open(handle, attach ? "readSlice" : resuming ? "resume" : "startDetached", resuming);
       };
       const sandbox = await wake().catch((err: unknown) => {
@@ -1429,7 +1452,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         }
         throw err;
       });
-      if (run.stopped) return undefined;
+      if (sandbox === undefined || run.stopped) return undefined;
       // R-UNK: a sandbox this port instance did not create (a restart) has no recorded timeout; ask the SDK.
       // Failing that, fail closed: no extension (an extension is a longer run than the sandbox is known to allow),
       // and no run longer than the port's own default.
@@ -2393,18 +2416,6 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     };
   }
 
-  /**
-   * A fresh executor build whose persistent name already exists (the first build's sandbox, kept so fix rounds can
-   * resume it). Three outcomes, decided from what the provider says about it, never from this process's memory:
-   *  - not stopped (running, starting, stopping, snapshotting): another session owns it. `SandboxBusyError`; nothing
-   *    is touched, so the other session is never stopped, resumed or deleted from here.
-   *  - stopped and created with exactly what this run would create (persistent, the pinned image, the pinned vCPUs,
-   *    the same timeout and snapshot retention): woken with a new session and reused. The agent launch applies the
-   *    network policy, the CLI version check and the clean checkout to it as it does to a new sandbox.
-   *  - stopped but any of those differs, or the SDK did not report it: deleted and created again with this run's
-   *    settings. A stale image or setting must never run an agent; the cost is the old snapshot, which a fresh build
-   *    does not use (it starts from a clean checkout).
-   */
   /** Whether a sandbox with this name exists (a state read that never resumes). A look that fails otherwise than "not found" is "unknown". */
   async function lookForName(name: string, creds: VercelCredentials): Promise<"exists" | "absent" | "unknown"> {
     try {
@@ -2418,7 +2429,16 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
   /** A create answer that refuses the request outright. 400 and 409 can mean "name taken", perhaps by a retried create's own first attempt. */
   const refusedOutright = (status: number | undefined): boolean => status !== undefined && status >= 400 && status < 500 && status !== 400 && status !== 408 && status !== 409;
 
-  async function reusePersistent(opts: CreateSandboxOptions, params: SdkCreateParams, creds: VercelCredentials, startedMs: number): Promise<SandboxHandle> {
+  /**
+   * A fresh executor build whose persistent name already exists (the first build's sandbox, kept so fix rounds can resume it). Decided from what the
+   * provider says about it, never from this process's memory:
+   *  - not stopped (running, starting, stopping, snapshotting): another session owns it. `SandboxBusyError`; nothing is touched, so the other session is
+   *    never stopped, resumed or deleted from here.
+   *  - stopped: deleted, with its snapshot, and created again with this run's settings. It is never woken for a fresh build. Its disk holds whatever the
+   *    earlier round did to it (that round ran repository code as a user that may become root), the agent's session and its home directory; a fresh build
+   *    wants none of it, and the clone removes the old checkout, installed dependencies with it, so there is nothing to save by waking.
+   */
+  async function remakePersistent(opts: CreateSandboxOptions, params: SdkCreateParams, creds: VercelCredentials, startedMs: number): Promise<SandboxHandle> {
     const name = opts.sandboxName;
     // A sandbox made at or after this create began (less the clock skew allowed) may be our own lost first attempt.
     const busy = (s: SdkSandbox): SandboxBusyError => new SandboxBusyError(name, { mayBeOwn: s.createdAt === undefined || s.createdAt.getTime() >= startedMs - OWN_CREATE_SKEW_MS });
@@ -2432,53 +2452,20 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     }
     if (existing.name !== name) throw new SandboxPortError("createSandbox");
     if (existing.status !== "stopped" && existing.status !== "failed" && existing.status !== "aborted") throw busy(existing);
-    const wantedSnapshots = params.keepLastSnapshots?.count;
-    const matches =
-      existing.persistent === true &&
-      existing.image === params.image &&
-      existing.vcpus === params.resources.vcpus &&
-      existing.timeout === params.timeout &&
-      (wantedSnapshots === undefined || existing.keepLastSnapshots?.count === wantedSnapshots);
-    // `wakeSent`: a resume request went out, so a session of this start's may be running (or have run). Nothing after that may say nothing was made.
-    const recreate = async (from: SdkSandbox, wakeSent = false): Promise<SandboxHandle> => {
-      await guarded("createSandbox", () => from.delete({ signal: signal() }));
-      sandboxTimeouts.delete(name);
-      let recreated: SdkSandbox;
-      try {
-        recreated = await sdk.create(params);
-      } catch (err) {
-        if (statusOf(err) === 409) throw new SandboxNameConflictError(name);
-        const failed = new SandboxPortError("createSandbox", statusOf(err));
-        throw !wakeSent && refusedOutright(failed.status) ? markNothingCreated(failed) : failed;
-      }
-      appliedPolicy.set(recreated.name, policyDigest(params.networkPolicy));
-      return handleOfCreated(opts, recreated);
-    };
-    if (!matches) return recreate(existing);
-    let woken: SdkSandbox;
+    // Without the option the provider keeps the deleted sandbox's snapshot until it expires, and it is paid for until then.
+    await guarded("createSandbox", () => existing.delete({ deleteOrphanSnapshots: true, signal: signal() }));
+    sandboxTimeouts.delete(name);
+    let recreated: SdkSandbox;
     try {
-      woken = await sdk.get({ name, resume: true, signal: signal(), ...creds });
+      recreated = await sdk.create(params);
     } catch (err) {
-      // A stopped sandbox that cannot be woken (its snapshot was deleted or expired) is replaced with a fresh one: the
-      // kept state is only a cache. It is looked at again first, so one that another build woke meanwhile is never deleted.
-      console.warn(JSON.stringify({ event: "sandbox.wake_failed", status: statusOf(err) ?? null }));
-      let again: SdkSandbox;
-      try {
-        again = await sdk.get({ name, resume: false, signal: signal(), ...creds });
-      } catch (lookErr) {
-        if (statusOf(lookErr) === 404 || statusOf(lookErr) === 410) throw new SandboxNameConflictError(name);
-        throw new SandboxPortError("createSandbox", statusOf(lookErr));
-      }
-      // The running session may be the one the failed wake started (answer lost, or past the call timeout): never "not ours" here, however old the sandbox is.
-      if (again.status !== "stopped" && again.status !== "failed" && again.status !== "aborted") throw new SandboxBusyError(name, { mayBeOwn: true });
-      return recreate(again, true);
+      // The old sandbox is gone by now, whatever became of the new one: the failure says so.
+      if (statusOf(err) === 409) throw markOldSandboxRemoved(new SandboxNameConflictError(name));
+      const failed = markOldSandboxRemoved(new SandboxPortError("createSandbox", statusOf(err)));
+      throw refusedOutright(failed.status) ? markNothingCreated(failed) : failed;
     }
-    // Reused only if it is now a running session of its own (any other status means someone else got there).
-    if (woken.status !== "running") throw new SandboxBusyError(name, { mayBeOwn: true });
-    // A woken sandbox carries whatever policy its last session left; put this run's in force, confirmed, before any caller gets the handle.
-    appliedPolicy.delete(name);
-    await applyPolicy(woken, params.networkPolicy);
-    return handleOfCreated(opts, woken);
+    appliedPolicy.set(recreated.name, policyDigest(params.networkPolicy));
+    return handleOfCreated(opts, recreated);
   }
 
   return {
@@ -2528,13 +2515,13 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         // answer 409 for a sandbox our first attempt already created. A name
         // that is not persistent is reported as the same conflict (fail
         // closed), never attached to. A persistent (executor) name is the one
-        // case that is reused: see `reusePersistent`.
+        // case whose old sandbox is replaced: see `remakePersistent`.
         // The provider answers a name that is already taken with 400 bad_request (checked live on staging, 2026-10-04),
         // not 409; a 400 is read as a conflict only when a look shows the name really exists.
         const look = statusOf(err) === 400 ? await lookForName(opts.sandboxName, creds) : undefined;
         if (statusOf(err) === 409 || look === "exists") {
           if (!opts.retention.persistent) throw new SandboxNameConflictError(opts.sandboxName);
-          return reusePersistent(opts, params, creds, startedMs);
+          return remakePersistent(opts, params, creds, startedMs);
         }
         // The provider's own error code (a short fixed identifier, never its message) says why the create was refused.
         const code = providerCodeOf((err as { json?: { error?: { code?: unknown } } } | null)?.json?.error?.code);

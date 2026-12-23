@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { readItemRules } from "@fx/core/src/context/contextRules.js";
 import { RUN_LIMIT_BOUNDS } from "@fx/core/src/run-limits/limits.js";
-import { WORKSPACE_REPLACED_EVENT, WORKSPACE_REPLACED_SENTENCE } from "@fx/core/src/work-items/workspaceReplaced.js";
+import { WORKSPACE_REMOVED_SENTENCE, WORKSPACE_REPLACED_EVENT, WORKSPACE_REPLACED_SENTENCE } from "@fx/core/src/work-items/workspaceReplaced.js";
 import { sandboxTimeFor } from "../runTime.js";
 import type { HostLookup } from "@fx/net-guard";
 import {
@@ -70,6 +70,7 @@ import { sandboxAnswerEnvelope, type VerifyAnswerRead } from "../sandboxAnswer.j
 import {
   SandboxBusyError,
   nothingWasCreated,
+  oldSandboxWasRemoved,
   SandboxNotFoundError,
   SliceAttachError,
   type EventMeta,
@@ -514,7 +515,7 @@ export class SandboxTarget implements ExecutionTarget {
     return { admitted: true };
   }
 
-  async dispatch(run: ExecutionRun): Promise<{ hookToken: string; startedMs?: number }> {
+  async dispatch(run: ExecutionRun, onWorkspace?: (made: boolean) => Promise<void>): Promise<{ hookToken: string; startedMs?: number }> {
     assertMeterableModel(run.model);
     assertSelectableBackend(run.backend);
     const bk = this.bookkeeping(run.id);
@@ -559,6 +560,7 @@ export class SandboxTarget implements ExecutionTarget {
         // A name that is this run's alone is still stopped: harmless, and it ends a sandbox a lost, retried create may have left behind.
         if (!isPersistentRole(run.role)) await this.deps.sandboxPort.stop({ runId: run.id, sandboxName }).catch(() => {});
       }
+      if (oldSandboxWasRemoved(err)) await onWorkspace?.(false);
       if (err instanceof SandboxBusyError) {
         // The name belongs to a session that is still in use. This run owns no sandbox: the cancel that follows must
         // not stop (or measure) it by name, or it would stop the other session's work.
@@ -569,6 +571,7 @@ export class SandboxTarget implements ExecutionTarget {
     }
     bk.handle = handle;
     if (handle.sessionId !== undefined) await this.recordSession(run, bk, handle.sessionId);
+    await onWorkspace?.(true);
 
     // PR #85 fix round item 1 (CWE-362/672): `createSandbox` can take
     // arbitrarily long (a slow provider, a cold start). A cancel/timeout
@@ -756,11 +759,13 @@ export class SandboxTarget implements ExecutionTarget {
     let cloneReason: CloneError["reason"] | undefined;
     let cloneDetail: CloneError["detail"];
     let failure: Record<string, unknown> = {};
+    let busy = false;
     const outcome = await Promise.race([
       launched.then(
         () => "started" as const,
         (err: unknown) => {
           if (isNotFound?.(err)) return "not_found" as const;
+          busy = err instanceof SandboxBusyError;
           if (err instanceof CloneError) {
             cloneReason = err.reason;
             cloneDetail = err.detail;
@@ -780,7 +785,9 @@ export class SandboxTarget implements ExecutionTarget {
     if (outcome === "not_found") return "not_found"; // nothing ran; the caller dispatches a fresh session (CARRY-11)
     bk.hookResumed = true; // no agent ever ran: the stream's finalize must not write an outcome for it
     bk.stoppedDirectly = true; // the cancel that follows must not stop (and re-measure) it again
-    if (!(await this.stopIfOwn(run, bk, handle))) await launch.abandon?.();
+    // A kept sandbox still being put away was never woken: nothing of this run is in it, so it is not stopped by name and its compute hold closes at $0.
+    if (busy) await this.bookNoSandbox(run, bk);
+    else if (!(await this.stopIfOwn(run, bk, handle))) await launch.abandon?.();
     // A failed clone adds its exit code and the redacted, capped end of git's output (operator log only: the run's
     // failure reason stays the fixed code). Without it a clone failure says nothing about why.
     console.warn(
@@ -793,7 +800,7 @@ export class SandboxTarget implements ExecutionTarget {
         ...(cloneDetail !== undefined && { clone_exit_code: cloneDetail.exitCode, clone_output_tail: cloneDetail.tail }),
       }),
     );
-    throw new AgentStartError(run.id, outcome === "timeout" ? "agent_start_timeout" : (cloneReason ?? "sandbox_error"));
+    throw new AgentStartError(run.id, outcome === "timeout" ? "agent_start_timeout" : busy ? "sandbox_busy" : (cloneReason ?? "sandbox_error"));
   }
 
   /**
@@ -1364,12 +1371,16 @@ export class SandboxTarget implements ExecutionTarget {
    * whatever was only in it is recorded on the run first; a record that fails is reported and does not stop the round.
    */
   private async startInNewWorkspace(run: ExecutionRun): Promise<{ hookToken: string; startedMs?: number }> {
-    try {
-      await this.withAccount(run.accountId, (client) => insertRunEvent(client, run.accountId, run.id, WORKSPACE_REPLACED_EVENT, { text: WORKSPACE_REPLACED_SENTENCE }));
-    } catch (err) {
-      reportError(err, { stage: "run.workspace_replaced" });
-    }
-    return this.dispatch(this.freshSessionRun(run));
+    // Recorded once it is known what became of the old workspace: when the new sandbox exists, or when its create failed after the old one had been deleted.
+    // A start refused before anything was deleted says nothing: the kept workspace is still there.
+    return this.dispatch(this.freshSessionRun(run), async (made) => {
+      try {
+        const text = made ? WORKSPACE_REPLACED_SENTENCE : WORKSPACE_REMOVED_SENTENCE;
+        await this.withAccount(run.accountId, (client) => insertRunEvent(client, run.accountId, run.id, WORKSPACE_REPLACED_EVENT, { text }));
+      } catch (err) {
+        reportError(err, { stage: "run.workspace_replaced" });
+      }
+    });
   }
 
   /**

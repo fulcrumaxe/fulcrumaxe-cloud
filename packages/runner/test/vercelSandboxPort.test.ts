@@ -10,13 +10,14 @@ import {
   SandboxPortError,
   LineAssembler,
   createVercelSandboxPort,
+  RESUME_SETTLE_WAIT_MS,
   sdkNetworkPolicy,
   type SdkCommand,
   type SdkSandbox,
   type VercelCredentials,
   type VercelSandboxSdk,
 } from "../src/vercelSandboxPort.js";
-import { nothingWasCreated, SandboxBusyError, SandboxNotFoundError, SandboxStaleImageError, type SandboxPort, type StartDetachedOptions } from "../src/sandboxPort.js";
+import { nothingWasCreated, oldSandboxWasRemoved, SandboxBusyError,SandboxNotFoundError, SandboxStaleImageError, type SandboxPort, type StartDetachedOptions } from "../src/sandboxPort.js";
 import { buildSandboxEnv } from "../src/sandboxEnv.js";
 import { githubProxyForwardUrl, loadGithubForwardConfig } from "../src/githubForwardConfig.js";
 import { networkPolicy, type NetworkPolicyRule } from "../src/networkPolicy.js";
@@ -55,7 +56,7 @@ interface Recorded {
  * team/project/name, so a port with other credentials cannot see them. */
 function createSdkFake() {
   const calls: Recorded[] = [];
-  type StoreEntry = { name: string; stopped: boolean; deleted: boolean; status?: string; sessionId?: string; persistent?: boolean; image?: string; vcpus?: number; timeout?: number; keepLast?: number; createdAt?: Date };
+  type StoreEntry = { name: string; stopped: boolean; deleted: boolean; status?: string; sessionId?: string; persistent?: boolean; image?: string; vcpus?: number; timeout?: number; keepLast?: number; createdAt?: Date; settleAfter?: number };
   const store = new Map<string, StoreEntry>();
   const commandsStarted: SdkCommand[] = [];
   const cloneCommands: Array<Record<string, unknown>> = [];
@@ -209,7 +210,7 @@ function createSdkFake() {
         stopped: false,
         deleted: false,
         persistent: params.persistent,
-        image: params.image,
+        image: `example-team/example-project/${params.image}`,
         vcpus: params.resources.vcpus,
         timeout: params.timeout,
         keepLast: params.keepLastSnapshots?.count,
@@ -226,6 +227,11 @@ function createSdkFake() {
       }
       const entry = store.get(key(creds, params.name));
       if (!entry) throw httpError(404, `no sandbox for token ${creds.token}`);
+      // A sandbox being put away cannot be woken (the SDK's own two 422 codes). Each look advances it: after `settleAfter` of them it is stopped.
+      if (entry.status === "stopping" || entry.status === "snapshotting") {
+        if (params.resume === true) throw Object.assign(httpError(422, "not yet"), { json: { error: { code: `sandbox_${entry.status}` } } });
+        if (entry.settleAfter !== undefined && entry.settleAfter-- <= 0) entry.status = "stopped";
+      }
       if (params.resume === true && entry.status !== undefined && entry.status !== "running") {
         if (knobs.resumeError) {
           if (knobs.statusAfterResumeError !== undefined) entry.status = knobs.statusAfterResumeError;
@@ -441,17 +447,20 @@ describe("name conflicts (C15-4)", () => {
     const newPort = (fake: ReturnType<typeof createSdkFake>) => createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: fake.sdk });
     const entryOf = (fake: ReturnType<typeof createSdkFake>) => fake.store.get(`t/p/${EX_NAME}`)!;
 
-    it("reuses the stopped sandbox: wakes it with a new session and creates nothing", async () => {
+    it.each([["stopped"], ["failed"], ["aborted"]])("replaces a %s sandbox: deletes it with its snapshot and creates a new one, never waking it", async (status) => {
       const fake = createSdkFake();
       const port = newPort(fake);
       await port.createSandbox(exOpts); // the first build's sandbox
-      entryOf(fake).status = "stopped"; // its run ended and it was stopped, kept for fix rounds
+      const first = entryOf(fake);
+      first.status = status; // its run ended; it was kept for fix rounds
       fake.calls.length = 0;
       const handle = await port.createSandbox(exOpts);
-      expect(handle).toEqual({ runId: "", sandboxName: EX_NAME, sessionId: "sess-resumed" });
-      expect(fake.calls.map((c) => c.op)).toEqual(["create", "get", "get", "get", "updateNetworkPolicy"]); // the refused create, the existence look, the look, the wake, then the run's policy put in force
-      expect(fake.calls.filter((c) => c.op === "get").map((c) => c.params.resume)).toEqual([false, false, true]);
-      expect(fake.calls.some((c) => c.op === "delete")).toBe(false);
+      expect(handle).toEqual({ runId: "", sandboxName: EX_NAME, sessionId: "sess-1" });
+      expect(fake.calls.map((c) => c.op)).toEqual(["create", "get", "get", "delete", "create"]); // the refused create, the existence look, the look, the delete, the new one
+      expect(fake.calls.filter((c) => c.op === "get").map((c) => c.params.resume)).toEqual([false, false]);
+      expect(fake.calls.find((c) => c.op === "delete")!.params).toMatchObject({ deleteOrphanSnapshots: true });
+      expect(entryOf(fake)).not.toBe(first);
+      expect(entryOf(fake)).toMatchObject({ persistent: true, keepLast: 1, timeout: 7_200_000 });
       expect(fake.store.size).toBe(1);
     });
 
@@ -480,40 +489,39 @@ describe("name conflicts (C15-4)", () => {
       expect(nothingWasCreated(err)).toBe(notOurs);
     });
 
-    it.each([
-      ["the wake started the session and then timed out", { resumeError: new Error("timed out"), statusAfterResumeError: "running" }],
-      ["the wake answered not yet running", { statusAfterResume: "pending" }],
-    ])("a kept sandbox refused as busy after %s is not known to be free of this start's session", async (_label, knobs) => {
+    it.each([[403, true], [500, false]])("the create after the delete answered %i: nothing made = %s", async (status, none) => {
       const fake = createSdkFake();
-      const port = newPort(fake);
-      await port.createSandbox(exOpts);
-      Object.assign(entryOf(fake), { status: "stopped", createdAt: new Date(Date.now() - 10 * 60_000) });
-      Object.assign(fake.knobs, knobs);
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      const err = await port.createSandbox(exOpts).catch((e: unknown) => e);
-      warn.mockRestore();
-      expect(err).toBeInstanceOf(SandboxBusyError);
-      expect(nothingWasCreated(err)).toBe(false);
-    });
-
-    it("a refused re-create after a wake was sent is not known to have made nothing", async () => {
-      const fake = createSdkFake();
-      const port = newPort(fake);
-      await port.createSandbox(exOpts);
+      await newPort(fake).createSandbox(exOpts);
       entryOf(fake).status = "stopped";
-      fake.knobs.resumeError = httpError(500, "lost");
       const sdk: VercelSandboxSdk = {
         ...fake.sdk,
         create: async (params) => {
-          if (!fake.store.has(`t/p/${EX_NAME}`)) throw httpError(403, "refused");
+          if (!fake.store.has(`t/p/${EX_NAME}`)) throw httpError(status, "refused");
           return fake.sdk.create(params);
         },
       };
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       const err = await createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk }).createSandbox(exOpts).catch((e: unknown) => e);
       warn.mockRestore();
-      expect((err as SandboxPortError).status).toBe(403);
-      expect(nothingWasCreated(err)).toBe(false);
+      expect((err as SandboxPortError).status).toBe(status);
+      expect(nothingWasCreated(err)).toBe(none);
+      expect(oldSandboxWasRemoved(err)).toBe(true); // the kept one is gone, and the failure says so
+    });
+
+    it("another start that took the name between the delete and the create is a conflict", async () => {
+      const fake = createSdkFake();
+      await newPort(fake).createSandbox(exOpts);
+      entryOf(fake).status = "stopped";
+      let creates = 0;
+      const sdk: VercelSandboxSdk = {
+        ...fake.sdk,
+        create: async (params) => {
+          if (++creates === 2) throw httpError(409, "taken");
+          return fake.sdk.create(params);
+        },
+      };
+      const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk });
+      await expect(port.createSandbox(exOpts)).rejects.toBeInstanceOf(SandboxNameConflictError);
     });
 
     it.each([["stopping"], ["snapshotting"], ["pending"]])("also refuses a sandbox that is %s", async (status) => {
@@ -525,62 +533,7 @@ describe("name conflicts (C15-4)", () => {
       expect(fake.calls.some((c) => c.op === "delete" || c.op === "stop")).toBe(false);
     });
 
-    it.each([
-      ["a different image", { image: "registry.example/other@sha256:0000" }],
-      ["a different vCPU count", { vcpus: 99 }],
-      ["a different timeout", { timeout: 1_000 }],
-      ["no snapshot retention", { keepLast: undefined }],
-      ["not being persistent", { persistent: false }],
-    ])("deletes and recreates a stopped sandbox with %s, instead of running on a stale config", async (_label, drift) => {
-      const fake = createSdkFake();
-      const port = newPort(fake);
-      await port.createSandbox(exOpts);
-      Object.assign(entryOf(fake), drift, { status: "stopped" });
-      fake.calls.length = 0;
-      const handle = await port.createSandbox(exOpts);
-      expect(handle.sandboxName).toBe(EX_NAME);
-      expect(fake.calls.map((c) => c.op)).toEqual(["create", "get", "get", "delete", "create"]);
-      const fresh = entryOf(fake);
-      expect(fresh).toMatchObject({ persistent: true, vcpus: expect.any(Number), keepLast: 1, timeout: 7_200_000 });
-      expect(fresh.image).not.toContain("other@");
-    });
-
-    it.each([[404], [410], [422], [500]])("replaces a stopped sandbox that cannot be woken (resume answers %i) with a fresh one", async (status) => {
-      const fake = createSdkFake();
-      const port = newPort(fake);
-      await port.createSandbox(exOpts);
-      entryOf(fake).status = "stopped";
-      fake.knobs.resumeError = httpError(status, "snapshot not found");
-      fake.calls.length = 0;
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      const handle = await port.createSandbox(exOpts);
-      expect(handle.sandboxName).toBe(EX_NAME);
-      // the refused create, the look, the failed wake, the second look, the delete, the fresh create
-      expect(fake.calls.map((c) => c.op)).toEqual(["create", "get", "get", "get", "get", "delete", "create"]);
-      expect(entryOf(fake)).toMatchObject({ persistent: true, keepLast: 1, timeout: 7_200_000 });
-      expect(entryOf(fake).status).toBeUndefined(); // the fresh sandbox's own running session
-      const logged = warn.mock.calls.map((c) => String(c[0]));
-      expect(logged).toEqual([JSON.stringify({ event: "sandbox.wake_failed", status })]);
-      expect(logged.join("")).not.toContain("snapshot not found");
-      warn.mockRestore();
-    });
-
-    it("a sandbox another build woke while this wake failed is never deleted: SandboxBusyError", async () => {
-      const fake = createSdkFake();
-      const port = newPort(fake);
-      await port.createSandbox(exOpts);
-      entryOf(fake).status = "stopped";
-      fake.knobs.resumeError = httpError(409, "busy");
-      fake.knobs.statusAfterResumeError = "running";
-      fake.calls.length = 0;
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-      await expect(port.createSandbox(exOpts)).rejects.toBeInstanceOf(SandboxBusyError);
-      warn.mockRestore();
-      expect(fake.calls.some((c) => c.op === "delete" || c.op === "stop")).toBe(false);
-      expect(fake.store.size).toBe(1);
-    });
-
-    it("a non-persistent name still conflicts and is never reused", async () => {
+    it("a non-persistent name still conflicts and is never replaced", async () => {
       const fake = createSdkFake();
       const port = newPort(fake);
       await port.createSandbox(createOpts);
@@ -1931,6 +1884,7 @@ describe("D#600 CX-4a: the spill files and the uncut fallback", () => {
 describe("a kept sandbox and the image in force", () => {
   const OLD = `fx-agent@sha256:${"a".repeat(64)}`;
   const NEW = `fx-agent@sha256:${"b".repeat(64)}`;
+  const reported = (ref: string): string => `example-team/example-project/${ref}`;
   const NAME_EX = "ex-11111111-1111-4111-8111-111111111111-22222222-2222-4222-8222-222222222222-64";
   const exOpts = { sandboxName: NAME_EX, retention: retentionPolicyFor("executor"), timeoutMs: 7_200_000, networkPolicy: createOpts.networkPolicy };
   const portOn = (fake: ReturnType<typeof createSdkFake>, image: string) => createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: fake.sdk, image });
@@ -1963,13 +1917,13 @@ describe("a kept sandbox and the image in force", () => {
     fake.calls.length = 0;
     await port.createSandbox(exOpts);
     expect(fake.calls.map((c) => c.op)).toEqual(["create", "get", "get", "delete", "create"]);
-    expect(fake.store.get(`t/p/${NAME_EX}`)!.image).toBe(inForce);
+    expect(fake.store.get(`t/p/${NAME_EX}`)!.image).toBe(reported(inForce));
   });
 
   it.each([
-    ["the image in force", NEW],
+    ["the image in force", reported(NEW)],
     ["no image at all", undefined],
-    ["an image with no digest to read", "fx-agent:latest"],
+    ["an image with no digest to read", reported("fx-agent:latest")],
   ])("a sandbox that records %s and fails the CLI check is a failure, never stale, and is not deleted", async (_label, recorded) => {
     const { fake, entry } = await kept(NEW);
     entry.image = recorded;
@@ -1980,10 +1934,56 @@ describe("a kept sandbox and the image in force", () => {
     expect(fake.calls.some((c) => c.op === "delete")).toBe(false);
   });
 
-  it("the digest is what is compared: the same digest under another repository name resumes", async () => {
+  it("the digest is what is compared: the service's team and project name before it changes nothing", async () => {
     const { fake, entry } = await kept(NEW);
-    entry.image = `team/project/${NEW}`;
+    expect(entry.image).toBe(reported(NEW));
     await again(portOn(fake, NEW));
     expect(fake.calls.filter((c) => c.op === "get").map((c) => c.params.resume)).toEqual([false, true]);
+  });
+
+  describe("a sandbox still being put away when the resume arrives", () => {
+    const settling = (fake: ReturnType<typeof createSdkFake>, waitMs: number) =>
+      createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: fake.sdk, image: NEW, settle: { waitMs, pollMs: 1 } });
+
+    it.each([["stopping"], ["snapshotting"]])("%s: it is looked at until it has stopped, and then woken", async (status) => {
+      const { fake, entry } = await kept(NEW);
+      entry.status = status;
+      entry.settleAfter = 2;
+      await again(settling(fake, 5_000));
+      expect(fake.calls.filter((c) => c.op === "get").map((c) => c.params.resume)).toEqual([false, false, false, true]);
+    });
+
+    it.each([["the image in force", NEW], ["another image", OLD]])("still busy past the bound, on %s: busy, with nothing woken or deleted", async (_label, madeOn) => {
+      const { fake, entry } = await kept(madeOn);
+      entry.status = "snapshotting";
+      const err = await again(settling(fake, 20)).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(SandboxBusyError);
+      expect(nothingWasCreated(err)).toBe(true);
+      expect(fake.calls.some((c) => c.params.resume === true || c.op === "delete")).toBe(false);
+    });
+
+    it("a run stopped during the wait ends it there: the sandbox is never woken", async () => {
+      const { fake, entry } = await kept(NEW);
+      entry.status = "snapshotting"; // and never stops
+      const port = settling(fake, 5_000);
+      const handle = { runId: "", sandboxName: NAME_EX };
+      const hook = port.resume(handle, "sess", "again", startOpts()).hookFired;
+      await vi.waitFor(() => expect(fake.calls.filter((c) => c.op === "get").length).toBeGreaterThan(2));
+      await port.stop(handle);
+      await hook.catch(() => undefined);
+      expect(fake.calls.some((c) => c.params.resume === true)).toBe(false);
+    });
+
+    it("the default wait is the exported bound", () => {
+      expect(RESUME_SETTLE_WAIT_MS).toBe(30_000);
+    });
+
+    it("one that stops on another image is then refused as stale", async () => {
+      const { fake, entry } = await kept(OLD);
+      entry.status = "snapshotting";
+      entry.settleAfter = 1;
+      await expect(again(settling(fake, 5_000))).rejects.toBeInstanceOf(SandboxStaleImageError);
+      expect(fake.calls.some((c) => c.params.resume === true)).toBe(false);
+    });
   });
 });
