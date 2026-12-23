@@ -13,8 +13,8 @@ import { readChildLaunch } from "@fx/core/src/decisions/childLaunch.js";
 import { readSplitChildren } from "./split-parent-children.js";
 import { RUNNER_DAILY_LIMIT_SENTENCE, SELF_CLEARING_WAIT_SENTENCES, isSelfClearingReviewWait, mergeQueue } from "@fx/pipeline";
 import { firstRunTerms } from "@fx/pipeline/estimate";
-import { childEnvelopeRoom, remainingAccountBudgetUsd } from "@fx/spend";
-import { childFirstRunUsd } from "@fx/pipeline";
+import { remainingAccountBudgetUsd } from "@fx/spend";
+import { childLaunchRoom } from "@fx/pipeline";
 import { envelopeDeps } from "./proposal-envelopes.js";
 import { setupRequestDeps } from "./setupRequests.js";
 import { engineSettingsDeps } from "./engine.js";
@@ -296,15 +296,10 @@ export const workItemActivityRoutes: RouteEntry[] = [
         },
       };
       // D#587 bug 164: the same room check the approve route makes, so the card never offers a Start that the parent's spending limit would refuse.
-      const roomRead = (lock: boolean) => {
-        let priced: Promise<number | null> | undefined; // one price per read: every child here is on the same repository
-        return async (client: Parameters<typeof childFirstRunUsd>[0], i: { accountId: string; repoId: string; envelopeId: string; childId: string }) => {
-          // fx-swallow-ok: a price that cannot be read is "unknown" here: the card keeps what it showed before, and the approve route decides at the click
-          const price = await (priced ??= childFirstRunUsd(client, { accountId: i.accountId, repoId: i.repoId }).catch(() => null));
-          if (price === null) return { fits: true, remainingUsd: Number.POSITIVE_INFINITY, priceUsd: 0 };
-          const room = await childEnvelopeRoom(client, { accountId: i.accountId, envelopeId: i.envelopeId, childId: i.childId, firstRunUsd: price, lock });
-          return { fits: room.fits, remainingUsd: room.remainingUsd, priceUsd: price };
-        };
+      const roomRead = (lock: boolean) => async (client: Parameters<typeof childLaunchRoom>[0], i: { accountId: string; repoId: string; envelopeId: string; childId: string }) => {
+        // fx-swallow-ok: a price that cannot be read is "unknown" here: the card keeps what it showed before, and the approve route decides at the click
+        const room = await childLaunchRoom(client, { ...i, operator: envelopeDeps.isOperatorAccount(i.accountId), lock }).catch(() => null);
+        return room === null || room.priceUsd === null ? { fits: true, remainingUsd: Number.POSITIVE_INFINITY, priceUsd: null } : room;
       };
       // A planned PR or follow-up child that has not started: why it does not launch yet, read now from the rows (nothing stored). Read as a person's Approve reads it (the sibling hold is a warning).
       const { accountId, userId, tokenId } = ctx.principal;

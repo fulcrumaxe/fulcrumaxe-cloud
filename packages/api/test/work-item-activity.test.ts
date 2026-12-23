@@ -354,7 +354,7 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
   });
 
   it('child_launch (D#587 bug 163): a planned PR child nothing holds back offers Start with the approve route target and a fixed sentence; one that started, and an ordinary item, carry none', async () => {
-    const f = await plannedFixture(admin, appUserPool, { envelopeUsd: 20 });
+    const f = await plannedFixture(admin, appUserPool, { envelopeUsd: 200 });
     const read = async (id: string) => ((await (await get(id, { userId: f.t.userId, accountId: f.t.accountId })).json()) as { child_launch?: { code: string | null; sentence: string | null; offers: string | null; start?: { work_item_id: string; key: string }; warning: unknown } }).child_launch;
     // `api` has no dependency: ready. `ui` waits on `api`: Start is still offered (a person may go out of order) with the sibling warning and no ready sentence.
     expect(await read(f.kids.api!)).toEqual({ code: null, sentence: 'Nothing holds this planned PR back. If it has not started on its own, you can start it now.', offers: 'start', start: { work_item_id: f.parent, key: 'api' }, warning: null });

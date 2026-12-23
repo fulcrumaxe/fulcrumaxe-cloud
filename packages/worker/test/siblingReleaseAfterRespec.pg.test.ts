@@ -147,6 +147,31 @@ describe("a waiting planned sibling after a re-approved amend [pg]", { timeout: 
   describe("a parent whose spending limit is used up", () => {
     const lines: string[] = [];
     const logged = () => createAutoStartSweep({ receiptPool, firstRunUsd: async () => PRICE, child, warn: (l) => lines.push(l), ensureAnchor: (i) => ensureSpecAnchorRun(adminPool, i) });
+    /**
+     * A sweep whose passes see this account only. The listers read every account in the shared test database and a pass's log lines name none, so a count of them
+     * would take in the held children of whatever else is there. Each list is read to its end first, then narrowed.
+     */
+    const loggedFor = (accountId: string) => {
+      const own = new Proxy(receiptPool, {
+        get(pool, prop) {
+          if (prop !== "query") {
+            const value = Reflect.get(pool, prop) as unknown;
+            return typeof value === "function" ? value.bind(pool) : value;
+          }
+          return async (sql: string, [size, ...after]: [number, ...unknown[]]) => {
+            const rows: Record<string, unknown>[] = [];
+            for (;;) {
+              const page = (await pool.query<Record<string, unknown>>(sql, [size, ...after])).rows;
+              rows.push(...page.filter((r) => r.account_id === accountId));
+              if (page.length < size) return { rows };
+              const last = page.at(-1)!;
+              after = [last.created_at ?? last.verified_at, last.child_id ?? last.proposal_id];
+            }
+          };
+        },
+      });
+      return createAutoStartSweep({ receiptPool: own, firstRunUsd: async () => PRICE, child, warn: (l) => lines.push(l), ensureAnchor: (i) => ensureSpecAnchorRun(adminPool, i) });
+    };
     const useUp = (f: PlannedFixture) => admin.query(`INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) SELECT id, account_id, repo_id, scope, 0.5, version + 1, created_by FROM approval_envelopes WHERE id = $1 ORDER BY version DESC LIMIT 1`, [f.envelope]);
     it("the card does not offer Start and says the parent's limit holds it; the sweep logs the hold and asks the person once", async () => {
       const f = await shape(null);
@@ -210,7 +235,7 @@ describe("a waiting planned sibling after a re-approved amend [pg]", { timeout: 
         await useUp(f);
         expect(await listed("planned_pr_child_list_due", f)).toBe(true);
         lines.length = 0;
-        const s = logged();
+        const s = loggedFor(f.t.accountId);
         await s.sweepAutoStart();
         expect(events("auto_start.child_held").filter((e) => e.reason === "parent_envelope_reached")).toEqual([{ event: "auto_start.child_held", outcome: "no_room", reason: "parent_envelope_reached" }]);
         expect(await asks(f)).toBe(1);
