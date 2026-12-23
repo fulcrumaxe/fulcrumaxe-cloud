@@ -1108,4 +1108,74 @@ describe('work item actions: back to discussion, treat as a feature, close', () 
       expect(await auditsOf(mine.accountId)).toHaveLength(1);
     });
   });
+
+  // D#6: a person answers a point a passed check left to a person. Sessions of an owner or admin only.
+  describe('Judging the points left to a person', () => {
+    const MERGE = 'd'.repeat(40);
+    const answersOf = async (row: string) => (await admin.query<{ point: number; answer: string; note: string | null; answered_by: string }>('SELECT point, answer, note, answered_by FROM verify_person_answers WHERE verify_row_id = $1 ORDER BY point', [row])).rows;
+
+    /** A merged item whose check passed in the browser with criterion 2 left to a person. */
+    async function seedPassed(accountId: string) {
+      const { item } = await seed(accountId, { stage: 'merged' });
+      const repo = (await one<{ repo_id: string }>('SELECT repo_id FROM work_items WHERE id = $1', [item]))!.repo_id;
+      await admin.query(`INSERT INTO verify_settings (account_id, repo_id, enabled, base_url, eligibility) VALUES ($1, $2, true, 'https://app.example', 'all')`, [accountId, repo]);
+      const batch = (await one<{ id: string }>('INSERT INTO verify_batches (account_id, repo_id) VALUES ($1, $2) RETURNING id', [accountId, repo]))!.id;
+      const row = (await one<{ id: string }>(
+        `INSERT INTO verify_rows (account_id, repo_id, batch_id, work_item_id, pr_number, merge_sha, journeys, person_criteria, person_points)
+         VALUES ($1, $2, $3, $4, 9, $5, '[{"id":"c1","text":"Open the page","source":"spec"}]'::jsonb, '[2]'::jsonb, '[{"n":2,"text":"It feels right"}]'::jsonb) RETURNING id`,
+        [accountId, repo, batch, item, MERGE],
+      ))!.id;
+      await admin.query(`UPDATE verify_rows SET status = 'deploying', deploy_by_order = true WHERE id = $1`, [row]);
+      await admin.query(`UPDATE verify_rows SET status = 'running', method = 'chrome_runner', deployed_commit = $2, started_at = now() WHERE id = $1`, [row, MERGE]);
+      const result = JSON.stringify([{ id: 'c1', result: 'pass', steps: [{ did: 'opened the page', dom_fact: 'heading', number: 1 }], console_errors: 0, undo_checked: true, reloaded: true }]);
+      await admin.query(`UPDATE verify_rows SET status = 'verified', result = $2::jsonb, finished_at = now() WHERE id = $1`, [row, result]);
+      return { item, row };
+    }
+    const answer = (who: Identity | string, item: string, body: Record<string, unknown>) => post(who, `/work-items/${item}/verify-judgement`, { body: JSON.stringify(body) });
+    const bug = (who: Identity | string, item: string, body: Record<string, unknown>) => post(who, `/work-items/${item}/verify-judgement-bug`, { body: JSON.stringify(body) });
+
+    it.each(['owner', 'admin'] as const)('an %s answers, the activity read shows it, and only a second press files the bug item', async (role) => {
+      const p = await person(role);
+      const { item, row } = await seedPassed(p.accountId);
+      const at = { verify_row_id: row, merge_sha: MERGE };
+      const res = await answer(p, item, { ...at, point: 2, answer: 'broken', note: 'nothing happens' });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ work_item_id: item, result: 'saved' });
+      expect(await answersOf(row)).toEqual([{ point: 2, answer: 'broken', note: 'nothing happens', answered_by: p.userId }]);
+      expect((await one<{ bug_item_id: string | null }>('SELECT bug_item_id FROM verify_rows WHERE id = $1', [row]))!.bug_item_id).toBeNull();
+
+      const act = await handleApiRequest(new Request(`http://localhost/api/v1/work-items/${item}/activity`, { headers: { cookie: `${SESSION_COOKIE_NAME}=${await signSession(p)}` } }), appUserPool, platformOpsPool, ROUTES);
+      expect(((await act.json()) as { verify: { status: string; person_check: Record<string, unknown> } }).verify).toMatchObject({
+        status: 'failed',
+        person_check: { row_id: row, merge_sha: MERGE, verdict: 'broken', can_answer: true, points: [{ point: 2, text: 'It feels right', answer: 'broken' }] },
+      });
+
+      const filed = await bug(p, item, at);
+      expect(filed.status).toBe(200);
+      const body = (await filed.json()) as { bug_item_id: string };
+      expect((await one<{ bug_item_id: string }>('SELECT bug_item_id FROM verify_rows WHERE id = $1', [row]))!.bug_item_id).toBe(body.bug_item_id);
+    });
+
+    it('a member, a token and another account are refused; a replaced row, a long note and an extra field write nothing', async () => {
+      const member = await person('member');
+      const theirs = await seedPassed(member.accountId);
+      const res = await answer(member, theirs.item, { verify_row_id: theirs.row, merge_sha: MERGE, point: 2, answer: 'works' });
+      expect(res.status).toBe(403);
+      expect(await code(res)).toBe('insufficient_role');
+
+      const o = await person('owner');
+      const mine = await seedPassed(o.accountId);
+      const good = { verify_row_id: mine.row, merge_sha: MERGE, point: 2, answer: 'works' };
+      const token = await tokenFor(o, ['read']);
+      expect((await answer(token, mine.item, good)).status).toBe(403);
+      expect((await bug(token, mine.item, { verify_row_id: mine.row, merge_sha: MERGE })).status).toBe(403);
+      expect((await answer(o, theirs.item, { ...good, verify_row_id: theirs.row })).status).toBe(404);
+      expect(await code(await answer(o, mine.item, { ...good, verify_row_id: randomUUID() }))).toBe('action_not_available');
+      expect(await code(await answer(o, mine.item, { ...good, merge_sha: 'e'.repeat(40) }))).toBe('action_not_available');
+      expect(await code(await bug(o, mine.item, { verify_row_id: mine.row, merge_sha: MERGE }))).toBe('action_not_available');
+      expect((await answer(o, mine.item, { ...good, note: 'x'.repeat(501) })).status).toBe(422);
+      expect((await answer(o, mine.item, { ...good, answered_by: member.userId })).status).toBe(422);
+      for (const row of [mine.row, theirs.row]) expect(await answersOf(row)).toEqual([]);
+    });
+  });
 });

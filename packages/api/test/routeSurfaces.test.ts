@@ -30,6 +30,8 @@ const ADDED_APP_OPERATIONS = [
   "deleteWallpaper",
   "exportAccountData",
   "exportRuns",
+  "fileVerifyJudgementBugWorkItem",
+  "judgeVerifyPointWorkItem",
   "getAppModelLimits",
   "generateWallpaper",
   "getEngineRepo",

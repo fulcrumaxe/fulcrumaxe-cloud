@@ -724,6 +724,17 @@ export interface Operations {
         rejected: string;
       }>;
       receipts_total?: number;
+      verify_source?: {
+        item_id: string;
+        issue_number: (number) | (null);
+        pr_number: number;
+        points: Array<{
+          point: number;
+          count: number;
+          text: string | null;
+          note: string | null;
+        }>;
+      };
       verify?: {
         status: "pending" | "deploying" | "running" | "verified" | "failed" | "unverified";
         reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
@@ -743,6 +754,22 @@ export interface Operations {
         };
         left_for_person?: number;
         criteria_unread?: number;
+        person_check?: {
+          row_id: string;
+          merge_sha: string;
+          verdict: "open" | "works" | "broken";
+          judgeable: boolean;
+          can_answer?: boolean;
+          points: Array<{
+            point: number;
+            count: number;
+            text: string | null;
+            answer: ("works" | "broken") | (null);
+            note: string | null;
+            by: string | null;
+            at: string | null;
+          }>;
+        };
         hold?: {
           reason: "unconfigured" | "run_over_daily" | "daily_cap" | "needs_sign_in" | "account_budget" | "sandbox_capacity";
           since: string;
@@ -803,6 +830,7 @@ export interface Operations {
             reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
             at: string;
             left_for_person?: number;
+            person_judged?: "works" | "broken";
           }>;
         }) | (null);
       };
@@ -874,6 +902,7 @@ export interface Operations {
         reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
         at: string;
         left_for_person?: number;
+        person_judged?: "works" | "broken";
       }>;
     };
   };
@@ -1000,6 +1029,38 @@ export interface Operations {
     response: {
       action_id: string;
       state: "accepted" | "claimed" | "done" | "refused" | "failed";
+    };
+  };
+  judgeVerifyPointWorkItem: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      verify_row_id: string;
+      merge_sha: string;
+      point: number;
+      answer: "works" | "broken";
+      note?: string;
+    };
+    response: {
+      work_item_id: string;
+      result: "saved";
+    };
+  };
+  fileVerifyJudgementBugWorkItem: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      verify_row_id: string;
+      merge_sha: string;
+    };
+    response: {
+      work_item_id: string;
+      bug_item_id: string;
+      filed: boolean;
     };
   };
   getRunInsight: {
@@ -8822,6 +8883,28 @@ export const operations = {
     pathParams: ["id"],
     queryParams: [],
     hasBody: false,
+  },
+  judgeVerifyPointWorkItem: {
+    method: "POST",
+    path: "/api/v1/work-items/{id}/verify-judgement",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "optional",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  fileVerifyJudgementBugWorkItem: {
+    method: "POST",
+    path: "/api/v1/work-items/{id}/verify-judgement-bug",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "optional",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
   },
   getRunInsight: {
     method: "GET",

@@ -113,7 +113,9 @@ export const EXPORT_MANIFEST: readonly ExportEntry[] = [
   },
   // Generated wallpapers (D#955): the prompt and size of each saved image. The bytes (a bytea column) and their digest are never listed; the export file says so in its `notes`.
   own("account_wallpapers", ["id", "prompt", "prompt_source", "width", "height", "created_at"], "wallpapers"),
-  { key: "audit_trail", table: "", from: "", columns: [], accountColumn: "", orderBy: "", audit: true },
+  // What a person answered about the points a post-merge check left to them (D#6), with the note they typed.
+  { ...own("verify_person_answers", ["verify_row_id", "point", "merge_sha", "answer", "note", "answered_by", "answered_at"]), orderBy: "verify_row_id::text || ':' || lpad(point::text, 4, '0')" },
+  { key: "audit_trail",table: "", from: "", columns: [], accountColumn: "", orderBy: "", audit: true },
 ];
 
 /** The bare column name a manifest column leaves the database under. */

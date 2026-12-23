@@ -430,6 +430,8 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   retryPushWorkItem: "pipeline",
   treatWorkItemAsFeature: "pipeline",
   verifyAgainWorkItem: "pipeline",
+  judgeVerifyPointWorkItem: "pipeline",
+  fileVerifyJudgementBugWorkItem: "pipeline",
   // work-item-activity (pipeline)
   getWorkItemActivity: "pipeline",
   getWorkItemVerifyAttempt: "pipeline",

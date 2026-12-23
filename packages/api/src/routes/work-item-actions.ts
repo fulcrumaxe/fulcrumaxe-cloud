@@ -6,6 +6,8 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { OperatorMovedOnError, OperatorRefusedError, RequestChangesNoteError, checkRespec, closeWorkItem, reopenWorkItem, requestChanges, requestPublicChangeAction, sendBackToDiscussion, treatAsFeature, verifyAgainWorkItem } from "@fx/core/src/work-items/operatorMoves.js";
 import { REQUEST_CHANGES_NOTE_MAX } from "@fx/core/src/work-items/operatorActions.js";
 import type { OperatorVerdict } from "@fx/core/src/work-items/operatorActions.js";
+import { PERSON_ANSWERS, PERSON_NOTE_MAX } from "@fx/core/src/verify/personAnswers.js";
+import { PersonJudgeRefusedError, filePersonBugItem, judgePersonPoint } from "@fx/core/src/verify/personJudge.js";
 import type { RouteContext, RouteEntry } from "../registry.js";
 import { ActionNotAvailableError, AlreadyRunningError, ApiError, EscalateError, ExternalRequiresHumanError, NoRepoError, RunActionsUnavailableError } from "../errors.js";
 import { ForbiddenError } from "@fx/core/src/tenancy/errors.js";
@@ -216,6 +218,38 @@ async function verifyAgain(ctx: RouteContext, id: string) {
   return { action_id: done.rowId, state: "accepted" as (typeof STATES)[number] };
 }
 
+/** The row and the merge commit the person was looking at: an answer never lands on any other check. */
+const personTarget = { verify_row_id: z.string().uuid(), merge_sha: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/) };
+const judgementBody = z
+  .object({ ...personTarget, point: z.number().int().min(0).max(999), answer: z.enum(PERSON_ANSWERS), note: z.string().max(PERSON_NOTE_MAX).optional() })
+  .strict();
+const judgementBugBody = z.object(personTarget).strict();
+const judgedSchema = z.object({ work_item_id: z.string().uuid(), result: z.literal("saved") });
+const judgementBugSchema = z.object({ work_item_id: z.string().uuid(), bug_item_id: z.string().uuid(), filed: z.boolean() });
+
+async function personAct<T>(act: () => Promise<T>): Promise<T> {
+  try {
+    return await act();
+  } catch (err) {
+    if (err instanceof PersonJudgeRefusedError) throw new ActionNotAvailableError(err.message);
+    throw err;
+  }
+}
+
+/** D#6: one answer about a point the post-merge check left to a person. */
+async function judgePoint(ctx: RouteContext, id: string, body: z.infer<typeof judgementBody>) {
+  if (!UUID_RE.test(id)) throw notFound();
+  await personAct(() => judgePersonPoint({ pool: ctx.pool, principal: ctx.principal }, id, { rowId: body.verify_row_id, mergeSha: body.merge_sha, point: body.point, answer: body.answer, note: body.note ?? null }));
+  return { work_item_id: id, result: "saved" as const };
+}
+
+/** D#6: the bug item of a check a person failed, filed by this press and never by itself. */
+async function fileJudgementBug(ctx: RouteContext, id: string, body: z.infer<typeof judgementBugBody>) {
+  if (!UUID_RE.test(id)) throw notFound();
+  const done = await personAct(() => filePersonBugItem({ pool: ctx.pool, principal: ctx.principal }, id, { rowId: body.verify_row_id, mergeSha: body.merge_sha }));
+  return { work_item_id: id, bug_item_id: done.bugItemId, filed: done.filed };
+}
+
 const reopenedSchema = z.object({ work_item_id: z.string().uuid(), stage: z.literal("triaged") });
 
 const common = {
@@ -416,5 +450,37 @@ export const workItemActionRoutes: RouteEntry[] = [
       "409": "Error `action_not_available` (the item is not merged, the post-merge check is off, or its newest check has not finished with `unverified` or `failed`).",
     },
     handler: (ctx, input) => verifyAgain(ctx, input.params.id!),
+  },
+  {
+    ...common,
+    path: "/api/v1/work-items/{id}/verify-judgement",
+    operationId: "judgeVerifyPointWorkItem",
+    summary: "Answer one point the post-merge check left to a person",
+    description:
+      "Session only, owner or admin; a token is refused, and so is a check's own browser session. Body `{ verify_row_id, merge_sha, point, answer, note? }`: the check and the merge commit the caller was looking at (both from the item's `verify.person_check`), the point's number from that list, `works` or `broken`, and an optional note of at most 500 characters, kept as plain text and never passed to an agent. " +
+      "Saves the answer with who and when, and writes an audit row; the last answer to a point stands, and it can be changed until a newer check replaces this one. When every point is `works`, the merge counts in the hands-free streak; one `broken` makes the check read `failed` and resets the streak. " +
+      "Allowed only for the item's newest check, finished `verified`, with points left to a person.",
+    bodySchema: judgementBody,
+    responseSchema: judgedSchema,
+    extraResponses: {
+      "403": SHARED_ERRORS,
+      "409": "Error `action_not_available` (this check has been replaced, it has no point to answer, or no such point); nothing was saved.",
+    },
+    handler: (ctx, input) => judgePoint(ctx, input.params.id!, input.body as z.infer<typeof judgementBody>),
+  },
+  {
+    ...common,
+    path: "/api/v1/work-items/{id}/verify-judgement-bug",
+    operationId: "fileVerifyJudgementBugWorkItem",
+    summary: "File the bug item for a check a person failed",
+    description:
+      "Session only, owner or admin; a token is refused, and so is a check's own browser session. Body `{ verify_row_id, merge_sha }`. For the item's newest check with at least one point answered `broken`: files the same kind of bug item a failed check files (its title holds only the pull request number and the point ids) and attaches it to the check. Only this call files it. A second call answers with the item already there, and so does an earlier check's unfinished item for the same merge that covers every broken point; `filed` is false then.",
+    bodySchema: judgementBugBody,
+    responseSchema: judgementBugSchema,
+    extraResponses: {
+      "403": SHARED_ERRORS,
+      "409": "Error `action_not_available` (this check has been replaced, or no point is answered `broken`); nothing was filed.",
+    },
+    handler: (ctx, input) => fileJudgementBug(ctx, input.params.id!, input.body as z.infer<typeof judgementBugBody>),
   },
 ];

@@ -285,3 +285,8 @@
 .pl-verify-steps { margin: 4px 0 0; padding-left: 22px; }
 .pl-verify-steps li { margin: 2px 0; }
 .pl-verify-attempt select, .pl-verify-journey > summary { min-height: 44px; }
+.pl-verify-person ul { margin: 4px 0; padding-left: 18px; }
+.pl-verify-person li { margin: 8px 0; }
+.pl-verify-person input { min-height: 44px; max-width: 100%; font: inherit; }
+.pl-verify-person button { min-height: 44px; }
+.pl-verify-person button[aria-pressed="true"] { border-width: 2px; font-weight: 600; }

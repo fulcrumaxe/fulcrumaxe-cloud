@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildInsight } from "../apps/pipeline/pipeline-insight.js";
-import { verifySection, verifyAttemptView, VERIFY_REFUSED_LEAD, VERIFY_REPORTED_FAIL_SENTENCE, VERIFY_SANDBOX_SIGN_IN_SENTENCE, VERIFY_BUG_LABEL, VERIFY_DETAIL_SENTENCES, VERIFY_HEADING, VERIFY_HOLD_SENTENCES, VERIFY_METHOD_WORDS, VERIFY_REASON_SENTENCES, VERIFY_REASON_UNKNOWN, VERIFY_STATUS_WORDS, VERIFY_STEP_WORDS } from "../apps/pipeline/pipeline-verify.js";
+import { verifySection, verifySourceView, verifyAttemptView,VERIFY_REFUSED_LEAD, VERIFY_REPORTED_FAIL_SENTENCE, VERIFY_SANDBOX_SIGN_IN_SENTENCE, VERIFY_BUG_LABEL, VERIFY_DETAIL_SENTENCES, VERIFY_HEADING, VERIFY_HOLD_SENTENCES, VERIFY_METHOD_WORDS, VERIFY_REASON_SENTENCES, VERIFY_REASON_UNKNOWN, VERIFY_STATUS_WORDS, VERIFY_STEP_WORDS } from "../apps/pipeline/pipeline-verify.js";
 
 const PACKAGES = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages");
 const fx = (name) => JSON.parse(readFileSync(join(PACKAGES, "api", "fixtures", "v1", "getWorkItemActivity", name), "utf8"));
@@ -337,4 +337,74 @@ it("points that were not read, and a partial pass in the attempt list, are said"
   const view = verifyAttemptView({ attempt: 2, status: "verified", journeys: [{ id: "f_c2", source: "recheck", status: "passed" }], attempts: [{ attempt: 1, status: "verified", left_for_person: 0 }, { attempt: 2, status: "verified", left_for_person: 2 }] });
   expect(view.attempts.map((a) => a.label)).toEqual(["Attempt 1: Verified on the deployed app", "Attempt 2: Verified in part on the deployed app"]);
   expect(view.journeys[0].title).toBe("Re-check from the original request, criterion 2");
+});
+
+describe("D#6: points a person judges", () => {
+  const point = (over) => ({ point: 2, count: 1, text: "The export opens in a spreadsheet", answer: null, note: null, by: null, at: null, ...over });
+  const check = (points, over) => ({ row_id: BUG, merge_sha: "a".repeat(40), verdict: "open", judgeable: true, can_answer: true, points, ...over });
+  const passedRow = (person, over, actions = []) => ({
+    actions,
+    verify: { status: "verified", method: "playwright_runner", journeys: { total: 4, passed: 4, failed: 0, other: 0 }, at: "2026-12-20T10:00:00.000Z", criteria: { browser: [1], checks: [], person: [2, 3] }, left_for_person: 2, person_check: person, ...over },
+  });
+
+  it("counts only the unanswered points as left, and replaces the numbers line with the points", () => {
+    const s = verifySection(passedRow(check([point({ answer: "works", by: "Ada", at: "2026-12-20T11:00:00.000Z" }), point({ point: 3 })])));
+    expect(s.text).toMatch(/^Verified in part on the deployed app: 1 point is left for a person to check\./);
+    expect(s.criteria.person).toBeNull();
+    expect(s.person.points.map((p) => p.title)).toEqual(["Criterion 2", "Criterion 3"]);
+    expect(s.person.points[0].answered).toMatch(/^Answered "Works" by Ada, /);
+    expect(s.person.points[1].answered).toBe("Not answered yet.");
+  });
+
+  it("all works: says how much the browser and the person each checked, never simply verified in the browser", () => {
+    const s = verifySection(passedRow(check([point({ answer: "works" }), point({ point: 3, answer: "works" })], { verdict: "works" })));
+    expect(s.text).toMatch(/^Verified on the deployed app: the browser checked 4 points and a person 2\./);
+    expect(s.text).not.toMatch(/in the browser\./);
+    expect(s.again).toBe(false);
+  });
+
+  it("one does not work: the check reads failed, offers verify again, and keeps a filed bug item linked", () => {
+    const person = check([point({ answer: "broken", note: "The file is empty" }), point({ point: 3, answer: "works" })], { verdict: "broken" });
+    const s = verifySection(passedRow(person, { status: "failed" }, ["verify_again"]));
+    expect(s.status).toBe("failed");
+    expect(s.text).toMatch(/^Failed: a person found that 1 point does not work\./);
+    expect(s.again).toBe(true);
+    expect(s.bugItemId).toBeNull();
+    expect(verifySection(passedRow(person, { status: "failed", bug_item_id: BUG })).bugItemId).toBe(BUG);
+  });
+
+  it("many unread criteria are one point that says how many", () => {
+    const s = verifySection(passedRow(check([point({ point: 0, count: 75, text: null })]), { left_for_person: 75, criteria: { browser: [1], checks: [], person: [] }, criteria_unread: 75 }));
+    expect(s.person.points[0].title).toBe("The 75 points past the first 30, answered together (read them in the Spec)");
+    expect(s.criteria.unread).toBeNull();
+  });
+
+  it("a check whose points have no text offers verify again instead of buttons", () => {
+    const s = verifySection(passedRow(check([], { judgeable: false }), {}, ["verify_again"]));
+    expect(s.person.judgeable).toBe(false);
+    expect(s.criteria.person).toBe("Left for a person to check: criteria 2, 3.");
+    expect(s.again).toBe(true);
+    // The check had passed in part, so running it again resets the hands-free count: the card says so before the press.
+    expect(s.againResets).toBe(true);
+    expect(verifySection(passedRow(check([point()]), {}, ["verify_again"])).againResets).toBe(false);
+    expect(verifySection(passedRow(null, { status: "failed" }, ["verify_again"])).againResets).toBe(false);
+  });
+
+  it("a bug item shows the checked item and each point that does not work, and draws nothing for an answer it cannot read", () => {
+    const source = (over) => ({ verify_source: { item_id: BUG, issue_number: 4, pr_number: 12, points: [{ point: 2, count: 1, text: "x".repeat(900), note: "The file is empty" }], ...over } });
+    const view = verifySourceView(source());
+    expect(view).toMatchObject({ itemId: BUG, lead: "A person checked pull request #12 after it merged and found that this does not work:", points: [{ title: "Criterion 2", note: "The file is empty" }] });
+    expect(view.points[0].text).toHaveLength(400);
+    for (const bad of [{}, { verify_source: null }, source({ item_id: "x" }), source({ pr_number: "12" }), source({ points: [] })]) expect(verifySourceView(bad)).toBeNull();
+    expect(buildInsight({ stage: "triaged", runs: [], comments: [], ...source() }).verify?.status).toBe("source");
+  });
+
+  it("draws nothing for an answer it cannot read, and cuts untrusted text", () => {
+    for (const bad of [null, {}, "x", { row_id: "x", merge_sha: "a", points: [] }, { row_id: BUG, merge_sha: 3, points: [] }]) expect(verifySection(passedRow(bad)).person, JSON.stringify(bad)).toBeNull();
+    const s = verifySection(passedRow(check([point({ text: "x".repeat(900), note: "n".repeat(900), answer: "works" })])));
+    expect(s.person.points[0].text).toHaveLength(400);
+    expect(s.person.points[0].note).toHaveLength(500);
+    const view = verifyAttemptView({ attempt: 2, status: "verified", journeys: [], attempts: [{ attempt: 1, status: "verified", left_for_person: 1, person_judged: "broken" }, { attempt: 2, status: "verified", left_for_person: 1, person_judged: "works" }] });
+    expect(view.attempts.map((a) => a.label)).toEqual(["Attempt 1: Failed: a person found a problem", "Attempt 2: Verified by the browser and a person"]);
+  });
 });

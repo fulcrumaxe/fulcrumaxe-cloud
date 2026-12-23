@@ -1,5 +1,7 @@
 import type { PoolClient } from 'pg';
 import { verifyStageRunKey } from '../plan/proposalVerifyLimits.js';
+import { cleanVerifyText, type PersonPoint } from '../verify/journeys.js';
+import { PERSON_NOTE_MAX, readPersonCheck, requiredPoints, type PersonCheck } from '../verify/personAnswers.js';
 import { readWaitsFor } from '../verify/queue.js';
 import { readFamily, resolveVerifyHome, unfinishedSibling, type FamilyMember } from '../verify/siblings.js';
 import { ACCOUNT_CHECKS, VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, isVerifyDetailCode, runFailureReasonSql, verifyWaitOf, type VerifyRunWait, type AccountCheck, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
@@ -70,11 +72,49 @@ export interface ItemVerify {
    * above is then `pending` without a row. Names the sibling the child waits for: its pull request number (null while it has none) and its plan key.
    */
   waits_for_sibling?: { pr_number: number | null; key: string };
+  /**
+   * D#6: present on a row the browser passed that left points to a person: each point with a person's last answer. When an answer is "doesn't work" the section's
+   * `status` reads `failed` (the stored row stays `verified`). Absent on every other row.
+   */
+  person_check?: PersonCheck;
   /** The bug item a failed row filed, or null. */
   bug_item_id: string | null;
   pr_number: number;
   /** When the row finished, else when it was opened. */
   at: string;
+}
+
+/**
+ * D#6: for a bug item a person's "doesn't work" filed: the check it came from and the points that do not work, so whoever picks it up sees what failed. The item's title
+ * holds ids only; the criterion's text and the note are read from the check here, for the card, and are not part of any prompt.
+ */
+export interface VerifySource {
+  item_id: string;
+  issue_number: number | null;
+  pr_number: number;
+  points: { point: number; count: number; text: string | null; note: string | null }[];
+}
+
+export async function readVerifySource(client: Pick<PoolClient, 'query'>, bugItemId: string): Promise<VerifySource | null> {
+  const { rows } = await client.query<{ work_item_id: string; gh_number: number | null; pr_number: number; person_criteria: number[] | null; unread_criteria: number | null; person_points: PersonPoint[] | null; point: number; note: string | null }>(
+    `SELECT r.work_item_id, w.gh_number, r.pr_number, r.person_criteria, r.unread_criteria, r.person_points, a.point, a.note
+       FROM verify_rows r
+       JOIN work_items w ON w.account_id = r.account_id AND w.id = r.work_item_id
+       JOIN verify_person_answers a ON a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'broken'
+      WHERE r.bug_item_id = $1::uuid
+      ORDER BY a.answered_at, r.id`,
+    [bugItemId],
+  );
+  const latest = rows.at(-1);
+  if (latest === undefined) return null;
+  const points = new Map<number, VerifySource['points'][number]>();
+  for (const r of rows) {
+    const known = requiredPoints(r).find((p) => p.point === r.point);
+    if (known === undefined) continue;
+    const note = r.note === null ? '' : cleanVerifyText(r.note, PERSON_NOTE_MAX);
+    points.set(r.point, { ...known, note: note === '' ? null : note });
+  }
+  return { item_id: latest.work_item_id, issue_number: latest.gh_number, pr_number: latest.pr_number, points: [...points.values()].sort((a, b) => a.point - b.point) };
 }
 
 interface Row {
@@ -96,6 +136,8 @@ interface Row {
   checks_only: number[];
   person_criteria: number[] | null;
   unread_criteria: number | null;
+  person_points: PersonPoint[] | null;
+  merge_sha: string;
   hold_reason: VerifyHoldReason | null;
   hold_since: Date | null;
 }
@@ -171,7 +213,7 @@ async function readSiblingWait(client: Pick<PoolClient, 'query'>, workItemId: st
 
 async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<ItemVerify | null> {
   const { rows } = await client.query<Row>(
-    `SELECT r.id, r.account_id, r.repo_id, r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.person_criteria, r.unread_criteria, r.hold_reason, r.hold_since, r.run_id,
+    `SELECT r.id, r.account_id, r.repo_id, r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.person_criteria, r.unread_criteria, r.person_points, r.merge_sha, r.hold_reason, r.hold_since, r.run_id,
             (SELECT e.reasons[1] FROM work_item_driver_events e
               WHERE e.account_id = r.account_id AND e.work_item_id = r.work_item_id AND e.kind = 'verify_unverified' AND e.dedupe_key = 'verify:' || r.id::text || ':unverified') AS detail
        FROM verify_rows r
@@ -188,8 +230,10 @@ async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: stri
   const waitsFor = r.status === 'pending' || r.status === 'deploying' ? await readWaitsFor(client, r.account_id, r.repo_id, r.id) : null;
   const wait = (r.status === 'pending' || r.status === 'deploying') && r.hold_reason === null ? await readRunWait(client, r.account_id, r.id) : undefined;
   const refused = r.run_id === null ? [] : await readVerifyRefusedNames(client, r.account_id, r.run_id);
+  const person = r.status === 'verified' ? await readPersonCheck(client, r) : null;
   return {
-    status: r.status,
+    status: person?.verdict === 'broken' ? 'failed' : r.status,
+    ...(person === null ? {} : { person_check: person }),
     reason,
     detail: reason !== null && isVerifyDetailCode(r.detail) ? r.detail : null,
     method: r.method !== null && VERIFY_METHODS.includes(r.method) ? r.method : null,

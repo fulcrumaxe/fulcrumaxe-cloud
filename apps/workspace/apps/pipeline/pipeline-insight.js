@@ -1088,7 +1088,8 @@ export function buildInsight(data, timeZone) {
     setupPause: setupPauseLine(data),
     startDecision: startDecisionLine(data),
     receipts: receiptsSection(data),
-    verify: isObj(data.verify) && typeof data.verify.status === "string" ? { status: data.verify.status, data } : null,
+    // D#6: a bug item a person's "doesn't work" filed has no check of its own, only the one it came from; the same lazy module draws it.
+    verify: isObj(data.verify) && typeof data.verify.status === "string" ? { status: data.verify.status, data } : isObj(data.verify_source) ? { status: "source", data } : null,
     childLaunch: childLaunchLine(data),
     splitLines: splitChildrenLines(data),
     banner: readyBanner(data),
