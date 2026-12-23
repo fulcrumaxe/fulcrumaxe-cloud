@@ -173,6 +173,27 @@ export function countUnreadCriteria(body: string | null | undefined): number {
   return Math.max(0, numberedCriteria(body).length - MAX_CRITERIA);
 }
 
+/** Up to this many criteria past `MAX_CRITERIA` are listed one by one for a person; more are judged with one answer that says how many. */
+export const MAX_UNREAD_LISTED = 60;
+
+/** A point a person judges: the criterion's number in the Spec and its text, safe to store and show as text. */
+export interface PersonPoint {
+  n: number;
+  text: string;
+}
+
+/**
+ * The text of each point a new row leaves to a person: the criteria classed for a person, then the unread ones when there are few enough to list (all or none, so a
+ * row's unread criteria are answered either one by one or with one answer). The text is kept with the row, so an answer is about what the row was opened with.
+ */
+export function personPointTexts(body: string | null | undefined, personCriteria: readonly number[]): PersonPoint[] {
+  const all = numberedCriteria(body);
+  const listed = all.length - MAX_CRITERIA <= MAX_UNREAD_LISTED ? all.slice(MAX_CRITERIA).map((_, i) => MAX_CRITERIA + 1 + i) : [];
+  // The same stripping as a journey's text (start marker, then the class tag).
+  const texts = classifyCriteria(all.map((t) => extractStart(t).text));
+  return [...personCriteria, ...listed].map((n) => ({ n, text: cleanVerifyText(texts[n - 1]?.text) || '(This criterion has no readable text.)' }));
+}
+
 function numberedCriteria(body: string | null | undefined): string[] {
   if (typeof body !== 'string') return [];
   const lines = body.slice(0, 400_000).replace(/\r/g, '').split('\n');

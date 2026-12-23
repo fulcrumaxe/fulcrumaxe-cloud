@@ -15,7 +15,7 @@ import { readPublicChange, type PublicChange } from '../repos/publicChange.js';
 import { readMergeHoldSentence } from './mergeHold.js';
 import { readStartDecision, type StartDecision } from './startDecision.js';
 import { readItemReceipts, type ItemReceipts } from './itemReceipts.js';
-import { readItemVerify, type ItemVerify } from './itemVerify.js';
+import { readItemVerify, readVerifySource, type ItemVerify, type VerifySource } from './itemVerify.js';
 import { readVerifyAttempt, type VerifyAttemptDetail } from './verifyDetail.js';
 import { MONTHLY_BUDGET_PARKED_STOP, RUN_LIMIT_PARKED_STOP, continuationStopSentence } from './continuationStops.js';
 import { BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, BASE_SYNC_UNAVAILABLE_SENTENCE, FIX_ROUND_REFUSAL_FALLBACK_SENTENCE, FIX_ROUND_STOP_SENTENCE, fixRoundRefusalSentence, REPUBLISH_BASE_MISSING, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_FAILED_SENTENCE, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_TIP_MOVED, SESSION_OVERWRITTEN, republishFailedSentence } from './baseSync.js';
@@ -272,6 +272,8 @@ export interface WorkItemActivity {
   receipts: ItemReceipts | null;
   /** D#749 V4b: the item's newest verify row (status, reason, method, journey counts, account check, bug item), or null when verification is off for its repository or it has no row. */
   verify: (ItemVerify & { attempt_detail: VerifyAttemptDetail | null }) | null;
+  /** D#6: on a bug item a person's "doesn't work" filed: the checked item, its pull request and the failed points (untrusted text). Absent on every other item. */
+  verify_source?: VerifySource;
   /** D#598 P8c-3: the setup request the item is paused on, read in this same call (no extra request). Null when no request holds it; the API words it. */
   setup_pause: { hold: SetupHold; request: SetupRequest | null } | null;
   /**
@@ -825,9 +827,12 @@ async function readBranchCleanup(client: PoolClient, workItemId: string, stage: 
 }
 
 /** D#749: the item's verify section, with the newest attempt's journeys and steps beside it (read from the same rows; absent with the section). */
-async function readVerifyWithDetail(client: Parameters<typeof readItemVerify>[0], workItemId: string) {
+async function readVerifyWithDetail(client: Parameters<typeof readItemVerify>[0], workItemId: string, role: string | undefined) {
   const v = await readItemVerify(client, workItemId);
-  return v === null ? null : { ...v, attempt_detail: await readVerifyAttempt(client, workItemId) };
+  if (v === null) return null;
+  // The same people who may approve: an owner or admin. The route refuses anyone else; this only says whether the card offers the buttons.
+  const person = v.person_check === undefined ? {} : { person_check: { ...v.person_check, can_answer: role === 'owner' || role === 'admin' } };
+  return { ...v, ...person, attempt_detail: await readVerifyAttempt(client, workItemId) };
 }
 
 export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string): Promise<WorkItemActivity> {
@@ -1253,7 +1258,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       merge_hold: await readMergeHoldSentence(client, accountId, workItemId).then((sentence) => (sentence === null ? null : { sentence })),
       start_decision: await readStartDecision(client, workItemId),
       receipts: await readItemReceipts(client, workItemId),
-      verify: await readVerifyWithDetail(client, workItemId),
+      verify: await readVerifyWithDetail(client, workItemId, ctx.principal.role),
+      ...(await readVerifySource(client, workItemId).then((source) => (source === null ? {} : { verify_source: source }))),
       setup_pause: await setupPauseFor(client, workItemId),
       actions: facts ? operatorActionsFor(facts) : [],
       ...(approveBlocked === null ? {} : { approve_blocked: approveBlocked }),

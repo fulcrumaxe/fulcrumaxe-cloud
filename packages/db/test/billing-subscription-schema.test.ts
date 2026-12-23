@@ -57,6 +57,8 @@ AFTER_MIGRATION.push('1217_app_marketplace_submissions.sql');
 AFTER_MIGRATION.push('1220_engine_start_halt_gate.sql');
 // 1233 (D#7) restates 1217's account_purge_tables() and grants account_purger on its new table, so it goes with 1185.
 AFTER_MIGRATION.push('1233_receipt_reviews.sql');
+// 1242 (D#6) restates 1233's account_purge_tables() and grants account_purger on its new table, so it goes with 1185.
+AFTER_MIGRATION.push('1242_verify_person_answers.sql');
 
 describe('accounts subscription schema (D#69 migration 0660)', () => {
   let adminPool: Pool;

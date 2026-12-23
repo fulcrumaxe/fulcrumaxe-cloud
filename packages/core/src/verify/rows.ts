@@ -3,7 +3,7 @@ import { recordDriverEvent, type DriverEventKind } from '../work-items/driverEve
 import { specOfItemSql } from '../work-items/stages.js';
 import { cancelOpenOrders } from './orders.js';
 import { readPersistence } from './criteria.js';
-import { planJourneys, VerifyInputError, type Journey, CRITERION_JOURNEY_RE } from './journeys.js';
+import { planJourneys, personPointTexts, VerifyInputError, type Journey, CRITERION_JOURNEY_RE } from './journeys.js';
 import { resolveVerifyHome, siblingGateOpenSql } from './siblings.js';
 import { isEligible, readVerifySettings, writeVerifySettings, type VerifySettings, type VerifySettingsPatch } from './settings.js';
 
@@ -223,8 +223,10 @@ export interface StreakInput {
   criterionPassed: boolean;
   /** The closed reason of an `unverified` row (absent or null for any other). */
   reason?: VerifyReasonCode | null;
-  /** The row left points for a person, or has criteria past the ones it read. */
+  /** The row left points for a person, or has criteria past the ones it read, and a person has not answered "works" for all of them. */
   waitsForPerson?: boolean;
+  /** A person answered "doesn't work" for a point of this row. */
+  personBroken?: boolean;
 }
 
 /**
@@ -235,8 +237,9 @@ export interface StreakInput {
  *     Two readings the plan leaves to its reader, chosen here and named in the tests: a verified row deployed by someone else resets (that deploy was a person step);
  *     a verified row driven by another method (the sandbox browser) or with no method neither counts nor resets.
  *   - A `verified` row that passed on standing journeys alone (no Spec-criterion journey `c<n>` passed) is neutral too: it proves nothing about the merged change.
- *   - A `verified` row with points left for a person, or criteria the check did not read, is neutral too: part of the change has not been checked by anyone. Nothing lets a person
- *     mark those points yet, so such a merge is never counted.
+ *   - A `verified` row with points left for a person, or criteria the check did not read, is neutral too while any of them is unanswered: part of the change has not been
+ *     checked by anyone. When a person answered "works" for every one (personAnswers.ts), the row counts as any other. Answering
+ *     is not a person step: the item was merged and deployed before anyone judged it. One "doesn't work" counts the row as failed: a reset to 0.
  *   - A row that has not finished changes nothing.
  *   - A merge a person had to run the check on again is not a hands-free pass: the first row ended `failed` or `unverified` (a reset to 0), and the row a person's
  *     "Verify again" opens is a person step whatever it finds, so its `verified` does not count and the streak stays 0. Its outcome is still stored and shown. The next
@@ -249,7 +252,7 @@ export function nextStreak(streak: number, row: StreakInput): number {
   if (!row.mergedByProduct) return streak;
   if (row.personStep) return 0;
   if (row.status === 'unverified' && row.reason === 'no_visible_journeys') return streak;
-  if (row.status === 'failed' || row.status === 'unverified') return 0;
+  if (row.status === 'failed' || row.status === 'unverified' || row.personBroken === true) return 0;
   if (!row.deployByOrder) return 0;
   if (row.method === null || !GATE_METHODS.includes(row.method)) return streak;
   if (!row.criterionPassed || row.waitsForPerson === true) return streak;
@@ -318,11 +321,12 @@ async function insertRow(
   );
   const { journeys, checksOnly, personCriteria, unreadCriteria } = planJourneys({ specBody: spec.rows[0]?.body ?? null, standing: row.settings.standingJourneys, carried: await readCarriedFailures(client, accountId, row.workItemId) });
 
+  const personPoints = personPointTexts(spec.rows[0]?.body ?? null, personCriteria);
   const batch = await client.query<{ id: string }>(`INSERT INTO verify_batches (account_id, repo_id) VALUES ($1, $2) RETURNING id`, [accountId, row.repoId]);
   const batchId = batch.rows[0]!.id;
   const inserted = await client.query<{ id: string }>(
-    `INSERT INTO verify_rows (account_id, repo_id, batch_id, work_item_id, pr_number, merge_sha, journeys, checks_only, person_criteria, unread_criteria, attempt) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11) RETURNING id`,
-    [accountId, row.repoId, batchId, row.workItemId, row.prNumber, row.mergeSha, JSON.stringify(journeys), JSON.stringify(checksOnly), JSON.stringify(personCriteria), unreadCriteria, row.attempt],
+    `INSERT INTO verify_rows (account_id, repo_id, batch_id, work_item_id, pr_number, merge_sha, journeys, checks_only, person_criteria, unread_criteria, attempt, person_points) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11, $12::jsonb) RETURNING id`,
+    [accountId, row.repoId, batchId, row.workItemId, row.prNumber, row.mergeSha, JSON.stringify(journeys), JSON.stringify(checksOnly), JSON.stringify(personCriteria), unreadCriteria, row.attempt, JSON.stringify(personPoints)],
   );
   await client.query(`UPDATE verify_batches SET status = 'closed', closed_by = 'size', closed_at = now() WHERE id = $1 AND account_id = $2`, [batchId, accountId]);
   // Nothing a browser can check (no visible criterion, no standing journey): the row ends at once with its own closed reason, before any deploy or tester run is paid for.
@@ -332,7 +336,7 @@ async function insertRow(
 
 /**
  * What a person's "Verify again" needs to be allowed, read from the rows: the item is `merged`, verification is ON for its repository, and its NEWEST verify row is
- * finished `unverified` or `failed` (a `verified` row has nothing to redo; one still pending, deploying or running is in flight, and the newest row is always the
+ * finished `unverified` or `failed`, or `verified` with a person's "doesn't work" or with points that cannot be answered (any other `verified` row has nothing to redo; one still pending, deploying or running is in flight, and the newest row is always the
  * unfinished one if there is one). Derived on every read, nothing stamped. Without a tenant context the table's row security shows nothing, and the answer is `null`.
  */
 export interface VerifyAgainTarget {
@@ -345,8 +349,11 @@ export interface VerifyAgainTarget {
 export async function readVerifyAgain(client: Pick<PoolClient, 'query'>, itemId: string): Promise<VerifyAgainTarget | null> {
   // Bug 174: a child of a split family that was checked together with its sibling has no row of its own; its "Verify again" is the shared row's, on the item that holds it.
   const workItemId = (await resolveVerifyHome(client, itemId)).homeId;
-  const { rows } = await client.query<{ repo_id: string; pr_number: number; merge_sha: string; status: VerifyRowStatus; next_attempt: number }>(
+  const { rows } = await client.query<{ repo_id: string; pr_number: number; merge_sha: string; status: VerifyRowStatus; next_attempt: number; redo_verified: boolean }>(
     `SELECT r.repo_id, r.pr_number, r.merge_sha, r.status,
+            -- A verified row has something to redo when a person answered "doesn't work", or its points cannot be answered (opened before their texts were kept).
+            (EXISTS (SELECT 1 FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'broken')
+              OR (r.person_points IS NULL AND COALESCE(jsonb_array_length(r.person_criteria), 0) + COALESCE(r.unread_criteria, 0) > 0)) AS redo_verified,
             (SELECT max(o.attempt) + 1 FROM verify_rows o WHERE o.account_id = r.account_id AND o.work_item_id = r.work_item_id AND o.merge_sha = r.merge_sha)::int AS next_attempt
        FROM work_items w
        JOIN verify_rows r ON r.account_id = w.account_id AND r.work_item_id = w.id
@@ -357,7 +364,7 @@ export async function readVerifyAgain(client: Pick<PoolClient, 'query'>, itemId:
     [workItemId],
   );
   const r = rows[0];
-  if (r === undefined || (r.status !== 'unverified' && r.status !== 'failed')) return null;
+  if (r === undefined || (r.status !== 'unverified' && r.status !== 'failed' && !(r.status === 'verified' && r.redo_verified))) return null;
   return { repoId: r.repo_id, prNumber: r.pr_number, mergeSha: r.merge_sha, nextAttempt: r.next_attempt };
 }
 
@@ -554,7 +561,8 @@ export async function markPersonStep(client: PoolClient, accountId: string, rowI
 
 /** Sets the bug item a failed row filed, once. A second call, or a row that did not fail, changes nothing (the table refuses the same, and never clears it). */
 export async function attachBugItem(client: PoolClient, accountId: string, rowId: string, bugItemId: string): Promise<boolean> {
-  const r = await client.query(`UPDATE verify_rows SET bug_item_id = $3 WHERE id = $1 AND account_id = $2 AND status = 'failed' AND bug_item_id IS NULL`, [rowId, accountId, bugItemId]);
+  const r = await client.query(`UPDATE verify_rows r SET bug_item_id = $3 WHERE r.id = $1 AND r.account_id = $2 AND r.bug_item_id IS NULL
+      AND (r.status = 'failed' OR (r.status = 'verified' AND EXISTS (SELECT 1 FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'broken')))`, [rowId, accountId, bugItemId]);
   return r.rowCount === 1;
 }
 
@@ -576,9 +584,11 @@ export async function endUnstartedRows(client: PoolClient, accountId: string, re
  * "Verify again" opened (`attempt` above 1) is a person step, so a merge that needed one never counts as a hands-free verified pass (see `nextStreak`).
  */
 export async function readStreak(client: PoolClient, accountId: string, repoId: string): Promise<number> {
-  const { rows } = await client.query<{ status: VerifyRowStatus; reason_code: VerifyReasonCode | null; criterion_passed: boolean; method: VerifyMethod | null; deploy_by_order: boolean; person_step: boolean; attempt: number; merged_by_product: boolean; waits_for_person: boolean }>(
+  const { rows } = await client.query<{ status: VerifyRowStatus; reason_code: VerifyReasonCode | null; criterion_passed: boolean; method: VerifyMethod | null; deploy_by_order: boolean; person_step: boolean; attempt: number; merged_by_product: boolean; left_for_person: number; person_works: number; person_broken: boolean }>(
     `SELECT r.status, r.reason_code, r.method, EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(r.result, '[]'::jsonb)) j WHERE j->>'result' = 'pass' AND j->>'id' ~ '^c[0-9]+$') AS criterion_passed, r.deploy_by_order, r.person_step, r.attempt,
-            (COALESCE(jsonb_array_length(r.person_criteria), 0) > 0 OR COALESCE(r.unread_criteria, 0) > 0) AS waits_for_person,
+            COALESCE(jsonb_array_length(r.person_criteria), 0) + COALESCE(r.unread_criteria, 0) AS left_for_person,
+            (SELECT COALESCE(sum(CASE WHEN a.point = 0 THEN r.unread_criteria ELSE 1 END), 0)::int FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'works') AS person_works,
+            EXISTS (SELECT 1 FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'broken') AS person_broken,
             EXISTS (SELECT 1 FROM work_item_driver_events e WHERE e.account_id = r.account_id AND e.work_item_id = r.work_item_id AND e.kind IN ('merged_by_gate', 'merged_via_queue')
                        AND (e.pr_number = r.pr_number OR e.head_sha = r.merge_sha)) AS merged_by_product
        FROM verify_rows r
@@ -586,7 +596,7 @@ export async function readStreak(client: PoolClient, accountId: string, repoId: 
       ORDER BY r.finished_at, r.id`,
     [accountId, repoId],
   );
-  return streakOf(rows.map((r) => ({ status: r.status, reason: r.reason_code, criterionPassed: r.criterion_passed, method: r.method, mergedByProduct: r.merged_by_product, deployByOrder: r.deploy_by_order, personStep: r.person_step || r.attempt > 1, waitsForPerson: r.waits_for_person })));
+  return streakOf(rows.map((r) => ({ status: r.status, reason: r.reason_code, criterionPassed: r.criterion_passed, method: r.method, mergedByProduct: r.merged_by_product, deployByOrder: r.deploy_by_order, personStep: r.person_step || r.attempt > 1, waitsForPerson: r.left_for_person > r.person_works, personBroken: r.person_broken })));
 }
 
 /**

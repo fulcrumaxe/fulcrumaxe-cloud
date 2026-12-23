@@ -198,6 +198,7 @@ const REFUSE = [
   "createWebhookEndpoint updateWebhookEndpoint deleteWebhookEndpoint rotateWebhookEndpointSecret testWebhookEndpoint redeliverWebhookDelivery", // webhook-endpoints
   "requestChangesWorkItem respecWorkItem backToDiscussionWorkItem treatWorkItemAsFeature closeWorkItem reopenWorkItem retryPushWorkItem openPrWorkItem", // work-item-actions
   "removeFromQueueWorkItem queueAgainWorkItem verifyAgainWorkItem", // work-item-actions
+  "judgeVerifyPointWorkItem fileVerifyJudgementBugWorkItem", // work-item-actions: a check never answers for the person
   "setWorkItemPriority", // work-item-priority
 ];
 

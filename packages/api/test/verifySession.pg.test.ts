@@ -315,6 +315,18 @@ describe("D#6 P3b: verification session", () => {
       expect(spy).not.toHaveBeenCalled();
     }, 120_000);
 
+    it("a check can no more answer a point left to a person than approve: both are 403 and no handler runs", async () => {
+      const w = await world();
+      const token = await sign(w);
+      for (const id of ["approveWorkItem", "judgeVerifyPointWorkItem", "fileVerifyJudgementBugWorkItem"]) {
+        expect(verifyClassOfOperation(op(id)), id).toBe("refuse");
+        const res = await call(token, op(id));
+        expect(res.status, id).toBe(403);
+        expect(((await res.json()) as { error: { code: string } }).error.code, id).toBe("verify_refused");
+      }
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     it("an allowed read reaches its handler, sets no cookie and reflects nothing", async () => {
       const w = await world();
       const token = await sign(w);

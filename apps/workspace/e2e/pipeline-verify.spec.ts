@@ -434,6 +434,104 @@ test.describe("D#749 V4b: the verify section on the item card (mocked API)", () 
   });
 });
 
+// ── D#6: the points a person judges ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+const SHA = "a".repeat(40);
+const ROW = "7c2a1b3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d";
+
+/** A passed check with two points left to a person, and a mock of the two routes that keeps the answers the way the server does. */
+async function setupPoints(page: Page) {
+  const verified = activityOf("verified");
+  const points = [2, 3].map((n) => ({ point: n, count: 1, text: n === 2 ? "The export opens in a spreadsheet" : "<img src=x onerror=window.__pwned=1>", answer: null as string | null, note: null as string | null, by: null as string | null, at: null as string | null }));
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  let replaced = false;
+  const activity = () => {
+    if (replaced) return activityOf("waiting");
+    const broken = points.some((p) => p.answer === "broken");
+    const verdict = broken ? "broken" : points.every((p) => p.answer === "works") ? "works" : "open";
+    return {
+      ...verified,
+      verify: {
+        ...verified.verify,
+        status: broken ? "failed" : "verified",
+        criteria: { browser: [1], checks: [], person: [2, 3] },
+        left_for_person: 2,
+        person_check: { row_id: ROW, merge_sha: SHA, verdict, judgeable: true, can_answer: true, points },
+      },
+    };
+  };
+  const { mock, errors } = await setup(page, activity());
+  await page.route((u) => u.pathname.startsWith(`/api/v1/work-items/${ITEM}/verify-judgement`), async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+    sent.push({ path: new URL(route.request().url()).pathname, body });
+    const send = (status: number, json: unknown) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(json) });
+    if (replaced || body.verify_row_id !== ROW || body.merge_sha !== SHA) return send(409, { error: { code: "action_not_available", message: "x", request_id: "req_1" } });
+    const point = points.find((p) => p.point === body.point);
+    if (point) Object.assign(point, { answer: body.answer, note: body.note ?? null, by: "Ada", at: "2026-12-20T11:00:00.000Z" });
+    mock.activity = activity();
+    return send(200, point ? { work_item_id: ITEM, result: "saved" } : { work_item_id: ITEM, bug_item_id: BUG });
+  });
+  return { mock, errors, sent, replace: () => (replaced = true) };
+}
+
+test.describe("D#6: points a person judges on the item card (mocked API)", () => {
+  const answer = (page: Page, point: number, name: "works" | "broken") => page.locator(`${WIN} [data-testid="pl-verify-point"][data-point="${point}"] [data-testid="pl-verify-${name}"]`);
+
+  test("answering by keyboard with a note, then both works: the card says who checked how much", async ({ page }) => {
+    const { errors, sent } = await setupPoints(page);
+    await expect(tid(page, "pl-verify-status")).toContainText("Verified in part on the deployed app: 2 points are left for a person to check.");
+    await expect(page.locator(`${WIN} img`)).toHaveCount(0);
+    await expect(answer(page, 2, "works")).toHaveAccessibleName("Works: Criterion 2");
+    const note = page.getByRole("textbox", { name: "Note (optional): Criterion 2" });
+    await note.fill("opened it in two programs");
+    await answer(page, 2, "works").focus();
+    await page.keyboard.press("Enter");
+    await expect(tid(page, "pl-verify-person-say")).toHaveText("Saved.");
+    await expect(answer(page, 2, "works")).toHaveAttribute("aria-pressed", "true");
+    expect(sent[0]!.body).toEqual({ verify_row_id: ROW, merge_sha: SHA, point: 2, answer: "works", note: "opened it in two programs" });
+    await press(page, answer(page, 3, "works"));
+    await expect(tid(page, "pl-verify-status")).toContainText("Verified on the deployed app: the browser checked 3 points and a person 2.");
+    await reload(page);
+    await expect(tid(page, "pl-verify-status")).toContainText("a person 2.");
+    expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  test("doesn't work: the check reads failed, and the bug item is filed only by the press", async ({ page }) => {
+    const { sent, errors } = await setupPoints(page);
+    await press(page, answer(page, 2, "broken"));
+    await expect(tid(page, "pl-verify")).toHaveAttribute("data-status", "failed");
+    await expect(tid(page, "pl-verify-status")).toContainText("Failed: a person found that 1 point does not work.");
+    await expect(tid(page, "pl-verify-no-bug")).toHaveCount(0);
+    expect(sent.filter((s) => s.path.endsWith("-bug"))).toHaveLength(0);
+    await press(page, tid(page, "pl-verify-file-bug"));
+    await expect(tid(page, "pl-verify-person-say")).toHaveText("Filed.");
+    expect(sent.filter((s) => s.path.endsWith("-bug")).map((s) => s.body)).toEqual([{ verify_row_id: ROW, merge_sha: SHA }]);
+    expect(errors).toEqual([]);
+  });
+
+  test("a press on a check that has been replaced saves nothing, says so and shows the new check", async ({ page }) => {
+    const { mock, replace, errors } = await setupPoints(page);
+    replace();
+    mock.activity = activityOf("waiting");
+    await press(page, answer(page, 2, "works"));
+    await expect(tid(page, "pl-verify-person-say")).toContainText("This check was replaced while you were looking at it, so your press was not saved.");
+    await expect(tid(page, "pl-verify")).toHaveAttribute("data-status", "waiting");
+    await expect(tid(page, "pl-verify-point")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("the buttons and the note are touch-sized and stay inside a 375px card", async ({ page }) => {
+    await setupPoints(page);
+    await page.setViewportSize({ width: 375, height: 800 });
+    const detail = await tid(page, "pl-detail").boundingBox();
+    for (const target of [answer(page, 2, "works"), answer(page, 2, "broken"), page.locator(`${WIN} [data-testid="pl-verify-note"]`).first()]) {
+      const box = await target.boundingBox();
+      expect(box!.height).toBeGreaterThanOrEqual(44);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(detail!.x + detail!.width + 1);
+    }
+  });
+});
+
 // ── the pixel check: the method badge of the same row on two fresh pages, and a badge of another method as the negative control ─────────────────────────────
 test.describe("D#749 V4b: pixel check of the method badge", () => {
   test("the same method draws the same badge on a fresh page; another method differs", async ({ page }, info) => {

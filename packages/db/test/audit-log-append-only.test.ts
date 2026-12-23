@@ -627,6 +627,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1233_receipt_reviews.sql',
         // 1240 restates role_settings' and agent_runs' model checks, and 0645 (held back) adds the first of them, so it goes after them.
         '1240_model_opus_5_6.sql',
+        // 1242 (D#6) restates 1233's account_purge_tables() and grants account_purger on its new table, adds a column to 1003's verify_rows and replaces its guard (1020), so it goes after them.
+        '1242_verify_person_answers.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

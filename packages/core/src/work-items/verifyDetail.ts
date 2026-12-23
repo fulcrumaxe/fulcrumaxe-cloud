@@ -68,6 +68,8 @@ export interface VerifyAttemptSummary {
   at: string;
   /** How many criteria that attempt left for a person; above 0, its `verified` covers only part of the checklist. Absent on a row opened before it was recorded. */
   left_for_person?: number;
+  /** A person's verdict on those points: `works` when every one is answered so, `broken` when any one does not work (the attempt then counts as failed). Absent otherwise. */
+  person_judged?: 'works' | 'broken';
 }
 export interface VerifyAttemptDetail {
   attempt: number;
@@ -84,6 +86,8 @@ export interface VerifyAttemptDetail {
 interface Row {
   person_criteria: number[] | null;
   unread_criteria: number | null;
+  person_broken: boolean;
+  person_works: number;
   attempt: number;
   status: VerifyRowStatus;
   reason_code: VerifyReasonCode | null;
@@ -149,7 +153,9 @@ export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, itemI
   // Bug 174: a child checked together with its sibling shows the shared row's attempts.
   const workItemId = (await resolveVerifyHome(client, itemId)).homeId;
   const { rows } = await client.query<Row>(
-    `SELECT r.attempt, r.status, r.reason_code, r.method, r.started_at, r.finished_at, r.created_at, r.result, r.journeys, r.person_criteria, r.unread_criteria
+    `SELECT r.attempt, r.status, r.reason_code, r.method, r.started_at, r.finished_at, r.created_at, r.result, r.journeys, r.person_criteria, r.unread_criteria,
+            EXISTS (SELECT 1 FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'broken') AS person_broken,
+            (SELECT COALESCE(sum(CASE WHEN a.point = 0 THEN r.unread_criteria ELSE 1 END), 0)::int FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'works') AS person_works
        FROM verify_rows r
        JOIN verify_settings s ON s.repo_id = r.repo_id AND s.account_id = r.account_id AND s.enabled
       WHERE r.work_item_id = $1::uuid
@@ -174,7 +180,7 @@ export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, itemI
     // A row that has not finished shows no journey outcomes: nothing was answered yet.
     journeys: finished ? journeys : journeys.map((j) => ({ ...j, status: 'skipped' as const, reason: null })),
     attempts: known
-      .map((r) => ({ attempt: r.attempt, status: r.status, reason: r.status === 'unverified' && r.reason_code !== null && VERIFY_REASON_CODES.includes(r.reason_code) ? r.reason_code : null, at: (r.finished_at ?? r.created_at).toISOString(), ...(r.person_criteria === null ? {} : { left_for_person: leftForPerson(r) }) }))
+      .map((r) => ({ attempt: r.attempt, status: r.status, reason: r.status === 'unverified' && r.reason_code !== null && VERIFY_REASON_CODES.includes(r.reason_code) ? r.reason_code : null, at: (r.finished_at ?? r.created_at).toISOString(), ...(r.person_criteria === null ? {} : { left_for_person: leftForPerson(r) }), ...(r.person_broken ? { person_judged: 'broken' as const } : r.person_works > 0 && r.person_works >= leftForPerson(r) ? { person_judged: 'works' as const } : {}) }))
       .reverse(),
   };
 }

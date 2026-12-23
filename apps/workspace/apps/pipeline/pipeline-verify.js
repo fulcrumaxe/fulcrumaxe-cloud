@@ -154,6 +154,69 @@ export const VERIFY_ATTEMPT_UNAVAILABLE = "This attempt could not be read.";
 export const VERIFY_NO_JOURNEYS = "No steps were recorded for this attempt.";
 export const VERIFY_TIMES_NOTE = "Times are for the whole attempt.";
 const VERIFY_PART_WORDS = "Verified in part on the deployed app";
+/** D#6: the points a passed check left to a person, and the person's answers. The criterion text and the note are untrusted: cut again here and drawn as text only. */
+export const VERIFY_POINTS_HEADING = "Points for a person to check";
+export const VERIFY_WORKS_LABEL = "Works";
+export const VERIFY_BROKEN_LABEL = "Doesn't work";
+export const VERIFY_NOTE_LABEL = "Note (optional)";
+export const VERIFY_SAVED = "Saved.";
+export const VERIFY_REPLACED_SENTENCE = "This check was replaced while you were looking at it, so your press was not saved. The card now shows the newest check.";
+export const VERIFY_BUG_FILE_LABEL = "File a bug item";
+export const VERIFY_BUG_FILE_NOTE = "No bug item is filed until you press this.";
+export const VERIFY_BUG_FILED = "Filed.";
+export const VERIFY_BUG_EXISTS = "This merge already has a bug item that covers these points, so no new one was filed. Open it below.";
+export const VERIFY_NOTE_LEAD = "Note: ";
+export const VERIFY_AGAIN_RESETS_NOTE = "If the app merged this change, pressing it also starts the repository's count of hands-free passes again from zero.";
+export const VERIFY_SOURCE_HEADING = "What this bug item was filed for";
+export const VERIFY_SOURCE_OPEN_LABEL = "Open the item that was checked";
+const sourceLead = (n) => "A person checked pull request #" + n + " after it merged and found that this does not work:";
+export const VERIFY_UNJUDGEABLE_SENTENCE = "These points cannot be answered here: this check was made before their text was kept. Verify again makes a check whose points can be answered.";
+export const VERIFY_NOTE_MAX = 500;
+const POINT_TEXT_CAP = 400;
+const pointsWord = (n) => n + (n === 1 ? " point" : " points");
+const pointTitle = (p) => (p.point === 0 ? "The " + pointsWord(p.count) + " past the first 30, answered together (read them in the Spec)" : "Criterion " + p.point);
+/** The person section of a check, or null when the answer holds none this build can draw. */
+export function verifyPersonView(pc) {
+  if (!isObj(pc) || typeof pc.row_id !== "string" || !ITEM_ID.test(pc.row_id) || typeof pc.merge_sha !== "string" || !Array.isArray(pc.points)) return null;
+  const points = pc.points
+    .filter((p) => isObj(p) && Number.isInteger(p.point) && p.point >= 0 && p.point <= 999 && Number.isInteger(p.count) && p.count >= 1)
+    .slice(0, 90)
+    .map((p) => {
+      const answer = p.answer === "works" || p.answer === "broken" ? p.answer : null;
+      const by = shortText(p.by, 100);
+      const when = typeof p.at === "string" ? formatWhen(p.at) : "";
+      const word = answer === "works" ? VERIFY_WORKS_LABEL : VERIFY_BROKEN_LABEL;
+      return {
+        point: p.point,
+        count: p.count,
+        title: pointTitle(p),
+        text: shortText(p.text, POINT_TEXT_CAP),
+        answer,
+        note: shortText(p.note, VERIFY_NOTE_MAX),
+        answered: answer === null ? "Not answered yet." : "Answered \"" + word + "\" by " + (by || "a member of this workspace") + (when === "" ? "." : ", " + when + "."),
+      };
+    });
+  return {
+    rowId: pc.row_id,
+    mergeSha: pc.merge_sha,
+    judgeable: pc.judgeable === true,
+    canAnswer: pc.can_answer === true,
+    verdict: pc.verdict === "works" || pc.verdict === "broken" ? pc.verdict : "open",
+    points,
+  };
+}
+/** D#6: what a bug item was filed for, from the server's `verify_source`; null when there is none this build can draw. */
+export function verifySourceView(data) {
+  const s = data && data.verify_source;
+  if (!isObj(s) || typeof s.item_id !== "string" || !ITEM_ID.test(s.item_id) || !Number.isInteger(s.pr_number) || !Array.isArray(s.points)) return null;
+  const points = s.points
+    .filter((p) => isObj(p) && Number.isInteger(p.point) && p.point >= 0 && p.point <= 999 && Number.isInteger(p.count) && p.count >= 1)
+    .slice(0, 90)
+    .map((p) => ({ point: p.point, title: pointTitle(p), text: shortText(p.text, POINT_TEXT_CAP), note: shortText(p.note, VERIFY_NOTE_MAX) }));
+  if (points.length === 0) return null;
+  return { itemId: s.item_id.toLowerCase(), lead: sourceLead(s.pr_number), points };
+}
+
 const STEP_LABEL_CAP = 120;
 const STEP_NOTE_CAP = 200;
 const shortText = (t, cap) => (typeof t === "string" ? t.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]/g, " ").replace(/\s+/g, " ").trim().slice(0, cap) : "");
@@ -202,10 +265,15 @@ export function verifyAttemptView(d) {
   const attempts = (Array.isArray(d.attempts) ? d.attempts : [])
     .filter((a) => isObj(a) && Number.isInteger(a.attempt) && typeof a.status === "string" && Object.hasOwn(VERIFY_STATUS_WORDS, a.status))
     .slice(-20)
-    .map((a) => ({ n: a.attempt, label: "Attempt " + a.attempt + ": " + (a.status === "verified" && countOf(a.left_for_person) > 0 ? VERIFY_PART_WORDS : VERIFY_STATUS_WORDS[a.status].replace(/\.$/, "")) }));
+    .map((a) => ({ n: a.attempt, label: "Attempt " + a.attempt + ": " + attemptWords(a) }));
   return { attempt: d.attempt, title: "Attempt " + d.attempt, times: times.length > 0 ? times.join(". ") + ". " + VERIFY_TIMES_NOTE : null, journeys, attempts };
 }
 const countOf = (n) => (Number.isInteger(n) && n >= 0 ? n : null);
+function attemptWords(a) {
+  if (a.status === "verified" && a.person_judged === "broken") return "Failed: a person found a problem";
+  if (a.status === "verified" && a.person_judged === "works") return "Verified by the browser and a person";
+  return a.status === "verified" && countOf(a.left_for_person) > 0 ? VERIFY_PART_WORDS : VERIFY_STATUS_WORDS[a.status].replace(/\.$/, "");
+}
 /** Bug 176: the server's own fixed sentence from a `{ sentence }` object (`verify.waits_for`, `waits_for_sibling`, `with_sibling`), shown as given; anything else draws nothing. */
 export function verifyOwnSentence(o) {
   return isObj(o) && typeof o.sentence === "string" && o.sentence.trim() !== "" && o.sentence.length <= 300 ? o.sentence : null;
@@ -223,7 +291,25 @@ export function verifySection(data) {
   const when = !held && typeof v.at === "string" ? formatWhen(v.at) : "";
   // A pass with points left for a person says so in the first line, so it never reads as if everything was checked.
   const left = countOf(v.left_for_person);
-  const statusWords = v.status === "verified" && left !== null && left > 0 ? VERIFY_PART_WORDS + ": " + left + (left === 1 ? " point is" : " points are") + " left for a person to check." : VERIFY_STATUS_WORDS[v.status];
+  const person = verifyPersonView(v.person_check);
+  const answered = (answer) => (person === null ? 0 : person.points.reduce((n, p) => n + (p.answer === answer ? p.count : 0), 0));
+  const open = left === null ? 0 : Math.max(0, left - answered("works"));
+  let statusWords = VERIFY_STATUS_WORDS[v.status];
+  if (person !== null && person.verdict === "broken") {
+    statusWords = "Failed: a person found that " + pointsWord(answered("broken")) + (answered("broken") === 1 ? " does" : " do") + " not work.";
+  } else if (person !== null && person.verdict === "works" && passed !== null) {
+    // Never "verified" alone: it says who checked how much.
+    statusWords = "Verified on the deployed app: the browser checked " + pointsWord(passed) + " and a person " + answered("works") + ".";
+  } else if (v.status === "verified" && open > 0) {
+    statusWords = VERIFY_PART_WORDS + ": " + open + (open === 1 ? " point is" : " points are") + " left for a person to check.";
+  }
+  // The answerable points replace the number-only lines; a row whose points cannot be answered keeps them and says why.
+  const criteria = verifyCriteriaLines(v.criteria, v.criteria_unread);
+  if (criteria !== null && person !== null && person.judgeable) {
+    criteria.person = null;
+    criteria.unread = null;
+  }
+  const redo = v.status === "failed" || v.status === "unverified" || (person !== null && !person.judgeable);
   const holdWhy = held && isObj(v.hold) && typeof v.hold.reason === "string" && Object.hasOwn(VERIFY_HOLD_SENTENCES, v.hold.reason) ? (v.hold.reason === "needs_sign_in" && v.method === "playwright_sandbox" ? VERIFY_SANDBOX_SIGN_IN_SENTENCE : VERIFY_HOLD_SENTENCES[v.hold.reason]) : null;
   const holdWhen = holdWhy !== null && typeof v.hold.since === "string" ? formatWhen(v.hold.since) : "";
   // A waiting row says what it waits for in the server's sentence instead of the bare "Waiting to start."; a row folded into a sibling's check says so beside the shared verdict.
@@ -238,13 +324,17 @@ export function verifySection(data) {
     hold: holdWhy === null ? null : holdWhy + (holdWhen !== "" ? " Waiting since " + holdWhen + "." : ""),
     counts,
     method: !held && typeof v.method === "string" && Object.hasOwn(VERIFY_METHOD_WORDS, v.method) ? { id: v.method, label: VERIFY_METHOD_WORDS[v.method] } : null,
-    criteria: verifyCriteriaLines(v.criteria, v.criteria_unread),
+    criteria,
+    person,
     account: v.account === "matched" ? "Signed in as the account set for checking." : null,
     attempt: verifyAttemptView(v.attempt_detail),
     refused: refusedLine(v.refused),
-    bugItemId: v.status === "failed" && typeof v.bug_item_id === "string" && ITEM_ID.test(v.bug_item_id) ? v.bug_item_id.toLowerCase() : null,
+    // A bug item filed for a person's "doesn't work" stays linked if the answer is later changed.
+    bugItemId: (v.status === "failed" || person !== null) &&typeof v.bug_item_id === "string" && ITEM_ID.test(v.bug_item_id) ? v.bug_item_id.toLowerCase() : null,
     // The server decides (its list of actions); this only checks the status is one the button belongs to.
-    again: (v.status === "failed" || v.status === "unverified") && Array.isArray(data.actions) && data.actions.includes("verify_again"),
+    again: redo && Array.isArray(data.actions) && data.actions.includes("verify_again"),
+    // Points left unanswered on a passed check leave the count of hands-free passes as it is; running the check again is a person step, which resets it.
+    againResets: v.status === "verified" && person !== null && !person.judgeable,
   };
 }
 
@@ -271,6 +361,131 @@ export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
     const say = el.querySelector('[data-testid="pl-verify-again-say"]');
     if (say) say.focus({ preventScroll: true });
     load();
+  }
+
+  let vPerson = { busy: false, say: "" }; // the press on a point or on File a bug item, and what came of it
+  let vNotes = new Map(); // check and point -> the note as typed and not yet sent, kept across redraws
+
+  async function personPress(path, body, done) {
+    const id = itemId();
+    if (id === null || vPerson.busy) return;
+    vPerson = { busy: true, say: "" };
+    render();
+    let say;
+    try {
+      const answer = await deps.call("POST", "/api/v1/work-items/" + encodeURIComponent(id) + path, body);
+      say = typeof done === "function" ? done(answer) : done;
+      if (itemId() === id && body.point !== undefined) vNotes.delete(noteKey(body.verify_row_id, body.point));
+    } catch (e) {
+      // 409: the check named in the press is no longer the newest one.
+      say = e && e.code === "action_not_available" ? VERIFY_REPLACED_SENTENCE : approveSentenceFor(e && e.status === 429 ? "rate_limited" : e && e.code);
+    }
+    if (itemId() !== id) return;
+    vPerson = { busy: false, say };
+    render();
+    const line = el.querySelector('[data-testid="pl-verify-person-say"]');
+    if (line) line.focus({ preventScroll: true });
+    load();
+  }
+
+  /** The panel redraws by replacing its nodes, so a note being typed takes focus and caret back after a redraw. */
+  function keepTyping() {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const key = active && typeof active.getAttribute === "function" ? active.getAttribute("data-vp-note") : null;
+    if (key === null) return;
+    const at = [active.selectionStart, active.selectionEnd];
+    queueMicrotask(() => {
+      const again = el.querySelector('[data-vp-note="' + key + '"]');
+      if (!again || again === document.activeElement) return;
+      again.focus({ preventScroll: true });
+      again.setSelectionRange(at[0], at[1]);
+    });
+  }
+
+  const noteKey = (rowId, point) => rowId + ":" + point;
+
+  function pointRow(person, p) {
+    const textId = "pl-vp-" + p.point;
+    const key = noteKey(person.rowId, p.point);
+    // Only what this person typed is sent: a stored note stays with its writer and its answer (the server keeps it for the same person repeating the same answer).
+    const press = (answer) => {
+      const note = (vNotes.get(key) ?? "").trim();
+      personPress("/verify-judgement", { verify_row_id: person.rowId, merge_sha: person.mergeSha, point: p.point, answer, ...(note === "" ? {} : { note }) }, VERIFY_SAVED);
+    };
+    const button = (answer, label) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: "pl-act",
+          "data-testid": "pl-verify-" + answer,
+          "aria-label": label + ": " + p.title,
+          "aria-describedby": textId,
+          "aria-pressed": p.answer === answer ? "true" : "false",
+          "aria-disabled": vPerson.busy ? "true" : "false",
+          onClick: () => press(answer),
+        },
+        label
+      );
+    return h(
+      "li",
+      { "data-testid": "pl-verify-point", "data-point": String(p.point), "data-answer": p.answer ?? "none" },
+      h("p", { id: textId }, h("strong", { "data-testid": "pl-verify-point-title" }, p.title), p.text ? [": ", h("span", { "data-testid": "pl-verify-point-text" }, p.text)] : null),
+      h("p", { class: "pl-muted", "data-testid": "pl-verify-point-answered" }, p.answered),
+      p.note ? h("p", { "data-testid": "pl-verify-point-note" }, VERIFY_NOTE_LEAD + p.note) : null,
+      person.canAnswer
+        ? [
+            h(
+              "label",
+              { class: "pl-muted" },
+              VERIFY_NOTE_LABEL,
+              " ",
+              h("input", {
+                type: "text",
+                maxlength: String(VERIFY_NOTE_MAX),
+                "data-testid": "pl-verify-note",
+                "data-vp-note": key,
+                "aria-label": VERIFY_NOTE_LABEL + ": " + p.title,
+                value: vNotes.get(key) ?? "",
+                onInput: (e) => vNotes.set(key, e.target.value),
+              })
+            ),
+            " ",
+            button("works", VERIFY_WORKS_LABEL),
+            " ",
+            button("broken", VERIFY_BROKEN_LABEL),
+          ]
+        : null
+    );
+  }
+
+  function personBlock(v) {
+    const person = v.person;
+    if (person === null) return null;
+    if (!person.judgeable) return h("p", { "data-testid": "pl-verify-unjudgeable" }, VERIFY_UNJUDGEABLE_SENTENCE);
+    keepTyping();
+    return h(
+      "div",
+      { class: "pl-verify-person", "data-testid": "pl-verify-person" },
+      h("h4", null, VERIFY_POINTS_HEADING),
+      h("ul", null, person.points.map((p) => pointRow(person, p))),
+      person.verdict === "broken" && v.bugItemId === null && person.canAnswer
+        ? [
+            h(
+              "button",
+              {
+                type: "button",
+                class: "pl-act",
+                "data-testid": "pl-verify-file-bug",
+                "aria-disabled": vPerson.busy ? "true" : "false",
+                onClick: () => personPress("/verify-judgement-bug", { verify_row_id: person.rowId, merge_sha: person.mergeSha }, (r) => (r && r.filed === false ? VERIFY_BUG_EXISTS : VERIFY_BUG_FILED)),
+              },
+              VERIFY_BUG_FILE_LABEL
+            ),
+            h("p", { class: "pl-muted" }, VERIFY_BUG_FILE_NOTE),
+          ]
+        : null
+    );
   }
 
   /** An older attempt the person picked: { n, phase: "loading" | "ready" | "error", view }. Null shows the newest, which the activity read carries. */
@@ -386,29 +601,59 @@ export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
       v.criteria && v.criteria.checks ? h("p", { class: "pl-muted", "data-testid": "pl-verify-criteria-checks" }, v.criteria.checks) : null,
       v.criteria && v.criteria.person ? h("p", { "data-testid": "pl-verify-criteria-person" }, v.criteria.person) : null,
       v.criteria && v.criteria.unread ? h("p", { "data-testid": "pl-verify-criteria-unread" }, v.criteria.unread) : null,
+      personBlock(v),
+      // Outside the person block: it must still be read when a newer check, with no points, has taken this one's place.
+      vPerson.say !== "" ? h("p", { role: "status", tabindex: "-1", "data-testid": "pl-verify-person-say" }, vPerson.say) : null,
       v.account ? h("p", { class: "pl-muted", "data-testid": "pl-verify-account" }, v.account) : null,
       attemptBlock(v.attempt),
-      v.status === "failed" && v.bugItemId === null ? h("p", { class: "pl-muted", "data-testid": "pl-verify-no-bug" }, VERIFY_NO_BUG_SENTENCE) : null,
+      v.status === "failed" && v.bugItemId === null && v.person === null ? h("p", { class: "pl-muted", "data-testid": "pl-verify-no-bug" }, VERIFY_NO_BUG_SENTENCE) : null,
       v.bugItemId && deps.onOpenItem ? h("button", { type: "button", class: "pl-act", "data-testid": "pl-verify-bug", onClick: () => deps.onOpenItem(v.bugItemId) }, VERIFY_BUG_LABEL) : null,
       v.again
         ? [
             h("button", { type: "button", class: "pl-act", "data-testid": "pl-verify-again", "aria-disabled": vAgain.phase === "sending" ? "true" : "false", onClick: () => vAgain.phase !== "sending" && verifyAgainCall() }, VERIFY_AGAIN_LABEL),
             h("p", { class: "pl-muted", "data-testid": "pl-verify-again-note" }, VERIFY_AGAIN_NOTE),
+            v.againResets ? h("p", { "data-testid": "pl-verify-again-resets" }, VERIFY_AGAIN_RESETS_NOTE) : null,
           ]
         : null,
       vAgain.text !== "" ? h("p", { role: "status", tabindex: "-1", "data-testid": "pl-verify-again-say", "data-phase": vAgain.phase }, vAgain.text) : null
     );
   }
 
+  function sourceBlock(s) {
+    return h(
+      "section",
+      { class: "pl-ins-verify", "data-testid": "pl-verify-source" },
+      h("h3", { class: "pl-detail-sub" }, VERIFY_SOURCE_HEADING),
+      h("p", null, s.lead),
+      h(
+        "ul",
+        null,
+        s.points.map((p) =>
+          h(
+            "li",
+            { "data-testid": "pl-verify-source-point", "data-point": String(p.point) },
+            h("p", null, h("strong", null, p.title), p.text ? [": ", h("span", { "data-testid": "pl-verify-source-text" }, p.text)] : null),
+            p.note ? h("p", { "data-testid": "pl-verify-source-note" }, VERIFY_NOTE_LEAD + p.note) : null
+          )
+        )
+      ),
+      deps.onOpenItem ? h("button", { type: "button", class: "pl-act", "data-testid": "pl-verify-source-open", onClick: () => deps.onOpenItem(s.itemId) }, VERIFY_SOURCE_OPEN_LABEL) : null
+    );
+  }
+
   return {
-    /** The section for one activity answer, or null when it holds no check this build can draw. */
+    /** The sections for one activity answer (the item's check, and what a bug item was filed for), or null when it holds neither in a form this build can draw. */
     block(data) {
       const v = verifySection(data);
-      return v === null ? null : verifyBlock(v);
+      const source = verifySourceView(data);
+      if (source === null) return v === null ? null : verifyBlock(v);
+      return [v === null ? null : verifyBlock(v), sourceBlock(source)];
     },
     /** The panel moved to another item. */
     reset() {
       vAgain = { phase: "idle", text: "" };
+      vPerson = { busy: false, say: "" };
+      vNotes = new Map();
       vPick = null;
     },
   };
