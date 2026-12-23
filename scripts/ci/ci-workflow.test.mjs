@@ -2469,18 +2469,48 @@ async function runPairedCopy(job, headRef, { labels = [], status = 200 } = {}) {
 }
 const PAIRED_JOBS = ["check-static", "check-tests", "workspace-e2e", "e2e-runner"];
 
-test("paired copy: every job with the step marks a run branch and a planned child's branch as a copy", async () => {
+const RUN_ID = "141accef-408a-490f-b560-acffb689c897";
+
+test("paired copy: every job with the step marks the item's branch, a planned child's and a run branch as a copy", async () => {
   const withStep = Object.keys(ciDoc.jobs).filter((j) => ciDoc.jobs[j].steps?.some((x) => x.name === "Paired copy"));
   assert.deepEqual(withStep.sort(), [...PAIRED_JOBS].sort());
-  const copies = ["fx/141accef-408a-490f-b560-acffb689c897-g1", "fx/981-card", "fx/7-a", "fx/981-fu-0123456789ab", `fx/981-${"k".repeat(32)}`, "fx/981-fixtures"];
+  const copies = [
+    "fx/issue-981", "fx/issue-1", `fx/${RUN_ID}-g1`, `fx/${RUN_ID}-g2`, `fx/${RUN_ID}-g123456789`,
+    "fx/981-card", "fx/7-a", "fx/981-fu-0123456789ab", `fx/981-${"k".repeat(32)}`, "fx/981-fixtures",
+  ];
   for (const job of PAIRED_JOBS) for (const ref of copies) assert.equal(await runPairedCopy(job, ref), true, `${job} ${ref}`);
+});
+
+test("paired copy: the branch names the app's own code makes are all copies", async () => {
+  const read = (p) => readFileSync(path.join(repoRoot, p), "utf8");
+  const identity = read("packages/core/src/work-items/buildIdentity.ts");
+  // The real arrow functions, from their source (this test runs without an install, so the TypeScript is not imported).
+  const real = (name) => {
+    const m = new RegExp(`export const ${name} = \\(([^)]*)\\): string => (\`[^\`]*\`);`).exec(identity);
+    assert.ok(m, `${name} moved: update this test and the Paired copy step`);
+    return new Function(...m[1].split(",").map((a) => a.split(":")[0].trim()), `return ${m[2]};`);
+  };
+  const runRest = /const RUN_BRANCH_REST = "([^"]+)";/.exec(read("packages/runner-protocol/src/job.ts"))?.[1];
+  assert.ok(runRest, "RUN_BRANCH_REST moved");
+  const names = [real("branchFor")(981), real("childBranchFor")(981, "card"), real("sandboxRunBranch")(RUN_ID.toUpperCase())];
+  for (const generation of [1, 7]) {
+    const name = `fx/${RUN_ID}-g${generation}`;
+    assert.match(name, new RegExp(`^fx/${runRest}$`));
+    names.push(name);
+  }
+  for (const job of PAIRED_JOBS) for (const ref of names) assert.equal(await runPairedCopy(job, ref), true, `${job} ${ref}`);
 });
 
 test("paired copy: any other fx/ branch runs in full, in every job", async () => {
   const others = [
-    "fx/issue-981", "fx/p-141accef-408a-490f-b560-acffb689c897", "fx/141accef-g1-extra", "fx/981", "fx/981-", "fx/0981-card", "fx/-card",
+    "fx/p-141accef-408a-490f-b560-acffb689c897", "fx/141accef-g1-extra", "fx/981", "fx/981-", "fx/0981-card", "fx/-card",
     "fx/981_card", "fx/981-Card", "fx/981-card/x", "fx/x/981-card", "fx/981-card.x", `fx/981-${"k".repeat(33)}`, "fx/1234567890123-card",
     "fx/981-fix-abc", "fx/981-check-abc", "fx/981-card$(echo)", "",
+    // near misses of the item and run forms
+    "fx/issue-", "fx/issue-0981", "fx/issue-981-x", "fx/issue-981/x", "fx/Issue-981", "fx/issue-1234567890123", "fx/x-g1", "fx/issue-981-g1",
+    `fx/${RUN_ID}`, `fx/${RUN_ID}-g0`, `fx/${RUN_ID}-g01`, `fx/${RUN_ID}-g1234567890`, `fx/${RUN_ID}-g1x`, `fx/x${RUN_ID}-g1`, `fx/${RUN_ID.toUpperCase()}-g1`,
+    // the app's own pull requests that have no public one beside them
+    "fx/engine-install-1.2.3", "fx/engine-update-1.2.3", "fx/engine-remove-1.2.3", "fx/twin-sync-0123456789ab", "main",
   ];
   for (const job of PAIRED_JOBS) for (const ref of others) assert.equal(await runPairedCopy(job, ref), false, `${job} ${ref}`);
 });
@@ -2505,6 +2535,21 @@ test("paired copy: heavy steps skip, the secret scan, migration lint and script 
   // jobs keep their real names and have no job-level skip for this (the merge gate refuses a `skipped` required check)
   for (const [name] of COPY_JOBS) assert.doesNotMatch(String(ciDoc.jobs[name].if ?? ""), /PAIRED|Bot|fx\//);
   assert.equal(ciDoc.jobs["workspace-e2e-required"].name, "workspace-e2e (${{ matrix.project }})");
+});
+
+test("paired copy: all four jobs decide by the same rule, up to the flags each one sets", () => {
+  const steps = PAIRED_JOBS.map((job) => ciDoc.jobs[job].steps.find((x) => x.name === "Paired copy"));
+  const rule = (x) => {
+    const at = x.run.indexOf('echo "CI_PAIRED_COPY=true"');
+    assert.ok(at > 0);
+    return JSON.stringify({ if: x.if, env: x.env, run: x.run.slice(0, at) });
+  };
+  for (const x of steps) assert.equal(rule(x), rule(steps[0]));
+});
+
+test("paired copy: a copy with only overlay changes still runs the overlay checks, the one thing that covers a change with nothing public", () => {
+  const flagged = { ...ctxFor("pull_request", true), "env.CI_PAIRED_COPY": "true", "env.CI_SCOPE_OVERLAY": "true" };
+  assert.equal(runs(stepNamed(checkSteps, "Overlay checks"), flagged), true);
 });
 
 test("paired copy: an ordinary private pull request, a fork lookalike and every public run are unchanged", () => {
