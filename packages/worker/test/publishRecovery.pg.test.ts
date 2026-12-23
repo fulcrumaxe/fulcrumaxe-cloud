@@ -9,7 +9,7 @@ import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { stampPlanePush } from "@fx/core/src/repos/planePushRecord.js";
-import { readPublicChange } from "@fx/core/src/repos/publicChange.js";
+import { readPublicChange, RESTACK_FAILED_SENTENCE } from "@fx/core/src/repos/publicChange.js";
 import { readOperatorFacts } from "@fx/core/src/work-items/operatorActions.js";
 import { PRIVATE_PR_MARKER } from "@fx/core/src/work-items/stackParentPull.js";
 import { RUNNER_REPLACE_ROUND_KIND, createFakeSandbox, type AgentRuntime } from "@fx/runner";
@@ -842,6 +842,74 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     const second = await restackRun(made.parentHead, s.piece);
     expect((await settle(second)).publish).toMatchObject({ kind: "published", state: "pr_opened" });
     expect(git(pub, "diff", "--name-only", "main", await publicBranch()).split("\n").sort()).toEqual([GEN, "src/feature.txt"]);
+  });
+
+  const sentence = () => withTenant(appPool, A.accountId, async (c) => (await readPublicChange(c, A.accountId, A.workItemId, await readOperatorFacts(c, A.workItemId, "owner")))!.sentence);
+  const events = async (): Promise<string[]> => (await admin.query<{ kind: string }>("SELECT e.kind FROM run_events e JOIN agent_runs r ON r.id = e.run_id WHERE r.work_item_id = $1 AND e.kind IN ('plane.restack_failed', 'plane.restack_cleared') ORDER BY e.created_at, e.seq", [A.workItemId])).rows.map((r) => r.kind);
+
+  it("a parent with no private branch and no published commit is logged by a fixed step, said on the card once, and unsaid when a later look gets through", async () => {
+    const s = await correctedParent();
+    await settle(s.piece);
+    const before = await sentence();
+    expect(before).not.toBe(RESTACK_FAILED_SENTENCE);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const gone = { ...deps().fixHeads!, privateHead: async () => null };
+    expect(await restackState(writerPool, gone, who(), repo())).toBeNull();
+    expect(await restackState(writerPool, gone, who(), repo())).toBeNull();
+    expect(JSON.parse(String(warn.mock.calls[0]![0]))).toEqual({ event: "plane.restack_unavailable", work_item_id: A.workItemId, step: "read_published_commit", error: "missing" });
+    warn.mockRestore();
+    expect(await sentence()).toBe(RESTACK_FAILED_SENTENCE);
+    expect(await events()).toEqual(["plane.restack_failed"]);
+    expect(await restackDue(writerPool, deps().fixHeads, who(), repo())).not.toBeNull();
+    expect(await sentence()).toBe(before);
+    expect(await events()).toEqual(["plane.restack_failed", "plane.restack_cleared"]);
+  });
+
+  it("a restack round that cannot be started is said on the card, and the next push of the default branch starts it and clears it", async () => {
+    const s = await stackedOnParent({ [GEN]: gen("PARENT") }, { [GEN]: gen("PARENT", "ITEM"), "src/feature.txt": "feature\n" });
+    land({ [GEN]: PARENT_FIXED });
+    await settle(s.piece);
+    s.merged();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const d = wakeDeps();
+    expect(await wake({ ...d, startAdvance: async () => Promise.reject(new Error("no")) })).toBe(0);
+    warn.mockRestore();
+    expect(await sentence()).toBe(RESTACK_FAILED_SENTENCE);
+    expect(await wake(d)).toBe(1);
+    expect(await wake(d)).toBe(0);
+    expect(await sentence()).not.toBe(RESTACK_FAILED_SENTENCE);
+    const made = agentRestacks();
+    expect((await settle(await restackRun(made.parentHead, s.piece))).publish).toMatchObject({ kind: "published", state: "pr_opened" });
+    expect(await sentence()).not.toBe(RESTACK_FAILED_SENTENCE);
+  });
+
+  it("the card promises a restack only while one can still happen: at the attempt limit, stopped, or with no button for the reader, it says what is left", async () => {
+    const s = await stackedOnParent({ [GEN]: gen("PARENT") }, { [GEN]: gen("PARENT", "ITEM"), "src/feature.txt": "feature\n" });
+    land({ [GEN]: PARENT_FIXED });
+    await settle(s.piece);
+    s.merged();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    expect(await wake({ ...wakeDeps(), startAdvance: async () => Promise.reject(new Error("no")) })).toBe(0);
+    warn.mockRestore();
+    const said = (role: string) => withTenant(appPool, A.accountId, async (c) => (await readPublicChange(c, A.accountId, A.workItemId, await readOperatorFacts(c, A.workItemId, role)))!);
+    const moved = "The pull request this change was stacked on has merged, but the cloud could not move this change onto the default branch.";
+    expect((await said("owner")).sentence).toBe(RESTACK_FAILED_SENTENCE);
+    expect((await said("member")).sentence).toBe(`${moved} It tries again when that branch is next updated.`);
+    await admin.query("UPDATE work_items SET halted_at = now(), halt_action_id = gen_random_uuid() WHERE id = $1", [A.workItemId]);
+    expect((await said("owner")).sentence).toBe(`${moved} This item is stopped, so the cloud does not try again while it is.`);
+    await admin.query("UPDATE work_items SET halted_at = NULL, halt_action_id = NULL WHERE id = $1", [A.workItemId]);
+    await admin.query(
+      `INSERT INTO plane_push_attempts (account_id, plane_push_id, runtime, kind, attempt_no, finished_at)
+       SELECT p.account_id, p.id, 'sandbox', 'push', last.n + more.i, now()
+         FROM plane_pushes p, generate_series(1, 3) AS more(i),
+              LATERAL (SELECT max(attempt_no) AS n, count(*) FILTER (WHERE kind = 'push') AS pushes FROM plane_push_attempts x WHERE x.plane_push_id = p.id) last
+        WHERE p.work_item_id = $1 AND more.i <= 3 - last.pushes`,
+      [A.workItemId],
+    );
+    const spent = await said("owner");
+    expect(spent.actions).not.toContain("retry_push");
+    expect(spent.sentence).toBe(`${moved} The push has been tried three times, so close this item and start the change as a new one.`);
+    expect(await wake(wakeDeps())).toBe(0);
   });
 
   it("a wait check that cannot be read counts as waiting", async () => {

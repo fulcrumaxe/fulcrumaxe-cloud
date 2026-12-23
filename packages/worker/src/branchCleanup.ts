@@ -2,9 +2,10 @@ import type { Pool, PoolClient } from "pg";
 import { listDueBranchCleanups, BRANCH_CLEANUP_LIST_LIMIT } from "@fx/db/src/branchCleanupLister.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { BUILD_BRANCH_KIND, resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
+import { PRIVATE_PR_MARKER } from "@fx/core/src/work-items/stackParentPull.js";
 import { deleteBranchWithToken, mintBranchDeleteToken, BranchDeleteTokenError, DELETABLE_BRANCH, InstallationHttpError, type BranchDeleteDeps, type BranchDeleteOutcome, type BranchDeleteGrant, type RunnerGitTicketSigner } from "@fx/github";
 import { PLANE_PUBLISH_ROLE } from "@fx/runner";
-import { closePrivateCopy, PrCloseError, PublicPrStillOpen, type PrCloseOpen, type PrCloseOutcome, type PublicPrState } from "./privatePrClose.js";
+import { closePrivateCopy, openDependents, PrCloseError, PublicPrStillOpen, type PrCloseOpen, type PrCloseOutcome, type PublicPrState } from "./privatePrClose.js";
 
 /**
  * D#598 P1f-5d: the branch cleanup sweep, the cron's body. When a paired item reaches `merged`, `closed_unmerged` or `closed`, the private branches the
@@ -30,6 +31,10 @@ import { closePrivateCopy, PrCloseError, PublicPrStillOpen, type PrCloseOpen, ty
  * item whose public branch a person took over. Its outcome is recorded under `pr:<number>` next to the branches, so a replay closes nothing twice. This
  * step runs only when the caller gave a pull-request client (`closePr`); without one the sweep is what it was.
  *
+ * A branch that an open pull request still uses as its base is KEPT, and so is one GitHub cannot say that about (openDependents, asked right before the
+ * delete). Nothing is recorded for a kept branch and it costs none of the five attempts: the item is asked for again after an hour, until that pull
+ * request has been moved or closed.
+ *
  * With no signing key the pass does nothing and records nothing (the health check names it); the pending-work marker keeps an idle platform from calling.
  */
 
@@ -39,6 +44,11 @@ export const CLEANUP_PASS_BUDGET_MS = 40_000;
 export const CLEANUP_RETRY_AFTER_MS = 15 * 60_000;
 /** A cleanup that could not reach GitHub is tried this many times in all; the last failed one is final (`gave_up`). */
 const MAX_ATTEMPTS = 5;
+/** The wait before a kept branch is looked at again. */
+const KEPT_RECHECK_SECONDS = 60 * 60;
+/** A branch kept for this long is asked about once a day. */
+const KEPT_SLOW_AFTER_DAYS = 3;
+const KEPT_SLOW_RECHECK_SECONDS = 86_400;
 /** The wait before the next attempt, by attempts so far: 15, 30, 60, 120 minutes. */
 const backoffSeconds = (attempts: number): number => 15 * 60 * 2 ** (attempts - 1);
 /** The most branches one item is cleaned of in a pass. */
@@ -69,6 +79,8 @@ export interface BranchCleanupDeps {
   github: BranchCleanupGithub;
   /** Opens the client that lists and closes the private copy's pull request (apps/web binds it; fenced for a `runner_local` repository). Absent: the step does not run. */
   closePr?: PrCloseOpen;
+  /** The client the base question is asked with (only its list is used). Default: `closePr`. With neither, nothing can be asked and every branch is kept. */
+  dependents?: PrCloseOpen;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -94,6 +106,8 @@ interface ItemState {
   priorAttempts: number;
   prior: Outcome[];
   publicState: PublicPrState;
+  /** The cleanup of this close was first recorded more than `KEPT_SLOW_AFTER_DAYS` ago. */
+  longKept: boolean;
 }
 
 const TERMINAL = ["merged", "closed_unmerged", "closed"];
@@ -116,7 +130,8 @@ async function readState(client: PoolClient, accountId: string, workItemId: stri
   const identity = await resolveBuildIdentity(client, accountId, workItemId, "observe", named);
   const itemBranch = identity.ok ? (named.fixed ?? null) : null;
   const { rows } = await client.query<{ run_id: string; repo_id: string; owner: string; name: string; branch: string; sha: string; at: Date; pr: string | null; mode: string; own_run: boolean }>(
-    `SELECT COALESCE(own.owner, r.id) AS run_id, rp.id AS repo_id, rp.gh_owner AS owner, rp.gh_name AS name, COALESCE(own.b, $3::text) AS branch, r.envelope->'publish'->>'private_head' AS sha, r.created_at AS at, NULL::text AS pr, r.execution_mode AS mode,
+    `SELECT COALESCE(own.owner, r.id) AS run_id, rp.id AS repo_id, rp.gh_owner AS owner, rp.gh_name AS name, COALESCE(own.b, $3::text) AS branch, r.envelope->'publish'->>'private_head' AS sha, r.created_at AS at,
+            (SELECT m.payload->>'pr' FROM run_events m WHERE m.account_id = r.account_id AND m.run_id = r.parent_run_id AND m.kind = '${PRIVATE_PR_MARKER}' ORDER BY m.seq DESC LIMIT 1) AS pr, r.execution_mode AS mode,
             starts_with(COALESCE(own.b, $3::text), 'fx/' || COALESCE(own.owner, r.id)::text || '-g') AS own_run
        FROM agent_runs r JOIN repos rp ON rp.account_id = r.account_id AND rp.id = r.dispatch_repo_id
        LEFT JOIN LATERAL (
@@ -136,8 +151,8 @@ async function readState(client: PoolClient, accountId: string, workItemId: stri
     [accountId, workItemId, TERMINAL],
   );
   const transitionId = closes[0]?.id ?? null;
-  const { rows: earlier } = await client.query<{ state: string; attempts: number; outcomes: Outcome[] }>(
-    `SELECT state, attempts, outcomes FROM branch_cleanups WHERE account_id = $1 AND work_item_id = $2 AND COALESCE(transition_id, '00000000-0000-0000-0000-000000000000'::uuid) = COALESCE($3::uuid, '00000000-0000-0000-0000-000000000000'::uuid)`,
+  const { rows: earlier } = await client.query<{ state: string; attempts: number; outcomes: Outcome[]; long_kept: boolean }>(
+    `SELECT state, attempts, outcomes, created_at < now() - make_interval(days => ${KEPT_SLOW_AFTER_DAYS}) AS long_kept FROM branch_cleanups WHERE account_id = $1 AND work_item_id = $2 AND COALESCE(transition_id, '00000000-0000-0000-0000-000000000000'::uuid) = COALESCE($3::uuid, '00000000-0000-0000-0000-000000000000'::uuid)`,
     [accountId, workItemId, transitionId],
   );
   // A final row for this close means there is nothing left (the list does not return such an item; this covers a pass that raced another).
@@ -165,14 +180,16 @@ async function readState(client: PoolClient, accountId: string, workItemId: stri
     out.push({ at: r.at, branchDone, pr, prDone, mode: r.mode ?? "sandbox", grant: { accountId, workItemId, repo: { id: r.repo_id, owner: r.owner, name: r.name }, branch: r.branch, sha: r.sha } });
     if (out.length === MAX_BRANCHES) break;
   }
-  return { transitionId, candidates: out, priorAttempts: earlier[0]?.attempts ?? 0, prior, publicState };
+  return { transitionId, candidates: out, priorAttempts: earlier[0]?.attempts ?? 0, prior, publicState, longKept: earlier[0]?.long_kept === true };
 }
 
-/** Writes the cleanup of this close: final, or retrying with its backoff (the fifth failed attempt is final with `gave_up`). */
-async function record(client: PoolClient, item: { accountId: string; workItemId: string }, s: ItemState, outcomes: Outcome[], unfinished: string[]): Promise<void> {
-  const attempts = s.priorAttempts + 1;
+/** Writes the cleanup of this close: final, or retrying with its backoff (the fifth failed attempt is final with `gave_up`). A kept branch keeps the row retrying and counts as no attempt. */
+async function record(client: PoolClient, item: { accountId: string; workItemId: string }, s: ItemState, outcomes: Outcome[], unfinished: string[], kept: boolean): Promise<void> {
+  // A pass that only kept a branch starts the count again (the row holds 1 to 5): failures from before a wait must not add up with those after it to `gave_up`.
+  const attempts = kept && unfinished.length === 0 ? 1 : s.priorAttempts + 1;
   const giveUp = unfinished.length > 0 && attempts >= MAX_ATTEMPTS;
-  const final = unfinished.length === 0 || giveUp;
+  const final = !kept && (unfinished.length === 0 || giveUp);
+  const wait = unfinished.length === 0 || giveUp ? (s.longKept ? KEPT_SLOW_RECHECK_SECONDS : KEPT_RECHECK_SECONDS) : backoffSeconds(attempts);
   const all = giveUp ? [...outcomes, ...unfinished.map((branch): Outcome => ({ branch, outcome: "gave_up" }))] : outcomes;
   await client.query(
     `INSERT INTO branch_cleanups (account_id, work_item_id, transition_id, state, attempts, next_attempt_at, outcomes)
@@ -180,7 +197,7 @@ async function record(client: PoolClient, item: { accountId: string; workItemId:
      ON CONFLICT (account_id, work_item_id, (COALESCE(transition_id, '00000000-0000-0000-0000-000000000000'::uuid)))
      DO UPDATE SET state = EXCLUDED.state, attempts = EXCLUDED.attempts, next_attempt_at = EXCLUDED.next_attempt_at, outcomes = EXCLUDED.outcomes, updated_at = now()
      WHERE branch_cleanups.state = 'retrying'`,
-    [item.accountId, item.workItemId, s.transitionId, final ? "final" : "retrying", Math.min(attempts, MAX_ATTEMPTS), backoffSeconds(attempts), JSON.stringify(all)],
+    [item.accountId, item.workItemId, s.transitionId, final ? "final" : "retrying", Math.min(attempts, MAX_ATTEMPTS), wait, JSON.stringify(all)],
   );
 }
 
@@ -212,6 +229,7 @@ export async function sweepBranchCleanups(deps: BranchCleanupDeps): Promise<Bran
       if (state === null) continue;
       const outcomes: Outcome[] = [...state.prior];
       const unfinished: string[] = [];
+      let kept = false;
       for (const c of state.candidates) {
         if (deps.closePr && c.pr !== null && !c.prDone) {
           const key = `pr:${c.pr}`;
@@ -228,7 +246,17 @@ export async function sweepBranchCleanups(deps: BranchCleanupDeps): Promise<Bran
         if (c.branchDone) continue;
         try {
           const token = await mintBranchDeleteToken(c.grant, deps.signer, new Date(now()));
-          const outcome = await deleteBranchWithToken(token, { signer: deps.signer, open: deps.github, now: () => new Date(now()) });
+          const keep = async (): Promise<boolean> => {
+            const found = await openDependents(deps.dependents ?? deps.closePr, { repo: c.grant.repo, branch: c.grant.branch, executionMode: c.mode });
+            if (found !== "none") log(JSON.stringify({ event: "branch_cleanup.kept", work_item_id: item.workItemId, why: found === "some" ? "open_dependent" : "dependents_unreadable" }));
+            return found !== "none";
+          };
+          const outcome = await deleteBranchWithToken(token, { signer: deps.signer, open: deps.github, now: () => new Date(now()) }, keep);
+          if (outcome === "kept") {
+            kept = true;
+            counts.left += 1;
+            continue;
+          }
           outcomes.push({ branch: c.grant.branch, outcome });
           if (outcome === "deleted") counts.deleted += 1;
           else counts.left += 1;
@@ -244,8 +272,9 @@ export async function sweepBranchCleanups(deps: BranchCleanupDeps): Promise<Bran
           }
         }
       }
-      await withTenant(deps.pool, item.accountId, (client) => record(client, item, state, outcomes, unfinished));
-      if (unfinished.length === 0) counts.recorded += 1;
+      await withTenant(deps.pool, item.accountId, (client) => record(client, item, state, outcomes, unfinished, kept));
+      if (kept) counts.nextDueAt = Math.min(counts.nextDueAt ?? Infinity, startedAt + KEPT_RECHECK_SECONDS * 1000);
+      if (unfinished.length === 0) counts.recorded += kept ? 0 : 1;
       else {
         counts.failed += 1;
         counts.nextDueAt = startedAt + CLEANUP_RETRY_AFTER_MS;
