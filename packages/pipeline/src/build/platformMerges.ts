@@ -1,22 +1,49 @@
 import type { GitHubHttp } from "./githubMergePort.js";
 
 /**
- * Whether a private branch moved from `from` to `head` only by the platform's own merges of the default branch (`POST /merges`, branchSync.ts): each step along
- * the first parents is a merge with the platform's fixed message whose second parent is already in the default branch's history. The publish retry uses it to
- * go on after a crash between such a merge and the push it was made for. Reads only, over a `plane_parity` client: the repository, one branch ref and commit
- * lists (ids, parents and messages, never a diff). Anything unreadable throws.
+ * Whether a private branch moved from `from` to `head` only by the platform's own merges of the default branch (`POST /merges`, branchSync.ts). The publish retry
+ * uses it to go on after a crash between such a merge and the push it was made for. Every step along the first parents must be all of these, and anything
+ * missing or unreadable refuses:
+ *  - a merge the platform recorded from GitHub's answer to its own `POST /merges` (`made`). This is what proves the content: the id covers the whole tree and both
+ *    parents, so a merge anyone else wrote has another id, whatever its message, author or signature say;
+ *  - authored by our App's bot (`appLogin`, asked of GitHub for the configured App, never a fixed name), committed by GitHub and signed by it (`web-flow`,
+ *    verified): GitHub signs what a person does on the web too, so the signature says who only together with the author, and an author only together with it;
+ *  - two parents, the platform's fixed message, and a second parent already in the default branch's history.
+ * A merge GitHub made whose answer was lost before it was recorded is therefore refused: nothing is sent unasked, and a person's "Try the push again" still works.
+ * Reads only, over a `plane_parity` client: the repository, one branch ref and commit lists (never a diff).
  */
 const SHA = /^[0-9a-f]{40}$/;
+/** A login only an App's bot can have: no person's account name holds a bracket. */
+const BOT_LOGIN = /^[A-Za-z0-9-]+\[bot\]$/;
+/** GitHub's own committer for what it makes and signs itself. */
+const GITHUB_COMMITTER = "web-flow";
 const PER_PAGE = 100;
 /** More merges than this between the refused head and the branch's head is not something the retry made. */
 const MAX_MERGES = 3;
 
-type Commit = { parents: string[]; subject: string };
+type Commit = { parents: string[]; subject: string; author: unknown; committer: unknown; verified: unknown };
+type Listed = {
+  sha?: unknown;
+  parents?: Array<{ sha?: unknown }>;
+  author?: { login?: unknown } | null;
+  committer?: { login?: unknown } | null;
+  commit?: { message?: unknown; verification?: { verified?: unknown } | null };
+};
 
-export async function onlyBaseMerges(input: { http: GitHubHttp; repo: { owner: string; name: string }; branch: string; from: string; head: string }): Promise<boolean> {
-  const { http, repo, branch, from, head } = input;
+export async function onlyBaseMerges(input: {
+  http: GitHubHttp;
+  repo: { owner: string; name: string };
+  branch: string;
+  from: string;
+  head: string;
+  /** `<slug>[bot]` of the App this repository is installed under. */
+  appLogin: string;
+  /** The ids of the merges the platform's own base sync recorded for this work item. */
+  made: readonly string[];
+}): Promise<boolean> {
+  const { http, repo, branch, from, head, appLogin, made } = input;
   if (head === from) return true;
-  if (!SHA.test(head) || !SHA.test(from)) return false;
+  if (!SHA.test(head) || !SHA.test(from) || !BOT_LOGIN.test(appLogin)) return false;
   const root = `/repos/${repo.owner}/${repo.name}`;
   const read = async (path: string, query?: Record<string, string | number>): Promise<unknown> => {
     const res = await http.request({ method: "GET", path: `${root}${path}`, ...(query === undefined ? {} : { query }) });
@@ -27,9 +54,15 @@ export async function onlyBaseMerges(input: { http: GitHubHttp; repo: { owner: s
     const body = await read("/commits", { sha, per_page: PER_PAGE, page });
     if (!Array.isArray(body)) throw new Error("platform_merges_unreadable");
     return new Map(
-      (body as Array<{ sha?: unknown; parents?: Array<{ sha?: unknown }>; commit?: { message?: unknown } }>).map((c) => [
+      (body as Listed[]).map((c) => [
         String(c.sha),
-        { parents: (c.parents ?? []).map((p) => String(p.sha)), subject: String(c.commit?.message ?? "").split("\n")[0]! },
+        {
+          parents: (c.parents ?? []).map((p) => String(p.sha)),
+          subject: String(c.commit?.message ?? "").split("\n")[0]!,
+          author: c.author?.login,
+          committer: c.committer?.login,
+          verified: c.commit?.verification?.verified,
+        },
       ]),
     );
   };
@@ -44,7 +77,9 @@ export async function onlyBaseMerges(input: { http: GitHubHttp; repo: { owner: s
   let at = head;
   while (at !== from) {
     const commit = own.get(at);
-    if (merged.length >= MAX_MERGES || commit === undefined || commit.parents.length !== 2 || commit.subject !== `Bring ${branch} up to date with ${main}`) return false;
+    if (merged.length >= MAX_MERGES || commit === undefined) return false;
+    if (!made.includes(at) || commit.author !== appLogin || commit.committer !== GITHUB_COMMITTER || commit.verified !== true) return false;
+    if (commit.parents.length !== 2 || commit.subject !== `Bring ${branch} up to date with ${main}`) return false;
     merged.push(commit.parents[1]!);
     at = commit.parents[0]!;
   }

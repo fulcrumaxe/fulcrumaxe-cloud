@@ -89,6 +89,10 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     if (!lagging) commit(priv, "main", files);
   };
 
+  /** The merges made through `syncBase` below: the ones GitHub would list as the App's, committed and signed by GitHub. Any other commit is a person's, unsigned. */
+  const appMerges = new Set<string>();
+  const APP_LOGIN = "example-app[bot]";
+
   /** GitHub's `POST /merges` of the pull request's base into its branch, on real git. */
   const syncBase: NonNullable<NonNullable<PlanePublishDeps["fixHeads"]>["syncBase"]> = async (i) => {
     const baseRef = i.prNumber === 6 && !retargeted ? "fx/issue-40" : "main";
@@ -109,7 +113,9 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       }
       git(work, "push", "-q", "origin", i.branch);
       merges++;
-      return { kind: "merged", sha: git(work, "rev-parse", "HEAD"), parents: [head, baseSha], baseSha, baseRef, stacked };
+      const made = git(work, "rev-parse", "HEAD");
+      appMerges.add(made);
+      return { kind: "merged", sha: made, parents: [head, baseSha], baseSha, baseRef, stacked };
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
@@ -134,7 +140,8 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
         const { sha: from, per_page: per, page = 1 } = query as { sha: string; per_page: number; page?: number };
         const rows = git(bare, "log", "--date-order", "--format=%H%x1f%P%x1f%s", `--max-count=${per}`, `--skip=${per * (page - 1)}`, from).split("\n").filter(Boolean).map((line) => {
           const [id, parents, message] = line.split("\x1f");
-          return { sha: id, parents: parents!.split(" ").filter(Boolean).map((p) => ({ sha: p })), commit: { message } };
+          const ours = appMerges.has(id!);
+          return { sha: id, parents: parents!.split(" ").filter(Boolean).map((p) => ({ sha: p })), author: { login: ours ? APP_LOGIN : "a-person" }, committer: { login: ours ? "web-flow" : "a-person" }, commit: { message, verification: { verified: ours } } };
         });
         return { status: 200, body: rows };
       }
@@ -185,7 +192,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       stackBase: { readParent: async () => parentFacts!() },
       // As the composition root reads it: on the platform login, since the run writer's may not read surfaces.
       pipelineOn: (accountId) => (clearSurfaceMemo(), surfaceOnFor(opsPool, accountId, "pipeline")),
-      onlyBaseMerges: (i) =>onlyBaseMerges({ http: treeHttp(priv), repo: { owner: "acme", name: "widgets" }, branch: i.branch, from: i.from, head: i.head }),
+      onlyBaseMerges: (i) =>onlyBaseMerges({ http: treeHttp(priv), repo: { owner: "acme", name: "widgets" }, branch: i.branch, from: i.from, head: i.head, appLogin: APP_LOGIN, made: i.made }),
       mainHoldsChange: (i) => mainHoldsChange({ privateHttp: treeHttp(priv), publicHttp: treeHttp(pub), pairing: { privateRepo: { owner: "acme", name: "widgets" }, publicRepo: { owner: "acme", name: "widgets-public" }, overlayGlobs: i.overlayGlobs }, base: i.base, head: i.head }),
     };
   }
@@ -1417,18 +1424,31 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       await refused();
       caughtUp();
       const before = rev(priv, BRANCH);
-      const dies: PlanePublishDeps["fixHeads"] = { ...deps().fixHeads!, syncBase: async (i) => {
-        const merged = await syncBase(i);
-        if (!i.readOnly) throw new Error("died");
-        return merged;
-      } };
-      await wake(A.workItemId, { fixHeads: dies });
+      // The merge is made and recorded; the step ends before anything is pushed.
+      const dies: Partial<PlanePublishDeps> = { onlyBaseMerges: async () => Promise.reject(new Error("died")) };
+      await wake(A.workItemId, dies);
       expect(rev(priv, BRANCH)).not.toBe(before);
       expect(await untouched()).toEqual(AS_REFUSED);
       // A second merge on top of the first is still only the platform's own.
       commit(priv, "main", { "docs/ops/notes.md": "later\n" });
-      await wake(A.workItemId, { fixHeads: dies });
+      await wake(A.workItemId, dies);
       expect(await wake()).toEqual(published);
+    });
+
+    it("a merge whose answer was lost before it was recorded is not sent by itself", async () => {
+      await refused();
+      caughtUp();
+      const lost: PlanePublishDeps["fixHeads"] = { ...deps().fixHeads!, syncBase: async (i) => {
+        const merged = await syncBase(i);
+        if (!i.readOnly) throw new Error("died");
+        return merged;
+      } };
+      await wake(A.workItemId, { fixHeads: lost });
+      // GitHub lists it as the App's, signed: only our own record can say what is in it.
+      expect(appMerges.has(rev(priv, BRANCH))).toBe(true);
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect(await untouched()).toEqual(AS_REFUSED);
+      expect((await card()).actions).toEqual(["retry_push"]);
     });
 
     it("a person's own merge of main into the branch is not sent", async () => {

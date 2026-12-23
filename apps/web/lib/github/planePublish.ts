@@ -6,7 +6,7 @@ import { createLivePlanePushPort } from "./planePushHosted";
 import { createStackBasePort, mainHoldsChange, onlyBaseMerges } from "@fx/pipeline";
 import { createRepoTreeSource } from "@fx/github";
 import { createAppContinuationBase, createAppRunPullRequestPort } from "./runnerPullRequest";
-import { openInstallationHttp } from "./installationHttp";
+import { openInstallationHttp, readRepoAppLogin } from "./installationHttp";
 
 /**
  * D#598 P1f-5b: the live side of the worker's paired-publish step. Four things come from outside the worker:
@@ -36,10 +36,12 @@ export function createPlanePublishPorts(env: NodeJS.ProcessEnv = process.env): N
     hosted: { verifyPushed: (i) => hosted.verifyPushed(i), verifyPullRequest: (i) => hosted.verifyPullRequest(i), findOpenPullRequest: (i) => hosted.findOpenPullRequest(i), pullRequestState: (i) => hosted.pullRequestState(i), openPullRequest: (i) => hosted.openPullRequest(i), ensureFullCiLabel: (i) => hosted.ensureFullCiLabel(i), branchHead: (i) => hosted.branchHead(i) },
     // D#598 P1f-5c: the private pull request is opened the way a runner run's `done` opens it (the same port and token kind), and a stacked item's goes against its parent's branch.
     pullRequests: createAppRunPullRequestPort(),
-    onlyBaseMerges: async ({ repo, branch, from, head }) => {
+    onlyBaseMerges: async ({ repo, branch, from, head, made }) => {
+      // The login of the App this repository is installed under, the one its base sync merges as. A failed read throws, so nothing is spent.
+      const appLogin = await readRepoAppLogin(repo.id);
       const http = await openInstallationHttp("plane_parity", { repoId: repo.id, owner: repo.owner, name: repo.name });
       try {
-        return await onlyBaseMerges({ http, repo, branch, from, head });
+        return await onlyBaseMerges({ http, repo, branch, from, head, appLogin, made });
       } finally {
         await http.close?.();
       }
