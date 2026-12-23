@@ -1,8 +1,8 @@
 // apps/workspace/test/queue-chip.test.mjs
 //
 // D#519 MQ5-c2: the queue chip, the step row (the activity notice) and the card banner read the same section 5 sentences, and a vocabulary code spelled in model text changes nothing.
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BLOCKING_SENTENCES, buildInsight, createInsightPanel, queueChip, stepView } from "../apps/pipeline/pipeline-insight.js";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { BLOCKING_SENTENCES, buildInsight, createInsightPanel, loadCardParts, queueChip, stepView } from "../apps/pipeline/pipeline-insight.js";
 import { itemHeading } from "../apps/pipeline/pipeline-storage.js";
 
 const BAD = /null|undefined|[{}]|\(\)|\[\]/;
@@ -131,12 +131,16 @@ const findAll = (el, test, out = []) => (test(el) && out.push(el), el.kids.forEa
 const byId = (root, id) => findAll(root, (e) => e.getAttribute("data-testid") === id);
 
 describe("MQ5-c2-5: one live region for the queue sentence", () => {
+  let opened = null;
+  // The card's lazy part is loaded first: still loading, it would draw after the test had removed its stubbed document.
+  beforeAll(() => loadCardParts());
   beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal("Node", FakeNode);
     vi.stubGlobal("document", { hidden: false, activeElement: null, createElement: (t) => new FakeEl(t), createTextNode: (text) => ({ text }) });
   });
   afterEach(() => {
+    opened?.stop();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -144,6 +148,7 @@ describe("MQ5-c2-5: one live region for the queue sentence", () => {
   async function open(current) {
     let tick = null;
     const panel = createInsightPanel({ call: vi.fn(async () => structuredClone(current.data)), setInterval: (fn) => ((tick = fn), 1), clearInterval: () => {} });
+    opened = panel;
     panel.start("item-1");
     await vi.advanceTimersByTimeAsync(0);
     const refresh = async () => {

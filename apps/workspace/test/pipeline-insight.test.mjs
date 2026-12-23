@@ -7,11 +7,11 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  FLAG_WORDS, limitResetTail, RECEIPTS_HEADING, receiptsSection, formatWhen, NEEDS_YOU_APP, SETUP_PAUSE_WORDS, START_DECISION_WORDS, PHASES, REFRESH_MS, SENTENCES, stateFlags, buildInsight, createInsightPanel, firstLine, groupRounds, noticeBanner, SPEC_REFUSED_SENTENCES, SPEC_REFUSED_GENERIC, SUPERSEDED_SENTENCE, SUPERSEDED_LINK_LABEL, phaseOf, pullUrl, queueLine, conflictLine, CONFLICT_SENTENCES, CONFLICT_NO_BRANCH, queuedToMerge, stackedLine, STACKED_SENTENCES, siblingConflictLine, SIBLING_CONFLICT_SENTENCE, QUEUE_SENTENCES, QUEUE_TIMEOUT_HINT, zoneTime, readyBanner, mergeBlockSentence, blockingSentence, BLOCKING_SENTENCES, PUBLIC_REFUSED_SENTENCE, REVIEW_BLOCK_SENTENCE, UNKNOWN_BLOCK_SENTENCE, reasonWord, roleWord, runView, statusWord, stepView, usdText,
+  FLAG_WORDS, limitResetTail, RECEIPTS_HEADING, receiptsSection, formatWhen, NEEDS_YOU_APP, SETUP_PAUSE_WORDS, START_DECISION_WORDS, PHASES, REFRESH_MS, SENTENCES, stateFlags, buildInsight, createInsightPanel,firstLine, groupRounds, noticeBanner, SPEC_REFUSED_SENTENCES, SPEC_REFUSED_GENERIC, SUPERSEDED_SENTENCE, SUPERSEDED_LINK_LABEL, phaseOf, pullUrl, queueLine, conflictLine, CONFLICT_SENTENCES, CONFLICT_NO_BRANCH, queuedToMerge, stackedLine, STACKED_SENTENCES, siblingConflictLine, SIBLING_CONFLICT_SENTENCE, QUEUE_SENTENCES, QUEUE_TIMEOUT_HINT, zoneTime, readyBanner, mergeBlockSentence, blockingSentence, BLOCKING_SENTENCES, PUBLIC_REFUSED_SENTENCE, REVIEW_BLOCK_SENTENCE, UNKNOWN_BLOCK_SENTENCE, reasonWord, roleWord, runView, statusWord, stepView, usdText,
 } from "../apps/pipeline/pipeline-insight.js";
-import { PERSON_MERGES_REASONS } from "../apps/pipeline/pipeline-insight.js";
+import { PERSON_MERGES_REASONS, loadCardParts } from "../apps/pipeline/pipeline-insight.js";
 
 const PACKAGES = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages");
 const fx = (name) => JSON.parse(readFileSync(join(PACKAGES, "api", "fixtures", "v1", "getWorkItemActivity", name), "utf8"));
@@ -503,6 +503,8 @@ const byId = (root, id) => findAll(root, (e) => e.getAttribute("data-testid") ==
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
 describe("the view", () => {
+  // The parts only an open card draws are a module of their own; loaded here so each draw below has them.
+  beforeAll(() => loadCardParts());
   let timers;
   beforeEach(() => {
     vi.useFakeTimers();
@@ -1002,6 +1004,119 @@ describe("the view", () => {
     panel.start("item-1");
     await flush();
     expect(panel.el.textContent).toBe(SENTENCES.error);
+  });
+
+  it("shows what the reviewers found, as text: a needs-fix, an unchecked mode on a pass, and a run that gave no verdict", async () => {
+    const said = (role, verdict, over = {}) => ({ role, verdict, findings: [], findings_more: 0, findings_unshown: 0, summary: null, not_checked: null, unverified: [], earlier_asked_changes: false, earlier_findings: [], ...over });
+    const data = {
+      ...structuredClone(OK),
+      reviews: [{ head: "a".repeat(40), at: "2026-12-23T10:00:00Z", reviewers: [
+        said("code-reviewer", "needs-fix", { findings: ["a.ts:1 - <img src=x> - fix"], findings_more: 3 }),
+        said("security-reviewer", "none"),
+        said("acceptance-tester", "pass", { not_checked: "runner mode", earlier_asked_changes: true }),
+      ] }],
+    };
+    const panel = createInsightPanel({ call: vi.fn(async () => structuredClone(data)), setInterval: () => 1, clearInterval: () => {} });
+    panel.start("a");
+    await flush();
+    const [block] = byId(panel.el, "pl-reviews");
+    expect(block.open).toBe(true);
+    expect(findAll(block, (e) => e.tag === "img")).toEqual([]);
+    const [asked, silent, passed] = byId(block, "pl-reviewer").map((el) => el.textContent);
+    expect(asked).toContain("asked for changes");
+    expect(asked).toContain("a.ts:1 - <img src=x> - fix");
+    expect(asked).toContain("and 3 more");
+    expect(silent).toContain("gave no verdict");
+    expect(silent).not.toContain("No findings listed");
+    expect(passed).toContain("passed");
+    expect(passed).toContain("Did not check: runner mode");
+    expect(passed).toContain("An earlier run on the same commit asked for changes.");
+    expect(block.textContent).not.toMatch(/undefined|null/);
+    panel.stop();
+  });
+
+  it("a pass that did not count says so; an earlier run's findings say how many more there are, and why none are listed", async () => {
+    const said = (role, verdict, over = {}) => ({ role, verdict, findings: [], findings_more: 0, findings_unshown: 0, summary: null, not_checked: null, unverified: [], earlier_asked_changes: false, earlier_findings: [], earlier_findings_more: 0, earlier_findings_unshown: 0, ...over });
+    const data = {
+      ...structuredClone(OK),
+      reviews: [{ head: "a".repeat(40), at: "2026-12-23T10:00:00Z", reviewers: [
+        said("code-reviewer", "not-counted"),
+        said("security-reviewer", "pass", { earlier_asked_changes: true, earlier_findings: ["b.ts:2 - old"], earlier_findings_more: 4 }),
+        said("acceptance-tester", "pass", { earlier_asked_changes: true, earlier_findings_unshown: 1 }),
+        said("debater", "pass", { earlier_asked_changes: true }),
+      ] }],
+    };
+    const panel = createInsightPanel({ call: vi.fn(async () => structuredClone(data)), setInterval: () => 1, clearInterval: () => {} });
+    panel.start("a");
+    await flush();
+    expect(byId(panel.el, "pl-reviews")[0].open).toBe(true);
+    const [uncounted, more, unshown, none] = byId(panel.el, "pl-reviewer").map((el) => el.textContent);
+    expect(uncounted).toContain("passed, but it did not count");
+    expect(uncounted).toContain("dependencies did not install");
+    expect(more).toContain("and 4 more");
+    expect(more).not.toContain("listed no findings");
+    expect(unshown).toContain("1 finding from that run cannot be shown here.");
+    expect(none).toContain("That run listed no findings.");
+    panel.stop();
+  });
+
+  it("shows findings that cannot be shown as such, what could not be checked, an earlier round's findings and a reviewer still at work", async () => {
+    const said = (role, verdict, over = {}) => ({ role, verdict, findings: [], findings_more: 0, findings_unshown: 0, summary: null, not_checked: null, unverified: [], earlier_asked_changes: false, earlier_findings: [], ...over });
+    const data = {
+      ...structuredClone(OK),
+      reviews: [{ head: "a".repeat(40), at: "2026-12-23T10:00:00Z", reviewers: [
+        said("code-reviewer", "needs-fix", { findings_unshown: 2 }),
+        said("security-reviewer", "running", { earlier_asked_changes: true, earlier_findings: ["b.ts:2 - old"] }),
+        said("acceptance-tester", "unverifiable", { unverified: ["criterion - no database"] }),
+      ] }],
+    };
+    const panel = createInsightPanel({ call: vi.fn(async () => structuredClone(data)), setInterval: () => 1, clearInterval: () => {} });
+    panel.start("a");
+    await flush();
+    const [unshown, running, unverified] = byId(panel.el, "pl-reviewer").map((el) => el.textContent);
+    expect(unshown).toContain("2 findings cannot be shown here.");
+    expect(unshown).not.toContain("No findings listed");
+    expect(running).toContain("is still reviewing");
+    expect(running).toContain("b.ts:2 - old");
+    expect(unverified).toContain("criterion - no database");
+    expect(unverified).not.toContain("No findings listed");
+    panel.stop();
+  });
+
+  it("when the module of those sections cannot be loaded, the card says so in their place, keeps the rest, and says to reload", async () => {
+    let loads = 0;
+    let broken = true;
+    vi.resetModules();
+    // As Chrome does: an import() that failed once fails from then on, without asking the server again.
+    let remembered = null;
+    vi.doMock("../apps/pipeline/pipeline-card.js", async (actual) => {
+      loads++;
+      if (broken) remembered = new Error("404");
+      if (remembered) throw remembered;
+      return actual();
+    });
+    try {
+      const fresh = await import("../apps/pipeline/pipeline-insight.js");
+      const data = { ...structuredClone(OK), reviews: [{ head: "a".repeat(40), at: "x", reviewers: [{ role: "code-reviewer", verdict: "needs-fix", findings: ["bug"] }] }] };
+      let tick;
+      const panel = fresh.createInsightPanel({ call: vi.fn(async () => structuredClone(data)), setInterval: (f) => ((tick = f), 1), clearInterval: () => {} });
+      panel.start("a");
+      await flush();
+      await vi.waitFor(() => expect(panel.el.textContent).toContain("What the reviewers found: could not be loaded. Reload the page to see it."));
+      expect(panel.el.textContent).toContain("Panel discussion: could not be loaded. Reload the page to see it.");
+      expect(byId(panel.el, "pl-ins-run").length).toBe(data.runs.length);
+      broken = false;
+      tick();
+      await flush();
+      await flush();
+      expect(loads).toBeGreaterThan(0);
+      expect(byId(panel.el, "pl-finding")).toEqual([]);
+      expect(panel.el.textContent).toContain("Reload the page to see it.");
+      panel.stop();
+    } finally {
+      vi.doUnmock("../apps/pipeline/pipeline-card.js");
+      vi.resetModules();
+    }
   });
 
   it("an answer for an item that is no longer open is dropped, and stop aborts the request", async () => {

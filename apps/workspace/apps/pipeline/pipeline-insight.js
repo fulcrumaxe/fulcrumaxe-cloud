@@ -96,6 +96,10 @@ export function groupRounds(comments) {
   return { round1, challenge };
 }
 
+// The reviewers' and panel sections are drawn by a module an open card loads: the boot budget.
+let card;
+export const loadCardParts = () => import("./pipeline-card.js").then((m) => (card = m));
+
 /** "$1.23" for a run's recorded cost, or "" when none. */
 export function usdText(usd) {
   return Number.isFinite(usd) ? "$" + usd.toFixed(2) : "";
@@ -1104,6 +1108,7 @@ export function buildInsight(data, timeZone) {
     // D#598 P1f-5d-ui: what the branch cleanup of the item's close did. The server writes the sentence; absent until the cleanup has recorded something.
     branchCleanup: data.branch_cleanup && typeof data.branch_cleanup.sentence === "string" && data.branch_cleanup.sentence ? data.branch_cleanup.sentence : null,
     // D#598 P7c: the review section's line for a head that is only a merge of the base branch. The server writes the sentence; no reviewer run exists for it.
+    reviews: data.reviews,
     recheck: data.review_recheck && data.review_recheck.kind === "merge_only" && typeof data.review_recheck.sentence === "string" ? data.review_recheck.sentence : null,
     rounds: groupRounds(data.comments),
     commentCount: Array.isArray(data.comments) ? data.comments.length : 0,
@@ -1167,6 +1172,7 @@ export function createInsightPanel(deps) {
   const unseen = new Set(); // receipt ids whose estimate a refusal raised: no confirm control until the person asks to review the new figure
   const busy = new Set();
   let cStart = { phase: "idle", text: "" }; // D#587 bug 163: the planned PR child's Start press: idle | sending | started | error
+  let cardFailed = false;
   let skeleton = null; // { body, live, rest } of the full section; null whenever a loading or error sentence replaced it
   /** Sections the person opened (true) or closed (false); a section not in here follows its default. */
   const toggled = new Map();
@@ -1471,13 +1477,8 @@ export function createInsightPanel(deps) {
     );
   }
 
-  function commentRow(c) {
-    return fold(c.key, false, { class: "pl-ins-comment", "data-testid": "pl-comment" }, [h("strong", null, c.who), " — ", h("span", { class: "pl-muted" }, c.preview)], text(c.body));
-  }
-
-  function roundBlock(title, rows) {
-    return rows.length ? h("div", { class: "pl-ins-round", "data-testid": "pl-round" }, h("h4", { class: "pl-ins-round-title" }, title + " (" + rows.length + ")"), rows.map(commentRow)) : null;
-  }
+  /** A section of the lazy module, or, in its place, that it is loading or could not be loaded. */
+  const later = (title, block) => (card ? block() : h("p", { class: "pl-muted", role: "status", "data-testid": "pl-part-waiting" }, title + (cardFailed ? ": could not be loaded. Reload the page to see it." : ": loading…")));
 
   /**
    * A redraw replaces the section's children, which shortens the page for a moment and makes the browser clamp every
@@ -1569,6 +1570,7 @@ export function createInsightPanel(deps) {
       h("h3", { class: "pl-detail-sub" }, m.runs.length ? "Agent runs (" + m.runs.length + ")" : "Agent runs"),
       m.runs.length ? m.runs.map(runSection) : h("p", { class: "pl-muted", "data-testid": "pl-no-runs" }, SENTENCES.noRuns),
       m.runsTruncated ? h("p", { class: "pl-muted" }, SENTENCES.olderRuns) : [],
+      m.reviews ? later("What the reviewers found", () => card.reviewsBlock(m.reviews, { fold, roleWord })) : [],
       m.recheck ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-review-recheck" }, m.recheck) : [],
       m.publicChange ? publicChangeBlock(m.publicChange) : [],
       m.branchCleanup ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-branch-cleanup" }, m.branchCleanup) : [],
@@ -1599,7 +1601,7 @@ export function createInsightPanel(deps) {
           ]
         : [],
       m.commentCount
-        ? fold("panel", false, { class: "pl-ins-panel", "data-testid": "pl-panel" }, [h("strong", null, "Panel discussion"), " · " + m.commentCount + " comment" + (m.commentCount === 1 ? "" : "s")], m.commentsTruncated ? h("p", { class: "pl-muted" }, SENTENCES.olderComments) : [], roundBlock("Round 1", m.rounds.round1), roundBlock("Challenge round", m.rounds.challenge))
+        ? later("Panel discussion", () => card.panelBlock(m, { fold, sentences: SENTENCES }))
         : h("p", { class: "pl-muted", "data-testid": "pl-no-panel" }, SENTENCES.noPanel),
       m.spec
         ? fold("spec", false, { class: "pl-ins-spec", "data-testid": "pl-spec" }, [h("strong", null, "Spec"), " · version " + m.spec.version], text(m.spec.body))
@@ -1648,6 +1650,18 @@ export function createInsightPanel(deps) {
       signature = sig;
       state = { status: "ready", data, stale: false };
       if (changed) render();
+      // Asked for until it has loaded, although an unchanged answer is not redrawn. A browser that keeps a failed import() fails again, hence the reload words.
+      if (!card && (data.reviews || data.comments.length)) {
+        loadCardParts().then(
+          () => itemId !== null && render(),
+          () => {
+            // fx-swallow-ok: the card says it could not be loaded and to reload the page
+            const first = !cardFailed;
+            cardFailed = true;
+            if (first && itemId !== null) render();
+          }
+        );
+      }
       onData(data, itemId);
     } catch {
       if (mine.signal.aborted || itemId !== id) return;
