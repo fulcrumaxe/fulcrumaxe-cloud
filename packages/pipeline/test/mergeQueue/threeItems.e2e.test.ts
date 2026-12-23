@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { completeConflictRound, completeDeltaReview, createOnConflict, createStartDeltaReview, readPlatformCommitProof, runQueueTick, setPlatformCommitProofForTest, type ConflictCompletionPorts, type ConflictPorts, type DeltaCompletionPorts, type MergeQueueEntry, type PlatformPush } from "../../src/mergeQueue/index.js";
+import { completeConflictRound, completeDeltaReview, createOnConflict, enqueueEntry, createStartDeltaReview, readPlatformCommitProof, runQueueTick, setPlatformCommitProofForTest, type ConflictCompletionPorts, type ConflictPorts, type DeltaCompletionPorts, type MergeQueueEntry, type PlatformPush } from "../../src/mergeQueue/index.js";
 import { pgHarness } from "../helpers/pgHarness.js";
 import { T0, shaOf, startQueueRepo, type QueueRepo, type RepoCall } from "./helpers/queueRepo.js";
 
@@ -366,6 +366,102 @@ describe("D#519 MQ3-b three items end to end [pg]", () => {
     // The exact merge-side calls, in order: one conflict round, no update-branch for B, and two merge calls, never overlapping.
     expect(trace(r.calls).filter((l) => l.startsWith("PUT"))).toEqual(["PUT merge #7", "PUT merge #8"]);
     for (const pr of [A, B]) expect(await r.entry(pr)).toMatchObject({ state: "merged", mergedBy: "gate", slotHolder: null });
+    expect(roundRuns).toHaveLength(1);
+  });
+
+  it("344 files gained, one of them the pull request's: a branch that already took such a merge still gets its round, is reviewed in full and merges", async () => {
+    const r = await startQueueRepo(db);
+    repos.push(r);
+    const BOT = "fulcrumaxe-app[bot]";
+    const mergeBase = shaOf(B, "fresh").replace(/b/g, "d");
+    const tip = shaOf(B, "tip");
+    const bHead = shaOf(B, "head");
+    const commitSha = (i: number) => `${B.toString(16).padStart(2, "0")}${i.toString(16).padStart(2, "0")}`.repeat(10).slice(0, 40);
+    const [built, synced] = [commitSha(0), bHead];
+    const gained = ["src/a.ts", ...Array.from({ length: 343 }, (_, i) => `main/${i}.ts`)];
+    const listed = gained.map((filename) => ({ filename }));
+    const blob = (c: string) => `100644 blob ${c.repeat(40)}`;
+    const own = { "src/a.ts": blob("a"), "src/other.ts": blob("a") };
+    const after = { ...own, ...Object.fromEntries(gained.map((f) => [f, blob("b")])) };
+    const b = await r.addItem(B, {
+      approvedAt: new Date(T0.getTime() + MIN),
+      world: {
+        files: [{ filename: "src/a.ts" }, { filename: "src/other.ts" }],
+        // The build's commit, and an earlier merge of the default branch whose own file list is past the cap too.
+        commits: {
+          [built]: { parents: [mergeBase], authorLogin: BOT, committerLogin: "web-flow", verified: false, files: [{ filename: "src/a.ts" }] },
+          [synced]: { parents: [built, "e".repeat(40)], authorLogin: BOT, committerLogin: "web-flow", verified: false, files: listed.slice(1) },
+        },
+        pullCommits: [built, synced].map((sha) => ({ sha, authorLogin: BOT, committerLogin: "web-flow" })),
+        compares: {
+          [`${tip}...${bHead}`]: { status: "diverged", aheadBy: 2, behindBy: 1, mergeBaseSha: mergeBase, files: [{ filename: "src/a.ts" }, { filename: "src/other.ts" }] },
+          [`${mergeBase}...${tip}`]: { status: "ahead", aheadBy: 1, behindBy: 0, mergeBaseSha: mergeBase, files: listed },
+        },
+        trees: { [built]: own, [synced]: { ...own, ...Object.fromEntries(gained.slice(1).map((f) => [f, blob("c")])) }, [mergeBase]: own, [tip]: after },
+      },
+    });
+    records.push({ oldSha: null, newSha: built, startSha: null, runId: randomUUID() }, { oldSha: built, newSha: synced, startSha: null, runId: randomUUID() });
+    const a = await r.addItem(A, { approvedAt: T0 });
+    a.g.world.onMerge = () => {
+      r.mainMoved(A);
+      b.g.world.conflict = true;
+    };
+    const base = r.deps();
+    const roundRuns: string[] = [];
+    const onConflict = createOnConflict({
+      github: base.github as unknown as ConflictPorts["github"],
+      inTenant: base.inTenant,
+      platformCommits: async (entry, shas) => (await readPlatformCommitProof()?.(entry, shas)) ?? null,
+      startConflictRound: async ({ entry, round }) => {
+        expect(round.conflictFiles).toEqual(["src/a.ts"]);
+        const id = randomUUID();
+        await db.admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, head_sha) VALUES ($1, $2, $3, 'executor', 'production', 'running', $4)`, [id, r.accountId, entry.workItemId, entry.headSha]);
+        roundRuns.push(id);
+        return { ok: true, runId: id };
+      },
+    });
+    const first = await runQueueTick(r.deps({ onConflict }), r);
+    expect(first.conflicted).toEqual([b.entryId]);
+    expect(await r.entry(B)).toMatchObject({ state: "awaiting_work", workKind: "conflict" });
+
+    // The executor merges the default branch in: one merge commit, listing everything the branch gained.
+    const merged = "4".repeat(40);
+    b.g.world.commits[merged] = { parents: [bHead, merged.replace(/4/g, "5")], authorLogin: BOT, committerLogin: "web-flow", verified: false, files: listed };
+    b.g.world.headSha = merged;
+    records.push({ oldSha: bHead, newSha: merged, startSha: null, runId: roundRuns[0]! });
+    b.g.world.conflict = false;
+    b.g.world.behindBy = 0;
+    await db.admin.query(`UPDATE agent_runs SET status = 'succeeded' WHERE id = $1`, [roundRuns[0]]);
+    const delta: string[] = [];
+    const ports: ConflictCompletionPorts = {
+      github: base.github as unknown as ConflictCompletionPorts["github"],
+      inTenant: base.inTenant,
+      plan: async () => ({ ok: true, roles: ["code-reviewer", "acceptance-tester"] }),
+      runs: async () => [],
+      startRole: async ({ role }) => {
+        delta.push(role);
+        return { ok: true, runId: randomUUID() };
+      },
+      cancelRun: async () => undefined,
+      recordEvent: async () => undefined,
+      outcome: async () => ({ done: true, verdict: "pass", securityNeeded: false, noVerdict: false }),
+      roundRunEnded: async () => true,
+      onConflict,
+    };
+    // A merge commit this large is not given a delta review: the item goes back to a full review.
+    expect(await completeConflictRound(ports, await r.entry(B))).toMatchObject({ outcome: "returned" });
+    expect(delta).toEqual([]);
+
+    // Both reviewers pass the new head and the item is filed again.
+    for (const role of ["code-reviewer", "acceptance-tester"]) {
+      await db.admin.query(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'production', 'succeeded', '{"verdict":"pass"}', $4)`, [r.accountId, b.workItemId, role, merged]);
+    }
+    await base.inTenant(r.accountId, (c) => enqueueEntry(c, { accountId: r.accountId, repoId: r.repoId, workItemId: b.workItemId, prNumber: B, headSha: merged, approvedAt: new Date(T0.getTime() + MIN) }));
+    const second = await runQueueTick(r.deps({ onConflict }), r);
+    expect(second.steps.map((s) => s.step)).toEqual(["merged", "idle"]);
+    expect(r.mergeCalls()).toEqual([A, B]);
+    expect(b.g.world.merges.map((m) => m.sha)).toEqual([merged]);
+    expect(await r.entry(B)).toMatchObject({ state: "merged", mergedBy: "gate", headSha: merged });
     expect(roundRuns).toHaveLength(1);
   });
 });
