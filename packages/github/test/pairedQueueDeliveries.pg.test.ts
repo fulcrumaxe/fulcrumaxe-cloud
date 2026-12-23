@@ -61,7 +61,7 @@ describe('a paired public pull request: queue deliveries reach the item [pg]', (
   }
 
   /** The delivery, as GitHub sends it: the exact bytes, signed with the secret, checked, then handled. A redelivery has the same delivery id. */
-  async function deliver(item: { branch: string; number: number }, action: string, over: { merged?: boolean; reason?: string; delivery?: string } = {}) {
+  async function deliver(item: { branch: string; number: number }, action: string, over: { merged?: boolean; reason?: string; delivery?: string; head?: string } = {}) {
     const real = loadFixture<Record<string, unknown>>(over.merged ? 'pull_request.closed.merged.json' : 'pull_request.closed.unmerged.json');
     const pr = real.pull_request as Record<string, unknown>;
     const payload = {
@@ -70,7 +70,7 @@ describe('a paired public pull request: queue deliveries reach the item [pg]', (
       ...(over.reason !== undefined ? { reason: over.reason } : {}),
       installation: { id: refs.ghInstallationId },
       repository: { ...(real.repository as object), id: refs.ghRepoId, full_name: CODE_REPO },
-      pull_request: { ...pr, number: item.number, body: 'Mirrors a private change.', head: { ...(pr.head as Record<string, unknown>), ref: item.branch, sha: HEAD }, merged: over.merged === true },
+      pull_request: { ...pr, number: item.number, body: 'Mirrors a private change.', head: { ...(pr.head as Record<string, unknown>), ref: item.branch, sha: over.head ?? HEAD }, merged: over.merged === true },
     };
     const body = JSON.stringify(payload);
     const signature = `sha256=${createHmac('sha256', SECRET).update(body).digest('hex')}`;
@@ -117,6 +117,42 @@ describe('a paired public pull request: queue deliveries reach the item [pg]', (
     const other = await pairedItem();
     expect(await deliver(other, 'closed')).toMatchObject({ handled: true });
     expect(await events(other.workItemId, 'merged_via_queue')).toEqual([]);
+  });
+
+  const PRIVATE_HEAD = 'a'.repeat(40);
+  /** What the merge gate writes for a paired item: `head_sha` is the private head the reviewers judged, and the key names the public head it sent to the queue. */
+  async function gateSent(key = `enqueued:${HEAD}`): Promise<Awaited<ReturnType<typeof pairedItem>>> {
+    const item = await pairedItem();
+    await admin.query(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, head_sha) VALUES ($1, $2, 'code-reviewer', 'production', 'succeeded', $3)`, [refs.accountId, item.workItemId, PRIVATE_HEAD]);
+    await withTenant(appUserPool, refs.accountId, async (c) => {
+      const fact = { workItemId: item.workItemId, headSha: PRIVATE_HEAD, prNumber: 3, dialVersion: 0 };
+      await recordDriverEvent(c, refs.accountId, { ...fact, kind: 'merge_gate', dedupeKey: `${PRIVATE_HEAD}:${HEAD}:merge_enqueued`, code: 'merge_enqueued' });
+      await recordDriverEvent(c, refs.accountId, { ...fact, kind: 'merge_enqueued', dedupeKey: key, code: 'queue' });
+    });
+    return item;
+  }
+
+  it('closed (merged) at the public head the gate sent, which is not the private head on its fact: no escalation, and the policy receipt', async () => {
+    const item = await gateSent();
+    await deliver(item, 'closed', { merged: true });
+    expect(await events(item.workItemId, 'merged_via_queue')).toMatchObject([{ head_sha: HEAD }]);
+    expect(await events(item.workItemId, 'escalated')).toEqual([]);
+    const receipts = await admin.query(`SELECT chosen, actor FROM decision_receipts WHERE work_item_id = $1 AND decision_type = 'merge_after_reviews'`, [item.workItemId]);
+    expect(receipts.rows).toEqual([{ chosen: 'act', actor: 'policy' }]);
+  });
+
+  it('closed (merged) at another head than the public one sent, the private head included: escalated', async () => {
+    for (const head of ['e'.repeat(40), PRIVATE_HEAD]) {
+      const item = await gateSent();
+      await deliver(item, 'closed', { merged: true, head });
+      expect(await events(item.workItemId, 'escalated')).toMatchObject([{ code: 'merged_head_differs', head_sha: head }]);
+    }
+  });
+
+  it('closed (merged) when the enqueue fact does not name the public head: it cannot be compared, so it is escalated', async () => {
+    const item = await gateSent('enqueued:nohead');
+    await deliver(item, 'closed', { merged: true });
+    expect(await events(item.workItemId, 'escalated')).toMatchObject([{ code: 'merged_head_differs' }]);
   });
 
   it('a delivery for another number or another branch of the code repository is linked to no item', async () => {

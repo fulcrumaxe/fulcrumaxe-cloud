@@ -134,6 +134,41 @@ describe("reconcile of entries waiting in the host's queue [pg]", () => {
     expect(await r.entry(7)).toMatchObject({ state: "merged", mergedBy: "gate" });
   });
 
+  /** A paired item's facts as the merge gate writes them: `head_sha` is the private head, the key names the public head it sent (`it.head`). */
+  const PRIVATE_HEAD = "e".repeat(40);
+  const paired = async (key?: string) => {
+    const r = await startQueueRepo(db);
+    repos.push(r);
+    const it = await r.addItem(7);
+    await db.admin.query(`UPDATE work_items SET stage = 'review_passed' WHERE id = $1`, [it.workItemId]);
+    await db.admin.query(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, head_sha) VALUES ($1, $2, 'code-reviewer', 'production', 'succeeded', $3)`, [r.accountId, it.workItemId, PRIVATE_HEAD]);
+    await tenant(r, async (c) => {
+      const f = { workItemId: it.workItemId, headSha: PRIVATE_HEAD, prNumber: it.pr, dialVersion: 0 };
+      await recordDriverEvent(c, r.accountId, { ...f, kind: "merge_gate", dedupeKey: `${PRIVATE_HEAD}:${it.head}:merge_enqueued`, code: "merge_enqueued" });
+      await recordDriverEvent(c, r.accountId, { ...f, kind: "merge_enqueued", dedupeKey: key ?? enqueueDedupeKey(it.head, 0), code: "queue" });
+    });
+    await age(it, 30);
+    await ageEntry(it, 30);
+    return { r, it };
+  };
+
+  it("a paired item's lost merge at the public head that was sent is not escalated, and leaves the policy receipt", async () => {
+    const { r, it } = await paired();
+    await run(r, world(r, { 7: { state: "closed", merged: true } }));
+    expect(await facts(it, "merged_via_queue")).toHaveLength(1);
+    expect(await facts(it, "escalated")).toEqual([]);
+    expect((await db.admin.query(`SELECT 1 FROM decision_receipts WHERE work_item_id = $1 AND decision_type = 'merge_after_reviews'`, [it.workItemId])).rowCount).toBe(1);
+  });
+
+  it("a paired item merged at another head than the public one sent, or whose public head is not named, is escalated", async () => {
+    const moved = await paired();
+    await run(moved.r, world(moved.r, { 7: { state: "closed", merged: true, headSha: moved.it.fresh } }));
+    expect(await facts(moved.it, "escalated")).toEqual(["merged_head_differs"]);
+    const unknown = await paired("enqueued:nohead");
+    await run(unknown.r, world(unknown.r, { 7: { state: "closed", merged: true } }));
+    expect(await facts(unknown.it, "escalated")).toEqual(["merged_head_differs"]);
+  });
+
   it("closed without merging ends the entry as closed", async () => {
     const r = await setup([7]);
     await run(r, world(r, { 7: { state: "closed" } }));

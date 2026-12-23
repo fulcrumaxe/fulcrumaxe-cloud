@@ -205,6 +205,15 @@ export const queueEscalationKey = (prefix: 'queue_retry_used' | 'queue_no_answer
  */
 export const enqueueDedupeKey = (headSha: string, removals: number): string => (removals === 0 ? `enqueued:${headSha}` : `enqueued:${headSha}:r${removals}`);
 
+const ENQUEUE_KEY = /^enqueued:([0-9a-f]{40}|[0-9a-f]{64})(?::r[0-9]+)?$/;
+
+/**
+ * The head that was sent to the host's queue, which is the one its merge has to be compared with: the head in the enqueue fact's key (`enqueueDedupeKey`). On one plane it is also
+ * the fact's `head_sha`. On a paired item the gate's fact holds the private head the reviewers judged in `head_sha`, and keys on the public head it sent. A key that names no head
+ * answers `head_sha`, so a paired merge whose public head is not known does not match.
+ */
+export const enqueuedHead = (dedupeKey: string, headSha: string): string => ENQUEUE_KEY.exec(dedupeKey)?.[1] ?? headSha;
+
 /** D#483 S5-k1b: the starts that can wait on a limit (migration 0845's check lists the same seven; a test holds the two equal). */
 export const WAITING_STAGES = ['build', 'classify', 'spec', 'respec', 'review', 'fix_round', 'panel'] as const;
 export type WaitingStage = (typeof WAITING_STAGES)[number];
