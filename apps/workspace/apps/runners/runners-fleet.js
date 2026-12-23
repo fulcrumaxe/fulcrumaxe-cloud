@@ -861,7 +861,8 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
     } catch (e) {
       if (cancelled(e)) return;
     }
-    if (my === seq && st) set({ quote: q ? { status: "ready", ...q } : { status: "error" } });
+    // After a refused create, a price unlike the one that was pressed on is not offered for creating until it has been reviewed.
+    if (my === seq && st) set({ quote: q ? { status: "ready", ...q } : { status: "error" }, ...(q && st.pressed && JSON.stringify(q.price) !== JSON.stringify(st.pressed) ? { unseen: true } : {}) });
   }
   async function pick(location) {
     const my = ++seq;
@@ -915,7 +916,7 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
    */
   async function submit() {
     const s = st;
-    if (!s || s.wait > 0 || (attempt && (attempt.inflight || attempt.reused))) return { ok: false, code: "", unknown: false, stale: false };
+    if (!s || s.unseen || s.wait > 0 || (attempt && (attempt.inflight || attempt.reused))) return { ok: false, code: "", unknown: false, stale: false };
     if (!attempt) {
       // D#587: a server is always made with one of the person's SSH keys, so nothing is sent without one.
       if (s.quote.status !== "ready" || !s.quote.available || !s.type || !Number.isSafeInteger(s.keyId) || s.keyId < 1) return { ok: false, code: "", unknown: false, stale: false };
@@ -961,13 +962,20 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
       onChange();
       return { ok: false, code, unknown: true, stale };
     }
+    const requote = ["price_changed", "hetzner_resource_unavailable", "hetzner_placement_error"].includes(code) && statusOf(failure) !== 429;
     if (stale) {
       onChange();
+      // A dialog reopened meanwhile shows the price that was sent: it gets the same review, and its price is read again.
+      if (st && requote) {
+        set({ unseen: code === "price_changed", pressed: mine.body.quoted });
+        if (st.type) await quote();
+      }
       return { ok: false, code, unknown: false, stale: true };
     }
-    set({ error: createSentence(failure, mine.where) });
+    // Set before the new price is read: no paint between here and a review offers Create.
+    set({ error: createSentence(failure, mine.where), unseen: code === "price_changed", pressed: requote ? mine.body.quoted : null });
     if (statusOf(failure) === 429) gate.start(waitSeconds(failure));
-    else if (["price_changed", "hetzner_resource_unavailable", "hetzner_placement_error"].includes(code)) await quote();
+    else if (requote) await quote();
     return { ok: false, code, unknown: false, stale: false };
   }
   /** After a reused key: forget the old attempt on purpose and read the price again, so the next press is a new create with a new key. */
@@ -981,8 +989,11 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
   return {
     open, close, submit, startOver, requote: () => (st && !locked() ? quote() : undefined),
     retry: () => (st && st.location ? pick(st.location) : start()),
-    pick: (location) => (st && !locked() && location !== st.location ? pick(location) : undefined),
-    choose: (type) => (st && !locked() && type !== st.type ? (set({ type, error: "" }), quote()) : undefined),
+    // Choosing another place or size is the person asking for that price themselves, so it needs no review.
+    pick: (location) => (st && !locked() && location !== st.location ? (set({ unseen: false, pressed: null }), pick(location)) : undefined),
+    choose: (type) => (st && !locked() && type !== st.type ? (set({ type, error: "", unseen: false, pressed: null }), quote()) : undefined),
+    /** The person has asked to go on with a price a refusal raised or changed: Create is offered again. */
+    review: () => st && set({ unseen: false, pressed: null }),
     toggleAll: () => st && set({ all: !st.all }),
     /** D#587: the SSH key the server will accept. Not changed while an attempt is locked to the key it sent. */
     chooseKey: (keyId) => (st && !locked() && keyId !== st.keyId ? set({ keyId, error: "" }) : undefined),

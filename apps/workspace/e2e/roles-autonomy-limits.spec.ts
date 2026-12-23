@@ -237,6 +237,29 @@ test.describe("D#483 S5-h: Autonomy, builds at once and the other limits", () =>
     expect(w.writes.map((x) => x.body.preview_hash)).toEqual(["h4-9-1", "h4-9-3"]);
   });
 
+  test("the second click of a double click on Accept does not accept the new figures a refusal brought", async ({ page }) => {
+    const w = await boot(page, { staleOnce: true });
+    const row = rowOf(page, "acct");
+    await row.getByTestId("lim-acct-input").fill("9");
+    await row.getByTestId("lim-acct-review").click();
+    await row.getByTestId("lim-acct-accept").click();
+    await expect(row.getByTestId("lim-error")).toHaveText("What the preview showed has changed. Check the new figures, then accept again.");
+    await row.getByTestId("lim-acct-accept").scrollIntoViewIfNeeded();
+    const box = (await row.getByTestId("lim-acct-accept").boundingBox())!;
+    const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-testid]")?.getAttribute("data-testid"), at)).toBe("lim-acct-accept");
+    await page.mouse.move(...at);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await expect(row.getByTestId("lim-acct-value")).toHaveText("Now: 4");
+    expect(w.writes).toHaveLength(1);
+    await page.waitForTimeout(600); // past the run of clicks
+    await row.getByTestId("lim-acct-accept").click(); // a new press
+    await expect(row.getByTestId("lim-acct-value")).toHaveText("Now: 9");
+    expect(w.writes).toHaveLength(2);
+    expect(w.appErrors).toEqual([]);
+  });
+
   test("a runner_local repo whose runner cannot attest order says so in one fixed sentence", async ({ page }) => {
     await boot(page, { direct: true });
     const row = rowOf(page, "repo");

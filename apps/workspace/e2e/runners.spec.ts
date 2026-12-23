@@ -306,6 +306,8 @@ const press = async (loc: ReturnType<Page["locator"]>) => {
   if (test.info().project.name === "phone") await loc.tap();
   else await loc.click();
 };
+/** Longer than a double tap. On a phone two taps with no gap between them are one double tap, whose second half presses nothing, so a test that means two presses leaves this gap. */
+const betweenPresses = (page: Page) => page.waitForTimeout(600);
 const sheet = (page: Page) => page.locator('dialog:has([data-testid="runners-sheet"])');
 async function clean(page: Page, errors: string[]) {
   expect(errors).toEqual([]);
@@ -1146,17 +1148,41 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     await clean(page, errors);
   });
 
-  test("after a price change nothing is created and the new price shows; the second click creates at that price", async ({ page }) => {
+  test("after a price change nothing is created, and a held Enter, Space or a double click cannot create at the new price; a review and a new press do", async ({ page }) => {
     const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [], creates: [{ status: 409, code: "price_changed" }] } });
     await openServers(page);
     await openCreate(page);
     mock.hz.quotePatch = { monthly_gross: "5.0000" }; // Hetzner moved the price after it was shown
-    await press(go(page));
+    await go(page).focus();
+    await go(page).scrollIntoViewIfNeeded();
+    const box = (await go(page).boundingBox())!;
+    const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("[data-testid]")?.getAttribute("data-testid"), at)).toBe("runners-create-go");
+    await page.keyboard.down("Enter");
+    const price = dlgOf(page).locator('[data-testid="runners-create-price"]');
+    await expect(price).toContainText("New price: €5.595 a month.");
+    await expect(price).toBeFocused();
+    for (let n = 0; n < 5; n++) await page.keyboard.down("Enter"); // the key repeats
+    await page.keyboard.up("Enter");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    // The rest of a double click, aimed at the button that is there now: it presses nothing.
+    const review = dlgOf(page).locator('[data-testid="runners-create-review"]');
+    await review.scrollIntoViewIfNeeded();
+    const r = (await review.boundingBox())!;
+    await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
     await expect(dlgOf(page).locator('[data-testid="runners-create-error"]')).toHaveText("The price changed. Check the new price and confirm again");
+    await expect(go(page)).toHaveCount(0);
+    expect(mock.hz.created).toHaveLength(1); // the refused press, and nothing else
+    // Even a double click on the look brings Create back without pressing it.
+    await betweenPresses(page);
+    await review.dblclick();
     await expect(go(page)).toHaveText("Create server, €5.595 a month");
-    await expect(go(page)).toHaveAttribute("aria-disabled", "false");
-    await expect(go(page)).toBeFocused();
-    expect(mock.hz.created).toHaveLength(1); // the refused press made nothing, and nothing was sent by itself
+    await expect(price).toBeFocused();
+    expect(mock.hz.created).toHaveLength(1);
+    await betweenPresses(page);
     await press(go(page));
     await expect(dlgOf(page)).toHaveCount(0);
     expect(mock.hz.created).toHaveLength(2);
@@ -1176,6 +1202,7 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     ] as const) {
       mock.hz.creates = [answer];
       const before = mock.hz.created.length;
+      await betweenPresses(page);
       await press(go(page));
       await expect(dlgOf(page).locator('[data-testid="runners-create-error"]')).toHaveText(words);
       expect(mock.hz.created).toHaveLength(before + 1);
@@ -1185,6 +1212,7 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     // A 429 is not an answer from the create: it may have come from in front of one that landed, so the key and the lock stay, even on a first press.
     mock.hz.creates = [{ status: 429, code: "rate_limited", retryAfter: 2 }];
     const before = mock.hz.created.length;
+    await betweenPresses(page);
     await press(go(page));
     await expect(dlgOf(page).locator('[data-testid="runners-create-error"]')).toHaveText(/^That was too fast\. Try again in [12] seconds?\.$/);
     await expect(go(page)).toHaveAttribute("aria-disabled", "true");
@@ -1245,10 +1273,12 @@ test.describe("D#845 MC-10b1: a create whose outcome is unknown", () => {
     await expect(dlg.locator("#runners-size-cx42")).toBeDisabled();
     await expect(dlg.locator("#runners-size-cx32")).toBeDisabled();
     for (let i = 0; i < 2; i++) {
+      await betweenPresses(page);
       await press(go(page));
       await expect(dlg.locator('[data-testid="runners-create-error"]')).toHaveText(UNKNOWN);
       expect(mock.hz.created).toHaveLength(i + 2);
     }
+    await betweenPresses(page);
     await press(go(page)); // nothing left to refuse: made
     await expect(dlg).toHaveCount(0);
     expect(mock.hz.created).toHaveLength(4);

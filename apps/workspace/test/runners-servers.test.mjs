@@ -334,11 +334,31 @@ describe("the create dialog", () => {
     expect(totalText(c.state.quote.price)).toBe("€5.595 a month");
     expect(posts(log)).toHaveLength(1); // nothing went out by itself
     state.create = () => CREATED;
+    expect(c.state.unseen).toBe(true);
+    expect((await c.submit()).ok).toBe(false); // the new price has not been reviewed
+    expect(posts(log)).toHaveLength(1);
+    c.review();
     const second = await c.submit();
     expect(second.ok).toBe(true);
     expect(posts(log)).toHaveLength(2);
     expect(posts(log)[1].body.quoted.monthly_gross).toBe("5.0000");
     expect(posts(log)[1].key).not.toBe(posts(log)[0].key); // the first answer was an answer: a new key
+  });
+
+  it("another refusal that reads a changed price also waits for a review; an unchanged one does not; choosing a size is its own review", async () => {
+    let live = QUOTE;
+    const { call, log } = cloud({ quote: () => live, create: () => fail(409, "hetzner_placement_error") });
+    const c = createCreator({ call, uuid });
+    await c.open();
+    await c.submit();
+    expect(c.state.unseen).toBeFalsy();
+    live = { ...QUOTE, monthly_gross: "5.0000" };
+    await c.submit();
+    expect(c.state.unseen).toBe(true);
+    await c.submit();
+    expect(posts(log)).toHaveLength(2);
+    await c.choose("cx42");
+    expect(c.state.unseen).toBe(false);
   });
 
   it("words every create refusal, and the ones the cloud answers with a closed code keep the dialog open with nothing guessed", async () => {
@@ -497,6 +517,25 @@ describe("the create dialog", () => {
     expect(c.state).toMatchObject({ sending: false, locked: false }); // a later dialog is a fresh one
   });
 
+  it("a price_changed that answers a reopened dialog holds its Create for a review too", async () => {
+    let release, asked = 0;
+    const { call, log } = cloud({ create: () => (asked++ ? CREATED : new Promise((_, no) => { release = no; })) });
+    const c = createCreator({ call, uuid });
+    await c.open();
+    const sent = c.submit();
+    await Promise.resolve();
+    c.close();
+    await c.open();
+    release(fail(409, "price_changed"));
+    expect(await sent).toMatchObject({ ok: false, code: "price_changed", stale: true });
+    expect(c.state).toMatchObject({ unseen: true, locked: false });
+    expect(await c.submit()).toMatchObject({ ok: false });
+    expect(posts(log)).toHaveLength(1);
+    c.review();
+    expect(await c.submit()).toMatchObject({ ok: true });
+    expect(posts(log)).toHaveLength(2);
+  });
+
   it("a late 201 with no dialog open leaves it closed", async () => {
     let release;
     const { call } = cloud({ create: () => new Promise((r) => { release = r; }) });
@@ -564,6 +603,7 @@ describe("the create dialog", () => {
       await c.submit();
       await c.submit();
       expect(c.state.locked, code).toBe(false);
+      c.review(); // a price_changed waits for the new price to be reviewed
       await c.submit();
       expect(new Set(posts(log).map((x) => x.key)).size, code).toBe(2);
     }
@@ -576,6 +616,7 @@ describe("the create dialog", () => {
       await c.open();
       await c.submit();
       expect(c.state.locked, code).toBe(false);
+      c.review();
       await c.submit();
       expect(new Set(posts(log).map((x) => x.key)).size, code).toBe(2);
     }
