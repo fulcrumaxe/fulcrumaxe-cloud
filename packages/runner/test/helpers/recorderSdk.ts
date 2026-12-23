@@ -95,6 +95,8 @@ export interface VmLogEntry {
 }
 
 export interface RecordingVmOptions {
+  /** Refuse an agent command whose directory no clone or written file made, as a real machine does. Off by default: many port tests name a directory only to read it back. */
+  strictCwd?: boolean;
   /** Bytes per `logs()` chunk of a read and of an echo replay. Default 8192. */
   chunkBytes?: number;
   /** Alters the data a read returns (before the size suffix), to model a lossy stream. */
@@ -367,8 +369,11 @@ export function createRecordingVm(opts: RecordingVmOptions = {}) {
             const a = params.args ?? [];
             if (params.cmd === "sh" && a[0] === "-c" && a[1] === PROMPT_WRAPPER) {
               if (a[2] !== "fx-agent" || a[4] !== "node" || a[5] !== FX_RECORDER_PATH) throw new Error("strict fake: the agent command runs under the recorder");
+              // No process starts in a directory that is not there: a clone or a written file made it, or the request is refused.
+              if (opts.strictCwd === true && params.cwd !== undefined && !dirs.has(abs(params.cwd))) throw Object.assign(new Error("strict fake: the command's directory does not exist"), { response: { status: 400 } });
               return startAgent(target, params);
             }
+            if (params.cmd === "sh" && a[0] === "-c" && a[2] === "fx-clone") for (const d of [...parentsOf(a[4]!), a[4]!]) dirs.add(d);
             if (params.cmd === "sh" && a[0] === "-c" && a[1] === READ_SCRIPT && a[2] === "fx-read") return startRead(params);
             // RLR-5's staging fault (`FX_RECORDER_TAMPER`): the file emptied, as `: > "$1"` does in the VM.
             if (params.cmd === "sh" && a[0] === "-c" && a[2] === "fx-tamper") {

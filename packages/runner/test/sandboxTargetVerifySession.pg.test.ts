@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { startAgentRun, type StartAgentRunInput } from "../src/startAgentRun.js";
 import { SandboxTarget, type VerifyAccessPort } from "../src/targets/sandboxTarget.js";
 import type { SandboxPort, StartDetachedOptions } from "../src/sandboxPort.js";
+import { SandboxPortError } from "../src/vercelSandboxPort.js";
 import type { ExecutionRun } from "../src/executionTarget.js";
 import { insertReader } from "../src/readerStore.js";
 import { sandboxNameFor } from "../src/sandboxNaming.js";
@@ -102,6 +103,23 @@ describe("D#6 P5: the sandbox verifier's session [pg]", () => {
     const { networkPolicy: _p, ...rest } = d.launches[0]!;
     expect(JSON.stringify(rest)).not.toContain(TOKEN);
     expect(await everything(started.id)).not.toContain("sigSIGsigTOKEN");
+  });
+
+  it.each([
+    ["a refused provider call", new SandboxPortError("runCommand", 400, "bad_request"), { operation: "runCommand", status: 400, code: "bad_request" }],
+    ["any other failure", Object.assign(new TypeError(`cookie ${TOKEN}`), { code: "secret value" }), { error_class: "TypeError", code: "launch_error" }],
+    ["a database failure", Object.assign(new Error("acme/widgets"), { code: "23505" }), { error_class: "Error", code: "23505" }],
+  ])("a launch that fails says where, never the error's words: %s", async (_l, error, words) => {
+    const ids = await seed();
+    const h = verifierHarness();
+    const failing: SandboxPort = { ...h.deps.sandboxPort, startDetached: (handle) => ({ handle, hookFired: new Promise(() => undefined), launched: Promise.reject(error) }) };
+    const target = new SandboxTarget({ ...h.deps, sandboxPort: failing, verifyAccess: access().port, operatorToken: () => OPERATOR });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await expect(startAgentRun(db.runWriterPool, { sandbox: target }, input(ids))).rejects.toThrow();
+    const line = warn.mock.calls.map((c) => String(c[0])).find((l) => l.includes("run.agent_start_failed"))!;
+    warn.mockRestore();
+    expect(JSON.parse(line)).toEqual({ event: "run.agent_start_failed", run_id: expect.any(String), reason: "failed", ...words });
+    expect(line).not.toMatch(/sigSIG|widgets|secret/);
   });
 
   it.each([

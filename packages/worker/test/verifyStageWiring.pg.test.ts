@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { BROWSER_METHOD_JOB_MIN_PROTOCOL, DEPLOY_VERIFIER_ROLE } from "@fulcrumaxe/runner-protocol";
 import { createTestConnectionStatusPort, type ExecutionRun } from "@fx/runner";
 import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import type { CommitFacts, CommitRelation } from "@fx/core/src/verify/qualify.js";
 import { createFakeModelConnectionPort } from "../../runner/test/helpers/sandboxTargetFakes.js";
+import { createRecordingVm, recordingSdk } from "../../runner/test/helpers/recorderSdk.js";
+import { scriptedAgent } from "../../runner/test/helpers/sliceRig.js";
+import { verifyFirewallRoutes } from "../../api/src/verifyFirewallRoutes.js";
+import { verifyExcusedNames } from "../../api/src/verifyExcusedNames.js";
+import type { VerifySandboxHooks } from "../src/verifySandbox.js";
 import { buildVerifyPrompt } from "../../pipeline/src/verify/prompt.js";
 import { outcomeFromAnswer } from "../../pipeline/src/verify/rules.js";
 import { buildWorker, type BuildWorkerOptions, type Worker } from "../src/compositionRoot.js";
@@ -45,6 +50,9 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
   const signed: Array<{ runId: string; role: string; method: string | undefined }> = [];
   let withRun = true;
   let sandboxEnv: Record<string, string> = {};
+  /** For the sandbox case: its sandbox hooks and the SDK the real port talks to. Unset, the stubs below. */
+  let sandboxHooks: VerifySandboxHooks | undefined;
+  let sdk: BuildWorkerOptions["sdk"];
   let figures: () => { runUsd: number; perRepoDailyUsd: number } = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
 
   async function build(): Promise<Worker> {
@@ -79,10 +87,11 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
         host: new FakeHost(),
         health: async () => health,
         // D#6 P5: the app's own host is in no list, so a repository checked in the sandbox is refused by name.
-        sandbox: { ownHosts: () => new Set<string>(), bypassSecretFor: () => undefined, routes: () => [], excused: () => new Set<string>() },
+        sandbox: sandboxHooks ?? { ownHosts: () => new Set<string>(), bypassSecretFor: () => undefined, routes: () => [], excused: () => new Set<string>() },
         ...(withRun ? { run: { prompt: buildVerifyPrompt, outcome: outcomeFromAnswer, limits: () => figures() } } : {}),
       },
       createPools: async () => ({ runnerPool: writerPool, platformOpsPool: adminPool, receiptPool: adminPool, close: async () => undefined }),
+      ...(sdk === undefined ? {} : { sdk, lookup: async () => [{ address: "140.82.112.3", family: 4 }] }),
     };
     return buildWorker(options);
   }
@@ -174,6 +183,48 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
       expect(await rowOf(repo)).toMatchObject({ status: "unverified", reason_code: "run_failed" });
     } finally {
       sandboxEnv = {};
+    }
+  });
+
+  it("D#6 P5: the sandbox check starts its tester through buildWorker: the api's firewall routes, sliced reading, and the real sandbox port over a strict machine", async () => {
+    const { repo } = await world();
+    await admin.query("UPDATE repos SET execution_mode = 'sandbox' WHERE id = $1", [repo]);
+    await admin.query("UPDATE verify_settings SET test_account_label = 'octo' WHERE repo_id = $1", [repo]);
+    const login = `verify-bot-${a.userId.slice(0, 8)}`;
+    await admin.query("UPDATE users SET github_login = $2 WHERE id = $1", [a.userId, login]);
+    sandboxEnv = {
+      FX_DEPLOY_KIND: "staging",
+      FX_DEPLOY_ENV: "staging",
+      VERCEL: "1",
+      VERCEL_ENV: "production",
+      FX_VERIFY_SESSION_REPO_IDS: repo,
+      FX_VERIFY_SESSION_USER_ID: a.userId,
+      FX_SESSION_SECRET: "s".repeat(40),
+      FX_OPERATOR_ACCOUNT_IDS: a.accountId,
+      FX_OPERATOR_SUBSCRIPTION: "on",
+      FX_OPERATOR_CLAUDE_OAUTH_TOKEN: "sk-ant-oat01-FAKE-OPERATOR-TOKEN-FOR-TEST-ONLY",
+      FX_SIGNIN_ALLOWLIST: login,
+    };
+    // The own-host pair lives in a package the worker does not depend on; the address under test is the one host of this project's, with no bypass secret.
+    sandboxHooks = { ownHosts: () => new Set([new URL(BASE_URL).hostname]), bypassSecretFor: () => undefined, routes: verifyFirewallRoutes, excused: verifyExcusedNames };
+    const vm = createRecordingVm({ strictCwd: true });
+    const machine = (name: string) => scriptedAgent({ lines: [] }, name);
+    sdk = recordingSdk({ create: async (p) => machine(p.name), get: async (p) => machine(p.name) }, vm);
+    const warn = vi.spyOn(console, "warn");
+    try {
+      worker = await build();
+      await toDeployed(repo);
+      await worker.sweepVerifyStage();
+      expect(warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("run.agent_start_failed"))).toEqual([]);
+      const row = await rowOf(repo);
+      expect(row).toMatchObject({ status: "running", method: "playwright_sandbox" });
+      expect((await admin.query("SELECT status FROM agent_runs WHERE id = $1", [row.run_id])).rows[0]).toEqual({ status: "running" });
+      expect(vm.log.map((e) => e.kind)).toContain("agent_started");
+    } finally {
+      warn.mockRestore();
+      sandboxEnv = {};
+      sandboxHooks = undefined;
+      sdk = undefined;
     }
   });
 

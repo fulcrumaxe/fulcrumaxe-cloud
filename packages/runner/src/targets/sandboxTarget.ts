@@ -80,7 +80,7 @@ import {
 import { reportError } from "@fx/telemetry";
 import { DEPLOY_VERIFIER_ROLE, SURVEY_ROLE, mergeContextLedgerMeasures, type ContextLedgerMeasure, type ContextSection, type ContextSpill } from "@fulcrumaxe/runner-protocol";
 import { recordContextFigure, recordContextLedger } from "../contextLedgerWriter.js";
-import { modelIdForCliName } from "../vercelSandboxPort.js";
+import { SandboxPortError, modelIdForCliName } from "../vercelSandboxPort.js";
 import type { BrokenConnectionCode, ConnectionStatusPort } from "../connectionStatusPort.js";
 import type { ModelProvider, NormalizedEvent } from "../types.js";
 
@@ -408,6 +408,23 @@ class RunAbortSignal extends Error {
   }
 }
 
+/**
+ * A failed launch as words that may go in a log. A port failure says its operation and HTTP status (and the provider's code, which the port admits only as a
+ * plain identifier). Anything else says its class and a fixed code: the error's own database or system code, else `launch_error`. Never a message, which can
+ * carry a header, a policy or a key.
+ */
+function launchFailureWords(err: unknown): Record<string, unknown> {
+  if (err instanceof SandboxPortError) {
+    return { operation: err.operation, status: err.status ?? null, ...(err.code !== undefined && { code: err.code }) };
+  }
+  const e = (typeof err === "object" && err !== null ? err : {}) as { constructor?: { name?: unknown }; code?: unknown };
+  const name = e.constructor?.name;
+  return {
+    error_class: typeof name === "string" && /^[A-Za-z0-9_]{1,60}$/.test(name) ? name : typeof err,
+    code: typeof e.code === "string" && /^([0-9A-Z]{5}|E[A-Z_]{2,30})$/.test(e.code) ? e.code : "launch_error",
+  };
+}
+
 export class SandboxTarget implements ExecutionTarget {
   /** D#6 C12 A1: the runtime a sandbox run is stamped with. It used to be a literal in `startAgentRun`. */
   readonly runtime = "production" as const;
@@ -720,6 +737,7 @@ export class SandboxTarget implements ExecutionTarget {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cloneReason: CloneError["reason"] | undefined;
     let cloneDetail: CloneError["detail"];
+    let failure: Record<string, unknown> = {};
     const outcome = await Promise.race([
       launched.then(
         () => "started" as const,
@@ -729,6 +747,7 @@ export class SandboxTarget implements ExecutionTarget {
             cloneReason = err.reason;
             cloneDetail = err.detail;
           }
+          failure = launchFailureWords(err);
           return "failed" as const;
         },
       ),
@@ -751,6 +770,7 @@ export class SandboxTarget implements ExecutionTarget {
         event: "run.agent_start_failed",
         run_id: run.id,
         reason: outcome,
+        ...failure,
         ...(cloneReason !== undefined && { clone_reason: cloneReason }),
         ...(cloneDetail !== undefined && { clone_exit_code: cloneDetail.exitCode, clone_output_tail: cloneDetail.tail }),
       }),

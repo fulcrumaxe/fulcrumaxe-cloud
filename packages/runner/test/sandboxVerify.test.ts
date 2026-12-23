@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS, DEPLOY_VERIFIER_ROLE, hasHighConfidenceSecret } from "@fulcrumaxe/runner-protocol";
 import {
+  VERIFIER_WORKDIR,
   FX_AGENT_MCP_PATH,
   FX_AGENT_SETTINGS_PATH,
   SANDBOX_VERIFY_METHOD,
@@ -170,15 +171,38 @@ describe("refused unless the method is passed", () => {
 });
 
 describe("a verifier's launch", () => {
-  async function launched() {
+  async function launched(over: Partial<StartDetachedOptions> = {}) {
     const f = await made();
-    const run = f.port.startDetached(f.handle, startOpts({ verify: VERIFY }));
+    const run = f.port.startDetached(f.handle, startOpts({ verify: VERIFY, ...over }));
     run.hookFired.catch(() => undefined);
     await run.launched;
     const file = (p: string): Written => f.written.find((w) => w.path === p)!;
     const agent = f.commands.find((c) => c.args?.[1] === PROMPT_WRAPPER)!;
     return { ...f, file, agent };
   }
+
+  it("makes the directory the verify stage names before the agent command starts there: with no clone nothing else does", async () => {
+    const f = await launched({ workdir: VERIFIER_WORKDIR });
+    expect(f.file(`${VERIFIER_WORKDIR}/.keep`)).toEqual({ path: `${VERIFIER_WORKDIR}/.keep`, content: "", mode: 0o444 });
+  });
+
+  it.each([
+    ["cliPinCheck", "fx-pin"],
+    ["runCommand", "fx-agent"],
+  ])("a refused command says which step it was (%s) and the provider's code, never its words", async (operation, name) => {
+    const f = await made();
+    const box = await f.sdk.create({} as never);
+    const real = box.runCommand.bind(box);
+    box.runCommand = async (params) => {
+      if (params.args?.[2] === name) throw Object.assign(new Error("secret words"), { response: { status: 400 }, json: { error: { code: "bad_request", message: "secret words" } } });
+      return real(params);
+    };
+    const run = f.port.startDetached(f.handle, startOpts({ verify: VERIFY }));
+    run.hookFired.catch(() => undefined);
+    const err = await run.launched!.then(() => undefined, (e: unknown) => e);
+    expect(err).toMatchObject({ name: "SandboxPortError", operation, status: 400, code: "bad_request" });
+    expect((err as Error).message).not.toContain("secret");
+  });
 
   it("holds exactly the browser tools: the allow list, the denied built-ins, an empty built-in set and one MCP server", async () => {
     const f = await launched();
