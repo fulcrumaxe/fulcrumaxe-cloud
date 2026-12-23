@@ -1840,6 +1840,50 @@ async function scanFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ c
   return { ctx: next };
 }
 
+/**
+ * The one fix round owed after a publish was refused because the public main moved in the same places and the merge conflicts. The worker tells the run to merge the
+ * base (and refuses once it is no longer owed); publishing its change is what every fix round's end already does. It counts toward the item's fix rounds and waits on
+ * spending limits as they do. When it cannot start, the refusal stays as recorded: an item already at Needs a person stops there, any other is reviewed as before.
+ */
+async function baseFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ ctx: ReviewCtx } | { end: Result }> {
+  const { accountId, userId, workItemId, actionId } = args;
+  const found = await advanceFindPrStep(ctx);
+  if (!found.ok) return { ctx };
+  const pr = { number: found.number, headSha: found.headSha, branch: found.branch };
+  const cannot = async (reason: string): Promise<{ ctx: ReviewCtx } | { end: Result }> => {
+    await advanceLogStep("advance.stopped", { work_item_id: workItemId, at: "base_fix", reason });
+    return (await advanceStageStep(accountId, workItemId)) === "needs_human" ? { end: { status: "needs_human", detail: reason } } : { ctx };
+  };
+  const gate = await fixGatePhase(args);
+  if (gate !== null) return { end: gate };
+  const round = (ctx.fixRoundsStarted ?? 0) + 1;
+  const withMerge: ReviewCtx = { ...ctx, mergeBase: true };
+  const ask = await askFixUntilAllowed(args, withMerge, pr, round, [], 0);
+  if (ask.pause !== null) return { end: await pausedEnd(workItemId, "fix_round", ask.pause, ask.attempt) };
+  if (isHaltReason(ask.fix.reason)) return { end: await haltedEnd(args, "base_fix") };
+  // A round is already live: reviewing now would be of a head it is about to move.
+  if (ask.fix.reason === "already_running") return { end: { status: "fix_refused", detail: "already_running" } };
+  if (!ask.fix.ok || ask.fix.runId === null) return cannot(ask.fix.reason ?? "refused");
+  const next: ReviewCtx = { ...ctx, fixRoundsStarted: round };
+  const { runId, fixed, end } = await followFix(args, { ...next, mergeBase: true }, pr, round, [], 0, ask.fix.runId, ask.attempt);
+  if (end) return { end };
+  const failed = async (code: string): Promise<{ end: Result }> => {
+    await advanceEventStep(accountId, userId, workItemId, { kind: "fix_round_failed", dedupeKey: `fixfail:${pr.headSha}:${actionId}:base`, code, headSha: pr.headSha, runId });
+    return { end: { status: "fix_failed", detail: code } };
+  };
+  if (!fixed.done) {
+    await advanceCancelStep(accountId, userId, workItemId, fixed.tailRunId);
+    return failed("wait_timeout");
+  }
+  await advanceLogStep("advance.fixed", { work_item_id: workItemId, round, run_id: runId, run_status: fixed.status, base: true });
+  if (fixed.status !== "succeeded") return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"));
+  const decision = await advanceDecisionStep(accountId, userId, workItemId, args.haltEpoch, fixed.tailRunId);
+  if (isHaltReason(decision)) return { end: await haltedEnd(args, "decision") };
+  if (decision === "parked") return { end: await waitingOnAnswer(args, fixed.tailRunId) };
+  await advanceFollowUpsStep(accountId, fixed.tailRunId);
+  return { ctx: next };
+}
+
 /** The fixed code the driver stops with when a person's fix round pushed nothing: the person asked for a change and none was made, so nothing is reviewed or merged. */
 const PERSON_FIX_NO_CHANGE = "person_fix_pushed_nothing";
 
@@ -1916,7 +1960,7 @@ async function personFixRound(args: AdvanceStartArgs, ctx: ReviewCtx, answered =
   const descent = await advanceFixDescentStep(next, pr.headSha, after.headSha);
   if (descent.state !== "descends" && descent.state !== "not_needed") return failed(descent.state === "rewritten" ? "branch_rewritten" : "compare_unavailable");
   if (fixed.status !== "succeeded") return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"));
-  return { ctx: next };
+  return fixed.baseFixOwed ? baseFixRound(args, next) : { ctx: next };
 }
 
 /**
@@ -2119,6 +2163,10 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     const person = await personFixRound(args, ctx, loaded.branchAnswerPending);
     if ("end" in person) return person.end;
     ctx = person.ctx;
+  } else if (loaded.baseFixPending) {
+    const base = await baseFixRound(args, ctx);
+    if ("end" in base) return base.end;
+    ctx = base.ctx;
   } else if (loaded.scanFixPending) {
     // The public push scan refused this change and nothing has tried to fix it: one fix round, BEFORE any review. The merge gate halts the item for an
     // unpublished refusal, so a round started any later would never run.
@@ -2309,6 +2357,13 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     if (fixed.status !== "succeeded" && !noCommit) {
       await advanceEventStep(accountId, userId, workItemId, { kind: "fix_round_failed", dedupeKey: `fixfail:${pr.headSha}:${actionId}`, code: `run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"), headSha: pr.headSha, runId: fix.runId });
       return { status: "fix_failed", detail: fixed.status };
+    }
+    // The round's change could not be published because the public main moved where it is and the merge conflicts: one round merges it, then the new head is reviewed.
+    if (fixed.baseFixOwed) {
+      const base = await baseFixRound(args, ctx);
+      if ("end" in base) return base.end;
+      ctx = base.ctx;
+      continue;
     }
     // A fix that did not move the PR's head pushed nothing: stop and say so. Never review the same commit in a loop.
     const after = await advanceFindPrStep(ctx);

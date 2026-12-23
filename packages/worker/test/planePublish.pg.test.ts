@@ -279,7 +279,7 @@ describe("the paired publish step [pg]", () => {
       expect(await planeRow()).toMatchObject({ state: "refused", code: "scan_refused", refusals: [{ kind: "path", place: "docs/ops/a.md", rule_key: "overlay" }] });
     });
 
-    it.each(["base_not_on_default", "base_unavailable", "base_not_on_parent", "merge_in_change"] as const)("%s repeats on every attempt, so Try the push again is not offered and a retry spends no attempt; its sentence says what works", async (code) => {
+    it.each(["base_not_on_default", "base_unavailable", "base_not_on_parent"] as const)("%s repeats on every attempt, so Try the push again is not offered and a retry spends no attempt; its sentence says what works", async (code) => {
       output = () => say({ phase: "refused", code });
       expect(await publish().publishPairedChange({ accountId: A.accountId, executorRunId })).toEqual({ kind: "refused", code, attemptNo: 1 });
       expect(await publish().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toEqual({ kind: "skipped", why: "not_retryable" });
@@ -287,6 +287,13 @@ describe("the paired publish step [pg]", () => {
       expect(mayRetryPublish({ state: "refused", lastPushRuntime: "sandbox", pushAttempts: 1, managedByPerson: false, code })).toBe(false);
       expect(mayRetryPublish({ state: "refused", lastPushRuntime: "sandbox", pushAttempts: 1, managedByPerson: false, code: "push_failed" })).toBe(true);
       expect(publicChangeSentence("refused", code)).toMatch(/retrying will not help, so close the item and start the change as a new one$/);
+    });
+
+    it("merge_in_change can be tried again (a piece refused before the publish step could read its parent's merges is cured that way); its sentence says when to give up", async () => {
+      output = () => say({ phase: "refused", code: "merge_in_change" });
+      await publish().publishPairedChange({ accountId: A.accountId, executorRunId });
+      expect(mayRetryPublish({ state: "refused", lastPushRuntime: "sandbox", pushAttempts: 1, managedByPerson: false, code: "merge_in_change" })).toBe(true);
+      expect(publicChangeSentence("refused", "merge_in_change")).toMatch(/try the push again once, and if it is refused the same way, close the item/);
     });
 
     it("base_not_ancestor is recorded as its own code", async () => {

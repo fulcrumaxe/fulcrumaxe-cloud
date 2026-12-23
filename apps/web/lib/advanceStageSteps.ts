@@ -99,6 +99,8 @@ export interface BuildRunOutcome {
   failureReason?: string | null;
   /** The run ended `check_failed` with its check not run, the changed files being outside the Spec's list: a fix round could only change more of them. */
   checkNotRun?: "out_of_scope";
+  /** The public main moved where this change is and the merge conflicts: the driver owes one fix round that merges it. */
+  baseFixOwed?: true;
 }
 
 /** D#6 R-CHK-3: what the driver keeps of a check fix round: fixed words and a run id. `escalated` is the plan's fix-round limit (the item goes to Needs human). */
@@ -126,16 +128,17 @@ export async function buildOutcomeBody(worker: (AdvanceWorker & BuildSettler) | 
   // D#598 P1f-5c (Q1): the executor of a paired SANDBOX build has pushed its branch to the private repo and opened nothing. Once it has succeeded, the platform opens the private
   // pull request and publishes the public change, before the driver looks for the pull request. The worker does nothing for any run it does not recognise, and a replay of this
   // step is harmless (the pull request is reused, the attempt exists). Nothing here changes the outcome that is returned.
+  let baseFixOwed = false;
   if (out.done && out.status === "succeeded" && out.runtime !== "runner" && worker.settlePairedBuild) {
     try {
-      await worker.settlePairedBuild({ accountId, executorRunId: out.tailRunId ?? runId });
+      baseFixOwed = (await worker.settlePairedBuild({ accountId, executorRunId: out.tailRunId ?? runId }))?.baseFixOwed === true;
     } catch (err) {
       // fx-swallow-ok: the settle is best effort beside the driver; a failure leaves the existing "no pull request" outcome, and the log line is the trace
       console.warn(JSON.stringify({ event: "advance.paired_build_settle_failed", run_id: out.tailRunId ?? runId, error: err instanceof Error ? err.name : "unknown" }));
     }
   }
   const summary = out.envelope?.summary;
-  return { status: out.status, done: out.done, hasSummary: typeof summary === "string" && summary.trim().length > 0, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason ? { failureReason: out.failureReason } : {}), ...(out.checkNotRun === "out_of_scope" ? { checkNotRun: out.checkNotRun } : {}) };
+  return { status: out.status, done: out.done, hasSummary: typeof summary === "string" && summary.trim().length > 0, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason ? { failureReason: out.failureReason } : {}), ...(out.checkNotRun === "out_of_scope" ? { checkNotRun: out.checkNotRun } : {}), ...(baseFixOwed ? { baseFixOwed: true as const } : {}) };
 }
 
 /**

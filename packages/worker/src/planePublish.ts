@@ -6,18 +6,19 @@ import { CHILD_BODY_CLOSING_CODE, buildPlanePushText, prFooterSkipReason } from 
 import { safeChildTitle } from "@fx/core/src/work-items/childTitle.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND } from "@fx/core/src/repos/publicChangeCopy.js";
-import { PUBLISH_ATTEMPT_LIMIT, isDeterministicScanRefusal, mayRetryPublish, pairingDigest, publicPullRequestUrlMatches, recordUpdatedHead, SCOPE_REFUSED_BRANCH_SQL, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlanePushState, type RetryFacts, type VerifiedOutcome } from "@fx/core/src/repos/planePushRecord.js";
+import { PUBLISH_ATTEMPT_LIMIT, isDeterministicScanRefusal, mayRetryPublish, pairingDigest, publicPullRequestUrlMatches, readPlanePush, recordUpdatedHead, SCOPE_REFUSED_BRANCH_SQL, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlanePushState, type RetryFacts, type VerifiedOutcome } from "@fx/core/src/repos/planePushRecord.js";
 import { REPLACE_ROUND_CODES, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { resolveBuildIdentity, type BuildIdentity, type BuildPurpose } from "@fx/core/src/work-items/buildIdentity.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
-import { FIX_BASE_EVENT, recordRepublishRefusal } from "./fixRoundBase.js";
+import { FIX_BASE_EVENT, attemptWord, recordRepublishRefusal } from "./fixRoundBase.js";
 import { haltOnScanRefusal } from "./publishHalt.js";
-import { raiseAfterLeaseFailure } from "./fixRoundHeads.js";
+import { raiseAfterLeaseFailure, type FixRoundHeadPorts } from "./fixRoundHeads.js";
+import { BASE_FIX_OWED, MAX_UPDATE_RECOVERIES, bringUpToDate, hasRunEvent, oweBaseFix } from "./publishRecovery.js";
 
 // The retry predicate and the attempt limit live in @fx/core (the item view and the operator actions list themselves from them); re-exported so this module keeps its names.
 export { PUBLISH_ATTEMPT_LIMIT, mayRetryPublish, type RetryFacts };
-import { PLANE_PUBLISH_ROLE, PLANE_PUBLISH_VCPUS, recordChildCodePullRequest, insertAgentRun, insertRunEvent, runPublishSandbox, sandboxNameFor, writeRunStatus, writeRunStatusOn, type ExecutionRun, type LostRunOutcome, type NetworkPolicyRule, type PlanePublishInput, type PlanePublishLine, type SandboxPort } from "@fx/runner";
+import { RUNNER_REPLACE_ROUND_KIND, PLANE_PUBLISH_ROLE, PLANE_PUBLISH_VCPUS, recordChildCodePullRequest, insertAgentRun, insertRunEvent, runPublishSandbox, sandboxNameFor, writeRunStatus, writeRunStatusOn, type ExecutionRun, type LostRunOutcome, type NetworkPolicyRule, type PlanePublishInput, type PlanePublishLine, type SandboxPort } from "@fx/runner";
 import { sandboxRunCost } from "@fx/spend";
 import { retryTransientRead } from "@fx/core/src/github/transientRead.js";
 import { readStackParentForRead } from "@fx/core/src/work-items/stackParentPublish.js";
@@ -81,6 +82,8 @@ export interface PlanePublishDeps {
   };
   /** D#598 P1f-5c: the PRIVATE repo's pull request side, the same port a runner run's `done` opens its pull request with. Absent: the platform opens none. */
   pullRequests?: RunPullRequestPort;
+  /** The ports the fix round's base sync uses (merge the base into the private branch). Absent: a `base_diverged` refusal is not recovered from. */
+  fixHeads?: FixRoundHeadPorts | null;
   /** D#598 P1f-5c: a stacked item's pull request opens against its parent's branch, read through the build step's own port. */
   stackBase?: StackBasePort;
   now?: () => number;
@@ -225,7 +228,23 @@ class PushRowChanged extends Error {}
 const LIVE_CHILD_INDEX = "agent_runs_one_live_continuation_per_parent";
 
 /** `after_refusal`: the one publish a fix round gets for an item whose first publish the scan refused. It is a first publish from a refused record. */
-type Mode = "first" | "retry" | "after_refusal";
+/** `recover`: the one automatic push after `base_diverged`, once the private branch was brought up to date. `auto`: the same for a stacked piece whose parent's change landed. */
+type Mode = "first" | "retry" | "after_refusal" | "recover" | "auto";
+
+/**
+ * Whether the platform may act on the item without being asked: not finished, closed or stopped by a person, and (where `otherThan` is given) with no run
+ * still going besides that one.
+ */
+async function mayActUnasked(client: Pick<PoolClient, "query">, accountId: string, workItemId: string, otherThan?: string | null): Promise<boolean> {
+  const { rows } = await client.query<{ stage: string; halted: boolean; live: boolean }>(
+    `SELECT w.stage, w.halted_at IS NOT NULL AS halted,
+            EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = w.account_id AND r.work_item_id = w.id AND r.id IS DISTINCT FROM $3::uuid AND r.status NOT IN ('succeeded', 'failed', 'timed_out', 'killed_spend', 'refused_spend', 'cancelled')) AS live
+       FROM work_items w WHERE w.account_id = $1 AND w.id = $2`,
+    [accountId, workItemId, otherThan ?? null],
+  );
+  const item = rows[0];
+  return item !== undefined && !item.halted && !(TERMINAL_WORK_ITEM_STAGES as readonly string[]).includes(item.stage) && (otherThan === undefined || !item.live);
+}
 
 async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId: string } | { workItemId: string }, mode: Mode): Promise<PublishResult> {
   const now = deps.now ?? Date.now;
@@ -240,13 +259,13 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
     return { kind: "refused", code, attemptNo: null, ...(reason === undefined ? {} : { reason }) };
   };
 
-  if (mode === "retry") {
+  if (mode === "retry" || mode === "auto") {
     if (!mayRetryPublish(facts)) {
       if (facts.state === "refused" && facts.lastPushRuntime === "sandbox" && facts.pushAttempts >= PUBLISH_ATTEMPT_LIMIT && !facts.managedByPerson) return refuse(PUBLISH_CODES.retryLimit);
       return { kind: "skipped", why: "not_retryable" };
     }
     if (facts.pairing === null) return refuse(PUBLISH_CODES.pairingOff);
-  } else if (facts.runPushAttempts > 0 || (mode === "first" && facts.state !== "building" && facts.state !== "scanning")) {
+  } else if (mode !== "recover" && (facts.runPushAttempts > 0 || (mode === "first" && facts.state !== "building" && facts.state !== "scanning"))) {
     // The first attempt runs once per executor run: a replay of this run must not start a second sandbox. A Build again run is a new run, so it publishes
     // (the record-wide cap of three push attempts still applies, below).
     // (An item whose record already moved on, such as an open public pull request, is not at the start of its public change.)
@@ -289,12 +308,12 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
   // pull request head and branch tip agree). A parent that merged into the default branch left its work there, so the change is a default-branch change; any other end, or a parent that cannot be read, refuses the publish before any
   // attempt is spent, never a guess at an older base. The parent is read AFTER the branch head, so a round that merges the parent in between cannot leave its delta in the diff.
   const parentRow = await withTenant(deps.pool, accountId, (c) => readStackParentForRead(c, accountId, facts.workItemId));
-  let baseMode: { baseIsDefaultMergeBase: true; parentMerged?: true } | { privateBaseTip: string } | null = parentRow === null ? { baseIsDefaultMergeBase: true } : null;
+  let baseMode: { baseIsDefaultMergeBase: true; parentMerged?: true; parentFinalHead?: string } | { privateBaseTip: string } | null = parentRow === null ? { baseIsDefaultMergeBase: true } : null;
   if (parentRow !== null) {
     try {
       if (deps.stackBase && (parentRow.prNumber !== null || parentRow.publicPr !== null)) {
         const decided = decideStackStart(await retryTransientRead(() => deps.stackBase!.readParent(parentReadInput(accountId, facts.repo, parentRow))));
-        if (decided.ok) baseMode = decided.base !== null && SHA.test(decided.base.sha) ? { privateBaseTip: decided.base.sha } : decided.base === null ? { baseIsDefaultMergeBase: true, parentMerged: true } : null;
+        if (decided.ok) baseMode = decided.base !== null && SHA.test(decided.base.sha) ? { privateBaseTip: decided.base.sha } : decided.base === null ? { baseIsDefaultMergeBase: true, parentMerged: true, ...(await parentPublishedHead(deps, accountId, parentRow.parentId)) } : null;
       }
     } catch {
       // fx-swallow-ok: the parent could not be read; the publish is refused with the fixed reason and nothing from GitHub is kept
@@ -321,6 +340,8 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
           const now = locked[0];
           const stateOk = mode === "first" ? now?.state === "building" || now?.state === "scanning" : now?.state === "refused";
           if (!now || now.managed || !stateOk) throw new PushRowChanged();
+          // Nobody asked for an automatic push: the item may have been closed or stopped, or a run started, since it was chosen.
+          if ((mode === "recover" || mode === "auto") && !(await mayActUnasked(client, accountId, facts.workItemId, runId))) throw new PushRowChanged();
           // Numbered per kind, like the runner path (migration 0882): past the highest PUSH number, so a PR-open retry never uses one up.
           const { rows } = await client.query<{ pushes: number; top: number; own: number }>(
             `SELECT count(*)::int AS pushes, COALESCE(max(a.attempt_no), 0)::int AS top, (count(*) FILTER (WHERE pr.parent_run_id = $3))::int AS own
@@ -330,7 +351,8 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
           );
           const pushes = rows[0]?.pushes ?? 0;
           attemptNo = (rows[0]?.top ?? 0) + 1;
-          if (mode !== "retry" && (rows[0]?.own ?? 0) !== 0) throw new AttemptOutOfOrder();
+          // A recovery acts only while no other attempt of this run has been made since its facts were read.
+          if (mode === "recover" ? (rows[0]?.own ?? 0) !== facts.runPushAttempts : mode !== "retry" && mode !== "auto" && (rows[0]?.own ?? 0) !== 0) throw new AttemptOutOfOrder();
           if (pushes >= PUBLISH_ATTEMPT_LIMIT || attemptNo > PUBLISH_ATTEMPT_LIMIT) throw new AttemptLimitReached();
           await client.query(`INSERT INTO plane_push_attempts (id, account_id, plane_push_id, run_id, runtime, kind, attempt_no) VALUES ($1, $2, $3, $4, 'sandbox', 'push', $5)`, [attemptId, accountId, facts.pushId, runId, attemptNo]);
           await client.query("SELECT agent_run_sandbox_mark($1::uuid, $2::uuid, true, NULL, false, NULL, NULL, $3::text)", [accountId, runId, name]);
@@ -542,7 +564,7 @@ async function livePullRequestState(deps: PlanePublishDeps, accountId: string, f
  * repository, and the round must carry the base the cloud signed in its create transaction. Whatever goes wrong ends with the item in Needs a person and the push row untouched (it still shows the
  * earlier change), never `refused`: nothing here offers "Try the push again", which would be a first push.
  */
-async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<PublishResult> {
+async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts, recovering = false): Promise<PublishResult> {
   const now = deps.now ?? Date.now;
   const fixBase = facts.fixBase!;
   const who = { accountId, workItemId: facts.workItemId };
@@ -554,7 +576,8 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
   };
   // An open, platform-owned pull request; anything else is not ours to update. A replay of this run is not a second update.
   if (!["pr_opened", "pr_closed", "pr_merged"].includes(facts.state) || facts.managedByPerson || facts.stamp === null) return { kind: "skipped", why: "not_paired" };
-  if (facts.updateAttempts > 0) return { kind: "skipped", why: "busy" };
+  // A replay is not a second update. The one exception is a recovery that was interrupted: the last update ended `base_diverged` and nothing has been recorded for it yet.
+  if (facts.updateAttempts > 0 && !recovering) return (await recoveryUnfinished(deps, accountId, facts)) ? recoverUpdate(deps, accountId, facts) : { kind: "skipped", why: "busy" };
   // D#598 P1g-1: a public pull request that ended (the push row says so, or the item recorded it) is said in words and pauses the item, never skipped quietly. A cancelled item stays a skip.
   if (facts.state === "pr_merged" || facts.itemStage === "merged") return stopWith(REPUBLISH_PR_MERGED);
   if (facts.state === "pr_closed" || facts.itemStage === "closed_unmerged") return stopWith(REPUBLISH_PR_CLOSED);
@@ -613,6 +636,9 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
           // The item may have been closed or merged since the facts were read.
           const { rows: item } = await client.query<{ stage: string }>("SELECT stage FROM work_items WHERE account_id = $1 AND id = $2", [accountId, facts.workItemId]);
           if (!item[0] || (TERMINAL_WORK_ITEM_STAGES as readonly string[]).includes(item[0].stage)) throw new PushRowChanged();
+          // Another attempt of this run was made since the facts were read (two recoveries at once): only one goes on.
+          const { rows: own } = await client.query<{ n: number }>("SELECT count(*)::int AS n FROM plane_push_attempts a JOIN agent_runs pr ON pr.account_id = a.account_id AND pr.id = a.run_id WHERE a.account_id = $1 AND a.plane_push_id = $2 AND a.kind = 'fix_round' AND pr.parent_run_id = $3", [accountId, facts.pushId, facts.runId]);
+          if (own[0]!.n !== facts.updateAttempts) throw new PushRowChanged();
           // Numbered on its own kind: an update is not one of the three pushes of a first publish.
           const { rows: next } = await client.query<{ n: number }>("SELECT COALESCE(max(attempt_no), 0)::int + 1 AS n FROM plane_push_attempts WHERE account_id = $1 AND plane_push_id = $2 AND kind = 'fix_round'", [accountId, facts.pushId]);
           attemptNo = next[0]!.n;
@@ -637,6 +663,9 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
   };
   const sourceHead: string = head;
   let recorded: string | null = null;
+  // A refusal for a moved base is recorded only after recovery gave up.
+  const recoverable = await mayRecoverRound(deps, accountId, facts);
+  const toRecover = (end: UpdateEnd): boolean => recoverable && end.kind === "refused" && end.label === "base_diverged";
   const finish = (end: UpdateEnd, extra: { failed: boolean; usd: number; envelope: Record<string, unknown> | null }) =>
     finishAttempt(deps.pool, accountId, {
       pushId: facts.pushId, attemptId, runId: publishRunId, outcome: null, label: end.kind === "updated" ? "updated" : end.label, ...extra,
@@ -646,7 +675,7 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
           // the branch, and a fixed-code event on the executor run says the Keep lost.
           const moved = await recordUpdatedHead(client, { accountId, id: facts.pushId, headSha: end.headSha, tipSha: end.tipSha, sourceHead });
           if (moved?.keptReplacedAt) await insertRunEvent(client, accountId, facts.runId, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload(moved));
-        } else {
+        } else if (!toRecover(end)) {
           recorded = await recordRepublishRefusal(client, who, { code: end.code, prNumber: null, moveToNeedsPerson: true, attempt: facts.runId });
         }
       },
@@ -683,8 +712,149 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
   const seconds = Math.max(0, Math.round((now() - started) / 1000));
   if (end.kind === "refused") logPublishRefused(facts.workItemId, end.label, end.failureClass);
   const cost = sandboxRunCost([{ ownDurationMs: seconds * 1000 }], { vcpus: PLANE_PUBLISH_VCPUS });
-  await finish(end, { failed: crashed, usd: cost.usd, envelope: { publish: { attempt_no: attemptNo, kind: "fix_round", outcome: end.kind === "updated" ? "updated" : end.label, seconds, vcpus: PLANE_PUBLISH_VCPUS, usd: cost.usd, basis: cost.basis, private_head: head } } });
-  return conclude(end);
+  await finish(end, { failed: crashed, usd: cost.usd, envelope: { publish: { attempt_no: attemptNo, kind: "fix_round", outcome: end.kind === "updated" ? "updated" : end.label, seconds, vcpus: PLANE_PUBLISH_VCPUS, usd: cost.usd, basis: cost.basis, private_head: head, private_base: fixBase.sha } } });
+  if (!toRecover(end)) return conclude(end);
+  const next = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId: facts.runId }));
+  return next === null || next.fixBase === null ? conclude(end) : recoverUpdate(deps, accountId, next);
+}
+
+/** The private base the newest update attempt of this run was built from, and how it ended. */
+async function lastUpdate(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<{ outcome: string | null; base: string | null }> {
+  const { rows } = await withTenant(deps.pool, accountId, (c) =>
+    c.query<{ outcome: string | null; base: string | null }>(
+      `SELECT a.outcome, pr.envelope->'publish'->>'private_base' AS base FROM plane_push_attempts a JOIN agent_runs pr ON pr.account_id = a.account_id AND pr.id = a.run_id
+        WHERE a.account_id = $1 AND a.plane_push_id = $2 AND a.kind = 'fix_round' AND pr.parent_run_id = $3 ORDER BY a.attempt_no DESC LIMIT 1`,
+      [accountId, facts.pushId, facts.runId],
+    ),
+  );
+  return rows[0] ?? { outcome: null, base: null };
+}
+
+/** Not a person's Replace round (its lease is single-use) or a merge-conflict round (judged on its own history rules). */
+const mayRecoverRound = async (deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<boolean> =>
+  facts.fixBase?.conflict !== true && !(await hasRunEvent(deps.pool, accountId, facts.runId, RUNNER_REPLACE_ROUND_KIND));
+
+/** True when the last update was refused for a moved base and the item carries no record of that refusal: the recovery did not finish. */
+async function recoveryUnfinished(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<boolean> {
+  if (!(await mayRecoverRound(deps, accountId, facts)) || (await lastUpdate(deps, accountId, facts)).outcome !== "base_diverged") return false;
+  const { rows } = await withTenant(deps.pool, accountId, (c) =>
+    c.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'escalated' AND dedupe_key = $3", [accountId, facts.workItemId, `${REPUBLISH_FAILED}:${attemptWord(facts.runId)}`]),
+  );
+  return rows.length === 0;
+}
+
+/**
+ * The update of the open public pull request was refused because the public main moved. The private branch is brought up to date and, if that changed the base it is
+ * built from, the update is attempted again (every check and scan runs again). Otherwise the refusal is recorded as before: the item goes to a person, and where the
+ * merge conflicts one fix round is owed.
+ */
+async function recoverUpdate(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<PublishResult> {
+  const who = { accountId, workItemId: facts.workItemId };
+  const fixBase = facts.fixBase!;
+  const giveUp = async (): Promise<PublishResult> => {
+    const code = await withTenant(deps.pool, accountId, (c) => recordRepublishRefusal(c, who, { code: REPUBLISH_FAILED, prNumber: null, moveToNeedsPerson: true, attempt: facts.runId }));
+    return { kind: "refused", code, attemptNo: facts.updateAttempts };
+  };
+  if (facts.updateAttempts > MAX_UPDATE_RECOVERIES) return giveUp();
+  const last = await lastUpdate(deps, accountId, facts);
+  const up = await bringUpToDate(deps.pool, deps.fixHeads, who, facts.repo, fixBase.branch, `publish:${facts.runId}:${facts.updateAttempts}`);
+  if (up.kind === "conflict" && !up.stacked) {
+    await oweBaseFix(deps.pool, accountId, facts.runId);
+    return giveUp();
+  }
+  // Nothing new to build from (the private repository does not have the public change yet, or a parent has not taken it in): another attempt would be refused the same way.
+  if (up.kind !== "ok" || up.baseSha === last.base) return giveUp();
+  await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, facts.runId, FIX_BASE_EVENT, { base_sha: up.baseSha, branch: fixBase.branch }));
+  console.info(JSON.stringify({ event: "plane.base_recovery", work_item_id: facts.workItemId, attempt: facts.updateAttempts }));
+  const next = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId: facts.runId }));
+  return next === null || next.fixBase === null ? giveUp() : republish(deps, accountId, next, true);
+}
+
+/**
+ * Brings the branch of a first publish up to date. `newer`: there is something to send that was not refused. `same`: the branch was read and holds nothing
+ * newer (or conflicts with its base), so another attempt would be refused the same way. `unknown`: bringing up to date does not apply here (the stack parent
+ * is closed, no private pull request) or GitHub could not be asked. `parent_merged`: the stack parent merged since.
+ */
+async function freshenForPush(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<"newer" | "same" | "unknown" | "parent_merged"> {
+  const resolved = await resolveIdentity(deps.pool, accountId, facts.workItemId, "observe");
+  if (!resolved.ok) return "unknown";
+  const up = await bringUpToDate(deps.pool, deps.fixHeads, { accountId, workItemId: facts.workItemId }, facts.repo, resolved.identity.branch, `publish:${facts.runId}:p${facts.pushAttempts}`);
+  if (up.kind === "conflict") {
+    if (!up.stacked) await oweBaseFix(deps.pool, accountId, facts.runId);
+    return "same";
+  }
+  // A parent that has merged changes what the change is compared with, so the recorded head is worth sending again as it is.
+  if (up.kind === "parent_merged") return "parent_merged";
+  if (up.kind !== "ok") return "unknown";
+  const { rows } = await withTenant(deps.pool, accountId, (c) =>
+    c.query<{ head: string | null }>(
+      `SELECT r.envelope->'publish'->>'private_head' AS head FROM plane_push_attempts a JOIN agent_runs r ON r.account_id = a.account_id AND r.id = a.run_id
+        WHERE a.account_id = $1 AND a.plane_push_id = $2 AND a.kind = 'push' ORDER BY a.attempt_no DESC LIMIT 1`,
+      [accountId, facts.pushId],
+    ),
+  );
+  return rows[0]?.head === up.head ? "same" : "newer";
+}
+
+/** The parent's last published private head, as our own push record has it: never read from the piece's branch or from anything an agent wrote. Absent, the hook refuses a piece that holds a merge commit. */
+async function parentPublishedHead(deps: PlanePublishDeps, accountId: string, parentId: string): Promise<{ parentFinalHead?: string }> {
+  const push = await withTenant(deps.pool, accountId, (c) => readPlanePush(c, accountId, parentId));
+  return push?.sourceHead != null && SHA.test(push.sourceHead) ? { parentFinalHead: push.sourceHead } : {};
+}
+
+/** After a first publish refused `base_diverged`: one automatic push of the updated branch. The last of the three push attempts is left for a person's "Try the push again". */
+async function recoverPush(deps: PlanePublishDeps, accountId: string, runId: string, result: PublishResult): Promise<PublishResult> {
+  if (result.kind !== "refused" || result.code !== "base_diverged") return result;
+  const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId }));
+  if (!facts || facts.state !== "refused" || facts.managedByPerson || facts.pushAttempts >= PUBLISH_ATTEMPT_LIMIT - 1) return result;
+  if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, facts.workItemId)))) return result;
+  if ((await freshenForPush(deps, accountId, facts)) !== "newer") return result;
+  console.info(JSON.stringify({ event: "plane.base_recovery", work_item_id: facts.workItemId, attempt: facts.pushAttempts }));
+  const next = await attempt(deps, accountId, { runId }, "recover");
+  return next.kind === "skipped" ? result : next;
+}
+
+/**
+ * A piece stacked on this item whose first publish was refused because the public main moved can only take main in through its parent's branch. So when the parent's
+ * public change lands, such a piece is tried again (its branch takes the parent's tip first). A piece that is finished, closed, stopped or has a run going is left
+ * alone, and nothing newer to send spends nothing.
+ */
+async function retryStackedPieces(deps: PlanePublishDeps, accountId: string, workItemId: string): Promise<void> {
+  try {
+    const { rows } = await withTenant(deps.pool, accountId, (c) =>
+      c.query<{ id: string }>(
+        `SELECT w.id FROM work_items w JOIN plane_pushes p ON p.account_id = w.account_id AND p.work_item_id = w.id
+          WHERE w.account_id = $1 AND w.stack_parent_id = $2 AND p.state = 'refused' AND p.code = 'base_diverged' ORDER BY w.created_at, w.id LIMIT 10`,
+        [accountId, workItemId],
+      ),
+    );
+    for (const child of rows) {
+      // Each piece on its own: a refusal for one (the database refuses a run for an item halted a moment ago) must not leave the others untried.
+      try {
+        if (!(await withTenant(deps.pool, accountId, (c) => mayActUnasked(c, accountId, child.id, null)))) continue;
+        await retry(deps, accountId, child.id, "auto");
+      } catch {
+        // fx-swallow-ok: the piece keeps its refusal and its "Try the push again"
+        console.warn(JSON.stringify({ event: "plane.stacked_recovery_failed", work_item_id: child.id }));
+      }
+    }
+  } catch {
+    // fx-swallow-ok: the parent's own publish stands; the piece keeps its refusal and its "Try the push again"
+    console.warn(JSON.stringify({ event: "plane.stacked_recovery_failed", work_item_id: workItemId }));
+  }
+}
+
+/**
+ * "Try the push again". After `base_diverged` the branch is brought up to date first. A person's press spends no attempt only when the branch was read and has
+ * nothing newer; where that could not be done it is tried as it is. The automatic path (`auto`) pushes only something newer.
+ */
+async function retry(deps: PlanePublishDeps, accountId: string, workItemId: string, mode: "retry" | "auto" = "retry"): Promise<PublishResult> {
+  const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { workItemId }));
+  if (facts !== null && facts.code === "base_diverged" && deps.fixHeads && mayRetryPublish(facts)) {
+    const fresh = await freshenForPush(deps, accountId, facts);
+    if (fresh === "same" || (mode === "auto" && fresh === "unknown")) return { kind: "refused", code: "base_diverged", attemptNo: null };
+  }
+  return attempt(deps, accountId, { workItemId }, mode);
 }
 
 /** True when a person has taken the branch over by now (read fresh: the attempt's own facts were read before the hook ran). A row that cannot be read counts as managed, so nothing is labelled on a doubt. */
@@ -887,7 +1057,8 @@ export interface PlanePublish {
    * D#598 P1f-5c: after a SANDBOX executor run settles `succeeded` on a paired repository: open the private pull request, then make the publish attempt. The two are
    * independent (a failure of one never stops the other). An item that is not at the start of its public change (a fix round, a replay, an unpaired repo) does nothing.
    */
-  settlePairedBuild(input: { accountId: string; executorRunId: string }): Promise<{ privatePullRequest: PrivatePullRequest; publish: PublishResult }>;
+  /** `baseFixOwed`: the public main moved and the merge conflicts, so the driver owes this item one fix round. */
+  settlePairedBuild(input: { accountId: string; executorRunId: string }): Promise<{ privatePullRequest: PrivatePullRequest; publish: PublishResult; baseFixOwed?: true }>;
   /** "Open the pull request again" for an item in `pushed_pr_not_opened`. */
   openPublicPullRequest(input: { accountId: string; workItemId: string }): Promise<OpenPublicResult>;
   /** After an executor run settles: one publish attempt, or a skip (unpaired, not a finished sandbox executor run). */
@@ -943,28 +1114,45 @@ export function createPlanePublish(deps: PlanePublishDeps | null): PlanePublish 
       settlePairedBuild: async () => ({ privatePullRequest: "skipped", publish: { kind: "not_configured" } }),
     };
   }
+  const settle = async (i: { accountId: string; executorRunId: string }): Promise<{ privatePullRequest: PrivatePullRequest; publish: PublishResult }> => {
+    const facts = await withTenant(deps.pool, i.accountId, (c) => readFacts(c, i.accountId, { runId: i.executorRunId }));
+    // A sandbox fix round that was started to update the open public pull request (it carries the base the cloud signed): the update, and no private pull request (it has one).
+    if (facts !== null && facts.sandboxSide && facts.status === "succeeded" && facts.fixBase !== null) return { privatePullRequest: "skipped", publish: await republish(deps, i.accountId, facts) };
+    // Only the start of an item's public change: a sandbox executor run that finished, on a record that is still at the start (building or scanning). "Already settled" is
+    // judged per executor run, not per record: Build again re-stamps a refused record to building and keeps its old attempts, and its new run must still open the private
+    // pull request and publish.
+    const atStart = facts !== null && facts.sandboxSide && facts.status === "succeeded" && (facts.state === "building" || facts.state === "scanning");
+    // A later executor run (a fix round) on a first publish the scan refused: publish its change once, or halt.
+    if (facts !== null && facts.sandboxSide && facts.status === "succeeded" && facts.state === "refused" && isDeterministicScanRefusal(facts.code) && !facts.managedByPerson && facts.runPushAttempts === 0) {
+      return { privatePullRequest: "skipped", publish: await publishAfterScanRefusal(deps, i.accountId, facts) };
+    }
+    // A later executor run on a first publish refused for a moved base (the merge round, or any fix round that merged the base): publish its change.
+    if (facts !== null && facts.sandboxSide && facts.status === "succeeded" && facts.state === "refused" && facts.code === "base_diverged" && !facts.managedByPerson && facts.runPushAttempts === 0 && facts.pushAttempts < PUBLISH_ATTEMPT_LIMIT) {
+      return { privatePullRequest: "skipped", publish: await recoverPush(deps, i.accountId, i.executorRunId, await attempt(deps, i.accountId, { runId: i.executorRunId }, "after_refusal")) };
+    }
+    // A recovery cut off after the refusal was recorded: the run's one push is there and nothing followed it. A replay of the step takes it up.
+    if (facts !== null && facts.sandboxSide && facts.status === "succeeded" && facts.fixBase === null && facts.state === "refused" && facts.code === "base_diverged" && facts.runPushAttempts === 1) {
+      return { privatePullRequest: "skipped", publish: await recoverPush(deps, i.accountId, i.executorRunId, { kind: "refused", code: "base_diverged", attemptNo: null }) };
+    }
+    if (!facts || !atStart || (facts.privatePrDone && facts.runPushAttempts > 0)) return { privatePullRequest: "skipped", publish: { kind: "skipped", why: "not_paired" } };
+    const privatePullRequest = facts.privatePrDone ? "skipped" : await openPrivatePullRequest(deps, i.accountId, facts);
+    const publish = await recoverPush(deps, i.accountId, i.executorRunId, await attempt(deps, i.accountId, { runId: i.executorRunId }, "first"));
+    // The record already holds its three push attempts: nothing is published, and the item says why instead of waiting on a public change that will never come.
+    if (publish.kind === "refused" && publish.code === PUBLISH_CODES.retryLimit && publish.attemptNo === null) await markBuildNeedsHuman(deps.pool, i.accountId, facts.workItemId, facts.runId, "push_cap_reached");
+    return { privatePullRequest, publish };
+  };
   return {
     async settlePairedBuild(i) {
-      const facts = await withTenant(deps.pool, i.accountId, (c) => readFacts(c, i.accountId, { runId: i.executorRunId }));
-      // A sandbox fix round that was started to update the open public pull request (it carries the base the cloud signed): the update, and no private pull request (it has one).
-      if (facts !== null && facts.sandboxSide && facts.status === "succeeded" && facts.fixBase !== null) return { privatePullRequest: "skipped", publish: await republish(deps, i.accountId, facts) };
-      // Only the start of an item's public change: a sandbox executor run that finished, on a record that is still at the start (building or scanning). "Already settled" is
-      // judged per executor run, not per record: Build again re-stamps a refused record to building and keeps its old attempts, and its new run must still open the private
-      // pull request and publish.
-      const atStart = facts !== null && facts.sandboxSide && facts.status === "succeeded" && (facts.state === "building" || facts.state === "scanning");
-      // A later executor run (a fix round) on a first publish the scan refused: publish its change once, or halt.
-      if (facts !== null && facts.sandboxSide && facts.status === "succeeded" && facts.state === "refused" && isDeterministicScanRefusal(facts.code) && !facts.managedByPerson && facts.runPushAttempts === 0) {
-        return { privatePullRequest: "skipped", publish: await publishAfterScanRefusal(deps, i.accountId, facts) };
+      const settled = await settle(i);
+      if (settled.publish.kind === "updated" || (settled.publish.kind === "published" && settled.publish.state === "pr_opened")) {
+        const done = await withTenant(deps.pool, i.accountId, (c) => readFacts(c, i.accountId, { runId: i.executorRunId }));
+        if (done !== null) await retryStackedPieces(deps, i.accountId, done.workItemId);
       }
-      if (!facts || !atStart || (facts.privatePrDone && facts.runPushAttempts > 0)) return { privatePullRequest: "skipped", publish: { kind: "skipped", why: "not_paired" } };
-      const privatePullRequest = facts.privatePrDone ? "skipped" : await openPrivatePullRequest(deps, i.accountId, facts);
-      const publish = await attempt(deps, i.accountId, { runId: i.executorRunId }, "first");
-      // The record already holds its three push attempts: nothing is published, and the item says why instead of waiting on a public change that will never come.
-      if (publish.kind === "refused" && publish.code === PUBLISH_CODES.retryLimit && publish.attemptNo === null) await markBuildNeedsHuman(deps.pool, i.accountId, facts.workItemId, facts.runId, "push_cap_reached");
-      return { privatePullRequest, publish };
+      // Said on every call, replays included: the driver starts the merge round the refusal owes.
+      return (await hasRunEvent(deps.pool, i.accountId, i.executorRunId, BASE_FIX_OWED)) ? { ...settled, baseFixOwed: true as const } : settled;
     },
     openPublicPullRequest: (i) => openPublicPullRequest(deps, i.accountId, i.workItemId),
     publishPairedChange: (i) => attempt(deps, i.accountId, { runId: i.executorRunId }, "first"),
-    retryPublish: (i) => attempt(deps, i.accountId, { workItemId: i.workItemId }, "retry"),
+    retryPublish: (i) => retry(deps, i.accountId, i.workItemId),
   };
 }

@@ -562,7 +562,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     // D#6 PUBLIC-MERGE PR2b: the merge-order store, over the same login.
     const planeMerge = createRunnerPlaneMergeStore(pools.runnerPool);
     // D#598 P1f-5b: the sandbox publish step and "Try the push again". The pool, the port and the proxy-only policy are the worker's own.
-    const planePublish = createPlanePublish(options.ports.planePublish ? { ...options.ports.planePublish, pool: pools.runnerPool, port: sandboxPort, networkPolicy: () => buildPublishFirewallPolicy({ githubForward, lookup: options.lookup }) } : null);
+    const planePublish = createPlanePublish(options.ports.planePublish ? { ...options.ports.planePublish, fixHeads: fixRoundHeadPorts(options.ports), pool: pools.runnerPool, port: sandboxPort, networkPolicy: () => buildPublishFirewallPolicy({ githubForward, lookup: options.lookup }) } : null);
     const runnerLeaseSweep = createRunnerLeaseSweeper(pools.runnerPool, { followUp, onError: (runId) => console.warn(JSON.stringify({ event: "runner.lease_sweep_failed", run_id: runId })) });
     // A publish run is settled by its recorded pp- name and attempt, never by a name derived from the role.
     const publishSettler = createPublishSettler({ pool: pools.runnerPool, port: sandboxPort });

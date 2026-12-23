@@ -44,6 +44,8 @@ export interface PlanePublishInput {
   privateBaseTip?: string;
   /** D#6 FIRST-PUBLISH-BASE-DRIFT: present (true) only together with `baseIsDefaultMergeBase`: the change's stack parent merged into the default branch, so a recorded start that is not on it (a squash merge) is allowed: the change is then diffed from that start, and refused if a merge commit lies after it. */
   parentMerged?: true;
+  /** Present only with `parentMerged`: the parent's last published private head, from the platform's own push record. It is what lets a merge commit of the parent's branch be told apart from other work. */
+  parentFinalHead?: string;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -60,10 +62,11 @@ export function parsePlanePublishInput(raw: string): PlanePublishInput | undefin
     return undefined;
   }
   const KEYS = ["own", "codeRepo", "privateBase", "privateHead", "privateDefaultTip", "branch", "title", "body", "identity", "commitTime", "pairing"] as const;
-  const optional = ["updateOf", "baseIsDefaultMergeBase", "privateBaseTip", "parentMerged"].filter((k) => isObject(v) && Object.hasOwn(v, k));
+  const optional = ["updateOf", "baseIsDefaultMergeBase", "privateBaseTip", "parentMerged", "parentFinalHead"].filter((k) => isObject(v) && Object.hasOwn(v, k));
   if (!isObject(v) || !strictKeys(v, [...KEYS, ...optional])) return undefined;
   if (Object.hasOwn(v, "baseIsDefaultMergeBase") && v.baseIsDefaultMergeBase !== true) return undefined;
   if (Object.hasOwn(v, "parentMerged") && (v.parentMerged !== true || v.baseIsDefaultMergeBase !== true)) return undefined;
+  if (Object.hasOwn(v, "parentFinalHead") && !(typeof v.parentFinalHead === "string" && OBJECT_ID.test(v.parentFinalHead) && v.parentMerged === true)) return undefined;
   if (Object.hasOwn(v, "privateBaseTip") && (!(typeof v.privateBaseTip === "string" && OBJECT_ID.test(v.privateBaseTip)) || Object.hasOwn(v, "baseIsDefaultMergeBase"))) return undefined;
   if (Object.hasOwn(v, "updateOf") && !(typeof v.updateOf === "string" && OBJECT_ID.test(v.updateOf))) return undefined;
   const { own, identity, pairing } = v;

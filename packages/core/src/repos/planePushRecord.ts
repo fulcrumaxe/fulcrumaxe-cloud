@@ -68,7 +68,20 @@ export function isDeterministicScanRefusal(code: string | null | undefined): boo
 }
 
 /** Refusals that repeat on every attempt (the recorded start of the run, or for the scan the content, cannot change), so a retry would only spend attempts: "Try the push again" is not offered for them. */
-export const DETERMINISTIC_PUBLISH_REFUSALS: readonly string[] = ['base_not_on_default', 'base_not_on_parent', 'base_unavailable', 'merge_in_change', 'scan_refused', 'private_path_change', 'scan_identity_mismatch'];
+export const DETERMINISTIC_PUBLISH_REFUSALS: readonly string[] = ['base_not_on_default', 'base_not_on_parent', 'base_unavailable', 'scan_refused', 'private_path_change', 'scan_identity_mismatch'];
+
+/** On the executor run whose publish met a merge conflict with a moved main: one merge round is owed to the item. */
+export const BASE_FIX_OWED = 'plane.base_fix_owed';
+
+/** The item's newest executor run that ran owes the merge round (nothing has been started since the refusal). A spend denial or a cancelled run does not spend it, so it can be asked again. */
+export async function readBaseFixDue(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<boolean> {
+  const { rows } = await client.query<{ owed: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND e.kind = $3) AS owed
+       FROM agent_runs r WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.role = 'executor' AND r.status NOT IN ('refused_spend', 'cancelled') ORDER BY r.created_at DESC, r.id LIMIT 1`,
+    [accountId, workItemId, BASE_FIX_OWED],
+  );
+  return rows[0]?.owed === true;
+}
 
 /**
  * THE one predicate for "may this item try the push again now": a refused push of a sandbox build with fewer than three push attempts. The worker's

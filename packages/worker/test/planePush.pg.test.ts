@@ -2073,7 +2073,7 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
           expect((await noteCard())!.reason).not.toMatch(/base_diverged|republish_|null|undefined/);
         });
 
-        it.each(["base_unavailable", "base_not_on_parent", "merge_in_change", "base_not_on_default"])("a terminal code (%s) ends the sentence on the reason: it never says both that retrying will not help and to press Request changes", async (code) => {
+        it.each(["base_unavailable", "base_not_on_parent", "base_not_on_default"])("a terminal code (%s) ends the sentence on the reason: it never says both that retrying will not help and to press Request changes", async (code) => {
           await refusedRound(code);
           const reason = PUBLIC_CHANGE_REFUSAL_REASON[code]!;
           expect(reason).toContain("retrying will not help");

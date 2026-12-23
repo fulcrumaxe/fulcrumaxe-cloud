@@ -47,6 +47,7 @@ import { CAPACITY_WAIT, CapacityWaitingError, REPO_GONE_REFUSALS, createCapacity
 import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { haltUnpublishedScanRefusal } from "./publishHalt.js";
 import { readScanFixDue, scanRefusalNote } from "./scanFix.js";
+import { BASE_FIX_ROUND, baseMovedNote, readBaseFixDue } from "./publishRecovery.js";
 import { BASE_SYNCED_PROMPT_LINE, BASE_SYNCED_STAGE, FIX_BASE_EVENT, awaitsFirstPublish, checkFixBeforeStart, hasPublicCopy, recordBaseSyncUnavailable, republishGate, syncRunBranch } from "./fixRoundBase.js";
 import { BRANCH_MOVED_STAGE, checkPrivateHead, checkPublicBranch, refreshWaitingBranch, type FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { RunActionInputError, type PerformResult } from "./runActions.js";
@@ -373,6 +374,8 @@ export interface AdvanceReviewContext extends AdvancePrSource {
   branchAnswerPending?: boolean;
   /** The first publish was refused by the scan and its one automatic fix round has not run (`readScanFixDue`): the driver starts it before any review. */
   scanFixPending?: boolean;
+  /** A publish was refused because the public main moved and the merge conflicts: the driver owes one fix round (`readBaseFixDue`). */
+  baseFixPending?: boolean;
 }
 export type AdvanceReviewLoad = { ok: true; ctx: AdvanceReviewContext } | { ok: false; reason: string };
 
@@ -467,6 +470,8 @@ export interface AdvanceFixRequest {
    * with its own attempt key; the executor renames the pull request's new files, makes no merge commit, and a pull request with an open public copy is refused.
    */
   kind?: "review" | "conflict" | "renumber";
+  /** The one round owed after a publish refused `base_diverged` with a conflicting merge: no base sync (the executor merges the base itself); no finding, person or scan. */
+  mergeBase?: true;
   /** D#519 MQ4-e1-b: a `conflict` round's own base (the default-branch tip it was asked to merge). With an open public copy it is the round's signed diff base. Never set by a review round. */
   baseSha?: string;
   /**
@@ -1800,7 +1805,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (!loaded.ok) return loaded;
     // Read here, not by the pipeline's loader: it is the worker that holds the run records this comes from.
     const scanFixPending = (await withTenant(runnerPool, who.accountId, (client) => readScanFixDue(client, who.accountId, who.workItemId))) !== null;
-    return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)), ...(scanFixPending ? { scanFixPending } : {}) } };
+    const baseFixPending = await withTenant(runnerPool, who.accountId, (client) => readBaseFixDue(client, who.accountId, who.workItemId));
+    return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)), ...(scanFixPending ? { scanFixPending } : {}), ...(baseFixPending ? { baseFixPending } : {}) } };
   }
 
   async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; sha256?: string; privatePaths?: string[] } | null> {
@@ -1924,9 +1930,10 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       (req.kind === undefined || req.kind === "review" || conflict) &&
       (req.baseSha === undefined || (conflict && SHA_RE.test(req.baseSha))) &&
       (req.conflictRound === undefined || (conflict && SHA_RE.test(req.conflictRound.fromSha) && SHA_RE.test(req.conflictRound.baseSha))) &&
-      UUID_RE.test(req.actionId) && (conflict ? req.failingRunId === undefined && req.person === undefined && req.reviewer === undefined : req.failingRunId === undefined ? req.person === true || req.scan === true : UUID_RE.test(req.failingRunId)) &&
+      UUID_RE.test(req.actionId) && (conflict ? req.failingRunId === undefined && req.person === undefined && req.reviewer === undefined : req.failingRunId === undefined ? req.person === true || req.scan === true || req.mergeBase === true : UUID_RE.test(req.failingRunId)) &&
       (req.scan === undefined || (req.scan === true && !conflict && req.person === undefined && req.failingRunId === undefined)) &&
       (req.person === undefined || req.person === true) &&
+      (req.mergeBase === undefined || (req.mergeBase === true && !conflict && req.person === undefined && req.failingRunId === undefined && req.scan === undefined)) &&
       Number.isSafeInteger(req.issue) && req.issue > 0 &&
       SHA_RE.test(req.headSha) &&
       typeof req.prompt === "string" && req.prompt !== "" && req.prompt.length <= MAX_FIX_PROMPT_CHARS &&
@@ -1949,7 +1956,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
 
     // D#483 S5-k1d: the attempt after a spending-limit denial goes last, after the re-review retry (`:r<n>`), so the two never collide.
     // The automatic scan round has its own `:scan` marker: a reviewer's round on the same head under the same approval must start its own run, not find this one.
-    const attemptKey = `${req.headSha}:${req.actionId}${renumber ? `:n${req.round}` : conflict ? `:c${req.round}` : ""}${req.scan === true ? ":scan" : ""}${req.retry ? `:r${req.retry}` : ""}${req.spendAttempt ? `:s${req.spendAttempt}` : ""}`;
+    const attemptKey = `${req.headSha}:${req.actionId}${renumber ? `:n${req.round}` : conflict ? `:c${req.round}` : ""}${req.scan === true ? ":scan" : ""}${req.mergeBase === true ? ":base" : ""}${req.retry ? `:r${req.retry}` : ""}${req.spendAttempt ? `:s${req.spendAttempt}` : ""}`;
     const refuse = async (reason: string): Promise<AdvanceRunStart> => {
       // A spending-limit denial is a pause, not a refusal: the driver leaves its waiting fact and asks again, and the sweep resumes it. No refusal fact is written.
       // D#483 S5-k3b-2b: nor is a wait for capacity.
@@ -1999,6 +2006,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     // The automatic scan round: still due as the rows stand now (never a second one), and its list is read here, from the push record, not from the caller.
     const scanRefusals = req.scan === true ? await withTenant(runnerPool, who.accountId, (client) => readScanFixDue(client, who.accountId, who.workItemId)) : null;
     if (req.scan === true && scanRefusals === null) return refuse("scan_fix_not_due");
+    // The merge round: still owed as the rows stand now (never a second one).
+    if (req.mergeBase === true && !(await withTenant(runnerPool, who.accountId, (client) => readBaseFixDue(client, who.accountId, who.workItemId)))) return refuse("base_fix_not_due");
 
     // D#483 S5-b2c-3 (R8): a planned PR child's round re-runs the launch rule's checks against the rows as they are now (a deleted parent, a Spec not approved again, a key that left
     // the approved Spec). Nothing is written, no run and no reservation made: the refusal is the resolver's code. A top-level item has no check here.
@@ -2018,7 +2027,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     // Only a pull request that is still under review gets a fix round (not one that merged, closed or went to a person).
     // D#598 P1g-3a-2: the one other stage a round starts from is Needs a person after the lease failure, once the person confirmed Replace on the request it raised (the derived trigger); the round moves the item to Changes requested below.
     const answered = state.stage === "needs_human" && req.person === true && (await withTenant(runnerPool, who.accountId, (client) => readBranchAnswerRound(client, who.workItemId)));
-    if (state.stage !== "pr_opened" && state.stage !== "changes_requested" && state.stage !== "review_passed" && !answered) return refuse(`stage_${state.stage ?? "gone"}`.replace(/[^a-z0-9_]/g, "_"));
+    if (state.stage !== "pr_opened" && state.stage !== "changes_requested" && state.stage !== "review_passed" && !answered && !(state.stage === "needs_human" && req.mergeBase === true)) return refuse(`stage_${state.stage ?? "gone"}`.replace(/[^a-z0-9_]/g, "_"));
 
     // FIXROUND-REFRESH-HEAD: the branches as GitHub has them now, before anything is started or moved. A public branch changed outside the cloud refuses the
     // round; a private branch that moved is recorded and the round goes on from its latest commit (the issuer reads the tip at dispatch, and the runner resumes
@@ -2050,11 +2059,16 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (parentRun.spec_version_id === null && isRunnerMode(effective)) return refuse("no_spec_version");
     let headMoved = false;
     let baseSynced = false;
+    /** The merge round: what it is told to merge. */
+    let mergeNote: string | null = null;
+    // While a merge round is owed, a person's Request changes does that merge too: its ordinary base sync would only meet the same conflict.
+    const mergesBase = req.mergeBase === true || (req.person === true && !answered && (await withTenant(runnerPool, who.accountId, (c) => readBaseFixDue(c, who.accountId, who.workItemId))));
     let baseTip: string | null = null;
     let syncedBranch: string | null = null;
     let republishes = false;
     /** A sandbox round that must end by updating the public pull request: the base it was brought up to date with is recorded in the run's create transaction (the sandbox has no signed job to carry it). */
     let sandboxRepublish = false;
+    if (req.mergeBase === true && isRunnerMode(effective)) return refuse("execution_mode_changed");
     {
       // FIXROUND-BASE-SYNC-SANDBOX: the sync is the cloud's, so a sandbox round gets the same head check and sync (its prompt starts from the fetched branch tip).
       const runnerSide = isRunnerMode(effective);
@@ -2092,7 +2106,14 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         headMoved = head.moved;
         // FIXROUND-BASE-SYNC: bring the branch up to date with its base before anything starts; a conflict goes to a person, any other failure refuses the round.
         // A conflict round skips the sync (D#519 R-519-C6-1): the executor merges the default branch itself, and a conflict there is the very work it was asked to do.
-        if (!conflict) {
+        if (mergesBase && !runnerSide) {
+          // The merge itself is the round's work (GitHub could not do it), so the base is only read: its tip is what the round is signed with and what the update is built from.
+          const read = await syncRunBranch(runnerPool, deps.fixHeads, who, { repo: { id: repoId, owner: found.coords.gh_owner, name: found.coords.gh_name }, pr, liveHead: head.head, moveToNeedsPerson: true, attempt: attemptKey, publicCopy: publicCopy || awaitingFirstPublish, readOnly: true, stackedOk: false });
+          if (!read.ok) return refuse(read.reason);
+          baseTip = read.baseSha;
+          syncedBranch = pr.branch;
+          mergeNote = baseMovedNote(pr.branch, read.baseRef!, read.baseSha, head.head);
+        } else if (!conflict) {
           const sync = await syncRunBranch(runnerPool, deps.fixHeads, who, { repo: { id: repoId, owner: found.coords.gh_owner, name: found.coords.gh_name }, pr, liveHead: head.head, moveToNeedsPerson: true, attempt: attemptKey, publicCopy: publicCopy || awaitingFirstPublish, stackedOk: !runnerSide });
           if (!sync.ok) return refuse(sync.reason);
           baseSynced = sync.synced;
@@ -2142,7 +2163,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const notes = await withTenant(runnerPool, who.accountId, (client) => readPendingRunNotes(client, who.workItemId));
     const key = `advance:${who.workItemId}:${keyBase}${runNotesStepSuffix(notes.map((n) => n.id))}`;
     const noteText = renderRunNotes(notes);
-    const withNotes = (text: string): string => [text, ...(baseSynced ? [BASE_SYNCED_PROMPT_LINE] : []), ...(scanRefusals ? [scanRefusalNote(scanRefusals)] : []), ...(noteText ? [noteText] : [])].join("\n\n");
+    const withNotes = (text: string): string => [text, ...(baseSynced ? [BASE_SYNCED_PROMPT_LINE] : []), ...(scanRefusals ? [scanRefusalNote(scanRefusals)] : []), ...(mergeNote ? [mergeNote] : []), ...(noteText ? [noteText] : [])].join("\n\n");
     // D#7 DP4b-3b: what THIS round may decide, from the dials and the catalogue as they stand now, and the snapshot written with the run. Every prompt that can go out
     // carries the same block, so the keys the run reads are the keys in its own row.
     const dec = await decisionStartFor(runnerPool, who.accountId, who.workItemId);
@@ -2220,10 +2241,10 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
           parentRunId: parent,
           // D#598 P1g-3a-3: the fresh-session start of a confirmed Replace's round carries the marker in the same create transaction.
           inCreateTransaction: dec.inCreateTransaction(
-            answered
+            answered || mergesBase
               ? async (client: PoolClient, runId: string) => {
                   await bindTransaction?.(client, runId);
-                  await insertRunEvent(client, who.accountId, runId, RUNNER_REPLACE_ROUND_KIND, {});
+                  await insertRunEvent(client, who.accountId, runId, answered ? RUNNER_REPLACE_ROUND_KIND : BASE_FIX_ROUND, {});
                 }
               : bindTransaction,
           ),

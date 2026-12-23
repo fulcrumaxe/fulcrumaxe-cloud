@@ -25,7 +25,7 @@ export const PUBLIC_CHANGE_REFUSAL_REASON: Readonly<Record<string, string>> = {
   base_unavailable: "the run's last commit and the branch it is based on have no common starting point, so the change cannot be published from this build; retrying will not help, so close the item and start the change as a new one",
   base_not_on_parent: "the run started from a commit its parent no longer has (the parent was rewound), so its change cannot be told apart from the parent's dropped work; retrying will not help, so close the item and start the change as a new one",
   stack_base_unavailable: "the item this change is stacked on is closed, was merged into a branch other than the default branch, or could not be read; if it is closed or merged elsewhere, if reading it keeps failing, or once the push has been tried three times, close this item and start the change as a new one; otherwise try the push again",
-  merge_in_change: "the run merged other work into the change after it started, so its change cannot be told apart from work that is not merged yet; retrying will not help, so close the item and start the change as a new one",
+  merge_in_change: "the change holds a merge that cannot be shown to carry only the finished work of the item it builds on or of the default branch (other work was merged, or the merge was edited by hand), so it cannot be told apart from work that is not merged yet; try the push again once, and if it is refused the same way, close the item and start the change as a new one",
   base_not_on_default: "the run started from a commit that is not on the default branch, so its change cannot be told apart from work that is not merged yet; retrying will not help, so close the item and start the change as a new one",
   pairing_self: 'the public repository is this repository',
   pairing_changed: 'the pairing changed while the change was being prepared',
@@ -109,7 +109,7 @@ export function publishScanHaltSentence(code: string, refusals: ReadonlyArray<{ 
  * Codes whose reason says retrying will not help (close the item and start the change again). A card that adds "press Request changes" after one of these would contradict itself,
  * so the republish-failed sentence ends on the reason alone for them.
  */
-export const PUBLIC_CHANGE_TERMINAL_CODES: readonly string[] = ['base_unavailable', 'base_not_on_parent', 'merge_in_change', 'base_not_on_default'];
+export const PUBLIC_CHANGE_TERMINAL_CODES: readonly string[] = ['base_unavailable', 'base_not_on_parent', 'base_not_on_default'];
 /** Codes left out of the republish-failed lookup: `private_path_change` has its own sentence naming paths, and `stack_base_unavailable` says both "close" and "try again", so it keeps the generic sentence. */
 const REPUBLISH_REASON_EXCLUDED: readonly string[] = ['private_path_change', 'stack_base_unavailable'];
 /** The fixed reason words for a stored attempt code on the republish-failed card, or null (unknown or excluded code: the generic sentence stays). */
