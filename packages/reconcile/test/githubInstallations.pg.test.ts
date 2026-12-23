@@ -3,7 +3,11 @@ import type { LookupFunction } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
+import { createPgErrorSink } from '@fx/db/src/errorSink.js';
+import { createErrorReporter } from '@fx/telemetry';
 import { mintAppJwt, recordInstallationLifecycle } from '@fx/github';
+// @ts-expect-error plain JS module, no declarations
+import { subscriptionGaps } from '../../github/src/appSubscription.js';
 import { seedAccount } from '../../billing/test/helpers/seed.js';
 import {
   createGithubAppApi,
@@ -59,6 +63,7 @@ describe('github installation state reconcile job', () => {
     gh.world.installations.length = 0;
     gh.world.failNext.length = 0;
     gh.world.slugs = { ...APP_SLUGS };
+    gh.world.appSubscriptionGaps = {};
     await admin.query('DELETE FROM repos');
     await admin.query('DELETE FROM installations');
     await admin.query('DELETE FROM installation_installers');
@@ -78,6 +83,8 @@ describe('github installation state reconcile job', () => {
     );
   const job = (api: (kind: InstallationKind) => GithubAppApi | null = (k) => apiFor(k)): ReconcileJob =>
     createGithubInstallationsJob({ api, slug: (k) => APP_SLUGS[k], apply, reportError: report });
+  const jobWithSubscriptionCheck = (api: (kind: InstallationKind) => GithubAppApi | null = (k) => apiFor(k)): ReconcileJob =>
+    createGithubInstallationsJob({ api, slug: (k) => APP_SLUGS[k], apply, reportError: report, subscriptionGaps });
   const tick = (j: ReconcileJob = job()) => runTick({ pool: platformOps, jobs: [j], enabled: true, reportError: report });
   const jobRow = async () => (await admin.query(`SELECT cursor, last_result_code, last_full_pass_at FROM reconcile_jobs WHERE name = $1`, [JOB])).rows[0];
 
@@ -377,6 +384,96 @@ describe('github installation state reconcile job', () => {
       expect(codes()).toContain('app_identity_mismatch'); // GET /app is the first call, and a 401 is not a 200
       expect((await installer(team[0]!)).deleted_at).toBeNull(); // team was never read
       expect((await installer(kit[0]!)).deleted_at).not.toBeNull(); // sitekit ran
+    });
+  });
+
+  describe('event/permission subscription drift (D#519 MQ3-b addendum)', () => {
+    /** One tick with the production reporter and the production Postgres sink: what stdout and `error_events` really get. */
+    async function productionTick() {
+      await admin.query('DELETE FROM error_events');
+      const lines: Record<string, unknown>[] = [];
+      const writes: Promise<unknown>[] = [];
+      const sink = createPgErrorSink({ pool: appUser, schedule: (w) => writes.push(w) });
+      const real = createErrorReporter({ service: 'web', sink, write: (l) => lines.push(JSON.parse(l) as Record<string, unknown>) });
+      const j = createGithubInstallationsJob({ api: (k) => apiFor(k), slug: (k) => APP_SLUGS[k], apply, reportError: real.reportError, subscriptionGaps });
+      const out = await runTick({ pool: platformOps, jobs: [j], enabled: true, reportError: real.reportError });
+      await Promise.all(writes);
+      await sink.flush({ force: true });
+      sink.close();
+      const { rows } = await admin.query<{ service: string; route: string; stage: string; code: string; count: number }>(
+        'SELECT service, route, stage, code, sum(count)::int AS count FROM error_events GROUP BY 1, 2, 3, 4 ORDER BY code',
+      );
+      return { out, lines, rows };
+    }
+    const LINE_KEYS = ['branch', 'error_code', 'error_name', 'event', 'level', 'route', 'service', 'stage', 'ts'];
+    const found = (lines: Record<string, unknown>[]) => lines.map((l) => `${String(l.error_code)} ${String(l.branch)}`).sort();
+    // The reporter keeps only the literals of the route table, so this route is stored as `/api/cron/:id`; the stage names the job.
+    const stored = (code: string, count: number) => ({ service: 'web', route: '/api/cron/:id', stage: 'reconcile.github_installations', code, count });
+
+    it('the production line names the code, the App kind and each missing or too-low item, and nothing GitHub sent', async () => {
+      await estate('team');
+      gh.world.appSubscriptionGaps.team = {
+        dropEvents: ['check_run', 'status'],
+        addEvents: ['canary_event'],
+        setPermissions: { statuses: 'read', discussions: 'canarylevel', canary_permission: 'write' },
+      };
+      const { lines, rows } = await productionTick();
+      expect(found(lines)).toEqual([
+        'app_subscription_drift team:event:check_run',
+        'app_subscription_drift team:event:status',
+        'app_subscription_drift team:permission:discussions',
+        'app_subscription_drift team:permission:statuses',
+      ]);
+      for (const line of lines) expect(Object.keys(line).sort()).toEqual(LINE_KEYS);
+      expect(JSON.stringify([lines, rows])).not.toMatch(/canary/);
+      expect(rows).toEqual([stored('app_subscription_drift', 4)]);
+    });
+
+    it('an /app answer without events or permissions is "could not be read", not drift and not complete, and marks no row', async () => {
+      const team = await estate('team');
+      gh.world.appSubscriptionGaps.team = { omit: ['events', 'permissions'] };
+      const snapshot = async () => (await admin.query('SELECT * FROM installation_installers ORDER BY gh_installation_id')).rows;
+      const before = await snapshot();
+      const { out, lines, rows } = await productionTick();
+      expect(found(lines)).toEqual(['app_subscription_unreadable team:events', 'app_subscription_unreadable team:permissions']);
+      expect(rows).toEqual([stored('app_subscription_unreadable', 2)]);
+      expect(out.results).toEqual([{ job: JOB, result: 'ok' }]);
+      expect(await snapshot()).toEqual(before);
+      expect((await installer(team[0]!)).deleted_at).toBeNull();
+    });
+
+    it('one unreadable field does not hide what is missing in the other', async () => {
+      await estate('team');
+      gh.world.appSubscriptionGaps.team = { omit: ['events'], dropPermissions: ['checks'] };
+      const { lines } = await productionTick();
+      expect(found(lines)).toEqual(['app_subscription_drift team:permission:checks', 'app_subscription_unreadable team:events']);
+    });
+
+    it('a complete /app body never reports app_subscription_drift', async () => {
+      await estate('team');
+      await tick(jobWithSubscriptionCheck());
+      expect(codes()).not.toContain('app_subscription_drift');
+    });
+
+    it('the drift is report-only: a pending deletion still applies and the run ends with the same result code as the no-drift run', async () => {
+      const all = await estate('team');
+      const gone = all[3]!;
+      gh.world.installations = gh.world.installations.filter((i) => i.id !== gone.gh);
+      gh.world.appSubscriptionGaps.team = { dropEvents: ['check_run', 'check_suite', 'status'] };
+      const out = await tick(jobWithSubscriptionCheck());
+      expect(out.results).toEqual([{ job: JOB, result: 'ok' }]); // same as the no-drift version of this scenario
+      expect((await installer(gone)).deleted_at).not.toBeNull();
+      expect(codes()).toContain('app_subscription_drift');
+    });
+
+    it('a slug mismatch reports only app_identity_mismatch: the identity check runs first, so the subscription check never runs', async () => {
+      const team = await estate('team');
+      gh.world.slugs.team = 'wrong-slug';
+      gh.world.appSubscriptionGaps.team = { dropEvents: ['check_run', 'check_suite', 'status'] };
+      const out = await tick(jobWithSubscriptionCheck());
+      expect(out.results).toEqual([{ job: JOB, result: 'error' }]);
+      expect(codes()).toEqual(['app_identity_mismatch']);
+      expect((await installer(team[0]!)).deleted_at).toBeNull();
     });
   });
 

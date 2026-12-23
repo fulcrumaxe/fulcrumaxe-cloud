@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { createPool } from "@fx/db/src/pool";
 import { loadAppCredentials, mintAppJwt, recordInstallationLifecycle, type AppCredentialsSource } from "@fx/github";
+import { subscriptionGaps } from "../../../../packages/github/src/appSubscription.js";
 import {
   createGithubAppApi,
   createGithubInstallationsJob,
@@ -70,6 +71,7 @@ export function githubInstallationsJobFromEnv(
   return createGithubInstallationsJob({
     api,
     slug: (kind) => appSlugFromEnv(kind),
+    subscriptionGaps,
     apply: async (change, meter) => {
       const appUser = appUserPool();
       await recordInstallationLifecycle(

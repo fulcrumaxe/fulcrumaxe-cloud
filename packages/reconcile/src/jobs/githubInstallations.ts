@@ -41,6 +41,12 @@ export interface GithubInstallationsDeps {
    */
   apply(change: InstallationChange, meter: CallBudget): Promise<void>;
   reportError: ReportError;
+  /**
+   * The per-kind event-subscription and permission check (D#519 MQ3-b addendum): given the `GET /app` body the
+   * identity check already fetched, names what that kind's App is missing against `appSubscription.js`'s table, or
+   * null to skip the check. Report-only: never consumes a call, never fails the run, never touches the breaker.
+   */
+  subscriptionGaps?(kind: InstallationKind, appBody: unknown): { missingEvents: string[]; missingPermissions: string[]; unreadable: string[] } | null;
   /** Tests only: a smaller per-run call allowance than GITHUB_CALLS_PER_RUN. */
   callsPerRun?: number;
 }
@@ -98,7 +104,8 @@ const asId = (v: unknown): number | null => (typeof v === 'number' && Number.isS
  */
 export function createGithubInstallationsJob(deps: GithubInstallationsDeps): ReconcileJob {
   const stage = `reconcile.${GITHUB_INSTALLATIONS_JOB}`;
-  const report = (err: unknown, code?: string): void => deps.reportError(err, { stage, route: RECONCILE_ROUTE, ...(code ? { code } : {}) });
+  const report = (err: unknown, code?: string, branch?: string): void =>
+    deps.reportError(err, { stage, route: RECONCILE_ROUTE, ...(code ? { code } : {}), ...(branch ? { branch } : {}) });
 
   return {
     name: GITHUB_INSTALLATIONS_JOB,
@@ -185,6 +192,17 @@ export function createGithubInstallationsJob(deps: GithubInstallationsDeps): Rec
     if (isRateLimited(who)) return { stop: 'limited' };
     const slug = who.status === 200 ? (who.body as { slug?: unknown } | null)?.slug : undefined;
     if (typeof slug !== 'string' || slug.toLowerCase() !== expected) return mismatch();
+
+    // 0b. Event subscription and permission drift (D#519 MQ3-b addendum): report-only, off the same `/app` body,
+    // never a reason to change nothing or trip the breaker. The reporter keeps no message, so each finding is one line:
+    // the code, and in `branch` the App kind and one name from our own table (nothing GitHub sent). The error list keeps
+    // only the code and a count. An answer without `events` or `permissions` is "could not be read", never complete.
+    const gaps = deps.subscriptionGaps?.(kind, who.body) ?? null;
+    if (gaps) {
+      const drift = [...gaps.missingEvents.map((n) => `event:${n}`), ...gaps.missingPermissions.map((n) => `permission:${n}`)];
+      for (const item of drift) report(new Error('the app registration lacks something the product needs'), 'app_subscription_drift', `${kind}:${item}`);
+      for (const field of gaps.unreadable) report(new Error('the app answer could not be read: this part was not checked'), 'app_subscription_unreadable', `${kind}:${field}`);
+    }
 
     // 1. The list: suspension and orphans. An unfinished list is never read as "the rest are gone".
     const listed = new Map<number, boolean>();

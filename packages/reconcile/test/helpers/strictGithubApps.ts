@@ -2,6 +2,11 @@ import { createHash, createPublicKey, createVerify, generateKeyPairSync, randomB
 import https from 'node:https';
 import type { LookupFunction } from 'node:net';
 import type { AccessTokenRequester } from '@fx/github';
+// This file is also reached (via apps/web's pg tests) by a tsconfig with allowJs on, where there is nothing to
+// suppress, so @ts-expect-error would itself error there as unused -- @ts-ignore tolerates either.
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore plain JS module, no declarations
+import { APP_SUBSCRIPTIONS } from '../../../github/src/appSubscription.js';
 import { ghError, type GhReply, type GhRequest } from '../../../github/test/helpers/strictGithub.js';
 import { startStrictGithubServer, type LocalTlsServer } from '../../../github/test/helpers/localTlsServer.js';
 
@@ -91,6 +96,19 @@ export interface AppWorld {
   failNext: FailRule[];
   /** What `GET /app` reports as `slug` per kind; defaults to APP_SLUGS. A test sets one to model a swapped or wrong key. */
   slugs: Record<AppKind, string>;
+  /**
+   * `GET /app` reports `events` and `permissions` too, defaulting to the kind's full expected set
+   * (`APP_SUBSCRIPTIONS`, `packages/github/src/appSubscription.js`). A test names event or permission keys here
+   * to drop them from that default and model a hand-created App that is missing some. `addEvents` and
+   * `setPermissions` put other values in (an extra event, a lower or unknown level), and `omit` leaves a whole
+   * field out of the answer.
+   */
+  appSubscriptionGaps: Partial<
+    Record<
+      AppKind,
+      { dropEvents?: string[]; dropPermissions?: string[]; addEvents?: string[]; setPermissions?: Record<string, string>; omit?: ('events' | 'permissions')[] }
+    >
+  >;
 }
 
 export interface AppKeys {
@@ -143,7 +161,7 @@ export async function startStrictGithubApps(): Promise<StrictGithubApps> {
     });
     keys[kind] = { appId: 1_000_001 + i, privateKeyPem: privateKey, publicKeyPem: publicKey };
   });
-  const world: AppWorld = { installations: [], repos: {}, issues: {}, roles: {}, failNext: [], slugs: { ...APP_SLUGS } };
+  const world: AppWorld = { installations: [], repos: {}, issues: {}, roles: {}, failNext: [], slugs: { ...APP_SLUGS }, appSubscriptionGaps: {} };
   const tokens = new Map<string, { id: number; kind: AppKind }>();
   const calls: SeenCall[] = [];
 
@@ -267,7 +285,18 @@ export async function startStrictGithubApps(): Promise<StrictGithubApps> {
       suspended_at: i.suspended ? '2026-10-01T00:00:00Z' : null,
     });
 
-    if (req.path === '/app') return json(200, { id: keys[as].appId, slug: world.slugs[as], name: `Fake ${as}` });
+    if (req.path === '/app') {
+      const full = APP_SUBSCRIPTIONS[as];
+      const gaps = world.appSubscriptionGaps[as];
+      const events = [...(full.events as string[]).filter((e: string) => !(gaps?.dropEvents ?? []).includes(e)), ...(gaps?.addEvents ?? [])];
+      const permissions = {
+        ...Object.fromEntries(Object.entries(full.permissions).filter(([name]) => !(gaps?.dropPermissions ?? []).includes(name))),
+        ...gaps?.setPermissions,
+      };
+      const body: Record<string, unknown> = { id: keys[as].appId, slug: world.slugs[as], name: `Fake ${as}`, events, permissions };
+      for (const field of gaps?.omit ?? []) delete body[field];
+      return json(200, body);
+    }
 
     if (req.path === '/app/installations') {
       const q = new URLSearchParams(req.query ?? '');
