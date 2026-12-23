@@ -253,6 +253,13 @@ export class RunNotRetryableError extends ApiError {
   }
 }
 
+/** A review that recorded its verdict is never retried. */
+export class RetryHasVerdictError extends ApiError {
+  constructor() {
+    super(409, "retry_has_verdict", "This review already gave its verdict, so it can't be run again.");
+  }
+}
+
 /** D#31 API-6b-1: the work item has used its fix rounds, so a further retry is refused and the item waits for a person. */
 export class EscalateError extends ApiError {
   constructor(message = "fix rounds exhausted; the work item needs a person") {

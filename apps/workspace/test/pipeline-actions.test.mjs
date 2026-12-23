@@ -88,6 +88,9 @@ describe("which run gets which control", () => {
 
   it("Retry goes only to the newest run of its role, and nothing is offered while an action is pending", () => {
     expect(controlsFor(REVIEW_FAILED, WORK.data).retry).toBe(true);
+    // The server says a Retry of this run could never be of use (a fix round, a planning step): no button.
+    const unusable = { ...REVIEW_FAILED, retry_offered: false };
+    expect(controlsFor(unusable, [unusable]).retry).toBe(false);
     expect(controlsFor(BUILD_OLD, WORK.data).retry).toBe(false); // the live build run is newer
     expect(controlsFor(LIVE, WORK.data)).toEqual({ cancel: true, retry: false });
     expect(controlsFor(LIVE, WORK.data, true)).toEqual({ cancel: false, retry: false });
@@ -116,6 +119,13 @@ describe("the dialogs read before they ask, and send only on Confirm", () => {
     await flush();
     expect(dialogLines(dialogOf(ctl))).toEqual(["Usually about $0.60 per run", ROLES.data.find((r) => r.role === "build").expected_spend.caveat, "A retry may use a stronger model, which can cost more."]);
     expect(call.count("GET", "/api/v1/repos")).toBe(1);
+  });
+
+  it("a build's Retry says in one sentence that unpushed work is not carried over", async () => {
+    const { ctl } = await make();
+    ctl.openDialog("retry", { ...REVIEW_FAILED, role: "executor" });
+    await flush();
+    expect(dialogLines(dialogOf(ctl))).toContain("Work the earlier run had not pushed is not carried over.");
   });
 
   it("Retry falls back to a fixed line, with Confirm still possible, when the roles read fails or the role is missing", async () => {

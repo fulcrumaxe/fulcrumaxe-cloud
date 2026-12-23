@@ -96,6 +96,15 @@ describe('D#31 API-6b-1: retry route', () => {
     );
     return id;
   }
+  /** A succeeded run of a reviewer role whose answer is `envelope` (a run's role is written once, at the insert). */
+  async function seedReview(accountId: string, role: string, envelope: unknown): Promise<string> {
+    const id = randomUUID();
+    await admin.query(
+      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope) VALUES ($1, $2, $3, $4, 'local', 'succeeded', $5::jsonb)`,
+      [id, accountId, await seedWorkItem(accountId), role, JSON.stringify(envelope)],
+    );
+    return id;
+  }
   async function seedFixRounds(accountId: string, workItemId: string, rounds: number) {
     for (let i = 0; i < rounds; i++) {
       await admin.query(
@@ -147,6 +156,22 @@ describe('D#31 API-6b-1: retry route', () => {
     expect(res.status).toBe(400);
     expect(await code(res)).toBe('idempotency_key_required');
     await expectNothingWritten(m.accountId);
+  });
+
+  it.each(['code-reviewer', 'security-reviewer', 'acceptance-tester', 'debater'].flatMap((role) => [[role, 'pass'], [role, 'needs-fix']]))(
+    'a %s run that answered %s is 409 retry_has_verdict with a sentence, and nothing is written', async (role, verdict) => {
+      const m = await member();
+      const run = await seedReview(m.accountId, role, { verdict });
+      const res = await call(m, `/runs/${run}/retry`);
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as ErrBody).error).toMatchObject({ code: 'retry_has_verdict', message: "This review already gave its verdict, so it can't be run again." });
+      await expectNothingWritten(m.accountId);
+    });
+
+  it('a review that succeeded without a readable verdict is still accepted', async () => {
+    const m = await member();
+    const run = await seedReview(m.accountId, 'code-reviewer', { verdict: '' });
+    expect((await call(m, `/runs/${run}/retry`)).status).toBe(202);
   });
 
   it.each(LIVE)('a %s run is 409 run_not_retryable and writes nothing', async (status) => {

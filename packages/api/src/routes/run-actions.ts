@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { NotFoundError, ForbiddenError } from "@fx/core/src/tenancy/errors.js";
-import { checkRetryAuthor, hasBlockingRetryChild, requestRunAction, type AuthorCheckProvider, type RunActionKind, type RunActionSignal } from "@fx/core/src/runActions/index.js";
+import { checkRetryAuthor, hasBlockingRetryChild, requestRunAction, reviewVerdictGiven, type AuthorCheckProvider, type RunActionKind, type RunActionSignal } from "@fx/core/src/runActions/index.js";
 import type { RouteContext, RouteEntry } from "../registry.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { maxFixRounds } from "@fx/spend";
@@ -25,7 +25,7 @@ import {
   NotApprovableError,
   NotCancellableError,
   RunActionsUnavailableError,
-  RunNotRetryableError,
+  RunNotRetryableError, RetryHasVerdictError,
   UntrustedAuthorError,
 } from "../errors.js";
 
@@ -186,6 +186,8 @@ async function retry(ctx: RouteContext, id: string) {
     }
     // A null link cannot prove the run never carried an outside author's text (the link is SET NULL when the item is deleted).
     if (!run.work_item_id) throw new RunNotRetryableError("run has no work item");
+    // A review that gave its verdict is not run again: the second answer would take the place of the first.
+    if (await reviewVerdictGiven(client, id)) throw new RetryHasVerdictError();
     // RETRY-ONCE: a run that already has a live or started same-role child (a retry or a continuation) is retried on that child.
     if (await hasBlockingRetryChild(client, accountId, id)) throw new RunNotRetryableError("run already has a later run");
     const { rows: n } = await client.query<{ n: string }>(

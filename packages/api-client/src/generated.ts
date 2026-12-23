@@ -155,6 +155,7 @@ export interface Operations {
           price_table_version: string | null;
         }) | (null);
         failure_reason?: string;
+        retry_offered?: false;
         created_at: string;
         updated_at: string;
         approved_by: ({
@@ -208,6 +209,7 @@ export interface Operations {
         price_table_version: string | null;
       }) | (null);
       failure_reason?: string;
+      retry_offered?: false;
       created_at: string;
       updated_at: string;
       approved_by: ({

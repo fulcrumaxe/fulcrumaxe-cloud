@@ -1,12 +1,17 @@
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { hasBlockingRetryChild } from "@fx/core/src/runActions/retryChild.js";
+import { LIVE_REVIEWER_INDEX, originKeySql, retryKind, reviewRetryBlock, reviewVerdictGiven, type RetryKind, type RetryRefusal } from "@fx/core/src/runActions/retryKind.js";
+import { BUILD_BRANCH_KIND } from "@fx/core/src/work-items/buildIdentity.js";
+import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { IdempotencyKeyTakenError, NoSpecVersionError, RunPrecheckRefusedError, WorkItemHaltedError, cancelRun, acceptQueuedRunnerRun, checkRetryAuthor, EXECUTOR_ROLE, startAgentRun, type AuthorCheckProvider, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { IdempotencyKeyTakenError, NoSpecVersionError, RunPrecheckRefusedError, WorkItemHaltedError, ExecutionModeChangedError, recordBuildBranch, RUNNER_RUN_BRANCH, isRunnerMode, cancelRun, acceptQueuedRunnerRun, checkRetryAuthor, EXECUTOR_ROLE, startAgentRun, type AuthorCheckProvider, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { createRunLaunch, type RunFollower } from "./starter.js";
+import { advanceRunInput, PUBLISH_HALTED, type AdvanceRunRequest } from "./advance.js";
 // A relative import: @fx/model-router is not a dependency of this package and this change may not touch the lockfile.
 import { escalate, type PreviousRun } from "../../model-router/src/escalate.js";
 import { reportError } from "@fx/telemetry";
+import type { FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { CAPACITY_WAIT, CapacityWaitingError, createCapacityGate, type CapacityPort } from "./capacityGate.js";
 import { decisionStartFor, type DecisionStart } from "./decisionStart.js";
 import { PREVIEW_SEAT_REFUSALS, type PreviewSeatConfig } from "./preview.js";
@@ -21,6 +26,26 @@ import { RunActionInputError, RunActionRefusedError, RunActionUnavailableError, 
  * gate (the route's is advisory), BEFORE the seat and the start; (5) the seat; (6) one tier of escalation; (7) the start,
  * keyed `run-action:<id>` so a replay finds the same run. Nothing is spent before step 7.
  */
+
+/**
+ * What a retry of a review or a build does with each field of the pipeline's start request. A field added to `AdvanceRunRequest` fails the type check here
+ * until someone says what a retry does with it. `restored`: read back and passed to the same input builder. `not_kept`: a figure or file of the first
+ * start's prompt that no record holds. `fresh`: made anew for the new run. `checked`: the retry's own check stands in for it.
+ */
+export const RETRY_OF_START_REQUEST: Record<keyof AdvanceRunRequest, "restored" | "not_kept" | "fresh" | "checked"> = {
+  accountId: "restored", workItemId: "restored", role: "restored", prompt: "restored", clone: "restored", pr: "restored", headSha: "restored",
+  expectedExecutionMode: "restored", specVersionId: "restored", parentRunId: "restored", buildBranch: "restored", fixedBranch: "restored",
+  contextSections: "not_kept", contextAssembly: "not_kept", contextSpill: "not_kept", memoryTokens: "not_kept", jobMemory: "not_kept",
+  step: "fresh", runId: "fresh", decisionSnapshot: "fresh",
+  haltEpoch: "checked", exclusive: "checked",
+};
+
+/** Thrown inside the create transaction when the review moved on after the pre-check: rolls back this attempt's run row. */
+class RetryMovedError extends Error {
+  constructor(readonly reason: RetryRefusal) {
+    super(reason);
+  }
+}
 
 /** Thrown inside the create transaction when a racing performer's child won: rolls back this attempt's run row. */
 class RetryBlockedError extends Error {}
@@ -47,6 +72,8 @@ export interface RetryModuleDeps {
   capacity?: CapacityPort | null;
   /** Starts the follower of a retried run, whose log it then reads in slices (the retrying request ends long before the run). Absent (no follower wired): read by the retrying process. */
   follow?: RunFollower | null;
+  /** The head of a branch of the item's repository, or null when there is none; a throw means GitHub could not say. Absent: a sandbox build is not retried. */
+  branchHead?: FixRoundHeadPorts["privateHead"];
 }
 
 export interface RetryFacade {
@@ -54,6 +81,8 @@ export interface RetryFacade {
    * Performs a CLAIMED `retry_run` action. Takes the action id and nothing else. Outcome
    * `{ run_id, model, escalated_from_model }`; a replay returns the same run and starts nothing. Refusals:
    * principal_not_authorised, kind_mismatch, target_not_found, run_not_retryable (not finished, no work item, or already retried or continued),
+   * retry_has_verdict (a review that gave its verdict), retry_branch_exists and retry_branch_unread (a sandbox build whose branch is there, or could not be read),
+   * retry_stage, retry_fix_round, retry_delta, retry_build_again (a kind of run a retry cannot remake), retry_moved_on, retry_newer_run, publish_halted, execution_mode_changed, no_repo,
    * retry_unavailable (no seat source), prompt_not_retained, decision_snapshot_unavailable (the decision offer could not be read, so nothing started), untrusted_author, a seat refusal, or the DenyReason of a denied start.
    * An author check that cannot answer THROWS AuthorCheckUnavailableError, so the action stays accepted with backoff.
    */
@@ -94,6 +123,8 @@ interface RunRow {
   /** A bigint column: node-postgres returns it as a string. */
   dispatch_pr_number: string | number | null;
   head_sha: string | null;
+  execution_mode: string | null;
+  spec_version_id: string | null;
 }
 /** What step 2 reads in one tenant transaction. */
 interface Found {
@@ -102,6 +133,8 @@ interface Found {
   failureReason: string | null;
   /** The retained start prompt; null when no `run.input` row exists or only its hash was kept. */
   prompt: string | null;
+  /** What a retry of this run can start (see `retryKind`). */
+  kind: RetryKind;
 }
 
 /** Package-internal: `runnerPool` is the runner login's pool and is captured here, never exposed. */
@@ -161,7 +194,7 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
 
     const found = await withTenant(runnerPool, accountId, userId, async (client): Promise<Found> => {
       const run = (
-        await client.query<RunRow>("SELECT id, status, role, work_item_id, dispatch_pr_number, head_sha FROM agent_runs WHERE id = $1 AND account_id = $2", [runId, accountId])
+        await client.query<RunRow>("SELECT id, status, role, work_item_id, dispatch_pr_number, head_sha, execution_mode, spec_version_id FROM agent_runs WHERE id = $1 AND account_id = $2", [runId, accountId])
       ).rows[0];
       const input = (await client.query<{ payload: { prompt?: unknown } }>("SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.input' ORDER BY seq LIMIT 1", [runId])).rows[0];
       const prompt = typeof input?.payload.prompt === "string" ? input.payload.prompt : null;
@@ -171,7 +204,8 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
           [runId, run?.status ?? ""],
         )
       ).rows[0]?.v;
-      return { run, prompt, failureReason: typeof why === "string" && CODE_RE.test(why) ? why : null };
+      const origin = run ? (await client.query<{ key: string | null }>(`SELECT ${originKeySql("$1::uuid")} AS key`, [runId])).rows[0]?.key ?? null : null;
+      return { run, prompt, kind: retryKind(run?.role ?? "", origin), failureReason: typeof why === "string" && CODE_RE.test(why) ? why : null };
     });
     const run = found.run;
     if (!run) return refused("target_not_found");
@@ -188,6 +222,9 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
     if (dispatchPr !== undefined && !Number.isSafeInteger(dispatchPr)) return refused("run_not_retryable");
     // RETRY-ONCE: a live or started same-role child (a retry, a continuation) means Retry belongs on that newer run.
     if (await withTenant(runnerPool, accountId, userId, (client) => hasBlockingRetryChild(client, accountId, run.id))) return blockedOrOwn(accountId, userId, actionId);
+    const kind = found.kind;
+    if (await withTenant(runnerPool, accountId, userId, (client) => reviewVerdictGiven(client, run.id))) return refused("retry_has_verdict");
+    if (kind.kind === "none") return refused(kind.reason);
     if (deps.seats === null) return refused("retry_unavailable");
     if (found.prompt === null) return refused("prompt_not_retained");
 
@@ -196,6 +233,55 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
     const verdict = await checkRetryAuthor({ pool: runnerPool, accountId, userId, workItemId: run.work_item_id, lookup: check?.lookup ?? null, allowlist: check?.allowlist ?? [] });
     if (verdict === "untrusted") return refused("untrusted_author");
     if (verdict === "unavailable") throw new AuthorCheckUnavailableError();
+
+    // The pipeline's own kind of start (a review of one head, a build) needs the item's repository to clone; a review also needs its head and round to be current.
+    let pipeline: { repoId: string; owner: string; name: string; branch: string | undefined } | null = null;
+    if (kind.kind === "review" || kind.kind === "build") {
+      const workItemId = run.work_item_id;
+      const facts = await withTenant(runnerPool, accountId, userId, async (client) => {
+        const repo = (
+          await client.query<{ repo_id: string | null; gh_owner: string | null; gh_name: string | null }>(
+            "SELECT w.repo_id, r.gh_owner, r.gh_name FROM work_items w LEFT JOIN repos r ON r.account_id = w.account_id AND r.id = w.repo_id WHERE w.id = $1 AND w.account_id = $2",
+            [workItemId, accountId],
+          )
+        ).rows[0];
+        const blocked =
+          kind.kind !== "review"
+            ? null
+            : run.head_sha !== kind.headSha
+              ? ("retry_moved_on" as const)
+              : ((await reviewRetryBlock(client, { accountId, workItemId, runId: run.id, role: run.role, headSha: kind.headSha, rereview: kind.rereview })) ??
+                ((await readPublishScanHalt(client, accountId, workItemId)) !== null ? PUBLISH_HALTED : null));
+        const branch =
+          kind.kind === "build"
+            ? ((await client.query<{ b: string | null }>("SELECT payload->>'branch' AS b FROM run_events WHERE account_id = $1 AND run_id = $2 AND kind = $3 LIMIT 1", [accountId, run.id, BUILD_BRANCH_KIND])).rows[0]?.b ?? null)
+            : null;
+        return { repo, blocked, branch };
+      });
+      // The other performer of this same action (the kick and the sweep) may have started the run since the pre-check: it is the newer run seen here.
+      if (facts.blocked !== null) {
+        const own = await startedBy(accountId, userId, actionId);
+        return own ? recorded(accountId, userId, own) : refused(facts.blocked);
+      }
+      if (!facts.repo?.repo_id || !facts.repo.gh_owner || !facts.repo.gh_name) return refused("no_repo");
+      // A branch named after the first run ("Build again") cannot be recorded for a second one, so its pull request would not be tied to the retry.
+      if (facts.branch !== null && (RUNNER_RUN_BRANCH.test(facts.branch) || facts.branch.includes(run.id))) return refused("retry_build_again");
+      // A sandbox build starts from a clean clone of the base, in the sandbox the first try used, and pushes the same branch again. Nothing records what the first try
+      // pushed, so a branch that exists may hold its work or somebody else's: the retry would throw the first away or be refused at the push. It is left alone.
+      if (kind.kind === "build" && !isRunnerMode(run.execution_mode ?? "sandbox")) {
+        if (facts.branch === null) return refused("retry_build_again");
+        let head: string | null;
+        try {
+          if (!deps.branchHead) return refused("retry_branch_unread");
+          head = await deps.branchHead({ repo: { id: facts.repo.repo_id, owner: facts.repo.gh_owner, name: facts.repo.gh_name }, branch: facts.branch });
+        } catch {
+          // fx-swallow-ok: the cause can carry a repository name or a token; only the fixed code survives
+          return refused("retry_branch_unread");
+        }
+        if (head !== null) return refused("retry_branch_exists");
+      }
+      pipeline = { repoId: facts.repo.repo_id, owner: facts.repo.gh_owner, name: facts.repo.gh_name, branch: facts.branch ?? undefined };
+    }
 
     // D#7 DP4b-3c: a retry is a new run, so it is offered what the dials and the catalogue say now, never the failed run's snapshot, and gets a snapshot of its own in its create
     // transaction with the matching block in its prompt. Only an executor run may decide (the other seats declare nothing, so they get no block and no row). If the offer cannot be
@@ -221,21 +307,38 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
 
     // The id of a run this attempt's own create transaction made (set before it commits; compared with the claim in cleanUp).
     let createdId: string | undefined;
+    const prompt = dec ? dec.prompt(found.prompt) : found.prompt;
+    // A review or a build starts with the input the pipeline's own start builds (checkout, head, mode, Spec version); any other run as it always did.
+    const base: Omit<StartAgentRunInput, "idempotency"> = pipeline
+      ? advanceRunInput(seat, { repoId: pipeline.repoId, cloneFrom: { owner: pipeline.owner, name: pipeline.name } }, {
+          accountId,
+          workItemId: run.work_item_id,
+          role: run.role,
+          prompt,
+          clone: true,
+          pr: seat.pr ?? dispatchPr,
+          ...((seat.headSha ?? run.head_sha) === null ? {} : { headSha: (seat.headSha ?? run.head_sha)! }),
+          ...(run.execution_mode === null ? {} : { expectedExecutionMode: run.execution_mode }),
+          ...(run.spec_version_id === null ? {} : { specVersionId: run.spec_version_id }),
+          parentRunId: run.id,
+        })
+      : { ...seat, accountId, role: run.role, workItemId: run.work_item_id, parentRunId: run.id, pr: seat.pr ?? dispatchPr, headSha: seat.headSha ?? run.head_sha, prompt };
+    const workItemId = run.work_item_id;
     const input: StartAgentRunInput = {
-      ...seat,
-      accountId,
-      role: run.role,
-      workItemId: run.work_item_id,
-      parentRunId: run.id,
-      pr: seat.pr ?? dispatchPr,
-      headSha: seat.headSha ?? run.head_sha,
+      ...base,
       model,
-      prompt: dec ? dec.prompt(found.prompt) : found.prompt,
       startMeta: { model, escalated_from_model: up ? seat.model : null },
       // Under the work item's exposure lock: a racing performer's child, committed since the pre-check, is seen here and this attempt rolls back.
       inCreateTransaction: async (client, id) => {
         if (await hasBlockingRetryChild(client, accountId, run.id, id)) throw new RetryBlockedError();
+        // The verdict can land between the press and this start.
+        if (await reviewVerdictGiven(client, run.id)) throw new RetryMovedError("retry_has_verdict");
+        if (kind.kind === "review") {
+          const moved = await reviewRetryBlock(client, { accountId, workItemId, runId: run.id, role: run.role, headSha: kind.headSha, rereview: kind.rereview, exceptRunId: id });
+          if (moved !== null) throw new RetryMovedError(moved);
+        }
         createdId = id;
+        if (pipeline?.branch !== undefined) await recordBuildBranch(client, accountId, id, pipeline.branch, pipeline.branch);
         // The snapshot goes in last: a failure here rolls the whole create back (no run, no claim).
         if (dec) await dec.inCreateTransaction()(client, id);
       },
@@ -247,6 +350,12 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
       started = await acceptQueuedRunnerRun(runnerPool, accountId, await begin(input));
     } catch (err) {
       if (err instanceof RetryBlockedError) return blockedOrOwn(accountId, userId, actionId);
+      if (err instanceof RetryMovedError) {
+        const own = await startedBy(accountId, userId, actionId);
+        return own ? recorded(accountId, userId, own) : refused(err.reason);
+      }
+      // The repository moved between the sandbox and a runner since the run: its prompt was written for the other side.
+      if (err instanceof ExecutionModeChangedError) return refused("execution_mode_changed");
       // Our servers are full: the item is queued and nothing ran. A run a 429 ended is released with its claim, so the next Retry starts clean.
       if (err instanceof CapacityWaitingError) {
         await cleanUp(accountId, userId, actionId, createdId).catch(() => undefined);
@@ -261,6 +370,11 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
       const pg = err as { code?: unknown; constraint?: unknown } | null;
       if (pg?.code === "23505" && pg.constraint === ONE_LIVE_CHILD_INDEX) {
         return blockedOrOwn(accountId, userId, actionId);
+      }
+      // One live reviewer per role and head: this action's own run from a second performer, or another start of that reviewer. Nothing was written.
+      if (pg?.code === "23505" && pg.constraint === LIVE_REVIEWER_INDEX) {
+        const winner = await startedBy(accountId, userId, actionId);
+        return winner ? recorded(accountId, userId, winner) : refused("already_running");
       }
       // Two performers raced and the other's claim won: it owns the one run.
       if (err instanceof IdempotencyKeyTakenError) {

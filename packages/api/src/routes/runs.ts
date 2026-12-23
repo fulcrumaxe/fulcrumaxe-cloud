@@ -35,6 +35,8 @@ export const runResponseSchema = z.object({
   runner_usage: runnerUsageSchema.nullable().optional(),
   // A refused run only: the fixed code that says why it was refused (its status stays refused_spend).
   failure_reason: z.string().optional(),
+  // Present, and false, only for a run a Retry could never be of use to (a planning step, a fix round, the verifier).
+  retry_offered: z.literal(false).optional(),
   created_at: z.string(),
   updated_at: z.string(),
   approved_by: z.object({ id: z.string().uuid(), name: z.string() }).nullable(),

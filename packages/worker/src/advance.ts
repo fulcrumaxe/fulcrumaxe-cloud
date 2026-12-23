@@ -21,6 +21,7 @@ import { attachRunNotes, correctionReasonCode, listRunNoteIds, readPendingRunNot
 import { cancelRun, ensureSpecAnchorRun, DuplicateExecutorRunError, ExecutionModeChangedError, IdempotencyKeyTakenError, RunPrecheckRefusedError, NoSpecVersionError, SandboxReapingError, WorkItemHaltedError, PREVIEW_WORKDIR, readRecordedRunnerPullRequest, readSandboxBoundPullRequest, recordSandboxContinuesBound, recordRunStage, insertRunEvent, recordChildPullRequestForItem, readChildBoundPullRequest, recordBuildBranch, DispatchFailedError, JobIssueError, RUNNER_RUN_BRANCH, RUNNER_REPLACE_ROUND_KIND, readExecutionMode, effectiveModeSql, sideOfMode, isRunnerMode, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { reportError } from "@fx/telemetry";
 import { assembleFixNotePrompt, recordRunFollowUps } from "@fx/pipeline";
+import { LIVE_REVIEWER_INDEX, originKeySql, recordedVerdictSql, retryKind } from "@fx/core/src/runActions/retryKind.js";
 import { nearestExecutorNote, withNoteSection } from "./fixRoundNote.js";
 import { checkFixRound, envelopeRunUsd } from "@fx/spend";
 import { checkRoundHeadroom } from "./panelHeadroom.js";
@@ -567,6 +568,39 @@ function assemblyOf(value: unknown): ContextAssembly | undefined {
 /** The assembler's section list when it is an array the ledger can hold (at most 64 entries); anything else is dropped, and the run is simply not given sections. The definer checks every entry. */
 function sectionsOf(value: unknown): readonly ContextSection[] | undefined {
   return Array.isArray(value) && value.length <= 64 ? (value as readonly ContextSection[]) : undefined;
+}
+
+/**
+ * The start input of one run, from its seat, its repository and what the caller asked for. `startRun` builds every pipeline start with it, and a person's
+ * Retry of a review or a build (retry.ts) builds its start with it too, so a field one of them sends the other sends. What only one start has (its key, its run id, what
+ * it writes in the create transaction) is added by the caller.
+ */
+export function advanceRunInput(
+  seat: Omit<StartAgentRunInput, "accountId" | "role" | "workItemId" | "prompt" | "idempotency">,
+  repo: { repoId: string; cloneFrom?: { owner: string; name: string } | null },
+  req: Omit<AdvanceRunRequest, "step" | "haltEpoch">,
+): Omit<StartAgentRunInput, "idempotency"> {
+  return {
+    ...seat,
+    accountId: req.accountId,
+    repoId: repo.repoId,
+    workItemId: req.workItemId,
+    role: req.role as StartAgentRunInput["role"],
+    product: "team",
+    prompt: req.prompt,
+    ...(req.expectedExecutionMode !== undefined ? { expectedExecutionMode: req.expectedExecutionMode } : {}),
+    ...(req.specVersionId !== undefined ? { specVersionId: req.specVersionId } : {}),
+    ...(req.parentRunId !== undefined ? { parentRunId: req.parentRunId } : {}),
+    ...(sectionsOf(req.contextSections) ? { contextSections: sectionsOf(req.contextSections) } : {}),
+    ...(assemblyOf(req.contextAssembly) ? { contextAssembly: assemblyOf(req.contextAssembly) } : {}),
+    ...(req.contextSpill ? { contextSpill: req.contextSpill } : {}),
+    ...(Number.isSafeInteger(req.memoryTokens) && req.memoryTokens! >= 0 ? { memoryTokens: req.memoryTokens } : {}),
+    ...(req.jobMemory ? { jobMemory: req.jobMemory } : {}),
+    ...(req.pr !== undefined ? { pr: req.pr } : {}),
+    ...(req.headSha !== undefined ? { headSha: req.headSha } : {}),
+    // The runner clones this repository (shallow, default branch) into the workdir before the agent starts.
+    ...(repo.cloneFrom ? { workdir: PREVIEW_WORKDIR, cloneRepo: repo.cloneFrom } : {}),
+  };
 }
 
 export type AdvanceRunStart = { ok: true; runId: string } | { ok: false; reason: string };
@@ -1167,6 +1201,23 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
   const advanceStartCheckFix = async (who: AdvanceStepWho, failedRunId: string): Promise<AdvanceRunStart> => keepsPlace(who.accountId, who.workItemId, await startCheckFix(who, failedRunId));
   const capacityClaimPass = async (): Promise<number> => (deps.capacity ? deps.capacity.claimPass() : 0);
 
+  /** The live reviewer run of this role and head, when it was made from the same review round the step asks for; else the start is refused, never thrown. */
+  async function liveReviewer(req: AdvanceRunRequest): Promise<AdvanceRunStart> {
+    const asked = retryKind(req.role, `advance:${req.workItemId}:${req.step}`);
+    const live = await withTenant(runnerPool, req.accountId, async (client) =>
+      (
+        await client.query<{ id: string; origin: string | null }>(
+          `SELECT a.id, ${originKeySql("a.id")} AS origin FROM agent_runs a
+            WHERE a.account_id = $1 AND a.work_item_id = $2 AND a.role = $3 AND a.head_sha = $4 AND a.status IN ('pending', 'running', 'paused') LIMIT 1`,
+          [req.accountId, req.workItemId, req.role, req.headSha ?? null],
+        )
+      ).rows[0],
+    );
+    const made = live ? retryKind(req.role, live.origin) : null;
+    if (live && asked.kind === "review" && made?.kind === "review" && made.headSha === asked.headSha && made.rereview === asked.rereview) return { ok: true, runId: live.id };
+    return { ok: false, reason: "already_running" };
+  }
+
   async function startRun(req: AdvanceRunRequest): Promise<AdvanceRunStart> {
     if (!UUID_RE.test(req.accountId) || !UUID_RE.test(req.workItemId) || !/^[a-z0-9:_.-]{1,128}$/i.test(req.step)) return { ok: false, reason: "invalid_input" };
     if (!deps.starter) return { ok: false, reason: "starter_unavailable" };
@@ -1237,25 +1288,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const cloneFrom = req.clone === true ? (repo.gh_owner && repo.gh_name ? { owner: repo.gh_owner, name: repo.gh_name } : null) : undefined;
     if (cloneFrom === null) return { ok: false, reason: "no_repo" };
     const input: StartAgentRunInput = {
-      ...seat.seat,
-      accountId: req.accountId,
-      repoId: repo.repo_id,
-      workItemId: req.workItemId,
-      role: req.role as StartAgentRunInput["role"],
-      product: "team",
-      prompt: req.prompt,
-      ...(req.expectedExecutionMode !== undefined ? { expectedExecutionMode: req.expectedExecutionMode } : {}),
-      ...(req.specVersionId !== undefined ? { specVersionId: req.specVersionId } : {}),
-      ...(req.parentRunId !== undefined ? { parentRunId: req.parentRunId } : {}),
-      ...(sectionsOf(req.contextSections) ? { contextSections: sectionsOf(req.contextSections) } : {}),
-      ...(assemblyOf(req.contextAssembly) ? { contextAssembly: assemblyOf(req.contextAssembly) } : {}),
-      ...(req.contextSpill ? { contextSpill: req.contextSpill } : {}),
-      ...(Number.isSafeInteger(req.memoryTokens) && req.memoryTokens! >= 0 ? { memoryTokens: req.memoryTokens } : {}),
-      ...(req.jobMemory ? { jobMemory: req.jobMemory } : {}),
-      ...(req.pr !== undefined ? { pr: req.pr } : {}),
-      ...(req.headSha !== undefined ? { headSha: req.headSha } : {}),
-      // The runner clones this repository (shallow, default branch) into the workdir before the agent starts.
-      ...(cloneFrom ? { workdir: PREVIEW_WORKDIR, cloneRepo: cloneFrom } : {}),
+      ...advanceRunInput(seat.seat, { repoId: repo.repo_id, cloneFrom }, req),
       // D#7 DP4b-3: the snapshot is written in the run's create transaction, on its client; a write that fails rolls the run back (no run, no key, no sandbox call).
       ...(req.runId !== undefined ? { runId: req.runId } : {}),
       ...(snapshotOf || req.buildBranch !== undefined
@@ -1287,6 +1320,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       if (err instanceof SandboxReapingError) return { ok: false, reason: "sandbox_reaping" };
       // The signed job's claim reply would not fit a hosted function's response, so no job was issued (the run it left is already failed). The answer is the closed code, which the card words.
       if (err instanceof DispatchFailedError && err.originalError instanceof JobIssueError && err.originalError.code === "job_too_large") return { ok: false, reason: "job_too_large" };
+      // One live reviewer per role and head: a person's retry of this role is running. Nothing was written. A retry of this same round is the answer being waited for.
+      const pg = err as { code?: unknown; constraint?: unknown } | null;
+      if (pg?.code === "23505" && pg.constraint === LIVE_REVIEWER_INDEX) return liveReviewer(req);
       throw err;
     }
     console.info(JSON.stringify({ event: "advance.run_started", work_item_id: req.workItemId, step: req.step, role: req.role, run_id: started.runId, refused: started.refused ?? null }));
@@ -2383,15 +2419,27 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (!(Number.isInteger(req.rereview) && req.rereview >= 0 && req.rereview <= 100)) return [];
     const prefix = `advance:${who.workItemId}:review:${req.headSha}:`;
     const rows = await withTenant(runnerPool, who.accountId, async (client) => {
-      const r = await client.query<{ idempotency_key: string; run_id: string; refused: boolean; ended_no_verdict: boolean; after_boundary: boolean }>(
-        `SELECT k.idempotency_key, k.run_id, (a.status = 'refused_spend') AS refused,
+      const r = await client.query<{ idempotency_key: string; run_id: string; refused: boolean; ended_no_verdict: boolean; after_boundary: boolean; passed: boolean; rejected: boolean }>(
+        // `line` is each keyed review run of this head plus a person's retries of it (keyed `run-action:`, same role and head): a retry speaks under the key it retried,
+        // so it has that run's role and re-review round, and no other head's.
+        `WITH RECURSIVE line AS (
+           SELECT k.idempotency_key, k.run_id, k.created_at, a.role, a.status, a.envelope
+             FROM agent_run_idempotency_keys k JOIN agent_runs a ON a.account_id = k.account_id AND a.id = k.run_id
+            WHERE k.account_id = $1 AND a.work_item_id = $2 AND starts_with(k.idempotency_key, $3)
+           UNION
+           SELECT l.idempotency_key, c.id, ck.created_at, c.role, c.status, c.envelope
+             FROM line l JOIN agent_runs c ON c.account_id = $1 AND c.parent_run_id = l.run_id AND c.work_item_id = $2 AND c.role = l.role AND c.head_sha = $6
+             JOIN agent_run_idempotency_keys ck ON ck.account_id = c.account_id AND ck.run_id = c.id AND starts_with(ck.idempotency_key, 'run-action:')
+         )
+         SELECT a.idempotency_key, a.run_id, (a.status = 'refused_spend') AS refused,
                 (a.status = ANY($4::text[]) AND a.status <> 'refused_spend'
                   AND NOT (a.status = 'succeeded' AND jsonb_typeof(a.envelope) = 'object' AND a.envelope ? 'verdict')) AS ended_no_verdict,
-                (k.created_at > COALESCE((SELECT max(e.created_at) FROM work_item_driver_events e WHERE e.work_item_id = $2::uuid AND e.kind = 'escalated' AND e.code = $5), '-infinity'::timestamptz)) AS after_boundary
-           FROM agent_run_idempotency_keys k JOIN agent_runs a ON a.account_id = k.account_id AND a.id = k.run_id
-          WHERE k.account_id = $1 AND a.work_item_id = $2 AND starts_with(k.idempotency_key, $3)
-          ORDER BY k.created_at DESC, k.run_id DESC LIMIT 200`,
-        [who.accountId, who.workItemId, prefix, [...ADVANCE_TERMINAL_STATUSES], NO_VERDICT_ESCALATION_CODE],
+                (a.status = 'succeeded' AND COALESCE(a.envelope ->> 'verdict', '') = 'pass') AS passed,
+                (${recordedVerdictSql("a")} AND a.envelope ->> 'verdict' <> 'pass') AS rejected,
+                (a.created_at > COALESCE((SELECT max(e.created_at) FROM work_item_driver_events e WHERE e.work_item_id = $2::uuid AND e.kind = 'escalated' AND e.code = $5), '-infinity'::timestamptz)) AS after_boundary
+           FROM line a
+          ORDER BY a.created_at DESC, a.run_id DESC LIMIT 200`,
+        [who.accountId, who.workItemId, prefix, [...ADVANCE_TERMINAL_STATUSES], NO_VERDICT_ESCALATION_CODE, req.headSha],
       );
       return r.rows;
     });
@@ -2400,6 +2448,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const newest = new Map<string, string>();
     const highest = new Map<string, number>();
     const ends = new Map<string, number>();
+    // A retry never hides what its line already said: where a run under the same key rejected the change, that run answers in place of a later `pass`.
+    const rejecting = new Map(rows.filter((r) => r.rejected).map((r) => [r.idempotency_key, r.run_id]));
     for (const row of rows) {
       const m = tail.exec(row.idempotency_key.slice(prefix.length));
       if (!m) continue;
@@ -2407,7 +2457,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       if (row.ended_no_verdict && row.after_boundary) ends.set(m[1]!, (ends.get(m[1]!) ?? 0) + 1);
       if (Number(m[2] ?? 0) !== req.rereview) continue;
       highest.set(m[1]!, Math.max(highest.get(m[1]!) ?? 0, Number(m[3] ?? 0)));
-      if (!row.refused && !newest.has(m[1]!)) newest.set(m[1]!, row.run_id);
+      if (!row.refused && !newest.has(m[1]!)) newest.set(m[1]!, (row.passed ? rejecting.get(row.idempotency_key) : undefined) ?? row.run_id);
     }
     return [...newest].map(([role, runId]) => ({ role, runId, attempt: highest.get(role) ?? 0, noVerdictEnds: ends.get(role) ?? 0 }));
   }

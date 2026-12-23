@@ -283,23 +283,15 @@ describe("a runner follow-on run keeps its parent's Spec version [pg]", { timeou
     /** A pending runner run is ended `failed` the way a runner loss ends it, so it can be retried. */
     const fail = (a: SeedRefs, runId: string) => writeRunStatus(writerPool, { accountId: a.accountId, runId, from: "pending", to: "failed", failureReason: "internal_error" });
 
-    it("a retry of a failed runner executor run pinned to N creates a child pinned to N, and a retry of a fix round pinned to N is pinned to N again", async () => {
+    it("a retry of a failed runner build pinned to N creates a child pinned to N, as does a retry of that retry; a fix round is not offered a retry", async () => {
       const w = await builtWorld();
       const fix = await w.startFix();
       if (!fix.ok) throw new Error(`fix round refused: ${fix.reason}`);
+      expect(await pinOf(fix.runId)).toBe(w.versionN);
       await fail(w.a, fix.runId);
-      // `resumeAgentRun` does not retain its prompt (no `run.input` row), and a retry refuses a run with none (`prompt_not_retained`); the one fact the test adds
-      // to the fix round is that retained prompt, so that the retry can start. The child run itself is made by the real retry performer.
-      await admin.query(
-        "INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, (SELECT COALESCE(max(seq), 0) + 1 FROM run_events WHERE run_id = $2), 'run.input', $3::jsonb)",
-        [w.a.accountId, fix.runId, JSON.stringify({ prompt: "fix the review findings", prompt_sha256: "0".repeat(64) })],
-      );
-      const retried = await retryOf(w.a, fix.runId);
-      expect(retried).toMatchObject({ result: "done" });
-      const child = runIdOf(retried);
-      expect((await admin.query("SELECT parent_run_id FROM agent_runs WHERE id = $1", [child])).rows[0].parent_run_id).toBe(fix.runId);
-      expect(await pinOf(child)).toBe(w.versionN);
-      expect(await pinOf(child)).not.toBe(w.versionN1);
+      // A fix round's result is read only under the key the pipeline gave it, so a retry of one would be read by nobody: it is refused and nothing is made.
+      expect(await retryOf(w.a, fix.runId)).toEqual({ result: "refused", errorCode: "retry_fix_round" });
+      expect((await admin.query("SELECT id FROM agent_runs WHERE parent_run_id = $1", [fix.runId])).rows).toEqual([]);
 
       // The build run itself: another world, a build that failed before its work was reported.
       const w2 = await (async () => {
@@ -314,6 +306,10 @@ describe("a runner follow-on run keeps its parent's Spec version [pg]", { timeou
       const second = await retryOf(w2.a, w2.buildRunId);
       expect(second).toMatchObject({ result: "done" });
       expect(await pinOf(runIdOf(second))).toBe(w2.versionN);
+      await fail(w2.a, runIdOf(second));
+      const third = await retryOf(w2.a, runIdOf(second));
+      expect(third).toMatchObject({ result: "done" });
+      expect(await pinOf(runIdOf(third))).toBe(w2.versionN);
     });
   });
 

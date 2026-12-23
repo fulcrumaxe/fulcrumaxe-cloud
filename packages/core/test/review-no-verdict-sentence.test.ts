@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { reviewerNoVerdictSentence } from '../src/work-items/activity.js';
 
 describe('reviewerNoVerdictSentence', () => {
-  it('names the reviewer and how it ended, and tells the person Approve reviews again', () => {
+  it('names the reviewer and how it ended, and names the button that reviews again', () => {
     const s = reviewerNoVerdictSentence(['security_reviewer', 'resource_limit']);
     expect(s).toContain('The security reviewer could not finish reviewing this pull request: it was stopped at its memory limit');
-    expect(s).toContain('Press Approve to have the reviewers look at the pull request again');
+    expect(s).toContain('press Continue the review for this item on the Needs you page');
   });
 
   it.each(['succeeded', 'no_verdict', 'empty_agent_output'])('a run that finished with no verdict block (%s) reads as finished without a verdict, not as an environment problem', (end) => {
