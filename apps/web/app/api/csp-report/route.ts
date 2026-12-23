@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readSessionCookie } from "@fx/core/src/auth/sessionCookie";
+import { isVerifyTokenShaped } from "@fx/core/src/auth/verifyTokenShape.js";
 import { applySecurityHeaders } from "../../../lib/shell/headers";
 
 /**
@@ -74,6 +76,12 @@ async function readBodyWithByteLimit(req: NextRequest, limit: number): Promise<U
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
+  // D#6: a report from a verification run's browser is page-controlled text; it is neither read nor logged. A duplicated cookie counts too.
+  const cookie = readSessionCookie(req.headers.get("cookie"));
+  if (cookie.kind === "ambiguous" || (cookie.kind === "one" && isVerifyTokenShaped(cookie.value))) {
+    return applySecurityHeaders(new NextResponse(null, { status: 204 }));
+  }
+
   if (!contentTypeAccepted(req)) {
     return applySecurityHeaders(NextResponse.json({ error: "unsupported_media_type" }, { status: 415 }));
   }

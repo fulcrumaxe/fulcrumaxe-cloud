@@ -46,6 +46,15 @@ export interface SessionSubject {
 }
 
 /**
+ * What a session call is charged to. A verification run (D#6) has its own buckets, account and user alike, so a check never spends
+ * what the person it signs in as, or anyone else on the account, draws from.
+ */
+export function sessionCharge(subject: SessionSubject, verifyRunId: string | undefined, rule: SessionLimit): [SessionSubject, SessionLimit] {
+  if (verifyRunId === undefined) return [{ accountId: subject.accountId, userId: subject.userId }, rule];
+  return [{ accountId: subject.accountId, userId: verifyRunId }, { ...rule, name: `verify-${rule.name}` }];
+}
+
+/**
  * Charges the caller's account (and user) buckets for `rule`. Throws `RateLimitedError` with the
  * refusing bucket's seconds-to-reset once a bucket is over its cap. The counters are written in a
  * tenant transaction that commits before the throw, so a refused call still counts. A store

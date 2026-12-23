@@ -89,7 +89,9 @@ describe("run_events writers (H14c-3-2c criteria 1 and 4)", () => {
     });
   }
 
-  it("exactly two files insert into run_events: runStatusWriter.ts and comments.ts", () => {
+  // D#6: the third writes a verification run's refusals. It cannot go through this package: core may not import it, and the request path,
+  // where a refusal happens, may not import a writer from it (packages/api/test/run-actions-boundary.test.ts). The test below holds it to one kind.
+  it("exactly three files insert into run_events: verifyRunSession.ts, comments.ts and runStatusWriter.ts", () => {
     const files = readdirSync(packages).flatMap((pkg) => {
       try {
         return sources(path.join(packages, pkg, "src"));
@@ -98,10 +100,10 @@ describe("run_events writers (H14c-3-2c criteria 1 and 4)", () => {
       }
     });
     const inserters = files.filter((f) => /\bINSERT\s+INTO\s+(?:"?public"?\.)?"?run_events\b/i.test(strip(readFileSync(f, "utf8"))));
-    expect(inserters.map((f) => path.relative(packages, f)).sort()).toEqual(["discussions/src/comments.ts", "runner/src/runStatusWriter.ts"]);
+    expect(inserters.map((f) => path.relative(packages, f)).sort()).toEqual(["core/src/auth/verifyRunSession.ts", "discussions/src/comments.ts", "runner/src/runStatusWriter.ts"]);
   });
 
-  it("both inserters take the same per-run lock, with the same key for the same run", () => {
+  it("every inserter takes the same per-run lock, with the same key for the same run", () => {
     const runId = randomUUID();
     expect(runEventsSeqLockKey(runId)).toBe(discussionsLockKey(runId));
     expect(runEventsSeqLockKey(runId)).not.toBe(runEventsSeqLockKey(randomUUID()));
@@ -109,5 +111,15 @@ describe("run_events writers (H14c-3-2c criteria 1 and 4)", () => {
     expect(comments).toContain(RUN_EVENTS_SEQ_LOCK_SQL);
     expect(readFileSync(path.join(packages, "runner", "src", "runStatusWriter.ts"), "utf8")).toContain("RUN_EVENTS_SEQ_LOCK_SQL, [runEventsSeqLockKey(runId)]");
     expect(comments).toContain("[runEventsSeqLockKey(runId)]");
+  });
+
+  it("the verification writer takes that lock and can write only its own kind, with a method and a route name", () => {
+    const verify = readFileSync(path.join(packages, "core", "src", "auth", "verifyRunSession.ts"), "utf8");
+    expect(verify).toContain(RUN_EVENTS_SEQ_LOCK_SQL);
+    expect(verify).toContain("[`run_events_seq:${runId}`]");
+    expect(verify.match(/INSERT INTO run_events/g)).toHaveLength(1);
+    expect(verify).toContain("[accountId, runId, VERIFY_REFUSED_EVENT, payload],");
+    expect(verify).toContain("export const VERIFY_REFUSED_EVENT = 'verify.refused';");
+    expect(verify).toContain("JSON.stringify({ method: METHODS.includes(refused.method) ? refused.method : 'OTHER', route: refused.route })");
   });
 });

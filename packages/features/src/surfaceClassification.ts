@@ -340,6 +340,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "mode/", surface: "always" },
   { match: "rum/", surface: "always" },
   { match: "shell/session/", surface: "always" },
+  { match: "shell/verify-refused/", surface: "always" },
   { match: "shell/app-ticket/", surface: "apps", note: "Mints a load ticket for an install of the signed-in account; the route asks the apps surface itself, so with it off nothing is signed." },
   { match: "system/mode/", surface: "always" },
   { match: "v1/account/export/", surface: "always", gate: "content", note: "The dispatcher gates it (operationId exportAccountData is always)." },

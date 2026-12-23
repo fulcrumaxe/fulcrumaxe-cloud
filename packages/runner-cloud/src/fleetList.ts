@@ -56,7 +56,7 @@ async function readLinkFacts(deps: RunnerCloudDeps, principal: SessionPrincipal,
 /**
  * GET /api/runners (a session route, any member of the account). The runners with their derived state and consent, the caller's role, the account
  * line, and the copy strings the runner screens show, so the UI never retypes them. A runner's key, thumbprint and nonces are not selected, so they
- * cannot be returned. Its repo list is returned as `{ id, name }` pairs, and only for repos the caller's tenant context can read.
+ * cannot be returned. A verification run gets no link or first-registration address: it is personal data, and what that run reads reaches a model. Its repo list is returned as `{ id, name }` pairs, and only for repos the caller's tenant context can read.
  */
 export async function listRunners(deps: RunnerCloudDeps, principal: SessionPrincipal): Promise<RunnerHttpResponse> {
   const { runners, viewer, account } = await readFleet(deps, principal.accountId, principal.userId, readReportedFacts);
@@ -66,7 +66,11 @@ export async function listRunners(deps: RunnerCloudDeps, principal: SessionPrinc
   return {
     status: 200,
     body: {
-      runners: runners.map((r) => ({ ...r, sandboxes: sandboxes.get(r.id) ?? null, linked_at: links.get(r.id)?.at ?? null, linked_from_ip: links.get(r.id)?.ip ?? null })),
+      runners: runners.map((r) => {
+        const row = { ...r, sandboxes: sandboxes.get(r.id) ?? null, linked_at: links.get(r.id)?.at ?? null, linked_from_ip: links.get(r.id)?.ip ?? null };
+        // Both addresses a machine has on record: where it was linked from, and where it first registered from.
+        return principal.verifyRunId === undefined ? row : { ...row, linked_from_ip: null, provisioning: row.provisioning && { ...row.provisioning, first_ip: null } };
+      }),
       viewer,
       account,
       copy: {

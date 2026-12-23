@@ -1,7 +1,7 @@
 /**
- * D#6 P3a: what a verification session may do with each route. A verification session is the limited sign-in that will check a
- * merged change in a browser (P3b). It does not exist yet, and nothing reads this file to decide a request: this is the list and
- * its guard tests (`test/verifyClasses.test.ts`), with no change in behaviour.
+ * D#6: what a verification session may do with each route. A verification session is the limited sign-in that checks a merged
+ * change in a browser (`@fx/core/src/auth/verifyRunSession.ts`). This is the list; `test/verifyClasses.test.ts` keeps it complete,
+ * and `verifyAllowsRequest` below is the one place it is read to decide a request.
  *
  * The promise the list keeps: such a session can click through features, but it cannot approve, spend, merge, deploy, or touch
  * secrets or billing, and in this first version it saves no product change. Anything looser needs the owner's approval, not a
@@ -18,7 +18,7 @@
  *   - `refuse`         everything else.
  *
  * Fail closed: an operation or route that is not listed is refused. Every new route and page must be added here, or the guard
- * test fails. What these lists cannot name is refused by rule, and the change that enforces them has to hold to it:
+ * test fails. What these lists cannot name is refused by rule, and the middleware step and the session checks hold to it:
  *   - the workflow endpoints the build generates under `/.well-known/workflow/`;
  *   - a server action, a `pages/` route or a WebSocket upgrade (the app has none);
  *   - a response the middleware writes itself (the guard pins every place that does).
@@ -28,11 +28,9 @@ export type VerifyClass = "allow_read" | "refuse_read" | "allow_unsaved" | "reve
 // ---- `/api/v1` operations, by operationId (one group of lines per route module). ----
 
 const ALLOW_READ = [
-  "getAccount", // account
   "listAccountNotices", // account-notices
   "listApps getAppModelLimits", // apps
   "getAskSettings", // ask-settings
-  "getMachineSpend getEngineBilling getUsage getBudgets", // billing
   "getAccountBuildConcurrency getAccountBuildConcurrencyHistory getRepoBuildConcurrency getRepoBuildConcurrencyHistory", // build-concurrency
   "listContextRules", // context-rules
   "getRepoContextSettings getWorkItemContextBudget", // context-settings
@@ -41,12 +39,11 @@ const ALLOW_READ = [
   "listDecisionAsks", // decisionAsks
   "getDiscoverySetting", // discovery
   "listDiscussions getDiscussion listComments", // discussions
-  "listEngineRepos getEngineRepo listEngineAgents listEngineLanes listEngineGates listEngineAsks listEngineLog listEngineTimeline getEngineUsage", // engine
+  "listEngineRepos getEngineRepo listEngineAgents listEngineLanes listEngineGates listEngineAsks listEngineLog listEngineTimeline", // engine
   "getEngineStats getEngineSettings", // engine
   "getEngineBridgeConnect", // engine-bridge-connect
   "listEngineCommands", // engine-commands
   "getEngineRepoPlan", // enginePlan
-  "getAutostartEnvelope getEnvelopeMargin", // envelope-settings
   "listEvents listRunEvents", // events
   "getFollowUpSetting listWorkItemFollowUps", // followUps
   "listInterviewManifests listInterviewSessions getInterviewSession getInterviewQuestion getInterviewPrd getInterviewSettings", // interview-sessions
@@ -58,7 +55,6 @@ const ALLOW_READ = [
   "getActionAccountRules getActionRepoRules", // visual QA probe and engine plan
   "getLatestPlanImport getRepoPlan", // plan
   "getPlanWritebackSetting", // planWriteback
-  "estimateProposals", // proposal-envelopes
   "listProposals getProposal", // proposals
   "listWorkItemReceipts", // receipts
   "getRepoGithubIdentity", // repo-github-identity
@@ -69,22 +65,48 @@ const ALLOW_READ = [
   "getRunAction", // run-actions
   "getRunContext", // run-context
   "getRunInsight", // run-insight
-  "getRunLimits", // run-limits
   "getRunnerConcurrency", // runner-concurrency
   "listRuns exportRuns getRun", // runs
   "listSetupRequests getSetupRequest", // setupRequests
   "getSitePreviewRender getSitePreview", // sitePreview
-  "listSites getSiteBilling", // sitekitBilling
+  "listSites", // sitekitBilling
   "listSiteVersions getSiteVersionReview", // sites
   "listStalledItems", // stalledItems
-  "getStats getWorkItemTimeline", // stats
+  "getWorkItemTimeline", // stats
   "getRepoVerifySettings", // verify-settings
   "listVerifySignInNeeds", // verifySignIn
   "listWallpapers getWallpaperImage", // wallpapers
   "getWorkItemActivity getWorkItemVerifyAttempt", // work-item-activity
   "listWorkItems getWorkItem", // work-items
 ];
+/**
+ * Billing and spend figures, money limits and subscription state: never read by such a session. A page asks for several of
+ * these by itself when it opens, so their refusals are told apart from a refused click (`isWithheldBillingRead`).
+ */
+const BILLING_READS = [
+  "getMachineSpend getEngineBilling getUsage getBudgets", // billing
+  "getSiteBilling", // sitekitBilling
+  "getAccount", // account: the plan, its status and when it ends
+  "getAutostartEnvelope getEnvelopeMargin", // envelope-settings
+  "getRunLimits", // run-limits: money limits per run
+  "estimateProposals", // proposal-envelopes: the remaining budget
+  "getEngineUsage", // engine
+  "getStats", // stats
+];
+/** The one billing read that is not an operation: the plan list, one of the reads behind the shell's session route. */
+export const VERIFY_PLAN_LIST_PATH = "/api/plans";
+const BILLING_ROUTES: ReadonlySet<string> = new Set([...BILLING_READS.flatMap((line) => line.split(" ")), VERIFY_PLAN_LIST_PATH]);
+
+/**
+ * True for a recorded refusal that is only a withheld billing figure: a read, which a page may make on its own. It changed nothing
+ * and was no click. A check whose subject is that figure has still not seen it, so it cannot pass on the strength of this.
+ */
+export function isWithheldBillingRead(refused: { method: string; route: string }): boolean {
+  return (refused.method === "GET" || refused.method === "HEAD") && BILLING_ROUTES.has(refused.route);
+}
+
 const REFUSE_READ = [
+  ...BILLING_READS,
   "listAppBridgeCalls", // app-bridge
   "listAppAudit", // apps
   "listAuditLog", // audit-log
@@ -201,6 +223,7 @@ const FILE_ALLOW_READ = [
   "GET /privacy", "GET /publisher-terms", "GET /site-kit", "GET /terms", // public pages: no account data
 ];
 const FILE_REFUSE_READ = [
+  "GET /api/shell/verify-refused",
   "GET /api/%5Ffake/hetzner/[...path]", "GET /api/%5Ffake/scaleway/[...path]", "GET /api/auth/github/callback", "GET /api/auth/github",
   "GET /api/auth/test/callback", "GET /api/cron/api-sweep", "GET /api/cron/branch-cleanup", "GET /api/cron/compute-settle-sweep",
   "GET /api/cron/handoff-sweep", "GET /api/cron/invariant-sweep", "GET /api/cron/merge-queue-sweep", "GET /api/cron/proposal-verify-sweep",
@@ -220,6 +243,7 @@ const FILE_ALLOW_UNSAVED = [
   "POST /api/csp-report", "POST /api/rum", "POST /api/shell/session",
 ];
 const FILE_REFUSE = [
+  "POST,PUT,PATCH,DELETE,OPTIONS /api/shell/verify-refused",
   "POST,PUT,DELETE /api/%5Ffake/hetzner/[...path]", "POST,PUT,DELETE /api/%5Ffake/scaleway/[...path]", "POST /api/auth/invitations/accept",
   "POST /api/auth/signout", "POST /api/cron/api-sweep", "POST /api/cron/proposal-verify-sweep", "POST /api/cron/stage-resume-sweep",
   "HEAD,POST,PUT,PATCH,DELETE /api/gh-proxy/[...path]", "POST /api/github/webhook", "POST /api/internal/reconcile/release",
@@ -311,4 +335,35 @@ export function verifyClassOfOperation(route: VerifyRoute, classes: ReadonlyMap<
 /** The class of one method on one route file (`/api/runners/[id]/drain`). Unlisted is `refuse`. */
 export function verifyClassOfRouteFile(method: string, path: string): VerifyClass {
   return VERIFY_ROUTE_FILE_CLASSES.get(`${method} ${path}`) ?? "refuse";
+}
+
+const FILE_PATTERNS = [...VERIFY_ROUTE_FILE_CLASSES.keys()].map((key) => {
+  const [method, path] = key.split(" ") as [string, string];
+  const segments = path.split("/").map((part) => (/^\[\[?\.\.\./.test(part) ? ".+" : /^\[.+\]$/.test(part) ? "[^/]+" : part.replaceAll(".", "\\.")));
+  return { key, method, pattern: new RegExp(`^${segments.join("/")}$`), parameters: path.split("[").length - 1 };
+});
+
+/** The route file a request's method and path belong to (a literal folder wins over a parameter), as its list key; undefined for none. */
+export function verifyRouteFileOf(method: string, pathname: string): string | undefined {
+  return FILE_PATTERNS.filter((f) => f.method === method && f.pattern.test(pathname)).sort((a, b) => a.parameters - b.parameters)[0]?.key;
+}
+
+/** What only a request shows, refused whatever the route: an OPTIONS, a protocol upgrade (WebSocket) or a generated workflow endpoint. Returns the name it is recorded under. */
+export function verifyRefusesTransport(method: string, pathname: string, upgrade: string | null): string | null {
+  if (upgrade !== null) return "(upgrade)";
+  if (method.toUpperCase() === "OPTIONS") return "(options)";
+  return /^\/\.well-known\/workflow(\/|$)/i.test(pathname) ? "(workflow)" : null;
+}
+
+/**
+ * The ONE place a class is turned into yes or no, called once the request's route is known: a matched `/api/v1` operation, or a route
+ * file's list key (`verifyRouteFileOf`). No route, no class and a class this does not name are all refused. A HEAD runs its route's GET,
+ * so it is allowed only where that GET is an allowed read.
+ */
+export function verifyAllowsRequest(method: string, target: VerifyRoute | { fileKey: string | undefined }): boolean {
+  const asked = method.toUpperCase();
+  if (asked === "OPTIONS") return false;
+  const cls = "operationId" in target ? verifyClassOfOperation(target) : VERIFY_ROUTE_FILE_CLASSES.get(target.fileKey ?? "");
+  if (cls === "allow_read") return asked === "GET" || asked === "HEAD";
+  return cls === "allow_unsaved" && asked !== "HEAD";
 }

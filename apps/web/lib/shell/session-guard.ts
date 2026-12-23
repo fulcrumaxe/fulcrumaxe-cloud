@@ -8,12 +8,20 @@ import {
 } from "@fx/core/src/auth/session";
 import { sessionTokenFromCookieHeader } from "@fx/core/src/auth/sessionCookie";
 import { getSessionEpochAndRevocation } from "@fx/core/src/auth/identity";
+import { isVerifyTokenShaped, recordVerifyRefusal, resolveVerifySession } from "@fx/core/src/auth/verifyRunSession";
+import { appUserPool } from "@fx/api/src/sse/pools.js";
+import { VERIFY_PLAN_LIST_PATH, verifyAllowsRequest, verifyRouteFileOf } from "@fx/api/src/verifyClasses.js";
+import { SHELL_PATH_HEADER, resourceForShellPath } from "./shell-paths";
 
 export interface SessionGuardDeps {
   platformOpsPool: Pool;
+  /** app_user, read only for a verification session. Defaults to the shared pool; tests pass their own. */
+  appUserPool?: Pool;
 }
 
 export interface SessionGuardOptions {
+  /** D#6: true only where a verification session may be served. Without it, one is no session at all. */
+  verification?: boolean;
   /** Injectable process.env, for fake-clock/fake-env tests -- mirrors verifySession/refreshSession's own `env` parameter. Defaults to the real process.env. */
   env?: NodeJS.ProcessEnv;
   /** Injectable clock, for fake-clock tests. Defaults to Date.now. */
@@ -32,6 +40,31 @@ export interface ResolvedSession {
    * cookie rather than treat this as an error.
    */
   refreshedToken: string | null;
+  /** D#6: set only for a verification session. It is never refreshed, so `refreshedToken` is then null. */
+  verify?: { runId: string };
+}
+
+/**
+ * D#6: a verification session on a route outside `/api/v1`. It resolves only where the route classes let it through; anywhere
+ * else the refusal is recorded on the run and the caller gets null, exactly as for no session. Nothing is re-signed.
+ */
+async function resolveForVerification(req: NextRequest, token: string, deps: SessionGuardDeps, env: NodeJS.ProcessEnv, now: () => number, accept: boolean): Promise<ResolvedSession | null> {
+  const pools = { pool: deps.appUserPool ?? appUserPool(), platformOpsPool: deps.platformOpsPool };
+  const identity = await resolveVerifySession(pools, token, env, now);
+  if (!identity) return null;
+  const { accountId, userId, runId, epoch, issuedAtMs } = identity;
+  const pathname = req.nextUrl.pathname;
+  const key = verifyRouteFileOf(req.method === "HEAD" ? "GET" : req.method, resourceForShellPath(pathname) ? "/api/shell/session" : pathname);
+  // The shell's route is reached by a rewrite; the header (middleware drops a client's own) says which of its reads this is.
+  const plans = [req.headers.get(SHELL_PATH_HEADER), pathname].some((path) => resourceForShellPath(path) === "plans");
+  if (plans || !verifyAllowsRequest(req.method, { fileKey: key }) || req.headers.get("upgrade") !== null) {
+    const route = plans ? VERIFY_PLAN_LIST_PATH : (key?.slice(key.indexOf(" ") + 1) ?? "(unlisted)");
+    await recordVerifyRefusal(pools, { accountId, userId, runId }, { method: req.method, route });
+    return null;
+  }
+  // Only a caller that asked for it gets one: every other user of this check sees no session.
+  if (!accept) return null;
+  return { session: { accountId, userId, sid: runId, epoch, sessionStart: issuedAtMs, lastSeenAt: issuedAtMs }, refreshedToken: null, verify: { runId } };
 }
 
 /**
@@ -74,6 +107,7 @@ export async function resolveActiveSession(
   const now = options.now ?? Date.now;
   const token = sessionTokenFromCookieHeader(req.headers.get("cookie"));
   if (!token) return null;
+  if (isVerifyTokenShaped(token)) return resolveForVerification(req, token, deps, env, now, options.verification === true);
   const session = await verifySession(token, env, now);
   if (!session) return null;
   const live = await getSessionEpochAndRevocation(deps.platformOpsPool, session.userId, session.sid);

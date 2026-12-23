@@ -169,12 +169,31 @@ function withHumanMergeOnlyProblem(report: EnvReport): EnvReport {
   };
 }
 
+export const VERIFY_SESSION_SETTING_ON_PRODUCTION = "verify_session_setting_on_production";
+const VERIFY_SESSION_SETTINGS = ["FX_VERIFY_SESSION_REPO_IDS", "FX_VERIFY_SESSION_USER_ID"] as const;
+
+/**
+ * D#6: verification sessions are for staging only. The code refuses them on production whatever is set; a setting that is there anyway
+ * was put where it must not be, so it is an error in the verdict, named without its value.
+ */
+function withVerifySessionProblem(report: EnvReport, env: EnvLike): EnvReport {
+  if (deployKindOf(env) !== "production" && env.FX_DEPLOY_ENV !== "production") return report;
+  const present = VERIFY_SESSION_SETTINGS.filter((name) => (env[name] ?? "").trim() !== "");
+  if (present.length === 0) return report;
+  return {
+    ...report,
+    ok: false,
+    invalid: [...report.invalid, ...present.map((name) => ({ name, reason: VERIFY_SESSION_SETTING_ON_PRODUCTION }))],
+    invalidOptional: report.invalidOptional.filter((i) => !present.some((name) => name === i.name)),
+  };
+}
+
 /**
  * CRON-OBS-1: `cron` (per-sweep cache tick age and last-connected age, see lib/cronLiveness.ts) is part of the OPERATOR branch only. The caller
  * reads it (it may open one database connection) only for an operator who asked for it, and the public body is unchanged.
  */
 export function healthResponse(env: EnvLike, authHeader: string | null, nowMs: number = Date.now(), cron?: CronLiveness, engineReleaseUnset = false, priceMismatch: readonly string[] = [], priceUnverified: readonly string[] = [], paymentLinks: readonly string[] = [], paymentLinksUnverified = false, surfaces?: Readonly<Record<SurfaceKey, boolean>>, dependencies?: readonly DependencyStatus[]): NextResponse {
-  const report = withHumanMergeOnlyProblem(withSessionSecretProblems(evaluateEnv(ENV_MANIFEST, env, deployKindOf(env)), env, nowMs));
+  const report = withVerifySessionProblem(withHumanMergeOnlyProblem(withSessionSecretProblems(evaluateEnv(ENV_MANIFEST, env, deployKindOf(env)), env, nowMs)), env);
   // PH-3.4: a dependency that is red makes the answer 503 and is named in `dependencies`; the verdict on the settings (`config`) stays its own.
   const ok = report.ok && (dependencies ?? []).every((d) => d.ok);
   const body = { ok, config: report.ok ? "ok" : "incomplete", ...(dependencies ? { dependencies: dependencies.map((d) => ({ name: d.name, ok: d.ok, reason: d.reason })) } : {}), planData: planDataStatus(), outside_meter: outsideMeterOn(env.FX_OUTSIDE_METER) ? "on" : "off", partners: partnerLayerOn(env) ? "on" : "off", ...identity(env) };

@@ -24,6 +24,13 @@ export const SESSION_STREAMS_PER_USER = 6;
 export const SESSION_STREAMS_PER_ACCOUNT = 25;
 
 /**
+ * D#6: a verification run's streams. Its leases are keyed by the run id, not by the user it signs in as, and are left out of the
+ * account's count above, so a check can never use up a person's own slots. They have these caps of their own instead.
+ */
+export const VERIFY_STREAMS_PER_RUN = 2;
+export const VERIFY_STREAMS_PER_ACCOUNT = 4;
+
+/**
  * Token streams per tenant by plan. The figures are private plan data
  * (`loadPlanData()`), read on each call so a missing setting is the
  * "unavailable" state rather than an import-time crash.
@@ -54,6 +61,8 @@ export interface LeaseSubject {
   accountId: string;
   /** The user id for a session, the api_tokens id for a token. */
   principalKey: string;
+  /** D#6: set only for a verification run's stream; `principalKey` is then the run id, and this is the member it signs in as. */
+  verifyUserId?: string;
 }
 
 /**
@@ -72,16 +81,22 @@ export async function acquireLease(pool: Pool, subject: LeaseSubject, nowMs: num
   const result = await withTenant(pool, subject.accountId, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`stream_lease:${subject.accountId}`]);
     await client.query("DELETE FROM stream_leases WHERE account_id = $1 AND expires_at <= $2", [subject.accountId, now]);
-    const { rows } = await client.query<{ mine: number; total: number; plan: string | null; hosted_plan_paid: boolean | null }>(
-      `SELECT count(*) FILTER (WHERE principal_key = $3)::int AS mine,
-              count(*)::int AS total,
+    const { rows } = await client.query<{ mine: number; total: number; verifying: number; plan: string | null; hosted_plan_paid: boolean | null }>(
+      `SELECT count(*) FILTER (WHERE l.principal_key = $3)::int AS mine,
+              count(*) FILTER (WHERE r.id IS NULL)::int AS total,
+              count(r.id)::int AS verifying,
               (SELECT plan FROM accounts WHERE id = $1) AS plan,
               (SELECT hosted_plan_paid FROM accounts WHERE id = $1) AS hosted_plan_paid
-         FROM stream_leases WHERE account_id = $1 AND kind = $2`,
+         FROM stream_leases l LEFT JOIN agent_runs r ON r.id = l.principal_key AND r.account_id = l.account_id
+        WHERE l.account_id = $1 AND l.kind = $2`,
       [subject.accountId, subject.kind, subject.principalKey],
     );
     const row = rows[0]!;
-    if (subject.kind === "session") {
+    if (subject.verifyUserId !== undefined) {
+      if (row.mine >= VERIFY_STREAMS_PER_RUN || row.verifying >= VERIFY_STREAMS_PER_ACCOUNT) {
+        return { leaseId: null };
+      }
+    } else if (subject.kind === "session") {
       if (row.mine >= SESSION_STREAMS_PER_USER || row.total >= SESSION_STREAMS_PER_ACCOUNT) {
         return { leaseId: null };
       }
@@ -146,13 +161,14 @@ export async function recheckSessionMembership(
   watchLeaseId: string | null = null,
 ): Promise<RecheckOutcome> {
   const expires = new Date(nowMs + LEASE_TTL_MS);
-  const row = await withTenant(pool, subject.accountId, subject.principalKey, async (client) => {
+  const userId = subject.verifyUserId ?? subject.principalKey;
+  const row = await withTenant(pool, subject.accountId, userId, async (client) => {
     // D#845 ON-24b: a stream opened for a watch also renews that watch lease, in this same statement (no extra query). The renewal is guarded like the stream's own: the
     // member must still be in the account, the lease must be this user's and still live (an ended view is never brought back), and its hard maximum and idle limit cap the new expiry.
     const { rows } = await client.query<{ role: string | null; renewed: number }>(
       `WITH m AS (SELECT role FROM account_members WHERE account_id = $1 AND user_id = $2),
             l AS (UPDATE stream_leases SET expires_at = $4
-                   WHERE id = $3 AND account_id = $1 AND kind = 'session' AND principal_key = $2
+                   WHERE id = $3 AND account_id = $1 AND kind = 'session' AND principal_key = $6
                      AND EXISTS (SELECT 1 FROM m)
                   RETURNING 1),
             w AS (UPDATE engine_watch_leases SET expires_at = ${WATCH_RENEW_SET}
@@ -160,7 +176,7 @@ export async function recheckSessionMembership(
                      AND EXISTS (SELECT 1 FROM m)
                   RETURNING 1)
        SELECT (SELECT role FROM m) AS role, (SELECT count(*) FROM l)::int AS renewed, (SELECT count(*) FROM w)::int AS watch_renewed`,
-      [subject.accountId, subject.principalKey, leaseId, expires, watchLeaseId],
+      [subject.accountId, userId, leaseId, expires, watchLeaseId, subject.principalKey],
     );
     return rows[0]!;
   });

@@ -65,6 +65,8 @@ export function describeValidation(validation: Validation): string {
       return "`https://oidc.vercel.com/<team id>`";
     case "oidc-jwks-url":
       return "`<issuer>/.well-known/jwks`";
+    case "uuid":
+      return "one id (UUID)";
     case "uuid-list":
       return "comma-separated account ids (UUIDs)";
     case "repo-id-list":

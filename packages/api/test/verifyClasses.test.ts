@@ -5,7 +5,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { ROUTES } from "../src/routes/index.js";
 import { listSourcePaths } from "../../test-guard/src/sourceFiles.js";
-import { VERIFY_OPERATION_CLASSES, VERIFY_ROUTE_FILE_CLASSES, verifyClassOfOperation, verifyClassOfRouteFile, type VerifyClass } from "../src/verifyClasses.js";
+import { VERIFY_OPERATION_CLASSES, VERIFY_PLAN_LIST_PATH, VERIFY_ROUTE_FILE_CLASSES, isWithheldBillingRead, verifyClassOfOperation, verifyClassOfRouteFile, type VerifyClass } from "../src/verifyClasses.js";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const webDir = join(repoRoot, "apps/web");
@@ -104,7 +104,7 @@ describe("verify classes: every route has one", () => {
 
   it("every response the middleware writes itself is one of these; a new one is looked at before it is added", () => {
     const middleware = readFileSync(join(webDir, "middleware.ts"), "utf8");
-    expect(/const STEPS: MiddlewareStep\[\] = \[([^\]]*)\]/.exec(middleware)?.[1]).toBe("csrfStep, usercontentHostStep, renderPathCaseStep, hostBrandStep, sessionStep, shellSessionRewriteStep");
+    expect(/const STEPS: MiddlewareStep\[\] = \[([^\]]*)\]/.exec(middleware)?.[1]).toBe("verifyStep, csrfStep, usercontentHostStep, renderPathCaseStep, hostBrandStep, sessionStep, shellSessionRewriteStep");
     const writes = [...sources("apps/web/middleware.ts"), ...sources("apps/web/lib/shell"), ...sources("apps/web/lib/usercontent/step.ts"), ...sources("packages/partners/src/host")]
       .filter((f) => !/\.test\.|\/test\//.test(f) && /middleware\.ts$|csrf\.ts$|shell-paths\.ts$|step\.ts$|partners\/src\/host/.test(f))
       .flatMap((f) => [...readFileSync(f, "utf8").matchAll(/^(?!\s*(?:\*|\/\/)).*?\b(new (?:Next)?Response|(?:Next)?Response\.(?:json|redirect|rewrite|next))\b/gm)].map((m) => `${f.slice(repoRoot.length + 1)}: ${m[1]}`));
@@ -115,6 +115,7 @@ describe("verify classes: every route has one", () => {
 const MIDDLEWARE_WRITES = [
   "apps/web/lib/shell/csrf.ts: NextResponse.json",
   "apps/web/lib/shell/shell-paths.ts: NextResponse.rewrite",
+  "apps/web/lib/shell/verify-step.ts: NextResponse.rewrite",
   "apps/web/lib/usercontent/step.ts: NextResponse.rewrite",
   "apps/web/middleware.ts: NextResponse.next",
   "apps/web/middleware.ts: new NextResponse",
@@ -144,6 +145,8 @@ const ALWAYS_REFUSED_OPERATIONS = [
   "listTokens getModelConnection getVercelConnection getVercelConnectionDetails getHetznerCredential getScalewayCredential listHetznerSshKeys",
   "listWebhookEndpoints getWebhookEndpoint listWebhookDeliveries getInstallUrl listPairingCandidates listAuditLog listAppAudit listAppBridgeCalls",
   "exportMemory exportRunEvents exportAccountData",
+  // billing and spend figures, money limits and subscription state, as reads
+  "getAccount getMachineSpend getEngineBilling getUsage getBudgets getSiteBilling getAutostartEnvelope getEnvelopeMargin getRunLimits estimateProposals getEngineUsage getStats",
   // reads that do something: they open a stored key, or change saved rows
   "getHetznerCatalog quoteHetznerServer getRepoTwinCreate",
 ].flatMap((line) => line.split(" "));
@@ -163,13 +166,13 @@ const open = (cls: string): boolean => cls === "allow_read" || cls === "allow_un
  * handler has been followed to every statement and outside call it makes (a read may do nothing).
  */
 const ALLOWED_READ_OPERATIONS = [
-  "estimateProposals exportRuns getAccount getAccountBuildConcurrency getAccountBuildConcurrencyHistory getActionAccountRules getActionRepoRules getAppModelLimits getAskSettings",
-  "getAutostartEnvelope getBudgets getDecisionSettings getDiscoverySetting getDiscussion getEngineBilling getEngineBridgeConnect getEngineNotificationPreferences getEngineRepo getEngineRepoPlan",
-  "getEngineSettings getEngineStats getEngineUsage getEnvelopeMargin getFollowUpSetting getHetznerServer getInterviewPrd getInterviewQuestion getInterviewSession getInterviewSettings",
-  "getLatestPlanImport getMachineSpend getMemoryHistory getMemoryPendingCounts getMemoryQueue getMemorySyncStatus getOnboarding getOnboardingPreview getPlanWritebackSetting getProposal getRepo",
+  "exportRuns getAccountBuildConcurrency getAccountBuildConcurrencyHistory getActionAccountRules getActionRepoRules getAppModelLimits getAskSettings",
+  "getDecisionSettings getDiscoverySetting getDiscussion getEngineBridgeConnect getEngineNotificationPreferences getEngineRepo getEngineRepoPlan",
+  "getEngineSettings getEngineStats getFollowUpSetting getHetznerServer getInterviewPrd getInterviewQuestion getInterviewSession getInterviewSettings",
+  "getLatestPlanImport getMemoryHistory getMemoryPendingCounts getMemoryQueue getMemorySyncStatus getOnboarding getOnboardingPreview getPlanWritebackSetting getProposal getRepo",
   "getRepoBuildConcurrency getRepoBuildConcurrencyHistory getRepoContextSettings getRepoGithubIdentity getRepoPairing getRepoPlan getRepoSettings getRepoTwin getRepoTwinPaths",
-  "getRepoVerifySettings getRun getRunAction getRunContext getRunInsight getRunLimits getRunnerConcurrency getSetupRequest getSiteBilling getSitePreview getSitePreviewRender",
-  "getSiteVersionReview getStats getUsage getWallpaperImage getWorkItem getWorkItemActivity getWorkItemContextBudget getWorkItemTimeline getWorkItemVerifyAttempt listAccountNotices listApps",
+  "getRepoVerifySettings getRun getRunAction getRunContext getRunInsight getRunnerConcurrency getSetupRequest getSitePreview getSitePreviewRender",
+  "getSiteVersionReview getWallpaperImage getWorkItem getWorkItemActivity getWorkItemContextBudget getWorkItemTimeline getWorkItemVerifyAttempt listAccountNotices listApps",
   "listComments listContextRules listCorrections listDecisionAsks listDiscussions listEngineAgents listEngineAsks listEngineCommands listEngineGates listEngineLanes listEngineLog",
   "listEngineRepos listEngineTimeline listEvents listHetznerServers listInterviewManifests listInterviewSessions listMemory listMemoryRuns listMergeReady listProposals listRepoTwinIssues",
   "listRepos listRoles listRunEvents listRuns listSetupRequests listSiteVersions listSites listStalledItems listVerifySignInNeeds listWallpapers listWorkItemFollowUps listWorkItemReceipts",
@@ -187,10 +190,11 @@ const ALLOWED_READ_ROUTES = [
 
 describe("verify classes: what stays refused", () => {
   it("the allowed reads are exactly these", () => {
+    const check = "Before allowing a read, follow its handler to every SQL statement and outside call. It must not write, start work, or open a stored credential. If it does, class it refuse_read.";
     const allowed = ROUTES.filter((r) => open(verifyClassOfOperation(r))).map((r) => r.operationId);
-    expect(allowed.sort()).toEqual([...ALLOWED_READ_OPERATIONS].sort());
+    expect(allowed.sort(), check).toEqual([...ALLOWED_READ_OPERATIONS].sort());
     const reads = fileKeys.filter((k) => k.startsWith("GET ") && open(VERIFY_ROUTE_FILE_CLASSES.get(k)!));
-    expect(reads.sort()).toEqual([...ALLOWED_READ_ROUTES].sort());
+    expect(reads.sort(), check).toEqual([...ALLOWED_READ_ROUTES].sort());
   });
 
   it("the always-refused group", () => {
@@ -212,6 +216,14 @@ describe("verify classes: what stays refused", () => {
   it("outside /api/v1 the only writes allowed are the three that save no product change", () => {
     const writes = fileKeys.filter((k) => !k.startsWith("GET ")).filter((k) => open(VERIFY_ROUTE_FILE_CLASSES.get(k)!));
     expect(writes.sort()).toEqual(["POST /api/csp-report", "POST /api/rum", "POST /api/shell/session"]);
+  });
+
+  it("a refused billing read is told apart from a refused click or any other refused read", () => {
+    for (const route of ["getAccount", "getUsage", "getBudgets", "getEngineBilling", "getMachineSpend", "getSiteBilling", VERIFY_PLAN_LIST_PATH]) expect(isWithheldBillingRead({ method: "GET", route }), route).toBe(true);
+    expect(isWithheldBillingRead({ method: "HEAD", route: "getUsage" })).toBe(true);
+    for (const [method, route] of [["POST", "approveWorkItem"], ["PATCH", "updateBudgets"], ["POST", "getUsage"], ["GET", "listTokens"], ["GET", "/api/auth/github"], ["GET", "(unlisted)"]]) {
+      expect(isWithheldBillingRead({ method: method!, route: route! }), `${method} ${route}`).toBe(false);
+    }
   });
 
   it("no saved change is classed reversible yet", () => {

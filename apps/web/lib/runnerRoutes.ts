@@ -6,7 +6,7 @@ import type { FailRunnerLeases, PlaneMergePort, PlaneMergeStorePort, PlanePushHo
 import { createAppSecretSealer, createMachineLoginSealer, createStateCarrySealer } from "@fx/model-connection";
 import { PgRateLimitStore, type RateLimitStore } from "@fx/api/src/ratelimit/store.js";
 import { RateLimitedError } from "@fx/api/src/errors.js";
-import { enforceSessionRateLimits, sessionLimitFor, type SessionLimit, type SessionSubject } from "@fx/api/src/ratelimit/session.js";
+import { enforceSessionRateLimits, sessionLimitFor, type SessionLimit, type SessionSubject, sessionCharge } from "@fx/api/src/ratelimit/session.js";
 import { bucketKeyForAnonIp, clientIpFromRequest } from "@fx/api/src/ratelimit/limits.js";
 import { defaultAuthDeps } from "../app/api/auth/_lib/deps";
 import { recordEngineUsage, runnerLimitsFor } from "@fx/worker";
@@ -26,6 +26,8 @@ import { createPlaneMergeOps } from "./planeMerge";
 import { openPlanSource } from "./github/planSource";
 import { runnerSeenFromCache } from "./runnerSeenCache";
 import { applyRefreshedSessionCookie, resolveActiveSession } from "./shell/session-guard";
+import { isVerifyTokenShaped } from "@fx/core/src/auth/verifyRunSession";
+import { sessionTokenFromCookieHeader } from "@fx/core/src/auth/sessionCookie";
 import { surfaceIsOn } from "./surfaces/requireSurface";
 import { appBackendLimitFor } from "@fx/spend";
 
@@ -343,8 +345,12 @@ export async function handleSessionRequest(
 ): Promise<NextResponse> {
   const deps = (options.deps ?? runnerDeps)();
   // The session guard is the one thing here that needs the platform_ops login (it reads the session epoch); the runner code never sees it.
-  const resolved = await resolveActiveSession(req, { platformOpsPool: (options.sessionPool ?? (() => defaultAuthDeps().platformOpsPool))() });
-  if (!resolved) return send(errorResponse(new RunnerHttpError(401, "unauthorized", "sign in required")));
+  const resolved = await resolveActiveSession(req, { platformOpsPool: (options.sessionPool ?? (() => defaultAuthDeps().platformOpsPool))() }, { verification: true });
+  if (!resolved) {
+    // D#6: a verification session refused here gets the same 403 as on /api/v1, so a page does not read it as signed out.
+    if (isVerifyTokenShaped(sessionTokenFromCookieHeader(req.headers.get("cookie")) ?? "")) return send(errorResponse(new RunnerHttpError(403, "verify_refused", "A verification run may not do this.")));
+    return send(errorResponse(new RunnerHttpError(401, "unauthorized", "sign in required")));
+  }
   // D#893: the surface gate. The caller is known and signed in; nothing has been charged, read or run yet, so a refused call does no work (a surface the account does not have is a 404 `surface_off`).
   if (options.surface !== undefined) {
     try {
@@ -359,7 +365,7 @@ export async function handleSessionRequest(
   const rule = sessionLimitFor({ method: req.method, sessionLimit: options.limit });
   if (rule) {
     try {
-      await (options.limiter ?? pgLimiter)(deps.appUserPool, { accountId: resolved.session.accountId, userId: resolved.session.userId }, rule);
+      await (options.limiter ?? pgLimiter)(deps.appUserPool, ...sessionCharge(resolved.session, resolved.verify?.runId, rule));
     } catch (err) {
       if (!(err instanceof RateLimitedError)) throw err;
       const retryAfter = Math.max(1, Math.ceil(err.retryAfterSeconds));
@@ -367,6 +373,7 @@ export async function handleSessionRequest(
     }
   }
   const body = options.json ? await req.json().catch(() => null) : null;
-  const res = await toResponse(() => run(deps, { accountId: resolved.session.accountId, userId: resolved.session.userId }, body));
+  const principal: SessionPrincipal = { accountId: resolved.session.accountId, userId: resolved.session.userId, ...(resolved.verify ? { verifyRunId: resolved.verify.runId } : {}) };
+  const res = await toResponse(() => run(deps, principal, body));
   return applyRefreshedSessionCookie(send(res), resolved.refreshedToken);
 }

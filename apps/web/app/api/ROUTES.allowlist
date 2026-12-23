@@ -119,6 +119,7 @@ runners/route.ts
 runners/runs/[id]/approve/route.ts
 shell/app-ticket/route.ts
 shell/session/route.ts
+shell/verify-refused/route.ts
 stripe/webhook/route.ts
 system/mode/route.ts
 v1/[...path]/route.ts
