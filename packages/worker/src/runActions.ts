@@ -286,7 +286,7 @@ interface ClaimRow {
 }
 
 /** Package-internal: `runnerPool` is the runner login's pool and is captured here, never exposed. */
-export function createRunActionFacade(runnerPool: Pool, registry: ExecutionTargetRegistry): RunActionFacade {
+export function createRunActionFacade(runnerPool: Pool, registry: ExecutionTargetRegistry, afterHalt?: (accountId: string, workItemId: string) => Promise<unknown>): RunActionFacade {
   return {
     claimRunAction: (actionId, leaseSeconds) =>
       guarded(async () => {
@@ -423,6 +423,13 @@ export function createRunActionFacade(runnerPool: Pool, registry: ExecutionTarge
           return stage;
         });
         if (parked === null) return refused("target_not_found");
+        // A merge already handed to GitHub does not see the marker: take it back now. The hook reports its own failures; none may undo or block the stop.
+        try {
+          await afterHalt?.(who.accountId, who.targetId);
+        } catch {
+          // fx-swallow-ok: a fixed-code line; the stop is committed and goes on
+          console.warn(JSON.stringify({ event: "hold.disarm_failed", account_id: who.accountId, work_item_id: who.targetId }));
+        }
         // 2. One list, complete because of 1. A failed cancel fails the action and the marker stays (fail closed).
         const listed = await withTenant(runnerPool, who.accountId, who.userId, async (client) => {
           const runs = await client.query<{ id: string }>(

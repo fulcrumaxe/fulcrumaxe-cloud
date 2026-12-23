@@ -1107,6 +1107,8 @@ export function buildInsight(data, timeZone) {
     publicChange: publicChangeView(data),
     // D#598 P1f-5d-ui: what the branch cleanup of the item's close did. The server writes the sentence; absent until the cleanup has recorded something.
     branchCleanup: data.branch_cleanup && typeof data.branch_cleanup.sentence === "string" && data.branch_cleanup.sentence ? data.branch_cleanup.sentence : null,
+    // What a hold could and could not do about a merge already handed to GitHub. The server writes the sentence.
+    mergeHold: data.merge_hold && typeof data.merge_hold.sentence === "string" && data.merge_hold.sentence ? data.merge_hold.sentence : null,
     // D#598 P7c: the review section's line for a head that is only a merge of the base branch. The server writes the sentence; no reviewer run exists for it.
     reviews: data.reviews,
     recheck: data.review_recheck && data.review_recheck.kind === "merge_only" && typeof data.review_recheck.sentence === "string" ? data.review_recheck.sentence : null,
@@ -1574,6 +1576,7 @@ export function createInsightPanel(deps) {
       m.recheck ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-review-recheck" }, m.recheck) : [],
       m.publicChange ? publicChangeBlock(m.publicChange) : [],
       m.branchCleanup ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-branch-cleanup" }, m.branchCleanup) : [],
+      m.mergeHold ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-merge-hold" }, m.mergeHold) : [],
       m.verify ? verifySlot(m.verify) : [],
       m.receipts
         ? [

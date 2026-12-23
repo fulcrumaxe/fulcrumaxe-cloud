@@ -1,12 +1,14 @@
 import { GH_OWNER_LOGIN_RE } from "./eventMapper.js";
+import { DISABLE_AUTO_MERGE_DOCUMENT } from "./leakDetector.js";
 
 /**
- * D#694 B5a, B6-1 and B6-6: the seven GraphQL documents the hosted `merge_gate` client may send, and the shape check for each one's variables.
+ * D#694 B5a, B6-1 and B6-6: the eight GraphQL documents the hosted `merge_gate` client may send, and the shape check for each one's variables.
  *
  * Threat model: a compromised or buggy caller of the hosted merge client tries to send an arbitrary GraphQL document with the
  * installation's write token. So the client (installationHttp.ts) lets `POST /graphql` through only when the `query` is `===` one of
  * these literal strings (no trimming, no parsing) and the variables pass that document's check below, with no extra keys.
- * Changing a document is a visible edit: the snapshot test pins all seven.
+ * Changing a document is a visible edit: the snapshot test pins all eight. Nothing here can switch auto-merge ON: it would stay armed across new commits, past
+ * any hold. The one document that switches it OFF takes a node id, which the client accepts only when its own arm read answered it (installationHttp.ts).
  */
 export const MERGE_QUEUE_READ_DOCUMENT = "query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { id } } }";
 export const ENQUEUE_PULL_REQUEST_DOCUMENT =
@@ -18,8 +20,9 @@ export const ENQUEUE_PULL_REQUEST_DOCUMENT =
  */
 export const ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT =
   "mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid, jump: true }) { mergeQueueEntry { id position } } }";
-export const ENABLE_AUTO_MERGE_DOCUMENT =
-  "mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID!, $mergeMethod: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid, mergeMethod: $mergeMethod }) { pullRequest { id } } }";
+/** A hold's one read of a pull request: what can still merge it (auto-merge, a queue entry) and the node id the two ways back take. */
+export const MERGE_ARM_READ_DOCUMENT =
+  "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id state merged headRefOid autoMergeRequest { enabledBy { __typename login ... on Bot { id } } } mergeQueueEntry { id enqueuer { __typename login ... on Bot { id } } } } } }";
 /** D#694 B6-1: take one pull request out of the merge queue (`DequeuePullRequestInput.id` is the pull request's node id). Nothing calls it yet. */
 export const DEQUEUE_PULL_REQUEST_DOCUMENT = "mutation($pullRequestId: ID!) { dequeuePullRequest(input: { id: $pullRequestId }) { mergeQueueEntry { id } } }";
 /** D#694 B6-1: one pull request's state and its queue entry (null when it is not queued), read by number inside the pinned repository. */
@@ -56,7 +59,8 @@ const CHECKS: ReadonlyMap<string, (v: Record<string, unknown>) => boolean> = new
   [DEQUEUE_PULL_REQUEST_DOCUMENT, (v) => keysAre(v, "pullRequestId") && str(v["pullRequestId"], NODE_ID_RE)],
   [MERGE_QUEUE_ENTRY_DOCUMENT, (v) => keysAre(v, "name,number,owner") && str(v["owner"], GH_OWNER_LOGIN_RE) && str(v["name"], NAME_RE) && typeof v["number"] === "number" && Number.isSafeInteger(v["number"]) && v["number"] >= 1],
   [MERGE_QUEUE_REMOVAL_DOCUMENT, (v) => keysAre(v, "name,number,owner") && str(v["owner"], GH_OWNER_LOGIN_RE) && str(v["name"], NAME_RE) && typeof v["number"] === "number" && Number.isSafeInteger(v["number"]) && v["number"] >= 1],
-  [ENABLE_AUTO_MERGE_DOCUMENT, (v) => keysAre(v, "expectedHeadOid,mergeMethod,pullRequestId") && str(v["pullRequestId"], NODE_ID_RE) && str(v["expectedHeadOid"], OID_RE) && v["mergeMethod"] === "SQUASH"],
+  [MERGE_ARM_READ_DOCUMENT, (v) => keysAre(v, "name,number,owner") && str(v["owner"], GH_OWNER_LOGIN_RE) && str(v["name"], NAME_RE) && typeof v["number"] === "number" && Number.isSafeInteger(v["number"]) && v["number"] >= 1],
+  [DISABLE_AUTO_MERGE_DOCUMENT, (v) => keysAre(v, "id") && str(v["id"], NODE_ID_RE)],
 ]);
 
 /**
@@ -80,7 +84,7 @@ export function pinnedMergeGateBody(body: unknown, repo: { owner: string; name: 
   if (typeof query !== "string" || !isRecord(variables)) return undefined;
   const check = CHECKS.get(query);
   // The queue reads name the repository: it must be the one this client is pinned to.
-  if ((query === MERGE_QUEUE_READ_DOCUMENT || query === MERGE_QUEUE_ENTRY_DOCUMENT || query === MERGE_QUEUE_REMOVAL_DOCUMENT) && (variables["owner"] !== repo.owner || variables["name"] !== repo.name)) return undefined;
+  if ((query === MERGE_QUEUE_READ_DOCUMENT || query === MERGE_QUEUE_ENTRY_DOCUMENT || query === MERGE_QUEUE_REMOVAL_DOCUMENT || query === MERGE_ARM_READ_DOCUMENT) &&(variables["owner"] !== repo.owner || variables["name"] !== repo.name)) return undefined;
   return check !== undefined && check(variables) ? copy : undefined;
 }
 

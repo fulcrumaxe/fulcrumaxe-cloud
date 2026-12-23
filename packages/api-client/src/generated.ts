@@ -627,6 +627,9 @@ export interface Operations {
       branch_cleanup?: {
         sentence: string;
       };
+      merge_hold?: {
+        sentence: string;
+      };
       merge_queue?: {
         state: "queued" | "removed" | "not_in_queue" | "no_answer";
         position?: number;

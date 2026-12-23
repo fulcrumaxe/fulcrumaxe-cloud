@@ -1,9 +1,9 @@
 import type { Pool } from "pg";
-import { reverifyRefusedPush, type AdvanceReviewDeps } from "@fx/worker";
+import { disarmHeld, reverifyRefusedPush, type AdvanceReviewDeps } from "@fx/worker";
 import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { settleAuthorizedOrder } from "@fx/runner-cloud";
 import { createCiGate, parseGate1AttestRepos, parseQueueJumpSettings, readPublicPullRequest, type PublicPullRequestLookup, createPgLocalReviewOptIn, debaterEnabledFor, loadReviewContext, recordMergeOnlyRecheck, recordRound, resumeAgentRun, runMergeGateForItem, type GatheredVerdict, type GitHubHttp, type VerdictRole } from "@fx/pipeline";
-import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
+import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT,ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
 import { mergeGateAuthorTrust } from "./github/authorTrust";
 import { openInstallationHttp, readRepoAppLogin } from "./github/installationHttp";
 import { openForRepo } from "./github/localOnlyHttp";
@@ -123,7 +123,7 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
             pool,
             http,
             // D#694 B5 and B6-1: the five documents the hosted merge client pins (@fx/github); the pipeline package does not depend on it.
-            queueDocuments: { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT, enqueueJump: ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT },
+            queueDocuments: { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT, enqueueJump: ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT },
             queueJump,
             // D#845 ON-10e2b: the dial repo's visibility, read live; a public or unreadable repo's merge dial reads `ask`.
             repoVisibility: (accountId, repoId) => (appVisibility ??= createAppRepoVisibility()).visibility({ accountId, repoId }),
@@ -155,6 +155,8 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
           },
           input,
         );
+        // A Stop saved while the gate was arming found nothing to take back: look again now that the arm is recorded. The same for an arm the gate now holds for private-only work.
+        if (out.outcome === "merge_enqueued" || ("reasons" in out && out.reasons.includes("private_paths_left"))) await disarmHeld({ pool, openGitHub: async (p, target) => (await import("./mergeQueue")).openQueueGitHub(p, open, target) }, { accountId: input.accountId, workItemId: input.workItemId });
         return out.outcome === "refused" ? { outcome: "refused", reason: out.reason } : { outcome: out.outcome, headSha: out.headSha, reasons: out.reasons, status: out.status };
       } catch (err) {
         const e = err as { name?: string; reason?: string };

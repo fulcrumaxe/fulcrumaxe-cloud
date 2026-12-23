@@ -12,6 +12,7 @@ import { redactText } from '@fx/runtime/src/redact.js';
 import { setupPauseFor, type SetupHold, type SetupRequest } from '../setup-requests/store.js';
 import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
 import { readPublicChange, type PublicChange } from '../repos/publicChange.js';
+import { readMergeHoldSentence } from './mergeHold.js';
 import { readStartDecision, type StartDecision } from './startDecision.js';
 import { readItemReceipts, type ItemReceipts } from './itemReceipts.js';
 import { readItemVerify, type ItemVerify } from './itemVerify.js';
@@ -262,6 +263,8 @@ export interface WorkItemActivity {
   public_change: PublicChange | null;
   /** D#598 P1f-5d-ui: what the branch cleanup of the item's current close did, or null when it has not recorded anything. */
   branch_cleanup: { sentence: string } | null;
+  /** What a hold could and could not do about a merge already handed to GitHub (mergeHold.ts). */
+  merge_hold: { sentence: string } | null;
   /** D#7 start gate (c): how the item's start was decided (asked, started by a person or by the dial, held, withdrawn), in fixed sentences. Null for an item that never went through the gate. */
   start_decision: StartDecision | null;
   /** D#7 DW-R5: the item's class 2 and class 3 receipts, newest first (at most 50), or null when it has none. */
@@ -1245,6 +1248,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       review_recheck: reviewRecheck,
       public_change: await readPublicChange(client, accountId, workItemId, facts),
       branch_cleanup: await readBranchCleanup(client, workItemId, item.stage),
+      merge_hold: await readMergeHoldSentence(client, accountId, workItemId).then((sentence) => (sentence === null ? null : { sentence })),
       start_decision: await readStartDecision(client, workItemId),
       receipts: await readItemReceipts(client, workItemId),
       verify: await readVerifyWithDetail(client, workItemId),

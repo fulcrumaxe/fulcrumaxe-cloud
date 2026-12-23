@@ -47,8 +47,12 @@ describe("R-P1d-1: the merge gate is the only way the product merges", () => {
     expect(fn.indexOf("deps.writeback.merge(", merge + 1)).toBe(-1);
   });
 
-  it("only the documents' home, the runner and four composition roots name the enqueue and auto-merge documents", () => {
-    expect(mentioning(/\b(?:ENQUEUE_PULL_REQUEST_DOCUMENT|ENABLE_AUTO_MERGE_DOCUMENT)\b/)).toEqual(DOCUMENTS);
+  it("only the documents' home, the runner and four composition roots name the enqueue document", () => {
+    expect(mentioning(/\bENQUEUE_PULL_REQUEST_DOCUMENT\b/)).toEqual(DOCUMENTS);
+  });
+
+  it("nothing in the product can switch auto-merge on", () => {
+    expect(mentioning(/\benablePullRequestAutoMerge\b|\bENABLE_AUTO_MERGE_DOCUMENT\b/)).toEqual([]);
   });
 
   it("only the port, the runner and the one install-merge call build the merge endpoint's path", () => {

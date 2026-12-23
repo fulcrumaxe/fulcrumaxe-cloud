@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, InstallationTokenCache, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, createInstallationHttp, type AccessTokenRequester } from "@fx/github";
+import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, InstallationTokenCache, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, createInstallationHttp, type AccessTokenRequester } from "@fx/github";
 import { LocalOnlyGithubError, type GithubClient } from "@fx/runner-cloud";
 import { readPublicPullRequest, runMergeGateForItem } from "@fx/pipeline";
 import { clearMergeQueueModeCache, type GitHubHttp } from "../../pipeline/src/build/githubMergePort.js";
@@ -32,7 +32,7 @@ const PUB_HEAD = "c".repeat(40);
 const PUB_PR = 12;
 const BRANCH = "fx/5b0e6c1a-2f4d-4a7e-9c31-8d6f0a1b2c3d-g1";
 const green = { name: "build", status: "completed", conclusion: "success" };
-const QUEUE_DOCUMENTS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
+const QUEUE_DOCUMENTS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
 
 let adminPool: Pool;
 let admin: PoolClient;

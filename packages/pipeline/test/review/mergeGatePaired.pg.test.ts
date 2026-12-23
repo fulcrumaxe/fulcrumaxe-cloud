@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { listDriverEvents } from "@fx/core/src/work-items/driverEvents.js";
-import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "../../../github/src/mergeGateGraphql.js";
+import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "../../../github/src/mergeGateGraphql.js";
 import { clearMergeQueueModeCache } from "../../src/build/githubMergePort.js";
 import { applyQueueEvent } from "../../src/mergeQueue/index.js";
 import { parseQueueJumpSettings } from "../../src/review/queueJump.js";
@@ -21,7 +21,7 @@ import type { GitHubHttpRequest } from "../../src/build/githubMergePort.js";
 beforeEach(() => clearMergeQueueModeCache());
 
 /** A paired gate is wired with the queue documents (without them it stops at merge_queue_unreadable). */
-const QUEUE_DOCS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
+const QUEUE_DOCS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
 
 /** D#598 P1d-1: the platform's own App bot opened the public pull request (the normal case), so the author rule trusts it without a permission read. */
 const BOT_LOGIN = "fulcrumaxe-app[bot]";
@@ -733,7 +733,7 @@ describe("D#483 S5-j2a2: the order check of a paired item reads the code reposit
   });
 
   describe("a paired item behind the code repository's own merge queue holds the lease until the code repository's webhook settles it", () => {
-    const docs = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
+    const docs = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
     const enqueuedPaired = async (queueOver: Partial<NonNullable<FakeRepoState["mergeQueue"]>> = {}) => {
       clearMergeQueueModeCache();
       const w = await world();
@@ -781,8 +781,11 @@ describe("D#483 S5-j2a2: the order check of a paired item reads the code reposit
       return s;
     };
 
-    it("a paired item that fell back to auto-merge holds past its lapse while the public pull request is open (the hold is read by the item, not by a pull request number), and frees when it closes", async () => {
-      const w = await enqueuedPaired({ enqueue: "forbidden" });
+    it("a paired item left on an auto-merge armed before holds past its lapse while the public pull request is open (the hold is read by the item, not by a pull request number), and frees when it closes", async () => {
+      const w = await enqueuedPaired();
+      // Nothing arms auto-merge any more; an arm recorded before is still honoured.
+      await h.admin.query("UPDATE work_item_driver_events SET code = 'auto_merge', queue_entry_id = NULL WHERE work_item_id = $1 AND kind = 'merge_enqueued'", [w.workItemId]);
+      w.pub.mergeQueue = { ...w.pub.mergeQueue!, entry: null };
       const { rows } = await h.admin.query("SELECT code, pr_number FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_enqueued'", [w.workItemId]);
       expect(rows).toEqual([{ code: "auto_merge", pr_number: 41 }]);
       await lapse(w);
@@ -1185,7 +1188,7 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1e: a hosted cloud item counts fx-gate1 on
 });
 
 describe("TWO-LANE-QUEUE: a paired item's jump is decided on the repository that merges (the public one), not the private one", () => {
-  const docs = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, enqueueJump: ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
+  const docs = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, enqueueJump: ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT };
   const enqueueWith = async (listed: string[]) => {
     clearMergeQueueModeCache();
     const w = await world();

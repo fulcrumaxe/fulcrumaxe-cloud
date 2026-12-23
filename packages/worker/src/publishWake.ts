@@ -5,6 +5,7 @@ import { WAKE_WINDOW_DAYS } from "@fx/core/src/repos/publishWakeCheck.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { PLANE_PUBLISH_ROLE } from "@fx/runner";
 import { PUBLISH_LOST_AFTER_MS, WAKE_RETRY_CODES } from "./planePublish.js";
+import { heldArms } from "./holdDisarm.js";
 
 /**
  * Which refused publishes are worth looking at after a main branch moved on. These are only the lists: what may actually be pushed is decided item by item in
@@ -59,6 +60,11 @@ export function createRefusedPublishScan(pools: { platformOpsPool: Pool; runnerP
   return accountWalk(pools, "plane.refused_publish_scan_failed", async (c, accountId) =>
     (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${CANDIDATE_SQL}`, candidateArgs(accountId))).rows.map((r) => ({ accountId, repoId: r.repo_id })),
   );
+}
+
+/** The held items with an arm that may still stand (holdDisarm.ts `heldArms`), over every account. */
+export function createHeldArmScan(pools: { platformOpsPool: Pool; runnerPool: Pool }): () => Promise<Awaited<ReturnType<typeof heldArms>>> {
+  return accountWalk(pools, "hold.held_arm_scan_failed", (c, accountId) => heldArms(c, accountId));
 }
 
 /**

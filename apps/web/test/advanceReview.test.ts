@@ -8,7 +8,9 @@ const mocks = vi.hoisted(() => ({
   recordMergeOnlyRecheck: vi.fn(),
   createReviewGitHubPort: vi.fn(),
   readItemRecordedPullRequest: vi.fn(),
+  disarmHeld: vi.fn(),
 }));
+vi.mock("@fx/worker", async (original) => ({ ...(await original<typeof import("@fx/worker")>()), disarmHeld: mocks.disarmHeld }));
 vi.mock("@fx/pipeline", async (original) => ({
   ...(await original<typeof import("@fx/pipeline")>()),
   loadReviewContext: mocks.loadReviewContext,
@@ -20,7 +22,7 @@ vi.mock("@fx/pipeline", async (original) => ({
   readItemRecordedPullRequest: mocks.readItemRecordedPullRequest,
 }));
 
-import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
+import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
 import { GATE1_STATUS_DOCUMENTS } from "@fx/runner-cloud";
 import { createReviewDeps } from "../lib/advanceReview";
 import { readRepoAppLogin } from "../lib/github/installationHttp";
@@ -51,6 +53,24 @@ describe("the review stage's merge gate (D#6 R2b)", () => {
     mocks.runMergeGateForItem.mockResolvedValue({ outcome: "ready_human_merges", headSha: "a".repeat(40), reasons: [], status: "skipped" });
   });
 
+  it("looks for a hold again right after the gate arms a merge, and only then", async () => {
+    mocks.disarmHeld.mockReset();
+    const deps = createReviewDeps(async () => ({}) as never);
+    const { pool } = fakePool(true);
+    await deps.mergeGate(pool, { accountId: ACCOUNT, workItemId: ITEM, prNumber: 7 });
+    expect(mocks.disarmHeld).not.toHaveBeenCalled();
+    mocks.runMergeGateForItem.mockResolvedValue({ outcome: "merge_enqueued", headSha: "a".repeat(40), reasons: [], status: "posted" });
+    expect(await deps.mergeGate(pool, { accountId: ACCOUNT, workItemId: ITEM, prNumber: 7 })).toMatchObject({ outcome: "merge_enqueued" });
+    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool, openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM });
+  });
+
+  it("looks for a hold when the gate holds the merge for private-only work: an earlier arm may still stand", async () => {
+    mocks.disarmHeld.mockReset();
+    mocks.runMergeGateForItem.mockResolvedValue({ outcome: "ready_human_merges", headSha: "a".repeat(40), reasons: ["private_paths_left"], status: "posted" });
+    await createReviewDeps(async () => ({}) as never).mergeGate(fakePool(true).pool, { accountId: ACCOUNT, workItemId: ITEM, prNumber: 7 });
+    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool: expect.anything(), openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM });
+  });
+
   it("hands the gate the real per-repo opt-in port, which reads the stored setting under the account's own tenant", async () => {
     const deps = createReviewDeps(async () => ({}) as never);
     const { pool, statements } = fakePool(true);
@@ -68,12 +88,13 @@ describe("the review stage's merge gate (D#6 R2b)", () => {
   it("D#694 B5 and B6-1: the gate is handed the five pinned merge-queue documents, exactly the constants @fx/github exports (this injection is the only thing that turns the queue on)", async () => {
     const { pool } = fakePool(true);
     await createReviewDeps(async () => ({}) as never).mergeGate(pool, { accountId: ACCOUNT, workItemId: ITEM, prNumber: 7 });
-    const gateDeps = mocks.runMergeGateForItem.mock.calls[0]![0] as { queueDocuments?: { read: string; enqueue: string; autoMerge: string; dequeue: string; entry: string } };
-    expect(gateDeps.queueDocuments).toEqual({ read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT, enqueueJump: ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT });
+    const gateDeps = mocks.runMergeGateForItem.mock.calls[0]![0] as { queueDocuments?: { read: string; enqueue: string; dequeue: string; entry: string } };
+    expect(gateDeps.queueDocuments).toEqual({ read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT, enqueueJump: ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT });
     // Not empty strings or look-alikes: each is a real document.
     expect(gateDeps.queueDocuments!.read).toContain("mergeQueue");
     expect(gateDeps.queueDocuments!.enqueue).toContain("enqueuePullRequest");
-    expect(gateDeps.queueDocuments!.autoMerge).toContain("enablePullRequestAutoMerge");
+    // Nothing the gate is handed can switch auto-merge on.
+    expect(Object.values(gateDeps.queueDocuments!).join(" ")).not.toContain("enablePullRequestAutoMerge");
     expect(gateDeps.queueDocuments!.dequeue).toContain("dequeuePullRequest");
     expect(gateDeps.queueDocuments!.entry).toContain("mergeQueueEntry");
   });

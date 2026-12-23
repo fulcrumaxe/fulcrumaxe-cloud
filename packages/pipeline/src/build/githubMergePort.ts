@@ -81,7 +81,9 @@ export interface MergeQueueDocuments {
   enqueue: string;
   /** TWO-LANE-QUEUE: the seventh pinned document, the enqueue that puts the pull request at the front. Absent: the port never jumps, whatever the caller asks. */
   enqueueJump?: string;
-  autoMerge: string;
+  /** The holds' read (one pull request: state, head, auto-merge and queue entry in one call) and `disablePullRequestAutoMerge`. Absent: the port cannot take an arm back. */
+  armRead?: string;
+  disableAutoMerge?: string;
   /** B6-1: `dequeuePullRequest`. */
   dequeue: string;
   /** B6-1: the pull request and its queue entry, by number. */
@@ -282,7 +284,43 @@ function compareFileList(raw: unknown): string[] | null {
   return raw.length >= COMPARE_FILES_CAP ? null : files;
 }
 
-export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateGitHubPort & CommitReaderPort & DefaultBranchReaderPort & ConflictReaderPort & OrderedResourceReaderPort {
+/** What one read says can still merge the pull request: auto-merge switched on, or an entry in the merge queue. */
+export interface ArmReading {
+  nodeId: string;
+  open: boolean;
+  merged: boolean;
+  headSha: string;
+  autoMerge: boolean;
+  entryId: string | null;
+  /** Who queued it and who switched auto-merge on, as GitHub names them; null when it does not say. */
+  entryBy: ArmActor | null;
+  autoBy: ArmActor | null;
+}
+
+/** An actor by its GraphQL type and login; `id` for a bot only. */
+export interface ArmActor {
+  type: string;
+  id: string | null;
+  login: string | null;
+}
+
+/** GitHub's actor, or null for anything that is not one. */
+function armActor(raw: unknown): ArmActor | null {
+  if (!isObj(raw) || typeof raw.__typename !== "string") return null;
+  return { type: raw.__typename, id: typeof raw.id === "string" && NODE_ID.test(raw.id) ? raw.id : null, login: typeof raw.login === "string" && raw.login !== "" ? raw.login : null };
+}
+
+/** Reading and taking back an arm. */
+export interface ArmPort {
+  readArm(pr: PullRequestRef): Promise<ArmReading>;
+  /** For the pull request this port's own `readArm` read before; never for a node id from anywhere else. */
+  disableAutoMerge(pr: PullRequestRef): Promise<boolean>;
+}
+
+export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateGitHubPort & ArmPort & CommitReaderPort & DefaultBranchReaderPort & ConflictReaderPort & OrderedResourceReaderPort {
+  /** The node ids `readArm` answered, by repository and pull request. */
+  const armNodeIds = new Map<string, string>();
+
   async function repoPath(pr: PullRequestRef): Promise<string> {
     if (!Number.isSafeInteger(pr.prNumber) || pr.prNumber <= 0) throw new Error("invalid PR number");
     const { owner, name } = await deps.resolveRepo(pr.repoId);
@@ -774,18 +812,49 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
         return { enqueued: false, reason: "head_moved" };
       }
       if (kind === "other") throw new Error("GitHub enqueue: GraphQL error");
-      // The app may not use the queue: auto-merge is the only fallback, and only for this refusal.
+      // The app may not use the queue: a person merges. Auto-merge is never switched on in its place: it stays armed across new commits, past any hold.
       await evict();
-      const auto = await graphql(docs.autoMerge, { pullRequestId, expectedHeadOid: args.expectedHeadOid, mergeMethod: "SQUASH" });
-      const autoKind = classifyGraphqlErrors(auto);
-      if (autoKind === "none") {
-        const target = dig(auto, ["data", "enablePullRequestAutoMerge", "pullRequest"]);
-        if (!isObj(target) || typeof target.id !== "string") bad("enablePullRequestAutoMerge.pullRequest");
-        return { enqueued: true, via: "auto_merge", entryId: null, position: null };
-      }
-      if (autoKind === "head_moved") return { enqueued: false, reason: "head_moved" };
-      if (autoKind === "permission") return { enqueued: false, reason: "unavailable" };
-      throw new Error("GitHub auto-merge: GraphQL error");
+      return { enqueued: false, reason: "unavailable" };
+    },
+
+    async readArm(pr): Promise<ArmReading> {
+      if (deps.local) throw new Error(`GitHub arm read: ${LOCAL_REFUSED}`);
+      await repoPath(pr);
+      const { owner, name } = await deps.resolveRepo(pr.repoId);
+      const document = deps.queueDocuments?.armRead;
+      if (document === undefined) throw new Error("GitHub arm read: no document");
+      const body = await graphql(document, { owner, name, number: pr.prNumber });
+      if (body.errors !== undefined) throw new Error("GitHub arm read: GraphQL error");
+      const found = dig(body, ["data", "repository", "pullRequest"]);
+      if (!isObj(found)) bad("pullRequest");
+      if (typeof found.id !== "string" || !NODE_ID.test(found.id)) bad("pullRequest.id");
+      armNodeIds.set(`${pr.repoId}#${pr.prNumber}`, found.id as string);
+      if (typeof found.merged !== "boolean" || typeof found.state !== "string") bad("pullRequest.state");
+      if (typeof found.headRefOid !== "string" || !SHA_PATTERN.test(found.headRefOid)) bad("pullRequest.headRefOid");
+      const queued = found.mergeQueueEntry;
+      if (queued !== null && queued !== undefined && (!isObj(queued) || typeof queued.id !== "string" || !NODE_ID.test(queued.id))) bad("mergeQueueEntry.id");
+      return {
+        nodeId: found.id as string,
+        open: found.state === "OPEN",
+        merged: found.merged as boolean,
+        headSha: found.headRefOid as string,
+        // Anything but a null request counts as armed.
+        autoMerge: found.autoMergeRequest !== null,
+        entryId: isObj(queued) ? (queued.id as string) : null,
+        entryBy: isObj(queued) ? armActor(queued.enqueuer) : null,
+        autoBy: isObj(found.autoMergeRequest) ? armActor(found.autoMergeRequest.enabledBy) : null,
+      };
+    },
+
+    async disableAutoMerge(pr): Promise<boolean> {
+      if (deps.local) throw new Error(`GitHub disable auto-merge: ${LOCAL_REFUSED}`);
+      await repoPath(pr);
+      const nodeId = armNodeIds.get(`${pr.repoId}#${pr.prNumber}`);
+      if (nodeId === undefined) throw new Error("disableAutoMerge: the pull request was not read first");
+      const document = deps.queueDocuments?.disableAutoMerge;
+      if (document === undefined) throw new Error("GitHub disable auto-merge: no document");
+      const out = await graphql(document, { id: nodeId });
+      return out.errors === undefined;
     },
 
     async dequeuePullRequest(pr): Promise<DequeueOutcome> {

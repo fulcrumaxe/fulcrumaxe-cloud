@@ -21,7 +21,7 @@ vi.mock("@fx/pipeline", async (original) => ({
   recordMergeReceipt: mocks.recordMergeReceipt,
 }));
 
-import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
+import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
 import { createPlaneMergeOps } from "../lib/planeMerge";
 
 /**
@@ -257,7 +257,7 @@ describe("goPhase and the merge queue", () => {
     const t = ops();
     await t.o.goPhase({ accountId: ACCOUNT, order, attestation, delegate: async () => ({ delegated: true }) });
     const [deps] = mocks.runMergeGateForItem.mock.calls[0]!;
-    expect(deps.queueDocuments).toEqual({ read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT });
+    expect(deps.queueDocuments).toEqual({ read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT });
   });
 });
 

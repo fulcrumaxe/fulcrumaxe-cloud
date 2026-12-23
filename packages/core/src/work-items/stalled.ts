@@ -81,6 +81,7 @@ function reviewerEnvironmentWords(button: string): string {
 
 /** Code words that read badly as a sentence; every other code is shown with its underscores as spaces. */
 export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  hold_owner_unknown: "This item is held, but we could not tell who set its pull request to merge on GitHub, so we left it. Open the pull request and remove it from the queue or turn off auto-merge.",
   split_envelope_short: "Waiting for the account's budget to cover the first run. The pull requests of this Spec are made as soon as it does.",
   not_started_runner_daily_limit: "A reviewer couldn't start because the runner's daily limit was reached, so the review stopped before it could finish.",
   not_started_account_not_active: "A reviewer couldn't start because the account is not active, so the review stopped before it could finish. Make the account active again, then continue the review from this card.",

@@ -5,7 +5,7 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { enqueueDedupeKey, listHeadRemovals, recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { NO_ANSWER_CODE, isQueuedSql, removalRetryAllowed } from "@fx/core/src/work-items/mergeReadiness.js";
 import { PERSON_REQUEUE_REASON } from "@fx/core/src/work-items/queueIntent.js";
-import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENABLE_AUTO_MERGE_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT } from "../../../github/src/mergeGateGraphql.js";
+import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT } from "../../../github/src/mergeGateGraphql.js";
 import { createGitHubMergeGatePort, type GitHubHttp } from "../../src/build/githubMergePort.js";
 import { HOST_DEQUEUED_REASON, HOST_RETRY_USED_REASON, NO_ANSWER_REASON, readHostQueued, reconcileHostQueued, releaseToQueue, takeSlot } from "../../src/mergeQueue/index.js";
 import { fakeGitHubRest, freshRepo, type FakeRepoState } from "../review/helpers/fakeGitHubRest.js";
@@ -31,7 +31,7 @@ describe("reconcile of entries waiting in the host's queue [pg]", () => {
   const db = pgHarness();
   const tenant = <T>(r: QueueRepo, fn: (c: PoolClient) => Promise<T>) => withTenant(db.pureAppUserPool, r.accountId, fn);
   const at = (minutes: number) => () => new Date(Date.now() + minutes * 60_000);
-  const DOCS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, autoMerge: ENABLE_AUTO_MERGE_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT, removal: MERGE_QUEUE_REMOVAL_DOCUMENT };
+  const DOCS = { read: MERGE_QUEUE_READ_DOCUMENT, enqueue: ENQUEUE_PULL_REQUEST_DOCUMENT, dequeue: DEQUEUE_PULL_REQUEST_DOCUMENT, entry: MERGE_QUEUE_ENTRY_DOCUMENT, removal: MERGE_QUEUE_REMOVAL_DOCUMENT };
 
   /** GitHub: one strict fake per pull request behind the real port; `reads` counts the entry reads. */
   /** GitHub's removal event for `head`: who did it and why. */
