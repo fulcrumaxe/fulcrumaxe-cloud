@@ -373,6 +373,9 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "app_identity_mismatch",
   "breaker_released",
   "deleted_but_listed",
+  // The installation job's App registration check: an event or permission missing or too low, or a `GET /app` answer that did not say. The line's `branch` names the App kind and the item.
+  "app_subscription_drift",
+  "app_subscription_unreadable",
   // Local runner (D#6): a sandbox grant the settings file refuses.
   "sandbox_grant_refused",
   // Local runner (D#6 R7b): the runner's own floor check refused a signed job's sandbox allowances, or a launch met an allowance past the floor.

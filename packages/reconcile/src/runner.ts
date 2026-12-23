@@ -146,7 +146,7 @@ export async function jobsWithWork(pool: Pick<Pool, 'query'>, opts: WorkOptions 
 }
 
 /** The shape of `reportError` from `@fx/telemetry`; the tick takes it as a dependency so this package does no I/O of its own. */
-export type ReportError = (err: unknown, ctx: { stage: string; route: string; code?: string }) => void;
+export type ReportError = (err: unknown, ctx: { stage: string; route: string; code?: string; branch?: string }) => void;
 
 export const RECONCILE_ROUTE = '/api/cron/reconcile';
 
