@@ -44,6 +44,14 @@ describe("SandboxTarget", () => {
     };
   }
 
+  it("Opus 5.6 on a sandbox image with an older CLI is refused before anything is reserved", async () => {
+    const harness = createSandboxTargetHarness(db.runWriterPool);
+    const run = { ...(await seedRun()), model: "opus-5.6" };
+    expect(await new SandboxTarget({ ...harness.deps, cliVersion: "2.1.295" }).admit(run, db.admin)).toEqual({ admitted: false, reason: "model_needs_newer_sandbox" });
+    const held = await db.admin.query("SELECT 1 FROM spend_reservations WHERE account_id = $1 AND run_id = $2", [run.accountId, run.id]);
+    expect(held.rowCount).toBe(0);
+  });
+
   it("bug 142: a zero model estimate the seat marked as no-model-money is re-priced at the per-run cap for a payer who is not an operator, and kept for an operator", async () => {
     for (const operator of [false, true]) {
       const harness = createSandboxTargetHarness(db.runWriterPool);

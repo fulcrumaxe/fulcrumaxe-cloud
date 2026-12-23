@@ -80,3 +80,12 @@ describe('escalate()', () => {
     });
   });
 });
+
+describe('escalate(): Opus 5 and Opus 5.6 are one tier', () => {
+  it.each(['opus-5', 'opus-5.6'] as const)('%s stays itself on a fail', (model) => {
+    expect(escalate({ role: 'executor', model, tableVersion: 1, runStatus: 'fail' })?.model).toBe(model);
+  });
+  it('nothing escalates to Opus 5.6: the step up from Sonnet is Opus 5', () => {
+    expect(escalate({ role: 'executor', model: 'sonnet-5', tableVersion: 1, runStatus: 'fail' })?.model).toBe('opus-5');
+  });
+});

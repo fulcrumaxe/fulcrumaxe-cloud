@@ -21,12 +21,17 @@ export function medianCostSeedUsd(defaultModel: RoleManifestEntry['defaultModel'
   return loadPlanData().medianCostPerRunSeedUsd[defaultModel];
 }
 
-/** The manifest's seed tier for each of the three model ids a role can run on. */
+/** The manifest's seed tier for each model id a role can run on. The first id of a tier is the one a tier name stands for. */
 const SEED_TIER_BY_MODEL_ID: Record<RoleModelId, SeedTier> = {
   'haiku-4.5': 'haiku',
   'sonnet-5': 'sonnet',
   'opus-5': 'opus',
+  'opus-5.6': 'opus',
 };
+
+/** Floors compare tiers, not ids: two models of one tier satisfy the same floor. */
+const TIER_RANK: Record<SeedTier, number> = { haiku: 0, sonnet: 1, opus: 2 };
+const rankOf = (model: RoleModelId): number => TIER_RANK[SEED_TIER_BY_MODEL_ID[model]];
 
 export function seedTierForModelId(model: RoleModelId): SeedTier {
   return SEED_TIER_BY_MODEL_ID[model];
@@ -39,7 +44,7 @@ export function modelIdForSeedTier(tier: RoleManifestEntry['defaultModel']): Rol
 /**
  * The model a role really runs on: its stored override, else what the
  * routing table gives it (`routed`), and never below its floor. A stored
- * value that is not one of the three ids (the column is a CHECK-guarded
+ * value that is not one of those ids (the column is a CHECK-guarded
  * text, but is returned as stored) counts as no override.
  */
 export function effectiveModelId(
@@ -48,7 +53,7 @@ export function effectiveModelId(
   floor: RoleModelId | undefined,
 ): RoleModelId {
   let model: RoleModelId = (ROLE_MODEL_IDS as readonly string[]).includes(override ?? '') ? (override as RoleModelId) : routed;
-  if (floor !== undefined && ROLE_MODEL_IDS.indexOf(model) < ROLE_MODEL_IDS.indexOf(floor)) model = floor;
+  if (floor !== undefined && rankOf(model) < rankOf(floor)) model = floor;
   return model;
 }
 

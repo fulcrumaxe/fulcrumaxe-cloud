@@ -289,6 +289,7 @@ export const REFUSAL = {
   account_not_active: { label: "account not active", text: "The account isn't active, so this step did not start." },
   model_connection_not_ok: { label: "model connection", text: "The model connection isn't working, so this step did not start." },
   unknown_model: { label: "model not available", text: "The model for this step isn't available, so it did not start." },
+  model_needs_newer_sandbox: { label: "model not ready here", text: "The chosen model can't run in our sandbox yet, so this step did not start. Pick another model for this role, or try again later." },
   backend_not_selectable: { label: "backend not available", text: "The chosen backend can't run this step, so it did not start." },
   verified_review_not_wired: { label: "review not available", text: "Verified review isn't set up for this repository, so this step did not start." },
   no_capable_runner: { label: "update your runner", text: "None of your runners that cover this repository can take this step yet. Update the runner on your machine to the latest version, then start it again. Nothing was spent." },

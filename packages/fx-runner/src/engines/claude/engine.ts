@@ -11,7 +11,7 @@ import { confineFileTools, readRulesFor } from "./filePermissions.js";
 import { authPresent } from "./authStatus.js";
 import type { SpawnFn } from "./capture.js";
 import type { LaunchPlace } from "../../launchDir.js";
-import { MIN_CLAUDE_VERSION, versionSupported, type BinarySource } from "./pin.js";
+import { MIN_CLAUDE_VERSION, modelTooNewFor, versionSupported, type BinarySource } from "./pin.js";
 import { EngineRefusal } from "./refusal.js";
 import { realUserTrust, trustedInterpreters, filterPathDirs, leftOffPathLine, withFrontPathDirs, type UserTrust } from "../../sandbox/userOwnedTools.js";
 import { DEFAULT_KILL_GRACE_MS, OWN_PROCESS_GROUP, terminateGroup } from "./processGroup.js";
@@ -152,6 +152,8 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
     const binary = await config.binary(env);
     // The minimum is enforced here too, so a BinarySource other than storedBinarySource cannot get a build below it past the engine.
     if (!versionSupported(binary.version)) throw new EngineRefusal("claude_version_unsupported", `version ${binary.version} is older than ${MIN_CLAUDE_VERSION}; upgrade Claude Code`);
+    const tooNewFor = modelTooNewFor(opts.model, binary.version);
+    if (tooNewFor !== undefined) throw new EngineRefusal("claude_version_unsupported", tooNewFor);
     // CWE-426: an npm-installed CLI is a script that starts its interpreter by NAME. `limits.wrap` below puts the descriptor closer (or `systemd-run`) first, so the guarded spawn sees only that wrapper and cannot judge the CLI; the
     // job's own environment therefore carries the trusted interpreter's directory first, decided here from the CLI itself, before the wrap. One that cannot be trusted starts nothing, with the check's one path-free sentence.
     let jobEnv = env;

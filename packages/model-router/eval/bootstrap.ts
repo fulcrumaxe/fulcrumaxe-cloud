@@ -28,6 +28,7 @@ const RUNTIME_MODEL_ALIAS: Record<ModelId, string> = {
   'haiku-4.5': 'haiku',
   'sonnet-5': 'sonnet',
   'opus-5': 'opus',
+  'opus-5.6': 'claude-opus-5-6',
 };
 
 export interface EvalTask {

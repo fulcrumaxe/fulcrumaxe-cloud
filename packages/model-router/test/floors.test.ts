@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { tierRank } from '../src/types.js';
+import { ROLE_FLOORS } from '../src/floors.js';
 import { applyCustomerOverride, assertRowMeetsFloor, meetsFloor } from '../src/floors.js';
 import { route } from '../src/route.js';
 import { validateRoutingRows } from '../src/tableSchema.js';
@@ -54,5 +56,17 @@ describe('floors', () => {
     const table = { version: 1, rows: [{ role: 'executor', size: 'Small' as const, model: 'haiku-4.5' as const, rationale: 'table default' }] };
     const result = route({ role: 'executor', size: 'Small', repoSettings: { modelOverride: 'opus-5' } }, table);
     expect(result).toEqual({ model: 'opus-5', reason: 'customer override', tableVersion: 1, backend: 'claude-code', provider: 'anthropic' });
+  });
+});
+
+describe('Opus 5 and Opus 5.6 in a floor', () => {
+  it('5.6 ranks with Opus 5, but a floored role refuses it until the owner adds it to the allowlist', () => {
+    expect(tierRank('opus-5.6')).toBe(tierRank('opus-5'));
+    for (const role of Object.keys(ROLE_FLOORS)) {
+      expect(meetsFloor(role, 'opus-5.6'), role).toBe(false);
+      expect(applyCustomerOverride(role, 'opus-5.6').accepted, role).toBe(false);
+      expect(applyCustomerOverride(role, 'opus-5').accepted, role).toBe(true);
+    }
+    expect(applyCustomerOverride('executor', 'opus-5.6').accepted).toBe(true);
   });
 });

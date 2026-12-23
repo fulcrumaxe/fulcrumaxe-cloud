@@ -1,4 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { createClaudeCodeBackend } from "@fx/runtime/src/backends/claudeCode.js";
+import { createBackendRegistry } from "@fx/runtime/src/backends/registry.js";
+import { FX_AGENT_MCP_PATH, FX_AGENT_SETTINGS_PATH } from "../src/agentConfig.js";
+import { CLAUDE_CLI_SHA256 } from "../src/sandboxRuntime.js";
 import {
   CLAUDE_CLI_VERSION,
   PROMPT_WRAPPER,
@@ -157,5 +161,16 @@ describe("sandboxState", () => {
     const sdk: VercelSandboxSdk = { create: f.sdk.create, get: async (p) => (seen.push(p.resume), f.sdk.get(p)) };
     await newPort(sdk).sandboxState!(handle);
     expect(seen).toEqual([false]);
+  });
+});
+
+describe("a model the image's CLI may be too old for", () => {
+  it("starts no agent command when the image's CLI is older than the model needs", async () => {
+    const f = fakeSdk();
+    const old = createClaudeCodeBackend({ cliVersion: "2.1.295", cliSha256: CLAUDE_CLI_SHA256, settingsPath: FX_AGENT_SETTINGS_PATH, mcpPath: FX_AGENT_MCP_PATH });
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: f.sdk, backends: createBackendRegistry([old]), measureRetryDelayMs: 0 });
+    const made = await port.createSandbox({ sandboxName: NAME, retention: retentionPolicyFor("code-reviewer"), timeoutMs: 7_200_000, networkPolicy: [] });
+    expect(() => port.startDetached(made, startOpts({ model: "opus-5.6" }))).toThrow("too old for this model");
+    expect(f.events).not.toContain("agentCommand");
   });
 });

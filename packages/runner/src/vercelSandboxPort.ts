@@ -5,7 +5,7 @@ import { reportError } from "@fx/telemetry";
 import type { NetworkPolicy, NetworkPolicyRule as SdkNetworkPolicyRule } from "@vercel/sandbox";
 import { GITHUB_FORWARDED_HOSTS, githubForwardUrlForHost, type NetworkPolicyRule } from "./networkPolicy.js";
 import { contextWindowTokensFor, type ModelId } from "@fx/spend";
-import { CLI_MODEL_NAMES, CONTEXT_WARN_PCT, ContextLedgerCapture, endsWithEnvelopeBlock, extractAgentOutputEnvelope, contextPct, contextSpillWrites, modelIdForCliName } from "@fulcrumaxe/runner-protocol";
+import { CLI_MODEL_NAMES, cliRunsModel, CONTEXT_WARN_PCT, ContextLedgerCapture, endsWithEnvelopeBlock, extractAgentOutputEnvelope, contextPct, contextSpillWrites, modelIdForCliName } from "@fulcrumaxe/runner-protocol";
 import {
   DETECT_NONE,
   DETECT_NPM,
@@ -1369,6 +1369,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     recordPathFor(opts.runId); // a run id the recorder's path cannot carry is refused before anything starts
     const cliModel = Object.hasOwn(CLI_MODEL_NAMES, opts.model) ? CLI_MODEL_NAMES[opts.model as ModelId] : undefined;
     if (cliModel === undefined) throw new Error("createVercelSandboxPort: model has no CLI model name");
+    // Covers resume too, which skips admit: a CLI too old for the model starts nothing, and no other model is used.
+    if (!cliRunsModel(opts.model, backend.cliVersion)) throw new Error("createVercelSandboxPort: the sandbox image's CLI is too old for this model");
     // D#600 CX-6a: the model's window, for the context warning. A model with no figure (or a price table that cannot be read) has no window, and the run gets no context_pct.
     let windowTokens: number | undefined;
     try {

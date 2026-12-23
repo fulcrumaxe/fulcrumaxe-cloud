@@ -86,5 +86,5 @@ export interface RepoGuardSettings {
  * core would be a cycle). `packages/model-router/test/role-model-parity.test.ts`
  * fails if this list, the router's tier order or the database CHECK drift.
  */
-export const ROLE_MODEL_IDS = ['haiku-4.5', 'sonnet-5', 'opus-5'] as const;
+export const ROLE_MODEL_IDS = ['haiku-4.5', 'sonnet-5', 'opus-5', 'opus-5.6'] as const;
 export type RoleModelId = (typeof ROLE_MODEL_IDS)[number];

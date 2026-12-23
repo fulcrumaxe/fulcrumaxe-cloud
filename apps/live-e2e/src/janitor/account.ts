@@ -56,7 +56,7 @@ const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFin
 /** Model tiers, weakest (cheapest) first. A model outside this list is unknown and ranks as the most expensive. */
 const MODEL_ORDER = ["haiku-4.5", "sonnet-5", "opus-5"] as const;
 const rank = (model: string): number => {
-  const i = (MODEL_ORDER as readonly string[]).indexOf(model);
+  const i = (MODEL_ORDER as readonly string[]).indexOf(model === "opus-5.6" ? "opus-5" : model);
   return i < 0 ? MODEL_ORDER.length : i;
 };
 /** The model the baseline pins a role to. */

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { MODEL_MIN_CLI, cliRunsModel, modelIdForCliName } from "@fulcrumaxe/runner-protocol";
 import { accessSync, constants, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { HOST_REQUIRED_FLAGS, REQUIRED_FLAGS } from "./argv.js";
@@ -44,6 +45,13 @@ export function compareVersions(a: string, b: string): number {
 
 export function versionSupported(version: string): boolean {
   return compareVersions(version, MIN_CLAUDE_VERSION) >= 0;
+}
+
+/** Why this CLI cannot run the model it was given by CLI name, or `undefined`. The job is refused before any process starts; no other model is used. */
+export function modelTooNewFor(cliModel: string, version: string): string | undefined {
+  const id = modelIdForCliName(cliModel);
+  if (id === undefined || cliRunsModel(id, version)) return undefined;
+  return `${cliModel} needs Claude Code ${MODEL_MIN_CLI[id]} or newer and this is ${version}; upgrade Claude Code`;
 }
 
 function assertRunnable(file: string): void {

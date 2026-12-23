@@ -63,7 +63,8 @@ export function escalate(previousRun: PreviousRun): EscalationResult | null {
   }
 
   const nextRank = Math.min(currentRank + 1, MODEL_TIER_ORDER.length - 1);
-  let model = MODEL_TIER_ORDER[nextRank] as ModelId;
+  // At the top tier the run keeps its own model: one model of a tier is never swapped for another.
+  let model = nextRank === currentRank ? previousRun.model : (MODEL_TIER_ORDER[nextRank] as ModelId);
 
   // Floors always win here too, exactly as in route() -- escalation must
   // never be a route around a role's security floor.
