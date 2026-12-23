@@ -15,6 +15,7 @@ import { discussingItem } from "../plan/helpers/panelFixtures.js";
 import { seedAccount, seedRepo } from "../build/helpers/seed.js";
 import { pgHarness } from "../helpers/pgHarness.js";
 import { FAKE_MERGE_BASE, defaultGhId, fakeGitHubRest, freshRepo, type FakeRepoState } from "./helpers/fakeGitHubRest.js";
+import type { GitHubHttpRequest } from "../../src/build/githubMergePort.js";
 
 // The mode answer is kept per repository and branch in the process: every case reads afresh.
 beforeEach(() => clearMergeQueueModeCache());
@@ -911,6 +912,8 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1e: a hosted cloud item counts fx-gate1 on
       return { w, g1, run, attesterReads };
     }
     const gate1Posts = (w: World) => w.pub.posts.filter((p) => p.sha === PUB_HEAD && (p.body as { context?: string }).context === "fx-gate1").map((p) => p.body);
+    const STATUSES_PATH = `/repos/acme/widgets-public/commits/${PUB_HEAD}/statuses`;
+    const statusesReads = (w: World) => w.pub.requests.filter((r) => r.method === "GET" && r.path === STATUSES_PATH).length;
 
     it("only a foreign fx-gate1 (a person's, a token's): ours is posted, the status is read again, and the item merges", async () => {
       const t = await inFlight();
@@ -924,6 +927,128 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1e: a hosted cloud item counts fx-gate1 on
       const t = await inFlight({ creator: null });
       expect(await t.run(ATTEST)).toMatchObject({ outcome: "merged" });
       expect(gate1Posts(t.w)).toHaveLength(1);
+    });
+
+    it("fx-gate1 required and none on the head before: the gate's decision uses the snapshot read AFTER the post, and merges", async () => {
+      const t = await inFlight({ creator: null });
+      t.w.pub.requiredContexts = ["fx-gate1"];
+      expect(await t.run(ATTEST)).toMatchObject({ outcome: "merged", headSha: PUB_HEAD });
+      expect(gate1Posts(t.w)).toEqual([{ state: "success", context: "fx-gate1", description: GATE1_DESCRIPTIONS.success }]);
+      expect(t.w.pub.merges).toEqual([{ sha: PUB_HEAD, method: "squash" }]);
+    });
+
+    describe("a lagging statuses read right after our own post", () => {
+      /** The pre-post history (`statusLog`'s one entry, a person's fx-gate1), in the exact REST shape the fake answers `commits/.../statuses` with. */
+      const PRE_POST_BODY = [{ id: 1, context: "fx-gate1", state: "success", description: null, creator: { login: AGENT.login, type: "User" } }];
+      /** Wraps the public fake's client so every GET of `commits/<PUB_HEAD>/statuses` still goes to the real fake (so it is recorded, and our post still
+       * takes effect there), but the first one right after our POST answers with the pre-post history instead of the real, now-updated list; `always`
+       * keeps hiding it on every later read too (never just the first). */
+      function laggingHttp(w: World, g1: ReturnType<typeof gate1World>, always: boolean) {
+        const real = fakeGitHubRest(w.pub, { gate1: g1 });
+        let posted = false;
+        let hidden = false;
+        return {
+          async request(req: GitHubHttpRequest) {
+            const res = await real.request(req);
+            if (req.method === "POST" && req.path === `/repos/acme/widgets-public/statuses/${PUB_HEAD}` && (req.body as { context?: string } | undefined)?.context === "fx-gate1") posted = true;
+            if (req.method === "GET" && req.path === STATUSES_PATH && posted && (always || !hidden)) {
+              hidden = true;
+              return { status: 200, body: PRE_POST_BODY };
+            }
+            return res;
+          },
+        };
+      }
+      async function laggingRun(o: { creator?: { __typename: string; login: string } | null; runs?: ReturnType<typeof actions> } = {}, always: boolean) {
+        const t = await inFlight(o);
+        // A person's fx-gate1 is the history a GET right after our post would still lag behind.
+        t.w.pub.statusLog = { [PUB_HEAD]: [{ context: "fx-gate1", state: "success", creator: { login: AGENT.login, type: "User" } }] };
+        const plain = fakeGitHubRest(t.w.priv);
+        const lagging = laggingHttp(t.w, t.g1, always);
+        const out = await runMergeGateForItem(
+          { pool: h.runWriterPool, repoVisibility: async () => "private" as const, authorTrust: BOT_TRUST, queueDocuments: QUEUE_DOCS, http: plain, publicPlane: { open: async () => lagging, read: readPublicPullRequest(h.runWriterPool) }, gate1Status: ATTEST },
+          { accountId: t.w.accountId, workItemId: t.w.workItemId, prNumber: t.w.priv.prNumber },
+        );
+        return { w: t.w, out };
+      }
+
+      it("lags once: the gate reads once more, sees our success, and merges", async () => {
+        const { w, out } = await laggingRun({}, false);
+        expect(out).toMatchObject({ outcome: "merged", headSha: PUB_HEAD });
+        expect(gate1Posts(w)).toHaveLength(1);
+        expect(reasonsOf(out)).not.toContain("gate1_status_foreign");
+        // The baseline (no lag) reads this endpoint 3 times (the initial creator check, the attester's own oursSucceeded check, and today's one
+        // re-read after the post); the lag forces exactly one extra read before our success is seen.
+        expect(statusesReads(w)).toBe(4);
+      });
+
+      it("still not visible after the second read: the gate answers pending, not foreign, and merges nothing", async () => {
+        const { w, out } = await laggingRun({}, true);
+        expect(out.outcome).toBe("ready_human_merges");
+        expect(reasonsOf(out)).toContain("ci_not_green");
+        expect(reasonsOf(out)).not.toContain("gate1_status_foreign");
+        expect(w.pub.merges).toEqual([]);
+        expect(gate1Posts(w)).toHaveLength(1);
+      });
+
+      it("our success was already there and two reads lag (the gate's first and its confirming one): an `already` answer gets one more read too, and merges", async () => {
+        const t = await inFlight({ creator: OURS });
+        const real = fakeGitHubRest(t.w.pub, { gate1: t.g1 });
+        let reads = 0;
+        // Reads 1 (the gate's own) and 3 (the one right after the attester's answer) show the person's older status; 2 (the attester's) and 4 are current.
+        const lagging = {
+          async request(req: GitHubHttpRequest) {
+            const res = await real.request(req);
+            if (req.method !== "GET" || req.path !== STATUSES_PATH) return res;
+            reads += 1;
+            return reads === 1 || reads === 3 ? { status: 200, body: PRE_POST_BODY } : res;
+          },
+        };
+        const out = await runMergeGateForItem(
+          { pool: h.runWriterPool, repoVisibility: async () => "private" as const, authorTrust: BOT_TRUST, queueDocuments: QUEUE_DOCS, http: fakeGitHubRest(t.w.priv), publicPlane: { open: async () => lagging, read: readPublicPullRequest(h.runWriterPool) }, gate1Status: ATTEST },
+          { accountId: t.w.accountId, workItemId: t.w.workItemId, prNumber: t.w.priv.prNumber },
+        );
+        expect(out).toMatchObject({ outcome: "merged", headSha: PUB_HEAD });
+        expect(reasonsOf(out)).toEqual([]);
+        expect(gate1Posts(t.w)).toEqual([]);
+        expect(statusesReads(t.w)).toBe(4);
+      });
+    });
+
+    describe("the snapshot's own status read (not the creator check) lags behind the post for one re-read, then is current", () => {
+      const SINGULAR_STATUS_PATH = `/repos/acme/widgets-public/commits/${PUB_HEAD}/status`;
+      /** Wraps the public fake's client so the combined `commits/<PUB_HEAD>/status` read (the source of `getCiSnapshot`'s own snapshot, distinct
+       * from the `.../statuses` list the creator check reads) answers as it did before our post for exactly the first read right after it, then goes
+       * back to the real, now-updated answer. Unlike `laggingHttp` above, this hides the snapshot itself, not who posted it. */
+      function snapshotLaggingHttp(w: World, g1: ReturnType<typeof gate1World>) {
+        const real = fakeGitHubRest(w.pub, { gate1: g1 });
+        let posted = false;
+        let hidden = false;
+        return {
+          async request(req: GitHubHttpRequest) {
+            if (req.method === "POST" && req.path === `/repos/acme/widgets-public/statuses/${PUB_HEAD}` && (req.body as { context?: string } | undefined)?.context === "fx-gate1") posted = true;
+            if (req.method === "GET" && req.path === SINGULAR_STATUS_PATH && posted && !hidden) {
+              hidden = true;
+              return { status: 200, body: { sha: PUB_HEAD, state: "pending", total_count: 0, statuses: [] } };
+            }
+            return real.request(req);
+          },
+        };
+      }
+
+      it("fx-gate1 required, none on the head before: the gate's decision uses the snapshot from the second re-read, and merges", async () => {
+        const t = await inFlight({ creator: null });
+        t.w.pub.requiredContexts = ["fx-gate1"];
+        const lagging = snapshotLaggingHttp(t.w, t.g1);
+        const out = await runMergeGateForItem(
+          { pool: h.runWriterPool, repoVisibility: async () => "private" as const, authorTrust: BOT_TRUST, queueDocuments: QUEUE_DOCS, http: fakeGitHubRest(t.w.priv), publicPlane: { open: async () => lagging, read: readPublicPullRequest(h.runWriterPool) }, gate1Status: ATTEST },
+          { accountId: t.w.accountId, workItemId: t.w.workItemId, prNumber: t.w.priv.prNumber },
+        );
+        expect(out).toMatchObject({ outcome: "merged", headSha: PUB_HEAD });
+        expect(gate1Posts(t.w)).toHaveLength(1);
+        expect(reasonsOf(out)).not.toContain("gate1_status_foreign");
+        expect(t.w.pub.merges).toEqual([{ sha: PUB_HEAD, method: "squash" }]);
+      });
     });
 
     it("the attester says wait (no ci:full yet: the label is added): the gate waits, nothing is posted, nothing is merged, and it is not read as foreign", async () => {
@@ -949,13 +1074,17 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1e: a hosted cloud item counts fx-gate1 on
       }
     });
 
-    it("a red full run: the attester posts failure, the gate takes the failure path, nothing is merged", async () => {
+    it("a red full run: the attester posts failure, the gate takes the failure path, nothing is merged, and no second re-read is made", async () => {
       const t = await inFlight({ runs: actions(AFTER, "failure") });
       const out = await t.run(ATTEST);
       expect(out.outcome).toBe("ready_human_merges");
       expect(reasonsOf(out)).toContain("ci_not_green");
+      expect(reasonsOf(out)).not.toContain("gate1_status_foreign");
       expect(gate1Posts(t.w)).toEqual([{ state: "failure", context: "fx-gate1", description: GATE1_DESCRIPTIONS.failure.ci_red }]);
       expect(t.w.pub.merges).toEqual([]);
+      // Unlike a posted success, a posted failure takes today's single re-read only: the initial creator check, the attester's own
+      // oursSucceeded check, and one re-read after the post.
+      expect(statusesReads(t.w)).toBe(3);
     });
 
     it("a change to CI files is refused before any label: failure posted, nothing merged", async () => {
@@ -963,6 +1092,17 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1e: a hosted cloud item counts fx-gate1 on
       t.w.pub.files = [{ filename: ".github/workflows/ci.yml", status: "modified", sha: BLOB, patch: "@@ -1 +1 @@\n+x", changes: 1 }];
       expect((await t.run(ATTEST)).outcome).toBe("ready_human_merges");
       expect(t.g1.labelAdds).toBe(0);
+      expect(gate1Posts(t.w)).toEqual([{ state: "failure", context: "fx-gate1", description: GATE1_DESCRIPTIONS.failure.ci_paths }]);
+      expect(t.w.pub.merges).toEqual([]);
+    });
+
+    it("no fx-gate1 on the head before, and a CI-file change refused as failure: the gate's decision uses the snapshot read right after the post", async () => {
+      const t = await inFlight({ creator: null, labeled: false });
+      t.w.pub.files = [{ filename: ".github/workflows/ci.yml", status: "modified", sha: BLOB, patch: "@@ -1 +1 @@\n+x", changes: 1 }];
+      const out = await t.run(ATTEST);
+      expect(out.outcome).toBe("ready_human_merges");
+      expect(reasonsOf(out)).toContain("ci_not_green");
+      expect(reasonsOf(out)).not.toContain("gate1_status_foreign");
       expect(gate1Posts(t.w)).toEqual([{ state: "failure", context: "fx-gate1", description: GATE1_DESCRIPTIONS.failure.ci_paths }]);
       expect(t.w.pub.merges).toEqual([]);
     });

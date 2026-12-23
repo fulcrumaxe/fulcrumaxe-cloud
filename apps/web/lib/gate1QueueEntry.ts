@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
-import { attestGate1Head, attestQueueEntry, listQueueEntryCandidates, loadReviewContext, parseGate1AttestRepos, type GitHubHttp, type QueueEntryOutcome } from "@fx/pipeline";
+import { attestGate1Head, attestQueueEntry, isLocalGitHubHttp, listQueueEntryCandidates, loadReviewContext, parseGate1AttestRepos, type GitHubHttp, type QueueEntryOutcome } from "@fx/pipeline";
 import { MERGE_QUEUE_ENTRY_DOCUMENT, type GithubWebhookEventName, type GithubWebhookPayload } from "@fx/github";
 import { reportError } from "@fx/telemetry";
 import { openInstallationHttp, readRepoAppLogin } from "./github/installationHttp";
@@ -139,6 +139,39 @@ async function recheckAfterExit(pool: Pool, accountId: string, exit: QueueExit, 
   if (firstError !== null) throw firstError;
 }
 
+type Json = Record<string, unknown>;
+const isObj = (v: unknown): v is Json => v !== null && typeof v === "object" && !Array.isArray(v);
+const fail = (what: string): never => {
+  throw new Error(`gate1 queue entry live head: ${what}`);
+};
+
+/**
+ * The pull request's head as GitHub holds it NOW (not the entry's stamped head), read through the same client the attester was opened with: A18
+ * (`Gate1QueueEntries`) on a fenced client, the pinned `MERGE_QUEUE_ENTRY_DOCUMENT` on a hosted one. A pull request no longer in the queue (absent from
+ * the fenced list, or `mergeQueueEntry` null/`state` not `OPEN` on the hosted document), or a node without a 40-hex head, answers the empty string
+ * (never equal to a sha); a non-200 answer, a GraphQL `errors` array or a malformed body throws.
+ */
+async function readLiveQueueHead(headHttp: GitHubHttp, repo: { owner: string; name: string; base: string }, prNumber: number): Promise<string> {
+  if (isLocalGitHubHttp(headHttp)) {
+    const res = await headHttp.graphql("Gate1QueueEntries", { owner: repo.owner, name: repo.name, branch: repo.base });
+    if (res.status !== 200 || !isObj(res.body) || res.body.errors !== undefined || !isObj(res.body.data) || !isObj(res.body.data.repository)) return fail("Gate1QueueEntries unreadable");
+    const mergeQueue = res.body.data.repository.mergeQueue;
+    if (mergeQueue === null) return "";
+    if (!isObj(mergeQueue) || !isObj(mergeQueue.entries) || !Array.isArray(mergeQueue.entries.nodes)) return fail("Gate1QueueEntries entries");
+    const node = (mergeQueue.entries.nodes as unknown[]).find((n) => isObj(n) && isObj(n.pullRequest) && n.pullRequest.number === prNumber);
+    const head = isObj(node) && isObj(node.pullRequest) ? node.pullRequest.headRefOid : undefined;
+    return typeof head === "string" && SHA.test(head) ? head : "";
+  }
+  const res = await headHttp.request({ method: "POST", path: "/graphql", body: { query: MERGE_QUEUE_ENTRY_DOCUMENT, variables: { owner: repo.owner, name: repo.name, number: prNumber } } });
+  if (res.status !== 200 || !isObj(res.body) || res.body.errors !== undefined || !isObj(res.body.data) || !isObj(res.body.data.repository)) return fail("merge queue entry unreadable");
+  const pr = res.body.data.repository.pullRequest;
+  if (!isObj(pr)) return "";
+  const queued = pr.mergeQueueEntry;
+  if (queued === null || queued === undefined || pr.state !== "OPEN") return "";
+  const head = pr.headRefOid;
+  return typeof head === "string" && SHA.test(head) ? head : "";
+}
+
 async function attestWake(pool: Pool, accountId: string, wake: QueueEntryWake, deps: Gate1QueueEntryDeps, exitedPr: number | null): Promise<QueueEntryOutcome | null> {
   const event = { accountId };
   // The setting first: an unlisted repository gets no read of ours at all, not even of our own records.
@@ -163,8 +196,9 @@ async function attestWake(pool: Pool, accountId: string, wake: QueueEntryWake, d
     const l = await loadReviewContext(pool, event.accountId, item.workItemId);
     if (!l.ok) return false;
     const headHttp: GitHubHttp = await openForRepo(deps.open ?? openInstallationHttp, l.ctx.executionMode, "merge_gate", { repoId: l.ctx.repoId, owner, name }, { withoutMerge: true, gate1Attest: true });
-    // A queued head cannot move under its entry (a push dequeues the pull request), so the entry's head stands for the live read.
-    const r = await attestGate1Head(headHttp, { repos, owner, name, number: e.prNumber, sha: e.head, ourLogin: () => ourLogin(l.ctx.repoId), readHead: async () => e.head });
+    // A push racing the entries read can pair a stale sha with new files, so the attester is handed a live read of the pull request's head, not the
+    // entry's stamped one.
+    const r = await attestGate1Head(headHttp, { repos, owner, name, number: e.prNumber, sha: e.head, ourLogin: () => ourLogin(l.ctx.repoId), readHead: () => readLiveQueueHead(headHttp, { owner, name, base: wake.base }, e.prNumber) });
     return (r.kind === "posted" && r.state === "success") || r.kind === "already";
   };
   const out = await attestQueueEntry(http, { attestHead, repos, owner, name, base: wake.base, prNumber: wake.prNumber, baseSha: wake.baseSha, entrySha: wake.entrySha, ourLogin: () => ourLogin(ctx.repoId), ...(ctx.executionMode === "runner_local" ? {} : { entryDocument: MERGE_QUEUE_ENTRY_DOCUMENT }) });

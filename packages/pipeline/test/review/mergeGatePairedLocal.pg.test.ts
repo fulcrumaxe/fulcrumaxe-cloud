@@ -1212,9 +1212,9 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1c: a cloud item counts fx-gate1 only when
     const AFTER = "2026-11-07T10:05:00Z";
     const ATTEST: Gate1StatusCheck = { ...LISTED, attest: true };
     const actions = (startedAt: string, conclusion: string | null = "success") => GATE1_WORKFLOW_CONTEXTS.map((name) => ({ name, status: "completed", conclusion, startedAt, app: { id: ACTIONS_APP_ID } }));
-    async function inFlight(o: { creator?: { __typename: string; login: string } | null; runs?: ReturnType<typeof actions>; labeled?: boolean; fence?: "attest" | "status" } = {}) {
+    async function inFlight(o: { creator?: { __typename: string; login: string } | null; runs?: ReturnType<typeof actions>; labeled?: boolean; fence?: "attest" | "status"; stamp?: string; managed?: boolean } = {}) {
       const creator = o.creator === undefined ? AGENT : o.creator;
-      const w = await world({ pub: { checks: { [PUB_HEAD]: o.runs ?? actions(AFTER) }, ...(creator === null ? {} : { statuses: { [PUB_HEAD]: { "fx-gate1": "success" } } }) } });
+      const w = await world({ ...(o.stamp !== undefined ? { stamp: o.stamp } : {}), ...(o.managed !== undefined ? { managed: o.managed } : {}), pub: { checks: { [PUB_HEAD]: o.runs ?? actions(AFTER) }, ...(creator === null ? {} : { statuses: { [PUB_HEAD]: { "fx-gate1": "success" } } }) } });
       const g1 = gate1World({ creators: creator === null ? {} : { [PUB_HEAD]: creator }, ...(o.labeled === false ? {} : { labels: ["ci:full"], labelEvents: [{ event: "labeled" as const, label: "ci:full", createdAt: T }] }) });
       const pub = fakeGitHubLocal(w.pub, { exclude: ["A10"], queue: { graphql: false, rules: false }, gate1: g1, gate1Fence: o.fence ?? "attest" });
       const calls: DelegateCall[] = [];
@@ -1272,6 +1272,18 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1c: a cloud item counts fx-gate1 only when
       await unlisted.run({ repos: new Set(["acme/other"]), ourLogin: LISTED.ourLogin, attest: true });
       for (const l of ["A14", "A15", "A16", "A17"]) expect(unlisted.labels().has(l), l).toBe(false);
       expect(unlisted.gate1Posts()).toEqual([]);
+    });
+
+    it("a head the platform did not stamp, or a person's branch, is never attested", async () => {
+      for (const o of [{ stamp: "e".repeat(40), creator: null }, { managed: true, creator: null }] as const) {
+        const t = await inFlight(o);
+        expect(await t.run(ATTEST)).not.toMatchObject({ outcome: "merge_delegated" });
+        expect(t.gate1Posts()).toEqual([]);
+        expect(t.calls).toEqual([]);
+        for (const l of ["A14", "A15", "A16", "A17"]) expect(t.labels().has(l), JSON.stringify(o)).toBe(false);
+        expect(t.pub.denied).toEqual([]);
+        expect(t.pub.refused).toEqual([]);
+      }
     });
   });
 });
