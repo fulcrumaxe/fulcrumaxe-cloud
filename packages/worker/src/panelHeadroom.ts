@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { checkHeadroom, type HeadroomParams } from "@fx/spend";
+import { checkHeadroom, envelopeRunUsd, type HeadroomParams } from "@fx/spend";
 import type { SeatRequest, SeatResult } from "./seat.js";
 
 /**
@@ -29,7 +29,7 @@ export function headroomSpendFor<T extends Omit<HeadroomParams, "accountId">>(sp
   return operator ? { ...spend, ...NO_MODEL_MONEY_SPEND } : spend;
 }
 
-export async function checkRoundHeadroom(runnerPool: Pool, resolveRunSeat: (request: SeatRequest) => Promise<SeatResult>, who: { accountId: string; workItemId: string }, roles: readonly string[], isOperatorAccount?: (accountId: string) => boolean): Promise<RoundHeadroom> {
+export async function checkRoundHeadroom(runnerPool: Pool, resolveRunSeat: (request: SeatRequest) => Promise<SeatResult>, who: { accountId: string; workItemId: string }, roles: readonly string[], isOperatorAccount?: (accountId: string) => boolean, needsRoom?: (roundUsd: number) => Promise<void>): Promise<RoundHeadroom> {
   const seats: Array<Omit<HeadroomParams, "accountId">> = [];
   const operator = isOperatorAccount?.(who.accountId) === true;
   for (const role of roles) {
@@ -38,9 +38,14 @@ export async function checkRoundHeadroom(runnerPool: Pool, resolveRunSeat: (requ
     seats.push(headroomSpendFor(seat.seat.spend, operator));
   }
   if (seats.length === 0) return { ok: true };
+  // The item's own limit refused: `needsRoom` is told what the whole round would take from it.
+  const denied = async (reason: string): Promise<RoundHeadroom> => {
+    if (reason === "envelope_exceeded") await needsRoom?.(seats.reduce((total, s) => total + (envelopeRunUsd(s) ?? 0), 0));
+    return { ok: false, reason };
+  };
   for (const spend of seats) {
     const one = await checkHeadroom(runnerPool, { ...spend, accountId: who.accountId });
-    if (one.decision === "deny") return { ok: false, reason: one.reason };
+    if (one.decision === "deny") return denied(one.reason);
   }
   if (seats.length === 1) return { ok: true };
   // The round as a whole, asked as ONE reservation: the estimates added up (model, compute and the envelope floor), the per-run limit lifted (it was asked of each seat
@@ -63,6 +68,6 @@ export async function checkRoundHeadroom(runnerPool: Pool, resolveRunSeat: (requ
     ...(seats.some((s) => s.envelopeFloorUsd !== undefined) && { envelopeFloorUsd: sum("envelopeFloorUsd") }),
     perSpawnCapUsd: Number.MAX_SAFE_INTEGER,
   });
-  if (whole.decision === "deny") return { ok: false, reason: whole.reason };
+  if (whole.decision === "deny") return denied(whole.reason);
   return { ok: true };
 }

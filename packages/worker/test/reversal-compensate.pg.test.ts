@@ -132,6 +132,8 @@ describe("reversal compensation worker step [pg]", { timeout: 120_000 }, () => {
       expect(await advances(i)).toEqual([{ requested_by: `session:${i.userId}` }]);
       expect(await rowOf(i)).toMatchObject({ state: "done", reason_code: null, attempts: 1, pr_number: 7 });
       expect((await rowOf(i)).run_action_id).not.toBeNull();
+      // Filed by the tick, not pressed: marked, so it ends no later "stop" (migration 1239).
+      expect((await admin.query("SELECT 1 FROM audit_log WHERE action = 'run_action.automatic' AND payload ->> 'action_id' = $1", [(await rowOf(i)).run_action_id])).rows).toHaveLength(1);
       expect(blocks).toEqual([i.itemId]);
     });
 

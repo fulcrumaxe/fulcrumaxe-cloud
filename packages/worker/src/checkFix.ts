@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { CHECK_FAILED_FILES_MAX, CHECK_FAILED_FILE_CHARS, CHECK_FIX_SCOPE_EXTRA_MAX, CHECK_HEADER_END_MIN_PROTOCOL, ITEM_PR_BRANCH, MAX_JOB_SCOPE_ENTRIES, OUT_OF_SCOPE_FILES_PROTOCOL, checkFixScopeExtra, parseAcceptanceScope, readCheckFailedFiles } from "@fulcrumaxe/runner-protocol";
-import { DispatchFailedError, IdempotencyKeyTakenError, ExecutionModeChangedError, JobIssueError, PREVIEW_WORKDIR, acceptQueuedRunnerRun, insertRunEvent, readBoundItemBranch, readRecordedRunnerPullRequest, RUNNER_RUN_BRANCH, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { DispatchFailedError, StartBlockedError, IdempotencyKeyTakenError, ExecutionModeChangedError, JobIssueError, PREVIEW_WORKDIR, acceptQueuedRunnerRun, insertRunEvent, readBoundItemBranch, readRecordedRunnerPullRequest, RUNNER_RUN_BRANCH, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { escapeFenceLookalikes, fixPrivatePathsLine, TEST_DECISION_LINE } from "@fx/pipeline";
 import { ForeignSessionError, SharedSandboxError } from "@fx/pipeline";
 import { decisionStartFor } from "./decisionStart.js";
@@ -345,6 +345,7 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
     // The issuer found no branch to continue: the same named reason, not a generic failure. Other refusals keep the generic word.
     // The item moved to the other side since the failed run: the branch cannot be continued from here, so the same named reason.
     if (err instanceof ExecutionModeChangedError) return { ok: false, reason: CHECK_FIX_BRANCH_UNKNOWN };
+    if (err instanceof StartBlockedError) return { ok: false, reason: err.reason };
     const refusal = err instanceof DispatchFailedError ? err.originalError : err;
     if (refusal instanceof JobIssueError && refusal.code === "continues_without_branch") return { ok: false, reason: CHECK_FIX_BRANCH_UNKNOWN };
     // The base the cloud signed belongs to another branch than the one the issuer resolved: the round could not be republished, so it says so by name.

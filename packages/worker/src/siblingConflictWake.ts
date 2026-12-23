@@ -1,6 +1,8 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
+import { automaticRestartHolds } from "@fx/core/src/decisions/childLaunch.js";
+import { readStartBlock } from "@fx/core/src/work-items/startBlock.js";
 import { stageApprovalGate, type StageGateEntry } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { reportError } from "@fx/telemetry";
 import type { GateReaskDeps } from "./gateReask.js";
@@ -97,6 +99,13 @@ export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDep
   const planned = await withTenant(runnerPool, accountId, async (client): Promise<{ skip: string } | { approval: { id: string; userId: string }; haltEpoch: number }> => {
     const approved = await stageApprovalGate(client, accountId, workItemId, SIBLING_ENTRY);
     if ("skip" in approved) return approved;
+    const block = await readStartBlock(client, workItemId);
+    if (block !== null) return { skip: block };
+    // The same rule as the parked-stage sweep: a piece only the product launched restarts only while the product would still launch it.
+    if (!(await automaticRestartHolds(client, accountId, workItemId))) {
+      await recordDriverEvent(client, accountId, { workItemId, kind: "stopped", code: "start_needs_person", dedupeKey: `stop:${approved.approval.id}:start_needs_person` });
+      return { skip: "start_needs_person" };
+    }
     const item = (
       await client.query<{ stage: string; escalated_at: Date | null; approved_at: Date | null; gate_seq: string | null; gate_head: string | null; push_head: string | null }>(
         `SELECT w.stage,

@@ -287,7 +287,8 @@ async function approve(ctx: RouteContext, id: string) {
     // A child (planned PR or follow-up) is held to its parent's approval, not one of its own (the receipts and the launch rule read the parent's), so no approval row is written for it.
     // At `triaged` its Approve is the launch, made below by the same approver a click on the sub-item uses; at any later stage it is the ordinary advance request.
     if (item.child) {
-      if (item.stage === "triaged") launched.launch = { parentId: item.parent_id!, key: item.planned_pr_key! };
+      // A piece that was launched and has a run behind it is not launched again (the launch would answer "already started" and file nothing): its Approve is the ordinary request.
+      if (item.stage === "triaged" && (await client.query("SELECT 1 FROM agent_runs WHERE work_item_id = $1 AND status <> 'cancelled' LIMIT 1", [id])).rows.length === 0) launched.launch = { parentId: item.parent_id!, key: item.planned_pr_key! };
       return;
     }
     // D#483 S5-b2a: the person's click is a record (migration 0906). Written after every refusal above and before the request, so an item whose

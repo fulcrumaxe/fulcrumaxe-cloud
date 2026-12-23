@@ -7,7 +7,7 @@ import { createPool } from "@fx/db/src/pool.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { sandboxRunBranch } from "@fx/core/src/work-items/buildIdentity.js";
-import { DispatchFailedError, ExecutionModeChangedError, IdempotencyKeyTakenError, JobIssueError, RUNNER_CONTINUES_BOUND_KIND, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { insertAgentRun, DispatchFailedError, ExecutionModeChangedError, IdempotencyKeyTakenError, JobIssueError, RUNNER_CONTINUES_BOUND_KIND, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { maxFixRounds } from "@fx/spend";
 import type { BranchSyncOutcome } from "@fx/github";
 import { ForeignSessionError, SharedSandboxError, createStackBasePort } from "@fx/pipeline";
@@ -165,6 +165,26 @@ describe("check fix round [pg]", () => {
     expect(await module.advanceStartCheckFix({ accountId: A.accountId, userId: A.userId, workItemId: A.workItemId, haltEpoch: 0 }, failed)).toEqual({ ok: true, runId });
     expect(handed).toMatchObject([{ slice: true }]);
     expect(follow.mock.calls).toMatchObject([[{ runId, accountId: A.accountId, hookToken: "t", slice: { startedMs: 1_700_000_000_000 } }]]);
+  });
+
+  /** The item's spending question, answered "stop" (the rows the question and its answer leave). */
+  async function stopPressed(a: { accountId: string; userId: string }, w: string): Promise<void> {
+    const ask = (await admin.query<{ id: string }>(
+      `INSERT INTO decision_asks (account_id, work_item_id, decision_type, options, proposed, rationale, input_trust_classes, answer_due_at, timeout_outcome)
+       VALUES ($1, $2, 'spend_past_envelope', '[{"id":"raise_limit","label":"Raise"},{"id":"stop_item","label":"Stop"}]', 'stop_item', 'why', '[]', now() + interval '1 day', 'stop_and_flag') RETURNING id`, [a.accountId, w])).rows[0]!.id;
+    await admin.query("UPDATE decision_asks SET state = 'answered', answered_option = 'stop_item', answered_by = $2, answered_at = now() WHERE id = $1", [ask, a.userId]);
+  }
+
+  it("after \"stop\" on the item's spending question the check fix round makes no run and says why", async () => {
+    const failed = await ended({ reason: "check_failed", summary: "FAIL" });
+    await stopPressed(A, A.workItemId);
+    const runs = async () => (await admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE work_item_id = $1", [A.workItemId])).rows[0].n;
+    const before = await runs();
+    // The run is created the way the real starter and the real resume create it.
+    const real = async (input: StartAgentRunInput) => insertAgentRun(writerPool, { id: randomUUID(), accountId: input.accountId, workItemId: input.workItemId, parentRunId: input.parentRunId, role: input.role, runtime: "production", executionMode: "sandbox", dispatchRepoId: input.repoId, dispatchPrNumber: null });
+    const created: CheckFixDeps = { ...deps(), starter: { start: async (input) => ({ runId: (await real(input)).id }) }, resume: async (_p, _r, input) => ({ id: (await real(input as never)).id, status: "running" }) as never };
+    expect(await startCheckFixRound(created, who(), failed)).toEqual({ ok: false, reason: "stopped_by_person" });
+    expect(await runs()).toBe(before);
   });
 
   it("starts a fix round that resumes the failed run: the parent, the issue number, a bounded prompt with the command and the output tail inside the untrusted fence", async () => {

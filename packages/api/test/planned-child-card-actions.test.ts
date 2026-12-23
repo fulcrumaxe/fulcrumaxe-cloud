@@ -100,6 +100,15 @@ describe('card actions on a planned PR child [pg]', { timeout: 120_000 }, () => 
     expect((await requests(k)).map((r) => r.kind)).toEqual(['advance_work_item']);
   });
 
+  // A piece parked at its limit has a refused run behind it: launching it again would answer "already started" and file nothing, so its Approve is the ordinary request.
+  it('approve at triaged of a piece that was launched and has a run behind it files its advance request in the person\'s name', async () => {
+    const k = await kid({ stage: 'triaged' });
+    await admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status) VALUES ($1, $2, 'executor', 'local', 'refused_spend')", [k.f.t.accountId, k.child]);
+    const res = await post(k, 'approve');
+    expect(res.status).toBe(202);
+    expect(await requests(k)).toEqual([{ kind: 'advance_work_item', requested_by: `session:${k.f.t.userId}` }]);
+  });
+
   it('approve is still refused where an issue-backed item is: a merged child is 409 not_approvable, nothing written', async () => {
     const k = await kid({ stage: 'merged' });
     const res = await post(k, 'approve');

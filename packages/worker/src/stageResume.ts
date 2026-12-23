@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { recordDriverEvent, type WaitingStage } from "@fx/core/src/work-items/driverEvents.js";
-import { checkHeadroom } from "@fx/spend";
+import { checkHeadroom, envelopeRunUsd } from "@fx/spend";
 import { headroomSpendFor } from "./panelHeadroom.js";
 import { STAGE_TERMINAL_STATUSES, stageApprovalGate } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { readSpecBuildDecision } from "@fx/core/src/decisions/specBuildDial.js";
@@ -11,8 +11,9 @@ import type { SeatRequest, SeatResult } from "./seat.js";
 import type { AdvanceStartArgs } from "./advance.js";
 import { compareQueueOrder } from "@fx/core/src/work-items/queueOrder.js";
 import { toQueueRank } from "@fx/core/src/work-items/priority.js";
-import { createFixRoundRoom } from "./fixRoundRoom.js";
-import type { RaiseEnvelopeAsk } from "./envelopeAsk.js";
+import { askForRoom, type RaiseEnvelopeAsk } from "./envelopeAsk.js";
+import { readStartBlock } from "@fx/core/src/work-items/startBlock.js";
+import { automaticRestartHolds } from "@fx/core/src/decisions/childLaunch.js";
 
 /**
  * D#483 S5-k1b: the parked-stage sweep. One pass looks at every item whose start a spending limit denied for longer than its workflow waits, and starts the
@@ -32,7 +33,7 @@ import type { RaiseEnvelopeAsk } from "./envelopeAsk.js";
  *      run that really started means the stage was allowed once, and what it came to is the workflow's own outcome, not something to start again every pass;
  *   3. the read-only headroom check, for the very reservation the restart will ask for (the seat the stage's role resolves to, and `checkHeadroom` of @fx/spend).
  *      A start that would still be denied by a limit writes NO run row: it refreshes the waiting fact (so the card keeps naming the limit for as long as it
- *      lasts) and nothing else. A denial that is not a pause (`account_not_active`) changes nothing;
+ *      lasts) and, when the limit is the item's own, sees that its question is open (envelopeAsk.ts has the rule). A denial that is not a pause (`account_not_active`) changes nothing;
  *   4. only when the answer is yes: a claim (one waiting fact per attempt per pass, so two passes at once start one workflow), then the workflow starts on the
  *      same approval at the next unused attempt, never the unsuffixed key.
  *
@@ -77,7 +78,7 @@ export const SLOT_WAIT_REASONS: readonly string[] = Object.freeze(["waiting_for_
 
 export interface StageResumeDeps {
   resolveRunSeat: (request: SeatRequest) => Promise<SeatResult>;
-  /** A parked fix round the item's limit still refuses raises the question for more room: its workflow is gone, so no start will. */
+  /** Parked work the item's limit still refuses, at any stage, has the question for more room asked: its workflow is gone, so no start will. */
   raiseEnvelopeAsk?: RaiseEnvelopeAsk | null;
   /**
    * The pipeline's `readBuildWaitReason`: the reason an item's build would still wait for a slot right now, or null (it would get one). Absent: the slot wake is off.
@@ -168,6 +169,14 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
             };
       const gate = await stageApprovalGate(client, accountId, workItemId, entry, readHead, opts);
       if ("skip" in gate) return gate;
+      // The database refuses these at run creation (migration 1239); asked here so no restart is claimed or reported for one.
+      const block = await readStartBlock(client, workItemId);
+      if (block !== null) return { skip: block };
+      // A piece only the product launched restarts only while the product would still launch it. Otherwise it waits for a person, and its card says so.
+      if (!(await automaticRestartHolds(client, accountId, workItemId))) {
+        await recordDriverEvent(client, accountId, { workItemId, kind: "stopped", code: "start_needs_person", dedupeKey: `stop:${gate.approval.id}:start_needs_person` });
+        return { skip: "start_needs_person" };
+      }
       let attempt = entry.nextAttempt(gate.keys);
       if (entry.attemptAfterFacts === true) {
         // Only the facts the workflow wrote (`wait:...`); the sweep's own refreshes and claims are not counted, so a pass does not move the number it will use.
@@ -254,7 +263,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
       log(JSON.stringify({ event: "stage_resume.skipped", stage: entry.stage, work_item_id: c.work_item_id, reason: `not_a_pause_${answer.reason}` }));
       return false;
     }
-    if (entry.stage === "fix_round" && answer.reason === "envelope_exceeded") await createFixRoundRoom({ pool: runnerPool, raise: deps.raiseEnvelopeAsk }).ask({ accountId: c.account_id, workItemId: c.work_item_id }, seat.seat.spend);
+    if (answer.reason === "envelope_exceeded") await askForRoom(deps.raiseEnvelopeAsk, c.account_id, c.work_item_id, envelopeRunUsd(seat.seat.spend) ?? 0);
     // Still denied: no run row. The fact is refreshed so the card keeps naming the limit (and the pause window, three passes, does not run out).
     await fact(entry, c.account_id, c.work_item_id, pause, plan.attempt, `sweep:${plan.actionId}:${bucket}`, plan.head);
     counts.refreshed += 1;
@@ -270,7 +279,8 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
         for (let at = 0; at < entry.pauses.length; at += LIST_PAUSES_MAX) {
           const part = await runnerPool.query<{ account_id: string; work_item_id: string; pause: string }>("SELECT account_id, work_item_id, pause FROM work_item_list_parked_stage($1, $2::text[], $3::text[], $4, $5)", [
             entry.stage,
-            [...entry.itemStages],
+            // A planned PR child parks at its own stages too: without them its build is never looked at again, nor its parent's limit asked about.
+            [...entry.itemStages, ...(entry.childItemStages ?? [])],
             [...entry.pauses.slice(at, at + LIST_PAUSES_MAX)],
             STAGE_RESUME_ORPHAN_AFTER_SECONDS,
             LIST_LIMIT,

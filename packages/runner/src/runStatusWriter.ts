@@ -432,6 +432,23 @@ export class SandboxReapingError extends Error {
   }
 }
 
+/** Why migration 1239 refused a start: a person pressed stop, or the planned PR's parent will not be built. */
+export type StartBlockReason = "stopped_by_person" | "parent_halted" | "parent_ended";
+const START_BLOCK_REASONS: readonly string[] = ["stopped_by_person", "parent_halted", "parent_ended"];
+
+export function isStartBlockReason(reason: string): reason is StartBlockReason {
+  return START_BLOCK_REASONS.includes(reason);
+}
+
+/** A refusal like a halt (no run was made, nothing to retry), so every caller that handles a halt handles this; `reason` says which it was. */
+export class StartBlockedError extends WorkItemHaltedError {
+  constructor(readonly reason: StartBlockReason) {
+    super();
+    this.name = "StartBlockedError";
+    this.message = reason;
+  }
+}
+
 const ONE_LIVE_EXECUTOR_PER_PR_INDEX = "agent_runs_one_live_executor_per_pr";
 
 /** The exposure already frozen for this run's work item (its earliest run
@@ -544,7 +561,11 @@ export async function insertAgentRun(pool: Pool, params: InsertAgentRunParams): 
     });
   } catch (err) {
     const pgErr = err as { code?: string; constraint?: string } | undefined;
-    if (pgErr?.code === "HX409") throw new WorkItemHaltedError();
+    if (pgErr?.code === "HX409") {
+      const reason = (err as { message?: string }).message ?? "";
+      if (isStartBlockReason(reason)) throw new StartBlockedError(reason);
+      throw new WorkItemHaltedError();
+    }
     if (pgErr?.code === "FXR01") throw new SandboxReapingError();
     if (pgErr?.code === "23505" && pgErr.constraint === ONE_LIVE_EXECUTOR_PER_PR_INDEX) {
       throw new DuplicateExecutorRunError();

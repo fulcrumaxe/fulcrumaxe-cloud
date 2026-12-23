@@ -135,6 +135,9 @@ export const REPLACE_ROUND_CODES: readonly string[] = Object.values(REPLACE_ROUN
  */
 export const FIX_ROUND_REFUSAL_FALLBACK_SENTENCE = "The fix round could not start, and nothing was changed on GitHub. Check the item's repository settings and its pull request, then ask for another round. If it stops again, ask for help.";
 const FIX_ROUND_REFUSAL_SENTENCE: Readonly<Record<string, string>> = {
+  stopped_by_person: "The fix round did not start because you stopped this item at a spending question. Nothing was changed. Ask for the round again when you want it to go on.",
+  parent_halted: "The fix round did not start because the item this pull request is part of was cancelled. Nothing was changed. Ask for the round again if you still want it.",
+  parent_ended: "The fix round did not start because the item this pull request is part of is closed or already merged. Nothing was changed. Ask for the round again if you still want it.",
   no_spec_version: "The fix round could not start because the build this change continues has no approved Spec saved with it. Nothing was changed. Start a new build from the approved Spec instead of asking for another round.",
   execution_mode_changed: "The fix round could not start because this repository's run setting changed while the round was being prepared. Nothing was changed. Ask for the round again.",
   starter_unavailable: "The fix round could not start because the cloud could not begin a run just now. Nothing was changed. Ask for the round again in a few minutes.",

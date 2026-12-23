@@ -63,6 +63,8 @@ export const RESUME_DEFER_MAX_SECONDS = RESUME_DEFER_MAX_DAYS * 86_400 - 3_600;
 /** The stages a refused fix round can be waiting at (a round can be stopped before the item moves to Changes requested). */
 const FIX_WAIT_STAGES: readonly string[] = ["pr_opened", "review_passed", "changes_requested"];
 export const RESUMABLE_STAGES: readonly string[] = ["in_progress", "changes_requested"];
+/** The stages before a build. A step refused there for its limit is started again by the parked-stage sweep, never by a resume. */
+const BEFORE_BUILD_STAGES: readonly string[] = ["triaged", "spec_ready"];
 /**
  * The start reasons that wait on a person or on another run: the spending pauses and the admit denials they come from (the one list advance.ts keeps, so a new
  * pause is never missed here), and a run of the item that is still live. The start answers with the DENIAL (`model_budget_exceeded`), the build's web step turns it into the pause.
@@ -336,9 +338,15 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
     if (ctx === null) return refused("ask_not_resumable");
     if (f.ask.run_id === null || f.parked === undefined) return note("ask_no_run");
     const workItemId = f.ask.work_item_id;
+    // "Stop this item" (or a deny) starts nothing, at any stage.
+    if (f.ask.decision_type === "spend_past_envelope" && f.ask.answered_option !== "raise_limit") return { result: "done", outcome: { work_item_id: workItemId, run_id: f.ask.run_id, cause: ctx.cause } };
+
     // A raised spend limit on an item at a fix round starts nothing here: the round that was refused is asked again by its workflow, or by the parked-stage sweep,
     // with the findings and notes it had. The ask's run is an older one, so a start from it would be another round.
     if (f.ask.decision_type === "spend_past_envelope" && (FIX_WAIT_STAGES.includes(f.item.stage) || (f.item.stage === "in_progress" && f.checkFix))) return { result: "done", outcome: { work_item_id: workItemId, run_id: f.ask.run_id, cause: ctx.cause } };
+
+    // The same before a build: the sweep starts that step again, so a raise there is done, not "couldn't be resumed".
+    if (f.ask.decision_type === "spend_past_envelope" && !f.item.halted && BEFORE_BUILD_STAGES.includes(f.item.stage)) return { result: "done", outcome: { work_item_id: workItemId, run_id: f.ask.run_id, cause: ctx.cause } };
 
     // D#6: a split item's spending question is about its pieces, which the released-pieces pass starts. A start from the ask's own run would be another run of the
     // parent, for work already done.
