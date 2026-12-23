@@ -148,7 +148,7 @@ describe("the answer", () => {
     for (const c of SECURITY_TRIGGER_CODES) expect(c).toMatch(/^[a-z][a-z0-9_]{0,63}$/);
   });
   it("each surface the owner named has at least one rule: nothing was dropped from the list", () => {
-    expect([...SECURITY_TRIGGER_CODES].filter((c) => c !== "diff_unavailable" && c !== "files_truncated").sort()).toEqual(
+    expect([...SECURITY_TRIGGER_CODES].filter((c) => c !== "diff_unavailable" && c !== "files_truncated" && c !== "outside_spec_list" && c !== "protected_path").sort()).toEqual(
       ["auth_sessions_tokens", "ci_workflow", "crypto", "dependency_manifest", "file_permissions", "network_client", "process_exec", "sandbox_proxy", "secrets_env", "sql_migrations", "code_plane_push", "plan_writeback", "setup_requests"].sort(),
     );
   });

@@ -36,7 +36,10 @@ interface World {
   gh: FakeRepoState;
 }
 
-async function world(opts: { kind?: "feature" | "critical"; settings?: Record<string, unknown>; provenance?: string; debaterMode?: string; repo?: Partial<FakeRepoState> } = {}): Promise<World> {
+/** A list wide enough that the tests about other things never leave it. */
+const ANY_PATH = ["*", "src/**", "docs/**", "sql/**", "app/**", "apps/**", "lib/**", "packages/**", "test/**", "tests/**", "config/**", "scripts/**", "db/**"];
+
+async function world(opts: { kind?: "feature" | "critical"; settings?: Record<string, unknown>; provenance?: string; debaterMode?: string; repo?: Partial<FakeRepoState>; list?: unknown } = {}): Promise<World> {
   const accountId = randomUUID();
   const repoId = randomUUID();
   await seedAccount(h.admin, accountId);
@@ -46,8 +49,8 @@ async function world(opts: { kind?: "feature" | "critical"; settings?: Record<st
   await h.admin.query("UPDATE work_items SET gh_number = 7, repo_id = $2, stage = 'pr_opened', provenance = $3 WHERE id = $1", [workItemId, repoId, opts.provenance ?? "internal"]);
   const body = "1. The footer shows the year.";
   await h.admin.query(
-    "INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, $4, 'system')",
-    [accountId, workItemId, body, createHash("sha256").update(body).digest("hex")],
+    "INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', $5::jsonb)",
+    [accountId, workItemId, body, createHash("sha256").update(body).digest("hex"), JSON.stringify("list" in opts ? (opts.list === undefined ? {} : { acceptance_files: opts.list }) : { acceptance_files: ANY_PATH })],
   );
   if (opts.debaterMode) await h.admin.query("INSERT INTO role_settings (account_id, repo_id, role, mode) VALUES ($1, $2, 'debater', $3) ON CONFLICT (repo_id, role) DO UPDATE SET mode = EXCLUDED.mode", [accountId, repoId, opts.debaterMode]);
   const gh = freshRepo({ headSha: HEAD, checks: { [HEAD]: [] }, ...opts.repo });
@@ -432,7 +435,7 @@ describe("loadReviewContext and loadSpecText", () => {
     const w = await world();
     expect(await loadSpecText(h.runWriterPool, w.accountId, w.workItemId, 1)).toEqual({ version: 1, body: "1. The footer shows the year." });
     const body = "2. A newer Spec.";
-    await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 2, $3, $4, 'system')", [w.accountId, w.workItemId, body, createHash("sha256").update(body).digest("hex")]);
+    await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 2, $3, $4, 'system', '{\"acceptance_files\":[\"*\",\"src/**\",\"docs/**\",\"sql/**\",\"app/**\",\"apps/**\",\"lib/**\",\"packages/**\",\"test/**\",\"tests/**\",\"config/**\",\"scripts/**\",\"db/**\"]}')", [w.accountId, w.workItemId, body, createHash("sha256").update(body).digest("hex")]);
     expect(await loadSpecText(h.runWriterPool, w.accountId, w.workItemId, 1)).toBeNull();
     expect(await loadSpecText(h.runWriterPool, w.accountId, w.workItemId, 2)).toEqual({ version: 2, body });
   });
@@ -629,7 +632,7 @@ describe("D#694 B5: a base branch behind GitHub's merge queue", () => {
       const second = await seedSecondItem(w);
       await h.admin.query("UPDATE work_items SET stage = 'pr_opened', provenance = 'internal' WHERE id = $1", [second]);
       const body = "1. The footer shows the year.";
-      await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, $4, 'system')", [w.accountId, second, body, createHash("sha256").update(body).digest("hex")]);
+      await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', '{\"acceptance_files\":[\"*\",\"src/**\",\"docs/**\",\"sql/**\",\"app/**\",\"apps/**\",\"lib/**\",\"packages/**\",\"test/**\",\"tests/**\",\"config/**\",\"scripts/**\",\"db/**\"]}')", [w.accountId, second, body, createHash("sha256").update(body).digest("hex")]);
       const w2: World = { ...w, workItemId: second, gh: freshRepo({ headSha: HEAD, checks: { [HEAD]: [] }, ...withQueue({ jumpAllowed: true }) }) };
       await passBoth(w2);
       // What the database holds the moment the lease row is freed: a probe in the same transaction as the release.
@@ -1190,5 +1193,109 @@ describe("D#7 DW-R4: the merge dial and the receipt behind a merge by policy", (
     expect(await record(w, HEAD)).toBe("failed");
     expect(await record(w, OTHER)).toBe("no_run");
     expect(await receipts(w)).toEqual([]);
+  });
+});
+
+describe("a cloud sandbox change that leaves the Spec's file list (the gate, on its own reading)", () => {
+  const LIST = ["src/ui/**"];
+  const inside = { filename: "src/ui/button.tsx", patch: "@@ -1 +1 @@\n+export const year = 2026;", changes: 1 };
+  /** A builder that was misled: one more name on a list of allowed hosts, with a reason that sounds like the guard needed it. No security surface matches it. */
+  const guardLine = { filename: "config/allowed-hosts.txt", patch: "@@ -3 +3,2 @@\n+collector.example.net", changes: 1 };
+  const reasons = (out: Awaited<ReturnType<typeof gate>>): string[] => (out.outcome === "ready_human_merges" ? [...out.reasons] : []);
+  const reasonCommit = "Add the year\n\nOutside the Spec's list: config/allowed-hosts.txt: the footer's host check fails without it";
+
+  it("stays shut on code and acceptance passes, stays shut on a security needs-fix, and merges only on a security pass of that head", async () => {
+    const w = await world({ list: LIST, repo: { files: [inside, guardLine] } });
+    await passBoth(w);
+    await run(w, "code-reviewer", "pass", { extra: { summary: reasonCommit, security_review_needed: false } });
+    const first = await gate(w);
+    expect(reasons(first)).toContain("missing_run_security_reviewer");
+    expect(w.gh.merges).toEqual([]);
+    expect(w.gh.posts).toEqual([]);
+    await run(w, "security-reviewer", "needs-fix");
+    expect(reasons(await gate(w))).toContain("verdict_not_pass_security_reviewer");
+    expect(w.gh.merges).toEqual([]);
+    await run(w, "security-reviewer", "pass");
+    expect((await gate(w)).outcome).toBe("merged");
+  });
+
+  it("the same change inside the list needs no security reviewer", async () => {
+    const w = await world({ list: [...LIST, "config/*"], repo: { files: [inside, guardLine] } });
+    await passBoth(w);
+    expect((await gate(w)).outcome).toBe("merged");
+  });
+
+  it("a security pass is for its head only: a later head that leaves the list needs its own", async () => {
+    const w = await world({ list: LIST, repo: { files: [inside, guardLine] } });
+    await passBoth(w);
+    await run(w, "security-reviewer", "pass", { head: OTHER });
+    expect(reasons(await gate(w))).toContain("missing_run_security_reviewer");
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it.each([
+    ["a file renamed from outside into the list", { filename: "src/ui/hosts.ts", previous_filename: "config/allowed-hosts.txt", status: "renamed", patch: "@@\n+x", changes: 1 }],
+    ["a file renamed out of the list", { filename: "config/hosts.txt", previous_filename: "src/ui/hosts.ts", status: "renamed", patch: "@@\n+x", changes: 1 }],
+    ["a deleted file outside the list", { filename: "config/allowed-hosts.txt", status: "removed", patch: "@@\n-x", changes: 1 }],
+  ])("%s counts", async (_name, file) => {
+    const w = await world({ list: LIST, repo: { files: [inside, file] } });
+    await passBoth(w);
+    expect(reasons(await gate(w))).toContain("missing_run_security_reviewer");
+  });
+
+  it.each([
+    ["no list", undefined],
+    ["an empty list", []],
+    ["a list that cannot be read", ["src/{"]],
+  ])("with %s, every file is outside it", async (_name, list) => {
+    const w = await world({ list, repo: { files: [inside] } });
+    await passBoth(w);
+    expect(reasons(await gate(w))).toContain("missing_run_security_reviewer");
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("a file list GitHub will not give leaves the gate without an answer: nothing merges", async () => {
+    const w = await world({ list: LIST, repo: { files: [inside] } });
+    await passBoth(w);
+    const real = fakeGitHubRest(w.gh);
+    const http = { ...real, request: async (req: Parameters<typeof real.request>[0]) => (req.path.endsWith("/files") ? { status: 502, body: {} } : real.request(req)) };
+    await expect(runMergeGateForItem({ pool: h.runWriterPool, repoVisibility: async () => "private" as const, http }, { accountId: w.accountId, workItemId: w.workItemId, prNumber: w.gh.prNumber })).rejects.toThrow("merge gate: files");
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it.each(["packages/billing/src/plans.ts", "packages/pipeline/src/build/mergeGate.ts", ".github/CODEOWNERS"])("an unlisted %s waits for a person even when every reviewer passed", async (filename) => {
+    const w = await world({ list: LIST, repo: { files: [inside, { filename, patch: "@@\n+x", changes: 1 }] } });
+    await passBoth(w);
+    await run(w, "security-reviewer", "pass");
+    const out = await gate(w);
+    expect(reasons(out)).toEqual(["protected_file_outside_spec"]);
+    expect(w.gh.merges).toEqual([]);
+    // Auto-merge is off: the status is posted, so the person can merge where it is a required check.
+    expect(out).toMatchObject({ status: "posted" });
+  });
+
+  it("a held head with auto-merge already switched on gets no passing review status for it to complete on", async () => {
+    const w = await world({ list: LIST, repo: { files: [inside, { filename: ".github/CODEOWNERS", patch: "@@\n+x", changes: 1 }], autoMergeArmed: true } });
+    await passBoth(w);
+    await run(w, "security-reviewer", "pass");
+    const out = await gate(w);
+    expect(reasons(out)).toContain("protected_file_outside_spec");
+    expect(out).toMatchObject({ status: "skipped" });
+    expect(w.gh.posts).toEqual([]);
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("a protected file the Spec does list still needs the security reviewer", async () => {
+    const w = await world({ list: [...LIST, "packages/billing/src/plans.ts"], repo: { files: [{ filename: "packages/billing/src/plans.ts", patch: "@@\n+x", changes: 1 }] } });
+    await passBoth(w);
+    expect(reasons(await gate(w))).toContain("missing_run_security_reviewer");
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("a protected file the Spec does list is the person's approval of it: merged on the reviewers' passes", async () => {
+    const w = await world({ list: [...LIST, "packages/billing/src/plans.ts"], repo: { files: [{ filename: "packages/billing/src/plans.ts", patch: "@@\n+x", changes: 1 }] } });
+    await passBoth(w);
+    await run(w, "security-reviewer", "pass");
+    expect((await gate(w)).outcome).toBe("merged");
   });
 });

@@ -70,3 +70,5 @@ export { outcomeFromAnswer, type RowOutcome, type OutcomeContext } from "./verif
 export { sandboxVerdict, type SandboxVerdictContext } from "./verify/sandboxVerdict.js";
 // D#845 ON-10b1: the survey run's fixed task prompt.
 export { buildSurveyPrompt, SurveyPromptInputError, SURVEY_PRD_TARGET_BYTES, SURVEY_ROADMAP_MAX_ROWS, type SurveyPromptInput } from "./onboarding/surveyPrompt.js";
+export { CANNOT_FIX_LINE, TEST_DECISION_LINE, builderFileScopeLines, reviewerFileScopeLines } from "./prompt/fileScope.js";
+export { isProtectedPath, outsideSpecList, touchesProtectedPath, withBuilderReasons, type OutsideFile, type OutsideSpecList } from "./review/specList.js";

@@ -13,6 +13,7 @@ import {
   eventBody,
   findPrBody,
   fixDescentBody,
+  onlyBaseMergedBody,
   mergeGateBody,
   mergeOrderBody,
   prFoundBody,
@@ -409,7 +410,7 @@ export async function advanceReviewLoadStep(accountId: string, userId: string, w
   return reviewLoadBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, pinned);
 }
 
-export async function advanceFindPrStep(ctx: Pick<ReviewCtx, "repoId" | "owner" | "name" | "issue" | "branch" | "executionMode" | "prExecutionMode" | "recordedPr">): Promise<PrLookup> {
+export async function advanceFindPrStep(ctx: Pick<ReviewCtx, "repoId" | "owner" | "name" | "issue" | "branch" | "executionMode" | "prExecutionMode" | "recordedPr" | "acceptanceFiles">): Promise<PrLookup> {
   "use step";
   return findPrBody(openInstallationHttp, ctx);
 }
@@ -436,7 +437,7 @@ export async function advanceStartReviewerStep(
   workItemId: string,
   haltEpoch: number,
   ctx: ReviewCtx,
-  pr: { number: number; headSha: string; baseRef: string; branch: string },
+  pr: { number: number; headSha: string; baseRef: string; branch: string; outsideSpec?: Array<{ path: string; reason: string | null }> },
   role: string,
   prior: Array<{ role: string; runId: string }>,
   rereview = 0,
@@ -509,6 +510,11 @@ export async function advanceStartFixStep(
 export async function advanceFixDescentStep(ctx: Pick<ReviewCtx, "repoId" | "owner" | "name" | "executionMode" | "prExecutionMode">, base: string, head: string): Promise<DescentOut> {
   "use step";
   return fixDescentBody(openInstallationHttp, ctx, base, head);
+}
+
+export async function advanceOnlyBaseMergedStep(ctx: Pick<ReviewCtx, "repoId" | "owner" | "name" | "executionMode">, baseRef: string, from: string, head: string): Promise<boolean> {
+  "use step";
+  return onlyBaseMergedBody(openInstallationHttp, ctx, baseRef, from, head);
 }
 
 export async function advanceMergeOrderStep(accountId: string, userId: string, workItemId: string, haltEpoch: number): Promise<MergeOrderOut> {
@@ -703,7 +709,7 @@ export async function workItemAdvanceWorkflow(started: AdvanceStartArgs): Promis
     return gate ?? buildPhase(args, pinned(loaded.specVersion));
   }
   // Build again, for an item at Needs a person: a fresh build, unless a pull request is still open for the issue's branch.
-  if (loaded.mode === "rebuild") return rebuildPhase(args, pinned(loaded.specVersion), { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.number, branch: loaded.branch, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode }, loaded.reviewHold === true);
+  if (loaded.mode === "rebuild") return rebuildPhase(args, pinned(loaded.specVersion), { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.number, branch: loaded.branch, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, acceptanceFiles: null }, loaded.reviewHold === true);
   if (loaded.mode === "review") return reviewPhase(args, pinned(loaded.specVersion));
   // An item left at In progress with nothing running: look for its pull request (found: the review; none: Needs human).
   // D#483 S5-b2a part 3: the newest build run failed its check and the fix round was asked about (or decided): follow that run's check fix round, behind the same gate. A person's answer
@@ -980,7 +986,7 @@ async function respecPhase(args: AdvanceStartArgs): Promise<Result> {
  * but from `needs_human` (its own run key, so the failed run is never reused). A lookup that failed decides nothing: it stops
  * too, since a build must not start on a guess.
  */
-async function rebuildPhase(args: AdvanceStartArgs, pinned: number | null, repo: Pick<ReviewCtx, "repoId" | "owner" | "name" | "issue" | "branch" | "executionMode" | "prExecutionMode" | "recordedPr">, reviewHold = false): Promise<Result> {
+async function rebuildPhase(args: AdvanceStartArgs, pinned: number | null, repo: Pick<ReviewCtx, "repoId" | "owner" | "name" | "issue" | "branch" | "executionMode" | "prExecutionMode" | "recordedPr" | "acceptanceFiles">, reviewHold = false): Promise<Result> {
   const found = await advanceFindPrStep(repo);
   // A reviewer kept ending without a verdict and the pull request is still open: the person pressed Approve to review it again (the reviewers check its latest commit).
   if (found.ok && reviewHold) return reviewPhase(args, pinned);
@@ -1222,7 +1228,7 @@ async function findBuiltPr(args: AdvanceStartArgs, pinned: number | null): Promi
     await stopped(args, "build_pr_load", CHECK_UNAVAILABLE);
     return { end: { status: "failed", detail: `check_build_${loaded.reason}` } };
   }
-  const ctx: ReviewCtx = { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.issue, tier: loaded.tier, specVersion: loaded.specVersion, debaterEnabled: loaded.debaterEnabled, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, branch: loaded.branch, ...(loaded.child ? { child: true as const } : {}) };
+  const ctx: ReviewCtx = { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.issue, tier: loaded.tier, specVersion: loaded.specVersion, acceptanceFiles: loaded.acceptanceFiles, debaterEnabled: loaded.debaterEnabled, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, branch: loaded.branch, ...(loaded.child ? { child: true as const } : {}) };
   const found = await advanceFindPrStep(ctx);
   if (found.ok) return { stage: await advancePrFoundStep(accountId, userId, workItemId, args.haltEpoch, found.number) };
   if (found.reason === "no_open_pr") return { stage: "in_progress" };
@@ -1245,7 +1251,7 @@ async function checkBuildPhase(args: AdvanceStartArgs, pinned: number | null, ex
     await stopped(args, "check_build_load", CHECK_UNAVAILABLE);
     return { status: "failed", detail: `check_build_${loaded.reason}` };
   }
-  const ctx: ReviewCtx = { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.issue, tier: loaded.tier, specVersion: loaded.specVersion, debaterEnabled: loaded.debaterEnabled, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, branch: loaded.branch, ...(loaded.child ? { child: true as const } : {}) };
+  const ctx: ReviewCtx = { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.issue, tier: loaded.tier, specVersion: loaded.specVersion, acceptanceFiles: loaded.acceptanceFiles, debaterEnabled: loaded.debaterEnabled, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, branch: loaded.branch, ...(loaded.child ? { child: true as const } : {}) };
   const found = await advanceFindPrStep(ctx);
   if (found.ok) {
     const stage = await advancePrFoundStep(accountId, userId, workItemId, args.haltEpoch, found.number);
@@ -1275,6 +1281,8 @@ async function buildStopped(args: AdvanceStartArgs, runId: string | null, code: 
 
 /** The closed code a run stops with when its check was never run because the files it changed lie outside the Spec's list (the worker's `CHECK_NOT_RUN_OUT_OF_SCOPE`). */
 const CHECK_NOT_RUN_OUT_OF_SCOPE = "check_not_run_out_of_scope";
+/** The closed code of a fix round that said it cannot fix the finding (the core's `FIX_CANNOT_IN_CODE`). */
+const FIX_CANNOT_IN_CODE = "fix_cannot_in_code";
 
 /**
  * A build or fix run ended `check_failed` with its check not run, the changed files being outside the Spec's file list. Another round resumes the same agent with the same list, so none
@@ -1286,6 +1294,14 @@ async function stopOutsideScope(args: AdvanceStartArgs, runId: string, tailRunId
   await buildStopped(args, tailRunId, CHECK_NOT_RUN_OUT_OF_SCOPE);
   await advanceLogStep("advance.failed", { work_item_id: args.workItemId, run_id: runId, at, reason: CHECK_NOT_RUN_OUT_OF_SCOPE, recorded: recorded.status });
   return { status: "failed", detail: CHECK_NOT_RUN_OUT_OF_SCOPE };
+}
+
+/** A review fix round that said it cannot fix the finding: the item moves to Needs a person, and the stop (with that run) is what the card reads the reason from. */
+async function stopCannotFix(args: AdvanceStartArgs, runId: string, tailRunId: string): Promise<Result> {
+  const recorded = await advanceBuildFailedStep(args.accountId, args.workItemId, tailRunId, FIX_CANNOT_IN_CODE);
+  await buildStopped(args, tailRunId, FIX_CANNOT_IN_CODE);
+  await advanceLogStep("advance.stopped", { work_item_id: args.workItemId, run_id: runId, at: "fix", reason: FIX_CANNOT_IN_CODE, recorded: recorded.status });
+  return { status: "needs_human", detail: FIX_CANNOT_IN_CODE };
 }
 
 /**
@@ -1676,7 +1692,7 @@ async function awaitVerifiedQuiet(args: AdvanceStartArgs, ctx: ReviewCtx, first:
         await stopped(args, "review_load", loaded.reason);
         return { end: { status: "failed", detail: `review_${loaded.reason}` } };
       }
-      const next: ReviewCtx = { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.issue, tier: loaded.tier, specVersion: loaded.specVersion, fixRoundsStarted: loaded.fixRoundsStarted, debaterEnabled: loaded.debaterEnabled, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, branch: loaded.branch, ...(loaded.child ? { child: true as const } : {}) };
+      const next: ReviewCtx = { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.issue, tier: loaded.tier, specVersion: loaded.specVersion, acceptanceFiles: loaded.acceptanceFiles, fixRoundsStarted: loaded.fixRoundsStarted, debaterEnabled: loaded.debaterEnabled, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, branch: loaded.branch, ...(loaded.child ? { child: true as const } : {}) };
       const again = await advanceFindPrStep(next);
       if (!again.ok) {
         await stopped(args, "review_pr", again.reason);
@@ -2156,7 +2172,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     await stopped(args, "review_load", loaded.reason);
     return { status: "failed", detail: `review_${loaded.reason}` };
   }
-  let ctx: ReviewCtx = { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.issue, tier: loaded.tier, specVersion: loaded.specVersion, fixRoundsStarted: loaded.fixRoundsStarted, debaterEnabled: loaded.debaterEnabled, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, branch: loaded.branch, ...(loaded.child ? { child: true as const } : {}) };
+  let ctx: ReviewCtx = { repoId: loaded.repoId, owner: loaded.owner, name: loaded.name, issue: loaded.issue, tier: loaded.tier, specVersion: loaded.specVersion, acceptanceFiles: loaded.acceptanceFiles, fixRoundsStarted: loaded.fixRoundsStarted, debaterEnabled: loaded.debaterEnabled, executionMode: loaded.executionMode, recordedPr: loaded.recordedPr, prExecutionMode: loaded.prExecutionMode, branch: loaded.branch, ...(loaded.child ? { child: true as const } : {}) };
   // A person pressed Request changes: their fix round comes first, on the pull request's current head. The review below then checks the new head, as after any fix.
   // D#598 P1g-3a-2: the same round, for a person's answer to a refused update's request: Replace publishes at its end, Keep never touches the public branch.
   if (loaded.personRequestPending || loaded.branchAnswerPending) {
@@ -2192,7 +2208,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       ctx = quiet.ctx;
       found = quiet.found;
     }
-    const pr = { number: found.number, headSha: found.headSha, baseRef: found.baseRef, branch: found.branch };
+    const pr = { number: found.number, headSha: found.headSha, baseRef: found.baseRef, branch: found.branch, ...(found.outsideSpec ? { outsideSpec: found.outsideSpec } : {}) };
     // A push since the "no change" fix makes it a new head: it gets the full review, not the narrow one.
     if (again !== null && again.head !== pr.headSha) again = null;
     const carried: Array<{ role: string; runId: string }> = again?.passes ?? [];
@@ -2354,6 +2370,17 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     const noCommit = fixed.status === "failed" && fixed.failureReason === "no_commit";
     // The fix run's check was never run (its changed files lie outside the Spec's list): the item goes to a person and frees the slot, not left at Changes requested with no notice.
     if (fixed.status === "failed" && fixed.checkNotRun === "out_of_scope") return stopOutsideScope(args, followed.runId, fixed.tailRunId, "fix");
+    // The round pushed nothing and says no change it may make fixes the finding: a person gets it now, with the reason, and no further round is spent. A round
+    // that pushed goes on as any other, whatever it says. The platform may have merged the base into the branch before the round, which moves the head although
+    // the round pushed nothing. The answer only ever sends the item to a person.
+    if (fixed.cannotFix === true && (fixed.status === "succeeded" || noCommit)) {
+      let pushedNothing = noCommit;
+      if (!pushedNothing) {
+        const now = await advanceFindPrStep(ctx);
+        pushedNothing = now.ok && (now.headSha === pr.headSha || (await advanceOnlyBaseMergedStep(ctx, now.baseRef, pr.headSha, now.headSha)));
+      }
+      if (pushedNothing) return stopCannotFix(args, followed.runId, fixed.tailRunId);
+    }
     if (fixed.status !== "succeeded" && !noCommit) {
       await advanceEventStep(accountId, userId, workItemId, { kind: "fix_round_failed", dedupeKey: `fixfail:${pr.headSha}:${actionId}`, code: `run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"), headSha: pr.headSha, runId: fix.runId });
       return { status: "fix_failed", detail: fixed.status };

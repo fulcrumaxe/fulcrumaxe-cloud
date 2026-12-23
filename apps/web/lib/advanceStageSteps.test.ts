@@ -250,3 +250,13 @@ describe("checkFixBody", () => {
     expect(await checkFixBody(null, WHO, "r")).toEqual({ status: "refused", runId: null, reason: "worker_unavailable" });
   });
 });
+
+describe("item 64: buildOutcomeBody carries only that a fix round gave up", () => {
+  const ended = (envelope: Record<string, unknown>) => worker({ advanceRunOutcome: async () => ({ status: "succeeded", done: true, envelope }) });
+  it("a non-empty cannot_fix is a flag, never its words; anything else is no flag", async () => {
+    const out = await buildOutcomeBody(ended({ summary: "s", cannot_fix: "secret words nobody may see" }), ACCOUNT, "r");
+    expect(out.cannotFix).toBe(true);
+    expect(JSON.stringify(out)).not.toContain("secret words");
+    for (const value of ["", "  ", true, 1, null]) expect((await buildOutcomeBody(ended({ summary: "s", cannot_fix: value }), ACCOUNT, "r")).cannotFix).toBeUndefined();
+  });
+});

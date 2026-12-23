@@ -25,6 +25,7 @@ import { loadReviewContext, type ReviewContext } from "./context.js";
 import type { PublicPullRequest, PublicPullRequestLookup } from "./publicPullRequest.js";
 import { reviewPlanFor } from "./reviewPlan.js";
 import { securityTriggers } from "./securityTrigger.js";
+import { isProtectedPath, outsideSpecList, touchesProtectedPath } from "./specList.js";
 import { attestGate1Head, gate1AttestEnabled, GATE1_CONTEXT } from "./gate1Attest.js";
 import { readGate1CreatorFor } from "./gate1Creator.js";
 
@@ -402,6 +403,10 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   const readable = publicPr !== null ? mergeOpen && SHA_PATTERN.test(mergeHead) && SHA_PATTERN.test(headSha) : head.state === "open" && !head.merged && SHA_PATTERN.test(headSha);
   // The changed files (security trigger, tier) are read for the public head checked here; the gate re-reads the pull request and stops if it moved.
   if (publicPr !== null && mergeOpen && !readable) extraBlockReasons.push("head_sha_malformed");
+  // Why a person has to merge whatever the reviewers say (specList.ts): a protected file outside the Spec's list, or a file list that could
+  // not be read in full. Decided before the review status is posted: on a held head the status is withheld when auto-merge is switched on,
+  // so it cannot complete on this head. Otherwise the status is posted as ever, so the person can merge where it is a required check.
+  const personStops: Array<"protected_file_outside_spec" | "file_list_incomplete"> = [];
   if (readable) {
     // 2. Who is required on that head.
     // A paired item reads NO live file list: its changed files (for the security trigger and the tier) are the public change set at the bound commits, which the
@@ -439,9 +444,13 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         ? await listChangedFilesLocal(localHttp, { owner: ctx.owner, name: ctx.name, pr: prNumber })
         : await listChangedFiles(http, { owner: ctx.owner, name: ctx.name, pr: prNumber });
     if (!files.ok) throw new Error(`merge gate: files ${files.reason}`);
+    // A runner_local change is held to the list at `done`, and its unseen diff already requires the security reviewer.
+    const outside = runnerLocal ? null : outsideSpecList(files.files, ctx.acceptanceFiles);
+    if (outside !== null && outside.paths.some(isProtectedPath)) personStops.push("protected_file_outside_spec");
+    if (outside !== null && files.truncated) personStops.push("file_list_incomplete");
     const plan = reviewPlanFor({
       tier: ctx.tier,
-      securityDiffTriggerFired: securityTriggers({ files: files.files, truncated: files.truncated }).length > 0,
+      securityDiffTriggerFired: securityTriggers({ files: files.files, truncated: files.truncated, outsideSpecList: outside !== null && outside.paths.length > 0, protectedPath: outside !== null && touchesProtectedPath(files.files) }).length > 0,
       reviewerFlaggedSecurity: await reviewerFlaggedSecurity(pool, accountId, workItemId, headSha, reviewMode === "runner_local_on"),
       debaterEnabled,
     });
@@ -453,7 +462,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
     // A paired item's public head is read once more right before the post: a status never goes on a head that moved after the checks above.
     const stillThere = publicPr === null || (await mergePort.getPullRequest(mergeRef)).headSha === mergeHead;
     // The go phase posts nothing: the status is the order phase's signal for a repository without CI, and never merge authority (the rows above decide).
-    if (go === undefined && reviewMode !== "runner_local_off" && extraBlockReasons.length === 0 && stillThere && gateReviewerReasons(plan.roles, rows, reviewMode).length === 0) {
+    const heldAndArmed = personStops.length > 0 && (await mergePort.getPullRequest(mergeRef)).autoMergeArmed !== false;
+    if (go === undefined && reviewMode !== "runner_local_off" && extraBlockReasons.length === 0 && !heldAndArmed && stillThere && gateReviewerReasons(plan.roles, rows, reviewMode).length === 0) {
       const posted = await postReviewStatus(mergeHttp, { owner: mergeTarget.owner, name: mergeTarget.name, sha: mergeHead, local: reviewMode === "runner_local_on" });
       status = posted.ok ? "posted" : "failed";
     }
@@ -463,6 +473,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       );
     }
   }
+
+  extraBlockReasons.push(...personStops);
 
   // 4. The gate. It merges (bound to the head's sha) or marks the PR for a person.
   // The merge dial as the gate read it (D#7 DW-R4); what the receipt names. No row: the catalogue default at version 0.

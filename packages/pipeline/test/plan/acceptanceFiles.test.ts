@@ -73,7 +73,7 @@ describe("the Spec body's file section (F8)", () => {
           "",
           "### Files this Spec allows",
           "",
-          "The platform checks every pull request against this list and refuses one that changes any other file.",
+          "A change stays inside this list. On your own runner the platform refuses a pull request that changes any other file; in a cloud sandbox the reviewers do, unless the Spec's own work forces the file.",
           "",
           "```text",
           "src/z.ts",

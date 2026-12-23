@@ -78,7 +78,7 @@ async function addItem(r: Repo, pr: number, adds: string[], over: { changed?: st
   const { workItemId } = await discussingItem(h.runWriterPool, r.accountId, { title: `Item ${pr}`, body: "Add the files.", category: "feature", repoId: r.repoId });
   await h.admin.query("UPDATE work_items SET gh_number = $3, repo_id = $2, stage = $4, provenance = 'internal' WHERE id = $1", [workItemId, r.repoId, pr, over.stage ?? "pr_opened"]);
   const body = "1. The files are added.";
-  await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, $4, 'system')", [r.accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
+  await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', '{\"acceptance_files\":[\"*\",\"src/**\",\"docs/**\",\"sql/**\",\"app/**\",\"apps/**\",\"lib/**\",\"packages/**\",\"test/**\",\"tests/**\",\"config/**\",\"scripts/**\",\"db/**\"]}')", [r.accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
   const head = headOf(pr);
   for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer"]) {
     await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'production', 'succeeded', $4::jsonb, $5)", [r.accountId, workItemId, role, JSON.stringify({ verdict: "pass" }), head]);
@@ -246,7 +246,8 @@ describe("a check that cannot answer is a stop, never a merge (test 7)", () => {
     const r = await newRepo();
     const many = Array.from({ length: 3000 }, (_, i) => `docs/f${i}.md`);
     const it = await addItem(r, 41, many);
-    expect(reasonsOf(await gate(r, it))).toEqual(unreadable);
+    // A list cut short can hide a protected file outside the Spec's list, so a person is asked for as well, with its own reason.
+    expect(reasonsOf(await gate(r, it)).sort()).toEqual(["file_list_incomplete", ...unreadable]);
     expect(merged(it)).toBe(false);
   });
 

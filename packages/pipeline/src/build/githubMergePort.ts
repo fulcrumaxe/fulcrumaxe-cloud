@@ -388,6 +388,8 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
         // D#598 P1d-1: the author and whether the repository is public, on the same read. A missing or blank login is null; `private` is a boolean on GitHub's side.
         authorLogin: isObj(body.user) && typeof body.user.login === "string" && body.user.login.trim() !== "" ? body.user.login : null,
         repoPublic: typeof base.repo.private === "boolean" ? !base.repo.private : null,
+        // GitHub sends `auto_merge` as null or an object on every read of one pull request; anything but null counts as armed.
+        autoMergeArmed: body.auto_merge !== null,
       },
       baseRef: base.ref,
     };

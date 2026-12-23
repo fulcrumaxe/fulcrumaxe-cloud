@@ -69,7 +69,7 @@ async function world(o: Opts = {}) {
   const { workItemId } = await discussingItem(h.runWriterPool, accountId, { title: "Add a footer", body: "Show the year in the footer.", category: "feature", repoId });
   await h.admin.query("UPDATE work_items SET gh_number = 7, repo_id = $2, stage = 'pr_opened', provenance = 'internal' WHERE id = $1", [workItemId, repoId]);
   const body = "1. The footer shows the year.";
-  await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, $4, 'system')", [accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
+  await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', '{\"acceptance_files\":[\"*\",\"src/**\",\"docs/**\",\"sql/**\",\"app/**\",\"apps/**\",\"lib/**\",\"packages/**\",\"test/**\",\"tests/**\",\"config/**\",\"scripts/**\",\"db/**\"]}')", [accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
   for (const role of ["code-reviewer", "acceptance-tester"]) {
     await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'production', 'succeeded', $4::jsonb, $5)", [accountId, workItemId, role, JSON.stringify({ verdict: "pass" }), HEAD]);
   }
@@ -632,7 +632,7 @@ describe("D#483 S5-j2a2: the order check of a paired item reads the code reposit
     const { workItemId } = await discussingItem(h.runWriterPool, w.accountId, { title: "Add a header", body: "Show the year in the header.", category: "feature", repoId: w.repoId });
     await h.admin.query("UPDATE work_items SET gh_number = 8, repo_id = $2, stage = 'pr_opened', provenance = 'internal' WHERE id = $1", [workItemId, w.repoId]);
     const body = "1. The header shows the year.";
-    await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, $4, 'system')", [w.accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
+    await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', '{\"acceptance_files\":[\"*\",\"src/**\",\"docs/**\",\"sql/**\",\"app/**\",\"apps/**\",\"lib/**\",\"packages/**\",\"test/**\",\"tests/**\",\"config/**\",\"scripts/**\",\"db/**\"]}')", [w.accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
     // A migration file in the diff brings the security reviewer in.
     for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer"]) {
       await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'production', 'succeeded', $4::jsonb, $5)", [w.accountId, workItemId, role, JSON.stringify({ verdict: "pass" }), HEAD2]);

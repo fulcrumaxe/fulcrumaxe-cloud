@@ -651,6 +651,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "check_failed_outside_change",
   // A check the runner did not run because the run changed files outside the Spec's list (no fix round is started).
   "check_not_run_out_of_scope",
+  "fix_cannot_in_code",
   "public_branch_moved",
   "base_synced",
   "pull_request_unreadable",

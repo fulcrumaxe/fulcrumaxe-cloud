@@ -21,6 +21,11 @@ import {
   reviewStep,
   roundIsCrossSide,
   securityTriggers,
+  outsideSpecList,
+  readMergeOnly,
+  touchesProtectedPath,
+  withBuilderReasons,
+  type OutsideFile,
   type AssembledPrompt,
   type DeltaReviewInput,
   type FixFinding,
@@ -81,6 +86,8 @@ export interface ReviewCtx extends AdvancePrSource {
   /** Fix rounds already started, kept up to date by the workflow as it starts them. Absent: none. */
   fixRoundsStarted?: number;
   debaterEnabled: boolean;
+  /** The stored file list of that Spec version (null or unreadable: no list). Required, so a context built field by field cannot drop it. */
+  acceptanceFiles: unknown;
   /** D#598 P1g-3a-2: set by the workflow on the context of the ONE round a confirmed Replace asks for (never kept past it): its prompt is the fixed Replace sentence. */
   replaceRound?: true;
   /** Set by the workflow on the context of the ONE round owed after a publish refused for a moved base: the worker has it merge the base (never kept past it). */
@@ -98,7 +105,7 @@ export async function reviewLoadBody(worker: ReviewWorker | null, who: StepWho, 
   if (!out.ok) return { ok: false, reason: out.reason };
   const c = out.ctx;
   if (pinned !== null && c.specVersion !== pinned) return { ok: false, reason: "spec_changed" };
-  return { ok: true, personRequestPending: c.personRequestPending === true, branchAnswerPending: c.branchAnswerPending === true, ...(c.scanFixPending === true ? { scanFixPending: true as const } : {}), ...(c.baseFixPending === true ? { baseFixPending: true as const } : {}), repoId: c.repoId, owner: c.owner, name: c.name, issue: c.issue, branch: c.branch, ...(c.child ? { child: true as const } : {}), tier: c.tier, specVersion: c.specVersion, fixRoundsStarted: c.fixRoundsStarted ?? 0, debaterEnabled: c.debaterEnabled, executionMode: c.executionMode, recordedPr: c.recordedPr, prExecutionMode: c.prExecutionMode };
+  return { ok: true, personRequestPending: c.personRequestPending === true, branchAnswerPending: c.branchAnswerPending === true, ...(c.scanFixPending === true ? { scanFixPending: true as const } : {}), ...(c.baseFixPending === true ? { baseFixPending: true as const } : {}), repoId: c.repoId, owner: c.owner, name: c.name, issue: c.issue, branch: c.branch, ...(c.child ? { child: true as const } : {}), tier: c.tier, specVersion: c.specVersion, acceptanceFiles: c.acceptanceFiles, fixRoundsStarted: c.fixRoundsStarted ?? 0, debaterEnabled: c.debaterEnabled, executionMode: c.executionMode, recordedPr: c.recordedPr, prExecutionMode: c.prExecutionMode };
 }
 
 export interface PrFound {
@@ -110,6 +117,11 @@ export interface PrFound {
   branch: string;
   /** The diff check's codes for this pull request (empty: it touches none of the security surfaces). */
   securityCodes: string[];
+  /**
+   * A cloud sandbox change's files outside the Spec's list, each with the reason the builder gave in a commit message (its claim, not
+   * checked). Absent: none, or the Spec has no list to be outside of (the security code above still says so).
+   */
+  outsideSpec?: OutsideFile[];
 }
 export type PrLookup = PrFound | { ok: false; reason: string };
 
@@ -117,7 +129,7 @@ export type PrLookup = PrFound | { ok: false; reason: string };
  * The executor's open pull request, its head commit, and the security surfaces its diff touches. A sandbox build's is found by
  * `fx/issue-<n>`; a runner run's by the number and branch its `done` recorded, and none recorded is `no_open_pr` (D#6 C25 section 1.2).
  */
-export async function findPrBody(open: OpenHttp | null, ctx: Pick<ReviewCtx, "repoId" | "owner" | "name" | "branch" | "executionMode" | "prExecutionMode" | "recordedPr">): Promise<PrLookup> {
+export async function findPrBody(open: OpenHttp | null, ctx: Pick<ReviewCtx, "repoId" | "owner" | "name" | "branch" | "executionMode" | "prExecutionMode" | "recordedPr" | "acceptanceFiles">): Promise<PrLookup> {
   if (!open) return { ok: false, reason: "github_unavailable" };
   try {
     // D#599 PL-2: the pull request is looked up on the side that BUILT it (the newest executor run's), which is not the item's effective side
@@ -139,8 +151,12 @@ export async function findPrBody(open: OpenHttp | null, ctx: Pick<ReviewCtx, "re
           : ({ ok: false, reason: "github_unavailable" } as const)
         : await listChangedFiles(http, { owner: ctx.owner, name: ctx.name, pr: found.pr.number });
     if (!files.ok) return { ok: false, reason: files.reason };
-    const codes = securityTriggers({ files: files.files, truncated: files.truncated });
-    return { ok: true, number: found.pr.number, headSha: found.pr.headSha, baseRef: found.pr.baseRef, branch: found.pr.branch, securityCodes: codes };
+    // A runner_local change is held to the list at `done` (and its unseen diff fires the check anyway). Every other change is held here: a
+    // list this context does not carry, or cannot read, puts every file outside it.
+    const outside = lookupMode === "runner_local" ? null : outsideSpecList(files.files, ctx.acceptanceFiles);
+    const codes = securityTriggers({ files: files.files, truncated: files.truncated, outsideSpecList: outside !== null && outside.paths.length > 0, protectedPath: outside !== null && touchesProtectedPath(files.files) });
+    const outsideSpec = outside !== null && outside.listed && outside.paths.length > 0 ? await withBuilderReasons(http, { owner: ctx.owner, name: ctx.name, pr: found.pr.number }, outside.paths) : undefined;
+    return { ok: true, number: found.pr.number, headSha: found.pr.headSha, baseRef: found.pr.baseRef, branch: found.pr.branch, securityCodes: codes, ...(outsideSpec ? { outsideSpec } : {}) };
   } catch {
     // fx-swallow-ok: a fixed code is returned and the driver stops with it; the error text can name a repository
     console.warn(JSON.stringify({ event: "advance.pr_lookup_failed", repo_id: ctx.repoId }));
@@ -253,7 +269,7 @@ export async function startReviewerBody(
   worker: ReviewWorker | null,
   who: StepWho,
   ctx: ReviewCtx,
-  pr: Pick<PrFound, "number" | "headSha" | "baseRef" | "branch">,
+  pr: Pick<PrFound, "number" | "headSha" | "baseRef" | "branch" | "outsideSpec">,
   role: string,
   prior: ReadonlyArray<{ role: string; runId: string }>,
   rereview = 0,
@@ -290,6 +306,7 @@ export async function startReviewerBody(
       version: spec.version,
       spec: spec.body,
       ...(spec.privatePaths ? { privatePaths: spec.privatePaths } : {}),
+      ...(pr.outsideSpec ? { outsideSpec: pr.outsideSpec } : {}),
       runtime: promptRuntimeOf(ctx.executionMode, role),
       round: (ctx.fixRoundsStarted ?? 0) + 1,
       ...(delta !== undefined ? { delta } : role === "debater" ? { prior: priorSummaries } : {}),
@@ -443,7 +460,7 @@ export async function startFixBody(
     // The pull request's CI finished red. Its failed checks (public names only, no log text) are the finding.
     if (f.role === "ci" && f.runId.startsWith("ci-failed:")) {
       const names = f.runId.slice("ci-failed:".length).split("|").filter(Boolean).slice(0, 5);
-      findings.push({ role: "ci", verdict: "needs-fix", findings: [`The pull request's CI finished red on this head. Failed checks: ${names.join(", ")}. Run the failing suites yourself (for workspace-e2e (desktop|phone|tablet): pnpm --filter @fulcrumaxe/workspace exec playwright test --project=<desktop|phone|tablet> on the spec files this change touches), find why each failing test fails, and fix the code or the test so every listed check passes. Do not skip or delete a test to make it pass.`], summary: "CI failed" });
+      findings.push({ role: "ci", verdict: "needs-fix", findings: [`The pull request's CI finished red on this head. Failed checks: ${names.join(", ")}. Run the failing suites yourself (for workspace-e2e (desktop|phone|tablet): pnpm --filter @fulcrumaxe/workspace exec playwright test --project=<desktop|phone|tablet> on the spec files this change touches), find why each failing test fails, and decide whether the test or the change is wrong; say which and why. Fix the code when the test is right, and change an existing test only where the Spec asks for the new behaviour. Every listed check must pass. Never delete, skip or weaken a test to make it pass.`], summary: "CI failed" });
       continue;
     }
     const o = await worker.advanceRunOutcome(who.accountId, f.runId);
@@ -517,6 +534,22 @@ export async function fixDescentBody(open: OpenHttp | null, ctx: Pick<ReviewCtx,
     // fx-swallow-ok: a fixed state is returned and the driver stops with it; the error text can name a repository
     console.warn(JSON.stringify({ event: "advance.fix_compare_failed", repo_id: ctx.repoId }));
     return { state: "unavailable" };
+  }
+}
+
+/**
+ * Whether the head moved from `from` to `head` only because the base branch was merged into the pull request's branch (the platform does
+ * that before a fix round), so the round itself pushed nothing. Any doubt, or a side with no compare call, is `false`.
+ */
+export async function onlyBaseMergedBody(open: OpenHttp | null, ctx: Pick<ReviewCtx, "repoId" | "owner" | "name" | "executionMode">, baseRef: string, from: string, head: string): Promise<boolean> {
+  if (!open) return false;
+  try {
+    const http = await openForRepo(open, ctx.executionMode, "read", { repoId: ctx.repoId, owner: ctx.owner, name: ctx.name });
+    return (await readMergeOnly(http, { owner: ctx.owner, name: ctx.name, baseRef, from, head })).mergeOnly;
+  } catch {
+    // fx-swallow-ok: "not shown to be only a merge" is the answer, and the new head is then reviewed as any other
+    console.warn(JSON.stringify({ event: "advance.base_merge_read_failed", repo_id: ctx.repoId }));
+    return false;
   }
 }
 

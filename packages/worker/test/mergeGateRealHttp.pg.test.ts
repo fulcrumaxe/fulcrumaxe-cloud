@@ -116,7 +116,7 @@ async function world(o: { local: boolean; pub?: Partial<FakeRepoState> }) {
   const { workItemId } = await discussingItem(writerPool, accountId, { title: "Add a footer", body: "Show the year in the footer.", category: "feature", repoId });
   await admin.query("UPDATE work_items SET gh_number = 7, repo_id = $2, stage = 'pr_opened', provenance = 'internal' WHERE id = $1", [workItemId, repoId]);
   const body = "1. The footer shows the year.";
-  await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, $4, 'system')", [accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
+  await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', '{\"acceptance_files\": [\"src/**\"]}'::jsonb)", [accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
   const file = (filename: string) => ({ filename, status: "modified", sha: "f".repeat(40), changes: 1, ...(o.local ? {} : { patch: "@@ -1 +1 @@\n+x" }) });
   const priv = freshRepo({ ghId: ghRepoId, headSha: HEAD, draft: o.local, checks: { [HEAD]: [green] }, protectedWithoutChecks: true, runBranch: BRANCH, files: [file("src/ui/button.tsx")] });
   if (o.local) {

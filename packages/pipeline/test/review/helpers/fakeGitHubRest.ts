@@ -81,6 +81,8 @@ export interface FakeRepoState {
   /** What the single-PR read says about mergeability (D#519 MQ1): `mergeable` is boolean, or null while GitHub computes it. Default: true / "clean". */
   mergeable?: boolean | null;
   mergeableState?: string;
+  /** Auto-merge is switched on for the pull request (the single-PR read's `auto_merge`). */
+  autoMergeArmed?: boolean;
   /** Branch protection answered as `Branch not protected` unless required contexts are set. */
   mergeStatus: number | null;
   /** Runs when the merge request arrives (a push racing the merge may change `headSha`). */
@@ -252,7 +254,7 @@ export function fakeGitHubRest(s: FakeRepoState, opts: { gate1?: Gate1World } = 
         if (answer !== null) return answer;
       }
       if (req.method === "GET" && path === `${base}/pulls/${s.prNumber}`) {
-        return json(200, { node_id: `PR_kwDOfake${s.prNumber}`, number: s.prNumber, state: s.state, merged: s.merged, draft: s.draft, mergeable: s.mergeable === undefined ? true : s.mergeable, mergeable_state: s.mergeableState ?? "clean", head: { sha: s.headSha, ref: `fx/issue-7`, repo: { full_name: `${s.owner}/${s.name}` } }, base: { ref: s.baseRef, repo: { full_name: `${s.owner}/${s.name}`, default_branch: s.defaultBranch ?? "main", private: s.isPublic !== true } }, user: s.authorLogin === null ? null : { login: s.authorLogin ?? "fixture-author" } });
+        return json(200, { node_id: `PR_kwDOfake${s.prNumber}`, number: s.prNumber, state: s.state, merged: s.merged, draft: s.draft, auto_merge: s.autoMergeArmed === true ? { merge_method: "squash" } : null, mergeable: s.mergeable === undefined ? true : s.mergeable, mergeable_state: s.mergeableState ?? "clean", head: { sha: s.headSha, ref: `fx/issue-7`, repo: { full_name: `${s.owner}/${s.name}` } }, base: { ref: s.baseRef, repo: { full_name: `${s.owner}/${s.name}`, default_branch: s.defaultBranch ?? "main", private: s.isPublic !== true } }, user: s.authorLogin === null ? null : { login: s.authorLogin ?? "fixture-author" } });
       }
       const perm = new RegExp(`^${base}/collaborators/([^/]+)/permission$`).exec(path);
       if (req.method === "GET" && perm) {
