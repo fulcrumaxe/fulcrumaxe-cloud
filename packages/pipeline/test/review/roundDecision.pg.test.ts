@@ -5,6 +5,7 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { listDriverEvents, recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import type { CiGate } from "../../src/review/ciWait.js";
+type CiReading = Awaited<ReturnType<CiGate["read"]>>;
 import { fixRoundsStarted, maxFixRounds, recordRound } from "../../src/review/roundDecision.js";
 import type { GatheredVerdict } from "../../src/review/verdicts.js";
 import { createFakeExecutionTarget } from "../build/helpers/fakeExecutionTarget.js";
@@ -206,10 +207,10 @@ describe("recordRound [pg]", () => {
   });
 
   /** An acceptance-tester run that says it could not verify two criteria here, as the live item #663 ended: a succeeded run, the word `unverifiable`, the list. */
-  async function unverifiableRun(accountId: string, workItemId: string): Promise<string> {
+  async function unverifiableRun(accountId: string, workItemId: string, role = "acceptance-tester"): Promise<string> {
     const id = randomUUID();
     const envelope = { verdict: "unverifiable", findings: [], summary: "4 of 5 criteria verified", unverifiable: [{ criterion: "bwrap check refuses a missing binary", reason: "nested bwrap cannot create namespaces inside this sandbox, so the test is skipped" }, { criterion: "bwrap check passes the mounts through", reason: "same: skipped" }] };
-    await db.admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'acceptance-tester', 'production', 'succeeded', $4::jsonb, $5)`, [id, accountId, workItemId, JSON.stringify(envelope), HEAD]);
+    await db.admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, $6, 'production', 'succeeded', $4::jsonb, $5)`, [id, accountId, workItemId, JSON.stringify(envelope), HEAD, role]);
     return id;
   }
 
@@ -260,6 +261,28 @@ describe("recordRound [pg]", () => {
     const out = await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts }, SETTLED);
     expect(out.decision).toBe("reviewer_fail");
     expect((await events(accountId, workItemId)).filter((e) => e.kind === "escalated").map((e) => e.code)).toEqual(["reviewer_fail"]);
+  });
+
+  it.each([
+    ["a red check", { state: "settled", reasons: [], failed: ["unit"] } as CiReading, "fix"],
+    ["green checks", { state: "settled", reasons: [], suitesRan: true, allGreen: true } as CiReading, "unverifiable"],
+  ])("the code reviewer's `unverifiable` with no finding and %s: %s", async (_name, ci, decision) => {
+    const { accountId, workItemId, registry } = await seed();
+    const unverifiable = await unverifiableRun(accountId, workItemId, "code-reviewer");
+    const tester = await reviewerRun(accountId, workItemId, "acceptance-tester", "pass");
+    const verdicts: GatheredVerdict[] = [
+      { role: "code-reviewer", runId: unverifiable, verdict: "fail", unverifiable: true },
+      { role: "acceptance-tester", runId: tester, verdict: "pass" },
+    ];
+    const out = await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts }, { read: async () => ci });
+    expect(out.decision).toBe(decision);
+    if (decision === "fix") {
+      expect(out).toMatchObject({ nextRound: 1, ciFailed: ["unit"] });
+      expect(await stageOf(accountId, workItemId)).toBe("changes_requested");
+    } else {
+      expect(out.recorded).toEqual([]);
+      expect(await stageOf(accountId, workItemId)).toBe("needs_human");
+    }
   });
 
   describe("the acceptance tester's `unverifiable` and CI that finished", () => {

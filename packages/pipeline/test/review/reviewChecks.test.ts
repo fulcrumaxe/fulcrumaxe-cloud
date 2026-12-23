@@ -122,7 +122,7 @@ describe("later rounds and delta reviews", () => {
     expect(p.indexOf("Step back: check whether")).toBeGreaterThan(-1);
     expect(p.indexOf("do not widen your threat model or replace a step back")).toBeGreaterThan(p.indexOf("Step back: check whether"));
     expect(p).not.toContain("PROBE (required");
-    expect(p).not.toContain("UNDO:");
+    expect(p).not.toContain("UNDO (");
   });
 
   it("a delta review is not asked to probe or undo", () => {
