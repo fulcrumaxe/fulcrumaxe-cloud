@@ -234,9 +234,14 @@ describe("D#7 DP7-2f: the confirm handlers send the figure the person was shown"
     await press(panel, "pl-reverse-confirm-pending");
     expect(posts[0].body).toEqual({ confirmEstimateUsd: 2.25 });
     expect(byId(panel.el, "pl-reverse-note")[0].textContent).toContain(RX_REFUSALS.estimate_changed);
-    expect(hint(panel)).toContain("$3.40");
-    expect(hint(panel)).not.toContain("$2.25");
-    await press(panel, "pl-reverse-confirm-pending");
+    const raised = byId(panel.el, "pl-reverse-raised")[0].textContent;
+    expect(raised).toContain("$3.40");
+    expect(raised).not.toContain("$2.25");
+    expect(byId(panel.el, "pl-reverse-confirm-pending")).toHaveLength(0);
+    expect(byId(panel.el, "pl-reverse-confirm")).toHaveLength(0);
+    await press(panel, "pl-reverse-review");
+    expect(byId(panel.el, "pl-reverse-estimate")[0].textContent).toContain("$3.40");
+    await press(panel, "pl-reverse-confirm");
     expect(posts[1]).toEqual({ path: "/api/v1/reversals/c1/confirm", body: { confirmEstimateUsd: 3.4 } });
     expect(byId(panel.el, "pl-reverse-note")[0].textContent).toContain("Reversal recorded.");
   });
@@ -258,7 +263,8 @@ describe("D#7 DP7-2f: the confirm handlers send the figure the person was shown"
     expect(byId(panel.el, "pl-reverse-estimate")[0].textContent).toContain("$1.50");
     await press(panel, "pl-reverse-confirm");
     expect(posts[0]).toEqual({ path: "/api/v1/receipts/r1/reverse", body: { confirmEstimateUsd: 1.5 } });
-    await press(panel, "pl-reverse");
+    expect(byId(panel.el, "pl-reverse")).toHaveLength(0);
+    await press(panel, "pl-reverse-review");
     expect(byId(panel.el, "pl-reverse-estimate")[0].textContent).toContain("$2.75");
     await press(panel, "pl-reverse-confirm");
     expect(posts[1]).toEqual({ path: "/api/v1/receipts/r1/reverse", body: { confirmEstimateUsd: 2.75 } });
@@ -582,5 +588,110 @@ describe("D#7 part 1 of 2: the review control as drawn, and focus after it goes"
     expect(byId(panel.el, "pl-reverse-confirm")).toHaveLength(1);
     expect(posts).toEqual([]);
     expect(document.activeElement).toBe(one(panel, "pl-receipt"));
+  });
+});
+
+describe("a refusal that raises the estimate: nothing already under way can confirm the new figure", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("Node", FakeNode);
+    vi.stubGlobal("document", { hidden: false, activeElement: null, createElement: (t) => new FocusEl(t), createTextNode: (text) => ({ text }) });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  /** A started panel whose first POST waits, then is refused with `usd`; later ones are accepted. */
+  async function refusedAt(receipt, usd) {
+    const posts = [];
+    let refuse;
+    const call = vi.fn(async (method, url, body) => {
+      if (method === "POST") {
+        posts.push(body);
+        if (posts.length === 1) await new Promise((resolve, reject) => (refuse = () => reject(conflict(usd))));
+        return { status: "started", message: "Reversal recorded." };
+      }
+      return structuredClone(url.endsWith("/receipts") ? { total: 1, receipts: [receipt] } : ACTIVITY);
+    });
+    const panel = createInsightPanel({ call, setInterval: () => 1, clearInterval: () => {} });
+    panel.start("item-1");
+    await flush();
+    const one = (id) => byId(panel.el, id)[0];
+    /** Enter or Space, as a browser: it presses the button that has focus and is still drawn. */
+    const key = async () => {
+      const a = document.activeElement;
+      if (a && a.tag === "button" && panel.el.contains(a)) a.on.click({ detail: 0 });
+      await flush();
+    };
+    const press = async (id) => {
+      one(id).focus();
+      await key();
+    };
+    return { panel, posts, one, key, press, refuse: async () => (refuse(), await flush()) };
+  }
+
+  it.each([
+    ["the waiting reversal's Confirm the estimate", ROWS.awaiting, ["pl-reverse-confirm-pending"], 3.4],
+    ["the confirm step's Confirm reversal", ROWS.priced, ["pl-reverse", "pl-reverse-confirm"], 2.75],
+  ])("%s: a held or repeated key sends nothing more, and focus is on the new figure, not a button", async (_name, receipt, path, usd) => {
+    const t = await refusedAt(receipt, usd);
+    for (const id of path) await t.press(id);
+    await t.key(); // held while the request is out
+    await t.refuse();
+    for (let n = 0; n < 5; n++) await t.key();
+    expect(t.posts).toHaveLength(1);
+    const figure = t.one("pl-reverse-raised");
+    expect(document.activeElement).toBe(figure);
+    expect(figure.tag).toBe("span");
+    expect(figure.getAttribute("tabindex")).toBe("-1");
+    expect(figure.textContent).toContain("$" + usd.toFixed(2));
+    // Acting anew: a look first, which sends nothing and leaves focus off the confirm button, then the confirm.
+    await t.press("pl-reverse-review");
+    await t.key();
+    expect(t.posts).toHaveLength(1);
+    expect(document.activeElement).toBe(t.one("pl-receipt"));
+    await t.press("pl-reverse-confirm");
+    expect(t.posts[1]).toEqual({ confirmEstimateUsd: usd });
+  });
+
+  it("the second click of a double click presses nothing, on the look or on the confirm", async () => {
+    const t = await refusedAt(ROWS.awaiting, 3.4);
+    await t.press("pl-reverse-confirm-pending");
+    await t.refuse();
+    t.one("pl-reverse-review").on.click({ detail: 2 });
+    expect(byId(t.panel.el, "pl-reverse-confirm")).toHaveLength(0);
+    t.one("pl-reverse-review").on.click({ detail: 1 });
+    t.one("pl-reverse-confirm").on.click({ detail: 2 });
+    t.one("pl-reverse-confirm").on.click({ detail: 3 });
+    await flush();
+    expect(t.posts).toHaveLength(1);
+  });
+
+  it("focus a person has taken to Mark reviewed on the same row stays there", async () => {
+    const t = await refusedAt({ ...ROWS.awaiting, can_review: true }, 3.4);
+    await t.press("pl-reverse-confirm-pending");
+    t.one("pl-review").focus();
+    await t.refuse();
+    expect(document.activeElement).toBe(t.one("pl-review"));
+  });
+
+  it.each([["lower", 1], ["equal", 2.25], ["missing", undefined]])("a 409 with a %s figure: a held key does not send the figure again", async (_name, usd) => {
+    const t = await refusedAt(ROWS.awaiting, usd);
+    await t.press("pl-reverse-confirm-pending");
+    await t.refuse();
+    for (let n = 0; n < 5; n++) await t.key();
+    expect(t.posts).toHaveLength(1);
+    expect(document.activeElement).toBe(t.one("pl-receipt"));
+    expect(t.one("pl-reverse-confirm-pending")).toBeDefined(); // a new press can still send the figure shown
+  });
+
+  it("focus a person has taken to another control while the request was out stays there", async () => {
+    const t = await refusedAt({ ...ROWS.awaiting, can_review: true }, 3.4);
+    await t.press("pl-reverse-confirm-pending");
+    const elsewhere = new FocusEl("button");
+    elsewhere.focus();
+    await t.refuse();
+    expect(document.activeElement).toBe(elsewhere);
   });
 });

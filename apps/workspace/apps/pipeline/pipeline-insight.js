@@ -742,6 +742,8 @@ export function verifySection(data) {
 export const REVERSE_WORDS = {
   control: "Reverse",
   confirm: "Confirm reversal",
+  raised: "New estimate.",
+  review: "Review new estimate",
   confirmEstimate: "Confirm the estimate",
   retry: "Try again",
   cancel: "Cancel",
@@ -762,7 +764,7 @@ export const RX_REFUSALS = {
   insufficient_role: "Only an owner or an admin can reverse a decision.",
   not_reversible: "This decision cannot be reversed. To change course, ask for the work again.",
   reversal_unavailable: "Reversals are not available right now, so nothing was changed. Try again later.",
-  estimate_changed: "The estimate changed while you were deciding, so nothing was spent. The new figure is shown; check it and confirm again.",
+  estimate_changed: "The estimate changed while you were deciding, so nothing was spent. Check the figure shown before you go on.",
   not_found: "This decision isn't there any more, so nothing was changed. The list has been refreshed.",
 };
 /** What a failed Try again says. A member sees the owner-or-admin sentence; anything not named here falls back to the shared sentences. */
@@ -1332,6 +1334,7 @@ export function createInsightPanel(deps) {
   const confirming = new Map(); // receipt id -> the figure the person is being asked to confirm
   const notes = new Map(); // receipt id -> { text, needsYou } after a reverse or confirm answered
   const fresh = new Map(); // receipt id -> the live estimate a 409 estimate_changed named; shown and sent in place of an older figure
+  const unseen = new Set(); // receipt ids whose estimate a refusal raised: no confirm control until the person asks to review the new figure
   const busy = new Set();
   let vAgain = { phase: "idle", text: "" }; // the Verify again press: idle | sending | started | error
   let cStart = { phase: "idle", text: "" }; // D#587 bug 163: the planned PR child's Start press: idle | sending | started | error
@@ -1536,21 +1539,42 @@ export function createInsightPanel(deps) {
     busy.add(it.id);
     notes.delete(it.id);
     confirming.delete(it.id);
+    unseen.delete(it.id);
     render();
     const retrying = it.action === "retry";
     const body = retrying ? undefined : figure === null ? {} : { confirmEstimateUsd: figure };
     const path = retrying ? "/api/v1/reversals/" + encodeURIComponent(it.targetId) + "/retry" : it.action === "confirm" ? "/api/v1/reversals/" + encodeURIComponent(it.targetId) + "/confirm" : "/api/v1/receipts/" + encodeURIComponent(it.id) + "/reverse";
+    let refusedFigure = false; // a 409 to a confirmed figure: the key that sent it must not send again
     try {
       notes.set(it.id, outcomeNote(await deps.call("POST", path, body)));
       fresh.delete(it.id);
     } catch (e) {
-      if (e && e.status === 409 && Number.isFinite(e.currentEstimateUsd)) fresh.set(it.id, e.currentEstimateUsd);
+      refusedFigure = !!e && e.status === 409 && figure !== null;
+      if (e && e.status === 409 && Number.isFinite(e.currentEstimateUsd)) {
+        fresh.set(it.id, e.currentEstimateUsd);
+        if (figure !== null && e.currentEstimateUsd > figure) unseen.add(it.id);
+      }
       notes.set(it.id, { text: retrying ? rxRetryRefusal(e) : rxRefusal(e), needsYou: false });
     }
     busy.delete(it.id);
     rxForce = true;
     render();
+    if (refusedFigure) leaveConfirm(it.id);
     load();
+  }
+
+  /**
+   * Takes focus off the confirm control after a refusal: to the raised figure, which reads it out, else to the receipt's row; neither is a control.
+   * Focus a person has since taken to another control, on this row or elsewhere, stays there.
+   */
+  function leaveConfirm(id) {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const at = active && typeof active.getAttribute === "function" ? active.getAttribute("data-rx") : null;
+    if (active && active !== document.body && at !== id && at !== id + ":pl-reverse-confirm-pending") return;
+    const all = [...el.querySelectorAll("[data-rx]")];
+    const byKey = (key) => all.find((n) => n.getAttribute("data-rx") === key);
+    const target = byKey(id + ":raised") || byKey(id);
+    if (target) target.focus({ preventScroll: true });
   }
 
   /**
@@ -1586,11 +1610,24 @@ export function createInsightPanel(deps) {
     const i = live !== undefined && row.action ? { ...row, figure: Math.max(row.figure === null ? 0 : row.figure, live), hint: row.action === "confirm" ? confirmPrompt(Math.max(row.figure, live)) : row.hint } : row;
     const note = notes.get(i.id);
     const isBusy = busy.has(i.id);
-    const act = (testid, label, fn) => h("button", { type: "button", class: "pl-act", "data-testid": testid, "data-rx": i.id + ":" + testid, "aria-disabled": isBusy ? "true" : null, onClick: () => (busy.has(i.id) ? undefined : fn()) }, label);
+    const act = (testid, label, fn) => h("button", { type: "button", class: "pl-act", "data-testid": testid, "data-rx": i.id + ":" + testid, "aria-disabled": isBusy ? "true" : null, onClick: (e) => (busy.has(i.id) || (e && e.detail > 1) ? undefined : fn()) }, label); // detail > 1: the rest of a double click, aimed at what was there before
     const needsYou = typeof window !== "undefined" && window.FULCWM && window.FULCApps && window.FULCApps.get(NEEDS_YOU_APP);
     const asking = confirming.has(i.id);
+    // A refusal raised the figure: show it and offer only a look at it, so no press already under way can confirm the new amount.
+    const raised = unseen.has(i.id) && !asking && (i.action === "reverse" || i.action === "confirm");
     let control = null;
-    if (asking) {
+    if (raised) {
+      control = h(
+        "span",
+        { class: "pl-rx-confirm" },
+        h("span", { tabindex: "-1", "data-testid": "pl-reverse-raised", "data-rx": i.id + ":raised" }, REVERSE_WORDS.raised + " " + confirmPrompt(i.figure)),
+        act("pl-reverse-review", REVERSE_WORDS.review, () => {
+          unseen.delete(i.id);
+          confirming.set(i.id, i.figure);
+          render();
+        })
+      );
+    } else if (asking) {
       control = h(
         "span",
         { class: "pl-rx-confirm", role: "group", "aria-label": "Confirm this reversal" },
@@ -1621,7 +1658,7 @@ export function createInsightPanel(deps) {
       "li",
       { "data-testid": "pl-receipt", "data-class": String(i.class), "data-reversal": i.state, "data-rx": i.id, tabindex: "-1" },
       i.struck ? h("s", { "data-testid": "pl-receipt-struck" }, i.text) : i.text,
-      i.hint && !asking ? h("span", { class: "pl-muted", "data-testid": "pl-receipt-hint" }, " " + i.hint) : null,
+      i.hint && !asking && !raised ? h("span", { class: "pl-muted", "data-testid": "pl-receipt-hint" }, " " + i.hint) : null,
       control ? [" ", control] : null,
       note ? h("span", { role: "status", "data-testid": "pl-reverse-note" }, " " + note.text + " ") : null,
       note && note.needsYou && needsYou ? h("button", { type: "button", class: "pl-act", "data-testid": NEEDS_YOU_TESTID, onClick: () => window.FULCWM.open(NEEDS_YOU_APP) }, NEEDS_YOU_LABEL) : null,
