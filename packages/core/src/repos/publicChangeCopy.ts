@@ -93,16 +93,39 @@ export function privatePathChangeSentence(paths: readonly string[]): string {
 }
 
 /**
+ * Where the scan's hits are, as a card says it: `path:line`, with the rule's name only for someone who may see it (a rule name can be a key of the private plan data).
+ * Empty when nothing can be named. Never the matched value: none is stored.
+ */
+export function scanRefusalPlaces(refusals: ReadonlyArray<{ place: string; rule_key: string }>, showRules: boolean): string {
+  const all = refusals.map((r) => {
+    const place = r.place === '-' ? '' : r.place;
+    if (!showRules) return place;
+    return place === '' ? r.rule_key : `${place} (${r.rule_key})`;
+  });
+  const named = [...new Set(all.filter((t) => t !== ''))];
+  if (named.length === 0) return '';
+  return `${named.slice(0, MAX_SHOWN_PATHS).join(', ')}${named.length > MAX_SHOWN_PATHS ? ` and ${named.length - MAX_SHOWN_PATHS} more` : ''}`;
+}
+
+/** What happens next for a change the scan refused, said after the places. */
+export const SCAN_FIX_NEXT = {
+  fixing: 'The app is fixing it now.',
+  publishing: 'The fix round has finished and its change has not been published yet.',
+  due: "One automatic fix round is still owed. It has not started, and it starts only when the item's review runs and its spending, round and approval limits allow it.",
+  spendQuestion: 'No fix has started: the spending question on this item is still open. Answer it first.',
+  person: 'A person is needed: the app will not try again by itself.',
+} as const;
+
+/**
  * The Needs a person sentence of an item halted because the scan refused its public change and nothing left to run will change that. It names each refusal by place
  * and rule key only; the matched value and the file's content are never stored, so they cannot be shown.
  */
-export function publishScanHaltSentence(code: string, refusals: ReadonlyArray<{ place: string; rule_key: string }>): string {
+export function publishScanHaltSentence(code: string, refusals: ReadonlyArray<{ place: string; rule_key: string }>, showRules = false): string {
   // Private paths have their own sentence: it names the paths, and it does not offer Build again, which would be refused the same way.
   if (code === 'private_path_change') return privatePathChangeSentence([...new Set(refusals.map((r) => r.place).filter((p) => p !== '' && p !== '-'))]);
   const reason = Object.hasOwn(PUBLIC_CHANGE_REFUSAL_REASON, code) ? PUBLIC_CHANGE_REFUSAL_REASON[code]! : 'the change was not sent';
-  const shown = refusals.slice(0, MAX_SHOWN_PATHS).map((r) => (r.place === '' || r.place === '-' ? r.rule_key : `${r.place} (${r.rule_key})`));
-  const more = refusals.length > MAX_SHOWN_PATHS ? ` and ${refusals.length - MAX_SHOWN_PATHS} more` : '';
-  const where = shown.length === 0 ? '' : `: ${shown.join(', ')}${more}`;
+  const places = scanRefusalPlaces(refusals, showRules);
+  const where = places === '' ? '' : `: ${places}`;
   return `The public change was refused, so nothing was published and no further review or fix was started. Refused: ${reason}${where}. If the item's pull request is still open, close it on GitHub, then press Build again.`;
 }
 

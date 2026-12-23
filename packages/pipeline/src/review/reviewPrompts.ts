@@ -3,7 +3,7 @@ import { DEEPEN_SCRIPT, MAX_CLONE_KB } from "@fx/runner";
 import { assemblePrompt, type AssembledPrompt, type AssembleOptions, type NoteItem, type RenderedMemory } from "../prompt/assemblePrompt.js";
 import { MAX_FINDINGS, MAX_FINDING_CHARS } from "./findingCaps.js";
 import { isSafeRepoPath } from "../discovery/verifierOutput.js";
-import { BOT_EMAIL, BOT_NAME, RUNNER_TESTS_LINE, type PromptRuntime } from "../advance/build.js";
+import { PRIVATE_PLAN_DATA_LINE, BOT_EMAIL, BOT_NAME, RUNNER_TESTS_LINE, type PromptRuntime } from "../advance/build.js";
 import { REVIEWER_FOLLOW_UPS_LINE } from "./followUps.js";
 import { PROBE_REPORT_LINE, probes, reviewCheckLines } from "./reviewChecks.js";
 import type { OutsideFile } from "./specList.js";
@@ -456,6 +456,8 @@ export function assembleFixPrompt(input: FixPromptInput, options?: AssembleOptio
   if (input.replace === true) lines.splice(0, lines.length, ...lines.map(replaceLine));
   if (input.publishRefused === true) lines.splice(0, lines.length, ...lines.map(refusedLine));
   if (input.privatePaths && input.privatePaths.length > 0) lines.push(fixPrivatePathsLine(input.privatePaths, input.publishRefused === true));
+  // Every round that writes code, the one after a refused publish most of all. The Replace round's words are fixed.
+  if (input.replace !== true) lines.push(PRIVATE_PLAN_DATA_LINE);
   if (input.replace !== true && input.publishRefused !== true) {
     lines.push(...builderFileScopeLines(input.runtime, input.spec, input.person === true));
     if (!runner && hasFileList(input.spec)) lines.push(input.privatePaths && input.privatePaths.length > 0 ? NAME_THE_FILE_PAIRED_LINE : NAME_THE_FILE_LINE);

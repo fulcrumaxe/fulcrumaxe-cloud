@@ -30,9 +30,14 @@ describe('the card sentence for a change that edits private-only paths', () => {
 });
 
 describe('the sentence of an item halted for a refused public change', () => {
-  it('names each refusal by place and rule key, five at most, and carries no other field of an entry', () => {
+  it('names each refusal by place, with the rule key only for someone who may see it, five at most, and carries no other field of an entry', () => {
     const entry = (i: number) => ({ place: `apps/f${i}.ts:7`, rule_key: 'pricing.example.outputUsd', value: '4.25', content: 'const price = 4.25;' });
-    const s = publishScanHaltSentence('scan_refused', Array.from({ length: 7 }, (_, i) => entry(i)));
+    const entries = Array.from({ length: 7 }, (_, i) => entry(i));
+    const s = publishScanHaltSentence('scan_refused', entries, true);
+    const placesOnly = publishScanHaltSentence('scan_refused', entries);
+    expect(placesOnly).toContain('apps/f0.ts:7, apps/f1.ts:7');
+    expect(placesOnly).not.toContain('pricing.example');
+    expect(publishScanHaltSentence('scan_refused', [{ place: '-', rule_key: 'pricing.example.outputUsd' }])).not.toContain('pricing.example');
     expect(s).toContain('apps/f0.ts:7 (pricing.example.outputUsd)');
     expect(s).toContain('and 2 more');
     expect(s).not.toContain('apps/f5.ts');

@@ -894,6 +894,41 @@ describe("what happens after the verdicts are recorded", () => {
       expect(t.worker.advanceMergeGate).not.toHaveBeenCalled();
     });
 
+    it("after reviewers wait on a spending limit it asks whether the round is due again, and runs it before starting anyone", async () => {
+      // Not due when the review was loaded; due by the time the limit is raised.
+      const w = fresh();
+      const t = setup(w);
+      t.worker.advanceStartRun.mockImplementationOnce(async () => ({ ok: false as const, reason: "envelope_reached" })).mockImplementationOnce(async () => ({ ok: false as const, reason: "envelope_reached" }));
+      const load = t.worker.advanceLoadReview.getMockImplementation()!;
+      t.worker.advanceLoadReview.mockImplementation(async () => {
+        w.scanFix = t.worker.advanceStartRun.mock.calls.length > 0 && t.worker.advanceStartFix.mock.calls.length === 0;
+        return load();
+      });
+      expect(await workItemAdvanceWorkflow(ARGS)).toMatchObject({ status: "merged" });
+      expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+      expect(t.worker.advanceStartFix.mock.calls[0]![1]).toMatchObject({ scan: true, headSha: H1 });
+      // Only the two refused asks were for the head the scan refused; every reviewer that started is of the fixed one.
+      expect(t.started.length).toBeGreaterThan(0);
+      expect(t.started.every((r) => r.headSha === H2)).toBe(true);
+    });
+
+    it("the reviewers' fix round that waited on a spending limit is one round, started once the limit is raised, with their findings", async () => {
+      const t = setup(fresh({
+        verdict: (role) => ({ status: "succeeded", envelope: role === "code-reviewer" ? { verdict: "needs-fix", findings: ["src/ui/button.tsx:1 - the label is wrong"], summary: "fix the label" } : { verdict: "pass", findings: [], summary: "fine" } }),
+        rounds: [{ decision: "fix", round: 1 }, { decision: "all_passed", round: 1 }],
+      }));
+      const refused = async () => ({ ok: false as const, reason: "envelope_reached" });
+      t.worker.advanceStartFix.mockImplementationOnce(refused).mockImplementationOnce(refused);
+      await workItemAdvanceWorkflow(ARGS);
+      const asks = t.worker.advanceStartFix.mock.calls.map((c) => c[1] as AdvanceFixRequest);
+      expect(asks).toHaveLength(3);
+      expect(asks[2]).toMatchObject({ headSha: H1, failingRunId: expect.any(String) });
+      // One round: every ask named the same one.
+      expect(new Set(asks.map((a) => a.round)).size).toBe(1);
+      expect(asks[2]).not.toHaveProperty("scan");
+      expect(asks[2]!.prompt).toContain("the label is wrong");
+    });
+
     it("is not asked when the review load does not say it is due", async () => {
       const t = setup(fresh());
       await workItemAdvanceWorkflow(ARGS);
