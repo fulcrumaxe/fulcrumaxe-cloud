@@ -19,6 +19,7 @@ import { readSessionIndex, recordSession } from "./session.js";
 import { bashSandboxUnusableFor, type SettingsWithDeny } from "./bashSandboxProbe.js";
 import { clearVerifyLeftovers, writeJobFiles, type VerifyServerSpec } from "./settingsFile.js";
 import { createRunLog } from "./stream.js";
+import { WORKSPACE_REFUSED, workspaceRefusal } from "./workspaceStartCheck.js";
 import { notStarted, type StartFailure } from "../../sandbox/startFailure.js";
 import { HOST_USAGE_LIMITS, PERMISSION_MODE_FORCED, runAgentStream, type AgentStreamEnd } from "./streamRun.js";
 
@@ -198,6 +199,12 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
       throw error;
     }
     const launchEnv = launch.env;
+    // Check the working copy before the CLI starts in it: a new session, a resume, a repair turn and a handoff turn all come here. Kept last, next to the start.
+    const refused = workspaceRefusal(workdir);
+    if (refused !== undefined) {
+      log.write("meta", `${WORKSPACE_REFUSED} (${refused})`);
+      throw new EngineRefusal("bad_start_options", `${WORKSPACE_REFUSED} (${refused})`);
+    }
     const child = spawnFn(launch.command, launch.args, { cwd: workdir, env: launchEnv, shell: false, detached: OWN_PROCESS_GROUP, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin?.on("error", () => {
       // fx-swallow-ok: the agent exiting before it read its prompt is reported through its exit, not here

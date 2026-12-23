@@ -80,7 +80,7 @@ async function rig() {
 /** The CLI starting a model run in the workspace: the run's own environment, scrubbing on. */
 async function cliStartsIn(workspace: string): Promise<void> {
   const code = await new Promise<number | null>((resolve) => {
-    const child = spawn(fake.binary, ["-p", "--model", "sonnet"], { cwd: workspace, env: cleanEnv({ mode: "subscription" }), stdio: ["pipe", "ignore", "ignore"] });
+    const child = spawn(fake.binary, ["-p", "--model", "sonnet"], { cwd: workspace, env: { ...cleanEnv({ mode: "subscription" }), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" }, stdio: ["pipe", "ignore", "ignore"] });
     child.stdin.end("go\n");
     child.on("close", resolve);
   });

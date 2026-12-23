@@ -7,8 +7,8 @@ import type { EngineStartOptions, RunOutcome } from "./engine.js";
 import { RAW_TAIL_CHARS, earlyExit, redactedTail } from "../../sandbox/startFailure.js";
 
 /**
- * What the CLI writes to stderr when it overrides the permission mode a caller asked for (it does that whenever
- * `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is set and a non-default mode was passed). This engine passes none, so seeing it
+ * What the CLI writes to stderr when it overrides the permission mode a caller asked for (it does that when
+ * `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is on and a non-default mode was passed). This engine passes none, so seeing it
  * means a build or an argument list changed under it: the run is stopped and fails closed instead of carrying on with
  * a mode nobody chose.
  */

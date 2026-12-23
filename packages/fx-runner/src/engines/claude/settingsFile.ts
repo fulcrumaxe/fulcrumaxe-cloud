@@ -1,6 +1,7 @@
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFINED_READ_ROLES, DEPLOY_VERIFIER_DENIED_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE, RESEARCHER_ROLE, SURVEY_ROLE, excludeDenyRules, isBrowserJobRole, VERIFIER_READ_GUARD_SCRIPT, isGuardableCheckout, verifierReadGuardHook, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
+import { CREDENTIAL_ENV_NAMES } from "../../job/cleanEnv.js";
 import { roleToolsFor } from "../../job/roleTools.js";
 import type { ProtectedPaths } from "../../sandbox/sandboxSettings.js";
 import { anchored, checkCommandDenyRules, confineFileTools, denyRules, readRulesFor, workspaceProtectedEditRules } from "./filePermissions.js";
@@ -53,7 +54,7 @@ function verifierSettings(role: string, sandbox: Record<string, unknown>, worksp
   const root = anchored(workspace);
   return {
     disableAllHooks: false,
-    hooks: { PreToolUse: [guard] },
+    hooks: { PreToolUse: [withoutCredentials(guard)] },
     permissions: {
       defaultMode: "dontAsk",
       allow: [...confineFileTools(roleToolsFor(role, browserMethod), workspace), ...(role === RESEARCHER_ROLE && spillDir !== undefined ? readRulesFor(spillDir) : [])],
@@ -67,6 +68,14 @@ function verifierSettings(role: string, sandbox: Record<string, unknown>, worksp
     },
     sandbox,
   };
+}
+
+/**
+ * A hook runs outside the shell sandbox and gets the CLI's environment, so the guard drops the credential names before it starts its script. The guard's own
+ * command is kept as it is and run by `exec` from the shell that dropped them.
+ */
+function withoutCredentials(guard: ReturnType<typeof verifierReadGuardHook>): ReturnType<typeof verifierReadGuardHook> {
+  return { ...guard, hooks: guard.hooks.map((hook) => ({ ...hook, command: `unset ${CREDENTIAL_ENV_NAMES.join(" ")}; exec ${hook.command}` })) };
 }
 
 /**
@@ -141,7 +150,8 @@ export function mcpConfigFor(job: { role: string; browserMethod?: BrowserMethod 
         type: "stdio",
         command: server.command,
         args: [...server.args, "verify-browser-server", "--job-dir", jobDir, "--base-url", server.baseUrl, "--executable", server.executable, "--storage-state", server.storageState, ...(server.bypassFile === undefined || server.cloudOrigin === undefined ? [] : ["--bypass-file", server.bypassFile, "--cloud-origin", server.cloudOrigin])],
-        env: {},
+        // The CLI starts this server itself, outside the shell sandbox, with its own environment: the credential names are emptied for it.
+        env: Object.fromEntries(CREDENTIAL_ENV_NAMES.map((name) => [name, ""])),
       },
     },
   };

@@ -206,6 +206,16 @@ export function assertHostReadableGit(workspace: string, mirrorObjects: string):
   checkGitDirShape(gitDir, mirrorObjects, false, true);
 }
 
+/**
+ * The same shape, for the check made before the CLI starts in a working copy (`engines/claude/workspaceStartCheck.ts`), which may run in a process that holds no
+ * record of the mirror: one absolute alternates line is accepted, whatever it names.
+ */
+export function assertCliStartGitDir(workspace: string): void {
+  const gitDir = path.join(workspace, ".git");
+  if (kindOf(gitDir) !== "dir") refuse();
+  checkGitDirShape(gitDir, null, false, true);
+}
+
 function checkGitDirShape(gitDir: string, mirrorObjects: string | null, requireAlternates: boolean, tolerateSandboxStubs: boolean): void {
   if (!path.isAbsolute(gitDir)) return refuse("git_dir_path");
   if (kindOf(path.join(gitDir, ".git")) !== "none") refuse("git_dir_inner_dotgit");
@@ -244,6 +254,8 @@ function checkGitDirShape(gitDir: string, mirrorObjects: string | null, requireA
     const text = readSmallRegular(alternates, MAX_ALTERNATES_BYTES);
     return text.split("\n").map((line) => line.trim()).filter((line) => line !== "");
   });
+  // Before a start, an empty file (the shell sandbox of CLI 2.1.354 leaves one where there was none) is the same as none.
+  if (lines.length === 0 && mirrorObjects === null) return;
   // Git reads a relative line against `objects/`, not the daemon's directory, so only an absolute line is ever compared.
   if (lines.length !== 1 || !path.isAbsolute(lines[0]!) || (mirrorObjects !== null && !same(lines[0]!, mirrorObjects))) refuse("git_dir_alternates");
 }

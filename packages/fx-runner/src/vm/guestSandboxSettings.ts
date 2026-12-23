@@ -8,7 +8,8 @@
  *
  * The CLI starts its Bash tool under bubblewrap in its own PID namespace (`--unshare-pid`), which is what keeps the CLI's own process environment (the
  * subscription token) away from the tool; `test/vm/vmToken.real.test.ts` checks that against the real image, and `failIfUnavailable` ends a run in which
- * bubblewrap cannot start rather than letting the tool run unconfined.
+ * bubblewrap cannot start rather than letting the tool run unconfined. The token is kept out of the tool's inherited environment by the CLI's subprocess scrub,
+ * which stays ON in a guest (`MICROVM_PINNED_ENV`), so `credentials.envVars` is empty here; the host builder, whose jobs run with the scrub off, lists them.
  */
 import { CREDENTIAL_FLOOR, MODEL_HOST, SHARED_TEMP_DIRS, protectedPaths, type ProtectedPaths } from "../sandbox/sandboxSettings.js";
 import { EngineRefusal } from "../engines/claude/refusal.js";

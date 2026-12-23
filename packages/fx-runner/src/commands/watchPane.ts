@@ -58,9 +58,17 @@ export async function takeoverPaneCommand(flags: Flags, ctx: CommandContext, hos
   const shimmed = sandboxShimDirs(host, searchPath, ctx.stateDir);
   if (shimmed.refusal !== undefined) throw new CliError(`the job sandbox is off: ${shimmed.refusal}; the take-over is not started`, 1);
   ctx.out("You have taken over this run. The agent was stopped and nothing more is sent to the cloud for it; the runner pushes nothing.");
-  ctx.out("Commit and push with your own git when you are done. Each action asks for your approval.");
+  const onStart = (): void => ctx.out("Commit and push with your own git when you are done. Each action asks for your approval.");
   try {
-    return (await host.engine.takeOver({ pid: host.pid, binaryPath, credentials, envOptions: { extraPathDirs: toolDirs, frontPathDirs: shimmed.dirs, omitSubscriptionToken: omitsDevToken(ctx.stateDir) }, stateDir: ctx.stateDir, runId, role: entry.role, browserMethod: entry.browser_method })) ?? 1;
+    return (await host.engine.takeOver({ pid: host.pid, binaryPath, credentials, envOptions: { extraPathDirs: toolDirs, frontPathDirs: shimmed.dirs, omitSubscriptionToken: omitsDevToken(ctx.stateDir) }, stateDir: ctx.stateDir, runId, role: entry.role, browserMethod: entry.browser_method, onStart })) ?? 1;
+  } catch (error) {
+    // The run is already stopped and reported as taken over, so say where its work is. The check cannot be made before the stop: the agent is still writing then.
+    const workspace = (error as { workspace?: unknown } | null)?.workspace;
+    if (typeof workspace === "string") {
+      ctx.out(`No agent session was opened: ${(error as Error).message}`);
+      ctx.out(`The run's working copy is at ${workspace}. Look at its .git folder before you run git in it.`);
+    }
+    throw error;
   } finally {
     removeEntry(ctx.stateDir, runId);
     clearTakeover(ctx.stateDir, runId);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FIXED_ENV, HOST_ENV_ALLOWLIST, LOGIN_SHELL_MARKERS, SUBSCRIPTION_TOKEN_VAR, cleanEnv } from "../src/job/cleanEnv.js";
+import { CREDENTIAL_ENV_NAMES, FIXED_ENV, HOST_ENV_ALLOWLIST, LOGIN_SHELL_MARKERS, SUBSCRIPTION_TOKEN_VAR, cleanEnv } from "../src/job/cleanEnv.js";
 import { ENV_READER_FILE, envAccessViolations } from "./helpers/envGuard.js";
 import { srcFiles } from "./helpers/srcFiles.js";
 
@@ -23,8 +23,21 @@ afterEach(() => vi.unstubAllEnvs());
 describe("cleanEnv allowlist", () => {
   it("is a constant list, deep-equal to the documented one", () => {
     expect([...HOST_ENV_ALLOWLIST]).toEqual(["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TZ"]);
-    expect(FIXED_ENV).toEqual({ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", FX_RUNNER_JOB: "1", BASH_MAX_OUTPUT_LENGTH: "30000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "85" });
+    expect(FIXED_ENV).toEqual({ CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0", CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1", FX_RUNNER_JOB: "1", BASH_MAX_OUTPUT_LENGTH: "30000", CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: "85" });
     expect(Object.isFrozen(HOST_ENV_ALLOWLIST)).toBe(true);
+  });
+
+  it("every variable that can carry a credential into a run's environment is one the job's settings deny", () => {
+    const secrets = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].map((name) => [name, `dummy-secret-${name.toLowerCase()}`] as const);
+    for (const [name, value] of secrets) vi.stubEnv(name, value);
+    const modes = [{ mode: "subscription" }, { mode: "api_key", apiKey: "dummy-secret-given" }] as const;
+    for (const credentials of modes) {
+      const env = cleanEnv(credentials);
+      const carrying = Object.keys(env).filter((key) => env[key]!.startsWith("dummy-secret-") || /(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN|_SECRET)$/.test(key));
+      expect(carrying.length, credentials.mode).toBeGreaterThan(0);
+      for (const key of carrying) expect(CREDENTIAL_ENV_NAMES).toContain(key);
+    }
+    vi.unstubAllEnvs();
   });
 
   it("src names `process` only in the environment reader, and only as process.env.NAME or process.env[name]", () => {
@@ -297,15 +310,22 @@ describe("cleanEnv allowlist", () => {
 });
 
 describe("tool subprocesses do not inherit the credential", () => {
-  it("pins the subprocess scrub in the fixed set, and it is on in both modes", () => {
-    expect(FIXED_ENV.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
-    expect(cleanEnv({ mode: "subscription" }).CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
-    expect(cleanEnv({ mode: "api_key", apiKey: "config-api-key-value" }).CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+  it("pins the subprocess scrub off in the fixed set, in both modes", () => {
+    expect(FIXED_ENV.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("0");
+    expect(cleanEnv({ mode: "subscription" }).CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("0");
+    expect(cleanEnv({ mode: "api_key", apiKey: "config-api-key-value" }).CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("0");
   });
 
-  it("a shell value for the switch cannot turn it off", () => {
-    vi.stubEnv("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "0");
-    expect(cleanEnv({ mode: "subscription" }).CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+  it("a shell value for the switch cannot turn it on", () => {
+    vi.stubEnv("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1");
+    expect(cleanEnv({ mode: "subscription" }).CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("0");
+  });
+
+  it("every credential name a run can carry is on the list the sandbox denies", () => {
+    for (const env of [cleanEnv({ mode: "subscription" }), cleanEnv({ mode: "api_key", apiKey: "config-api-key-value" })]) {
+      for (const name of Object.keys(env).filter((name) => /KEY|TOKEN|SECRET/.test(name))) expect(CREDENTIAL_ENV_NAMES).toContain(name);
+    }
+    expect([...CREDENTIAL_ENV_NAMES]).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", SUBSCRIPTION_TOKEN_VAR]);
   });
 });
 
@@ -328,7 +348,7 @@ describe("cleanEnv in subscription mode", () => {
     const allowed = new Set<string>([...HOST_ENV_ALLOWLIST, ...LOGIN_SHELL_MARKERS, ...Object.keys(FIXED_ENV), SUBSCRIPTION_TOKEN_VAR]);
     expect(Object.keys(env).filter((name) => !allowed.has(name))).toEqual([]);
     for (const name of STRAY) expect(env, name).not.toHaveProperty(name);
-    expect(env).toMatchObject({ HOME: "/home/someone", PATH: "/usr/bin", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", [SUBSCRIPTION_TOKEN_VAR]: "host-oauth-value" });
+    expect(env).toMatchObject({ HOME: "/home/someone", PATH: "/usr/bin", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0", [SUBSCRIPTION_TOKEN_VAR]: "host-oauth-value" });
   });
 
   it("copies nothing else a shell could hold, and returns a fresh object each time", () => {
@@ -379,7 +399,7 @@ describe("cleanEnv in API-key mode", () => {
     expect(env).not.toHaveProperty(SUBSCRIPTION_TOKEN_VAR);
     for (const name of STRAY.filter((n) => n !== "ANTHROPIC_API_KEY")) expect(env, name).not.toHaveProperty(name);
     expect(Object.values(env)).not.toContain("host-anthropic_api_key");
-    expect(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+    expect(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("0");
     expect(env).not.toHaveProperty("DISABLE_UPDATES");
   });
 

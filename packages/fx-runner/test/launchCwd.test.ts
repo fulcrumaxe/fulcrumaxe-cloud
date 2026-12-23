@@ -178,7 +178,7 @@ describe("every start the engine kit makes for itself is in a fresh empty runner
   it("the per-job preflight (the stored binary's checks and the login question) starts in launch directories too, with scrubbing off", async () => {
     const { spawn: fn, starts } = recordingSpawn();
     const modelEnv = cleanEnv({ mode: "subscription" });
-    expect(modelEnv.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+    expect(modelEnv.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("0");
     const bin = path.join(root, "claude");
     writeFileSync(bin, "#!/bin/sh\n");
     chmodSync(bin, 0o755);
@@ -190,7 +190,7 @@ describe("every start the engine kit makes for itself is in a fresh empty runner
       expect(start.emptyOwn0700).toBe(true);
       expect(start.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("0");
     }
-    expect(modelEnv.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+    expect(modelEnv.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("0");
   });
 
   it("the instruction canary's model turn runs in a scratch directory under the launch root, removed afterwards", async () => {
@@ -223,7 +223,7 @@ describe("a real-contract fake CLI that makes the 2.1.309 start-up placeholders"
   it("control: started in a directory with scrubbing on, it makes the placeholders there and in HOME, .git/commondir included (the incident)", async () => {
     const fake = makeStubbingClaude(fakeDir);
     const out = await new Promise<number | null>((resolve) => {
-      const child = spawn(fake.binary, ["--version"], { cwd: caller, env: { ...cleanEnv({ mode: "subscription" }) }, stdio: "ignore" });
+      const child = spawn(fake.binary, ["--version"], { cwd: caller, env: { ...cleanEnv({ mode: "subscription" }), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" }, stdio: "ignore" });
       child.on("close", resolve);
     });
     expect(out).toBe(0);
@@ -236,7 +236,8 @@ describe("a real-contract fake CLI that makes the 2.1.309 start-up placeholders"
     const fake = makeStubbingClaude(fakeDir);
     const homeBefore = treeOf(home);
     const callerBefore = treeOf(caller);
-    const modelEnv = cleanEnv({ mode: "subscription" });
+    // The scrub is set on here although a run has it off: the short questions must turn it off themselves.
+    const modelEnv = { ...cleanEnv({ mode: "subscription" }), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" };
     const binary = await storedBinarySource({ storedPath: fake.binary, cacheDir: path.join(root, "state"), spawn, launch: place })(modelEnv);
     expect(binary.version).toBe("2.1.309");
     expect((await authPresent("subscription", { binaryPath: fake.binary, env: modelEnv, spawn, launch: place })).present).toBe(true);
@@ -267,7 +268,7 @@ describe("a real-contract fake CLI that makes the 2.1.309 start-up placeholders"
 
     // What an older runner left: doctor names it, as a warning, and deletes nothing.
     const old = await new Promise<number | null>((resolve) => {
-      const child = spawn(fake.binary, ["--version"], { cwd: caller, env: { ...cleanEnv({ mode: "subscription" }) }, stdio: "ignore" });
+      const child = spawn(fake.binary, ["--version"], { cwd: caller, env: { ...cleanEnv({ mode: "subscription" }), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" }, stdio: "ignore" });
       child.on("close", resolve);
     });
     expect(old).toBe(0);

@@ -50,6 +50,10 @@ describe("sandboxSettings: the shell sandbox a job runs under", () => {
     for (const must of [".ssh", ".aws", ".config/gh", ".kube", ".docker", ".gnupg", ".netrc", ".npmrc", ".claude", ".config/fx-runner"]) expect(CREDENTIAL_FLOOR).toContain(must);
   });
 
+  it("denies every model credential variable to the shell", () => {
+    expect(block().credentials.envVars).toEqual(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].map((name) => ({ name, mode: "deny" })));
+  });
+
   it("allows exactly the model host plus the declared registries, strictly, with no local binding", () => {
     expect(block().network).toEqual({ allowedDomains: [MODEL_HOST], strictAllowlist: true, allowLocalBinding: false });
     expect(block({ registries: ["registry.npmjs.org"] }).network.allowedDomains).toEqual([MODEL_HOST, "registry.npmjs.org"]);

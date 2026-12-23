@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { NormalizedEvent } from "@fulcrumaxe/runner-protocol";
+import { PROPOSAL_VERIFIER_ROLE, type NormalizedEvent } from "@fulcrumaxe/runner-protocol";
 import { cleanEnv } from "../src/job/cleanEnv.js";
 import { createMemoryLedger, runJob, type RunJobDeps, type RunnableJob, type SessionPlan } from "../src/job/runJob.js";
 import type { SandboxHandle, SandboxPort, StartDetachedOptions, StartDetachedResult } from "../src/sandbox/port.js";
@@ -297,6 +297,27 @@ describe("runJob: how a run ends", () => {
     };
     expect(await runJob(jobWith(), depsFor(port).deps)).toMatchObject({ status: "failed", reason: "env_not_clean" });
     expect(calls.slice(-2)).toEqual(["stop", "delete"]);
+  });
+
+  const refusedStart = (): never => {
+    throw Object.assign(new Error("bad_start_options: the engine's sentence"), { name: "EngineRefusal", code: "bad_start_options" });
+  };
+
+  it("a refused start is journalled in a sentence", async () => {
+    const { port } = recordingPort();
+    port.startDetached = refusedStart;
+    const lines: string[] = [];
+    expect(await runJob(jobWith(), depsFor(port, { onStep: (text) => lines.push(text) }).deps)).toMatchObject({ status: "failed", reason: "bad_start_options" });
+    expect(lines).toEqual(["the agent was not started: bad_start_options: the engine's sentence"]);
+  });
+
+  it("a refused repair turn keeps the first answer and is journalled", async () => {
+    const { port } = recordingPort();
+    port.resume = refusedStart;
+    const lines: string[] = [];
+    const out = await runJob(jobWith(sampleJob({ role: PROPOSAL_VERIFIER_ROLE })), depsFor(port, { onStep: (text) => lines.push(text) }).deps);
+    expect(out).toMatchObject({ status: "done", agentOutput: { verdict: "done" } });
+    expect(lines).toEqual(["the repair turn was not started: bad_start_options: the engine's sentence; the first answer is kept"]);
   });
 
   it("an error whose code getter throws still ends the job as a failure with the generic reason, and the sandbox is stopped and deleted", async () => {

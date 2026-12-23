@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 /** One tool call the scripted model asks for. `id` is how its result is found again. */
 export interface ScriptedCall {
   id: string;
-  name: "Bash" | "Read" | "Grep" | "Glob";
+  name: "Bash" | "Read" | "Grep" | "Glob" | "Edit" | "Write";
   input: Record<string, unknown>;
 }
 export interface ToolResultText {

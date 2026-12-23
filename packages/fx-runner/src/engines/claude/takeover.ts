@@ -8,6 +8,8 @@ import { baseToolNames } from "./argv.js";
 import { jobDirFor } from "./engine.js";
 import { EngineRefusal } from "./refusal.js";
 import { readSessionIndex } from "./session.js";
+import { CREDENTIAL_ENV_NAMES } from "../../job/cleanEnv.js";
+import { WORKSPACE_REFUSED, workspaceRefusal } from "./workspaceStartCheck.js";
 
 /**
  * Runs the person's interactive session in `cwd` with the workspace held for as long as it lasts (D#587 FU-318). The runner's prune, in any runner process of
@@ -46,6 +48,25 @@ export function sessionOfRun(logFile: string): string | undefined {
   return undefined;
 }
 
+/** A take-over refused after the run was already handed over: `workspace` is the person's own path, printed to them and sent nowhere. */
+export class TakeoverRefused extends EngineRefusal {
+  constructor(detail: string, readonly workspace: string) {
+    super("bad_start_options", detail);
+  }
+}
+
+/** True when a job's settings file has the shell sandbox leave out every credential variable. */
+function hidesCredentials(settingsPath: string): boolean {
+  try {
+    const settings = JSON.parse(readFileSync(settingsPath, "utf8")) as { sandbox?: { credentials?: { envVars?: ReadonlyArray<{ name?: unknown; mode?: unknown }> } } };
+    const envVars = settings.sandbox?.credentials?.envVars ?? [];
+    return CREDENTIAL_ENV_NAMES.every((name) => envVars.some((entry) => entry.name === name && entry.mode === "deny"));
+  } catch {
+    // fx-swallow-ok: settings that cannot be read as that shape are not used
+    return false;
+  }
+}
+
 /**
  * The interactive resume of a taken-over run (D#6 R4a-7): the same job settings file (which carries the sandbox), the same MCP file and tool
  * list, no `-p`, and `--permission-mode default` so the person approves each action. The workspace is the one the session index recorded.
@@ -58,6 +79,10 @@ export function takeoverCommand(input: { stateDir: string; runId: string; role: 
   if (sessionId === undefined || !existsSync(settingsPath) || !existsSync(mcpPath)) throw new EngineRefusal("bad_start_options", "this run has no session or settings to resume");
   const known = readSessionIndex(path.join(input.stateDir, "sessions.json"))[sessionId];
   if (known === undefined || !existsSync(known.workspace)) throw new EngineRefusal("bad_start_options", "this run's workspace is gone");
+  // A run made by an older runner has settings that leave the credential to the CLI's scrub, which is now off: they are never used again.
+  if (!hidesCredentials(settingsPath)) throw new TakeoverRefused("this run was made by an older version of the runner and cannot be taken over", known.workspace);
+  const refused = workspaceRefusal(known.workspace);
+  if (refused !== undefined) throw new TakeoverRefused(`${WORKSPACE_REFUSED} (${refused})`, known.workspace);
   const argv = [
     "--resume", sessionId,
     "--setting-sources", "",

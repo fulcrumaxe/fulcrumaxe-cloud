@@ -19,9 +19,11 @@ describe("the README's account of the token and the tools the agent runs", () =>
     expect(section.length).toBeGreaterThan(500);
   });
 
-  it("names the scrub as what stops inheritance, and the pinned variable", () => {
-    expect(flat).toContain("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1");
-    expect(flat).toMatch(/The scrub\.\*\* .*This is what stops the token reaching a tool by ordinary inheritance/);
+  it("names the settings' deny list as what stops inheritance on this machine, what it does not cover, and that the scrub is off here", () => {
+    expect(flat).toContain("`credentials.envVars`");
+    expect(flat).toMatch(/The deny list\.\*\* .*This is what stops the token reaching a shell command by ordinary inheritance/);
+    expect(flat).toMatch(/The deny list covers the shell tool only/);
+    expect(flat).toContain("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0");
   });
 
   it("says what `--unshare-pid` covers (the CLI's process and its environ) and what it does not (inheritance, a deliberate copy, a sandbox that cannot start)", () => {

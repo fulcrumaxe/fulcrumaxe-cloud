@@ -53,11 +53,10 @@ export const chromeFlagFor = (role: string, method: BrowserMethod | undefined): 
  * The agent's argument list. The prompt is never in it (it goes to standard input), and neither is any credential.
  * The variadic flags (`--mcp-config`, `--allowedTools`, `--disallowedTools`) are each followed by another flag, which ends them.
  *
- * No `--permission-mode`: the runner always sets `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, and with it set the CLI uses mode
- * `default` whatever is asked for, and prints "Permission mode forced to default" when a non-default one was. So the
- * allowed tools are declared explicitly instead (`--allowedTools`, the same rules as the settings file), and
- * `--permission-prompts none` denies everything that would otherwise ask. The engine refuses a job whose stderr
- * carries that warning (`PERMISSION_MODE_FORCED`).
+ * No `--permission-mode`: the mode is the settings file's `defaultMode`. (With `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` on, as in a microVM guest, the CLI uses mode
+ * `default` whatever is asked for, and prints "Permission mode forced to default" when a non-default one was asked for on the command line. A host job runs
+ * with the scrub off.) Either way the allowed tools are declared explicitly (`--allowedTools`, the same rules as the settings file), and
+ * `--permission-prompts none` denies everything that would otherwise ask. The engine refuses a job whose stderr carries that warning (`PERMISSION_MODE_FORCED`).
  * Not used, on purpose: the bare mode (it never reads a subscription login), the flag that makes a session
  * unresumable, the one that forks a session, and any flag that skips permission checks.
  */

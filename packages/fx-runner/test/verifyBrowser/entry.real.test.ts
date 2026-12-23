@@ -174,7 +174,8 @@ describe.skipIf(EXE === undefined)("the fxverify server started from the MCP ent
     expect(readFileSync(`/proc/${pid}/mountinfo`, "utf8")).toBe(readFileSync("/proc/self/mountinfo", "utf8"));
     // Its environment is the allowlist it was given: no token, no key.
     const env = readFileSync(`/proc/${pid}/environ`, "utf8");
-    expect(env).not.toMatch(/ANTHROPIC|CLAUDE_CODE|GH_TOKEN|API_KEY/);
+    // The credential names are there only as the empty values that replace the starting process's own.
+    for (const entry of env.split("\0")) if (/^[^=]*(?:ANTHROPIC|CLAUDE_CODE|GH_TOKEN|API_KEY)/.test(entry)) expect(entry).toMatch(/^[A-Z_]+=$/);
     expect(stderr.join("")).toBe("");
   });
 });

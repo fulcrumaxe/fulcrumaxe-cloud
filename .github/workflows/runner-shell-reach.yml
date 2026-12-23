@@ -1,0 +1,75 @@
+name: Runner shell reach
+
+# What a local-runner job's shell can reach, checked with the real agent CLI on a disposable GitHub-hosted Linux machine
+# (packages/fx-runner/test/jobShellReach.ci.test.ts). The CLI builds are listed here with their sha256, on purpose not read
+# from the image lock, so that moving the pin never drops the oldest one the runner accepts; the model is a scripted server
+# on the loopback address; the credentials are dummy strings.
+#
+# No secrets, no inputs, a read-only token. It runs for a public repository only, on changes that can move what a job
+# reaches. The test fails, never skips, when the CLI, bubblewrap or socat is missing. To undo, delete this file and the test.
+on:
+  pull_request:
+    paths:
+      - packages/fx-runner/**
+      - packages/runner-protocol/**
+      - .github/workflows/runner-shell-reach.yml
+  push:
+    branches: [main]
+    paths:
+      - packages/fx-runner/**
+      - packages/runner-protocol/**
+      - .github/workflows/runner-shell-reach.yml
+
+permissions:
+  contents: read
+
+jobs:
+  runner-shell-reach:
+    if: vars.CI_DISABLED != 'true' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest CLI the runner accepts (MIN_CLAUDE_VERSION), and a newer one.
+          - version: 2.1.295
+            sha256: 4503bfe11a6c7fcc1e0b39b5e0d347c04248f750b03b0977b3ad6b531fe6f358
+          - version: 2.1.354
+            sha256: 90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.11.0
+      - name: Install the sandbox helpers and allow unprivileged user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Enable pnpm (version from package.json)
+        run: corepack enable
+      - name: Install the runner package
+        run: pnpm install --frozen-lockfile --filter "@fulcrumaxe/fx-runner..."
+      - name: Download the agent CLI and check its sha256
+        env:
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cli"
+          curl -fsSL -o "$RUNNER_TEMP/cli/agent" "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude"
+          echo "$SHA256  $RUNNER_TEMP/cli/agent" | sha256sum -c -
+          chmod 700 "$RUNNER_TEMP/cli/agent"
+      - name: Make the home folder and the folders outside every job
+        run: |
+          sudo install -d -m 0700 -o "$(id -un)" -g "$(id -gn)" /home/fx-reach-long-user-name /home/fx-reach-other /mnt/fx-reach-drive
+      - name: Check what a job's shell can reach
+        env:
+          FX_SHELL_REACH: "1"
+          FX_CLAUDE_BIN: ${{ runner.temp }}/cli/agent
+          FX_CLAUDE_VERSION: ${{ matrix.version }}
+          FX_REACH_HOME: /home/fx-reach-long-user-name
+          FX_REACH_OUTSIDE: /home/fx-reach-other:/mnt/fx-reach-drive
+        run: pnpm --filter "@fulcrumaxe/fx-runner" exec vitest run test/jobShellReach.ci.test.ts --reporter=verbose
