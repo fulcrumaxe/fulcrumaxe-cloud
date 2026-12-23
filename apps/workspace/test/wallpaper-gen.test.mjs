@@ -181,10 +181,17 @@ describe("the calls", () => {
     expect(await loadLibrary(async () => { throw new Error("x"); })).toEqual({ ok: false });
   });
 
-  it("deleteWallpaper counts an already-missing image as gone", async () => {
-    expect(await deleteWallpaper("u", async () => res(204, null))).toBe(true);
-    expect(await deleteWallpaper("u", async () => res(404, {}))).toBe(true);
-    expect(await deleteWallpaper("u", async () => res(500, {}))).toBe(false);
+  // As the server does (apps/web/lib/shell/csrf.ts): a mutation without the JSON content type is refused, whether or not it has a body.
+  const server = (status, body) => async (_url, init = {}) => {
+    const type = String((init.headers && init.headers["Content-Type"]) || "");
+    if (!["GET", "HEAD"].includes(init.method || "GET") && !type.startsWith("application/json")) return res(403, { error: { code: "csrf_rejected" } });
+    return res(status, body);
+  };
+
+  it("deleteWallpaper is accepted by a server that refuses a mutation without the JSON content type, and counts an already-missing image as gone", async () => {
+    expect(await deleteWallpaper("u", server(204, null))).toBe(true);
+    expect(await deleteWallpaper("u", server(404, {}))).toBe(true);
+    expect(await deleteWallpaper("u", server(500, {}))).toBe(false);
     expect(await deleteWallpaper("u", async () => { throw new Error("x"); })).toBe(false);
   });
 });
