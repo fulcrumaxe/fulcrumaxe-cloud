@@ -147,6 +147,13 @@ export interface SandboxServerHost {
 /** Fixed, not read from the process: the browser is the image's, and nothing else of the sandbox's environment is handed to it. */
 export const SANDBOX_BROWSER_ENV = Object.freeze({ PATH: "/usr/local/bin:/usr/bin:/bin", PLAYWRIGHT_BROWSERS_PATH: "/opt/ms-playwright" });
 
+/** The cloud's comma-separated ids of the journeys that need a reload. Anything else gives none: no answer is handed back then, and the cloud judges as ever. */
+function readNeedsReload(value: string | undefined): ReadonlySet<string> | undefined {
+  if (value === undefined) return undefined;
+  const ids = value === "" ? [] : value.split(",");
+  return ids.every((id) => /^[a-z][a-z0-9_]{0,39}$/.test(id)) ? new Set(ids) : undefined;
+}
+
 export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promise<void>; stop: () => Promise<void> } {
   const flag = (name: string): string => {
     const value = host.argv[host.argv.indexOf(`--${name}`) + 1];
@@ -159,7 +166,9 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
   // Read once, at start: a file that is missing, or is not one authority's certificate, stops the server. Without that authority the browser
   // could reach nothing.
   const trustedCaSpki = firewallCaSpki(host.firewallCaFile ?? SANDBOX_FIREWALL_CA_FILE);
+  const needsReload = readNeedsReload(host.argv.includes("--reload") ? host.argv[host.argv.indexOf("--reload") + 1] : undefined);
   return startVerifyBrowserServer({
+    ...(needsReload === undefined ? {} : { needsReload }),
     baseUrl: flag("base-url"),
     jobDir: flag("job-dir"),
     storageStatePath: flag("storage-state"),

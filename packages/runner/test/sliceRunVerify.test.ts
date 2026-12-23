@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseSliceFacts, runOfSliceFacts, sliceFactsOf } from "../src/sliceRun.js";
+import { sandboxVerifyMcpConfig } from "../src/sandboxVerify.js";
 import type { ExecutionRun } from "../src/executionTarget.js";
 
 /** D#6 P5: a sliced verifier run carries its launch spec through the workflow's facts, and nothing but a method and a bare https origin. */
@@ -17,7 +18,16 @@ describe("slice facts carry the verifier's launch spec", () => {
     expect(runOfSliceFacts(run.accountId, run.id, facts!).verify).toEqual(run.verify);
   });
 
+  it("carries the journeys that need a reload, into the server's arguments", () => {
+    const verify = { ...run.verify!, reload: ["c1", "c3"] };
+    const facts = parseSliceFacts(JSON.parse(JSON.stringify(sliceFactsOf({ ...run, verify }))));
+    expect(runOfSliceFacts(run.accountId, run.id, facts!).verify).toEqual(verify);
+    expect(JSON.stringify(sandboxVerifyMcpConfig(verify))).toContain('"--reload","c1,c3"');
+    expect(JSON.stringify(sandboxVerifyMcpConfig(run.verify!))).not.toContain("--reload");
+  });
+
   it.each([
+    ["a list that is not ids", { method: "playwright_sandbox", baseUrl: "https://app.example.test", reload: ["../x"] }],
     ["another method", { method: "playwright_runner", baseUrl: "https://app.example.test" }],
     ["a plain http address", { method: "playwright_sandbox", baseUrl: "http://app.example.test" }],
     ["an address with a path", { method: "playwright_sandbox", baseUrl: "https://app.example.test/x" }],

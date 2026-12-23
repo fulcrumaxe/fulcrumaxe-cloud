@@ -6,6 +6,7 @@ import { DEPLOY_VERIFIER_ROLE, isBrowserMethod, type BrowserMethod } from "@fulc
 import { overRepoDailyUsd, verifyStageRunKey } from "@fx/core/src/plan/proposalVerifyLimits.js";
 import { BugItemNotAttachedError, fileBugItem } from "@fx/core/src/verify/bugItem.js";
 import { VerifyInputError, type Journey } from "@fx/core/src/verify/journeys.js";
+import { readPersistence } from "@fx/core/src/verify/criteria.js";
 import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, finishVerifyRow, isVerifyDetailCode, parkVerifyRow, readVerifyRow, setVerifyHold, startRunning, runFailureReasonSql, verifyWaitOf, type FinishInput, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { RUNNER_EVENT_KIND } from "@fx/core/src/onboarding/previewProgress.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
@@ -291,7 +292,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       repoId,
       role: DEPLOY_VERIFIER_ROLE,
       // D#6 P5: a runner is never asked for the sandbox's method; the sandbox run takes no checkout.
-      ...(sandbox === undefined ? { browserMethod, cloneRepo: { owner: clone!.owner, name: clone!.name, sha: row.merge_sha } } : { verify: { method: SANDBOX_VERIFY_METHOD, baseUrl } }),
+      ...(sandbox === undefined ? { browserMethod, cloneRepo: { owner: clone!.owner, name: clone!.name, sha: row.merge_sha } } : { verify: { method: SANDBOX_VERIFY_METHOD, baseUrl, reload: row.journeys.filter((j) => readPersistence(j.persistence) !== "view_only").map((j) => j.id) } }),
       product: "team",
       expectedExecutionMode: mode,
       prompt,

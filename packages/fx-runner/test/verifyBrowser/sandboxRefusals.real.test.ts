@@ -20,6 +20,14 @@ const require = createRequire(import.meta.url);
 let app: Server;
 let base = "";
 const hits: string[] = [];
+let tellArrived: (() => void) | undefined;
+/** The test server has received `entry` more than `before` times. A click returns before the page's request is sent, and a slow machine can take longer than any fixed pause. */
+const countOf = (entry: string): number => hits.filter((h) => h === entry).length;
+const received = async (entry: string, before: number): Promise<void> => {
+  const end = Date.now() + 15_000;
+  while (countOf(entry) <= before && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(countOf(entry), `the server never received ${entry}`).toBeGreaterThan(before);
+};
 
 const button = (name: string, script: string) => `<button onclick="${script.replace(/"/g, "&quot;")}">${name}</button>`;
 const post = (p: string) => `fetch('${p}', { method: 'POST' })`;
@@ -34,7 +42,7 @@ ${button("Approve", post("/api/approve?token=abc"))}
 ${button("Bounce", post("/api/bounce"))}
 ${button("Leave", post("/api/leave"))}
 ${button("Outside", "fetch('http://elsewhere.invalid/x').catch(() => {})")}
-${button("Abort", "const c = new AbortController(); fetch('/api/slow', { method: 'PUT', signal: c.signal }).catch(() => {}); setTimeout(() => c.abort(), 100)")}
+${button("Abort", "const c = new AbortController(); fetch('/api/slow', { method: 'PUT', signal: c.signal }).catch(() => {}); fetch('/slow-arrived').then(() => c.abort())")}
 ${button("Hang", "fetch('/api/never', { method: 'DELETE' })")}
 ${button("Worker", "new Worker('/w.js')")}
 ${button("Cached", "fetch('/api/cached')")}
@@ -57,7 +65,10 @@ beforeAll(async () => {
     hits.push(`${req.method} ${url}`);
     const say = (status: number, headers: Record<string, string> = {}, body = "") => void res.writeHead(status, headers).end(body);
     if (url === "/api/stream") return void res.writeHead(200, { "content-type": "text/event-stream" }).write("data: 1\n\n");
-    if (url === "/api/slow" || url === "/api/never" || url === "/api/held") return;
+    // Answered once the slow write is here, so the page cancels a request that was sent: one cancelled while the runner still holds it never leaves.
+    if (url === "/slow-arrived") return void (countOf("PUT /api/slow") > 0 ? say(200) : (tellArrived = () => say(200)));
+    if (url === "/api/slow") return void tellArrived?.();
+    if (url === "/api/never" || url === "/api/held") return;
     if (url === "/denied-file") return say(403, { "content-disposition": 'attachment; filename="a.csv"' }, "no");
     if (url === "/api/bounce") return say(307, { location: "/api/approve-after" });
     if (url === "/api/leave") return say(307, { location: "http://elsewhere.invalid/y" });
@@ -106,18 +117,36 @@ describe.skipIf(EXE === undefined || chromiumSandboxRefused(EXE))("the record of
         waiting.push(resolve);
         input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })}\n`);
       });
-    const press = async (name: string) => {
+    const press = async (name: string, ...sends: string[]) => {
       await call("open", { path: "/" });
       const ref = new RegExp(`(e\\d+) \\S+ "${name}"`).exec(await call("snapshot"))![1]!;
+      const before = sends.map(countOf);
       await call("click", { ref });
+      for (const [i, entry] of sends.entries()) await received(entry, before[i]!);
       await new Promise((resolve) => setTimeout(resolve, 600));
     };
     try {
       await call("begin_journey", { id: "allowed" });
-      for (const name of ["Save", "Leaving"]) await press(name);
-      for (const [id, name] of [["approve", "Approve"], ["bounce", "Bounce"], ["leave", "Leave"], ["outside", "Outside"], ["abort", "Abort"], ["worker", "Worker"], ["cached", "Cached"], ["again", "Cached"], ["plans", "Plans"], ["page", "Settings"], ["form", "Send form"], ["hang", "Hang"]] as const) {
+      await press("Save", "POST /api/preferences", "POST /api/errors");
+      // What a page sends while being left may never go out, in a plain browser too, so nothing is waited for.
+      await press("Leaving");
+      // What each press must send before the next one. "Outside" sends nothing here, and the second "Cached" is answered from the browser's cache.
+      for (const [id, name, ...sends] of [
+        ["approve", "Approve", "POST /api/approve"],
+        ["bounce", "Bounce", "POST /api/approve-after"],
+        ["leave", "Leave", "POST /api/leave"],
+        ["outside", "Outside"],
+        ["abort", "Abort", "PUT /api/slow"],
+        ["worker", "Worker", "POST /api/from-worker"],
+        ["cached", "Cached", "GET /api/cached"],
+        ["again", "Cached"],
+        ["plans", "Plans", "GET /api/plans"],
+        ["page", "Settings", "GET /settings"],
+        ["form", "Send form", "POST /api/form"],
+        ["hang", "Hang", "DELETE /api/never"],
+      ]) {
         await call("begin_journey", { id });
-        await press(name);
+        await press(name!, ...sends);
       }
       await call("begin_journey", { id: "debounced" });
       await press("Debounced");
@@ -146,10 +175,10 @@ describe.skipIf(EXE === undefined || chromiumSandboxRefused(EXE))("the record of
       await call("open", { path: "/" });
       // A stream the app keeps open has answered: it is not a read with no response.
       await call("begin_journey", { id: "stream" });
-      await press("Stream");
+      await press("Stream", "GET /api/stream");
       // Last: a read still unanswered when the answer is written, and so when the browser is closed.
       await call("begin_journey", { id: "held" });
-      await press("Held");
+      await press("Held", "GET /api/held");
       const ids = ["bail", "stream", "held", "loader", "clicker", "waiter", "debounced", "later", "after", "file", "socket", "allowed", "approve", "bounce", "leave", "outside", "abort", "worker", "cached", "again", "plans", "page", "form", "hang"];
       expect(await call("submit_answer", { envelope: { journeys: ids.map((id) => ({ id, result: "blocked", steps: [], console_errors: 0, undo_checked: false, reloaded: false })) } })).toBe("answer accepted");
     } finally {

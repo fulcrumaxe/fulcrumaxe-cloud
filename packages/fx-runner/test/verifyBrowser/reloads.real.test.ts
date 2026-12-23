@@ -93,8 +93,8 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's reload count agai
       expect(d.reloadsSinceWrite()).toBe(1);
       const { elements } = await d.scan();
       await d.click(elements.find((e) => e.name === "Save")!.ref);
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      expect(d.writes()).toBe(1);
+      // The click returns before the page's request is sent: wait for the count rather than for a fixed time.
+      await expect.poll(() => d.writes(), { timeout: 15_000 }).toBe(1);
       expect(d.reloadsSinceWrite()).toBe(0);
       await d.reload();
       expect(d.reloadsSinceWrite()).toBe(1);

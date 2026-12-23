@@ -5,6 +5,7 @@ import { bypassAllowedFor } from "./bypass.js";
 import { proofLine, proofValues } from "./download.js";
 import { findChromium, launchDriver, ToolError, type DriverConfig, type PageDriver } from "./driver.js";
 import { SIGNED_IN_AS_UNAVAILABLE, groundAnswer } from "./ground.js";
+import { MAX_HAND_BACKS, handBackText, lackingIds, missingEvidence, notPassed, stricter, withdraw, type Written } from "./handBack.js";
 import { ANSWER_SCHEMA, REFUSAL_SETTLE_MS, type RefusalLog } from "./refusals.js";
 import { isAllowedUrl, parseBase, resolveOpenPath, type BasePin } from "./pin.js";
 import { cleanPageText, fenced, MAX_RESULT_CHARS, snapshotBody } from "./snapshot.js";
@@ -96,6 +97,11 @@ export interface ServerOptions {
   openDriver?: (cfg: DriverConfig) => Promise<PageDriver>;
   /** Applied to the answer's JSON just before it is written; the sandbox entry removes credentials and email addresses with it (sandbox.ts). */
   answerFilter?: (json: string) => string;
+  /**
+   * The journeys that need a reload to count, from our cloud. Given, a pass lacking evidence is handed back to the tester a few times (handBack.ts). Absent (a runner, or a
+   * list that could not be read), every answer is taken as given.
+   */
+  needsReload?: ReadonlySet<string>;
   /** When set, the answer carries `schema` and `refusals`: what was refused during each journey. The sandbox entry sets it; a runner's answer is unchanged. */
   refusals?: RefusalLog;
   /** The longest the server waits for a quiet moment at a journey boundary (default 3000 ms); tests shorten it. */
@@ -125,6 +131,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   const journeyWrites = new Map<string, number>();
   // Bug 177: the page reloads (and same-URL navigations) the driver performed, attributed the same way. Every begun journey has an entry, 0 when none: the cloud trusts a claimed `reloaded` only against this.
   const journeyReloads = new Map<string, number>();
+  // The browser's reload count as it stood after each journey's last reload: a fact read at that count or later was read after it.
+  const lastReloadAt = new Map<string, number>();
   let reloadsBase = 0;
   let currentJourney: string | undefined;
   let writesBase = 0;
@@ -170,11 +178,42 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     const reloadsDelta = reloadsTotal - reloadsBase;
     reloadsBase = reloadsTotal;
     if (currentJourney !== undefined) {
+      if (reloadsDelta > 0) lastReloadAt.set(currentJourney, reloadsTotal);
       if (delta > 0) journeyReloads.set(currentJourney, driver.reloadsSinceWrite());
       else if (reloadsDelta > 0) journeyReloads.set(currentJourney, (journeyReloads.get(currentJourney) ?? 0) + reloadsDelta);
     }
   };
   let accepted = false;
+  let handBacks = 0;
+  // A handed-back answer is already written, so a job that ends before the tester answers again keeps what it had. Later calls may only make it stricter: see `stricter` and `withdraw`.
+  let held: { answer: Written; extra: Record<string, unknown> } | undefined;
+  let written = false;
+  /** A checked answer with the server's own facts about it, as the browser has them now. */
+  const compose = (journeys: Written["journeys"], extra: Record<string, unknown>, waiting: ReturnType<RefusalLog["waiting"]> | undefined): Written => {
+    const answer = { journeys };
+    // Bug 175: for every journey this answer names that was begun, how many writes the browser saw while it was checked. Left out when no browser ever started (nothing was observed).
+    const named = answer.journeys.map((j) => j.id).filter((id) => journeyWrites.has(id) && !unknownJourneys.has(id));
+    const writes = driver === undefined || named.length === 0 ? undefined : { writes_seen: Object.fromEntries(named.map((id) => [id, journeyWrites.get(id)!])) };
+    // Bug 177: the reloads the driver performed, for every journey this answer names that was begun (0 when none). Left out when no browser ever started, like the writes. A journey never begun has no entry.
+    const reloaded = answer.journeys.map((j) => j.id).filter((id) => journeyReloads.has(id));
+    const reloads = driver === undefined || reloaded.length === 0 ? undefined : { reloads_seen: Object.fromEntries(reloaded.map((id) => [id, journeyReloads.get(id)!])) };
+    // Set after what the model sent, so neither key can be its own.
+    const record = opts.refusals === undefined || waiting === undefined ? undefined : { schema: ANSWER_SCHEMA, refusals: opts.refusals.report(waiting) };
+    return { ...answer, ...extra, ...writes, ...reloads, ...record };
+  };
+  const writeAnswer = async (answer: Written): Promise<void> => {
+    const json = JSON.stringify(answer);
+    const file = path.join(opts.jobDir, "answer.json");
+    const text = scrub(opts.answerFilter?.(json) ?? json);
+    if (!written) await fs.writeFile(file, text, { flag: "wx", mode: 0o600 });
+    else {
+      // Whatever an earlier failed write left goes first: the new file must be ours, never one found there.
+      await fs.rm(`${file}.next`, { force: true });
+      await fs.writeFile(`${file}.next`, text, { flag: "wx", mode: 0o600 });
+      await fs.rename(`${file}.next`, file);
+    }
+    written = true;
+  };
   let stopped = false;
   let finish!: () => void;
   const done = new Promise<void>((resolve) => (finish = resolve));
@@ -207,12 +246,15 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     return started;
   };
 
+  /** Records page content the model was shown, with how many reloads came before it. */
+  const observe = (text: string): void => trace.observe(text, driver?.reloads() ?? 0);
+
   /** Text the model is shown: cleaned, cut and fenced. Not logged for grounding: use `fromPage` for what the page itself held. */
   const shown = (status: string, raw: string, max = MAX_RESULT_CHARS): Reply => ok(fenced(status, cleanPageText(raw, max)));
   /** Page content the model is shown: as `shown`, and logged in the current journey's record. */
   const fromPage = (status: string, raw: string, max = MAX_RESULT_CHARS): Reply => {
     const text = cleanPageText(raw, max);
-    trace.observe(text);
+    observe(text);
     return ok(fenced(status, text));
   };
 
@@ -261,16 +303,26 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       // cloud waits for a new sign-in instead of calling it the wrong account. With no browser started there was no sign-in to read, and the server says that instead (`browser_not_started`), so the cloud
       // does not call it the wrong account either.
       const extra = login !== undefined ? { signed_in_as: login } : driver !== undefined ? { signed_in_as_unavailable: SIGNED_IN_AS_UNAVAILABLE } : { browser_not_started: true };
-      // Bug 175: for every journey this answer names that was begun, how many writes the browser saw while it was checked. Left out when no browser ever started (nothing was observed).
-      const named = (JSON.parse(verdict.json) as { journeys: Array<{ id: string }> }).journeys.map((j) => j.id).filter((id) => journeyWrites.has(id) && !unknownJourneys.has(id));
-      const writes = driver === undefined || named.length === 0 ? undefined : { writes_seen: Object.fromEntries(named.map((id) => [id, journeyWrites.get(id)!])) };
-      // Bug 177: the reloads the driver performed, for every journey this answer names that was begun (0 when none). Left out when no browser ever started, like the writes. A journey never begun has no entry.
-      const reloaded = (JSON.parse(verdict.json) as { journeys: Array<{ id: string }> }).journeys.map((j) => j.id).filter((id) => journeyReloads.has(id));
-      const reloads = driver === undefined || reloaded.length === 0 ? undefined : { reloads_seen: Object.fromEntries(reloaded.map((id) => [id, journeyReloads.get(id)!])) };
-      // Set after what the model sent, so neither key can be its own.
-      const record = opts.refusals === undefined ? undefined : { schema: ANSWER_SCHEMA, refusals: opts.refusals.report(waiting) };
-      const json = JSON.stringify({...(JSON.parse(verdict.json) as Record<string, unknown>), ...extra, ...writes, ...reloads, ...record });
-      await fs.writeFile(path.join(opts.jobDir, "answer.json"), scrub(opts.answerFilter?.(json) ?? json), { flag: "wx", mode: 0o600 });
+      const journeys = (JSON.parse(verdict.json) as Written).journeys;
+      let answer = compose(journeys, extra, waiting);
+      if (opts.needsReload !== undefined) {
+        const lines = missingEvidence(journeys, {
+          needsReload: opts.needsReload,
+          writes: (id) => journeyWrites.get(id) ?? 0,
+          reloads: (id) => journeyReloads.get(id) ?? 0,
+          readAfterReload: (id, fact) => trace.sawFactSince(id, fact, lastReloadAt.get(id) ?? Number.POSITIVE_INFINITY),
+        });
+        // A hand-back is a call of the job's budget; with none left the answer stands as it is.
+        // A journey still lacking evidence gains none by being submitted again.
+        if (held !== undefined) answer = stricter(held.answer, answer, lackingIds(lines));
+        if (lines.length > 0 && handBacks < MAX_HAND_BACKS && trace.takeCall()) {
+          handBacks += 1;
+          held = { answer, extra };
+          await writeAnswer(answer);
+          return fail("answer_handed_back", handBackText(lines));
+        }
+      }
+      await writeAnswer(answer);
       accepted = true;
       return ok("answer accepted");
     }
@@ -306,7 +358,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         case "snapshot": {
           const page = await d.scan();
           const snap = snapshotBody(page.elements, page.text);
-          for (const piece of snap.observed) trace.observe(piece);
+          for (const piece of snap.observed) observe(piece);
           reply = ok(fenced(`blocked_requests: ${d.blocked().requests}`, snap.text));
           break;
         }
@@ -317,7 +369,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         case "download_check": {
           const proof = await d.downloadCheck(str("ref"));
           // The values are what the app's headers said, cleaned to a short alphabet in download.ts; they are the only text of this tool the answer may quote.
-          trace.observe(proofValues(proof));
+          observe(proofValues(proof));
           reply = ok(fenced("download_checked", proofLine(proof)));
           break;
         }
@@ -379,9 +431,29 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     }
   };
 
+  /**
+   * After a call, a held answer takes in what now counts against it: more writes, fewer reloads, more refusals and errors. A later submit that was refused withdraws the passes it
+   * no longer claimed, so an answer the tester has since gone back on is not what stands. Nothing here can make it easier to accept.
+   */
+  const tightenHeld = async (name: unknown, args: unknown, handedBack: boolean): Promise<void> => {
+    if (held === undefined || accepted || handedBack) return;
+    if (name === "submit_answer") held.answer = withdraw(held.answer, notPassed(args));
+    else {
+      settleWrites();
+      held.answer = stricter(held.answer, compose(held.answer.journeys, held.extra, opts.refusals?.waiting()));
+    }
+    // An answer that could not be brought up to date is not left standing.
+    await writeAnswer(held.answer).catch(async () => {
+      written = false;
+      await fs.rm(path.join(opts.jobDir, "answer.json"), { force: true }).catch(() => undefined);
+    });
+  };
+
   /** Every reply goes through here last: the exact bypass secret, should a page echo the header it was sent, is replaced by a fixed placeholder. */
   const call = async (name: unknown, args: unknown): Promise<Reply> => {
+    const before = handBacks;
     const reply = await callRaw(name, args);
+    await tightenHeld(name, args, handBacks !== before);
     return { ...reply, text: scrub(reply.text) };
   };
 

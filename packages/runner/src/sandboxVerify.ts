@@ -11,6 +11,8 @@ export interface SandboxVerifySpec {
   method: SandboxVerifyMethod;
   /** The origin of the app under test, https. The browser reaches this origin and no other. */
   baseUrl: string;
+  /** The ids of the journeys that need a reload to count. The browser server only uses it to hand an incomplete pass back to the tester; the cloud's rules alone judge the answer. */
+  reload?: readonly string[];
 }
 
 export const FX_VERIFY_SERVER_PATH = `${FX_AGENT_CONFIG_DIR}/verify-server.mjs`;
@@ -73,7 +75,7 @@ export function assertSandboxVerifyLaunch(
 }
 
 export function sandboxVerifyMcpConfig(spec: SandboxVerifySpec): Record<string, unknown> {
-  const args = [FX_VERIFY_SERVER_PATH, "--base-url", sandboxVerifyOrigin(spec).origin, "--job-dir", FX_VERIFY_JOB_DIR, "--storage-state", FX_VERIFY_STATE_PATH];
+  const args = [FX_VERIFY_SERVER_PATH, "--base-url", sandboxVerifyOrigin(spec).origin, "--job-dir", FX_VERIFY_JOB_DIR, "--storage-state", FX_VERIFY_STATE_PATH, ...(spec.reload === undefined ? [] : ["--reload", spec.reload.join(",")])];
   return { mcpServers: { fxverify: { type: "stdio", command: "/opt/fx/bin/node", args } } };
 }
 

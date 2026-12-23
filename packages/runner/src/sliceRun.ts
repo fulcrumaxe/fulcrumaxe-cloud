@@ -63,7 +63,8 @@ export function parseSliceFacts(raw: unknown): SliceRunFacts | undefined {
   // D#6 P5: the method and a bare https origin, judged by the same rule the launch uses.
   if (o.verify !== undefined) {
     const v = o.verify as Record<string, unknown> | null;
-    if (typeof v !== "object" || v === null || Object.keys(v).length !== 2 || typeof v.baseUrl !== "string" || v.baseUrl.length > 300) return undefined;
+    if (typeof v !== "object" || v === null || Object.keys(v).length !== (v.reload === undefined ? 2 : 3) || typeof v.baseUrl !== "string" || v.baseUrl.length > 300) return undefined;
+    if (v.reload !== undefined && !(Array.isArray(v.reload) && v.reload.length <= 100 && v.reload.every((id) => typeof id === "string" && /^[a-z][a-z0-9_]{0,39}$/.test(id)))) return undefined;
     try {
       sandboxVerifyOrigin(v as unknown as SandboxVerifySpec);
     } catch {
