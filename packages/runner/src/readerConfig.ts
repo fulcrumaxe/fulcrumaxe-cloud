@@ -15,8 +15,14 @@ export const READER_SLICE_MIN_MS = 10_000;
 export const READER_SLICE_MAX_MS = 600_000;
 /** A deployment's slice length when `FX_READER_SLICE_MS` sets none: well inside the 800 s step limit, less the exit reserve. */
 export const READER_SLICE_DEFAULT_MS = 300_000;
-/** Left of the invocation's own deadline for what follows the read: the exit sequence, the stop, the measure and the settle. */
-export const SLICE_EXIT_RESERVE_MS = 150_000;
+/** The provider outage the reader waits out, and the longest pause between two tries (`vercelSandboxPort.ts` states the rule). */
+export const READ_OUTAGE_MS = 180_000;
+export const READ_PAUSE_MAX_MS = 20_000;
+/**
+ * Left of the invocation's own deadline for what follows the read: an outage waited out after the command exited (the whole bound and one last pause), then the exit
+ * sequence, the stop, the measure and the settle.
+ */
+export const SLICE_EXIT_RESERVE_MS = READ_OUTAGE_MS + READ_PAUSE_MAX_MS + 150_000;
 
 export interface ReaderFaults {
   /** The slice whose lease epoch this is dies between two saves, once (epochs only rise, so no later slice matches). */

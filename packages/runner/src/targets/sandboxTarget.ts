@@ -198,6 +198,8 @@ export interface SandboxTargetDeps {
   followerCatchUpMs?: number;
   /** Tests only: the pause between the two looks of the lost-run check, default `LOST_CONFIRM_DELAY_MS`. */
   lostConfirmDelayMs?: number;
+  /** How long a kill's stop of an executor sandbox waits to learn whether a newer run owns the name before it stops anyway (tests shorten it). */
+  killOwnershipWaitMs?: number;
   /**
    * D#2 RLR-5: present, a run's log is read in slices by the follower (dispatch hands the started command over and inserts the run's reader row); absent, by the
    * invocation that started it, as before. The settings come from the worker (`readerConfigFromEnv`).
@@ -206,6 +208,7 @@ export interface SandboxTargetDeps {
 }
 
 const DEFAULT_SANDBOX_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+const KILL_OWNERSHIP_WAIT_MS = 5_000;
 
 /**
  * How long after the sandbox is created the agent command may take to exist (the launch: attach, firewall policy, CLI
@@ -551,7 +554,7 @@ export class SandboxTarget implements ExecutionTarget {
     // yet.
     if (!(await this.isRunStillPending(run.accountId, run.id))) {
       bk.stoppedDirectly = true; // the cancel that follows must not stop (and re-measure) it again
-      await this.stopAndMeasure(run, bk, handle, true);
+      await this.stopIfOwn(run, bk, handle);
       throw new DispatchAbortedError(run.id);
     }
 
@@ -583,7 +586,7 @@ export class SandboxTarget implements ExecutionTarget {
     // single re-check.
     if (!(await this.isRunStillPending(run.accountId, run.id))) {
       bk.stoppedDirectly = true; // the cancel that follows must not stop (and re-measure) it again
-      await this.stopAndMeasure(run, bk, handle, true);
+      await this.stopIfOwn(run, bk, handle);
       throw new DispatchAbortedError(run.id);
     }
 
@@ -591,7 +594,7 @@ export class SandboxTarget implements ExecutionTarget {
     bk.hookToken = hookToken;
     const handOff = this.handOffOf(run, bk);
 
-    const { hookFired, launched } = this.deps.sandboxPort.startDetached(handle, {
+    const launch = this.deps.sandboxPort.startDetached(handle, {
       onSession: (id) => this.recordSession(run, bk, id),
       runId: run.id,
       role: run.role,
@@ -619,6 +622,7 @@ export class SandboxTarget implements ExecutionTarget {
       onEvent,
       onStage,
     });
+    const { hookFired, launched } = launch;
     // PR #85 fix round 3, must-fix 1 (CWE-367/362/672): mark that THIS
     // instance started an agent for this run, with nothing awaited
     // between `startDetached` above and this line -- Node is
@@ -636,8 +640,9 @@ export class SandboxTarget implements ExecutionTarget {
     // can't (nothing can be re-checked once the agent is already
     // starting; it has to be stopped instead).
     bk.started = true;
-    if (bk.cancelRequested) {
-      await this.directStop(run, bk); // the cancel that asked for this settles, then deletes
+    if (bk.cancelRequested && !bk.stoppedDirectly) {
+      bk.stoppedDirectly = true; // the cancel that asked for this settles, then deletes
+      if (!(await this.stopIfOwn(run, bk, handle))) await launch.abandon?.();
     }
 
     // Fire-and-forget (SandboxPort.startDetached's own contract): exactly
@@ -651,7 +656,7 @@ export class SandboxTarget implements ExecutionTarget {
     this.keepAlive(finalizing);
     // The agent command must exist before this invocation can end: whatever is still pending when a serverless
     // invocation returns is frozen, and a launch frozen half way leaves a sandbox with nothing running in it.
-    await this.awaitAgentStart(run, bk, handle, launched);
+    await this.awaitAgentStart(run, bk, handle, launch, launched);
 
     return { hookToken, ...(handOff?.startedMs !== undefined && { startedMs: handOff.startedMs }) };
   }
@@ -714,7 +719,7 @@ export class SandboxTarget implements ExecutionTarget {
    * off) and throws `AgentStartError`, which `startAgentRun` turns into a failed run with a fixed reason.
    */
   private async awaitAgentStart(
-    run: ExecutionRun, bk: RunBookkeeping, handle: SandboxHandle, launched: Promise<void> | undefined, isNotFound?: (err: unknown) => boolean,
+    run: ExecutionRun, bk: RunBookkeeping, handle: SandboxHandle, launch: StartDetachedResult, launched: Promise<void> | undefined, isNotFound?: (err: unknown) => boolean,
   ): Promise<"started" | "not_found"> {
     if (!launched) return "started";
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -743,7 +748,7 @@ export class SandboxTarget implements ExecutionTarget {
     if (outcome === "not_found") return "not_found"; // nothing ran; the caller dispatches a fresh session (CARRY-11)
     bk.hookResumed = true; // no agent ever ran: the stream's finalize must not write an outcome for it
     bk.stoppedDirectly = true; // the cancel that follows must not stop (and re-measure) it again
-    await this.stopAndMeasure(run, bk, handle, true);
+    if (!(await this.stopIfOwn(run, bk, handle))) await launch.abandon?.();
     // A failed clone adds its exit code and the redacted, capped end of git's output (operator log only: the run's
     // failure reason stays the fixed code). Without it a clone failure says nothing about why.
     console.warn(
@@ -1016,15 +1021,72 @@ export class SandboxTarget implements ExecutionTarget {
     const started = launched?.catch((err: unknown) => {
       if (!endedInWake) throw err;
     });
-    if ((await this.awaitAgentStart(run, bk, handle, started, notFound)) === "not_found") return this.dispatch(this.freshSessionRun(run));
-    if (!(await this.isRunStillPending(run.accountId, run.id))) {
-      bk.stoppedDirectly = true; // the cancel that follows must not stop (and re-measure) it again
-      // A newer run of this persistent name may own the sandbox by now; then it is left alone.
-      if (await this.mayStopByName(run, bk).catch(() => true)) await this.stopAndMeasure(run, bk, handle, true);
+    if ((await this.awaitAgentStart(run, bk, handle, startResult, started, notFound)) === "not_found") return this.dispatch(this.freshSessionRun(run));
+    // A look that cannot be answered ends the round like one that says "not pending": an agent nobody may be following must not run on.
+    let unread: { err: unknown } | undefined;
+    const pending = await this.isRunStillPending(run.accountId, run.id).catch((err: unknown) => {
+      unread = { err };
+      return false;
+    });
+    if (!pending) {
+      await this.endStartedRound(run, bk, handle, startResult, () => (endedInWake = true));
+      if (unread) throw unread.err; // not an abort: the caller writes the run `failed`
       throw new DispatchAbortedError(run.id);
     }
 
     return { hookToken, ...(handOff?.startedMs !== undefined && { startedMs: handOff.startedMs }) };
+  }
+
+  /**
+   * A resumed round that turns out to be over after its agent started. The command is killed first (only it: the sandbox of a persistent name may be a newer run's
+   * by now), which also brings what it spent into the meter, and that is booked here: a cancel on another server has already closed the reservations it found, so no
+   * later step would. The sandbox is then stopped if the name is this run's (`stopIfOwn`).
+   */
+  private async endStartedRound(run: ExecutionRun, bk: RunBookkeeping, handle: SandboxHandle, launch: StartDetachedResult, silence: () => void): Promise<void> {
+    silence(); // the stream writes no outcome for this round
+    bk.hookResumed = true;
+    bk.stoppedDirectly = true; // the cancel that follows must not stop (and re-measure) it, by a name it may not own
+    await launch.abandon?.();
+    if (bk.cumulativeModelUsd > 0) {
+      try {
+        const plan = await this.modelBooking(run, bk.cumulativeModelUsd);
+        try {
+          if (!plan.skip) await this.settleModelRows(this.payerFor(run), run, plan.usd, plan.epoch);
+        } finally {
+          await plan.done();
+        }
+      } catch (err) {
+        reportError(err, { stage: "run.ended_round_booking" }); // the cancel that follows books what it still finds reserved
+      }
+    }
+    await this.stopIfOwn(run, bk, handle);
+  }
+
+  /**
+   * Stops the sandbox by name only when the name is known to be this run's (a newer run of a persistent name may own it by now), and answers whether it did. When
+   * ownership cannot be read it is left running: a wrong stop loses the newer run's work, while a sandbox left on ends at its own timeout.
+   */
+  private async stopIfOwn(run: ExecutionRun, bk: RunBookkeeping, handle: SandboxHandle): Promise<boolean> {
+    if (!(await this.mayStopByName(run, bk).catch(() => false))) return false;
+    await this.stopAndMeasure(run, bk, handle, true);
+    return true;
+  }
+
+  /**
+   * The stop that goes with a kill for a broken model key or a spending limit. The command does not wait for it: the caller throws straight after, and that ends
+   * the launch's own command. Unlike `stopIfOwn`, the sandbox is left only when a newer run is KNOWN to own the name; a read that fails, or does not answer in
+   * time, stops as a kill always has, since these limits are what hold the tenant's money.
+   */
+  private stopForKill(run: ExecutionRun, bk: RunBookkeeping, handle: SandboxHandle): void {
+    const stop = (): Promise<void> => this.deps.sandboxPort.stop(handle).catch(() => {});
+    if (!isPersistentRole(run.role)) {
+      void stop(); // the name is this run's alone
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<true>((resolve) => (timer = setTimeout(() => resolve(true), this.deps.killOwnershipWaitMs ?? KILL_OWNERSHIP_WAIT_MS)));
+    const mayStop = Promise.race([this.mayStopByName(run, bk).catch(() => true), late]);
+    this.keepAlive(mayStop.finally(() => clearTimeout(timer)).then((yes) => (yes ? stop() : undefined)));
   }
 
   /** The run's durable status, or undefined when there is no such row. */
@@ -1306,7 +1368,7 @@ export class SandboxTarget implements ExecutionTarget {
       const failureCode = detectModelFailure(event);
       if (failureCode !== undefined && !meterOnly) {
         bk.abort ??= { kind: "model_key_broken", code: failureCode };
-        this.deps.sandboxPort.stop(handle).catch(() => {});
+        this.stopForKill(run, bk, handle);
         throw new RunAbortSignal(bk.abort);
       }
 
@@ -1362,7 +1424,7 @@ export class SandboxTarget implements ExecutionTarget {
             : overMonth
               ? { kind: "spend_kill", cause: "monthly_budget" }
               : { kind: "implausible" };
-          this.deps.sandboxPort.stop(handle).catch(() => {});
+          this.stopForKill(run, bk, handle);
           throw new RunAbortSignal(bk.abort);
         }
       }
