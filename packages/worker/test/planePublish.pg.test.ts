@@ -13,6 +13,7 @@ import { createFakeModelConnectionPort } from "../../runner/test/helpers/sandbox
 import { createReaperSdkFake } from "../../runner/test/helpers/reaperSdkFake.js";
 import { buildWorker } from "../src/compositionRoot.js";
 import { PUBLISH_ATTEMPT_LIMIT, createPlanePublish, createPublishSettler, mayRetryPublish, type PlanePublishDeps } from "../src/planePublish.js";
+import { createStalePublishScan } from "../src/publishWake.js";
 import { publicChangeSentence } from "@fx/core/src/repos/publicChangeCopy.js";
 
 /**
@@ -293,7 +294,9 @@ describe("the paired publish step [pg]", () => {
       output = () => say({ phase: "refused", code: "merge_in_change" });
       await publish().publishPairedChange({ accountId: A.accountId, executorRunId });
       expect(mayRetryPublish({ state: "refused", lastPushRuntime: "sandbox", pushAttempts: 1, managedByPerson: false, code: "merge_in_change" })).toBe(true);
-      expect(publicChangeSentence("refused", "merge_in_change")).toMatch(/try the push again: the cloud first moves this change onto the default branch.*close the item/);
+      expect(publicChangeSentence("refused", "merge_in_change")).toMatch(/try the push again; if it is refused the same way, close the item/);
+      // No round of the cloud's own is promised here: whether one can run depends on facts this sentence does not have.
+      expect(publicChangeSentence("refused", "merge_in_change")).not.toMatch(/the cloud/);
     });
 
     it("base_not_ancestor is recorded as its own code", async () => {
@@ -576,14 +579,14 @@ describe("the paired publish step [pg]", () => {
 
   describe("a publish run whose worker died (the lost-run settle)", () => {
     /** The rows a worker that died mid-attempt leaves: a running publish run named pp-<attempt>, its unfinished attempt row, the item mid-flight. */
-    async function dead(ageMinutes: number, nameOverride?: string): Promise<{ name: string; runId: string; attemptId: string }> {
+    async function dead(ageMinutes: number, nameOverride?: string, status: "running" | "pending" = "running"): Promise<{ name: string; runId: string; attemptId: string }> {
       const runId = randomUUID();
       const attemptId = randomUUID();
       const name = nameOverride ?? `pp-${attemptId}`;
       await admin.query(
         `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, sandbox_name, dispatch_repo_id, parent_run_id, sandbox_requested_at)
-         VALUES ($1, $2, $3, 'plane_publish', 'production', 'running', $4, $5, $6, now() - make_interval(mins => $7))`,
-        [runId, A.accountId, A.workItemId, name, A.repoId, executorRunId, ageMinutes],
+         VALUES ($1, $2, $3, 'plane_publish', 'production', $8, $4, $5, $6, now() - make_interval(mins => $7))`,
+        [runId, A.accountId, A.workItemId, name, A.repoId, executorRunId, ageMinutes, status],
       );
       const row = await planeRow();
       await admin.query(`INSERT INTO plane_push_attempts (id, account_id, plane_push_id, run_id, runtime, kind, attempt_no) VALUES ($1, $2, $3, $4, 'sandbox', 'push', 1)`, [attemptId, A.accountId, row.id, runId]);
@@ -603,6 +606,31 @@ describe("the paired publish step [pg]", () => {
       expect(await settler().settleIfLost({ id: d.runId, accountId: A.accountId })).toBe("alive"); // nothing left to do
       output = () => say({ phase: "no_change" });
       expect(await publish().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "published", attemptNo: 2 });
+    });
+
+    it("a publish run that never left pending is settled by the same age rule, and no longer holds its repository", async () => {
+      const scan = () => createStalePublishScan({ platformOpsPool: adminPool, runnerPool: writerPool });
+      const found = async () => {
+        const once = scan();
+        const all: string[] = [];
+        for (let i = 0; i < 50; i++) all.push(...(await once()).filter((r) => r.accountId === A.accountId).map((r) => r.runId));
+        return [...new Set(all)];
+      };
+      const d = await dead(90, undefined, "pending");
+      expect(await found()).toEqual([d.runId]);
+      fake.scriptExists(d.name, false);
+      expect(await settler().settleIfLost({ id: d.runId, accountId: A.accountId })).toBe("settled");
+      expect((await publishRuns())[0]).toMatchObject({ status: "failed" });
+      expect((await attempts())[0]).toMatchObject({ outcome: "hook_crashed" });
+      expect(await planeRow()).toMatchObject({ state: "refused", code: "hook_crashed" });
+      expect(await found()).toEqual([]);
+    });
+
+    it("a young pending publish run is left alone: it has no sandbox yet", async () => {
+      const d = await dead(10, undefined, "pending");
+      fake.scriptExists(d.name, false);
+      expect(await settler().settleIfLost({ id: d.runId, accountId: A.accountId })).toBe("alive");
+      expect((await publishRuns())[0]).toMatchObject({ status: "pending" });
     });
 
     it("a live young sandbox is left alone", async () => {
@@ -681,6 +709,28 @@ describe("through the Worker surface [pg]", () => {
       sdk: createReaperSdkFake().sdk,
       createPools: async () => ({ runnerPool: writerPool, platformOpsPool: writerPool, receiptPool: writerPool, close: async () => undefined }),
     });
+
+  it("the invariant tick settles an old publish run stuck in pending", async () => {
+    const worker = await buildWorker({
+      env: { FX_GH_FORWARD_SUFFIX: "fixture.test", FX_GH_FORWARD_HOST: "gh-proxy.fixture.test" },
+      vercel: { teamId: "team_1", projectId: "prj_1", getToken: async () => "tok" },
+      ports: { decryptTenantKey: async () => "k", modelConnection: createFakeModelConnectionPort(), connectionStatus: { markBroken: async () => {}, markCreditsExhausted: async () => {} }, hooks: { resume: async () => {} } },
+      sdk: createReaperSdkFake().sdk,
+      createPools: async () => ({ runnerPool: writerPool, platformOpsPool: adminPool, receiptPool: writerPool, close: async () => undefined }),
+    });
+    const a = await seedAccount(admin, randomUUID());
+    const [runId, attemptId, pushId] = [randomUUID(), randomUUID(), randomUUID()];
+    await admin.query(
+      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, sandbox_name, dispatch_repo_id, sandbox_requested_at)
+       VALUES ($1, $2, $3, 'plane_publish', 'production', 'pending', $4, $5, now() - interval '2 hours')`,
+      [runId, a.accountId, a.workItemId, `pp-${attemptId}`, a.repoId],
+    );
+    await admin.query("INSERT INTO plane_pushes (id, account_id, work_item_id, repo_id, code_repo, pairing_digest, state) VALUES ($1, $2, $3, $4, 'acme/widgets-public', repeat('a', 64), 'scanning')", [pushId, a.accountId, a.workItemId, a.repoId]);
+    await admin.query("INSERT INTO plane_push_attempts (id, account_id, plane_push_id, run_id, runtime, kind, attempt_no) VALUES ($1, $2, $3, $4, 'sandbox', 'push', 1)", [attemptId, a.accountId, pushId, runId]);
+    // The account walk takes a page a tick.
+    for (let tick = 0; tick < 20 && (await admin.query("SELECT status FROM agent_runs WHERE id = $1", [runId])).rows[0].status === "pending"; tick++) await worker.settleStalePublishes();
+    expect((await admin.query("SELECT status FROM agent_runs WHERE id = $1", [runId])).rows[0].status).toBe("failed");
+  });
 
   it("a worker built without the publish ports answers not_configured and starts nothing", async () => {
     const worker = await build();

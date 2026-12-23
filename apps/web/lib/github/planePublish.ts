@@ -3,7 +3,7 @@ import type { WorkerPorts } from "@fx/worker";
 import { readPlanePushIdentity } from "@fulcrumaxe/runner-protocol/planePushIdentity";
 import { PLANE_PUBLISH_HOOK_SHA256, PLANE_PUBLISH_HOOK_SOURCE } from "../../app/_generated/plane-publish-hook";
 import { createLivePlanePushPort } from "./planePushHosted";
-import { createStackBasePort } from "@fx/pipeline";
+import { createStackBasePort, mainHoldsChange, onlyBaseMerges } from "@fx/pipeline";
 import { createRepoTreeSource } from "@fx/github";
 import { createAppContinuationBase, createAppRunPullRequestPort } from "./runnerPullRequest";
 import { openInstallationHttp } from "./installationHttp";
@@ -13,6 +13,7 @@ import { openInstallationHttp } from "./installationHttp";
  *  - the hook: the built `fx-plane-publish.mjs`, compiled into the server build as text by `scripts/build-plane-publish.mjs` (never read from a path);
  *  - the commit identity: the two hosted settings the runner's token route already uses, read per call so a fixed setting takes effect at once;
  *  - the private branch's head, from GitHub, through the same read a continuation's base uses, and the default branch's head (where the publish rules are read);
+ *  - whether the two main branches agree on a refused change's files, through two read-only `plane_parity` clients (tree listings only);
  *  - the hosted reads of the public repo (branch, parent, pull request), each with its own short-lived token (`createLivePlanePushPort`).
  * An App that is not configured makes the hosted reads throw `not_configured`; the step shows that as the fixed `public_unavailable` refusal.
  */
@@ -35,6 +36,27 @@ export function createPlanePublishPorts(env: NodeJS.ProcessEnv = process.env): N
     hosted: { verifyPushed: (i) => hosted.verifyPushed(i), verifyPullRequest: (i) => hosted.verifyPullRequest(i), findOpenPullRequest: (i) => hosted.findOpenPullRequest(i), pullRequestState: (i) => hosted.pullRequestState(i), openPullRequest: (i) => hosted.openPullRequest(i), ensureFullCiLabel: (i) => hosted.ensureFullCiLabel(i), branchHead: (i) => hosted.branchHead(i) },
     // D#598 P1f-5c: the private pull request is opened the way a runner run's `done` opens it (the same port and token kind), and a stacked item's goes against its parent's branch.
     pullRequests: createAppRunPullRequestPort(),
+    onlyBaseMerges: async ({ repo, branch, from, head }) => {
+      const http = await openInstallationHttp("plane_parity", { repoId: repo.id, owner: repo.owner, name: repo.name });
+      try {
+        return await onlyBaseMerges({ http, repo, branch, from, head });
+      } finally {
+        await http.close?.();
+      }
+    },
+    mainHoldsChange: async ({ repo, publicRepoId, codeRepo, overlayGlobs, base: from, head }) => {
+      const [owner, name] = codeRepo.split("/") as [string, string];
+      const opened: Array<{ close?: () => Promise<void> }> = [];
+      try {
+        const privateHttp = await openInstallationHttp("plane_parity", { repoId: repo.id, owner: repo.owner, name: repo.name });
+        opened.push(privateHttp);
+        const publicHttp = await openInstallationHttp("plane_parity", { repoId: publicRepoId, owner, name });
+        opened.push(publicHttp);
+        return await mainHoldsChange({ privateHttp, publicHttp, pairing: { privateRepo: { owner: repo.owner, name: repo.name }, publicRepo: { owner, name }, overlayGlobs }, base: from, head });
+      } finally {
+        await Promise.allSettled(opened.map((h) => h.close?.()));
+      }
+    },
     stackBase: createStackBasePort({ open: (kind, r) => openInstallationHttp(kind, { repoId: r.repoId, owner: r.owner, name: r.name }), publicPull: (i) => hosted.pullRequestBase(i) }),
   };
 }

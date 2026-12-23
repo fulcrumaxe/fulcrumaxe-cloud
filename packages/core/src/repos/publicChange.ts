@@ -1,7 +1,8 @@
 import type { PoolClient } from 'pg';
 import { operatorVerdict, type OperatorFacts } from '../work-items/operatorActions.js';
 import { readBaseFixDue, readPlanePush } from './planePushRecord.js';
-import { OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, isPublicChangeState, publicChangeSentence, type PublicChangeState } from './publicChangeCopy.js';
+import { readWakeCheck } from './publishWakeCheck.js';
+import { NEWER_MAIN_REFUSALS, OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, isPublicChangeState, publicChangeNextStep, publicChangeSentence, type PublicChangeState } from './publicChangeCopy.js';
 
 /** What the caller may do to a public change. `build_again` is reserved for the runner-run refusal: the item's top-level `actions` already lists it. */
 export type PublicChangeAction = 'retry_push' | 'open_pr' | 'build_again';
@@ -52,6 +53,16 @@ function mergeRoundSentence(owed: boolean, facts: OperatorFacts | null): string 
   return '. The branch and main conflict, so Try the push again sends nothing yet: an owner or admin can press Request changes, once no agents are working, to run a round that merges main, resolves the conflict and publishes again';
 }
 
+/** What happens next for a refused push: that it is being tried right now, or for a refusal a newer main cures, what the cloud and the person do. */
+function nextStepSentence(state: string, code: string | null, latest: { runtime: string; kind: string; finished_at: Date | null; auto: boolean; live: boolean; pushes: number; stacked: boolean } | undefined, owed: boolean, blocked: string | null): string {
+  if (state !== 'refused' || latest === undefined || latest.kind !== 'push') return '';
+  if (latest.live) return '. The push is being tried again now';
+  // A runner's card has its own hint, and an owed merge round has its own sentence.
+  if (latest.runtime !== 'sandbox' || code === null || !NEWER_MAIN_REFUSALS.includes(code) || owed) return '';
+  const next = publicChangeNextStep({ code, pushes: latest.pushes, autoAt: latest.auto && latest.pushes > 1 ? latest.finished_at : null, stacked: latest.stacked, blocked });
+  return next === '' ? '' : `. ${next}`;
+}
+
 /**
  * Reads `plane_pushes` and the latest attempt (only to word a refusal on a run on the person's machine). Null for an item with no push record,
  * so a single-repository item is unchanged. The record is a stamp: it is shown as recorded. `actions` come from the same table the action routes ask.
@@ -59,17 +70,29 @@ function mergeRoundSentence(owed: boolean, facts: OperatorFacts | null): string 
 export async function readPublicChange(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string, facts: OperatorFacts | null = null): Promise<PublicChange | null> {
   const push = await readPlanePush(client, accountId, workItemId);
   if (push === null || !isPublicChangeState(push.state)) return null;
-  const attempt = await client.query<{ runtime: string }>(
-    'SELECT runtime FROM plane_push_attempts WHERE account_id = $1 AND plane_push_id = $2 ORDER BY created_at DESC, attempt_no DESC LIMIT 1',
-    [accountId, push.id],
+  const attempt = await client.query<{ runtime: string; kind: string; finished_at: Date | null; auto: boolean; live: boolean; pushes: number; stacked: boolean }>(
+    `SELECT a.runtime, a.kind, a.finished_at, COALESCE(r.envelope->'publish'->>'auto' = 'true', false) AS auto,
+            COALESCE(a.finished_at IS NULL AND r.status IN ('pending', 'running'), false) AS live,
+            (SELECT count(*)::int FROM plane_push_attempts x WHERE x.account_id = a.account_id AND x.plane_push_id = a.plane_push_id AND x.kind = 'push') AS pushes,
+            EXISTS (SELECT 1 FROM work_items w WHERE w.account_id = a.account_id AND w.id = $3 AND w.stack_parent_id IS NOT NULL) AS stacked
+       FROM plane_push_attempts a LEFT JOIN agent_runs r ON r.account_id = a.account_id AND r.id = a.run_id
+      WHERE a.account_id = $1 AND a.plane_push_id = $2 ORDER BY a.created_at DESC, a.attempt_no DESC LIMIT 1`,
+    [accountId, push.id, workItemId],
   );
+  const latest = attempt.rows[0];
   const code = shownCode(push);
   const paths = push.refusals.filter((r) => r.kind === OVERLAY_PATH_REFUSAL_KIND && r.place !== '' && r.place !== '-').map((r) => r.place);
   const owed = push.state === 'refused' && code === 'base_diverged' && (await readBaseFixDue(client, accountId, workItemId));
+  // What stands against the one automatic push, from the same check the wake itself makes: the card promises only what can still come.
+  let blocked: string | null = null;
+  if (push.state === 'refused' && code !== null && NEWER_MAIN_REFUSALS.includes(code) && latest?.runtime === 'sandbox' && latest.kind === 'push' && !latest.live && !owed) {
+    const wake = await readWakeCheck(client, accountId, workItemId, push.id);
+    blocked = wake.ok ? wake.note : wake.why;
+  }
   return {
     state: push.state,
     code: push.state === 'refused' ? code : null,
-    sentence: publicChangeSentence(push.state, code, attempt.rows[0]?.runtime ?? null, [...new Set(paths)]) + mergeRoundSentence(owed, facts) + failureClassSentence(push, facts),
+    sentence: publicChangeSentence(push.state, code, latest?.runtime ?? null, [...new Set(paths)]) + nextStepSentence(push.state, code, latest, owed, blocked) + mergeRoundSentence(owed, facts) + failureClassSentence(push, facts),
     repo: push.codeRepo,
     branch: push.branch,
     pr_number: push.prNumber,

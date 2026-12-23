@@ -166,6 +166,7 @@ export function operatorVerdict(action: OperatorAction, f: OperatorFacts): Opera
       return { ok: true };
     // D#598 P1f-6b: both ask the one predicate in planePushRecord.ts that the worker's own retry asks, so the page never offers what the worker would refuse.
     case 'retry_push':
+      if (f.push?.publishing === true) return no('state', 'the push is being tried again right now');
       return f.push && mayRetryPublish(f.push) ? { ok: true } : no('state', 'there is no refused push to try again');
     case 'open_pr':
       if (f.push && mayOpenPublicPullRequest(f.push)) return { ok: true };

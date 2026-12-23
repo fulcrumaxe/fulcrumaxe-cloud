@@ -75,7 +75,7 @@ describe("the runner modes", () => {
     expect(panelModel(state({ view: view({ execution_mode: "sandbox" }), ...pending })).notRunner).toBe(true);
   });
   it("the list is the runner package's own", () => {
-    const runnerModes = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "runner", "src", "runnerModes.ts"), "utf8");
+    const runnerModes = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "core", "src", "repos", "runnerModes.ts"), "utf8");
     expect(RUNNER_MODES).toEqual([...runnerModes.match(/RUNNER_MODES = \[([^\]]*)\]/)[1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1]));
   });
 });

@@ -1,3 +1,4 @@
+import { startRefusedPublishRetry } from "./refusedPublishRetry";
 import type { Pool } from "pg";
 import type { GithubWebhookPayload, GithubWebhookEventName } from "@fx/github";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
@@ -79,7 +80,9 @@ export async function readPullConflicting(http: PullReadHttp, repo: { owner: str
 }
 
 export interface SiblingWakeDeps {
-  worker?: (Pick<AppWorker, "wakeConflictingSiblings"> & Partial<Pick<AppWorker, "wakeRestacks">>) | null;
+  worker?: (Pick<AppWorker, "wakeConflictingSiblings"> & Partial<Pick<AppWorker, "wakeRestacks" | "refusedPublishItems">>) | null;
+  /** Starts the retry of a repository's refused publishes (its own durable workflow, so the delivery is not held for a publish sandbox). */
+  startRefusedPublishRetry?: (target: { accountId: string; repoId: string }) => Promise<void>;
   /** The GitHub read for one pull request of the delivery's repository. Absent: the installation's `read` client. */
   readConflicting?: (pool: Pool, target: { accountId: string; repoId: string }, prNumber: number) => Promise<boolean | null>;
 }
@@ -110,7 +113,13 @@ export async function wakeSiblingConflicts(pool: Pool, event: { accountId: strin
   if (merged === null && !pushed) return 0;
   const worker = deps.worker === undefined ? await getWorker() : deps.worker;
   if (!worker) return 0;
-  if (merged === null) return (await worker.wakeRestacks?.({ accountId: event.accountId, repoId: event.repoId })) ?? 0;
+  if (merged === null) {
+    const target = { accountId: event.accountId, repoId: event.repoId };
+    const restacks = (await worker.wakeRestacks?.(target)) ?? 0;
+    // The same push can also cure a refused publish. Nothing is started for a repository that holds none.
+    if (((await worker.refusedPublishItems?.(target))?.length ?? 0) > 0) await (deps.startRefusedPublishRetry ?? startRefusedPublishRetry)(target);
+    return restacks;
+  }
   const read = deps.readConflicting ?? readWithInstallation;
   try {
     return await worker.wakeConflictingSiblings({

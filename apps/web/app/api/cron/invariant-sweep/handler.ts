@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { clampMarkerSince, finishTick, gateLine, isStagingPaused, markerDueWithin, readTickGate, recordCronConnected, recordCronTick } from "@fx/core/src/pendingWork";
+import { claimSlot, clampMarkerSince, finishTick,gateLine, isStagingPaused, markerDueWithin, readTickGate, recordCronConnected, recordCronTick } from "@fx/core/src/pendingWork";
 import type { OpsAlertSink } from "@fx/reconcile";
 import type { InvariantSweepWorker } from "../../../../lib/worker";
 import { cronAuthorized } from "../../../../lib/cronAuth";
@@ -40,6 +40,8 @@ export interface InvariantSweepHandlerDeps {
   now?(): number;
   /** D#6 STALL-ALERT-FAST: the ops alert sink, or null/absent while not configured. A failed post is one stdout line; it never fails the pass and writes no error_events. */
   alertSink?: OpsAlertSink | null;
+  /** The backstop for a lost push event: settle publish runs that never started and start the retry of refused publishes. Run by the first connected invocation of each half hour; a failure is one stdout line. */
+  retryRefusedPublishes?: () => Promise<unknown>;
 }
 
 export async function invariantSweepHandler(req: NextRequest, deps: InvariantSweepHandlerDeps): Promise<NextResponse> {
@@ -53,6 +55,7 @@ export async function invariantSweepHandler(req: NextRequest, deps: InvariantSwe
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const passes: unknown[] = [];
   let configured = true;
+  let connected = false;
   for (let i = 0; i < 2; i++) {
     if (i > 0) await sleep(PASS_GAP_MS);
     // The gate is read before anything else and opens no connection.
@@ -82,6 +85,15 @@ export async function invariantSweepHandler(req: NextRequest, deps: InvariantSwe
     const nextAsk = result.nextAskDueAt == null ? null : clampMarkerSince(result.nextAskDueAt, now()); // a far-off window is re-armed at the storable horizon
     await finishTick(gate, cover ?? nextAsk, now());
     await recordCronConnected(NAME, now());
+    connected = true;
+  }
+  if (connected && deps.retryRefusedPublishes && (await claimSlot("refused-publishes", now()))) {
+    try {
+      await deps.retryRefusedPublishes();
+    } catch {
+      // fx-swallow-ok: a fixed stdout line; the sweep's own result stands and the next tick tries again
+      deps.log("invariant sweep: refused publish retry not started");
+    }
   }
   return NextResponse.json({ configured, passes }, { status: 200 });
 }
