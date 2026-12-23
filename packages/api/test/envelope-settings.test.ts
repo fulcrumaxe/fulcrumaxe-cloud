@@ -7,9 +7,11 @@ import { withTenant } from '@fx/db/src/withTenant.js';
 import { insertApiToken, type Scope } from '@fx/core/src/tokens/service.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { firstRunReservationUsd } from '@fx/pipeline/estimate';
+import { childFirstRunUsd } from '@fx/pipeline';
 import { resetPlanDataCache } from '@fx/plan-data';
 import { setPendingHooks } from '@fx/core/src/pendingWork.js';
-import { foregroundBudgetUsd } from '@fx/spend';
+import { childEnvelopeRoom, foregroundBudgetUsd } from '@fx/spend';
+import { plannedFixture, row } from '@fx/db/test/helpers/plannedChildren.js';
 import { generateToken } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
 import { handleApiRequest } from '../src/handler.js';
@@ -293,6 +295,91 @@ describe('envelope edits, the weekly auto-start envelope and the default margin 
         expect((await call(t.owner, 'PUT', `/envelopes/${envelope}`, body)).status, JSON.stringify(body)).toBeGreaterThanOrEqual(400);
       }
       expect(await envelopeRows(envelope)).toHaveLength(1);
+    });
+
+    it('a raise wakes the auto-start sweep (it may release a planned PR child); a lower or unchanged amount and every refused write wake nothing', async () => {
+      const sets: string[] = [];
+      const kicked: string[] = [];
+      setPendingHooks({ store: { get: async () => null, set: async (key) => { sets.push(key); }, delete: async () => {} }, kick: (name) => void kicked.push(name) });
+      try {
+        const t = await team();
+        const repo = await repoFor(t.owner.accountId);
+        const floor = await floorFor(t.owner, repo);
+        const f = Math.ceil(floor);
+        const envelope = await seedEnvelope(t.owner, { amount: f + 10, repoId: repo });
+        expect((await call(t.owner, 'PUT', `/envelopes/${envelope}`, { amount_usd: f + 12 })).status).toBe(200);
+        expect(sets).toContain('pending:proposal-verify-sweep');
+        expect(kicked).toEqual(['proposal-verify-sweep']);
+        kicked.length = 0;
+        sets.length = 0;
+        // The same amount again and a lower one release nothing.
+        expect((await call(t.owner, 'PUT', `/envelopes/${envelope}`, { amount_usd: f + 12 })).status).toBe(200);
+        expect((await call(t.owner, 'PUT', `/envelopes/${envelope}`, { amount_usd: f + 11 })).status).toBe(200);
+        expect(sets).toEqual([]);
+        expect(kicked).toEqual([]);
+        // Each refusal below writes nothing, so none of them wakes the sweep.
+        expect((await call(t.owner, 'PUT', `/envelopes/${envelope}`, { amount_usd: 0 })).status).toBeGreaterThanOrEqual(400);
+        expect((await call(t.owner, 'PUT', `/envelopes/${envelope}`, { amount_usd: Math.max(0.0001, floor - 0.0001) })).status).toBe(409);
+        expect((await call(t.member, 'PUT', `/envelopes/${envelope}`, { amount_usd: f + 20 })).status).toBe(403);
+        expect((await call(t.owner, 'PUT', `/envelopes/${randomUUID()}`, { amount_usd: f + 20 })).status).toBe(404);
+        expect(sets).toEqual([]);
+        expect(kicked).toEqual([]);
+      } finally {
+        setPendingHooks(null);
+      }
+    });
+
+    it('the release case (runner repository): after a raise to exactly needed_usd the launch check has room for every waiting planned PR child -- one already pinned to the envelope, one a launch would still refuse parent_envelope_reached', async () => {
+      // A planned PR child is made only through the real approval flow (the work_items_planned_pr_guard trigger refuses a bare INSERT), so the parent
+      // and its two children come from plannedFixture; the "pending" one is then pinned to the envelope directly, the way a successful launch
+      // (work_item_set_child_envelope) leaves it -- awaiting its first run, "spoken for". The "blocked" one keeps no envelope_id of its own: a launch
+      // would refuse it parent_envelope_reached before it ever reaches that write, so it is the other half of what the parent's read counts as waiting_items.
+      const f = await plannedFixture(admin, appUserPool, { table: [row('pending'), row('blocked')], envelopeUsd: 999 });
+      await admin.query('UPDATE accounts SET model_budget_usd_month = $2 WHERE id = $1', [f.t.accountId, MONTHLY_BUDGET]);
+      await admin.query(`UPDATE repos SET execution_mode = 'runner_local', gh_owner = 'acme', gh_name = 'docs', settings = '{}'::jsonb WHERE id = $1`, [f.t.repoId]);
+      const price = await withTenant(appUserPool, f.t.accountId, f.t.userId, (c) => childFirstRunUsd(c, { accountId: f.t.accountId, repoId: f.t.repoId }));
+      await admin.query('UPDATE approval_envelopes SET amount_usd = $2 WHERE id = $1 AND version = 1', [f.envelope, price]);
+      await admin.query('UPDATE work_items SET envelope_id = $2 WHERE id = $1', [f.kids.pending, f.envelope]);
+      const pending = f.kids.pending!;
+      const blocked = f.kids.blocked!;
+
+      const room = (childId: string) => withTenant(appUserPool, f.t.accountId, f.t.userId, (c) => childEnvelopeRoom(c, { accountId: f.t.accountId, envelopeId: f.envelope!, childId, firstRunUsd: price }));
+      expect(await room(blocked)).toMatchObject({ fits: false, pendingItems: 1 });
+
+      const read = await call(f.t, 'GET', `/work-items/${f.parent}`);
+      const { envelope: parentEnvelope } = (await read.json()) as { envelope: { waiting_items: number; needed_usd: number } };
+      // Two children wait on this limit: "pending" (already admitted, not yet started) and "blocked" (never admitted, a launch would refuse it). It has room for one.
+      expect(parentEnvelope).toMatchObject({ waiting_items: 1 });
+      expect(parentEnvelope.needed_usd).toBeCloseTo(Math.ceil(2 * price * 100) / 100, 6);
+
+      expect((await call(f.t, 'PUT', `/envelopes/${f.envelope}`, { amount_usd: parentEnvelope.needed_usd })).status).toBe(200);
+      // The launch check has room for every waiting child: the one already on the envelope...
+      expect(await room(pending)).toMatchObject({ fits: true });
+      // ...and the one a launch had refused, once it is admitted behind it (room() is the same check prepareChildLaunch makes; this is what a real launch would see next).
+      expect(await room(blocked)).toMatchObject({ fits: true });
+    });
+
+    it('all children refused: with neither child ever admitted, waiting_items and needed_usd still price both, and after a raise to needed_usd the launch check has room for them in turn', async () => {
+      const f = await plannedFixture(admin, appUserPool, { table: [row('a'), row('b')], envelopeUsd: 0.0001 });
+      await admin.query('UPDATE accounts SET model_budget_usd_month = $2 WHERE id = $1', [f.t.accountId, MONTHLY_BUDGET]);
+      await admin.query(`UPDATE repos SET execution_mode = 'runner_local', gh_owner = 'acme', gh_name = 'docs', settings = '{}'::jsonb WHERE id = $1`, [f.t.repoId]);
+      const price = await withTenant(appUserPool, f.t.accountId, f.t.userId, (c) => childFirstRunUsd(c, { accountId: f.t.accountId, repoId: f.t.repoId }));
+      const a = f.kids.a!;
+      const b = f.kids.b!;
+      const room = (childId: string) => withTenant(appUserPool, f.t.accountId, f.t.userId, (c) => childEnvelopeRoom(c, { accountId: f.t.accountId, envelopeId: f.envelope!, childId, firstRunUsd: price }));
+      expect(await room(a)).toMatchObject({ fits: false });
+      expect(await room(b)).toMatchObject({ fits: false });
+
+      const read = await call(f.t, 'GET', `/work-items/${f.parent}`);
+      const { envelope } = (await read.json()) as { envelope: { waiting_items: number; needed_usd: number } };
+      expect(envelope).toMatchObject({ waiting_items: 2 });
+      expect(envelope.needed_usd).toBeCloseTo(Math.ceil(2 * price * 100) / 100, 6);
+
+      expect((await call(f.t, 'PUT', `/envelopes/${f.envelope}`, { amount_usd: envelope.needed_usd })).status).toBe(200);
+      expect(await room(a)).toMatchObject({ fits: true });
+      // Admitted the way a real launch leaves it, so the next one's room() sees it as spoken for.
+      await admin.query('UPDATE work_items SET envelope_id = $2 WHERE id = $1', [a, f.envelope]);
+      expect(await room(b)).toMatchObject({ fits: true });
     });
   });
 

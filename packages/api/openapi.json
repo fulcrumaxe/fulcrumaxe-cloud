@@ -2636,6 +2636,23 @@
                                 "number",
                                 "null"
                               ]
+                            },
+                            "may_raise": {
+                              "type": "boolean",
+                              "description": "True only for a session principal whose role is owner or admin AND whose scope is not weekly_autostart: PUT /api/v1/envelopes/{id} is session-only and refuses that scope with 409 envelope_scope, so a member, every token principal and the weekly auto-start envelope all see false."
+                            },
+                            "waiting_items": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991,
+                              "description": "How many of the items waiting to start on this limit it has no room for. The items waiting are those already admitted onto it that have not started (this item excluded), and the planned PR and follow-up children, of every split parent sharing this limit, that only the money or a person's Approve of a follow-up holds back. 0 when the limit has room for all of their first runs."
+                            },
+                            "needed_usd": {
+                              "description": "The limit that has room for the first run of every waiting item at once, rounded up to the cent: spent_usd plus, for each, what its first run holds against the limit when it starts (not less than next_run_need_usd). It covers this limit only, not the account's monthly budgets. Null when waiting_items is 0 or a first run cannot be priced.",
+                              "type": [
+                                "number",
+                                "null"
+                              ]
                             }
                           },
                           "required": [
@@ -2644,7 +2661,10 @@
                             "version",
                             "amount_usd",
                             "spent_usd",
-                            "next_run_need_usd"
+                            "next_run_need_usd",
+                            "may_raise",
+                            "waiting_items",
+                            "needed_usd"
                           ],
                           "additionalProperties": false
                         },

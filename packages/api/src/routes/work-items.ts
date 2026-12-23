@@ -2,10 +2,13 @@ import { z } from "zod";
 import { getWorkItem, listWorkItems, OWN_PLAN_USAGE_STATES, WORK_ITEM_PRIORITIES } from "@fx/core/src/work-items/read.js";
 import { WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { childFirstRunUsd } from "@fx/pipeline";
-import { readItemEnvelope } from "@fx/spend";
+import type { PoolClient } from "pg";
+import { childFirstRunNeedUsd, childFirstRunUsd } from "@fx/pipeline";
+import { envelopeWaitingList, readItemEnvelope, type EnvelopeWaitingItem } from "@fx/spend";
+import { usdCeilCents } from "@fx/decisions";
 import type { RouteEntry } from "../registry.js";
 import { assertBoundRepo, boundListRepo } from "../boundRepo.js";
+import { envelopeDeps } from "./proposal-envelopes.js";
 import { decodeCursor, decodeQueueCursor, encodeCursor, encodeQueueCursor, parseLimit } from "../pagination.js";
 
 /** "The v1 contract" > work item DTO (API-3a criterion 3), corrected by C10: `stage` is `WORK_ITEM_STAGES`, not derived from `work_items.state`. */
@@ -42,11 +45,51 @@ export const workItemEnvelopeSchema = z
     amount_usd: z.number(),
     spent_usd: z.number(),
     next_run_need_usd: z.number().nullable(),
+    may_raise: z.boolean().describe("True only for a session principal whose role is owner or admin AND whose scope is not weekly_autostart: PUT /api/v1/envelopes/{id} is session-only and refuses that scope with 409 envelope_scope, so a member, every token principal and the weekly auto-start envelope all see false."),
+    waiting_items: z.number().int().min(0).describe("How many of the items waiting to start on this limit it has no room for. The items waiting are those already admitted onto it that have not started (this item excluded), and the planned PR and follow-up children, of every split parent sharing this limit, that only the money or a person's Approve of a follow-up holds back. 0 when the limit has room for all of their first runs."),
+    needed_usd: z.number().nullable().describe("The limit that has room for the first run of every waiting item at once, rounded up to the cent: spent_usd plus, for each, what its first run holds against the limit when it starts (not less than next_run_need_usd). It covers this limit only, not the account's monthly budgets. Null when waiting_items is 0 or a first run cannot be priced."),
   })
   .nullable()
   .describe("The spend limit this item draws on, or null when it has none.");
 
 const getWorkItemResponseSchema = workItemResponseSchema.extend({ envelope: workItemEnvelopeSchema });
+
+/**
+ * How many waiting items the limit has no room for, and the limit that has room for all of them. The first runs hold their room at the same time, so their
+ * needs add up; the cheapest are counted as the ones that fit. When one cannot be priced, every waiting item counts and no figure is named.
+ */
+async function roomForWaiting(
+  client: PoolClient,
+  input: { accountId: string; fallbackRepoId: string | null; amountUsd: number; spentUsd: number; waiting: EnvelopeWaitingItem[] },
+): Promise<{ waitingItems: number; neededUsd: number | null }> {
+  const { accountId, fallbackRepoId, waiting } = input;
+  // The item read has no repository: `next_run_need_usd` is unknown, and no figure is named beside it.
+  if (fallbackRepoId === null) return { waitingItems: waiting.length, neededUsd: null };
+  const operator = envelopeDeps.isOperatorAccount(accountId);
+  const priced = new Map<string, Promise<number | null>>();
+  const needs: number[] = [];
+  for (const w of waiting) {
+    const repoId = w.repoId ?? fallbackRepoId;
+    const role = w.plannedPr ? "executor" : "project-manager";
+    const { placement, executionMode: repoMode } = w;
+    const key = `${repoId}:${role}:${placement}:${repoMode}`;
+    // fx-swallow-ok: a price that cannot be read (no plan data, a repo that went away) is "unknown" on this screen, not a failed read of the envelope
+    if (!priced.has(key)) priced.set(key, childFirstRunNeedUsd(client, { accountId, repoId, role, placement, repoMode, operator }).catch(() => null));
+    const need = await priced.get(key)!;
+    if (need === null) return { waitingItems: waiting.length, neededUsd: null };
+    needs.push(Math.round(need * 10_000));
+  }
+  const spent = Math.round(input.spentUsd * 10_000);
+  let left = Math.round(input.amountUsd * 10_000) - spent;
+  let fit = 0;
+  for (const need of [...needs].sort((a, b) => a - b)) {
+    if (need > left) break;
+    left -= need;
+    fit += 1;
+  }
+  const waitingItems = needs.length - fit;
+  return { waitingItems, neededUsd: waitingItems === 0 ? null : usdCeilCents(needs.reduce((sum, need) => sum + need, spent) / 10_000) };
+}
 
 const listWorkItemsResponseSchema = z.object({
   data: z.array(workItemResponseSchema),
@@ -123,12 +166,18 @@ export const workItemRoutes: RouteEntry[] = [
       await assertBoundRepo(ctx, { workItemId: input.params.id! });
       const item = await getWorkItem({ pool: ctx.pool, principal: ctx.principal }, input.params.id!);
       const { accountId, userId } = ctx.principal;
+      // PUT /api/v1/envelopes/{id} is session-only and refuses a weekly_autostart envelope with 409 envelope_scope (it is raised through its own route
+      // instead): a token principal, whatever its scopes, and that scope both cannot raise the limit through this route. The same gate shape the activity
+      // read uses for the planned PR Start offer (packages/api/src/routes/work-item-activity.ts), which can also change between this read and a write.
+      const isOwnerOrAdmin = ctx.principal.kind === "session" && (ctx.principal.role === "owner" || ctx.principal.role === "admin");
       const envelope = await withTenant(ctx.pool, accountId, userId, async (client) => {
         const read = await readItemEnvelope(client, accountId, item.id);
         if (read === null) return null;
         // fx-swallow-ok: a price that cannot be read (no plan data, a repo that went away) is "unknown" on this screen, not a failed read of the envelope
         const need = item.repo_id === null ? null : await childFirstRunUsd(client, { accountId, repoId: item.repo_id }).catch(() => null);
-        return { id: read.id, scope: read.scope, version: read.version, amount_usd: read.amountUsd, spent_usd: read.spentUsd, next_run_need_usd: need };
+        const waiting = await envelopeWaitingList(client, { accountId, envelopeId: read.id, excludeItemId: item.id });
+        const { waitingItems, neededUsd } = await roomForWaiting(client, { accountId, fallbackRepoId: item.repo_id, amountUsd: read.amountUsd, spentUsd: read.spentUsd, waiting });
+        return { id: read.id, scope: read.scope, version: read.version, amount_usd: read.amountUsd, spent_usd: read.spentUsd, next_run_need_usd: need, may_raise: isOwnerOrAdmin && read.scope !== "weekly_autostart", waiting_items: waitingItems, needed_usd: neededUsd };
       });
       return { ...item, envelope };
     },
