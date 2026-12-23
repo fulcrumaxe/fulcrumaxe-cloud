@@ -280,6 +280,44 @@ describe('the sign-in marker', () => {
   });
 });
 
+describe('a run that started no browser', () => {
+  const NONE = { browser_not_started: true };
+  const blocked = () => journeys.map((j) => answered(j.id, { result: 'blocked', steps: [], undo_checked: false, reloaded: false }));
+  const judged = (raw: unknown, method: 'playwright_runner' | 'playwright_sandbox' | 'chrome_runner' = 'playwright_runner') => outcomeFromAnswer(journeys, raw, { testAccountLabel: 'fx-tester', method });
+
+  it('with every journey blocked ends journey_blocked and judges no account, on both browser methods', () => {
+    for (const method of ['playwright_runner', 'playwright_sandbox'] as const) {
+      const out = judged({ ...NONE, journeys: blocked() }, method);
+      expect(out.input).toMatchObject({ status: 'unverified', reason: 'journey_blocked' });
+      expect(out.input).not.toHaveProperty('accountCheck');
+      expect(out.park).toBeUndefined();
+      expect(out.failedJourneyIds).toEqual([]);
+    }
+  });
+
+  it('stays refused with any pass, fail or unanswered journey, and without the server\'s word', () => {
+    const lists = [
+      journeys.map((j, i) => (i === 0 ? answered(j.id) : blocked()[i])),
+      journeys.map((j, i) => (i === 0 ? answered(j.id, { result: 'fail' }) : blocked()[i])),
+      blocked().slice(1),
+    ];
+    for (const list of lists) {
+      const out = judged({ ...NONE, journeys: list });
+      expect(out.input).toMatchObject({ reason: 'wrong_account', accountCheck: 'mismatch' });
+      expect(out.failedJourneyIds).toEqual([]);
+    }
+    expect(judged({ journeys: blocked() }).input).toMatchObject({ reason: 'wrong_account' });
+    expect(judged({ journeys: blocked(), signed_in_as: 'the-owner' }).input).toMatchObject({ reason: 'wrong_account' });
+    expect(judged({ ...NONE, journeys: blocked() }, 'chrome_runner').input).toMatchObject({ reason: 'account_unverifiable' });
+  });
+
+  it('takes the word only as true and never beside an account word', () => {
+    for (const extra of [{ browser_not_started: false }, { browser_not_started: 'true' }, { ...NONE, signed_in_as: 'fx-tester' }, { ...NONE, signed_in_as_unavailable: 'sign_in_expired' }]) {
+      expect(judged({ ...extra, journeys: blocked() }).input, JSON.stringify(extra)).toEqual({ status: 'unverified', reason: 'envelope_rejected' });
+    }
+  });
+});
+
 describe('D#6 P5: the sandbox browser server is a source for the write counts', () => {
   const one = [{ id: 'c1', source: 'criterion' as const, criterion: 1 }] as never;
   const raw = { journeys: [{ id: 'c1', result: 'pass', steps: [{ did: 'opened', dom_fact: 'the heading reads Hello', number: 1 }], console_errors: 0, undo_checked: true, reloaded: true }], writes_seen: { c1: 0 } };

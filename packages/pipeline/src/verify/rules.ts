@@ -15,6 +15,8 @@ import { parseEnvelope, type EnvelopeRejection } from './envelope.js';
  *   1c. D#749 VERIFY-SIGNIN-EXPIRY: when the account is judged and the answer carries the verify server's `signed_in_as_unavailable` marker (the app gave the saved sign-in no account, so it was ended on the
  *      app's side) INSTEAD of a `signed_in_as`, and the answer is otherwise valid (well formed, only journeys the row holds, every one answered), the row is parked (`park: 'needs_sign_in'`) instead of
  *      ending `wrong_account`. A `signed_in_as` that differs is still `wrong_account`, and so is an absent one with no marker (the model can never write either).
+ *   1d. When the answer carries the verify server's `browser_not_started` and EVERY journey of the row is answered `blocked`, the account is not judged and the row ends `unverified: journey_blocked`. Any
+ *      pass, fail or missing journey without a recorded account is still refused as in 1b.
  *   2. Every journey of the row must be answered; a missing one ends the row `unverified: journeys_missing`. A row with no journeys can never be verified.
  *   3. The hollow-pass guard: a `pass` without a page fact or a number, or without an undo check, or (unless the journey is `view_only`) without a reload, is not a pass. It is rewritten to `unverified`
  *      and the row cannot be `verified` (`unverified: hollow_pass`).
@@ -71,8 +73,12 @@ export function outcomeFromAnswer(journeys: readonly Journey[], raw: unknown, co
     if (parsed.signedInAs === undefined && parsed.signInUnavailable === true && journeys.length > 0 && journeys.every((j) => answered.has(j.id))) {
       return { input: { status: 'unverified', reason: 'sign_in_expired' }, failedJourneyIds: [], park: 'needs_sign_in' };
     }
-    if (!sameAccount(parsed.signedInAs, context.testAccountLabel)) return { input: { status: 'unverified', reason: 'wrong_account', result: parsed.journeys, accountCheck: 'mismatch' }, failedJourneyIds: [] };
-    accountCheck = 'matched';
+    // No browser was started (the server's own word) and nothing was claimed: nobody was signed in as anyone, so the account is not judged.
+    const lookedAtNothing = parsed.browserNotStarted === true && journeys.length > 0 && journeys.every((j) => answered.get(j.id)?.result === 'blocked');
+    if (!lookedAtNothing) {
+      if (!sameAccount(parsed.signedInAs, context.testAccountLabel)) return { input: { status: 'unverified', reason: 'wrong_account', result: parsed.journeys, accountCheck: 'mismatch' }, failedJourneyIds: [] };
+      accountCheck = 'matched';
+    }
   }
   const checked = accountCheck === undefined ? {} : { accountCheck };
   if (journeys.length === 0 || journeys.some((j) => !answered.has(j.id))) return { input: { status: 'unverified', reason: 'journeys_missing', ...checked }, failedJourneyIds: [] };

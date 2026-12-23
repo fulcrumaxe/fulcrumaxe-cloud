@@ -46,6 +46,32 @@ describe("the server records who the session is signed in as", () => {
     await r.server.stop();
   });
 
+  it("says itself that no browser was started, refuses the model saying it, and never says it once one was", async () => {
+    const r = rig(PAGES);
+    const blocked = { journeys: [{ id: "c1", result: "blocked", steps: [], console_errors: 0, undo_checked: false, reloaded: false }] };
+    for (const envelope of [{ ...blocked, browser_not_started: true }, JSON.stringify({ ...blocked, browser_not_started: true })]) {
+      const out = await r.call("submit_answer", { envelope });
+      expect(out.isError).toBe(true);
+      expect(out.text).toContain("browser_not_started_not_allowed");
+    }
+    expect((await r.call("submit_answer", { envelope: blocked })).isError).toBe(false);
+    expect(r.driver()).toBeUndefined();
+    expect(answerOf(r.jobDir)).toEqual({ ...blocked, browser_not_started: true });
+    await r.server.stop();
+
+    const started = await seen();
+    started.driver()!.login = undefined;
+    expect((await started.call("submit_answer", { envelope: ENVELOPE() })).isError).toBe(false);
+    expect(answerOf(started.jobDir)).not.toHaveProperty("browser_not_started");
+    await started.server.stop();
+
+    const trace = { sawFact: () => true, sawNumber: () => true };
+    expect(groundAnswer({ ...blocked, browser_not_started: true }, trace, { signedInAs: true }).ok).toBe(true);
+    for (const bad of [{ browser_not_started: false }, { browser_not_started: "true" }, { browser_not_started: true, signed_in_as: "octo-cat" }, { browser_not_started: true, signed_in_as_unavailable: "sign_in_expired" }]) {
+      expect(groundAnswer({ ...blocked, ...bad }, trace, { signedInAs: true }).ok, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
   it("refuses a signed_in_as_unavailable the model supplies, as an object or as JSON text, and writes nothing", async () => {
     const r = await seen();
     r.driver()!.login = undefined;
