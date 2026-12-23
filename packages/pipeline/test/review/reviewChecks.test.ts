@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildReviewPrompt, type ReviewPromptInput } from "../../src/review/reviewPrompts.js";
+import { reviewerUnverifiableSentence } from "@fx/core/src/work-items/activity.js";
+import { decideRound } from "../../src/review/roundDecision.js";
 import { readVerdict } from "../../src/review/verdicts.js";
 
 /** What the reviewers are told beyond "run the tests": probe the main case, undo the change, ask by what changed. */
@@ -12,22 +14,28 @@ const cases = PROBING.flatMap((role) => RUNTIMES.map((runtime) => ({ role, runti
 describe("the code reviewer and the acceptance tester", () => {
   it.each(cases)("$role ($runtime): must probe the main case through the real path and act on the promised value", ({ role, runtime }) => {
     const p = buildReviewPrompt({ ...BASE, role, runtime });
-    expect(p).toContain('PROBE (required before "pass")');
+    expect(p).toContain('PROBE (required before "pass" if product code changed)');
     expect(p).toContain("with your own setup, not the change's fixtures");
     expect(p).toContain("entering where a user or caller does (route, function or page");
-    expect(p).toContain("Take the change at its word about what it shows, allows or does: use what it offers as offered and see that the result really happens");
+    expect(p).toContain("Use what the change offers as offered and see that the result really happens");
     expect(p).toContain("judged by the code that has the last say, not a copy of its logic");
-    expect(p).toContain("Try an edge too (empty, full, boundary)");
+    expect(p).toContain("Try an edge too (empty, full, boundary) and a case it must refuse.");
+    expect(p).toContain("Something only written (a request, job, message or row) is not the result: run what picks it up until the thing happens or is refused");
+    expect(p).toContain('name in "probe" the function that answered');
+    expect(p).toContain('If a comment or the code says a later step decides, include it; if it cannot be run, the verdict is not "pass"');
+    expect(p).toContain('For an outside service, the stand-in the repository\'s tests use counts: say so in "not_checked"');
     expect(p).toContain("Write a probe or two of the MAIN case");
   });
 
-  it.each(cases)("$role ($runtime): must try the main case in each mode, and never passes over a mode or a mismatch silently", ({ role, runtime }) => {
+  it.each(cases)("$role ($runtime): must find the modes in the code, try the default one first, and never passes without it", ({ role, runtime }) => {
     const p = buildReviewPrompt({ ...BASE, role, runtime });
-    expect(p).toContain("MODES: if behaviour depends on a mode");
-    expect(p).toContain("list the modes a customer can use, from the code too");
-    expect(p).toContain("try the MAIN case in the two or three most used that the change reaches");
+    expect(p).toContain("MODES (skip if no product code changed): find them in the code, not from memory");
+    expect(p).toContain("do the functions on the MAIN case's path branch on, and those they call? One line each");
+    expect(p).toContain("Try the MAIN case end to end first in the mode a customer gets by changing nothing, then in any other where a called function takes another branch or another limit");
+    expect(p).toContain('If that default mode was not tried, the verdict is not "pass": say what set-up it needs');
+    expect(p).toContain("Set a mode up through a test helper only after checking it stores what the product stores");
     expect(p).toContain('A mismatch seen in code is "needs-fix" until a check rules it out');
-    expect(p).toContain('Name the modes not tried, and why, in "not_checked" and "summary": never a silent pass');
+    expect(p).toContain('Name the modes not tried, and why, in "not_checked" and "summary"');
   });
 
   it.each(cases)("$role ($runtime): must undo the change, name a failing test, and leave no trace", ({ role, runtime }) => {
@@ -71,6 +79,20 @@ describe("a real defect is never hidden behind a check the tester could not run"
   });
 });
 
+describe("the code reviewer's `unverifiable`, written as the prompt asks", () => {
+  const envelope = { verdict: "unverifiable", unverifiable: [{ criterion: "the footer shows the year", reason: "the deciding step could not run" }], findings: [], summary: "s" };
+
+  it("is never a pass: the round goes to a person, the card names the code reviewer, and a defect beside it stays needs-fix", () => {
+    const v = readVerdict("succeeded", envelope);
+    expect(v).toMatchObject({ verdict: "fail", unverifiable: true });
+    expect(decideRound({ requiredRoles: ["code-reviewer"], verdicts: [{ role: "code-reviewer", verdict: v.verdict, unverifiable: v.unverifiable }], fixRoundsStarted: 0 })).toBe("unverifiable");
+    expect(reviewerUnverifiableSentence(["code_reviewer"], envelope.unverifiable)).toContain("The code reviewer could not verify this criterion");
+    expect(readVerdict("succeeded", { ...envelope, findings: ["src/a.ts:3 - off by one"] }).verdict).toBe("needs-fix");
+    // Without a list there is nothing to show a person, and it reads as a plain fail.
+    expect(readVerdict("succeeded", { ...envelope, unverifiable: [] })).not.toHaveProperty("unverifiable");
+  });
+});
+
 describe("the security reviewer and the debater", () => {
   it.each(RUNTIMES)("security (%s): its own short questions, no probe duty and no extra fields", (runtime) => {
     const p = buildReviewPrompt({ ...BASE, role: "security-reviewer", runtime });
@@ -79,7 +101,7 @@ describe("the security reviewer and the debater", () => {
     expect(p).toContain("What does a second or concurrent request do");
     expect(p).toContain("and fail without the guard?");
     expect(p).not.toContain("PROBE (required");
-    expect(p).not.toContain("MODES:");
+    expect(p).not.toContain("MODES (");
     expect(p).not.toContain('"probe"');
   });
 
