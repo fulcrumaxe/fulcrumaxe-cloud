@@ -384,7 +384,7 @@ function mountApp(contentEl, launchArg) {
     pickNote = ""; // the sheet is the choice
     const nid = m.noteId || m.id; // the card the notes show on: a server's own id on the Servers tab
     let P, eng;
-    try { P = await loadPlace(); eng = await P.loadEngine(); } catch { return note({ id: nid }, "The place sheet couldn't be loaded. Try again.", true); }
+    try { P = await loadPlace(); eng = await P.loadEngine(); } catch { return note({ id: nid }, "The place sheet could not be loaded. Reload the page to see it.", true); }
     if (ac.signal.aborted) return;
     const host = h("div", { class: "runners-place", "data-testid": "runners-place-sheet" });
     const live = h("p", { class: "runners-sr", role: "status", "aria-live": "polite", "data-testid": "runners-place-live" });
@@ -410,7 +410,7 @@ function mountApp(contentEl, launchArg) {
   /** Remove project: the Repos app's removal words and route. The machine is Free afterwards; Onboarding's project step and Team's next step follow the placements, so they step back too. */
   async function removeSheet(p, from, machineId) {
     let P;
-    try { P = await loadPlace(); } catch { return note({ id: machineId }, "The remove sheet couldn't be loaded. Try again.", true); }
+    try { P = await loadPlace(); } catch { return note({ id: machineId }, "The remove sheet could not be loaded. Reload the page to see it.", true); }
     const ticks = { ...P.DEFAULT_TICKS };
     const box = (id, label, key) => h("label", { class: "runners-choice", for: id }, h("input", { type: "checkbox", id, checked: ticks[key], "data-testid": id, onChange: (e) => { ticks[key] = e.target.checked; } }), h("span", null, label));
     confirmSheet({
@@ -957,7 +957,7 @@ function mountApp(contentEl, launchArg) {
           button("Create server", { id: "runners-srv-create", "aria-disabled": why ? "true" : "false", "aria-describedby": why ? "runners-srv-create-why" : null, "data-testid": "runners-srv-create" }, () => !why && openCreate("runners-srv-create"))),
         why ? h("span", { id: "runners-srv-create-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, why) : null),
       h("section", { class: "runners-cred", "data-testid": "runners-cred", "aria-label": "Hetzner Cloud" }, h("h3", { class: "runners-subtitle" }, "Hetzner Cloud"), ...credBody),
-      h("section", { class: "runners-cred", "data-testid": "runners-keys-section", "aria-label": "SSH keys" }, ...(!K ? [h("h3", { class: "runners-subtitle" }, "SSH keys"), keysFailed ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-keys-error" }, "SSH keys couldn't be loaded") : h("p", { class: "runners-muted", role: "status", "data-testid": "runners-keys-loading" }, "Loading keys…")] : K.keysSectionNodes(h, keys, {
+      h("section", { class: "runners-cred", "data-testid": "runners-keys-section", "aria-label": "SSH keys" }, ...(!K ? [h("h3", { class: "runners-subtitle" }, "SSH keys"), keysFailed ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-keys-error" }, "SSH keys could not be loaded. Reload the page to see them.") : h("p", { class: "runners-muted", role: "status", "data-testid": "runners-keys-loading" }, "Loading keys…")] : K.keysSectionNodes(h, keys, {
         admin: !member && !!(f && f.isAdmin), connected, timeNode: (iso) => timeNode(iso, true), onAdd: addKeyDialog, onGenerate: generateKeyDialog, onDelete: (k) => deleteKeyDialog(k),
         usedBy: (id) => servers.list.items.some((x) => x.keyId === id && x.state !== "deleted"),
       }))),

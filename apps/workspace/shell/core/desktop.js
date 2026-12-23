@@ -833,7 +833,8 @@ export const FULCDesktop = {};
   // `gen:<uuid>`, shown from the account's library image. The rules for previous / undo / gone, the dialog and the server calls live in
   // wallpaper-gen.js, loaded on first use so the boot path does not carry them (a built-in choice at boot never loads it).
   let applyToken = 0;
-  const wallpaperRules = function () { return import('./wallpaper-gen.js'); };
+  // The browser keeps a failed import(), so only a reload helps. A part that did not arrive says nothing about any wallpaper: the saved choice is left as it is.
+  const wallpaperRules = function (use) { return import('./wallpaper-gen.js').then(use, function () { FULCNotify.notify('Wallpapers could not be loaded. Reload the page to see them.', 'warning'); }); };
   const isGenerated = function (id) { return typeof id === 'string' && id.indexOf('gen:') === 0; };
 
   function getWallpaper() {
@@ -855,7 +856,7 @@ export const FULCDesktop = {};
   }
 
   function setWallpaper(wallpaperId) {
-    return wallpaperRules().then(function (rules) {
+    return wallpaperRules(function (rules) {
       const state = rules.afterApply(wallpaperState(), wallpaperId);
       persistWallpaper(state);
       applyWallpaper(state.current);
@@ -863,7 +864,7 @@ export const FULCDesktop = {};
   }
 
   function undoWallpaper() {
-    return wallpaperRules().then(function (rules) {
+    return wallpaperRules(function (rules) {
       const state = rules.afterUndo(wallpaperState());
       if (!state) return;
       persistWallpaper(state);
@@ -873,7 +874,7 @@ export const FULCDesktop = {};
 
   // A wallpaper that is gone (deleted here, deleted elsewhere, or its image would not load) is never left active or remembered.
   function wallpaperGone(goneId, withNotice) {
-    return wallpaperRules().then(function (rules) {
+    return wallpaperRules(function (rules) {
       const wasActive = getWallpaper() === goneId;
       persistWallpaper(rules.afterGone(wallpaperState(), goneId));
       if (wasActive) applyWallpaper(getWallpaper());
@@ -894,7 +895,7 @@ export const FULCDesktop = {};
     clearSurfaceBackground();
     surface.style.backgroundColor = '#0a0a0a';
     surface.classList.add('wallpaper-active');
-    wallpaperRules().then(function (rules) {
+    wallpaperRules(function (rules) {
       if (token !== applyToken) return;
       const gen = rules.genWallpaper(wallpaperId);
       if (!gen) { wallpaperGone(wallpaperId, true); return; }
@@ -912,8 +913,6 @@ export const FULCDesktop = {};
         wallpaperGone(gen.id, true);
       };
       probe.src = gen.url;
-    }, function () {
-      if (token === applyToken) wallpaperGone(wallpaperId, true);
     });
   }
 
@@ -951,7 +950,7 @@ export const FULCDesktop = {};
   };
 
   function openWallpaperDialog(view) {
-    wallpaperRules().then(function (rules) { rules.openGenerateDialog(wallpaperHost, view); });
+    wallpaperRules(function (rules) { rules.openGenerateDialog(wallpaperHost, view); });
   }
 
   // Generate... and My wallpapers open the same dialog: the library is its own view there (the context menu has one submenu level,

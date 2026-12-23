@@ -43,6 +43,8 @@ const TEXT = {
 const FORBIDDEN = "Only owners and admins can see setup progress.";
 const LOAD_FAILED = "Your setup progress couldn't be loaded.";
 const ENGINE_UNREADABLE = "The engine setup couldn't be loaded.";
+// A part of the page that did not arrive: the browser keeps a failed import(), so no button on this page can fetch it again and none is offered.
+const PART_UNAVAILABLE = "Part of this page could not be loaded. Reload the page to see it.";
 const CHOICE = { engine: "Run the engine on my machine or server", pipeline: "Let the cloud run builds" };
 const ADD_OTHER = "Add the other track";
 const CHOICE_FAILED = "Your choice couldn't be saved. Try again.";
@@ -193,7 +195,7 @@ function mountOnboarding(host, launchArg) {
   }
   function renderBody() {
     if (destroyed) return;
-    errorEl.replaceChildren(...(st.error ? [h("span", null, st.error + " "), h("button", { type: "button", class: "ob-btn", "data-testid": "ob-retry", onClick: load }, "Try again")] : []));
+    errorEl.replaceChildren(...(st.error ? [h("span", null, st.error + " "), st.error === PART_UNAVAILABLE ? null : h("button", { type: "button", class: "ob-btn", "data-testid": "ob-retry", onClick: load }, "Try again")].filter(Boolean) : []));
     if (!st.steps) {
       body.replaceChildren(st.error ? "" : h("p", { class: "ob-muted" }, "Loading your setup progress…"));
       return;
@@ -514,7 +516,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       const parsed = parseTracks(await api("GET", "/api/v1/onboarding", undefined, abort.signal));
       if (!parsed) throw new Error("shape");
       if (parsed.engine && shownTracks(parsed).includes("engine")) {
-        st.eng = await loadEngine();
+        st.eng = await loadEngine().catch(() => { throw PART_UNAVAILABLE; });
         await readExtras(parsed);
         await readRepoName(parsed);
       }
@@ -526,7 +528,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       if (parsed.offered.pipeline && window.FULCOnboardingMode && window.FULCOnboardingMode.reportSteps) window.FULCOnboardingMode.reportSteps(parsed.pipeline, openStepCount(parsed));
     } catch (e) {
       if (e && e.name === "AbortError") return;
-      st.error = e instanceof ApiFailure && e.status === 403 ? FORBIDDEN : LOAD_FAILED;
+      st.error = e === PART_UNAVAILABLE ? e : e instanceof ApiFailure && e.status === 403 ? FORBIDDEN : LOAD_FAILED;
     } finally {
       busy = false;
     }
