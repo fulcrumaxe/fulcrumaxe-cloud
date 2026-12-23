@@ -3512,7 +3512,12 @@ test.describe("Team app", () => {
 // offered a loader that could not load, and the taskbar clock was in UTC while the panels were in the person's own zone. Each state is drawn here;
 // the rules are in test/workspace-ui-fixes.test.mjs.
 test.describe("Team app: an engine that has gone quiet, held-back log lines, one time zone", () => {
-  const F = makeFixtures(Date.now());
+  // The times in F are ages, counted from when F is made. A worker loads this file once and may reach these tests many minutes later, when "heard 20 s ago" is past the
+  // 450 s after which the header reads "Engine silent". So F is made again before each test.
+  let F = makeFixtures(Date.now());
+  test.beforeEach(() => {
+    F = makeFixtures(Date.now());
+  });
   const SIX_H = 6 * 3600;
   const session = (state: string, over: Obj = {}) => ({ state, last_start_mode: "created", last_start_at: F.iso(SIX_H + 600), stopped_reason: null, state_at: F.iso(SIX_H + 600), ...over });
   const quiet = (over: Obj = {}) => fresh({
