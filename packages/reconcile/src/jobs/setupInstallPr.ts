@@ -26,7 +26,7 @@ export function createSetupInstallPrJob(step: SetupInstallStep | null): Reconcil
         const outcome = await step(ctx.pool);
         if (outcome === 'none') return { cursor: null, wrapped: true };
         // GitHub could not be asked: stop this pass, the setup's lease lapses and the next pass tries again
-        if (outcome === 'retry') return { cursor: null, wrapped: false };
+        if (outcome === 'retry') return { cursor: null, wrapped: false, code: 'retry' };
       }
     },
   };

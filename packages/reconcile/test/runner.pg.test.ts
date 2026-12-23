@@ -197,9 +197,9 @@ describe('reconcile runner', () => {
       expect(first.last_full_pass_at).toBeNull();
       expect(first.due_now).toBe(true);
       expect(first.lease_owner).toBeNull();
-      // The job that never started was neither leased nor touched: it waits for the next tick.
+      // The job that never started was not leased: it waits for the next tick.
       const waiting = await row('t_b5');
-      expect(waiting.last_result_code).toBeNull();
+      expect(waiting.last_result_code).toBe('skipped'); // so the next tick takes it first
       expect(waiting.lease_owner).toBeNull();
       expect(waiting.due_now).toBe(true);
     });

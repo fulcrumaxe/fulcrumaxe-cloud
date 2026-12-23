@@ -30,7 +30,7 @@ import { productionVercelEnvSource, VERCEL_ENV_SOURCE_UNCONFIGURED } from "../..
  * unset nobody gets the detail (fail closed).
  *
  * Every caller also gets `dependencies` (PH-3.4, apps/web/lib/dependencyHealth.ts): one `{name, ok, reason}` per outside dependency, both strings from a
- * closed list, never a value or a raw error. A red dependency makes the answer 503 and is named there. The verdicts are cached for 30 s for the whole process.
+ * closed list, never a value or a raw error. The `reconciler` entry may also carry `jobs` and `off`: job names only. A red dependency makes the answer 503 and is named there. The verdicts are cached for 30 s for the whole process.
  *
  * Every caller also gets `outside_meter`: "on" only when FX_OUTSIDE_METER is exactly "on" (any other value, or unset, is "off";
  * the same test the sweep and the tag minting use). It names no key and no connection.
@@ -196,7 +196,7 @@ export function healthResponse(env: EnvLike, authHeader: string | null, nowMs: n
   const report = withVerifySessionProblem(withHumanMergeOnlyProblem(withSessionSecretProblems(evaluateEnv(ENV_MANIFEST, env, deployKindOf(env)), env, nowMs)), env);
   // PH-3.4: a dependency that is red makes the answer 503 and is named in `dependencies`; the verdict on the settings (`config`) stays its own.
   const ok = report.ok && (dependencies ?? []).every((d) => d.ok);
-  const body = { ok, config: report.ok ? "ok" : "incomplete", ...(dependencies ? { dependencies: dependencies.map((d) => ({ name: d.name, ok: d.ok, reason: d.reason })) } : {}), planData: planDataStatus(), outside_meter: outsideMeterOn(env.FX_OUTSIDE_METER) ? "on" : "off", partners: partnerLayerOn(env) ? "on" : "off", ...identity(env) };
+  const body = { ok, config: report.ok ? "ok" : "incomplete", ...(dependencies ? { dependencies: dependencies.map((d) => ({ name: d.name, ok: d.ok, reason: d.reason, ...(d.jobs ? { jobs: [...d.jobs] } : {}), ...(d.off ? { off: [...d.off] } : {}) })) } : {}), planData: planDataStatus(), outside_meter: outsideMeterOn(env.FX_OUTSIDE_METER) ? "on" : "off", partners: partnerLayerOn(env) ? "on" : "off", ...identity(env) };
   const init = { status: ok ? 200 : 503, headers: { "Cache-Control": "no-store" } };
   if (isOperator(authHeader, env.CRON_SECRET)) return NextResponse.json({ ...body, ...detail(report, env, engineReleaseUnset, priceMismatch, priceUnverified, paymentLinks, paymentLinksUnverified), ...(cron ? { cron } : {}), ...(surfaces ? { surfaces: { ...surfaces } } : {}) }, init);
   return NextResponse.json(body, init);

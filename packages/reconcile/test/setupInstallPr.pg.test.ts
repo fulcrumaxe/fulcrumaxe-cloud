@@ -40,7 +40,7 @@ describe('setup_install_pr reconcile job', () => {
 
   it('stops without wrapping when GitHub could not be asked, when the call budget is spent and when time is short, so the next pass looks again', async () => {
     let n = 0;
-    expect(await createSetupInstallPrJob(async () => (++n === 2 ? 'retry' : 'done')).run(ctx())).toEqual({ cursor: null, wrapped: false });
+    expect(await createSetupInstallPrJob(async () => (++n === 2 ? 'retry' : 'done')).run(ctx())).toEqual({ cursor: null, wrapped: false, code: 'retry' });
     expect(n).toBe(2);
     n = 0;
     expect(await createSetupInstallPrJob(async () => (n++, 'done')).run(ctx({ calls: 16 }))).toEqual({ cursor: null, wrapped: false });

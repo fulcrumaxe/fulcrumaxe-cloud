@@ -109,3 +109,68 @@ describe('the credits job backed off to hourly', () => {
     expect((await credits(3 * HOUR, 61 * MIN)).sandbox_reap_terminal).toBe(true);
   });
 });
+
+/** Which jobs count against the reconciler's health, by what their last run stored. */
+describe('lap breach by last result', () => {
+  const HOUR = 3600;
+  function pool(rows: { name: string; interval_seconds: number; lap: number; code: string | null; never?: boolean }[], creditsBroken = false): Pool {
+    return {
+      query: async (sql: string) => {
+        if (sql.includes('FROM model_connections')) return { rows: [{ broken: creditsBroken, age: creditsBroken ? 0 : null }] };
+        if (sql.includes("FROM reconcile_jobs WHERE name = 'sandbox_reap_terminal'")) return { rows: [] };
+        if (sql.includes('_pending()')) return { rows: [{ pending: false }] };
+        return { rows: rows.map((r) => ({ name: r.name, interval_seconds: r.interval_seconds, lap: r.lap, never: r.never ?? false, last_result_code: r.code, last_ok_at: null })) };
+      },
+    } as unknown as Pool;
+  }
+  const judge = async (row: { name: string; interval_seconds: number; lap: number; code: string | null; never?: boolean }, creditsBroken = false) => (await readLapTimes(pool([row], creditsBroken)))[0]!;
+
+  it.each([['not_configured', true], ['disabled', true], ['disabled', false]] as const)('a job whose last run said %s (never passed: %s) is off, not breached', async (code, never) => {
+    expect(await judge({ name: 'stripe_subscriptions', interval_seconds: 6 * HOUR, lap: 100 * HOUR, code, never })).toMatchObject({ off: true, breach: false, lostSetting: false });
+  });
+
+  it('a job that passed before and now says not_configured is red at once', async () => {
+    expect(await judge({ name: 'stripe_subscriptions', interval_seconds: 6 * HOUR, lap: 1, code: 'not_configured' })).toMatchObject({ off: false, breach: true, lostSetting: true });
+  });
+
+  it.each(['error', 'breaker_tripped', 'retry', 'budget', 'cut_short', 'skipped', null])('a job whose last run stored %s is still breached', async (code) => {
+    expect(await judge({ name: 'stripe_subscriptions', interval_seconds: 6 * HOUR, lap: 13 * HOUR, code, never: true })).toMatchObject({ off: false, breach: true });
+  });
+
+  it('not configured does not excuse a job that has work waiting', async () => {
+    expect(await judge({ name: 'model_credits_revalidate', interval_seconds: 900, lap: HOUR, code: 'not_configured', never: true }, true)).toMatchObject({ off: false, breach: true, lostSetting: false });
+  });
+
+  it('a short job that ended ok is judged against the idle cadence: an hour asleep is not a breach, nine hours is', async () => {
+    const row = { name: 'engine_session_stops', interval_seconds: 60, code: 'ok' };
+    expect((await judge({ ...row, lap: HOUR })).breach).toBe(false);
+    expect((await judge({ ...row, lap: 9 * HOUR })).breach).toBe(true);
+  });
+
+  it('a short job that did not end ok is judged against its own interval', async () => {
+    expect((await judge({ name: 'engine_session_stops', interval_seconds: 60, lap: 121, code: 'error' })).breach).toBe(true);
+  });
+});
+
+it.each(['skipped', 'cut_short'])('a terminal reap whose turn was stored %s still counts as having work', async (code) => {
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.includes('FROM model_connections')) return { rows: [{ broken: false, age: null }] };
+      if (sql.includes("FROM reconcile_jobs WHERE name = 'sandbox_reap_terminal'")) return { rows: [{ last_result_code: code, last_full_pass_at: null }] };
+      return { rows: [{ pending: false }] };
+    },
+  } as unknown as Pool;
+  expect((await jobsWithWork(pool, { reapDeletes: false })).has('sandbox_reap_terminal')).toBe(true);
+});
+
+it.each([[true, false], [false, true]])('a start job that was never set up: with a start waiting %s it is off %s', async (waiting, off) => {
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.includes('engine_system_starts_due')) return { rows: [{ pending: waiting }] };
+      if (sql.includes('FROM model_connections')) return { rows: [{ broken: false, age: null }] };
+      if (sql.includes('EXTRACT(EPOCH FROM (now() - COALESCE')) return { rows: [{ name: 'engine_session_starts', interval_seconds: 60, lap: 3600, never: true, last_result_code: 'not_configured', last_ok_at: null }] };
+      return { rows: [] };
+    },
+  } as unknown as Pool;
+  expect((await readLapTimes(pool))[0]).toMatchObject({ off, breach: !off });
+});

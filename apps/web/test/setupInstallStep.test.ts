@@ -86,7 +86,7 @@ describe("reconcileNextDueAt with an engine update restart waiting", () => {
 
 describe("reconcileNextDueAt carries a not_due 15-minute job", () => {
   const NOW = 1_800_000_000_000;
-  const summaryOf = (job: string, result: "not_due" | "budget" | "ok"): TickSummary => ({ enabled: true, results: [{ job: "sandbox_reap_terminal", result: "ok" }, { job, result }] });
+  const summaryOf = (job: string, result: "not_due" | "budget" | "retry" | "skipped" | "ok"): TickSummary => ({ enabled: true, results: [{ job: "sandbox_reap_terminal", result: "ok" }, { job, result }] });
   const pool = (due: number, probe: "false" | "throws") => ({
     query: vi.fn(async (sql: string, params?: unknown[]) => {
       if (sql.includes("FROM model_connections")) return { rows: [{ broken: false, age: null }] };
@@ -98,9 +98,9 @@ describe("reconcileNextDueAt carries a not_due 15-minute job", () => {
     }),
   });
 
-  it.each(["setup_install_pr", "setup_finish"])("%s: not_due or budget reconnects the gate at the job's own due time, even when the probe sees no work or cannot read", async (job) => {
+  it.each(["setup_install_pr", "setup_finish"])("%s: not_due, budget, retry or skipped reconnects the gate at the job's own due time, even when the probe sees no work or cannot read", async (job) => {
     for (const probe of ["false", "throws"] as const) {
-      for (const result of ["not_due", "budget"] as const) {
+      for (const result of ["not_due", "budget", "retry", "skipped"] as const) {
         expect(await reconcileNextDueAt(pool(NOW + 7 * MIN, probe) as never, summaryOf(job, result), NOW), `${probe} ${result}`).toBe(NOW + 7 * MIN);
       }
     }
@@ -110,5 +110,13 @@ describe("reconcileNextDueAt carries a not_due 15-minute job", () => {
 
   it.each(["setup_install_pr", "setup_finish"])("%s: a job that ran (ok) with nothing pending leaves the gate free to sleep", async (job) => {
     expect(await reconcileNextDueAt(pool(NOW + 7 * MIN, "false") as never, summaryOf(job, "ok"), NOW)).toBeNull();
+  });
+});
+
+describe("reconcileNextDueAt carries a terminal reap the tick did not reach", () => {
+  it("skipped reconnects the gate at the job's own due time", async () => {
+    const NOW = 1_800_000_000_000;
+    const pool = { query: vi.fn(async (sql: string) => (sql.includes("FROM model_connections") ? { rows: [{ broken: false, age: null }] } : sql.includes("FROM reconcile_jobs") ? { rows: [{ name: "sandbox_reap_terminal", due: NOW + 420_000 }] } : { rows: [] })) };
+    expect(await reconcileNextDueAt(pool as never, { enabled: true, results: [{ job: "sandbox_reap_terminal", result: "skipped" }] }, NOW)).toBe(NOW + 420_000);
   });
 });

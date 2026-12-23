@@ -1,12 +1,12 @@
 import https from "node:https";
 import { generateKeyPairSync } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { STRIPE_API_VERSION, reconcileStripeClient } from "@fx/billing";
 import { ghError, strictGithubFetch, type GhReply } from "../../../packages/github/test/helpers/strictGithub";
 import { startStrictStripe, type StrictStripe } from "../../../packages/billing/test/helpers/strictStripe";
 import { healthResponse } from "../app/api/health/handler";
 import type { CronLiveness } from "./cronLiveness";
-import { DEPENDENCY_CACHE_MS, DEPENDENCY_NAMES, DEPENDENCY_REASONS, readDependencyHealth, resetDependencyHealth, type DependencyName, type ProbeDeps, type StripeProbeClient } from "./dependencyHealth";
+import { DEPENDENCY_TIMEOUT_MS, DEPENDENCY_CACHE_MS, DEPENDENCY_NAMES, DEPENDENCY_REASONS, readDependencyHealth, resetDependencyHealth, type DependencyName, type LapRead, type ProbeDeps, type StripeProbeClient } from "./dependencyHealth";
 
 /**
  * PH-3.4: each dependency, turned off through the real contract it speaks (the strict GitHub rule set, the real Stripe SDK over TLS to the strict
@@ -81,7 +81,7 @@ interface Rig {
   gateway: { status: number; throws: boolean };
   query: () => Promise<unknown>;
   cron: CronLiveness;
-  laps: Array<{ breach: boolean; neverCompleted: boolean }>;
+  laps: LapRead[];
 }
 
 /** Everything answers ok until a test turns one thing off. */
@@ -201,6 +201,90 @@ describe("dependency health", () => {
     // A job that has not finished yet but is inside its limit is not a breach.
     r.laps = [{ breach: false, neverCompleted: true }];
     expect(byName(await readDependencyHealth(stagingEnv(), r.deps)).reconciler.ok).toBe(true);
+  });
+
+  describe("the reconciler names its jobs", () => {
+    const lap = (name: string, over: Partial<LapRead> = {}): LapRead => ({ name, breach: false, neverCompleted: false, off: false, lastResultCode: "ok", ...over });
+    const reconciler = async (laps: LapRead[]) => {
+      const r = rig();
+      r.laps = laps;
+      resetDependencyHealth();
+      return byName(await readDependencyHealth(stagingEnv(), r.deps)).reconciler;
+    };
+
+    it("a job that fails every time is failing, not never_completed, and only the red jobs are named", async () => {
+      const got = await reconciler([lap("github_repos", { breach: true, neverCompleted: true, lastResultCode: "error" }), lap("memory_sweep")]);
+      expect(got).toEqual({ name: "reconciler", ok: false, reason: "failing", jobs: ["github_repos"] });
+    });
+
+    it.each(["breaker_tripped", "retry"])("a last result of %s is failing", async (lastResultCode) => {
+      expect((await reconciler([lap("setup_finish", { breach: true, lastResultCode })])).reason).toBe("failing");
+    });
+
+    it.each([
+      ["setting_lost", { lostSetting: true }],
+      ["unconfigured_required", { neverCompleted: true }],
+    ])("a not-configured job that is red reads %s", async (reason, over) => {
+      expect(await reconciler([lap("engine_session_stops", { breach: true, lastResultCode: "not_configured", ...over })])).toEqual({ name: "reconciler", ok: false, reason, jobs: ["engine_session_stops"] });
+    });
+
+    it("a failed read of waiting work is waiting_unknown, never unconfigured_required, and the log names the job and the code", async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      try {
+        const got = await reconciler([lap("engine_session_stops", { breach: true, neverCompleted: true, lastResultCode: "not_configured", waitingUnknown: "42501" })]);
+        expect(got).toEqual({ name: "reconciler", ok: false, reason: "waiting_unknown", jobs: ["engine_session_stops"] });
+        const line = log.mock.calls.map((c) => String(c[0])).find((l) => l.includes("health.reconciler"))!;
+        expect(JSON.parse(line)).toMatchObject({ reason: "waiting_unknown", waiting_unknown: ["engine_session_stops:42501"] });
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it("a read of waiting work that never answers is cut inside the probe's limit, so health names it and does not time out", async () => {
+      const r = rig();
+      delete (r.deps as Partial<ProbeDeps>).readLaps;
+      r.deps.timeoutMs = DEPENDENCY_TIMEOUT_MS;
+      r.deps.pool = () => ({
+        query: (async (sql: string) => {
+          if (sql.includes("setup_finish_pending")) return new Promise(() => undefined);
+          if (sql.includes("model_connections")) return { rows: [{ broken: false, age: null }] };
+          if (sql.includes("ORDER BY name")) return { rows: [{ name: "setup_finish", interval_seconds: 900, lap: 1, never: false, last_result_code: "ok", last_ok_at: null }] };
+          return { rows: [] };
+        }) as never,
+      });
+      resetDependencyHealth();
+      expect(byName(await readDependencyHealth(stagingEnv(), r.deps)).reconciler).toEqual({ name: "reconciler", ok: false, reason: "waiting_unknown", jobs: ["setup_finish"] });
+    });
+
+    it("an off job is listed as off and leaves the reconciler green", async () => {
+      expect(await reconciler([lap("memory_sweep"), lap("stripe_subscriptions", { off: true, neverCompleted: true, lastResultCode: "not_configured" })])).toEqual({ name: "reconciler", ok: true, reason: "ok", off: ["stripe_subscriptions"] });
+    });
+
+    it("every job switched off is red as switched_off", async () => {
+      const off = { off: true, lastResultCode: "disabled" };
+      expect(await reconciler([lap("memory_sweep", off), lap("github_repos", off)])).toEqual({ name: "reconciler", ok: false, reason: "switched_off", off: ["memory_sweep", "github_repos"] });
+    });
+
+    it("names are bounded, a name that is not a job name is dropped, and an anonymous caller and the log get names and codes only", async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      try {
+        const many = Array.from({ length: 50 }, (_, i) => lap(`job_${i}`, { breach: true, neverCompleted: true, lastResultCode: "budget" }));
+        const r = rig();
+        r.laps = [lap(`Bad ${CANARY}`, { breach: true }), ...many];
+        const list = await readDependencyHealth(stagingEnv(), r.deps);
+        const res = healthResponse(stagingEnv(), null, NOW, undefined, false, [], [], [], false, undefined, list);
+        const body = (await res.json()) as { dependencies: Array<{ name: string; jobs?: string[] }> };
+        const jobs = body.dependencies.find((d) => d.name === "reconciler")!.jobs!;
+        expect(res.status).toBe(503);
+        expect(jobs).toHaveLength(32);
+        expect(JSON.stringify(body)).not.toContain(CANARY);
+        const line = log.mock.calls.map((c) => String(c[0])).find((l) => l.includes("health.reconciler"))!;
+        expect(JSON.parse(line)).toMatchObject({ event: "health.reconciler", reason: "never_completed", jobs });
+        expect(line).not.toContain(CANARY);
+      } finally {
+        log.mockRestore();
+      }
+    });
   });
 
   it("a cache miss alone is not a dead cron (another region), and a paused staging is judged by the database half", async () => {
