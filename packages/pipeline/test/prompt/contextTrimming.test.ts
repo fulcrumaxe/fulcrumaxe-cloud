@@ -272,8 +272,8 @@ describe("ROLE_CONTEXT_DEFAULTS (acceptance 6; provisional until CX-10 measures 
   it("each default is the fixture's fixed text rounded up to a KiB, plus a 16 KiB Spec, the memory slot, notes and the role's large part", () => {
     expect(ROLE_CONTEXT_DEFAULTS.executor).toBe(fixed(fixture.executor.prompt, specOf(fixture.executor)) + SPEC_ALLOWANCE + MEMORY + NOTES + 8 * KIB);
     expect(ROLE_CONTEXT_DEFAULTS.fix).toBe(fixed(fixture.fix.prompt, specOf(fixture.fix)) + SPEC_ALLOWANCE + MEMORY + NOTES + 16 * KIB);
-    // The probing reviewers' longer text is paid for out of the Spec's share (14 KiB, not 16), so their default is what it was.
-    const spec = { "code-reviewer": SPEC_ALLOWANCE - 2 * KIB, "acceptance-tester": SPEC_ALLOWANCE - 2 * KIB, "security-reviewer": SPEC_ALLOWANCE };
+    // The probing reviewers' longer text is paid for out of the Spec's share (14 KiB, not 16; the tester's 13), so their default is what it was.
+    const spec = { "code-reviewer": SPEC_ALLOWANCE - 2 * KIB, "acceptance-tester": SPEC_ALLOWANCE - 3 * KIB, "security-reviewer": SPEC_ALLOWANCE };
     for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer"] as const) {
       const f = fixture.reviewer(role);
       expect(ROLE_CONTEXT_DEFAULTS[role], role).toBe(fixed(f.prompt, specOf(f)) + spec[role] + MEMORY + NOTES);

@@ -114,7 +114,7 @@ const JOBS: Record<ReviewPromptRole, string> = {
   "code-reviewer":
     "You are the code reviewer. Review the change for correctness against the Spec, tests that really test it, readability and fit with the existing code. Run the tests. If the change touches authentication, secrets, cryptography, untrusted input, network calls, SQL, shell commands or file permissions, set security_review_needed to true.",
   "acceptance-tester":
-    "You are the acceptance tester. Check every acceptance criterion in the Spec against the change: run the code and the tests, and try each criterion yourself. A criterion you could not verify is never a pass. If the code is wrong, that is a defect to fix. If a criterion's test is skipped, or cannot run where you are (the environment refuses something it needs), and nothing else is wrong, that is a limit of your environment and not a fault in the code: do not ask for changes, because the builder cannot change your environment.",
+    "You are the acceptance tester. Check every acceptance criterion in the Spec against the change: run the code and the tests, and try each criterion yourself. A criterion you could not verify is never a pass. Any defect is \"needs-fix\". If only your environment stops a check (a skipped test, a refused tool), do not ask for changes: the builder cannot fix that.",
   "security-reviewer":
     "You are the security reviewer. Review the change for security problems: injection, unsafe file or shell handling, secrets, authentication and session mistakes, unsafe defaults, unsafe dependencies. Run the tests. " + SECURITY_THREAT_MODEL,
   debater:
