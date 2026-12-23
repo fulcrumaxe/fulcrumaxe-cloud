@@ -5,7 +5,7 @@ import { buildVerifyPrompt, DATA_LINE, START_LINE } from '../src/verify/prompt.j
 import { outcomeFromAnswer } from '../src/verify/rules.js';
 
 /** D#749 V3b: the tester's prompt holds each journey's text inside the untrusted-content fence and nothing a page showed. */
-const journeys = deriveJourneys({ specBody: '1. Open the page\n2. Save a [note](https://evil.example/x)', standing: [{ id: 'login', text: 'Sign in' }] });
+const journeys = deriveJourneys({ specBody: '1. [ui] Open the page\n2. [ui] Save a [note](https://evil.example/x)', standing: [{ id: 'login', text: 'Sign in' }] });
 const base = { baseUrl: 'https://app.example', mergeSha: 'a'.repeat(40), deployedCommit: 'b'.repeat(40) };
 
 /** The text between each fence start and its end, in order. */
@@ -72,7 +72,7 @@ describe('the verify prompt', () => {
     const answer = { journeys: journeys.map((j, i) => ({ id: j.id, result: i === 0 ? 'fail' : 'pass', steps: [{ did: hostile, dom_fact: hostile }], console_errors: 0, undo_checked: true, reloaded: true })) };
     const out = outcomeFromAnswer(journeys, answer);
     expect(out.failedJourneyIds).toEqual(['c1']);
-    const carried = deriveJourneys({ specBody: '1. Open the page', standing: [], carried: [{ id: 'c1', text: journeys[0]!.text }] });
+    const carried = deriveJourneys({ specBody: '1. [ui] Open the page', standing: [], carried: [{ id: 'c1', text: journeys[0]!.text }] });
     const prompt = buildVerifyPrompt({ ...base, journeys: carried });
     for (const needle of ['evil.example', 'Delete', 'steal', '‮']) expect(prompt).not.toContain(needle);
     const stored = JSON.stringify((out.input as { result: unknown }).result);

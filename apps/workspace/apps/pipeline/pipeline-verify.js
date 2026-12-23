@@ -41,7 +41,7 @@ export const VERIFY_REASON_SENTENCES = {
   verify_disabled: "Checking was switched off before this one finished.",
   account_unverifiable: "The signed-in account could not be confirmed with this browser method, so the result was not trusted.",
   sign_in_expired: "The checking account's saved sign-in ended and was not renewed in time, so the check was not made.",
-  no_visible_journeys: "Nothing in this request's checklist is something a browser can check, so only the code checks and reviews covered it.",
+  no_visible_journeys: "Nothing in this request's checklist was checked in a browser, so the check reached no verdict on it.",
 };
 export const VERIFY_REASON_UNKNOWN = "The check could not be made.";
 /**
@@ -116,15 +116,19 @@ export const VERIFY_AGAIN_NOTE = "Verify again checks the deployed app once more
 export const VERIFY_AGAIN_STARTED = "Started. The deployed app is being checked again, and this section shows the new result when it is done.";
 const criterionNumbers = (list) => (Array.isArray(list) ? list.filter((n) => Number.isInteger(n) && n >= 1 && n <= 30) : []);
 const criterionList = (list) => (list.length === 1 ? "criterion " + list[0] : "criteria " + list.join(", "));
-/** Which Spec criteria the browser covered and which were left to the code checks (numbers only; the server sends no Spec text). Null when neither list has an entry. */
-export function verifyCriteriaLines(criteria) {
+/** Which Spec criteria the browser covered and which were left to the code checks or to a person (numbers only; the server sends no Spec text). Null when no list has an entry. */
+export function verifyCriteriaLines(criteria, unread = 0) {
   if (!isObj(criteria)) return null;
   const browser = criterionNumbers(criteria.browser);
   const checks = criterionNumbers(criteria.checks);
-  if (browser.length === 0 && checks.length === 0) return null;
+  const person = criterionNumbers(criteria.person);
+  const notRead = Number.isInteger(unread) && unread > 0 ? unread : 0;
+  if (browser.length === 0 && checks.length === 0 && person.length === 0 && notRead === 0) return null;
   return {
     browser: browser.length > 0 ? "Checked in the browser: " + criterionList(browser) + "." : null,
     checks: checks.length > 0 ? "Left to the code checks and reviews: " + criterionList(checks) + "." : null,
+    person: person.length > 0 ? "Left for a person to check: " + criterionList(person) + "." : null,
+    unread: notRead > 0 ? notRead + (notRead === 1 ? " more point was" : " more points were") + " not read (only the first 30 are), so a person should check " + (notRead === 1 ? "it." : "them.") : null,
   };
 }
 /**
@@ -149,6 +153,7 @@ export const VERIFY_ATTEMPT_LOADING = "Loading this attempt.";
 export const VERIFY_ATTEMPT_UNAVAILABLE = "This attempt could not be read.";
 export const VERIFY_NO_JOURNEYS = "No steps were recorded for this attempt.";
 export const VERIFY_TIMES_NOTE = "Times are for the whole attempt.";
+const VERIFY_PART_WORDS = "Verified in part on the deployed app";
 const STEP_LABEL_CAP = 120;
 const STEP_NOTE_CAP = 200;
 const shortText = (t, cap) => (typeof t === "string" ? t.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]/g, " ").replace(/\s+/g, " ").trim().slice(0, cap) : "");
@@ -157,6 +162,7 @@ function journeyTitle(j) {
   const n = Number.isInteger(j.criterion) && j.criterion >= 1 && j.criterion <= 30 ? j.criterion : null;
   if (j.source === "criterion" && n !== null) return "Criterion " + n;
   if (j.source === "recheck" && n !== null) return "Re-check of criterion " + n;
+  if (j.source === "recheck" && /^f_c\d{1,2}$/.test(j.id)) return "Re-check from the original request, criterion " + j.id.slice(3);
   if (j.source === "standing") return "Standing check " + shortText(j.id, 40);
   return "Check " + shortText(j.id, 40);
 }
@@ -196,7 +202,7 @@ export function verifyAttemptView(d) {
   const attempts = (Array.isArray(d.attempts) ? d.attempts : [])
     .filter((a) => isObj(a) && Number.isInteger(a.attempt) && typeof a.status === "string" && Object.hasOwn(VERIFY_STATUS_WORDS, a.status))
     .slice(-20)
-    .map((a) => ({ n: a.attempt, label: "Attempt " + a.attempt + ": " + VERIFY_STATUS_WORDS[a.status].replace(/\.$/, "") }));
+    .map((a) => ({ n: a.attempt, label: "Attempt " + a.attempt + ": " + (a.status === "verified" && countOf(a.left_for_person) > 0 ? VERIFY_PART_WORDS : VERIFY_STATUS_WORDS[a.status].replace(/\.$/, "")) }));
   return { attempt: d.attempt, title: "Attempt " + d.attempt, times: times.length > 0 ? times.join(". ") + ". " + VERIFY_TIMES_NOTE : null, journeys, attempts };
 }
 const countOf = (n) => (Number.isInteger(n) && n >= 0 ? n : null);
@@ -215,6 +221,9 @@ export function verifySection(data) {
   const counts = finished && total !== null && passed !== null && failed !== null ? passed + " of " + total + " steps passed" + (failed > 0 ? ", " + failed + " failed" : "") + "." : null;
   const reason = v.status === "unverified" ? (typeof v.reason === "string" && Object.hasOwn(VERIFY_REASON_SENTENCES, v.reason) ? VERIFY_REASON_SENTENCES[v.reason] : VERIFY_REASON_UNKNOWN) : null;
   const when = !held && typeof v.at === "string" ? formatWhen(v.at) : "";
+  // A pass with points left for a person says so in the first line, so it never reads as if everything was checked.
+  const left = countOf(v.left_for_person);
+  const statusWords = v.status === "verified" && left !== null && left > 0 ? VERIFY_PART_WORDS + ": " + left + (left === 1 ? " point is" : " points are") + " left for a person to check." : VERIFY_STATUS_WORDS[v.status];
   const holdWhy = held && isObj(v.hold) && typeof v.hold.reason === "string" && Object.hasOwn(VERIFY_HOLD_SENTENCES, v.hold.reason) ? (v.hold.reason === "needs_sign_in" && v.method === "playwright_sandbox" ? VERIFY_SANDBOX_SIGN_IN_SENTENCE : VERIFY_HOLD_SENTENCES[v.hold.reason]) : null;
   const holdWhen = holdWhy !== null && typeof v.hold.since === "string" ? formatWhen(v.hold.since) : "";
   // A waiting row says what it waits for in the server's sentence instead of the bare "Waiting to start."; a row folded into a sibling's check says so beside the shared verdict.
@@ -222,14 +231,14 @@ export function verifySection(data) {
   return {
     heading: VERIFY_HEADING,
     status: held ? "waiting" : v.status,
-    text: waitsFor !== null ? waitsFor : VERIFY_STATUS_WORDS[v.status] + (when !== "" ? " " + when + "." : ""),
+    text: waitsFor !== null ? waitsFor : statusWords + (when !== "" ? " " + when + "." : ""),
     together: verifyOwnSentence(v.with_sibling),
     reason,
     detail: v.status === "unverified" && typeof v.detail === "string" && Object.hasOwn(VERIFY_DETAIL_SENTENCES, v.detail) ? VERIFY_DETAIL_SENTENCES[v.detail] : null,
     hold: holdWhy === null ? null : holdWhy + (holdWhen !== "" ? " Waiting since " + holdWhen + "." : ""),
     counts,
     method: !held && typeof v.method === "string" && Object.hasOwn(VERIFY_METHOD_WORDS, v.method) ? { id: v.method, label: VERIFY_METHOD_WORDS[v.method] } : null,
-    criteria: verifyCriteriaLines(v.criteria),
+    criteria: verifyCriteriaLines(v.criteria, v.criteria_unread),
     account: v.account === "matched" ? "Signed in as the account set for checking." : null,
     attempt: verifyAttemptView(v.attempt_detail),
     refused: refusedLine(v.refused),
@@ -375,6 +384,8 @@ export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
       v.counts ? h("p", { class: "pl-muted", "data-testid": "pl-verify-counts" }, v.counts) : null,
       v.criteria && v.criteria.browser ? h("p", { class: "pl-muted", "data-testid": "pl-verify-criteria-browser" }, v.criteria.browser) : null,
       v.criteria && v.criteria.checks ? h("p", { class: "pl-muted", "data-testid": "pl-verify-criteria-checks" }, v.criteria.checks) : null,
+      v.criteria && v.criteria.person ? h("p", { "data-testid": "pl-verify-criteria-person" }, v.criteria.person) : null,
+      v.criteria && v.criteria.unread ? h("p", { "data-testid": "pl-verify-criteria-unread" }, v.criteria.unread) : null,
       v.account ? h("p", { class: "pl-muted", "data-testid": "pl-verify-account" }, v.account) : null,
       attemptBlock(v.attempt),
       v.status === "failed" && v.bugItemId === null ? h("p", { class: "pl-muted", "data-testid": "pl-verify-no-bug" }, VERIFY_NO_BUG_SENTENCE) : null,

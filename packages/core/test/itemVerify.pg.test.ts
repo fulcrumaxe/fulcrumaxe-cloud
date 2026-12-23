@@ -11,7 +11,7 @@ import { readItemVerify } from '../src/work-items/itemVerify.js';
 
 /** [pg] D#749 V4b: the verify section of the item activity read, as app_user through withTenant (row-level security is part of what is tested). */
 const sha = (c: string): string => c.repeat(40);
-const SPEC = '1. First thing works\n2. Second thing works';
+const SPEC = '1. [ui] First thing works\n2. [ui] Second thing works';
 const ev = (id: string, result: JourneyResult['result'] = 'pass'): JourneyResult => ({ id, result, steps: [{ did: 'opened the page', dom_fact: 'the heading reads Hello', number: 1 }], console_errors: 0, undo_checked: true, reloaded: true });
 
 describe('item verify section [pg]', { timeout: 120_000 }, () => {
@@ -218,10 +218,17 @@ describe('item verify section [pg]', { timeout: 120_000 }, () => {
   it('the card says which criteria the browser covered and which were left to the checks (numbers only)', async () => {
     const item = await newItem(await newRepo(true));
     const row = await open(item);
-    expect((await read(item))?.criteria).toEqual({ browser: [1, 2], checks: [] });
+    expect((await read(item))?.criteria).toEqual({ browser: [1, 2], checks: [], person: [] });
     await toRunning(row);
     await admin.query(`UPDATE verify_rows SET checks_only = '[3,5]'::jsonb WHERE id = $1`, [row]);
+    expect((await read(item))?.criteria).toEqual({ browser: [1, 2], checks: [3, 5], person: [] });
+    expect((await read(item))?.left_for_person).toBe(0);
+    await admin.query(`UPDATE verify_rows SET person_criteria = '[4,6]'::jsonb WHERE id = $1`, [row]);
+    expect(await read(item)).toMatchObject({ criteria: { person: [4, 6] }, left_for_person: 2 });
+    // A row opened before the points for a person were recorded says nothing about them.
+    await admin.query(`UPDATE verify_rows SET person_criteria = NULL WHERE id = $1`, [row]);
     expect((await read(item))?.criteria).toEqual({ browser: [1, 2], checks: [3, 5] });
+    expect(await read(item)).not.toHaveProperty('left_for_person');
   });
 
   it('the newest row of the item wins', async () => {
@@ -251,7 +258,7 @@ describe('item verify section [pg]', { timeout: 120_000 }, () => {
     await worker((c) => finishVerifyRow(c, a.accountId, row, { status: 'verified', result: ['c1', 'c2'].map((id) => ev(id)) }));
     const text = JSON.stringify(await read(item));
     expect(text).not.toMatch(/app\.example|verify-bot|First thing|opened the page|heading reads/);
-    expect(Object.keys((await read(item))!).sort()).toEqual(['account', 'at', 'bug_item_id', 'criteria', 'detail', 'journeys', 'method', 'pr_number', 'reason', 'status']);
+    expect(Object.keys((await read(item))!).sort()).toEqual(['account', 'at', 'bug_item_id', 'criteria', 'detail', 'journeys', 'left_for_person', 'method', 'pr_number', 'reason', 'status']);
   });
 
   it('another account cannot read the row', async () => {

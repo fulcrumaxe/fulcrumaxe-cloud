@@ -43,7 +43,7 @@ describe('verify bug item and daily counter [pg]', { timeout: 120_000 }, () => {
   async function failedRow(who: SeedRefs, repo: string, pr = 5): Promise<{ rowId: string; itemId: string }> {
     const itemId = randomUUID();
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'feature', 'external', 'merged')`, [itemId, who.accountId, repo]);
-    const spec = '1. Open the page\n2. Save a note';
+    const spec = '1. [ui] Open the page\n2. [ui] Save a note';
     await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), 'agent')`, [who.accountId, itemId, spec]);
     const opened = await as(who, (c) => openVerifyRow(c, who.accountId, { workItemId: itemId, prNumber: pr, mergeSha: sha('a') }));
     if (!opened.opened) throw new Error('not opened');

@@ -67,7 +67,7 @@ describe('Verify again [pg]', () => {
   async function newItem(repoId: string, stage = 'merged'): Promise<string> {
     const id = randomUUID();
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'feature', 'internal', $4)`, [id, a.accountId, repoId, stage]);
-    await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, '1. Open the page', encode(sha256(convert_to('1. Open the page', 'UTF8')), 'hex'), 'agent')`, [a.accountId, id]);
+    await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, '1. [ui] Open the page', encode(sha256(convert_to('1. [ui] Open the page', 'UTF8')), 'hex'), 'agent')`, [a.accountId, id]);
     return id;
   }
   const turnOn = (repoId: string) => asOwner((c) => saveVerifySettings(c, a.accountId, repoId, a.userId, { enabled: true, baseUrl: BASE_URL, eligibility: 'all' }));
@@ -155,7 +155,8 @@ describe('Verify again [pg]', () => {
       const repo = await newRepo();
       await turnOn(repo);
       const { item } = await itemWithRow(repo, sha('7'), 'unverified', 47);
-      const real = readFileSync(new URL('./fixtures/verify/realSpecBody.txt', import.meta.url), 'utf8');
+      // The stored shape as it is, its two screen criteria tagged for the browser.
+      const real = readFileSync(new URL('./fixtures/verify/realSpecBody.txt', import.meta.url), 'utf8').replace(/^([12]\. )(The settings page|Saving)/gm, '$1[ui] $2');
       await admin.query(`UPDATE spec_versions SET body = $2, body_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex') WHERE work_item_id = $1`, [item, real]);
       const out = await verifyAgainWorkItem(ctx(), item);
       const row = (await rowsOf(item)).find((r) => r.id === out.rowId)!;
@@ -355,6 +356,23 @@ describe('Verify again [pg]', () => {
       const again = await verifyAgainWorkItem(ctx(), item);
       await advanceRow(again.rowId, MERGE_G, 'failed');
       expect(await streak(repo)).toBe(0);
+    });
+
+    it('a merge with points left for a person, or with unread criteria, neither counts nor resets', async () => {
+      const repo = await newRepo();
+      await turnOn(repo);
+      await itemWithRow(repo, sha('1'), 'verified', 61);
+      expect(await streak(repo)).toBe(1);
+      const waits = async (merge: string, pr: number, column: string, value: string) => {
+        const { rowId } = await itemWithRow(repo, merge, 'verified', pr);
+        await admin.query(`UPDATE verify_rows SET ${column} = $2 WHERE id = $1`, [rowId, value]);
+      };
+      await waits(sha('2'), 62, 'person_criteria', '[3]');
+      expect(await streak(repo)).toBe(1);
+      await waits(sha('3'), 63, 'unread_criteria', '4');
+      expect(await streak(repo)).toBe(1);
+      await itemWithRow(repo, sha('4'), 'verified', 64);
+      expect(await streak(repo)).toBe(2);
     });
   });
 });

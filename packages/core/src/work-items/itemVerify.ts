@@ -37,9 +37,14 @@ export interface ItemVerify {
   /**
    * Which Spec criteria the check put in front of the browser and which it left to the other checks (the check, the reviewers, the acceptance tester), as the criteria's
    * 1-based numbers in the Spec: closed values, no Spec text. `browser` are the criteria that became journeys; `checks` are the ones classed as code-level (core's
-   * verify/criteria.ts) when the row opened. A row opened before migration 1010 left none to the checks.
+   * verify/criteria.ts) when the row opened. A row opened before migration 1010 left none to the checks. `person` are the ones left for a person (migration 1241); absent on a row opened
+   * before they were recorded.
    */
-  criteria: { browser: number[]; checks: number[] };
+  criteria: { browser: number[]; checks: number[]; person?: number[] };
+  /** How many criteria were past the ones the check reads; counted in `left_for_person`. Absent when none. */
+  criteria_unread?: number;
+  /** How many criteria are left for a person: above 0, `verified` covers only part of the checklist. Absent with `criteria.person`. */
+  left_for_person?: number;
   /**
    * Why a row that has not started is waiting, and since when (migration 1013): one of the stage's three limits (`unconfigured`: the cost figures are not set; `run_over_daily`: the
    * per-run figure is above the daily one; `daily_cap`: the repository's daily budget is used). Present only on a `pending` or `deploying` row that is held for one of them; absent
@@ -89,6 +94,8 @@ interface Row {
   account_check: AccountCheck | null;
   journeys: { id: string; source: string }[];
   checks_only: number[];
+  person_criteria: number[] | null;
+  unread_criteria: number | null;
   hold_reason: VerifyHoldReason | null;
   hold_since: Date | null;
 }
@@ -100,7 +107,12 @@ function criteriaOf(r: Row): ItemVerify['criteria'] {
     const m = j !== null && typeof j === 'object' && (j.source === 'criterion' || j.source === 'recheck') && typeof j.id === 'string' ? /^c(\d{1,2})$/.exec(j.id) : null;
     if (m !== null) browser.push(Number(m[1]));
   }
-  return { browser: [...new Set(browser)].sort((a, b) => a - b), checks: asNumbers(r.checks_only) };
+  return { browser: [...new Set(browser)].sort((a, b) => a - b), checks: asNumbers(r.checks_only), ...(r.person_criteria === null ? {} : { person: asNumbers(r.person_criteria) }) };
+}
+
+/** The points nothing checked: the ones classed for a person, and the ones past the list the check reads. */
+export function leftForPerson(r: { person_criteria: number[] | null; unread_criteria: number | null }): number {
+  return asNumbers(r.person_criteria ?? []).length + (r.unread_criteria ?? 0);
 }
 
 function countJourneys(result: JourneyResult[] | null): ItemVerify['journeys'] {
@@ -159,7 +171,7 @@ async function readSiblingWait(client: Pick<PoolClient, 'query'>, workItemId: st
 
 async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<ItemVerify | null> {
   const { rows } = await client.query<Row>(
-    `SELECT r.id, r.account_id, r.repo_id, r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.hold_reason, r.hold_since, r.run_id,
+    `SELECT r.id, r.account_id, r.repo_id, r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.person_criteria, r.unread_criteria, r.hold_reason, r.hold_since, r.run_id,
             (SELECT e.reasons[1] FROM work_item_driver_events e
               WHERE e.account_id = r.account_id AND e.work_item_id = r.work_item_id AND e.kind = 'verify_unverified' AND e.dedupe_key = 'verify:' || r.id::text || ':unverified') AS detail
        FROM verify_rows r
@@ -184,6 +196,8 @@ async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: stri
     journeys: finishedWithResult ? countJourneys(r.result) : null,
     account: r.account_check !== null && ACCOUNT_CHECKS.includes(r.account_check) ? r.account_check : null,
     criteria: criteriaOf(r),
+    ...(r.person_criteria === null ? {} : { left_for_person: leftForPerson(r) }),
+    ...((r.unread_criteria ?? 0) > 0 ? { criteria_unread: r.unread_criteria! } : {}),
     ...((r.status === 'pending' || r.status === 'deploying') && r.hold_reason !== null && r.hold_since !== null && VERIFY_HOLD_REASONS.includes(r.hold_reason) ? { hold: { reason: r.hold_reason, since: r.hold_since.toISOString() } } : {}),
     ...(wait === undefined ? {} : { hold: wait }),
     ...(refused.length === 0 ? {} : { refused: refused.slice(0, 50) }),

@@ -29,8 +29,14 @@ export interface StandingJourney {
 
 export const MAX_JOURNEYS = 60;
 export const MAX_CRITERIA = 30;
+/** How far past `MAX_CRITERIA` the list is still counted, so a row can say how many were not read. */
+export const MAX_COUNTED_CRITERIA = 999;
 export const MAX_STANDING = 20;
 export const MAX_JOURNEY_TEXT = 400;
+/** The id prefix of a criterion journey carried from another item. */
+export const FOREIGN_PREFIX = 'f_';
+/** A journey that checks an acceptance criterion, this item's or the one it was filed from. */
+export const CRITERION_JOURNEY_RE = /^(?:f_)?c\d+$/;
 export const JOURNEY_ID_RE = /^[a-z][a-z0-9_]{0,39}$/;
 const STANDING_ID_RE = /^[a-z][a-z0-9_]{0,31}$/;
 
@@ -114,7 +120,7 @@ function criteriaOutsideFences(lines: readonly string[], byHeading: boolean): st
     if (m === null) continue;
     const text = cleanVerifyText(m[1]);
     if (text !== '') out.push(text);
-    if (out.length >= MAX_CRITERIA) break;
+    if (out.length >= MAX_COUNTED_CRITERIA) break;
   }
   return out;
 }
@@ -159,6 +165,15 @@ function quotedSpecLines(lines: readonly string[]): string[] | null {
  * inside the Spec are ignored. A body without that block (an older or hand-written Spec) is read outside code fences.
  */
 export function parseSpecCriteria(body: string | null | undefined): string[] {
+  return numberedCriteria(body).slice(0, MAX_CRITERIA);
+}
+
+/** How many numbered criteria lie past the ones that are read. */
+export function countUnreadCriteria(body: string | null | undefined): number {
+  return Math.max(0, numberedCriteria(body).length - MAX_CRITERIA);
+}
+
+function numberedCriteria(body: string | null | undefined): string[] {
   if (typeof body !== 'string') return [];
   const lines = body.slice(0, 400_000).replace(/\r/g, '').split('\n');
   const quoted = quotedSpecLines(lines);
@@ -199,7 +214,7 @@ export interface DeriveJourneysInput {
   specBody: string | null;
   standing: readonly StandingJourney[];
   /** Journeys an earlier row failed, to check again. A carried journey replaces the journey with the same id, or is added after the others. */
-  carried?: readonly { id: string; text: string; start?: string }[];
+  carried?: readonly { id: string; text: string; start?: string; foreign?: boolean }[];
 }
 
 /** The journeys of a new row and the criteria it leaves to the checks. */
@@ -207,6 +222,10 @@ export interface JourneyPlan {
   journeys: Journey[];
   /** The 1-based numbers of the Spec criteria classified `code` (criteria.ts): not journeys; the check, the reviewers and the acceptance tester cover them. */
   checksOnly: number[];
+  /** The numbers of the criteria neither the browser nor the checks cover: a person judges them (criteria.ts). */
+  personCriteria: number[];
+  /** How many criteria past the first `MAX_CRITERIA` were not read: nothing checks them, so they are left to a person too. */
+  unreadCriteria: number;
 }
 
 /** The journeys alone (see `planJourneys`). */
@@ -221,10 +240,12 @@ export function deriveJourneys(input: DeriveJourneysInput): Journey[] {
 export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
   const out: Journey[] = [];
   const checksOnly: number[] = [];
+  const personCriteria: number[] = [];
   const extracted = parseSpecCriteria(input.specBody).map(extractStart);
   for (const c of classifyCriteria(extracted.map((e) => e.text))) {
     const start = extracted[c.n - 1]!.start;
     if (c.kind === 'code') checksOnly.push(c.n);
+    else if (c.kind === 'person') personCriteria.push(c.n);
     else if (c.text !== '') {
       const j: Journey = { id: `c${c.n}`, source: 'criterion', text: c.text };
       if (start !== undefined) j.start = start;
@@ -235,7 +256,9 @@ export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
   for (const s of input.standing.slice(0, MAX_STANDING)) {
     if (STANDING_ID_RE.test(s.id)) out.push({ id: `s_${s.id}`, source: 'standing', text: cleanVerifyText(s.text) });
   }
-  for (const c of input.carried ?? []) {
+  for (const carried of input.carried ?? []) {
+    // A failure carried from ANOTHER item (a bug item's original) has that item's numbering, not this Spec's: it gets an id of its own, so it neither replaces nor stands for this item's point of the same number.
+    const c = carried.foreign === true && /^c\d+$/.test(carried.id) ? { ...carried, id: `${FOREIGN_PREFIX}${carried.id}` } : carried;
     if (!JOURNEY_ID_RE.test(c.id)) continue;
     const text = cleanVerifyText(c.text);
     const at = out.findIndex((j) => j.id === c.id);
@@ -243,10 +266,12 @@ export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
     const start = at >= 0 ? out[at]!.start : isStartApp(c.start) ? c.start : undefined;
     const withStart = (j: Journey): Journey => {
       const s = start === undefined ? j : { ...j, start };
-      return classifyPersistence(s.text) === 'view_only' && c.id.startsWith('c') ? { ...s, persistence: 'view_only' } : s;
+      return classifyPersistence(s.text) === 'view_only' && CRITERION_JOURNEY_RE.test(c.id) ? { ...s, persistence: 'view_only' } : s;
     };
     if (at >= 0) out[at] = withStart({ id: c.id, source: 'recheck', text: text === '' ? out[at]!.text : text });
     else if (text !== '') out.push(withStart({ id: c.id, source: 'recheck', text }));
   }
-  return { journeys: out.filter((j) => j.text !== '').slice(0, MAX_JOURNEYS), checksOnly };
+  const journeys = out.filter((j) => j.text !== '').slice(0, MAX_JOURNEYS);
+  // A failure carried from an earlier row is checked in the browser again, whatever its line reads as now.
+  return { journeys, checksOnly, personCriteria: personCriteria.filter((n) => !journeys.some((j) => j.id === `c${n}`)), unreadCriteria: countUnreadCriteria(input.specBody) };
 }

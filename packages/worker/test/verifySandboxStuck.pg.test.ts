@@ -119,7 +119,7 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
       await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'feature', 'internal', 'merged')`, [item, a.accountId, a.repoId]);
       await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'review_passed', 'merged', now(), 'webhook', $3)`, [a.accountId, item, `d-${item}`]);
       await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merged_by_gate', 'merged', $3, $4, 'k')`, [a.accountId, item, "1".repeat(40), 7 + i]);
-      await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, '1. Open the page', encode(sha256(convert_to('1. Open the page', 'UTF8')), 'hex'), 'agent')`, [a.accountId, item]);
+      await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, '1. [ui] Open the page', encode(sha256(convert_to('1. [ui] Open the page', 'UTF8')), 'hex'), 'agent')`, [a.accountId, item]);
     }
     return { repo: a.repoId, items: made };
   }
