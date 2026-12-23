@@ -161,6 +161,7 @@ describe("enqueueBody: hosted, unpaired repositories only", () => {
     ["a paired item (its public pull request merges by a placed order)", () => void (h.paired = { paired: true, pr: null })],
     ["D#598 P3c: a stacked child whose parent has no pull request number (the direct gate stops it with stacked_on_open_pr)", () => void (h.stackParent = { parentId: "p", parentRepoId: "repo-1", prNumber: null })],
     ["D#598 P3c (C24): a stacked child whose parent has a number but no queue entry (a direct-gate merge, or merged before the child was enqueued)", () => void ((h.stackParent = { parentId: "p", parentRepoId: "repo-1", prNumber: 40 }), (h.parentEntry = false))],
+    ["D#598 P3c: a stacked child whose parent's number is only what an agent reported", () => void (h.stackParent = { parentId: "p", parentRepoId: "repo-1", prNumber: 40, claimOnly: true })],
     ["D#598 P3c: a stacked child whose parent is in another repository", () => void (h.stackParent = { parentId: "p", parentRepoId: "repo-2", prNumber: 40 })],
     ["an item halted since the workflow began", () => void (h.halt = { halted: false, halt_epoch: 3 })],
     ["a cancelled item", () => void (h.halt = { halted: true, halt_epoch: 0 })],

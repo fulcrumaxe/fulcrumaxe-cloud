@@ -135,7 +135,7 @@ describe('setStackParent (D#598 P3a)', () => {
     const child = await item(a, secondRepo);
     expect(await run(a, (c) => readStackParentPull(c, child))).toBeNull();
     await run(a, (c) => setStackParent(c, { workItemId: child, stackParentId: parent }));
-    expect(await run(a, (c) => readStackParentPull(c, child))).toEqual({ parentId: parent, parentRepoId: secondRepo, prNumber: null });
+    expect(await run(a, (c) => readStackParentPull(c, child))).toEqual({ parentId: parent, parentRepoId: secondRepo, prNumber: null, claimOnly: false, branch: null });
     const review = (n: number, at: string) =>
       admin.query(
         `INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, dispatch_repo_id, dispatch_pr_number, created_at) VALUES ($1, $2, 'code-reviewer', 'production', 'succeeded', $3, $4, $5)`,
