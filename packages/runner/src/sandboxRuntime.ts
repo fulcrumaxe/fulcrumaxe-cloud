@@ -1,3 +1,4 @@
+import { SANDBOX_CLI_VERSION } from "@fx/core/src/runs/sandboxCliVersion.js";
 import lock from "../../../infra/sandbox-image/versions.lock.json" with { type: "json" };
 
 /**
@@ -39,7 +40,7 @@ export function resolveSandboxImage(ref: unknown): string {
 export const SANDBOX_IMAGE_REF: string = lock.image.digest === "" ? "" : `${lock.image.repository}@${lock.image.digest}`;
 
 /** The one Claude Code CLI version the runner accepts: the version the lockfile pins into the image. */
-export const CLAUDE_CLI_VERSION: string = lock.artifacts.claude.version;
+export const CLAUDE_CLI_VERSION: string = SANDBOX_CLI_VERSION;
 if (!CLI_VERSION_RE.test(CLAUDE_CLI_VERSION)) throw new Error("versions.lock.json: artifacts.claude.version is not a plain version");
 
 const SHA256_RE = /^[0-9a-f]{64}$/;

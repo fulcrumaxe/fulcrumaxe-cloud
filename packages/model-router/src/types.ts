@@ -44,10 +44,13 @@ export interface RouteResult {
   provider: string;
 }
 
-/** Model tier order, low to high. Shared by escalate.ts (next tier up) and
- * floors.ts (is this model at or above a floor). */
+/** One model per tier, low to high: what escalate.ts steps up to. */
 export const MODEL_TIER_ORDER: readonly ModelId[] = ['haiku-4.5', 'sonnet-5', 'opus-5'];
 
+/** Models that share the tier of one listed above. A customer may choose one; nothing escalates to it, from it or past it. */
+const SAME_TIER_AS: Readonly<Partial<Record<ModelId, ModelId>>> = { 'opus-5.6': 'opus-5' };
+
+/** A model's tier, or -1 for an unknown id. floors.ts compares these. */
 export function tierRank(model: ModelId): number {
-  return MODEL_TIER_ORDER.indexOf(model);
+  return MODEL_TIER_ORDER.indexOf(Object.hasOwn(SAME_TIER_AS, model) ? SAME_TIER_AS[model]! : model);
 }

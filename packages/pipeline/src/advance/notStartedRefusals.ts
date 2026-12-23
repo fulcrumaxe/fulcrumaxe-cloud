@@ -55,6 +55,7 @@ export const NOT_STARTED_CLASS = Object.freeze({
   no_card: "permanent",
   account_not_found: "permanent",
   unknown_model: "permanent",
+  model_needs_newer_sandbox: "permanent",
   backend_not_selectable: "permanent",
   role_not_runner_eligible: "permanent",
   // The survey start (D#845 ON-10b1) shares the seat and the execution target with the reviewers but is never a reviewer start: nothing here is a review card the person can continue.

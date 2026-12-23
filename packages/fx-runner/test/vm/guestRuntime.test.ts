@@ -248,6 +248,13 @@ describe("RT-3 criterion 16: inputs, env and the binary (fake launch)", () => {
     expect(await refusalOf(createGuestRuntime(noFlag.config()).start(startOpts()))).toBe("claude_flags_unsupported");
     expect(noFlag.runs).toEqual([]);
   });
+  it("a model newer than the guest's CLI is claude_version_unsupported, naming the version needed, before any job file is written or the CLI starts", async () => {
+    const g = makeGuest();
+    const rt = createGuestRuntime(g.config());
+    await expect(rt.start(startOpts({ model: "claude-opus-5-6" }))).rejects.toMatchObject({ code: "claude_version_unsupported", message: expect.stringContaining("needs Claude Code 2.1.354 or newer") });
+    expect(g.written).toEqual([]);
+    expect(g.runs).toEqual([]);
+  });
   it("a failed check is not remembered: the next start asks again", async () => {
     const g = makeGuest();
     g.version = "2.1.10 (Claude Code)\n";

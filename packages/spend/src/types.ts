@@ -38,7 +38,7 @@ export type Trigger = 'foreground' | 'background';
 
 export type Purpose = 'run' | 'preview';
 
-export type ModelId = 'haiku-4.5' | 'sonnet-5' | 'opus-5';
+export type ModelId = 'haiku-4.5' | 'sonnet-5' | 'opus-5' | 'opus-5.6';
 
 /** Normalized per-message usage. Shape mirrors packages/runtime's
  * NormalizedUsage (H04) so a caller can pass a runtime event straight

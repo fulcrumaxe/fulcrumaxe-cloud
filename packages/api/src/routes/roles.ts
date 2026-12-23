@@ -7,6 +7,10 @@ import { setRoleModel } from "@fx/core/src/role-settings/setModel.js";
 import { InvalidRoleSettingsInputError } from "@fx/core/src/role-settings/errors.js";
 import { ROLE_MODEL_IDS, type RoleModelId } from "@fx/core/src/role-settings/types.js";
 import { allowedModelsFor, applyCustomerOverride, floorFor, loadLiveRoutingTable } from "@fx/model-router";
+import { isClaudeModelId } from "@fx/spend";
+// Relative import: not a dependency of this package.
+import { SANDBOX_CLI_VERSION } from "@fx/core/src/runs/sandboxCliVersion.js";
+import { cliRunsModel } from "../../../runner-protocol/src/cliModels.js";
 import { NotFoundError } from "@fx/core/src/tenancy/errors.js";
 import type { RoleMode, RoleSettingsEntry } from "@fx/core/src/role-settings/types.js";
 import type { RouteEntry } from "../registry.js";
@@ -61,6 +65,14 @@ async function modelResolvers(pool: Pool): Promise<RoleModelResolvers> {
   return { routedModelFor: (role) => routed.get(role), floorFor: (role) => floorFor(role) as RoleModelId | undefined };
 }
 
+/**
+ * The models a person can choose now: priced, and known to the CLI in the sandbox image this build pins. A newer model appears by itself once both are true.
+ * A runner's own CLI is not known here; the runner refuses a model it is too old for.
+ */
+export function offeredModelIds(cliVersion: string = SANDBOX_CLI_VERSION): RoleModelId[] {
+  return ROLE_MODEL_IDS.filter((id) => isClaudeModelId(id) && cliRunsModel(id, cliVersion));
+}
+
 function toRoleItem(entry: RoleSettingsEntry): z.infer<typeof roleResponseSchema> {
   return {
     role: entry.role,
@@ -68,7 +80,7 @@ function toRoleItem(entry: RoleSettingsEntry): z.infer<typeof roleResponseSchema
     allowed_modes: entry.allowedModes,
     model: entry.model,
     model_floor: floorFor(entry.role) ?? null,
-    allowed_models: allowedModelsFor(entry.role, undefined, ROLE_MODEL_IDS),
+    allowed_models: allowedModelsFor(entry.role, undefined, offeredModelIds()),
     expected_spend: {
       text: entry.costLine.text,
       monthly_usd: entry.costLine.monthlyUsd,
@@ -128,6 +140,9 @@ export const roleRoutes: RouteEntry[] = [
         // role and model). An id outside the three is left to the service's
         // own check; the database CHECK is the last backstop.
         if (body.model !== null && (ROLE_MODEL_IDS as readonly string[]).includes(body.model)) {
+          if (!offeredModelIds().includes(body.model as RoleModelId)) {
+            throw new InvalidRoleSettingsInputError(`"${body.model}" is not available yet`, "model");
+          }
           const verdict = applyCustomerOverride(role, body.model as RoleModelId);
           if (!verdict.accepted) {
             throw new InvalidRoleSettingsInputError(verdict.reason, "model");

@@ -14,7 +14,8 @@ describe("the CLI-name table covers the price table", () => {
     expect(sameIds).toBe(true);
   });
 
-  it("the table has exactly the model ids the price table has", () => {
-    expect(Object.keys(CLI_MODEL_NAMES).sort()).toEqual([...claudeModelIds()].sort());
+  it("the table has the model ids the price table has, and the newer one whose price row is optional", () => {
+    // 'opus-5.6' has no row in this plan data, so it is not priced and not offered.
+    expect(Object.keys(CLI_MODEL_NAMES).sort()).toEqual([...claudeModelIds(), "opus-5.6"].sort());
   });
 });

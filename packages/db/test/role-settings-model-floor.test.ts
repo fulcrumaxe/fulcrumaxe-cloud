@@ -96,13 +96,21 @@ describe('migration 0645: role_settings model CHECKs and the model_changed audit
     ).rejects.toMatchObject({ code: PG_ERROR.CHECK_VIOLATION });
   });
 
+  it('a floored role on opus-5.6 is refused: the floored-role allowlist has no entry for it', async () => {
+    const s = await seedRepo();
+    for (const role of ['security-reviewer', 'security-expert', 'site-verifier']) {
+      await expect(insertRow(s, role, 'opus-5.6'), role).rejects.toThrow(/role_settings_model_floor/);
+    }
+  });
+
   it('NULL, an at-floor model and a non-floored role on haiku-4.5 are accepted', async () => {
     const s = await seedRepo();
     await insertRow(s, 'security-reviewer', null);
     await insertRow(s, 'security-expert', 'sonnet-5');
     await insertRow(s, 'debater', 'haiku-4.5');
     await insertRow(s, 'executor', 'opus-5');
+    await insertRow(s, 'planner', 'opus-5.6');
     const { rows } = await admin.query(`SELECT 1 FROM role_settings WHERE repo_id = $1`, [s.repoId]);
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(5);
   });
 });

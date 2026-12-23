@@ -141,3 +141,15 @@ describe('effective model: override, else routed, never below the floor', () => 
     expect(TOKEN_COVERAGE_CAVEAT).toContain('estimate based on the selected model');
   });
 });
+
+describe('Opus 5 and Opus 5.6 are one tier', () => {
+  it('a floor of either accepts both, and neither is raised to the other', () => {
+    expect(effectiveModelId('opus-5.6', 'sonnet-5', 'opus-5')).toBe('opus-5.6');
+    expect(effectiveModelId('opus-5', 'sonnet-5', 'opus-5.6')).toBe('opus-5');
+    expect(effectiveModelId('opus-5.6', 'sonnet-5', 'sonnet-5')).toBe('opus-5.6');
+  });
+  it('the tier name opus still stands for Opus 5', () => {
+    expect(seedTierForModelId('opus-5.6')).toBe('opus');
+    expect(modelIdForSeedTier('opus')).toBe('opus-5');
+  });
+});

@@ -81,9 +81,10 @@ import {
   type ReaderCause,
 } from "../sandboxPort.js";
 import { reportError } from "@fx/telemetry";
-import { DEPLOY_VERIFIER_ROLE, SURVEY_ROLE, mergeContextLedgerMeasures, type ContextLedgerMeasure, type ContextSection, type ContextSpill } from "@fulcrumaxe/runner-protocol";
+import { DEPLOY_VERIFIER_ROLE, SURVEY_ROLE, cliRunsModel, mergeContextLedgerMeasures, type ContextLedgerMeasure, type ContextSection, type ContextSpill } from "@fulcrumaxe/runner-protocol";
 import { recordContextFigure, recordContextLedger } from "../contextLedgerWriter.js";
 import { SandboxPortError, modelIdForCliName } from "../vercelSandboxPort.js";
+import { CLAUDE_CLI_VERSION } from "../sandboxRuntime.js";
 import type { BrokenConnectionCode, ConnectionStatusPort } from "../connectionStatusPort.js";
 import type { ModelProvider, NormalizedEvent } from "../types.js";
 
@@ -144,6 +145,8 @@ export interface VerifyAccessPort {
 export interface SandboxTargetDeps {
   verifyAccess?: VerifyAccessPort;
   pool: Pool;
+  /** The CLI version in the sandbox image. Defaults to the pinned one; a test gives another. */
+  cliVersion?: string;
   sandboxPort: SandboxPort;
   decryptTenantKey: DecryptTenantKey;
   /** D#66: constructor dependency only, no default. Nothing in
@@ -477,6 +480,8 @@ export class SandboxTarget implements ExecutionTarget {
     void client;
     // Before anything is reserved: no money is held for a run our sandbox will not take.
     if (run.role === SURVEY_ROLE) return { admitted: false, reason: "role_runner_only" };
+    // Before the price: the reason a person can act on. No other model is used in its place.
+    if (!cliRunsModel(run.model, this.deps.cliVersion ?? CLAUDE_CLI_VERSION)) return { admitted: false, reason: "model_needs_newer_sandbox" };
     // C46 MP-MODEL: a model outside `@fx/spend`'s price table has no live
     // meter, so the run is refused before it reserves anything or gets a
     // sandbox (metering no longer skips an unpriced model).
@@ -2747,6 +2752,8 @@ function pricedModel(runModel: ModelId, claimed: string | undefined): { model: M
   if (claimed === undefined) return { model: runModel, unknown: false };
   const id = modelIdForCliName(claimed);
   if (id === undefined) return { model: mostExpensiveModelId(), unknown: true };
+  // A CLI name with no price row is priced like any other name this system cannot price: at the dearest rate, never at nothing.
+  if (!isKnownModelId(id)) return { model: mostExpensiveModelId(), unknown: true };
   return { model: rankUsd(id) > rankUsd(runModel) ? id : runModel, unknown: false };
 }
 

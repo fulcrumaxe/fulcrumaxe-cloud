@@ -18,7 +18,7 @@ import { MAX_LINE_INPUT_SIDE_TOKENS, MAX_LINE_OUTPUT_TOKENS, MAX_METERED_IDS, SE
 import { claudeArgv } from "../../engines/claude/argv.js";
 import { CLI_MODEL, RUN_ID, type EngineStartOptions, type RunOutcome } from "../../engines/claude/engine.js";
 import { confineFileTools } from "../../engines/claude/filePermissions.js";
-import { missingFlags, parseVersion, versionSupported, MIN_CLAUDE_VERSION } from "../../engines/claude/pin.js";
+import { missingFlags, modelTooNewFor, parseVersion, versionSupported, MIN_CLAUDE_VERSION } from "../../engines/claude/pin.js";
 import { DEFAULT_KILL_GRACE_MS } from "../../engines/claude/processGroup.js";
 import { EngineRefusal } from "../../engines/claude/refusal.js";
 import { createRunLog } from "../../engines/claude/stream.js";
@@ -252,6 +252,8 @@ export function createGuestRuntime(config: GuestRuntimeConfig): AgentRuntime & {
     let stream: GuestStream;
     try {
       engineVersion = await binaryVersion(env);
+      const tooNewFor = modelTooNewFor(opts.model, engineVersion);
+      if (tooNewFor !== undefined) throw new EngineRefusal("claude_version_unsupported", tooNewFor);
       await config.writeFiles(files.files);
       stream = await config.launch({ id: `${opts.runId}-${stamp()}`, cmd: "/bin/sh", args: ["-c", WRAP, "fx-run", pidFile, files.tempDir, agentPath, ...argv], cwd: workdir, env: runEnv, stdin: Buffer.from(opts.prompt), timeoutS, withToken: true, user: "ubuntu" });
     } catch (error) {

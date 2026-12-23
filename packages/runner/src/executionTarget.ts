@@ -177,6 +177,8 @@ export interface HookResult {
 export type AdmitDenyReason =
   | DenyReason
   | "unknown_model"
+  /** The model needs a newer CLI than the pinned sandbox image carries. No other model is used instead. */
+  | "model_needs_newer_sandbox"
   | "backend_not_selectable"
   | "runner_daily_limit"
   | "public_repo"
@@ -206,6 +208,7 @@ export interface PrecheckRun {
 /** The same set at run time, for the one write site. A record, so a new reason fails tsc here until it is listed. */
 const ADMIT_DENY_REASON_SET: Readonly<Record<AdmitDenyReason, true>> = {
   unknown_model: true,
+  model_needs_newer_sandbox: true,
   backend_not_selectable: true,
   account_not_active: true,
   model_connection_not_ok: true,

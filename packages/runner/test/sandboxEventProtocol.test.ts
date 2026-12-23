@@ -258,7 +258,7 @@ describe("EV-CMD: claude print mode, prompt on stdin, pinned version", () => {
 
 describe("C55 criterion 16: --model is an explicit table lookup, never the price-table id", () => {
   it("every price-table id has a CLI name, and the inverse finds it", () => {
-    expect(Object.keys(CLI_MODEL_NAMES).sort()).toEqual(Object.keys(claudePricing()).sort());
+    expect(Object.keys(CLI_MODEL_NAMES).sort()).toEqual([...Object.keys(claudePricing()), "opus-5.6"].sort()); // its row is optional and this data has none
     for (const [id, cliName] of Object.entries(CLI_MODEL_NAMES)) {
       expect(cliName).not.toBe(id);
       expect(modelIdForCliName(cliName)).toBe(id);
@@ -269,7 +269,7 @@ describe("C55 criterion 16: --model is an explicit table lookup, never the price
   it("the port's table is the runner-protocol table itself, the one fx-runner maps through, not a copy", () => {
     expect(CLI_MODEL_NAMES).toBe(protocolCliModelNames);
     expect(modelIdForCliName).toBe(protocolModelIdForCliName);
-    expect(CLI_MODEL_NAMES).toEqual({ "haiku-4.5": "claude-haiku-4-5", "sonnet-5": "claude-sonnet-5", "opus-5": "claude-opus-5" });
+    expect(CLI_MODEL_NAMES).toEqual({ "haiku-4.5": "claude-haiku-4-5", "sonnet-5": "claude-sonnet-5", "opus-5": "claude-opus-5", "opus-5.6": "claude-opus-5-6" });
   });
 
   it("the recorded argv for a haiku-4.5 run carries the table's value, not the price-table id", async () => {

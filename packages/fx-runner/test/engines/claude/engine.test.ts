@@ -222,3 +222,11 @@ describe("engine run", () => {
     expect((await outcomeOf(handle)).failureReason).not.toBe("claude_flags_unsupported");
   });
 });
+
+describe("a model newer than the CLI", () => {
+  it("is refused before any job process starts, naming the version needed; no other model is used", async () => {
+    const rig = makeRig();
+    await expect(engineFor(rig).start({ ...rig.startOptions(), model: "claude-opus-5-6" })).rejects.toMatchObject({ code: "claude_version_unsupported", message: expect.stringContaining("needs Claude Code 2.1.354 or newer") });
+    expect(rig.fake.calls().filter((c) => c.includes("--model"))).toEqual([]);
+  });
+});

@@ -38,7 +38,8 @@ export function contextWindowTokensFor(model: string): number | undefined {
 
 /** The claude-code price table, straight from the plan data (the same object each call). */
 export function claudePricing(): Readonly<Record<ModelId, ModelRate>> {
-  return loadPlanData().pricing.claude;
+  // A newer model's row is optional. Ids come from claudeModelIds(), and computeModelUsd refuses one with no row.
+  return loadPlanData().pricing.claude as Readonly<Record<ModelId, ModelRate>>;
 }
 
 /** When the price tables were last read from the vendors. */
@@ -50,7 +51,7 @@ export function pricingFetchedAt(): string {
  * The claude-code model ids, an explicit list and never the price table's keys: the table may carry pricing-only keys (the gateway's 'sonnet-5.5')
  * that are not models this system selects. Adding a model id means adding it here and to `ModelId`.
  */
-const CLAUDE_MODEL_IDS = ['haiku-4.5', 'sonnet-5', 'opus-5'] as const satisfies readonly ModelId[];
+const CLAUDE_MODEL_IDS = ['haiku-4.5', 'sonnet-5', 'opus-5', 'opus-5.6'] as const satisfies readonly ModelId[];
 type MissingModelId = Exclude<ModelId, (typeof CLAUDE_MODEL_IDS)[number]>;
 const noMissingModelId: [MissingModelId] extends [never] ? true : false = true;
 void noMissingModelId;
@@ -72,7 +73,9 @@ const MTOK = 1_000_000;
  * the (cached) plan-data read -- meter() calls this per event on a hot path,
  * with no Postgres access needed (Spec H05 pass/fail 3). */
 export function computeModelUsd(model: ModelId, usage: UsageTokens): number {
-  return computeUsd(claudePricing()[model], usage);
+  const rate: ModelRate | undefined = claudePricing()[model];
+  if (rate === undefined) throw new Error(`computeModelUsd: no price for model ${model}`);
+  return computeUsd(rate, usage);
 }
 
 /** USD cost of one usage event at an explicit rate. `reasoningTokens` are

@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, 
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOST_REQUIRED_FLAGS, REQUIRED_FLAGS } from "../../../src/engines/claude/argv.js";
-import { MIN_CLAUDE_VERSION, compareVersions, parseVersion, resolveClaudePath, storedBinarySource, versionSupported } from "../../../src/engines/claude/pin.js";
+import { MIN_CLAUDE_VERSION, modelTooNewFor, compareVersions, parseVersion, resolveClaudePath, storedBinarySource, versionSupported } from "../../../src/engines/claude/pin.js";
 import { cleanEnv } from "../../../src/job/cleanEnv.js";
 import { PACKAGE_DIR } from "../../helpers/srcFiles.js";
 import { DEFAULT_VERSION, FULL_HELP, countingSpawn, helpWithout, makeFake, type Fake } from "./harness.js";
@@ -178,5 +178,13 @@ describe("flag capability check", () => {
     writeFileSync(path.join(cacheDir, "claude-flags.json"), "{ not json");
     await expect(source(makeFake(), { cacheDir }).load()).resolves.toBeDefined();
     expect(JSON.parse(readFileSync(path.join(cacheDir, "claude-flags.json"), "utf8"))).toEqual({ [DEFAULT_VERSION]: { missing: [], host: [], hostSet: HOST_REQUIRED_FLAGS.join(",") } });
+  });
+});
+
+describe("a model newer than the CLI", () => {
+  it("is refused in words that name the version needed; other models and a new enough CLI are not", () => {
+    expect(modelTooNewFor("claude-opus-5-6", "2.1.353")).toBe("claude-opus-5-6 needs Claude Code 2.1.354 or newer and this is 2.1.353; upgrade Claude Code");
+    expect(modelTooNewFor("claude-opus-5-6", "2.1.354")).toBeUndefined();
+    for (const other of ["claude-opus-5", "claude-sonnet-5", "claude-host-default"]) expect(modelTooNewFor(other, "2.1.295"), other).toBeUndefined();
   });
 });

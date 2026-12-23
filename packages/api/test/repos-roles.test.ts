@@ -1,3 +1,8 @@
+import { resetPlanDataCache } from '@fx/plan-data';
+import { ROLE_MODEL_IDS } from '@fx/core/src/role-settings/types.js';
+import { CLI_MODEL_NAMES } from '../../runner-protocol/src/cliModels.js';
+import { allowedModelsFor } from '@fx/model-router';
+import { offeredModelIds } from '../src/routes/roles.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
@@ -336,6 +341,33 @@ describe('D#31 API-8a: repos, settings and roles', () => {
     expect(await auditCount(owner.accountId, 'role_settings.mode_changed')).toBe(1);
     const { rows } = await admin.query<{ model: string }>(`SELECT model FROM role_settings WHERE repo_id = $1 AND role = $2`, [repoId, target.role]);
     expect(rows[0]!.model).toBe('opus-5');
+  });
+
+  it('Opus 5.6 is offered only with a price row and a sandbox CLI that knows it, and a PATCH to it is 422 with no write until then', async () => {
+    expect([...ROLE_MODEL_IDS].sort()).toEqual(Object.keys(CLI_MODEL_NAMES).sort()); // every choosable id has a CLI name
+    expect(offeredModelIds('2.1.354')).not.toContain('opus-5.6'); // no price row in the data
+    const saved = process.env.FX_PLAN_DATA!;
+    const data = JSON.parse(saved) as { pricing: { claude: Record<string, unknown> } };
+    data.pricing.claude['opus-5.6'] = data.pricing.claude['opus-5'];
+    process.env.FX_PLAN_DATA = JSON.stringify(data);
+    resetPlanDataCache();
+    try {
+      expect(offeredModelIds('2.1.353')).not.toContain('opus-5.6');
+      expect(offeredModelIds('2.1.354')).toContain('opus-5.6');
+      expect(allowedModelsFor('executor', undefined, offeredModelIds('2.1.354'))).toContain('opus-5.6');
+      expect(allowedModelsFor('security-reviewer', undefined, offeredModelIds('2.1.354'))).not.toContain('opus-5.6');
+    } finally {
+      process.env.FX_PLAN_DATA = saved;
+      resetPlanDataCache();
+    }
+    const owner = await seedAccountWithMember(admin, { role: 'owner' });
+    const { repoId } = await seedRepo(owner.accountId, 'team');
+    const target = (await roles(owner, repoId))[0]!;
+    expect(target.allowed_models).not.toContain('opus-5.6');
+    const res = await call(owner, 'PATCH', `/repos/${repoId}/roles/${target.role}`, { model: 'opus-5.6' });
+    expect(res.status).toBe(422);
+    expect(JSON.stringify(await res.json())).toContain('not available yet');
+    expect((await roles(owner, repoId))[0]!.model).toBe(target.model);
   });
 
   it('criterion 6: a mode outside allowedModes, both mode and model, an unknown role and an empty body are refused with no write', async () => {

@@ -7,13 +7,31 @@
  * Confirmed against the installed CLI (2.1.295, 2026-10-09): each value is accepted as `--model`, and `message.model` reports the
  * same name back. The price-table ids themselves are not CLI names: the CLI answers "There's an issue with the selected model".
  */
-export type PriceModelId = "haiku-4.5" | "sonnet-5" | "opus-5";
+export type PriceModelId = "haiku-4.5" | "sonnet-5" | "opus-5" | "opus-5.6";
 
 export const CLI_MODEL_NAMES: Readonly<Record<PriceModelId, string>> = {
   "haiku-4.5": "claude-haiku-4-5",
   "sonnet-5": "claude-sonnet-5",
   "opus-5": "claude-opus-5",
+  "opus-5.6": "claude-opus-5-6",
 };
+
+/** The oldest CLI that knows a model, for a model newer than the minimum CLI. An id not listed runs on every supported CLI. */
+export const MODEL_MIN_CLI: Readonly<Partial<Record<PriceModelId, string>>> = { "opus-5.6": "2.1.354" };
+
+/**
+ * Whether a CLI of `version` (`x.y.z`) can run the model. A version that cannot be read runs only models with no minimum. A caller that answers no refuses the run:
+ * it never picks another model.
+ */
+export function cliRunsModel(id: string, version: string): boolean {
+  const min = Object.hasOwn(MODEL_MIN_CLI, id) ? MODEL_MIN_CLI[id as PriceModelId] : undefined;
+  if (min === undefined) return true;
+  const have = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (have === null) return false;
+  const need = min.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (Number(have[i + 1]) !== need[i]) return Number(have[i + 1]) > need[i]!;
+  return true;
+}
 
 /** The CLI's `--model` name for a price-table id, else `undefined` (own keys only: `constructor` and `__proto__` are not ids). */
 export function cliModelNameFor(id: string): string | undefined {

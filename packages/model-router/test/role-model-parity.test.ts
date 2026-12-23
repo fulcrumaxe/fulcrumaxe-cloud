@@ -7,7 +7,7 @@ import { createPool } from '@fx/db/src/pool.js';
 // place the three copies of the model list are compared.
 import { ROLE_MODEL_IDS } from '../../core/src/role-settings/types.js';
 import { ROLE_FLOORS, meetsFloor } from '../src/floors.js';
-import { MODEL_TIER_ORDER, type ModelId } from '../src/types.js';
+import { tierRank, type ModelId } from '../src/types.js';
 
 /**
  * D#31 API-8b: the H22 floor is enforced in three places -- the API route
@@ -51,23 +51,23 @@ describe('[pg] role_settings.model: route floor, core ids and database CHECK agr
     return [...def.matchAll(/'([^']+)'/g)].map((m) => m[1]!);
   }
 
-  it("core's ROLE_MODEL_IDS, the router's MODEL_TIER_ORDER and the CHECK's model list are the same set", async () => {
-    expect([...ROLE_MODEL_IDS].sort()).toEqual([...MODEL_TIER_ORDER].sort());
+  it("core's ROLE_MODEL_IDS, and the CHECK's model list are the same set, and every id has a tier", async () => {
+    for (const id of ROLE_MODEL_IDS) expect(tierRank(id), id).toBeGreaterThanOrEqual(0);
     const known = (await checkDefinitions()).find((d) => !d.includes('security-'));
     expect(known).toBeDefined();
-    expect(quoted(known!).sort()).toEqual([...MODEL_TIER_ORDER].sort());
+    expect(quoted(known!).sort()).toEqual([...ROLE_MODEL_IDS].sort());
   });
 
   it("the floor CHECK names exactly ROLE_FLOORS' roles", async () => {
     const floor = (await checkDefinitions()).find((d) => d.includes('security-'));
     expect(floor).toBeDefined();
-    const roles = quoted(floor!).filter((q) => !(MODEL_TIER_ORDER as readonly string[]).includes(q));
+    const roles = quoted(floor!).filter((q) => !(ROLE_MODEL_IDS as readonly string[]).includes(q));
     expect(roles.sort()).toEqual(Object.keys(ROLE_FLOORS).sort());
   });
 
   it('for every floored role and every model, the CHECK accepts exactly when meetsFloor is true', async () => {
     for (const role of [...Object.keys(ROLE_FLOORS), 'executor']) {
-      for (const model of MODEL_TIER_ORDER as readonly ModelId[]) {
+      for (const model of ROLE_MODEL_IDS as readonly ModelId[]) {
         await pool.query('DELETE FROM role_settings WHERE repo_id = $1', [repoId]);
         const insert = pool.query(
           `INSERT INTO role_settings (account_id, repo_id, role, mode, model) VALUES ($1, $2, $3, 'off', $4)`,
