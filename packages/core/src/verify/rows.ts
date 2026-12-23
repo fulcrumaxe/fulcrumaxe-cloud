@@ -39,10 +39,16 @@ export const VERIFY_DETAIL_CODES = [
   'too_large', 'not_json', 'bad_shape', 'extra_key', 'duplicate_journey', 'bad_value', 'unknown_journey',
   'browser_not_connected', 'verify_signin_missing', 'verify_browser_unavailable', 'verify_answer_missing',
   'public_repo', 'repo_visibility_unknown', 'verified_consent_stale',
+  // D#6 P5: the sandbox check's own ends.
+  'sandbox_stopped', 'sandbox_not_started', 'run_timed_out', 'test_account_missing', 'test_account_not_member', 'test_account_not_allowed', 'target_not_allowed', 'sandbox_not_set_up', 'run_cancelled',
   // D#6 P4c: with `journey_blocked`, a journey needs an action or page the checking session is refused; a person does that step.
   'person_step',
   // D#6 P4c: with `journey_blocked`, a request was stopped by the browser's own rule or got no answer.
   'request_not_completed',
+  // D#6 P5: with `run_failed`, the check's run ended and its outcome could not be recorded.
+  'result_not_saved',
+  // D#6 P5: with `run_failed`, the repository or the account stopped being checkable before the row finished.
+  'repo_not_reachable', 'account_inactive',
 ] as const;
 export type VerifyDetailCode = (typeof VERIFY_DETAIL_CODES)[number];
 export const isVerifyDetailCode = (value: unknown): value is VerifyDetailCode => typeof value === 'string' && (VERIFY_DETAIL_CODES as readonly string[]).includes(value);
@@ -59,6 +65,16 @@ export type AccountCheck = (typeof ACCOUNT_CHECKS)[number];
  */
 export const VERIFY_HOLD_REASONS = ['unconfigured', 'run_over_daily', 'daily_cap', 'needs_sign_in'] as const;
 export type VerifyHoldReason = (typeof VERIFY_HOLD_REASONS)[number];
+/** `agent_runs` has no column for why a run ended: it is on the run's own status event. `run` is the alias of the `agent_runs` row in the caller's query. */
+export const runFailureReasonSql = (run: string): string =>
+  `(SELECT e.payload->>'failureReason' FROM run_events e WHERE e.account_id = ${run}.account_id AND e.run_id = ${run}.id AND e.kind = 'run.status_changed' AND e.payload->>'to' = ${run}.status::text ORDER BY e.seq DESC LIMIT 1)`;
+/** D#6 P5: the two waits of a sandbox check that are not stored: derived from the row's last run (`verifyWaitOf`), so they need no hold column value. */
+export const VERIFY_RUN_WAITS = ['account_budget', 'sandbox_capacity'] as const;
+export type VerifyRunWait = (typeof VERIFY_RUN_WAITS)[number];
+export function verifyWaitOf(status: string, failureReason: string | null): VerifyRunWait | null {
+  if (status === 'refused_spend' && (failureReason === 'model_budget_exceeded' || failureReason === 'compute_cap_exceeded')) return 'account_budget';
+  return status === 'cancelled' && failureReason === 'provider_capacity' ? 'sandbox_capacity' : null;
+}
 export const JOURNEY_RESULTS = ['pass', 'fail', 'blocked', 'unverified'] as const;
 export type JourneyResultWord = (typeof JOURNEY_RESULTS)[number];
 
@@ -80,10 +96,54 @@ export interface JourneyResult {
    * never by the model. Present on every journey once the runner sent the map; absent means not observed (an older runner, another browser method): the model's own `reloaded` then stands, as before.
    */
   reloads_seen?: number;
-  /** D#6 P4c: what the app refused while this journey was checked, as `METHOD /route`, recorded by the sandbox's browser server. A person has to do these. */
+  /** D#6 P4c and P5: what the app refused while this journey was checked, as `METHOD /route` (our side's own record, or the browser server's), never the model's words. A person has to do these. */
   refused?: string[];
   /** Some of those names are left out, to keep the stored row within its size limit. */
   refused_more?: true;
+  /** D#6 P5: the tester reported this journey failed, but part of the check was refused, so it is held as blocked for a person to judge. Set only by the cloud. */
+  reported_fail?: boolean;
+}
+
+/** The table's limit on a stored result, in bytes of the database's own text of it (1003's check). */
+export const RESULT_MAX_BYTES = 262_144;
+const CUT_MARK = '… [cut]';
+const SHORT_TEXT = 40;
+/** Never less than the database's text: it has a space where this has a line break. It writes a tiny number out in full (a number, not a text that reads like one), which is allowed for. */
+const storedBytes = (value: unknown): number => {
+  const text = JSON.stringify(value, null, 1);
+  const outsideTexts = text.replace(/"(?:[^"\\]|\\.)*"/g, '');
+  return new TextEncoder().encode(text).length + 330 * (outsideTexts.match(/\de-\d/g)?.length ?? 0);
+};
+
+/**
+ * The result as it can be stored: unchanged when it fits. Otherwise the steps' texts are cut, the longest first, each cut marked. A journey, its verdict and its
+ * marks are never left out. When even short texts do not fit, each journey's middle steps go; refused names go only after that (`refused_more` says so), and a
+ * journey that had any keeps at least one.
+ */
+export function fitVerifyResult(result: readonly JourneyResult[]): readonly JourneyResult[] {
+  if (storedBytes(result) <= RESULT_MAX_BYTES) return result;
+  const cut = (text: string, keep: number): string => {
+    const chars = [...text];
+    return chars.length > keep + CUT_MARK.length ? chars.slice(0, keep).join('') + CUT_MARK : text;
+  };
+  const cutTo = (from: readonly JourneyResult[], keep: number): JourneyResult[] => from.map((r) => ({ ...r, steps: r.steps.map((s) => ({ ...s, did: cut(s.did, keep), dom_fact: cut(s.dom_fact, keep) })) }));
+  const fits = (from: readonly JourneyResult[], keep: number): boolean => storedBytes(cutTo(from, keep)) <= RESULT_MAX_BYTES;
+  let base = [...result];
+  if (!fits(base, SHORT_TEXT)) base = base.map((r) => (r.steps.length > 2 ? { ...r, steps: [r.steps[0]!, r.steps.at(-1)!] } : r));
+  while (!fits(base, SHORT_TEXT)) {
+    const most = Math.max(0, ...base.map((r) => r.refused?.length ?? 0));
+    if (most <= 1) break;
+    base = base.map((r) => ((r.refused?.length ?? 0) === most ? { ...r, refused: r.refused!.slice(0, -1), refused_more: true as const } : r));
+  }
+  // The longest texts kept that fit: everything longer than `low` characters is cut to it.
+  let low = 0;
+  let high = Math.max(0, ...base.flatMap((r) => r.steps.flatMap((s) => [s.did.length, s.dom_fact.length])));
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(base, mid)) low = mid;
+    else high = mid - 1;
+  }
+  return cutTo(base, low);
 }
 
 /** The moves a row may make: the same graph the table's trigger holds. A finished row has none. */
@@ -436,7 +496,7 @@ export async function finishVerifyRow(client: PoolClient, accountId: string, row
     if (input.status === 'failed' && !input.result.some((r) => r.result === 'fail')) throw bad('a failed row needs a failed journey');
   }
   if (input.status === 'unverified' && input.result != null) assertResultMatches(row.journeys, input.result);
-  const result = input.result == null ? null : JSON.stringify(input.result);
+  const result = input.result == null ? null : JSON.stringify(fitVerifyResult(input.result));
   const reason = input.status === 'unverified' ? input.reason : null;
   const accountCheck = input.accountCheck ?? null;
   if (accountCheck !== null && !ACCOUNT_CHECKS.includes(accountCheck)) throw bad('unknown account check');
@@ -486,7 +546,7 @@ export async function attachBugItem(client: PoolClient, accountId: string, rowId
   return r.rowCount === 1;
 }
 
-/** The undo of turning verification on: rows that have not started running end `unverified: verify_disabled`. A row already running finishes by its own run. Returns the ids ended. */
+/** The undo of turning verification on: rows that have not started running end `unverified: verify_disabled`. A row already running is left to the closing sweep (verifyCloser.ts in the worker), which ends it the same way. Returns the ids ended. */
 export async function endUnstartedRows(client: PoolClient, accountId: string, repoId: string): Promise<string[]> {
   const { rows } = await client.query<{ id: string }>(`SELECT id FROM verify_rows WHERE account_id = $1 AND repo_id = $2 AND status IN ('pending', 'deploying') ORDER BY created_at, id FOR UPDATE`, [accountId, repoId]);
   const ended: string[] = [];
@@ -518,7 +578,7 @@ export async function readStreak(client: PoolClient, accountId: string, repoId: 
 
 /**
  * Saves settings and, when this save turns an enabled repository off, ends the rows that never started (`unverified: verify_disabled`) in the same transaction:
- * the undo path of the whole stage. A row already running finishes by its own run and keeps what it finds. Turning it back on starts clean: new merges open new rows.
+ * the undo path of the whole stage. A row already running is ended the same way by the closing sweep within 10 minutes; nothing it found is kept. Turning it back on starts clean: new merges open new rows.
  */
 export async function saveVerifySettings(client: PoolClient, accountId: string, repoId: string, userId: string, patch: VerifySettingsPatch): Promise<{ settings: VerifySettings; endedRows: string[] }> {
   const { settings, turnedOff } = await writeVerifySettings(client, accountId, repoId, userId, patch);

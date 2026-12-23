@@ -579,6 +579,10 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "verify_setting_invalid",
   "verify_row_invalid",
   "verify_bug_item_not_attached",
+  // D#6 P5: a post-merge check whose result the database will never take; the row ended without it.
+  "verify_result_not_saved",
+  // D#6 P5: a failed check whose bug item the database would not take; the result is kept.
+  "verify_bug_item_not_filed",
   // Item pull request branch binding (D#599 PL-2b-2): the proxy and the ticket route refused a branch the run is not bound to.
   "runner_branch_unbound",
   "ticket_branch_unbound",

@@ -16,6 +16,7 @@ export { isVerifyTokenShaped };
  *
  *   - Staging only. Both `FX_DEPLOY_KIND` and `FX_DEPLOY_ENV` must be exactly `staging`, or nothing is signed and nothing accepted.
  *   - Off unless `FX_VERIFY_SESSION_REPO_IDS` and `FX_VERIFY_SESSION_USER_ID` are both set and well formed. One user, named there.
+ *   - The repository's own on/off switch (`verify_settings.enabled`) is on, read at the time of asking.
  *   - One run: its id is the run's id. It ends 45 minutes after the run row was made, however often it is signed, and nothing
  *     re-issues it. It is refused once the run is no longer pending or running, once revoked, or after "sign out everywhere".
  */
@@ -63,9 +64,12 @@ export function verifySessionSettings(env: Env = process.env): VerifySessionSett
   return { repoIds: new Set(repos), userId };
 }
 
+/** Whether a session could be signed at all: the signing secret is set and long enough. */
+export const verifySigningConfigured = (env: Env): boolean => (env.FX_SESSION_SECRET?.length ?? 0) >= 32;
+
 async function signingKey(env: Env): Promise<Uint8Array | null> {
-  const secret = env.FX_SESSION_SECRET;
-  if (!secret || secret.length < 32) return null;
+  if (!verifySigningConfigured(env)) return null;
+  const secret = env.FX_SESSION_SECRET!;
   const bytes = new TextEncoder();
   const base = await crypto.subtle.importKey('raw', bytes.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', base, bytes.encode(KEY_LABEL)));
@@ -91,7 +95,10 @@ async function liveRun(
   if (role === null) return null;
   const run = await withTenant(pools.pool, accountId, userId, async (client) => {
     const { rows } = await client.query<{ role: string; status: string; repo_id: string | null; created_at: Date }>(
-      'SELECT role, status, dispatch_repo_id AS repo_id, created_at FROM agent_runs WHERE id = $1 AND account_id = $2',
+      // The repository's own switch is part of the answer: switching checking off ends the session at once, not when the run is ended.
+      `SELECT r.role, r.status, r.dispatch_repo_id AS repo_id, r.created_at FROM agent_runs r
+         JOIN verify_settings s ON s.account_id = r.account_id AND s.repo_id = r.dispatch_repo_id AND s.enabled
+        WHERE r.id = $1 AND r.account_id = $2`,
       [runId, accountId],
     );
     return rows[0];

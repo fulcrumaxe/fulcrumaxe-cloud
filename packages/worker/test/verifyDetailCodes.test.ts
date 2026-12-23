@@ -22,8 +22,12 @@ describe("VERIFY_DETAIL_CODES", () => {
   it("holds the runner's browser-job ends, each of which is a real runner_setup detail", () => {
     const refusedStarts = VERIFY_DETAIL_CODES.indexOf("public_repo");
     const runnerEnds = VERIFY_DETAIL_CODES.slice(VERIFY_DETAIL_CODES.indexOf("unknown_journey") + 1, refusedStarts);
-    // The rest are the reasons a job is refused before it starts, and last the two ways a sandbox check's journey stays blocked.
-    expect(VERIFY_DETAIL_CODES.slice(refusedStarts)).toEqual(["public_repo", "repo_visibility_unknown", "verified_consent_stale", "person_step", "request_not_completed"]);
+    // The rest are the reasons a job is refused before it starts.
+    const sandboxStarts = VERIFY_DETAIL_CODES.indexOf("sandbox_stopped");
+    expect(VERIFY_DETAIL_CODES.slice(refusedStarts, sandboxStarts)).toEqual(["public_repo", "repo_visibility_unknown", "verified_consent_stale"]);
+    // D#6 P5: then the ends of a check run in our sandbox, which no runner reports, then the two ways such a check's journey stays blocked, and last the cloud's own ends of a row (a result not saved, a repository or account no longer checkable).
+    expect(VERIFY_DETAIL_CODES.slice(sandboxStarts)).toEqual(["sandbox_stopped", "sandbox_not_started", "run_timed_out", "test_account_missing", "test_account_not_member", "test_account_not_allowed", "target_not_allowed", "sandbox_not_set_up", "run_cancelled", "person_step", "request_not_completed", "result_not_saved", "repo_not_reachable", "account_inactive"]);
+    for (const code of VERIFY_DETAIL_CODES.slice(sandboxStarts)) expect(RUNNER_SETUP_DETAILS, code).not.toContain(code);
     expect(runnerEnds).toEqual(["browser_not_connected", "verify_signin_missing", "verify_browser_unavailable", "verify_answer_missing"]);
     for (const code of runnerEnds) expect(RUNNER_SETUP_DETAILS, code).toContain(code);
     expect(RUNNER_SETUP_DETAILS.filter((d) => d.startsWith("verify_"))).toEqual(runnerEnds.filter((d) => d.startsWith("verify_")));

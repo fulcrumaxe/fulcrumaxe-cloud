@@ -1,11 +1,12 @@
 import type { ExecutionRun } from "./executionTarget.js";
+import { sandboxVerifyOrigin, type SandboxVerifySpec } from "./sandboxVerify.js";
 
 /**
  * D#2 RLR-5: what a later invocation needs to read a run's log in slices, beyond the run's row: the figures the reader's decisions are made against (the model,
  * the caps and the monthly budget, the limits, the extension allowance, who pays). Plain data, so the follower workflow can carry it. It holds NO prompt, role
  * card, clone target or token: a slice reads the file and never launches anything, and a workflow's arguments are kept by the workflow service.
  */
-export type SliceRunFacts = Pick<ExecutionRun, "role" | "product" | "repoId" | "pr" | "workItemId" | "model" | "backend" | "workdir" | "capUsd" | "timeoutMs" | "limits" | "maxExtensions" | "funding"> & {
+export type SliceRunFacts = Pick<ExecutionRun, "role" | "product" | "repoId" | "pr" | "workItemId" | "model" | "backend" | "workdir" | "capUsd" | "timeoutMs" | "limits" | "maxExtensions" | "funding" | "verify"> & {
   /** The run's spend inputs without the test clock. */
   spend: Omit<ExecutionRun["spend"], "now">;
 };
@@ -15,7 +16,7 @@ export function sliceFactsOf(run: ExecutionRun): SliceRunFacts {
   const { now: _now, ...spend } = run.spend;
   const picked = {
     role: run.role, product: run.product, repoId: run.repoId, pr: run.pr, workItemId: run.workItemId, model: run.model, backend: run.backend, workdir: run.workdir,
-    capUsd: run.capUsd, timeoutMs: run.timeoutMs, limits: run.limits, maxExtensions: run.maxExtensions, funding: run.funding, spend,
+    capUsd: run.capUsd, timeoutMs: run.timeoutMs, limits: run.limits, maxExtensions: run.maxExtensions, funding: run.funding, verify: run.verify, spend,
   };
   return Object.fromEntries(Object.entries(picked).filter(([, v]) => v !== undefined)) as unknown as SliceRunFacts;
 }
@@ -25,7 +26,7 @@ export function runOfSliceFacts(accountId: string, runId: string, f: SliceRunFac
   return { ...f, id: runId, accountId, roleCard: "", prompt: "" };
 }
 
-const KEYS = ["role", "product", "repoId", "pr", "workItemId", "model", "backend", "workdir", "capUsd", "timeoutMs", "limits", "maxExtensions", "funding", "spend"];
+const KEYS = ["role", "product", "repoId", "pr", "workItemId", "model", "backend", "workdir", "capUsd", "timeoutMs", "limits", "maxExtensions", "funding", "spend", "verify"];
 const SPEND_KEYS = ["workItemId", "plan", "estimateComputeUsd", "trigger", "estimateModelUsd", "monthlyModelBudgetUsd", "perSpawnCapUsd", "workItemKind", "purpose", "repoCount", "featureCapUsd", "smallCapUsd", "modelBrokeredBy", "envelopeFloorUsd"];
 const SHORT = /^[A-Za-z0-9._:\/-]{1,200}$/;
 const amount = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100_000;
@@ -58,6 +59,17 @@ export function parseSliceFacts(raw: unknown): SliceRunFacts | undefined {
     } else if (f.kind === "claim") {
       if (Object.keys(f).length !== 3 || typeof f.payerAccountId !== "string" || !SHORT.test(f.payerAccountId) || typeof f.fundingId !== "string" || !SHORT.test(f.fundingId)) return undefined;
     } else return undefined;
+  }
+  // D#6 P5: the method and a bare https origin, judged by the same rule the launch uses.
+  if (o.verify !== undefined) {
+    const v = o.verify as Record<string, unknown> | null;
+    if (typeof v !== "object" || v === null || Object.keys(v).length !== 2 || typeof v.baseUrl !== "string" || v.baseUrl.length > 300) return undefined;
+    try {
+      sandboxVerifyOrigin(v as unknown as SandboxVerifySpec);
+    } catch {
+      // fx-swallow-ok: an unusable verify spec makes the facts unusable; the caller fails closed
+      return undefined;
+    }
   }
   const sp = o.spend as Record<string, unknown> | null;
   if (typeof sp !== "object" || sp === null || Array.isArray(sp)) return undefined;

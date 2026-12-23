@@ -16,6 +16,18 @@ describe('cleanVerifyText', () => {
   });
 });
 
+describe('cleanVerifyText, only whole characters (the database refuses half of one)', () => {
+  const smile = '\u{1F600}';
+  it.each([300, 400])('drops an emoji that the cut at %i would split, and keeps one that fits', (max) => {
+    expect(cleanVerifyText('x'.repeat(max - 1) + smile, max)).toBe('x'.repeat(max - 1));
+    expect(cleanVerifyText('x'.repeat(max - 2) + smile + 'y', max)).toBe('x'.repeat(max - 2) + smile);
+  });
+  it('replaces a half that arrives alone, and the NUL character', () => {
+    expect(cleanVerifyText('a\ud83d b \ude00c\u0000d')).toBe('a\ufffd b \ufffdc d');
+    expect(cleanVerifyText(`pair ${smile} stays`)).toBe(`pair ${smile} stays`);
+  });
+});
+
 describe('parseSpecCriteria', () => {
   it('reads numbered items in order, either marker, and nothing else', () => {
     const body = ['## Spec (Acceptance)', '', 'Intro text', '1. First [link](https://x.example) criterion', '2) Second criterion', '   3. Third, indented three spaces', '    4. four spaces is code, not a criterion', '- a bullet', '10. Tenth'].join('\n');

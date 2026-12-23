@@ -20,13 +20,14 @@ export interface QueueRow {
   hold_reason: string | null;
   hold_since: Date | null;
   created_at: Date;
+  method?: string | null;
   /** True when the row has a deploy order that no runner has finished (`pending` or `claimed`). */
   open_order: boolean;
 }
 
 export async function readUnfinishedRows(client: Pick<PoolClient, 'query'>, accountId: string, repoId: string): Promise<QueueRow[]> {
   const { rows } = await client.query<QueueRow>(
-    `SELECT r.id, r.work_item_id, r.pr_number, r.status, r.hold_reason, r.hold_since, r.created_at,
+    `SELECT r.id, r.work_item_id, r.pr_number, r.status, r.method, r.hold_reason, r.hold_since, r.created_at,
             EXISTS (SELECT 1 FROM verify_deploy_orders o WHERE o.account_id = r.account_id AND o.verify_row_id = r.id AND o.state IN ('pending', 'claimed')) AS open_order
        FROM verify_rows r
       WHERE r.account_id = $1 AND r.repo_id = $2 AND r.status IN ('pending', 'deploying', 'running')`,
@@ -36,7 +37,9 @@ export async function readUnfinishedRows(client: Pick<PoolClient, 'query'>, acco
 }
 
 /** Pure: is this row parked, out of the line, for a sign-in that has not been reported yet? */
-export function isParkedForSignIn(row: Pick<QueueRow, 'status' | 'hold_reason' | 'hold_since'>, reports: readonly SignInReport[]): boolean {
+export function isParkedForSignIn(row: Pick<QueueRow, 'status' | 'hold_reason' | 'hold_since' | 'method'>, reports: readonly SignInReport[]): boolean {
+  // D#6 P5: a sandbox check parked for a new session waits for no runner: it keeps its turn and runs again.
+  if (row.method === 'playwright_sandbox') return false;
   if (row.status === 'running' || row.hold_reason !== 'needs_sign_in' || row.hold_since === null) return false;
   return signInGate(reports, { since: row.hold_since }) === 'park';
 }

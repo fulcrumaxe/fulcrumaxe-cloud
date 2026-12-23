@@ -94,7 +94,7 @@ async function mockApi(page: Page, activity: Record<string, unknown>): Promise<M
         attempt: 1,
         status: "unverified",
         reason: "journey_blocked",
-        journeys: [{ ...a.journeys[0], id: "c1", status: "blocked", reason: "blocked", steps: [{ index: 1, label: "opened the sign-in page", result: "not_passed", reason: "blocked", note: "a sign-in form is shown" }], steps_done: 1 }],
+        journeys: [{ ...a.journeys[0], id: "c1", status: "blocked", reason: "blocked", steps: [{ index: 1, label: "opened the sign-in page", result: "failed", reason: null, note: "a sign-in form is shown" }], steps_done: 1, reason: null, reported_fail: true, refused: ["POST /api/v1/work-items/{id}/approve"] }],
       });
     }
     if (p.endsWith("/timeline")) return send(route, 200, TIMELINE);
@@ -198,6 +198,16 @@ test.describe("D#749 V4b: the verify section on the item card (mocked API)", () 
     expect(errors).toEqual([]);
   });
 
+  test("a failed row whose bug item could not be filed keeps its result and says the item is missing", async ({ page }) => {
+    const activity = activityOf("failed") as { verify: Record<string, unknown> };
+    const { errors } = await setup(page, { ...activity, verify: { ...activity.verify, bug_item_id: null } });
+    await expect(tid(page, "pl-verify")).toHaveAttribute("data-status", "failed");
+    await expect(tid(page, "pl-verify-counts")).toHaveText("1 of 3 steps passed, 2 failed.");
+    await expect(tid(page, "pl-verify-bug")).toHaveCount(0);
+    await expect(tid(page, "pl-verify-no-bug")).toHaveText("The bug item for this could not be filed.");
+    expect(errors).toEqual([]);
+  });
+
   test("D#749: each journey has a status chip and opens to its steps; a failed journey is open with the failing step, its note and the evidence", async ({ page }) => {
     const { errors } = await setup(page, activityOf("failed"));
     const rows = tid(page, "pl-verify-journey");
@@ -230,11 +240,16 @@ test.describe("D#749 V4b: the verify section on the item card (mocked API)", () 
     await expect(tid(page, "pl-verify-journey")).toHaveCount(1);
     await expect(tid(page, "pl-verify-journey-status")).toHaveText("Blocked");
     // The stopping step carries the blocked marker; the journey line speaks of the journey, not "this step", and no step reads Passed.
-    await expect(tid(page, "pl-verify-journey-reason")).toHaveText("The tester was stopped before finishing this journey.");
-    await expect(tid(page, "pl-verify-step")).toHaveAttribute("data-result", "not_passed");
-    await expect(tid(page, "pl-verify-step").locator(".pl-verify-chip")).toHaveText("Blocked here");
-    await expect(tid(page, "pl-verify-step-reason")).toContainText("The tester was stopped on this step.");
+    // D#6 P5: the tester saw this one fail while something was refused: both are said, and no defect is claimed.
+    await expect(tid(page, "pl-verify-journey-reason")).toContainText("The tester saw this journey fail, but part of the check may have been refused");
+    await expect(tid(page, "pl-verify-step")).toHaveAttribute("data-result", "failed");
+    await expect(tid(page, "pl-verify-step").locator(".pl-verify-chip")).toHaveText("Failed");
+    await expect(tid(page, "pl-verify-step-reason")).toHaveCount(0);
     await expect(tid(page, "pl-verify-step-note")).toHaveText("a sign-in form is shown");
+    // D#6 P5: text quoted from the page is labelled as such.
+    await expect(tid(page, "pl-verify-step-note-lead")).toHaveText("What the page showed:");
+    // D#6 P5: the journey names what the app refused while it was checked.
+    await expect(tid(page, "pl-verify-journey-refused")).toHaveText("The app refused the check: POST /api/v1/work-items/{id}/approve.");
     await expect(page.locator(`${WIN} [data-testid="pl-verify-attempt"]`)).not.toContainText("Passed");
     await tid(page, "pl-verify-attempt-select").selectOption("2");
     await expect(tid(page, "pl-verify-journey")).toHaveCount(2);

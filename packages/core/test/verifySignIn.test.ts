@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { signInGate, type SignInReport } from '../src/verify/signIn.js';
-import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, VERIFY_HOLD_REASONS, VERIFY_REASON_CODES } from '../src/verify/rows.js';
+import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, VERIFY_HOLD_REASONS, VERIFY_REASON_CODES, verifyWaitOf } from '../src/verify/rows.js';
+import { isParkedForSignIn } from '../src/verify/queue.js';
 
 /** D#749 VERIFY-SIGNIN-EXPIRY: the one decision made from the runners' reports. Pure; the rows and the reports themselves are in the worker's pg suite. */
 const T = (h: number): Date => new Date(Date.UTC(2026, 10, 15, h));
@@ -34,5 +35,21 @@ describe('signInGate', () => {
     expect(VERIFY_REASON_CODES).toContain('sign_in_expired');
     expect(SIGN_IN_WAIT_HOURS).toBe(24);
     expect(MAX_SIGN_IN_PARKS).toBe(3);
+  });
+});
+
+describe('D#6 P5: a sandbox check waits for no runner', () => {
+  const row = (method: string) => ({ status: 'pending' as const, hold_reason: 'needs_sign_in' as const, hold_since: new Date(), method });
+
+  it('a parked sandbox row keeps its turn, a parked runner row does not', () => {
+    expect(isParkedForSignIn(row('playwright_runner'), [])).toBe(true);
+    expect(isParkedForSignIn(row('playwright_sandbox'), [])).toBe(false);
+  });
+
+  it('only a refusal for room reads as a wait', () => {
+    expect(verifyWaitOf('refused_spend', 'model_budget_exceeded')).toBe('account_budget');
+    expect(verifyWaitOf('refused_spend', 'compute_cap_exceeded')).toBe('account_budget');
+    expect(verifyWaitOf('cancelled', 'provider_capacity')).toBe('sandbox_capacity');
+    for (const [status, reason] of [['refused_spend', 'account_not_active'], ['failed', 'provider_capacity'], ['cancelled', null], ['succeeded', null]] as const) expect(verifyWaitOf(status, reason), `${status} ${reason}`).toBeNull();
   });
 });

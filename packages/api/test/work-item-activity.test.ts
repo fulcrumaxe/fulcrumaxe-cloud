@@ -1239,6 +1239,23 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
     expect(await activity()).not.toHaveProperty('verify');
   });
 
+  it('D#6 P5: the card names what a sandbox check was refused, never the reads the app\'s own shell makes by itself', async () => {
+    const { accountId, userId } = await seedAccountWithMember(admin);
+    async function refusedOnCard(refusals: Array<[string, string]>) {
+      const { itemId, repoId } = await seedItem(accountId, { stage: 'merged' });
+      await admin.query(`INSERT INTO verify_settings (account_id, repo_id, enabled, base_url) VALUES ($1, $2, true, 'https://staging.example')`, [accountId, repoId]);
+      const batch = await admin.query<{ id: string }>(`INSERT INTO verify_batches (account_id, repo_id) VALUES ($1, $2) RETURNING id`, [accountId, repoId]);
+      const runId = await seedRun(accountId, itemId, { role: 'deploy-verifier', status: 'succeeded' });
+      await admin.query(`INSERT INTO verify_rows (account_id, repo_id, batch_id, work_item_id, pr_number, merge_sha, journeys, run_id) VALUES ($1, $2, $3, $4, 57, $5, '[]'::jsonb, $6)`, [accountId, repoId, batch.rows[0]!.id, itemId, 'a'.repeat(40), runId]);
+      for (const [i, [method, route]] of refusals.entries()) await seedEvent(accountId, runId, i + 1, 'verify.refused', { method, route });
+      const body = (await (await get(itemId, { accountId, userId })).json()) as { verify: Record<string, unknown> };
+      expect(activityResponseSchema.parse(body)).toEqual(body);
+      return body.verify;
+    }
+    expect((await refusedOnCard([['GET', 'getAccount'], ['POST', 'workItemApprove'], ['GET', '/api/plans']])).refused).toEqual(['POST workItemApprove']);
+    expect(await refusedOnCard([['GET', 'getAccount']])).not.toHaveProperty('refused');
+  });
+
   it('D#749: the verify attempt route answers one attempt with its journeys and steps, and 404 for a missing attempt, a bad number, another account or a check that is off', async () => {
     const { accountId, userId } = await seedAccountWithMember(admin);
     const other = await seedAccountWithMember(admin);
@@ -1260,6 +1277,12 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
     expect(JSON.stringify(body)).not.toContain('Spec words');
     for (const n of ['2', '0', 'x', '1001', '1.5']) expect((await attempt(n)).status, n).toBe(404);
     expect((await attempt('1', other)).status).toBe(404);
+    // D#6 P5: what a journey was refused (method and path, or method and route name) reaches the card through this route and its schema.
+    const result = JSON.stringify([{ id: 'c1', result: 'blocked', steps: [{ did: 'pressed Approve' }], console_errors: 0, undo_checked: false, reloaded: false, reported_fail: true, refused_more: true, refused: ['POST /api/v1/work-items/{id}/approve'] }]);
+    await admin.query(`UPDATE verify_rows SET status = 'unverified', reason_code = 'journey_blocked', result = $2::jsonb, finished_at = now() WHERE work_item_id = $1`, [itemId, result]);
+    const blocked = (await (await attempt('1')).json()) as Record<string, unknown>;
+    expect(verifyAttemptSchema.parse(blocked)).toEqual(blocked);
+    expect(blocked).toMatchObject({ journeys: [{ id: 'c1', status: 'blocked', reported_fail: true, reason: null, refused_more: true, refused: ['POST /api/v1/work-items/{id}/approve'] }] });
     await admin.query(`UPDATE verify_settings SET enabled = false WHERE repo_id = $1`, [repoId]);
     expect((await attempt('1')).status).toBe(404);
   });

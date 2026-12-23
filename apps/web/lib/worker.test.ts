@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CreateWorkerOptions, Worker } from "@fx/worker";
 import { runActionDeps } from "@fx/api/src/routes/run-actions.js";
-import { buildPreviewPrompt, buildVerifyPrompt, outcomeFromAnswer } from "@fx/pipeline";
+import { buildPreviewPrompt, buildVerifyPrompt, outcomeFromAnswer, sandboxVerdict } from "@fx/pipeline";
 import { getWorker, setWorkerWiringForTests, workerConfigured } from "./worker";
 import { verifyRunLimits } from "./verifyRunLimits";
 import { openVerifyHost } from "./github/planSource";
@@ -89,9 +89,10 @@ describe("both ids present", () => {
     await getWorker();
     const run = seen[0]!.verifyStage!.run;
     expect(run).toBeDefined();
-    expect(Object.keys(run!).sort()).toEqual(["limits", "outcome", "prompt"]);
+    expect(Object.keys(run!).sort()).toEqual(["limits", "outcome", "prompt", "sandboxOutcome"]);
     expect(run!.prompt).toBe(buildVerifyPrompt);
     expect(run!.outcome).toBe(outcomeFromAnswer);
+    expect(run!.sandboxOutcome).toBe(sandboxVerdict);
     expect(run!.limits).toBe(verifyRunLimits);
   });
 });

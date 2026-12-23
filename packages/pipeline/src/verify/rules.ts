@@ -37,11 +37,12 @@ export interface RowOutcome {
 export interface OutcomeContext {
   /** The repository's configured test account. Null: none is configured and the account is not judged. */
   testAccountLabel: string | null;
-  /** The row's method, read from the signed job. Only `playwright_runner` has a trusted account source. */
+  /** The row's method, set by the cloud. Only the two Playwright methods have a trusted account source: the browser server writes the answer. */
   method?: VerifyMethod | null;
 }
 
-/** The only method whose runner records the signed-in account in the envelope (`signed_in_as`). */
+/** The methods whose browser server records the signed-in account in the envelope (`signed_in_as`): the runner's and, D#6 P5, the sandbox's. */
+const RECORDING_METHODS: readonly (VerifyMethod | null | undefined)[] = ['playwright_runner', 'playwright_sandbox'];
 export const ACCOUNT_RECORDING_METHOD: VerifyMethod = 'playwright_runner';
 /** Bug 175: the one method whose runner counts the writes of a journey (`writes_seen`). On any other method the envelope is the model's own text, so a count in it is not read: the journey is judged as if none was given. */
 export const WRITES_RECORDING_METHOD: VerifyMethod = 'playwright_runner';
@@ -56,7 +57,7 @@ export function outcomeFromAnswer(journeys: readonly Journey[], raw: unknown, co
   const parsed = parseEnvelope(raw);
   if (!parsed.ok) return { input: { status: 'unverified', reason: 'envelope_rejected' }, failedJourneyIds: [], rejection: parsed.rejection };
   // Bug 175: a count of writes is the verify server's own (playwright method only). On any other method it can only be the model's text, so it is dropped before anything reads or stores it.
-  if (context.method !== WRITES_RECORDING_METHOD) for (const j of parsed.journeys) {
+  if (!RECORDING_METHODS.includes(context.method)) for (const j of parsed.journeys) {
     delete j.writes_seen;
     delete j.reloads_seen;
   }
@@ -66,7 +67,7 @@ export function outcomeFromAnswer(journeys: readonly Journey[], raw: unknown, co
   // What the account check found, stored on the row with the verdict: absent when no test account is set (nothing was judged); `matched` only after the recorded account equalled the label.
   let accountCheck: AccountCheck | undefined;
   if (context.testAccountLabel !== null) {
-    if (context.method !== ACCOUNT_RECORDING_METHOD) return { input: { status: 'unverified', reason: 'account_unverifiable', result: parsed.journeys, accountCheck: 'unverifiable' }, failedJourneyIds: [] };
+    if (!RECORDING_METHODS.includes(context.method)) return { input: { status: 'unverified', reason: 'account_unverifiable', result: parsed.journeys, accountCheck: 'unverifiable' }, failedJourneyIds: [] };
     if (parsed.signedInAs === undefined && parsed.signInUnavailable === true && journeys.length > 0 && journeys.every((j) => answered.has(j.id))) {
       return { input: { status: 'unverified', reason: 'sign_in_expired' }, failedJourneyIds: [], park: 'needs_sign_in' };
     }

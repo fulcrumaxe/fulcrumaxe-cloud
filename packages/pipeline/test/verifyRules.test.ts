@@ -161,8 +161,8 @@ describe('the signed-in account', () => {
     expect(outcomeFromAnswer(journeys, answer, ctx).input).toMatchObject(wrong);
   });
 
-  it('a method with no trusted account source (chrome_runner, the sandbox, none) ends the row unverified: account_unverifiable, even with the right account recorded', () => {
-    for (const method of ['chrome_runner', 'playwright_sandbox', null, undefined] as const) {
+  it('a method with no trusted account source (chrome_runner, none) ends the row unverified: account_unverifiable, even with the right account recorded', () => {
+    for (const method of ['chrome_runner', null, undefined] as const) {
       const out = outcomeFromAnswer(journeys, withAccount('fx-tester'), { testAccountLabel: 'fx-tester', method });
       expect(out.input, String(method)).toMatchObject({ status: 'unverified', reason: 'account_unverifiable' });
       expect((out.input as { result: unknown[] }).result).toHaveLength(3);
@@ -277,5 +277,16 @@ describe('the sign-in marker', () => {
     const open = outcomeFromAnswer(journeys, env(MARKER), { testAccountLabel: null, method: 'playwright_runner' });
     expect(open.park).toBeUndefined();
     expect(open.input.status).toBe('verified');
+  });
+});
+
+describe('D#6 P5: the sandbox browser server is a source for the write counts', () => {
+  const one = [{ id: 'c1', source: 'criterion' as const, criterion: 1 }] as never;
+  const raw = { journeys: [{ id: 'c1', result: 'pass', steps: [{ did: 'opened', dom_fact: 'the heading reads Hello', number: 1 }], console_errors: 0, undo_checked: true, reloaded: true }], writes_seen: { c1: 0 } };
+  const stored = (method: 'playwright_sandbox' | 'chrome_runner') => (outcomeFromAnswer(one, structuredClone(raw), { testAccountLabel: null, method }).input as { result?: { writes_seen?: number }[] }).result?.[0]?.writes_seen;
+
+  it('keeps a count from it and drops one from a method that cannot count', () => {
+    expect(stored('playwright_sandbox')).toBe(0);
+    expect(stored('chrome_runner')).toBeUndefined();
   });
 });

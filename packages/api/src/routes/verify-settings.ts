@@ -119,11 +119,11 @@ export const verifySettingsRoutes: RouteEntry[] = [
     method: "PUT",
     path: "/api/v1/repos/{id}/verify-settings",
     operationId: "putRepoVerifySettings",
-    summary: "Change a repository's verify settings. Only the keys sent change; one audit row per real change; turning it off ends the rows that had not started",
+    summary: "Change a repository's verify settings. Only the keys sent change; one audit row per real change; turning it off ends the rows that have not finished",
     description:
       "`base_url` is an https origin: a plain host, no port, no credentials, path, query or fragment; an empty or other value is refused (422 `verify_base_url_invalid`). " +
       "A repository without a `base_url` cannot be switched on (422 `verify_base_url_required`). `browser_driver` is `playwright` or `chrome`. " +
-      "Turning `enabled` off stops the stage taking new rows for the repository and ends the rows that had not started as unverified (`ended_rows`); a row already running finishes. Owner or admin, session only.",
+      "Turning `enabled` off stops the stage taking new rows for the repository and ends the rows that had not started as unverified (`ended_rows`); a row already running ends the same way within 10 minutes, its sandbox run is stopped and nothing it found is kept (a job already on a runner is left to the runner queue's rules). Owner or admin, session only.",
     extraResponses: { "422": "`verify_base_url_invalid`, `verify_base_url_required` or `verify_setting_invalid` (nothing was written), or a body that does not validate." },
     minRole: "admin",
     idempotency: "never",
