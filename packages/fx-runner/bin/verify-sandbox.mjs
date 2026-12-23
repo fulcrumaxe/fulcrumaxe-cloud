@@ -12,5 +12,6 @@ const server = startSandboxVerifyServer({
   output: process.stdout,
   redactShapes,
   playwright: { load: async () => imageRequire("playwright-core"), available: () => true },
+  log: (line) => process.stderr.write(`${line}\n`),
 });
 await server.done;

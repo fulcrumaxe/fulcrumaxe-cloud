@@ -267,7 +267,7 @@ export async function runCli(io: CliIo): Promise<number> {
     if (command === "verify-browser-server") {
       if (io.verifyServerHost === undefined) throw new CliError("verify-browser-server is only available from the fx-runner program");
       // The bypass file is judged by the same facts the other commands use (uid, home, platform, cache home), taken from the program's own io rather than read again from the environment.
-      return await verifyBrowserServerCommand(parsed!.flags, { ...io.verifyServerHost, uid: io.uid, home: io.home, platform: io.platform, xdgCacheHome: io.xdgCacheHome });
+      return await verifyBrowserServerCommand(parsed!.flags, { ...io.verifyServerHost, uid: io.uid, home: io.home, platform: io.platform, xdgCacheHome: io.xdgCacheHome, log: (line) => io.stderr(`${line}\n`) });
     }
     const ctx: CommandContext = {
       stateDir: stateDirFor(io.home, io.stateDirOverride),

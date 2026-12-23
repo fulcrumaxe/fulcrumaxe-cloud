@@ -21,6 +21,8 @@ export interface VerifyServerHost {
   home?: string | undefined;
   platform?: NodeJS.Platform | undefined;
   xdgCacheHome?: string | undefined;
+  /** Writes one line to the program's stderr (cli.ts). */
+  log?: ((line: string) => void) | undefined;
 }
 
 const absolute = (flags: Flags, name: string): string => {
@@ -33,7 +35,7 @@ const absolute = (flags: Flags, name: string): string => {
 export function serverOptionsFrom(flags: Flags, host: VerifyServerHost): ServerOptions {
   const baseUrl = flags.get("base-url");
   if (typeof baseUrl !== "string" || parseBase(baseUrl) === undefined) throw new CliError("verify-browser-server needs --base-url as an https address (http only on a loopback host)", 2);
-  const options: ServerOptions = { baseUrl, jobDir: absolute(flags, "job-dir"), executablePath: absolute(flags, "executable"), storageStatePath: absolute(flags, "storage-state"), input: host.input, output: host.output, hostEnv: host.env };
+  const options: ServerOptions = { baseUrl, jobDir: absolute(flags, "job-dir"), executablePath: absolute(flags, "executable"), storageStatePath: absolute(flags, "storage-state"), input: host.input, output: host.output, hostEnv: host.env, ...(host.log === undefined ? {} : { log: host.log }) };
   // The protection bypass: the runner passes the file's PATH (never the secret) and the registered cloud origin, and only for a base that is that origin. The secret is read here, by the
   // same checks the runner applied (owner, mode, place), and goes no further than the driver's request route.
   const bypassFile = flags.get("bypass-file");

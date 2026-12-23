@@ -94,6 +94,8 @@ export interface ServerOptions {
   answerFilter?: (json: string) => string;
   /** The longest the server waits for a quiet moment at a journey boundary (default 3000 ms); tests shorten it. */
   quietMaxMs?: number;
+  /** One line for whoever runs the server; the entries write it to stderr. Handed to the driver, never to the model. */
+  log?: (line: string) => void;
 }
 
 interface Reply {
@@ -187,7 +189,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     if (driver !== undefined) return driver;
     const executablePath = opts.executablePath ?? findChromium(opts.hostEnv);
     if (executablePath === undefined) throw new ToolError("no_browser");
-    const started = await open({ base, executablePath, jobDir: opts.jobDir, storageStatePath: opts.storageStatePath, hostEnv: opts.hostEnv, ignoreHttpsErrors: opts.ignoreHttpsErrors, ...(opts.bypassSecret !== undefined && bypassAllowedFor(base, opts.cloudOrigin) ? { bypassSecret: opts.bypassSecret } : {}), onConsole: (t, x) => trace.console(t, cleanPageText(x, 300)) });
+    const started = await open({ base, executablePath, jobDir: opts.jobDir, storageStatePath: opts.storageStatePath, hostEnv: opts.hostEnv, ignoreHttpsErrors: opts.ignoreHttpsErrors, ...(opts.bypassSecret !== undefined && bypassAllowedFor(base, opts.cloudOrigin) ? { bypassSecret: opts.bypassSecret } : {}), ...(opts.log === undefined ? {} : { log: opts.log }), onConsole: (t, x) => trace.console(t, cleanPageText(x, 300)) });
     // The job may have been stopped while the browser was starting: nothing launched after a stop is kept.
     if (stopped) {
       await started.close().catch(() => undefined);

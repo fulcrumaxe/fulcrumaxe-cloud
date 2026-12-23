@@ -127,6 +127,8 @@ export interface SandboxServerHost {
   output: ServerOptions["output"];
   redactShapes: Redact;
   playwright: PlaywrightLoader;
+  /** Writes one line to the script's stderr (bin/verify-sandbox.mjs). */
+  log?: ServerOptions["log"];
   /** Replaced in tests; the default starts Chromium. */
   openDriver?: (cfg: DriverConfig) => Promise<PageDriver>;
   /** Tests only: where to look for a browser. */
@@ -157,6 +159,7 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
     input: host.input,
     output: host.output,
     hostEnv: SANDBOX_BROWSER_ENV,
+    ...(host.log === undefined ? {} : { log: host.log }),
     ...(host.executablePath === undefined ? {} : { executablePath: host.executablePath }),
     openDriver: async (cfg) =>
       redactingDriver(

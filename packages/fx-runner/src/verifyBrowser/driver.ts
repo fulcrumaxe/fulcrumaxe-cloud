@@ -149,6 +149,8 @@ export interface DriverConfig {
   onConsole(type: string, text: string): void;
   /** Run on a download's file name before it is reduced to the safe alphabet. The sandbox server removes values with it; a runner sets nothing. */
   cleanFilename?: ((name: string) => string) | undefined;
+  /** One line for whoever runs the server (its stderr), never the page's console, which the model reads. */
+  log?: ((line: string) => void) | undefined;
 }
 
 /** The Chromium to run: the browsers directory named by PLAYWRIGHT_BROWSERS_PATH first (headless shell, then full Chromium), then Chrome or Chromium on PATH. */
@@ -566,7 +568,9 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       identity: () => signedInAs(identityGetter((url, options) => context.request.get(url, options), cfg.base, cfg.bypassSecret, ACTION_MS), cfg.base),
       close: async () => {
         await browser?.close().catch(() => undefined);
-        await proxy?.close();
+        // The folders are removed either way: the browser is closed and the proxy holds nothing in them.
+        // To `log`, not `onConsole`: that is the page's console, which the model reads.
+        if (await proxy?.close()) cfg.log?.("fx-runner: the origin proxy cut connections still open at close");
         await removeBrowserFolders(home, tmp, record);
       },
     };
