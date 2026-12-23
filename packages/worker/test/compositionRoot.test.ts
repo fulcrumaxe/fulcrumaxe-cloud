@@ -245,6 +245,28 @@ describe("buildWorker (C15 / C26 / C59 §5)", () => {
     expect(seen.some((sql) => sql.includes("verify_"))).toBe(false);
   });
 
+  it("a restack nobody presses for goes through the hold, and the parked-stage sweep looks at the held ones", async () => {
+    const queries: string[] = [];
+    const pool = () => ({ query: async (sql: string) => (queries.push(sql), { rows: [] }) }) as unknown as Pool;
+    const worker = await buildWorker(options({ createPools: async () => ({ ...fakePools(), runnerPool: pool(), platformOpsPool: pool() }) }));
+    await worker.sweepParkedStages([]);
+    expect(queries).toContain("SELECT id FROM accounts WHERE id > $1 ORDER BY id LIMIT 500");
+    const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "compositionRoot.ts"), "utf8");
+    expect(source).toContain("wakeRestacks(pools.runnerPool, fixRoundHeadPorts(options.ports), unpressedRestack, input)");
+    // "Try the push again" is a person's press: it takes the deps with no hold.
+    expect(source).toContain("wakeRestack(pools.runnerPool, fixRoundHeadPorts(options.ports), restackDeps, i, true)");
+  });
+
+  it("a parked-stage sweep that could not look at the held restacks asks to be run again", async () => {
+    const pool = () => ({ query: async (sql: string) => { if (sql === "SELECT id FROM accounts WHERE id > $1 ORDER BY id LIMIT 500" && held++ === 1) throw new Error("down"); return { rows: [] }; } }) as unknown as Pool;
+    let held = 0;
+    const platformOps = pool();
+    const worker = await buildWorker(options({ createPools: async () => ({ ...fakePools(), runnerPool: pool(), platformOpsPool: platformOps }) }));
+    held = 1;
+    const out = await worker.sweepParkedStages([]);
+    expect(out.nextDueAt).not.toBeNull();
+  });
+
   it("a pool guard refusal stops the worker before anything else is built", async () => {
     await expect(
       buildWorker(options({ createPools: async () => { throw new StartupGuardError("OPS-4"); } })),

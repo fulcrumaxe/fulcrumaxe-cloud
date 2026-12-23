@@ -3,10 +3,11 @@ import { restackScript } from "@fulcrumaxe/runner-protocol/restackBase";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { readStackParentForRead } from "@fx/core/src/work-items/stackParentPublish.js";
 import { retryTransientRead } from "@fx/core/src/github/transientRead.js";
-import { BASE_FIX_OWED, PUBLISH_ATTEMPT_LIMIT, readPlanePush, readRestackFailed, RESTACK_CLEARED_EVENT, RESTACK_CURES, RESTACK_FAILED_EVENT, restackBlock } from "@fx/core/src/repos/planePushRecord.js";
+import { BASE_FIX_OWED, MAX_RESTACKS, PUBLISH_ATTEMPT_LIMIT, readPlanePush, RESTACK_EVENT, readRestackFailed, RESTACK_CLEARED_EVENT, RESTACK_CURES, RESTACK_FAILED_EVENT, restackBlock } from "@fx/core/src/repos/planePushRecord.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { checkoutBranchCommand, decideStackStart, parentReadInput } from "@fx/pipeline";
+import { claimHeldRestack, returnHeldRestack } from "@fx/core/src/work-items/restackHold.js";
 import { insertRunEvent } from "@fx/runner";
 import type { FixRoundHeadPorts } from "./fixRoundHeads.js";
 
@@ -22,9 +23,7 @@ import type { FixRoundHeadPorts } from "./fixRoundHeads.js";
  * Owed with nobody pressing: after a refused publish (the driver starts it), and when the default branch is pushed while a piece is refused (`wakeRestacks`): the merged parent reaches the private default branch only
  * with a push of its own, after the public merge, so that push is the moment the piece can take it in.
  */
-export const RESTACK_EVENT = "plane.restack";
-/** Rounds that may be started for a piece; only a round that left the branch where it was can be followed by another. */
-export const MAX_RESTACKS = 2;
+export { MAX_RESTACKS, RESTACK_EVENT };
 /** The push row's code while the merged parent is not on the private default branch yet. */
 export const RESTACK_WAITING = "parent_not_on_default";
 export { RESTACK_CURES };
@@ -87,7 +86,7 @@ export interface RestackDue {
  * work. "waiting": all but that last one, which includes an answer that cannot be read. The parent's private branch is preferred over the last commit the platform published: commits added by hand before the merge are
  * the parent's too.
  */
-export async function restackState(pool: Pool, ports: FixRoundHeadPorts | null | undefined, who: Who, repo: Repo): Promise<RestackDue | "waiting" | null> {
+export async function restackState(pool: Pool, ports: FixRoundHeadPorts | null | undefined, who: Who, repo: Repo, told: { over?: boolean } = {}): Promise<RestackDue | "waiting" | null> {
   if (!ports?.stackBase || !ports.privateHead || !ports.retargetToDefault || !ports.holdsParent) return null;
   // What was being read when something threw, for the log.
   let step = "read_records";
@@ -106,7 +105,7 @@ export async function restackState(pool: Pool, ports: FixRoundHeadPorts | null |
     if (rows === null) return null;
     // A run that a spending limit or a cancel stopped before it did anything does not use one of the two; what it pushed still counts, below.
     // No round is left, or one has moved the branch: a failed move noted earlier is over too.
-    const over = async (): Promise<null> => (await noteRestackFailed(pool, who, false), null);
+    const over = async (): Promise<null> => ((told.over = true), await noteRestackFailed(pool, who, false), null);
     if (rows.restacks.filter((r) => r.status !== "refused_spend" && r.status !== "cancelled").length >= MAX_RESTACKS) return over();
     if (rows.restacks.length > 0) {
       step = "read_piece_branch";
@@ -150,8 +149,8 @@ export async function markRestackWaiting(pool: Pool, ports: FixRoundHeadPorts | 
   return true;
 }
 
-export async function restackDue(pool: Pool, ports: FixRoundHeadPorts | null | undefined, who: Who, repo: Repo): Promise<RestackDue | null> {
-  const state = await restackState(pool, ports, who, repo);
+export async function restackDue(pool: Pool, ports: FixRoundHeadPorts | null | undefined, who: Who, repo: Repo, told: { over?: boolean } = {}): Promise<RestackDue | null> {
+  const state = await restackState(pool, ports, who, repo, told);
   return state === "waiting" ? null : state;
 }
 
@@ -190,6 +189,12 @@ export async function oweRestackAfterRefusal(pool: Pool, ports: FixRoundHeadPort
   await oweRestack(pool, who, runId);
 }
 
+/** What a wake learnt besides its yes or no. `ended`: it will not start however often it is asked again. */
+export interface RestackWakeTold {
+  step: string;
+  ended?: "approval" | "no_round" | "attempts" | "other";
+}
+
 export interface RestackWakeDeps {
   startAdvance: ((input: { accountId: string; userId: string; workItemId: string; actionId: string; haltEpoch: number }) => Promise<unknown>) | null;
   /** The item's standing approval, or why it has none (the sibling wake's own gate). */
@@ -199,8 +204,9 @@ export interface RestackWakeDeps {
 /**
  * Starts the restack owed to a piece whose publish was refused, with nobody pressing. Nothing for a piece that is closed, halted or has a run going, one with no push attempt left, or one already asked for this
  * parent commit and this attempt number. `pressed`: a person asked ("Try the push again"), so an owed round that never started is started again.
+ * A held start (restackHold.ts) is claimed before it is started, so it is started once; `held`: the caller is the pass that starts held ones, which starts nothing it did not claim.
  */
-export async function wakeRestack(pool: Pool, ports: FixRoundHeadPorts | null | undefined, deps: RestackWakeDeps, who: Who, pressed = false, at: { step: string } = { step: "" }): Promise<boolean> {
+export async function wakeRestack(pool: Pool, ports: FixRoundHeadPorts | null | undefined, deps: RestackWakeDeps, who: Who, pressed = false, at: RestackWakeTold = { step: "" }, held = false): Promise<boolean> {
   at.step = "read_piece";
   const found = await withTenant(pool, who.accountId, async (c) => {
     const { rows } = await c.query<{ repo_id: string; owner: string; name: string; run_id: string | null; live: boolean; halted: boolean; stage: string; attempts: number; push_id: string }>(
@@ -217,22 +223,38 @@ export async function wakeRestack(pool: Pool, ports: FixRoundHeadPorts | null | 
     );
     return rows[0];
   });
-  if (!found || found.live || found.run_id === null || restackBlock({ stage: found.stage, halted: found.halted, managedByPerson: false, pushAttempts: found.attempts }) !== null || deps.startAdvance === null) return false;
+  if (!found || found.live || found.run_id === null) return false;
+  const block = restackBlock({ stage: found.stage, halted: found.halted, managedByPerson: false, pushAttempts: found.attempts });
+  if (block !== null) at.ended = block === "attempts" ? "attempts" : "other";
+  if (block !== null || deps.startAdvance === null) return false;
   at.step = "check_due";
   // Read before the look below, which unsays it: a start that failed had already owed its round, so only this lets the next push of the default branch start it again, as the card says.
   const failedBefore = await withTenant(pool, who.accountId, (c) => readRestackFailed(c, who.accountId, who.workItemId));
   const repo = { id: found.repo_id, owner: found.owner, name: found.name };
-  const due = await restackDue(pool, ports, who, repo);
-  if (due === null) return false;
+  const told: { over?: boolean } = {};
+  const due = await restackDue(pool, ports, who, repo, told);
+  if (due === null) {
+    if (told.over) at.ended = "no_round";
+    return false;
+  }
   at.step = "read_approval";
   const approved = await withTenant(pool, who.accountId, (c) => deps.approval(c, who.accountId, who.workItemId));
-  if ("skip" in approved) return false;
+  if ("skip" in approved) {
+    at.ended = "approval";
+    return false;
+  }
   at.step = "record_owed";
+  let claimed = false;
   try {
     if (!(await oweRestack(pool, who, found.run_id)) && !pressed && !failedBefore) return false;
+    at.step = "claim_held";
+    claimed = await withTenant(pool, who.accountId, (c) => claimHeldRestack(c, who.accountId, who.workItemId, insertRunEvent));
+    if (held && !claimed) return false;
     at.step = "start_advance";
     await deps.startAdvance({ accountId: who.accountId, userId: approved.approval.userId, workItemId: who.workItemId, actionId: approved.approval.id, haltEpoch: approved.haltEpoch });
   } catch (err) {
+    // The claim is given back, so the pass tries this held start again.
+    if (claimed) await withTenant(pool, who.accountId, (c) => returnHeldRestack(c, who.accountId, who.workItemId, insertRunEvent));
     await noteRestackFailed(pool, who, true);
     throw err;
   }

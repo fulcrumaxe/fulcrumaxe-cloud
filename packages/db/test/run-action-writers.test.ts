@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest';
 /**
  * The start check (migration 1239) reads a 'run_action.requested' audit row as a person's press unless it is the dial's or marked automatic. So every writer of that row
  * is named here as one or the other: a new one fails this until someone decides which it is (and marks it, if nobody pressed anything).
+ *
+ * The holds in @fx/core's restackHold.ts answer the same question from the request row, by its idempotency key: a writer that files without a press uses one of
+ * `AUTOMATIC_REQUEST_KEYS`.
  */
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
@@ -56,6 +59,20 @@ describe('who writes run_action.requested', () => {
 
   it('every marked writer writes a mark', () => {
     for (const marker of Object.values(MARKED)) expect(code(path.join(ROOT, marker)), marker).toMatch(/run_action_mark_automatic|child_launch_release_audit/);
+  });
+
+  it('every request nobody pressed is filed under a key the holds know as the product\'s', () => {
+    const read = (file: string) => readFileSync(path.join(ROOT, file), 'utf8');
+    const writers: Record<string, string> = {
+      'dial:': 'packages/db/migrations/0901_dial_start_definers.sql',
+      'child:': 'packages/core/src/decisions/childLaunch.ts',
+      'reversal:': 'packages/worker/src/reversalCompensate.ts',
+      'setup_request_restart:': 'packages/core/src/setup-requests/store.ts',
+    };
+    // Read as text: this package does not depend on @fx/core.
+    const listed = /AUTOMATIC_REQUEST_KEYS = Object\.freeze\(\[([^\]]*)\]/.exec(read('packages/core/src/work-items/restackHold.ts'))?.[1] ?? '';
+    expect([...listed.matchAll(/'([^']+)'/g)].map((m) => m[1])).toEqual(Object.keys(writers));
+    for (const [key, file] of Object.entries(writers)) expect(read(file), file).toContain(key);
   });
 
   it('no new migration writes the row itself', () => {

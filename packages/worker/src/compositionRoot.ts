@@ -73,6 +73,7 @@ import { createRunnerMemorySyncFacade, type RunnerMemorySyncFacade } from "./run
 import { createRunnerAppPublishFacade, type RunnerAppPublishDeps, type RunnerAppPublishFacade } from "./runnerAppPublish.js";
 import { createRunnerPlaneMergeStore, type RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
 import { RESTACK_CURES, wakeRestack, wakeRestacks } from "./restack.js";
+import { gateRestackStart, restartHeldRestacks } from "./restackHeld.js";
 import { createHeldArmScan, createRefusedPublishScan, createStalePublishScan, refusedPublishItems } from "./publishWake.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { SIBLING_ENTRY } from "./siblingConflictWake.js";
@@ -92,7 +93,7 @@ import { configuredWakeKey, readWakeKey } from "@fx/runner-cloud";
 import { createRunnerDoneFacade, type RunnerDoneFacade } from "./runnerDone.js";
 import { createRunnerLeaseSweeper, type RunnerLeaseSweeper } from "./runnerLeaseSweep.js";
 import { createRunHandoffs, type RunHandoffs } from "./runHandoffs.js";
-import { createStageResume, type StageResume } from "./stageResume.js";
+import { createStageResume, STAGE_RESUME_PASS_SECONDS, type StageResume } from "./stageResume.js";
 import { createGateReask, type GateReask } from "./gateReask.js";
 import { sweepSetupRequestChecks as runSetupRequestCheckSweep, type CheckSweepCounts } from "@fx/core/src/setup-requests/checkSweep.js";
 import type { LiveSecretsSource } from "@fx/core/src/memory/index.js";
@@ -596,6 +597,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     const planePublish = createPlanePublish(options.ports.planePublish ? { ...options.ports.planePublish, fixHeads: fixRoundHeadPorts(options.ports), pool: pools.runnerPool, port: sandboxPort, pipelineOn: (accountId: string) => surfaceOnFor(pools.platformOpsPool, accountId, "pipeline"),networkPolicy: () => buildPublishFirewallPolicy({ githubForward, lookup: options.lookup }) } : null);
     // Restack (restack.ts): a refused stacked piece takes its merged parent in with nobody pressing (the default branch was pushed), and on "Try the push again".
     const restackDeps = { startAdvance, approval: (client: PoolClient, accountId: string, workItemId: string) => stageApprovalGate(client, accountId, workItemId, SIBLING_ENTRY) };
+    const unpressedRestack = gateRestackStart(pools.runnerPool, restackDeps);
     const retryPublish: PlanePublish["retryPublish"] = async (i) => {
       const result = await planePublish.retryPublish(i);
       if (result.kind === "refused" && RESTACK_CURES.includes(result.code)) await wakeRestack(pools.runnerPool, fixRoundHeadPorts(options.ports), restackDeps, i, true).catch(() => console.warn(JSON.stringify({ event: "plane.restack_wake_failed", work_item_id: i.workItemId })));
@@ -712,11 +714,17 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       ...createRunnerAppPublishFacade(pools.runnerPool, options.ports.appPublishTree),
       ...runnerLeaseSweep,
       sweepRunHandoffs: runHandoffs.sweepRunHandoffs,
-      sweepParkedStages: stageResume.sweepParkedStages,
+      // The held restacks (restackHeld.ts) are looked at on the same tick and keep it wanted while one waits.
+      sweepParkedStages: async (entries) => {
+        const out = await stageResume.sweepParkedStages(entries);
+        const held = await restartHeldRestacks({ runnerPool: pools.runnerPool, platformOpsPool: pools.platformOpsPool, ports: fixRoundHeadPorts(options.ports), wake: restackDeps });
+        const again = Date.now() + STAGE_RESUME_PASS_SECONDS * 1000;
+        return held.waiting === 0 ? out : { ...out, nextDueAt: Math.min(out.nextDueAt ?? again, again) };
+      },
       wakeMergeGate,
       sweepHeldArms,
       wakeConflictingSiblings: gateReask.wakeConflictingSiblings,
-      wakeRestacks: (input: { accountId: string; repoId: string }) => wakeRestacks(pools.runnerPool, fixRoundHeadPorts(options.ports), restackDeps, input),
+      wakeRestacks: (input: { accountId: string; repoId: string }) => wakeRestacks(pools.runnerPool, fixRoundHeadPorts(options.ports), unpressedRestack, input),
       sweepSetupRequestChecks,
       approveSubItem: (input) => approveSubItem({ pool: pools.receiptPool, principal: input.principal, ...(afterReceipt ? { afterReceipt } : {}), ...(options.autoStart?.child ? { child: options.autoStart.child } : {}) }, { workItemId: input.workItemId, key: input.key, ...(input.viaParentApproval === true ? { viaParentApproval: true } : {}), ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) }),
       requestReversal: (input) => requestReversalFor({ pool: pools.receiptPool, planner: createReversalPlanner(pools.receiptPool) }, input.principal, { receiptId: input.receiptId, ...(input.confirmEstimateUsd === undefined ? {} : { confirmEstimateUsd: input.confirmEstimateUsd }) }),

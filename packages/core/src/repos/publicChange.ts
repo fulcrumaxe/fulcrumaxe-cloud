@@ -3,6 +3,7 @@ import { loadPlanData } from '@fx/plan-data';
 import { operatorVerdict, type OperatorFacts } from '../work-items/operatorActions.js';
 import { RESTACK_CURES, readBaseFixDue, readPlanePush, readRestackFailed, restackBlock, type PlanePushRow } from './planePushRecord.js';
 import { SCAN_FIXABLE, readScanFixDue } from './scanFixDue.js';
+import { readHeldRestackSentence } from '../work-items/restackHold.js';
 import { readWakeCheck } from './publishWakeCheck.js';
 import { NEWER_MAIN_REFUSALS, OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, SCAN_FIX_NEXT, isPublicChangeState, scanRefusalPlaces, publicChangeNextStep, publicChangeSentence, type PublicChangeState } from './publicChangeCopy.js';
 
@@ -167,9 +168,9 @@ export async function readPublicChange(client: Pick<PoolClient, 'query'>, accoun
   return {
     state: push.state,
     code: push.state === 'refused' ? code : null,
-    sentence: restackFailed
+    sentence: (push.state === 'refused' ? await readHeldRestackSentence(client as PoolClient, accountId, workItemId, facts) : null) ?? (restackFailed
       ? await restackFailedSentence(client, accountId, workItemId, push, latest?.live === true, actions.includes('retry_push'))
-      : [scan, nextStepSentence(push.state, code, latest, owed, blocked), mergeRoundSentence(owed, facts)].reduce(joinSentence, publicChangeSentence(push.state, code, scan === '' ? (latest?.runtime ?? null) : null, [...new Set(paths)])) + failureClassSentence(push, facts),
+      : [scan, nextStepSentence(push.state, code, latest, owed, blocked), mergeRoundSentence(owed, facts)].reduce(joinSentence, publicChangeSentence(push.state, code, scan === '' ? (latest?.runtime ?? null) : null, [...new Set(paths)])) + failureClassSentence(push, facts)),
     repo: push.codeRepo,
     branch: push.branch,
     pr_number: push.prNumber,
