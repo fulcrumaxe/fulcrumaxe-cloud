@@ -1062,3 +1062,253 @@ describe("stacked changes: a rewound parent, a squash-merged parent and a change
   });
 });
 
+
+/**
+ * A piece that merged its parent's branch (the platform does so before every fix round) and whose parent was then squash-merged. Its recorded start is not on the default branch and merge commits lie after it: what it publishes is
+ * its own change only, and only when the parent's last published head, from the platform's record, shows each merge brought in nothing else.
+ */
+describe("a stacked piece that merged its parent's branch, published after the parent's squash merge", () => {
+  let start: string;
+  let parentFinal: string;
+  const PARENT_FILES = { "src/p.ts": "export const p = 1;\n", "src/q.ts": "export const q = 1;\n", "src/r.ts": "export const r = 1;\n" };
+  const on = (branch: string): void => void sh(world.priv, "checkout", "-q", branch);
+  const branchAt = (branch: string, from: string): void => void sh(world.priv, "checkout", "-q", "-B", branch, from);
+  const work = (files: Record<string, string>, message: string): string => {
+    put(world.priv, files);
+    return commitAll(world.priv, message);
+  };
+  const merge = (ref: string): string => {
+    sh(world.priv, "merge", "-q", "--no-ff", "-m", `merge ${ref}`, ref);
+    return sh(world.priv, "rev-parse", "HEAD");
+  };
+  const push = (...bs: string[]): void => {
+    for (const b of bs) sh(world.priv, "push", "-q", "-f", world.privBare, b);
+  };
+  /** The squash merge: one commit on both default branches. `publicFiles` differs when the public pull request was corrected by hand. */
+  const squash = (files: Record<string, string>, publicFiles: Record<string, string> = files): void => {
+    on("main");
+    work(files, "parent, squashed");
+    push("main");
+    const pubWork = path.join(world.root, "pubwork");
+    put(pubWork, publicFiles);
+    commitAll(pubWork, "parent, squashed (public)");
+    sh(pubWork, "push", "-q", world.pubBare, "main");
+  };
+  const publish = async (head: string, final: string | null = parentFinal, begun: string = start) => {
+    const mainTip = sh(world.priv, "rev-parse", "main");
+    const publicTip = sh(world.pubBare, "rev-parse", "main");
+    const before = branches();
+    const { lines } = await runHook(inputFor(head, { privateBase: begun, privateDefaultTip: mainTip, baseIsDefaultMergeBase: true, parentMerged: true, ...(final === null ? {} : { parentFinalHead: final }) }));
+    const line = terminalLine(lines)!;
+    if (line.phase !== "pr_opened") expect(branches()).toBe(before);
+    return { line, paths: () => sh(world.pubBare, "diff", "--name-only", publicTip, BRANCH).split("\n").filter(Boolean).sort() };
+  };
+
+  /** fx/child: cut from the parent, its own work, two merges of the parent's tip, more work. */
+  beforeEach(() => {
+    branchAt("fx/parent", world.base);
+    start = work({ "src/p.ts": PARENT_FILES["src/p.ts"] }, "parent work");
+    branchAt("fx/child", start);
+    work({ "src/c.ts": "export const c = 3;\n" }, "child work");
+    on("fx/parent");
+    work({ "src/q.ts": PARENT_FILES["src/q.ts"], "docs/ops/plan.md": "private plan, moved\n" }, "parent moves");
+    on("fx/child");
+    merge("fx/parent");
+    on("fx/parent");
+    parentFinal = work({ "src/r.ts": PARENT_FILES["src/r.ts"] }, "parent moves again");
+    on("fx/child");
+    merge("fx/parent");
+    work({ "src/c2.ts": "export const c2 = 2;\n" }, "child fix");
+    push("fx/child", "fx/parent");
+  });
+  const head = (): string => sh(world.priv, "rev-parse", "fx/child");
+
+  it("publishes only the piece's own files", async () => {
+    squash(PARENT_FILES);
+    const { line, paths } = await publish(head());
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts", "src/c2.ts"]);
+  }, 60_000);
+
+  it("the parent moved after the last merge: still only the piece's own files, and the parent's newer work stays", async () => {
+    on("fx/parent");
+    const newer = work({ "src/s.ts": "export const s = 1;\n" }, "parent, after the last merge");
+    push("fx/parent");
+    squash({ ...PARENT_FILES, "src/s.ts": "export const s = 1;\n" });
+    const { line, paths } = await publish(head(), newer);
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts", "src/c2.ts"]);
+  }, 60_000);
+
+  it("the default branch was merged into the piece as well, with a private-only change on it: only the piece's own files", async () => {
+    squash(PARENT_FILES);
+    work({ "docs/ops/other.md": "private, on the default branch\n" }, "default branch moves, privately");
+    push("main");
+    on("fx/child");
+    merge("main");
+    push("fx/child");
+    const { line, paths } = await publish(head());
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts", "src/c2.ts"]);
+  }, 60_000);
+
+  it("a grandparent's work that came in through the parent is the parent's", async () => {
+    branchAt("fx/grand", world.base);
+    work({ "src/g.ts": "export const g = 1;\n" }, "grandparent");
+    on("fx/parent");
+    merge("fx/grand");
+    const withGrand = sh(world.priv, "rev-parse", "HEAD");
+    on("fx/child");
+    merge("fx/parent");
+    push("fx/child", "fx/parent");
+    squash({ ...PARENT_FILES, "src/g.ts": "export const g = 1;\n" });
+    const { line, paths } = await publish(head(), withGrand);
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts", "src/c2.ts"]);
+  }, 60_000);
+
+  it("the public pull request was corrected by hand in a file the piece does not touch: the correction stays", async () => {
+    squash(PARENT_FILES, { ...PARENT_FILES, "src/q.ts": "export const q = 2; // corrected in public\n" });
+    const { line, paths } = await publish(head());
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts", "src/c2.ts"]);
+    expect(sh(world.pubBare, "show", `${BRANCH}:src/q.ts`)).toBe("export const q = 2; // corrected in public");
+  }, 60_000);
+
+  it("the public pull request was corrected by hand in a file the piece changes: refused, never overwritten", async () => {
+    work({ "src/q.ts": "export const q = 1;\nexport const mine = 1;\n" }, "child changes the parent's file");
+    push("fx/child");
+    squash(PARENT_FILES, { ...PARENT_FILES, "src/q.ts": "export const q = 2; // corrected in public\n" });
+    expect((await publish(head())).line).toMatchObject({ phase: "refused", code: "base_diverged" });
+  }, 60_000);
+
+  describe("a file the parent renamed and the piece edited", () => {
+    const body = (last: string): string => `${Array.from({ length: 12 }, (_, n) => `export const v${n} = ${n};`).join("\n")}\n${last}\n`;
+    let begun: string;
+    let final: string;
+    beforeEach(() => {
+      branchAt("fx/parent", world.base);
+      begun = work({ "src/old.ts": body("// parent") }, "parent work");
+      branchAt("fx/child", begun);
+      work({ "src/old.ts": body("// the piece's line") }, "child edits the parent's file");
+      on("fx/parent");
+      sh(world.priv, "mv", "src/old.ts", "src/moved.ts");
+      sh(world.priv, "commit", "-q", "-m", "parent renames it");
+      final = sh(world.priv, "rev-parse", "HEAD");
+      on("fx/child");
+    });
+    const landed = (): void => {
+      push("fx/child", "fx/parent");
+      squash({ "src/moved.ts": body("// parent") });
+    };
+
+    it("the clean merge git makes, following the rename, is accepted and publishes the piece's edit at the new name", async () => {
+      merge("fx/parent");
+      landed();
+      const { line, paths } = await publish(head(), final, begun);
+      expect(line).toMatchObject({ phase: "pr_opened" });
+      expect(paths()).toEqual(["src/moved.ts"]);
+      expect(sh(world.pubBare, "show", `${BRANCH}:src/moved.ts`)).toBe(body("// the piece's line").trimEnd());
+    }, 60_000);
+
+    it("the same merge with the piece's edit taken out by hand is still refused", async () => {
+      sh(world.priv, "merge", "-q", "--no-ff", "--no-commit", "fx/parent");
+      work({ "src/moved.ts": body("// parent") }, "merge, edited by hand");
+      landed();
+      expect((await publish(head(), final, begun)).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+    }, 60_000);
+  });
+
+  it("a merge made the other way round, on top of unrelated work with the parent's tip second, is refused: that work is not published as the piece's", async () => {
+    branchAt("fx/child", world.base);
+    work({ "src/unrelated.ts": "export const unmerged = 1;\n" }, "unrelated, never merged");
+    merge("fx/parent");
+    work({ "src/c.ts": "export const c = 3;\n" }, "a round's commit");
+    push("fx/child");
+    squash(PARENT_FILES);
+    expect((await publish(head())).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  it("the platform's merge onto a piece with no commit of its own yet, then a round's commit, is accepted", async () => {
+    branchAt("fx/child", start);
+    merge("fx/parent");
+    work({ "src/c.ts": "export const c = 3;\n" }, "a round's commit");
+    push("fx/child");
+    squash(PARENT_FILES);
+    const { line, paths } = await publish(head());
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/c.ts"]);
+  }, 60_000);
+
+  describe("refused merge_in_change, with nothing pushed", () => {
+    const refused = async (final: string | null = parentFinal): Promise<void> => {
+      squash(PARENT_FILES);
+      expect((await publish(head(), final)).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+    };
+
+    it("a merge of a branch that is neither the parent's nor the default", async () => {
+      branchAt("side", world.base);
+      work({ "src/side.ts": "export const side = 1;\n" }, "someone else's work");
+      on("fx/child");
+      merge("side");
+      push("fx/child");
+      await refused();
+    }, 60_000);
+
+    it("a merge of the parent with something added by hand in the merge commit", async () => {
+      on("fx/parent");
+      const later = work({ "src/s.ts": "export const s = 1;\n" }, "parent again");
+      on("fx/child");
+      sh(world.priv, "merge", "-q", "--no-ff", "--no-commit", "fx/parent");
+      work({ "src/slipped.ts": "export const slipped = 1;\n" }, "merge with more in it");
+      push("fx/child", "fx/parent");
+      await refused(later);
+    }, 60_000);
+
+    it("a conflict resolved by hand that drops the parent's change", async () => {
+      on("fx/parent");
+      const later = work({ "src/c.ts": "export const c = 'parent';\n" }, "parent takes the same file");
+      on("fx/child");
+      sh(world.priv, "merge", "-q", "--no-ff", "-s", "ours", "-m", "keep ours", "fx/parent");
+      push("fx/child", "fx/parent");
+      await refused(later);
+    }, 60_000);
+
+    it("an octopus merge", async () => {
+      branchAt("side", world.base);
+      work({ "src/side.ts": "export const side = 1;\n" }, "someone else's work");
+      on("fx/parent");
+      const later = work({ "src/s.ts": "export const s = 1;\n" }, "parent again");
+      on("fx/child");
+      sh(world.priv, "merge", "-q", "--no-ff", "-m", "octopus", "fx/parent", "side");
+      push("fx/child", "fx/parent");
+      await refused(later);
+    }, 60_000);
+
+    it("a parent whose record is from before the commits the piece merged (rewound since)", async () => {
+      await refused(start);
+    }, 60_000);
+
+    it("no record of the parent's head at all", async () => {
+      await refused(null);
+    }, 60_000);
+  });
+
+  it("a parent rewound past the piece's recorded start is refused base_not_on_parent", async () => {
+    squash(PARENT_FILES);
+    expect((await publish(head(), world.base)).line).toMatchObject({ phase: "refused", code: "base_not_on_parent" });
+  }, 60_000);
+
+  it("a parent head that cannot be fetched refuses with a code that can be tried again", async () => {
+    squash(PARENT_FILES);
+    expect((await publish(head(), "d".repeat(40))).line).toMatchObject({ phase: "refused", code: "private_read_failed", failure_class: "not_found" });
+  }, 60_000);
+
+  it("the input shape: the parent's final head only as a full commit id and only with parentMerged", () => {
+    const base = inputFor("a".repeat(40));
+    const merged = { ...base, baseIsDefaultMergeBase: true, parentMerged: true };
+    expect(parsePlanePublishInput(JSON.stringify({ ...merged, parentFinalHead: "c".repeat(40) }))).toMatchObject({ parentFinalHead: "c".repeat(40) });
+    expect(parsePlanePublishInput(JSON.stringify({ ...merged, parentFinalHead: "fx/parent" }))).toBeUndefined();
+    expect(parsePlanePublishInput(JSON.stringify({ ...base, parentFinalHead: "c".repeat(40) }))).toBeUndefined();
+  });
+});

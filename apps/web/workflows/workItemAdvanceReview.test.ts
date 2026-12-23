@@ -112,6 +112,8 @@ interface World {
   fixRoundsStarted?: number;
   /** The review load says the automatic round after a refused first publish is due. */
   scanFix?: boolean;
+  /** The review load says a publish refused for a moved main owes its merge round. */
+  baseFix?: boolean;
   /** D#483 S5-b2a part 2: the fix-round gate's answer, per call (the input is what the workflow passes). Absent: the item is not gated. */
   fixGate?: (input: { personFiled: boolean }) => { proceed: boolean; how?: string; announce?: boolean; reason?: string; blockedBy?: string | null };
 }
@@ -148,7 +150,7 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
     advanceLoadItem: vi.fn(async () => item),
     advanceLoadReview: vi.fn(async () =>
       w.loadReview.ok
-        ? { ok: true as const, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: w.tier, specVersion: w.loadReview.specVersion ?? w.pinned, debaterEnabled: w.debaterEnabled, executionMode: w.mode ?? "sandbox", recordedPr: w.recorded ?? null, fixRoundsStarted: w.fixRoundsStarted ?? 0, ...(w.personRequest ? { personRequestPending: true } : {}), ...(w.branchAnswer ? { branchAnswerPending: true } : {}), ...(w.scanFix ? { scanFixPending: true } : {}) } }
+        ? { ok: true as const, ctx: { workItemId: ITEM, stage: "pr_opened", repoId: REPO, owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: w.tier, specVersion: w.loadReview.specVersion ?? w.pinned, debaterEnabled: w.debaterEnabled, executionMode: w.mode ?? "sandbox", recordedPr: w.recorded ?? null, fixRoundsStarted: w.fixRoundsStarted ?? 0, ...(w.personRequest ? { personRequestPending: true } : {}), ...(w.branchAnswer ? { branchAnswerPending: true } : {}), ...(w.scanFix ? { scanFixPending: true } : {}), ...(w.baseFix ? { baseFixPending: true } : {}) } }
         : { ok: false as const, reason: w.loadReview.reason ?? "no_spec" },
     ),
     advanceLoadSpecText: vi.fn(async (_who: unknown, v: number) => (v === w.pinned ? { version: v, body: "SPEC BODY: the footer shows the year." } : null)),
@@ -884,6 +886,41 @@ describe("what happens after the verdicts are recorded", () => {
       const t = setup(fresh());
       await workItemAdvanceWorkflow(ARGS);
       expect(t.worker.advanceStartFix).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("the merge round after a publish refused for a moved main", () => {
+    it("starts before any reviewer, with no finding attached, and the reviews are of the head it pushed", async () => {
+      const t = setup(fresh({ baseFix: true }));
+      expect(await workItemAdvanceWorkflow(ARGS)).toMatchObject({ status: "merged" });
+      expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+      const req = t.worker.advanceStartFix.mock.calls[0]![1] as AdvanceFixRequest;
+      expect(req).toMatchObject({ mergeBase: true, headSha: H1, pr: { number: expect.any(Number), branch: "fx/issue-7" } });
+      expect(req).not.toHaveProperty("failingRunId");
+      expect(req).not.toHaveProperty("person");
+      expect(req).not.toHaveProperty("scan");
+      expect(t.worker.advanceStartFix.mock.invocationCallOrder[0]!).toBeLessThan(t.worker.advanceStartRun.mock.invocationCallOrder[0]!);
+      expect(t.started.every((r) => r.headSha === H2)).toBe(true);
+    });
+
+    it("starts after a finding's fix round whose publish was refused, and only then reviews again", async () => {
+      const verdict = (role: string, head: string) => ({ status: "succeeded", envelope: head === H1 && role === "code-reviewer" ? { verdict: "needs-fix", findings: ["a.ts:1 - x"], summary: "s" } : { verdict: "pass", findings: [], summary: "fine" } });
+      const t = setup(fresh({ verdict, rounds: [{ decision: "fix", round: 0, nextRound: 1 }, { decision: "all_passed", round: 1 }] }));
+      // The first round's publish owes the merge round: the worker's settle of that run says so.
+      let settles = 0;
+      Object.assign(t.worker, { settlePairedBuild: vi.fn(async () => (++settles === 1 ? { baseFixOwed: true } : {})) });
+      await workItemAdvanceWorkflow(ARGS);
+      expect(t.worker.advanceStartFix.mock.calls.map((c) => Boolean((c[1] as AdvanceFixRequest).mergeBase))).toEqual([false, true]);
+    });
+
+    it("a round that cannot start leaves the review and the merge gate as they were; one already running ends the workflow without reviewing", async () => {
+      const off = setup(fresh({ baseFix: true, fix: { ok: false, reason: "rounds_used" }, gates: [{ outcome: "refused", reasons: ["publish_halted"] }] }));
+      await workItemAdvanceWorkflow(ARGS);
+      expect(off.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+      expect(off.worker.advanceMergeGate).toHaveBeenCalled();
+      const busy = setup(fresh({ baseFix: true, fix: { ok: false, reason: "already_running" } }));
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "fix_refused", detail: "already_running" });
+      expect(busy.worker.advanceStartRun).not.toHaveBeenCalled();
     });
   });
 

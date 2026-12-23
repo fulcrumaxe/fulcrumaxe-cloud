@@ -11,6 +11,7 @@ import { createStackBasePort, type StackParentFacts } from "@fx/pipeline";
 import { getWorkItemActivity } from "@fx/core/src/work-items/activity.js";
 import { createAdvanceModule, type AdvanceModuleDeps, type AdvanceReviewDeps } from "../src/advance.js";
 import { BASE_SYNCED_STAGE, FIX_BASE_EVENT } from "../src/fixRoundBase.js";
+import { BASE_FIX_OWED, BASE_FIX_ROUND } from "../src/publishRecovery.js";
 import type { FixRoundHeadPorts } from "../src/fixRoundHeads.js";
 import type { RunStarter } from "../src/preview.js";
 import type { SeatResult } from "../src/seat.js";
@@ -1321,6 +1322,65 @@ describe("FIXROUND-BASE-SYNC-SANDBOX: the sandbox side gets the same base sync [
       expect((await h.module.advanceStartFix(who(t), fixReq(t))).ok).toBe(true);
       expect(syncBase).toHaveBeenCalledTimes(2);
       expect(stackBase.readParent).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("the merge round a publish refused for a moved main owes", () => {
+    async function owed(): Promise<{ t: Awaited<ReturnType<typeof item>>; syncBase: ReturnType<typeof vi.fn>; h: ReturnType<typeof harness> }> {
+      const t = await item("sandbox");
+      await publicCopy(t);
+      const syncBase = vi.fn(upToDate);
+      return { t, syncBase, h: harness({ privateHead: async () => ASKED, syncBase: syncBase as never }) };
+    }
+    const owe = (t: { a: SeedRefs; w: string }) =>
+      admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) SELECT account_id, id, 90, $3, '{}'::jsonb FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' ORDER BY created_at DESC LIMIT 1", [t.a.accountId, t.w, BASE_FIX_OWED]);
+    const req = (t: { n: number; branch: string }) => ({ ...fixReq(t), failingRunId: undefined, mergeBase: true as const });
+
+    it("is refused when nothing owes it", async () => {
+      const { t, h, syncBase } = await owed();
+      expect(await h.module.advanceStartFix(who(t), req(t))).toEqual({ ok: false, reason: "base_fix_not_due" });
+      expect(syncBase).not.toHaveBeenCalled();
+    });
+
+    it("starts once from Needs a person: the agent is told to merge the base, the platform merges nothing itself, and the run is marked so it owes no further one", async () => {
+      const { t, h, syncBase } = await owed();
+      await owe(t);
+      await admin.query("UPDATE work_items SET stage = 'needs_human' WHERE id = $1", [t.w]);
+      const first = req(t);
+      const out = await h.module.advanceStartFix(who(t), first);
+      expect(out).toMatchObject({ ok: true });
+      expect(syncBase).toHaveBeenCalledTimes(1);
+      expect(syncBase.mock.calls[0]![0]).toMatchObject({ readOnly: true, publicCopy: true });
+      const input = h.resumed[0]!;
+      expect(input.prompt).toContain("git merge");
+      expect(input.prompt).toContain("main");
+      expect((await admin.query("SELECT 1 FROM run_events WHERE run_id = $1 AND kind = $2", [(out as { runId: string }).runId, BASE_FIX_ROUND])).rowCount).toBe(1);
+      expect(await h.module.advanceStartFix(who(t), first)).toEqual(out);
+      expect(await h.module.advanceStartFix(who(t), req(t))).toMatchObject({ ok: false });
+    });
+
+    it("a person's Request changes does the owed merge itself, instead of meeting the same conflict in the ordinary base sync", async () => {
+      const t = await item("sandbox");
+      await publicCopy(t);
+      await owe(t);
+      await admin.query("UPDATE work_items SET stage = 'changes_requested' WHERE id = $1", [t.w]);
+      // The ordinary sync would merge and conflict; the read-only look answers where the base is.
+      const syncBase = vi.fn(async (i: { readOnly?: true }) => (i.readOnly === true ? await upToDate() : await conflict()));
+      const h = harness({ privateHead: async () => ASKED, syncBase: syncBase as never });
+      const out = await h.module.advanceStartFix(who(t), { ...fixReq(t), failingRunId: undefined, person: true });
+      expect(out).toMatchObject({ ok: true });
+      expect(h.resumed[0]!.prompt).toContain("fix it");
+      expect(h.resumed[0]!.prompt).toContain(`git merge ${"f".repeat(40)} `);
+      expect((await admin.query("SELECT 1 FROM run_events WHERE run_id = $1 AND kind = $2", [(out as { runId: string }).runId, BASE_FIX_ROUND])).rowCount).toBe(1);
+    });
+
+    it("keeps the usual spend refusal, and names no failing run and no person", async () => {
+      const t = await item("sandbox");
+      await publicCopy(t);
+      await owe(t);
+      const h = harness({ privateHead: async () => ASKED, syncBase: upToDate }, { ok: false, reason: "no_model" });
+      expect(await h.module.advanceStartFix(who(t), req(t))).toEqual({ ok: false, reason: "no_model" });
+      expect(await h.module.advanceStartFix(who(t), { ...req(t), failingRunId: randomUUID() })).toMatchObject({ ok: false });
     });
   });
 });

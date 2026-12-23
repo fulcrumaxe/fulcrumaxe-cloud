@@ -47,7 +47,7 @@ export const FIX_BASE_EVENT = "plane.fix_base";
 export const BASE_SYNCED_PROMPT_LINE = "Note: this branch was just brought up to date with its base branch, so the checkout already holds the base's latest changes. Do not merge or rebase it yourself.";
 
 /** `baseSha`: the base tip the branch now contains, read by the cloud in the same call; it becomes the signed diff base of the round (`continues.base_sha`). */
-export type BaseSyncResult = { ok: true; synced: boolean; baseSha: string } | { ok: false; reason: string };
+export type BaseSyncResult = { ok: true; synced: boolean; baseSha: string; /** Set for a read-only look. */ baseRef?: string } | { ok: false; reason: string };
 
 /** The fact of a round refused because its branch could not be brought up to date (one per attempt): `stopped`, or `escalated` with the move to Needs a person (an escalation shares the move's stamp, which the card's lookup counts). The card shows the fixed sentence. */
 export async function recordBaseSyncUnavailable(pool: Pool, who: Who, attempt: string, liveHead: string | null, prNumber: number | null, toNeedsPerson = false): Promise<void> {
@@ -71,10 +71,10 @@ export async function syncRunBranch(
   pool: Pool,
   ports: FixRoundHeadPorts | null | undefined,
   who: Who,
-  input: { repo: Repo; pr: { number: number; branch: string }; liveHead: string | null; moveToNeedsPerson: boolean; attempt: string; publicCopy?: boolean; readOnly?: boolean; stackedOk?: boolean },
+  input: { repo: Repo; pr: { number: number; branch: string }; liveHead: string | null; moveToNeedsPerson: boolean; attempt: string; publicCopy?: boolean; readOnly?: boolean; stackedOk?: boolean; /** The publish recovery: a refusal or a conflict is only answered, never recorded (the caller keeps the publish's own refusal as the reason). */ quiet?: true },
 ): Promise<BaseSyncResult> {
   const unavailable = async (liveHead: string | null): Promise<BaseSyncResult> => {
-    await recordBaseSyncUnavailable(pool, who, input.attempt, liveHead, input.pr.number);
+    if (!input.quiet) await recordBaseSyncUnavailable(pool, who, input.attempt, liveHead, input.pr.number);
     return { ok: false, reason: BASE_SYNC_UNAVAILABLE };
   };
   const { syncBase, privateHead } = ports ?? {};
@@ -107,9 +107,9 @@ export async function syncRunBranch(
     return unavailable(live);
   }
   if (live === null) return unavailable(null);
-  if (parentCode !== null) return parentCode === BASE_SYNC_UNAVAILABLE ? unavailable(live) : { ok: false, reason: await refuseRepublish(pool, who, { code: parentCode, prNumber: input.pr.number, moveToNeedsPerson: input.moveToNeedsPerson, attempt: input.attempt }) };
   const head: string = live;
-  const refuse = async (code: string): Promise<BaseSyncResult> => ({ ok: false, reason: await refuseRepublish(pool, who, { code, prNumber: input.pr.number, moveToNeedsPerson: input.moveToNeedsPerson, attempt: input.attempt }) });
+  const refuse = async (code: string): Promise<BaseSyncResult> => ({ ok: false, reason: input.quiet ? code : await refuseRepublish(pool, who, { code, prNumber: input.pr.number, moveToNeedsPerson: input.moveToNeedsPerson, attempt: input.attempt }) });
+  if (parentCode !== null) return parentCode === BASE_SYNC_UNAVAILABLE ? unavailable(live) : refuse(parentCode);
   // The change's branch holds its parent's closed work: a base of main would publish it, so only a pull request still on the parent's branch (read live below) can go on.
   if (closed && outcome.kind !== "stacked") return refuse(REPUBLISH_STACK_PARENT_CLOSED);
   let o = outcome;
@@ -119,8 +119,9 @@ export async function syncRunBranch(
     o = lifted.outcome;
   }
   if (o.kind === "stacked") return refuse(REPUBLISH_STACKED_UNSUPPORTED);
-  if (o.kind === "up_to_date") return SHA.test(o.baseSha) ? { ok: true, synced: false, baseSha: o.baseSha } : unavailable(live);
+  if (o.kind === "up_to_date") return SHA.test(o.baseSha) ? { ok: true, synced: false, baseSha: o.baseSha, ...(input.readOnly === true ? { baseRef: o.baseRef } : {}) } : unavailable(live);
   if (o.kind === "conflict") {
+    if (input.quiet) return { ok: false, reason: BASE_SYNC_CONFLICT };
     await withTenant(pool, who.accountId, async (client) => {
       await recordDriverEvent(client, who.accountId, { workItemId: who.workItemId, kind: "escalated", dedupeKey: `${BASE_SYNC_CONFLICT}:${attemptWord(input.attempt)}`, code: BASE_SYNC_CONFLICT, headSha: head, prNumber: input.pr.number });
       if (input.moveToNeedsPerson) await moveToNeedsPerson(client, who, input.attempt, BASE_SYNC_CONFLICT);

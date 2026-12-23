@@ -83,11 +83,13 @@ export interface ReviewCtx extends AdvancePrSource {
   debaterEnabled: boolean;
   /** D#598 P1g-3a-2: set by the workflow on the context of the ONE round a confirmed Replace asks for (never kept past it): its prompt is the fixed Replace sentence. */
   replaceRound?: true;
+  /** Set by the workflow on the context of the ONE round owed after a publish refused for a moved base: the worker has it merge the base (never kept past it). */
+  mergeBase?: true;
 }
 
 /** `personRequestPending`: a person's Request changes waits for its fix round, which the driver starts before any review. Not kept in the context: it is spent by that round. */
 /** `scanFixPending`: the first publish was refused by the scan and the one automatic fix round is due (the worker's answer). Spent by that round, like `personRequestPending`. */
-export type ReviewLoaded = ({ ok: true; personRequestPending: boolean; branchAnswerPending: boolean; scanFixPending?: true } & ReviewCtx) | { ok: false; reason: string };
+export type ReviewLoaded = ({ ok: true; personRequestPending: boolean; branchAnswerPending: boolean; scanFixPending?: true; baseFixPending?: true } & ReviewCtx) | { ok: false; reason: string };
 
 /** The review context, and the Spec version the review is pinned to: the one the person approved (`pinned`). A newer version since refuses `spec_changed`. */
 export async function reviewLoadBody(worker: ReviewWorker | null, who: StepWho, pinned: number | null): Promise<ReviewLoaded> {
@@ -96,7 +98,7 @@ export async function reviewLoadBody(worker: ReviewWorker | null, who: StepWho, 
   if (!out.ok) return { ok: false, reason: out.reason };
   const c = out.ctx;
   if (pinned !== null && c.specVersion !== pinned) return { ok: false, reason: "spec_changed" };
-  return { ok: true, personRequestPending: c.personRequestPending === true, branchAnswerPending: c.branchAnswerPending === true, ...(c.scanFixPending === true ? { scanFixPending: true as const } : {}), repoId: c.repoId, owner: c.owner, name: c.name, issue: c.issue, branch: c.branch, ...(c.child ? { child: true as const } : {}), tier: c.tier, specVersion: c.specVersion, fixRoundsStarted: c.fixRoundsStarted ?? 0, debaterEnabled: c.debaterEnabled, executionMode: c.executionMode, recordedPr: c.recordedPr, prExecutionMode: c.prExecutionMode };
+  return { ok: true, personRequestPending: c.personRequestPending === true, branchAnswerPending: c.branchAnswerPending === true, ...(c.scanFixPending === true ? { scanFixPending: true as const } : {}), ...(c.baseFixPending === true ? { baseFixPending: true as const } : {}), repoId: c.repoId, owner: c.owner, name: c.name, issue: c.issue, branch: c.branch, ...(c.child ? { child: true as const } : {}), tier: c.tier, specVersion: c.specVersion, fixRoundsStarted: c.fixRoundsStarted ?? 0, debaterEnabled: c.debaterEnabled, executionMode: c.executionMode, recordedPr: c.recordedPr, prExecutionMode: c.prExecutionMode };
 }
 
 export interface PrFound {
@@ -433,7 +435,7 @@ export async function startFixBody(
   if (!worker) return { ok: false, runId: null, reason: "worker_unavailable" };
   const first = failing[0];
   // A person's round may have no reviewer finding: their note is the request (it reaches the run as a fenced run note).
-  if (!first && !person && !scan) return { ok: false, runId: null, reason: "invalid_input" };
+  if (!first && !person && !scan && ctx.mergeBase !== true) return { ok: false, runId: null, reason: "invalid_input" };
   const spec = await worker.advanceLoadSpecText(who, ctx.specVersion);
   if (spec === null) return { ok: false, runId: null, reason: "spec_changed" };
   const findings: FixFinding[] = [];
@@ -482,6 +484,7 @@ export async function startFixBody(
     ...(first ? { failingRunId: first.runId } : {}),
     ...(person ? { person: true } : {}),
     ...(scan ? { scan: true } : {}),
+    ...(ctx.mergeBase === true ? { mergeBase: true as const } : {}),
     expectedExecutionMode: ctx.executionMode,
     // The pull request the pipeline just found on GitHub. Every round is a fresh session that continues its branch (D#600 CX-7), so the pair always goes: the worker checks it
     // against the item's own record and syncs that branch with its base before the round.

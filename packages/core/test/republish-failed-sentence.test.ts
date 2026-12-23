@@ -43,7 +43,7 @@ describe('the republish_failed sentence names the step the card lists', () => {
   });
 
   it('a terminal reason ends the sentence on the reason, with no step and never both contradicting halves', () => {
-    for (const code of ['base_unavailable', 'base_not_on_parent', 'merge_in_change', 'base_not_on_default']) {
+    for (const code of ['base_unavailable', 'base_not_on_parent', 'base_not_on_default']) {
       const r = republishFailedReason(code)!;
       expect(r.terminal).toBe(true);
       for (const [press, rounds] of [[true, false], [false, true], [false, false]] as const) {

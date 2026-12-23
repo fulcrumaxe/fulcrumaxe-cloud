@@ -138,6 +138,74 @@ function closed(refusals: readonly Refusal[]): NonNullable<PlanePublishLine["ref
   return refusals.slice(0, 100).map((r) => ({ kind: shown(r.kind), place: shown(r.path === undefined ? "-" : `${r.path}${r.line === undefined ? "" : `:${r.line}`}`), rule_key: shown(r.rule ?? r.kind) }));
 }
 
+const refusedMerge = (): PlaneRouteError => new PlaneRouteError("merge_in_change", "a merge commit between the recorded start of the run and its last commit cannot be shown to carry only the parent's or the default branch's work");
+
+/**
+ * The diff base of a change whose stack parent merged and which merged its parent's branch (or the default branch) since it started. The platform merges the parent's tip into a stacked branch before a fix round, so this is an ordinary history.
+ *
+ * Accepted only when, for every merge commit that is neither in the parent's final head nor on the default branch: it has two parents, the merged-in one is in one of those two histories, and its tree is exactly what git makes of the two
+ * without help (no conflict resolved by hand, nothing added in the merge); and the recorded start is on the head's first-parent line. The base is then what the head already holds of both: the merge of (head's merge base with the parent's final head) and (head's merge base with the default
+ * branch). The route's own checks run on the diff from it, so a path the public repo holds differently from that base is refused rather than overwritten.
+ */
+async function baseAfterParentMerges(work: string, input: PlanePublishInput, gitOrigin: string, unreadable: (cls: PrivateReadClass) => void): Promise<string> {
+  if (input.parentFinalHead === undefined) throw refusedMerge();
+  const git = async (args: string[], env?: Record<string, string>): Promise<string> => (await planePushGit(work, args, undefined, env)).toString("utf8").trim();
+  const inHistory = async (commit: string, ref: string): Promise<boolean> => {
+    try {
+      await git(["merge-base", "--is-ancestor", commit, ref]);
+      return true;
+    } catch {
+      // fx-swallow-ok: not an ancestor (or unreadable) is the answer "no", which only ever refuses
+      return false;
+    }
+  };
+  const mergedTree = async (a: string, b: string): Promise<string> => {
+    try {
+      // Renames as git merges by default: the hook's git pins `diff.renames=false`, which a merge inherits, and a clean platform merge of a file the parent renamed would then not be reproduced. The comparison stays exact.
+      return await git(["-c", "merge.renames=true", "merge-tree", "--write-tree", "--no-messages", a, b]);
+    } catch {
+      // fx-swallow-ok: replaced by the closed refusal; the tool's text is dropped
+      throw refusedMerge();
+    }
+  };
+  try {
+    await planePushGit(work, [...HARDENING(gitOrigin), "fetch", "--no-tags", "--quiet", "--no-write-fetch-head", `${gitOrigin}/${input.own.owner}/${input.own.name}.git`, `${input.parentFinalHead}:refs/fx/parentfinal`], undefined, NO_PROMPT);
+  } catch (error) {
+    // fx-swallow-ok: replaced by the closed refusal, which a later try can cure, and a closed class; the tool's text is dropped
+    unreadable(classifyPrivateRead(error));
+    throw new PlaneRouteError("private_read_failed", "the last commit of the parent could not be read");
+  }
+  if (!(await inHistory(input.privateBase, "refs/fx/parentfinal"))) throw new PlaneRouteError("base_not_on_parent", "the recorded start of the run is not in its parent's history");
+  // The branch's own line (first parents) must lead back to the recorded start. A merge made the other way round, on top of other work with the parent's tip as its second parent, would put that work in the diff as the piece's.
+  const line = await git(["rev-list", "--first-parent", "--parents", "refs/fx/head", `^${input.privateBase}`]);
+  if (line !== "" && line.split("\n").at(-1)!.split(" ")[1] !== input.privateBase) throw refusedMerge();
+  const merges = await git(["rev-list", "--parents", "--merges", "refs/fx/head", "^refs/fx/parentfinal", "^refs/fx/default"]);
+  for (const line of merges === "" ? [] : merges.split("\n")) {
+    const [commit, first, second, ...more] = line.split(" ");
+    if (first === undefined || second === undefined || more.length > 0) throw refusedMerge();
+    if (!(await inHistory(second, "refs/fx/parentfinal")) && !(await inHistory(second, "refs/fx/default"))) throw refusedMerge();
+    if ((await git(["rev-parse", `${commit}^{tree}`])) !== (await mergedTree(first, second))) throw refusedMerge();
+  }
+  // One best common ancestor each: with several, one of them would leave part of the parent's work in the diff.
+  const held = async (ref: string): Promise<string> => {
+    let found = "";
+    try {
+      found = await git(["merge-base", "--all", "refs/fx/head", ref]);
+    } catch {
+      // fx-swallow-ok: replaced by the closed refusal
+    }
+    if (!/^[0-9a-f]{40}$/.test(found)) throw refusedMerge();
+    return found;
+  };
+  const ofParent = await held("refs/fx/parentfinal");
+  const ofDefault = await held("refs/fx/default");
+  if (await inHistory(ofParent, ofDefault)) return ofDefault;
+  if (await inHistory(ofDefault, ofParent)) return ofParent;
+  // A commit of its own, never pushed or referenced: it only gives the two histories one name for the diff.
+  const who = { GIT_AUTHOR_NAME: input.identity.name, GIT_AUTHOR_EMAIL: input.identity.email, GIT_COMMITTER_NAME: input.identity.name, GIT_COMMITTER_EMAIL: input.identity.email };
+  return git(["commit-tree", await mergedTree(ofParent, ofDefault), "-p", ofParent, "-p", ofDefault, "-m", "diff base"], who);
+}
+
 export interface PlanePublishDeps {
   /** `https://github.com` and `https://api.github.com` in the sandbox; a loopback http origin in a test. */
   gitOrigin: string;
@@ -212,7 +280,8 @@ export async function runPlanePublish(input: PlanePublishInput, deps: PlanePubli
       if (!startOnDefault) {
         if (input.parentMerged !== true) throw new PlaneRouteError("base_not_on_default", "the recorded start of the run is not on the default branch");
         const merges = (await planePushGit(work, ["rev-list", "--merges", "-n", "1", `${input.privateBase}..refs/fx/head`])).toString("utf8").trim();
-        if (merges !== "") throw new PlaneRouteError("merge_in_change", "a merge commit lies between the recorded start of the run and its last commit");
+        // A merge commit is accepted only when the parent's final head, from the platform's own record, shows it brought in nothing but the parent's (or the default branch's) work; the diff base is then worked out from those commits.
+        if (merges !== "") privateBase = await baseAfterParentMerges(work, input, deps.gitOrigin, (cls) => (failureClass = cls));
         diffFromRecordedStart = true;
       }
     }
