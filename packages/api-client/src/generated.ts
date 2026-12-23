@@ -669,6 +669,24 @@ export interface Operations {
       private_hold?: {
         sentence: string;
       };
+      reviews?: Array<{
+        head: string;
+        at: string;
+        reviewers: Array<{
+          role: string;
+          verdict: "pass" | "not-counted" | "needs-fix" | "fail" | "unverifiable" | "running" | "none";
+          findings: Array<string>;
+          findings_more: number;
+          findings_unshown: number;
+          summary: string | null;
+          not_checked: string | null;
+          unverified: Array<string>;
+          earlier_asked_changes: boolean;
+          earlier_findings: Array<string>;
+          earlier_findings_more: number;
+          earlier_findings_unshown: number;
+        }>;
+      }>;
       setup_pause?: ({
         state: "open" | "withdrawn";
         sentence: string | null;

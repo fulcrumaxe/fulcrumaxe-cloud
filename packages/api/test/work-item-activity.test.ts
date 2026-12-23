@@ -102,12 +102,12 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
     return id;
   }
 
-  async function seedRun(accountId: string, itemId: string, p: { role: string; status: string; usd?: number; envelope?: unknown; createdAt?: string; prNumber?: number }): Promise<string> {
+  async function seedRun(accountId: string, itemId: string, p: { role: string; status: string; usd?: number; envelope?: unknown; createdAt?: string; prNumber?: number; headSha?: string; parent?: string }): Promise<string> {
     const id = randomUUID();
     await admin.query(
-      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, usd, envelope, created_at, dispatch_pr_number)
-       VALUES ($1, $2, $3, $4, 'production', $5, $6, $7::jsonb, COALESCE($8::timestamptz, now()), $9)`,
-      [id, accountId, itemId, p.role, p.status, p.usd ?? null, p.envelope === undefined ? null : JSON.stringify(p.envelope), p.createdAt ?? null, p.prNumber ?? null],
+      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, usd, envelope, created_at, dispatch_pr_number, head_sha, parent_run_id)
+       VALUES ($1, $2, $3, $4, 'production', $5, $6, $7::jsonb, COALESCE($8::timestamptz, now()), $9, $10, $11)`,
+      [id, accountId, itemId, p.role, p.status, p.usd ?? null, p.envelope === undefined ? null : JSON.stringify(p.envelope), p.createdAt ?? null, p.prNumber ?? null, p.headSha ?? null, p.parent ?? null],
     );
     return id;
   }
@@ -315,6 +315,31 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       expect(activityResponseSchema.parse(answer)).toBeTruthy();
     }
     expect((await of(f.parent)).private_hold).toBeUndefined();
+  });
+
+  it('reviews: the findings of each reviewed commit, a continued reviewer included, to its own account only', async () => {
+    const mine = await seedAccountWithMember(admin, { role: 'member' });
+    const theirs = await seedAccountWithMember(admin, { role: 'owner' });
+    const { itemId } = await seedItem(mine.accountId, { stage: 'changes_requested' });
+    const of = async () => (await (await get(itemId, mine)).json()) as Activity & { reviews?: unknown };
+    expect((await of()).reviews).toBeUndefined();
+    const review = (status: string, envelope?: unknown, parent?: string) =>
+      seedRun(mine.accountId, itemId, { role: 'code-reviewer', status, headSha: 'a'.repeat(40), ...(parent === undefined ? {} : { parent }), ...(envelope === undefined ? {} : { envelope }) });
+    // The run the pipeline started timed out; the child that continued it, which has no event of its own, found something.
+    const first = await review('timed_out');
+    await review('succeeded', { verdict: 'needs-fix', findings: ['a.ts:1 - bad - fix'], summary: 's' }, first);
+    const answer = await of();
+    expect(answer.reviews).toMatchObject([{ head: 'a'.repeat(40), reviewers: [{ role: 'code-reviewer', verdict: 'needs-fix', findings: ['a.ts:1 - bad - fix'] }] }]);
+    expect(activityResponseSchema.parse(answer)).toBeTruthy();
+    expect((await get(itemId, theirs)).status).toBe(404);
+    await review('timed_out');
+    expect((await of()).reviews).toMatchObject([{ reviewers: [{ verdict: 'none', findings: [], earlier_asked_changes: true, earlier_findings: ['a.ts:1 - bad - fix'] }] }]);
+    // The platform's own mark on a pass: read from its stage row, and only for this account's run.
+    const uncounted = await review('succeeded', { verdict: 'pass', findings: [] });
+    await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.stage', '{"stage": "pass_not_counted"}'::jsonb)`, [mine.accountId, uncounted]);
+    const marked = await of();
+    expect(marked.reviews).toMatchObject([{ reviewers: [{ verdict: 'not-counted', earlier_asked_changes: true }] }]);
+    expect(activityResponseSchema.parse(marked)).toBeTruthy();
   });
 
   // MQ5-c1-6 through the route and the real `mergeQueue.countAhead`: two accounts, a repository of the same name each, a different number of entries ahead in each.

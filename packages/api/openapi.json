@@ -5365,6 +5365,121 @@
                       ],
                       "additionalProperties": false
                     },
+                    "reviews": {
+                      "maxItems": 5,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "head": {
+                            "type": "string"
+                          },
+                          "at": {
+                            "type": "string"
+                          },
+                          "reviewers": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "role": {
+                                  "type": "string"
+                                },
+                                "verdict": {
+                                  "type": "string",
+                                  "enum": [
+                                    "pass",
+                                    "not-counted",
+                                    "needs-fix",
+                                    "fail",
+                                    "unverifiable",
+                                    "running",
+                                    "none"
+                                  ]
+                                },
+                                "findings": {
+                                  "maxItems": 10,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "findings_more": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "findings_unshown": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "summary": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "not_checked": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "unverified": {
+                                  "maxItems": 10,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "earlier_asked_changes": {
+                                  "type": "boolean"
+                                },
+                                "earlier_findings": {
+                                  "maxItems": 10,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "earlier_findings_more": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "earlier_findings_unshown": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "role",
+                                "verdict",
+                                "findings",
+                                "findings_more",
+                                "findings_unshown",
+                                "summary",
+                                "not_checked",
+                                "unverified",
+                                "earlier_asked_changes",
+                                "earlier_findings",
+                                "earlier_findings_more",
+                                "earlier_findings_unshown"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "head",
+                          "at",
+                          "reviewers"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "setup_pause": {
                       "anyOf": [
                         {
