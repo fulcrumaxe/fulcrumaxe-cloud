@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { removeIntentRecent } from "@fx/core/src/work-items/queueIntent.js";
-import { DEQUEUE_SUCCESS_CODES, dequeueReasonCode, enqueueDedupeKey, listHeadRemovals, personRequeueCycle, queueEscalationKey, queueRemovalActor, recordDriverEvent, removalFactReason, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
+import { DEQUEUE_SUCCESS_CODES, dequeueReasonCode, enqueueDedupeKey, enqueuedHead, listHeadRemovals, personRequeueCycle, queueEscalationKey, queueRemovalActor, recordDriverEvent, removalFactReason, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { recordMergeReceiptOn } from "@fx/db/src/mergeReceipt.js";
 import { IllegalStageTransitionError, StageInputError } from "@fx/core/src/work-items/stages.js";
@@ -61,6 +61,8 @@ interface Candidate {
   workItemId: string;
   prNumber: number;
   headSha: string;
+  /** The head sent to the queue (`enqueuedHead`): on a paired item the public one, where `headSha` is the private one. */
+  sentHead: string;
   enqueueSeq: string;
   /** How the host accepted it: `queue`, or `auto_merge` (no queue entry exists until its checks pass). */
   enqueueCode: string | null;
@@ -71,9 +73,9 @@ interface Candidate {
 }
 
 const CANDIDATES = `
-  SELECT e.id, e.work_item_id, e.pr_number, l.head_sha, l.seq, l.code, l.queue_entry_id, l.created_at AS enqueued_at, d.created_at AS removed_at
+  SELECT e.id, e.work_item_id, e.pr_number, l.head_sha, l.dedupe_key, l.seq, l.code, l.queue_entry_id, l.created_at AS enqueued_at, d.created_at AS removed_at
     FROM merge_queue_entries e
-    JOIN LATERAL (SELECT q.seq, q.head_sha, q.code, q.queue_entry_id, q.created_at FROM work_item_driver_events q
+    JOIN LATERAL (SELECT q.seq, q.head_sha, q.dedupe_key, q.code, q.queue_entry_id, q.created_at FROM work_item_driver_events q
                    WHERE q.account_id = e.account_id AND q.work_item_id = e.work_item_id AND q.kind = 'merge_enqueued' AND q.pr_number = e.pr_number AND q.head_sha IS NOT NULL
                    ORDER BY q.seq DESC LIMIT 1) l ON true
     LEFT JOIN LATERAL (SELECT r.created_at FROM work_item_driver_events r
@@ -88,10 +90,10 @@ const CANDIDATES = `
    LIMIT $7`;
 
 async function candidates(client: PoolClient, accountId: string, repoId: string, now: Date, limit: number): Promise<Candidate[]> {
-  const { rows } = await client.query<{ id: string; work_item_id: string; pr_number: number; head_sha: string; seq: string; code: string | null; queue_entry_id: string | null; enqueued_at: Date; removed_at: Date | null }>(CANDIDATES, [
+  const { rows } = await client.query<{ id: string; work_item_id: string; pr_number: number; head_sha: string; dedupe_key: string; seq: string; code: string | null; queue_entry_id: string | null; enqueued_at: Date; removed_at: Date | null }>(CANDIDATES, [
     accountId, repoId, now, [...DEQUEUE_SUCCESS_CODES], MERGE_QUEUE_RECONCILE_READ_INTERVAL_MINUTES, MERGE_QUEUE_RECONCILE_AFTER_MINUTES, limit,
   ]);
-  return rows.map((r) => ({ entryId: r.id, workItemId: r.work_item_id, prNumber: r.pr_number, headSha: r.head_sha, enqueueSeq: r.seq, enqueueCode: r.code, queueEntryId: r.queue_entry_id, enqueuedAt: r.enqueued_at, removedAt: r.removed_at }));
+  return rows.map((r) => ({ entryId: r.id, workItemId: r.work_item_id, prNumber: r.pr_number, headSha: r.head_sha, sentHead: enqueuedHead(r.dedupe_key, r.head_sha), enqueueSeq: r.seq, enqueueCode: r.code, queueEntryId: r.queue_entry_id, enqueuedAt: r.enqueued_at, removedAt: r.removed_at }));
 }
 
 /** The read's claim: one compare-and-set on the entry, so an entry read less than the interval ago (by this sweep or another) is not read again. */
@@ -166,7 +168,7 @@ async function settle(client: PoolClient, a: { accountId: string; repoId: string
     await recordDriverEvent(client, accountId, { ...base, kind: "merged_via_queue", dedupeKey: `mergedq:${row.prNumber}:${merged}`, headSha: merged, ...(row.queueEntryId !== null ? { queueEntryId: row.queueEntryId } : {}) });
     // D#7 DW-R4: the receipt for the queue's merge, as the webhook writes it (one per merge; a replay answers the first). A miss is reported and never stops the settle.
     await recordMergeReceiptOn(client, { accountId, workItemId: row.workItemId, eventHead: merged, reviewHeads: [merged, row.headSha], outcome: "merged", decidedBy: { kind: "merge_enqueued", head: row.headSha } });
-    if (merged !== row.headSha) {
+    if (merged !== row.sentHead) {
       const { recorded } = await recordDriverEvent(client, accountId, { ...base, kind: "escalated", dedupeKey: `merged_head_differs:${row.prNumber}:${merged}`, code: "merged_head_differs", headSha: merged });
       if (recorded) reportError(new Error("merged head differs from the head the merge gate sent to the merge queue"), { stage: "github.merged_head_differs" });
     }

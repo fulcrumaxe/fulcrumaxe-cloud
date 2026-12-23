@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { enqueuedHead } from "@fx/core/src/work-items/driverEvents.js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { listDriverEvents } from "@fx/core/src/work-items/driverEvents.js";
@@ -780,6 +781,13 @@ describe("D#483 S5-j2a2: the order check of a paired item reads the code reposit
       await h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, dedupe_key, code, head_sha, pr_number) VALUES ($1, $2, 'merge_enqueued', 'decoy', $3, $4, $5)", [w.accountId, s.workItemId, code, s.head, PUB_PR]);
       return s;
     };
+
+    it("the gate's enqueue fact holds the private head and names the public head it sent, which is the one a merge is compared with", async () => {
+      const w = await enqueuedPaired();
+      const { rows } = await h.admin.query<{ head_sha: string; dedupe_key: string }>("SELECT head_sha, dedupe_key FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_enqueued'", [w.workItemId]);
+      expect(rows.map((r) => r.head_sha)).toEqual([HEAD]);
+      expect(rows.map((r) => enqueuedHead(r.dedupe_key, r.head_sha))).toEqual([PUB_HEAD]);
+    });
 
     it("a paired item left on an auto-merge armed before holds past its lapse while the public pull request is open (the hold is read by the item, not by a pull request number), and frees when it closes", async () => {
       const w = await enqueuedPaired();

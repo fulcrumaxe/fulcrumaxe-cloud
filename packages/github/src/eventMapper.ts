@@ -11,7 +11,7 @@ import {
 import { classifyAuthor } from '@fx/trust';
 import { recordStage } from '@fx/core/src/work-items/recordStage.js';
 import { cleanWorkItemTitle } from '@fx/core/src/work-items/title.js';
-import { DEQUEUE_SUCCESS_CODES, HOLD_SEEN, PLATFORM_HOLD_CODE, dequeueReasonCode, queueRemovalActor, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
+import { DEQUEUE_SUCCESS_CODES, HOLD_SEEN, PLATFORM_HOLD_CODE, dequeueReasonCode, queueRemovalActor, enqueuedHead, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
 import { removeIntentRecent } from '@fx/core/src/work-items/queueIntent.js';
 import { reportError } from '@fx/telemetry';
 import { IllegalStageTransitionError } from '@fx/core/src/work-items/stages.js';
@@ -749,17 +749,17 @@ async function recordQueuedAgain(client: PoolClient, accountId: string, workItem
 }
 
 /** D#694 B6-2: the newest `merge_enqueued` fact of an item: the head the gate (or a person) sent to the host's queue, and the entry GitHub named for it (null when it named none). */
-async function latestEnqueue(client: PoolClient, accountId: string, workItemId: string): Promise<{ headSha: string | null; queueEntryId: string | null } | null> {
-  const { rows } = await client.query<{ head_sha: string | null; queue_entry_id: string | null }>(
-    `SELECT head_sha, queue_entry_id FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_enqueued' ORDER BY seq DESC LIMIT 1`,
+async function latestEnqueue(client: PoolClient, accountId: string, workItemId: string): Promise<{ headSha: string | null; queueEntryId: string | null; dedupeKey: string } | null> {
+  const { rows } = await client.query<{ head_sha: string | null; queue_entry_id: string | null; dedupe_key: string }>(
+    `SELECT head_sha, queue_entry_id, dedupe_key FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_enqueued' ORDER BY seq DESC LIMIT 1`,
     [accountId, workItemId],
   );
-  return rows[0] ? { headSha: rows[0].head_sha, queueEntryId: rows[0].queue_entry_id } : null;
+  return rows[0] ? { headSha: rows[0].head_sha, queueEntryId: rows[0].queue_entry_id, dedupeKey: rows[0].dedupe_key } : null;
 }
 
 /**
  * D#694 B6-2: a merge of an item that has a `merge_enqueued` fact is the host's queue (or its auto-merge) merging it: `merged_via_queue` is recorded once per pull request and head. The
- * head GitHub merged must be the head the gate sent; a difference (or a merge whose head the delivery does not state) is recorded as `escalated` (`merged_head_differs`) and raised to
+ * head GitHub merged must be the head that was sent to the queue (`enqueuedHead`: on a paired item the public one); a difference (or a merge whose head the delivery does not state) is recorded as `escalated` (`merged_head_differs`) and raised to
  * the error reporter, and never undone, because GitHub has merged. A merge with no `merge_enqueued` fact (a person, the direct path) records nothing here.
  */
 async function recordQueueMerge(client: PoolClient, accountId: string, workItemId: string, mapped: TransitionPrEvent): Promise<void> {
@@ -778,7 +778,7 @@ async function recordQueueMerge(client: PoolClient, accountId: string, workItemI
   // when it enqueued. An enqueue the gate did not decide (a person pressed GitHub's own "Merge when ready", or another tool enqueued; the fact above is only this delivery's)
   // gets no receipt: `recordMergeReceiptOn` answers `not_policy` when no gate fact of ours stands at that head. A failed write never fails this delivery (savepoint, reported).
   await recordMergeReceiptOn(client, { accountId, workItemId, eventHead: merged ?? sent.headSha, reviewHeads: [merged ?? sent.headSha, sent.headSha], outcome: 'merged', decidedBy: { kind: 'merge_enqueued', head: sent.headSha } });
-  if (merged === sent.headSha) return;
+  if (merged === enqueuedHead(sent.dedupeKey, sent.headSha)) return;
   const { recorded } = await recordDriverEvent(client, accountId, {
     workItemId,
     kind: 'escalated',
