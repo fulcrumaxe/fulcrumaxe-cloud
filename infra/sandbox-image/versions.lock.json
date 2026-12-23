@@ -3,8 +3,8 @@
   "platform": "linux/amd64",
   "image": {
     "repository": "fx-agent",
-    "digest": "sha256:c0b3c18d22f87ff9ffb8aa4726c88792aac93fd752fcc505cc1acf6d09bb27c1",
-    "built_from_commit": "0b874cdd"
+    "digest": "sha256:1be43ccc6f19a623fef054ab2c4df3cc2bff97f3004cd2a95475ea1c4cecc03b",
+    "built_from_commit": "74463f93"
   },
   "artifacts": {
     "node": {
