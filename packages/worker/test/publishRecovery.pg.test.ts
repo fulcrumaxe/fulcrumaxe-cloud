@@ -6,13 +6,17 @@ import path from "node:path";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
+import { getWorkItemActivity } from "@fx/core/src/work-items/activity.js";
+import { PUBLISH_STOP_SENTENCE } from "@fx/core/src/repos/publicChangeCopy.js";
+import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
+import { createAdvanceModule, type AdvanceModuleDeps, type AdvanceRoundInput } from "../src/advance.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { stampPlanePush } from "@fx/core/src/repos/planePushRecord.js";
 import { readPublicChange, RESTACK_FAILED_SENTENCE } from "@fx/core/src/repos/publicChange.js";
 import { readOperatorFacts } from "@fx/core/src/work-items/operatorActions.js";
 import { PRIVATE_PR_MARKER } from "@fx/core/src/work-items/stackParentPull.js";
-import { RUNNER_REPLACE_ROUND_KIND, createFakeSandbox, type AgentRuntime } from "@fx/runner";
+import { RUNNER_REPLACE_ROUND_KIND, createFakeSandbox, insertAgentRun, writeRunStatus, type AgentRuntime } from "@fx/runner";
 import type { StackParentFacts } from "@fx/pipeline";
 import { runPlanePublish } from "../../runner/src/planePublish/hook.js";
 import { PLANE_PUBLISH_INPUT_PATH, type PlanePublishInput } from "../../runner/src/planePublish/protocol.js";
@@ -34,6 +38,11 @@ import { RESTACK_EVENT, restackDue, restackState, restackNote, wakeRestacks, typ
  * `plane_publish` rule set, and the base merge is a real `git merge` answering as GitHub's merges endpoint does (201 merge commit, 204 up to date, 409 conflict). What is faked: the sandbox itself, GitHub's
  * REST reads, and the private side's copy of a public change (`land` commits it to both mains, as the plane sync does).
  */
+/** The durable sleep of the driver, for the chain tests. The path names the module the web app itself resolves. */
+const driverWorld = vi.hoisted(() => ({ onSleep: (): void => undefined }));
+vi.mock("../../../apps/web/node_modules/workflow/dist/index.js", () => ({ sleep: async () => driverWorld.onSleep() }));
+vi.mock("../../../apps/web/node_modules/workflow/dist/api.js", () => ({ resumeHook: vi.fn(), start: vi.fn() }));
+
 const cleanEnv = (): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, "-c", "user.name=Item Author", "-c", "user.email=author@example.test", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: cleanEnv(), stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -210,11 +219,11 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
   const due = () => withTenant(writerPool, A.accountId, (c) => readBaseFixDue(c, A.accountId, A.workItemId));
 
   /** A finished sandbox executor run of an item; `base` is the fix round's signed base (absent for the build). */
-  async function run(o: { item?: string; head?: string | null; base?: { sha: string; branch: string }; events?: string[]; marker?: number; parent?: string } = {}): Promise<string> {
+  async function run(o: { item?: string; head?: string | null; base?: { sha: string; branch: string }; events?: string[]; marker?: number; parent?: string; spec?: string } = {}): Promise<string> {
     const id = randomUUID();
     await admin.query(
-      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, head_sha, parent_run_id) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', 'sandbox', $4, $5, $6)`,
-      [id, A.accountId, o.item ?? A.workItemId, A.repoId, o.head === null ? null : o.head ?? rev(priv, "main"), o.parent ?? null],
+      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, head_sha, parent_run_id, spec_version_id) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', 'sandbox', $4, $5, $6, $7)`,
+      [id, A.accountId, o.item ?? A.workItemId, A.repoId, o.head === null ? null : o.head ?? rev(priv, "main"), o.parent ?? null, o.spec ?? null],
     );
     let seq = 0;
     const event = (kind: string, payload: unknown) => admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, $3, $4, $5)", [A.accountId, id, ++seq, kind, JSON.stringify(payload)]);
@@ -1388,4 +1397,213 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     });
   });
 
+  /**
+   * The whole chain for a sandbox item: the real driver (apps/web), the real worker module, the real publisher and publish hook, on the database and real git. Faked: GitHub
+   * (the proxy, the merges endpoint and the reads below), each model run (it changes the private branch as its prompt says, and its run row is written as ended), the review
+   * service of the web app (load, resume, record), the model seat and the fix gate (a spending limit reads as reached), and the durable sleep.
+   */
+  describe("the driver's chain of rounds after a refused publish", () => {
+    const NOTES = "docs/ops/notes.md";
+    const PRIVATE_PR = 41;
+    interface Chain {
+      /** The first build also changes a private-only path, which the scan refuses. */
+      privatePath?: true;
+      /** What happens to the two mains as publish sandbox n starts (1 is the build's). */
+      mains?: (n: number) => void;
+      /** What the informed round or the merge round leaves wrong: the informed round removes nothing, or the merge round adds a private-only file again. */
+      mergeRoundAddsPrivate?: true;
+      /** A spending question opens as the first fix round ends, and the person raises the limit while the driver sleeps on it. */
+      question?: true;
+    }
+    /** Changes the private branch as an agent would, in a clone. */
+    const onBranch = (change: (work: string) => void): void => {
+      const work = mkdtempSync(path.join(root, "a-"));
+      git(root, "clone", "-q", priv, work);
+      git(work, "checkout", "-q", "-B", BRANCH, `origin/${BRANCH}`);
+      change(work);
+      git(work, "add", "-A");
+      git(work, "commit", "-q", "-m", "round");
+      git(work, "push", "-q", "origin", BRANCH);
+      rmSync(work, { recursive: true, force: true });
+    };
+    const conflicting = (at: number[]) => (n: number): void => {
+      if (at.includes(n)) land({ [GEN]: gen(`OTHER ${n}`) });
+    };
+
+    async function runChain(chain: Chain) {
+      // The path is not a literal on purpose: the web app has its own TypeScript settings and is not part of this package's typecheck.
+      const web = (file: string) => import(/* @vite-ignore */ `../../../apps/web/${file}`) as Promise<Record<string, (...args: unknown[]) => unknown>>;
+      const wiring = await web("lib/worker.ts");
+      const github = await web("lib/github/installationHttp.ts");
+      const issues = await web("lib/github/issueRead.ts");
+      const driver = await web("workflows/workItemAdvance.ts");
+      await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [A.workItemId]);
+      const specId = (await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, 'spec', encode(sha256(convert_to('spec', 'UTF8')), 'hex'), 'system') RETURNING id", [A.accountId, A.workItemId])).rows[0].id as string;
+      if (chain.mains) beforePublish = chain.mains;
+
+      // The build: its run ends, and the real publisher takes it from there.
+      const base = rev(priv, "main");
+      commit(priv, BRANCH, { [GEN]: gen("ITEM"), "src/feature.txt": "feature\n", ...(chain.privatePath ? { [NOTES]: "private only\n" } : {}) }, "main");
+      const build = await run({ head: base, marker: PRIVATE_PR, spec: specId });
+      // As a real build ends: with the session a later round continues.
+      await admin.query("UPDATE agent_runs SET cc_session_id = 'cc-session-1' WHERE id = $1", [build]);
+      await settle(build);
+
+      const prompts: string[] = [];
+      const order: string[] = [];
+      const started = new Map<string, string>();
+      let limitReached = false;
+      let asksRefused = 0;
+      const executorRun = async (input: { prompt: string; parentRunId?: string; idempotency?: { key: string; requestHash: string } }): Promise<{ id: string; status: string }> => {
+        const { id } = await insertAgentRun(writerPool, { id: randomUUID(), accountId: A.accountId, workItemId: A.workItemId, specVersionId: specId, parentRunId: input.parentRunId ?? build, role: "executor", runtime: "production", executionMode: "sandbox", dispatchRepoId: A.repoId, idempotency: input.idempotency });
+        await writeRunStatus(writerPool, { accountId: A.accountId, runId: id, from: "pending", to: "running" });
+        prompts.push(input.prompt);
+        order.push("fix");
+        started.set(id, input.prompt);
+        return { id, status: "running" };
+      };
+      /** A reviewer that has already answered, with a pass. */
+      const reviewer = async (role: string, input: { idempotency?: { key: string; requestHash: string } }): Promise<string> => {
+        const { id } = await insertAgentRun(writerPool, { id: randomUUID(), accountId: A.accountId, workItemId: A.workItemId, role, runtime: "production", executionMode: "sandbox", dispatchRepoId: A.repoId, idempotency: input.idempotency });
+        order.push("review");
+        await writeRunStatus(writerPool, { accountId: A.accountId, runId: id, from: "pending", to: "running" });
+        await writeRunStatus(writerPool, { accountId: A.accountId, runId: id, from: "running", to: "succeeded", result: { envelope: { verdict: "pass", findings: [], summary: "ok" } } });
+        return id;
+      };
+      /** The model: it merges the commit it is told to, removes what the scan's list names, or both as the prompt says. */
+      const work = async (runId: string, prompt: string): Promise<void> => {
+        const merge = /git merge ([0-9a-f]{40})/.exec(prompt)?.[1];
+        if (merge) {
+          resolve(BRANCH, gen(`ITEM and ${merge.slice(0, 6)}`), merge);
+          if (chain.mergeRoundAddsPrivate) onBranch((dir) => (mkdirSync(path.join(dir, "docs/ops"), { recursive: true }), writeFileSync(path.join(dir, "docs/ops/again.md"), "private only\n")));
+        }
+        if (prompt.includes("PUBLISH REFUSAL LIST")) onBranch((dir) => rmSync(path.join(dir, NOTES)));
+        await writeRunStatus(writerPool, { accountId: A.accountId, runId, from: "running", to: "succeeded", result: { sessionId: "cc-session-1", envelope: { verdict: "done" } } });
+      };
+
+      const verdicts: string[][] = [];
+      const module = createAdvanceModule(writerPool, {
+        starter: { start: async (input: { prompt: string; role: string; parentRunId?: string; idempotency: { key: string; requestHash: string } }) => ({ runId: input.role === "executor" ? (await executorRun(input)).id : await reviewer(input.role, input) }) },
+        resolveRunSeat: async ({ role }: { role: string }) => {
+          if (role !== "executor" || !limitReached) return { ok: true, seat: { product: "team", roleCard: "card", model: "m" } };
+          asksRefused += 1;
+          return { ok: false, reason: "envelope_reached" };
+        },
+        startAdvance: async () => undefined,
+        triage: null,
+        registry: {},
+        fixHeads: deps().fixHeads,
+        fixGate: async () => ({ proceed: true, how: "within_limits", announce: false }),
+        review: {
+          load: async () => ({
+            ok: true,
+            ctx: { workItemId: A.workItemId, stage: await stageOf(), repoId: A.repoId, owner: "acme", name: "widgets", issue: 42, branch: BRANCH, tier: "feature", specVersion: 1, debaterEnabled: false, executionMode: "sandbox", prExecutionMode: "sandbox", recordedRounds: 0, fixAccepts: [] },
+          }),
+          resume: async (_pool: unknown, _registry: unknown, input: { prompt: string; parentRunId?: string; idempotency: { key: string; requestHash: string } }) => executorRun(input),
+          // Recording the verdicts ends the test, before any merge.
+          recordRound: async (_pool: unknown, _registry: unknown, input: AdvanceRoundInput) => {
+            verdicts.push(input.verdicts.map((v) => v.verdict));
+            return { decision: "refused", round: 1, recorded: [] };
+          },
+        },
+      } as unknown as AdvanceModuleDeps);
+      const outcome = module.advanceRunOutcome.bind(module);
+      const publisher = worker();
+      const drivers = {
+        ...module,
+        settlePairedBuild: (input: { accountId: string; executorRunId: string }) => publisher.settlePairedBuild(input),
+        advanceRunOutcome: async (accountId: string, runId: string) => {
+          const prompt = started.get(runId);
+          if (prompt !== undefined && (await admin.query("SELECT status FROM agent_runs WHERE id = $1", [runId])).rows[0].status === "running") {
+            if (started.size > 3) throw new Error("a round too many");
+            await work(runId, prompt);
+            if (chain.question && started.size === 1) limitReached = true;
+          }
+          return outcome(accountId, runId);
+        },
+      };
+      wiring.setWorkerWiringForTests!({ provider: () => ({}) as never, createWorker: async () => drivers as never });
+      issues.setIssueReaderForTests!(async () => ({ status: "found", title: "T", body: "B", login: "owner-1", state: "open", labels: [] }));
+      github.setInstallationHttpForTests!(async () => ({
+        async request(req: { path: string }) {
+          const pull = { number: PRIVATE_PR, state: "open", merged: false, draft: false, head: { sha: rev(priv, BRANCH), ref: BRANCH, repo: { full_name: "acme/widgets" } }, base: { ref: "main", sha: rev(priv, "main"), repo: { full_name: "acme/widgets" } } };
+          if (req.path === "/repos/acme/widgets/pulls") return { status: 200, body: [pull] };
+          if (req.path === `/repos/acme/widgets/pulls/${PRIVATE_PR}`) return { status: 200, body: pull };
+          const compare = /^\/repos\/acme\/widgets\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(req.path);
+          if (compare) return { status: 200, body: { status: git(priv, "merge-base", compare[1]!, compare[2]!) === compare[1] ? "ahead" : "diverged" } };
+          if (req.path === `/repos/acme/widgets/pulls/${PRIVATE_PR}/files`) return { status: 200, body: [{ filename: "src/feature.txt", status: "added" }] };
+          return { status: 404, body: { message: "Not Found" } };
+        },
+      }));
+      // The person raises the limit while the driver sleeps on the question.
+      driverWorld.onSleep = () => {
+        limitReached = false;
+      };
+      try {
+        await driver.workItemAdvanceWorkflow!({ accountId: A.accountId, userId: A.userId, workItemId: A.workItemId, actionId: randomUUID(), haltEpoch: 0 });
+        const moved = (await admin.query("SELECT source_ref FROM work_item_transitions WHERE work_item_id = $1 AND to_stage = 'needs_human'", [A.workItemId])).rows.map((r) => String(r.source_ref).split(":")[1]);
+        return {
+          order: order.join(" ").replace(/(review )+review/g, "review"),
+          informed: prompts.filter((p) => p.includes("PUBLISH REFUSAL LIST")).length,
+          attempts: (await attempts()).map((a) => String(a).replace("push:", "")),
+          state: (await planeRow()).state as string,
+          halted: moved,
+          asksRefused,
+          verdicts,
+        };
+      } finally {
+        driverWorld.onSleep = () => undefined;
+        wiring.setWorkerWiringForTests!();
+        issues.setIssueReaderForTests!();
+        github.setInstallationHttpForTests!();
+      }
+    }
+
+    const said = async () => (await getWorkItemActivity({ pool: adminPool, principal: { accountId: A.accountId, userId: A.userId, role: "owner" } }, A.workItemId)).notice?.reason ?? "";
+
+    it("merge first: a moved main, a scan refusal and a spending question end at one informed round, before any reviewer, also when they would all pass", async () => {
+      const out = await runChain({ privatePath: true, mains: conflicting([1]), question: true });
+      expect(out).toEqual({ order: "fix fix review", informed: 1, attempts: ["base_diverged", "private_path_change", "pr_opened"], state: "pr_opened", halted: [], asksRefused: 1, verdicts: [["pass", "pass", "pass"]] });
+    });
+
+    it("scan first: the informed round's publish meets a main it conflicts with, and the merge round runs before the reviewers", async () => {
+      const out = await runChain({ privatePath: true, mains: conflicting([2]) });
+      expect(out).toMatchObject({ order: "fix fix review", informed: 1, attempts: ["private_path_change", "base_diverged", "pr_opened"], state: "pr_opened", halted: [] });
+    });
+
+    it("scan first, a main that merges cleanly: the informed round's change is merged and pushed by the platform, with no merge round", async () => {
+      const out = await runChain({ privatePath: true, mains: (n) => void (n === 2 && land({ [GEN]: gen("one", "OTHER") })) });
+      expect(out).toMatchObject({ order: "fix review", informed: 1, attempts: ["private_path_change", "base_diverged", "pr_opened"], state: "pr_opened", halted: [] });
+    });
+
+    it("merge, scan, merge: the third push is the last, so no further paid round starts and no reviewer runs", async () => {
+      const out = await runChain({ privatePath: true, mains: conflicting([1, 3]) });
+      expect(out).toMatchObject({ order: "fix fix", informed: 1, attempts: ["base_diverged", "private_path_change", "base_diverged"], state: "refused", halted: ["push_cap_reached"], verdicts: [] });
+      expect(await withTenant(appPool, A.accountId, (c) => readPublishScanHalt(c, A.accountId, A.workItemId))).toMatchObject({ code: "push_cap_reached", pushesUsed: true });
+      expect(await said()).toBe(PUBLISH_STOP_SENTENCE.push_cap_reached);
+    });
+
+    it("the last push refused by the scan halts with the scan's code, before any reviewer", async () => {
+      const out = await runChain({ privatePath: true, mains: conflicting([2]), mergeRoundAddsPrivate: true });
+      expect(out).toMatchObject({ order: "fix fix", informed: 1, attempts: ["private_path_change", "base_diverged", "private_path_change"], state: "refused", halted: ["private_path_change"], verdicts: [] });
+      expect(await withTenant(appPool, A.accountId, (c) => readPublishScanHalt(c, A.accountId, A.workItemId))).toMatchObject({ code: "private_path_change", pushesUsed: true });
+      // Build again could not publish it either, so the sentence does not offer it.
+      expect(await said()).toContain("close it and start the change as a new one");
+      expect(await said()).not.toContain("Build again");
+    });
+
+    it("a private main that does not have the public change yet: the item goes to a person before any reviewer, and Try the push again publishes once it has it", async () => {
+      const lagging = (n: number): void => void (n === 2 && land({ [GEN]: gen("one", "OTHER") }, true));
+      const out = await runChain({ privatePath: true, mains: lagging });
+      expect(out).toMatchObject({ order: "fix", informed: 1, attempts: ["private_path_change", "base_diverged"], state: "refused", halted: ["publish_main_moved"], verdicts: [] });
+      const halt = () => withTenant(appPool, A.accountId, (c) => readPublishScanHalt(c, A.accountId, A.workItemId));
+      expect(await halt()).toMatchObject({ code: "publish_main_moved", pushesUsed: false });
+      expect(await said()).toBe(PUBLISH_STOP_SENTENCE.publish_main_moved);
+      beforePublish = () => undefined;
+      commit(priv, "main", { [GEN]: gen("one", "OTHER") });
+      expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "published", state: "pr_opened" });
+      // Public now, so nothing holds its reviewers back.
+      expect(await halt()).toBeNull();
+    });
+  });
 });

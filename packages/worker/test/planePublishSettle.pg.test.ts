@@ -591,7 +591,9 @@ describe("settling a paired sandbox build, and opening the public pull request a
       expect(await publishRuns()).toHaveLength(3);
       expect((await admin.query("SELECT stage FROM work_items WHERE id = $1", [A.workItemId])).rows[0].stage).toBe("needs_human");
       const moves = (await admin.query("SELECT source_ref FROM work_item_transitions WHERE work_item_id = $1 AND to_stage = 'needs_human'", [A.workItemId])).rows;
-      expect(moves.map((m) => m.source_ref)).toEqual([`build_failed:push_cap_reached:${run}`]);
+      // The third push already ended the item (nothing could publish it any more, scan's own code); the person's further Build again ends it on the cap.
+      expect(moves.map((m) => String(m.source_ref).split(":").slice(0, 2).join(":")).sort()).toEqual(["build_failed:push_cap_reached", "build_failed:scan_refused"]);
+      expect(moves.map((m) => m.source_ref)).toContain(`build_failed:push_cap_reached:${run}`);
       expect(await planeRow()).toMatchObject({ state: "refused", code: "retry_limit" });
     });
   });

@@ -120,14 +120,23 @@ export const SCAN_FIX_NEXT = {
  * The Needs a person sentence of an item halted because the scan refused its public change and nothing left to run will change that. It names each refusal by place
  * and rule key only; the matched value and the file's content are never stored, so they cannot be shown.
  */
-export function publishScanHaltSentence(code: string, refusals: ReadonlyArray<{ place: string; rule_key: string }>, showRules = false): string {
-  // Private paths have their own sentence: it names the paths, and it does not offer Build again, which would be refused the same way.
-  if (code === 'private_path_change') return privatePathChangeSentence([...new Set(refusals.map((r) => r.place).filter((p) => p !== '' && p !== '-'))]);
+export function publishScanHaltSentence(code: string, refusals: ReadonlyArray<{ place: string; rule_key: string }>, showRules = false, pushesUsed = false): string {
+  // Private paths have their own sentence: it names the paths, and it does not offer Build again, which would be refused the same way. With no push attempt left no sentence offers it.
+  if (code === 'private_path_change' && !pushesUsed) return privatePathChangeSentence([...new Set(refusals.map((r) => r.place).filter((p) => p !== '' && p !== '-'))]);
   const reason = Object.hasOwn(PUBLIC_CHANGE_REFUSAL_REASON, code) ? PUBLIC_CHANGE_REFUSAL_REASON[code]! : 'the change was not sent';
   const places = scanRefusalPlaces(refusals, showRules);
   const where = places === '' ? '' : `: ${places}`;
-  return `The public change was refused, so nothing was published and no further review or fix was started. Refused: ${reason}${where}. If the item's pull request is still open, close it on GitHub, then press Build again.`;
+  return `The public change was refused, so nothing was published and no further review or fix was started. Refused: ${reason}${where}. ${pushesUsed ? PUSHES_USED_NEXT : "If the item's pull request is still open, close it on GitHub, then press Build again."}`;
 }
+
+/** A record with all three push attempts used can never be published: a new item is the only way on. */
+const PUSHES_USED_NEXT = 'The push has been tried three times, so nothing can publish this item: close it and start the change as a new one.';
+
+/** The Needs a person sentences of an item halted because its change did not get public (build codes `push_cap_reached` and `publish_main_moved`). */
+export const PUBLISH_STOP_SENTENCE: Readonly<Record<string, string>> = Object.freeze({
+  push_cap_reached: `The change was not published, and no further review or fix was started. ${PUSHES_USED_NEXT}`,
+  publish_main_moved: 'The change was not published: the public repository changed the same files while the fix round ran, and the app will not push again by itself. No review was started. Press Try the push again, or close this item and start the change as a new one.',
+});
 
 /** The refusals a newer main can cure, so their card says what happens next (the worker's `wakeRetry` retries the same two). */
 export const NEWER_MAIN_REFUSALS: readonly string[] = ['base_diverged', 'public_tip_moved'];

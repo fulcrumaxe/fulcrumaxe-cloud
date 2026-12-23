@@ -17,7 +17,7 @@ import { PUBLIC_CHANGE_REFUSAL_REASON } from "@fx/core/src/repos/publicChangeCop
 import { republishFailedSentence, FIX_ROUND_STOP_SENTENCE, REPUBLISH_BRANCH_MOVED_SENTENCE, REPUBLISH_FAILED_SENTENCE, REPUBLISH_NO_CHANGE_SENTENCE, REPUBLISH_REPLACE_NO_CHANGE_SENTENCE, REPUBLISH_REPLACE_FAILED_SENTENCE, REPUBLISH_PAIRING_OFF_SENTENCE, REPUBLISH_TIP_MOVED_SENTENCE } from "@fx/core/src/work-items/baseSync.js";
 import { planePushPairingRun, planePushReportRun, planePushTokenRun, toResponse, type PlanePushHostedPort, type RunnerCloudDeps, type RunnerLeaseOps } from "@fx/runner-cloud";
 import { mergeQueue } from "@fx/pipeline";
-import { RUNNER_REPLACE_ROUND_KIND, insertRunEvent } from "@fx/runner";
+import { RUNNER_REPLACE_ROUND_KIND, insertAgentRun, insertRunEvent } from "@fx/runner";
 import { createRunnerClaimFacade } from "../src/runnerClaims.js";
 import { LIVE_READ_FAILED_EVENT, MAX_FAILED_LIVE_READS_PER_LEASE, REVERIFY_BACKOFF_MS, REVERIFY_EVENT, claimReverify, createRunnerPlanePushFacade } from "../src/runnerPlanePush.js";
 import { reverifyRefusedPush } from "../src/planePushReverify.js";
@@ -1424,6 +1424,62 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
         expect(prompts[0]).not.toContain("set the price");
         expect(await advance().advanceStartFix(who(), request())).toMatchObject({ ok: false });
         expect(runs).toHaveLength(1);
+      });
+
+      const buildStep = () => advance().advanceStartRun({ accountId: A.accountId, workItemId: A.workItemId, haltEpoch: 0, step: `build:v1:${randomUUID()}`, role: "executor", prompt: "BUILD THE SPEC", clone: true });
+      /** The scan round changed nothing: the item is halted and no automatic round is due. */
+      async function halted(): Promise<void> {
+        const run = await scanRound();
+        expect((await report(run, { phase: "no_change" })).status).toBe(200);
+        await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE id = $1", [run.id]);
+        prompts.length = 0;
+      }
+
+      it("a person's Request changes is told the list after the automatic round was used, and starts no other", async () => {
+        await halted();
+        await setStage("changes_requested");
+        const out = await advance().advanceStartFix(who(), { ...request(), scan: undefined, failingRunId: runs[0]!.id, actionId: randomUUID(), round: 2, prompt: "A PERSON: shorten the title" });
+        expect(out).toEqual({ ok: true, runId: expect.any(String) });
+        expect(prompts[0]).toContain("shorten the title");
+        expect(prompts[0]).toContain("apps/a.ts:333: pricing.example.outputUsd");
+        expect(prompts[0]).not.toContain(String(FIGURE));
+        expect(await advance().advanceStartFix(who(), request())).toMatchObject({ ok: false });
+        expect(runs).toHaveLength(2);
+      });
+
+      it("a person's Build again, through the real build step, is told the list without the value, before the step re-stamps the record", async () => {
+        await halted();
+        const { startBuildForItem } = await import("@fx/pipeline/testing/build");
+        await admin.query("UPDATE repos SET execution_mode = 'sandbox' WHERE id = $1", [A.repoId]);
+        const module = createAdvanceModule(writerPool, {
+          starter: {
+            start: async (input: { prompt: string; idempotency: { key: string; requestHash: string } }) => {
+              prompts.push(input.prompt);
+              const { id } = await insertAgentRun(writerPool, { id: randomUUID(), accountId: A.accountId, workItemId: A.workItemId, role: "executor", runtime: "production", executionMode: "sandbox", dispatchRepoId: A.repoId, idempotency: input.idempotency });
+              return { runId: id };
+            },
+          },
+          resolveRunSeat: async () => ({ ok: true, seat: { product: "team", roleCard: "card", model: "m" } }),
+          startAdvance: async () => undefined,
+          triage: null,
+          registry: {},
+          fixHeads: upToDateHeads(HEAD),
+          // As the web app wires it: a paired repo's build also records the default branch's head.
+          build: (...[pool, accountId, workItemId, approvalId, ports, options]: Parameters<typeof startBuildForItem>) => startBuildForItem(pool, accountId, workItemId, approvalId, ports, { ...options, planeBase: { defaultHead: async () => TIP } }),
+        } as unknown as AdvanceModuleDeps);
+        expect(await module.advanceBuild(who(), randomUUID())).toMatchObject({ status: "started" });
+        expect(prompts[0]).toContain("apps/a.ts:333: pricing.example.outputUsd");
+        expect(prompts[0]).not.toContain(String(FIGURE));
+        expect(await planeRow()).toMatchObject({ state: "building", code: null });
+        expect(await advance().advanceStartFix(who(), request())).toMatchObject({ ok: false });
+      });
+
+      it("a build is told nothing when the record is not a scan refusal", async () => {
+        await refusedOnce();
+        await admin.query("UPDATE plane_pushes SET code = 'base_diverged', refusals = '[]'::jsonb WHERE work_item_id = $1", [A.workItemId]);
+        await admin.query("UPDATE work_items SET stage = 'in_progress' WHERE id = $1", [A.workItemId]);
+        expect(await buildStep()).toEqual({ ok: true, runId: expect.any(String) });
+        expect(prompts[0]).toBe("BUILD THE SPEC");
       });
 
       it.skipIf(!hasPlanScan)("its whole assembled prompt passes the platform's plan-data scan", async () => {

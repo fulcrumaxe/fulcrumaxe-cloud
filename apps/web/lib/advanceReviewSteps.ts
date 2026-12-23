@@ -92,6 +92,10 @@ export interface ReviewCtx extends AdvancePrSource {
   replaceRound?: true;
   /** Set by the workflow on the context of the ONE round owed after a publish refused for a moved base: the worker has it merge the base (never kept past it). */
   mergeBase?: true;
+  /** Set from the review load: a merge round and the scan's fix round are each followed by the other when its publish leaves it due. */
+  chainRounds?: true;
+  /** Set by the workflow once the automatic scan round has run: it is not asked for again by the same chain. */
+  scanRoundRan?: true;
 }
 
 /** `personRequestPending`: a person's Request changes waits for its fix round, which the driver starts before any review. Not kept in the context: it is spent by that round. */
@@ -105,7 +109,8 @@ export async function reviewLoadBody(worker: ReviewWorker | null, who: StepWho, 
   if (!out.ok) return { ok: false, reason: out.reason };
   const c = out.ctx;
   if (pinned !== null && c.specVersion !== pinned) return { ok: false, reason: "spec_changed" };
-  return { ok: true, personRequestPending: c.personRequestPending === true, branchAnswerPending: c.branchAnswerPending === true, ...(c.scanFixPending === true ? { scanFixPending: true as const } : {}), ...(c.baseFixPending === true ? { baseFixPending: true as const } : {}), repoId: c.repoId, owner: c.owner, name: c.name, issue: c.issue, branch: c.branch, ...(c.child ? { child: true as const } : {}), tier: c.tier, specVersion: c.specVersion, acceptanceFiles: c.acceptanceFiles, fixRoundsStarted: c.fixRoundsStarted ?? 0, debaterEnabled: c.debaterEnabled, executionMode: c.executionMode, recordedPr: c.recordedPr, prExecutionMode: c.prExecutionMode };
+  // `chainRounds` is recorded with the load, so a workflow that loaded before it existed replays the steps it had.
+  return { ok: true, chainRounds: true, personRequestPending: c.personRequestPending === true, branchAnswerPending: c.branchAnswerPending === true, ...(c.scanFixPending === true ? { scanFixPending: true as const } : {}), ...(c.baseFixPending === true ? { baseFixPending: true as const } : {}), repoId: c.repoId, owner: c.owner, name: c.name, issue: c.issue, branch: c.branch, ...(c.child ? { child: true as const } : {}), tier: c.tier, specVersion: c.specVersion, acceptanceFiles: c.acceptanceFiles, fixRoundsStarted: c.fixRoundsStarted ?? 0, debaterEnabled: c.debaterEnabled, executionMode: c.executionMode, recordedPr: c.recordedPr, prExecutionMode: c.prExecutionMode };
 }
 
 export interface PrFound {

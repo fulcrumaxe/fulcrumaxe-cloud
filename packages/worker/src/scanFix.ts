@@ -2,7 +2,7 @@ import type { PlaneRefusalEntry } from "@fx/core/src/repos/planePushRecord.js";
 import { sanitize } from "@fx/trust";
 
 /** Whether the one automatic fix round after a scan refusal is due (core, so the card words the same answer). */
-export { readScanFixDue } from "@fx/core/src/repos/scanFixDue.js";
+export { readScanFixDue, readScanRefused } from "@fx/core/src/repos/scanFixDue.js";
 
 /** The most characters of location lines one prompt carries (before the fence). */
 export const SCAN_NOTE_LIST_MAX = 16_000;
