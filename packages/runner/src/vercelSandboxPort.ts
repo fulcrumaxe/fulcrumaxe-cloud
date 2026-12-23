@@ -641,14 +641,14 @@ function boundedBy<T>(operation: string, work: Promise<T>, limitMs: number): Pro
   });
 }
 
-/** Runs an SDK call; whatever it throws becomes a `SandboxPortError` naming the operation and the HTTP status only. */
+/** Runs an SDK call; whatever it throws becomes a `SandboxPortError` naming the operation, the HTTP status and the provider's short error code only. */
 async function guardedCall<T>(operation: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
     if (err instanceof SandboxNotFoundError || err instanceof SandboxNameConflictError) throw err;
     if (err instanceof SandboxPortError) throw err;
-    throw new SandboxPortError(operation, statusOf(err));
+    throw new SandboxPortError(operation, statusOf(err), providerCodeOf((err as { json?: { error?: { code?: unknown } } } | null)?.json?.error?.code));
   }
 }
 
@@ -1171,7 +1171,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
    * failure, not a truncation. No `cwd` is passed, so nothing in the repo under test is on the path.
    */
   async function checkCliPin(sandbox: SdkSandbox, env: Record<string, string>, backend: AgentBackend): Promise<void> {
-    const command = await guarded("runCommand", () =>
+    // Its own operation name: the agent's command starts through the same SDK call, and a failed launch has to say which of the two it was.
+    const command = await guarded("cliPinCheck", () =>
       sandbox.runCommand({ cmd: "sh", args: ["-c", PIN_CHECK_SCRIPT, PIN_CHECK_NAME, backend.cli, backend.cliSha256], env, detached: true, signal: signal() }),
     );
     let out = "";
@@ -1490,6 +1491,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
                 { path: FX_AGENT_SETTINGS_PATH, content: JSON.stringify(agentSettingsFor(opts.role, opts.excludes, opts.verify?.method)), mode: 0o444 },
                 { path: FX_AGENT_MCP_PATH, content: JSON.stringify(opts.verify === undefined ? FX_AGENT_MCP_CONFIG : sandboxVerifyMcpConfig(opts.verify)), mode: 0o444 },
                 ...(opts.verify === undefined ? [] : sandboxVerifyFiles(opts.verify)),
+                // A verifier's run clones nothing, so nothing else makes the directory its command starts in; a command cannot start in one that is not there.
+                ...(opts.verify === undefined || opts.workdir === undefined ? [] : [{ path: `${opts.workdir}/.keep`, content: "", mode: 0o444 }]),
                 // C66: the runner's one hook, and the deadline it warns from (W-1).
                 { path: FX_LIMIT_HOOK_PATH, content: FX_LIMIT_HOOK_SCRIPT, mode: 0o444 },
                 { path: FX_RUN_LIMITS_PATH, content: limitsFile(), mode: 0o444 },
