@@ -30,8 +30,9 @@ export const SWEEP_TIME_BUDGET_MS = 600_000;
  * The longest one run can take, on the path with the most provider calls (a settle whose measure read is slow, then
  * the backstop delete): the settle's open and its measure read, then the delete's open and its delete, each bounded
  * by one SDK call timeout.
+ * One call more looks for a sandbox that woke late; a tick that finds one stops it (two calls) and settles nothing, so it stays under this.
  */
-export const SWEEP_RUN_WORST_CASE_MS = 4 * DEFAULT_SDK_CALL_TIMEOUT_MS;
+export const SWEEP_RUN_WORST_CASE_MS = 5 * DEFAULT_SDK_CALL_TIMEOUT_MS;
 
 /** The slice of `SandboxTarget` the sweep drives. */
 export interface ComputeSettler {

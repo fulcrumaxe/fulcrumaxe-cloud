@@ -464,6 +464,11 @@ export interface SandboxPort {
    */
   sandboxState?(handle: SandboxHandle): Promise<SandboxComputeState>;
   /**
+   * The id of the session the sandbox is running (or starting) now, without waking it; undefined when none is, or on any doubt. Never throws. A wake whose answer
+   * this side gave up on can still happen at the provider, and no run has that session's id: this is how it is found, stopped and billed. Optional like `sandboxState`.
+   */
+  runningSession?(handle: SandboxHandle): Promise<string | undefined>;
+  /**
    * D#6 P4b: the browser server's answer file of a deploy-verifier sandbox, read by one bounded command inside it (`sandboxAnswer.ts`), before the stop. Never wakes a
    * stopped sandbox and never throws: every failure is a closed reason. Optional: a port without it yields no answer.
    */
