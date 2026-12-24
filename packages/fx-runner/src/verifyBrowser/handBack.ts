@@ -1,0 +1,122 @@
+import type { RefusalList, RefusalRecord } from "./refusals.js";
+
+/**
+ * D#6: a pass that lacks evidence the cloud will ask for is handed back to the tester, so it can still do the check. This only asks again. It judges nothing:
+ * the cloud's own rule (`isEvidencedPass`) reads the answer exactly as before, and after the last hand-back the words are kept as the tester gave them.
+ */
+
+/** How many times one job hands an answer back. */
+export const MAX_HAND_BACKS = 2;
+
+export interface Observed {
+  /** The journeys our cloud says need a reload. */
+  needsReload: ReadonlySet<string>;
+  /** State-changing requests the browser counted during the journey. A view-only journey that wrote needs a reload too. */
+  writes: (journey: string) => number;
+  /** Reloads since the journey's last counted write. */
+  reloads: (journey: string) => number;
+  /** Whether the fact was read after the journey's last reload. */
+  readAfterReload: (journey: string, fact: string) => boolean;
+}
+
+interface Answered {
+  id: string;
+  result: string;
+  reloaded: boolean;
+  undo_checked: boolean;
+  steps: Array<{ did: string; dom_fact: string }>;
+}
+
+/** What each passed journey still lacks, one line a journey; empty when nothing is missing. Journey ids and our own words only. */
+export function missingEvidence(journeys: readonly Answered[], seen: Observed): string[] {
+  const lines: string[] = [];
+  for (const j of journeys) {
+    if (j.result !== "pass") continue;
+    const lacks: string[] = [];
+    if (seen.needsReload.has(j.id) || seen.writes(j.id) > 0) {
+      if (seen.reloads(j.id) === 0) lacks.push("no reload after the last change, followed by a read of the page");
+      else if (!j.steps.some((s) => seen.readAfterReload(j.id, s.dom_fact))) lacks.push("no step quotes a page fact read after the reload");
+      else if (!j.reloaded) lacks.push('"reloaded" is false');
+    }
+    if (!j.undo_checked) lacks.push("the undo check");
+    if (!j.steps.some((s) => s.did.trim() !== "")) lacks.push("no step saying what you did and what the page showed");
+    if (lacks.length > 0) lines.push(`${j.id}: ${lacks.join("; ")}`);
+  }
+  return lines;
+}
+
+/** The journey each line of `missingEvidence` names. */
+export const lackingIds = (lines: readonly string[]): ReadonlySet<string> => new Set(lines.map((line) => line.slice(0, line.indexOf(":"))));
+
+/** An answer as the server writes it: the tester's journeys with the server's own facts beside them. */
+export interface Written {
+  journeys: Array<Answered & { console_errors: number }>;
+  writes_seen?: Record<string, number>;
+  reloads_seen?: Record<string, number>;
+  refusals?: RefusalRecord;
+}
+
+const merged = (a: Record<string, number> | undefined, b: Record<string, number> | undefined, ids: ReadonlySet<string> | undefined, pick: (x: number, y: number) => number): Record<string, number> | undefined => {
+  if (a === undefined) return b;
+  const out: Record<string, number> = { ...b };
+  for (const [id, n] of Object.entries(a)) if (ids === undefined || ids.has(id)) out[id] = out[id] === undefined ? n : pick(n, out[id]);
+  return Object.keys(out).length === 0 ? undefined : out;
+};
+
+/** Every entry of both, so one that was recorded stays recorded. */
+function bothLists(a: RefusalList | undefined, b: RefusalList | undefined): RefusalList {
+  const key = (e: RefusalList["entries"][number]) => `${e.method} ${e.path} ${e.kind} ${e.why}`;
+  const entries = new Map((a?.entries ?? []).map((e) => [key(e), e]));
+  for (const e of b?.entries ?? []) entries.set(key(e), { ...e, count: Math.max(e.count, entries.get(key(e))?.count ?? 0) });
+  return { entries: [...entries.values()], more: (a?.more ?? false) || (b?.more ?? false) };
+}
+
+/**
+ * `after` with the browser's facts from `before` wherever those count more against a pass, for the journeys in `ids` (all of them when undefined). After a hand-back a later fact
+ * must never make an earlier answer easier to accept: writes are never lowered or dropped, reloads never raised, and a refusal once recorded stays.
+ */
+export function stricter<T extends Written>(before: Written, after: T, ids?: ReadonlySet<string>): T {
+  const writes = merged(before.writes_seen, after.writes_seen, ids, Math.max);
+  const reloads = merged(before.reloads_seen, after.reloads_seen, ids, Math.min);
+  let refusals = after.refusals;
+  if (before.refusals !== undefined) {
+    const now = refusals ?? before.refusals;
+    const journeys = { ...now.journeys };
+    for (const [id, list] of Object.entries(before.refusals.journeys)) if (ids === undefined || ids.has(id)) journeys[id] = bothLists(list, now.journeys[id]);
+    refusals = { ...now, journeys, outside: bothLists(before.refusals.outside, now.outside) };
+  }
+  return { ...after, ...(writes === undefined ? {} : { writes_seen: writes }), ...(reloads === undefined ? {} : { reloads_seen: reloads }), ...(refusals === undefined ? {} : { refusals }) };
+}
+
+/**
+ * The journeys a submit did not call a pass; "all" when what it said cannot be read. The envelope is read as `groundAnswer` reads it, an object or its JSON text. A call with no
+ * envelope said nothing, so it names none.
+ */
+export function notPassed(args: unknown): ReadonlySet<string> | "all" {
+  let envelope = (args as { envelope?: unknown } | null | undefined)?.envelope;
+  if (envelope === undefined) return new Set();
+  if (typeof envelope === "string") {
+    try {
+      envelope = JSON.parse(envelope);
+    } catch {
+      // fx-swallow-ok: text that is not JSON cannot be read, which is the strict answer
+      return "all";
+    }
+  }
+  const journeys = (envelope as { journeys?: unknown } | null)?.journeys;
+  if (!Array.isArray(journeys)) return "all";
+  const ids = new Set<string>();
+  for (const j of journeys as Array<{ id?: unknown; result?: unknown } | null>) {
+    if (typeof j?.id !== "string") return "all";
+    if (j.result !== "pass") ids.add(j.id);
+  }
+  return ids;
+}
+
+/** Takes back the passes the tester no longer claims: they become "blocked" with no evidence. Never "fail", which only an accepted answer may say. */
+export function withdraw<T extends Written>(answer: T, ids: ReadonlySet<string> | "all"): T {
+  return { ...answer, journeys: answer.journeys.map((j) => (j.result === "pass" && (ids === "all" || ids.has(j.id)) ? { ...j, result: "blocked", steps: [], undo_checked: false, reloaded: false } : j)) };
+}
+
+export const handBackText = (lines: readonly string[]): string =>
+  `Not final yet. These passes lack evidence:\n${lines.join("\n")}\nFor each one: call begin_journey with its id, do what is missing, then submit_answer again with every journey. A reload counts only when you read the page again after it and quote what you read. If the page does not show the result after the reload, "fail" is the right answer; if you cannot tell, "blocked" is. Both are good answers. Never state a reload or an undo check you did not do.`;

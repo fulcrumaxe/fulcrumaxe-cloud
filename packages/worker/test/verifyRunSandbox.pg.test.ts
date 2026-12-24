@@ -198,6 +198,10 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     const r = await running();
     expect(r.row).toMatchObject({ status: "running", method: "playwright_sandbox" });
     expect(starter.calls).toHaveLength(1);
+    // The journeys a reload can prove go to the sandbox, so an incomplete pass is handed back to the tester.
+    const reload = r.row.journeys.filter((j) => j.persistence !== "view_only").map((j) => j.id);
+    expect(reload.length).toBeGreaterThan(0);
+    expect(starter.calls[0]!.verify!.reload).toEqual(reload);
   });
 
   it("one run per row when a tick repeats and when two overlap", async () => {

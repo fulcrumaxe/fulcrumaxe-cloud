@@ -29,6 +29,8 @@ export function numbersIn(text: string): number[] {
 
 interface Scope {
   seen: string[];
+  /** For each entry of `seen`, how many reloads the browser had performed when it was read. */
+  at: number[];
   nums: Set<number>;
 }
 
@@ -45,7 +47,7 @@ export class Trace {
   begin(id: string): void {
     let scope = this.scopes.get(id);
     if (scope === undefined) {
-      scope = { seen: [], nums: new Set() };
+      scope = { seen: [], at: [], nums: new Set() };
       this.scopes.set(id, scope);
     }
     this.current = scope;
@@ -57,14 +59,21 @@ export class Trace {
    * Records page content the model was shown, in the current journey's log. Only what the page held goes here: never a tool's input (a path, a wait text), never our
    * own status words or labels, or the model could write its own evidence by asking for it.
    */
-  observe(text: string): void {
+  observe(text: string, reloads = 0): void {
     if (this.current === undefined) return;
     this.current.seen.push(norm(text));
+    this.current.at.push(reloads);
     for (const n of numbersIn(text)) this.current.nums.add(n);
   }
   sawFact(journey: string, fact: string): boolean {
     const f = norm(fact);
     return f !== "" && (this.scopes.get(journey)?.seen.some((s) => s.includes(f)) ?? false);
+  }
+  /** Whether the fact was read, in this journey, once the browser had performed `reloads` reloads: that is, after the reload that made the count. */
+  sawFactSince(journey: string, fact: string, reloads: number): boolean {
+    const f = norm(fact);
+    const scope = this.scopes.get(journey);
+    return f !== "" && scope !== undefined && scope.seen.some((s, i) => scope.at[i]! >= reloads && s.includes(f));
   }
   sawNumber(journey: string, n: number): boolean {
     return this.scopes.get(journey)?.nums.has(n) ?? false;
