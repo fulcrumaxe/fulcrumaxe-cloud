@@ -108,7 +108,7 @@ const touched = (thing: ServerThing): readonly string[] => [...SERVER_THINGS[thi
 
 /** How a point that only reads may name what it reads. */
 const READS: readonly (readonly [ServerThing, RegExp])[] = (
-  [['comment', 'comments?|repl(?:y|ies)'], ['discussion', 'discussions?'], ['item', 'items?'], ['correction', 'corrections?'], ['notice', 'notices?'], ['picture', 'pictures?|wallpapers?'], ['exclude-rule', 'rules?|exclud\\w*|exclusions?|pins?']] as const
+  [['comment', 'comments?|repl(?:y|ies)'], ['discussion', 'discussions?'], ['item', 'items?'], ['correction', 'corrections?'], ['notice', 'notices?'], ['picture', 'pictures?|wallpapers?'], ['exclude-rule', 'rules?|exclud\\w*|exclusions?|pins?'], ['track', 'tracks?'], ['interview-setting', 'interview settings?'], ['interview', 'interviews?']] as const
 ).map(([thing, words]) => [thing, new RegExp(`\\b(?:${words})\\b`, 'i')]);
 
 /**

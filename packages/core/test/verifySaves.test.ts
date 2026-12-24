@@ -142,6 +142,8 @@ describe('D#6: the rules of a check that saves', () => {
     // Changes in the record that no passed point speaks of, undone or not, are a person's to look at.
     expect(saveShortfall([row('context_rules', 'undone')], 0)).toBe('save_unclear');
     expect(saveShortfall([row('account_notices', 'restored')], 0)).toBe('save_unclear');
+    // A track, the interview setting and an interview the check started: the server's put-back is their undo (migration 1251).
+    for (const table of ['onboarding_tracks', 'account_interview_settings', 'interview_sessions']) expect(saveShortfall([row(table, 'restored')], 1, 1), table).toBeNull();
     expect(saveShortfall([row('account_notices', 'restored')], 1)).toBeNull();
     expect(saveShortfall([row('context_rules', 'restored')], 0)).toBe('change_left_standing');
     expect(saveShortfall([row('context_rules', 'left_failed'), row('context_rules', null)], 0)).toBe('change_not_put_back');

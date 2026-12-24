@@ -13,6 +13,9 @@ export const SERVER_THINGS = {
   notice: ['account_notices'],
   picture: ['account_wallpapers'],
   'exclude-rule': ['context_rules'],
+  track: ['onboarding_tracks'],
+  'interview-setting': ['account_interview_settings'],
+  interview: ['interview_sessions'],
   other: [],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -29,6 +32,10 @@ const WRITES_OF: Readonly<Record<keyof typeof SERVER_THINGS, readonly RegExp[]>>
   notice: [/^POST \/account\/notices\/[^/]+\/dismiss$/],
   picture: [/^POST \/account\/wallpapers(?:\/generate)?$/, /^DELETE \/account\/wallpapers\/[^/]+$/],
   'exclude-rule': [/^PUT \/context-rules$/, /^DELETE \/context-rules\/[^/]+$/],
+  track: [/^PUT \/onboarding\/track$/],
+  'interview-setting': [/^PUT \/interview-settings$/],
+  // Starting one and answering in it. Editing, skipping and finishing are refused to a check, so none of them proves anything.
+  interview: [/^POST \/interview-sessions$/, /^POST \/interview-sessions\/[^/]+\/answer$/],
   other: [],
 };
 

@@ -401,6 +401,8 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     ["undone by the check", "context_rules", "undone", "verified", undefined],
     ["left standing", "context_rules", "restored", "unverified", "change_left_standing"],
     ["given up on", "context_rules", "left_failed", "unverified", "change_not_put_back"],
+    ["changed by someone else", "context_rules", "left_changed", "unverified", "change_not_put_back"],
+    ["in use", "context_rules", "left_in_use", "unverified", "change_not_put_back"],
     ["still being put back", "context_rules", null, "unverified", "change_being_put_back"],
     ["nothing saved at all", null, null, "unverified", "nothing_saved"],
   ] as const)("a check that may save, with its change %s", async (_name, table, outcome, status, detail) => {
@@ -419,7 +421,9 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     expect((await view(r.itemId))?.detail ?? undefined).toBe(detail);
     // The card reads the record afresh, so it follows the sweep: still being tried, given up on, or nothing left to say.
     const shown = (await getWorkItemActivity({ pool: writerPool, principal: { accountId: a.accountId, userId: a.userId } }, r.itemId)).verify?.put_back;
-    expect(shown).toEqual(outcome === "left_failed" ? { pending: false, left: ["a pin or exclude rule"] } : table !== null && outcome === null ? { pending: true, left: [] } : undefined);
+    const rule = ["a pin or exclude rule"];
+    const why: Record<string, object> = { left_failed: { pending: false, left: rule }, left_changed: { pending: false, left: [], changed: rule }, left_in_use: { pending: false, left: [], used: rule } };
+    expect(shown).toEqual(outcome?.startsWith("left") ? why[outcome] : table !== null && outcome === null ? { pending: true, left: [] } : undefined);
   });
 
   it("a check that may save: a point that says it saves, with no write seen, is not a pass", async () => {

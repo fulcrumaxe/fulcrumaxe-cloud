@@ -277,7 +277,7 @@ export interface WorkItemActivity {
   /** D#7 DW-R5: the item's class 2 and class 3 receipts, newest first (at most 50), or null when it has none. */
   receipts: ItemReceipts | null;
   /** D#749 V4b: the item's newest verify row (status, reason, method, journey counts, account check, bug item), or null when verification is off for its repository or it has no row. */
-  verify: (ItemVerify & { attempt_detail: VerifyAttemptDetail | null; put_back?: { pending: boolean; left: string[] } }) | null;
+  verify: (ItemVerify & { attempt_detail: VerifyAttemptDetail | null; put_back?: PutBack }) | null;
   /** D#6: on a bug item a person's "doesn't work" filed: the checked item, its pull request and the failed points (untrusted text). Absent on every other item. */
   verify_source?: VerifySource;
   /** D#598 P8c-3: the setup request the item is paused on, read in this same call (no extra request). Null when no request holds it; the API words it. */
@@ -850,10 +850,14 @@ async function readBranchCleanup(client: PoolClient, workItemId: string, stage: 
 const CHANGED_THING: Readonly<Record<string, string>> = {
   account_notices: 'a notice', discussions: 'a discussion', discussion_revisions: 'a discussion', discussion_comments: 'a comment',
   work_items: 'an item', work_item_transitions: 'an item', work_item_corrections: 'a correction', context_rules: 'a pin or exclude rule', account_wallpapers: 'a wallpaper',
+  onboarding_tracks: 'a track choice', account_interview_settings: 'the interview setting', interview_sessions: 'an interview',
 };
 
+/** What the newest check saved that was not put back: `left` given up on, `changed` left because someone else changed it meanwhile, `used` left because it has been used. */
+type PutBack = { pending: boolean; left: string[]; changed?: string[]; used?: string[] };
+
 /** D#6: what the newest check saved that is not back yet. Read from the record each time, so the card follows the sweep. Null when there is nothing. */
-async function readPutBack(client: Parameters<typeof readItemVerify>[0], workItemId: string): Promise<{ pending: boolean; left: string[] } | null> {
+async function readPutBack(client: Parameters<typeof readItemVerify>[0], workItemId: string): Promise<PutBack | null> {
   const { rows } = await client.query<{ table_name: string; outcome: string | null }>(
     `SELECT DISTINCT c.table_name, c.outcome FROM verify_changes c
       WHERE c.op <> 'closed' AND (c.outcome IS NULL OR c.outcome LIKE 'left%') AND c.practice IS DISTINCT FROM 'made'
@@ -862,8 +866,10 @@ async function readPutBack(client: Parameters<typeof readItemVerify>[0], workIte
     [workItemId],
   );
   if (rows.length === 0) return null;
-  const left = [...new Set(rows.filter((r) => r.outcome !== null).map((r) => CHANGED_THING[r.table_name] ?? 'something it changed'))];
-  return { pending: rows.some((r) => r.outcome === null), left };
+  const things = (outcome: string) => [...new Set(rows.filter((r) => r.outcome === outcome).map((r) => CHANGED_THING[r.table_name] ?? 'something it changed'))];
+  const changed = things('left_changed');
+  const used = things('left_in_use');
+  return { pending: rows.some((r) => r.outcome === null), left: things('left_failed'), ...(changed.length > 0 ? { changed } : {}), ...(used.length > 0 ? { used } : {}) };
 }
 
 /** D#749: the item's verify section, with the newest attempt's journeys and steps beside it (read from the same rows; absent with the section). */

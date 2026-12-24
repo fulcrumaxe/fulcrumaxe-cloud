@@ -107,7 +107,7 @@ export function mayFollow(earlier: string, later: string): boolean {
 }
 
 /** Tables a check may change that the app cannot change back: the server's put-back is their undo. */
-const PUT_BACK_BY_SERVER = new Set(['account_notices']);
+const PUT_BACK_BY_SERVER = new Set(['account_interview_settings', 'account_notices', 'interview_sessions', 'onboarding_tracks']);
 
 export interface VerifyChangeRow {
   table: string;

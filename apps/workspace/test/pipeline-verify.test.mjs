@@ -477,6 +477,11 @@ describe("D#6: what a check saved and what became of it", () => {
     expect(put({ pending: true, left: ["a notice"] })).toBe("Could not be put back: a notice. A change the check made is still being put back.");
   });
 
+  it("says why something was left on purpose, and does not call it a failure to put back", () => {
+    expect(put({ pending: false, left: [], changed: ["a track choice", "the interview setting"] })).toBe("Changed by someone else during the check, so left as they set it: a track choice, the interview setting.");
+    expect(put({ pending: false, left: ["a notice"], used: ["an interview"] })).toBe("Could not be put back: a notice. Kept, because it was used: an interview.");
+  });
+
   it("never says the tester checked an undo that the server does", () => {
     const attempt = { attempt: 1, attempts: [1], status: "verified", journeys: [{ id: "c1", source: "criterion", text: "Dismiss the notice", status: "passed", reason: null, steps_done: 0, evidence: { page_fact: true, undo_checked: false, reloaded: true, put_back_by_server: true }, console_errors: 0, steps: [] }] };
     expect(verifyAttemptView(attempt).journeys[0].evidence).toEqual(["Page fact seen: yes", "Undo: put back by the server", "Reload checked: yes"]);
