@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { runQueuedDiscoveries, type DiscoveryOutcome, type DiscoveryRunDeps } from "@fx/core/src/discovery/run.js";
 import { reportError } from "@fx/telemetry";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#483 S4-c2: the drain of the install and payment discovery queue, a pass in the claim verifier's 15-minute tick (no cron of its own).
@@ -51,6 +52,7 @@ export function createDiscoveryDrain(deps: DiscoveryDrainDeps): () => Promise<Di
     const lock = await deps.pool.connect();
     try {
       await lock.query("BEGIN");
+      await markVerifyTransaction(lock);
       const got = await lock.query<{ ok: boolean }>("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok", [DRAIN_LOCK]);
       if (got.rows[0]?.ok !== true) return emptyDrainCounts("busy");
       const { rows } = await deps.pool.query<{ account_id: string }>("SELECT account_id FROM discovery_drain_list()");

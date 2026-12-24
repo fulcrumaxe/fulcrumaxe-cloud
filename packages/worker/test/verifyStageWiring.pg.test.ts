@@ -146,6 +146,20 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
     }
   }
 
+  it("D#6: a tick of the stage puts back what an ended verification run left changed", async () => {
+    const { item } = await world();
+    const run = randomUUID();
+    await admin.query("INSERT INTO agent_runs (id, account_id, role, runtime, status) VALUES ($1, $2, 'deploy-verifier', 'production', 'running')", [run, a.accountId]);
+    await admin.query("BEGIN");
+    await admin.query("SELECT set_config('app.verify_run_id', $1, true)", [run]);
+    await admin.query("UPDATE work_items SET title = 'written by the check' WHERE id = $1", [item]);
+    await admin.query("COMMIT");
+    await admin.query("UPDATE agent_runs SET status = 'failed' WHERE id = $1", [run]);
+    worker = await build();
+    await worker.sweepVerifyStage();
+    expect((await admin.query<{ title: string | null }>("SELECT title FROM work_items WHERE id = $1", [item])).rows[0]!.title).toBeNull();
+  });
+
   it("with everything configured the pass is not 'not_configured' and a qualified row gets its tester job: the deploy verifier role, the checkout pinned to the merge commit, the method from the signed job", async () => {
     worker = await build();
     const { repo } = await world();

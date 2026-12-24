@@ -15,6 +15,7 @@ import { SAME_SIDE_NOTES_SENTENCE, SAME_SIDE_NO_NOTES_SENTENCE } from "../review
 import { escalate } from "./fixLoop.js";
 import { resumeAgentRun, type ResumeAgentRunResult } from "./resumeAgentRun.js";
 import { ForeignSessionError, SharedSandboxError } from "./resumeOwnership.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#2 H14c-5d-1 (C48 section 5, C49, C56 section 4, C68): what happens to a
@@ -496,6 +497,7 @@ async function acquireLockConnection(work: Pool): Promise<PoolClient | undefined
  */
 async function beginLockTransaction(lock: PoolClient): Promise<void> {
   await lock.query("BEGIN");
+  await markVerifyTransaction(lock);
   await lock.query(`SET LOCAL lock_timeout = ${LOCK_STATEMENT_TIMEOUT_MS}`);
   await lock.query(`SET LOCAL idle_in_transaction_session_timeout = ${LOCK_IDLE_TIMEOUT_MS}`);
 }

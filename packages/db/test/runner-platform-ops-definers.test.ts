@@ -169,7 +169,7 @@ describe('runner platform_ops definers (0724)', () => {
         `SELECT c.relname AS tbl, t.tgname AS trg, p.proname AS fn, p.proowner::regrole::text AS owner,
                 pg_has_role('platform_ops', p.proowner, 'MEMBER') AS ops_is_member
            FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid
-          WHERE NOT t.tgisinternal AND c.relname = ANY($1)
+          WHERE NOT t.tgisinternal AND t.tgname <> 'zz_verify_change' /* 1244: not a platform_ops guard; its own tests are trigger-function-ownership and api's verifyChanges */ AND c.relname = ANY($1)
             AND NOT (c.relname = 'runners' AND t.tgname = 'runner_link_facts_drop' AND p.proname = 'runner_link_facts_drop_trigger')`, // 1062's drop-on-revoke trigger is not a guard: matched on table, trigger and function together
         [TABLES],
       );

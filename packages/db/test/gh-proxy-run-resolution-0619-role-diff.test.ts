@@ -117,6 +117,8 @@ describe('migration 0619: app_user and partner_user column privileges are unchan
     NEEDS_0619_COLUMNS.push('1233_receipt_reviews.sql');
     // 1242 (D#6) restates 1233's account_purge_tables() and grants account_purger on its new table, so it goes with 1185.
     NEEDS_0619_COLUMNS.push('1242_verify_person_answers.sql');
+    // 1244 (D#6) restates 1242's account_purge_tables() and puts a guard on every table that exists, so it runs after all the held-back ones.
+    NEEDS_0619_COLUMNS.push('1244_verify_changes.sql');
     // 1235 (D#6 P5) grants its list role a column read of repos.gh_owner, which 0619 adds.
     NEEDS_0619_COLUMNS.push('1238_verify_closer_lists.sql');
     // 1221 (D#587 Scaleway S1) rewrites 1136's managed_servers_ssh_key_check, so it goes with 1136.

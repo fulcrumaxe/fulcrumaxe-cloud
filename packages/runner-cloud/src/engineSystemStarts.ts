@@ -6,6 +6,7 @@ import { engineSessionSpendGuard } from "./engineSpendGuard.js";
 import { isParkStartGuardRefusal } from "./parkStartGuard.js";
 import { ENGINE_START_CAPABILITY, startRefusalFromLists } from "./machineJob.js";
 import { RunPullRequestError, type RunPullRequestPort } from "./runPullRequest.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#845 ON-13c1 (Ruling 98): the system first start. When the rows say a session must be up (an install finished and recorded `start_pending`, or the operate queue's claimed `start` row of ON-13c2) a start is signed here and written through
@@ -121,6 +122,7 @@ async function issueOne(deps: SystemStartDeps, sign: (job: MachineJob) => unknow
   const client = await deps.pool.connect();
   try {
     await client.query("BEGIN");
+    await markVerifyTransaction(client);
     const result = (await client.query<{ result: SystemStartResult }>(
       cause === "state_carry"
         ? "SELECT state_carry_start_issue($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::jsonb, $6::timestamptz, $7::timestamptz) AS result"

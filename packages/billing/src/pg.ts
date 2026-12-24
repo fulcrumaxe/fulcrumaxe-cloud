@@ -1,4 +1,5 @@
 import { Pool, type PoolClient } from 'pg';
+import { markVerifyTransaction } from '@fx/db/src/verifyMark.js';
 
 /**
  * Same pattern as packages/spend/src/pg.ts: kept self-contained rather
@@ -29,6 +30,7 @@ export async function withPlatformOps<T>(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await markVerifyTransaction(client);
     const result = await fn(client);
     await client.query('COMMIT');
     return result;

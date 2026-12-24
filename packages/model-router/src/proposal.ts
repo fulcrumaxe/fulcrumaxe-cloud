@@ -2,6 +2,7 @@ import type { Pool } from 'pg';
 import { ALL_ROUTABLE_ROLES } from './roleUniverse.js';
 import { assertRowMeetsFloor, meetsFloor } from './floors.js';
 import type { ModelId, RoutingRow, RoutingTable, Size } from './types.js';
+import { markVerifyTransaction } from '@fx/db/src/verifyMark.js';
 
 const SIZES: readonly Size[] = ['Small', 'Feature', 'Critical'];
 
@@ -213,6 +214,7 @@ export async function saveProposedTable(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await markVerifyTransaction(client);
     const { rows: versionRows } = await client.query<{ version: number }>(
       "INSERT INTO routing_tables (version, status, source, success_threshold_pp) " +
         "VALUES ((SELECT COALESCE(MAX(version), 0) + 1 FROM routing_tables), 'proposed', $1, $2) " +
@@ -262,6 +264,7 @@ export async function applyPromotionDecision(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await markVerifyTransaction(client);
     if (decision.promote) {
       await client.query("UPDATE routing_tables SET status = 'retired' WHERE status = 'live'");
       const { rowCount } = await client.query(

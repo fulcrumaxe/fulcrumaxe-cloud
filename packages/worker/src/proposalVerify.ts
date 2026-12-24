@@ -7,6 +7,7 @@ import { reportError } from "@fx/telemetry";
 import { PROPOSAL_VERIFIER_ROLE, VERIFIER_WORKDIR, readExecutionMode, type RepoVisibility, type RepoVisibilityPort, type StartAgentRunInput } from "@fx/runner";
 import type { RunStarter } from "./preview.js";
 import type { SeatRequest, SeatResult } from "./seat.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#483 S4-b2a: the claim verifier's sweep, the cron's body. One pass, under one advisory lock (a second sweep that finds it held does nothing):
@@ -295,6 +296,7 @@ export function createProposalVerifySweep(deps: ProposalVerifyDeps): () => Promi
     const lock = await deps.pool.connect();
     try {
       await lock.query("BEGIN");
+      await markVerifyTransaction(lock);
       const got = await lock.query<{ ok: boolean }>("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok", [SWEEP_LOCK]);
       if (got.rows[0]?.ok !== true) return { ...counts, idle: "busy" };
       const { rows } = await deps.pool.query<{ account_id: string; proposal_id: string }>("SELECT account_id, proposal_id FROM proposal_verify_list_due($1::integer)", [VERIFY_LIST_LIMIT]);

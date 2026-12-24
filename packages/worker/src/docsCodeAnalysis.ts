@@ -13,6 +13,7 @@ import { DISCOVERY_ANALYST_ROLE, VERIFIER_WORKDIR, readExecutionMode, type RepoV
 import type { RunStarter } from "./preview.js";
 import type { SeatRequest, SeatResult } from "./seat.js";
 import type { VerifyRepoReader } from "./proposalVerify.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#483 S4-f3: the docs-and-code analysis pass, a second pass in the claim verifier's 15-minute tick (no cron of its own). It has the shape of
@@ -331,6 +332,7 @@ export function createDocsCodeAnalysisSweep(deps: DocsCodeAnalysisDeps): () => P
     const lock = await deps.pool.connect();
     try {
       await lock.query("BEGIN");
+      await markVerifyTransaction(lock);
       const got = await lock.query<{ ok: boolean }>("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok", [SWEEP_LOCK]);
       if (got.rows[0]?.ok !== true) return { ...counts, idle: "busy" };
       const rows = deps.list ? await deps.list() : (await deps.pool.query<{ account_id: string; analysis_id: string }>("SELECT account_id, analysis_id FROM discovery_analysis_list_due($1::integer)", [ANALYSIS_LIST_LIMIT])).rows;

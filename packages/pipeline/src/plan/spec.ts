@@ -20,6 +20,7 @@ import { DEFAULT_PANEL_TIMEOUT_MS, PanelYieldError, readPanelGeneration, runPane
 import { SpecWriterPausedError } from "../advance/stageStarts.js";
 import type { StartWait } from "../advance/reservationPauses.js";
 import { privateListsOf, privateListsSection, specPrivatePathsLines, unclassifiedPrivatePaths, type PrivateLists } from "../prompt/privatePaths.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#2 H15c: the Spec, the stage marker and the trigger into H14.
@@ -611,6 +612,7 @@ async function withPublishLock<T>(pool: Pool, workItemId: string, fn: () => Prom
       let broken = false;
       try {
         await client.query("BEGIN");
+        await markVerifyTransaction(client);
         const { rows } = await client.query<{ ok: boolean }>(`SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok`, [`fx:spec-publish:${workItemId}`]);
         if (rows[0]?.ok === true) return await fn();
       } finally {

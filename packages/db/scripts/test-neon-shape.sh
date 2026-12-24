@@ -1283,6 +1283,33 @@ check_invoker_exception_shape() {
   echo "$oids"
 }
 
+# D#6 (1244): the three SECURITY DEFINERs owned by verify_keeper, each by exact signature. verify_restore(uuid) and verify_restore_due() may be executed by
+# platform_ops and nobody else; the trigger function verify_change_guard() by the migration owner alone, which attaches it to the tables. All pin search_path to
+# pg_catalog, public, pg_temp; the only other settings allowed are the two that fix how a recorded row is written out (TimeZone=UTC, bytea_output=hex). No
+# PUBLIC entry and no grant option. Prints their oids; SHAPE_FAIL:<count> when a definer owned by the role is not that.
+check_verify_keeper_exception_shape() {
+  local dbname="$1" row rc=0 oids bad
+  row="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -F'|' -c "
+    SELECT coalesce(string_agg(oid::text, ', ') FILTER (WHERE ok), ''), count(*) FILTER (WHERE NOT ok) FROM (
+      SELECT p.oid, coalesce(p.oid::regprocedure::text IN ('verify_restore(uuid)', 'verify_restore_due()', 'verify_change_guard()')
+        AND 'search_path=pg_catalog, public, pg_temp' = ANY (p.proconfig)
+        AND p.proconfig <@ ARRAY['search_path=pg_catalog, public, pg_temp', 'TimeZone=UTC', 'bytea_output=hex'] AND p.proacl IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0 OR a.is_grantable)
+        AND (SELECT array_agg(DISTINCT pg_get_userbyid(a.grantee)::text ORDER BY pg_get_userbyid(a.grantee)::text) FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner)
+            = ARRAY[CASE WHEN p.proname = 'verify_change_guard' THEN (SELECT pg_get_userbyid(c.relowner)::text FROM pg_class c WHERE c.oid = 'public.agent_runs'::regclass) ELSE 'platform_ops' END], false) AS ok
+      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosecdef AND pg_get_userbyid(p.proowner) = 'verify_keeper') x;" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ] || [ "$(awk -F'|' '{print NF; exit}' <<<"$row")" != "2" ]; then
+    echo "SHAPE_FAIL:psql failed for check 'verify-keeper-function-shape' on $dbname (exit $rc): $row"
+    return 0
+  fi
+  IFS='|' read -r oids bad <<<"$row"
+  if [ "$bad" != "0" ]; then
+    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by verify_keeper fail the exception shape (not one of the three, a loose setting, EXECUTE for anyone but platform_ops (restore) or the migration owner (guard), or a grant option)"
+    return 0
+  fi
+  echo "$oids"
+}
+
 # D#2 SANDBOX-REAPER-2 (0761): the one SECURITY DEFINER owned by sandbox_claim_guard (sandbox_reap_claimed(text)), matched by exact
 # signature. Prints its oid when it is a definer pinned to search_path=pg_catalog, public, pg_temp whose ACL holds platform_ops (the owner of
 # agent_run_create, its only caller) and nobody else but the owner, with no PUBLIC entry and no grant option; SHAPE_FAIL:<count> when a

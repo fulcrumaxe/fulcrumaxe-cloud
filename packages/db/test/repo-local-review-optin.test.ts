@@ -222,7 +222,7 @@ describe('repo_local_review_optins (0733)', () => {
       const guard = (await admin.query<{ fn: string; owner: string; ops_is_member: boolean }>(
         `SELECT p.proname AS fn, p.proowner::regrole::text AS owner, pg_has_role('platform_ops', p.proowner, 'MEMBER') AS ops_is_member
            FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid
-          WHERE c.relname = 'repo_local_review_optins' AND NOT t.tgisinternal`,
+          WHERE c.relname = 'repo_local_review_optins' AND NOT t.tgisinternal AND t.tgname <> 'zz_verify_change'`,
       )).rows;
       expect(guard.map((g) => g.fn)).toEqual(['runner_tables_platform_ops_guard']);
       expect(guard[0]).toMatchObject({ ops_is_member: false });

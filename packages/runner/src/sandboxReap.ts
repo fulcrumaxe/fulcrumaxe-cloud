@@ -3,6 +3,7 @@ import type { ExecutionRun } from "./executionTarget.js";
 import { parseSandboxName, sandboxNameFor } from "./sandboxNaming.js";
 import type { SandboxHandle, SandboxPort } from "./sandboxPort.js";
 import { DEFAULT_SDK_CALL_TIMEOUT_MS, SandboxPortError } from "./vercelSandboxPort.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#2 SANDBOX-REAPER-1a (C81, amended by C82): the end-of-item pass. An executor sandbox (`ex-<account>-<repo>-<issue>`) is
@@ -322,6 +323,7 @@ async function readRun(pool: Pool, accountId: string, runId: string): Promise<Ru
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await markVerifyTransaction(client);
     await client.query("SELECT set_config($1, $2, true)", ["app.account_id", accountId]);
     const { rows } = await client.query<RunRow>(
       `SELECT id, account_id, role, sandbox_name, dispatch_repo_id, dispatch_pr_number::text AS dispatch_pr_number, ended_at

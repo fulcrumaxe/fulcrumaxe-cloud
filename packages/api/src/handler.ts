@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { reportError } from "@fx/telemetry";
 import { matchRoute, NO_CONTENT, RawBody, type RouteEntry } from "./registry.js";
-import { assertRouteAccess, recordingVerifyRefusal, refuseVerifyCookie } from "./access.js";
+import { assertRouteAccess, recordingVerifyRefusal, refuseVerifyCookie, runningAsVerify } from "./access.js";
 import { isVerifyTokenShaped } from "@fx/core/src/auth/verifyRunSession.js";
 import { ROUTES } from "./routes/index.js";
 import { principalIdOf, resolvePrincipal, sessionCookieFromHeader } from "./principal.js";
@@ -335,7 +335,8 @@ export async function handleApiRequest(
     // string when there is none), so appending it here binds the full
     // request target the same way `url.pathname` already binds the path.
     let handlerReplayed = false;
-    const idempotencyResult = await withIdempotency(
+    // D#6: from here a verification session's transactions are marked, so the database records its writes or refuses them (migration 1244).
+    const idempotencyResult = await runningAsVerify({ pool, platformOpsPool }, principal, { method: entry.method, route: entry.operationId }, () => withIdempotency(
       pool,
       {
         accountId: principal.accountId,
@@ -366,7 +367,7 @@ export async function handleApiRequest(
         }
         return { status: entry.successStatus ?? 200, body: responseBody };
       },
-    );
+    ));
 
     if (idempotencyResult.body instanceof RawBody) {
       if (!entry.rawResponse) throw new Error(`${entry.operationId} returned a RawBody without declaring rawResponse`);

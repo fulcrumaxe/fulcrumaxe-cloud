@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { markVerifyTransaction, noteVerifyRefusal } from '@fx/db/src/verifyMark.js';
 
 /**
  * The `platform_ops`-role sibling of @fx/db's `withTenant`, for the
@@ -29,10 +30,12 @@ export async function withPlatformOps<T>(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await markVerifyTransaction(client);
     const result = await fn(client);
     await client.query('COMMIT');
     return result;
   } catch (err) {
+    noteVerifyRefusal(err);
     await client.query('ROLLBACK').catch(() => {
       // Best-effort: the connection may already be unusable after the
       // original error. The original error is what the caller needs.

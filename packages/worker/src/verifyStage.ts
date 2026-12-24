@@ -7,6 +7,7 @@ import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readVerifyTurn, signInWaitExpired } from "@fx/core/src/verify/queue.js";
 import { PRODUCT_MERGE_KINDS_SQL, siblingGateOpenSql } from "@fx/core/src/verify/siblings.js";
 import { reportError } from "@fx/telemetry";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#749 V3a: the post-merge verify stage's sweep, a THIRD pass in the claim verifier's 15-minute tick (no cron and no sweep name of its own; a merge in a repository that
@@ -330,6 +331,7 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
     const lock = await deps.pool.connect();
     try {
       await lock.query("BEGIN");
+      await markVerifyTransaction(lock);
       const got = await lock.query<{ ok: boolean }>("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok", [SWEEP_LOCK]);
       if (got.rows[0]?.ok !== true) return { ...counts, idle: "busy" };
       const now = deps.now ?? Date.now;

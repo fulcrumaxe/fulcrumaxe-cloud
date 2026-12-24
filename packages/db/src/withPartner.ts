@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { markVerifyTransaction } from './verifyMark.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -71,6 +72,7 @@ export async function withPartner<T>(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await markVerifyTransaction(client);
     const { rows } = await client.query<{ current_user: string }>('SELECT current_user');
     if (rows[0]?.current_user !== 'partner_user') {
       throw new Error(

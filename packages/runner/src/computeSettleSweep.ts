@@ -3,6 +3,7 @@ import { reportError } from "@fx/telemetry";
 import type { ExecutionRun } from "./executionTarget.js";
 import type { Role } from "./types.js";
 import { DEFAULT_SDK_CALL_TIMEOUT_MS } from "./vercelSandboxPort.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#2 COMPUTE-SETTLE CS-2b-1: the deferred settle sweep. Vercel reports a stopped sandbox's CPU and network late, so a
@@ -139,6 +140,7 @@ async function recordSettleFailed(pool: Pool, run: ExecutionRun): Promise<void> 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await markVerifyTransaction(client);
     await client.query("SELECT set_config($1, $2, true)", ["app.account_id", run.accountId]);
     await client.query("SELECT agent_run_settle_failed($1::uuid, $2::uuid)", [run.accountId, run.id]);
     await client.query("COMMIT");

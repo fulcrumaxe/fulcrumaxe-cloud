@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { MACHINE_JOB_MAX_LIFE_S, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import type { EngineCommandSigner } from "./engineCommands.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#845 ON-13a5: system-caused engine-session stops. When the cloud's own state says a session must not run (the account's operate switch is off, the repo is no longer ticked, or the engine plan ended) a stop
@@ -73,6 +74,7 @@ async function issueOne(deps: SystemStopDeps, sign: (job: MachineJob) => unknown
   const client = await deps.pool.connect();
   try {
     await client.query("BEGIN");
+    await markVerifyTransaction(client);
     const result = (await client.query<{ result: SystemStopResult }>(
       "SELECT engine_system_stop_issue($1::uuid, $2::uuid, $3::uuid, $4, $5::jsonb, $6::timestamptz, $7::timestamptz) AS result",
       [jobId, row.o_account, row.o_repo, row.o_reason, JSON.stringify(signed), issued, expires],

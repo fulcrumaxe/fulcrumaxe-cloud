@@ -62,6 +62,12 @@ const ALLOWLIST: ReadonlyArray<{ fn: string; owner: string; reason: string }> = 
       "1150 (PH-4.10ah): the BEFORE INSERT trigger on project_drafts that derives from_public from the draft's origin (a twin side, or a consented public survey of its setup). It reads repo_twins and the consent audit rows, which app_user cannot, and project_drafts_owner already reads exactly those two (1103, 1147); an invoker-rights trigger would leave the marker to the inserter.",
   },
   {
+    fn: 'verify_change_guard()',
+    owner: 'verify_keeper',
+    reason:
+      "1244 (D#6): the trigger on every table that records or refuses a verification run's write. It must write verify_changes and read agent_runs, which no writer of the guarded table may, so it is SECURITY DEFINER, owned by a NOLOGIN role with no login that can become it, pinned search_path, not executable by public. 0720's invoker-plus-helper shape would leave a helper that could be called to forge the record the restore writes back.",
+  },
+  {
     fn: 'engine_operate_off_supersede()',
     owner: 'machine_jobs_owner',
     reason:

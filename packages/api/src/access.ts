@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { recordVerifyRefusal, resolveVerifySession } from "@fx/core/src/auth/verifyRunSession.js";
+import { runAsVerify } from "@fx/db/src/verifyMark.js";
 import { ForbiddenError } from "@fx/core/src/tenancy/errors.js";
 import { ApiError, InsufficientScopeError, SessionRequiredError } from "./errors.js";
 import type { Principal } from "./principal.js";
@@ -49,6 +50,32 @@ export async function recordingVerifyRefusal(
     if (principal.verify) await recordVerifyRefusal(pools, { accountId: principal.accountId, userId: principal.userId, runId: principal.verify.runId }, refused);
     throw err;
   }
+}
+
+/**
+ * Runs a request's work. For a verification session every transaction is marked with its run, and a write the database refused
+ * is recorded on the run and answered as the refusal it is, whatever the route made of the error.
+ */
+export async function runningAsVerify<T>(
+  pools: { pool: Pool; platformOpsPool: Pool },
+  principal: Principal,
+  request: { method: string; route: string },
+  work: () => Promise<T>,
+): Promise<T> {
+  if (!principal.verify) return work();
+  const refused = new Set<string>();
+  const record = async (): Promise<never> => {
+    await recordVerifyRefusal(pools, { accountId: principal.accountId, userId: principal.userId, runId: principal.verify!.runId }, request);
+    throw verifyRefusedError();
+  };
+  let out: T;
+  try {
+    out = await runAsVerify(principal.verify.runId, work, refused);
+  } catch (err) {
+    if (refused.size > 0) return record();
+    throw err;
+  }
+  return refused.size > 0 ? record() : out;
 }
 
 /** A verification cookie on a request that resolves no principal (an anonymous route, or none at all): recorded on its run, then refused. */
