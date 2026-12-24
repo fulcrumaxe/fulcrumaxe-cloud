@@ -7,8 +7,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
-  DEFAULT_WALLPAPER, WORDS, afterApply, afterGone, afterUndo, dateLabel, deleteWallpaper, failureWords, generate, genWallpaper,
-  imageUrl, isGenId, labelFor, loadLibrary,
+  DEFAULT_WALLPAPER, WORDS, afterApply, afterGone, afterUndo, dateLabel, deleteWallpaper, failureWords, focusAfterDelete, generate,
+  genWallpaper, imageUrl, isGenId, labelFor, loadLibrary,
 } from "../shell/core/wallpaper-gen.js";
 
 // The built-in table, read from the desktop's own source (the desktop module needs a page to load).
@@ -193,5 +193,53 @@ describe("the calls", () => {
     expect(await deleteWallpaper("u", server(404, {}))).toBe(true);
     expect(await deleteWallpaper("u", server(500, {}))).toBe(false);
     expect(await deleteWallpaper("u", async () => { throw new Error("x"); })).toBe(false);
+  });
+
+  it("deleteWallpaper aborts at exactly the given timeout, not before and not by some other means, when the server never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      let gotSignal = false;
+      let aborted = false;
+      const neverAnswers = (_url, init) => new Promise((_resolve, reject) => {
+        gotSignal = !!init.signal;
+        if (!init.signal) return; // left pending: a fake that never answers must never settle on its own
+        init.signal.addEventListener("abort", () => { aborted = true; reject(new DOMException("aborted", "AbortError")); });
+      });
+      const settled = deleteWallpaper("u", neverAnswers, 1000);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(gotSignal).toBe(true);
+      expect(aborted).toBe(false); // one ms before the deadline: not yet
+      await vi.advanceTimersByTimeAsync(1);
+      expect(aborted).toBe(true); // the deadline itself: now
+      expect(await settled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the library row's delete-confirm words (criterion 1)", () => {
+  it("has the exact new sentences, alongside the unchanged failure sentence", () => {
+    expect(WORDS.deleteConfirm).toBe("Delete for good?");
+    expect(WORDS.deleteForGood).toBe("Delete for good");
+    expect(WORDS.keep).toBe("Keep");
+    expect(WORDS.deleting).toBe("Deleting...");
+    expect(WORDS.deleted).toBe("Deleted.");
+    expect(WORDS.deleteFailed).toBe("Could not delete that wallpaper. Try again.");
+  });
+});
+
+describe("focusAfterDelete (criterion 9)", () => {
+  it("returns the following row's id for a middle row", () => {
+    expect(focusAfterDelete([A, B, "solid"], B)).toBe("solid");
+  });
+  it("returns the new last row's id when the last row is deleted", () => {
+    expect(focusAfterDelete([A, B, "solid"], "solid")).toBe(B);
+  });
+  it("returns null when the only row is deleted", () => {
+    expect(focusAfterDelete([A], A)).toBeNull();
+  });
+  it("returns null for an id that is not in the list", () => {
+    expect(focusAfterDelete([A, B], "solid")).toBeNull();
   });
 });
