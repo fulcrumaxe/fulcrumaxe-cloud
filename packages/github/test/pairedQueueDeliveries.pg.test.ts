@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPool } from '@fx/db/src/pool.js';
 import { withTenant } from '@fx/db/src/withTenant.js';
-import { PLATFORM_HOLD_CODE, TAKE_BACK_ASKED_CODE, TAKE_BACK_ASKED_KEY, listHeadRemovals, recordDriverEvent } from '@fx/core/src/work-items/driverEvents.js';
+import { HOLD_SEEN, PLATFORM_HOLD_CODE,TAKE_BACK_ASKED_CODE, TAKE_BACK_ASKED_KEY, listHeadRemovals, recordDriverEvent } from '@fx/core/src/work-items/driverEvents.js';
 import { readMergeQueueState, readQueuedToMerge } from '@fx/core/src/work-items/mergeReadiness.js';
 import { readPersonRemovalHold } from '@fx/core/src/work-items/queueRemovalHold.js';
 import type { GithubWebhookPayload } from '../src/eventMapper.js';
@@ -302,6 +302,43 @@ describe('a paired public pull request: queue deliveries reach the item [pg]', (
       await takeBack(ours.workItemId);
       expect(await held(ours.workItemId), `${i[0]}: GitHub told of our dequeue before we wrote it down`).toBeNull();
       expect(await counted(ours.workItemId)).toEqual([]);
+    }
+  });
+
+  it("a take-back GitHub refused does not excuse a person's removal once a later take-back succeeds", async () => {
+    for (const i of INTENTS) {
+      const item = await armed();
+      await intent(item.workItemId, i);
+      await withTenant(appUserPool, refs.accountId, (c) => recordDriverEvent(c, refs.accountId, { workItemId: item.workItemId, kind: 'platform_check', dedupeKey: `hold:${randomUUID()}`, code: HOLD_SEEN.couldNot }));
+      await deliver(item, 'dequeued', { reason: 'MANUAL' });
+      await takeBack(item.workItemId);
+      expect(await held(item.workItemId), i[0]).toBe('person');
+      expect(await counted(item.workItemId), i[0]).toEqual([{ reasons: ['actor_user'] }]);
+    }
+  });
+
+  it('a record of a take-back answers only for the newest queue entry: a removal after a second queuing is not excused by the record on the first', async () => {
+    for (const i of INTENTS) {
+      const item = await armed();
+      await intent(item.workItemId, i);
+      await withTenant(appUserPool, refs.accountId, (c) => recordDriverEvent(c, refs.accountId, { workItemId: item.workItemId, kind: 'merge_enqueued', dedupeKey: `enqueued:${HEAD}:again`, code: 'queue', headSha: PRIVATE_HEAD, prNumber: 3, dialVersion: 0 }));
+      await deliver(item, 'dequeued', { reason: 'MANUAL' });
+      await takeBack(item.workItemId);
+      expect(await held(item.workItemId), i[0]).toBe('person');
+      expect(await counted(item.workItemId), i[0]).toEqual([{ reasons: ['actor_user'] }]);
+    }
+  });
+
+  it("every report of a removal that arrives after either kind of record, and before the take-back is written down, is its answer", async () => {
+    for (const i of INTENTS) {
+      const item = await armed();
+      await intent(item.workItemId, i);
+      // The second one is not the first removal after the record, so only the finished take-back answers it.
+      await deliver(item, 'dequeued', { reason: 'MANUAL', sender: 'Bot' });
+      await deliver(item, 'dequeued', { reason: 'MANUAL', sender: 'Bot' });
+      await takeBack(item.workItemId);
+      expect(await events(item.workItemId, 'merge_dequeued'), i[0]).toHaveLength(3);
+      expect(await counted(item.workItemId), i[0]).toEqual([]);
     }
   });
 

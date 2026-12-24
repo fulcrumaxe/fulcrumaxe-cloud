@@ -140,7 +140,8 @@ export const TAKE_BACK_ASKED_KEY = 'held:asked:arm:';
 /**
  * SQL, true when removal `r` answers a hold's take-back: GitHub reports our dequeue as a removal of its own, so it says nothing about a person or about the queue.
  *  - the take-back is on record as done, with no enqueue between (GitHub's own report of a queuing again counts as one). A removal recorded before the take-back only counts
- *    if it came after the platform recorded that it was about to take the arm back: an older one is someone else's, and the platform found nothing left to take;
+ *    if it came after the platform recorded that it was about to take the arm back: an older one is someone else's, and the platform found nothing left to take. Nor does it
+ *    count once a read since that record found the take-back could not be made: the record was for that attempt, and a later one that succeeds says nothing about it;
  *  - or its reply was lost: the record made before the call is all there is, and this is the first removal after it. A take-back GitHub refused, an entry queued again since
  *    and a removal by the Remove button are not that. Whose removal it was cannot be known then, so it is not read as anyone's.
  */
@@ -149,7 +150,8 @@ export const answersPlatformHoldSql = (r: string): string =>
        AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND (n.kind = 'merge_enqueued' OR (n.kind = 'platform_check' AND n.code = '${HOLD_SEEN.queuedAgain}')) AND n.seq > least(h.seq, ${r}.seq) AND n.seq < greatest(h.seq, ${r}.seq))
        AND (h.seq <= ${r}.seq OR EXISTS (SELECT 1 FROM work_item_driver_events i WHERE i.account_id = ${r}.account_id AND i.work_item_id = ${r}.work_item_id AND i.kind = 'platform_check' AND i.code IN ('gate_ask_held', '${TAKE_BACK_ASKED_CODE}') AND i.seq < ${r}.seq
              AND i.dedupe_key IN (SELECT key || max(e.seq)::text FROM work_item_driver_events e CROSS JOIN (VALUES ('${TAKE_BACK_ASK_KEY}'), ('${TAKE_BACK_ASKED_KEY}')) AS keys(key)
-                   WHERE e.account_id = ${r}.account_id AND e.work_item_id = ${r}.work_item_id AND e.kind = 'merge_enqueued' AND e.seq < ${r}.seq GROUP BY key))))
+                   WHERE e.account_id = ${r}.account_id AND e.work_item_id = ${r}.work_item_id AND e.kind = 'merge_enqueued' AND e.seq < ${r}.seq GROUP BY key)
+             AND NOT EXISTS (SELECT 1 FROM work_item_driver_events c WHERE c.account_id = ${r}.account_id AND c.work_item_id = ${r}.work_item_id AND c.kind = 'platform_check' AND c.code = '${HOLD_SEEN.couldNot}' AND c.seq > i.seq AND c.seq < ${r}.seq))))
     OR (NOT ('${ACTOR_YOU}' = ANY(${r}.reasons))
        AND EXISTS (SELECT 1 FROM work_item_driver_events k WHERE k.account_id = ${r}.account_id AND k.work_item_id = ${r}.work_item_id AND k.kind = 'platform_check' AND k.code = 'gate_ask_held' AND k.seq < ${r}.seq
          AND k.dedupe_key = '${TAKE_BACK_ASK_KEY}' || (SELECT max(e.seq) FROM work_item_driver_events e WHERE e.account_id = ${r}.account_id AND e.work_item_id = ${r}.work_item_id AND e.kind = 'merge_enqueued' AND e.seq < ${r}.seq)::text
