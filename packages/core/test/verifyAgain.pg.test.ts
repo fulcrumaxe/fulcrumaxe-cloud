@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
+import { resetPlanDataCache } from '@fx/plan-data';
 import { setPendingHooks } from '../src/pendingWork.js';
 import { withTenant } from '../src/tenancy/withTenant.js';
 import { recordDriverEvent } from '../src/work-items/driverEvents.js';
@@ -373,6 +374,40 @@ describe('Verify again [pg]', () => {
       expect(await streak(repo)).toBe(1);
       await itemWithRow(repo, sha('4'), 'verified', 64);
       expect(await streak(repo)).toBe(2);
+    });
+  });
+  describe("D#6: the day's count of checks", () => {
+    const saved = process.env.FX_PLAN_DATA;
+    const use = (runs: number): void => {
+      const base = JSON.parse(saved ?? '{}') as Record<string, unknown>;
+      process.env.FX_PLAN_DATA = JSON.stringify({ ...base, discovery: { perRepoDailyUsd: 3, verifyPerProposalUsd: 0.5, externalVerifiesPerRepoPerDay: 1, deployVerifyPerRunUsd: 1, deployVerifyPerRepoDailyUsd: 9, deployVerifyPerRepoDailyRuns: runs } });
+      resetPlanDataCache();
+    };
+    afterEach(() => {
+      if (saved === undefined) delete process.env.FX_PLAN_DATA;
+      else process.env.FX_PLAN_DATA = saved;
+      resetPlanDataCache();
+    });
+
+    /** A tester run of the row that started today, written as the real starter writes one: `pending`, then `running`. */
+    async function startedRun(rowId: string): Promise<void> {
+      const runId = randomUUID();
+      await admin.query(`INSERT INTO agent_runs (id, account_id, role, runtime, status) VALUES ($1, $2, 'deploy-verifier', 'local', 'pending')`, [runId, a.accountId]);
+      await admin.query(`UPDATE agent_runs SET status = 'running' WHERE id = $1`, [runId]);
+      await admin.query(`INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)`, [a.accountId, `verify-stage:${rowId}`, runId, 'd'.repeat(64)]);
+    }
+
+    it('at the limit the press still opens the new row and answers with the sentence the card shows; under it there is none', async () => {
+      const repo = await newRepo();
+      await turnOn(repo);
+      const first = await itemWithRow(repo, sha('1'), 'unverified');
+      await startedRun(first.rowId);
+      use(2);
+      expect(await verifyAgainWorkItem(ctx(), first.item)).not.toHaveProperty('sentence');
+      const second = await itemWithRow(repo, sha('2'), 'unverified', 42);
+      use(1);
+      expect((await verifyAgainWorkItem(ctx(), second.item)).sentence).toBe('1 check has run for this repository today. This one starts by itself tomorrow (UTC).');
+      expect(await rowsOf(second.item)).toHaveLength(2);
     });
   });
 });

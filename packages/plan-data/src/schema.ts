@@ -181,6 +181,7 @@ export const planDataSchema = z
      * D#749 V3c: `deployVerifyPerRunUsd` (optional) is the most one post-merge tester job may reserve; without it that stage starts no job (`deploy_verify_unconfigured`).
      * `deployVerifyPerRepoDailyUsd` (optional) is that stage's OWN per-repository daily cap, counted over the tester's runs only (the shared `perRepoDailyUsd` is the claim verifier's and
      * analysis's, counted over their runs only, so one repository's day is bounded by the two caps added); without it the stage is off the same way, and a per-run figure above it is refused (`deploy_verify_run_over_daily`) because no job could ever start.
+     * D#6: `deployVerifyPerRepoDailyRuns` (optional) is how many tester jobs one repository may start in a UTC day; without it the reader answers 30.
      */
     discovery: z
       .object({
@@ -190,6 +191,7 @@ export const planDataSchema = z
         analysisPerRunUsd: z.number().finite().positive().optional(),
         deployVerifyPerRunUsd: z.number().finite().positive().optional(),
         deployVerifyPerRepoDailyUsd: z.number().finite().positive().optional(),
+        deployVerifyPerRepoDailyRuns: count.optional(),
       })
       .strict()
       .optional(),

@@ -93,6 +93,7 @@ export const VERIFY_HOLD_SENTENCES = {
   unconfigured: "The check has not started: the spending limits for checking the deployed app are not set up yet.",
   run_over_daily: "The check has not started: the limit for one check is set higher than the daily limit, so none can start until that is changed.",
   daily_cap: "The check has not started: this repository's daily checking budget is used. It starts when the day's budget renews.",
+  daily_count: "The check has not started: this repository has run its checks for the day. It starts by itself on a new day (UTC).",
   needs_sign_in: "The check is waiting for a new sign-in of the checking account on the runner. It runs again once the runner has a fresh one.",
   account_budget: "The check has not started: the account's budget has no room for it. It starts when there is room.",
   sandbox_capacity: "The check has not started: there is no room for another sandbox right now. It starts when there is room.",
@@ -310,7 +311,7 @@ export function verifySection(data) {
     criteria.unread = null;
   }
   const redo = v.status === "failed" || v.status === "unverified" || (person !== null && !person.judgeable);
-  const holdWhy = held && isObj(v.hold) && typeof v.hold.reason === "string" && Object.hasOwn(VERIFY_HOLD_SENTENCES, v.hold.reason) ? (v.hold.reason === "needs_sign_in" && v.method === "playwright_sandbox" ? VERIFY_SANDBOX_SIGN_IN_SENTENCE : VERIFY_HOLD_SENTENCES[v.hold.reason]) : null;
+  const holdWhy = held && isObj(v.hold) && typeof v.hold.reason === "string" && Object.hasOwn(VERIFY_HOLD_SENTENCES, v.hold.reason) ? (v.hold.reason === "needs_sign_in" && v.method === "playwright_sandbox" ? VERIFY_SANDBOX_SIGN_IN_SENTENCE : ((v.hold.reason === "daily_count" ? verifyOwnSentence(v.hold) : null) ?? VERIFY_HOLD_SENTENCES[v.hold.reason])) : null;
   const holdWhen = holdWhy !== null && typeof v.hold.since === "string" ? formatWhen(v.hold.since) : "";
   // A waiting row says what it waits for in the server's sentence instead of the bare "Waiting to start."; a row folded into a sibling's check says so beside the shared verdict.
   const waitsFor = held ? (verifyOwnSentence(v.waits_for) ?? verifyOwnSentence(v.waits_for_sibling)) : null;
@@ -350,9 +351,9 @@ export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
     vAgain = { phase: "sending", text: "" };
     render();
     try {
-      await deps.call("POST", "/api/v1/work-items/" + encodeURIComponent(id) + "/verify-again", undefined);
+      const answer = await deps.call("POST", "/api/v1/work-items/" + encodeURIComponent(id) + "/verify-again", undefined);
       if (itemId() !== id) return;
-      vAgain = { phase: "started", text: VERIFY_AGAIN_STARTED };
+      vAgain = { phase: "started", text: verifyOwnSentence(answer) ?? VERIFY_AGAIN_STARTED };
     } catch (e) {
       if (itemId() !== id) return;
       vAgain = { phase: "error", text: approveSentenceFor(e && e.status === 429 ? "rate_limited" : e && e.code) };

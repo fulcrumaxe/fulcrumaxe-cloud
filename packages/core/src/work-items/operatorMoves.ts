@@ -16,6 +16,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { NotFoundError } from '../tenancy/errors.js';
 import { withTenant } from '../tenancy/withTenant.js';
+import { deployVerifySettings } from '@fx/plan-data';
+import { dailyCheckCountSentence, testerStartsToday } from '../plan/proposalVerifyLimits.js';
 import { wakeVerifyStage } from '../verify/wake.js';
 import { openVerifyAgainRow } from '../verify/rows.js';
 import { recordStage } from './recordStage.js';
@@ -170,11 +172,12 @@ export async function requestPublicChangeAction(ctx: OperatorMoveCtx, workItemId
  * D#749: Verify again. The table's verdict (with the item's row locked), then the NEW verify row for the same merge commit (the finished one stays as history), and the
  * audit row naming who asked, all in one transaction. After the commit the verify sweep's hint is marked, so the next pass picks the row up at once (the sweep reads the
  * rows; a lost hint costs only the wait for its next tick). The row is a person step for the streak. Nothing is written when the table or the row's own check refuses.
+ * D#6: `sentence` is present when the repository has started its checks for the day: the new row then waits for tomorrow, and the card will say the same words.
  *
  * TODO: like Reopen, the audit row is written as `work_item.sent_back` with an `action` in its payload, because the 0713 definer's allowlist has no event of its own for
  * this and the change adds none. When it becomes permanent, add `verify.again` in a migration numbered at merge time.
  */
-export async function verifyAgainWorkItem(ctx: OperatorMoveCtx, workItemId: string): Promise<{ rowId: string; attempt: number }> {
+export async function verifyAgainWorkItem(ctx: OperatorMoveCtx, workItemId: string): Promise<{ rowId: string; attempt: number; sentence?: string }> {
   if (!UUID_RE.test(workItemId)) throw new NotFoundError('not found');
   const { accountId, userId } = ctx.principal;
   const opened = await withTenant(ctx.pool, accountId, userId, async (client) => {
@@ -182,10 +185,16 @@ export async function verifyAgainWorkItem(ctx: OperatorMoveCtx, workItemId: stri
     const row = await openVerifyAgainRow(client, accountId, workItemId);
     if (!row.opened) throw new OperatorMovedOnError();
     await audit(client, 'work_item.sent_back', { work_item_id: workItemId, action: 'verify_again', verify_row_id: row.rowId, attempt: row.attempt });
-    return row;
+    const figures = deployVerifySettings();
+    const asked: { rowId: string; attempt: number; sentence?: string } = { rowId: row.rowId, attempt: row.attempt };
+    if (!figures.on) return asked;
+    const repo = await client.query<{ repo_id: string }>('SELECT repo_id FROM verify_rows WHERE id = $1 AND account_id = $2', [row.rowId, accountId]);
+    const startedToday = repo.rows[0] ? await testerStartsToday(client, accountId, repo.rows[0].repo_id) : 0;
+    if (startedToday >= figures.perRepoDailyRuns) asked.sentence = dailyCheckCountSentence(startedToday);
+    return asked;
   });
   wakeVerifyStage();
-  return { rowId: opened.rowId, attempt: opened.attempt };
+  return opened;
 }
 
 /**

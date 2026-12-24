@@ -99,7 +99,7 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     pool: writerPool,
     starter,
     resolveSeat: async (req) => seatOf(req.repoId),
-    limits: () => ({ runUsd: RUN_USD, perRepoDailyUsd: 100 }),
+    limits: () => ({ runUsd: RUN_USD, perRepoDailyUsd: 100, perRepoDailyRuns: 30 }),
     prompt: buildVerifyPrompt,
     outcome: outcomeFromAnswer,
     sandbox,

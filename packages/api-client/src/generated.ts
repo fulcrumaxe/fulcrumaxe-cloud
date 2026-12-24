@@ -771,8 +771,9 @@ export interface Operations {
           }>;
         };
         hold?: {
-          reason: "unconfigured" | "run_over_daily" | "daily_cap" | "needs_sign_in" | "account_budget" | "sandbox_capacity";
+          reason: "unconfigured" | "run_over_daily" | "daily_cap" | "daily_count" | "needs_sign_in" | "account_budget" | "sandbox_capacity";
           since: string;
+          sentence?: string;
         };
         refused?: Array<string>;
         waits_for?: {
@@ -1029,6 +1030,7 @@ export interface Operations {
     response: {
       action_id: string;
       state: "accepted" | "claimed" | "done" | "refused" | "failed";
+      sentence?: string;
     };
   };
   judgeVerifyPointWorkItem: {

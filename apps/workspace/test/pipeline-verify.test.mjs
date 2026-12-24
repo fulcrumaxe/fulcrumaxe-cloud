@@ -137,7 +137,7 @@ describe("D#749 V4b: verify section states", () => {
 
   it("a waiting row held by a hold or waiting for room says why, in a fixed sentence and with when the wait began; never the code", () => {
     const codes = [...coreList("VERIFY_HOLD_REASONS"), ...coreList("VERIFY_RUN_WAITS")];
-    expect(codes).toEqual(["unconfigured", "run_over_daily", "daily_cap", "needs_sign_in", "account_budget", "sandbox_capacity"]);
+    expect(codes).toEqual(["unconfigured", "run_over_daily", "daily_cap", "daily_count", "needs_sign_in", "account_budget", "sandbox_capacity"]);
     expect(Object.keys(VERIFY_HOLD_SENTENCES).sort()).toEqual([...codes].sort());
     expect(new Set(Object.values(VERIFY_HOLD_SENTENCES)).size).toBe(codes.length);
     for (const status of ["pending", "deploying"]) {
@@ -153,6 +153,12 @@ describe("D#749 V4b: verify section states", () => {
     }
     const fixture = verifySection(fx("200-verify-waiting-held.json"));
     expect(fixture.hold.startsWith(VERIFY_HOLD_SENTENCES.daily_cap)).toBe(true);
+  });
+
+  it("D#6: a check held by the day's count shows the server's sentence, and its own words without one", () => {
+    const held = (sentence) => verifySection(row({ status: "deploying", reason: null, hold: { reason: "daily_count", since: "2026-11-10T11:30:00.000Z", ...(sentence === undefined ? {} : { sentence }) } })).hold;
+    expect(held("7 checks have run for this repository today.").startsWith("7 checks have run for this repository today.")).toBe(true);
+    expect(held().startsWith(VERIFY_HOLD_SENTENCES.daily_count)).toBe(true);
   });
 
   it("no hold line without a known reason, and none on a row that has started or finished (a stale hold is not shown)", () => {

@@ -2,7 +2,7 @@
 //
 // D#749: the "Verify again" button in the card's check section (pipeline-insight.js). The server decides whether it is offered (the item's `actions` list
 // `verify_again`); the card draws it only inside the check section and only for a finished check that did not pass. One press is one POST with no body to the
-// item's verify-again route; the sentence after it is chosen here, never taken from the server. The pure half runs on the contract fixtures; the click half runs
+// item's verify-again route; the sentence after it is chosen here, except the server's own words for a check that waits for the next day. The pure half runs on the contract fixtures; the click half runs
 // against the same small stand-in for the DOM calls the panel makes that the reversal tests use (no jsdom here).
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -124,6 +124,16 @@ describe("D#749: Verify again, the button", () => {
     // The activity was read again after the press: the check now reads waiting and the button is gone.
     expect(byId(panel.el, "pl-verify")[0].getAttribute("data-status")).toBe("waiting");
     expect(byId(panel.el, "pl-verify-again")).toHaveLength(0);
+  });
+
+  it("D#6: when the new check waits for tomorrow the button says the server's sentence", async () => {
+    const sentence = "30 checks have run for this repository today. This one starts by itself tomorrow (UTC).";
+    const { panel } = make([activity(OFFERED), activity("200-verify-waiting.json")], [{ action_id: "11111111-1111-4111-8111-111111111111", state: "accepted", sentence }]);
+    panel.start("item-1");
+    await flush();
+    await press(panel);
+    await flush();
+    expect(byId(panel.el, "pl-verify-again-say")[0].textContent).toBe(sentence);
   });
 
   it("a refusal is a fixed sentence, never the server's words, and the button stays for another try", async () => {

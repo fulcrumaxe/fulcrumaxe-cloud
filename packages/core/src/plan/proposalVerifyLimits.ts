@@ -92,6 +92,26 @@ const testerRunsToday = (): string => `SELECT k.run_id FROM agent_run_idempotenc
         AND v.repo_id = $2`;
 
 /**
+ * D#6: how many browser checks of one repository STARTED this UTC day, automatic and pressed ones together: the tester's runs that reached `running` (`started_at`, migration
+ * 0610). A run whose sandbox never started has none and uses no place in the day.
+ */
+export async function testerStartsToday(client: Query, accountId: string, repoId: string): Promise<number> {
+  const { rows } = await client.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM agent_run_idempotency_keys k
+       JOIN verify_rows v ON v.account_id = k.account_id AND v.id::text = split_part(k.idempotency_key, ':', 2)
+       JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id
+      WHERE k.account_id = $1 AND k.idempotency_key LIKE $3 AND r.started_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+        AND v.repo_id = $2`,
+    [accountId, repoId, `${VERIFY_STAGE_KEY_PREFIX}%`],
+  );
+  return rows[0]?.n ?? 0;
+}
+
+/** D#6: what the card and "Verify again" say for a check held by the count: fixed words and the number of checks that started today. */
+export const dailyCheckCountSentence = (started: number): string =>
+  `${started} ${started === 1 ? 'check has' : 'checks have'} run for this repository today. This one starts by itself tomorrow (UTC).`;
+
+/**
  * External proposals of one repository whose verifier run was started this UTC day. It counts run STARTS: every attempt's key is a row,
  * so a retry of the same proposal takes another place in the day. That is intended: each attempt spends.
  */

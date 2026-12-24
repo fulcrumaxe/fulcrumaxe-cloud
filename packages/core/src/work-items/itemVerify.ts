@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { verifyStageRunKey } from '../plan/proposalVerifyLimits.js';
+import { dailyCheckCountSentence, testerStartsToday, verifyStageRunKey } from '../plan/proposalVerifyLimits.js';
 import { cleanVerifyText, type PersonPoint } from '../verify/journeys.js';
 import { PERSON_NOTE_MAX, readPersonCheck, requiredPoints, type PersonCheck } from '../verify/personAnswers.js';
 import { readWaitsFor } from '../verify/queue.js';
@@ -49,10 +49,10 @@ export interface ItemVerify {
   left_for_person?: number;
   /**
    * Why a row that has not started is waiting, and since when (migration 1013): one of the stage's three limits (`unconfigured`: the cost figures are not set; `run_over_daily`: the
-   * per-run figure is above the daily one; `daily_cap`: the repository's daily budget is used). Present only on a `pending` or `deploying` row that is held for one of them; absent
+   * per-run figure is above the daily one; `daily_cap`: the repository's daily budget is used; D#6 `daily_count`: the repository has started as many checks as a day allows, with `sentence` saying how many). Present only on a `pending` or `deploying` row that is held for one of them; absent
    * otherwise, so the card then says only that the row is waiting. `since` is when this wait began.
    */
-  hold?: { reason: VerifyHoldReason | VerifyRunWait; since: string };
+  hold?: { reason: VerifyHoldReason | VerifyRunWait; since: string; sentence?: string };
   /** D#6 P5: present only when the app refused a sandbox check's session something: the app's own route names (`POST workItemApprove`), never a request's path or query. */
   refused?: string[];
   /**
@@ -231,6 +231,8 @@ async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: stri
   const wait = (r.status === 'pending' || r.status === 'deploying') && r.hold_reason === null ? await readRunWait(client, r.account_id, r.id) : undefined;
   const refused = r.run_id === null ? [] : await readVerifyRefusedNames(client, r.account_id, r.run_id);
   const person = r.status === 'verified' ? await readPersonCheck(client, r) : null;
+  // Counted now: after midnight, before the sweep has looked again, there is no count to say and the card's own words stand.
+  const startedToday = r.hold_reason === 'daily_count' ? await testerStartsToday(client, r.account_id, r.repo_id) : 0;
   return {
     status: person?.verdict === 'broken' ? 'failed' : r.status,
     ...(person === null ? {} : { person_check: person }),
@@ -242,7 +244,7 @@ async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: stri
     criteria: criteriaOf(r),
     ...(r.person_criteria === null ? {} : { left_for_person: leftForPerson(r) }),
     ...((r.unread_criteria ?? 0) > 0 ? { criteria_unread: r.unread_criteria! } : {}),
-    ...((r.status === 'pending' || r.status === 'deploying') && r.hold_reason !== null && r.hold_since !== null && VERIFY_HOLD_REASONS.includes(r.hold_reason) ? { hold: { reason: r.hold_reason, since: r.hold_since.toISOString() } } : {}),
+    ...((r.status === 'pending' || r.status === 'deploying') && r.hold_reason !== null && r.hold_since !== null && VERIFY_HOLD_REASONS.includes(r.hold_reason) ? { hold: { reason: r.hold_reason, since: r.hold_since.toISOString(), ...(startedToday > 0 ? { sentence: dailyCheckCountSentence(startedToday) } : {}) } } : {}),
     ...(wait === undefined ? {} : { hold: wait }),
     ...(refused.length === 0 ? {} : { refused: refused.slice(0, 50) }),
     ...(waitsFor === null ? {} : { waits_for: waitsFor }),

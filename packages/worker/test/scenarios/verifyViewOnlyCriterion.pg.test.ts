@@ -74,7 +74,7 @@ describe("scenario: verify a view-only filter criterion and a persisted one [pg]
       pool: w.writerPool,
       starter,
       resolveSeat: async (req) => seat(req.repoId),
-      limits: () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 }),
+      limits: () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 }),
       prompt: buildVerifyPrompt,
       outcome: outcomeFromAnswer,
     } satisfies VerifyRunDeps);

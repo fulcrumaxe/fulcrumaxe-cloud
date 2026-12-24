@@ -153,7 +153,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
   beforeEach(() => {
     starter = new StrictStarter(() => admin);
     seatAnswer = null;
-    limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
+    limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 });
     seatCalls = [];
   });
 
@@ -332,7 +332,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       };
       expect(await run().ready(readyInput(a, repo, row))).toBe("held");
       expect(reported.filter((r) => r.stage === "verify_run.limits").at(-1)?.code).toBe("validation_failed");
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 });
       seatAnswer = "refuse";
       expect(await run().ready(readyInput(a, repo, row))).toBe("held");
       seatAnswer = { ...(seatOf(repo) as Extract<SeatResult, { ok: true }>), seat: { ...(seatOf(repo) as Extract<SeatResult, { ok: true }>).seat, capUsd: 9 } };
@@ -347,7 +347,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       const repo = await newRepo(a);
       await testerSpend(a, repo, 8.9);
       const { row } = await deployingRow(a, repo);
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 });
       expect(await tenant(a, (c) => overRepoDailyUsd(c, a.accountId, repo, RUN_USD, 10, "tester"))).toBe(true);
       expect(await run().ready(readyInput(a, repo, row))).toBe("held");
       expect(starter.calls).toEqual([]);
@@ -362,14 +362,14 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       // The tester's spend is over a small figure on its own side and invisible to the claim side: the two counters do not cross.
       expect(await tenant(a, (c) => overRepoDailyUsd(c, a.accountId, repo, RUN_USD, 2.5, "tester"))).toBe(true);
       expect(await tenant(a, (c) => overRepoDailyUsd(c, a.accountId, repo, RUN_USD, 2.5, "claims"))).toBe(false);
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 21 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 21, perRepoDailyRuns: 30 });
       expect(await run().ready(readyInput(a, repo, row))).toBe("started");
       const repo2 = await newRepo(a);
       await testerSpend(a, repo2, 19.9);
       const held = await deployingRow(a, repo2, 8, sha("9"));
       // 19.9 + 1.25 > 21: held. Raising only the tester's cap releases it.
       expect(await run().ready(readyInput(a, repo2, held.row))).toBe("held");
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 21.25 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 21.25, perRepoDailyRuns: 30 });
       expect(await run().ready(readyInput(a, repo2, held.row))).toBe("started");
     });
 
@@ -387,7 +387,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       await admin.query(`INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)`, [a.accountId, `docs-code-analysis:${analysis}:1`, analysisRun, "d".repeat(64)]);
       await admin.query(`INSERT INTO ledger (account_id, kind, source, usd, run_id, budget) VALUES ($1, 'model', 'customer_gateway', 30, $2, 'model')`, [a.accountId, analysisRun]);
       const { row } = await deployingRow(a, repo);
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 });
       expect(await tenant(a, (c) => overRepoDailyUsd(c, a.accountId, repo, RUN_USD, 10, "claims"))).toBe(true);
       expect(await run().ready(readyInput(a, repo, row))).toBe("started");
     });
@@ -399,7 +399,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       const other = await newRepo(a);
       await testerSpend(a, repo, 8.9);
       await testerSpend(a, other, 8.9);
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 });
       const first = await deployingRow(a, repo);
       const second = await deployingRow(a, repo, 8, sha("9"));
       const third = await deployingRow(a, other, 9, sha("8"));
@@ -413,7 +413,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       expect(capHolds()).toBe(1);
       expect(await stage.ready(readyInput(a, other, third.row))).toBe("held");
       expect(capHolds()).toBe(2);
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 777 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 777, perRepoDailyRuns: 30 });
       const quiet = await newRepo(a);
       const fresh = await deployingRow(a, quiet, 10, sha("7"));
       expect(await stage.ready(readyInput(a, quiet, fresh.row))).toBe("started");
@@ -425,7 +425,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       const other = await newRepo(a);
       await testerSpend(a, repo, 8.75);
       const { row } = await deployingRow(a, repo, 8, sha("9"));
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 });
       // 8.75 + 1.25 = 10: not over.
       expect(await run().ready(readyInput(a, repo, row))).toBe("started");
       const heldOther = await deployingRow(a, other, 9, sha("8"));
@@ -779,7 +779,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       for (const [make, reason] of [
         [throwing("deploy_verify_unconfigured"), "unconfigured"],
         [throwing("deploy_verify_run_over_daily"), "run_over_daily"],
-        [() => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 }), "daily_cap"],
+        [() => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 }), "daily_cap"],
       ] as const) {
         const { row, itemId } = await deployingRow(a, repo, 200 + ++spentN, shaN(2000 + spentN));
         limits = make;
@@ -821,10 +821,10 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       expect((await tenant(a, (c) => readItemVerify(c, itemId)))?.hold).toBeUndefined();
       // Held by the cap, then the cap lets go but the seat is refused: still waiting, no reason.
       await testerSpend(a, repo, 8.9);
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 });
       await run().ready(readyInput(a, repo, row));
       expect((await holdOf(row.id)).hold_reason).toBe("daily_cap");
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 777 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 777, perRepoDailyRuns: 30 });
       seatAnswer = "refuse";
       expect(await run().ready(readyInput(a, repo, row))).toBe("held");
       expect(await holdOf(row.id)).toMatchObject({ hold_reason: null, hold_since: null, status: "deploying" });
@@ -840,7 +840,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       limits = throwing("deploy_verify_run_over_daily");
       await run().ready(readyInput(a, repo, row));
       expect((await holdOf(row.id)).hold_reason).toBe("run_over_daily");
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 777 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 777, perRepoDailyRuns: 30 });
       expect(await run().ready(readyInput(a, repo, row))).toBe("started");
       expect(await holdOf(row.id)).toMatchObject({ status: "running", hold_reason: null, hold_since: null });
       expect((await tenant(a, (c) => readItemVerify(c, itemId)))?.hold).toBeUndefined();
@@ -866,7 +866,7 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       limits = throwing("deploy_verify_unconfigured");
       await run().ready(readyInput(a, repo, row));
       await admin.query("UPDATE repos SET execution_mode = 'sandbox' WHERE id = $1", [repo]);
-      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 777 });
+      limits = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 777, perRepoDailyRuns: 30 });
       expect(await run().ready(readyInput(a, repo, row))).toBe("ended");
       expect(await holdOf(row.id)).toMatchObject({ status: "unverified", hold_reason: null, hold_since: null });
     });

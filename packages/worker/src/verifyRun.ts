@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { readVerifyRefusedNames } from "@fx/core/src/work-items/itemVerify.js";
 import { DEPLOY_VERIFIER_ROLE, isBrowserMethod, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
-import { overRepoDailyUsd, verifyStageRunKey } from "@fx/core/src/plan/proposalVerifyLimits.js";
+import { overRepoDailyUsd, testerStartsToday, verifyStageRunKey } from "@fx/core/src/plan/proposalVerifyLimits.js";
 import { BugItemNotAttachedError, fileBugItem } from "@fx/core/src/verify/bugItem.js";
 import { VerifyInputError, type Journey } from "@fx/core/src/verify/journeys.js";
 import { readPersistence } from "@fx/core/src/verify/criteria.js";
@@ -83,6 +83,8 @@ export interface VerifyRunLimits {
   runUsd: number;
   /** What the repository's tester runs may spend in a UTC day: the stage's OWN cap (`deployVerifyPerRepoDailyUsd`), counted over the tester's runs only; the shared cap and the claim verifier's and analyst's spend are not part of it. */
   perRepoDailyUsd: number;
+  /** D#6: how many tester jobs one repository may start in a UTC day, automatic and pressed ones together. */
+  perRepoDailyRuns: number;
 }
 /** What the pipeline's rules (`outcomeFromAnswer`) answer. */
 export interface VerifyOutcome {
@@ -199,10 +201,14 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       const started = await client.query("SELECT 1 FROM agent_run_idempotency_keys WHERE account_id = $1 AND idempotency_key = $2", [accountId, key]);
       // A job that already started is answered, not held back by the cap it was counted in.
       const over = started.rows.length > 0 ? false : await overRepoDailyUsd(client, accountId, repoId, limits.runUsd, limits.perRepoDailyUsd, "tester");
+      // D#6: the count of the day, read in the same pass as the money and protected by the same thing only: the sweep's lock (verifyStage.ts). A second starter of these
+      // jobs would need its own protection, or two could take the last place.
+      const startedToday = started.rows.length > 0 ? 0 : await testerStartsToday(client, accountId, repoId);
+      const full = started.rows.length === 0 && startedToday >= limits.perRepoDailyRuns;
       const settings = await readVerifySettings(client, repoId);
       const repo = await client.query<{ gh_owner: string | null; gh_name: string | null }>("SELECT gh_owner, gh_name FROM repos WHERE id = $1 AND account_id = $2", [repoId, accountId]);
       const pairing = await client.query<{ code_repo: string }>("SELECT code_repo FROM repo_pairing WHERE repo_id = $1 AND account_id = $2", [repoId, accountId]);
-      return { current, over, settings, repo: repo.rows[0], codeRepo: pairing.rows[0]?.code_repo ?? null };
+      return { current, over, full, settings, repo: repo.rows[0], codeRepo: pairing.rows[0]?.code_repo ?? null };
     });
     // The row moved on (ended by a switch-off, or started by another pass): nothing to do.
     if (state.current === null || state.current.status !== "deploying") return "held";
@@ -236,7 +242,18 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       await noteHold(accountId, row.id, "daily_cap");
       return "held";
     }
-    // None of the three limits holds this row now: whatever reason an earlier tick wrote is gone (a later wait, for the seat or the address, has no reason of its own).
+    if (state.full) {
+      const today = new Date().toISOString().slice(0, 10);
+      const day = `count:${repoId}:${today}`;
+      if (!reportedDailyHold.has(day)) {
+        for (const k of reportedDailyHold) if (!k.endsWith(`:${today}`)) reportedDailyHold.delete(k);
+        reportedDailyHold.add(day);
+        reportError(new Error("deploy_verify_daily_count"), { stage: "verify_run.daily_count", code: "deploy_verify_daily_count" });
+      }
+      await noteHold(accountId, row.id, "daily_count");
+      return "held";
+    }
+    // None of the limits holds this row now: whatever reason an earlier tick wrote is gone (a later wait, for the seat or the address, has no reason of its own).
     if (state.current.hold_reason !== null) await noteHold(accountId, row.id, null);
     const [codeOwner, codeName] = state.codeRepo === null ? [] : state.codeRepo.split("/");
     // The merge commit lives on the public repository when the repository is paired with one.
