@@ -357,7 +357,13 @@ export function createDaemonSdk(config: AdapterConfig): DaemonSdk {
     });
   }
 
+  // The daemon keeps no saved copies it can list. Saying so is an error, never an empty list, which a caller would read as "nothing to delete".
+  const noSnapshots = async (): Promise<never> => {
+    throw new SandboxdSdkError(501, "snapshots_unsupported");
+  };
+
   const sdk: VercelSandboxSdk = {
+    snapshots: { list: noSnapshots, get: noSnapshots },
     async create(params) {
       if (params.networkPolicy === undefined) throw new SandboxdSdkError(400, "bad_request"); // never an unpolicied sandbox, even if the port were to ask for one
       if (!NAME.test(params.name)) throw new SandboxdSdkError(400, "bad_request");
