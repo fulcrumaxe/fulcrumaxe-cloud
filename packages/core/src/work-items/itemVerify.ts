@@ -29,7 +29,7 @@ export interface ItemVerify {
   detail: VerifyDetailCode | null;
   method: VerifyMethod | null;
   /** The journeys' outcomes for a finished `verified` or `failed` row; null otherwise (an unverified row's results are not trusted: the check could not be made). */
-  journeys: { total: number; passed: number; failed: number; other: number } | null;
+  journeys: { total: number; passed: number; failed: number; other: number; standing?: number } | null;
   /**
    * What the account check found when the row settled, as the stage stored it (migration 1009): `matched` (the trusted verify server recorded exactly the test account the
    * repository named), `mismatch` or `unverifiable`. Null when the account was not judged: no test account was set for that run, the row ended before the check, or it
@@ -161,7 +161,9 @@ function countJourneys(result: JourneyResult[] | null): ItemVerify['journeys'] {
   if (result === null || !Array.isArray(result)) return null;
   const passed = result.filter((r) => r.result === 'pass').length;
   const failed = result.filter((r) => r.result === 'fail').length;
-  return { total: result.length, passed, failed, other: result.length - passed - failed };
+  // A journey of a Spec point is named by its number. What else passed (the repository's standing journeys) is counted apart, so that points add up to the Spec.
+  const standing = result.filter((r) => r.result === 'pass' && !/^c\d{1,3}$/.test(r.id)).length;
+  return { total: result.length, passed, failed, other: result.length - passed - failed, ...(standing === 0 ? {} : { standing }) };
 }
 
 /**

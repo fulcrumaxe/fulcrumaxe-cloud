@@ -226,4 +226,16 @@ describe("D#6: which journey saved", () => {
     // Charged with the journey that acted on the document, as a refusal would be, but it is not that journey's own write.
     expect(log.report().journeys.c1).not.toHaveProperty("saved");
   });
+
+  it("records the method and path of each write answered 2xx, once each, with nothing of the query and with a secret taken out of the path", () => {
+    const log = new RefusalLog(cleanRefusedPath(redact));
+    log.journey("c1");
+    for (const url of ["/api/v1/discussions/d1/comments?token=abc", "/api/v1/discussions/d1/comments", `/api/v1/keys/${PLANTED_EMAIL}`]) {
+      const write = request(`https://app.example.test${url}`);
+      log.sent(write, true);
+      log.answered(write, 201, true);
+      log.wrote(write);
+    }
+    expect(log.report().journeys.c1!.wrote).toEqual(["POST /api/v1/discussions/d1/comments", "POST /redacted-address"]);
+  });
 });

@@ -467,6 +467,8 @@ async function setupPoints(page: Page) {
       verify: {
         ...verified.verify,
         status: broken ? "failed" : "verified",
+        // One Spec point for the browser and two for a person; no standing journey.
+        journeys: { total: 1, passed: 1, failed: 0, other: 0 },
         criteria: { browser: [1], checks: [], person: [2, 3] },
         left_for_person: 2,
         person_check: { row_id: ROW, merge_sha: SHA, verdict, judgeable: true, can_answer: true, points },
@@ -492,7 +494,7 @@ test.describe("D#6: points a person judges on the item card (mocked API)", () =>
 
   test("answering by keyboard with a note, then both works: the card says who checked how much", async ({ page }) => {
     const { errors, sent } = await setupPoints(page);
-    await expect(tid(page, "pl-verify-status")).toContainText("Verified in part on the deployed app: 2 points are left for a person to check.");
+    await expect(tid(page, "pl-verify-status")).toContainText("Verified in part on the deployed app: 1 point checked, 2 left for a person.");
     await expect(page.locator(`${WIN} img`)).toHaveCount(0);
     await expect(answer(page, 2, "works")).toHaveAccessibleName("Works: Criterion 2");
     const note = page.getByRole("textbox", { name: "Note (optional): Criterion 2" });
@@ -503,7 +505,7 @@ test.describe("D#6: points a person judges on the item card (mocked API)", () =>
     await expect(answer(page, 2, "works")).toHaveAttribute("aria-pressed", "true");
     expect(sent[0]!.body).toEqual({ verify_row_id: ROW, merge_sha: SHA, point: 2, answer: "works", note: "opened it in two programs" });
     await press(page, answer(page, 3, "works"));
-    await expect(tid(page, "pl-verify-status")).toContainText("Verified on the deployed app: the browser checked 3 points and a person 2.");
+    await expect(tid(page, "pl-verify-status")).toContainText("Verified on the deployed app: the browser checked 1 point and a person 2.");
     await reload(page);
     await expect(tid(page, "pl-verify-status")).toContainText("a person 2.");
     expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();

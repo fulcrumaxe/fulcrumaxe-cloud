@@ -152,6 +152,15 @@ describe('criteria a row must not lose', () => {
     expect(plan.checksOnly).toEqual([3]);
   });
 
+  it('D#6: a carried failure whose words the Spec now marks for a person goes to the person, not to the browser', () => {
+    const plan = planJourneys({ specBody: '1. [ui] [changes: other] [person: role] A member sees no button\n2. [ui] B', standing: [], carried: [{ id: 'c1', text: 'A member sees no button' }] });
+    expect(plan.journeys.map((j) => j.id)).toEqual(['c2']);
+    expect(plan.personCriteria).toEqual([1]);
+    // Another item's failure has its own numbering: it is not this point.
+    const foreign = planJourneys({ specBody: '1. [ui] [person: role] A member sees no button', standing: [], carried: [{ id: 'c1', text: 'A member sees no button', foreign: true }] });
+    expect(foreign.journeys).toHaveLength(1);
+  });
+
   it('a carried failure takes the new Spec’s mark only when the text is the same', () => {
     const specBody = spec(['[ui] The list shows the new row [changes: nothing]']);
     const marks = (text: string, change?: 'comment') => planJourneys({ specBody, standing: [], carried: [{ id: 'c1', text, ...(change === undefined ? {} : { change }) }] }).journeys.map((j) => j.change);

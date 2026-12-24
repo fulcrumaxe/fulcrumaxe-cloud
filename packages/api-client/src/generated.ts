@@ -749,6 +749,7 @@ export interface Operations {
           passed: number;
           failed: number;
           other: number;
+          standing?: number;
         }) | (null);
         account: ("matched" | "mismatch" | "unverifiable") | (null);
         criteria: {
@@ -857,6 +858,23 @@ export interface Operations {
       };
       actions: Array<"request_changes" | "build_again" | "respec" | "back_to_discussion" | "treat_as_feature" | "close" | "reopen" | "verify_again" | "retry_push" | "open_pr" | "remove_from_queue" | "queue_again">;
       approve_blocked?: "question" | "already_triaged";
+      approval_check?: {
+        total: number;
+        browser: number;
+        checks: number;
+        marked: Array<{
+          n: number;
+          text: string;
+          mark: string;
+        }>;
+        person: Array<{
+          n: number;
+          text: string;
+          why: string | null;
+        }>;
+        nothing_by_browser: boolean;
+        person_unlisted?: number;
+      };
       split_children?: {
         planned: number;
         made: number;

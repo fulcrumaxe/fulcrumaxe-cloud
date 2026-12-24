@@ -327,7 +327,15 @@ describe('an unfinished answer', () => {
 describe('D#6: a sandbox check that may save', () => {
   // `saved`: whether one of the point's own writes was answered 2xx, as the browser server records it.
   const MARKED: Journey[] = [{ ...JOURNEYS[0]!, change: 'exclude-rule' }, { ...JOURNEYS[1]!, text: 'The filter shows its value', change: 'none' }];
-  const run = (c1: Record<string, unknown>, writes = 1, saved = writes > 0) => sandboxVerdict(MARKED, stored(answer({ writes_seen: { c1: writes, c2: 0 }, refusals: record(saved ? { ...list(), saved: true } : list()), seen_after_reload: ['c1', 'c2'] }, c1)), { ...CONTEXT, saves: true });
+  const ruleSaved = () => ({ ...list(), saved: true, wrote: ['PUT /api/v1/context-rules'] });
+  const run = (c1: Record<string, unknown>, writes = 1, saved = writes > 0) => sandboxVerdict(MARKED, stored(answer({ writes_seen: { c1: writes, c2: 0 }, refusals: record(saved ? ruleSaved() : list()), seen_after_reload: ['c1', 'c2'] }, c1)), { ...CONTEXT, saves: true });
+
+  it('D#6: a saved point needs its own write to be a write of the thing its mark names', () => {
+    const out = (wrote: string[]) => sandboxVerdict(MARKED, stored(answer({ writes_seen: { c1: 1, c2: 0 }, refusals: record({ ...list(), saved: true, wrote }), seen_after_reload: ['c1'] }, { kept: 'server' })), { ...CONTEXT, saves: true }).input;
+    expect(out(['PUT /api/v1/context-rules'])).toMatchObject({ status: 'verified' });
+    expect(out(['POST /api/v1/discussions'])).toMatchObject({ status: 'unverified', detail: 'save_unclear' });
+    expect(out([])).toMatchObject({ status: 'unverified', detail: 'save_unclear' });
+  });
 
   it('a saved change passes only if the browser server read it after the last change', () => {
     const out = sandboxVerdict(MARKED, stored(answer({ writes_seen: { c1: 1, c2: 0 }, refusals: record({ ...list(), saved: true }), seen_after_reload: ['c2'] }, { kept: 'server' })), { ...CONTEXT, saves: true });
@@ -346,7 +354,7 @@ describe('D#6: a sandbox check that may save', () => {
   });
 
   it('a point with no mark goes to a person, and the card says why', () => {
-    const out = sandboxVerdict([MARKED[0]!, JOURNEYS[1]!], stored(answer({ writes_seen: { c1: 1, c2: 0 }, refusals: record({ ...list(), saved: true }), seen_after_reload: ['c1'] }, { kept: 'server' })), { ...CONTEXT, saves: true });
+    const out = sandboxVerdict([MARKED[0]!, JOURNEYS[1]!], stored(answer({ writes_seen: { c1: 1, c2: 0 }, refusals: record(ruleSaved()),seen_after_reload: ['c1'] }, { kept: 'server' })), { ...CONTEXT, saves: true });
     expect(out.input).toMatchObject({ status: 'unverified', reason: 'journey_blocked', detail: 'save_unclear', result: [{ id: 'c1', result: 'pass' }, { id: 'c2', result: 'blocked', for_person: expect.stringContaining('does not say if this needs a change') }] });
     // Without saving on, nothing turns on the mark.
     expect(sandboxVerdict(JOURNEYS, stored(answer()), CONTEXT).input).toMatchObject({ status: 'verified' });

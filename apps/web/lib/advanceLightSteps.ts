@@ -45,6 +45,8 @@ export interface LightPublished {
   version: number | null;
   /** D#483 S5-b2b: true when the published Spec plans two or more pull requests. Such an item stops at Spec ready until a person approves the Spec. */
   split?: true;
+  /** D#6: true when the published Spec leaves the browser check nothing. Such an item stops at Spec ready too: a person approves it, and sees that first. */
+  nothingByBrowser?: true;
 }
 
 export async function publishLightSpecBody(worker: LightPublishWorker | null, who: StepWho, runId: string, actionId: string, retried = false): Promise<LightPublished> {

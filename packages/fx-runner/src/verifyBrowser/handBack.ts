@@ -17,6 +17,8 @@ export interface Observed {
   reloads: (journey: string) => number;
   /** Whether the fact was read after the journey's last reload. */
   readAfterReload: (journey: string, fact: string) => boolean;
+  /** Where points are saved: whether the fact was read on a page loaded after the journey's last action. It is what the cloud asks of a change the browser keeps. */
+  readAfterAction?: (journey: string, fact: string) => boolean;
 }
 
 interface Answered {
@@ -25,6 +27,7 @@ interface Answered {
   reloaded: boolean;
   undo_checked: boolean;
   put_back_by_server?: boolean;
+  kept?: string;
   steps: Array<{ did: string; dom_fact: string }>;
 }
 
@@ -38,6 +41,9 @@ export function missingEvidence(journeys: readonly Answered[], seen: Observed): 
       if (seen.reloads(j.id) === 0) lacks.push("no reload after the last change, followed by a read of the page");
       else if (!j.steps.some((s) => seen.readAfterReload(j.id, s.dom_fact))) lacks.push("no step quotes a page fact read after the reload");
       else if (!j.reloaded) lacks.push('"reloaded" is false');
+    }
+    if (lacks.length === 0 && j.kept === "browser" && seen.writes(j.id) === 0 && seen.readAfterAction !== undefined && !j.steps.some((s) => seen.readAfterAction!(j.id, s.dom_fact))) {
+      lacks.push("no step quotes a page fact read after a reload with nothing clicked or typed since");
     }
     if (!j.undo_checked && j.put_back_by_server !== true) lacks.push("the undo check");
     if (!j.steps.some((s) => s.did.trim() !== "")) lacks.push("no step saying what you did and what the page showed");
@@ -56,6 +62,8 @@ export interface Written {
   reloads_seen?: Record<string, number>;
   /** Sandbox only: the journeys where a quoted page fact was read after a reload that came after the journey's first action. */
   seen_after_reload?: string[];
+  /** Sandbox only: the journeys where the tester acted on the page. */
+  acted?: string[];
   refusals?: RefusalRecord;
 }
 
@@ -71,7 +79,8 @@ function bothLists(a: RefusalList | undefined, b: RefusalList | undefined): Refu
   const key = (e: RefusalList["entries"][number]) => `${e.method} ${e.path} ${e.kind} ${e.why}`;
   const entries = new Map((a?.entries ?? []).map((e) => [key(e), e]));
   for (const e of b?.entries ?? []) entries.set(key(e), { ...e, count: Math.max(e.count, entries.get(key(e))?.count ?? 0) });
-  return { entries: [...entries.values()], more: (a?.more ?? false) || (b?.more ?? false), ...(a?.saved === true || b?.saved === true ? { saved: true as const } : {}) };
+  const wrote = [...new Set([...(a?.wrote ?? []), ...(b?.wrote ?? [])])];
+  return { entries: [...entries.values()], more: (a?.more ?? false) || (b?.more ?? false), ...(a?.saved === true || b?.saved === true ? { saved: true as const, wrote } : {}) };
 }
 
 /**
@@ -91,7 +100,9 @@ export function stricter<T extends Written>(before: Written, after: T, ids?: Rea
   // Never added for a journey the earlier answer did not have it for.
   const kept = before.seen_after_reload;
   const seen = kept === undefined ? after.seen_after_reload : after.seen_after_reload?.filter((id) => (ids !== undefined && !ids.has(id)) || kept.includes(id));
-  return { ...after, ...(writes === undefined ? {} : { writes_seen: writes }), ...(reloads === undefined ? {} : { reloads_seen: reloads }), ...(seen === undefined ? {} : { seen_after_reload: seen }), ...(refusals === undefined ? {} : { refusals }) };
+  // What was once done is never taken back.
+  const acted = before.acted === undefined ? after.acted : [...new Set([...before.acted, ...(after.acted ?? [])])];
+  return { ...after, ...(acted === undefined ? {} : { acted }), ...(writes === undefined? {} : { writes_seen: writes }), ...(reloads === undefined ? {} : { reloads_seen: reloads }), ...(seen === undefined ? {} : { seen_after_reload: seen }), ...(refusals === undefined ? {} : { refusals }) };
 }
 
 /**

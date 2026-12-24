@@ -1,7 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { judgeSaved, makesAChange, PERSON_STEP_FALLBACK, personStepWords, saveShortfall } from '../src/verify/saves.js';
+import { judgeSaved, makesAChange, PERSON_STEP_FALLBACK, personStepWords, saveShortfall, wordsAgainstMark } from '../src/verify/saves.js';
 
 const row = (table: string, outcome: string | null) => ({ table, outcome });
+
+describe('D#6: ordinary points, and words that say the opposite of the mark', () => {
+  const NOTHING = 'Escape closes the dialog and the board stays as it was';
+  it.each([NOTHING, 'Typing filters the list, and the matching count appears below it', 'A figure that is still missing keeps showing "Not recorded"'])('"%s" passes with the mark "nothing"', (text) => {
+    expect(wordsAgainstMark('none', text)).toBe(false);
+    expect(judgeSaved('none', 'nothing', 0, text, true)).toBe('ok');
+  });
+  it.each(['The board keeps the chosen sort order', 'The theme is still dark after a reload', 'The choice is remembered'])('"%s" is at odds with "nothing", already when the Spec is written', (text) => {
+    expect(wordsAgainstMark('none', text)).toBe(true);
+  });
+  it('a role that a list is filtered by is not something only the server keeps', () => {
+    const text = 'Choose a role and a status, then press "Clear". Both show "All".';
+    expect(wordsAgainstMark('filters', text)).toBe(false);
+    expect(judgeSaved('filters', 'browser', 0, text, true)).toBe('ok');
+    expect(wordsAgainstMark('theme', 'The new comment is dark')).toBe(true);
+  });
+});
 
 describe('D#6: the rules of a check that saves', () => {
   it('a point with no mark goes to a person, whatever was said and seen', () => {
@@ -17,7 +34,33 @@ describe('D#6: the rules of a check that saves', () => {
     for (const kept of ['browser', 'nothing', undefined] as const) expect(judgeSaved('comment', kept, 1, 'A new comment appears'), String(kept)).toBe('person');
   });
 
-  it('a browser thing is believed only with no write and words about what the browser keeps', () => {
+  // The mark decides what is kept in the browser; ordinary wording does not have to name it.
+  it.each([
+    ['theme', 'Choosing the dark theme in Settings keeps it after a reload.'],
+    ['theme', 'Switching to dark mode is still in effect after a reload.'],
+    ['windows', 'A moved window opens in the same place after a reload.'],
+    ['windows', 'The windows that were open are open again after a reload.'],
+    ['wallpaper', 'Picking a wallpaper in Settings shows it on the desktop after a reload.'],
+    ['filters', 'The repository filter stays selected after a reload.'],
+    ['theme', 'The account menu theme switch is remembered after a reload.'],
+  ] as const)('a point marked %s passes on the tester\'s "browser" and no write: %s', (change, text) => {
+    expect(judgeSaved(change, 'browser', 0, text)).toBe('ok');
+    expect(judgeSaved(change, 'browser', 1, text)).toBe('person');
+    expect(judgeSaved(change, 'server', 0, text)).toBe('person');
+  });
+
+  it.each([
+    ['theme', 'A comment posted on a discussion is still listed after a reload.'],
+    ['filters', 'A new exclude rule for a path is still listed after a reload.'],
+    ['dock', 'A dismissed notice stays away after a reload.'],
+    ['windows', 'The new discussion title is shown in its window after a reload.'],
+    ['icons', 'Renaming a discussion keeps the new name after a reload.'],
+    ['theme', 'The monthly budget limit set in Settings is still there after a reload.'],
+  ] as const)('a point wrongly marked %s whose words are about something the server keeps stays with a person: %s', (change, text) => {
+    expect(judgeSaved(change, 'browser', 0, text)).toBe('person');
+  });
+
+  it('a browser thing is believed only with no write and words that do not say otherwise', () => {
     for (const text of ['The chosen wallpaper is saved', 'The dock keeps the app after a reload: adding it is saved', 'The filters are saved']) expect(judgeSaved('filters', 'browser', 0, text), text).toBe('ok');
     expect(judgeSaved('theme', 'browser', undefined, 'The theme is saved')).toBe('person');
     expect(judgeSaved('theme', 'browser', 1, 'The theme is saved')).toBe('person');
@@ -63,6 +106,18 @@ describe('D#6: the rules of a check that saves', () => {
       expect(judgeSaved('none', 'nothing', 0, text), text).toBe('person');
       expect(judgeSaved('none', undefined, 0, text), text).toBe('person');
     }
+    for (const text of ['Choosing the dark theme switches the whole desktop', 'The choice survives a reload', 'The comment is still visible', 'Nothing is saved twice and the theme stays after a reload']) {
+      expect(judgeSaved('none', 'nothing', 0, text), text).toBe('person');
+    }
+    // A tester that only opened and read kept nothing: the mark decides. Unknown counts as acted.
+    for (const text of ['The banner stays visible', 'The total is still shown', 'The field keeps the focus']) {
+      expect(judgeSaved('none', 'nothing', 0, text, false), text).toBe('ok');
+      expect(judgeSaved('none', 'nothing', 0, text, true), text).toBe('person');
+      expect(judgeSaved('none', 'nothing', 0, text), text).toBe('person');
+    }
+    // What the tester did against the mark is never "ok": a write seen, or a statement that something was saved.
+    expect(judgeSaved('none', 'nothing', 1, 'The page opens')).toBe('person');
+    expect(judgeSaved('none', 'server', 0, 'The page opens')).toBe('person');
     expect(judgeSaved('none', 'browser', 0, 'The page opens')).toBe('person');
     expect(judgeSaved('none', 'nothing', 0, 'The page opens')).toBe('ok');
   });

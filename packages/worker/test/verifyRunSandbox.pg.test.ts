@@ -167,7 +167,7 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
   /** The browser server marks a point one of whose own writes was answered 2xx: here, each point the tester calls saved on the server. */
   const answer = (row: VerifyRow, over: Record<string, unknown> = {}) => {
     const out = { schema: SANDBOX_ANSWER_SCHEMA, refusals: refused(row), journeys: row.journeys.map((j) => journey(j.id)), signed_in_as: "octo", reloads_seen: Object.fromEntries(row.journeys.map((j) => [j.id, 1])), seen_after_reload: row.journeys.map((j) => j.id), ...over };
-    for (const j of out.journeys as { id: string; kept?: string }[]) if (j.kept === "server") Object.assign((out.refusals as ReturnType<typeof refused>).journeys[j.id] ?? {}, { saved: true });
+    for (const j of out.journeys as { id: string; kept?: string }[]) if (j.kept === "server") Object.assign((out.refusals as ReturnType<typeof refused>).journeys[j.id] ?? {}, { saved: true, wrote: ["PUT /api/v1/context-rules", "POST /api/v1/discussions/d1/comments"] });
     return { fx_sandbox_answer: { v: 1, run_id: row.run_id, origin: BASE, answer: out } };
   };
   const refuse = (row: VerifyRow, method = "POST", route = "workItemApprove") => event(admin, a.accountId, row.run_id!, "verify.refused", { method, route });

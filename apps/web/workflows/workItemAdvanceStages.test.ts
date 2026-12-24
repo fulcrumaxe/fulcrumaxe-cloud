@@ -912,7 +912,24 @@ describe("the short Spec for a small, bug or doc item (no panel)", () => {
       expect(logs.find((l) => l.event === "advance.light_spec_retry")).toMatchObject({ reason: code });
     });
 
-    it("the second answer failing too is the end: the code of THAT failure is the stop, and no third PM run starts", async () => {
+    it("D#6: when the second ask's run fails or cannot start, a first answer that only lacked a tag is published and built", async () => {
+      for (const second of ["failed_run", "no_start"] as const) {
+        const w = setup({ triage: LIGHT, lightSequence: [refused("light_change_marks_missing"), { status: "published", reason: null, version: 6 }] });
+        w.advanceStartRun.mockImplementation(async (req: AdvanceRunRequest) => (req.step.endsWith(":rt") ? (second === "no_start" ? { ok: false as const, reason: "no_model" } : { ok: true as const, runId: "run-second" }) : { ok: true as const, runId: "run-1" }));
+        w.advanceRunOutcome.mockImplementation(async (_a: string, runId: string) => ({ status: runId === "run-second" ? "failed" : "succeeded", done: true, envelope: { category: "bug" } }));
+        await workItemAdvanceWorkflow(ARGS);
+        expect(w.advanceLightSpec.mock.calls.map((c) => c.slice(1)), second).toEqual([["run-1", ARGS.actionId], ["run-1", ARGS.actionId, true]]);
+        expect(w.advanceBuild, second).toHaveBeenCalledWith(expect.objectContaining({ workItemId: ROOT }), ARGS.actionId, 6);
+      }
+    });
+
+    it("D#6: a short Spec that leaves the browser nothing waits at Spec ready for a person", async () => {
+      const w = setup({ triage: LIGHT, light: { status: "published", reason: null, version: 4, nothingByBrowser: true } as never });
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "spec_ready" });
+      expect(w.advanceBuild).not.toHaveBeenCalled();
+    });
+
+    it("the second answer failing too is the end:the code of THAT failure is the stop, and no third PM run starts", async () => {
       const w = setup({ triage: LIGHT, lightSequence: [refused("light_spec_empty"), refused("light_split_flag_missing")] });
       expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "light_spec_refused", detail: "light_split_flag_missing" });
       expect(pmRuns(w)).toHaveLength(2);

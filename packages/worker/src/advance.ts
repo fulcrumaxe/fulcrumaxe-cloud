@@ -10,6 +10,8 @@ import { NO_VERDICT_ESCALATION_CODE, readBranchAnswerRound, readReviewHold } fro
 import { VERDICT_ROLES } from "@fx/core/src/work-items/verdictRoles.js";
 import { IllegalStageTransitionError, WorkItemHaltedError as StageHaltedError, hasLivePlannedChildSql, readsOwnSpecSql, specOfItemSql } from "@fx/core/src/work-items/stages.js";
 import { decideSpecBuild } from "@fx/core/src/decisions/specBuildDial.js";
+import { withoutChangeTags } from "@fx/core/src/verify/changeMark.js";
+import { approvalPoints } from "@fx/core/src/verify/journeys.js";
 import { makeSplitChildrenByDial } from "./splitSpecChildren.js";
 import { MAX_WAITING_ATTEMPT, SPEC_LIST_UNREADABLE_CODE, assertDriverEvent, recordDriverEvent, type DriverEventInput } from "@fx/core/src/work-items/driverEvents.js";
 import { markRunnerWork, markWorkPending } from "@fx/core/src/pendingWork.js";
@@ -809,7 +811,7 @@ export interface AdvanceFacade {
    * summary, for the card); `refused` carries a fixed code. A replay on an item that already has its Spec publishes nothing more.
    */
   /** `split` is set (true) only when the published version plans two or more pull requests: the item then waits at Spec ready for a person's approval, which creates the children. */
-  advanceLightSpec(who: AdvanceStepWho, runId: string, actionId: string, retried?: boolean): Promise<{ status: string; reason: string | null; version: number | null; split?: true }>;
+  advanceLightSpec(who: AdvanceStepWho, runId: string, actionId: string, retried?: boolean): Promise<{ status: string; reason: string | null; version: number | null; split?: true; nothingByBrowser?: true }>;
   /**
    * D#6 R4d-5b (C34 section 2.3): publishes the next Spec version from the finished project-manager run `runId` (file-list mode; the worker reads the run's
    * result itself). `expectedVersion` is the version its prompt was made from. `published` leaves the item at Spec ready (from Needs a person it moved there through
@@ -820,7 +822,7 @@ export interface AdvanceFacade {
   /** D#483 P3: the item's review context, or a fixed refusal. Plain data; the Spec text is not in it. */
   advanceLoadReview(who: AdvanceStepWho): Promise<AdvanceReviewLoad>;
   /** D#483 P3: the Spec's text for the version the person approved, or null (erased, or a newer version exists). Read inside the step that builds a prompt, never kept in the workflow. `privatePaths`: a paired repository's private-only paths, for the same prompt. */
-  advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; sha256?: string; privatePaths?: string[] } | null>;
+  advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[] } | null>;
   /** A paired repository's private-only paths, for a prompt written before there is a Spec to load (the short Spec's). Empty when the item's repository is not paired. */
   advancePrivatePaths?(who: AdvanceStepWho): Promise<string[]>;
   /** D#483 P3: every verdict of one head recorded (passes first, non-passes last) and the decision that follows. */
@@ -1811,7 +1813,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)), ...(scanFixPending ? { scanFixPending } : {}), ...(baseFixPending ? { baseFixPending } : {}) } };
   }
 
-  async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; sha256?: string; privatePaths?: string[] } | null> {
+  async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[] } | null> {
     if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId) || !Number.isSafeInteger(expectedVersion) || expectedVersion <= 0) return null;
     return withTenant(runnerPool, who.accountId, async (client) => {
       const r = await client.query<{ version: number; body: string; body_sha256: string; private_paths: string[] | null }>(
@@ -1822,7 +1824,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       );
       const row = r.rows[0];
       // The Spec the person approved is the one used: a newer version appearing in between stops the driver.
-      return row && Number(row.version) === expectedVersion ? { version: Number(row.version), body: row.body, sha256: row.body_sha256, ...(row.private_paths?.length ? { privatePaths: row.private_paths } : {}) } : null;
+      return row && Number(row.version) === expectedVersion ? { version: Number(row.version), body: row.body,
+        // What the builder's and reviewer's prompts carry: the check's marks are for the check, and they are told nothing of them.
+        ...(withoutChangeTags(row.body) === row.body ? {} : { promptBody: withoutChangeTags(row.body) }), sha256: row.body_sha256, ...(row.private_paths?.length ? { privatePaths: row.private_paths } : {}) } : null;
     });
   }
 
@@ -2344,7 +2348,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     return started(out.id);
   }
 
-  async function advanceLightSpec(who: AdvanceStepWho, runId: string, actionId: string, retried = false): Promise<{ status: string; reason: string | null; version: number | null; split?: true }> {
+  async function advanceLightSpec(who: AdvanceStepWho, runId: string, actionId: string, retried = false): Promise<{ status: string; reason: string | null; version: number | null; split?: true; nothingByBrowser?: true }> {
     const refusedWith = (reason: string) => ({ status: "refused", reason, version: null });
     if (!deps.lightSpec) return refusedWith("light_spec_unavailable");
     if (!UUID_RE.test(runId) || !UUID_RE.test(actionId)) return refusedWith("invalid_input");
@@ -2354,12 +2358,13 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       const run = await client.query<{ status: string; role: string; envelope: unknown }>("SELECT status, role, envelope FROM agent_runs WHERE id = $1 AND account_id = $2 AND work_item_id = $3", [runId, who.accountId, who.workItemId]);
       const item = await client.query<{ stage: string }>("SELECT stage FROM work_items WHERE id = $1 AND account_id = $2", [who.workItemId, who.accountId]);
       const spec = await client.query<{ version: number }>("SELECT max(version) AS version FROM spec_versions WHERE account_id = $1 AND work_item_id = $2 AND erased_at IS NULL", [who.accountId, who.workItemId]);
-      // The second ask's answer may drop what the first one listed, so the first is read too: its run is keyed by the same approval, `:s<n>` after a spending pause.
+      // The second ask's answer may drop what the first one listed, so the first is read too. Its run is keyed by the same approval, with more on the end after a spending
+      // pause (`:s<n>`) or a restart (`:p<n>`); only the second ask's own keys (`:rt`) are not it.
       const firstKey = `advance:${who.workItemId}:light-spec:${actionId}`;
       const first = retried
         ? await client.query<{ envelope: unknown }>(
             `SELECT a.envelope FROM agent_run_idempotency_keys k JOIN agent_runs a ON a.account_id = k.account_id AND a.id = k.run_id
-              WHERE k.account_id = $1 AND a.work_item_id = $2 AND a.status = 'succeeded' AND (k.idempotency_key = $3 OR starts_with(k.idempotency_key, $3 || ':s')) ORDER BY k.created_at DESC LIMIT 1`,
+              WHERE k.account_id = $1 AND a.work_item_id = $2 AND a.status = 'succeeded' AND (k.idempotency_key = $3 OR (starts_with(k.idempotency_key, $3 || ':') AND NOT starts_with(k.idempotency_key, $3 || ':rt'))) ORDER BY k.created_at DESC LIMIT 1`,
             [who.accountId, who.workItemId, firstKey],
           )
         : null;
@@ -2367,7 +2372,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     });
     if (!read.run || read.run.role !== "project-manager" || read.run.status !== "succeeded") return refusedWith("run_not_usable");
     // A replay after the Spec was published: nothing more is published (a second publish would add a version).
-    if (read.stage === "spec_ready" && read.version !== null) return { status: "published", reason: null, version: Number(read.version), ...(await specPlansSplit(who, Number(read.version))) };
+    if (read.stage === "spec_ready" && read.version !== null) return { status: "published", reason: null, version: Number(read.version), ...(await specPlansSplit(who, Number(read.version))), ...(await specWaitsForPerson(who, Number(read.version))) };
     if (read.stage !== "triaged") return refusedWith(`stage_${read.stage ?? "gone"}`.replace(/[^a-z0-9_]/g, "_"));
     const out = read.first === undefined
       ? await deps.lightSpec(runnerPool, who.accountId, who.workItemId, read.run.envelope, retried)
@@ -2378,8 +2383,16 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       await writeEvent(who, { kind: "stopped", dedupeKey: `light:${actionId}${retried ? ":rt" : ""}`, code: out.status === "not_feasible" ? "not_feasible" : (code ?? "refused"), runId });
     }
     // The PM's own sentence for a not-feasible request is model text: it stays in the run (its summary), never returned.
-    const split = out.status === "published" && typeof out.version === "number" ? await specPlansSplit(who, out.version) : {};
-    return { status: out.status, reason: out.status === "refused" ? code : null, version: typeof out.version === "number" ? out.version : null, ...split };
+    const published = out.status === "published" && typeof out.version === "number" ? { ...(await specPlansSplit(who, out.version)), ...(await specWaitsForPerson(who, out.version)) } : {};
+    return { status: out.status, reason: out.status === "refused" ? code : null, version: typeof out.version === "number" ? out.version : null, ...published };
+  }
+
+  /** D#6: whether this Spec version leaves the browser check nothing, so a person approves it before the build: no short Spec of that kind is built by itself. */
+  async function specWaitsForPerson(who: AdvanceStepWho, version: number): Promise<{ nothingByBrowser?: true }> {
+    const rows = await withTenant(runnerPool, who.accountId, async (client) =>
+      (await client.query<{ body: string }>("SELECT body FROM spec_versions WHERE account_id = $1 AND work_item_id = $2 AND version = $3 AND erased_at IS NULL", [who.accountId, who.workItemId, version])).rows,
+    );
+    return approvalPoints(rows[0]?.body ?? null).nothing_by_browser ? { nothingByBrowser: true } : {};
   }
 
   /**

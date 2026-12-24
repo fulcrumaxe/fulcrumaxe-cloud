@@ -94,9 +94,15 @@ describe("D#749 V4b: verify section states", () => {
   });
   it("a pass with points left for a person says so in its first line and lists them; it never reads as fully checked", () => {
     const part = (n, person) => verifySection(row({ status: "verified", reason: null, left_for_person: n, criteria: { browser: [1], checks: [], person } }));
-    expect(part(2, [2, 3]).text).toMatch(/^Verified in part on the deployed app: 2 points are left for a person to check\./);
+    expect(part(2, [2, 3]).text).toMatch(/^Verified in part on the deployed app: 2 left for a person\./);
     expect(part(2, [2, 3]).criteria.person).toBe("Left for a person to check: criteria 2, 3.");
-    expect(part(1, [4]).text).toMatch(/^Verified in part on the deployed app: 1 point is left for a person to check\./);
+    expect(part(1, [4]).text).toMatch(/^Verified in part on the deployed app: 1 left for a person\./);
+    // With the browser's count known, both numbers are said.
+    expect(verifySection(row({ status: "verified", reason: null, journeys: { total: 3, passed: 3, failed: 0, other: 0 }, left_for_person: 2 })).text).toMatch(/^Verified in part on the deployed app: 3 points checked, 2 left for a person\./);
+    // A check with nothing for the browser says so with the same two numbers, and is not a failure.
+    const none = verifySection(row({ reason: "no_visible_journeys", left_for_person: 2 }));
+    expect(none.reason).toMatch(/^0 points checked, 2 left for a person\. /);
+    expect(none.status).toBe("unverified");
     // None left, or a row from before the count was recorded, reads as it always did.
     for (const n of [0, undefined, "2", -1]) expect(part(n, []).text, String(n)).toMatch(/^Verified on the deployed app\./);
     // A failed check keeps its own first line; the points are still listed.
@@ -250,6 +256,12 @@ describe("D#749: the journeys and steps of an attempt", () => {
     expect(v.attempts.map((a) => a.label)).toEqual(["Attempt 1: Not verified: the check could not be made", "Attempt 2: Failed: the deployed app has a problem"]);
   });
 
+  it("D#6: standing journeys are named apart, and are not points", () => {
+    const s = verifySection(row({ status: "verified", reason: null, journeys: { total: 5, passed: 5, failed: 0, other: 0, standing: 2 }, left_for_person: 2 }));
+    expect(s.text).toMatch(/^Verified in part on the deployed app: 3 points checked, 2 left for a person\./);
+    expect(s.text).toContain("Besides the points, 2 standing journeys passed.");
+  });
+
   it("a step the tester only recorded is never called passed; the stopping step says so, and the journey line speaks of the journey", () => {
     const d = structuredClone(detail);
     d.journeys[1] = { ...d.journeys[1], status: "blocked", reason: "blocked", steps: [{ index: 1, label: "opened", result: "passed", reason: null, note: null }, { index: 2, label: "pressed Save", result: "not_passed", reason: "blocked", note: "a sign-in form is shown" }] };
@@ -378,7 +390,7 @@ describe("D#6 P5: a check run in the sandbox", () => {
 
 it("points that were not read, and a partial pass in the attempt list, are said", () => {
   const section = verifySection({ verify: { status: "verified", at: "2026-12-20T10:00:00.000Z", criteria: { browser: [1], checks: [], person: [] }, left_for_person: 3, criteria_unread: 3 } });
-  expect(section.text).toMatch(/^Verified in part on the deployed app: 3 points are left for a person to check/);
+  expect(section.text).toMatch(/^Verified in part on the deployed app: 3 left for a person/);
   expect(section.criteria.unread).toBe("3 more points were not read (only the first 30 are), so a person should check them.");
   const view = verifyAttemptView({ attempt: 2, status: "verified", journeys: [{ id: "f_c2", source: "recheck", status: "passed" }], attempts: [{ attempt: 1, status: "verified", left_for_person: 0 }, { attempt: 2, status: "verified", left_for_person: 2 }] });
   expect(view.attempts.map((a) => a.label)).toEqual(["Attempt 1: Verified on the deployed app", "Attempt 2: Verified in part on the deployed app"]);
@@ -395,7 +407,7 @@ describe("D#6: points a person judges", () => {
 
   it("counts only the unanswered points as left, and replaces the numbers line with the points", () => {
     const s = verifySection(passedRow(check([point({ answer: "works", by: "Ada", at: "2026-12-20T11:00:00.000Z" }), point({ point: 3 })])));
-    expect(s.text).toMatch(/^Verified in part on the deployed app: 1 point is left for a person to check\./);
+    expect(s.text).toMatch(/^Verified in part on the deployed app: 4 points checked, 1 left for a person\./);
     expect(s.criteria.person).toBeNull();
     expect(s.person.points.map((p) => p.title)).toEqual(["Criterion 2", "Criterion 3"]);
     expect(s.person.points[0].answered).toMatch(/^Answered "Works" by Ada, /);

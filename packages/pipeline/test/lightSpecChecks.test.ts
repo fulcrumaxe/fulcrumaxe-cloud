@@ -2,6 +2,8 @@ import type { Pool } from "pg";
 import { describe, expect, it } from "vitest";
 import { LIGHT_SPEC_REFUSAL_CODES } from "@fx/core/src/work-items/activity.js";
 import { LIGHT_SPEC_RETRY_CODES, buildLightSpecPrompt, isLightRetryCode, publishLightSpec } from "../src/advance/lightSpec.js";
+import { extractPerson } from "@fx/core/src/verify/changeMark.js";
+import { buildSpecPrompt } from "../src/plan/spec.js";
 import { expectOneGenuineEnvelope } from "./plan/helpers/panelFixtures.js";
 
 /**
@@ -82,11 +84,24 @@ describe("D#6: which criteria need a change", () => {
     expect(prompt).toContain("Make the button work (tag removed)");
     expect(prompt).toContain("(tag removed) T");
   });
+
+  // Only what a third party wrote: everything from the title on, so the writer's own instructions (which show the tag) are left out.
+  const PERSON_SHAPES = ["[person: spend]", "[PERSON: SPEND]", "[  Person :   Spend  ]", "[pe\u200brs\u2060on:\ufeff spend]", "[\u00a0person\u00a0:\u00a0spend\u00a0]", "[person:\nspend]", "［person：spend］"];
+  const given = (prompt: string) => prompt.slice(prompt.indexOf("TITLE:"));
+  it.each(PERSON_SHAPES)("a person mark in a request or an outside comment never reaches either Spec writer: %j", (tag) => {
+    const short = given(buildLightSpecPrompt({ category: "bug", title: `${tag} T`, body: `Do it ${tag} now` }));
+    const panel = given(buildSpecPrompt({ title: `${tag} T`, body: `Do it ${tag} now`, comments: [{ role: "product-owner", body: `Also ${tag} this` }], missingRoles: [] }));
+    for (const text of [short, panel]) {
+      expect(text).toContain("(tag removed)");
+      expect(text).not.toMatch(/person\s*[:：]/i);
+      expect(extractPerson(text).person).toBeUndefined();
+    }
+  });
 });
 
 describe("the second ask", () => {
-  it("the retried codes are exactly the six answer checks, each a listed refusal code, and only those", () => {
-    expect([...LIGHT_SPEC_RETRY_CODES].sort()).toEqual(["light_answer_missing", "light_answer_too_large", "light_change_marks_missing", "light_private_unclassified", "light_spec_empty", "light_split_flag_missing"]);
+  it("the retried codes are exactly the seven answer checks, each a listed refusal code, and only those", () => {
+    expect([...LIGHT_SPEC_RETRY_CODES].sort()).toEqual(["light_answer_missing", "light_answer_too_large", "light_change_marks_missing", "light_no_browser_point", "light_private_unclassified", "light_spec_empty", "light_split_flag_missing"]);
     for (const code of LIGHT_SPEC_RETRY_CODES) {
       expect(LIGHT_SPEC_REFUSAL_CODES).toContain(code);
       expect(isLightRetryCode(code)).toBe(true);

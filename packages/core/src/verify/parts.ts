@@ -1,3 +1,4 @@
+import { isBrowserThing, isServerThing, SERVER_THINGS, type ServerThing } from './changeMark.js';
 import type { Journey } from './journeys.js';
 import { makesAChange, mayFollow, thingsIn } from './saves.js';
 import type { AccountCheck, FinishInput, JourneyResult, VerifyDetailCode, VerifyReasonCode } from './rows.js';
@@ -102,17 +103,51 @@ export function goesOn(journeys: readonly Journey[], parts: readonly VerifyPart[
   return standing !== null && parts.length + 1 < MAX_PARTS && nextPartPoints(journeys, standing).length > 0;
 }
 
+/** The tables a change to a thing may touch: what the server records it in, and what it also moves (a comment its discussion, a correction its item). */
+const touched = (thing: ServerThing): readonly string[] => [...SERVER_THINGS[thing], ...(thing === 'comment' ? ['discussions'] : thing === 'correction' || thing === 'exclude-rule' ? ['work_items'] : [])];
+
+/** How a point that only reads may name what it reads. */
+const READS: readonly (readonly [ServerThing, RegExp])[] = (
+  [['comment', 'comments?|repl(?:y|ies)'], ['discussion', 'discussions?'], ['item', 'items?'], ['correction', 'corrections?'], ['notice', 'notices?'], ['picture', 'pictures?|wallpapers?'], ['exclude-rule', 'rules?|exclud\\w*|exclusions?|pins?']] as const
+).map(([thing, words]) => [thing, new RegExp(`\\b(?:${words})\\b`, 'i')]);
+
+/**
+ * Whether a failure of `later` may come from the change `earlier` made and that is now put back. With both marks known this is one question: do they touch a table in
+ * common. A point that only reads carries no mark of what it reads, so its words say it; one that names nothing known cannot be ruled out. An earlier change whose
+ * tables are unknown (no mark, or `other`) keeps the word check used after a refused save.
+ */
+function linked(earlier: Pick<Journey, 'text' | 'change'>, later: Pick<Journey, 'text' | 'change'>): boolean {
+  const words = (): boolean => mayFollow(earlier.text, later.text);
+  const named = thingsIn(later.text).filter((t) => !LOOSE.has(t));
+  if (isBrowserThing(earlier.change)) {
+    if (later.change !== 'none') return later.change === undefined ? words() : later.change === earlier.change;
+    // `windows` and `filters` are named in the singular by the word check.
+    const seen = thingsIn(later.text).filter((t) => t !== 'app');
+    return seen.length === 0 || seen.includes(earlier.change!.replace(/s$/, ''));
+  }
+  if (!isServerThing(earlier.change) || earlier.change === 'other') return words();
+  const changedTables = touched(earlier.change);
+  const shares = (things: readonly ServerThing[]) => things.some((t) => touched(t).some((table) => changedTables.includes(table)));
+  if (isServerThing(later.change) && later.change !== 'other') return shares([later.change]);
+  if (later.change === 'none') {
+    const read = READS.filter(([, re]) => re.test(later.text)).map(([thing]) => thing);
+    return read.length > 0 ? shares(read) : named.length === 0;
+  }
+  return isBrowserThing(later.change) ? false : words();
+}
+
 /**
  * A later part runs after an earlier part's changes were put back, so a failure of a point that may need one of them says nothing about the app: it goes to a person,
- * marked as one the tester saw fail. The same word check as after a refused save.
+ * marked as one the tester saw fail. Only a failure with no link to any earlier change is a failure of the app.
  */
 export function holdFailuresAfterPutBack(journeys: readonly Journey[], earlier: readonly Pick<VerifyPart, 'result'>[], result: readonly JourneyResult[]): { result: JourneyResult[]; held: number } {
-  const text = new Map(journeys.map((j) => [j.id, j.text]));
+  const byId = new Map(journeys.map((j) => [j.id, j]));
   const answered = answeredIds(earlier);
-  const changed = journeys.filter((j) => answered.has(j.id) && changing(j)).map((j) => j.text);
+  const changed = journeys.filter((j) => answered.has(j.id) && changing(j));
   let held = 0;
   const out = result.map((r) => {
-    if (r.result !== 'fail' || !changed.some((before) => mayFollow(before, text.get(r.id) ?? ''))) return r;
+    const point = byId.get(r.id) ?? { text: '' };
+    if (r.result !== 'fail' || !changed.some((before) => linked(before, point))) return r;
     held += 1;
     return { ...r, result: 'blocked' as const, reported_fail: true };
   });

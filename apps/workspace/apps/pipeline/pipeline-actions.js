@@ -2316,6 +2316,34 @@ export const APPROVE_BLOCKED = {
   already_triaged: "This item can't be started from Triaged again: the agents have already read and sorted its issue. Close it, and open a new issue if the work is still wanted.",
 };
 
+export const NOTHING_BY_BROWSER = "Nothing here is checked by the browser.";
+const isCount = (n) => Number.isInteger(n) && n >= 0;
+
+/**
+ * The activity read's `approval_check`, as the lines shown beside the button: how many points a person will check after the merge and why, and what each point
+ * the browser checks was marked as, so that a wrong mark is seen before anything is spent.
+ */
+export function approvalCheckLines(check) {
+  if (!check || !isCount(check.total) || !Array.isArray(check.person)) return null;
+  const readable = (list) => (Array.isArray(list) ? list.slice(0, 90).filter((p) => p && isCount(p.n) && typeof p.text === "string") : []);
+  const points = readable(check.person);
+  const marked = readable(check.marked).filter((p) => typeof p.mark === "string");
+  const unlisted = isCount(check.person_unlisted) ? check.person_unlisted : 0;
+  if (points.length === 0 && marked.length === 0 && unlisted === 0) return null;
+  const people = points.length + unlisted;
+  return {
+    lead: people === 0 ? null : (check.nothing_by_browser === true ? NOTHING_BY_BROWSER + " " : "") + people + " of " + check.total + (people === 1 ? " points goes" : " points go") + " to a person to check after the merge:",
+    points: [...points.map((p) => "Point " + p.n + ": " + p.text + (typeof p.why === "string" && p.why !== "" ? " (" + p.why + ")" : "")), ...(unlisted === 0 ? [] : [unlisted + " more points are too many to list here. Read them in the Spec."])],
+    marked: marked.map((p) => "Point " + p.n + ": " + p.text + " (" + p.mark + ")"),
+  };
+}
+
+/** The same lines, drawn. The point texts are untrusted: text only. */
+export const approvalCheckView = (lines) => {
+  const list = (lead, points) => (points.length === 0 ? [] : [h("p", { class: "pl-muted" }, lead), h("ul", { class: "pl-muted" }, points.map((t) => h("li", null, t)))]);
+  return h("div", { "data-testid": "pl-approve-check" }, list(lines.lead, lines.points), list("The browser checks these after the merge:", lines.marked));
+};
+
 /**
  * What the newest activity read says about the open card's approve button. `blocked`: the server would refuse the click, so no button; `why` is the sentence
  * (null when the card already says it: a held planned PR shows its own reason). `split`: the item is a split parent. A read made at another stage says nothing.
@@ -2325,7 +2353,8 @@ export function approveFacts(item, data) {
   const split = !!data.split_children;
   if (Object.prototype.hasOwnProperty.call(APPROVE_BLOCKED, data.approve_blocked)) return { blocked: true, why: APPROVE_BLOCKED[data.approve_blocked], split };
   // A planned PR that is held is refused by the same checks its card's reason comes from.
-  return { blocked: item.stage === "triaged" && !!data.child_launch && typeof data.child_launch.code === "string", why: null, split };
+  const check = item.stage === "spec_ready" ? approvalCheckLines(data.approval_check) : null;
+  return { blocked: item.stage === "triaged" && !!data.child_launch && typeof data.child_launch.code === "string", why: null, split, ...(check === null ? {} : { check }) };
 }
 
 /** The route's path. The id is encoded; no body goes with it. */
