@@ -153,10 +153,12 @@ describe("the read script and evaluateRead", () => {
     expect(evaluateRead(out("", 90), { offset: 10, nextSeq: 3 }).fault).toBe("read_failed");
   });
 
-  it("hostile: a file truncated below the committed offset, or below what the read itself returned", async () => {
+  it("hostile: a file truncated below the committed offset; a read longer than the file holds is its own fault, with the numbers", async () => {
     const file = await realFile();
     expect(evaluateRead(readOf(file.subarray(0, 40), 0), { offset: 500, nextSeq: 1 }).fault).toBe("file_truncated");
-    expect(evaluateRead(out(file.subarray(0, 200), 100), { offset: 0, nextSeq: 0 }).fault).toBe("file_truncated");
+    const past = evaluateRead(out(file.subarray(0, 200), 100), { offset: 0, nextSeq: 0 });
+    expect([past.fault, past.size, past.returned, past.records.length, past.bytes]).toEqual(["read_past_size", 100, 200, 0, 0]);
+    expect(isTampered(0, past)).toBe(false);
     expect(isTampered(0, evaluateRead(readOf(Buffer.alloc(0), 0), { offset: 500, nextSeq: 1 }))).toBe(true);
   });
 

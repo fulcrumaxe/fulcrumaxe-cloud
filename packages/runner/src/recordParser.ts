@@ -158,7 +158,8 @@ export function acceptRecords(buf: Buffer, nextSeq: number): Accepted {
 /** A read that did not run, or whose result says the file is not as the reader left it. */
 export type ReadFault =
   | "read_failed" //             no size came back (the file is missing or the read did not run), or the file is longer than the offset yet returned nothing: a failed read, never an idle agent
-  | "file_truncated" //          the file is shorter than the committed offset, or than what this very read returned
+  | "file_truncated" //          the file is shorter than the committed offset
+  | "read_past_size" //          more came back than the file holds past the offset: a chunk delivered twice, or a file cut while it was read; nothing of it is taken
   | "log_oversize" //            the file passed RECORD_FILE_MAX_BYTES
   | "read_exceeds_cap" //        more data came back than the cap allows: the read script cannot do that, so it was replaced
   | "record_exceeds_read_cap"; // a full read cap with no newline and no record: the recorder never writes one, so it is not the recorder
@@ -166,8 +167,15 @@ export type ReadFault =
 export interface ReadOutcome extends Accepted {
   /** The file size taken after the read, or null when the read failed. */
   size: number | null;
-  /** Set when the read itself is faulty; `records` is then empty. `file_truncated`, `log_oversize`, `read_exceeds_cap` and `record_exceeds_read_cap` fail the run at once. */
+  /** Set when the read itself is faulty; `records` is then empty. `file_truncated`, `log_oversize`, `read_exceeds_cap` and `record_exceeds_read_cap` fail the run at once; `read_past_size` is read again a bounded number of times. */
   fault: ReadFault | null;
+  /** How many bytes the read returned; set with `file_truncated`, `read_past_size` and `read_exceeds_cap`, for the log line. */
+  returned?: number;
+  /** How many pieces with data the command's log stream handed over, and the length of the first of them, in order; set by the port on those same faults. */
+  chunkCount?: number;
+  chunkLengths?: number[];
+  /** The first piece with the same text as the piece right before it (its place among the pieces with data), or -1. */
+  repeatedChunk?: number;
   /** A violation at the first record of the read. It can only come from a rewrite, a truncation or a forged duplicate; it is never "re-request". */
   headViolation: boolean;
 }
@@ -189,8 +197,9 @@ export function evaluateRead(out: Buffer, p: { offset: number; nextSeq: number; 
   const split = splitSize(out);
   if (!split) return fault("read_failed", null);
   const { data, size } = split;
-  if (data.length > cap) return fault("read_exceeds_cap", size); // bounds the parser's memory whatever the caller does
-  if (size < p.offset || p.offset + data.length > size) return fault("file_truncated", size);
+  if (data.length > cap) return { ...fault("read_exceeds_cap", size), returned: data.length }; // bounds the parser's memory whatever the caller does
+  if (size < p.offset) return { ...fault("file_truncated", size), returned: data.length };
+  if (p.offset + data.length > size) return { ...fault("read_past_size", size), returned: data.length };
   if (size > RECORD_FILE_MAX_BYTES) return fault("log_oversize", size);
   const acc = acceptRecords(data, p.nextSeq);
   // File bigger than the offset yet nothing came back: the read did not do its job (or the file grew in the instant between tail and stat; three in a row is not that).
