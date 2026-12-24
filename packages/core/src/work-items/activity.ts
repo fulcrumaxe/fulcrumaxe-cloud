@@ -11,6 +11,7 @@ import { commandIsClean } from '@fx/runtime/src/toolActivity.js';
 import { redactText } from '@fx/runtime/src/redact.js';
 import { setupPauseFor, type SetupHold, type SetupRequest } from '../setup-requests/store.js';
 import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
+import { withoutChangeTags } from '../verify/changeMark.js';
 import { readStartHoldSentence } from './heldStarts.js';
 import { readPublicChange, type PublicChange } from '../repos/publicChange.js';
 import { readMergeHoldSentence } from './mergeHold.js';
@@ -212,6 +213,7 @@ export const LIGHT_SPEC_REFUSAL_CODES: readonly string[] = Object.freeze([
   'light_spec_empty',
   'light_split_flag_missing',
   'light_private_unclassified',
+  'light_change_marks_missing',
   'invalid_file_scope',
   'spec_list_unreadable', // SPEC_LIST_UNREADABLE_CODE: a first panel Spec's list, recorded by the worker (the app test reads this list as quoted strings)
   'invalid_planned_prs',
@@ -1247,7 +1249,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       auto_merge: item.auto_merge === true,
       comments: comments.map((c) => ({ role: c.role, body: capText(c.body, ACTIVITY_LIMITS.maxCommentChars), created_at: c.created_at.toISOString() })),
       comments_truncated: commentsTruncated,
-      spec: specRow ? { version: Number(specRow.version), body: capText(specRow.body, ACTIVITY_LIMITS.maxSpecChars) } : null,
+      spec: specRow ? { version: Number(specRow.version), body: capText(withoutChangeTags(specRow.body), ACTIVITY_LIMITS.maxSpecChars) } : null,
       runs: shown
         .slice()
         .reverse()

@@ -1382,6 +1382,18 @@ describe("advance: reviews, fix rounds and the merge gate [pg]", { timeout: 60_0
       expect((await events(w)).filter((e) => e.kind === "stopped")).toEqual([expect.objectContaining({ code: "light_spec_empty" }), expect.objectContaining({ code: "light_spec_empty" })]);
     });
 
+    it("D#6: the second ask's publish is also handed the first ask's answer, found by the approval's run key", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const w = await item(a, { stage: "triaged", kind: "bug", spec: false });
+      const first = await pmRun(a, w, { private_files: ["private/a.md"] });
+      const key = `advance:${w}:light-spec:${action}`;
+      await admin.query("INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)", [a.accountId, key, first, "0".repeat(64)]);
+      const second = await pmRun(a, w, { spec: "1. x" });
+      const l = lightDeps({ status: "published", version: 1 });
+      await build(l.deps).module.advanceLightSpec(who(a, w), second, action, true);
+      expect(l.lightSpec.mock.calls[0]!.slice(1)).toEqual([a.accountId, w, { spec: "1. x" }, true, { private_files: ["private/a.md"] }]);
+    });
+
     it("a replay after the Spec was published publishes nothing more (a second publish would add a version)", async () => {
       const a = await seedAccount(admin, randomUUID());
       const w = await item(a, { stage: "spec_ready", kind: "bug", spec: true });

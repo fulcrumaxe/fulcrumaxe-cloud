@@ -2,6 +2,7 @@ import { builderFileScopeLines } from "../prompt/fileScope.js";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { sanitize } from "@fx/trust";
+import { withoutChangeTags } from "@fx/core/src/verify/changeMark.js";
 import type { LiveSecretsSource } from "@fx/core/src/memory/index.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
@@ -583,7 +584,7 @@ export async function startBuildForItem(
   const assembled = assembleExecutorPrompt(
     {
       ...(offer && offer.items.length > 0 ? { decisions: offer.items } : {}),
-      owner: facts.gh_owner, name: facts.gh_name, number, branch, version: facts.version, spec: facts.body, rebuild: facts.stage === "needs_human", runtime: promptRuntimeOf(executionMode), runNotes: renderRunNotes(notes),
+      owner: facts.gh_owner, name: facts.gh_name, number, branch, version: facts.version, spec: withoutChangeTags(facts.body), rebuild: facts.stage === "needs_human", runtime: promptRuntimeOf(executionMode), runNotes: renderRunNotes(notes),
       ...(isChild ? { child: { key: facts.planned_pr_key!, title: facts.follow_up ? facts.own_title : facts.child_title, ...(facts.follow_up ? { followUp: true as const } : {}) } } : {}),
       ...(privatePaths.length > 0 ? { privatePaths } : {}), ...(map ? { map } : {}), ...(memory ? { memory } : {}), ...(stackBase ? { stackBase } : {}), ...(planeBase ? { planeBase } : {}),
       ...(rules.some((r) => r.kind === "exclude") ? { excludeLine: true } : {}),

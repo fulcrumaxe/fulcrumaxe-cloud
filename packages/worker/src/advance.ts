@@ -272,7 +272,7 @@ export interface AdvanceModuleDeps {
   /** D#597 CC-2b, injected from apps/web the same way: the pipeline's `publishAmendment`, the next Spec version (the old text plus the accepted amendments). `status` is published | already_published | refused. */
   amendSpec?: ((pool: Pool, accountId: string, workItemId: string, items: readonly AmendSpecItem[]) => Promise<{ status: string; reason?: string; version?: number }>) | null;
   /** D#483 P3, injected from apps/web: the pipeline's `publishLightSpec`: a small, bug or doc item's short Spec from the PM's result. */
-  lightSpec?: ((pool: Pool, accountId: string, workItemId: string, output: unknown, retried?: boolean) => Promise<{ status: string; reason?: string; version?: number }>) | null;
+  lightSpec?: ((pool: Pool, accountId: string, workItemId: string, output: unknown, retried?: boolean, firstOutput?: unknown) => Promise<{ status: string; reason?: string; version?: number }>) | null;
   /** Records a build that ended without a pull request (in_progress -> needs_human). */
   buildFailed?: ((pool: Pool, accountId: string, workItemId: string, runId: string | null, code: string, attempt?: string) => Promise<AdvanceStepResult>) | null;
   /**
@@ -2354,13 +2354,24 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       const run = await client.query<{ status: string; role: string; envelope: unknown }>("SELECT status, role, envelope FROM agent_runs WHERE id = $1 AND account_id = $2 AND work_item_id = $3", [runId, who.accountId, who.workItemId]);
       const item = await client.query<{ stage: string }>("SELECT stage FROM work_items WHERE id = $1 AND account_id = $2", [who.workItemId, who.accountId]);
       const spec = await client.query<{ version: number }>("SELECT max(version) AS version FROM spec_versions WHERE account_id = $1 AND work_item_id = $2 AND erased_at IS NULL", [who.accountId, who.workItemId]);
-      return { run: run.rows[0], stage: item.rows[0]?.stage ?? null, version: spec.rows[0]?.version ?? null };
+      // The second ask's answer may drop what the first one listed, so the first is read too: its run is keyed by the same approval, `:s<n>` after a spending pause.
+      const firstKey = `advance:${who.workItemId}:light-spec:${actionId}`;
+      const first = retried
+        ? await client.query<{ envelope: unknown }>(
+            `SELECT a.envelope FROM agent_run_idempotency_keys k JOIN agent_runs a ON a.account_id = k.account_id AND a.id = k.run_id
+              WHERE k.account_id = $1 AND a.work_item_id = $2 AND a.status = 'succeeded' AND (k.idempotency_key = $3 OR starts_with(k.idempotency_key, $3 || ':s')) ORDER BY k.created_at DESC LIMIT 1`,
+            [who.accountId, who.workItemId, firstKey],
+          )
+        : null;
+      return { run: run.rows[0], stage: item.rows[0]?.stage ?? null, version: spec.rows[0]?.version ?? null, first: first?.rows[0]?.envelope };
     });
     if (!read.run || read.run.role !== "project-manager" || read.run.status !== "succeeded") return refusedWith("run_not_usable");
     // A replay after the Spec was published: nothing more is published (a second publish would add a version).
     if (read.stage === "spec_ready" && read.version !== null) return { status: "published", reason: null, version: Number(read.version), ...(await specPlansSplit(who, Number(read.version))) };
     if (read.stage !== "triaged") return refusedWith(`stage_${read.stage ?? "gone"}`.replace(/[^a-z0-9_]/g, "_"));
-    const out = await deps.lightSpec(runnerPool, who.accountId, who.workItemId, read.run.envelope, retried);
+    const out = read.first === undefined
+      ? await deps.lightSpec(runnerPool, who.accountId, who.workItemId, read.run.envelope, retried)
+      : await deps.lightSpec(runnerPool, who.accountId, who.workItemId, read.run.envelope, retried, read.first);
     const code = typeof out.reason === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(out.reason) ? out.reason : null;
     console.info(JSON.stringify({ event: "advance.light_spec", work_item_id: who.workItemId, status: out.status, reason: out.status === "refused" ? code : null, version: out.version ?? null }));
     if (out.status === "not_feasible" || out.status === "refused") {

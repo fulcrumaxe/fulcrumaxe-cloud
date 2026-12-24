@@ -326,7 +326,40 @@ describe('an unfinished answer', () => {
 
 describe('D#6: a sandbox check that may save', () => {
   // `saved`: whether one of the point's own writes was answered 2xx, as the browser server records it.
-  const run = (c1: Record<string, unknown>, writes = 1, saved = writes > 0) => sandboxVerdict(JOURNEYS, stored(answer({ writes_seen: { c1: writes, c2: 0 }, refusals: record(saved ? { ...list(), saved: true } : list()) }, c1)), { ...CONTEXT, saves: true });
+  const MARKED: Journey[] = [{ ...JOURNEYS[0]!, change: 'exclude-rule' }, { ...JOURNEYS[1]!, text: 'The filter shows its value', change: 'none' }];
+  const run = (c1: Record<string, unknown>, writes = 1, saved = writes > 0) => sandboxVerdict(MARKED, stored(answer({ writes_seen: { c1: writes, c2: 0 }, refusals: record(saved ? { ...list(), saved: true } : list()), seen_after_reload: ['c1', 'c2'] }, c1)), { ...CONTEXT, saves: true });
+
+  it('a saved change passes only if the browser server read it after the last change', () => {
+    const out = sandboxVerdict(MARKED, stored(answer({ writes_seen: { c1: 1, c2: 0 }, refusals: record({ ...list(), saved: true }), seen_after_reload: ['c2'] }, { kept: 'server' })), { ...CONTEXT, saves: true });
+    expect(out.input).toMatchObject({ status: 'unverified', reason: 'journey_blocked', detail: 'save_unclear', result: [{ id: 'c1', result: 'blocked' }, { id: 'c2', result: 'pass' }] });
+  });
+
+  it('a thing the app keeps no record of goes to a person, and the card says so', () => {
+    const out = sandboxVerdict([{ ...JOURNEYS[0]!, change: 'other' }, MARKED[1]!], stored(answer({ writes_seen: { c1: 1, c2: 0 }, refusals: record({ ...list(), saved: true }), seen_after_reload: ['c1'] }, { kept: 'server' })), { ...CONTEXT, saves: true });
+    expect(out.input).toMatchObject({ status: 'unverified', reason: 'journey_blocked', result: [{ id: 'c1', result: 'blocked', for_person: 'The app keeps no record of this kind of change.' }, { id: 'c2', result: 'pass' }] });
+    expect(out.needsRecord).toBeUndefined();
+  });
+
+  it('names the thing each saved point must be in the record for', () => {
+    expect(run({ kept: 'server' }).needsRecord).toEqual([{ id: 'c1', thing: 'exclude-rule' }]);
+    expect(run({ kept: 'nothing' }, 0).needsRecord).toBeUndefined();
+  });
+
+  it('a point with no mark goes to a person, and the card says why', () => {
+    const out = sandboxVerdict([MARKED[0]!, JOURNEYS[1]!], stored(answer({ writes_seen: { c1: 1, c2: 0 }, refusals: record({ ...list(), saved: true }), seen_after_reload: ['c1'] }, { kept: 'server' })), { ...CONTEXT, saves: true });
+    expect(out.input).toMatchObject({ status: 'unverified', reason: 'journey_blocked', detail: 'save_unclear', result: [{ id: 'c1', result: 'pass' }, { id: 'c2', result: 'blocked', for_person: expect.stringContaining('does not say if this needs a change') }] });
+    // Without saving on, nothing turns on the mark.
+    expect(sandboxVerdict(JOURNEYS, stored(answer()), CONTEXT).input).toMatchObject({ status: 'verified' });
+  });
+
+  it('a browser-kept change passes only if the server saw it again after a reload, and the tester cannot mark that itself', () => {
+    const journeys: Journey[] = [{ id: 'c1', source: 'criterion', text: 'The theme is saved', change: 'theme' }, MARKED[1]!];
+    const out = (seen: string[] | undefined, c1: Record<string, unknown> = { kept: 'browser' }) => sandboxVerdict(journeys, stored(answer({ seen_after_reload: seen }, c1)), { ...CONTEXT, saves: true });
+    expect(out(['c1']).input).toMatchObject({ status: 'verified' });
+    for (const seen of [undefined, [], ['c2']]) expect(out(seen).input).toMatchObject({ status: 'unverified', reason: 'journey_blocked', detail: 'save_unclear' });
+    expect(out(['c1'], { kept: 'browser', seen_after_reload: ['c1'] }).input).toMatchObject({ status: 'unverified', reason: 'envelope_rejected' });
+    expect(out(['c1'], { kept: 'browser', change: 'none' }).input).toMatchObject({ status: 'unverified', reason: 'envelope_rejected' });
+  });
 
   it('a point whose own write was not answered 2xx goes to a person, whatever other points saved', () => {
     expect(run({ kept: 'server' }, 1, false).input).toMatchObject({ status: 'unverified', reason: 'journey_blocked', detail: 'save_unclear' });

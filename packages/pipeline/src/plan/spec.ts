@@ -4,7 +4,9 @@ import { withDerivedFiles } from "@fulcrumaxe/runner-protocol";
 import { DERIVED_FILE_RULES } from "@fx/core/src/specs/derivedFileRules.js";
 import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
+import { neutraliseChangeTags } from "@fx/core/src/verify/changeMark.js";
 import { CRITERION_TAG_RULES } from "@fx/core/src/verify/criteria.js";
+import { unmarkedCriteria } from "@fx/core/src/verify/journeys.js";
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
 import { WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
 import { DiscussionsError, MAX_BODY_BYTES, MAX_PLANNED_PRS, MAX_PLANNED_PR_TITLE, isBuildableKind, parsePlannedPrs, plannedPrsSection, publishSpec, utf8ByteLength, type DiscussionsContext, type PlannedPr } from "@fx/discussions";
@@ -19,7 +21,7 @@ import { WaitBudget, type WaitClock } from "./waitBudget.js";
 import { DEFAULT_PANEL_TIMEOUT_MS, PanelYieldError, readPanelGeneration, runPanel, type MissingReason, type PanelDeps, type PanelRefusal, type PanelSeatResult } from "./panel.js";
 import { SpecWriterPausedError } from "../advance/stageStarts.js";
 import type { StartWait } from "../advance/reservationPauses.js";
-import { privateListsOf, privateListsSection, specPrivatePathsLines, unclassifiedPrivatePaths, type PrivateLists } from "../prompt/privatePaths.js";
+import { mergedPrivateLists, privateListsSection,specPrivatePathsLines, unclassifiedPrivatePaths, type PrivateLists } from "../prompt/privatePaths.js";
 import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
@@ -505,7 +507,7 @@ export const PLANNED_PRS_RULES = [
 ].join("\n");
 
 /** The PM prompt. The instructions are ours; the title, body and every comment are untrusted and each goes through `sanitize`. */
-export function buildSpecPrompt(input: { title: string; body: string; comments: ReadonlyArray<{ role: string; body: string }>; missingRoles: readonly PanelRole[]; retryFileList?: boolean; privatePaths?: readonly string[]; classify?: readonly string[] }): string {
+export function buildSpecPrompt(input: { title: string; body: string; comments: ReadonlyArray<{ role: string; body: string }>; missingRoles: readonly PanelRole[]; retryFileList?: boolean; privatePaths?: readonly string[]; classify?: readonly string[]; unmarked?: readonly number[] }): string {
   const lines = [
     "You are the project-manager on a software team. The consensus panel below has finished (or timed out).",
     "Your answer is read from the AGENT_OUTPUT block at the very end of this prompt: a JSON object with a `summary` (the consensus, one **<role>**: entry per panel comment), a `spec` (the Spec, acceptance criteria as a numbered pass/fail list) and an `acceptance_files` list. Optionally it has `planned_prs`, described below.",
@@ -522,16 +524,17 @@ export function buildSpecPrompt(input: { title: string; body: string; comments: 
     ...(input.retryFileList === true ? ["Your previous answer was refused because `acceptance_files` was missing or unreadable, so no Spec was published. Answer again with a Spec and a valid `acceptance_files` list, following the rules above.", ""] : []),
     ...(input.classify && input.classify.length > 0 ? [`Your previous Spec named these private-only paths without classifying them: ${input.classify.map((p) => `\`${p.replace(/\`/g, "")}\``).join(", ")}. For each: does it need a change there (then list it in \`private_files\`), or is it only mentioned (then list it in \`private_mentioned\`)? Answer again with the whole Spec and both lists.`, ""] : []),
     PLANNED_PRS_RULES,
+    ...(input.unmarked && input.unmarked.length > 0 ? ["", `Your previous Spec left criteria ${input.unmarked.join(", ")} without a usable "[changes: ...]" tag. Answer again with the whole Spec and the file list, every "[ui]" criterion tagged with "[changes: nothing]" or "[changes: <thing>]" from the list above.`] : []),
     "",
     "TITLE:",
-    sanitize(input.title),
+    neutraliseChangeTags(sanitize(input.title)),
     "",
     "BODY:",
-    sanitize(input.body),
+    neutraliseChangeTags(sanitize(input.body)),
     "",
     "PANEL COMMENTS:",
   ];
-  for (const c of input.comments) lines.push(`${c.role}:`, sanitize(c.body), "");
+  for (const c of input.comments) lines.push(`${c.role}:`, neutraliseChangeTags(sanitize(c.body)), "");
   if (input.missingRoles.length > 0) lines.push(`Roles that did not post: ${input.missingRoles.join(", ")}. Do not write an entry for them.`);
   lines.push("", ...agentOutputBlock('{"summary":"**technical-architect**: ...","spec":"1. ...\\n2. ...","acceptance_files":["src/app/page.tsx","src/app/page.test.tsx"]}'));
   return lines.join("\n");
@@ -687,7 +690,7 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
 
   // One synthesis per panel, after the last round has finished or timed out. SPEC-REFUSED-SILENT: a PM answer with no readable file list is asked for ONCE more, with the
   // refusal named in the prompt, before the step stops. The second run has its own key (`:fl`), so a replay of this step follows both runs and never starts a third.
-  const askPm = async (retry: boolean, classify?: readonly string[]): Promise<{ refused: SpecRefusal } | { out: unknown }> => {
+  const askPm = async (retry: boolean, classify?: readonly string[], unmarked?: readonly number[]):Promise<{ refused: SpecRefusal } | { out: unknown }> => {
     const controller = new AbortController();
     const totalMs = deps.writerTimeoutMs ?? DEFAULT_PANEL_TIMEOUT_MS;
     const budget = new WaitBudget(totalMs, () => controller.abort());
@@ -699,8 +702,8 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
           {
             workItemId: wi,
             discussionId: panel.discussionId,
-            prompt: buildSpecPrompt({ title: item.title ?? "", body: item.body ?? "", comments: signedForPrompt, missingRoles: panel.missingRoles, ...(retry ? { retryFileList: true } : {}), ...(item.private_paths ? { privatePaths: item.private_paths } : {}), ...(classify ? { classify } : {}) }),
-            idempotencyKey: `spec:${panel.discussionId}${generation.n === 0 ? "" : `:g${generation.n}`}:pm${deps.pmAttempt ? `:${deps.pmAttempt}` : ""}${retry ? ":fl" : ""}${classify ? ":pv" : ""}`,
+            prompt: buildSpecPrompt({ title: item.title ?? "", body: item.body ?? "", comments: signedForPrompt, missingRoles: panel.missingRoles, ...(retry ? { retryFileList: true } : {}), ...(item.private_paths ? { privatePaths: item.private_paths } : {}), ...(classify ? { classify } : {}), ...(unmarked ? { unmarked } : {}) }),
+            idempotencyKey: `spec:${panel.discussionId}${generation.n === 0 ? "" : `:g${generation.n}`}:pm${deps.pmAttempt ? `:${deps.pmAttempt}` : ""}${retry ? ":fl" : ""}${classify ? ":pv" : ""}${unmarked ? ":cm" : ""}`,
           },
           controller.signal,
           budget,
@@ -725,6 +728,7 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
   };
   let asked = await askPm(false);
   if ("refused" in asked) return { status: "refused", reason: asked.refused };
+  const firstAnswer = asked.out;
   const wellFormed = (o: unknown): boolean => o !== null && typeof o === "object" && typeof ownData(o, "summary") === "string" && typeof ownData(o, "spec") === "string" && (ownData(o, "spec") as string).trim() !== "";
   if (wellFormed(asked.out) && validAcceptanceFiles(ownData(asked.out as object, "acceptance_files")) === null) {
     const again = await askPm(true);
@@ -738,6 +742,18 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
   if (unclassified.length > 0) {
     const again = await askPm(false, unclassified);
     if (!("refused" in again) && listOf(again.out) !== null) asked = again;
+  }
+  // D#6: a browser criterion with no change tag would go to a person on every check, so it is asked for once. An answer that is no better leaves the first.
+  const specOf = (o: unknown): string => (wellFormed(o) ? (ownData(o as object, "spec") as string) : "");
+  const unmarked = listOf(asked.out) === null ? [] : unmarkedCriteria(specOf(asked.out));
+  if (unmarked.length > 0) {
+    const again = await askPm(false, unclassified.length > 0 ? unclassified : undefined, unmarked);
+    if (!("refused" in again)) {
+      const list = listOf(again.out);
+      const table = list === null ? null : parsePlannedPrs(ownData(again.out as object, "planned_prs")).kind;
+      const usable = list !== null && table !== "invalid" && table !== "too_large" && (!item.private_paths || unclassifiedPrivatePaths(item.private_paths, again.out, list).length <= unclassifiedPrivatePaths(item.private_paths, asked.out, listOf(asked.out)!).length);
+      if (usable && unmarkedCriteria(specOf(again.out)).length < unmarked.length) asked = again;
+    }
   }
   const out: unknown = asked.out;
   const summary = out !== null && typeof out === "object" ? ownData(out, "summary") : undefined;
@@ -753,7 +769,7 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
   if (planned.kind === "too_large") return { status: "refused", reason: "planned_prs_too_large" };
   const plannedPrs = planned.kind === "ok" ? planned.rows : undefined;
 
-  const privateLists: PrivateLists = item.private_paths ? privateListsOf(out) : { privateWork: [], privateMentioned: [] };
+  const privateLists: PrivateLists = item.private_paths ? mergedPrivateLists(firstAnswer, out) : { privateWork: [], privateMentioned: [] };
   const assembled = assembleSpecBodyChecked({
     privateLists,
     expectedRoles: panel.expectedRoles,

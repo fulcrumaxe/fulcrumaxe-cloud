@@ -1,3 +1,4 @@
+import type { ServerThing } from '@fx/core/src/verify/changeMark.js';
 import type { Journey } from '@fx/core/src/verify/journeys.js';
 import { isEvidencedPass, type AccountCheck, type FinishInput, type JourneyResult, type VerifyMethod } from '@fx/core/src/verify/rows.js';
 import { parseEnvelope, type EnvelopeRejection } from './envelope.js';
@@ -36,6 +37,8 @@ export interface RowOutcome {
   park?: 'needs_sign_in';
   /** D#6: how many passed points said their change is saved on the server, for the check against the run's recorded changes. */
   savedOnServer?: number;
+  /** D#6: passed points marked as changing something the server keeps: the run's record must hold a row of each thing named. */
+  needsRecord?: { id: string; thing: ServerThing }[];
   /** D#6: how many passed points left their change for the server to put back. */
   serverUndo?: number;
   /** D#6: a point was taken to a person because what was said and what was recorded do not fit. */

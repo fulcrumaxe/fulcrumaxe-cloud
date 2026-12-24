@@ -51,6 +51,13 @@ export function privateListsOf(answer: unknown): PrivateLists {
   return { privateWork: pathList(own("private_files")), privateMentioned: pathList(own("private_mentioned")) };
 }
 
+/** The lists of every answer to one ask: a second answer that drops a path the first one listed must not drop the hold it made. */
+export function mergedPrivateLists(...answers: unknown[]): PrivateLists {
+  const lists = answers.map(privateListsOf);
+  const privateWork = [...new Set(lists.flatMap((l) => l.privateWork))];
+  return { privateWork, privateMentioned: [...new Set(lists.flatMap((l) => l.privateMentioned))].filter((p) => !privateWork.includes(p)) };
+}
+
 /** The private paths an answer's Spec names and puts in no list: the reason to send it back once. */
 export function unclassifiedPrivatePaths(overlayGlobs: readonly string[], answer: unknown, acceptanceFiles: readonly string[]): string[] {
   const o = answer !== null && typeof answer === "object" ? (answer as Record<string, unknown>) : {};

@@ -1,5 +1,6 @@
 import { readVerifyPutBackState, readVerifyChanges } from "@fx/core/src/verify/changes.js";
 import { saveShortfall } from "@fx/core/src/verify/saves.js";
+import { unrecordedPoints, type ServerThing } from "@fx/core/src/verify/changeMark.js";
 import { practiceItemTitle, practiceNeeds } from "@fx/core/src/verify/practice.js";
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
@@ -105,6 +106,8 @@ export interface VerifyOutcome {
   rejection?: string;
   /** D#6: passed points that said their change is saved on the server (pipeline's `RowOutcome.savedOnServer`). */
   savedOnServer?: number;
+  /** D#6: passed points the server's record must show a change of (pipeline's `RowOutcome.needsRecord`). */
+  needsRecord?: { id: string; thing: ServerThing }[];
   serverUndo?: number;
   unclear?: boolean;
   refusalsPlaced?: boolean;
@@ -503,6 +506,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     let input: FinishInput;
     let failed: string[] = [];
     let savedOnServer = 0;
+    let needsRecord: { id: string; thing: ServerThing }[] = [];
     let serverUndo = 0;
     // A run whose answer file could not be taken is stored as failed, with why: the verdict's own table says what that means.
     const stored = (run?.envelope as { fx_sandbox_answer?: { problem?: unknown; answer?: unknown } } | null | undefined)?.fx_sandbox_answer;
@@ -531,6 +535,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       input = outcome.input;
       failed = outcome.failedJourneyIds;
       savedOnServer = outcome.savedOnServer ?? 0;
+      needsRecord = outcome.needsRecord ?? [];
       serverUndo = outcome.serverUndo ?? 0;
       // The app refused this run's session something: a click that was refused can never be part of a pass.
       if (input.status === "verified" && refusals.length > 0) input = { status: "unverified", reason: "journey_blocked", result: input.result, accountCheck: input.accountCheck };
@@ -543,9 +548,8 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       const reported = reportedResults(run.envelope);
       const turned = "result" in input && (input.result ?? []).some((j) => j.result === "blocked" && j.for_person === undefined && reported.get(j.id) !== "blocked");
       if (input.status === "failed" && unplaced) input = { status: "unverified", reason: "journey_blocked", result: input.result, accountCheck: input.accountCheck };
-      const held = input.status === "unverified" && input.reason === "journey_blocked";
-      // On a row that still fails, a point of its own that was blocked keeps what the tester saw as well.
-      if ((held || input.status === "failed") && input.result != null) input = { ...input, result: input.result.map((j) => (reported.get(j.id) === "fail" && (unplaced || j.result === "blocked") ? { ...j, result: "blocked" as const, reported_fail: true } : j)) };
+      // On a row that still fails, a point of its own that was blocked keeps what the tester saw as well; so does a run that was cut short.
+      if (input.status !== "verified" && input.result != null) input = { ...input, result: input.result.map((j) => (reported.get(j.id) === "fail" && (unplaced || j.result === "blocked") ? { ...j, result: "blocked" as const, reported_fail: true } : j)) };
       if (input.status === "unverified" && input.reason === "journey_blocked") {
         if (refused) input = { ...input, detail: "person_step" };
         // A point the verdict itself took to a person is not a request that failed.
@@ -565,6 +569,15 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
         const changes = await tenant(accountId, (client) => readVerifyChanges(client, accountId, row.run_id!));
         const short = saveShortfall(changes, savedOnServer, serverUndo);
         if (short !== null) input = { status: "unverified", reason: "hollow_pass", result: input.result, accountCheck: input.accountCheck, detail: short };
+      }
+      // Mark, statement and record: a passed point whose thing the record holds no row of goes to a person, however the rest of the row ended.
+      if (needsRecord.length > 0 && row.run_id !== null && input.result != null) {
+        await revoke(row.run_id);
+        const unrecorded = new Set(unrecordedPoints(await tenant(accountId, (client) => readVerifyChanges(client, accountId, row.run_id!)), needsRecord));
+        if (unrecorded.size > 0) {
+          const result = input.result.map((j) => (unrecorded.has(j.id) && j.result === "pass" ? { ...j, result: "blocked" as const } : j));
+          input = input.status === "verified" ? { status: "unverified", reason: "journey_blocked", detail: "save_unclear", result, accountCheck: input.accountCheck } : { ...input, result };
+        }
       }
       // A part is kept only for a build that holds the merge, whatever it found: the later parts are added to it.
       if (input.status !== "unverified" || (split && (input.result ?? []).some((j) => j.not_checked === undefined))) {

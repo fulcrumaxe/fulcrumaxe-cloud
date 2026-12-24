@@ -323,6 +323,7 @@ export const SPEC_REFUSED_SENTENCES = Object.freeze({
   light_answer_too_large: "The Spec writer's answer was too large to keep, so no Spec was published." + SPEC_REFUSED_TAIL,
   light_spec_empty: "The Spec writer's answer had an empty Spec, so no Spec was published." + SPEC_REFUSED_TAIL,
   light_private_unclassified: "The Spec writer named a private-only path without saying whether it needs a change, so it was asked again." + SPEC_REFUSED_TAIL,
+  light_change_marks_missing: "The Spec writer didn't say for every point whether checking it needs a change, so it was asked again." + SPEC_REFUSED_TAIL,
   light_split_flag_missing: "The Spec writer's answer didn't say whether the work should be split into several pull requests, so no Spec was published." + SPEC_REFUSED_TAIL,
   invalid_file_scope: "The Spec writer didn't give a readable list of the files the change may touch, so no Spec was published." + SPEC_REFUSED_TAIL,
   spec_list_unreadable: "The Spec could not be published: it did not list the files it allows. Press Try the Spec again.",

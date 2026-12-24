@@ -1,3 +1,4 @@
+import { extractChange, isChangeMark, type ChangeMark } from './changeMark.js';
 import { classifyCriteria, classifyPersistence, type PersistenceKind } from './criteria.js';
 import { extractStart, isStartApp } from './startApps.js';
 
@@ -21,7 +22,11 @@ export interface Journey {
    * `persisted`, which needs a reload to pass. Set only where the journeys are derived, never by the tester.
    */
   persistence?: PersistenceKind;
+  /** D#6: whether checking it needs a change, and on what (changeMark.ts). Absent: the Spec did not say, and a check that may save leaves it to a person. */
+  change?: ChangeMark;
 }
+/** A point that needs a change is never read as view-only: what it saves has to be there after a reload. */
+const viewOnly = (text: string, change: ChangeMark | undefined): boolean => (change === undefined || change === 'none') && classifyPersistence(text) === 'view_only';
 export interface StandingJourney {
   id: string;
   text: string;
@@ -168,6 +173,11 @@ export function parseSpecCriteria(body: string | null | undefined): string[] {
   return numberedCriteria(body).slice(0, MAX_CRITERIA);
 }
 
+/** The numbers of the browser criteria of a Spec text that say nothing usable about needing a change: what the Spec writer is asked for once more. */
+export function unmarkedCriteria(specText: string): number[] {
+  return planJourneys({ specBody: specText, standing: [] }).journeys.filter((j) => j.change === undefined).map((j) => Number(j.id.slice(1)));
+}
+
 /** How many numbered criteria lie past the ones that are read. */
 export function countUnreadCriteria(body: string | null | undefined): number {
   return Math.max(0, numberedCriteria(body).length - MAX_CRITERIA);
@@ -190,7 +200,7 @@ export function personPointTexts(body: string | null | undefined, personCriteria
   const all = numberedCriteria(body);
   const listed = all.length - MAX_CRITERIA <= MAX_UNREAD_LISTED ? all.slice(MAX_CRITERIA).map((_, i) => MAX_CRITERIA + 1 + i) : [];
   // The same stripping as a journey's text (start marker, then the class tag).
-  const texts = classifyCriteria(all.map((t) => extractStart(t).text));
+  const texts = classifyCriteria(all.map((t) => extractChange(extractStart(t).text).text));
   return [...personCriteria, ...listed].map((n) => ({ n, text: cleanVerifyText(texts[n - 1]?.text) || '(This criterion has no readable text.)' }));
 }
 
@@ -235,7 +245,7 @@ export interface DeriveJourneysInput {
   specBody: string | null;
   standing: readonly StandingJourney[];
   /** Journeys an earlier row failed, to check again. A carried journey replaces the journey with the same id, or is added after the others. */
-  carried?: readonly { id: string; text: string; start?: string; foreign?: boolean }[];
+  carried?: readonly { id: string; text: string; start?: string; change?: ChangeMark; foreign?: boolean }[];
 }
 
 /** The journeys of a new row and the criteria it leaves to the checks. */
@@ -262,20 +272,26 @@ export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
   const out: Journey[] = [];
   const checksOnly: number[] = [];
   const personCriteria: number[] = [];
-  const extracted = parseSpecCriteria(input.specBody).map(extractStart);
+  const extracted = parseSpecCriteria(input.specBody).map((raw) => {
+    const start = extractStart(raw);
+    return { ...start, ...extractChange(start.text) };
+  });
   for (const c of classifyCriteria(extracted.map((e) => e.text))) {
-    const start = extracted[c.n - 1]!.start;
+    const { start, change } = extracted[c.n - 1]!;
     if (c.kind === 'code') checksOnly.push(c.n);
     else if (c.kind === 'person') personCriteria.push(c.n);
     else if (c.text !== '') {
       const j: Journey = { id: `c${c.n}`, source: 'criterion', text: c.text };
       if (start !== undefined) j.start = start;
-      if (classifyPersistence(c.text) === 'view_only') j.persistence = 'view_only';
+      if (change !== undefined) j.change = change;
+      if (viewOnly(c.text, change)) j.persistence = 'view_only';
       out.push(j);
     }
   }
   for (const s of input.standing.slice(0, MAX_STANDING)) {
-    if (STANDING_ID_RE.test(s.id)) out.push({ id: `s_${s.id}`, source: 'standing', text: cleanVerifyText(s.text) });
+    if (!STANDING_ID_RE.test(s.id)) continue;
+    const { text, change } = extractChange(cleanVerifyText(s.text));
+    out.push({ id: `s_${s.id}`, source: 'standing', text, ...(change === undefined ? {} : { change }) });
   }
   for (const carried of input.carried ?? []) {
     // A failure carried from ANOTHER item (a bug item's original) has that item's numbering, not this Spec's: it gets an id of its own, so it neither replaces nor stands for this item's point of the same number.
@@ -285,9 +301,11 @@ export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
     const at = out.findIndex((j) => j.id === c.id);
     // The current Spec wins either way: a journey it has (same id) keeps ITS start or none (a dropped marker drops the carried start); only a journey the Spec no longer has keeps the carried one.
     const start = at >= 0 ? out[at]!.start : isStartApp(c.start) ? c.start : undefined;
+    // The Spec's mark is for the Spec's words: it stands for a carried failure only when the text is the same, else the carried one keeps its own.
+    const change = at >= 0 && (text === '' || text === out[at]!.text) ? out[at]!.change : isChangeMark(c.change) ? c.change : undefined;
     const withStart = (j: Journey): Journey => {
-      const s = start === undefined ? j : { ...j, start };
-      return classifyPersistence(s.text) === 'view_only' && CRITERION_JOURNEY_RE.test(c.id) ? { ...s, persistence: 'view_only' } : s;
+      const s = { ...j, ...(start === undefined ? {} : { start }), ...(change === undefined ? {} : { change }) };
+      return viewOnly(s.text, change) && CRITERION_JOURNEY_RE.test(c.id) ? { ...s, persistence: 'view_only' } : s;
     };
     if (at >= 0) out[at] = withStart({ id: c.id, source: 'recheck', text: text === '' ? out[at]!.text : text });
     else if (text !== '') out.push(withStart({ id: c.id, source: 'recheck', text }));
