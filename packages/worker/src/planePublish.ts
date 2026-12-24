@@ -6,13 +6,14 @@ import { CHILD_BODY_CLOSING_CODE, buildPlanePushText, prFooterSkipReason } from 
 import { safeChildTitle } from "@fx/core/src/work-items/childTitle.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND } from "@fx/core/src/repos/publicChangeCopy.js";
-import { PUBLISH_ATTEMPT_LIMIT, isDeterministicScanRefusal, mayRetryPublish, pairingDigest, publicPullRequestUrlMatches, readPlanePush, recordUpdatedHead, SCOPE_REFUSED_BRANCH_SQL, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlanePushState, type RetryFacts, type VerifiedOutcome } from "@fx/core/src/repos/planePushRecord.js";
-import { BASE_SYNCED, REPLACE_ROUND_CODES, REPUBLISH_BRANCH_MOVED,REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
+import { PUBLISH_ATTEMPT_LIMIT, PROOF_HELD_EVENT, hasPushAttemptLeft, isDeterministicScanRefusal, readHeldHead, mayPushHeldUpdate, mayRetryPublish, readRetryFacts, pairingDigest, publicPullRequestUrlMatches, readPlanePush, recordUpdatedHead, SCOPE_REFUSED_BRANCH_SQL, recordVerifiedOutcome, UPDATED_AFTER_KEEP_EVENT, updatedAfterKeepPayload, type PlanePushState, type RetryFacts, type VerifiedOutcome } from "@fx/core/src/repos/planePushRecord.js";
+import { proveHead, type Unproven } from "./publishProof.js";
+import { BASE_SYNCED, REPUBLISH_BRANCH_CHANGED, REPUBLISH_NO_RECORD, REPLACE_ROUND_CODES,REPUBLISH_BRANCH_MOVED,REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_TIP_MOVED } from "@fx/core/src/work-items/baseSync.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { readWakeCheck, WAKE_NOTE_EVENT, type WakeNote } from "@fx/core/src/repos/publishWakeCheck.js";
 import { resolveBuildIdentity, type BuildIdentity, type BuildPurpose } from "@fx/core/src/work-items/buildIdentity.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
-import { FIX_BASE_EVENT, attemptWord, recordRepublishRefusal } from "./fixRoundBase.js";
+import { FIX_BASE_EVENT, recordRepublishRefusal } from "./fixRoundBase.js";
 import { haltOnScanRefusal } from "./publishHalt.js";
 import { raiseAfterLeaseFailure, type FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { BASE_FIX_OWED, MAX_UPDATE_RECOVERIES, bringUpToDate, hasRunEvent, oweBaseFix } from "./publishRecovery.js";
@@ -101,6 +102,10 @@ export interface PlanePublishDeps {
   /** D#598 P1f-5c: a stacked item's pull request opens against its parent's branch, read through the build step's own port. */
   stackBase?: StackBasePort;
   now?: () => number;
+  /** `observe`: what a push nobody pressed cannot account for is logged and sent as before. Absent or anything else: it is held for a person (`publishProof.ts`). */
+  proofMode?: "enforce" | "observe";
+  /** The waits for a late push record; a real timer when absent. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** The refusals a newer main can cure by itself. `parent_not_on_default` is the restack wake's (restack.ts); content and permission refusals are never here. */
@@ -124,6 +129,8 @@ interface Facts {
   runId: string;
   status: string;
   sandboxSide: boolean;
+  /** The private head the public branch was last built from. */
+  sourceHead: string | null;
   baseSha: string | null;
   workItemId: string;
   repo: { id: string; owner: string; name: string };
@@ -193,7 +200,7 @@ async function readFacts(client: PoolClient, accountId: string, which: { runId: 
   );
   const p = pairs[0];
   const { rows: pushes } = await client.query(
-    `SELECT id, code, code_repo, branch, pairing_digest, state, head_sha, replace_authorized_head, pr_number, managed_by_person_at IS NOT NULL AS managed FROM plane_pushes
+    `SELECT id, code, code_repo, branch, pairing_digest, state, head_sha, source_head, replace_authorized_head, pr_number, managed_by_person_at IS NOT NULL AS managed FROM plane_pushes
       WHERE account_id = $1 AND work_item_id = $2 AND repo_id = $3
       ORDER BY COALESCE(lower(code_repo) = lower($4::text), false) DESC, created_at DESC, id DESC LIMIT 1`,
     [accountId, r.work_item_id, r.dispatch_repo_id, p?.code_repo ?? null],
@@ -224,6 +231,7 @@ async function readFacts(client: PoolClient, accountId: string, which: { runId: 
     stamp: typeof push.replace_authorized_head === "string" ? push.replace_authorized_head : typeof push.head_sha === "string" ? push.head_sha : null, fixBase, updateAttempts: updates[0]?.n ?? 0, prNumber: typeof push.pr_number === "number" ? push.pr_number : null,
     runId: r.run_id, status: r.status, sandboxSide: r.sandbox_side === true, baseSha: buildBase, workItemId: r.work_item_id,
     repo: { id: r.dispatch_repo_id, owner: r.gh_owner, name: r.gh_name }, title: r.title,
+    sourceHead: typeof push.source_head === "string" ? push.source_head : null,
     pushId: push.id, code: typeof push.code === "string" ? push.code : null, codeRepo: push.code_repo, branch: push.branch, stampedDigest: push.pairing_digest, state: push.state, managedByPerson: push.managed === true,
     // An item refused before any sandbox was started has no attempt yet; its executor ran in the sandbox, so a retry is a sandbox retry.
     pushAttempts: stats[0]?.n ?? 0, runPushAttempts: own[0]?.pushes ?? 0, privatePrDone: own[0]?.marked === true, lastPushRuntime: stats[0]?.last ?? (r.sandbox_side === true ? "sandbox" : null),
@@ -326,6 +334,25 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
   }
   if (head === null) return refuse("bad_input", "head_missing");
   if (expectedHead !== undefined && head !== expectedHead) return { kind: "skipped", why: "not_retryable" };
+  const heldHead = () => withTenant(deps.pool, accountId, (c) => readHeldHead(c, accountId, facts.workItemId));
+  /** Holds the first publish for a person, at this commit. */
+  const hold = async (why: Unproven): Promise<PublishResult> => {
+    await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, facts.runId, PROOF_HELD_EVENT, { head }));
+    return refuse(why === "branch_changed" ? "publish_branch_changed" : "publish_no_record");
+  };
+  // The publish at the end of a run, with nobody pressing. The other unpressed pushes prove their head against the refused one before they get here (`unpressedHead`, the wake).
+  // With the pushes used up nothing can be sent, so nothing is proven: the item ends at the retry limit, as it did.
+  if ((mode === "first" || mode === "after_refusal") && hasPushAttemptLeft(facts.pushAttempts)) {
+    const why = await unproven(deps, accountId, facts, build.branch, head);
+    if (why !== null) return hold(why);
+    // An item held before is bound from here to what the platform has now accounted for.
+    if ((await heldHead()) !== null) await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, facts.runId, PROOF_HELD_EVENT, { head }));
+  }
+  // A press on an item that was held is for the commit the card names, however the press before it ended.
+  if (mode === "retry") {
+    const held = await heldHead();
+    if (held !== null && !(await onlyPlatformMerges(deps, accountId, facts, build.branch, held, head))) return hold("branch_changed");
+  }
   if (defaultTip === null || !SHA.test(defaultTip)) return refuse("bad_input", "default_tip_missing");
   // D#6 FIRST-PUBLISH-BASE-DRIFT: a round before this publish may have merged the pull request's base into the branch, so the diff base is read by the hook from the fetched commits, never from a record. A change on the default
   // branch is diffed from the merge base of its head with the default branch. A stacked change is diffed from the merge base of its head with its parent's branch tip as the build step's own port reads it now (an open parent whose
@@ -596,12 +623,12 @@ async function livePullRequestState(deps: PlanePublishDeps, accountId: string, f
  * repository, and the round must carry the base the cloud signed in its create transaction. Whatever goes wrong ends with the item in Needs a person and the push row untouched (it still shows the
  * earlier change), never `refused`: nothing here offers "Try the push again", which would be a first push.
  */
-async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts, recovering = false): Promise<PublishResult> {
+async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts, recovering = false, press?: { held: string | null }): Promise<PublishResult> {
   const now = deps.now ?? Date.now;
   const fixBase = facts.fixBase!;
   const who = { accountId, workItemId: facts.workItemId };
-  const stopWith = async (code: string): Promise<PublishResult> => {
-    const recorded = await withTenant(deps.pool, accountId, (c) => recordRepublishRefusal(c, who, { code, prNumber: null, moveToNeedsPerson: true, attempt: facts.runId }));
+  const stopWith = async (code: string, held?: string): Promise<PublishResult> => {
+    const recorded = await withTenant(deps.pool, accountId, (c) => recordRepublishRefusal(c, who, { code, prNumber: null, moveToNeedsPerson: true, attempt: facts.runId, ...(held === undefined ? {} : { headSha: held }) }));
     // D#598 P1g-3a-3: a round a person's Replace started is recorded under its Replace code, and the question is raised again.
     if (REPLACE_ROUND_CODES.includes(recorded)) await raiseAfterLeaseFailure(deps.pool, deps.hosted.branchHead, who);
     return { kind: "refused", code: recorded, attemptNo: null };
@@ -648,6 +675,15 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
   if (live === "closed") return stopWith(REPUBLISH_PR_CLOSED);
   if (live === "merged") return stopWith(REPUBLISH_PR_MERGED);
   if (live !== "open") return stopWith(REPUBLISH_FAILED);
+  if (press !== undefined) {
+    // A press is for the commit the card named.
+    if (press.held === null || !(await onlyPlatformMerges(deps, accountId, facts, fixBase.branch, press.held, head))) return stopWith(REPUBLISH_BRANCH_CHANGED, head);
+  } else {
+    // What an earlier attempt of this run was allowed to send stays allowed with the platform's merges on top: a recovery after a press goes on, a commit added since does not.
+    const sent = facts.updateAttempts > 0 ? (await lastUpdate(deps, accountId, facts)).head : null;
+    const why = sent !== null && (await onlyPlatformMerges(deps, accountId, facts, fixBase.branch, sent, head)) ? null : await unproven(deps, accountId, facts, fixBase.branch, head);
+    if (why !== null) return stopWith(why === "branch_changed" ? REPUBLISH_BRANCH_CHANGED : REPUBLISH_NO_RECORD, head);
+  }
 
   const attemptId = randomUUID();
   const name = sandboxNameFor({ role: PLANE_PUBLISH_ROLE, runId: attemptId, attemptId });
@@ -751,15 +787,15 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
 }
 
 /** The private base the newest update attempt of this run was built from, and how it ended. */
-async function lastUpdate(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<{ outcome: string | null; base: string | null }> {
+async function lastUpdate(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<{ outcome: string | null; base: string | null; head: string | null }> {
   const { rows } = await withTenant(deps.pool, accountId, (c) =>
-    c.query<{ outcome: string | null; base: string | null }>(
-      `SELECT a.outcome, pr.envelope->'publish'->>'private_base' AS base FROM plane_push_attempts a JOIN agent_runs pr ON pr.account_id = a.account_id AND pr.id = a.run_id
+    c.query<{ outcome: string | null; base: string | null; head: string | null }>(
+      `SELECT a.outcome, pr.envelope->'publish'->>'private_base' AS base, pr.envelope->'publish'->>'private_head' AS head FROM plane_push_attempts a JOIN agent_runs pr ON pr.account_id = a.account_id AND pr.id = a.run_id
         WHERE a.account_id = $1 AND a.plane_push_id = $2 AND a.kind = 'fix_round' AND pr.parent_run_id = $3 ORDER BY a.attempt_no DESC LIMIT 1`,
       [accountId, facts.pushId, facts.runId],
     ),
   );
-  return rows[0] ?? { outcome: null, base: null };
+  return rows[0] ?? { outcome: null, base: null, head: null };
 }
 
 /** Not a person's Replace round (its lease is single-use) or a merge-conflict round (judged on its own history rules). */
@@ -770,7 +806,12 @@ const mayRecoverRound = async (deps: PlanePublishDeps, accountId: string, facts:
 async function recoveryUnfinished(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<boolean> {
   if (!(await mayRecoverRound(deps, accountId, facts)) || (await lastUpdate(deps, accountId, facts)).outcome !== "base_diverged") return false;
   const { rows } = await withTenant(deps.pool, accountId, (c) =>
-    c.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'escalated' AND dedupe_key = $3", [accountId, facts.workItemId, `${REPUBLISH_FAILED}:${attemptWord(facts.runId)}`]),
+    // Recorded after the last attempt: one an earlier press recorded before any attempt says nothing about this recovery.
+    c.query(
+      `SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'escalated' AND code = $3
+          AND created_at > (SELECT max(a.created_at) FROM plane_push_attempts a WHERE a.account_id = $1 AND a.plane_push_id = $4 AND a.kind = 'fix_round')`,
+      [accountId, facts.workItemId, REPUBLISH_FAILED, facts.pushId],
+    ),
   );
   return rows.length === 0;
 }
@@ -837,6 +878,29 @@ async function parentPublishedHead(deps: PlanePublishDeps, accountId: string, pa
   if (restacked !== null && SHA.test(restacked)) return { parentFinalHead: restacked };
   const push = await withTenant(deps.pool, accountId, (c) => readPlanePush(c, accountId, parentId));
   return push?.sourceHead != null && SHA.test(push.sourceHead) ? { parentFinalHead: push.sourceHead } : {};
+}
+
+/** Whether `head` is `from`, or `from` with nothing but the platform's recorded merges on top. A read that fails answers no. */
+async function onlyPlatformMerges(deps: PlanePublishDeps, accountId: string, facts: Facts, branch: string, from: string, head: string): Promise<boolean> {
+  if (head === from) return true;
+  try {
+    return (await deps.onlyBaseMerges?.({ repo: facts.repo, branch, from, head, made: await recordedMerges(deps.pool, accountId, facts.workItemId), ...(await publishedParent(deps, accountId, facts.workItemId)) })) === true;
+  } catch {
+    // fx-swallow-ok: GitHub could not be asked, so nothing is shown to be only merges
+    return false;
+  }
+}
+
+/** Why `head` must not be sent without a person, or null. In `observe` it is only logged. */
+async function unproven(deps: PlanePublishDeps, accountId: string, facts: Facts, branch: string, head: string): Promise<Unproven | null> {
+  const why = await proveHead(deps.pool, {
+    accountId, workItemId: facts.workItemId, runId: facts.runId, repoId: facts.repo.id, branch, head, published: facts.sourceHead, ...(deps.sleep ? { sleep: deps.sleep } : {}),
+    onlyMerges: (from, to) => onlyPlatformMerges(deps, accountId, facts, branch, from, to),
+  });
+  if (why === null) return null;
+  const mode = deps.proofMode === "observe" ? "observe" : "enforce";
+  console.info(JSON.stringify({ event: "plane.publish_unproven", work_item_id: facts.workItemId, reason: why, mode }));
+  return mode === "observe" ? null : why;
 }
 
 /** A stacked item's parent as the platform published it: its branch, and the head our push record has. */
@@ -930,6 +994,12 @@ async function retryStackedPieces(deps: PlanePublishDeps, accountId: string, wor
  */
 async function retry(deps: PlanePublishDeps, accountId: string, workItemId: string, mode: "retry" | "auto" = "retry"): Promise<PublishResult> {
   const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { workItemId }));
+  // A person's press on a fix round's held-back update: the same update, for the commit that was held. A press cut off between its two attempts is finished.
+  if (mode === "retry" && facts !== null && facts.sandboxSide && facts.fixBase !== null) {
+    const push = await withTenant(deps.pool, accountId, (c) => readRetryFacts(c, facts.workItemId));
+    if (push !== null && mayPushHeldUpdate(push)) return republish(deps, accountId, facts, true, { held: push.heldHead ?? null });
+    if (facts.state === "pr_opened" && facts.status === "succeeded" && facts.updateAttempts > 0 && (await recoveryUnfinished(deps, accountId, facts))) return recoverUpdate(deps, accountId, facts);
+  }
   // A piece waiting for its merged parent has nothing a push could change: none is made, so none of the three attempts is used.
   if (facts !== null && RESTACK_CURES.includes(facts.code ?? "") && mayRetryPublish(facts) && (await markRestackWaiting(deps.pool, deps.fixHeads, { accountId, workItemId: facts.workItemId }, facts.repo))) return { kind: "refused", code: RESTACK_WAITING, attemptNo: null };
   if (facts !== null && WAKE_RETRY_CODES.includes(facts.code ?? "") && deps.fixHeads && mayRetryPublish(facts)) {

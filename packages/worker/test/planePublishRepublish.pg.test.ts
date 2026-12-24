@@ -75,6 +75,8 @@ describe("a sandbox fix round updates the open public pull request [pg]", () => 
         openPullRequest: async () => (gh.opened++, { number: 10, url: "https://github.com/acme/widgets-public/pull/10" }),
       },
       now: () => 1_000_000,
+      // Made-up commit ids with no push records: the proof is publishRecovery.pg's subject.
+      proofMode: "observe", sleep: async () => {},
       ...over,
     };
   }

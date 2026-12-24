@@ -129,6 +129,8 @@ describe("a planned PR child's paired publish [pg]", { timeout: 90_000 }, () => 
       hosted: { verifyPushed: hosted.verifyPushed, verifyPullRequest: hosted.verifyPullRequest, pullRequestState: hosted.pullRequestState, openPullRequest: hosted.openPullRequest, branchHead: hosted.branchHead },
       pullRequests: draftPort,
       now: () => 1_000_000,
+      // Made-up commit ids with no push records: the proof is publishRecovery.pg's subject.
+      proofMode: "observe", sleep: async () => {},
     };
   }
 

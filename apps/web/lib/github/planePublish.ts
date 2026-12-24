@@ -36,6 +36,8 @@ export function createPlanePublishPorts(env: NodeJS.ProcessEnv = process.env): N
     hosted: { verifyPushed: (i) => hosted.verifyPushed(i), verifyPullRequest: (i) => hosted.verifyPullRequest(i), findOpenPullRequest: (i) => hosted.findOpenPullRequest(i), pullRequestState: (i) => hosted.pullRequestState(i), openPullRequest: (i) => hosted.openPullRequest(i), ensureFullCiLabel: (i) => hosted.ensureFullCiLabel(i), branchHead: (i) => hosted.branchHead(i) },
     // D#598 P1f-5c: the private pull request is opened the way a runner run's `done` opens it (the same port and token kind), and a stacked item's goes against its parent's branch.
     pullRequests: createAppRunPullRequestPort(),
+    // Only the exact word observes: unset or anything else holds what cannot be accounted for.
+    proofMode: env.FX_PUBLISH_PROOF_MODE === "observe" ? "observe" : "enforce",
     onlyBaseMerges: async ({ repo, branch, from, head, made, parent }) => {
       // The login of the App this repository is installed under, the one its base sync merges as. A failed read throws, so nothing is spent.
       const appLogin = await readRepoAppLogin(repo.id);

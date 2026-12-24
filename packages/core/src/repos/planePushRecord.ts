@@ -1,5 +1,6 @@
 import { TERMINAL_WORK_ITEM_STAGES } from '../work-items/stages.js';
 import { SCOPE_REFUSAL_EVENT } from '../work-items/scopeRefusal.js';
+import { HELD_UPDATE_CODES } from '../work-items/baseSync.js';
 import type { PoolClient } from 'pg';
 import { pairingDigest } from '@fulcrumaxe/runner-protocol/pairingDigest';
 
@@ -58,6 +59,32 @@ export interface RetryFacts {
   scopeRefused?: boolean;
   /** True while a push attempt of this row is running: the retry is not offered beside it. */
   publishing?: boolean;
+  /** The code a fix round's update was held back under (`HELD_UPDATE_CODES`), while no update has been tried since; else null. */
+  heldUpdate?: string | null;
+  /** The private commit that hold was about: the one the card names, and the only one a press sends (with nothing but the platform's merges on top). */
+  heldHead?: string | null;
+}
+
+/** On the executor run whose first publish was held for a person: `{ head }`, the private commit the press is for. */
+export const PROOF_HELD_EVENT = 'plane.publish_held';
+
+/**
+ * The commit a press of the item's first publish is bound to, once it has been held; else null. A press that is refused for another reason (a moved main) does not
+ * release it: only a newer hold, or a commit the platform has since accounted for itself, replaces it.
+ */
+export async function readHeldHead(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<string | null> {
+  const { rows } = await client.query<{ head: string | null }>(
+    `SELECT e.payload->>'head' AS head FROM run_events e JOIN agent_runs r ON r.account_id = e.account_id AND r.id = e.run_id
+      WHERE r.account_id = $1 AND r.work_item_id = $2 AND e.kind = $3
+      ORDER BY e.created_at DESC, e.seq DESC LIMIT 1`,
+    [accountId, workItemId, PROOF_HELD_EVENT],
+  );
+  return rows[0]?.head ?? null;
+}
+
+/** Whether "Try the push again" applies to an open public pull request whose update was held back for a person. */
+export function mayPushHeldUpdate(f: RetryFacts): boolean {
+  return f.state === 'pr_opened' && f.heldUpdate != null && !f.managedByPerson;
 }
 
 /**
@@ -541,8 +568,11 @@ export const SCOPE_REFUSED_BRANCH_SQL = `COALESCE((SELECT EXISTS (SELECT 1 FROM 
  * has no attempt yet; its executor ran in the sandbox, so the retry is a sandbox retry (the worker's reader makes the same reading). Null for an item with no row.
  */
 export async function readRetryFacts(client: Queryable, workItemId: string): Promise<RetryFacts | null> {
-  const { rows } = await client.query<{ state: PlanePushState; code: string | null; managed: boolean; publishing: boolean; n: number; last: RetryFacts['lastPushRuntime']; sandbox_side: boolean | null; scope_refused: boolean }>(
+  const { rows } = await client.query<{ state: PlanePushState; code: string | null; managed: boolean; publishing: boolean; n: number; last: RetryFacts['lastPushRuntime']; sandbox_side: boolean | null; scope_refused: boolean; held: [string, string | null] | null }>(
     `SELECT p.state, p.code, p.managed_by_person_at IS NOT NULL AS managed,
+            (SELECT json_build_array(e.code, e.head_sha) FROM work_item_driver_events e WHERE e.account_id = p.account_id AND e.work_item_id = p.work_item_id AND e.kind = 'escalated' AND e.code = ANY($2::text[])
+                AND NOT EXISTS (SELECT 1 FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'fix_round' AND a.created_at > e.created_at)
+              ORDER BY e.seq DESC LIMIT 1) AS held,
             EXISTS (SELECT 1 FROM plane_push_attempts a JOIN agent_runs r ON r.account_id = a.account_id AND r.id = a.run_id
                      WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'push' AND a.finished_at IS NULL AND r.status IN ('pending', 'running')) AS publishing,
             (SELECT count(*)::int FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'push') AS n,
@@ -551,9 +581,9 @@ export async function readRetryFacts(client: Queryable, workItemId: string): Pro
               ORDER BY r.created_at DESC, r.id LIMIT 1) AS sandbox_side,
             ${SCOPE_REFUSED_BRANCH_SQL} AS scope_refused
        FROM plane_pushes p WHERE p.work_item_id = $1 ORDER BY p.created_at DESC, p.id DESC LIMIT 1`,
-    [workItemId],
+    [workItemId, HELD_UPDATE_CODES],
   );
   const r = rows[0];
   if (!r) return null;
-  return { state: r.state, code: r.code, managedByPerson: r.managed === true, publishing: r.publishing === true, pushAttempts: r.n, lastPushRuntime: r.last ?? (r.sandbox_side === true ? 'sandbox' : null), scopeRefused: r.scope_refused === true };
+  return { heldUpdate: r.held?.[0] ?? null, heldHead: r.held?.[1] ?? null, state: r.state, code: r.code, managedByPerson: r.managed === true, publishing: r.publishing === true, pushAttempts: r.n, lastPushRuntime: r.last ?? (r.sandbox_side === true ? 'sandbox' : null), scopeRefused: r.scope_refused === true };
 }
