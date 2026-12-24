@@ -149,7 +149,18 @@ const SETUP_LINES = {
   git_ticket_unavailable: "The cloud is not set up for Cloud-verified runs yet (it cannot sign git access for your runner). An admin needs to finish the setup; your runner is fine.",
   sandbox_stub_committed: "The agent committed empty placeholder files the sandbox makes, so the runner did not publish it. Build again.",
 };
-const STAGE_LINES = { workspace_ready: "The secure sandbox is ready", cloned: "Repository cloned", deps_installed: "Dependencies installed", deps_install_failed: "Dependencies did not install", deps_install_unknown: "Whether dependencies installed could not be checked", pass_not_counted: "This pass does not count: the dependencies were not installed", base_updated: "The branch was brought up to date with the default branch", writing_result: "Writing up the result" };
+/** Why dependencies can never be installed, one line per code. A copy of packages/core/src/runActions/depsCause.ts (a core test pins the two equal). */
+const DEPS_CAUSE_LINES = {
+  deps_yarn: "This project uses yarn, which isn't supported yet",
+  deps_bun: "This project uses bun, which isn't supported yet",
+  deps_shrinkwrap: "This project uses npm-shrinkwrap.json, which isn't supported yet",
+  deps_lockfile_subfolder: "This project's only lockfile is in a subfolder, which isn't supported yet",
+  deps_lockfile_linked: "This project's lockfile is a link, which isn't used",
+  deps_lockfile_oversized: "This project's lockfile is too large to install from",
+  deps_lockfile_missing: "The lockfile is missing or empty",
+  deps_project_unchecked: "The whole project could not be checked for dependencies (it is too large or deep to search, or a package.json in it is a link, over 1 MB or could not be read)",
+};
+const STAGE_LINES = { ...DEPS_CAUSE_LINES, deps_none: "No dependencies to install", workspace_ready: "The secure sandbox is ready", cloned: "Repository cloned", deps_installed: "Dependencies installed", deps_install_failed: "Dependencies did not install", deps_install_unknown: "Whether dependencies installed could not be checked", pass_not_counted: "This pass does not count: nothing shows the dependencies were installed", base_updated: "The branch was brought up to date with the default branch", writing_result: "Writing up the result" };
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const num = (v) => (Number.isFinite(v) ? v : null);
 
@@ -695,6 +706,7 @@ const FAILURE_TEXT = {
   agent_start_timeout: "The agent did not start in time.",
   clone_failed: "The repository could not be cloned into the sandbox.",
   clone_too_large: "The repository is too large to clone.",
+  ...Object.fromEntries(Object.entries(DEPS_CAUSE_LINES).map(([code, line]) => [code, line + ". No model was run."])),
   empty_agent_output: "The agent finished without giving an answer.",
   model_key_broken: "The model key was refused or is no longer valid.",
   sandbox_stopped: "The sandbox was stopped before the run finished.",

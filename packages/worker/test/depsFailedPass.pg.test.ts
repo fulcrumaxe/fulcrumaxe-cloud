@@ -96,7 +96,7 @@ describe("a pass from a run whose install failed [pg]", { timeout: 60_000 }, () 
     expect(await createRunActionFacade(writerPool, {} as ExecutionTargetRegistry).claimRunAction(row.action_id, 600)).not.toBeNull();
     return row.action_id;
   }
-  type Stage = "deps_installed" | "deps_install_failed" | "deps_install_unknown" | null;
+  type Stage = "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | null;
   interface Ended {
     role?: string;
     attempt?: number;
@@ -118,8 +118,8 @@ describe("a pass from a run whose install failed [pg]", { timeout: 60_000 }, () 
   }
   async function mark(t: World, runId: string, stage: Exclude<Stage, null>): Promise<void> {
     if (t.mode === "sandbox") return recordRunStage(writerPool, { accountId: t.a.accountId, runId, stage });
-    // A local runner sends a stage event (it has no "unknown": it has no detect command); the platform projects it.
-    if (stage === "deps_install_unknown") throw new Error("a runner never marks this");
+    // A local runner sends a stage event (it has no "unknown", having no detect command, and no "none" yet); the platform projects it.
+    if (stage === "deps_install_unknown" || stage === "deps_none") throw new Error("a runner never marks this");
     await withTenant(writerPool, t.a.accountId, async (c) => projectRunnerProgress(c, { accountId: t.a.accountId, runId, stored: [{ type: "stage", stage, seq: 1, ts: new Date().toISOString() } as never] }));
   }
   const stages = async (runId: string): Promise<string[]> => (await admin.query("SELECT payload->>'stage' AS s FROM run_events WHERE run_id = $1 AND kind = 'run.stage' ORDER BY seq", [runId])).rows.map((r) => r.s as string);
@@ -163,12 +163,37 @@ describe("a pass from a run whose install failed [pg]", { timeout: 60_000 }, () 
   });
 
   it.each([
-    ["no lockfile, so no mark at all", null],
+    ["nothing to install", "deps_none"],
     ["an install that worked", "deps_installed"],
-  ] as const)("a pass counts after %s", async (_name, stage) => {
+  ] as const)("a cloud pass counts after %s", async (_name, stage) => {
     const t = await world();
     const run = await ended(t, { stage });
-    expect(await stages(run)).toEqual(stage === null ? [] : [stage]);
+    expect(await stages(run)).toEqual([stage]);
+    expect((await read(t, run)).envelope).toMatchObject({ verdict: "pass" });
+    expect(await gate(t)).toEqual([]);
+  });
+
+  it("a cloud run that ended for a fixed install cause is read with that cause, so it is not run again", async () => {
+    const t = await world();
+    const out = await t.advance.advanceStartRun({ accountId: t.a.accountId, workItemId: t.w, haltEpoch: 0, step: `review:${HEAD}:code-reviewer`, role: "code-reviewer", prompt: "review it", clone: true, headSha: HEAD, expectedExecutionMode: t.mode });
+    if (!out.ok) throw new Error(out.reason);
+    await writeRunStatus(writerPool, { accountId: t.a.accountId, runId: out.runId, from: "pending", to: "running" });
+    await writeRunStatus(writerPool, { accountId: t.a.accountId, runId: out.runId, from: "running", to: "failed", failureReason: "deps_yarn" });
+    expect(await read(t, out.runId)).toMatchObject({ status: "failed", done: true, envelope: null, failureReason: "deps_yarn" });
+  });
+
+  it("a cloud pass with no install mark at all does not count, and the reason says it could not be told", async () => {
+    const t = await world();
+    const run = await ended(t, { stage: null });
+    expect(await stages(run)).toEqual(["pass_not_counted"]);
+    expect(await read(t, run)).toMatchObject({ envelope: null, failureReason: "deps_install_unknown" });
+    expect(await gate(t)).toEqual(["verdict_not_pass_code_reviewer"]);
+  });
+
+  it("a local runner's pass with no mark still counts as a verdict: only the merge gate holds the automatic merge", async () => {
+    const t = await world("runner_local");
+    const run = await ended(t, { stage: null });
+    expect(await stages(run)).toEqual([]);
     expect((await read(t, run)).envelope).toMatchObject({ verdict: "pass" });
     expect(await gate(t)).toEqual([]);
   });
@@ -184,10 +209,10 @@ describe("a pass from a run whose install failed [pg]", { timeout: 60_000 }, () 
 
   it("a run that ended before this rule (a failed install, a pass, no mark) keeps its pass everywhere", async () => {
     const t = await world();
-    // What the earlier writer left: the install mark, the status move and the envelope, and nothing else.
-    const run = await ended(t, { stage: null });
+    // What the earlier writer left: the install mark, the status move and the envelope, and nothing else. The first mark stands in for that writer, which marked nothing on the pass.
+    const run = await ended(t, { stage: "deps_installed" });
     await recordRunStage(writerPool, { accountId: t.a.accountId, runId: run, stage: "deps_install_failed" });
-    expect(await stages(run)).toEqual(["deps_install_failed"]);
+    expect(await stages(run)).toEqual(["deps_installed", "deps_install_failed"]);
     expect((await read(t, run)).envelope).toMatchObject({ verdict: "pass" });
     expect(await t.listed()).toEqual([{ role: "code-reviewer", runId: run, attempt: 0, noVerdictEnds: 0 }]);
     expect(await gate(t)).toEqual([]);
@@ -209,7 +234,7 @@ describe("a pass from a run whose install failed [pg]", { timeout: 60_000 }, () 
     const out = await t.retry.performRetryRun(await press(t.a, run));
     expect(out).toMatchObject({ result: "done" });
     const counted = await world();
-    const answered = await ended(counted, { stage: null });
+    const answered = await ended(counted, { stage: "deps_installed" });
     expect(await counted.retry.performRetryRun(await press(counted.a, answered))).toEqual({ result: "refused", errorCode: "retry_has_verdict" });
   });
 });

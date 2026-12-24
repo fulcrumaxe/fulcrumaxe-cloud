@@ -63,15 +63,18 @@ export async function readEscalationCode(client: Pick<PoolClient, 'query'>, work
   return (await readEscalation(client, workItemId)).code;
 }
 
-async function readEscalation(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<{ code: string | null; reasons: readonly string[] }> {
-  const { rows } = await client.query<{ code: string | null; reasons: string[] | null }>(
-    `SELECT e.code, e.reasons FROM work_item_driver_events e
+/** `headMoved`: a push recorded after the stop left the pull request on another commit than the one the stop is about. */
+export async function readEscalation(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<{ code: string | null; reasons: readonly string[]; headMoved: boolean }> {
+  const { rows } = await client.query<{ code: string | null; reasons: string[] | null; head_moved: boolean }>(
+    `SELECT e.code, e.reasons,
+            COALESCE((SELECT p.head_sha <> e.head_sha FROM work_item_driver_events p WHERE p.work_item_id = e.work_item_id AND p.kind = 'pr_head_pushed' AND p.seq > e.seq ORDER BY p.seq DESC LIMIT 1), false) AS head_moved
+       FROM work_item_driver_events e
       WHERE e.work_item_id = $1::uuid AND e.kind = 'escalated'
         AND e.created_at >= COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz)
       ORDER BY e.seq DESC LIMIT 1`,
     [workItemId],
   );
-  return { code: rows[0]?.code ?? null, reasons: rows[0]?.reasons ?? [] };
+  return { code: rows[0]?.code ?? null, reasons: rows[0]?.reasons ?? [], headMoved: rows[0]?.head_moved ?? false };
 }
 
 /**

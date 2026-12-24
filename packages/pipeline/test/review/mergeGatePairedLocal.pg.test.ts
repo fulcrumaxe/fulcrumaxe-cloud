@@ -43,6 +43,13 @@ const BOT_TRUST = { botLogins: async () => [BOT_LOGIN], allowlist: () => null };
  * code repository, and the content check of the public head (the cloud cannot make it behind the fence; the runner will, in a later change).
  */
 const h = pgHarness();
+/** What a runner's install records on its review runs; a review without it holds the automatic merge. */
+const markInstalled = (workItemId: string) =>
+  h.admin.query(
+    `INSERT INTO run_events (account_id, run_id, seq, kind, payload) SELECT a.account_id, a.id, 1, 'run.stage', '{"stage":"deps_installed"}'::jsonb FROM agent_runs a
+      WHERE a.work_item_id = $1 AND a.runtime = 'runner' AND a.role <> 'executor' AND NOT EXISTS (SELECT 1 FROM run_events e WHERE e.run_id = a.id AND e.seq = 1)`,
+    [workItemId],
+  );
 const HEAD = "a".repeat(40);
 const PUB_HEAD = "c".repeat(40);
 const OTHER = "d".repeat(40);
@@ -104,6 +111,7 @@ async function world(o: Opts = {}) {
     for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer"]) {
       await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha, execution_mode, runner_id) VALUES ($1, $2, $3, 'runner', 'succeeded', '{\"verdict\":\"pass\"}'::jsonb, $4, 'runner_local', $5)", [accountId, workItemId, role, HEAD, runnerId]);
     }
+    await markInstalled(workItemId);
   } else {
     for (const role of ["code-reviewer", "acceptance-tester"]) {
       await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha, execution_mode) VALUES ($1, $2, $3, 'production', 'succeeded', '{\"verdict\":\"pass\"}'::jsonb, $4, 'sandbox')", [accountId, workItemId, role, HEAD]);
@@ -1384,6 +1392,7 @@ describe("a paired runner_local item blocked for an overlap: round, delta review
           roles.push(role);
           const id = randomUUID();
           await h.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, head_sha, execution_mode, runner_id) VALUES ($1, $2, $3, $4, 'runner', 'running', $5, 'runner_local', (SELECT id FROM runners WHERE account_id = $2 LIMIT 1))", [id, w.accountId, w.workItemId, role, delta.mergeCommitSha]);
+          await markInstalled(w.workItemId);
           return { ok: true, runId: id };
         },
         cancelRun: async () => undefined,
@@ -1428,6 +1437,7 @@ describe("a paired runner_local item blocked for an overlap: round, delta review
     // The runner's plane push republishes the public copy as one commit on the new tip, and its CI is still running: the gate asks again on CI alone, a CI without the expected signal is not green, and the full one goes.
     await h.admin.query("UPDATE plane_pushes SET head_sha = $2, tip_sha = $2, source_head = $3 WHERE work_item_id = $1", [w.workItemId, PUB2, MERGE]);
     await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha, execution_mode, runner_id) VALUES ($1, $2, 'security-reviewer', 'runner', 'succeeded', '{\"verdict\":\"pass\"}'::jsonb, $3, 'runner_local', (SELECT id FROM runners WHERE account_id = $1 LIMIT 1))", [w.accountId, w.workItemId, MERGE]);
+    await markInstalled(w.workItemId);
     w.pub.headSha = PUB2;
     // The expected set is what production's gate takes: the first round's record. It is NOT read from the public pull request now, whose last commit is the republished one: asked for the old head,
     // the fence answers for the new one, and what it shows is only what has posted so far.

@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import type { SandboxVerifySpec } from "./sandboxVerify.js";
 import type { Product, Role } from "./types.js";
 import type { BrowserMethod, ContextSection, ContextSpill, FixRoundKind, JobMemory } from "@fulcrumaxe/runner-protocol";
@@ -61,6 +62,8 @@ export type FailureReason =
   | "empty_agent_output"
   /** A preview's repository is over the clone size limit. */
   | "clone_too_large"
+  /** A reviewer's project can never be installed (`DEPS_CAUSE_WORDS`): the run ended before its agent was started. */
+  | DepsCause
   /** An executor build found its persistent sandbox in use by another session, and refused to touch it. */
   | "sandbox_busy"
   /** D#6 C12 A9: the reasons R2b's criteria name. Nothing in R3a produces them; the type carries them so R2b's writers
@@ -534,10 +537,18 @@ export class DispatchFailedError extends Error {
 export class AgentStartError extends Error {
   constructor(
     public readonly runId: string,
-    public readonly failureReason: Extract<FailureReason, "agent_start_timeout" | "sandbox_error" | "clone_failed" | "clone_too_large" | "sandbox_busy">,
+    public readonly failureReason: Extract<FailureReason, "agent_start_timeout" | "sandbox_error" | "clone_failed" | "clone_too_large" | "sandbox_busy" | DepsCause>,
   ) {
     super(`agent did not start for run ${runId}: ${failureReason}`);
     this.name = "AgentStartError";
+  }
+}
+
+/** Thrown by the launch of a reviewer on a project whose dependencies can never be installed: no agent was started. */
+export class DepsUnsupportedError extends Error {
+  constructor(public readonly reason: DepsCause) {
+    super(`dependencies cannot be installed: ${reason}`);
+    this.name = "DepsUnsupportedError";
   }
 }
 

@@ -43,7 +43,8 @@ describe('lineFor: fixed templates only', () => {
     expect(lineFor(STAGE_KIND, { stage: 'deps_install_failed' })).toBe('Dependencies did not install');
     expect(lineFor(STAGE_KIND, { stage: 'deps_installed' })).toBe('Dependencies installed');
     expect(lineFor(STAGE_KIND, { stage: 'deps_install_unknown' })).toBe('Whether dependencies installed could not be checked');
-    expect(lineFor(STAGE_KIND, { stage: 'pass_not_counted' })).toBe('This pass does not count: the dependencies were not installed');
+    expect(lineFor(STAGE_KIND, { stage: 'deps_none' })).toBe('No dependencies to install');
+    expect(lineFor(STAGE_KIND, { stage: 'pass_not_counted' })).toBe('This pass does not count: nothing shows the dependencies were installed');
     // An absent or unknown stage shows nothing, never null/undefined text.
     expect(lineFor(STAGE_KIND, { stage: null })).toBeNull();
     expect(lineFor(STAGE_KIND, { stage: 'deps_other' })).toBeNull();

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { SandboxPort, StartDetachedOptions } from "../src/sandboxPort.js";
-import { DispatchFailedError } from "../src/executionTarget.js";
+import { DispatchFailedError, DepsUnsupportedError } from "../src/executionTarget.js";
+import { DEPS_CAUSE_WORDS, type DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { CloneError, PREVIEW_WORKDIR } from "../src/repoClone.js";
 import { startAgentRun, type StartAgentRunInput } from "../src/startAgentRun.js";
 import { SandboxTarget } from "../src/targets/sandboxTarget.js";
@@ -118,5 +119,21 @@ describe("preview clone through the target [pg]", () => {
     const runId = (failure as DispatchFailedError).runId;
     expect((await db.admin.query(`SELECT status FROM agent_runs WHERE id = $1`, [runId])).rows[0].status).toBe("failed");
     expect(await reasonOf(runId)).toBe(reason);
+  });
+
+  it.each(Object.keys(DEPS_CAUSE_WORDS) as DepsCause[])("a launch refused for %s fails the run with that reason", async (reason) => {
+    const input = await scenario();
+    const t = target((port) => ({
+      ...port,
+      startDetached(handle) {
+        const failing = Promise.reject(new DepsUnsupportedError(reason));
+        failing.catch(() => undefined);
+        return { handle, hookFired: failing, launched: failing };
+      },
+    }));
+    const failure = await startAgentRun(db.runWriterPool, { sandbox: t.target }, input).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(DispatchFailedError);
+    expect((failure as DispatchFailedError).failureReason).toBe(reason);
+    expect(await reasonOf((failure as DispatchFailedError).runId)).toBe(reason);
   });
 });

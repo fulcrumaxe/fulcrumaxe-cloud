@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { reportError } from "@fx/telemetry";
-import { defectUnverifiableSql, environmentSql, findingsSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql } from "@fx/core/src/runActions/retryKind.js";
+import { defectUnverifiableSql, environmentSql, findingsSql, installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql } from "@fx/core/src/runActions/retryKind.js";
 import { MAX_REFRESHES } from "../mergeQueue/policy.js";
 import { effectiveRunRows, type HeadRuns } from "../mergeQueue/carryForward.js";
 import { requiredReviewers, shouldDispatchDebater } from "./requiredReviewers.js";
@@ -462,6 +462,8 @@ export type MergeBlockReason =
   | "auto_merge_not_allowed"
   /** D#845 ON-10e2b: the settings and the merge dial allow auto-merge and only the repository's visibility (not clearly private) holds the merge for a person. */
   | "public_repo_clamp"
+  /** A review this merge stands on did not record whether the dependencies were installed: the automatic merge is held, a merge by hand is not. */
+  | "install_unrecorded"
   | "human_merge_only"
   /** A person took it out of GitHub's merge queue (with the Remove button, or on GitHub) and has not pressed for the item since. */
   | "removed_from_merge_queue_by_you"
@@ -731,6 +733,8 @@ export interface RunRow {
   /** Computed in SQL (D#6 R3b, safeguard (b)): the row is a `runner_local` runner run whose runner is of this account, not revoked,
    * and registered by someone who holds owner or admin on the account right now. False for every other row. */
   runner_admin_ok?: boolean;
+  /** Computed in SQL (`installUnrecordedSql`): the run should say how the project was set up and does not. */
+  install_unrecorded?: boolean;
 }
 
 /** SQL for `RunRow.runner_admin_ok`, for a query over `agent_runs` aliased `ar`. One definition, shared with the security-flag read. */
@@ -875,7 +879,8 @@ export async function readRunsOnSha(client: PoolClient, accountId: string, workI
               false
             ) AS is_latest_terminal,
             isfinite(created_at) AS ts_ok,
-            COALESCE(${RUNNER_ADMIN_OK_SQL}, false) AS runner_admin_ok
+            COALESCE(${RUNNER_ADMIN_OK_SQL}, false) AS runner_admin_ok,
+            ${installUnrecordedSql("ar")} AS install_unrecorded
        FROM agent_runs ar
       WHERE account_id = $1 AND work_item_id = $2 AND head_sha = ANY($3::text[]) AND role = ANY($4::text[])
       ORDER BY created_at DESC, id`,
@@ -1071,6 +1076,8 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   if (allowed === PUBLIC_REPO_CLAMP_HOLD) reasons.push("public_repo_clamp");
   else if (allowed !== true) reasons.push("auto_merge_not_allowed");
   if (allowed === true) reasons.push(...(input.autoMergeHolds ?? []));
+  // A review with no install mark may not have run the project at all, so the cloud does not merge on it by itself: a missing mark is never permission.
+  if (allowed === true && rows.some((r) => r.is_latest && r.install_unrecorded === true && (roles as readonly string[]).includes(r.role))) reasons.push("install_unrecorded");
   // D#6 M1G-a: the operator's lock. A reason is always added, so the merge call below is unreachable for a locked repo.
   if (input.humanMergeOnly === true) reasons.push("human_merge_only");
   for (const r of input.extraBlockReasons ?? []) if (!reasons.includes(r)) reasons.push(r);
@@ -1135,7 +1142,7 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
  * fix does not make worse. `public_head_unrecorded` is NOT here: the round's start answers review-again for a public head that is not the stamped one, so it would start nothing and loop the review. Every other stop (a reviewer, CI, the author, a draft, a stacked item, a person-managed branch, an unreviewed public head, order, a busy repository) keeps the gate's own
  * answer: no paid round runs for an item held for those. The stop itself stays in the reasons; the gate runs all its checks again once the round has put a new head up.
  */
-const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left"];
+const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left", "install_unrecorded"];
 
 /** Bug 147: whether GitHub now calls the pull request conflicting at the gated head. Only a clear `dirty` with `mergeable: false` counts; a read that fails or is not settled is "no" (the stop stands as it was). */
 async function isConflicting(github: MergeGateGitHubPort, pr: PullRequestRef, headSha: string): Promise<boolean> {

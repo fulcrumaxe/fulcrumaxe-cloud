@@ -58,6 +58,8 @@ describe("scenario: a second blocked merge order on the same head is rerouted [p
     for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer"]) {
       await admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha, execution_mode, runner_id) VALUES ($1, $2, $3, 'runner', 'succeeded', '{\"verdict\":\"pass\"}'::jsonb, $4, 'runner_local', $5)", [a.accountId, workItemId, role, HEAD, runnerId]);
     }
+    // What the runner's install records; a review without it holds the automatic merge.
+    await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) SELECT account_id, id, 1, 'run.stage', '{\"stage\":\"deps_installed\"}'::jsonb FROM agent_runs WHERE work_item_id = $1 AND role <> 'executor'", [workItemId]);
     await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['.autonomous-team/**'])", [a.repoId, a.accountId]);
     await admin.query(
       `INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, state, head_sha, tip_sha, pr_number, pr_url, source_head)

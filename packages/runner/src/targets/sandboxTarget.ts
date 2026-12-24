@@ -23,6 +23,7 @@ import {
 } from "@fx/spend";
 import {
   AgentStartError,
+  DepsUnsupportedError,
   DispatchAbortedError,
   type AdmitResult,
   type CancelResult,
@@ -36,6 +37,7 @@ import {
   type RunLimit,
   type TerminalReport,
 } from "../executionTarget.js";
+import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { connectionEntitlement, ensureReportTag, keyRefOf } from "../outsideMeterSweep.js";
 import { buildFirewallPolicy, buildOperatorFirewallPolicy, buildVerifyFirewallPolicy, type DecryptTenantKey, type EncryptedTenantKey, type VerifyRouteEntry, type VerifyTarget } from "../firewallPolicy.js";
 import type { GithubForwardConfig } from "../githubForwardConfig.js";
@@ -764,6 +766,7 @@ export class SandboxTarget implements ExecutionTarget {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cloneReason: CloneError["reason"] | undefined;
     let cloneDetail: CloneError["detail"];
+    let depsCause: DepsUnsupportedError["reason"] | undefined;
     let failure: Record<string, unknown> = {};
     let busy = false;
     const outcome = await Promise.race([
@@ -776,6 +779,7 @@ export class SandboxTarget implements ExecutionTarget {
             cloneReason = err.reason;
             cloneDetail = err.detail;
           }
+          if (err instanceof DepsUnsupportedError) depsCause = err.reason;
           failure = launchFailureWords(err);
           return "failed" as const;
         },
@@ -810,7 +814,7 @@ export class SandboxTarget implements ExecutionTarget {
         ...(cloneDetail !== undefined && { clone_exit_code: cloneDetail.exitCode, clone_output_tail: cloneDetail.tail }),
       }),
     );
-    throw new AgentStartError(run.id, outcome === "timeout" ? "agent_start_timeout" : busy ? "sandbox_busy" : (cloneReason ?? "sandbox_error"));
+    throw new AgentStartError(run.id, outcome === "timeout" ? "agent_start_timeout" : busy ? "sandbox_busy" : (cloneReason ?? depsCause ?? "sandbox_error"));
   }
 
   /**
@@ -1483,7 +1487,7 @@ export class SandboxTarget implements ExecutionTarget {
     slice?: { restoreUsage?: unknown; collect: (text: string, sourceLine: number | undefined) => void },
   ): Promise<{
     onEvent: (event: NormalizedEvent, meta?: EventMeta) => Promise<void>;
-    onStage: (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_install_failed" | "deps_install_unknown") => void;
+    onStage: (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | DepsCause) => void;
     getSessionId: () => string | undefined;
     usageSnapshot: () => UsageMeterSnapshot;
   }> {

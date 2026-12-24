@@ -12,7 +12,7 @@ import { recordAgentActivity, recordAgentActivityCapped, recordRunStage } from "
  * D#2 PREVIEW-RUNNER-EVENTS: what a run's tool use and launch become in `run_events`, for the preview's live progress view.
  *
  * Two kinds of row, both through the same tenant-scoped, redacting writer every other run event uses:
- *   - `run.stage`      { stage: 'sandbox_ready' | 'cloned' | 'deps_installed' | 'deps_install_failed' | 'deps_install_unknown' | 'writing_result' }, at most once each per run;
+ *   - `run.stage`      { stage: 'sandbox_ready' | 'cloned' | 'deps_installed' | 'deps_none' | 'deps_install_failed' | 'deps_install_unknown' | 'writing_result' }, at most once each per run;
  *   - `agent.activity` { tool: 'read' | 'list' | 'search' | 'test' | 'command', path?, pattern?, command? }.
  *
  * An activity row holds ONLY a coarse kind plus a repo-relative path or a short search term, and a value that does not
@@ -38,7 +38,11 @@ export const RUN_PROGRESS_LIMITS = {
   flushTimeoutMs: 2000,
 } as const;
 
-export type RunStage = "sandbox_ready" | "cloned" | "deps_installed" | "deps_install_failed" | "deps_install_unknown" | "writing_result";
+import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
+
+export type RunStage = "sandbox_ready" | "cloned" | "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | DepsCause | "writing_result";
+
+const STAGE_WRITE_ATTEMPTS = 3;
 
 export interface ProgressClock extends Timers {
   now(): number;
@@ -234,14 +238,23 @@ export class RunProgressRecorder {
     this.seeded = true;
   }
 
+  /** A stage is written up to three times: a review whose install mark is lost does not count, and is paid for again. */
   private async writeStage(stage: RunStage): Promise<void> {
-    try {
-      if (!this.seeded) await this.seed();
-      if (this.storedStages.has(stage)) return;
-      await recordRunStage(this.pool, { accountId: this.accountId, runId: this.runId, stage });
-      this.storedStages.add(stage);
-    } catch (err) {
-      if (++this.failedWrites === 1) reportError(err, { stage: "run.progress_write" });
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (!this.seeded) await this.seed();
+        if (this.storedStages.has(stage)) return;
+        await recordRunStage(this.pool, { accountId: this.accountId, runId: this.runId, stage });
+        this.storedStages.add(stage);
+        return;
+      } catch (err) {
+        if (attempt < STAGE_WRITE_ATTEMPTS) {
+          await new Promise<void>((resolve) => setTimeout(resolve, attempt * 200));
+          continue;
+        }
+        if (++this.failedWrites === 1) reportError(err, { stage: "run.progress_write" });
+        return;
+      }
     }
   }
 

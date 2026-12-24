@@ -9,6 +9,8 @@
  * Every other pipeline run (a planning step, the verifier, a fix round, a merge-queue re-check) is not offered one.
  */
 
+import { DEPS_CAUSE_WORDS } from './depsCause.js';
+
 /** The key of the pipeline run this run is a retry (or continuation) of, or its own; null when the pipeline started none of them. `runId` is a SQL expression. */
 export const originKeySql = (runId: string): string => `(WITH RECURSIVE up(id, account_id, role, parent_run_id, depth) AS (
     SELECT o.id, o.account_id, o.role, o.parent_run_id, 0 FROM agent_runs o WHERE o.id = ${runId}
@@ -61,15 +63,26 @@ export const PASS_NOT_COUNTED_STAGE = 'pass_not_counted';
 const stageSql = (runId: string, accountId: string, ...stages: string[]): string =>
   `EXISTS (SELECT 1 FROM run_events ps WHERE ps.account_id = ${accountId} AND ps.run_id = ${runId} AND ps.kind = 'run.stage' AND ps.payload ->> 'stage' IN (${stages.map((s) => `'${s}'`).join(', ')}))`;
 
-/** SQL, true when the run's install check never answered, so whether the project was installed is not known. */
-export const installUnknownSql = (runId: string, accountId: string): string => stageSql(runId, accountId, 'deps_install_unknown');
+/** SQL, true when the platform's record says the run's dependencies did not install. */
+export const installFailedSql = (runId: string, accountId: string): string => stageSql(runId, accountId, 'deps_install_failed');
+
+/** SQL, true when the run's record says how the project was set up: installed, or nothing to install. */
+export const installMarkedSql = (runId: string, accountId: string): string => stageSql(runId, accountId, 'deps_installed', 'deps_none');
+
+/**
+ * SQL, true when the run `a` should have an install mark and has none: a run on a person's machine, or a cloud run whose sandbox was launched (it records `sandbox_ready` first). The merge gate
+ * holds the automatic merge on one; it matters for a runner, which does not yet say "nothing to install", and for a cloud run that ended before the mark was required.
+ */
+export const installUnrecordedSql = (a: string): string =>
+  `((${a}.runtime = 'runner' OR ${stageSql(`${a}.id`, `${a}.account_id`, 'sandbox_ready')}) AND NOT ${installMarkedSql(`${a}.id`, `${a}.account_id`)})`;
 
 /**
  * SQL, true when the run `a`, as it ends, is a reviewer's `pass` that does not count: the platform's own record says the project's dependencies did not install (or could not be checked) where
- * it ran. The agent's word is not asked. Read once, by the status writer, which marks such a run; a run that ended before this rule has no mark and keeps its pass.
+ * it ran, or, for a cloud run, says nothing: the mark is written best effort, so its absence proves no install. The agent's word is not asked. Read once, by the status writer, which marks such a
+ * run; a run that ended before this rule has no mark and keeps its pass. A run on a person's machine with no mark is left to the merge gate, which only holds the automatic merge.
  */
 export const uncountedPassSql = (a: string): string =>
-  `(${a}.status = 'succeeded' AND ${a}.role IN (${REVIEWER_ROLES_SQL}) AND ${passWordSql(a)} AND NOT ${environmentSql(a)} AND ${stageSql(`${a}.id`, `${a}.account_id`, 'deps_install_failed', 'deps_install_unknown')})`;
+  `(${a}.status = 'succeeded' AND ${a}.role IN (${REVIEWER_ROLES_SQL}) AND ${passWordSql(a)} AND NOT ${environmentSql(a)} AND (${stageSql(`${a}.id`, `${a}.account_id`, 'deps_install_failed', 'deps_install_unknown')} OR (${a}.runtime = 'production' AND NOT ${installMarkedSql(`${a}.id`, `${a}.account_id`)})))`;
 
 /** SQL, true when the run was marked so. Such a run is a review without a verdict: never a pass, and never an answer that stops the reviewer being run again. */
 export const passNotCountedSql = (runId: string, accountId: string): string => stageSql(runId, accountId, PASS_NOT_COUNTED_STAGE);
@@ -142,6 +155,11 @@ export async function environmentRestartSpent(client: Querier, workItemId: strin
   );
   return rows.length > 0;
 }
+
+/** SQL, the fixed install cause the platform recorded when the run `runId` failed, or NULL. A retry reviews the same commit, so it would end the same way. */
+export const runDepsCauseSql = (runId: string, accountId: string): string =>
+  `(SELECT f.payload ->> 'failureReason' FROM run_events f WHERE f.account_id = ${accountId} AND f.run_id = ${runId} AND f.kind = 'run.status_changed' AND f.payload ->> 'to' = 'failed'
+      AND f.payload ->> 'failureReason' IN (${Object.keys(DEPS_CAUSE_WORDS).map((c) => `'${c}'`).join(', ')}) LIMIT 1)`;
 
 export type ReviewRetryAnswer = 'retry_has_verdict' | 'retry_environment';
 

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { writeRunStatus } from "@fx/runner";
+import { recordRunStage, writeRunStatus } from "@fx/runner";
 import { extractAgentOutputEnvelope } from "../../../runtime/src/envelope.js";
 import { runMergeGate, type MergeGateDeps, type MergeGateInput } from "../../src/build/mergeGate.js";
 import { dispatchReviewers, type DispatchReviewersInput } from "../../src/build/stageMachine.js";
@@ -59,15 +59,17 @@ describe("H14c-1 merge gate: overlapping reviewer runs [pg]", () => {
   const dispatch = (w: World, securityDiffTriggerFired = false) =>
     dispatchReviewers(db.runWriterPool, { sandbox: target }, dispatchInput(w, securityDiffTriggerFired));
 
-  /** Ends a running run, as the runner's workflow does. */
-  const finish = (w: World, runId: string, envelope: Record<string, unknown> | undefined) =>
-    writeRunStatus(db.runWriterPool, {
+  /** Ends a running run, as the runner's workflow does, its install mark recorded first: a cloud pass without one does not count. */
+  const finish = async (w: World, runId: string, envelope: Record<string, unknown> | undefined) => {
+    await recordRunStage(db.runWriterPool, { accountId: w.accountId, runId, stage: "deps_none" });
+    await writeRunStatus(db.runWriterPool, {
       accountId: w.accountId,
       runId,
       from: "running",
       to: "succeeded",
       result: { envelope: envelope ?? null },
     });
+  };
 
   const rowsFor = async (w: World, role: string) =>
     (

@@ -618,6 +618,14 @@ describe("verdicts: anything but the exact words is a fail", () => {
     expect(t.worker.advanceRecordRound.mock.calls[0]![1].verdicts.map((v) => [v.verdict, v.noVerdict, v.endCode])).toEqual([["fail", true, status], ["fail", true, status]]);
   });
 
+  it("a reviewer that ended for a fixed install cause is not started again: one run each, and the cause goes to the round", async () => {
+    const w = fresh({ verdict: () => ({ status: "failed", envelope: null, failureReason: "deps_yarn" }), rounds: [{ decision: "reviewer_no_verdict" }], listRuns: true });
+    const t = setup(w);
+    await workItemAdvanceWorkflow(ARGS);
+    expect(t.worker.advanceRecordRound.mock.calls[0]![1].verdicts.map((v) => [v.noVerdict, v.endCode])).toEqual([[true, "deps_yarn"], [true, "deps_yarn"]]);
+    expect(t.started.filter((r) => r.step.startsWith("review:"))).toHaveLength(2);
+  });
+
   it("the exact words pass, needs-fix and fail are kept as they are", async () => {
     const w = fresh({ verdict: (role) => ({ status: "succeeded", envelope: { verdict: role === "code-reviewer" ? "needs-fix" : "fail" } }), rounds: [{ decision: "reviewer_fail" }] });
     const t = setup(w);

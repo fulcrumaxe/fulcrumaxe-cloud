@@ -1,4 +1,5 @@
 import { STOP_WORDS } from '@fx/core/src/work-items/stalled.js';
+import { reviewerNoVerdictSentence } from '@fx/core/src/work-items/activity.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -459,6 +460,30 @@ describe('D#483 P1: approve route', () => {
         const item = await seedSpecReady(p.accountId, { stage: 'needs_human', kind: 'feature' });
         await escalated(p.accountId, item, 'reviewer_no_verdict', 'k1');
         expect((await post(p, `/work-items/${item}/approve`)).status).toBe(202);
+      });
+
+      it('is refused for a fixed install cause, with the sentence the card shows, and starts nothing; an ordinary cause goes through', async () => {
+        const p = await person('owner');
+        const [A, B] = ['a'.repeat(40), 'b'.repeat(40)];
+        const held = (item: string, reasons: string[], key: string) =>
+          admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, head_sha, dedupe_key) VALUES ($1, $2, 'escalated', 'reviewer_no_verdict', $3::text[], $4, $5)", [p.accountId, item, reasons, A, key]);
+        const pushed = (item: string, head: string, key: string) =>
+          admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, dedupe_key) VALUES ($1, $2, 'pr_head_pushed', 'synchronize', $3, $4)", [p.accountId, item, head, key]);
+        const item = await seedSpecReady(p.accountId, { stage: 'needs_human', kind: 'feature' });
+        await held(item, ['code_reviewer', 'deps_yarn'], 'f1');
+        const res = await post(p, `/work-items/${item}/approve`);
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ error: { code: 'not_approvable', message: reviewerNoVerdictSentence(['code_reviewer', 'deps_yarn']) } });
+        await expectNothingWritten(p.accountId);
+        // The same commit pushed back still has the cause; another commit is reviewed again.
+        await pushed(item, B, 'p1');
+        await pushed(item, A, 'p2');
+        expect((await post(p, `/work-items/${item}/approve`)).status).toBe(409);
+        await pushed(item, B, 'p3');
+        expect((await post(p, `/work-items/${item}/approve`)).status).toBe(202);
+        const ordinary = await seedSpecReady(p.accountId, { stage: 'needs_human', kind: 'feature' });
+        await held(ordinary, ['code_reviewer', 'resource_limit'], 'f2');
+        expect((await post(p, `/work-items/${ordinary}/approve`)).status).toBe(202);
       });
 
       it('another cause keeps today\'s rules: a later reviewer_fail escalation, an escalation from before the item last reached Needs a person, and no Spec', async () => {

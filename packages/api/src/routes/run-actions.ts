@@ -14,7 +14,10 @@ import { advanceActionFor, FOLLOW_UP_CHILD_START_SUPPORTED } from "@fx/core/src/
 import { specOfItemSql } from "@fx/core/src/work-items/stages.js";
 import { START_STALE_CODE, isStaleStart } from "@fx/core/src/runActions/staleStart.js";
 import { SubItemApprovalError } from "@fx/core/src/decisions/approveSubItem.js";
-import { readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
+import { readEscalation, readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
+import { fixedCauseSentence } from "@fx/core/src/work-items/activity.js";
+import { DEPS_CAUSE_WORDS, isDepsCause } from "@fx/core/src/runActions/depsCause.js";
+import { runDepsCauseSql } from "@fx/core/src/runActions/retryKind.js";
 import { STOP_WORDS } from "@fx/core/src/work-items/stalled.js";
 import {
   AlreadyRunningError,
@@ -192,6 +195,10 @@ async function retry(ctx: RouteContext, id: string) {
     const answer = await reviewRetryAnswer(client, id);
     if (answer === "retry_has_verdict") throw new RetryHasVerdictError();
     if (answer === "retry_environment") throw new RetryEnvironmentError();
+    // A run that could never install its dependencies would end the same way on the same commit.
+    const { rows: stuck } = await client.query<{ cause: string | null }>(`SELECT ${runDepsCauseSql("r.id", "r.account_id")} AS cause FROM agent_runs r WHERE r.id = $1`, [id]);
+    const cause = stuck[0]?.cause;
+    if (isDepsCause(cause)) throw new RunNotRetryableError(`it would end the same way: ${DEPS_CAUSE_WORDS[cause]}`);
     // RETRY-ONCE: a run that already has a live or started same-role child (a retry or a continuation) is retried on that child.
     if (await hasBlockingRetryChild(client, accountId, id)) throw new RunNotRetryableError("run already has a later run");
     const { rows: n } = await client.query<{ n: string }>(
@@ -280,6 +287,12 @@ async function approve(ctx: RouteContext, id: string) {
     if (item.repo_id === null) throw new NoRepoError();
     // A planned PR child has no number of its own (it builds on its parent's issue), so the parent's number answers for it. A follow-up child is also answered by the advance table, with its own sentence.
     if (item.child ? item.parent_gh_number === null && !item.follow_up : item.gh_number === null) throw new NotApprovableError(item.child ? "the item this planned PR belongs to has no GitHub issue" : "work item has no GitHub issue");
+    // A project that can never be installed: another review would end the same way, so the press is refused with the sentence the card and row show.
+    if (item.stage === "needs_human") {
+      const stop = await readEscalation(client, id);
+      const fixed = stop.headMoved ? null : fixedCauseSentence(stop.code, stop.reasons);
+      if (fixed !== null) throw new NotApprovableError(fixed);
+    }
     const verdict = advanceActionFor({ ...item, follow_up_start_supported: approveFollowUpDeps.startSupported, no_verdict_hold: item.stage === "needs_human" && (await readReviewHold(client, id)) });
     if (!verdict.ok) throw new NotApprovableError(verdict.message);
     const live = await client.query<{ n: string }>("SELECT count(*) AS n FROM agent_runs WHERE work_item_id = $1 AND NOT (status = ANY($2::text[]))", [id, TERMINAL_RUN_STATUSES]);

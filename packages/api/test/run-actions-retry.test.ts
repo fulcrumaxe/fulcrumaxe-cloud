@@ -186,6 +186,26 @@ describe('D#31 API-6b-1: retry route', () => {
     await expectNothingWritten(m.accountId);
   });
 
+  it('a run that failed for a fixed install cause offers no Retry and refuses one; any other failure is accepted', async () => {
+    const m = await member();
+    const failed = async (reason: string): Promise<string> => {
+      const run = await seedRun(m.accountId, 'failed');
+      await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.status_changed', $3::jsonb)`, [m.accountId, run, JSON.stringify({ to: 'failed', failureReason: reason })]);
+      return run;
+    };
+    const read = async (run: string): Promise<{ retry_offered?: boolean }> =>
+      (await (await handleApiRequest(new Request(`http://localhost/api/v1/runs/${run}`, { headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(m)}` }) }), appUserPool, platformOpsPool, ROUTES)).json()) as { retry_offered?: boolean };
+    const stuck = await failed('deps_yarn');
+    expect((await read(stuck)).retry_offered).toBe(false);
+    const res = await call(m, `/runs/${stuck}/retry`);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as ErrBody).error).toMatchObject({ code: 'run_not_retryable', message: expect.stringContaining('yarn') });
+    await expectNothingWritten(m.accountId);
+    const other = await failed('agent_failed');
+    expect((await read(other)).retry_offered).toBeUndefined();
+    expect((await call(m, `/runs/${other}/retry`)).status).toBe(202);
+  });
+
   it('a review that succeeded without a readable verdict is still accepted', async () => {
     const m = await member();
     const run = await seedReview(m.accountId, 'code-reviewer', { verdict: '' });
