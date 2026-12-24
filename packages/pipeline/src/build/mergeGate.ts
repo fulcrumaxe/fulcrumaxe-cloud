@@ -325,6 +325,8 @@ export interface MergeLeaseHandle {
 export const PUBLIC_REPO_CLAMP_HOLD = "public_repo_clamp" as const;
 
 export interface MergeGateDeps {
+  /** The hold on this item right now, as a gate reason, or null. Production always wires it (`runMergeGateForItem`); absent: no check (a test double). */
+  mergeHold?: () => Promise<MergeBlockReason | null>;
   pool: Pool;
   github: MergeGateGitHubPort;
   /** H07's `autoMergeAllowed(workItem, repoSettings)`, resolved by the
@@ -423,6 +425,12 @@ export interface MergeGateInput {
 export type ReviewMode = "cloud" | "runner_local_off" | "runner_local_on";
 
 export type MergeBlockReason =
+  /** A hold read at the moment of the merge or enqueue call (core heldStarts.ts `mergeHoldReason`): nothing is merged, and the gate is asked again when it lifts. */
+  | "held_stopped_by_person"
+  | "held_parent_halted"
+  | "held_parent_ended"
+  | "held_spend_question_open"
+  | "held_start_needs_person"
   | "pr_draft"
   | "head_sha_malformed"
   | "missing_run_code_reviewer"
@@ -1081,6 +1089,8 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   if (lease?.confirm && !(await lease.confirm())) return { outcome: "ready_human_merges", headSha, reasons: ["merge_repo_busy"] };
   if (queue === "queue") return enqueueIntoQueue(deps, input.pr, headSha);
 
+  const held = await heldNow(deps, headSha);
+  if (held !== null) return held;
   const outcome = await deps.github.mergePullRequest(input.pr, { sha: headSha });
   if (outcome.merged === true) {
     return { outcome: "merged", headSha };
@@ -1157,6 +1167,15 @@ async function readQueueMode(github: MergeGateGitHubPort, pr: PullRequestRef, ba
   }
 }
 
+/**
+ * The last thing before GitHub is told to merge or enqueue, so a stop or a question that lands while the checks above ran still counts. Nothing is marked on GitHub:
+ * the item is held, not ready. A read that throws merges nothing.
+ */
+async function heldNow(deps: MergeGateDeps, headSha: string): Promise<MergeGateResult | null> {
+  const reason = deps.mergeHold ? await deps.mergeHold() : null;
+  return reason === null ? null : { outcome: "ready_human_merges", headSha, reasons: [reason] };
+}
+
 /** D#694 B5: the one enqueue call, bound to the gated head. A moved head is classified from a re-read, as for the direct merge. */
 async function enqueueIntoQueue(deps: MergeGateDeps, pr: PullRequestRef, headSha: string): Promise<MergeGateResult> {
   if (deps.github.enqueuePullRequest === undefined) return markHuman(deps, pr, headSha, ["merge_queue_unavailable"]);
@@ -1169,6 +1188,8 @@ async function enqueueIntoQueue(deps: MergeGateDeps, pr: PullRequestRef, headSha
       // fx-swallow-ok: a jump rule that cannot be read means no jump; the pull request is enqueued at the back, which is what every other enqueue does
     }
   }
+  const held = await heldNow(deps, headSha);
+  if (held !== null) return held;
   const out = await deps.github.enqueuePullRequest(pr, want === "jump" ? { expectedHeadOid: headSha, jump: true } : { expectedHeadOid: headSha });
   if (out.enqueued) {
     const jump = out.via === "queue" && out.jump !== undefined ? out.jump : want === "throttled" ? "throttled" : undefined;

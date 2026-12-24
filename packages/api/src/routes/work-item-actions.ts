@@ -1,3 +1,4 @@
+import { pressedHash } from "@fx/core/src/runActions/press.js";
 import { assertSurfaceOn } from "@fx/features/src/surfaceGuard.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -78,7 +79,7 @@ async function driven(ctx: RouteContext, id: string, write: (move: Parameters<ty
 
   await guarded(() => write({ pool: ctx.pool, principal: ctx.principal, idempotencyKey: key ?? null }, id));
 
-  const requestHash = createHash("sha256").update(`${kind}:${id.toLowerCase()}`).digest("hex");
+  const requestHash = pressedHash(createHash("sha256").update(`${kind}:${id.toLowerCase()}`).digest("hex"));
   const result = await requestRunAction(
     { pool: ctx.pool, principal: ctx.principal },
     { kind, targetId: id, idempotencyKey: key, requestHash },
@@ -201,7 +202,7 @@ async function requestChangesRoute(ctx: RouteContext, id: string, note: string) 
   // The note is part of what the key names: the same key with another note is a different request. The API's idempotency layer refuses that first (422
   // `idempotency_key_reused`, any route); this hash keeps the run-action record refusing it the same way once that layer's 24-hour record is gone.
   const noteHash = createHash("sha256").update(note.trim()).digest("hex");
-  const requestHash = createHash("sha256").update(`request_changes:${id.toLowerCase()}:${noteHash}`).digest("hex");
+  const requestHash = pressedHash(createHash("sha256").update(`request_changes:${id.toLowerCase()}:${noteHash}`).digest("hex"));
   const result = await requestRunAction({ pool: ctx.pool, principal: ctx.principal }, { kind: "advance_work_item", targetId: id, idempotencyKey: key, requestHash }, { signal }).catch(mapDbError);
   if (result.replayed) ctx.markReplayed?.();
   return { action_id: result.actionId, state: result.state as (typeof STATES)[number] };

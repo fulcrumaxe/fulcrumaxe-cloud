@@ -71,6 +71,8 @@ export async function listReadyToMerge(ctx: ReadyToMergeCtx, opts: { limit: numb
                              ORDER BY p.created_at DESC, p.id DESC LIMIT 1) pub ON true
         WHERE w.account_id = $1::uuid AND NOT (w.stage = ANY($3::text[])) AND e.reasons <@ $4::text[]
           AND NOT ${isQueuedSql('w.account_id', 'w.id', 'e.pr_number')}
+          -- A person answered its spending question with stop: not offered as ready. Merging it on GitHub stays theirs.
+          AND work_item_start_block(w.id) IS DISTINCT FROM 'stopped_by_person'
         ORDER BY e.created_at DESC, w.id
         LIMIT $2::integer`,
       [accountId, opts.limit, [...TERMINAL_WORK_ITEM_STAGES], [...PERSON_MERGES_REASONS]],

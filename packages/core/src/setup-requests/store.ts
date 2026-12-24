@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { redactShapes } from '@fx/runtime/src/redact.js';
+import { readRestackHold } from '../work-items/restackHold.js';
 import { markWorkPending } from '../pendingWork.js';
 import { NotFoundError } from '../tenancy/errors.js';
+import { withTenant } from '../tenancy/withTenant.js';
+import { recordHeldStart, SETUP_RESTART_ENDED, SETUP_RESTART_HELD } from '../work-items/heldStarts.js';
 import type { CheckOutcome } from './checks.js';
 import { COPY_BRANCH_KEPT_LOST_REASON, type CheckReasonCode } from './copy.js';
 import {
@@ -468,11 +471,41 @@ export async function applyCheckOutcome(client: PoolClient, input: { id: string;
     [input.id],
   );
   const request = map(rows[0]!);
-  let advance: { actionId: string; replayed: boolean } | null = null;
-  if (request.workItemId !== null) advance = await fileRestart(client, request.id, request.workItemId);
-  // Nobody pressed anything: a passed check must not end a "stop" or a parent's block (migration 1239). A replay is an earlier request, left as it was.
-  if (advance !== null && !advance.replayed) await client.query('SELECT run_action_mark_automatic($1::uuid)', [advance.actionId]);
-  return { result: 'resolved', request, advance };
+  if (request.workItemId === null) return { result: 'resolved', request, advance: null };
+  // Nobody pressed anything: an open spending question or the dial holds this restart, and the parked-stage sweep files it once neither does (heldStarts.ts). A stop or a
+  // parent's block does not: the restart is filed marked automatic, so the database refuses it and it lifts nothing.
+  const accountId = (await client.query<{ id: string }>("SELECT current_setting('app.account_id') AS id")).rows[0]!.id;
+  const hold = await readRestackHold(client, accountId, request.workItemId);
+  if (hold === 'spend_question_open' || hold === 'start_needs_person') {
+    await recordHeldStart(client, accountId, { workItemId: request.workItemId, code: SETUP_RESTART_HELD, dedupeKey: `setup:${request.id}` });
+    void markWorkPending('stage-resume-sweep');
+    return { result: 'resolved', request, advance: null };
+  }
+  return { result: 'resolved', request, advance: await fileAutomaticRestart(client, request.id, request.workItemId) };
+}
+
+/** A passed check must not end a "stop" or a parent's block (migration 1239). A replay is an earlier request, left as it was. */
+async function fileAutomaticRestart(client: PoolClient, requestId: string, workItemId: string): Promise<{ actionId: string; replayed: boolean }> {
+  const advance = await fileRestart(client, requestId, workItemId);
+  if (!advance.replayed) await client.query('SELECT run_action_mark_automatic($1::uuid)', [advance.actionId]);
+  return advance;
+}
+
+/** Files a restart that was held when its check passed, as the person who proposed the request. The action's id, or null when there is nothing new to announce. */
+export async function releaseHeldRestart(pool: Pool, accountId: string, requestId: string): Promise<string | null> {
+  const request = await withTenant(pool, accountId, (client) => getSetupRequest(client, requestId));
+  if (request.state !== 'done' || request.workItemId === null || request.createdBy === null) return null;
+  const workItemId = request.workItemId;
+  // Filed as the person who proposed it. If they can no longer file one, this can never happen by itself: it ends, and the card says so.
+  const may = await withTenant(pool, accountId, async (client) => {
+    const { rows } = await client.query("SELECT 1 FROM account_members WHERE account_id = $1 AND user_id = $2 AND role IN ('owner', 'admin')", [accountId, request.createdBy]);
+    if (rows.length > 0) return true;
+    await recordHeldStart(client, accountId, { workItemId, code: SETUP_RESTART_ENDED, dedupeKey: `setup-ended:${request.id}` });
+    return false;
+  });
+  if (!may) return null;
+  const advance = await withTenant(pool, accountId, request.createdBy, undefined, (client) => fileAutomaticRestart(client, request.id, workItemId));
+  return advance.replayed ? null : advance.actionId;
 }
 
 const SAVEPOINT_REOPEN = 'setup_request_reopen';

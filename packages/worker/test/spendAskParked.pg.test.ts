@@ -178,6 +178,14 @@ describe("parked work that does not fit its limit has one open question [pg]", {
     expect(await asks(p.w)).toHaveLength(1);
   });
 
+  // A person's own raise past the figure the question offered is their answer to it.
+  it("a raise past the figure asked, made on the limit itself, starts it with the question unanswered", async () => {
+    const p = await parked(CASES[0]!);
+    await raise(p, p.w);
+    await setLimit(p, 40.3);
+    expect(await sweep(p, p.c.entry, 2)).toBe(true);
+  });
+
   it("after \"keep the limit\", and the room is used again before the restart: one new question", async () => {
     const p = await parked(CASES[0]!);
     await raise(p, p.w);

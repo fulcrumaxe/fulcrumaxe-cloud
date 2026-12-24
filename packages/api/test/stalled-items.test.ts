@@ -182,6 +182,16 @@ describe('R6: stalled items list', () => {
     expect(body.items[0]).toMatchObject({ work_item_id: id, code: 'refused', action_label: 'Approve the Spec and build' });
   });
 
+  it.each(['gate_ask_held', 'setup_restart_held', 'sibling_ask_held'])('%s as the newest fact does not hide the stop before it', async (code) => {
+    const f = await fixture();
+    const id = await item(f.refs, 'pr_opened');
+    await fact(f.refs, id, 'stopped', { code: 'not_started_runner_daily_limit', ageMinutes: 10 });
+    const before = (await read(f.who)).items.map((i) => [i.work_item_id, i.code]);
+    expect(before).toHaveLength(1);
+    await fact(f.refs, id, 'platform_check', { code, ageMinutes: 1 });
+    expect((await read(f.who)).items.map((i) => [i.work_item_id, i.code])).toEqual(before);
+  });
+
   it('a wait nobody refreshes any more is listed; a fresh one is not', async () => {
     const f = await fixture();
     const stale = await item(f.refs, 'spec_ready');

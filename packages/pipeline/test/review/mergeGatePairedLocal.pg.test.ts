@@ -661,7 +661,7 @@ const QUEUE_DOCUMENTS = {
 };
 
 /** The gate with the merge handed to a delegate (the order phase), or with the runner's attestation as well (the go phase). The delegate records its calls. */
-function delegating(w: World, o: { go?: Partial<GoAttestation>; optIn?: LocalReviewOptInPort; pubHttp?: GitHubHttp; delegate?: MergeDelegate; queueDocuments?: boolean } = {}) {
+function delegating(w: World, o: { go?: Partial<GoAttestation>; optIn?: LocalReviewOptInPort; pubHttp?: GitHubHttp; delegate?: MergeDelegate; queueDocuments?: boolean; visibility?: () => Promise<unknown> } = {}) {
   const calls: DelegateCall[] = [];
   const contexts: Array<Parameters<MergeDelegate>[1]> = [];
   const delegate: MergeDelegate = o.delegate ?? (async () => ({ delegated: true }));
@@ -669,7 +669,7 @@ function delegating(w: World, o: { go?: Partial<GoAttestation>; optIn?: LocalRev
     runMergeGateForItem(
       {
         pool: h.runWriterPool,
-        repoVisibility: async () => "private" as const,
+        repoVisibility: async () => (await o.visibility?.(), "private" as const),
         authorTrust: BOT_TRUST,
         http: w.privLocal.http,
         localReviewOptIn: o.optIn ?? on,
@@ -695,6 +695,26 @@ describe("the order phase: the gate's single merge call hands the merge to the d
     expect(w.pub.posts).toHaveLength(1);
     const ev = (await events(w)).find((e) => e.kind === "merge_gate");
     expect(ev).toMatchObject({ code: "merge_delegated", head_sha: HEAD, pr_number: w.priv.prNumber, reasons: [] });
+  });
+
+  it.each([["the order phase", undefined], ["the go phase", {}]] as const)("a question raised just before the merge call holds %s: the delegate, and so the runner, gets nothing", async (_phase, go) => {
+    const w = await world();
+    let asked = false;
+    const { run, calls } = delegating(w, {
+      ...(go !== undefined ? { go } : {}),
+      visibility: async () => {
+        if (asked) return;
+        asked = true;
+        await h.admin.query(
+          `INSERT INTO decision_asks (account_id, work_item_id, decision_type, options, proposed, rationale, input_trust_classes, answer_due_at, timeout_outcome)
+           VALUES ($1, $2, 'spend_past_envelope', '[{"id":"raise_limit","label":"Raise"},{"id":"stop_item","label":"Stop"}]', 'stop_item', 'why', '[]', now() + interval '1 day', 'stop_and_flag')`,
+          [w.accountId, w.workItemId],
+        );
+      },
+    });
+    expect(await run()).toMatchObject({ outcome: "ready_human_merges", reasons: ["held_spend_question_open"] });
+    expect(calls).toEqual([]);
+    expectNoMergeAnywhere(w);
   });
 
   it("a delegate that cannot place the order gives its reason, and the item is a human merge", async () => {

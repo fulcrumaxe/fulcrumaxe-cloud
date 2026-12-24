@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { removeIntentRecent } from "@fx/core/src/work-items/queueIntent.js";
-import { DEQUEUE_SUCCESS_CODES, dequeueReasonCode, enqueueDedupeKey, enqueuedHead, listHeadRemovals, personRequeueCycle, queueEscalationKey, queueRemovalActor, recordDriverEvent, removalFactReason, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
+import { DEQUEUE_SUCCESS_CODES, dequeueReasonCode, enqueueDedupeKey, enqueueGeneration, enqueuedHead, personRequeueCycle, queueEscalationKey, queueRemovalActor, recordDriverEvent, removalFactReason, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { recordMergeReceiptOn } from "@fx/db/src/mergeReceipt.js";
 import { IllegalStageTransitionError, StageInputError } from "@fx/core/src/work-items/stages.js";
@@ -191,8 +191,10 @@ async function settle(client: PoolClient, a: { accountId: string; repoId: string
   }
   if (reading?.entry && row.removedAt !== null) {
     // Queued again by hand (the delivery was lost): the fact the webhook would have written, keyed like the gate's own enqueue of this head after its removals.
-    const removals = (await listHeadRemovals(client, accountId, row.workItemId, reading.headSha, row.prNumber, { all: true })).length;
-    const { recorded } = await recordDriverEvent(client, accountId, { ...base, kind: "merge_enqueued", dedupeKey: enqueueDedupeKey(reading.headSha, removals), code: "queue", reasons: [SEEN_IN_QUEUE_REASON], headSha: reading.headSha, queueEntryId: reading.entry.id });
+    // The fact carries the head the item's other facts carry (a paired item's private one): removals and hold looks are counted under it. The key names the sent head.
+    const counted = reading.headSha === row.sentHead ? row.headSha : reading.headSha;
+    const removals = await enqueueGeneration(client, accountId, row.workItemId, counted, row.prNumber);
+    const { recorded } = await recordDriverEvent(client, accountId, { ...base, kind: "merge_enqueued", dedupeKey: enqueueDedupeKey(reading.headSha, removals), code: "queue", reasons: [SEEN_IN_QUEUE_REASON], headSha: counted, queueEntryId: reading.entry.id });
     return recorded ? "settled" : "none";
   }
   // Still in the host's queue (or unreadable) and no answer for too long: a person looks.

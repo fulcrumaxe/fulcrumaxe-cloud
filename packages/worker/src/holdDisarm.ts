@@ -3,6 +3,8 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { readPublicPull } from "@fx/core/src/repos/planePushRecord.js";
 import { ARM_WINDOW_DAYS, HELD_STAGES } from "@fx/core/src/work-items/mergeHold.js";
 import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
+import { GATE_ASK_HELD, readMergeStartHold, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
+import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { HOLD_SEEN, PLATFORM_HOLD_CODE, recordDriverEvent, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
 import type { ArmActor, ArmPort, ArmReading, MergeGateGitHubPort } from "@fx/pipeline";
 
@@ -14,6 +16,7 @@ import type { ArmActor, ArmPort, ArmReading, MergeGateGitHubPort } from "@fx/pip
  * switched auto-merge on) compared with our App's bot by id and by login. Where that cannot settle it, auto-merge falls back on the head we recorded, and anything
  * else is unknown (never a person): left, said on the card and handed to a person.
  * A person's own, and an unknown one, are taken back only when a person pressed Stop. A lifted hold does not put anything back: the merge gate judges the item again.
+ * For what the gate itself would hold a merge for (`readMergeStartHold`), this asks for that: the parked-stage sweep asks the gate once when the hold is gone.
  */
 
 type Bot = { id: string; login: string };
@@ -27,7 +30,7 @@ export type DisarmPort = ArmPort &
 /** The merge gate's client for one repository; `code` is a paired item's public repository, whose pull request holds the arm. Null where the cloud does not reach GitHub (a repository on the person's machine). */
 export type OpenDisarmGitHub = (pool: Pool, target: { accountId: string; repoId: string; code: { owner: string; name: string } | null }) => Promise<DisarmPort | null>;
 
-export type HoldKind = "stopped" | "stage" | "dial" | "private";
+export type HoldKind = "stopped" | "stage" | "dial" | "private" | "start";
 
 export type DisarmOutcome = "no_hold" | "nothing_armed" | "taken_back" | "person_arm_left" | "owner_unknown" | "merge_won" | "could_not";
 
@@ -36,15 +39,18 @@ export const RETRY_FOR_MS = 60 * 60_000;
 
 /**
  * The items of one account (or one of its repositories) whose recorded arm may still stand under a hold: halted, in a held stage, or in a repository whose
- * auto-merge is off, or paired and leaving private-only work undone (privateNeeds.ts). Rows only. A finished one is out, so it takes no slot: merged, or what the
+ * auto-merge is off, paired and leaving private-only work undone (privateNeeds.ts), or one the merge gate would now hold (heldStarts.ts). Rows only. A finished one is out, so it takes no slot: merged, or what the
  * newest read found needs nothing more (taken back, nothing armed, given up). One left to its person, or of unknown owner, is out until a person presses Stop. A
  * Stop after any of these brings the item back.
  */
+/** How many armed items nothing else holds are read at once; every page is asked, so a run of healthy older ones never hides a held one. */
+export const HELD_ARMS_PAGE = 200;
+
 export async function heldArms(c: Pick<PoolClient, "query">, accountId: string, repoId: string | null = null): Promise<Array<{ accountId: string; workItemId: string; dialOff: boolean }>> {
   const read = async (held: string, limit: number, params: unknown[]) =>
     (
-      await c.query<{ id: string; dial_off: boolean }>(
-        `SELECT w.id, COALESCE(r.settings->'autoMerge', 'false'::jsonb) <> 'true'::jsonb AS dial_off
+      await c.query<{ id: string; dial_off: boolean; arm_seq: string }>(
+        `SELECT arm.seq::text AS arm_seq, w.id, COALESCE(r.settings->'autoMerge', 'false'::jsonb) <> 'true'::jsonb AS dial_off
            FROM work_items w
            JOIN repos r ON r.id = w.repo_id AND r.account_id = w.account_id
            JOIN LATERAL (SELECT e.seq, e.created_at FROM work_item_driver_events e WHERE e.account_id = w.account_id AND e.work_item_id = w.id AND e.kind = 'merge_enqueued' ORDER BY e.seq DESC LIMIT 1) arm ON true
@@ -60,9 +66,13 @@ export async function heldArms(c: Pick<PoolClient, "query">, accountId: string, 
       )
     ).rows;
   const rows = await read("(w.halted_at IS NOT NULL OR w.stage = ANY($7) OR COALESCE(r.settings->'autoMerge', 'false'::jsonb) <> 'true'::jsonb)", 20, [HELD_STAGES]);
-  // The private-work hold is read from the Spec, not from a column: paired items nothing else holds are asked one by one, so a healthy one takes no slot.
-  const paired = await read("w.halted_at IS NULL AND w.stage = 'review_passed' AND r.settings->'autoMerge' = 'true'::jsonb AND EXISTS (SELECT 1 FROM repo_pairing p WHERE p.repo_id = w.repo_id AND p.account_id = w.account_id)", 100, []);
-  for (const row of paired) if ((await readPrivateOnlyNeeds(c, accountId, row.id)) !== null) rows.push(row);
+  // The private-work hold and the gate's own holds are not columns: the armed items nothing else holds are asked one by one, so a healthy one takes no slot.
+  for (let after = "0"; ; ) {
+    const others = await read("w.halted_at IS NULL AND w.stage = 'review_passed' AND r.settings->'autoMerge' = 'true'::jsonb AND arm.seq > $7::bigint", HELD_ARMS_PAGE, [after]);
+    for (const row of others) if ((await readPrivateOnlyNeeds(c, accountId, row.id)) !== null || (await readMergeStartHold(c as PoolClient, accountId, row.id)) !== null) rows.push(row);
+    if (others.length < HELD_ARMS_PAGE) break;
+    after = others[others.length - 1]!.arm_seq;
+  }
   return rows.map((r) => ({ accountId, workItemId: r.id, dialOff: r.dial_off }));
 }
 
@@ -89,7 +99,8 @@ async function readHeld(c: PoolClient, accountId: string, workItemId: string, di
   const arm =
     (
       await c.query<Arm>(
-        "SELECT seq::text AS seq, code, reasons, head_sha, pr_number, queue_entry_id FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_enqueued' ORDER BY seq DESC LIMIT 1",
+        // Ordered by the number, not by the text of the same name: as text, 9 is newer than 10 and a later arm would never be found.
+        "SELECT e.seq::text AS seq, code, reasons, head_sha, pr_number, queue_entry_id FROM work_item_driver_events e WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_enqueued' ORDER BY e.seq DESC LIMIT 1",
         [accountId, workItemId],
       )
     ).rows[0] ?? null;
@@ -103,7 +114,9 @@ async function readHeld(c: PoolClient, accountId: string, workItemId: string, di
         ? { kind: "dial", key: `dial:${arm.seq}`, takesPersons: false }
         : privateLeft
           ? { kind: "private", key: `private:${arm.seq}`, takesPersons: false }
-          : null;
+          : item.stage === "review_passed" && arm !== null && (await readMergeStartHold(c, accountId, workItemId)) !== null
+            ? { kind: "start", key: `start:${arm.seq}`, takesPersons: false }
+            : null;
   if (hold === null) return "no_hold";
   if (arm !== null) {
     const { rows } = await c.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merged_via_queue' AND seq > $3 LIMIT 1", [accountId, workItemId, arm.seq]);
@@ -176,6 +189,15 @@ async function record(c: PoolClient, accountId: string, workItemId: string, held
   if (found.code === HOLD_SEEN.ownerUnknown) await recordDriverEvent(c, accountId, { ...fact, dedupeKey: `${dedupeKey}:told`, kind: "escalated", code: found.code });
 }
 
+/**
+ * The merge gate is asked once when this hold is gone (heldStarts.ts). Recorded BEFORE GitHub is asked to take the arm back, so a reply that is lost, a removal
+ * delivery that never comes and a process that dies all leave the same record; `reaskMergeGate` works from it. Keyed by the arm.
+ */
+async function askLater(c: PoolClient, accountId: string, workItemId: string, held: Held): Promise<void> {
+  if (held.hold.kind !== "start" || held.arm === null) return;
+  await recordHeldStart(c, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `held:dq:arm:${held.arm.seq}` });
+}
+
 /** A read or a take-back that did not answer: tried again while there is an arm to sweep, and given up RETRY_FOR_MS after this hold's first such answer since anything else was found. */
 async function unanswered(c: PoolClient, accountId: string, workItemId: string, held: Held): Promise<Found> {
   if (held.arm === null) return { code: HOLD_SEEN.couldNot };
@@ -214,6 +236,7 @@ export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHu
     }
     if (!reading.open || (!reading.autoMerge && reading.entryId === null)) {
       if (arm !== null) await write((c) => record(c, accountId, workItemId, read, { code: HOLD_SEEN.nothingArmed }, extra));
+      if (hold.kind === "start") await markWorkPending("stage-resume-sweep");
       return "nothing_armed";
     }
 
@@ -225,6 +248,7 @@ export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHu
     // Refused: no retry can do it. Thrown: not answered, so tried again.
     let refused = false;
     let lost = false;
+    if (takeAuto || takeEntry) await write((c) => askLater(c, accountId, workItemId, read));
     // Auto-merge first: it would put a removed entry straight back.
     if (takeAuto) {
       try {
@@ -252,12 +276,15 @@ export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHu
     if (unsettled) lost = true;
     const unknown = unsettled ? [] : left("unknown");
     await write(async (c) => {
-      if (!refused && !failedTake && (takeAuto || takeEntry)) await record(c, accountId, workItemId, read, { code: PLATFORM_HOLD_CODE }, { ...extra, ...(takeEntry ? { queueEntryId: reading.entryId! } : {}) });
+      if (!refused && !failedTake && (takeAuto || takeEntry)) {
+        await record(c, accountId, workItemId, read, { code: PLATFORM_HOLD_CODE }, { ...extra, ...(takeEntry ? { queueEntryId: reading.entryId! } : {}) });
+      }
       if (persons.length > 0) await record(c, accountId, workItemId, read, { code: HOLD_SEEN.personLeft, reasons: persons }, extra);
       if (unknown.length > 0) await record(c, accountId, workItemId, read, { code: HOLD_SEEN.ownerUnknown, reasons: unknown }, extra);
       if (refused) await record(c, accountId, workItemId, read, { code: HOLD_SEEN.couldNot }, extra);
       else if (lost) await record(c, accountId, workItemId, read, await unanswered(c, accountId, workItemId, read), extra);
     });
+    if (hold.kind === "start" && (takeAuto || takeEntry)) await markWorkPending("stage-resume-sweep");
     if (refused || lost) {
       failedLine();
       return "could_not";

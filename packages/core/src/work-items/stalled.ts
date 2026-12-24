@@ -361,7 +361,9 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
          FROM work_items w
          LEFT JOIN discussions d ON d.id = w.discussion_id
          LEFT JOIN LATERAL (SELECT v.kind, v.code, v.reasons, v.created_at FROM work_item_driver_events v
-                             WHERE v.account_id = w.account_id AND v.work_item_id = w.id ORDER BY v.seq DESC LIMIT 1) e ON true
+                             WHERE v.account_id = w.account_id AND v.work_item_id = w.id
+                               -- That an automatic start was held (heldStarts.ts) says nothing new about where the item stands.
+                               AND v.code IS DISTINCT FROM 'gate_ask_held' AND v.code IS DISTINCT FROM 'setup_restart_held' AND v.code IS DISTINCT FROM 'sibling_ask_held' ORDER BY v.seq DESC LIMIT 1) e ON true
         WHERE w.account_id = $1::uuid AND w.provenance = 'internal' AND w.repo_id IS NOT NULL AND w.gh_number IS NOT NULL AND w.stage = ANY($2::text[])`,
       [accountId, [...STALL_STAGES]],
     );

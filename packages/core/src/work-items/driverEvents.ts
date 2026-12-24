@@ -132,10 +132,22 @@ export const HOLD_SEEN = Object.freeze({ nothingArmed: 'hold_nothing_armed', cou
 /** On a `merge_enqueued` fact read back from GitHub's queue, not made by the merge gate: the entry is not known to be ours. */
 export const SEEN_IN_QUEUE_REASON = 'seen_in_queue';
 
-/** SQL, true when removal `r` answers a hold's take-back: GitHub reports our dequeue as a removal of its own, before or after the hold's fact, with no enqueue between. */
+/** The dedupe key of the gate ask recorded BEFORE a hold's take-back is sent to GitHub: this, then the arm's (`merge_enqueued`) sequence (packages/worker holdDisarm.ts). */
+export const TAKE_BACK_ASK_KEY = 'held:dq:arm:';
+/**
+ * SQL, true when removal `r` answers a hold's take-back: GitHub reports our dequeue as a removal of its own, so it says nothing about a person or about the queue.
+ *  - the take-back is on record as done, before or after the removal, with no enqueue between;
+ *  - or its reply was lost: the record made before the call is all there is, and this is the first removal after it. A take-back GitHub refused, an entry queued again since
+ *    and a removal by the Remove button are not that. Whose removal it was cannot be known then, so it is not read as anyone's.
+ */
 export const answersPlatformHoldSql = (r: string): string =>
-  `EXISTS (SELECT 1 FROM work_item_driver_events h WHERE h.account_id = ${r}.account_id AND h.work_item_id = ${r}.work_item_id AND h.kind = 'merge_dequeued' AND h.code = '${PLATFORM_HOLD_CODE}' AND h.head_sha = ${r}.head_sha
-     AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND n.kind = 'merge_enqueued' AND n.seq > least(h.seq, ${r}.seq) AND n.seq < greatest(h.seq, ${r}.seq)))`;
+  `(EXISTS (SELECT 1 FROM work_item_driver_events h WHERE h.account_id = ${r}.account_id AND h.work_item_id = ${r}.work_item_id AND h.kind = 'merge_dequeued' AND h.code = '${PLATFORM_HOLD_CODE}' AND h.head_sha = ${r}.head_sha
+       AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND n.kind = 'merge_enqueued' AND n.seq > least(h.seq, ${r}.seq) AND n.seq < greatest(h.seq, ${r}.seq)))
+    OR (NOT ('${ACTOR_YOU}' = ANY(${r}.reasons))
+       AND EXISTS (SELECT 1 FROM work_item_driver_events k WHERE k.account_id = ${r}.account_id AND k.work_item_id = ${r}.work_item_id AND k.kind = 'platform_check' AND k.code = 'gate_ask_held' AND k.seq < ${r}.seq
+         AND k.dedupe_key = '${TAKE_BACK_ASK_KEY}' || (SELECT max(e.seq) FROM work_item_driver_events e WHERE e.account_id = ${r}.account_id AND e.work_item_id = ${r}.work_item_id AND e.kind = 'merge_enqueued' AND e.seq < ${r}.seq)::text
+         AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND n.seq > k.seq AND n.seq < ${r}.seq
+               AND (n.kind = 'merge_dequeued' OR (n.kind = 'platform_check' AND n.code IN ('${HOLD_SEEN.couldNot}', '${HOLD_SEEN.queuedAgain}')))))))`;
 /** D#694 B6-2: dequeue reasons that are the queue's success (GitHub dequeues an entry it merged): they end nothing and stop nothing. */
 export const DEQUEUE_SUCCESS_CODES: readonly string[] = ['merge', 'already_merged'];
 /**
@@ -181,6 +193,20 @@ export async function listHeadRemovals(client: Pick<PoolClient, 'query'>, accoun
     [accountId, workItemId, headSha, [...DEQUEUE_SUCCESS_CODES], prNumber, opts.all === true, PERSON_REQUEUE_REASON],
   );
   return rows;
+}
+
+/**
+ * How many times an arm of this head may have gone since its first enqueue: what the key of a new enqueue fact counts. Each removal, and each look of a hold
+ * (packages/worker holdDisarm.ts): a take-back whose reply was lost, with no removal delivery, leaves only that, and any look hides the arm before it from the next
+ * sweep. Without it the next arm of the head would be the same fact as the last, and a later hold would have no new arm to take back. It says nothing about who removed anything.
+ */
+export async function enqueueGeneration(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string, headSha: string, prNumber: number): Promise<number> {
+  const removals = await listHeadRemovals(client, accountId, workItemId, headSha, prNumber, { all: true });
+  const { rows } = await client.query<{ n: string }>(
+    `SELECT count(*) AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'platform_check' AND code = ANY($3::text[]) AND head_sha = $4 AND pr_number = $5`,
+    [accountId, workItemId, Object.values(HOLD_SEEN), headSha, prNumber],
+  );
+  return removals.length + Number(rows[0]?.n ?? 0);
 }
 
 /**

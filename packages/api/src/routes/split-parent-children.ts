@@ -25,7 +25,7 @@ import type { RouteContext } from "../registry.js";
  */
 
 /** What starting one planned PR needs from the worker (the receipt login): `subItemApprovals.ts`'s approver. */
-export type ChildApprover = (input: { principal: { accountId: string; userId: string; tokenId?: string }; workItemId: string; key: string; viaParentApproval?: boolean }) => Promise<{ advanceActionId: string | null; childLaunchedId?: string | null }>;
+export type ChildApprover = (input: { principal: { accountId: string; userId: string; tokenId?: string }; workItemId: string; key: string; viaParentApproval?: boolean; pressed?: boolean }) => Promise<{ advanceActionId: string | null; childLaunchedId?: string | null }>;
 
 export interface SplitChildLaunchCounts {
   offered: number;
@@ -59,7 +59,7 @@ export async function startSplitParentChildren(ctx: RouteContext, workItemId: st
   for (const key of keys) {
     counts.offered += 1;
     try {
-      const done = await approver({ principal: { accountId, userId }, workItemId, key, viaParentApproval: true });
+      const done = await approver({ principal: { accountId, userId }, workItemId, key, viaParentApproval: true, pressed: true });
       if (done.childLaunchedId && done.advanceActionId) {
         counts.started += 1;
         await announceNewRunAction({ signal: deps.signal }, { actionId: done.advanceActionId, accountId, kind: "advance_work_item" });

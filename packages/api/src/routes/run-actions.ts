@@ -1,3 +1,4 @@
+import { pressedHash } from "@fx/core/src/runActions/press.js";
 import { assertSurfaceOn } from "@fx/features/src/surfaceGuard.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { reportError } from "@fx/telemetry";
@@ -309,7 +310,7 @@ async function approve(ctx: RouteContext, id: string) {
     const approver = await subItemApprovalDeps.getApprover();
     if (approver === null) throw new ApiError(503, "sub_item_approval_unavailable", "approvals are not available yet");
     try {
-      const done = await approver({ principal: { accountId, userId }, workItemId: launch.parentId, key: launch.key, ...(key ? { idempotencyKey: key } : {}) });
+      const done = await approver({ principal: { accountId, userId }, workItemId: launch.parentId, key: launch.key, pressed: true, ...(key ? { idempotencyKey: key } : {}) });
       if (done.advanceActionId === null) throw new AlreadyRunningError();
       const { announceNewRunAction } = await import("@fx/core/src/runActions/index.js");
       await announceNewRunAction({ signal }, { actionId: done.advanceActionId, accountId, kind: "advance_work_item" });
@@ -322,7 +323,7 @@ async function approve(ctx: RouteContext, id: string) {
   // D#483 S5-b2c-2: the approval may have made planned PR children (a hint: the auto-start sweep reads the rows).
   void markWorkPending("proposal-verify-sweep");
 
-  const requestHash = createHash("sha256").update(`advance_work_item:${id.toLowerCase()}`).digest("hex");
+  const requestHash = pressedHash(createHash("sha256").update(`advance_work_item:${id.toLowerCase()}`).digest("hex"));
   const result = await requestRunAction(
     { pool: ctx.pool, principal: ctx.principal },
     { kind: "advance_work_item", targetId: id, idempotencyKey: key, requestHash },

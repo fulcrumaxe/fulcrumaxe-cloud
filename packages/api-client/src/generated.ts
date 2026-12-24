@@ -694,6 +694,9 @@ export interface Operations {
         state: "open" | "withdrawn";
         sentence: string | null;
       }) | (null);
+      start_hold?: {
+        sentence: string;
+      };
       child_launch?: {
         code: string | null;
         sentence: string | null;

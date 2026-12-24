@@ -20,6 +20,21 @@ export const runNotReservedSql = (r: string): string =>
 /** A run that did start work: not refused, not cancelled, not paused (a pause happens only before a run runs) and not still waiting for its reservation. */
 const startedSql = (r: string): string => `(${r}.status NOT IN ('refused_spend', 'cancelled', 'paused') AND NOT ${runNotReservedSql(r)})`;
 
+/**
+ * Whether an owner or admin raised the limit after the question was asked, to at least the figure its button offered (a change on the card or in settings, which
+ * answers no question). That raise is their answer: the question holds nothing from then on. It stays listed, worded as covered, with "keep the limit and
+ * continue" (answering it can restart a run no sweep looks at), and the tick closes it once nothing waits. The limit as it stands now is read, so a later
+ * lower one holds again; a figure that cannot be read from the label holds. `a` is the alias of the decision_asks row.
+ */
+export const raisedPastAskSql = (a: string): string =>
+  `EXISTS (SELECT 1 FROM envelope_pause_asks rp
+     JOIN work_items rw ON rw.account_id = ${a}.account_id AND rw.id = ${a}.work_item_id AND rw.envelope_id = rp.envelope_id
+     JOIN LATERAL (SELECT v.version, v.amount_usd, v.created_by FROM approval_envelopes v WHERE v.account_id = rp.account_id AND v.id = rp.envelope_id ORDER BY v.version DESC LIMIT 1) rv ON true
+     JOIN account_members rm ON rm.account_id = rp.account_id AND rm.user_id = rv.created_by AND rm.role IN ('owner', 'admin')
+    WHERE rp.account_id = ${a}.account_id AND rp.ask_id = ${a}.id AND rv.version > rp.envelope_version
+      AND rv.amount_usd >= (SELECT substring(o->>'label' from '^Raise the limit to \\$([0-9]{1,9}\\.[0-9]{2})$')::numeric
+                              FROM jsonb_array_elements(${a}.options) o WHERE o->>'id' = '${ENVELOPE_ASK_RAISE}' LIMIT 1))`;
+
 export interface SpendAskFacts {
   workItemId: string;
   envelopeId: string;

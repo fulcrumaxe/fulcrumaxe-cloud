@@ -1,3 +1,4 @@
+import { markedIf } from '../runActions/press.js';
 import { createHash } from 'node:crypto';
 import { readStartBlock } from '../work-items/startBlock.js';
 import type { PoolClient } from 'pg';
@@ -420,7 +421,7 @@ export async function prepareChildLaunch(client: PoolClient, input: { accountId:
  * the driver reads that as a person's click). The key counts the child's earlier requests, so a launch after a cancelled run is a new request and a replay of the
  * same click (the child is then started, so `prepareChildLaunch` answered `launch: false`) files nothing.
  */
-export async function fileChildLaunch(client: PoolClient, input: { accountId: string; childId: string; /** A launch that must not start a child before its dependencies merge (a parent's approval). */ holdSiblings?: boolean; /** The client's Idempotency-Key (a follow-up child's Approve), in place of the per-child counter. */ idempotencyKey?: string }): Promise<string> {
+export async function fileChildLaunch(client: PoolClient, input: { accountId: string; childId: string; /** A launch that must not start a child before its dependencies merge (a parent's approval). */ holdSiblings?: boolean; /** The client's Idempotency-Key (a follow-up child's Approve), in place of the per-child counter. */ idempotencyKey?: string; /** A person's own Approve (see runActions/press.ts). */ pressed?: boolean }): Promise<string> {
   const { accountId, childId } = input;
   await client.query('SELECT work_item_set_child_envelope($1::uuid)', [childId]);
   if (input.holdSiblings === true) await linkOrRefuse(client, childId);
@@ -428,7 +429,7 @@ export async function fileChildLaunch(client: PoolClient, input: { accountId: st
   const n = Number((await client.query<{ n: string }>(
     `SELECT count(*)::text AS n FROM run_action_requests WHERE account_id = $1::uuid AND kind = 'advance_work_item' AND target_id = $2::uuid`, [accountId, childId])).rows[0]!.n);
   const req = await client.query<{ action_id: string }>('SELECT action_id FROM run_action_request($1, $2, $3, $4)',
-    ['advance_work_item', childId, input.idempotencyKey ?? `child:${childId}:${n + 1}`, createHash('sha256').update(`advance_work_item:${childId}`).digest('hex')]);
+    ['advance_work_item', childId, input.idempotencyKey ?? `child:${childId}:${n + 1}`, markedIf(input.pressed === true, createHash('sha256').update(`advance_work_item:${childId}`).digest('hex'))]);
   return req.rows[0]!.action_id;
 }
 
