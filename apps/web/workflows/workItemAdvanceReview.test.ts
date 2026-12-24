@@ -116,6 +116,8 @@ interface World {
   /** D#598 P1g-3a-2: a person answered the request of a refused update (the review load says so). */
   branchAnswer?: boolean;
   fixRoundsStarted?: number;
+  /** Reviewer runs an earlier workflow of this item already made, which the listing finds (with `listRuns`). */
+  priorRuns?: Array<{ role: string; head: string }>;
   /** The review load says the automatic round after a refused first publish is due. */
   scanFix?: boolean;
   /** The review load says a publish refused for a moved main owes its merge round. */
@@ -148,6 +150,11 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
   const runs = new Map<string, { role: string; head: string; step: string }>();
   const started: AdvanceRunRequest[] = [];
   const keyed: Array<{ step: string; runId: string }> = [];
+  for (const p of w.priorRuns ?? []) {
+    const id = `run-prior-${p.role}`;
+    runs.set(id, { role: p.role, head: p.head, step: `review:${p.head}:${p.role}` });
+    keyed.push({ step: `review:${p.head}:${p.role}`, runId: id });
+  }
   const rounds = [...w.rounds];
   const gates = [...w.gates];
   const orders = [...(w.orders ?? [{ state: "none", code: null }])];
@@ -2999,5 +3006,49 @@ describe("a cloud sandbox change that leaves the Spec's file list (the driver)",
     expect(t.started.filter((s) => s.headSha === H1).map((s) => s.role).sort()).toEqual(["acceptance-tester", "code-reviewer"]);
     expect(t.started.filter((s) => s.headSha === H2).map((s) => s.role).sort()).toEqual(["acceptance-tester", "code-reviewer", "security-reviewer"]);
     expect(t.worker.advanceRecordRound.mock.calls[1]![1].requiredRoles).toContain("security-reviewer");
+  });
+});
+
+describe("a fix round that waited while main was merged in restarts as that round, not as a new review", () => {
+  // H1 was reviewed (code reviewer: needs-fix) and its fix round waited on a spending limit; the platform's merge of main then made H2, and the sweep restarts.
+  const owedWorld = (over: Partial<World> = {}) =>
+    fresh({
+      head: H2,
+      listRuns: true,
+      priorRuns: [{ role: "code-reviewer", head: H1 }, { role: "acceptance-tester", head: H1 }],
+      verdict: (role, head) => (role === "code-reviewer" && head === H1 ? { status: "succeeded", envelope: { verdict: "needs-fix", findings: ["src/a.ts:3 - off by one"], summary: "one" } } : { status: "succeeded", envelope: { verdict: "pass", findings: [], summary: "fine" } }),
+      fixPushes: H3,
+      ...over,
+    });
+  const RESTART: AdvanceStartArgs = { ...ARGS, startAttempt: 1, startOwedFixHead: H1 };
+
+  it("asks for the fix first, with the waiting head's findings, and reviews only the head the fix made", async () => {
+    const t = setup(owedWorld());
+    await workItemAdvanceWorkflow(RESTART);
+    expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+    const req = t.worker.advanceStartFix.mock.calls[0]![1];
+    expect(req).toMatchObject({ headSha: H2, failingRunId: "run-prior-code-reviewer", reviewer: "code", round: 1 });
+    expect(req.prompt).toContain("off by one");
+    expect(t.started.filter((s) => s.headSha === H2)).toEqual([]);
+    expect(t.started.filter((s) => s.headSha === H3).map((s) => s.role).sort()).toEqual(["acceptance-tester", "code-reviewer"]);
+    // The waiting head's round is already on record: it is not recorded a second time.
+    expect(t.worker.advanceRecordRound.mock.calls.map((c) => c[1].headSha)).toEqual([H3]);
+    expect(t.worker.advanceRecordMergeOnly.mock.calls.map((c) => c[1].headSha)).toEqual([H3]);
+  });
+
+  it("a second wait keeps the reviewed head, so the next restart still finds the findings", async () => {
+    const t = setup(owedWorld({ fix: { ok: false, reason: "account_budget_reached" } }));
+    await workItemAdvanceWorkflow(RESTART);
+    const waits = t.worker.advanceRecordEvent.mock.calls.map((c) => c[1] as { kind: string; stage?: string; headSha?: string }).filter((e) => e.kind === "stage_waiting");
+    expect(waits.length).toBeGreaterThan(0);
+    expect(new Set(waits.map((e) => `${e.stage}:${e.headSha}`))).toEqual(new Set([`fix_round:${H1}`]));
+    expect(t.started).toEqual([]);
+  });
+
+  it("with no reviewer finding on the waiting head (a round owed to red CI alone), the merged head is reviewed", async () => {
+    const t = setup(owedWorld({ verdict: () => ({ status: "succeeded", envelope: { verdict: "pass", findings: [], summary: "fine" } }) }));
+    await workItemAdvanceWorkflow(RESTART);
+    expect(t.worker.advanceStartFix).not.toHaveBeenCalled();
+    expect(t.started.map((s) => s.headSha)).toEqual([H2, H2]);
   });
 });

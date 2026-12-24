@@ -5,6 +5,7 @@ import { WAITING_STAGES, WAITING_STAGE_POSITIONS, type WaitingStage } from "./wa
 import { stageKeyLikes } from "./stageStarts.js";
 import { fixKeyLikes, reviewKeyLikes } from "./reviewStarts.js";
 import { BUILD_STAGE_GATE } from "@fx/core/src/work-items/stageApprovalGate.js";
+import { HEAD_WAIT_PROGRESS_KINDS } from "@fx/core/src/work-items/waitedHead.js";
 import { nextPanelAttempt, panelKeyLikes } from "./panelStarts.js";
 
 /**
@@ -80,18 +81,7 @@ const PM_ROLE = "project-manager";
  * D#483 S5-k1d: what a review or a fix round writes once it has moved on. Written after the latest waiting fact, any of these ends the sweep's claim on the item:
  * the reviewers started, a verdict was recorded, a fix round started, ended or was refused for a reason that is not a limit, the gate decided, or the driver stopped.
  */
-export const REVIEW_PROGRESS_KINDS: readonly string[] = Object.freeze([
-  "review_started",
-  "review_verdicts",
-  "fix_round_started",
-  "fix_round_refused",
-  "fix_pushed_nothing",
-  "fix_round_failed",
-  "escalated",
-  "merge_gate",
-  "merged_by_gate",
-  "stopped",
-]);
+export const REVIEW_PROGRESS_KINDS: readonly string[] = HEAD_WAIT_PROGRESS_KINDS;
 
 /**
  * D#483 S5-k1e: the code of the `stopped` fact the workflow writes once a panel that had waited on a limit is no longer held by one (the panel step answered something

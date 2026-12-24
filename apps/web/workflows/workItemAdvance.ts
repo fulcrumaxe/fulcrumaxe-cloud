@@ -1618,7 +1618,7 @@ async function runReviewers(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { number
  * stays where it is, each denied ask leaves the stage's wait fact on the head, and the next ask (five minutes later, up to four hours) is a new attempt with its own key.
  * Any answer that is not a limit pause (a start, a halt, any other refusal) ends the wait and is returned as it came.
  */
-async function askFixUntilAllowed(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { number: number; headSha: string; branch: string }, round: number, failing: Array<{ role: string; runId: string }>, rereview: number, person = false, scan = false): Promise<{ fix: FixOut; attempt: number; pause: string | null }> {
+async function askFixUntilAllowed(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { number: number; headSha: string; branch: string }, round: number, failing: Array<{ role: string; runId: string }>, rereview: number, person = false, scan = false, waitedHead?: string): Promise<{ fix: FixOut; attempt: number; pause: string | null }> {
   const { accountId, userId, workItemId, actionId } = args;
   let attempt = firstAttemptOf(args);
   const clocks = newClocks();
@@ -1626,7 +1626,7 @@ async function askFixUntilAllowed(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { 
     const fix = await advanceStartFixStep(accountId, userId, workItemId, args.haltEpoch, ctx, pr, actionId, round, failing, rereview, attempt > 0 ? attempt : undefined, person, ...(scan ? [scan] : []));
     const pause = fix.ok ? null : pauseOf(fix.reason);
     if (pause === null) return { fix, attempt, pause: null };
-    await waitOnHead(args, "fix_round", pause, attempt, pr, rereview, waitTail(clocks, pause));
+    await waitOnHead(args, "fix_round", pause, attempt, waitedHead === undefined ? pr : { ...pr, headSha: waitedHead }, rereview, waitTail(clocks, pause));
     if (outOfTime(clocks, pause)) return { fix, attempt, pause };
     if (waitedOn(clocks, pause) === 0) await advanceLogStep("advance.stage_waiting", { work_item_id: workItemId, at: "fix_start", reason: pause });
     if (await sleepOn(clocks, pause)) attempt += 1;
@@ -1916,6 +1916,16 @@ async function baseFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ c
 /** The fixed code the driver stops with when a person's fix round pushed nothing: the person asked for a change and none was made, so nothing is reviewed or merged. */
 const PERSON_FIX_NO_CHANGE = "person_fix_pushed_nothing";
 
+/** The reviewers of one head and round whose stored verdict is a needs-fix: the findings a fix round carries. */
+async function askedForChanges(args: AdvanceStartArgs, headSha: string, rereview: number): Promise<Verdict[]> {
+  const failing: Verdict[] = [];
+  for (const r of await advanceReviewRunsStep(args.accountId, args.userId, args.workItemId, args.haltEpoch, headSha, rereview)) {
+    const o = await advanceReviewerOutcomeStep(args.accountId, r.runId);
+    if (o.done && !o.noVerdict && !o.environmentFailure && o.unverifiable !== true && o.verdict === "needs-fix") failing.push({ role: r.role, runId: r.runId, verdict: "needs-fix", securityNeeded: false, environmentFailure: false, unverifiable: false, noVerdict: false, endCode: null });
+  }
+  return failing;
+}
+
 /**
  * A person's Request changes: one fix round on the pull request's current head, before any review. The executor gets the person's note (a fenced run
  * note the worker adds and stamps applied) and the findings of any reviewer that asked for changes on this head. The round counts toward the item's fix
@@ -1930,12 +1940,8 @@ async function personFixRound(args: AdvanceStartArgs, ctx: ReviewCtx, answered =
   }
   const pr = { number: found.number, headSha: found.headSha, branch: found.branch };
   // Reviewers that asked for changes on this very head: their findings go to the executor with the note. A pass, or a run with no verdict, adds nothing.
-  const failing: Array<{ role: string; runId: string }> = [];
   // The Replace round (D#598 P1g-3a-2) carries no finding: its prompt is fixed words only.
-  for (const r of answered ? [] : await advanceReviewRunsStep(accountId, userId, workItemId, args.haltEpoch, pr.headSha, 0)) {
-    const o = await advanceReviewerOutcomeStep(accountId, r.runId);
-    if (o.done && !o.noVerdict && !o.environmentFailure && o.unverifiable !== true && o.verdict === "needs-fix") failing.push({ role: r.role, runId: r.runId });
-  }
+  const failing = (answered ? [] : await askedForChanges(args, pr.headSha, 0)).map((v) => ({ role: v.role, runId: v.runId }));
   const round = (ctx.fixRoundsStarted ?? 0) + 1;
   // D#598 P1g-3a-2: the Replace round's context carries the flag that gives its prompt the fixed words; the context the review goes on with never does.
   const roundCtx = <C extends ReviewCtx>(c: C): C => (answered ? { ...c, replaceRound: true as const } : c);
@@ -2210,6 +2216,8 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
   const lookedAgain = new Set<string>();
   // Asked at most once after a wait: a round that could not start then is not asked for again by this workflow.
   let askDue = true;
+  // A parked fix round restarted after main was merged in. A round a person, a moved main or the publish scan asks for comes first, as it did above.
+  const owedHead = loaded.personRequestPending || loaded.branchAnswerPending || loaded.baseFixPending || loaded.scanFixPending ? undefined : args.startOwedFixHead;
   for (let attempt = 0; attempt < MAX_REVIEW_ROUNDS; attempt++) {
     let found = await advanceFindPrStep(ctx);
     if (!found.ok) {
@@ -2235,7 +2243,10 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     let plan = await advanceReviewPlanStep(accountId, userId, workItemId, args.haltEpoch, ctx, found, false);
     // D#598 P7c: a head that is only a merge of the base branch into the reviewed one gets the delta re-check, not a full review: no reviewer runs,
     // the reviewed head's passes stand for it, and the merge gate follows. A head with any code change falls through to the full review below.
-    if (again === null) {
+    // That round's review is already on record for the head it waited on: its findings go straight to the fix round, on the branch as it is now.
+    // With no reviewer asking for changes there (red CI alone), the new head is reviewed as any other.
+    const owed = attempt === 0 && owedHead !== undefined && owedHead !== pr.headSha ? await askedForChanges(args, owedHead, rereview) : [];
+    if (again === null && owed.length === 0) {
       const delta = await recheckMergeOnly(args, { headSha: pr.headSha, prNumber: pr.number, baseRef: pr.baseRef, requiredRoles: plan.roles });
       if (delta.decision === "halted") return haltedEnd(args, "review");
       // The head moved while the re-check waited for CI: nothing was recorded; look at the new head.
@@ -2253,7 +2264,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       }
     }
     const roundOne = again !== null ? again.roles.filter((r) => r !== "debater") : plan.roles.filter((r) => r !== "debater");
-    const first = await runReviewers(args, ctx, pr, roundOne, [], attempt, rereview, askDue);
+    const first: Awaited<ReturnType<typeof runReviewers>> = owed.length > 0 ? { verdicts: owed, refused: [], refusedWhy: {}, paused: null } : await runReviewers(args, ctx, pr, roundOne, [], attempt, rereview, askDue);
     if (first.end) return first.end;
     if (first.scanDue) {
       askDue = false;
@@ -2296,7 +2307,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     }
 
     // Every verdict is in: record them, passes first and non-passes last, in ONE step.
-    const round = await recordWhenCiSettled(args, {
+    const round: Awaited<ReturnType<typeof recordWhenCiSettled>> = owed.length > 0 ? { decision: "fix", round: ctx.fixRoundsStarted ?? 0, nextRound: null, recorded: [] } : await recordWhenCiSettled(args, {
       headSha: pr.headSha,
       prNumber: pr.number,
       // The debater is required only once it has been started: it runs after everyone else passed, so a needs-fix from
@@ -2361,7 +2372,8 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     }
     const fixGate = await fixGatePhase(args);
     if (fixGate !== null) return fixGate;
-    const fixAsk = await askFixUntilAllowed(args, ctx, pr, round.nextRound ?? round.round + 1, failing, rereview);
+    // Another wait of an owed round keeps naming the reviewed head: that is where its findings are.
+    const fixAsk = await askFixUntilAllowed(args, ctx, pr, round.nextRound ?? round.round + 1, failing, rereview, false, false, owed.length > 0 ? owedHead : undefined);
     if (fixAsk.pause !== null) return pausedEnd(workItemId, "fix_round", fixAsk.pause, fixAsk.attempt);
     let fix: FixOut = fixAsk.fix;
     if (isHaltReason(fix.reason)) return haltedEnd(args, "fix");
