@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, FXVERIFY_TOOL_PREFIX } from '@fulcrumaxe/runner-protocol';
 import { MAX_STEP_TEXT, MAX_STEPS, parseEnvelope } from '../src/verify/envelope.js';
-import { DETAIL_LINE, NO_FIXTURE_LINE, SUBMIT_LINE, buildVerifyPrompt } from '../src/verify/prompt.js';
+import { DETAIL_LINE, NO_FIXTURE_LINE, SAVE_LINE, SUBMIT_LINE,buildVerifyPrompt } from '../src/verify/prompt.js';
 
 /**
  * D#749 V5: the deploy verifier card tells the tester to answer in the envelope `parseEnvelope` reads. The card is read as text (this
@@ -83,6 +83,10 @@ describe('the answer goes in through submit_answer', () => {
   it('the prompt carries the same instruction, last, whatever the journeys', () => {
     const prompt = buildVerifyPrompt({ baseUrl: 'https://app.example.test', mergeSha: 'a'.repeat(40), deployedCommit: 'a'.repeat(40), journeys: [{ id: 'c1', source: 'criterion', text: 'Open the page' }] });
     expect(prompt.split('\n').at(-1)).toBe(SUBMIT_LINE);
+    // D#6: saving finished journeys one by one is asked for only where the tool takes it, and never replaces the one final call.
+    expect(prompt.split('\n').at(-2)).toBe(SAVE_LINE);
+    expect(SAVE_LINE).toContain('If submit_answer takes a "more" argument');
+    expect(SAVE_LINE).toContain('call it once without "more" with every journey');
     expect(SUBMIT_LINE).toContain('submit_answer once, with the object as its "envelope" argument');
     expect(SUBMIT_LINE).toContain('text you write is ignored');
     expect(SUBMIT_LINE).toContain('every journey is "blocked"');

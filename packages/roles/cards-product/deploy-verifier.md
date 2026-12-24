@@ -89,3 +89,6 @@ when you cannot check anything. The block is one JSON object and no other text:
 - If you cannot check anything, answer every journey `blocked` with no steps.
 - When your tools include `submit_answer`, hand the block in by calling it once, with the block as its `envelope`. Only that
   call is read; text you write is not. Call it even when the browser does not start and every journey is `blocked`.
+- When `submit_answer` takes a `more` argument, also save as you go: after each journey and its undo, call it with
+  `more: true` and the journeys finished since the last call. The one final call, without `more`, holds every journey. A
+  journey you saved as `fail` stays `fail`.

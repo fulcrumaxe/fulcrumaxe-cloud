@@ -8,6 +8,7 @@ import { getRoleEntry } from "@fx/roles";
 import { loadPlatformCard, loadProductCard, type CardRuntime } from "@fx/roles/cards";
 import { PREVIEW_COMPUTE_CAP_USD, PREVIEW_MAX_RUN_MS, PREVIEW_MODEL_CAP_USD } from "./preview.js";
 import type { RetrySeatSource } from "./retry.js";
+import { deployVerifyFigures } from "./deployVerifyFigures.js";
 import { DEPLOY_VERIFIER_ROLE, SURVEY_MAX_RUN_MS, SURVEY_ROLE } from "@fulcrumaxe/runner-protocol";
 import { RUNNER_SIGN_IN_KIND_SQL, type RunnerSignInKind } from "@fx/db/src/runnerSignIn.js";
 import { DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, effectiveModeSql, runsInOurSandbox, RUN_TIME_CEILING_MS, SANDBOX_MAX_TIMEOUT_MS, boundedLimit, runnerLimitsFrom, sandboxComputeUsdFor, sandboxTimeFor, type Product, type RunLimitsInput, type StartAgentRunInput } from "@fx/runner";
@@ -47,8 +48,9 @@ export type SeatRequest =
   /**
    * D#749 V3c: the post-merge deploy verifier (`role` is deploy-verifier). The same shape as a verify seat: VERIFY_LIMITS_ROLE's limits and model, its own platform card, and `capUsd`
    * (one tester job's figure) as its cap and its reservation. Read-only on either team App; the run is a runner job.
+   * Its run limits are NOT the borrowed role's: they grow with `points`, the number of journeys to check (deployVerifyFigures.ts).
    */
-  | { accountId: string; role: string; repoId: string; purpose: "deploy_verify"; capUsd: number }
+  | { accountId: string; role: string; repoId: string; purpose: "deploy_verify"; capUsd: number; points: number }
   /**
    * D#845 ON-10b1 (Ruling 88): the project survey, on the machine the repo is placed on (`runnerId`). It borrows VERIFY_LIMITS_ROLE's limits and model and runs on its own platform card, for a `runner_local` repo only.
    * A subscription machine costs nothing metered (`capUsd: 0`); an API key meets the normal budget gate; a sign-in the cloud cannot tell is treated as an API key (`runnerSignInKind`, owner ruling 88.0).
@@ -227,8 +229,9 @@ export function createSeatResolver(deps: SeatDeps): (request: SeatRequest) => Pr
       if (!freeSurvey && !(monthlyModelBudgetUsd > 0) && !noModelMoney) return refuse(survey && signIn === "unknown" ? "survey_sign_in_unknown" : "model_budget_unset");
 
       const resolved = runnerLimitsFrom(await resolveRunLimits(client, { accountId, role }));
-      // A preview (and a verifier, read the same way) must end by its own limit inside the invocation that reads its stream, and takes no extension.
-      const limits = survey ? { ...resolved.limits, maxRunMs: SURVEY_MAX_RUN_MS } : repoScoped ? { ...resolved.limits, maxRunMs: Math.min(resolved.limits.maxRunMs, PREVIEW_MAX_RUN_MS) } : resolved.limits;
+      // A preview (and a verifier, read the same way) must end by its own limit inside the invocation that reads its stream, and takes no extension. The deploy
+      // verifier's run is read in slices, so it outlives an invocation; its limits are its own, and no run-limit setting of an account or a role changes them.
+      const limits = survey ? { ...resolved.limits, maxRunMs: SURVEY_MAX_RUN_MS } : "purpose" in request && request.purpose === "deploy_verify" ? deployVerifyFigures(request.points).limits : repoScoped ? { ...resolved.limits, maxRunMs: Math.min(resolved.limits.maxRunMs, PREVIEW_MAX_RUN_MS) } : resolved.limits;
       const maxExtensions = repoScoped ? 0 : resolved.maxExtensions;
       const capUsd = preview ? PREVIEW_MODEL_CAP_USD : verify ? request.capUsd : freeSurvey ? 0 : resolved.perRunUsd;
       if (verify && !(capUsd > 0)) return refuse("model_budget_unset");

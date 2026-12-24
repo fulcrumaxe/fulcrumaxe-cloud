@@ -20,7 +20,7 @@ const JOURNEY_ID = /^[a-z][a-z0-9_]{0,39}$/;
  * the page showed and writes the accepted JSON to `answer.json` in the job directory. The process, its streams and its environment arrive as arguments; the entry that
  * wires them to this code is a later change.
  */
-type ArgType = "string" | "integer" | "json";
+type ArgType = "string" | "integer" | "json" | "boolean";
 interface ToolDef {
   description: string;
   props: Record<string, { type: ArgType; max?: number; enum?: readonly string[] }>;
@@ -46,15 +46,33 @@ export const TOOLS: Readonly<Record<string, ToolDef>> = {
   submit_answer: { description: "Submit the final JSON answer once. Every dom_fact must quote the whole line, copied exactly, word for word, from one snapshot taken in that journey (for example `Local-only`), with no description or commentary around it; every number must be one the page showed. Explanations go in did.", props: { envelope: { type: "json" } }, required: ["envelope"] },
 };
 
-export function toolList(): Array<{ name: string; description: string; inputSchema: unknown }> {
-  return Object.entries(TOOLS).map(([name, def]) => ({
+/**
+ * `submit_answer` where finished journeys can be handed in one by one (the sandbox): `more: true` saves and goes on. A run stopped at a limit then keeps what was saved,
+ * marked `partial` so the cloud never counts it as a finished check. A runner's server does not offer it.
+ */
+const SAVING_SUBMIT: ToolDef = {
+  description: `Hand in results. With "more": true, save the journeys finished so far (the envelope holds only those) and go on: do this after each journey, once its undo is done. Without "more", the final answer, once. A journey saved as "fail" stays "fail". ${TOOLS.submit_answer!.description.slice(TOOLS.submit_answer!.description.indexOf("Every dom_fact"))}`,
+  props: { envelope: { type: "json" }, more: { type: "boolean" } },
+  required: ["envelope"],
+};
+const toolTable = (savesPoints: boolean): Readonly<Record<string, ToolDef>> => (savesPoints ? { ...TOOLS, submit_answer: SAVING_SUBMIT } : TOOLS);
+
+const argSchema = (p: ToolDef["props"][string]): unknown => {
+  if (p.type === "json") return { description: "the answer object" };
+  if (p.type === "boolean") return { type: "boolean" };
+  if (p.type === "integer") return { type: "integer", minimum: 1, maximum: p.max };
+  return { type: "string", ...(p.max === undefined ? {} : { maxLength: p.max }), ...(p.enum === undefined ? {} : { enum: [...p.enum] }) };
+};
+
+export function toolList(savesPoints = false): Array<{ name: string; description: string; inputSchema: unknown }> {
+  return Object.entries(toolTable(savesPoints)).map(([name, def]) => ({
     name,
     description: def.description,
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: [...def.required],
-      properties: Object.fromEntries(Object.entries(def.props).map(([k, p]) => [k, p.type === "json" ? { description: "the answer object" } : p.type === "integer" ? { type: "integer", minimum: 1, maximum: p.max } : { type: "string", ...(p.max === undefined ? {} : { maxLength: p.max }), ...(p.enum === undefined ? {} : { enum: [...p.enum] }) }])),
+      properties: Object.fromEntries(Object.entries(def.props).map(([k, p]) => [k, argSchema(p)])),
     },
   }));
 }
@@ -67,6 +85,7 @@ function checkArgs(def: ToolDef, args: unknown): Record<string, unknown> | undef
   if (Object.keys(given).some((k) => !Object.hasOwn(def.props, k)) || def.required.some((k) => !Object.hasOwn(given, k))) return undefined;
   for (const [k, v] of Object.entries(given)) {
     const p = def.props[k]!;
+    if (p.type === "boolean" && typeof v !== "boolean") return undefined;
     if (p.type === "integer" && (!Number.isInteger(v) || (v as number) < 1 || (v as number) > (p.max ?? 10))) return undefined;
     if (p.type === "string" && (typeof v !== "string" || v.length > (p.max ?? 500) || (p.enum !== undefined && !p.enum.includes(v)))) return undefined;
   }
@@ -102,6 +121,8 @@ export interface ServerOptions {
    * list that could not be read), every answer is taken as given.
    */
   needsReload?: ReadonlySet<string>;
+  /** `submit_answer` takes `more: true` (see `SAVING_SUBMIT`). The sandbox entry sets it; a runner's server is unchanged. */
+  savesPoints?: boolean;
   /** When set, the answer carries `schema` and `refusals`: what was refused during each journey. The sandbox entry sets it; a runner's answer is unchanged. */
   refusals?: RefusalLog;
   /** The longest the server waits for a quiet moment at a journey boundary (default 3000 ms); tests shorten it. */
@@ -188,6 +209,19 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   // A handed-back answer is already written, so a job that ends before the tester answers again keeps what it had. Later calls may only make it stricter: see `stricter` and `withdraw`.
   let held: { answer: Written; extra: Record<string, unknown> } | undefined;
   let written = false;
+  // With `savesPoints`: every journey handed in so far, by id. A later call adds to it and never drops one; a saved "fail" is not replaced by anything else.
+  const saved = new Map<string, Written["journeys"][number]>();
+  /** Takes this call's journeys into `saved` and answers with all of them. `kept`: ids whose saved "fail" stands. `early`: ids not begun, which a partial save does not take. */
+  const save = (journeys: Written["journeys"], partial: boolean): { all: Written["journeys"]; kept: string[]; early: string[] } => {
+    const kept: string[] = [];
+    const early: string[] = [];
+    for (const j of journeys) {
+      if (partial && !journeyWrites.has(j.id)) early.push(j.id);
+      else if (saved.get(j.id)?.result === "fail" && j.result !== "fail") kept.push(j.id);
+      else saved.set(j.id, j);
+    }
+    return { all: [...saved.values()].map((j) => ({ ...j })), kept, early };
+  };
   /** A checked answer with the server's own facts about it, as the browser has them now. */
   const compose = (journeys: Written["journeys"], extra: Record<string, unknown>, waiting: ReturnType<RefusalLog["waiting"]> | undefined): Written => {
     const answer = { journeys };
@@ -203,8 +237,9 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     const record = opts.refusals === undefined || waiting === undefined ? undefined : { schema: ANSWER_SCHEMA, refusals: opts.refusals.report(waiting) };
     return { ...answer, ...extra, ...writes, ...reloads, ...record };
   };
-  const writeAnswer = async (answer: Written): Promise<void> => {
-    const json = JSON.stringify(answer);
+  /** Where points are saved one by one, every file but the final answer says `partial`: the cloud never counts such a file as a finished check. */
+  const writeAnswer = async (answer: Written, final = false): Promise<void> => {
+    const json = JSON.stringify(opts.savesPoints === true && !final ? { ...answer, partial: true } : answer);
     const file = path.join(opts.jobDir, "answer.json");
     const text = scrub(opts.answerFilter?.(json) ?? json);
     if (!written) await fs.writeFile(file, text, { flag: "wx", mode: 0o600 });
@@ -305,7 +340,10 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       // cloud waits for a new sign-in instead of calling it the wrong account. With no browser started there was no sign-in to read, and the server says that instead (`browser_not_started`), so the cloud
       // does not call it the wrong account either.
       const extra = login !== undefined ? { signed_in_as: login } : driver !== undefined ? { signed_in_as_unavailable: SIGNED_IN_AS_UNAVAILABLE } : { browser_not_started: true };
-      const journeys = (JSON.parse(verdict.json) as Written).journeys;
+      const given = (JSON.parse(verdict.json) as Written).journeys;
+      const partial = a.more === true;
+      const { all: journeys, kept, early } = opts.savesPoints === true ? save(given, partial) : { all: given, kept: [], early: [] };
+      const notes = `${kept.length === 0 ? "" : `; saved as fail before and still fail: ${kept.join(", ")}`}${early.length === 0 ? "" : `; not saved, call begin_journey first: ${early.join(", ")}`}`;
       let answer = compose(journeys, extra, waiting);
       if (opts.needsReload !== undefined) {
         const lines = missingEvidence(journeys, {
@@ -317,16 +355,22 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         // A hand-back is a call of the job's budget; with none left the answer stands as it is.
         // A journey still lacking evidence gains none by being submitted again.
         if (held !== undefined) answer = stricter(held.answer, answer, lackingIds(lines));
-        if (lines.length > 0 && handBacks < MAX_HAND_BACKS && trace.takeCall()) {
+        if (!partial && lines.length > 0 && handBacks < MAX_HAND_BACKS && trace.takeCall()) {
           handBacks += 1;
           held = { answer, extra };
           await writeAnswer(answer);
           return fail("answer_handed_back", handBackText(lines));
         }
       }
-      await writeAnswer(answer);
+      if (partial) {
+        // Held like a handed-back answer, so what happens later in the run can still count against it.
+        held = { answer, extra };
+        await writeAnswer(answer);
+        return ok(`saved ${journeys.length} journeys, not final${notes}`);
+      }
+      await writeAnswer(answer, true);
       accepted = true;
-      return ok("answer accepted");
+      return ok(`answer accepted${notes}`);
     }
     if (name === "begin_journey") {
       if (!JOURNEY_ID.test(a.id as string)) return fail("bad_arguments");
@@ -423,7 +467,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
 
   const callRaw = async (name: unknown, args: unknown): Promise<Reply> => {
     if (stopped) return fail("job_stopped");
-    const def = typeof name === "string" && Object.hasOwn(TOOLS, name) ? TOOLS[name] : undefined;
+    const table = toolTable(opts.savesPoints === true);
+    const def = typeof name === "string" && Object.hasOwn(table, name) ? table[name] : undefined;
     if (def === undefined || typeof name !== "string") return fail("unknown_tool");
     const checked = checkArgs(def, args);
     if (checked === undefined) return fail("bad_arguments");
@@ -444,8 +489,11 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
    */
   const tightenHeld = async (name: unknown, args: unknown, handedBack: boolean): Promise<void> => {
     if (held === undefined || accepted || handedBack) return;
-    if (name === "submit_answer") held.answer = withdraw(held.answer, notPassed(args));
-    else {
+    if (name === "submit_answer") {
+      held.answer = withdraw(held.answer, notPassed(args));
+      // A pass taken back stays taken back when a later call composes the saved journeys again.
+      for (const j of held.answer.journeys) if (saved.has(j.id)) saved.set(j.id, j);
+    } else {
       settleWrites();
       held.answer = stricter(held.answer, compose(held.answer.journeys, held.extra, opts.refusals?.waiting()));
     }
@@ -481,7 +529,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       case "initialize":
         return send({ jsonrpc: "2.0", id, result: { protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fxverify", version: "1" } } });
       case "tools/list":
-        return send({ jsonrpc: "2.0", id, result: { tools: toolList() } });
+        return send({ jsonrpc: "2.0", id, result: { tools: toolList(opts.savesPoints === true) } });
       case "tools/call": {
         const reply = await call(params.name, params.arguments);
         return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: reply.text }], isError: reply.error } });

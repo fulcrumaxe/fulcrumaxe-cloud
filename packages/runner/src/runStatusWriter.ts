@@ -1042,6 +1042,8 @@ export async function writeRunStatusOn(client: PoolClient, params: WriteRunStatu
     await recordRunStatusChanged(client, end ? { ...params, failureReason: end.failureReason } : params, end?.detail);
     if (end?.stage !== undefined) await insertRunEvent(client, params.accountId, params.runId, "run.stage", { stage: end.stage });
     if (checkpoint) {
+      // A limit end says which limit: `describeRunEnd` above speaks only for `failed`.
+      if (checkpoint.reason !== "agent_checkpoint") console.warn(JSON.stringify({ event: "run.failed_why", run_id: params.runId, code: `limit_${checkpoint.kind}`, metered_usd: checkpoint.meteredUsd }));
       await insertRunEvent(client, params.accountId, params.runId, "checkpoint", {
         ...(checkpoint.reason === "agent_checkpoint"
           ? { reason: "agent_checkpoint" }

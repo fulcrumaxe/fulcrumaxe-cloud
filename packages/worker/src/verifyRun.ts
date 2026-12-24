@@ -7,7 +7,7 @@ import { overRepoDailyUsd, testerStartsToday, verifyStageRunKey } from "@fx/core
 import { BugItemNotAttachedError, fileBugItem } from "@fx/core/src/verify/bugItem.js";
 import { VerifyInputError, type Journey } from "@fx/core/src/verify/journeys.js";
 import { readPersistence } from "@fx/core/src/verify/criteria.js";
-import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, finishVerifyRow, isVerifyDetailCode, parkVerifyRow, readVerifyRow, setVerifyHold, startRunning, runFailureReasonSql, verifyWaitOf, type FinishInput, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
+import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, finishVerifyRow, isVerifyDetailCode, parkVerifyRow, readVerifyRow, setVerifyHold, startRunning, runFailureReasonSql, verifyWaitOf, type FinishInput, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode,type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { RUNNER_EVENT_KIND } from "@fx/core/src/onboarding/previewProgress.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readSignInReports, signInGate } from "@fx/core/src/verify/signIn.js";
@@ -20,6 +20,7 @@ import { headroomSpendFor } from "./panelHeadroom.js";
 import type { RunStarter } from "./preview.js";
 import type { SeatResult } from "./seat.js";
 import type { VerifySandbox } from "./verifySandbox.js";
+import { deployVerifyCapUsd, deployVerifyFigures } from "./deployVerifyFigures.js";
 import type { ReadyOutcome, Requalify, VerifyStageDeps } from "./verifyStage.js";
 
 /**
@@ -102,13 +103,13 @@ export interface VerifyRunDeps {
   /** D#6 P5: `@fx/runner`'s `endUnstartedRun`, for a sandbox run that stayed `pending` or `paused` past its bound. */
   endUnstarted?: (accountId: string, runId: string) => Promise<boolean>;
   /** pipeline's `sandboxVerdict`, injected like `outcome`. */
-  sandboxOutcome?: (journeys: readonly Journey[], envelope: unknown, context: { runId: string; origin: string; testAccountLabel: string }) => VerifyOutcome;
+  sandboxOutcome?: (journeys: readonly Journey[], envelope: unknown, context: { runId: string; origin: string; testAccountLabel: string; cut?: NotCheckedWhy }) => VerifyOutcome;
   /** The runner login's pool. */
   pool: Pool;
   /** A starter that leaves a queued runner run pending for a runner to claim (`queued: "accept"`). */
   starter: RunStarter;
   /** The tester's seat. Refused (no card, no model, no installation): the row waits and the refusal is reported. */
-  resolveSeat: (request: { accountId: string; repoId: string; role: string; purpose: "deploy_verify"; capUsd: number }) => Promise<SeatResult>;
+  resolveSeat: (request: { accountId: string; repoId: string; role: string; purpose: "deploy_verify"; capUsd: number; points: number }) => Promise<SeatResult>;
   /** The figures, read when needed (plan data in production). A throw fails closed: nothing starts. */
   limits: () => VerifyRunLimits;
   /** pipeline's `buildVerifyPrompt`. */
@@ -196,11 +197,13 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       await noteHold(accountId, row.id, why ?? null);
       return "held";
     }
+    // What this run may spend grows with its points; the configured per-run figure is the ceiling.
+    const runUsd = deployVerifyCapUsd(limits.runUsd, row.journeys.length);
     const state = await tenant(accountId, async (client) => {
       const current = await readVerifyRow(client, accountId, row.id);
       const started = await client.query("SELECT 1 FROM agent_run_idempotency_keys WHERE account_id = $1 AND idempotency_key = $2", [accountId, key]);
       // A job that already started is answered, not held back by the cap it was counted in.
-      const over = started.rows.length > 0 ? false : await overRepoDailyUsd(client, accountId, repoId, limits.runUsd, limits.perRepoDailyUsd, "tester");
+      const over = started.rows.length > 0 ? false : await overRepoDailyUsd(client, accountId, repoId, runUsd, limits.perRepoDailyUsd, "tester");
       // D#6: the count of the day, read in the same pass as the money and protected by the same thing only: the sweep's lock (verifyStage.ts). A second starter of these
       // jobs would need its own protection, or two could take the last place.
       const startedToday = started.rows.length > 0 ? 0 : await testerStartsToday(client, accountId, repoId);
@@ -291,12 +294,12 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       return "held";
     }
 
-    const seat = await deps.resolveSeat({ accountId, repoId, role: DEPLOY_VERIFIER_ROLE, purpose: "deploy_verify", capUsd: limits.runUsd });
+    const seat = await deps.resolveSeat({ accountId, repoId, role: DEPLOY_VERIFIER_ROLE, purpose: "deploy_verify", capUsd: runUsd, points: row.journeys.length });
     if (!seat.ok) {
       reportError(new Error(seat.reason), { stage: "verify_run.seat", code: seat.reason });
       return "held";
     }
-    if (seat.seat.capUsd !== limits.runUsd || seat.seat.spend.estimateModelUsd !== limits.runUsd || seat.seat.spend.perSpawnCapUsd !== limits.runUsd) return "held";
+    if (seat.seat.capUsd !== runUsd || seat.seat.spend.estimateModelUsd !== runUsd || seat.seat.spend.perSpawnCapUsd !== runUsd) return "held";
     // Once the budget refused a run, ask by reading before writing another: a sandbox check runs on the operator subscription, so no model money is in it.
     if (budgetRefused) {
       const room = await checkHeadroom(deps.pool, { accountId, ...headroomSpendFor({ ...seat.seat.spend, repoId }, true) });
@@ -342,6 +345,8 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       await endUnverified(accountId, row.id, "run_failed", started.refused);
       return "ended";
     }
+    const given = deployVerifyFigures(row.journeys.length).limits;
+    console.info(JSON.stringify({ event: "verify.run_limits", run_id: started.runId, points: row.journeys.length, minutes: given.maxRunMs / 60_000, turns: given.maxTurns, model_calls: given.maxModelCalls, cap_usd: runUsd }));
     if (sandbox !== undefined) {
       // The method is set here, by the cloud: there is no job, and nothing the run reports can name it.
       await tenant(accountId, (client) => startRunning(client, accountId, row.id, { method: SANDBOX_VERIFY_METHOD, deployedCommit, runId: started.runId }));
@@ -396,7 +401,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
 
   async function settleSandbox(accountId: string, row: VerifyRow, requalify: Requalify, giveUpBug: boolean): Promise<"settled" | "waiting"> {
     const read = await tenant(accountId, async (client) => {
-      const run = row.run_id === null ? undefined : (await client.query<{ status: string; envelope: unknown; failure_reason: string | null; overdue: boolean }>(`SELECT r.status, r.envelope, ${runFailureReasonSql("r")} AS failure_reason, now() - r.created_at >= make_interval(secs => $5) AS overdue FROM agent_runs r WHERE r.account_id = $1 AND r.id = $2 AND r.role = $3 AND r.head_sha = $4`, [accountId, row.run_id, DEPLOY_VERIFIER_ROLE, row.merge_sha, UNSTARTED_RUN_BOUND_SECONDS])).rows[0];
+      const run = row.run_id === null ? undefined : (await client.query<{ status: string; envelope: unknown; failure_reason: string | null; overdue: boolean; seconds: number | null; model_calls: number | null; tokens_out: string | null; usd: string | null }>(`SELECT r.status, r.envelope, round(extract(epoch from r.ended_at - r.created_at))::int AS seconds, r.metered_model_calls AS model_calls, r.tokens_out::text AS tokens_out, r.usd::text AS usd,${runFailureReasonSql("r")} AS failure_reason, now() - r.created_at >= make_interval(secs => $5) AS overdue FROM agent_runs r WHERE r.account_id = $1 AND r.id = $2 AND r.role = $3 AND r.head_sha = $4`, [accountId, row.run_id, DEPLOY_VERIFIER_ROLE, row.merge_sha, UNSTARTED_RUN_BOUND_SECONDS])).rows[0];
       return { run, settings: await readVerifySettings(client, row.repo_id) };
     });
     const { run, settings } = read;
@@ -414,15 +419,22 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     let input: FinishInput;
     let failed: string[] = [];
     // A run whose answer file could not be taken is stored as failed, with why: the verdict's own table says what that means.
-    const problem = (run?.envelope as { fx_sandbox_answer?: { problem?: unknown } } | null | undefined)?.fx_sandbox_answer?.problem;
-    const context = { runId: row.run_id ?? "", origin: settings.baseUrl ?? "", testAccountLabel: settings.testAccountLabel ?? "" };
+    const stored = (run?.envelope as { fx_sandbox_answer?: { problem?: unknown; answer?: unknown } } | null | undefined)?.fx_sandbox_answer;
+    const problem = stored?.problem;
+    // A run that did not end cleanly says what stopped it; with a saved answer in hand, that answer is judged as an unfinished one.
+    const cut = run === undefined || run.status === "succeeded" ? undefined : await tenant(accountId, (client) => readRunCut(client, accountId, row.run_id!, run.status));
+    const context = { runId: row.run_id ?? "", origin: settings.baseUrl ?? "", testAccountLabel: settings.testAccountLabel ?? "", ...(cut === undefined ? {} : { cut }) };
+    const saved = stored?.answer !== undefined;
     if (run !== undefined && run.status !== "succeeded" && typeof problem === "string") {
       const judged = judge(() => deps.sandboxOutcome!(row.journeys, run.envelope, context)).input;
       input = judged.status === "unverified" ? judged : { status: "unverified", reason: "run_failed" };
       if (problem === "sandbox_stopped") input = { status: "unverified", reason: "run_failed", detail: "sandbox_stopped" };
-    } else if (run === undefined || run.status !== "succeeded") {
-      const detail = run === undefined ? "sandbox_stopped" : sandboxRunEnd(run.status, run.failure_reason);
-      input = { status: "unverified", reason: "run_failed", ...(detail === null ? {} : { detail }) };
+    } else if (run === undefined || (run.status !== "succeeded" && !saved)) {
+      const limit = cut === undefined ? undefined : LIMIT_DETAIL[cut];
+      const detail = run === undefined ? "sandbox_stopped" : (limit ?? sandboxRunEnd(run.status, run.failure_reason));
+      // A limit ended the run before anything was saved: every point is named as not checked.
+      const result = limit === undefined ? undefined : row.journeys.map((j) => ({ id: j.id, result: "unverified" as const, steps: [], console_errors: 0, undo_checked: false, reloaded: false, not_checked: cut! }));
+      input = { status: "unverified", reason: "run_failed", ...(detail === null ? {} : { detail }), ...(result === undefined ? {} : { result }) };
     } else {
       // Two records of refusals: our app's `verify.refused` rows (read here) and the browser server's own list in the answer (read by `sandboxOutcome`). Where they
       // differ, neither outranks the other: a refusal in EITHER that is not excused means no pass. Both excuse only the reads in SANDBOX_EXCUSED_READS; the app's own
@@ -460,10 +472,16 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
         }
       }
     }
-    await tenant(accountId, async (client) => {
+    const moved = await tenant(accountId, async (client) => {
       const done = await finishVerifyRow(client, accountId, row.id, input);
       if (done.moved && input.status === "failed") await fileBug(client, accountId, row.id, failed, giveUpBug);
+      return done.moved;
     });
+    if (moved && run !== undefined) {
+      // What the run used, so the figures in deployVerifyFigures.ts can be corrected from real runs. Counts and closed words only.
+      const answered = "result" in input ? (input.result ?? []).filter((j) => j.not_checked === undefined).length : 0;
+      console.info(JSON.stringify({ event: "verify.run_used", run_id: row.run_id, status: input.status, points: row.journeys.length, answered, ...(cut === undefined ? {} : { cut }), seconds: run.seconds, model_calls: run.model_calls, tokens_out: run.tokens_out, usd: run.usd }));
+    }
     // Backstop for an end the sandbox target did not see (a watchdog or a lost run). The session ends by itself in 45 minutes if this fails.
     if (row.run_id !== null) await revoke(row.run_id);
     return "settled";
@@ -548,6 +566,26 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
   };
 
   return { ready, settle };
+}
+
+/** The detail a limit puts on the card. */
+const LIMIT_DETAIL: Readonly<Partial<Record<NotCheckedWhy, VerifyDetailCode>>> = { time: "run_timed_out", steps: "run_step_limit", calls: "run_call_limit", money: "run_money_limit" };
+const CHECKPOINT_CUT: Readonly<Record<string, NotCheckedWhy>> = { run_time: "time", turns: "steps", model_calls: "calls", per_run_usd: "money", silence: "stopped" };
+
+/**
+ * What stopped a run that did not end cleanly, from its own stored events: the limit its checkpoint names, else what the CLI said it stopped on (its own budget and
+ * turn stops end a run `failed`, with no checkpoint), else a spend refusal in mid-run (`killed_spend`), else only that it stopped.
+ */
+async function readRunCut(client: PoolClient, accountId: string, runId: string, status: string): Promise<NotCheckedWhy> {
+  const { rows } = await client.query<{ kind: string | null; subtype: string | null }>(
+    `SELECT (SELECT e.payload->>'kind' FROM run_events e WHERE e.account_id = $1 AND e.run_id = $2 AND e.kind = 'checkpoint' ORDER BY e.seq DESC LIMIT 1) AS kind,
+            (SELECT e.payload#>>'{endDetail,result_subtype}' FROM run_events e WHERE e.account_id = $1 AND e.run_id = $2 AND e.kind = 'run.status_changed' AND e.payload->>'to' = $3 ORDER BY e.seq DESC LIMIT 1) AS subtype`,
+    [accountId, runId, status],
+  );
+  const { kind, subtype } = rows[0] ?? { kind: null, subtype: null };
+  if (kind !== null && Object.hasOwn(CHECKPOINT_CUT, kind)) return CHECKPOINT_CUT[kind]!;
+  if (status === "killed_spend" || subtype === "error_max_budget_usd") return "money";
+  return subtype === "error_max_turns" ? "steps" : "stopped";
 }
 
 /** The closed detail of a sandbox run that ended without succeeding, from the stored status and the platform's own failure code. */

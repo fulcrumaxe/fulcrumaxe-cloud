@@ -252,3 +252,50 @@ describe('sandboxVerdict', () => {
     expect(step.dom_fact.length).toBeLessThanOrEqual(300);
   });
 });
+
+/** D#6: an answer that is not a finished one (a limit ended the run, or the tester never made its final call). It can fail a row; it can never verify one. */
+describe('an unfinished answer', () => {
+  const CUTS = [['time', 'run_timed_out'], ['steps', 'run_step_limit'], ['calls', 'run_call_limit'], ['money', 'run_money_limit'], ['stopped', undefined]] as const;
+  // As the server writes it: its counts name only the journeys the answer holds.
+  const ONE = { writes_seen: { c1: 0 }, reloads_seen: { c1: 1 } };
+  const onlyC1 = (patch: Record<string, unknown> = {}, over: Record<string, unknown> = {}) => stored(answer({ partial: true, journeys: [journey('c1', patch)], ...ONE, ...over }));
+
+  it.each(CUTS)('a %s limit: the saved point is kept, the other is named as not checked, and nothing is verified', (cut, detail) => {
+    for (const envelope of [onlyC1(), stored(answer({ journeys: [journey('c1')], ...ONE }))]) {
+      const out = judge(envelope, { cut });
+      expect(out).toMatchObject({ status: 'unverified', reason: 'run_failed', ...(detail === undefined ? {} : { detail }) });
+      expect((out as { result: unknown[] }).result).toMatchObject([{ id: 'c1', result: 'pass' }, { id: 'c2', result: 'unverified', steps: [], not_checked: cut }]);
+      expect(fitVerifyResult((out as unknown as { result: Parameters<typeof fitVerifyResult>[0] }).result)).toHaveLength(2);
+    }
+  });
+
+  it.each(CUTS)('a %s limit after every point was saved, with only the final call missing, is still not verified', (cut) => {
+    expect(judge(stored(answer({ partial: true })), { cut })).toMatchObject({ status: 'unverified', reason: 'run_failed' });
+    // Even a whole answer without the mark does not pass a run that a limit ended.
+    expect(judge(stored(answer()), { cut })).toMatchObject({ status: 'unverified', reason: 'run_failed' });
+  });
+
+  it('a tester that ended without its final call is not verified, with every point or with some', () => {
+    expect(judge(stored(answer({ partial: true })))).toMatchObject({ status: 'unverified', reason: 'journeys_missing', detail: 'answer_not_final' });
+    const some = judge(onlyC1());
+    expect(some).toMatchObject({ status: 'unverified', reason: 'journeys_missing', detail: 'answer_not_final' });
+    expect((some as { result: unknown[] }).result).toMatchObject([{ id: 'c1' }, { id: 'c2', not_checked: 'not_final' }]);
+  });
+
+  it('a saved fail still fails the row', () => {
+    const out = sandboxVerdict(JOURNEYS, onlyC1({ result: 'fail' }), { ...CONTEXT, cut: 'time' });
+    expect(out.input).toMatchObject({ status: 'failed' });
+    expect(out.failedJourneyIds).toEqual(['c1']);
+    expect((out.input as { result: unknown[] }).result).toMatchObject([{ id: 'c1', result: 'fail' }, { id: 'c2', not_checked: 'time' }]);
+  });
+
+  it('nothing saved names every point as not checked, and a wrong account stays the reason', () => {
+    const none = judge(stored(answer({ partial: true, journeys: [], writes_seen: {}, reloads_seen: {} })), { cut: 'steps' });
+    expect(none).toMatchObject({ status: 'unverified', reason: 'run_failed', detail: 'run_step_limit', result: [{ id: 'c1', not_checked: 'steps' }, { id: 'c2', not_checked: 'steps' }] });
+    expect(judge(onlyC1({}, { signed_in_as: 'someone-else' }), { cut: 'time' })).toMatchObject({ status: 'unverified', reason: 'wrong_account' });
+  });
+
+  it('only the server\'s own mark counts as the mark', () => {
+    expect(judge(stored(answer({ partial: false })))).toMatchObject({ status: 'unverified', reason: 'envelope_rejected' });
+  });
+});

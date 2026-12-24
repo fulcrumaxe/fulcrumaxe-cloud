@@ -300,6 +300,26 @@ describe("D#749: the journeys and steps of an attempt", () => {
   });
 });
 
+describe("D#6: points a check never reached", () => {
+  const unchecked = (why) => ({ attempt: 1, status: "unverified", journeys: [{ id: "c1", source: "criterion", status: "passed", steps: [] }, { id: "c2", source: "criterion", status: "skipped", reason: "not_answered", not_checked: why, steps: [] }], attempts: [] });
+
+  it.each([["time", "ran out of time"], ["steps", "all its steps"], ["calls", "all its model calls"], ["money", "all the money"], ["stopped", "stopped"], ["not_final", "tester ended"]])("names the point as not checked (%s), in plain words", (why, words) => {
+    const j = verifyAttemptView(unchecked(why)).journeys[1];
+    expect(j.statusWord).toBe("Not checked");
+    expect(j.reason).toContain(words);
+    expect(j.reason.startsWith("Not checked: ")).toBe(true);
+    expect(j.evidence).toEqual([]);
+  });
+
+  it("says which limit ended the check, for each", () => {
+    for (const code of ["run_timed_out", "run_step_limit", "run_call_limit", "run_money_limit", "answer_not_final"]) {
+      const s = verifySection(row({ method: "playwright_sandbox", detail: code }));
+      expect(s.detail, code).toBe(VERIFY_DETAIL_SENTENCES[code]);
+      expect(s.detail, code).not.toMatch(/_|null|undefined/);
+    }
+  });
+});
+
 describe("D#6 P5: a check run in the sandbox", () => {
   const ends = { sandbox_stopped: "The check's sandbox stopped before it finished.", result_not_saved: null, repo_not_reachable: null, account_inactive: null, sandbox_not_started: null, run_timed_out: null, person_step: null, test_account_missing: null, test_account_not_member: null, test_account_not_allowed: null, target_not_allowed: null, sandbox_not_set_up: null, run_cancelled: "The check was cancelled before it finished." };
 
