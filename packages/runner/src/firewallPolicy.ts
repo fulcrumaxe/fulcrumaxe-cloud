@@ -322,10 +322,11 @@ export function verifyRequestRules(routes: readonly VerifyRouteEntry[]): VerifyR
   }
   const parts = [...byShape.values()];
   const open = parts.filter((p) => p.open && !p.rest);
-  if (open.length === 0 || open.some((p) => p.method !== "GET" && p.method !== "POST")) throw new VerifyPolicyRefusedError("routes");
+  const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+  if (open.length === 0 || open.some((p) => !(METHODS as readonly string[]).includes(p.method))) throw new VerifyPolicyRefusedError("routes");
 
   const rules: VerifyRequestRule[] = [];
-  for (const method of ["GET", "POST"] as const) {
+  for (const method of METHODS) {
     const mine = open.filter((p) => p.method === method);
     const fixed = mine.filter((p) => !p.segments.includes(null));
     const patterns = mine.filter((p) => p.segments.includes(null));

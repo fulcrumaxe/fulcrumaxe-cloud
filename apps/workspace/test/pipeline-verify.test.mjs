@@ -353,6 +353,15 @@ describe("D#6 P5: a check run in the sandbox", () => {
     expect(line({ refused: ["GET billing", "GET billing"], refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "GET billing and more.");
     expect(line({ refused: undefined, refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "more actions than can be listed here.");
     expect(line({ refused: Array.from({ length: 21 }, (_, i) => "GET n" + i) })).toMatch(/GET n19 and more\.$/);
+    // D#6: a step left to a person is not something the app refused.
+    const left = verifyAttemptView({ ...attempt, journeys: [{ ...attempt.journeys[0], refused: undefined, for_person: "Pipeline: approve the item." }] }).journeys[0];
+    expect(left).toMatchObject({ forPerson: "This step is for you: Pipeline: approve the item.", refused: null });
+    // A step with no screen and no action to name is said plainly, with the point's title.
+    const unnamed = verifyAttemptView({ ...attempt, journeys: [{ ...attempt.journeys[0], for_person: "A step the check couldn't name.", refused: ["A step the check couldn't name."] }] }).journeys[0];
+    const words = "a step the check couldn't name, on the point \u201C" + unnamed.title + "\u201D";
+    expect(unnamed.title).not.toBe("");
+    expect(unnamed.forPerson).toBe("This step is for you: " + words + ".");
+    expect(unnamed.refused).toBe(VERIFY_REFUSED_LEAD + words + ".");
   });
 });
 
@@ -432,5 +441,21 @@ describe("D#6: points a person judges", () => {
     expect(s.person.points[0].note).toHaveLength(500);
     const view = verifyAttemptView({ attempt: 2, status: "verified", journeys: [], attempts: [{ attempt: 1, status: "verified", left_for_person: 1, person_judged: "broken" }, { attempt: 2, status: "verified", left_for_person: 1, person_judged: "works" }] });
     expect(view.attempts.map((a) => a.label)).toEqual(["Attempt 1: Failed: a person found a problem", "Attempt 2: Verified by the browser and a person"]);
+  });
+});
+
+describe("D#6: what a check saved and what became of it", () => {
+  const put = (put_back) => verifySection(row({ reason: "hollow_pass", put_back })).putBack;
+
+  it("says what is still being put back, and names what was given up on", () => {
+    expect(put(undefined)).toBeNull();
+    expect(put({ pending: true, left: [] })).toBe("A change the check made is still being put back.");
+    expect(put({ pending: false, left: ["a notice", "a comment"] })).toBe("Could not be put back: a notice, a comment.");
+    expect(put({ pending: true, left: ["a notice"] })).toBe("Could not be put back: a notice. A change the check made is still being put back.");
+  });
+
+  it("never says the tester checked an undo that the server does", () => {
+    const attempt = { attempt: 1, attempts: [1], status: "verified", journeys: [{ id: "c1", source: "criterion", text: "Dismiss the notice", status: "passed", reason: null, steps_done: 0, evidence: { page_fact: true, undo_checked: false, reloaded: true, put_back_by_server: true }, console_errors: 0, steps: [] }] };
+    expect(verifyAttemptView(attempt).journeys[0].evidence).toEqual(["Page fact seen: yes", "Undo: put back by the server", "Reload checked: yes"]);
   });
 });

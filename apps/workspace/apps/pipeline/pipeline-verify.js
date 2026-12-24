@@ -50,6 +50,15 @@ export const VERIFY_REASON_UNKNOWN = "The check could not be made.";
  */
 /** A failed check whose bug item the database would not take: the result is kept, and the card says what is missing. */
 export const VERIFY_NO_BUG_SENTENCE = "The bug item for this could not be filed.";
+/** D#6: what a check saved that is not back yet, from the server's `verify.put_back`. */
+function putBackSentence(p) {
+  if (!p || typeof p !== "object") return null;
+  const left = Array.isArray(p.left) ? p.left.filter((w) => typeof w === "string") : [];
+  const gaveUp = left.length > 0 ? "Could not be put back: " + left.join(", ") + "." : "";
+  const trying = p.pending === true ? "A change the check made is still being put back." : "";
+  return [gaveUp, trying].filter((w) => w !== "").join(" ") || null;
+}
+
 export const VERIFY_DETAIL_SENTENCES = {
   too_large: "The answer was too large to read.",
   not_json: "The answer was not in the expected form.",
@@ -82,6 +91,11 @@ export const VERIFY_DETAIL_SENTENCES = {
   repo_not_reachable: "The repository lost its GitHub name before the check finished.",
   account_inactive: "The account stopped being active before the check finished.",
   run_cancelled: "The check was cancelled before it finished.",
+  change_not_put_back: "Something the check changed could not be put back, so it does not count as passed. Look at what it changed before you accept it.",
+  change_left_standing: "The check did not undo something it changed, and the server put it back, so it does not count as passed.",
+  nothing_saved: "A point says something is saved, but the check saved nothing, so it does not count as passed.",
+  change_being_put_back: "A change the check made was still being put back when it ended, so nothing counts as passed yet.",
+  save_unclear: "What a point says is saved does not fit what was recorded: no save was seen, or one the check did not report. A person has to look at the point.",
   request_not_completed: "A step's request was stopped by the checking browser's own rule or got no answer, so it could not be checked.",
 };
 export const VERIFY_METHOD_WORDS = {
@@ -105,11 +119,15 @@ export const VERIFY_HOLD_SENTENCES = {
 /** A sandbox check signs in by itself: a parked one asks nothing of a person or a runner. */
 export const VERIFY_SANDBOX_SIGN_IN_SENTENCE = "The app did not recognise the check's sign-in. The check runs again by itself with a new one.";
 export const VERIFY_REFUSED_LEAD = "The app refused the check: ";
+export const VERIFY_FOR_PERSON_LEAD = "This step is for you: ";
+/** The server's words for a step it cannot name (no screen, no action): the card says which point instead. */
+export const VERIFY_UNNAMED_STEP = "A step the check couldn't name.";
+const unnamed = (title) => "a step the check couldn't name, on the point \u201C" + title + "\u201D";
 export const VERIFY_PAGE_SHOWED_LEAD = "What the page showed: ";
 export const VERIFY_REPORTED_FAIL_SENTENCE = "The tester saw this journey fail, but part of the check may have been refused or got no answer, so this may not be a fault in the app and no bug was opened. A person needs to judge it.";
 /** What the app refused as one line of text, or null: only strings, each once, bounded; "and more" when names are left out. */
-function refusedLine(list, more) {
-  const names = [...new Set((Array.isArray(list) ? list : []).filter((n) => typeof n === "string" && n !== ""))];
+function refusedLine(list, more, title) {
+  const names = [...new Set((Array.isArray(list) ? list : []).filter((n) => typeof n === "string" && n !== "").map((n) => (n === VERIFY_UNNAMED_STEP && title !== undefined ? unnamed(title) : n)))];
   const cut = more === true || names.length > 20;
   if (names.length === 0) return cut ? VERIFY_REFUSED_LEAD + "more actions than can be listed here." : null;
   return VERIFY_REFUSED_LEAD + names.slice(0, 20).join(", ") + (cut ? " and more." : ".");
@@ -272,9 +290,10 @@ export function verifyAttemptView(d) {
       reason: notChecked !== null ? VERIFY_NOT_CHECKED_SENTENCES[notChecked] : j.reported_fail === true ? VERIFY_REPORTED_FAIL_SENTENCE : typeof j.reason === "string" && Object.hasOwn(VERIFY_JOURNEY_REASON_WORDS, j.reason) ? VERIFY_JOURNEY_REASON_WORDS[j.reason] : null,
       stepsText: (Number.isInteger(j.steps_done) ? j.steps_done : steps.length) + (steps.length === 1 ? " step recorded" : " steps recorded"),
       // A journey that was not judged has no evidence verdict: the three facts are not shown, so they cannot read as a result.
-      evidence: j.status === "not_judged" || notChecked !== null ? [] : ["Page fact seen: " + yesNo(ev.page_fact), "Undo checked: " + yesNo(ev.undo_checked), "Reload checked: " + yesNo(ev.reloaded)],
+      evidence: j.status === "not_judged" || notChecked !== null ? [] : ["Page fact seen: " + yesNo(ev.page_fact), ev.put_back_by_server === true ? "Undo: put back by the server" : "Undo checked: " + yesNo(ev.undo_checked), "Reload checked: " + yesNo(ev.reloaded)],
       steps,
-      refused: refusedLine(j.refused, j.refused_more),
+      refused: refusedLine(j.refused, j.refused_more, journeyTitle(j)),
+      forPerson: typeof j.for_person !== "string" || j.for_person === "" ? null : VERIFY_FOR_PERSON_LEAD + (j.for_person === VERIFY_UNNAMED_STEP ? unnamed(journeyTitle(j)) + "." : j.for_person),
     });
   }
   const times = [typeof d.started_at === "string" ? "Started " + formatWhen(d.started_at) : null, typeof d.finished_at === "string" ? "Finished " + formatWhen(d.finished_at) : null].filter((t) => t);
@@ -337,6 +356,7 @@ export function verifySection(data) {
     together: verifyOwnSentence(v.with_sibling),
     reason,
     detail: v.status === "unverified" && typeof v.detail === "string" && Object.hasOwn(VERIFY_DETAIL_SENTENCES, v.detail) ? VERIFY_DETAIL_SENTENCES[v.detail] : null,
+    putBack: putBackSentence(v.put_back),
     hold: holdWhy === null ? null : holdWhy + (holdWhen !== "" ? " Waiting since " + holdWhen + "." : ""),
     counts,
     method: !held && typeof v.method === "string" && Object.hasOwn(VERIFY_METHOD_WORDS, v.method) ? { id: v.method, label: VERIFY_METHOD_WORDS[v.method] } : null,
@@ -545,6 +565,7 @@ export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
       ],
       j.reason ? h("p", { "data-testid": "pl-verify-journey-reason" }, j.reason) : null,
       j.refused ? h("p", { "data-testid": "pl-verify-journey-refused" }, j.refused) : null,
+      j.forPerson ? h("p", { "data-testid": "pl-verify-journey-for-person" }, j.forPerson) : null,
       j.evidence.length > 0 ? h("p", { class: "pl-muted", "data-testid": "pl-verify-journey-evidence" }, j.evidence.join(". ") + ".") : null,
       j.steps.length > 0
         ? h(
@@ -610,6 +631,7 @@ export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
       v.together ? h("p", { "data-testid": "pl-verify-together" }, v.together) : null,
       v.reason ? h("p", { "data-testid": "pl-verify-reason" }, v.reason) : null,
       v.detail ? h("p", { class: "pl-muted", "data-testid": "pl-verify-detail" }, v.detail) : null,
+      v.putBack ? h("p", { class: "pl-muted", "data-testid": "pl-verify-put-back" }, v.putBack) : null,
       v.hold ? h("p", { "data-testid": "pl-verify-hold" }, v.hold) : null,
       v.refused ? h("p", { "data-testid": "pl-verify-refused" }, v.refused) : null,
       v.counts ? h("p", { class: "pl-muted", "data-testid": "pl-verify-counts" }, v.counts) : null,

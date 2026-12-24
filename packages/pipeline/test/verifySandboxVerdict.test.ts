@@ -299,3 +299,52 @@ describe('an unfinished answer', () => {
     expect(judge(stored(answer({ partial: false })))).toMatchObject({ status: 'unverified', reason: 'envelope_rejected' });
   });
 });
+
+describe('D#6: a sandbox check that may save', () => {
+  // `saved`: whether one of the point's own writes was answered 2xx, as the browser server records it.
+  const run = (c1: Record<string, unknown>, writes = 1, saved = writes > 0) => sandboxVerdict(JOURNEYS, stored(answer({ writes_seen: { c1: writes, c2: 0 }, refusals: record(saved ? { ...list(), saved: true } : list()) }, c1)), { ...CONTEXT, saves: true });
+
+  it('a point whose own write was not answered 2xx goes to a person, whatever other points saved', () => {
+    expect(run({ kept: 'server' }, 1, false).input).toMatchObject({ status: 'unverified', reason: 'journey_blocked', detail: 'save_unclear' });
+    // Another point's write does not count for this one.
+    const other = sandboxVerdict(JOURNEYS, stored(answer({ writes_seen: { c1: 1, c2: 1 }, refusals: record(list(), { ...list(), saved: true }) }, { kept: 'server' })), { ...CONTEXT, saves: true });
+    expect(other.input).toMatchObject({ status: 'unverified', detail: 'save_unclear' });
+  });
+
+  it.each(['pass', 'blocked'])('a point left to a person never passes, though the tester calls it %s', (result) => {
+    const outcome = run({ result, for_person: 'approve', kept: 'nothing' }, 0).input;
+    expect(outcome).toMatchObject({ status: 'unverified', reason: 'journey_blocked', detail: 'person_step' });
+    expect((outcome as { result: unknown[] }).result[0]).toMatchObject({ result: 'blocked', for_person: 'Pipeline: approve the item.' });
+  });
+
+  it('a step nobody can name is said as that', () => {
+    expect((run({ result: 'pass', for_person: 'other' }, 0).input as { result: unknown[] }).result[0]).toMatchObject({ result: 'blocked', for_person: "A step the check couldn't name." });
+    // A word that is not one of ours refuses the whole answer.
+    expect(run({ result: 'pass', for_person: 'something-made-up' }, 0).input).toMatchObject({ status: 'unverified', reason: 'envelope_rejected' });
+  });
+
+  it('a point said to be saved by the app, with no write seen, does not pass', () => {
+    expect(run({ kept: 'server' }, 0).input).toMatchObject({ status: 'unverified', reason: 'hollow_pass' });
+    expect(run({ kept: 'server' }).input).toMatchObject({ status: 'verified' });
+  });
+
+  it('what the app cannot undo is stored as put back by the server, never as an undo the tester checked', () => {
+    const outcome = run({ kept: 'server', undo_checked: false, put_back_by_server: true });
+    expect(outcome).toMatchObject({ input: { status: 'verified' }, savedOnServer: 1, serverUndo: 1 });
+    const stored1 = (outcome.input as { result: Array<{ undo_checked: boolean; put_back_by_server?: boolean }> }).result[0]!;
+    expect(stored1).toMatchObject({ undo_checked: false, put_back_by_server: true });
+    // Said of something kept in the browser, it goes to a person.
+    expect(run({ kept: 'browser', undo_checked: false, put_back_by_server: true }, 0).input).toMatchObject({ status: 'unverified', reason: 'journey_blocked', detail: 'save_unclear' });
+    // Without saving on, the words are the model's own and count for nothing.
+    expect(judge(stored(answer({}, { undo_checked: false, put_back_by_server: true })))).toMatchObject({ status: 'unverified', reason: 'hollow_pass' });
+  });
+
+  it('a step the card says is a person\'s, left untried, reaches the person with screen and action', () => {
+    const outcome = run({ result: 'blocked', for_person: 'approve' }, 0).input;
+    expect(outcome).toMatchObject({ status: 'unverified', reason: 'journey_blocked', detail: 'person_step' });
+    const point = (outcome as { result: Array<{ refused?: string[]; for_person?: string }> }).result[0]!;
+    expect(point.for_person).toBe('Pipeline: approve the item.');
+    // Nothing was refused: nothing was tried.
+    expect(point).not.toHaveProperty('refused');
+  });
+});

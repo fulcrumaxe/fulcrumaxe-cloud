@@ -164,6 +164,9 @@ describe("D#6: what a verification run changes", () => {
     expect(left).toEqual(["by a person", "person 1", "person 11", "person 3", "person 5", "person 7", "person 9"]);
   });
 
+  // No route lets a check delete a wallpaper; the record and the put-back still have to hold for one.
+  const removeWallpaper = (id: string) => withTenant(pool, me.accountId, me.userId, (c) => c.query("DELETE FROM account_wallpapers WHERE id = $1", [id]));
+
   const NOTIFY = "INSERT INTO engine_notify_prefs (account_id, user_id, kind, enabled) VALUES ($1, $2, 'gate_failed', true)";
 
   it("refuses every table it does not record, through both transaction helpers and a definer function", async () => {
@@ -181,7 +184,7 @@ describe("D#6: what a verification run changes", () => {
     const own = await discussion("mine before");
     const mine = await comment(own.id, "my words");
     const other = await comment(own.id, "another");
-    const wallpaper = await one(
+    await one(
       `INSERT INTO account_wallpapers (account_id, image, content_type, width, height, byte_length, sha256, prompt, prompt_source, model) VALUES ($1, '\\x0102', 'image/png', 256, 256, 2, $2, 'sea', 'typed', 'm')`,
       [me.accountId, randomBytes(32)],
     );
@@ -194,10 +197,8 @@ describe("D#6: what a verification run changes", () => {
     before.agent_runs = (await snapshot()).agent_runs!;
     await runAsVerify(run, async () => {
       await ok("POST", `/account/notices/${notice}/dismiss`);
-      await ok("DELETE", `/account/wallpapers/${wallpaper}`);
       await ok("PATCH", `/comments/${mine}`, { body: "the check's words" });
       await ok("DELETE", `/comments/${other}`);
-      await ok("PUT", "/context-rules", { scope: "repo", repo_id: me.repoId, kind: "exclude", path: "secrets/**" });
       await ok("PATCH", `/work-items/${item}/priority`, { priority: "urgent" });
       const made = await discussion("by the check");
       await comment(made.id, "a check comment");
@@ -206,8 +207,6 @@ describe("D#6: what a verification run changes", () => {
       await ok("POST", `/work-items/${made.itemId}/reopen`);
       const correction = await ok("POST", `/work-items/${made.itemId}/corrections`, { kind: "run_note", body: "a note" });
       await ok("POST", `/corrections/${correction.id as string}/reject`);
-      const rule = await ok("PUT", "/context-rules", { scope: "item", work_item_id: made.itemId, kind: "exclude", path: "tmp/**" });
-      await ok("DELETE", `/context-rules/${rule.id as string}`);
     });
 
     const actors = (await admin.query<{ a: string }>("SELECT DISTINCT actor AS a FROM audit_log WHERE account_id = $1 AND created_at > $2", [me.accountId, startedAt])).rows.map((r) => r.a);
@@ -273,12 +272,99 @@ describe("D#6: what a verification run changes", () => {
     await admin.query("UPDATE work_items SET priority = 1 WHERE id = ANY ($1)", [[between, after]]);
     await runAsVerify(run, () => priority(between, "low"));
     const counts = await restoreVerifyRun(platformOpsPool, run);
-    // Between: the run wrote over the person, so the run's value is what stands; it is reported and the person's value is kept in the copy.
-    expect((await itemRow(between)).priority).toBe(3);
+    // Between: the run wrote over the person, so the person's value goes back. After: it is there already, and is reported.
+    expect((await itemRow(between)).priority).toBe(1);
     expect((await itemRow(after)).priority).toBe(1);
-    expect(counts.left, JSON.stringify(await outcomes(run))).toBe(2);
-    expect(await copies(run)).toBeGreaterThan(0);
-    expect((await admin.query("SELECT 1 FROM verify_changes WHERE run_id = $1 AND old_row ->> 'priority' = '1'", [run])).rowCount).toBe(1);
+    expect(counts, JSON.stringify(await outcomes(run))).toMatchObject({ restored: 1, left: 1 });
+    expect(await copies(run)).toBe(0);
+  });
+
+  /** A statement as a verification request would run it, for writes no route makes. */
+  const markedHere = async (sql: string, values: unknown[]): Promise<void> => {
+    await admin.query("BEGIN");
+    try {
+      await markVerifyTransaction(admin);
+      await admin.query(sql, values);
+      await admin.query("COMMIT");
+    } catch (err) {
+      await admin.query("ROLLBACK");
+      throw err;
+    }
+  };
+  const marked = (run: string, sql: string, values: unknown[]) => runAsVerify(run, () => markedHere(sql, values));
+
+  it("a column the run first writes after a person wrote it goes back to the person's value", async () => {
+    const item = await workItem();
+    const run = await newRun();
+    await marked(run, "UPDATE work_items SET title = 'by the check' WHERE id = $1", [item]);
+    await admin.query("UPDATE work_items SET priority = 1 WHERE id = $1", [item]);
+    await runAsVerify(run, () => priority(item, "low"));
+    expect(await restoreVerifyRun(platformOpsPool, run)).toEqual({ undone: 0, restored: 1, left: 0 });
+    expect(await itemRow(item)).toEqual({ title: "the old title", priority: 1 });
+  });
+
+  it("one run records at most 300 writes: the next is refused, and all of them are put back", async () => {
+    const item = await workItem();
+    const run = await newRun();
+    await runAsVerify(run, () => priority(item, "urgent"));
+    const have = await recorded(run);
+    for (let i = have; i < 300; i++) await marked(run, "UPDATE work_items SET title = $2 WHERE id = $1", [item, `write ${i}`]);
+    await expect(marked(run, "UPDATE work_items SET title = 'one too many' WHERE id = $1", [item])).rejects.toThrow("verify_write_refused: work_items (write limit)");
+    const session = { kind: "session", accountId: me.accountId, userId: me.userId, role: "owner", verify: { runId: run } } as Principal;
+    const res = await runningAsVerify({ pool, platformOpsPool }, session, { method: "PATCH", route: "setWorkItemPriority" }, () => markedHere("UPDATE work_items SET title = 'one more' WHERE id = $1", [item]))
+      .then(() => null, (err: { code?: string; message?: string }) => err);
+    expect(res).toMatchObject({ code: "verify_refused", message: expect.stringContaining("limit of saved changes") });
+    await restoreVerifyRun(platformOpsPool, run);
+    expect(await itemRow(item)).toEqual({ title: "the old title", priority: 2 });
+  });
+
+  /** A delete the database refuses once: of the one row the condition names. */
+  async function breakDelete(table: string, when: string): Promise<() => Promise<void>> {
+    await admin.query(`CREATE FUNCTION test_no_delete() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'busy' USING ERRCODE = '55P03'; END $f$`);
+    await admin.query(`CREATE TRIGGER test_no_delete BEFORE DELETE ON ${table} FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION test_no_delete()`);
+    return async () => {
+      await admin.query(`DROP TRIGGER test_no_delete ON ${table}`);
+      await admin.query("DROP FUNCTION test_no_delete()");
+    };
+  }
+
+  it("a reply whose delete fails once keeps the comment it answers waiting, and both go on the next try", async () => {
+    const own = await discussion("a thread that sticks");
+    const run = await newRun();
+    const { parent, reply } = await runAsVerify(run, async () => {
+      const parent = await comment(own.id, "asked by the check");
+      return { parent, reply: (await ok("POST", `/discussions/${own.id}/comments`, { body: "the reply that sticks", reply_to_id: parent })).id as string };
+    });
+    const there = async () => (await admin.query("SELECT id, reply_to_id FROM discussion_comments WHERE id = ANY ($1) ORDER BY created_at", [[parent, reply]])).rows;
+    const repair = await breakDelete("discussion_comments", "OLD.body = 'the reply that sticks'");
+    try {
+      await restoreVerifyRun(platformOpsPool, run);
+      expect(await there()).toEqual([{ id: parent, reply_to_id: null }, { id: reply, reply_to_id: parent }]);
+    } finally {
+      await repair();
+    }
+    await due();
+    await restoreVerifyRun(platformOpsPool, run);
+    expect(await there()).toEqual([]);
+    expect(await copies(run)).toBe(0);
+  });
+
+  it("an item whose delete fails after its discussion went is still removed on the next try", async () => {
+    const run = await newRun();
+    const made = await runAsVerify(run, () => discussion("an item that sticks"));
+    const item = async () => (await admin.query("SELECT 1 FROM work_items WHERE id = $1", [made.itemId])).rowCount;
+    const repair = await breakDelete("work_items", "OLD.title = 'an item that sticks'");
+    try {
+      await restoreVerifyRun(platformOpsPool, run);
+      expect(await item()).toBe(1);
+    } finally {
+      await repair();
+    }
+    await due();
+    await restoreVerifyRun(platformOpsPool, run);
+    expect(await item()).toBe(0);
+    expect((await admin.query("SELECT 1 FROM discussions WHERE id = $1", [made.id])).rowCount).toBe(0);
+    expect(await copies(run)).toBe(0);
   });
 
   it.each(["edits", "deletes"])("a comment the run posted, a person edited and the run then %s is kept, not counted as undone", async (then) => {
@@ -348,7 +434,7 @@ describe("D#6: what a verification run changes", () => {
     const run = await newRun(me, "failed");
     const live = await newRun();
     await runAsVerify(live, async () => {
-      await ok("DELETE", `/account/wallpapers/${wallpaper}`);
+      await removeWallpaper(wallpaper);
       await priority(item, "urgent");
     });
     const repair = await breakWallpaperInsert("fails once");
@@ -373,7 +459,7 @@ describe("D#6: what a verification run changes", () => {
   it("after ten failed tries the row is left for a person with its copy, which goes after 30 days", async () => {
     const wallpaper = await wallpaperOf("always fails");
     const run = await newRun();
-    await runAsVerify(run, () => ok("DELETE", `/account/wallpapers/${wallpaper}`));
+    await runAsVerify(run, () => removeWallpaper(wallpaper));
     const repair = await breakWallpaperInsert("always fails");
     try {
       for (let i = 0; i < 10; i++) {

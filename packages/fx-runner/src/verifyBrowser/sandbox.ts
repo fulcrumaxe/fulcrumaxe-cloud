@@ -197,6 +197,7 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
         await open({
           ...cfg,
           trustedCaSpki,
+          ownApp: true,
           onConsole: (type, text, refusedLoad) => cfg.onConsole(type, redact(cut(text, PAGE_CUT_TEXT)), refusedLoad),
           // Before the name is cut to its safe letters: that drops the `@` an email address is known by.
           cleanFilename: (name) => redact(cut(name, PAGE_CUT_NAME)),

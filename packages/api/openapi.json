@@ -5868,6 +5868,11 @@
                                 "run_cancelled",
                                 "person_step",
                                 "request_not_completed",
+                                "change_not_put_back",
+                                "change_left_standing",
+                                "nothing_saved",
+                                "save_unclear",
+                                "change_being_put_back",
                                 "result_not_saved",
                                 "repo_not_reachable",
                                 "account_inactive",
@@ -6130,6 +6135,25 @@
                             "type": "string"
                           }
                         },
+                        "put_back": {
+                          "type": "object",
+                          "properties": {
+                            "pending": {
+                              "type": "boolean"
+                            },
+                            "left": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": [
+                            "pending",
+                            "left"
+                          ],
+                          "additionalProperties": false
+                        },
                         "waits_for": {
                           "type": "object",
                           "properties": {
@@ -6389,6 +6413,10 @@
                                           },
                                           "reloaded": {
                                             "type": "boolean"
+                                          },
+                                          "put_back_by_server": {
+                                            "type": "boolean",
+                                            "const": true
                                           }
                                         },
                                         "required": [
@@ -6411,6 +6439,9 @@
                                       },
                                       "refused_more": {
                                         "type": "boolean"
+                                      },
+                                      "for_person": {
+                                        "type": "string"
                                       },
                                       "reported_fail": {
                                         "type": "boolean"
@@ -7019,6 +7050,10 @@
                               },
                               "reloaded": {
                                 "type": "boolean"
+                              },
+                              "put_back_by_server": {
+                                "type": "boolean",
+                                "const": true
                               }
                             },
                             "required": [
@@ -7041,6 +7076,9 @@
                           },
                           "refused_more": {
                             "type": "boolean"
+                          },
+                          "for_person": {
+                            "type": "string"
                           },
                           "reported_fail": {
                             "type": "boolean"

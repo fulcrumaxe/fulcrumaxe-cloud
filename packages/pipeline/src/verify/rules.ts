@@ -34,6 +34,14 @@ export interface RowOutcome {
    * (`signed_in_as_unavailable`), on an envelope that is otherwise valid. `input` is what the row ends with if it is never parked (unverified: sign_in_expired).
    */
   park?: 'needs_sign_in';
+  /** D#6: how many passed points said their change is saved on the server, for the check against the run's recorded changes. */
+  savedOnServer?: number;
+  /** D#6: how many passed points left their change for the server to put back. */
+  serverUndo?: number;
+  /** D#6: a point was taken to a person because what was said and what was recorded do not fit. */
+  unclear?: boolean;
+  /** D#6: the browser server's record holds what the app refused, point by point. */
+  refusalsPlaced?: boolean;
 }
 
 export interface OutcomeContext {
@@ -41,6 +49,8 @@ export interface OutcomeContext {
   testAccountLabel: string | null;
   /** The row's method, set by the cloud. Only the two Playwright methods have a trusted account source: the browser server writes the answer. */
   method?: VerifyMethod | null;
+  /** D#6: the check may save, so a pass may say the server puts its change back. */
+  serverUndo?: boolean;
 }
 
 /** The methods whose browser server records the signed-in account in the envelope (`signed_in_as`): the runner's and, D#6 P5, the sandbox's. */
@@ -83,6 +93,8 @@ export function outcomeFromAnswer(journeys: readonly Journey[], raw: unknown, co
   const checked = accountCheck === undefined ? {} : { accountCheck };
   if (journeys.length === 0 || journeys.some((j) => !answered.has(j.id))) return { input: { status: 'unverified', reason: 'journeys_missing', ...checked }, failedJourneyIds: [] };
 
+  // Only a sandbox check that may save is told of this answer; from anyone else it is the model's own text.
+  if (context.serverUndo !== true) for (const j of parsed.journeys) delete j.put_back_by_server;
   // In the row's own order, with a pass that shows nothing rewritten.
   const result: JourneyResult[] = journeys.map((j) => {
     const r = answered.get(j.id)!;

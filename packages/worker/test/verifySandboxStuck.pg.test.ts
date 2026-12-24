@@ -153,7 +153,7 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
       verifyStage: {
         host: { mergeCommit: async () => MERGE, commit: async () => null, relation: async () => "unknown" },
         health: async () => ({ kind: "ok", commit: opts.commit?.() ?? MERGE }),
-        sandbox: { ownHosts: () => new Set(["app.example"]), bypassSecretFor: () => undefined, routes: verifyFirewallRoutes, excused: () => new Set<string>() },
+        sandbox: { ownHosts: () => new Set(["app.example"]), bypassSecretFor: () => undefined, routes: verifyFirewallRoutes, excused: () => new Set<string>(), saves: () => false },
         run: { prompt: buildVerifyPrompt, outcome: outcomeFromAnswer, limits: () => ({ runUsd: 1.25, perRepoDailyUsd: 10, perRepoDailyRuns: 30 }), sandboxOutcome: sandboxVerdict },
       },
       createPools: async () => ({ runnerPool, platformOpsPool, receiptPool: adminPool, close: async () => void (await runnerPool.end()) }),

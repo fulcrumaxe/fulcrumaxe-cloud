@@ -208,3 +208,22 @@ describe("the sandbox's answer file", () => {
     expect(Object.keys(written!)).not.toContain("schema");
   });
 });
+
+describe("D#6: which journey saved", () => {
+  const request = (url: string) => ({ method: () => "POST", url: () => url, isNavigationRequest: () => false });
+
+  it("marks only the journey the write was sent in, and only when it was answered 2xx", () => {
+    const log = new RefusalLog();
+    log.journey("c1");
+    log.acted();
+    log.journey("c2");
+    const write = request("https://app.example.test/api/v1/discussions");
+    log.sent(write, true);
+    log.answered(write, 201, true);
+    expect(log.report().journeys.c2).not.toHaveProperty("saved");
+    log.wrote(write);
+    expect(log.report().journeys).toMatchObject({ c2: { saved: true } });
+    // Charged with the journey that acted on the document, as a refusal would be, but it is not that journey's own write.
+    expect(log.report().journeys.c1).not.toHaveProperty("saved");
+  });
+});

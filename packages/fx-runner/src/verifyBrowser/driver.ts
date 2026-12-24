@@ -71,6 +71,11 @@ export function sameAddress(target: string, current: string): boolean {
 
 /** The methods that change state on the server. A POST that only reads (a search or GraphQL call) counts too: it errs on the side of asking for a reload. */
 const WRITE_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+/**
+ * Requests our own app's shell sends on its own that keep nothing a person could look for: timing beacons, policy reports, a session refresh, and a preference call with
+ * no store behind it. Not counted as writes when our own app is checked (`DriverConfig.ownApp`). In any other app these paths may well save.
+ */
+export const OWN_APP_NOT_A_SAVE = /^\/api\/(?:rum|csp-report|preferences|shell\/session)\/?$/;
 /** No window.open, target=_blank link or form target opens a page: a second page would have no redirect check of its own. */
 export const NO_POPUPS_FLAG = "--block-new-web-contents";
 /** Loopback goes through the proxy too (the browser would otherwise bypass it for 127.0.0.1, localhost and ::1). */
@@ -149,6 +154,8 @@ export interface DriverConfig {
   trustedCaSpki?: string | undefined;
   /** The Vercel protection bypass secret, only when the server found the base origin to be the registered cloud origin. Sent to the base origin alone (bypass.ts); never logged or reported. */
   bypassSecret?: string | undefined;
+  /** Set only by the cloud sandbox's entry, whose one target is our own app under a session the cloud signed for it. Never read from a page, a path or a job. */
+  ownApp?: boolean | undefined;
   /** `refusedLoad`: the browser's own message for a request answered 401 or 403, or stopped by our rules. */
   onConsole(type: string, text: string, refusedLoad?: boolean): void;
   /** When set, told of every request the browser sends and how it ended (refusals.ts). The sandbox server sets it; a runner does not. */
@@ -294,6 +301,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       blockedRequests += 1;
       if (pageLoad) blockedNavigations += 1;
     };
+    const countsAsWrite = (method: string, url: string): boolean => WRITE_METHODS.has(method) && !(cfg.ownApp === true && OWN_APP_NOT_A_SAVE.test(new URL(url).pathname));
     // The page's newest document load, and whether it was refused and its error page is still to come. That page would cancel a load started before it lands, so `go` waits for it first.
     let mainLoad: SeenRequest | undefined;
     let errorPageDue = false;
@@ -301,7 +309,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     await context.route("**/*", async (route) => {
       const request = route.request();
       if (isAllowedUrl(request.url(), cfg.base)) {
-        if (WRITE_METHODS.has(request.method())) {
+        if (countsAsWrite(request.method(), request.url())) {
           writesSeen += 1;
           reloadsSinceWrite = 0;
           lastWriteAt = Date.now();
@@ -319,7 +327,11 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       // The browser's own account of each request: page script cannot change it, and with a route set there is no HTTP cache to answer from.
       const own = (r: SeenRequest): boolean => isAllowedUrl(r.url(), cfg.base);
       context.on("request", (r) => refusals.sent(r, own(r)));
-      context.on("response", (res) => refusals.answered(res.request(), res.status(), own(res.request())));
+      context.on("response", (res) => {
+        const request = res.request();
+        refusals.answered(request, res.status(), own(request));
+        if (own(request) && res.status() >= 200 && res.status() < 300 && countsAsWrite(request.method(), request.url())) refusals.wrote(request);
+      });
       context.on("requestfailed", (r) => refusals.failed(r));
     }
     // Bug 178: an EventSource stream is held open for good by design and says nothing about a save on its way, so it is not tracked. Every other same-origin request is: a GET can be the first step of a save

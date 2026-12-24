@@ -1,11 +1,14 @@
+import { VERIFY_TARGET_CHECKS } from "../src/verifyTargets.js";
+import { verifyFirewallRoutes } from "../src/verifyFirewallRoutes.js";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { ROUTES } from "../src/routes/index.js";
+import { PERSON_STEP_SENTENCES } from "../../core/src/verify/saves.js";
 import { listSourcePaths } from "../../test-guard/src/sourceFiles.js";
-import { VERIFY_OPERATION_CLASSES, VERIFY_PLAN_LIST_PATH, VERIFY_ROUTE_FILE_CLASSES, isWithheldBillingRead, verifyClassOfOperation, verifyClassOfRouteFile, type VerifyClass } from "../src/verifyClasses.js";
+import { VERIFY_OPERATION_CLASSES, VERIFY_PLAN_LIST_PATH, VERIFY_ROUTE_FILE_CLASSES, isWithheldBillingRead, verifyAllowsRequest, verifyClassOfOperation, verifyClassOfRouteFile, verifySavesOn, type VerifyClass } from "../src/verifyClasses.js";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const webDir = join(repoRoot, "apps/web");
@@ -128,7 +131,7 @@ const MIDDLEWARE_WRITES = [
 const ALWAYS_REFUSED_OPERATIONS = [
   // approve, reject, answer, start, stop, retry, reopen, close, queue, verify again
   "approveWorkItem reapproveWorkItem approveSubItem approveProposal approveProposalBatch rejectProposal restoreProposal withdrawProposalApproval",
-  "requestChangesWorkItem respecWorkItem cancelWorkItem cancelRun retryRun retryPushWorkItem closeWorkItem reopenWorkItem queueAgainWorkItem removeFromQueueWorkItem",
+  "requestChangesWorkItem respecWorkItem cancelWorkItem cancelRun retryRun retryPushWorkItem queueAgainWorkItem removeFromQueueWorkItem",
   "verifyAgainWorkItem answerDecisionAsk answerEngineDecision issueEngineCommand haltEngineRepo clearEngineRepoHalt requestPreview requestRunHandoff",
   // budgets, limits, envelopes, concurrency, billing
   "updateBudgets putRunLimits putEnvelope putAutostartEnvelope putEnvelopeMargin putAccountBuildConcurrency putRepoBuildConcurrency putRunnerConcurrency",
@@ -159,7 +162,8 @@ const ALWAYS_REFUSED_ROUTES = [
   "POST /api/auth/signout", "GET /api/auth/github/callback", "GET /api/github/install/[kind]/callback", "GET /api/vercel-connection/callback", "POST /api/shell/app-ticket",
 ];
 
-const open = (cls: string): boolean => cls === "allow_read" || cls === "allow_unsaved" || cls === "reversible";
+/** Open whatever the deployment. The `reversible` writes are open only where saves are on, and are named in their own test. */
+const open = (cls: string): boolean => cls === "allow_read" || cls === "allow_unsaved";
 
 /**
  * The exact set of reads the session may make, named a second time: allowing anything more takes an edit here too, after its
@@ -209,8 +213,37 @@ describe("verify classes: what stays refused", () => {
     }
   });
 
-  it("no /api/v1 write is allowed at all", () => {
-    for (const route of ROUTES.filter((r) => r.method !== "GET")) expect(verifyClassOfOperation(route), route.operationId).toBe("refuse");
+  // A new write route is refused. It is added here only on purpose, with its target check and the reason beside it in the list.
+  it("the writes a check may make are exactly these, and each has a target check", () => {
+    const reversible = ROUTES.filter((r) => r.method !== "GET" && verifyClassOfOperation(r) !== "refuse");
+    expect(reversible.map((r) => `${verifyClassOfOperation(r)} ${r.operationId}`).sort()).toEqual(
+      ["closeWorkItem", "createDiscussion", "deleteComment", "dismissAccountNotice", "editComment", "postComment", "reopenWorkItem", "reviseDiscussion"].map((o) => `reversible ${o}`),
+    );
+    expect([...VERIFY_TARGET_CHECKS.keys()].sort()).toEqual(reversible.map((r) => r.operationId).sort());
+    expect([...VERIFY_ROUTE_FILE_CLASSES.values()]).not.toContain("reversible");
+  });
+
+  it("they are open only on staging with the setting on, and never on production", () => {
+    const on = { FX_DEPLOY_KIND: "staging", FX_DEPLOY_ENV: "staging", FX_VERIFY_SAVES: "1" };
+    expect(verifySavesOn(on)).toBe(true);
+    for (const off of [{}, { ...on, FX_VERIFY_SAVES: undefined }, { ...on, FX_VERIFY_SAVES: "true" }, { ...on, FX_DEPLOY_KIND: "production" }, { ...on, FX_DEPLOY_ENV: "production" }, { FX_VERIFY_SAVES: "1" }]) expect(verifySavesOn(off), JSON.stringify(off)).toBe(false);
+    const route = ROUTES.find((r) => r.operationId === "closeWorkItem")!;
+    const firewall = () => verifyFirewallRoutes().filter((r) => r.open && r.method !== "GET").map((r) => `${r.method} ${r.path}`);
+    const before = { ...process.env };
+    try {
+      for (const k of Object.keys(on)) delete process.env[k];
+      expect(verifyAllowsRequest("POST", route)).toBe(false);
+      expect(firewall()).not.toContain("POST /api/v1/work-items/[id]/close");
+      Object.assign(process.env, on);
+      expect(verifyAllowsRequest("POST", route)).toBe(true);
+      expect(verifyAllowsRequest("HEAD", route)).toBe(false);
+      expect(firewall()).toContain("POST /api/v1/work-items/[id]/close");
+      expect(firewall()).not.toContain("POST /api/v1/work-items/[id]/approve");
+      process.env.FX_DEPLOY_KIND = "production";
+      expect(verifyAllowsRequest("POST", route)).toBe(false);
+    } finally {
+      process.env = before;
+    }
   });
 
   it("outside /api/v1 the only writes allowed are the three that save no product change", () => {
@@ -226,11 +259,14 @@ describe("verify classes: what stays refused", () => {
     }
   });
 
-  it("no saved change is classed reversible yet", () => {
-    expect([...VERIFY_OPERATION_CLASSES.values(), ...VERIFY_ROUTE_FILE_CLASSES.values()]).not.toContain("reversible");
-  });
-
   it("a route whose operation starts a run is refused", () => {
     for (const route of ROUTES.filter((r) => r.startsRun)) expect(verifyClassOfOperation(route), route.operationId).toBe("refuse");
+  });
+});
+
+describe("D#6: the words for a person's step", () => {
+  it("every sentence is keyed by a route of the registry", () => {
+    const routes = new Set(ROUTES.map((r) => `${r.method} ${r.path}`));
+    expect([...PERSON_STEP_SENTENCES.keys()].filter((key) => !routes.has(key))).toEqual([]);
   });
 });

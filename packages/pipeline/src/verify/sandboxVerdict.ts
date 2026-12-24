@@ -1,5 +1,6 @@
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
+import { FOR_PERSON, judgeSaved, personStepWords, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
 import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
 import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './rules.js';
 
@@ -22,6 +23,8 @@ export interface SandboxVerdictContext {
   origin: string;
   /** The account the check signs in as. A sandbox check is never judged without one. */
   testAccountLabel: string;
+  /** A check that may save: each passed point's statement of where its change is kept is held against the writes seen, and refused steps are named in plain words. */
+  saves?: boolean;
   /** The run ended before the tester could finish (a limit, money, a failure): why. What it had saved is judged; nothing of it can be `verified`. */
   cut?: NotCheckedWhy;
 }
@@ -40,7 +43,7 @@ function unfinishedOutcome(journeys: readonly Journey[], judged: unknown, contex
   const reason = why === 'not_final' ? ('journeys_missing' as const) : ('run_failed' as const);
   // Nothing was saved: there is nothing to judge.
   if (said.length === 0) return { input: { status: 'unverified', reason, result: journeys.map(notChecked), ...(detail === undefined ? {} : { detail }) }, failedJourneyIds: [] };
-  const outcome = outcomeFromAnswer(journeys.filter((j) => answered.has(j.id)), judged, { testAccountLabel: context.testAccountLabel, method: WRITES_RECORDING_METHOD });
+  const outcome = outcomeFromAnswer(journeys.filter((j) => answered.has(j.id)), judged, { testAccountLabel: context.testAccountLabel, method: WRITES_RECORDING_METHOD, serverUndo: context.saves === true });
   const { input } = outcome;
   if (input.status === 'unverified' && (input.reason === 'envelope_rejected' || outcome.park !== undefined)) return outcome;
   const stored = new Map((input.result ?? []).map((r) => [r.id, r]));
@@ -120,6 +123,8 @@ interface Refusal {
 interface RefusalList {
   entries: Refusal[];
   more: boolean;
+  /** A write of this journey's own was answered 2xx. */
+  saved?: boolean;
 }
 
 const KINDS = ['document', 'write', 'read'];
@@ -130,10 +135,10 @@ const excused = (e: Refusal): boolean => e.kind === 'read' && (e.why === '401' |
 const only = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
 
 function refusalList(value: unknown): RefusalList | undefined {
-  if (!isObject(value) || !only(value, ['entries', 'more']) || !Array.isArray(value.entries) || typeof value.more !== 'boolean') return undefined;
+  if (!isObject(value) || !only(value, ['entries', 'more', 'saved']) || !Array.isArray(value.entries) || typeof value.more !== 'boolean' || (value.saved !== undefined && typeof value.saved !== 'boolean')) return undefined;
   const fits = (e: unknown): boolean =>
     isObject(e) && only(e, ['method', 'path', 'kind', 'why', 'count']) && (e.count === undefined || typeof e.count === 'number') && typeof e.method === 'string' && typeof e.path === 'string' && KINDS.includes(e.kind as string) && WHYS.includes(e.why as string);
-  return value.entries.every(fits) ? { entries: value.entries as Refusal[], more: value.more } : undefined;
+  return value.entries.every(fits) ? { entries: value.entries as Refusal[], more: value.more, ...(value.saved === true ? { saved: true } : {}) } : undefined;
 }
 
 /**
@@ -164,8 +169,10 @@ const byApp = (e: Refusal): boolean => e.why === '401' || e.why === '403';
 const NAMES_MAX = 20;
 
 /** The result with each journey's refused names, at most `NAMES_MAX` (`refused_more` says there were more), and cut to what the row can hold. */
-function withNames(result: readonly JourneyResult[], named: ReadonlyMap<string, readonly string[]>): JourneyResult[] {
-  const full = result.map((r) => {
+function withNames(result: readonly JourneyResult[], named: ReadonlyMap<string, readonly string[]>, forPerson: ReadonlyMap<string, string>): JourneyResult[] {
+  const full = result.map((plain) => {
+    const step = forPerson.get(plain.id);
+    const r = step === undefined ? plain : { ...plain, for_person: step };
     const names = named.get(r.id);
     if (names === undefined) return r;
     return { ...r, refused: names.slice(0, NAMES_MAX), ...(names.length > NAMES_MAX ? { refused_more: true as const } : {}) };
@@ -223,9 +230,21 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
   const stray = refusals?.stray.entries.filter((e) => !excused(e)) ?? [];
   const strayMore = refusals?.stray.more ?? false;
   const begun = isObject(said.reloads_seen) ? said.reloads_seen : {};
+  const wrote = isObject(said.writes_seen) ? said.writes_seen : {};
+  /** A passed point's statement against the writes the browser saw while it was checked. */
+  const saved = (id: string, kept: unknown) =>
+    context.saves !== true ? ('ok' as const) : judgeSaved(kept as SavedIn | undefined, typeof wrote[id] === 'number' ? (wrote[id] as number) : undefined, journeys.find((j) => j.id === id)?.text ?? '');
+  /** A person has to look at these: what was said and what was recorded do not fit. */
+  let unclear = false;
+  const savedOnServer: string[] = [];
+  let serverUndo = 0;
   /** By journey, what the app refused that blocked it, as method and route. */
   const named = new Map<string, string[]>();
+  /** By journey, the step left to a person, in our words. Not a refusal: nothing was tried. */
+  const forPerson = new Map<string, string>();
   let appRefused = false;
+  /** The browser server's record holds a request the app refused, so it says which points the refusals belong to. A step left to a person is no refused request. */
+  let refusalsPlaced = false;
   let notCompleted = false;
   const judged = !Array.isArray(said.journeys)
     ? said
@@ -236,16 +255,35 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
           const list = refusals?.lists.get(journey.id);
           const blocking = [...(list?.entries.filter((e) => !excused(e)) ?? []), ...stray];
           if (strayMore || (list?.more ?? false) || blocking.length > 0) {
-            const names = blocking.filter(byApp).map((e) => cleanVerifyText(`${e.method} ${e.path}`, 220));
+            const names = blocking.filter(byApp).map((e) => cleanVerifyText(context.saves === true && e.kind === 'write' ? personStepWords(e.method, e.path) : `${e.method} ${e.path}`, 220));
             if (names.length > 0) named.set(journey.id, [...new Set(names)]);
             appRefused ||= names.length > 0;
+            refusalsPlaced ||= names.length > 0;
             notCompleted ||= blocking.some((e) => !byApp(e));
             return { ...journey, result: 'blocked' };
           }
           // With no readable record nothing shows that a failure was the app's doing: it is held as blocked, never a defect.
           if (refusals === null && journey.result === 'fail') return { ...journey, result: 'blocked' };
+          // A step the card says is a person's: named for them with screen and action. Whatever the tester called the point, it never passes.
+          if (journey.result !== 'fail' && context.saves === true && typeof journey.for_person === 'string') {
+            forPerson.set(journey.id, FOR_PERSON[Object.hasOwn(FOR_PERSON, journey.for_person) ? (journey.for_person as ForPerson) : 'other']);
+            return { ...journey, result: 'blocked' };
+          }
           if (journey.result !== 'pass') return journey;
-          const recorded = list !== undefined && Object.hasOwn(begun, journey.id);
+          // "The server puts it back" is only ever said of something the server saved.
+          if (context.saves === true && journey.put_back_by_server === true && journey.kept !== 'server') {
+            unclear = true;
+            return { ...journey, result: 'blocked' };
+          }
+          const fit = saved(journey.id, journey.kept);
+          // "Saved on the server" needs a write of this point's own that the app answered 2xx: the database's record counts for the whole run.
+          if (fit === 'person' || (context.saves === true && fit === 'ok' && journey.kept === 'server' && list?.saved !== true)) {
+            unclear = true;
+            return { ...journey, result: 'blocked' };
+          }
+          if (journey.kept === 'server') savedOnServer.push(journey.id);
+          if (context.saves === true && journey.put_back_by_server === true) serverUndo += 1;
+          const recorded = list !== undefined && Object.hasOwn(begun, journey.id) && fit === 'ok';
           return {
             ...journey,
             steps: journey.steps.map((step: unknown) => {
@@ -258,15 +296,17 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
       };
 
   const why = context.cut ?? (partial ? 'not_final' : undefined);
-  const outcome = why === undefined ? outcomeFromAnswer(journeys, judged, { testAccountLabel: context.testAccountLabel, method: WRITES_RECORDING_METHOD }) : unfinishedOutcome(journeys, judged, context, why);
+  const outcome = why === undefined ? outcomeFromAnswer(journeys, judged, { testAccountLabel: context.testAccountLabel, method: WRITES_RECORDING_METHOD, serverUndo: context.saves === true }) : unfinishedOutcome(journeys, judged, context, why);
   if (outcome.input.status === 'unverified' && outcome.input.reason === 'envelope_rejected' && isVerifyDetailCode(outcome.rejection)) {
     return { ...outcome, input: { ...outcome.input, detail: outcome.rejection } };
   }
-  if ((appRefused || notCompleted) && outcome.input.result != null) {
+  if ((appRefused || notCompleted || forPerson.size > 0) && outcome.input.result != null) {
     const held = outcome.input.status === 'unverified' && outcome.input.reason === 'journey_blocked';
-    const detail = appRefused ? ('person_step' as const) : ('request_not_completed' as const);
-    return { ...outcome, input: { ...outcome.input, result: withNames(outcome.input.result, named), ...(held ? { detail } : {}) } };
+    const detail = appRefused || forPerson.size > 0 ? ('person_step' as const) : ('request_not_completed' as const);
+    return { ...outcome, input: { ...outcome.input, result: withNames(outcome.input.result, named, forPerson), ...(held ? { detail } : {}) }, ...(unclear ? { unclear } : {}), ...(refusalsPlaced ? { refusalsPlaced } : {}) };
   }
+  if (unclear && outcome.input.status === 'unverified' && outcome.input.reason === 'journey_blocked') return { ...outcome, unclear, input: { ...outcome.input, detail: 'save_unclear' } };
+  if (context.saves === true && outcome.input.status === 'verified' && savedOnServer.length > 0) return { ...outcome, savedOnServer: savedOnServer.length, serverUndo };
   // A runner parks such a row until a person signs in again. Here no person signs in: the app refused the session this run was given, so the park mark is dropped.
   if (outcome.park === 'needs_sign_in') return unverified('sign_in_refused');
   return outcome;

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CreateWorkerOptions } from "@fx/worker";
+import { verifySavesOn } from "@fx/api/src/verifyClasses.js";
 import { verifyExcusedNames } from "@fx/api/src/verifyExcusedNames.js";
 import { verifyFirewallRoutes } from "@fx/api/src/verifyFirewallRoutes.js";
 import { bypassSecretFor, ownHosts } from "@fx/webhooks";
@@ -19,7 +20,7 @@ describe("the sandbox check as production wires it", () => {
     setWorkerWiringForTests({ createWorker: async (o) => ((options = o), {} as never) });
     await getWorker();
     const stage = options!.verifyStage!;
-    expect(stage.sandbox).toEqual({ ownHosts, bypassSecretFor, routes: verifyFirewallRoutes, excused: verifyExcusedNames });
+    expect(stage.sandbox).toEqual({ ownHosts, bypassSecretFor, routes: verifyFirewallRoutes, excused: verifyExcusedNames, saves: verifySavesOn });
     // An envelope that is not this run's record is refused by the sandbox's rules, not read as a runner's answer.
     expect(stage.run!.sandboxOutcome!([], { journeys: [] }, { runId: "r", origin: "https://app.example.test", testAccountLabel: "octo" }).input).toEqual({ status: "unverified", reason: "envelope_rejected" });
   });

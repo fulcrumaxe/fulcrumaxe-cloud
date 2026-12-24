@@ -1,4 +1,5 @@
 import { sanitize } from '@fx/trust';
+import { FOR_PERSON } from '@fx/core/src/verify/saves.js';
 import { JOURNEY_ID_RE, JOURNEY_SOURCES, VerifyInputError, type Journey } from '@fx/core/src/verify/journeys.js';
 import { isStartApp, startAppTitle } from '@fx/core/src/verify/startApps.js';
 import { MAX_STEPS, MAX_STEP_TEXT } from './envelope.js';
@@ -15,6 +16,8 @@ export interface VerifyPromptInput {
   mergeSha: string;
   deployedCommit: string;
   journeys: readonly Journey[];
+  /** Set for a check in our sandbox. Only `saves: true` changes the card: it says what this sign-in may save. */
+  sandbox?: { saves: boolean };
 }
 
 /**
@@ -72,6 +75,19 @@ const evidenceLine = (j: Journey): string =>
 export const HONEST_ANSWER_LINE =
   'If the page does not show the result after the reload, "fail" is the right answer; if you cannot tell, "blocked" is. submit_answer, if your tools include it, may hand a pass that lacks evidence back to you, naming the journey and what is missing: do the check then, or change that answer to "fail" or "blocked".';
 
+/** D#6: said to a sandbox check that may save, so that it does not spend its time on what its sign-in is refused. */
+export const BILLING_LINE =
+  'This sign-in is refused Budget & billing. Do not open it unless a journey is about it, and a refusal there is not a failure of a different journey.';
+
+/** D#6: what a sandbox check may save, matching the `reversible` routes and their target checks in @fx/api. Pinned by a test. */
+export const SAVES_ON_LINE =
+  'You may save only these, and each works as for a person: dismiss one of your own notices; start a discussion of your own without a repository, and revise it, comment on it, and close or reopen its item. Theme, dock, windows, wallpaper choice, filters and icons are kept in the browser: there a reload in this same browser is the proof. A dismissed notice has no undo in the app and the platform puts it back after the check: dismiss it, reload, see that it is gone, and answer "undo_checked" false with "put_back_by_server": true.';
+export const KEPT_LINE =
+  'In each journey of your answer also give "kept": "server" if what you changed there is saved by the app, "browser" if it stays in this browser only (theme, dock, windows, wallpaper choice, filters, icons), or "nothing" if you changed nothing. Say in a step what you changed. An answer that does not fit what the app recorded goes to a person.';
+export const PERSON_LINE =
+  'Every other save is refused and is for a person, among them approving, merging, building, spending, repository settings, context rules (pins and exclude paths), deleting a wallpaper, roles, runners, memory and closing or reopening an item that was there before you. Do not try it: answer "blocked", say in a step which screen a person opens and what they click there, and give that journey "for_person" with the word that fits: ' +
+  Object.keys(FOR_PERSON).join(', ') + '.';
+
 /** How to reach one item's detail, for any app: a tester that never opens it reports the whole journey blocked. Pinned by a test. */
 export const DETAIL_LINE =
   'To see one item\'s detail, click its card or row once: a detail pane or window opens, often with a "Back" or close control. Take a new snapshot after the click and read the pane there, and if a line you need (a figure, a status) is not in the snapshot, look for it with wait_text when your tools include it.';
@@ -84,6 +100,8 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     `Stay on the origin of this base URL: ${input.baseUrl}. Do not open any other site, and do not follow a link that leaves it.`,
     `Merge commit: ${input.mergeSha}. Deployed commit: ${input.deployedCommit}.`,
     DATA_LINE,
+    // With saving off the card is the same as for any check, to the character.
+    ...(input.sandbox?.saves === true ? [BILLING_LINE, SAVES_ON_LINE, KEPT_LINE, PERSON_LINE] : []),
     '',
     ...journeys,
     '',

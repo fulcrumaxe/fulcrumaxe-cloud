@@ -170,7 +170,7 @@ function withHumanMergeOnlyProblem(report: EnvReport): EnvReport {
 }
 
 export const VERIFY_SESSION_SETTING_ON_PRODUCTION = "verify_session_setting_on_production";
-const VERIFY_SESSION_SETTINGS = ["FX_VERIFY_SESSION_REPO_IDS", "FX_VERIFY_SESSION_USER_ID"] as const;
+const VERIFY_SESSION_SETTINGS = ["FX_VERIFY_SESSION_REPO_IDS", "FX_VERIFY_SESSION_USER_ID", "FX_VERIFY_SAVES"] as const;
 
 /**
  * D#6: verification sessions are for staging only. The code refuses them on production whatever is set; a setting that is there anyway

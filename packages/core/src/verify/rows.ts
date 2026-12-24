@@ -45,6 +45,8 @@ export const VERIFY_DETAIL_CODES = [
   'person_step',
   // D#6 P4c: with `journey_blocked`, a request was stopped by the browser's own rule or got no answer.
   'request_not_completed',
+  // D#6: with `hollow_pass`, what the server's own record of a check that may save says against its passes.
+  'change_not_put_back', 'change_left_standing', 'nothing_saved', 'save_unclear', 'change_being_put_back',
   // D#6 P5: with `run_failed`, the check's run ended and its outcome could not be recorded.
   'result_not_saved',
   // D#6 P5: with `run_failed`, the repository or the account stopped being checkable before the row finished.
@@ -93,6 +95,8 @@ export interface JourneyResult {
   steps: { did: string; dom_fact: string; number?: number }[];
   console_errors: number;
   undo_checked: boolean;
+  /** D#6: the tester undid nothing because the app cannot; the platform puts the change back after the check. Only a sandbox check that may save keeps it. */
+  put_back_by_server?: boolean;
   reloaded: boolean;
   /**
    * Bug 175 (D#587): how many state-changing requests (POST, PUT, PATCH, DELETE) the app saw from the verify browser while this journey was checked, counted by the runner's own browser driver and
@@ -106,6 +110,8 @@ export interface JourneyResult {
   reloads_seen?: number;
   /** D#6 P4c and P5: what the app refused while this journey was checked, as `METHOD /route` (our side's own record, or the browser server's), never the model's words. A person has to do these. */
   refused?: string[];
+  /** D#6: the step this journey left to a person, as screen and action in our own words. Nothing was refused. */
+  for_person?: string;
   /** Some of those names are left out, to keep the stored row within its size limit. */
   refused_more?: true;
   /** D#6 P5: the tester reported this journey failed, but part of the check was refused, so it is held as blocked for a person to judge. Set only by the cloud. */
@@ -545,6 +551,7 @@ export async function finishVerifyRow(client: PoolClient, accountId: string, row
  *
  * A journey needs a reload unless it is `view_only` (D#749), and a view-only one needs it too when the runner saw it write (bug 175). Any other classification, or none, is persisted.
  * `writes_seen` is the count of state-changing requests the browser sent to the app, and it may only tighten: 0 proves nothing, because a save the page starts later, from a timer, can be
+ * (A check that may save tightens once more, in the sandbox verdict: a point said to be saved on the server with 0 writes does not pass.)
  * counted for the next journey or not at all, so a journey that did persist something can read 0.
  */
 export function isEvidencedPass(r: JourneyResult, persistence?: unknown): boolean {
@@ -553,7 +560,7 @@ export function isEvidencedPass(r: JourneyResult, persistence?: unknown): boolea
   // Bug 177: a claimed reload counts only when the runner's driver recorded one for this journey. With no record at all (an older runner) the claim stands as before.
   const reloadSeen = typeof r.reloads_seen === 'number' && Number.isInteger(r.reloads_seen) && r.reloads_seen >= 0;
   const reloaded = r.reloaded === true && (!reloadSeen || r.reloads_seen! > 0);
-  return r.result === 'pass' && r.undo_checked === true && (!needsReload || reloaded)
+  return r.result === 'pass' && (r.undo_checked === true || r.put_back_by_server === true) && (!needsReload || reloaded)
     && r.steps.some((s) => s.did.trim() !== '' && (s.dom_fact.trim() !== '' || typeof s.number === 'number'));
 }
 

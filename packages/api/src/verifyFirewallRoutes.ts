@@ -4,7 +4,7 @@
  * path; every other entry is there so that a refused route can be kept from matching an allowed pattern. A route with no class is `refuse`.
  */
 import { ROUTES } from "./routes/index.js";
-import { VERIFY_ROUTE_FILE_CLASSES, verifyClassOfOperation, type VerifyClass, type VerifyRoute } from "./verifyClasses.js";
+import { VERIFY_ROUTE_FILE_CLASSES, verifyClassOfOperation, verifySavesOn, type VerifyClass, type VerifyRoute } from "./verifyClasses.js";
 
 export interface VerifyFirewallRoute {
   method: string;
@@ -19,8 +19,8 @@ export const VERIFY_SHELL_ALIASES = ["/api/cloud/auth/me", "/api/profile", "/api
 export const VERIFY_SHELL_WITHHELD = "/api/plans";
 const SHELL_ROUTE = "/api/shell/session";
 
-/** `reversible` stays closed until the server can put a change back. */
-const isOpen = (cls: VerifyClass | undefined): boolean => cls === "allow_read" || cls === "allow_unsaved";
+/** `reversible` is open only where a check may save (`verifySavesOn`). */
+const isOpen = (cls: VerifyClass | undefined): boolean => cls === "allow_read" || cls === "allow_unsaved" || (cls === "reversible" && verifySavesOn());
 const shape = (path: string): string => path.replace(/\[[^/]+\]/g, "[]");
 
 export function verifyFirewallRoutes(

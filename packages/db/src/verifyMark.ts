@@ -56,8 +56,14 @@ export async function markVerifyTransaction(client: Pick<PoolClient, 'query'>): 
 /** Called with a failed statement's error, and by the two shared transaction helpers with the error that rolled one back. */
 export function noteVerifyRefusal(err: unknown): void {
   const table = refusedTable(err);
-  if (table !== null) current.getStore()?.refused.add(table);
+  if (table === null) return;
+  const refused = current.getStore()?.refused;
+  refused?.add(table);
+  if ((err as Error).message.endsWith(VERIFY_WRITE_LIMIT)) refused?.add(VERIFY_WRITE_LIMIT);
 }
+
+/** The end of the refusal for a run that has recorded as many writes as one may (migration 1245), and its mark in the refused set. */
+export const VERIFY_WRITE_LIMIT = '(write limit)';
 
 /** True for the error the database raises when a verification run writes something it may not (migration 1244). */
 export function isVerifyWriteRefusal(err: unknown): boolean {

@@ -20,11 +20,14 @@ export interface VerifySandboxHooks {
   routes: () => readonly VerifyRouteEntry[];
   /** `@fx/api`'s `verifyExcusedNames`: refused reads the app's shell makes by itself, as stored. */
   excused: () => ReadonlySet<string>;
+  /** `@fx/api`'s `verifySavesOn`: whether a check may save at all on this deployment. */
+  saves: () => boolean;
 }
 
 export interface VerifySandbox extends VerifyAccessPort {
   enabled(repoId: string): boolean;
   excused: ReadonlySet<string>;
+  saves(): boolean;
   /** Why no session could be signed for this account and address, or null. Signs nothing. */
   check(accountId: string, baseUrl: string): Promise<VerifyDetailCode | null>;
 }
@@ -54,6 +57,7 @@ export function createVerifySandbox(deps: { pool: Pool; platformOpsPool: Pool; e
   return {
     check,
     excused: hooks.excused(),
+    saves: () => hooks.saves(),
     enabled: (repoId) => verifySessionSettings(env)?.repoIds.has(repoId.toLowerCase()) === true,
     async open({ accountId, runId, baseUrl }) {
       if ((await check(accountId, baseUrl)) !== null) return null;

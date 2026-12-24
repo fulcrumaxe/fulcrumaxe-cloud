@@ -1,0 +1,51 @@
+import type { Pool, PoolClient } from "pg";
+import { withTenant } from "@fx/db/src/withTenant.js";
+
+/**
+ * D#6: what each write a verification run may make is allowed to touch. The database judges a run's write by its table alone, so
+ * the route says here which rows and which values are meant. Every `reversible` operation of verifyClasses.ts has exactly one
+ * entry (a test holds the two together), and no allowed write reaches GitHub, mail or a model provider.
+ */
+export interface VerifyTargetInput {
+  client: PoolClient;
+  runId: string;
+  params: Record<string, string | undefined>;
+  body: Record<string, unknown>;
+}
+export type VerifyTargetCheck = (input: VerifyTargetInput) => Promise<boolean>;
+
+/** A row this run inserted: its own record says so, and keeps saying so until the run is put back. */
+async function madeByRun(client: PoolClient, runId: string, table: "work_items" | "discussions" | "discussion_comments", id: unknown): Promise<boolean> {
+  if (typeof id !== "string") return false;
+  const made = await client.query("SELECT 1 FROM verify_changes WHERE run_id = $1 AND table_name = $2 AND op = 'insert' AND row_key = jsonb_build_object('id', $3::text) LIMIT 1", [runId, table, id]);
+  return made.rows.length > 0;
+}
+
+/** The route already answers only for the caller's own account, and the whole action is on the allowed list. */
+const ownAccount: VerifyTargetCheck = async () => true;
+
+const ownDiscussion: VerifyTargetCheck = ({ client, runId, params }) => madeByRun(client, runId, "discussions", params.id);
+
+/** The comment itself was made in this run: a person may have written in the run's own discussion, and their words stay theirs. */
+const ownComment: VerifyTargetCheck = ({ client, runId, params }) => madeByRun(client, runId, "discussion_comments", params.id);
+
+const ownItem: VerifyTargetCheck = ({ client, runId, params }) => madeByRun(client, runId, "work_items", params.id);
+
+export const VERIFY_TARGET_CHECKS: ReadonlyMap<string, VerifyTargetCheck> = new Map<string, VerifyTargetCheck>([
+  ["dismissAccountNotice", ownAccount],
+  // Only without a repository: with one, the item can be picked up by the pipeline.
+  ["createDiscussion", async ({ body }) => body.repo_id === undefined || body.repo_id === null],
+  ["reviseDiscussion", ownDiscussion],
+  ["postComment", ownDiscussion],
+  ["editComment", ownComment],
+  ["deleteComment", ownComment],
+  ["closeWorkItem", ownItem],
+  ["reopenWorkItem", ownItem],
+]);
+
+/** Whether a verification run may make this write on these rows. An operation with no entry may not. */
+export async function verifyTargetAllowed(pool: Pool, accountId: string, operationId: string, input: Omit<VerifyTargetInput, "client">): Promise<boolean> {
+  const check = VERIFY_TARGET_CHECKS.get(operationId);
+  if (check === undefined) return false;
+  return withTenant(pool, accountId, (client) => check({ ...input, client }));
+}

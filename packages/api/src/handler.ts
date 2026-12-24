@@ -367,7 +367,7 @@ export async function handleApiRequest(
         }
         return { status: entry.successStatus ?? 200, body: responseBody };
       },
-    ));
+    ), { params: parsedParams, body });
 
     if (idempotencyResult.body instanceof RawBody) {
       if (!entry.rawResponse) throw new Error(`${entry.operationId} returned a RawBody without declaring rawResponse`);

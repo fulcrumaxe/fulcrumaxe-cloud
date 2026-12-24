@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { withPlatformOps } from '../tenancy/withPlatformOps.js';
 
 /**
@@ -21,6 +21,15 @@ export async function restoreVerifyRun(platformOpsPool: Pool, runId: string): Pr
     const { rows } = await client.query<{ counts: VerifyRestoreCounts }>('SELECT verify_restore($1::uuid) AS counts', [runId]);
     return rows[0]!.counts;
   });
+}
+
+/** What a run recorded, by table and outcome, inside the account's own transaction (no row contents). */
+export async function readVerifyChanges(client: PoolClient, accountId: string, runId: string): Promise<{ table: string; outcome: string | null }[]> {
+  const { rows } = await client.query<{ table: string; outcome: string | null }>(
+    `SELECT table_name AS "table", outcome FROM verify_changes WHERE account_id = $1 AND run_id = $2 AND op <> 'closed'`,
+    [accountId, runId],
+  );
+  return rows;
 }
 
 /** Restores every run that has ended, or outlived a session, and still has something recorded. One failure never stops the rest. */

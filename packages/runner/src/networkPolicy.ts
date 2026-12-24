@@ -100,7 +100,7 @@ export interface NetworkPolicyRule {
 }
 
 export interface VerifyRequestRule {
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** An anchored RE2 expression over the request path, without its query. */
   readonly path: string;
   /** Add the headers and let it through; otherwise answer 403. */

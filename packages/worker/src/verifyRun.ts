@@ -1,3 +1,5 @@
+import { readVerifyChanges } from "@fx/core/src/verify/changes.js";
+import { saveShortfall } from "@fx/core/src/verify/saves.js";
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -95,6 +97,11 @@ export interface VerifyOutcome {
   park?: "needs_sign_in";
   /** Set when the answer was refused as a whole: the closed reason (D#749: stored on the row's fact, so a person and the card can see why). */
   rejection?: string;
+  /** D#6: passed points that said their change is saved on the server (pipeline's `RowOutcome.savedOnServer`). */
+  savedOnServer?: number;
+  serverUndo?: number;
+  unclear?: boolean;
+  refusalsPlaced?: boolean;
 }
 
 export interface VerifyRunDeps {
@@ -103,7 +110,7 @@ export interface VerifyRunDeps {
   /** D#6 P5: `@fx/runner`'s `endUnstartedRun`, for a sandbox run that stayed `pending` or `paused` past its bound. */
   endUnstarted?: (accountId: string, runId: string) => Promise<boolean>;
   /** pipeline's `sandboxVerdict`, injected like `outcome`. */
-  sandboxOutcome?: (journeys: readonly Journey[], envelope: unknown, context: { runId: string; origin: string; testAccountLabel: string; cut?: NotCheckedWhy }) => VerifyOutcome;
+  sandboxOutcome?: (journeys: readonly Journey[], envelope: unknown, context: { runId: string; origin: string; testAccountLabel: string; saves?: boolean; cut?: NotCheckedWhy }) => VerifyOutcome;
   /** The runner login's pool. */
   pool: Pool;
   /** A starter that leaves a queued runner run pending for a runner to claim (`queued: "accept"`). */
@@ -113,7 +120,7 @@ export interface VerifyRunDeps {
   /** The figures, read when needed (plan data in production). A throw fails closed: nothing starts. */
   limits: () => VerifyRunLimits;
   /** pipeline's `buildVerifyPrompt`. */
-  prompt: (input: { baseUrl: string; mergeSha: string; deployedCommit: string; journeys: readonly Journey[] }) => string;
+  prompt: (input: { baseUrl: string; mergeSha: string; deployedCommit: string; journeys: readonly Journey[]; sandbox?: { saves: boolean } }) => string;
   /** The `verify.browser_driver` setting of the repository (and the runner), when one is stored. Not given, or null: the default method. A throw fails closed: nothing starts. */
   browserDriver?: (input: { accountId: string; repoId: string }) => Promise<string | null>;
   /** pipeline's `outcomeFromAnswer`, given the repository's configured test account and the row's signed method (the account is judged from the envelope's `signed_in_as`, written by the verify server on a playwright runner only). */
@@ -279,7 +286,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     // The prompt refuses a journey whose id or source is not ours. The row's journeys never change, so that refusal never clears: the row ends rather than being tried every tick.
     let prompt: string;
     try {
-      prompt = deps.prompt({ baseUrl: state.settings.baseUrl, mergeSha: row.merge_sha, deployedCommit, journeys: row.journeys });
+      prompt = deps.prompt({ baseUrl: state.settings.baseUrl, mergeSha: row.merge_sha, deployedCommit, journeys: row.journeys, ...(sandbox === undefined ? {} : { sandbox: { saves: sandbox.saves() } }) });
     } catch (err) {
       reportError(err, { stage: "verify_run.prompt" });
       await endUnverified(accountId, row.id, "run_failed");
@@ -418,12 +425,15 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
 
     let input: FinishInput;
     let failed: string[] = [];
+    let savedOnServer = 0;
+    let serverUndo = 0;
     // A run whose answer file could not be taken is stored as failed, with why: the verdict's own table says what that means.
     const stored = (run?.envelope as { fx_sandbox_answer?: { problem?: unknown; answer?: unknown } } | null | undefined)?.fx_sandbox_answer;
     const problem = stored?.problem;
     // A run that did not end cleanly says what stopped it; with a saved answer in hand, that answer is judged as an unfinished one.
     const cut = run === undefined || run.status === "succeeded" ? undefined : await tenant(accountId, (client) => readRunCut(client, accountId, row.run_id!, run.status));
-    const context = { runId: row.run_id ?? "", origin: settings.baseUrl ?? "", testAccountLabel: settings.testAccountLabel ?? "", ...(cut === undefined ? {} : { cut }) };
+    const saves = deps.sandbox?.saves() === true;
+    const context = { runId: row.run_id ?? "", origin: settings.baseUrl ?? "", testAccountLabel: settings.testAccountLabel ?? "", ...(saves ? { saves } : {}), ...(cut === undefined ? {} : { cut }) };
     const saved = stored?.answer !== undefined;
     if (run !== undefined && run.status !== "succeeded" && typeof problem === "string") {
       const judged = judge(() => deps.sandboxOutcome!(row.journeys, run.envelope, context)).input;
@@ -443,18 +453,27 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       const outcome = judge(() => deps.sandboxOutcome!(row.journeys, run.envelope, context));
       input = outcome.input;
       failed = outcome.failedJourneyIds;
+      savedOnServer = outcome.savedOnServer ?? 0;
+      serverUndo = outcome.serverUndo ?? 0;
       // The app refused this run's session something: a click that was refused can never be part of a pass.
       if (input.status === "verified" && refusals.length > 0) input = { status: "unverified", reason: "journey_blocked", result: input.result, accountCheck: input.accountCheck };
       const refused = refusals.length > 0 || ("result" in input && (input.result ?? []).some((j) => (j.refused?.length ?? 0) > 0 || j.refused_more === true));
-      // A failure seen while part of the check was refused may be our own limit's doing: the row is blocked and no bug item is opened. What the tester saw stays on
-      // the row, marked `reported_fail`, for a person to judge. The browser server's record shows here as a journey `sandboxOutcome` turned from its answer to blocked.
+      // A failure seen on a point where something was refused may be our own limit's doing: that point is blocked, what the tester saw stays on it, marked
+      // `reported_fail`, and no bug item is opened for it. A refusal says nothing about another point. The browser server's record names the point of each refusal,
+      // and `sandboxOutcome` has already turned those to blocked. Only when the app's own record holds a refusal the browser's does not place on any point can
+      // no failure be trusted.
+      const unplaced = refusals.length > 0 && outcome.refusalsPlaced !== true;
       const reported = reportedResults(run.envelope);
-      const turned = "result" in input && (input.result ?? []).some((j) => j.result === "blocked" && reported.get(j.id) !== "blocked");
-      // With no refusal by the app behind it, the browser server's record holds a request our own rule stopped, or one that got no answer.
-      if (input.status === "failed" && (refused || turned)) input = { status: "unverified", reason: "journey_blocked", result: input.result, accountCheck: input.accountCheck, detail: "request_not_completed" };
+      const turned = "result" in input && (input.result ?? []).some((j) => j.result === "blocked" && j.for_person === undefined && reported.get(j.id) !== "blocked");
+      if (input.status === "failed" && unplaced) input = { status: "unverified", reason: "journey_blocked", result: input.result, accountCheck: input.accountCheck };
+      const held = input.status === "unverified" && input.reason === "journey_blocked";
+      // On a row that still fails, a point of its own that was blocked keeps what the tester saw as well.
+      if ((held || input.status === "failed") && input.result != null) input = { ...input, result: input.result.map((j) => (reported.get(j.id) === "fail" && (unplaced || j.result === "blocked") ? { ...j, result: "blocked" as const, reported_fail: true } : j)) };
       if (input.status === "unverified" && input.reason === "journey_blocked") {
-        if (input.result != null) input = { ...input, result: input.result.map((j) => (reported.get(j.id) === "fail" && (refused || j.result === "blocked") ? { ...j, result: "blocked" as const, reported_fail: true } : j)) };
         if (refused) input = { ...input, detail: "person_step" };
+        // A point the verdict itself took to a person is not a request that failed.
+        else if (outcome.unclear === true) input = { ...input, detail: "save_unclear" };
+        // With no refusal by the app behind it, the browser server's record holds a request our own rule stopped, or one that got no answer.
         else if (turned) input = { ...input, detail: "request_not_completed" };
         failed = [];
       }
@@ -462,6 +481,13 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       if (input.status === "unverified" && input.reason === "sign_in_refused" && row.sign_in_parks < MAX_SIGN_IN_PARKS) {
         const parked = await tenant(accountId, (client) => parkVerifyRow(client, accountId, row.id));
         return parked.moved ? "waiting" : "settled";
+      }
+      // A check that may save passes only if the server's own record agrees: what it changed is put back first, then read.
+      if (input.status === "verified" && saves && row.run_id !== null) {
+        await revoke(row.run_id);
+        const changes = await tenant(accountId, (client) => readVerifyChanges(client, accountId, row.run_id!));
+        const short = saveShortfall(changes, savedOnServer, serverUndo);
+        if (short !== null) input = { status: "unverified", reason: "hollow_pass", result: input.result, accountCheck: input.accountCheck, detail: short };
       }
       if (input.status !== "unverified") {
         // The app may have moved on while the check ran: the verdict stands only for a build that still holds the merge.

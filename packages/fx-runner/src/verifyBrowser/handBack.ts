@@ -24,6 +24,7 @@ interface Answered {
   result: string;
   reloaded: boolean;
   undo_checked: boolean;
+  put_back_by_server?: boolean;
   steps: Array<{ did: string; dom_fact: string }>;
 }
 
@@ -38,7 +39,7 @@ export function missingEvidence(journeys: readonly Answered[], seen: Observed): 
       else if (!j.steps.some((s) => seen.readAfterReload(j.id, s.dom_fact))) lacks.push("no step quotes a page fact read after the reload");
       else if (!j.reloaded) lacks.push('"reloaded" is false');
     }
-    if (!j.undo_checked) lacks.push("the undo check");
+    if (!j.undo_checked && j.put_back_by_server !== true) lacks.push("the undo check");
     if (!j.steps.some((s) => s.did.trim() !== "")) lacks.push("no step saying what you did and what the page showed");
     if (lacks.length > 0) lines.push(`${j.id}: ${lacks.join("; ")}`);
   }
@@ -68,7 +69,7 @@ function bothLists(a: RefusalList | undefined, b: RefusalList | undefined): Refu
   const key = (e: RefusalList["entries"][number]) => `${e.method} ${e.path} ${e.kind} ${e.why}`;
   const entries = new Map((a?.entries ?? []).map((e) => [key(e), e]));
   for (const e of b?.entries ?? []) entries.set(key(e), { ...e, count: Math.max(e.count, entries.get(key(e))?.count ?? 0) });
-  return { entries: [...entries.values()], more: (a?.more ?? false) || (b?.more ?? false) };
+  return { entries: [...entries.values()], more: (a?.more ?? false) || (b?.more ?? false), ...(a?.saved === true || b?.saved === true ? { saved: true as const } : {}) };
 }
 
 /**
