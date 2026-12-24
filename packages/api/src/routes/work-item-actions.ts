@@ -114,6 +114,7 @@ export const publicChangeDeps: {
   openPublicPullRequest: ((args: { accountId: string; workItemId: string }) => Promise<{ kind: "opened"; prNumber: number } | { kind: "refused"; code: string } | { kind: "skipped" } | { kind: "not_configured" }>) | null;
 } = { startRetryPush: null, openPublicPullRequest: null };
 
+const verifyAgainSchema = acceptedSchema.extend({ sentence: z.string().optional() });
 const retryStartedSchema = z.object({ work_item_id: z.string().uuid(), state: z.literal("started") });
 const openPrSchema = z.object({ work_item_id: z.string().uuid(), result: z.enum(["opened", "refused"]), code: z.string().nullable(), pr_number: z.number().int().nullable() });
 
@@ -211,12 +212,12 @@ async function requestChangesRoute(ctx: RouteContext, id: string, note: string) 
 /**
  * D#749: Verify again. No agent and no run action: the write is a new verify row for the merge (the verify sweep takes it from there, woken at once by its hint), so
  * the answer's `action_id` is the NEW verify row's id and the state is `accepted`. `GET /run-actions/{id}` does not know it; the item's activity read shows the row's progress
- * as its `verify` section.
+ * as its `verify` section. D#6: `sentence` is present when the new check waits for the next UTC day because the repository has started its checks for this one.
  */
 async function verifyAgain(ctx: RouteContext, id: string) {
   if (!UUID_RE.test(id)) throw notFound();
   const done = await guarded(() => verifyAgainWorkItem({ pool: ctx.pool, principal: ctx.principal, idempotencyKey: ctx.idempotencyKey || null }, id));
-  return { action_id: done.rowId, state: "accepted" as (typeof STATES)[number] };
+  return { action_id: done.rowId, state: "accepted" as (typeof STATES)[number], ...(done.sentence === undefined ? {} : { sentence: done.sentence }) };
 }
 
 /** The row and the merge commit the person was looking at: an answer never lands on any other check. */
@@ -444,7 +445,7 @@ export const workItemActionRoutes: RouteEntry[] = [
       "Answers 202 `{ action_id, state }` with `state` `accepted`; `action_id` is the id of the new check (it is not a run action: follow the check through the `verify` section of `GET /api/v1/work-items/{id}/activity`). " +
       "Allowed only while `actions` lists `verify_again`: the item is merged, the post-merge check is switched on for its repository, and its newest check is finished `unverified` or `failed` (one that is waiting, deploying or running, or that passed, is refused). " +
       "A merge whose check needed this is not counted as a hands-free pass in the switchover streak; the new check's outcome is recorded and shown as any other.",
-    responseSchema: acceptedSchema,
+    responseSchema: verifyAgainSchema,
     successStatus: 202,
     extraResponses: {
       "403": SHARED_ERRORS,

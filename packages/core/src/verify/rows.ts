@@ -63,7 +63,7 @@ export type AccountCheck = (typeof ACCOUNT_CHECKS)[number];
  * (`run_over_daily`) or the repository's own daily budget is used (`daily_cap`). The first two are the plan data's refusal codes with the prefix `deploy_verify_` removed.
  * D#749 VERIFY-SIGNIN-EXPIRY (migration 1020): `needs_sign_in`, the runner's saved verify sign-in is gone. It may also sit on a `pending` row, a running check that was parked for it.
  */
-export const VERIFY_HOLD_REASONS = ['unconfigured', 'run_over_daily', 'daily_cap', 'needs_sign_in'] as const;
+export const VERIFY_HOLD_REASONS = ['unconfigured', 'run_over_daily', 'daily_cap', 'daily_count', 'needs_sign_in'] as const;
 export type VerifyHoldReason = (typeof VERIFY_HOLD_REASONS)[number];
 /** `agent_runs` has no column for why a run ended: it is on the run's own status event. `run` is the alias of the `agent_runs` row in the caller's query. */
 export const runFailureReasonSql = (run: string): string =>

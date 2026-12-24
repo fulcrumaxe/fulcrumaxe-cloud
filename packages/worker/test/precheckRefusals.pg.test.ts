@@ -64,7 +64,7 @@ describe("a precheck refusal through the production registry [pg]", { timeout: 1
         runnerLimits: { runsPerDay: () => null },
         jobIssuer: { issue: async ({ run }) => void issued.push(run) },
       },
-      verifyStage: { host: new FakeHost(), health: async () => ({ kind: "ok", commit: MERGE }), run: { prompt: buildVerifyPrompt, outcome: outcomeFromAnswer, limits: () => ({ runUsd: 1.25, perRepoDailyUsd: 10 }) } },
+      verifyStage: { host: new FakeHost(), health: async () => ({ kind: "ok", commit: MERGE }), run: { prompt: buildVerifyPrompt, outcome: outcomeFromAnswer, limits: () => ({ runUsd: 1.25, perRepoDailyUsd: 10, perRepoDailyRuns: 30 }) } },
       createPools: async () => ({ runnerPool: writerPool, platformOpsPool: adminPool, receiptPool: adminPool, close: async () => undefined }),
     });
 

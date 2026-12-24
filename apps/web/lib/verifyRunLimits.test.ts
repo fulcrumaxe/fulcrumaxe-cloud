@@ -22,13 +22,13 @@ afterEach(() => {
 describe("verifyRunLimits", () => {
   it("answers the per-run figure and the stage's own per-repository daily cap from plan data", () => {
     use({ ...base, discovery: { ...discovery, deployVerifyPerRunUsd: 0.41, deployVerifyPerRepoDailyUsd: DAILY } });
-    expect(verifyRunLimits()).toEqual({ runUsd: 0.41, perRepoDailyUsd: DAILY });
+    expect(verifyRunLimits()).toEqual({ runUsd: 0.41, perRepoDailyUsd: DAILY, perRepoDailyRuns: 30 });
   });
 
   it("the shared per-repository daily cap does not reach the stage: changing it changes nothing", () => {
     for (const shared of [0.01, 3.7, 500]) {
       use({ ...base, discovery: { ...discovery, perRepoDailyUsd: shared, deployVerifyPerRunUsd: 7, deployVerifyPerRepoDailyUsd: DAILY } });
-      expect(verifyRunLimits(), String(shared)).toEqual({ runUsd: 7, perRepoDailyUsd: DAILY });
+      expect(verifyRunLimits(), String(shared)).toEqual({ runUsd: 7, perRepoDailyUsd: DAILY, perRepoDailyRuns: 30 });
     }
   });
 
@@ -54,5 +54,11 @@ describe("verifyRunLimits", () => {
     delete process.env.FX_PLAN_DATA;
     resetPlanDataCache();
     expect(() => verifyRunLimits()).toThrow("deploy_verify_unconfigured");
+  });
+  it("D#6: the count of jobs a day is the operator's figure when the data carries one, and 30 when it does not", () => {
+    for (const [runs, want] of [[undefined, 30], [4, 4], [0, 0]] as const) {
+      use({ ...base, discovery: { ...discovery, deployVerifyPerRunUsd: 0.41, deployVerifyPerRepoDailyUsd: DAILY, ...(runs === undefined ? {} : { deployVerifyPerRepoDailyRuns: runs }) } });
+      expect(verifyRunLimits().perRepoDailyRuns).toBe(want);
+    }
   });
 });

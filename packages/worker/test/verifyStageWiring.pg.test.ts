@@ -53,7 +53,7 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
   /** For the sandbox case: its sandbox hooks and the SDK the real port talks to. Unset, the stubs below. */
   let sandboxHooks: VerifySandboxHooks | undefined;
   let sdk: BuildWorkerOptions["sdk"];
-  let figures: () => { runUsd: number; perRepoDailyUsd: number } = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
+  let figures: () => { runUsd: number; perRepoDailyUsd: number; perRepoDailyRuns: number } = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 });
 
   async function build(): Promise<Worker> {
     const options: BuildWorkerOptions = {
@@ -265,7 +265,7 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
       expect(held.started).toBe(0);
       expect(await rowOf(repo)).toMatchObject({ status: "deploying" });
     } finally {
-      figures = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10 });
+      figures = () => ({ runUsd: RUN_USD, perRepoDailyUsd: 10, perRepoDailyRuns: 30 });
     }
     expect((await worker.sweepVerifyStage()).started).toBeGreaterThanOrEqual(1);
     expect(await rowOf(repo)).toMatchObject({ status: "running", method: "playwright_runner" });
