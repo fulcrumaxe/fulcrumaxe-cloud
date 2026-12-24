@@ -15,6 +15,7 @@ import { verifyExcusedNames } from "../../api/src/verifyExcusedNames.js";
 import { ROUTES } from "../../api/src/routes/index.js";
 import { buildVerifyPrompt } from "../../pipeline/src/verify/prompt.js";
 import { outcomeFromAnswer } from "../../pipeline/src/verify/rules.js";
+import { getWorkItemActivity } from "../../core/src/work-items/activity.js";
 import { SANDBOX_EXCUSED_READS, sandboxVerdict } from "../../pipeline/src/verify/sandboxVerdict.js";
 import { SANDBOX_ANSWER_SCHEMA } from "../../runner/src/sandboxAnswer.js";
 import type { RunStarter } from "../src/preview.js";
@@ -79,10 +80,12 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
   let problem: Awaited<ReturnType<VerifySandbox["check"]>>;
   let revoked: string[];
   let revokeFails: boolean;
+  let savesOn = false;
 
   const sandbox: VerifySandbox = {
     enabled: () => on,
     excused: verifyExcusedNames(),
+    saves: () => savesOn,
     check: async () => problem,
     open: async () => null,
     revoke: async (runId) => {
@@ -152,7 +155,7 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
   const settle = (repo: string, row: VerifyRow, now: "qualified" | "commit_not_deployed" | "deployment_unreachable" = "qualified") => run().settle({ accountId: a.accountId, repoId: repo, row, requalify: async () => now });
   const journey = (id: string, result = "pass") => ({ id, result, steps: [{ did: "opened the page", dom_fact: "the heading reads Hello", number: 1 }], console_errors: 0, undo_checked: true, reloaded: true });
   /** The browser server's own record: a list for every journey it began, `names` against the first. */
-  const refused = (row: VerifyRow, names: Array<{ method: string; path: string; why?: string }> = []) => ({ journeys: Object.fromEntries(row.journeys.map((j, i) => [j.id, { entries: (i === 0 ? names : []).map((n) => ({ ...n, kind: n.method === "GET" ? "read" : "write", why: n.why ?? "403" })), more: false }])), outside: { entries: [], more: false } });
+  const refused = (row: VerifyRow, names: Array<{ method: string; path: string; why?: string }> = []) => ({ journeys: Object.fromEntries(row.journeys.map((j, i) => [j.id, { entries: (i === 0 ? names : []).map((n) => ({ ...n, kind: n.method === "GET" ? "read" : "write", why: n.why ?? "403" })), more: false, saved: true }])), outside: { entries: [], more: false } });
   const answer = (row: VerifyRow, over: Record<string, unknown> = {}) => ({
     fx_sandbox_answer: { v: 1, run_id: row.run_id, origin: BASE, answer: { schema: SANDBOX_ANSWER_SCHEMA, refusals: refused(row), journeys: row.journeys.map((j) => journey(j.id)), signed_in_as: "octo", reloads_seen: Object.fromEntries(row.journeys.map((j) => [j.id, 1])), ...over } },
   });
@@ -176,6 +179,7 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     problem = null;
     revoked = [];
     revokeFails = false;
+    savesOn = false;
   });
 
   it("off for the repository: ends no_browser, exactly as with no sandbox at all", async () => {
@@ -378,6 +382,52 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     expect((await tenant(a, (c) => readVerifyAttempt(c, r.itemId)))?.journeys[0]?.refused).toEqual(["GET billing"]);
   });
 
+  const changed = (row: VerifyRow, table: string, outcome: string | null) =>
+    admin.query("INSERT INTO verify_changes (account_id, run_id, table_name, row_key, op, outcome) VALUES ($1, $2, $3, jsonb_build_object('id', gen_random_uuid()::text), 'update', $4)", [a.accountId, row.run_id, table, outcome]);
+
+  it.each([
+    ["undone by the check", "context_rules", "undone", "verified", undefined],
+    ["left standing", "context_rules", "restored", "unverified", "change_left_standing"],
+    ["given up on", "context_rules", "left_failed", "unverified", "change_not_put_back"],
+    ["still being put back", "context_rules", null, "unverified", "change_being_put_back"],
+    ["nothing saved at all", null, null, "unverified", "nothing_saved"],
+  ] as const)("a check that may save, with its change %s", async (_name, table, outcome, status, detail) => {
+    savesOn = true;
+    const r = await running();
+    expect(starter.calls[0]!.prompt).toContain("You may save only these");
+    if (table !== null) await changed(r.row, table, outcome);
+    await end(r.row, "succeeded", answer(r.row, { journeys: r.row.journeys.map((j) => ({ ...journey(j.id), kept: "server" })), writes_seen: Object.fromEntries(r.row.journeys.map((j) => [j.id, 1])) }));
+    await settle(r.repo, r.row);
+    expect((await reread(r.row.id))!.status).toBe(status);
+    expect((await view(r.itemId))?.detail ?? undefined).toBe(detail);
+    // The card reads the record afresh, so it follows the sweep: still being tried, given up on, or nothing left to say.
+    const shown = (await getWorkItemActivity({ pool: writerPool, principal: { accountId: a.accountId, userId: a.userId } }, r.itemId)).verify?.put_back;
+    expect(shown).toEqual(outcome === "left_failed" ? { pending: false, left: ["a pin or exclude rule"] } : table !== null && outcome === null ? { pending: true, left: [] } : undefined);
+  });
+
+  it("a check that may save: a point that says it saves, with no write seen, is not a pass", async () => {
+    savesOn = true;
+    const r = await running();
+    await changed(r.row, "context_rules", "undone");
+    await end(r.row, "succeeded", answer(r.row, { journeys: r.row.journeys.map((j) => ({ ...journey(j.id), kept: j.text === "Save a note" ? "server" : "nothing" })), writes_seen: Object.fromEntries(r.row.journeys.map((j) => [j.id, 0])) }));
+    await settle(r.repo, r.row);
+    expect((await reread(r.row.id))!).toMatchObject({ status: "unverified", reason_code: "hollow_pass" });
+    const points = (await tenant(a, (c) => readVerifyAttempt(c, r.itemId)))?.journeys;
+    expect(points?.map((p) => p.status === "passed")).toEqual(r.row.journeys.map((j) => j.text !== "Save a note"));
+  });
+
+  it.each([
+    ["a write was recorded for what it says stayed in the browser", "browser", 1],
+    ["it speaks of saving and says nothing about where", undefined, 0],
+  ] as const)("a check that may save goes to a person when %s", async (_name, kept, writes) => {
+    savesOn = true;
+    const r = await running();
+    await end(r.row, "succeeded", answer(r.row, { journeys: r.row.journeys.map((j) => ({ ...journey(j.id), ...(kept === undefined ? {} : { kept }) })), writes_seen: Object.fromEntries(r.row.journeys.map((j) => [j.id, writes])) }));
+    await settle(r.repo, r.row);
+    expect((await reread(r.row.id))!).toMatchObject({ status: "unverified", reason_code: "journey_blocked" });
+    expect((await view(r.itemId))?.detail).toBe("save_unclear");
+  });
+
   it("a journey that fails with evidence fails the row", async () => {
     const r = await running();
     await end(r.row, "succeeded", answer(r.row, { journeys: r.row.journeys.map((j) => journey(j.id, "fail")) }));
@@ -392,7 +442,7 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     const r = await running();
     const server = where === "our app's rows";
     if (server) await refuse(r.row);
-    const journeys = r.row.journeys.map((j) => journey(j.id, "fail"));
+    const journeys = r.row.journeys.map((j, i) => journey(j.id, i === 0 ? "fail" : "pass"));
     await end(r.row, "succeeded", answer(r.row, { journeys, ...(server ? {} : { refusals: refused(r.row, [{ method: "POST", path: "/api/v1/work-items/{id}/approve" }]) }) }));
     await settle(r.repo, r.row);
     const stored = await reread(r.row.id);
@@ -406,13 +456,32 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
 
   it.each(["rule", "no_response"])("a failure seen while a request was stopped (%s) is blocked as not completed, keeps what the tester saw, and opens no bug item", async (why) => {
     const r = await running();
-    const journeys = r.row.journeys.map((j) => journey(j.id, "fail"));
+    const journeys = r.row.journeys.map((j, i) => journey(j.id, i === 0 ? "fail" : "pass"));
     await end(r.row, "succeeded", answer(r.row, { journeys, refusals: refused(r.row, [{ method: "POST", path: "/api/v1/work-items/{id}/approve", why }]) }));
     await settle(r.repo, r.row);
     const stored = await reread(r.row.id);
     expect(stored).toMatchObject({ status: "unverified", reason_code: "journey_blocked", bug_item_id: null });
     expect(stored!.result![0]).toMatchObject({ result: "blocked", reported_fail: true, steps: [{ dom_fact: "the heading reads Hello" }] });
     expect(await view(r.itemId)).toMatchObject({ detail: "request_not_completed" });
+  });
+
+  it.each(["a step left to a person", "a refused request"])("a failure stays a failure and files its bug when a different point has %s", async (what) => {
+    savesOn = true;
+    const r = await running();
+    const left = what === "a step left to a person";
+    const journeys = r.row.journeys.map((j, i) => (i === 0 ? journey(j.id, "fail") : { ...journey(j.id, left ? "blocked" : "pass"), ...(left ? { for_person: "approve" } : {}) }));
+    // The refusal the browser server saw is on the second point, and the app's own row says the same.
+    const approve = { method: "POST", path: "/api/v1/work-items/{id}/approve", kind: "write", why: "403" };
+    const refusals = { journeys: Object.fromEntries(r.row.journeys.map((j, i) => [j.id, { entries: !left && i === 1 ? [approve] : [], more: false }])), outside: { entries: [], more: false } };
+    if (!left) await refuse(r.row);
+    await end(r.row, "succeeded", answer(r.row, { journeys, refusals }));
+    await settle(r.repo, r.row);
+    const stored = await reread(r.row.id);
+    expect(stored).toMatchObject({ status: "failed" });
+    expect(stored!.bug_item_id).not.toBeNull();
+    expect(stored!.result![0]).toMatchObject({ result: "fail" });
+    expect(stored!.result![0]).not.toHaveProperty("reported_fail");
+    expect(stored!.result![1]).toMatchObject(left ? { result: "blocked", for_person: "Pipeline: approve the item." } : { result: "blocked", refused: [expect.stringContaining("approve")] });
   });
 
   it("another account is wrong_account", async () => {

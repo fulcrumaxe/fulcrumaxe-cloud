@@ -56,7 +56,7 @@ describe("D#6: browser checks started per repository and UTC day [pg]", { timeou
   let starter: Starter;
   let dailyRuns: number;
 
-  const sandbox: VerifySandbox = { enabled: () => true, excused: verifyExcusedNames(), check: async () => null, open: async () => null, revoke: async () => {} };
+  const sandbox: VerifySandbox = { enabled: () => true, excused: verifyExcusedNames(), saves: () => false, check: async () => null, open: async () => null, revoke: async () => {} };
   const seatOf = (repoId: string): SeatResult =>
     ({
       ok: true,

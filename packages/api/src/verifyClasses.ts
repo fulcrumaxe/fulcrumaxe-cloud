@@ -4,8 +4,9 @@
  * and `verifyAllowsRequest` below is the one place it is read to decide a request.
  *
  * The promise the list keeps: such a session can click through features, but it cannot approve, spend, merge, deploy, or touch
- * secrets or billing, and in this first version it saves no product change. Anything looser needs the owner's approval, not a
- * review of an edit here.
+ * secrets or billing. It saves no product change, except on staging with `FX_VERIFY_SAVES` on: then the few `reversible`
+ * writes below, which the database records and the server puts back. Anything looser needs the owner's approval, not a review
+ * of an edit here.
  *
  * Classes:
  *   - `allow_read`     a read the session may make;
@@ -14,7 +15,8 @@
  *                      GET that does something: changes saved data, or opens a stored credential;
  *   - `allow_unsaved`  a write it may make because it changes no product data: browser error and timing reports, and the
  *                      workspace preferences call, which stores nothing;
- *   - `reversible`     a saved change the server can put back. None yet: it needs the undo record of a later piece;
+ *   - `reversible`     a saved change the server can put back (migration 1244). Open only where `verifySavesOn` says so, and only
+ *                      for the rows verifyTargets.ts names;
  *   - `refuse`         everything else.
  *
  * Fail closed: an operation or route that is not listed is refused. Every new route and page must be added here, or the guard
@@ -125,8 +127,9 @@ const REFUSE_READ = [
   "listWebhookEndpoints getWebhookEndpoint listWebhookDeliveries", // webhook-endpoints
 ];
 const REFUSE = [
+  "deleteWallpaper", // wallpapers: a desktop loaded meanwhile forgets the chosen picture, and no put-back brings that choice back
+  "putContextRule deleteContextRule", // context-rules: a real run that starts while one stands keeps it, so none is a check's
   "updateAccountSettings pauseAccount resumeAccount", // account
-  "dismissAccountNotice", // account-notices
   "requestAccountDeletion cancelAccountDeletion", // accountDeletion
   "disconnectAllAccount", // accountDisconnectAll
   "exportAccountData", // accountExport
@@ -136,13 +139,12 @@ const REFUSE = [
   "sendAssistantMessage mintAssistantToken startAssistantLink pollAssistantLink approveAssistantLink", // assistant
   "updateBudgets createPortalSession createCheckoutSession setEngineQuantity", // billing
   "previewAccountBuildConcurrency putAccountBuildConcurrency previewRepoBuildConcurrency putRepoBuildConcurrency", // build-concurrency
-  "putContextRule deleteContextRule", // context-rules
   "putRepoContextSettings putRepoRoleContextBudget putWorkItemContextBudget", // context-settings
   "createCorrection", // corrections
   "previewDecisionPreset applyDecisionPreset setDecisionDial resetDecisionDials", // decision-settings
   "answerDecisionAsk", // decisionAsks
   "setDiscoverySetting", // discovery
-  "createDiscussion patchDiscussion reviseDiscussion postComment editComment deleteComment", // discussions
+  "patchDiscussion", // discussions: who may see one, and whether it is a security matter
   "setEngineSettings deleteEngineData", // engine
   "connectEngineBridge disconnectEngineBridge", // engine-bridge-connect
   "issueEngineCommand cancelEngineCommand", // engine-commands
@@ -194,12 +196,23 @@ const REFUSE = [
   "createToken revokeMyTokens deleteToken", // tokens
   "connectVercel startVercelSignIn rotateVercelConnection disconnectVercel", // vercel-connection
   "putRepoVerifySettings", // verify-settings
-  "generateWallpaper deleteWallpaper", // wallpapers
+  "generateWallpaper", // wallpapers
   "createWebhookEndpoint updateWebhookEndpoint deleteWebhookEndpoint rotateWebhookEndpointSecret testWebhookEndpoint redeliverWebhookDelivery", // webhook-endpoints
-  "requestChangesWorkItem respecWorkItem backToDiscussionWorkItem treatWorkItemAsFeature closeWorkItem reopenWorkItem retryPushWorkItem openPrWorkItem", // work-item-actions
+  "requestChangesWorkItem respecWorkItem backToDiscussionWorkItem treatWorkItemAsFeature retryPushWorkItem openPrWorkItem", // work-item-actions
   "removeFromQueueWorkItem queueAgainWorkItem verifyAgainWorkItem", // work-item-actions
   "judgeVerifyPointWorkItem fileVerifyJudgementBugWorkItem", // work-item-actions: a check never answers for the person
   "setWorkItemPriority", // work-item-priority
+];
+
+/**
+ * The writes a check may make where saves are on: the ones our own app's journeys need and nothing near an approval, money, a
+ * merge, a deploy or a secret. Each has a target check in verifyTargets.ts. A new write route belongs on this list only if the
+ * database can put its change back and it reaches nothing outside the database; say why beside it.
+ */
+const REVERSIBLE = [
+  "dismissAccountNotice", // account-notices: the person's own notice
+  "createDiscussion reviseDiscussion postComment editComment deleteComment", // discussions: the run's own, for an item of its own
+  "closeWorkItem reopenWorkItem", // work-item-actions: items the run made
 ];
 
 // ---- Operations named by method and path instead of by operationId. A guard over the stored machine keys reads every source
@@ -306,7 +319,7 @@ const byPath = (line: string): string[] => {
  * under both, so this map and the lookup cannot disagree.
  */
 export const VERIFY_OPERATION_CLASSES: ReadonlyMap<string, VerifyClass> = new Map([
-  ...table([["allow_read", ALLOW_READ], ["refuse_read", REFUSE_READ], ["refuse", REFUSE]], (line) => line.split(" ")),
+  ...table([["allow_read", ALLOW_READ], ["refuse_read", REFUSE_READ], ["reversible", REVERSIBLE], ["refuse", REFUSE]], (line) => line.split(" ")),
   ...table([["refuse", REFUSE_BY_PATH]], byPath),
 ]);
 
@@ -357,6 +370,14 @@ export function verifyRefusesTransport(method: string, pathname: string, upgrade
 }
 
 /**
+ * Whether a check may save at all. Off unless this is staging (both markers, as for signing a session) AND the setting says so:
+ * a production deployment stays closed even with the setting on. Read on every call.
+ */
+export function verifySavesOn(env: Record<string, string | undefined> = process.env): boolean {
+  return env.FX_DEPLOY_KIND === "staging" && env.FX_DEPLOY_ENV === "staging" && env.FX_VERIFY_SAVES === "1";
+}
+
+/**
  * The ONE place a class is turned into yes or no, called once the request's route is known: a matched `/api/v1` operation, or a route
  * file's list key (`verifyRouteFileOf`). No route, no class and a class this does not name are all refused. A HEAD runs its route's GET,
  * so it is allowed only where that GET is an allowed read.
@@ -366,5 +387,6 @@ export function verifyAllowsRequest(method: string, target: VerifyRoute | { file
   if (asked === "OPTIONS") return false;
   const cls = "operationId" in target ? verifyClassOfOperation(target) : VERIFY_ROUTE_FILE_CLASSES.get(target.fileKey ?? "");
   if (cls === "allow_read") return asked === "GET" || asked === "HEAD";
+  if (cls === "reversible") return "operationId" in target && asked !== "HEAD" && asked !== "GET" && verifySavesOn();
   return cls === "allow_unsaved" && asked !== "HEAD";
 }

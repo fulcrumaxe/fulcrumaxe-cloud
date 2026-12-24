@@ -87,7 +87,7 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
         host: new FakeHost(),
         health: async () => health,
         // D#6 P5: the app's own host is in no list, so a repository checked in the sandbox is refused by name.
-        sandbox: sandboxHooks ?? { ownHosts: () => new Set<string>(), bypassSecretFor: () => undefined, routes: () => [], excused: () => new Set<string>() },
+        sandbox: sandboxHooks ?? { ownHosts: () => new Set<string>(), bypassSecretFor: () => undefined, routes: () => [], excused: () => new Set<string>(), saves: () => false },
         ...(withRun ? { run: { prompt: buildVerifyPrompt, outcome: outcomeFromAnswer, limits: () => figures() } } : {}),
       },
       createPools: async () => ({ runnerPool: writerPool, platformOpsPool: adminPool, receiptPool: adminPool, close: async () => undefined }),
@@ -220,7 +220,7 @@ describe("the verify stage as production wires it [pg]", { timeout: 120_000 }, (
       FX_SIGNIN_ALLOWLIST: login,
     };
     // The own-host pair lives in a package the worker does not depend on; the address under test is the one host of this project's, with no bypass secret.
-    sandboxHooks = { ownHosts: () => new Set([new URL(BASE_URL).hostname]), bypassSecretFor: () => undefined, routes: verifyFirewallRoutes, excused: verifyExcusedNames };
+    sandboxHooks = { ownHosts: () => new Set([new URL(BASE_URL).hostname]), bypassSecretFor: () => undefined, routes: verifyFirewallRoutes, excused: verifyExcusedNames, saves: () => false };
     const vm = createRecordingVm({ strictCwd: true });
     const machine = (name: string) => scriptedAgent({ lines: [] }, name);
     sdk = recordingSdk({ create: async (p) => machine(p.name), get: async (p) => machine(p.name) }, vm);

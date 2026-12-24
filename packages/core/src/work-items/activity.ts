@@ -272,7 +272,7 @@ export interface WorkItemActivity {
   /** D#7 DW-R5: the item's class 2 and class 3 receipts, newest first (at most 50), or null when it has none. */
   receipts: ItemReceipts | null;
   /** D#749 V4b: the item's newest verify row (status, reason, method, journey counts, account check, bug item), or null when verification is off for its repository or it has no row. */
-  verify: (ItemVerify & { attempt_detail: VerifyAttemptDetail | null }) | null;
+  verify: (ItemVerify & { attempt_detail: VerifyAttemptDetail | null; put_back?: { pending: boolean; left: string[] } }) | null;
   /** D#6: on a bug item a person's "doesn't work" filed: the checked item, its pull request and the failed points (untrusted text). Absent on every other item. */
   verify_source?: VerifySource;
   /** D#598 P8c-3: the setup request the item is paused on, read in this same call (no extra request). Null when no request holds it; the API words it. */
@@ -829,13 +829,33 @@ async function readBranchCleanup(client: PoolClient, workItemId: string, stage: 
   return worst === undefined ? null : { sentence: BRANCH_CLEANUP_SENTENCE[worst]! };
 }
 
+/** What a person knows a recorded table's rows as. */
+const CHANGED_THING: Readonly<Record<string, string>> = {
+  account_notices: 'a notice', discussions: 'a discussion', discussion_revisions: 'a discussion', discussion_comments: 'a comment',
+  work_items: 'an item', work_item_transitions: 'an item', work_item_corrections: 'a correction', context_rules: 'a pin or exclude rule', account_wallpapers: 'a wallpaper',
+};
+
+/** D#6: what the newest check saved that is not back yet. Read from the record each time, so the card follows the sweep. Null when there is nothing. */
+async function readPutBack(client: Parameters<typeof readItemVerify>[0], workItemId: string): Promise<{ pending: boolean; left: string[] } | null> {
+  const { rows } = await client.query<{ table_name: string; outcome: string | null }>(
+    `SELECT DISTINCT c.table_name, c.outcome FROM verify_changes c
+      WHERE c.op <> 'closed' AND (c.outcome IS NULL OR c.outcome LIKE 'left%')
+        AND c.run_id = (SELECT r.run_id FROM verify_rows r WHERE r.work_item_id = $1::uuid ORDER BY r.attempt DESC, r.created_at DESC LIMIT 1)`,
+    [workItemId],
+  );
+  if (rows.length === 0) return null;
+  const left = [...new Set(rows.filter((r) => r.outcome !== null).map((r) => CHANGED_THING[r.table_name] ?? 'something it changed'))];
+  return { pending: rows.some((r) => r.outcome === null), left };
+}
+
 /** D#749: the item's verify section, with the newest attempt's journeys and steps beside it (read from the same rows; absent with the section). */
 async function readVerifyWithDetail(client: Parameters<typeof readItemVerify>[0], workItemId: string, role: string | undefined) {
   const v = await readItemVerify(client, workItemId);
   if (v === null) return null;
   // The same people who may approve: an owner or admin. The route refuses anyone else; this only says whether the card offers the buttons.
   const person = v.person_check === undefined ? {} : { person_check: { ...v.person_check, can_answer: role === 'owner' || role === 'admin' } };
-  return { ...v, ...person, attempt_detail: await readVerifyAttempt(client, workItemId) };
+  const putBack = await readPutBack(client, workItemId);
+  return { ...v, ...person, ...(putBack === null ? {} : { put_back: putBack }), attempt_detail: await readVerifyAttempt(client, workItemId) };
 }
 
 export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string): Promise<WorkItemActivity> {

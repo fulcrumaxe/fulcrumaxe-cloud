@@ -66,6 +66,14 @@ describe("the tester's policy", () => {
     expect(buildVerifyFirewallPolicy(OPERATOR, { ...input(), bypassSecret: undefined })[1]!.secretHeaders).toEqual({ cookie: app!.secretHeaders!.cookie });
   });
 
+  it("sends an open write of any method on its own rows, and refuses the refused one beside it", () => {
+    const writes = [route("DELETE /api/v1/context-rules/[id]", true), route("PUT /api/v1/context-rules", true), route("PATCH /api/v1/comments/[id]", true), route("PATCH /api/v1/roles/[id]", false)];
+    const rules = buildVerifyFirewallPolicy(OPERATOR, { ...input(), routes: [...ROUTES, ...writes] })[1]!.requests!;
+    const sent = (method: string, path: string) => rules.find((r) => r.method === method && new RegExp(r.path).test(path))?.send ?? false;
+    expect([sent("DELETE", "/api/v1/context-rules/abc"), sent("PUT", "/api/v1/context-rules"), sent("PATCH", "/api/v1/comments/abc")]).toEqual([true, true, true]);
+    expect([sent("PATCH", "/api/v1/roles/abc"), sent("DELETE", "/api/v1/tokens/abc"), sent("PUT", "/api/v1/comments/abc")]).toEqual([false, false, false]);
+  });
+
   it("uses the names their owners use", () => {
     const source = (p: string): string => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
     expect(source("packages/core/src/auth/session.ts")).toContain(`SESSION_COOKIE_NAME = '${VERIFY_HEADER_NAMES.sessionCookie}'`);
@@ -274,7 +282,7 @@ describe("the provider policy", () => {
   ])("answers 403 to %s: %s %s", (_name, method, path) => expect(firewall(method, path)).toBe(403));
 
   it("refuses a route list that is empty, names another open method, or holds a path it cannot write as a matcher", () => {
-    for (const routes of [[], [route("GET /x", false)], [route("DELETE /api/x")], [route("GET /api/(x|y)")], [route("GET api/x")]]) {
+    for (const routes of [[], [route("GET /x", false)], [route("TRACE /api/x")], [route("GET /api/(x|y)")], [route("GET api/x")]]) {
       expect(() => buildVerifyFirewallPolicy(OPERATOR, { ...input(), routes })).toThrow(/refused: routes/);
     }
     expect(() => sdkNetworkPolicy([{ host: HOST, purpose: "verify_target" }])).toThrow(/incomplete/);

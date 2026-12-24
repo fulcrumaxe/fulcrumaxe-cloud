@@ -1,14 +1,17 @@
 import type { Pool } from "pg";
 import { recordVerifyRefusal, resolveVerifySession } from "@fx/core/src/auth/verifyRunSession.js";
-import { runAsVerify } from "@fx/db/src/verifyMark.js";
+import { VERIFY_WRITE_LIMIT, runAsVerify } from "@fx/db/src/verifyMark.js";
 import { ForbiddenError } from "@fx/core/src/tenancy/errors.js";
 import { ApiError, InsufficientScopeError, SessionRequiredError } from "./errors.js";
 import type { Principal } from "./principal.js";
 import { effectivePrincipals, ROLE_RANK, type RouteEntry } from "./registry.js";
-import { verifyAllowsRequest } from "./verifyClasses.js";
+import { VERIFY_OPERATION_CLASSES, verifyAllowsRequest } from "./verifyClasses.js";
+import { verifyTargetAllowed } from "./verifyTargets.js";
 
 /** The one answer to a verification session asking for more than its route classes allow. */
 export const verifyRefusedError = (): ApiError => new ApiError(403, "verify_refused", "A verification run may not do this.");
+/** The same answer's words for a run that has saved as much as one may: it says nothing about the app. */
+const verifyWriteLimitError = (): ApiError => new ApiError(403, "verify_refused", "This check has reached its limit of saved changes. Nothing more is saved. Report the points still open as blocked.");
 
 /**
  * The one route-auth policy every transport applies after it has a principal: principal kind, token scope, token class (an assistant
@@ -61,13 +64,23 @@ export async function runningAsVerify<T>(
   principal: Principal,
   request: { method: string; route: string },
   work: () => Promise<T>,
+  /** For a write: the path parameters and body the target check reads (verifyTargets.ts). */
+  target?: { params: unknown; body: unknown },
 ): Promise<T> {
   if (!principal.verify) return work();
   const refused = new Set<string>();
   const record = async (): Promise<never> => {
     await recordVerifyRefusal(pools, { accountId: principal.accountId, userId: principal.userId, runId: principal.verify!.runId }, request);
-    throw verifyRefusedError();
+    throw refused.has(VERIFY_WRITE_LIMIT) ? verifyWriteLimitError() : verifyRefusedError();
   };
+  if (target !== undefined && request.method !== "GET" && request.method !== "HEAD" && VERIFY_OPERATION_CLASSES.get(request.route) === "reversible") {
+    const allowed = await verifyTargetAllowed(pools.pool, principal.accountId, request.route, {
+      runId: principal.verify.runId,
+      params: (target.params ?? {}) as Record<string, string | undefined>,
+      body: (target.body ?? {}) as Record<string, unknown>,
+    });
+    if (!allowed) return record();
+  }
   let out: T;
   try {
     out = await runAsVerify(principal.verify.runId, work, refused);

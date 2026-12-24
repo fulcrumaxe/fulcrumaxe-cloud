@@ -1,0 +1,182 @@
+/**
+ * D#6: the parts of the sandbox check's rules that turn on a save. Deterministic, no model.
+ */
+
+/**
+ * A criterion that says its result is saved: it says so, or it names a change and a reload. Words are only a safety net: they can send a point to a person, never let
+ * one pass. What decides is the tester's statement of where the change is kept (`SavedIn`) against what the server's records show.
+ */
+const SAYS_SAVED = /\b(?:saves|saved|saving|persists?|persisted)\b|^save\b|\b(?:can|person|user) save\b/i;
+const NAMES_A_CHANGE = /\b(?:add(?:s|ed)?|delet(?:e|es|ed)|remov(?:e|es|ed)|creat(?:e|es|ed)|renam(?:e|es|ed)|edit(?:s|ed)?|dismiss(?:es|ed)?|exclud(?:e|es|ed)|post(?:s|ed)?|repl(?:y|ies|ied)|clos(?:es|ed)|reopen(?:s|ed)?)\b/i;
+const AFTER_RELOAD = /\breload(?:s|ed|ing)?\b/i;
+
+export function claimsSave(text: string): boolean {
+  return SAYS_SAVED.test(text) || (NAMES_A_CHANGE.test(text) && AFTER_RELOAD.test(text));
+}
+
+/** Where the tester says what it changed on a point is kept. */
+export const SAVED_IN = ['server', 'browser', 'nothing'] as const;
+export type SavedIn = (typeof SAVED_IN)[number];
+
+/** What the browser keeps by itself: our list, so a tester's "browser" is believed only for these. "Window" alone is where a point happens, not what it keeps. */
+const KEPT_BY_THE_BROWSER = /\b(?:theme|dock|filters?|(?:desktop )?icons?|window (?:position|size|layout|placement)s?|open windows)\b|\bwallpaper (?:choice|chosen|selected)\b|\b(?:choos\w*|chose|chosen|pick\w*|select\w*)\b[^.;]{0,40}\bwallpaper\b/i;
+/** A sentence or clause that says outright nothing is kept. One that goes on to a reload says the opposite ("does not change after a reload"). */
+const SAYS_NOT_SAVED = /(?:\bnothing (?:is|gets|was) (?:saved|written|sent|changed)\b|\b(?:does|do|is|are) not (?:change|changed|save|saved)\b|\b(?:doesn't|don't|isn't|aren't) (?:change|changed|save|saved)\b|\bsaves nothing\b|\bwithout saving\b)(?![^.;:]*\breload)/i;
+const speaksOfSaving = (text: string): boolean => claimsSave(text.split(/(?<=[.;:])\s+/).filter((part) => !SAYS_NOT_SAVED.test(part)).join(' '));
+
+/**
+ * A passed point against the browser server's count of writes while it was checked (`writes`: undefined when the count cannot be trusted).
+ * `not_passed`: it says the app saved something and nothing was sent. `person`: statement, record and the point's own words do not fit.
+ */
+export function judgeSaved(kept: SavedIn | undefined, writes: number | undefined, text: string): 'ok' | 'not_passed' | 'person' {
+  if (kept === 'server') return writes === undefined ? 'person' : writes === 0 ? 'not_passed' : 'ok';
+  if (kept === undefined) return claimsSave(text) ? 'person' : 'ok';
+  if (writes !== undefined && writes > 0) return 'person';
+  // "Nothing" or "browser", and no write seen: a point that speaks of saving contradicts it, unless what it speaks of is something the browser keeps.
+  if (!speaksOfSaving(text)) return 'ok';
+  return kept === 'browser' && writes === 0 && KEPT_BY_THE_BROWSER.test(text) ? 'ok' : 'person';
+}
+
+/** Tables a check may change that the app cannot change back: the server's put-back is their undo. */
+const PUT_BACK_BY_SERVER = new Set(['account_notices']);
+
+export interface VerifyChangeRow {
+  table: string;
+  /** Null: the row is not put back (yet). */
+  outcome: string | null;
+}
+
+export type SaveShortfall = 'change_not_put_back' | 'change_being_put_back' | 'change_left_standing' | 'nothing_saved' | 'save_unclear';
+
+/** A step nobody can name: no screen, no action. The card adds which point it was on. */
+export const UNNAMED_STEP = "A step the check couldn't name.";
+
+/**
+ * The things a sandbox check is told are a person's, each with our sentence. A tester that leaves one untried because the card says so names it by this word, so the
+ * point still reaches a person with the screen and the action.
+ */
+export const FOR_PERSON = {
+  approve: 'Pipeline: approve the item.',
+  merge: 'Pipeline: merge the pull request.',
+  build: 'Pipeline: start the build.',
+  close_reopen: 'Pipeline: close or reopen the item.',
+  spend: 'Budget & billing: do the step that spends.',
+  repo_settings: 'Repos: change the repository settings.',
+  context_rules: 'Repos: save or remove the pin or exclude rule.',
+  wallpaper_delete: 'Desktop: delete the wallpaper.',
+  roles: 'Roles: change the role.',
+  runners: 'Runners: change the runner.',
+  memory: 'Memory: decide on or change the memory card.',
+  account: 'Account: change the account.',
+  connections: 'Developer and connections: change the connection or token.',
+  other: UNNAMED_STEP,
+} as const;
+export type ForPerson = keyof typeof FOR_PERSON;
+
+/**
+ * What the server's own record of a run says against a pass, after the put-back: a change that could not be put back or is still being put back, one the check
+ * should have undone and the server had to, a passed point that says it saved something, or left it to the server to put back, when the record holds no such thing,
+ * or a record that holds changes when no passed point says it saved anything.
+ */
+export function saveShortfall(changes: readonly VerifyChangeRow[], savedOnServer: number, serverUndo = 0): SaveShortfall | null {
+  if (changes.some((c) => c.outcome !== null && c.outcome !== 'undone' && c.outcome !== 'restored')) return 'change_not_put_back';
+  if (changes.some((c) => c.outcome === null)) return 'change_being_put_back';
+  if (changes.some((c) => c.outcome === 'restored' && !PUT_BACK_BY_SERVER.has(c.table))) return 'change_left_standing';
+  if (serverUndo > 0 && !changes.some((c) => c.outcome === 'restored' && PUT_BACK_BY_SERVER.has(c.table))) return 'nothing_saved';
+  if (changes.length === 0) return savedOnServer > 0 ? 'nothing_saved' : null;
+  return savedOnServer === 0 ? 'save_unclear' : null;
+}
+/** The words for a refused write when its route is none of ours. */
+export const PERSON_STEP_FALLBACK = UNNAMED_STEP;
+
+/**
+ * One sentence per route a person is likely to be sent to, keyed by `METHOD /api/v1/template`. The words and the template are ours: nothing of a request's path
+ * ever reaches the card (a test in @fx/api holds every key to a route of the registry).
+ */
+export const PERSON_STEP_SENTENCES: ReadonlyMap<string, string> = new Map(
+  ([
+    ['POST /work-items/{id}/approve', 'Pipeline: approve the item.'],
+    ['POST /work-items/{id}/reapprove', 'Pipeline: approve the item again.'],
+    ['POST /work-items/{id}/sub-items/{key}/approve', 'Pipeline: approve the sub-item.'],
+    ['POST /work-items/{id}/request-changes', 'Pipeline: ask for changes on the item.'],
+    ['POST /work-items/{id}/respec', 'Pipeline: write the spec of the item again.'],
+    ['POST /work-items/{id}/back-to-discussion', 'Pipeline: send the item back to discussion.'],
+    ['POST /work-items/{id}/treat-as-feature', 'Pipeline: treat the item as a feature.'],
+    ['POST /work-items/{id}/close', 'Pipeline: close the item.'],
+    ['POST /work-items/{id}/reopen', 'Pipeline: reopen the item.'],
+    ['POST /work-items/{id}/cancel', 'Pipeline: cancel the item.'],
+    ['POST /work-items/{id}/retry-push', 'Pipeline: retry the push for the item.'],
+    ['POST /work-items/{id}/open-pr', 'Pipeline: open the pull request of the item.'],
+    ['POST /work-items/{id}/remove-from-queue', 'Pipeline: take the item out of the merge queue.'],
+    ['POST /work-items/{id}/queue-again', 'Pipeline: put the item in the merge queue again.'],
+    ['POST /work-items/{id}/verify-again', 'Pipeline: verify the item again.'],
+    ['POST /work-items/{id}/verify-judgement', 'Pipeline: answer the check of the item.'],
+    ['POST /work-items/{id}/verify-judgement-bug', 'Pipeline: file a bug from the check of the item.'],
+    ['PATCH /work-items/{id}/priority', 'Pipeline: change the priority of the item.'],
+    ['PUT /work-items/{id}/context-settings', 'Pipeline: change the context setting of the item.'],
+    ['PUT /work-items/{id}/runner-routing', 'Pipeline: change where the item runs.'],
+    ['POST /work-items/{id}/corrections', 'Pipeline: add a correction to the item.'],
+    ['POST /corrections/{id}/accept', 'Pipeline: accept the correction.'],
+    ['POST /corrections/{id}/reject', 'Pipeline: reject the correction.'],
+    ['POST /runs/{id}/cancel', 'Pipeline: cancel the run.'],
+    ['POST /runs/{id}/retry', 'Pipeline: retry the run.'],
+    ['POST /proposals/{id}/approve', 'Pipeline: approve the proposal.'],
+    ['POST /proposals/{id}/reject', 'Pipeline: reject the proposal.'],
+    ['POST /proposals/{id}/restore', 'Pipeline: restore the proposal.'],
+    ['POST /decision-asks/{id}/answer', 'Inbox: answer the question.'],
+    ['PUT /context-rules', 'Repos: save the pin or exclude rule.'],
+    ['DELETE /context-rules/{id}', 'Repos: remove the pin or exclude rule.'],
+    ['PATCH /repos/{id}/settings', 'Repos: change the repository settings.'],
+    ['PUT /repos/{id}/context-settings', 'Repos: change the context settings.'],
+    ['PUT /repos/{id}/verify-settings', 'Repos: change the verification settings.'],
+    ['PUT /repos/{id}/build-concurrency', 'Repos: change how many builds run at once.'],
+    ['PUT /repos/{id}/runner-routing', 'Repos: change where this repository runs.'],
+    ['PUT /repos/{id}/pairing', 'Repos: pair the repository.'],
+    ['DELETE /repos/{id}/pairing', 'Repos: remove the pairing of the repository.'],
+    ['PATCH /repos/{id}/roles/{role}', 'Roles: change the role.'],
+    ['POST /repos/{id}/decision-settings/dial', 'Repos: change a decision dial.'],
+    ['POST /memory/{id}/decide', 'Memory: decide on the memory card.'],
+    ['POST /memory/{id}/edit', 'Memory: edit the memory card.'],
+    ['POST /memory/{id}/delete', 'Memory: delete the memory card.'],
+    ['POST /memory/{id}/restore', 'Memory: restore the memory card.'],
+    ['POST /discussions', 'Pipeline: start a discussion.'],
+    ['PATCH /discussions/{id}', 'Pipeline: change who can see the discussion.'],
+    ['POST /discussions/{id}/comments', 'Pipeline: comment on the discussion.'],
+    ['PATCH /comments/{id}', 'Pipeline: edit the comment.'],
+    ['DELETE /comments/{id}', 'Pipeline: delete the comment.'],
+    ['PATCH /account/settings', 'Account: change the account settings.'],
+    ['POST /tokens', 'Developer and connections: create a token.'],
+    ['DELETE /tokens/{id}', 'Developer and connections: delete a token.'],
+    ['POST /webhook-endpoints', 'Developer and connections: add a webhook.'],
+    ['DELETE /webhook-endpoints/{id}', 'Developer and connections: remove a webhook.'],
+    ['PUT /model-connection', 'Developer and connections: save the model connection.'],
+    ['DELETE /model-connection', 'Developer and connections: remove the model connection.'],
+    ['POST /vercel-connection', 'Developer and connections: connect Vercel.'],
+    ['DELETE /vercel-connection', 'Developer and connections: disconnect Vercel.'],
+    ['PATCH /budgets', 'Budget & billing: change the budgets.'],
+    ['PUT /envelopes/{id}', 'Budget & billing: change the spending limit.'],
+    ['POST /billing/checkout-session', 'Budget & billing: start the checkout.'],
+    ['POST /runners/device/approve', 'Runners: approve the new runner.'],
+    ['PUT /account/runner-concurrency', 'Runners: change how many jobs a runner takes.'],
+    ['POST /apps/{id}/install', 'Apps: install the app.'],
+    ['POST /apps/{id}/uninstall', 'Apps: uninstall the app.'],
+    ['POST /interview-sessions', 'Onboarding: start the interview.'],
+    ['POST /interview-sessions/{id}/answer', 'Onboarding: answer the interview question.'],
+    ['PUT /interview-settings', 'Onboarding: change the interview setting.'],
+    ['PUT /onboarding/track', 'Onboarding: choose the track.'],
+    ['POST /account/wallpapers/generate', 'Desktop: generate a wallpaper.'],
+    ['DELETE /account/wallpapers/{id}', 'Desktop: delete the wallpaper.'],
+  ] as const).map(([key, sentence]) => [key.replace(' /', ' /api/v1/'), sentence]),
+);
+
+const matches = (template: string, path: string): boolean => new RegExp(`^${template.replace(/\{[^}]+\}/g, '[^/]+')}$`).test(path);
+
+/** A refused write for the person who has to do it: our sentence and our route template, or the fixed words. Nothing of the request's own path is used. */
+export function personStepWords(method: string, path: string): string {
+  const asked = path.replace(/^\/api\/(?:v1\/)?/, '/api/v1/').replace(/\/$/, '');
+  for (const [key, sentence] of PERSON_STEP_SENTENCES) {
+    const [verb, template] = key.split(' ') as [string, string];
+    if (verb === method && matches(template, asked)) return `${sentence} (${key})`;
+  }
+  return PERSON_STEP_FALLBACK;
+}

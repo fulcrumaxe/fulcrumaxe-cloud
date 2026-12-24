@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { findChromium, launchDriver, type PageDriver } from "../../src/verifyBrowser/driver.js";
+import { findChromium, launchDriver, OWN_APP_NOT_A_SAVE, type PageDriver } from "../../src/verifyBrowser/driver.js";
 import { parseBase, type BasePin } from "../../src/verifyBrowser/pin.js";
 import { chromiumSandboxRefused } from "../helpers/chromiumSandbox.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
@@ -33,6 +33,7 @@ const streams = new Set<import("node:http").ServerResponse>();
 const READ_STREAM = "(async () => { const r = await fetch(URL); const rd = r.body.getReader(); for (;;) { const x = await rd.read(); if (x.done) break; } })()";
 const BUTTONS: Record<string, string> = {
   "Read list": "fetch('/api/list')",
+  "Shell paths": "Promise.all(['rum', 'csp-report', 'preferences', 'shell/session'].map((p) => fetch('/api/' + p, { method: 'POST', body: '{}' })))",
   "Head check": "fetch('/api/list', { method: 'HEAD' })",
   "Post save": "fetch('/api/save', { method: 'POST', body: '{}' })",
   "Put save": "fetch('/api/save', { method: 'PUT', body: '{}' })",
@@ -691,4 +692,30 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
     expect(await twoJourneys(["Worker socket"], ["Stop worker"])).toBeUndefined();
     expect(await twoJourneys(["Quiet worker", "Stop worker"], ["Read list"])).toEqual({ c2: 0 });
   }, 120_000);
+});
+
+// Last in the file: it adds to what the server has received, which the counts above start from.
+// D#6: these paths keep nothing in our own app's shell. In a customer's app they may be where it saves.
+describe.skipIf(EXE === undefined || NO_SANDBOX)("the shell's own requests", () => {
+  it("are our own list, and nothing else", () => {
+    expect(OWN_APP_NOT_A_SAVE.source).toBe("^\\/api\\/(?:rum|csp-report|preferences|shell\\/session)\\/?$");
+  });
+
+  it.each([
+    ["a customer's app", undefined, 4],
+    ["our own app", true, 0],
+  ] as const)("on the same paths, %s counts its writes", async (_who, ownApp, counted) => {
+    const jobDir = mkdtempSync(path.join(work, "job-"));
+    const d = await launchDriver({ base, executablePath: EXE!, jobDir, hostEnv: { PATH: process.env.PATH }, onConsole: () => undefined, ...(ownApp === undefined ? {} : { ownApp }) });
+    try {
+      await d.go(`${base.origin}/`);
+      const before = countOf("POST /api/shell/session");
+      await d.click(await refOf(d, "Shell paths"), 1);
+      await reached("POST /api/shell/session", before);
+      await settle();
+      expect(d.writes()).toBe(counted);
+    } finally {
+      await bounded(d.close());
+    }
+  });
 });

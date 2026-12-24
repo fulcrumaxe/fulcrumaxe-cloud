@@ -44,7 +44,7 @@ describe("createVerifySandbox [pg]", { timeout: 180_000 }, () => {
     ...over,
   });
   const sandbox = (over: Record<string, string | undefined> = {}) =>
-    createVerifySandbox({ pool, platformOpsPool, env: env(over), hooks: { ownHosts: () => new Set(["app.example.test"]), bypassSecretFor: () => undefined, routes: () => [], excused: () => new Set<string>() } });
+    createVerifySandbox({ pool, platformOpsPool, env: env(over), hooks: { ownHosts: () => new Set(["app.example.test"]), bypassSecretFor: () => undefined, routes: () => [], excused: () => new Set<string>(), saves: () => false } });
 
   it("is on only for a listed repository on a staging deployment", () => {
     expect(sandbox().enabled(repoId.toUpperCase())).toBe(true);

@@ -1,4 +1,5 @@
 import { cleanVerifyText, JOURNEY_ID_RE, MAX_JOURNEYS } from '@fx/core/src/verify/journeys.js';
+import { FOR_PERSON, SAVED_IN } from '@fx/core/src/verify/saves.js';
 import { JOURNEY_RESULTS, type JourneyResult, type JourneyResultWord } from '@fx/core/src/verify/rows.js';
 
 /**
@@ -30,6 +31,8 @@ export const SIGNED_IN_AS_UNAVAILABLE = 'sign_in_expired';
 export const MAX_SIGNED_IN_AS = 100;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
 const JOURNEY_KEYS = ['id', 'result', 'steps', 'console_errors', 'undo_checked', 'reloaded'];
+/** Asked of a sandbox check that may save: where its change is kept, that the server puts it back, and which step it left to a person. */
+const JOURNEY_ALLOWED = [...JOURNEY_KEYS, 'kept', 'put_back_by_server', 'for_person'];
 const STEP_REQUIRED = ['did', 'dom_fact'];
 const STEP_KEYS = ['did', 'dom_fact', 'number'];
 /** What the tester may answer. `unverified` is the pipeline's own word for a pass it refused, never the model's. */
@@ -91,7 +94,7 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
   const journeys: JourneyResult[] = [];
   for (const entry of list) {
     if (!isObject(entry)) return { ok: false, rejection: 'bad_shape' };
-    const k = keysIn(entry, JOURNEY_KEYS, JOURNEY_KEYS);
+    const k = keysIn(entry, JOURNEY_ALLOWED, JOURNEY_KEYS);
     if (k !== 'ok') return { ok: false, rejection: k };
     const { id, result, steps, console_errors: consoleErrors, undo_checked: undoChecked, reloaded } = entry;
     if (typeof id !== 'string' || !JOURNEY_ID_RE.test(id)) return { ok: false, rejection: 'bad_value' };
@@ -99,6 +102,7 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
     seen.add(id);
     if (typeof result !== 'string' || !MODEL_RESULTS.includes(result as JourneyResultWord)) return { ok: false, rejection: 'bad_value' };
     if (typeof undoChecked !== 'boolean' || typeof reloaded !== 'boolean') return { ok: false, rejection: 'bad_value' };
+    if (Object.hasOwn(entry, 'kept') && !(SAVED_IN as readonly unknown[]).includes(entry.kept)) return { ok: false, rejection: 'bad_value' };
     if (!Number.isInteger(consoleErrors) || (consoleErrors as number) < 0 || (consoleErrors as number) > MAX_CONSOLE_ERRORS) return { ok: false, rejection: 'bad_value' };
     if (!Array.isArray(steps) || steps.length > MAX_STEPS) return { ok: false, rejection: 'bad_shape' };
     const cleanSteps: JourneyResult['steps'] = [];
@@ -114,7 +118,9 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
       }
       cleanSteps.push(out);
     }
-    journeys.push({ id, result: result as JourneyResultWord, steps: cleanSteps, console_errors: consoleErrors as number, undo_checked: undoChecked, reloaded });
+    if (Object.hasOwn(entry, 'put_back_by_server') && typeof entry.put_back_by_server !== 'boolean') return { ok: false, rejection: 'bad_value' };
+    if (Object.hasOwn(entry, 'for_person') && !(typeof entry.for_person === 'string' && Object.hasOwn(FOR_PERSON, entry.for_person))) return { ok: false, rejection: 'bad_value' };
+    journeys.push({ id, result: result as JourneyResultWord, steps: cleanSteps, console_errors: consoleErrors as number, undo_checked: undoChecked, reloaded, ...(entry.put_back_by_server === true ? { put_back_by_server: true } : {}) });
   }
   if (Object.hasOwn(value, 'writes_seen')) {
     const w = value.writes_seen;

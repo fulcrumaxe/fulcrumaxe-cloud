@@ -172,7 +172,8 @@ export const discussionRoutes: RouteEntry[] = [
         title: body.title,
         kind: body.kind,
         body: body.body,
-        visibility: body.visibility,
+        // A discussion a verification check makes is private, whatever the request says.
+        visibility: ctx.principal.verify ? "private" : body.visibility,
         security: body.security,
         repoId: body.repo_id ?? null,
       });

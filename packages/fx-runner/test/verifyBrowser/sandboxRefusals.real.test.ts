@@ -187,6 +187,8 @@ describe.skipIf(EXE === undefined || chromiumSandboxRefused(EXE))("the record of
       await server.stop();
     }
     const record = (JSON.parse(readFileSync(path.join(jobDir, "answer.json"), "utf8")) as { refusals: RefusalRecord }).refusals;
+    // D#6: the real driver marks a journey whose own write was answered 2xx.
+    expect(Object.values(record.journeys).some((l) => l.saved === true)).toBe(true);
     const said = Object.fromEntries(Object.entries(record.journeys).map(([id, list]) => [id, list.entries.map((e) => `${e.method} ${e.path} ${e.kind} ${e.why}`).sort()]));
     // The traffic that should be there was really sent.
     expect(hits).toEqual(expect.arrayContaining(["POST /api/preferences", "POST /api/errors", "POST /api/from-worker", "DELETE /api/never", "PUT /api/slow"]));
