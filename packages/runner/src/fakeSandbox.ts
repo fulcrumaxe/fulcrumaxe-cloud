@@ -375,6 +375,11 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
       return stopped.some((h) => h.sandboxName === handle.sandboxName) ? "stopped" : "running";
     },
 
+    async runningSession(handle) {
+      calls.push(`runningSession:${handle.sandboxName}`);
+      return provider.get(handle.sandboxName)?.status === "running" ? sessionOf.get(handle.sandboxName) : undefined;
+    },
+
     async sandboxExists(handle) {
       calls.push(`exists:${handle.sandboxName}`);
       if (existence.get(handle.sandboxName) === "unknown") throw new Error("fakeSandbox: sandboxExists could not answer");

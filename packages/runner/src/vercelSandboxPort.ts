@@ -1184,6 +1184,18 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     }
   }
 
+  /** `SandboxPort.runningSession`. */
+  async function runningSessionOf(handle: SandboxHandle): Promise<string | undefined> {
+    try {
+      const sandbox = await bounded("runningSession", open(handle, "runningSession", false));
+      if (sandbox.status !== "running" && sandbox.status !== "pending") return undefined;
+      return sandbox.currentSession().sessionId || undefined;
+    } catch {
+      // fx-swallow-ok: any doubt is "none seen"; the caller looks again, and acts only on a session it was given
+      return undefined;
+    }
+  }
+
   /** Runs `fn` on the named sandbox, treating "already gone" as done. */
   async function tolerateGone(
     handle: SandboxHandle,
@@ -2648,6 +2660,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       runs.delete(handle.sandboxName);
       sandboxTimeouts.delete(handle.sandboxName);
     },
+
+    runningSession: runningSessionOf,
 
     async readCounters(handle) {
       const held: { command?: SdkCommand; sessionId?: string } = {};

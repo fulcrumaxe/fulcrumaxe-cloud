@@ -185,7 +185,7 @@ describe("D#2 COMPUTE-SETTLE CS-2b-1: the deferred settle sweep [pg]", () => {
     it("a tick stops starting runs when its time budget is spent: the rest stay due and untouched, and the next tick takes them", async () => {
       const { h, target } = newHarness();
       expect(SWEEP_TIME_BUDGET_MS).toBe(600_000);
-      expect(SWEEP_RUN_WORST_CASE_MS).toBe(120_000); // settle: open + measure; delete: open + delete; 30 s each
+      expect(SWEEP_RUN_WORST_CASE_MS).toBe(150_000); // the late-wake look; settle: open + measure; delete: open + delete; 30 s each
       const accountId = randomUUID();
       await seedAccount(db.admin, accountId);
       const runs: Due[] = [];
@@ -195,8 +195,8 @@ describe("D#2 COMPUTE-SETTLE CS-2b-1: the deferred settle sweep [pg]", () => {
         settleRunCompute: async (run, opts) => (elapsed += SWEEP_RUN_WORST_CASE_MS, target.settleRunCompute(run, opts)),
         deleteSettledSandbox: (run, opts) => target.deleteSettledSandbox(run, opts),
       };
-      // 270 s budget: the runs start at 0 s and 120 s; at 240 s another worst-case run would not fit.
-      expect(await tick(slow, { clock: () => elapsed, timeBudgetMs: 270_000 })).toMatchObject({ listed: 5, settled: 2, skipped: 3 });
+      // 330 s budget: the runs start at 0 s and 150 s; at 300 s another worst-case run would not fit.
+      expect(await tick(slow, { clock: () => elapsed, timeBudgetMs: 330_000 })).toMatchObject({ listed: 5, settled: 2, skipped: 3 });
       expect(await Promise.all(runs.map((r) => stateOf(r.id)))).toEqual(["settled", "settled", "open", "open", "open"]);
       for (const r of runs.slice(2)) {
         expect(await ledgerOf(r.id)).toEqual([]);

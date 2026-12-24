@@ -200,6 +200,8 @@ export interface SandboxTargetDeps {
    * process), the stream simply runs on as a floating promise.
    */
   keepAlive?: (work: Promise<unknown>) => void;
+  /** Tests only: the waits before this process looks for a late wake, default `LATE_WAKE_LOOKS_MS`. */
+  lateWakeLooksMs?: readonly number[];
   /** Tests only: the start window, default `AGENT_START_TIMEOUT_MS`. */
   agentStartTimeoutMs?: number;
   /** Tests only: how long the watchdog's last read of an unfollowed run lasts, default `FOLLOWER_CATCHUP_MS`. */
@@ -228,6 +230,9 @@ export const NEW_WORKSPACE_LINE =
  * and its sandbox is stopped and measured, instead of sitting in `running` with nothing in it.
  */
 export const AGENT_START_TIMEOUT_MS = 3 * 60_000;
+const ENDED_WITHOUT_SUCCESS: readonly string[] = ["failed", "cancelled", "timed_out", "killed_spend"];
+/** After a start that failed before any session answered, the waits between this process's looks for a sandbox that woke late. The compute-settle sweep looks too, if this process is gone. */
+export const LATE_WAKE_LOOKS_MS: readonly number[] = [15_000, 30_000, 60_000];
 
 /**
  * How long a sliced run's reader row may stand still before the run is taken to have no follower. The longest honest gap is a slice (at most 10 minutes, and its saves
@@ -787,7 +792,11 @@ export class SandboxTarget implements ExecutionTarget {
     bk.stoppedDirectly = true; // the cancel that follows must not stop (and re-measure) it again
     // A kept sandbox still being put away was never woken: nothing of this run is in it, so it is not stopped by name and its compute hold closes at $0.
     if (busy) await this.bookNoSandbox(run, bk);
-    else if (!(await this.stopIfOwn(run, bk, handle))) await launch.abandon?.();
+    else {
+      if (!(await this.stopIfOwn(run, bk, handle))) await launch.abandon?.();
+      // No session ever answered: the wake may still be on its way at the provider, where the stop above found nothing to stop.
+      if (bk.sessionIds.length === 0) this.keepAlive(this.watchLateWake(run));
+    }
     // A failed clone adds its exit code and the redacted, capped end of git's output (operator log only: the run's
     // failure reason stays the fixed code). Without it a clone failure says nothing about why.
     console.warn(
@@ -801,6 +810,72 @@ export class SandboxTarget implements ExecutionTarget {
       }),
     );
     throw new AgentStartError(run.id, outcome === "timeout" ? "agent_start_timeout" : busy ? "sandbox_busy" : (cloneReason ?? "sandbox_error"));
+  }
+
+  /**
+   * A kept sandbox can answer its wake after the request for it was given up: the start has failed, its stop found nothing running, and the provider then starts
+   * a session that nothing will use, up to the sandbox's own time limit. This stops it and records it on the run, so the settle bills what really ran. It acts
+   * only for a run that ended without succeeding (a start that did succeed is never cut off), only while no live run holds the sandbox's name, and only on a
+   * session that is this run's or that the run never learned of. When a stop was asked for: `new` for a session the run had not recorded, `known` for one
+   * it had (a stop that did not take). Null when nothing was asked.
+   */
+  async stopLateWake(run: ExecutionRun): Promise<"new" | "known" | null> {
+    const port = this.deps.sandboxPort;
+    if (!port.runningSession) return null;
+    const state = await this.readSandboxState(run);
+    if (state.requestedAt === null) return null;
+    const status = await this.runStatus(run);
+    if (status === undefined || !ENDED_WITHOUT_SUCCESS.includes(status)) return null;
+    let handle: SandboxHandle;
+    try {
+      handle = { runId: run.id, sandboxName: sandboxNameFor({ role: run.role, runId: run.id, accountId: run.accountId, repoId: run.repoId, pr: run.pr }) };
+    } catch {
+      // fx-swallow-ok: a run that cannot name a sandbox has none to stop
+      return null;
+    }
+    const sessionId = await port.runningSession(handle);
+    if (sessionId === undefined || (state.sessionIds.length > 0 && !state.sessionIds.includes(sessionId))) return null;
+    // Looked at last, so a run made while the provider answered is seen. A newer or an older live run of a persistent name may be using it.
+    if (isPersistentRole(run.role) && (await this.hasOtherLiveSibling(run))) return null;
+    // A session another run has recorded is that run's, to stop and to bill.
+    const { rows } = await this.withAccount(run.accountId, (client) =>
+      client.query(`SELECT 1 FROM agent_runs WHERE account_id = $1 AND id <> $2 AND $3 = ANY (sandbox_session_ids)`, [run.accountId, run.id, sessionId]),
+    );
+    if (rows.length > 0) return null;
+    await this.markSandbox(run, { sessionId });
+    // A stop that fails has still been asked for: the session is now the run's, and the next look or tick asks again.
+    await port.stop(handle).catch((err: unknown) => reportError(err, { stage: "run.late_wake" }));
+    console.warn(JSON.stringify({ event: "run.late_wake_stopped", run_id: run.id }));
+    return state.sessionIds.includes(sessionId) ? "known" : "new";
+  }
+
+  /** True when another `pending`/`running` run of this persistent role/account/repo/PR exists, whenever it was made. */
+  private async hasOtherLiveSibling(run: ExecutionRun): Promise<boolean> {
+    const { rows } = await this.withAccount(run.accountId, (client) =>
+      client.query<{ exists: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM agent_runs
+          WHERE account_id = $1 AND role = $2 AND dispatch_repo_id = $3 AND dispatch_pr_number = $4 AND status IN ('pending', 'running') AND id <> $5) AS exists`,
+        [run.accountId, run.role, run.repoId, run.pr, run.id],
+      ),
+    );
+    return rows[0]?.exists === true;
+  }
+
+  /**
+   * This process's own looks for a late wake, the first after the start has been written down as failed. A stop that was asked for may not take, so the looks go
+   * on until one finds nothing to stop after a stop. It never throws.
+   */
+  private async watchLateWake(run: ExecutionRun): Promise<void> {
+    let asked = false;
+    for (const waitMs of this.deps.lateWakeLooksMs ?? LATE_WAKE_LOOKS_MS) {
+      await new Promise<void>((resolve) => setTimeout(resolve, waitMs).unref?.());
+      const late = await this.stopLateWake(run).catch((err: unknown) => {
+        reportError(err, { stage: "run.late_wake" });
+        return undefined; // the look failed: neither a stop nor a sandbox seen down
+      });
+      if (late === null && asked) return;
+      if (late) asked = true;
+    }
   }
 
   /**
@@ -2003,6 +2078,16 @@ export class SandboxTarget implements ExecutionTarget {
     if (open.rows.length === 0) {
       if (!opts.sweep) await this.deleteIfEphemeral(run, this.runs.get(run.id));
       return { wrote: false };
+    }
+
+    // The one tick that first finds and stops a sandbox that woke late writes nothing, so the provider's figures for its session are read on the next. It waits
+    // for nothing else: not for a session already recorded (a provider that goes on saying it runs would hold the settle for good), and not past the deadline.
+    if (opts.sweep) {
+      const late = await this.stopLateWake(run).catch((err: unknown) => {
+        reportError(err, { stage: "run.late_wake" });
+        return null;
+      });
+      if (late === "new" && !opts.deadlinePassed) return { wrote: false };
     }
 
     const state = await this.readSandboxState(run);
