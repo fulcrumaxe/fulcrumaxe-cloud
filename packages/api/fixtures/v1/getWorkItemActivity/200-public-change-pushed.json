@@ -31,6 +31,7 @@
     "pr_number": null,
     "pr_url": null,
     "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "actions": []
+    "actions": [],
+    "retry_commit": null
   }
 }

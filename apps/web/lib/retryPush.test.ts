@@ -8,33 +8,42 @@ import { createStartRetryPush, openPublicPullRequestViaWorker } from "./retryPus
 import { retryPushStep, retryPushWorkflow } from "../workflows/retryPush";
 import { getWorker } from "./worker";
 
+const SHOWN = "a".repeat(40);
+
 describe("createStartRetryPush (D#598 P1f-6b)", () => {
-  it("starts the workflow with plain ids only (the user id stays out of it) and resolves once the start is accepted", async () => {
+  it("starts the workflow with plain ids and the commit the card showed (the user id stays out of it) and resolves once the start is accepted", async () => {
     const start = vi.fn(async () => ({ runId: "wf-1" }));
-    await expect(createStartRetryPush({ start })({ accountId: "a", userId: "u", workItemId: "w" })).resolves.toBeUndefined();
-    expect(start).toHaveBeenCalledWith(retryPushWorkflow, [{ accountId: "a", workItemId: "w" }]);
+    await expect(createStartRetryPush({ start })({ accountId: "a", userId: "u", workItemId: "w", commit: SHOWN })).resolves.toBeUndefined();
+    expect(start).toHaveBeenCalledWith(retryPushWorkflow, [{ accountId: "a", workItemId: "w", commit: SHOWN }]);
   });
 
   it("a Workflow outage rejects, so the route answers 503 and no attempt was made", async () => {
     const start = vi.fn(async () => {
       throw new Error("workflow service down");
     });
-    await expect(createStartRetryPush({ start })({ accountId: "a", userId: "u", workItemId: "w" })).rejects.toThrow("workflow service down");
+    await expect(createStartRetryPush({ start })({ accountId: "a", userId: "u", workItemId: "w", commit: null })).rejects.toThrow("workflow service down");
   });
 });
 
 describe("the workflow's one step", () => {
   it("calls the worker's retryPublish once and returns only a fixed kind and code", async () => {
     worker.retryPublish.mockResolvedValueOnce({ kind: "refused", code: "pairing_off", attemptNo: null });
-    expect(await retryPushStep("a", "w")).toEqual({ kind: "refused", code: "pairing_off" });
-    expect(worker.retryPublish).toHaveBeenCalledWith({ accountId: "a", workItemId: "w" });
+    expect(await retryPushStep("a", "w", SHOWN)).toEqual({ kind: "refused", code: "pairing_off" });
+    expect(worker.retryPublish).toHaveBeenCalledWith({ accountId: "a", workItemId: "w", commit: SHOWN });
     worker.retryPublish.mockResolvedValueOnce({ kind: "published", state: "pr_opened", attemptNo: 2 });
-    expect(await retryPushStep("a", "w")).toEqual({ kind: "published", code: null });
+    expect(await retryPushStep("a", "w", SHOWN)).toEqual({ kind: "published", code: null });
+  });
+
+  it("a run queued before the commit was carried passes none, which the worker sends nothing for", async () => {
+    worker.retryPublish.mockClear();
+    worker.retryPublish.mockResolvedValueOnce({ kind: "refused", code: "publish_no_record", attemptNo: null });
+    await retryPushWorkflow({ accountId: "a", workItemId: "w" });
+    expect(worker.retryPublish).toHaveBeenCalledWith({ accountId: "a", workItemId: "w", commit: null });
   });
 
   it("with no worker configured it does nothing", async () => {
     vi.mocked(getWorker).mockResolvedValueOnce(null);
-    expect(await retryPushStep("a", "w")).toEqual({ kind: "not_configured", code: null });
+    expect(await retryPushStep("a", "w", SHOWN)).toEqual({ kind: "not_configured", code: null });
   });
 });
 

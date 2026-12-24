@@ -82,6 +82,27 @@ export async function readHeldHead(client: Pick<PoolClient, 'query'>, accountId:
   return rows[0]?.head ?? null;
 }
 
+/**
+ * The private commit the card names for "Try the push again". A press carries it back, and the worker sends that commit, alone or with only the platform's own
+ * recorded merges on top. A held update or publish: the commit the hold is about. Otherwise the commit the latest push attempt read. Null: nothing is known to
+ * name, so a press sends nothing and records what the branch holds, for the card to name.
+ */
+export async function readRetryCommit(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<string | null> {
+  const facts = await readRetryFacts(client, workItemId);
+  if (facts === null) return null;
+  if (mayPushHeldUpdate(facts)) return facts.heldHead ?? null;
+  const held = await readHeldHead(client, accountId, workItemId);
+  if (held !== null) return held;
+  const { rows } = await client.query<{ head: string | null }>(
+    `SELECT r.envelope->'publish'->>'private_head' AS head FROM plane_push_attempts a JOIN agent_runs r ON r.account_id = a.account_id AND r.id = a.run_id
+      WHERE a.account_id = $1 AND a.kind = 'push' AND r.envelope->'publish'->>'private_head' IS NOT NULL
+        AND a.plane_push_id = (SELECT p.id FROM plane_pushes p WHERE p.account_id = $1 AND p.work_item_id = $2 ORDER BY p.created_at DESC, p.id DESC LIMIT 1)
+      ORDER BY a.attempt_no DESC LIMIT 1`,
+    [accountId, workItemId],
+  );
+  return rows[0]?.head ?? null;
+}
+
 /** Whether "Try the push again" applies to an open public pull request whose update was held back for a person. */
 export function mayPushHeldUpdate(f: RetryFacts): boolean {
   return f.state === 'pr_opened' && f.heldUpdate != null && !f.managedByPerson;

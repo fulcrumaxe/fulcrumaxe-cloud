@@ -13,6 +13,7 @@ import { createFakeModelConnectionPort } from "../../runner/test/helpers/sandbox
 import { createReaperSdkFake } from "../../runner/test/helpers/reaperSdkFake.js";
 import { buildWorker } from "../src/compositionRoot.js";
 import { PUBLISH_ATTEMPT_LIMIT, createPlanePublish, createPublishSettler, mayRetryPublish, type PlanePublishDeps } from "../src/planePublish.js";
+import { pressAsShown } from "./pressAsShown.js";
 import { createStalePublishScan } from "../src/publishWake.js";
 import { publicChangeSentence } from "@fx/core/src/repos/publicChangeCopy.js";
 
@@ -92,7 +93,7 @@ describe("the paired publish step [pg]", () => {
       proofMode: "observe", sleep: async () => {},
     };
   }
-  const publish = () => createPlanePublish(deps());
+  const publish = () => pressAsShown(createPlanePublish(deps()), writerPool);
 
   beforeAll(async () => {
     adminPool = createPool(process.env.WORKER_DATABASE_URL!);
@@ -409,6 +410,8 @@ describe("the paired publish step [pg]", () => {
       }
       github.head = "f".repeat(40);
       output = () => say(prOpened());
+      // The branch has moved since the card was drawn: the first press names the new commit, the second sends it.
+      expect(await publish().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused", code: "publish_branch_changed", attemptNo: null });
       const r = await publish().retryPublish({ accountId: A.accountId, workItemId: A.workItemId });
       expect(r).toMatchObject({ kind: "published", state: "pr_opened", attemptNo: 2 });
       const input = JSON.parse(fake.state.writtenFiles.filter((f) => f.path.endsWith("input.json")).pop()!.content);
@@ -607,6 +610,8 @@ describe("the paired publish step [pg]", () => {
       expect(await planeRow()).toMatchObject({ state: "refused", code: "hook_crashed" });
       expect(await settler().settleIfLost({ id: d.runId, accountId: A.accountId })).toBe("alive"); // nothing left to do
       output = () => say({ phase: "no_change" });
+      // The dead attempt left no record of what it read, so the card names no commit: the first press records the branch's, the second sends it.
+      expect(await publish().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused", code: "publish_no_record", attemptNo: null });
       expect(await publish().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "published", attemptNo: 2 });
     });
 
@@ -738,7 +743,7 @@ describe("through the Worker surface [pg]", () => {
     const worker = await build();
     const a = await seedAccount(admin, randomUUID());
     expect(await worker.publishPairedChange({ accountId: a.accountId, executorRunId: randomUUID() })).toEqual({ kind: "not_configured" });
-    expect(await worker.retryPublish({ accountId: a.accountId, workItemId: a.workItemId })).toEqual({ kind: "not_configured" });
+    expect(await worker.retryPublish({ accountId: a.accountId, workItemId: a.workItemId, commit: null })).toEqual({ kind: "not_configured" });
   });
 
   it("a worker with the ports calls the step: an unpaired item is skipped with no run row, the sandbox port untouched", async () => {
@@ -754,7 +759,7 @@ describe("through the Worker surface [pg]", () => {
     const run = randomUUID();
     await admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, dispatch_repo_id) VALUES ($1, $2, $3, 'executor', 'production', 'succeeded', $4)`, [run, a.accountId, a.workItemId, a.repoId]);
     expect(await worker.publishPairedChange({ accountId: a.accountId, executorRunId: run })).toEqual({ kind: "skipped", why: "not_paired" });
-    expect(await worker.retryPublish({ accountId: a.accountId, workItemId: a.workItemId })).toEqual({ kind: "skipped", why: "not_paired" });
+    expect(await worker.retryPublish({ accountId: a.accountId, workItemId: a.workItemId, commit: null })).toEqual({ kind: "skipped", why: "not_paired" });
     expect(asked).toBe(0);
     expect((await admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE account_id = $1 AND role = 'plane_publish'", [a.accountId])).rows[0].n).toBe(0);
   });

@@ -31,6 +31,7 @@
     "pr_number": 88,
     "pr_url": "https://github.com/acme/docs-public/pull/88",
     "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "actions": []
+    "actions": [],
+    "retry_commit": null
   }
 }

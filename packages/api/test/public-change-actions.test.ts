@@ -65,9 +65,18 @@ describe('retry_push and open_pr routes (D#598 P1f-6b)', { timeout: 120_000 }, (
   });
 
   const person = (role: Role) => seedAccountWithMember(admin, { role });
-  async function post(who: { accountId: string; userId: string }, urlPath: string): Promise<Response> {
+  /** `body` `undefined` sends what the page sends for the route: `{ commit: null }` for retry-push (the seeds name no commit), nothing otherwise. `null` sends nothing. */
+  async function post(who: { accountId: string; userId: string }, urlPath: string, body?: unknown): Promise<Response> {
     const headers = new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}` });
-    return handleApiRequest(new Request(`http://localhost/api/v1${urlPath}`, { method: 'POST', headers }), appUserPool, platformOpsPool, ROUTES);
+    const sent = body === undefined ? (urlPath.endsWith('/retry-push') ? { commit: null } : null) : body;
+    if (sent !== null) headers.set('content-type', 'application/json');
+    return handleApiRequest(new Request(`http://localhost/api/v1${urlPath}`, { method: 'POST', headers, ...(sent === null ? {} : { body: JSON.stringify(sent) }) }), appUserPool, platformOpsPool, ROUTES);
+  }
+  /** Records, as a hold does, the private commit the card names for the item. */
+  async function cardNames(accountId: string, itemId: string, head: string): Promise<void> {
+    const runId = randomUUID();
+    await admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, dispatch_repo_id) SELECT $1, $2, id, 'executor', 'production', 'succeeded', repo_id FROM work_items WHERE id = $3`, [runId, accountId, itemId]);
+    await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'plane.publish_held', $3::jsonb)`, [accountId, runId, JSON.stringify({ head })]);
   }
   const code = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
 
@@ -114,13 +123,44 @@ describe('retry_push and open_pr routes (D#598 P1f-6b)', { timeout: 120_000 }, (
     const res = await post(p, `/work-items/${item}/retry-push`);
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ work_item_id: item, state: 'started' });
-    expect(started).toEqual([{ accountId: p.accountId, userId: p.userId, workItemId: item }]);
+    expect(started).toEqual([{ accountId: p.accountId, userId: p.userId, workItemId: item, commit: null }]);
     const rows = await audits(p.accountId);
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.payload).toMatchObject({ work_item_id: item, action: 'retry_push', public_change_state: 'refused' });
+    expect(rows[0]!.payload).toMatchObject({ work_item_id: item, action: 'retry_push', public_change_state: 'refused', commit: null });
     expect(rows[0]!.actor).toBe(p.userId);
     expect(await attemptCount(p.accountId)).toBe(before);
     expect(await pushRow(item)).toEqual({ state: 'refused', code: 'public_unavailable' });
+  });
+
+  it('a press of the commit the card names starts the job with that commit', async () => {
+    const p = await person('owner');
+    const item = await seed(p.accountId, REFUSED);
+    await cardNames(p.accountId, item, SHA);
+    expect((await post(p, `/work-items/${item}/retry-push`, { commit: SHA })).status).toBe(202);
+    expect(started).toEqual([{ accountId: p.accountId, userId: p.userId, workItemId: item, commit: SHA }]);
+    expect((await audits(p.accountId)).map((r) => r.payload.commit)).toEqual([SHA]);
+  });
+
+  it.each([
+    ['a page from before the commit was carried (no body)', null],
+    ['a card drawn before the record named this commit', { commit: TIP }],
+    ['a card that showed no commit, when one is named now', { commit: null }],
+  ] as const)('%s answers 409 action_not_available, starts nothing and audits nothing', async (_name, body) => {
+    const p = await person('owner');
+    const item = await seed(p.accountId, REFUSED);
+    await cardNames(p.accountId, item, SHA);
+    const res = await post(p, `/work-items/${item}/retry-push`, body);
+    expect(res.status).toBe(409);
+    expect(await code(res)).toBe('action_not_available');
+    expect(started).toEqual([]);
+    expect(await audits(p.accountId)).toEqual([]);
+  });
+
+  it.each([{ commit: 'abc1234' }, { commit: SHA, extra: 1 }, {}])('a body that is not exactly a commit is refused as invalid and starts nothing: %j', async (body) => {
+    const p = await person('owner');
+    const item = await seed(p.accountId, REFUSED);
+    expect((await post(p, `/work-items/${item}/retry-push`, body)).status).toBe(422);
+    expect(started).toEqual([]);
   });
 
   const NOT_RETRYABLE: Array<[string, Seed]> = [

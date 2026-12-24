@@ -19,6 +19,7 @@ import { withTenant } from '../tenancy/withTenant.js';
 import { deployVerifySettings } from '@fx/plan-data';
 import { dailyCheckCountSentence, testerStartsToday } from '../plan/proposalVerifyLimits.js';
 import { wakeVerifyStage } from '../verify/wake.js';
+import { readRetryCommit } from '../repos/planePushRecord.js';
 import { openVerifyAgainRow } from '../verify/rows.js';
 import { recordStage } from './recordStage.js';
 import { IllegalStageTransitionError } from './stages.js';
@@ -158,13 +159,18 @@ export async function reopenWorkItem(ctx: OperatorMoveCtx, workItemId: string): 
  *
  * TODO: like Reopen, the audit row is written as `work_item.sent_back` with an `action` in its payload, because the 0713 definer's allowlist has no event of its own for
  * these and this change adds no migration. When it becomes permanent, add `public_change.retry_push` and `public_change.open_pr` in a migration numbered at merge.
+ *
+ * A press of Try the push again carries `commit`, the private commit the card named (null when it named none). A press without it, or for a commit the card no longer
+ * names, is refused here, before anything is written or started; the worker checks the same commit against the branch before it sends.
  */
-export async function requestPublicChangeAction(ctx: OperatorMoveCtx, workItemId: string, action: 'retry_push' | 'open_pr'): Promise<void> {
+export async function requestPublicChangeAction(ctx: OperatorMoveCtx, workItemId: string, action: 'retry_push' | 'open_pr', commit?: string | null): Promise<void> {
   if (!UUID_RE.test(workItemId)) throw new NotFoundError('not found');
   const { accountId, userId } = ctx.principal;
   await withTenant(ctx.pool, accountId, userId, async (client) => {
     const facts = await allowed(client, ctx, workItemId, action);
-    await audit(client, 'work_item.sent_back', { work_item_id: workItemId, action, from_stage: facts.stage, public_change_state: facts.push?.state ?? null });
+    if (action === 'retry_push' && (commit === undefined || commit !== (await readRetryCommit(client, accountId, workItemId)))) throw new OperatorMovedOnError();
+    // `commit`: the full id of the private commit the person approved for sending, or null when the card named none.
+    await audit(client, 'work_item.sent_back', { work_item_id: workItemId, action, from_stage: facts.stage, public_change_state: facts.push?.state ?? null, ...(action === 'retry_push' ? { commit } : {}) });
   });
 }
 
