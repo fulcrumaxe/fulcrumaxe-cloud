@@ -201,6 +201,7 @@ function mountApp(contentEl) {
       { class: "ny-row", "data-testid": "ny-row", "data-kind": "engine", "data-id": row.id, "data-state": row.state },
       h("h3", { id: headId, class: "ny-row-title", tabindex: "-1", "data-testid": "ny-title" }, h("bdi", null, row.title)),
       h("p", { class: "ny-sentence", "data-testid": "ny-sentence" }, row.sentence),
+      h("p", { class: "ny-means", "data-testid": "ny-means" }, row.means),
       row.links.length > 0
         ? h("p", { class: "ny-refs", "data-testid": "ny-refs" }, row.links.map((l, i) => h("a", { class: "ny-link", href: l.href, target: "_blank", rel: "noopener noreferrer", "aria-describedby": headId, "data-act": "link-" + i, "data-testid": "ny-engine-link-" + i }, l.text, h("span", { class: "ny-sr", "data-testid": "ny-engine-link-hint-" + i }, " (opens in a new tab)"))))
         : null,
