@@ -199,6 +199,8 @@ export interface PortReaderState {
   file: { count: number; chain: string };
   /** When the streak of failed reads the cursor counts began (ms since 1970); absent when the last read worked. */
   failingSince?: number;
+  /** Reads that returned more than the record file holds: the current streak and the run's total. Absent until there was one. */
+  pastSize?: { row: number; total: number };
   trailer: { seq: number; code: number | null; sig: string | null; lines: number; bytes: number } | null;
   seq: number;
   lastResult: LastResultState | null;
@@ -247,7 +249,9 @@ export function parsePortReaderState(raw: unknown): PortReaderState {
   if (!isCountN(r.seq)) throw new Error("reader state: bad seq");
   if (r.lastResultSubtype !== null && typeof r.lastResultSubtype !== "string") throw new Error("reader state: bad subtype");
   if (r.failingSince !== undefined && !isCountN(r.failingSince)) throw new Error("reader state: bad failing time");
-  return { ...(r.failingSince !== undefined && { failingSince: r.failingSince as number }), file: { count: file.count, chain: file.chain }, trailer, seq: r.seq, lastResult: lr, lastEnvelope: obj(r.lastEnvelope, "lastEnvelope"), lastResultSubtype: r.lastResultSubtype as string | null };
+  const past = r.pastSize as { row?: unknown; total?: unknown } | undefined;
+  if (past !== undefined && (typeof past !== "object" || past === null || !isCountN(past.row) || !isCountN(past.total))) throw new Error("reader state: bad long-read count");
+  return { ...(past !== undefined && { pastSize: { row: past.row as number, total: past.total as number } }), ...(r.failingSince !== undefined && { failingSince: r.failingSince as number }), file: { count: file.count, chain: file.chain }, trailer, seq: r.seq, lastResult: lr, lastEnvelope: obj(r.lastEnvelope, "lastEnvelope"), lastResultSubtype: r.lastResultSubtype as string | null };
 }
 
 /**

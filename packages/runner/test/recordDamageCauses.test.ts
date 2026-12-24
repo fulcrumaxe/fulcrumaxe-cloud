@@ -1,3 +1,4 @@
+import { readRecords } from "../src/vercelSandboxPort.js";
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -88,10 +89,10 @@ describe("with no tampering: the real recorder and read script", () => {
     }
   });
 
-  it("a chunk handed over twice by the log transport reads as a shorter file, at once (this is the rule today: it is not retried)", () => {
+  it("a chunk handed over twice by the log transport is a read longer than the file, not a shorter file: nothing of it is taken", () => {
     const data = Buffer.from("abc\n".repeat(10));
     const out = evaluateRead(Buffer.concat([data, data.subarray(0, 8), Buffer.from([0xff]), Buffer.from(`@${data.length}`)]), { offset: 0, nextSeq: 0 });
-    expect(out.fault).toBe("file_truncated");
+    expect([out.fault, out.records.length, out.bytes]).toEqual(["read_past_size", 0, 0]);
   });
 });
 
@@ -157,6 +158,95 @@ describe("the cause a changed record is named by", () => {
     expect(t.rig.flags).toEqual([]);
     expect(t.rig.store.total).toBe(30);
     if (r.kind === "ended") expect(r.event).toMatchObject({ type: "result" });
+  });
+
+  /** The run's reads while it goes on, numbered from 0; `twice(n)` says which of them arrive with their data doubled. `plan` cuts it into slices. */
+  const doubled = async (twice: (n: number) => boolean, plan: (i: number) => number | undefined = () => undefined, endless = false) => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let n = 0;
+    let longReads = 0;
+    const t = rigWith({ script: { ...script, endless }, vm: { readFilter: (d) => (d.length > 0 && twice(n++) ? (longReads++, Buffer.concat([d, d])) : d) } });
+    const r = await t.run(plan);
+    const logged = warned.mock.calls.map((c) => JSON.parse(String(c[0])) as Record<string, unknown>).filter((l) => l.event === "run.record_read_misfit");
+    warned.mockRestore();
+    return { t, r, logged, longReads };
+  };
+
+  it.each([
+    ["once", 1],
+    ["twice in a row", 2],
+  ])("a doubled chunk %s: the same offset is read again, the run ends well, every line counted once, and the numbers are logged", async (_name, times) => {
+    const { t, r, logged, longReads } = await doubled((n) => n < times);
+    expect(longReads).toBe(times);
+    expect(r.kind).toBe("ended");
+    expect(t.rig.flags).toEqual([]);
+    expect(t.rig.store.total).toBe(30);
+    expect(logged).toHaveLength(times);
+    expect(logged[0]).toMatchObject({ run_id: "run-1", at: "read", fault: "read_past_size", offset: 0 });
+    expect(logged[0]!.returned).toBe((logged[0]!.size as number) * 2);
+    const lengths = logged[0]!.chunk_lengths as number[];
+    expect(logged[0]!.chunks as number).toBeGreaterThanOrEqual(lengths.length);
+    expect(lengths.length).toBeGreaterThan(0);
+  });
+
+  it("a doubled chunk on every read: the third in a row ends the run as a changed record, with nothing taken", async () => {
+    const { t, r, logged, longReads } = await doubled(() => true, undefined, true);
+    expect(r.kind).toBe("rejected");
+    expect(longReads).toBe(3);
+    expect(t.rig.flags).toContain("record_file_tampered");
+    expect(t.causes[0]).toBe("file_truncated");
+    // Nothing was taken from the file, so the offset never moved. (The end still meters the run from the command's echo, as for any reader fault.)
+    expect(logged.map((l) => l.offset)).toEqual([0, 0, 0]);
+  });
+
+  it.each([
+    ["in one reader", () => undefined],
+    ["handed over after every record", () => 1],
+  ])("long and fitting reads taking turns, %s: the run's total ends it", async (_name, plan) => {
+    let bad = false;
+    const long = Array.from({ length: 30 }, (_, i) => assistantLine(`l${i}`, 1));
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let longReads = 0;
+    // A fitting read hands over one line only, so the file is read many times.
+    const one = (d: Buffer): Buffer => d.subarray(0, d.indexOf(0x0a) + 1);
+    const t = rigWith({ script: { lines: long, endless: true }, vm: { readFilter: (d) => (d.length === 0 ? d : (bad = !bad) ? (longReads++, Buffer.concat([d, d])) : one(d)) } });
+    const r = await t.run(plan);
+    // Only the live reads count against the run; the exit's re-read after the end is bounded by its own rule.
+    const live = warned.mock.calls.filter((c) => String(c[0]).includes('"at":"read"')).length;
+    warned.mockRestore();
+    expect(r.kind).toBe("rejected");
+    expect(t.causes[0]).toBe("file_truncated");
+    expect(live).toBe(8);
+    expect(longReads).toBeGreaterThanOrEqual(8);
+  });
+
+  it("a read over the cap ends the run at once and logs the same numbers", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const t = rigWith({ script: { ...script, endless: true }, vm: { readFilter: (d) => (d.length === 0 ? d : Buffer.alloc(RECORD_READ_CAP + 200_000, d[0]!)) } });
+    expect((await t.run()).kind).toBe("rejected");
+    const logged = warned.mock.calls.map((c) => JSON.parse(String(c[0])) as Record<string, unknown>).filter((l) => l.event === "run.record_read_misfit" && l.at === "read");
+    warned.mockRestore();
+    expect(logged[0]).toMatchObject({ run_id: "run-1", fault: "read_exceeds_cap", offset: 0 });
+    // Every piece is counted; the list in the log stops at 64.
+    expect(logged[0]!.chunks as number).toBeGreaterThan(64);
+    expect(logged[0]!.chunk_lengths).toHaveLength(64);
+    expect(logged[0]!.returned).toEqual(expect.any(Number));
+  });
+
+  it("a file shorter than the offset carries the pieces the stream handed over", async () => {
+    const command = { async *logs() { yield { stream: "stdout", data: "abc" }; yield { stream: "stdout", data: "" }; yield { stream: "stdout", data: "de" }; yield { stream: "stdout", data: "\ufffd@4" }; }, wait: async () => ({ exitCode: 0 }), kill: async () => undefined };
+    const out = await readRecords({ runCommand: async () => command } as never, { recordPath: "/r", offset: 100, nextSeq: 0, timeoutMs: 1000 });
+    expect(out.fault).toBe("file_truncated");
+    expect(out.chunkLengths?.slice(0, 2)).toEqual([3, 2]);
+    // The empty piece is not counted.
+    expect([out.chunkCount, out.chunkLengths?.length, out.repeatedChunk]).toEqual([3, 3, -1]);
+  });
+
+  it("a piece handed over twice in a row is named by its place, also past the kept lengths", async () => {
+    const pieces = [...Array.from({ length: 70 }, (_, i) => `p${i}`), "p69", "p69"];
+    const command = { async *logs() { for (const data of pieces) yield { stream: "stdout", data }; yield { stream: "stdout", data: "\ufffd@4" }; }, wait: async () => ({ exitCode: 0 }), kill: async () => undefined };
+    const out = await readRecords({ runCommand: async () => command } as never, { recordPath: "/r", offset: 0, nextSeq: 0, timeoutMs: 1000 });
+    expect([out.fault, out.chunkCount, out.chunkLengths?.length, out.repeatedChunk]).toEqual(["read_past_size", 73, 64, 70]);
   });
 
   it("the re-read damaged three times in a row is still a changed file: prefix_changed", async () => {

@@ -747,12 +747,16 @@ export const SLICE_RENEW_MS = 20_000;
 /** The most reads the exit makes to read the record file again (8 MiB each; the file is held to 200 MiB). */
 const REBUILD_MAX_READS = 64;
 /** The read faults that end a run as a changed file, by the word saved for each. */
-const FAULT_CAUSE: Partial<Record<ReadFault, ReaderCause>> = { file_truncated: "file_truncated", read_exceeds_cap: "read_over_cap", record_exceeds_read_cap: "record_over_cap" };
+const FAULT_CAUSE: Partial<Record<ReadFault, ReaderCause>> = { file_truncated: "file_truncated", read_past_size: "file_truncated", read_exceeds_cap: "read_over_cap", record_exceeds_read_cap: "record_over_cap" };
 /** The digest of a record whose file side cannot be trusted: it equals no echo record's. */
 const UNTRUSTED_DIGEST = Buffer.alloc(8);
 
 /** What a sliced reader's promise carries when the slice ended and the run did not: the time came, or the lease was lost. */
 type SliceEnd = { readonly sliceEnd: "slice" | "lost" };
+
+/** Reads longer than the file that one run may see before it ends, however far apart they are. */
+export const PAST_SIZE_RUN_LIMIT = 8;
+const MISFIT_CHUNKS_KEPT = 64;
 
 const failedRead = (fault: ReadFault): ReadOutcome => ({ records: [], run: null, bytes: 0, stop: null, trailer: null, size: null, fault, headViolation: false });
 
@@ -773,16 +777,27 @@ export async function readRecords(
       (async (): Promise<ReadOutcome> => {
         command = await guardedCall("runCommand", () => sandbox.runCommand({ cmd: "sh", args: readArgv(p.offset, p.recordPath, cap), detached: true, signal: AbortSignal.timeout(p.timeoutMs) }));
         const chunks: string[] = [];
+        // Only the first MISFIT_CHUNKS_KEPT lengths are kept, so a stream of countless small pieces stays bounded.
+        const chunkLengths: number[] = [];
+        let chunkCount = 0;
+        // Compared as they arrive, so it holds beyond the kept lengths and keeps nothing extra; only the place is ever logged.
+        let repeatedChunk = -1;
+        let previous: string | undefined;
         let total = 0;
         for await (const entry of command.logs()) {
-          if (entry.stream !== "stdout" || typeof entry.data !== "string") continue;
+          if (entry.stream !== "stdout" || typeof entry.data !== "string" || entry.data.length === 0) continue; // an empty piece adds nothing and would count toward no limit
           total += entry.data.length;
-          if (total > cap + READ_SUFFIX_ROOM) return failedRead("read_exceeds_cap"); // bounds memory whatever the stream sends
+          if (repeatedChunk < 0 && entry.data === previous) repeatedChunk = chunkCount;
+          previous = entry.data;
+          chunkCount++;
+          if (chunkLengths.length < MISFIT_CHUNKS_KEPT) chunkLengths.push(entry.data.length);
+          if (total > cap + READ_SUFFIX_ROOM) return { ...failedRead("read_exceeds_cap"), returned: total, chunkCount, chunkLengths, repeatedChunk }; // bounds memory whatever the stream sends
           chunks.push(entry.data);
         }
         const done = await command.wait();
         if (done.exitCode !== 0) return failedRead("read_failed");
-        return evaluateRead(readBytes(chunks.join("")), { offset: p.offset, nextSeq: p.nextSeq, cap });
+        const out = evaluateRead(readBytes(chunks.join("")), { offset: p.offset, nextSeq: p.nextSeq, cap });
+        return out.returned === undefined ? out : { ...out, chunkCount, chunkLengths, repeatedChunk };
       })(),
       p.timeoutMs,
     );
@@ -1851,6 +1866,15 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       let offset = attach?.cursor.byteOffset ?? 0;
       let nextSeq = attach?.cursor.nextSeq ?? 0;
       let headStreak = 0;
+      // Reads that returned more than the file holds, in a row and over the whole run (both carried across slices). The run total is what a file that is cut
+      // during every other read cannot stay under.
+      let pastSize = { ...(restored?.pastSize ?? { row: 0, total: 0 }) };
+      /** The plain numbers of a read that does not fit the file, so that a delivery fault and a cut file can be told apart afterwards. */
+      const logMisfit = (at: "read" | "reread", from: number, out: ReadOutcome): void => {
+        if (out.fault !== "file_truncated" && out.fault !== "read_past_size" && out.fault !== "read_exceeds_cap") return;
+        // The pieces tell a piece delivered twice from a file cut between the read and the size.
+        console.warn(JSON.stringify({ event: "run.record_read_misfit", run_id: opts.runId, at, fault: out.fault, offset: from, size: out.size, returned: out.returned, chunks: out.chunkCount ?? 0, chunk_lengths: out.chunkLengths ?? [], repeated_chunk: out.repeatedChunk ?? -1 }));
+      };
       // A streak of failed passes is carried across slices (the saved count and when it began), so many short slices that all fail still reach the limit, and an
       // outage that spans a hand-over is measured from its start.
       let failedReads = attach?.cursor.readFailures ?? 0;
@@ -1937,6 +1961,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           lastEnvelope: env,
           lastResultSubtype: typeof lastResultSubtype === "string" ? lastResultSubtype : null,
           ...(failingSince !== undefined && { failingSince }),
+          ...(pastSize.total > 0 && { pastSize: { ...pastSize } }),
         };
       };
       /** One checkpoint: the cursor, the guard, the monotone effects and the port's own state, committed by the caller together with its parts. */
@@ -1990,10 +2015,17 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         const out = await orStopped(readRecords(held.sandbox, { recordPath, offset, nextSeq, timeoutMs: callTimeoutMs, abandon: (c) => killQuietly(handle.sandboxName, c, runSessionId) }));
         if (out === "stopped") return "stopped";
         if (out.fault === "read_failed") return { progressed: false, caughtUp: false, failed: true };
+        logMisfit("read", offset, out);
         if (out.fault === "log_oversize") fail("log_oversize", "record file oversize");
+        // Nothing of such a read is taken: the same offset is read again, until it happens too often.
+        if (out.fault === "read_past_size") {
+          pastSize = { row: pastSize.row + 1, total: pastSize.total + 1 };
+          if (pastSize.row < READ_FAILURE_LIMIT && pastSize.total < PAST_SIZE_RUN_LIMIT) return { progressed: false, caughtUp: false, failed: true };
+        }
         if (out.fault !== null) fail("record_file_tampered", `record file ${out.fault}`, FAULT_CAUSE[out.fault]); // truncated, or a read the script cannot make
         if (nextSeq === 0 && out.records.length > 0 && out.run !== opts.runId) fail("record_file_tampered", "record file run id", "run_id");
         headStreak = nextHeadStreak(headStreak, out);
+        pastSize.row = 0; // a read that fits ends the streak, never the run's total
         if (isTampered(headStreak, out)) fail("record_file_tampered", "record file head", "record_head");
         for (const r of out.records) {
           fileRecords.add(r);
@@ -2104,6 +2136,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
                   if (await again()) continue;
                   throw new SandboxPortError("readRecords");
                 }
+                logMisfit("reread", off, out);
                 // One damaged read says nothing about the file: as in the live loop, it takes HEAD_VIOLATION_LIMIT of them in a row. Trust still needs the saved chain.
                 if ((out.fault !== null || out.records.length === 0) && ++bad < HEAD_VIOLATION_LIMIT) continue;
                 if (out.fault !== null) {
