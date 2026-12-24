@@ -475,6 +475,62 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
     });
   });
 
+  describe("a check made in parts", () => {
+    /** A row between two parts, its deploy and its first part both hours old. */
+    async function betweenParts(who: SeedRefs, commit: string) {
+      const { repo, row } = await deployed(who, { finishedAgo: "3 hours" });
+      const part = JSON.stringify([{ at: new Date(Date.now() - 3 * 3_600_000).toISOString(), commit, run_id: randomUUID(), status: "verified", reason: null, detail: null, account_check: null, result: [] }]);
+      await admin.query("ALTER TABLE verify_rows DISABLE TRIGGER USER");
+      try {
+        await admin.query("UPDATE verify_rows SET status = 'pending', parts = $2::jsonb WHERE id = $1", [row.id, part]);
+      } finally {
+        await admin.query("ALTER TABLE verify_rows ENABLE TRIGGER USER");
+      }
+      readyCalls.length = 0;
+      return { repo, row };
+    }
+
+    it("starts the next part when a later merge is deployed, on a repository with one plane", async () => {
+      const { row } = await betweenParts(a, sha("c"));
+      healthAnswer = { kind: "ok", commit: sha("d") };
+      host.relations.set(`${sha("c")}:${sha("d")}`, "ahead");
+      await sweep();
+      await sweep();
+      expect(readyCalls).toContainEqual({ rowId: row.id, deployedCommit: sha("d") });
+    });
+
+    it("counts the wait for the app from the first read that does not qualify, not from the last part's end", async () => {
+      const { repo, row } = await betweenParts(a, sha("c"));
+      healthAnswer = { kind: "unreachable" };
+      await sweep();
+      await sweep();
+      expect((await rowsOf(repo))[0]).toMatchObject({ status: "deploying" });
+      // The first failed read is now past the limit.
+      await admin.query("UPDATE verify_rows SET app_wait_since = now() - interval '3 hours' WHERE id = $1", [row.id]);
+      await sweep();
+      expect((await rowsOf(repo))[0]).toMatchObject({ reason_code: "deployment_unreachable" });
+    });
+
+    it("is deployed again between parts on the order that already ran, and handed to the next stage with no second order", async () => {
+      healthAnswer = { kind: "ok", commit: sha("c") };
+      const { repo, row } = await deployed(a, { finishedAgo: "3 hours" });
+      // As after a first part: the row waits again, its part recorded just now, so the wait for the app is counted from here and not from the old deploy.
+      const part = JSON.stringify([{ at: new Date().toISOString(), commit: sha("c"), run_id: randomUUID(), status: "verified", reason: null, detail: null, account_check: null, result: [] }]);
+      await admin.query("ALTER TABLE verify_rows DISABLE TRIGGER USER");
+      try {
+        await admin.query("UPDATE verify_rows SET status = 'pending', parts = $2::jsonb WHERE id = $1", [row.id, part]);
+      } finally {
+        await admin.query("ALTER TABLE verify_rows ENABLE TRIGGER USER");
+      }
+      readyCalls.length = 0;
+      await sweep();
+      await sweep();
+      expect(await ordersOf(repo)).toHaveLength(1);
+      expect((await rowsOf(repo))[0]).toMatchObject({ status: "deploying" });
+      expect(readyCalls.map((c) => c.rowId)).toContain(row.id);
+    });
+  });
+
   describe("the undo path", () => {
     it("switching verification off ends the rows that never started and calls off their orders; the next pass lists nothing and a runner could claim nothing", async () => {
       const repo = await newRepo(a);

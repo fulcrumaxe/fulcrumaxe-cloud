@@ -57,6 +57,23 @@ export function judgeSaved(kept: SavedIn | undefined, writes: number | undefined
   return kept === 'browser' && writes === 0 && KEPT_BY_THE_BROWSER.test(text) && !KEPT_BY_THE_SERVER.test(text) ? 'ok' : 'person';
 }
 
+/** What a point is about, as far as its words tell: one name for each kind of thing. */
+const THINGS: readonly (readonly [string, RegExp])[] = (
+  [['comment', 'comments?|repl(?:y|ies)'], ['discussion', 'discussions?'], ['note', 'notes?'], ['item', 'items?'], ['rule', 'rules?|exclud\\w*|exclusions?|pins?'], ['notice', 'notices?'], ['repository', 'repos?|repositor(?:y|ies)'], ['setting', 'settings?'], ['role', 'roles?'], ['budget', 'budgets?|limits?|spend\\w*'], ['token', 'tokens?|webhooks?|connections?'], ['runner', 'runners?'], ['memory', 'memor(?:y|ies)'], ['account', 'accounts?'], ['proposal', 'proposals?|approvals?'], ['wallpaper', 'wallpapers?'], ['theme', 'themes?'], ['dock', 'dock'], ['filter', 'filters?'], ['window', 'windows?'], ['run', 'runs?'], ['app', 'apps?']] as const
+).map(([name, words]) => [name, new RegExp(`\\b(?:${words})\\b`, 'i')]);
+
+/** The kinds of thing a point's words name. */
+export const thingsIn = (text: string): string[] => THINGS.filter(([, words]) => words.test(text)).map(([name]) => name);
+/** Whether a point's words ask for a change to be made. */
+export const makesAChange = (text: string): boolean => namesAnyChange(text);
+
+/** Whether a failure on the later point may come from a change an earlier part made and the server put back: they name a thing in common, or one of them names none we know. */
+export function mayFollow(earlier: string, later: string): boolean {
+  const before = thingsIn(earlier);
+  const after = thingsIn(later);
+  return before.length === 0 || after.length === 0 || after.some((thing) => before.includes(thing));
+}
+
 /** Tables a check may change that the app cannot change back: the server's put-back is their undo. */
 const PUT_BACK_BY_SERVER = new Set(['account_notices']);
 

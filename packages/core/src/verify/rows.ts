@@ -5,6 +5,7 @@ import { cancelOpenOrders } from './orders.js';
 import { readPersistence } from './criteria.js';
 import { planJourneys, personPointTexts, VerifyInputError, type Journey, CRITERION_JOURNEY_RE } from './journeys.js';
 import { resolveVerifyHome, siblingGateOpenSql } from './siblings.js';
+import { combineParts, type VerifyPart } from './parts.js';
 import { isEligible, readVerifySettings, writeVerifySettings, type VerifySettings, type VerifySettingsPatch } from './settings.js';
 
 /**
@@ -28,6 +29,9 @@ export const VERIFY_REASON_CODES = [
   'no_browser', 'chrome_not_connected', 'wrong_account', 'sign_in_refused', 'deploy_failed', 'deployment_unreachable',
   'commit_not_deployed', 'envelope_rejected', 'hollow_pass', 'journey_blocked', 'journeys_missing', 'run_failed', 'verify_disabled',
   'account_unverifiable', 'no_visible_journeys', 'sign_in_expired',
+  // D#6 (1248), each for a person: the parts checked different versions; all parts cost more than the day's amount; a change was not put back; how the repository is
+  // checked changed between parts; the account's budget had no room for a day.
+  'versions_differ', 'over_daily_amount', 'put_back_failed', 'method_changed', 'budget_wait_expired',
 ] as const;
 export type VerifyReasonCode = (typeof VERIFY_REASON_CODES)[number];
 /**
@@ -209,12 +213,16 @@ export interface VerifyRow {
   hold_since: Date | null;
   /** How many times a running check of this row was parked for a new sign-in (migration 1020). */
   sign_in_parks: number;
+  /** D#6: the finished parts of a check made in parts (migration 1248), oldest first; empty on a check made in one run. */
+  parts: VerifyPart[];
+  /** The point ids of the run in flight when the row is checked in parts, else null. */
+  part_points: string[] | null;
   started_at: Date | null;
   finished_at: Date | null;
   created_at: Date;
 }
 const ROW_COLUMNS = `id, repo_id, batch_id, work_item_id, pr_number, merge_sha, status, method, deployed_commit, journeys, checks_only, person_criteria, unread_criteria, result, reason_code, bug_item_id, account_check, run_id,
-  deploy_by_order, person_step, attempt, hold_reason, hold_since, sign_in_parks, started_at, finished_at, created_at`;
+  deploy_by_order, person_step, attempt, hold_reason, hold_since, sign_in_parks, parts, part_points, started_at, finished_at, created_at`;
 
 function bad(message: string): VerifyInputError {
   return new VerifyInputError('verify_row_invalid', message);
@@ -477,6 +485,21 @@ export const MAX_SIGN_IN_PARKS = 3;
 /** How long a row waits for a new sign-in before it ends `unverified: sign_in_expired`. */
 export const SIGN_IN_WAIT_HOURS = 24;
 
+/** D#6: the app qualified, so a later read that does not starts the wait anew. */
+export async function clearAppWait(client: Pick<PoolClient, 'query'>, accountId: string, rowId: string): Promise<void> {
+  await client.query(`UPDATE verify_rows SET app_wait_since = NULL WHERE id = $1 AND account_id = $2 AND status IN ('pending', 'deploying') AND app_wait_since IS NOT NULL`, [rowId, accountId]);
+}
+
+/** D#6: between parts the wait for the app counts from the first read that did not qualify. Records it, and says whether that is longer ago than `capMinutes`. */
+export async function appWaitOver(client: Pick<PoolClient, 'query'>, accountId: string, rowId: string, capMinutes: number): Promise<boolean> {
+  const { rows } = await client.query<{ over: boolean }>(
+    `UPDATE verify_rows SET app_wait_since = COALESCE(app_wait_since, now()) WHERE id = $1 AND account_id = $2 AND status IN ('pending', 'deploying')
+     RETURNING now() - app_wait_since > make_interval(mins => $3::int) AS over`,
+    [rowId, accountId, capMinutes],
+  );
+  return rows[0]?.over === true;
+}
+
 /**
  * D#749 VERIFY-SIGNIN-EXPIRY: running -> pending, waiting for a good sign-in on the runner. `hold_reason = needs_sign_in` and `hold_since = now()` are written in the same statement (migration 1020's
  * guard allows this move for that reason only), the finished job's run id is cleared and `sign_in_parks` counts the park. The row keeps its method, deployed commit and start. A row that is not
@@ -492,16 +515,29 @@ export async function parkVerifyRow(client: PoolClient, accountId: string, rowId
 }
 
 /** deploying -> running with the method that drives the browser (never defaulted: the row says what was used) and the commit the app reported. Writes the `verify_started` fact. */
-export async function startRunning(client: PoolClient, accountId: string, rowId: string, input: { method: VerifyMethod; deployedCommit: string; runId?: string | null }): Promise<MoveResult> {
+export async function startRunning(client: PoolClient, accountId: string, rowId: string, input: { method: VerifyMethod; deployedCommit: string; runId?: string | null; partPoints?: readonly string[] | null }): Promise<MoveResult> {
   if (!VERIFY_METHODS.includes(input.method)) throw bad('unknown method');
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(input.deployedCommit)) throw bad('deployed commit is not a commit id');
   const r = await client.query<VerifyRow>(
-    `UPDATE verify_rows SET status = 'running', method = $3, deployed_commit = $4, run_id = $5, started_at = now(), hold_reason = NULL, hold_since = NULL WHERE id = $1 AND account_id = $2 AND status = 'deploying' RETURNING ${ROW_COLUMNS}`,
-    [rowId, accountId, input.method, input.deployedCommit, input.runId ?? null],
+    `UPDATE verify_rows SET status = 'running', method = $3, deployed_commit = $4, run_id = $5, part_points = $6::jsonb, app_wait_since = NULL, started_at = now(), hold_reason = NULL, hold_since = NULL WHERE id = $1 AND account_id = $2 AND status = 'deploying' RETURNING ${ROW_COLUMNS}`,
+    [rowId, accountId, input.method, input.deployedCommit, input.runId ?? null, input.partPoints == null ? null : JSON.stringify(input.partPoints)],
   );
   if (r.rows[0] === undefined) return { moved: false, status: (await readRow(client, accountId, rowId))?.status ?? null };
   await writeFact(client, accountId, r.rows[0], 'running');
   return { moved: true, row: r.rows[0] };
+}
+
+/**
+ * running -> pending with one more finished part (migration 1248): the row goes back to the repository's line. Only the run that was in flight may add its part, so a
+ * pass that repeats after a crash adds nothing twice.
+ */
+export async function endPart(client: PoolClient, accountId: string, rowId: string, part: VerifyPart): Promise<boolean> {
+  const stored = { ...part, result: fitVerifyResult(part.result) };
+  const r = await client.query(
+    `UPDATE verify_rows SET status = 'pending', run_id = NULL, part_points = NULL, app_wait_since = NULL, parts = parts || $4::jsonb WHERE id = $1 AND account_id = $2 AND status = 'running' AND run_id = $3::uuid`,
+    [rowId, accountId, part.run_id, JSON.stringify([stored])],
+  );
+  return r.rowCount === 1;
 }
 
 export type FinishInput =
@@ -516,7 +552,11 @@ export type FinishInput =
 export async function finishVerifyRow(client: PoolClient, accountId: string, rowId: string, input: FinishInput): Promise<MoveResult> {
   const row = await readRow(client, accountId, rowId);
   if (row === null) return { moved: false, status: null };
-  if (!canMove(row.status, input.status)) return { moved: false, status: row.status };
+  // A row ended from outside a run keeps what its finished parts found, a failure included. Switching verification off is the exception: nothing is kept.
+  if (row.parts.length > 0 && input.status === 'unverified' && input.result == null && input.reason !== 'verify_disabled') input = combineParts(row.journeys, row.parts, input);
+  // Only a row with a finished part may end `failed` while it waits for the next one (migration 1248's guard).
+  const waitsBetweenParts = row.parts.length > 0 && input.status === 'failed' && (row.status === 'pending' || row.status === 'deploying');
+  if (!canMove(row.status, input.status) && !waitsBetweenParts) return { moved: false, status: row.status };
   if (input.status === 'unverified') {
     if (!VERIFY_REASON_CODES.includes(input.reason)) throw bad('unknown reason');
     if (input.detail != null && !isVerifyDetailCode(input.detail)) throw bad('unknown detail');

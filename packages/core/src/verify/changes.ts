@@ -35,6 +35,21 @@ export async function readVerifyChanges(client: PoolClient, accountId: string, r
   return rows.map((r) => (r.practice === 'on' ? { table: r.table, outcome: r.outcome === 'restored' ? 'undone' : r.outcome, practice: true as const } : { table: r.table, outcome: r.outcome }));
 }
 
+/**
+ * How the put-back of one check's runs stands (every part and repeat), inside the account's own transaction: `failed` when something was left changed, else `pending`
+ * while something is not settled yet, else `done`.
+ */
+export async function readVerifyPutBackState(client: PoolClient, accountId: string, rowId: string): Promise<'done' | 'pending' | 'failed'> {
+  const { rows } = await client.query<{ outcome: string | null }>(
+    `SELECT DISTINCT c.outcome FROM verify_changes c
+      WHERE c.account_id = $1 AND c.op <> 'closed' AND c.practice IS DISTINCT FROM 'made'
+        AND c.run_id IN (SELECT run_id FROM agent_run_idempotency_keys WHERE account_id = $1 AND (idempotency_key = $2::text OR idempotency_key LIKE $2::text || ':%'))`,
+    [accountId, `verify-stage:${rowId}`],
+  );
+  if (rows.some((r) => r.outcome?.startsWith('left'))) return 'failed';
+  return rows.some((r) => r.outcome === null) ? 'pending' : 'done';
+}
+
 /** Restores every run that has ended, or outlived a session, and still has something recorded. One failure never stops the rest. */
 export async function restoreDueVerifyRuns(platformOpsPool: Pool, onError: (err: unknown) => void): Promise<number> {
   const due = await withPlatformOps(platformOpsPool, async (client) => (await client.query<{ run_id: string }>('SELECT run_id FROM verify_restore_due() AS run_id')).rows);

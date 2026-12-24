@@ -74,7 +74,43 @@ describe('verify stage store', () => {
   const factKinds = (itemId: string): Promise<string[]> => asWorker(async (c) => (await listDriverEvents(c, itemId)).filter((e) => e.kind.startsWith('verify_')).map((e) => `${e.kind}${e.code === null ? '' : `:${e.code}`}`));
 
   describe('off by default, settings and RLS', () => {
-    it('a repository nobody configured is off, and opens no row, batch or fact', async () => {
+    describe('D#6: a row checked in parts', () => {
+    const attemptRow = async () => {
+      const repo = await newRepo();
+      await turnOn(repo);
+      const item = await newItem(repo, 'merged', '1. [ui] Open the page\n2. [ui] Open the other page');
+      const opened = await open(item);
+      if (!opened.opened) throw new Error(opened.reason);
+      await toRunning(opened.rowId);
+      return opened.rowId;
+    };
+    const run = async (): Promise<string> => (await admin.query<{ id: string }>(`INSERT INTO agent_runs (account_id, role, runtime, status) VALUES ($1, 'deploy-verifier', 'production', 'succeeded') RETURNING id`, [a.accountId])).rows[0]!.id;
+
+    it('takes one finished part with each move back to waiting, never changes one, and may then fail without another run', async () => {
+      const rowId = await attemptRow();
+      const runId = await run();
+      await admin.query("UPDATE verify_rows SET status = 'running' WHERE id = $1", [rowId]);
+      await admin.query('UPDATE verify_rows SET run_id = run_id WHERE id = $1', [rowId]);
+      const current = (await asWorker((c) => readVerifyRow(c, a.accountId, rowId)))!;
+      const part = { at: new Date().toISOString(), commit: sha('a'), run_id: current.run_id ?? runId, status: 'failed' as const, reason: null, detail: null, account_check: 'matched' as const, result: [evidenced('c1', { result: 'fail' })] };
+      // No move to waiting without a part, and no part without that move.
+      await expect(asWorker((c) => c.query("UPDATE verify_rows SET status = 'pending' WHERE id = $1", [rowId]))).rejects.toThrow(/is not a move/);
+      await expect(asWorker((c) => c.query("UPDATE verify_rows SET parts = '[{}]'::jsonb WHERE id = $1", [rowId]))).rejects.toThrow(/parts are only added/);
+      await asWorker((c) => c.query("UPDATE verify_rows SET status = 'pending', run_id = NULL, parts = parts || $2::jsonb WHERE id = $1", [rowId, JSON.stringify([part])]));
+      await expect(asWorker((c) => c.query("UPDATE verify_rows SET parts = '[]'::jsonb WHERE id = $1", [rowId]))).rejects.toThrow(/parts are only added/);
+      await asWorker(async (c) => {
+        expect((await finishVerifyRow(c, a.accountId, rowId, { status: 'unverified', reason: 'run_failed' })).moved).toBe(true);
+      });
+      const done = (await asWorker((c) => readVerifyRow(c, a.accountId, rowId)))!;
+      // What the finished part found stands: the row fails although the ending came from outside a run.
+      expect(done.status).toBe('failed');
+      expect(done.parts).toHaveLength(1);
+      expect(done.result!.map((r) => r.result)).toEqual(['fail', 'unverified']);
+      await expect(asWorker((c) => c.query("UPDATE verify_rows SET parts = '[]'::jsonb WHERE id = $1", [rowId]))).rejects.toThrow(/a finished row does not change/);
+    });
+  });
+
+  it('a repository nobody configured is off, and opens no row, batch or fact', async () => {
       const repo = await newRepo();
       const item = await newItem(repo);
       const s = await asWorker((c) => readVerifySettings(c, repo));

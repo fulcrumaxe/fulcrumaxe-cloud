@@ -740,7 +740,7 @@ export interface Operations {
       };
       verify?: {
         status: "pending" | "deploying" | "running" | "verified" | "failed" | "unverified";
-        reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
+        reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired" | "versions_differ" | "over_daily_amount" | "put_back_failed" | "method_changed" | "budget_wait_expired") | (null);
         detail: ("too_large" | "not_json" | "bad_shape" | "extra_key" | "duplicate_journey" | "bad_value" | "unknown_journey" | "browser_not_connected" | "verify_signin_missing" | "verify_browser_unavailable" | "verify_answer_missing" | "public_repo" | "repo_visibility_unknown" | "verified_consent_stale" | "sandbox_stopped" | "sandbox_not_started" | "practice_not_made" | "run_timed_out" | "test_account_missing" | "test_account_not_member" | "test_account_not_allowed" | "target_not_allowed" | "sandbox_not_set_up" | "run_cancelled" | "person_step" | "request_not_completed" | "change_not_put_back" | "change_left_standing" | "nothing_saved" | "save_unclear" | "change_being_put_back" | "result_not_saved" | "repo_not_reachable" | "account_inactive" | "run_step_limit" | "run_call_limit" | "run_money_limit" | "answer_not_final") | (null);
         method: ("chrome_runner" | "playwright_runner" | "playwright_sandbox") | (null);
         journeys: ({
@@ -804,10 +804,17 @@ export interface Operations {
         attempt_detail?: ({
           attempt: number;
           status: "pending" | "deploying" | "running" | "verified" | "failed" | "unverified";
-          reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
+          reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired" | "versions_differ" | "over_daily_amount" | "put_back_failed" | "method_changed" | "budget_wait_expired") | (null);
           method: ("chrome_runner" | "playwright_runner" | "playwright_sandbox") | (null);
           started_at: string | null;
           finished_at: string | null;
+          progress?: {
+            parts: number;
+            checked: number;
+            total: number;
+            commits_differ: boolean;
+            problem_part?: number;
+          };
           journeys: Array<{
             id: string;
             source: "criterion" | "recheck" | "standing" | "other";
@@ -838,7 +845,7 @@ export interface Operations {
           attempts: Array<{
             attempt: number;
             status: "pending" | "deploying" | "running" | "verified" | "failed" | "unverified";
-            reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
+            reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired" | "versions_differ" | "over_daily_amount" | "put_back_failed" | "method_changed" | "budget_wait_expired") | (null);
             at: string;
             left_for_person?: number;
             person_judged?: "works" | "broken";
@@ -879,10 +886,17 @@ export interface Operations {
     response: {
       attempt: number;
       status: "pending" | "deploying" | "running" | "verified" | "failed" | "unverified";
-      reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
+      reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired" | "versions_differ" | "over_daily_amount" | "put_back_failed" | "method_changed" | "budget_wait_expired") | (null);
       method: ("chrome_runner" | "playwright_runner" | "playwright_sandbox") | (null);
       started_at: string | null;
       finished_at: string | null;
+      progress?: {
+        parts: number;
+        checked: number;
+        total: number;
+        commits_differ: boolean;
+        problem_part?: number;
+      };
       journeys: Array<{
         id: string;
         source: "criterion" | "recheck" | "standing" | "other";
@@ -913,7 +927,7 @@ export interface Operations {
       attempts: Array<{
         attempt: number;
         status: "pending" | "deploying" | "running" | "verified" | "failed" | "unverified";
-        reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired") | (null);
+        reason: ("no_browser" | "chrome_not_connected" | "wrong_account" | "sign_in_refused" | "deploy_failed" | "deployment_unreachable" | "commit_not_deployed" | "envelope_rejected" | "hollow_pass" | "journey_blocked" | "journeys_missing" | "run_failed" | "verify_disabled" | "account_unverifiable" | "no_visible_journeys" | "sign_in_expired" | "versions_differ" | "over_daily_amount" | "put_back_failed" | "method_changed" | "budget_wait_expired") | (null);
         at: string;
         left_for_person?: number;
         person_judged?: "works" | "broken";

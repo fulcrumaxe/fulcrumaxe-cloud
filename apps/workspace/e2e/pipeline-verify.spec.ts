@@ -230,6 +230,20 @@ test.describe("D#749 V4b: the verify section on the item card (mocked API)", () 
     expect(errors).toEqual([]);
   });
 
+  test("D#6: a point the check did not reach reads Not checked with why, and a check in parts says how far it got", async ({ page }) => {
+    const activity = structuredClone(activityOf("failed"));
+    const attempt = activity.verify.attempt_detail;
+    attempt.progress = { parts: 2, checked: 1, total: 2, commits_differ: false };
+    attempt.journeys[0] = { ...attempt.journeys[0], status: "unproven", reason: null, not_checked: "time", steps: [], steps_done: 0 };
+    const { errors } = await setup(page, activity);
+    const first = tid(page, "pl-verify-journey").first();
+    await expect(first.locator('[data-testid="pl-verify-journey-status"]')).toHaveText("Not checked");
+    await expect(first.locator('[data-testid="pl-verify-journey-reason"]')).toHaveText("Not checked: the check ran out of time before this point.");
+    await expect(first.locator('[data-testid="pl-verify-journey-evidence"]')).toHaveCount(0);
+    await expect(tid(page, "pl-verify-progress")).toHaveText("Checked in 2 parts: 1 of 2 points.");
+    expect(errors).toEqual([]);
+  });
+
   test("D#749: the attempt selector lists every attempt, and an older one is read from its own route and drawn without losing the newest", async ({ page }) => {
     const { mock, errors } = await setup(page, activityOf("failed"));
     const pick = tid(page, "pl-verify-attempt-select");

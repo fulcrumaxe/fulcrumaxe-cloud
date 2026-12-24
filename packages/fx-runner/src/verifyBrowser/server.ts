@@ -487,10 +487,13 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
    * After a call, a held answer takes in what now counts against it: more writes, fewer reloads, more refusals and errors. A later submit that was refused withdraws the passes it
    * no longer claimed, so an answer the tester has since gone back on is not what stands. Nothing here can make it easier to accept.
    */
-  const tightenHeld = async (name: unknown, args: unknown, handedBack: boolean): Promise<void> => {
-    if (held === undefined || accepted || handedBack) return;
+  const tightenHeld = async (name: unknown, args: unknown, handedBack: boolean): Promise<string[]> => {
+    if (held === undefined || accepted || handedBack) return [];
+    let takenBack: string[] = [];
     if (name === "submit_answer") {
+      const passed = held.answer.journeys.filter((j) => j.result === "pass").map((j) => j.id);
       held.answer = withdraw(held.answer, notPassed(args));
+      takenBack = held.answer.journeys.filter((j) => j.result !== "pass" && passed.includes(j.id)).map((j) => j.id);
       // A pass taken back stays taken back when a later call composes the saved journeys again.
       for (const j of held.answer.journeys) if (saved.has(j.id)) saved.set(j.id, j);
     } else {
@@ -502,14 +505,17 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       written = false;
       await fs.rm(path.join(opts.jobDir, "answer.json"), { force: true }).catch(() => undefined);
     });
+    return takenBack;
   };
 
   /** Every reply goes through here last: the exact bypass secret, should a page echo the header it was sent, is replaced by a fixed placeholder. */
   const call = async (name: unknown, args: unknown): Promise<Reply> => {
     const before = handBacks;
     const reply = await callRaw(name, args);
-    await tightenHeld(name, args, handBacks !== before);
-    return { ...reply, text: scrub(reply.text) };
+    const takenBack = await tightenHeld(name, args, handBacks !== before);
+    // The tester is told, or it would go on saving new points only and never learn that earlier passes no longer count.
+    const note = takenBack.length === 0 ? "" : `\nNo longer counted as passed, because this submit_answer did not say so or could not be read: ${takenBack.join(", ")}. Send each of them again.`;
+    return { ...reply, text: scrub(reply.text + note) };
   };
 
   const send = (message: unknown): void => void opts.output.write(`${JSON.stringify(message)}\n`);

@@ -562,8 +562,9 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
         : undefined;
     const stageReady = options.verifyStage?.ready ?? verifyRun?.ready;
     const stageSettle = options.verifyStage?.settle ?? verifyRun?.settle;
+    const stageOpened = verifyRun?.opened;
     const verifyStage = options.verifyStage
-      ? createVerifyStageSweep({ pool: pools.runnerPool, host: options.verifyStage.host, health: options.verifyStage.health, ...(stageReady ? { ready: stageReady } : {}), ...(stageSettle ? { settle: stageSettle } : {}) })
+      ? createVerifyStageSweep({ pool: pools.runnerPool, host: options.verifyStage.host, health: options.verifyStage.health, ...(stageReady ? { ready: stageReady } : {}), ...(stageSettle ? { settle: stageSettle } : {}), ...(stageOpened ? { opened: stageOpened } : {}) })
       : async (): Promise<VerifyStageCounts> => ({ idle: "not_configured", listed: 0, opened: 0, ordered: 0, waiting: 0, ready: 0, started: 0, held: 0, settled: 0, unverified: 0, no_merge_commit: 0, failed: 0, active: 0 });
     // D#6: every tick first puts back what an ended verification run left changed, whether or not the stage is wired.
     const verifyStageTick = async (): Promise<VerifyStageCounts> => {

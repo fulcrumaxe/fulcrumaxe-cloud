@@ -44,7 +44,8 @@ function rig(sandbox: boolean) {
   const written = () => (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { partial?: boolean; journeys: Array<{ id: string; result: string }> }) : undefined);
   const results = () => written()?.journeys.map((j) => `${j.id}:${j.result}`);
   const schema = async () => JSON.stringify((await rpc("tools/list")).result);
-  return { server, look, submit, written, results, schema };
+  const send = (args: Record<string, unknown>) => call("submit_answer", { ...args, more: true });
+  return { server, look, submit, send, written, results, schema };
 }
 
 describe("saving finished journeys one by one", () => {
@@ -60,6 +61,22 @@ describe("saving finished journeys one by one", () => {
     expect(r.written()!.partial).toBe(true);
     expect(await r.submit([entry("c1"), entry("c2")])).toBe("answer accepted");
     expect(r.written()!.partial).toBeUndefined();
+    await r.server.stop();
+  });
+
+  it("says which saved passes an unreadable submit took back, keeps them taken back, and takes them when sent again", async () => {
+    const r = rig(true);
+    await r.look("c1");
+    await r.submit([entry("c1")], true);
+    expect(await r.send({ envelope: "{ not json" })).toContain("could not be read: c1. Send each of them again.");
+    expect(r.results()).toEqual(["c1:blocked"]);
+    await r.look("c2");
+    // A later save of new points only leaves it taken back.
+    expect(await r.submit([entry("c2")], true)).toBe("saved 2 journeys, not final");
+    expect(r.results()).toEqual(["c1:blocked", "c2:pass"]);
+    await r.look("c1");
+    await r.submit([entry("c1")], true);
+    expect(r.results()).toEqual(["c1:pass", "c2:pass"]);
     await r.server.stop();
   });
 

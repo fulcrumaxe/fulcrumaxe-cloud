@@ -40,6 +40,7 @@ export const verifyAttemptSchema = z.object({
   method: z.enum(VERIFY_METHODS).nullable(),
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
+  progress: z.object({ parts: z.number().int().min(0), checked: z.number().int().min(0), total: z.number().int().min(0), commits_differ: z.boolean(), problem_part: z.number().int().min(1).optional() }).optional(),
   journeys: z.array(
     z.object({
       id: z.string(),

@@ -840,7 +840,8 @@ async function readPutBack(client: Parameters<typeof readItemVerify>[0], workIte
   const { rows } = await client.query<{ table_name: string; outcome: string | null }>(
     `SELECT DISTINCT c.table_name, c.outcome FROM verify_changes c
       WHERE c.op <> 'closed' AND (c.outcome IS NULL OR c.outcome LIKE 'left%') AND c.practice IS DISTINCT FROM 'made'
-        AND c.run_id = (SELECT r.run_id FROM verify_rows r WHERE r.work_item_id = $1::uuid ORDER BY r.attempt DESC, r.created_at DESC LIMIT 1)`,
+        AND c.run_id IN (SELECT x.id FROM (SELECT r.run_id, r.parts FROM verify_rows r WHERE r.work_item_id = $1::uuid ORDER BY r.attempt DESC, r.created_at DESC LIMIT 1) n
+                          CROSS JOIN LATERAL (SELECT n.run_id AS id UNION ALL SELECT (p ->> 'run_id')::uuid FROM jsonb_array_elements(n.parts) p) x)`,
     [workItemId],
   );
   if (rows.length === 0) return null;

@@ -23,9 +23,9 @@ function coreList(name) {
 const row = (over) => ({ verify: { status: "unverified", reason: "run_failed", method: "playwright_runner", journeys: null, account: null, bug_item_id: null, pr_number: 57, at: "2026-11-10T12:00:00.000Z", ...over } });
 
 describe("D#749 V4b: verify section words", () => {
-  it("has a plain sentence for each of the 16 closed reasons, and no others", () => {
+  it("has a plain sentence for each of the 21 closed reasons, and no others", () => {
     const codes = coreList("VERIFY_REASON_CODES");
-    expect(codes).toHaveLength(16);
+    expect(codes).toHaveLength(21);
     expect(Object.keys(VERIFY_REASON_SENTENCES).sort()).toEqual([...codes].sort());
     for (const code of codes) {
       const s = verifySection(row({ reason: code }));
@@ -33,7 +33,7 @@ describe("D#749 V4b: verify section words", () => {
       expect(s.reason, code).not.toMatch(/_|null|undefined/);
       expect(s.reason.endsWith("."), code).toBe(true);
     }
-    expect(new Set(Object.values(VERIFY_REASON_SENTENCES)).size).toBe(16);
+    expect(new Set(Object.values(VERIFY_REASON_SENTENCES)).size).toBe(21);
   });
 
   it("names every method with words, and the same methods the store allows", () => {
@@ -274,6 +274,15 @@ describe("D#749: the journeys and steps of an attempt", () => {
     const d = structuredClone(detail);
     d.journeys[0].status = "unproven";
     expect(verifyAttemptView(d).journeys[0].statusWord).toBe("Not proven");
+  });
+
+  it("a check made in parts says how far it is, and when the parts saw different versions", () => {
+    const line = (status, progress) => verifyAttemptView({ ...detail, status, progress }).progress;
+    expect(line("pending", { parts: 1, checked: 6, total: 14, commits_differ: false })).toBe("This check is made in parts: 6 of 14 points checked so far.");
+    expect(line("verified", { parts: 3, checked: 14, total: 14, commits_differ: true })).toBe("Checked in 3 parts: 14 of 14 points. The app was updated between parts.");
+    expect(line("pending", { parts: 1, checked: 6, total: 14, commits_differ: false, problem_part: 1 })).toBe("This check is made in parts: 6 of 14 points checked so far. Part 1 found a problem, the rest is still running.");
+    expect(line("failed", undefined)).toBeNull();
+    expect(line("failed", { parts: "3", checked: 1, total: 2 })).toBeNull();
   });
 
   it("is on the section the card draws, and absent when the server sent none", () => {
