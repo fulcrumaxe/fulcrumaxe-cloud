@@ -29,7 +29,9 @@ export type WakeBlock =
   | 'spec_changed'
   | 'not_connected'
   | 'machine'
-  | 'pipeline_off';
+  | 'pipeline_off'
+  /** An automatic push found commits the platform did not make. */
+  | 'branch_changed';
 
 export type WakeCheck =
   | { ok: true; executorRunId: string; refusedHead: string; publicRepoId: string; note: WakeNote | null }
@@ -78,7 +80,8 @@ export async function readWakeCheck(client: Pick<PoolClient, 'query'>, accountId
     [accountId, workItemId, pushId, WAKE_WINDOW_DAYS, WAKE_NOTE_EVENT],
   );
   const r = rows[0];
-  const no = (why: WakeBlock): WakeCheck => ({ ok: false, why });
+  // Once a push nobody pressed found commits the platform did not make, the card says that rather than what else stands against the wake (unless the item is past pushing).
+  const no = (why: WakeBlock): WakeCheck => ({ ok: false, why: r?.note === 'branch_changed' && !['not_refused', 'closed', 'stopped', 'taken_over'].includes(why) ? 'branch_changed' : why });
   if (!r || r.state !== 'refused' || r.code === null || !NEWER_MAIN_REFUSALS.includes(r.code)) return no('not_refused');
   if ((TERMINAL_WORK_ITEM_STAGES as readonly string[]).includes(r.stage)) return no('closed');
   if (r.halted) return no('stopped');
