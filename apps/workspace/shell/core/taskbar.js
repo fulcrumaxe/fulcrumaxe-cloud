@@ -11,6 +11,7 @@ import { getFeatures } from "./features.js";
 // namespace, not a raw localStorage key.
 import { getItem, setItem } from "./storage-ns.js";
 // D#37 WS-C2 criterion 12: the dock/user menu's sign-out entry point.
+import { FULCDesktop } from './desktop.js';
 import { signOut } from "./cloud-signout.js";
 import { FULCPhoneMode } from "./phone-mode.js";
 // D#37 WS-W3: the workspace menu items, the elsewhere marker and the
@@ -583,7 +584,8 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
   // ── User menu ────────────────────────────────────────────────────
   // D#37 WS-C2 criterion 12: "Sign out" reachable from the dock/user
   // menu. userEl (the account name in the tray) is that entry point --
-  // clicking or activating it with the keyboard opens a popup (Help, when a support page is set, and Sign out).
+  // clicking or activating it with the keyboard opens a popup (Help, when a support page is set, My wallpapers and Sign out).
+  // The desktop's own menu needs a right-click, which a keyboard and an iPhone do not have, so the library is here too.
 
   var userMenuOpen = false;
 
@@ -602,6 +604,20 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
     // toggles the menu. Treating it as "outside" would close then reopen it.
     if (popup && !popup.contains(e.target) &&
         !(e.target instanceof Element && e.target.closest('#taskbar-user'))) closeUserMenu();
+  }
+
+  // Arrows move, Escape goes back to the account name, and Tab leaves the menu from there.
+  function onUserMenuKeydown(e) {
+    var items = Array.from(e.currentTarget.querySelectorAll('[role="menuitem"]'));
+    var at = items.indexOf(e.target);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+    } else if (e.key === 'Escape' || e.key === 'Tab') {
+      if (e.key === 'Escape') e.preventDefault();
+      closeUserMenu();
+      userEl.focus();
+    }
   }
 
   function openUserMenu() {
@@ -623,6 +639,15 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
       'display:block;width:100%;padding:8px 14px;background:none;border:none;' +
       'color:inherit;font:inherit;text-align:left;cursor:pointer;';
     signOutBtn.textContent = 'Sign out';
+    var wallpapersBtn = signOutBtn.cloneNode(false);
+    wallpapersBtn.id = 'taskbar-wallpapers';
+    wallpapersBtn.textContent = 'My wallpapers';
+    wallpapersBtn.addEventListener('click', function () {
+      closeUserMenu();
+      // The dialog gives focus back to whatever had it; this item is gone by then.
+      userEl.focus();
+      FULCDesktop.openWallpapers();
+    });
     // G3: a Help entry that opens the support page. Hidden until /api/branding has served an https support_url.
     var supportUrl = window.brandingData && window.brandingData.support_url;
     if (typeof supportUrl === 'string' && /^https:\/\//.test(supportUrl)) {
@@ -638,8 +663,11 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
       helpLink.addEventListener('click', closeUserMenu);
       popup.appendChild(helpLink);
     }
+    popup.appendChild(wallpapersBtn);
     popup.appendChild(signOutBtn);
+    popup.addEventListener('keydown', onUserMenuKeydown);
     document.body.appendChild(popup);
+    popup.querySelector('[role="menuitem"]').focus();
     signOutBtn.addEventListener('click', function () {
       closeUserMenu();
       signOut();

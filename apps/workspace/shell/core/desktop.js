@@ -984,5 +984,5 @@ export const FULCDesktop = {};
     }
   }
 
-  Object.assign(FULCDesktop, { init: init, render: render });
+  Object.assign(FULCDesktop, { init: init, render: render, openWallpapers: function () { openWallpaperDialog('library'); } });
 })();
