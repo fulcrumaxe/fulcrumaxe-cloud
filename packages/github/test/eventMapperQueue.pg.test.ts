@@ -90,9 +90,13 @@ describe('merge-queue deliveries [pg]', () => {
 
   it('dequeued with no reason is stored as unspecified, a head other than the enqueued one names no entry, and neither moves the stage', async () => {
     const it1 = await item();
-    await apply(payload('dequeued', it1.gh, { head: OTHER }), `d-${randomUUID()}`);
+    await apply(payload('dequeued', it1.gh, { head: OTHER, sender: { type: 'Bot' } }), `d-${randomUUID()}`);
     expect(await events(it1.workItemId, 'merge_dequeued')).toMatchObject([{ code: 'unspecified', reasons: ['actor_app'], head_sha: OTHER, queue_entry_id: null }]);
     expect(await stageOf(it1.workItemId)).toBe('pr_opened');
+    // Neither a reason nor a sender: who removed it cannot be told, so it counts as a person's.
+    const it2 = await item();
+    await apply(payload('dequeued', it2.gh, { sender: {} }), `d-${randomUUID()}`);
+    expect(await events(it2.workItemId, 'merge_dequeued')).toMatchObject([{ reasons: ['actor_user'] }]);
   });
 
   it('a merge of an item the gate queued records merged_via_queue once per pull request and head, with the entry; a replay x3 adds none', async () => {

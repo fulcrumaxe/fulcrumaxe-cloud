@@ -66,8 +66,8 @@ describe('who writes run_action.requested', () => {
   const MARKS_PASSED_ON = ['packages/core/src/decisions/approveSubItem.ts', 'packages/core/src/decisions/childLaunch.ts'];
   /** Files that may say a person pressed: the routes of the Approve buttons and the answer to an ask. */
   const SAYS_PRESSED = ['packages/api/src/routes/run-actions.ts', 'packages/api/src/routes/split-parent-children.ts', 'packages/api/src/routes/subItemApprovals.ts', 'packages/core/src/decisions/answer.ts'];
-  // The last two only read it.
-  const DEFINITION = ['packages/core/src/runActions/press.ts', 'packages/core/src/work-items/heldStarts.ts', 'packages/core/src/work-items/restackHold.ts'];
+  // All but the first only read it (`queueIntent.ts` asks whether a press ended a removal; it files no request).
+  const DEFINITION = ['packages/core/src/runActions/press.ts', 'packages/core/src/work-items/heldStarts.ts', 'packages/core/src/work-items/queueIntent.ts', 'packages/core/src/work-items/restackHold.ts'];
   const rel = (f: string) => path.relative(ROOT, f);
   const having = (re: RegExp) => files.filter((f) => re.test(code(f))).map(rel).sort();
 

@@ -68,6 +68,7 @@ const PROTECTED_FILES: ReadonlySet<string> = new Set([
   "packages/core/src/work-items/restackHold.ts",
   "packages/core/src/work-items/startBlock.ts",
   "packages/core/src/work-items/queueIntent.ts",
+  "packages/core/src/work-items/queueRemovalHold.ts",
   "packages/core/src/work-items/stackParentPull.ts",
   "packages/core/src/work-items/privateNeeds.ts",
   // These two decide what the list is: one validates it as the Spec is written, one stores it.

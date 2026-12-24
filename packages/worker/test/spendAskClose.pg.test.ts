@@ -101,6 +101,20 @@ describe("spending questions close themselves [pg]", { timeout: 60_000 }, () => 
     expect(audit.rows).toEqual([{ actor: "system", payload: { ask_id: ask.id, work_item_id: f.parent, decision_type: "spend_past_envelope", reason: "limit_covered" } }]);
   });
 
+  it("a piece at In progress is asked for itself once a raise has answered its parent's question and its build no longer fits", async () => {
+    const f = await world();
+    expect(await raise(f)).toBe("raised");
+    const piece = f.kids.k1!;
+    await admin.query("UPDATE work_items SET stage = 'in_progress', envelope_id = $2 WHERE id = $1", [piece, f.envelope]);
+    await run(f, piece, "refused_spend");
+    const ask = () => createEnvelopeAsk(receiptPool)({ accountId: f.t.accountId, workItemId: piece, runUsd: 100 });
+    expect(await ask(), "the open question stands for it").toBe("already_asked");
+    await setLimit(f, 90);
+    expect(await ask()).toBe("raised");
+    expect(await ask()).toBe("already_asked");
+    expect((await open(f)).length).toBe(2);
+  });
+
   it("finished work closes it as work_moved_on although the limit is still too low; an unstarted piece keeps it", async () => {
     const f = await world();
     await raise(f);

@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { enqueueDedupeKey, recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { isQueuedSql, readQueuedToMerge } from "@fx/core/src/work-items/mergeReadiness.js";
 import type { PoolClient } from "pg";
-import { applyQueueEvent, HOST_DEQUEUED_REASON, HOST_RETRY_USED_REASON, readHostQueued, settleHostDequeue, stopOnRemovals, takeSlot } from "../../src/mergeQueue/index.js";
+import { applyQueueEvent, enqueueEntry, HOST_DEQUEUED_REASON, HOST_RETRY_USED_REASON, readHostQueued, settleHostDequeue, stopOnRemovals, takeSlot } from "../../src/mergeQueue/index.js";
 import { seedRepo } from "../build/helpers/seed.js";
 import { pgHarness } from "../helpers/pgHarness.js";
 import { shaOf, startQueueRepo, type QueueItem, type QueueRepo } from "./helpers/queueRepo.js";
@@ -144,6 +144,22 @@ describe("host-queue settle and the one automatic retry [pg]", () => {
     const it = await enqueued(r, 7);
     await removal(r, it, it.head, { actor: "user", payloadReason: "MANUAL" });
     expect(await r.entry(7)).toMatchObject({ state: "stopped", reason: HOST_DEQUEUED_REASON });
+  });
+
+  it("Check the merge files the stopped entry again once the press got through, and the take guard lets it run", async () => {
+    const r = await setup([7]);
+    const it = await enqueued(r, 7);
+    await removal(r, it, it.head, { actor: "user", payloadReason: "MANUAL" });
+    const again = () => tenant(r, (c) => enqueueEntry(c, { accountId: r.accountId, repoId: r.repoId, workItemId: it.workItemId, prNumber: 7, headSha: it.head, dependsOnPrNumber: null, approvedAt: new Date() }));
+    const press = (state: string) =>
+      db.admin.query(`INSERT INTO run_action_requests (account_id, kind, target_id, requested_by, principal_kind, idempotency_key, request_hash, state, outcome, finished_at) VALUES ($1, 'advance_work_item', $2, 'session:x', 'session', gen_random_uuid()::text, $3, $4, '{}'::jsonb, now())`, [r.accountId, it.workItemId, `press:${createHash("sha256").update(`advance_work_item:${it.workItemId}`).digest("hex")}`, state]);
+    expect((await again()).outcome).toBe("unchanged");
+    await press("failed");
+    expect((await again()).outcome, "a press that did not get through").toBe("unchanged");
+    await press("done");
+    expect((await again()).outcome).toBe("requeued");
+    expect(await r.entry(7)).toMatchObject({ state: "queued", reason: null });
+    expect(await tenant(r, async (c) => stopOnRemovals(c, { entry: (await enqueueEntry(c, { accountId: r.accountId, repoId: r.repoId, workItemId: it.workItemId, prNumber: 7, headSha: it.head, dependsOnPrNumber: null, approvedAt: new Date() })).entry, holder: "x" }))).toBeNull();
   });
 
   it("the head rule: a removal of a head the item moved on from, or of an entry with no enqueue fact, changes nothing", async () => {

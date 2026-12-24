@@ -263,7 +263,8 @@ export async function enqueueEntry(client: Queryable, input: EnqueueInput): Prom
 
   const sameHead = existing.headSha === input.headSha && existing.dependsOnPrNumber === dependsOn;
   // D#598 P3c (C25): the person's "Check the merge" (the Review-passed advance) re-files the entry for the same head after a failed base change (the cause was outside the entry), so that one stop is not "unchanged". The gate's automatic re-ask and the parked-stage sweep never reach this.
-  const keepsStop = existing.state === "stopped" && existing.reason !== "retarget_failed";
+  // A stop for a person's removal is lifted by their press (`listHeadRemovals` leaves out what it answered), so Check the merge re-files that entry too.
+  const keepsStop = existing.state === "stopped" && existing.reason !== "retarget_failed" && !(existing.reason === HOST_DEQUEUED_REASON && (await removalVerdict(client, existing)).verdict === "none");
   if (sameHead && (existing.state === "queued" || existing.state === "in_flight" || existing.state === "awaiting_work" || keepsStop)) {
     return { entry: existing, outcome: "unchanged" };
   }

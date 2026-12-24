@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { PRESS_MARK } from '../runActions/press.js';
 
 /**
  * D#694 B6-5: what a person did to the merge queue from the card, recorded as an audit row in the same transaction as the action. The audit row IS the recorded intent
@@ -40,6 +41,21 @@ export const queueIntentsSql = (item: string, head: string, window: string): str
 /** SQL: when the newest press of `action` for this item, pull request and head was recorded (placeholders or columns given by the caller), or NULL. */
 export const queueAuditAtSql = (action: typeof QUEUE_AGAIN_ACTION, item: string, pr: string, head: string): string =>
   `(SELECT max(i.created_at) FROM ${queueIntentsSql(item, head, 'NULL')} i WHERE i.action = '${action}' AND i.pr_number = ${pr}::int)`;
+
+/**
+ * SQL: whether a person's queue press ends the removal recorded at `since` (all five arguments are SQL expressions). It is Check the merge or Queue again: an owner's or admin's press
+ * of the item's own start (the marked request whose hash names nothing but the item), not refused and not failed. Answering a spending or start question files the same hash under its
+ * own key and is not counted, and neither is a press made at Needs a person (Build again) or at Discussing (Back to discussion, Treat as a feature, which start the
+ * same request after their own move), unless Queue again was recorded there.
+ */
+export const queuePressSql = (account: string, item: string, pr: string, head: string, since: string): string =>
+  `(EXISTS (SELECT 1 FROM run_action_requests q
+      WHERE q.account_id = ${account} AND q.target_id = ${item} AND q.kind = 'advance_work_item' AND q.principal_kind = 'session' AND q.state NOT IN ('refused', 'failed') AND q.created_at > ${since}
+        AND q.request_hash = '${PRESS_MARK}' || encode(sha256(convert_to('advance_work_item:' || (${item})::text, 'UTF8')), 'hex')
+        AND NOT (COALESCE(q.idempotency_key, '') LIKE ANY (ARRAY['startask:%', 'subitem:%', 'child:%']))
+        AND COALESCE((SELECT t.to_stage FROM work_item_transitions t WHERE t.account_id = q.account_id AND t.work_item_id = q.target_id AND t.created_at <= q.created_at
+              ORDER BY t.created_at DESC, t.id DESC LIMIT 1), '') NOT IN ('needs_human', 'discussing'))
+    OR COALESCE(${queueAuditAtSql(QUEUE_AGAIN_ACTION, item, pr, head)} > ${since}, false))`;
 
 /**
  * Whether a Remove press of this head of this pull request, recorded within the last REMOVE_INTENT_WINDOW_MINUTES, is still unanswered: a Remove row counts unless a

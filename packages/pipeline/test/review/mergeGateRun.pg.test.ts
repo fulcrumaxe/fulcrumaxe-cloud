@@ -506,6 +506,56 @@ describe("D#694 B5: a base branch behind GitHub's merge queue", () => {
   });
   beforeEach(() => clearMergeQueueModeCache());
 
+  it.each(["Request changes", "Build again"] as const)("after %s the removal still holds when only main was merged in, and lifts with a real push", async (button) => {
+    const w = await world({ repo: withQueue() });
+    await passBoth(w);
+    const fact = (kind: string, code: string, key: string, head: string, reasons: string[]) =>
+      h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, dedupe_key, code, reasons, head_sha, pr_number) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)", [w.accountId, w.workItemId, kind, key, code, reasons, head, w.gh.prNumber]);
+    await fact("merge_dequeued", "manual", "removed", HEAD, ["actor_user"]);
+    // Request changes files its own hash; Build again is the item's own start, pressed at Needs a person.
+    if (button === "Build again") await h.admin.query("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'pr_opened', 'needs_human', now(), 'control_plane', $3)", [w.accountId, w.workItemId, randomUUID()]);
+    const hash = button === "Build again" ? createHash("sha256").update(`advance_work_item:${w.workItemId}`).digest("hex") : "request-changes";
+    await h.admin.query("INSERT INTO run_action_requests (account_id, kind, target_id, requested_by, principal_kind, idempotency_key, request_hash, state, outcome, finished_at) VALUES ($1, 'advance_work_item', $2, 'session:x', 'session', $3, $4, 'done', '{}'::jsonb, now())", [w.accountId, w.workItemId, randomUUID(), `press:${hash}`]);
+    const at = async (head: string) => {
+      w.gh.headSha = head;
+      w.gh.checks[head] = [];
+      const out = await queued(w);
+      return "reasons" in out ? out.reasons : [];
+    };
+    const first = "c".repeat(40);
+    const second = "d".repeat(40);
+    await fact("pr_head_pushed", "base_synced", `base_synced:${HEAD}..${first}`, first, []);
+    await fact("pr_head_pushed", "base_synced", `base_synced:${first}..${second}`, second, []);
+    expect(await at(HEAD)).toContain("removed_from_merge_queue_by_person");
+    expect(await at(second)).toContain("removed_from_merge_queue_by_person");
+    expect(w.gh.mergeQueue!.mutations).toEqual([]);
+    const pushed = "e".repeat(40);
+    await fact("pr_head_pushed", "observed", `observed:${second}..${pushed}`, pushed, []);
+    expect(await at(pushed)).not.toContain("removed_from_merge_queue_by_person");
+  });
+
+  it.each([["through the queue", true], ["directly", false]] as const)("a person's removal that lands while the check is running is honoured: %s", async (_l, inQueue) => {
+    const w = await world({ repo: inQueue ? withQueue() : {} });
+    await passBoth(w);
+    const http = fakeGitHubRest(w.gh);
+    let removed = false;
+    const late = {
+      ...http,
+      request: async (req: Parameters<typeof http.request>[0]) => {
+        if (!removed && req.path.includes("/check-runs")) {
+          removed = true;
+          await h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, dedupe_key, code, reasons, head_sha, pr_number) VALUES ($1, $2, 'merge_dequeued', 'late', 'manual', ARRAY['actor_user'], $3, $4)", [w.accountId, w.workItemId, HEAD, w.gh.prNumber]);
+        }
+        return http.request(req);
+      },
+    };
+    const out = await runMergeGateForItem({ pool: h.runWriterPool, repoVisibility: async () => "private" as const, http: late, ...(inQueue ? { queueDocuments } : {}) }, { accountId: w.accountId, workItemId: w.workItemId, prNumber: w.gh.prNumber });
+    expect(removed).toBe(true);
+    expect(out).toMatchObject({ outcome: "ready_human_merges", reasons: ["removed_from_merge_queue_by_person"] });
+    expect(w.gh.merges).toEqual([]);
+    expect(w.gh.mergeQueue?.mutations ?? []).toEqual([]);
+  });
+
   it("queue on: the pull request is enqueued bound to the gated head, no direct merge is made, and the driver event carries the entry id (merged_by_gate is not written)", async () => {
     const w = await world({ repo: withQueue() });
     await passBoth(w);

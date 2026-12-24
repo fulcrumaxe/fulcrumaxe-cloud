@@ -1,4 +1,5 @@
 import { HANDLED_EVENT_NAMES } from './handledEventNames.js';
+import { privateQueuePair } from './privateQueuePair.js';
 import { reportSyncFailure } from './syncFailureTag.js';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -11,7 +12,7 @@ import {
 import { classifyAuthor } from '@fx/trust';
 import { recordStage } from '@fx/core/src/work-items/recordStage.js';
 import { cleanWorkItemTitle } from '@fx/core/src/work-items/title.js';
-import { DEQUEUE_SUCCESS_CODES, HOLD_SEEN, PLATFORM_HOLD_CODE, dequeueReasonCode, queueRemovalActor, enqueuedHead, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
+import { DEQUEUE_SUCCESS_CODES, HEAD_UNKNOWN, HOLD_SEEN, PLATFORM_HOLD_CODE, dequeueReasonCode, queueRemovalActor, enqueuedHead, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
 import { removeIntentRecent } from '@fx/core/src/work-items/queueIntent.js';
 import { reportError } from '@fx/telemetry';
 import { IllegalStageTransitionError } from '@fx/core/src/work-items/stages.js';
@@ -173,12 +174,17 @@ export interface TransitionPrEvent {
   headSha?: string;
 }
 
+/** Removal reasons that name GitHub's own cause, whoever the sender is: a delivery that cannot be tied to what was sent is still GitHub's when it carries one. */
+const GITHUB_OWN_CAUSES: ReadonlySet<string> = new Set(['merge_conflict', 'ci_failure', 'ci_timeout', 'failed_checks', 'branch_protections', 'git_tree_invalid', 'invalid_merge_commit']);
+
 /**
  * D#694 B6-3: who removed a pull request from the merge queue. The host's own reason is the primary signal: `manual` is a person. Only when the host gave no reason does the
  * sender's type decide (a `User`). Any other reason is the queue's own doing, whoever the sender is. (GitHub's documented reason values could not be confirmed from its docs
  * when this was written, so `manual` is the one value relied on; the product's own removal, B6-5, will be told apart by the intent it records itself.)
  */
 export function queueActor(reasonCode: string | null, senderType: unknown): 'user' | 'app' {
+  // A removal that states neither a reason nor who sent it cannot be told from a person's, and is held as one.
+  if (senderType === undefined && (reasonCode === null || reasonCode === 'unspecified')) return 'user';
   return queueRemovalActor(reasonCode, senderType);
 }
 
@@ -1182,27 +1188,31 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
         (await findChildPullRequestItem(client, ctx.accountId, ctx.repoId, ctx.repo.fullName, mapped.prNumber, mapped.headRef ?? null, { isFork: mapped.isFork, trusted: mapped.trust === 'trusted', baseIsDefault: mapped.baseIsDefault === true })) ??
         (await findPullRequestItem(client, ctx.accountId, ctx.repoId, mapped.prNumber, mapped.linkedIssueNumber, { repoFullName: ctx.repo.fullName, headRef: mapped.headRef ?? null }));
       if (!workItemId) return { applied: 'skipped', reason: unlinkedReason(mapped.linkedIssueNumber) };
+      // A paired item's public pull request is recorded under the private pair (privateQueuePair.ts). The key of an enqueue stays the public head, which is what was sent.
+      const found = await privateQueuePair(client, ctx.accountId, workItemId, { repoFullName: ctx.repo.fullName, prNumber: mapped.prNumber, headSha: mapped.headSha });
       if (mapped.action === 'enqueued') {
+        const at = found.determined ? found : { prNumber: mapped.prNumber, headSha: mapped.headSha };
         // The gate's own row for this head has the same key, so whichever arrives first is the one row (a manual enqueue has no gate row).
-        const { recorded } = await recordDriverEvent(client, ctx.accountId, { workItemId, kind: 'merge_enqueued', dedupeKey: `enqueued:${mapped.headSha}`, code: 'queue', headSha: mapped.headSha, prNumber: mapped.prNumber });
+        const { recorded } = await recordDriverEvent(client, ctx.accountId, { workItemId, kind: 'merge_enqueued', dedupeKey: `enqueued:${mapped.headSha}`, code: 'queue', headSha: at.headSha, prNumber: at.prNumber });
         // The key is taken (by the gate, or an earlier enqueue of this head). Where a hold has since said something about the arm, say that it is queued again, as its own
         // fact: not a second enqueue fact, so a replayed old delivery cannot make a removed head read as queued. The hold's sweep then reads GitHub and corrects it.
-        if (!recorded) await recordQueuedAgain(client, ctx.accountId, workItemId, { deliveryId: ctx.deliveryId, headSha: mapped.headSha, prNumber: mapped.prNumber });
+        if (!recorded) await recordQueuedAgain(client, ctx.accountId, workItemId, { deliveryId: ctx.deliveryId, headSha: at.headSha, prNumber: at.prNumber });
         return { applied: 'queue_event_recorded', workItemId, recorded };
       }
       // One row per delivery: a second removal of the same head is a second row (the retry rule counts them), a redelivery is not.
       const entry = await latestEnqueue(client, ctx.accountId, workItemId);
       // D#694 B6-5: a removal that follows the Remove button's recorded intent (an audit row for this head, within minutes) is the person's own, "you"; the queue's success reasons are never a removal.
-      const byYou = !DEQUEUE_SUCCESS_CODES.includes(mapped.reason ?? 'unspecified') && (await removeIntentRecent(client, ctx.accountId, workItemId, mapped.prNumber, mapped.headSha));
+      const byYou = !DEQUEUE_SUCCESS_CODES.includes(mapped.reason ?? 'unspecified') && (await removeIntentRecent(client, ctx.accountId, workItemId, found.prNumber, found.headSha));
       const { recorded } = await recordDriverEvent(client, ctx.accountId, {
         workItemId,
         kind: 'merge_dequeued',
         dedupeKey: `dequeued:${ctx.deliveryId}`,
         code: mapped.reason ?? 'unspecified',
-        reasons: [removalFactReason(byYou, mapped.actor)],
-        headSha: mapped.headSha,
-        prNumber: mapped.prNumber,
-        ...(entry !== null && entry.headSha === mapped.headSha && entry.queueEntryId !== null ? { queueEntryId: entry.queueEntryId } : {}),
+        // A removal that cannot be tied to what was sent is nobody's we can name: it holds rather than retries.
+        reasons: [removalFactReason(byYou, found.determined ? mapped.actor : GITHUB_OWN_CAUSES.has(mapped.reason ?? '') ? 'app' : 'unknown'), ...(found.determined ? [] : [HEAD_UNKNOWN])],
+        headSha: found.headSha,
+        prNumber: found.prNumber,
+        ...(entry !== null && entry.headSha === found.headSha && entry.queueEntryId !== null ? { queueEntryId: entry.queueEntryId } : {}),
       });
       return { applied: 'queue_event_recorded', workItemId, recorded };
     }

@@ -1416,6 +1416,7 @@ describe("D#694 B6-5: the merge-queue line and the banner read the derived merge
     [{ state: "queued", position: 3 }, "queued", /^In GitHub's merge queue, position 3 since /],
     [{ state: "removed", removed_by: "you" }, "removed_you", /^Removed from the merge queue by you at Oct 31, 2026, 7:30 PM\.$/],
     [{ state: "removed", removed_by: "person" }, "removed_person", /^Removed from the merge queue by a person on GitHub at /],
+    [{ state: "removed", removed_by: "unknown" }, "removed_unknown", /^Removed from the merge queue; who removed it is not known at /],
     [{ state: "removed", removed_by: "github", reason: "merge_conflict" }, "removed_by_host", /^GitHub removed it from the merge queue at Oct 31, 2026, 7:30 PM: merge conflict\.$/],
     [{ state: "removed", removed_by: "github" }, "removed_by_host", /^GitHub removed it from the merge queue at Oct 31, 2026, 7:30 PM\.$/],
     [{ state: "removed", removed_by: "github", reason: "not_in_queue_reconciled" }, "reconciled", /^GitHub's merge queue no longer lists it \(found on a later check\) at /],

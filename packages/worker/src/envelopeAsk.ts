@@ -4,6 +4,7 @@ import { resolveActionRules } from "@fx/db/src/actionRules.js";
 import type { ChildLaunchDeps } from "@fx/core/src/decisions/childLaunch.js";
 import { raiseLimitLabel } from "@fx/core/src/decisions/envelopeRaise.js";
 import { raiseAskMarked } from "@fx/core/src/decisions/raiseAskMarked.js";
+import { raisedPastAskSql } from "@fx/core/src/decisions/spendAskState.js";
 import { getCurrentDialSetting } from "@fx/db/src/decisions.js";
 import { DIAL_VERSION_CATALOGUE_DEFAULT, writeReceipt } from "@fx/db/src/receiptWriter.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -81,7 +82,8 @@ export function createEnvelopeAsk(receiptPool: Pool) {
       let { workItemId, childId } = input;
       const parent = childId === undefined ? await limitParent(client, accountId, workItemId) : null;
       if (parent !== null) {
-        const open = await client.query("SELECT 1 FROM decision_asks WHERE account_id = $1 AND work_item_id = $2 AND decision_type = 'spend_past_envelope' AND state IN ('open', 'overdue') LIMIT 1", [accountId, parent.id]);
+        // A question a later raise has answered holds nothing (spendAskState.ts), so it does not stand in for one about a piece that no longer fits.
+        const open = await client.query(`SELECT 1 FROM decision_asks a WHERE a.account_id = $1 AND a.work_item_id = $2 AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue') AND NOT ${raisedPastAskSql('a')} LIMIT 1`, [accountId, parent.id]);
         if (parent.inProgress && open.rows.length > 0) return "already_asked";
         if (!parent.inProgress) [workItemId, childId] = [parent.id, workItemId];
       }
