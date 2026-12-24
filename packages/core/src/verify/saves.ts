@@ -20,21 +20,41 @@ export type SavedIn = (typeof SAVED_IN)[number];
 
 /** What the browser keeps by itself: our list, so a tester's "browser" is believed only for these. "Window" alone is where a point happens, not what it keeps. */
 const KEPT_BY_THE_BROWSER = /\b(?:theme|dock|filters?|(?:desktop )?icons?|window (?:position|size|layout|placement)s?|open windows)\b|\bwallpaper (?:choice|chosen|selected)\b|\b(?:choos\w*|chose|chosen|pick\w*|select\w*)\b[^.;]{0,40}\bwallpaper\b/i;
-/** A sentence or clause that says outright nothing is kept. One that goes on to a reload says the opposite ("does not change after a reload"). */
-const SAYS_NOT_SAVED = /(?:\bnothing (?:is|gets|was) (?:saved|written|sent|changed)\b|\b(?:does|do|is|are) not (?:change|changed|save|saved)\b|\b(?:doesn't|don't|isn't|aren't) (?:change|changed|save|saved)\b|\bsaves nothing\b|\bwithout saving\b)(?![^.;:]*\breload)/i;
-const speaksOfSaving = (text: string): boolean => claimsSave(text.split(/(?<=[.;:])\s+/).filter((part) => !SAYS_NOT_SAVED.test(part)).join(' '));
-
+/** What only the server keeps. A point that names one of these is not the browser's to answer for, whatever browser-kept word it also has. */
+const KEPT_BY_THE_SERVER = /\b(?:comments?|repl(?:y|ies)|discussions?|notes?|items?|rules?|exclud\w*|exclusions?|pins?|notices?|repos?|repositor(?:y|ies)|settings?|roles?|budgets?|limits?|tokens?|webhooks?|runners?|memor(?:y|ies)|accounts?|titles?|names?|priority|specs?|proposals?|approvals?|connections?)\b/i;
+/**
+ * A word of change in any form: the verb, the participle also where it describes ("the deleted comment", "a pinned file"), "can be ...". A point that has one asks
+ * for a change, or for what a change left behind, and words cannot say which. So with no write seen it never passes by itself. Verbs that only work the screen
+ * (open, choose, select, press, type, clear) are none.
+ */
+const CHANGE_WORD = /\b(?:add(?:s|ed|ing)?|delet(?:e|es|ed|ing|ion)|remov(?:e|es|ed|ing|al)|creat(?:e|es|ed|ing|ion)|renam(?:e|es|ed|ing)|edit(?:s|ed|ing)?|dismiss(?:es|ed|ing|al)?|exclud(?:e|es|ed|ing)|post(?:s|ed|ing)?|repl(?:y|ies|ied|ying)|clos(?:e|es|ed|ing)|reopen(?:s|ed|ing)?|sav(?:e|es|ed|ing)|persist(?:s|ed|ing)?|chang(?:e|es|ed|ing)|(?:un)?pin(?:s|ned|ning)?|updat(?:e|es|ed|ing)|sets?|send(?:s|ing)?|sent|writ(?:e|es|ing|ten)|wrote|submit(?:s|ted|ting)?|upload(?:s|ed|ing)?|approv(?:e|es|ed|ing)|reject(?:s|ed|ing)?|cancel(?:s|led|ling)?|merg(?:e|es|ed|ing)|archiv(?:e|es|ed|ing)|restor(?:e|es|ed|ing)|mov(?:e|es|ed|ing)|enabl(?:e|es|ed|ing)|disabl(?:e|es|ed|ing)|(?:dis)?connect(?:s|ed|ing)?|invit(?:e|es|ed|ing)|revok(?:e|es|ed|ing)|(?:un)?install(?:s|ed|ing)?|rais(?:e|es|ed|ing))\b/i;
+/** "Nothing is saved" says outright that there is no change: it is not counted as a word of one. */
+const SAYS_NOTHING = /\bnothing (?:is|gets|was) (?:saved|written|sent|changed)\b/gi;
+const namesAnyChange = (text: string): boolean => CHANGE_WORD.test(text.replace(SAYS_NOTHING, ' '));
+/**
+ * A point about a refusal: something is tried, it is refused and nothing is saved. Seeing the refusal is the whole of it. One sentence of exactly that shape, in which
+ * the refusal is said to happen ("shows an error", "is refused", "is not possible"), is not denied ("without an error", "no error"), and no change is said to have
+ * been made before it.
+ */
+const ENDS_IN_NOTHING = /^[^.;:,]+?(?:,| and|, and) nothing (?:is|gets|was) (?:saved|written|sent|changed)\.?$/i;
+const SAYS_REFUSAL = /\b(?:shows?|gives?|displays?|returns?) (?:an? |the )?(?:[\w-]+ )?(?:error|validation message)\b|\b(?:is|are|gets?) (?:refused|rejected)\b|\b(?:refuses|rejects)\b|\bis not possible\b/i;
+const DENIES_REFUSAL = /\b(?:without|no|not|never)\b[^.;:,]*?\b(?:error|refus\w*|reject\w*|validation)/i;
+const SAYS_DONE = /\b(?:is|are|gets?|was|were)\s+(?:saved|added|created|deleted|removed|renamed|edited|posted|sent|written|changed|closed|reopened)\b|\bsaves\b/i;
+const checksARefusal = (text: string): boolean => ENDS_IN_NOTHING.test(text) && SAYS_REFUSAL.test(text) && !DENIES_REFUSAL.test(text) && !SAYS_DONE.test(text.replace(/\bnothing (?:is|gets|was) \w+/i, ''));
 /**
  * A passed point against the browser server's count of writes while it was checked (`writes`: undefined when the count cannot be trusted).
  * `not_passed`: it says the app saved something and nothing was sent. `person`: statement, record and the point's own words do not fit.
  */
 export function judgeSaved(kept: SavedIn | undefined, writes: number | undefined, text: string): 'ok' | 'not_passed' | 'person' {
   if (kept === 'server') return writes === undefined ? 'person' : writes === 0 ? 'not_passed' : 'ok';
-  if (kept === undefined) return claimsSave(text) ? 'person' : 'ok';
+  const changes = namesAnyChange(text);
+  if (kept === undefined) return claimsSave(text) || (changes && !writes) ? 'person' : 'ok';
+  // A refused try may still send its request, so a count of writes says nothing against it; what the server did save is in its own record, read after the put-back.
+  if (kept === 'nothing' && writes !== undefined && checksARefusal(text.trim())) return 'ok';
   if (writes !== undefined && writes > 0) return 'person';
-  // "Nothing" or "browser", and no write seen: a point that speaks of saving contradicts it, unless what it speaks of is something the browser keeps.
-  if (!speaksOfSaving(text)) return 'ok';
-  return kept === 'browser' && writes === 0 && KEPT_BY_THE_BROWSER.test(text) ? 'ok' : 'person';
+  // "Nothing" or "browser", and no write seen: only a point with no word of change passes, or one about something the browser keeps.
+  if (!changes) return 'ok';
+  return kept === 'browser' && writes === 0 && KEPT_BY_THE_BROWSER.test(text) && !KEPT_BY_THE_SERVER.test(text) ? 'ok' : 'person';
 }
 
 /** Tables a check may change that the app cannot change back: the server's put-back is their undo. */
@@ -44,6 +64,8 @@ export interface VerifyChangeRow {
   table: string;
   /** Null: the row is not put back (yet). */
   outcome: string | null;
+  /** A write on one of the check's practice objects. */
+  practice?: true;
 }
 
 export type SaveShortfall = 'change_not_put_back' | 'change_being_put_back' | 'change_left_standing' | 'nothing_saved' | 'save_unclear';
@@ -82,7 +104,9 @@ export function saveShortfall(changes: readonly VerifyChangeRow[], savedOnServer
   if (changes.some((c) => c.outcome !== null && c.outcome !== 'undone' && c.outcome !== 'restored')) return 'change_not_put_back';
   if (changes.some((c) => c.outcome === null)) return 'change_being_put_back';
   if (changes.some((c) => c.outcome === 'restored' && !PUT_BACK_BY_SERVER.has(c.table))) return 'change_left_standing';
-  if (serverUndo > 0 && !changes.some((c) => c.outcome === 'restored' && PUT_BACK_BY_SERVER.has(c.table))) return 'nothing_saved';
+  // What the app cannot undo: a dismissed notice the server put back, or the practice picture the check deleted.
+  const byServer = (c: VerifyChangeRow) => (c.outcome === 'restored' && PUT_BACK_BY_SERVER.has(c.table)) || (c.practice === true && c.table === 'account_wallpapers');
+  if (serverUndo > 0 && !changes.some(byServer)) return 'nothing_saved';
   if (changes.length === 0) return savedOnServer > 0 ? 'nothing_saved' : null;
   return savedOnServer === 0 ? 'save_unclear' : null;
 }

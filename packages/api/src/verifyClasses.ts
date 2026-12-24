@@ -127,8 +127,6 @@ const REFUSE_READ = [
   "listWebhookEndpoints getWebhookEndpoint listWebhookDeliveries", // webhook-endpoints
 ];
 const REFUSE = [
-  "deleteWallpaper", // wallpapers: a desktop loaded meanwhile forgets the chosen picture, and no put-back brings that choice back
-  "putContextRule deleteContextRule", // context-rules: a real run that starts while one stands keeps it, so none is a check's
   "updateAccountSettings pauseAccount resumeAccount", // account
   "requestAccountDeletion cancelAccountDeletion", // accountDeletion
   "disconnectAllAccount", // accountDisconnectAll
@@ -210,6 +208,8 @@ const REFUSE = [
  * database can put its change back and it reaches nothing outside the database; say why beside it.
  */
 const REVERSIBLE = [
+  "deleteWallpaper", // wallpapers: the check's own practice picture only
+  "putContextRule deleteContextRule", // context-rules: an exclude on the check's own practice item only, which no run reads
   "dismissAccountNotice", // account-notices: the person's own notice
   "createDiscussion reviseDiscussion postComment editComment deleteComment", // discussions: the run's own, for an item of its own
   "closeWorkItem reopenWorkItem", // work-item-actions: items the run made

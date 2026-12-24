@@ -131,6 +131,9 @@ const KINDS = ['document', 'write', 'read'];
 const WHYS = ['401', '403', 'rule', 'no_response'];
 const excused = (e: Refusal): boolean => e.kind === 'read' && (e.why === '401' || e.why === '403') && SANDBOX_EXCUSED_READS.some((r) => r.method === e.method && isPath(r.path, e.path));
 
+/** What the app's shell writes by itself (reports, its session, the workspace preferences): a refused or dropped one is nothing the tester did in a point. */
+const SHELL_OWN_WRITES: ReadonlySet<string> = new Set(['POST /api/rum', 'POST /api/csp-report', 'POST /api/shell/session', 'POST /api/preferences']);
+
 /** Only these keys: a key we do not know may hold something we would be ignoring, so it makes the record unreadable. */
 const only = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
 
@@ -246,6 +249,14 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
   /** The browser server's record holds a request the app refused, so it says which points the refusals belong to. A step left to a person is no refused request. */
   let refusalsPlaced = false;
   let notCompleted = false;
+  /** The points in the order they were begun, and whether one of each point's writes was refused or stopped. */
+  const begunOrder = [...(refusals?.lists.keys() ?? [])];
+  const lostAWrite = (id: string) => refusals!.lists.get(id)!.entries.some((e) => e.kind === 'write' && !excused(e) && !SHELL_OWN_WRITES.has(`${e.method} ${e.path}`));
+  /**
+   * With saving on: a failure after a point the tester's own write was refused in may be what that write left behind. Words do not tell which points depend on each
+   * other, so none is taken to be free of it. With saving off no point is meant to write, and only the point's own refusals hold it.
+   */
+  const followsARefusal = (id: string) => context.saves === true && begunOrder.indexOf(id) > 0 && begunOrder.slice(0, begunOrder.indexOf(id)).some(lostAWrite);
   const judged = !Array.isArray(said.journeys)
     ? said
     : {
@@ -262,6 +273,8 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
             notCompleted ||= blocking.some((e) => !byApp(e));
             return { ...journey, result: 'blocked' };
           }
+          // The failure may be only what the refused step did not do.
+          if (journey.result === 'fail' && followsARefusal(journey.id)) return { ...journey, result: 'blocked' };
           // With no readable record nothing shows that a failure was the app's doing: it is held as blocked, never a defect.
           if (refusals === null && journey.result === 'fail') return { ...journey, result: 'blocked' };
           // A step the card says is a person's: named for them with screen and action. Whatever the tester called the point, it never passes.
@@ -277,7 +290,9 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
           }
           const fit = saved(journey.id, journey.kept);
           // "Saved on the server" needs a write of this point's own that the app answered 2xx: the database's record counts for the whole run.
-          if (fit === 'person' || (context.saves === true && fit === 'ok' && journey.kept === 'server' && list?.saved !== true)) {
+          // And a write of its own that the app answered 2xx contradicts "nothing" and "browser", whatever the count and the point's words say.
+          const ownWrite = list?.saved === true;
+          if (fit === 'person' || (context.saves === true && (journey.kept === 'server' ? fit === 'ok' && !ownWrite : ownWrite && (journey.kept === 'nothing' || journey.kept === 'browser')))) {
             unclear = true;
             return { ...journey, result: 'blocked' };
           }

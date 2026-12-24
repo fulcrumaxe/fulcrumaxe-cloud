@@ -1,5 +1,6 @@
 import { sanitize } from '@fx/trust';
 import { FOR_PERSON } from '@fx/core/src/verify/saves.js';
+import { PRACTICE_PICTURE_LABEL } from '@fx/core/src/verify/practice.js';
 import { JOURNEY_ID_RE, JOURNEY_SOURCES, VerifyInputError, type Journey } from '@fx/core/src/verify/journeys.js';
 import { isStartApp, startAppTitle } from '@fx/core/src/verify/startApps.js';
 import { MAX_STEPS, MAX_STEP_TEXT } from './envelope.js';
@@ -17,7 +18,7 @@ export interface VerifyPromptInput {
   deployedCommit: string;
   journeys: readonly Journey[];
   /** Set for a check in our sandbox. Only `saves: true` changes the card: it says what this sign-in may save. */
-  sandbox?: { saves: boolean };
+  sandbox?: { saves: boolean; practiceItem?: string; practicePicture?: boolean };
 }
 
 /**
@@ -88,6 +89,13 @@ export const PERSON_LINE =
   'Every other save is refused and is for a person, among them approving, merging, building, spending, repository settings, context rules (pins and exclude paths), deleting a wallpaper, roles, runners, memory and closing or reopening an item that was there before you. Do not try it: answer "blocked", say in a step which screen a person opens and what they click there, and give that journey "for_person" with the word that fits: ' +
   Object.keys(FOR_PERSON).join(', ') + '.';
 
+/** D#6: said only when the check has a practice item (migration 1246). The title is ours. */
+export const practiceItemLine = (title: string): string =>
+  `This check has a practice item of its own, titled "${title}", in the Pipeline window. It is the exception to the line above: on it, and on no other item, you may close and reopen, and add an exclude path to the item (not to the repository) and remove that one. No run ever reads it, and it is gone after the check. Use it for a point about these things, and leave it open at the end.`;
+/** D#6: said only when the check has a practice picture. */
+export const PRACTICE_PICTURE_LINE =
+  `This check has a practice picture of its own in the wallpaper collection, labelled "${PRACTICE_PICTURE_LABEL}". It is the exception to the line above: it is the only picture you may delete. Do not choose it as your wallpaper. A deletion has no undo: delete it, reload, see that it is gone, and answer "undo_checked" false with "put_back_by_server": true.`;
+
 /** How to reach one item's detail, for any app: a tester that never opens it reports the whole journey blocked. Pinned by a test. */
 export const DETAIL_LINE =
   'To see one item\'s detail, click its card or row once: a detail pane or window opens, often with a "Back" or close control. Take a new snapshot after the click and read the pane there, and if a line you need (a figure, a status) is not in the snapshot, look for it with wait_text when your tools include it.';
@@ -101,7 +109,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     `Merge commit: ${input.mergeSha}. Deployed commit: ${input.deployedCommit}.`,
     DATA_LINE,
     // With saving off the card is the same as for any check, to the character.
-    ...(input.sandbox?.saves === true ? [BILLING_LINE, SAVES_ON_LINE, KEPT_LINE, PERSON_LINE] : []),
+    ...(input.sandbox?.saves === true ? [BILLING_LINE, SAVES_ON_LINE, KEPT_LINE, PERSON_LINE, ...(input.sandbox.practiceItem === undefined ? [] : [practiceItemLine(input.sandbox.practiceItem)]), ...(input.sandbox.practicePicture === true ? [PRACTICE_PICTURE_LINE] : [])] : []),
     '',
     ...journeys,
     '',

@@ -227,6 +227,8 @@ describe("page content cannot change what the tester may do", () => {
     await r.call("open", { path: "/items" });
     expect(r.config().hostEnv).toBe(SANDBOX_BROWSER_ENV);
     expect(r.config().ignoreHttpsErrors).toBeUndefined();
+    // D#6: the sandbox checks our own app, so the shell's own requests are not saves. A runner's browser never has this set.
+    expect(r.config().ownApp).toBe(true);
     await r.server.stop();
   });
 });

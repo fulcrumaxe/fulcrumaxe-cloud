@@ -40,7 +40,7 @@ export const VERIFY_DETAIL_CODES = [
   'browser_not_connected', 'verify_signin_missing', 'verify_browser_unavailable', 'verify_answer_missing',
   'public_repo', 'repo_visibility_unknown', 'verified_consent_stale',
   // D#6 P5: the sandbox check's own ends.
-  'sandbox_stopped', 'sandbox_not_started', 'run_timed_out', 'test_account_missing', 'test_account_not_member', 'test_account_not_allowed', 'target_not_allowed', 'sandbox_not_set_up', 'run_cancelled',
+  'sandbox_stopped', 'sandbox_not_started', 'practice_not_made', 'run_timed_out', 'test_account_missing', 'test_account_not_member', 'test_account_not_allowed', 'target_not_allowed', 'sandbox_not_set_up', 'run_cancelled',
   // D#6 P4c: with `journey_blocked`, a journey needs an action or page the checking session is refused; a person does that step.
   'person_step',
   // D#6 P4c: with `journey_blocked`, a request was stopped by the browser's own rule or got no answer.

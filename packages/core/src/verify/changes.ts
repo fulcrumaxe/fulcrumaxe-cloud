@@ -23,13 +23,16 @@ export async function restoreVerifyRun(platformOpsPool: Pool, runId: string): Pr
   });
 }
 
-/** What a run recorded, by table and outcome, inside the account's own transaction (no row contents). */
-export async function readVerifyChanges(client: PoolClient, accountId: string, runId: string): Promise<{ table: string; outcome: string | null }[]> {
-  const { rows } = await client.query<{ table: string; outcome: string | null }>(
-    `SELECT table_name AS "table", outcome FROM verify_changes WHERE account_id = $1 AND run_id = $2 AND op <> 'closed'`,
+/**
+ * What a run recorded, by table and outcome, inside the account's own transaction (no row contents). Practice objects are not the app's: the row the platform made
+ * is left out, and a write on one that the put-back removed counts as undone. `practice` marks what was written on them.
+ */
+export async function readVerifyChanges(client: PoolClient, accountId: string, runId: string): Promise<{ table: string; outcome: string | null; practice?: true }[]> {
+  const { rows } = await client.query<{ table: string; outcome: string | null; practice: string | null }>(
+    `SELECT table_name AS "table", outcome, practice FROM verify_changes WHERE account_id = $1 AND run_id = $2 AND op <> 'closed' AND practice IS DISTINCT FROM 'made'`,
     [accountId, runId],
   );
-  return rows;
+  return rows.map((r) => (r.practice === 'on' ? { table: r.table, outcome: r.outcome === 'restored' ? 'undone' : r.outcome, practice: true as const } : { table: r.table, outcome: r.outcome }));
 }
 
 /** Restores every run that has ended, or outlived a session, and still has something recorded. One failure never stops the rest. */
@@ -44,6 +47,16 @@ export async function restoreDueVerifyRuns(platformOpsPool: Pool, onError: (err:
       // fx-swallow-ok: the caller's onError reports it; the next run is still restored.
       onError(err);
     }
+  }
+  // A practice object an earlier put-back had to leave is tried again, on every pass until it is gone (migration 1247).
+  try {
+    await withPlatformOps(platformOpsPool, async (client) => {
+      await client.query("SET LOCAL lock_timeout = '5s'");
+      await client.query('SELECT verify_practice_remove_leftovers()');
+    });
+  } catch (err) {
+    // fx-swallow-ok: the caller's onError reports it; the next pass tries again.
+    onError(err);
   }
   return done;
 }

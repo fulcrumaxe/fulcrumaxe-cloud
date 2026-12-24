@@ -104,6 +104,15 @@ describe('sandboxVerdict', () => {
     expect(out.failedJourneyIds).toEqual([]);
   });
 
+  it.each([['A new discussion can be started', 'The comment count reads 1'], ['An item can be closed', 'The Closed filter shows it']])(
+    'a failure after a refused write on another point is blocked, whatever the two are about (%s, then %s)', (first, second) => {
+      const journeys = JOURNEYS.map((j, i) => ({ ...j, text: i === 0 ? first : second }));
+      const said = answer({ refusals: record(list([refused('POST', '/api/v1/discussions')])), journeys: [journey('c1', { result: 'blocked' }), journey('c2', { result: 'fail' })] });
+      const out = sandboxVerdict(journeys, stored(said), { ...CONTEXT, saves: true });
+      expect(out.failedJourneyIds).toEqual([]);
+      expect((out.input as { result: Array<{ result: string }> }).result.map((r) => r.result)).toEqual(['blocked', 'blocked']);
+    });
+
   it.each([
     ['a refused page', list([refused('GET', '/settings', { kind: 'document' })])],
     ['a refused read that is not excused', list([refused('GET', '/api/v1/tokens')])],
@@ -229,12 +238,27 @@ describe('sandboxVerdict', () => {
     expect(judge(stored(answer({ refusals })))).toMatchObject({ status: 'verified' });
   });
 
+  it('only the tester\'s own writes hold a later failure, and only with saving on', () => {
+    const after = (path: string, saves: boolean) => {
+      const said = answer({ refusals: record(list([refused('POST', path, { why: 'no_response' })])), journeys: [journey('c1'), journey('c2', { result: 'fail' })] });
+      return sandboxVerdict(JOURNEYS, stored(said), { ...CONTEXT, saves }).failedJourneyIds;
+    };
+    for (const own of ['/api/rum', '/api/csp-report', '/api/shell/session', '/api/preferences']) expect(after(own, true), own).toEqual(['c2']);
+    expect(after('/api/v1/discussions', true)).toEqual([]);
+    expect(after('/api/v1/discussions', false)).toEqual(['c2']);
+  });
+
   it('another journey failing leaves the refused one named beside it', () => {
-    const a = answer({ refusals: record(list([refused('POST', '/api/x')])) });
-    a.journeys[1] = journey('c2', { result: 'fail' });
+    // The refused write is on the second point, so the failure of the first, checked before it, is its own.
+    const a = answer({ refusals: record(list(), list([refused('POST', '/api/x')])) });
+    a.journeys[0] = journey('c1', { result: 'fail' });
     const out = sandboxVerdict(JOURNEYS, stored(a), CONTEXT);
-    expect(out.input).toMatchObject({ status: 'failed', result: [{ id: 'c1', result: 'blocked', refused: ['POST /api/x'] }, { id: 'c2', result: 'fail' }] });
-    expect(out.failedJourneyIds).toEqual(['c2']);
+    expect(out.input).toMatchObject({ status: 'failed', result: [{ id: 'c1', result: 'fail' }, { id: 'c2', result: 'blocked', refused: ['POST /api/x'] }] });
+    expect(out.failedJourneyIds).toEqual(['c1']);
+    // The other way round, with saving on, the later failure goes to a person and files nothing.
+    const later = answer({ refusals: record(list([refused('POST', '/api/x')])) });
+    later.journeys[1] = journey('c2', { result: 'fail' });
+    expect(sandboxVerdict(JOURNEYS, stored(later), { ...CONTEXT, saves: true }).failedJourneyIds).toEqual([]);
   });
 
   it('the account is the server\'s, and a lost session is a refused sign-in', () => {
@@ -309,6 +333,11 @@ describe('D#6: a sandbox check that may save', () => {
     // Another point's write does not count for this one.
     const other = sandboxVerdict(JOURNEYS, stored(answer({ writes_seen: { c1: 1, c2: 1 }, refusals: record(list(), { ...list(), saved: true }) }, { kept: 'server' })), { ...CONTEXT, saves: true });
     expect(other.input).toMatchObject({ status: 'unverified', detail: 'save_unclear' });
+  });
+
+  it.each(['nothing', 'browser'])('a recorded write of the point\'s own contradicts "%s", with the count unknown and no word of saving', (kept) => {
+    const out = sandboxVerdict(JOURNEYS, stored(answer({ writes_seen: {}, refusals: record({ ...list(), saved: true }) }, { kept })), { ...CONTEXT, saves: true });
+    expect(out.input).toMatchObject({ status: 'unverified', reason: 'journey_blocked', detail: 'save_unclear' });
   });
 
   it.each(['pass', 'blocked'])('a point left to a person never passes, though the tester calls it %s', (result) => {

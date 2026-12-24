@@ -29,13 +29,45 @@ describe('D#6: the rules of a check that saves', () => {
     for (const text of ['The chosen wallpaper is saved', 'The dock keeps the app after a reload: adding it is saved', 'The filters are saved']) expect(judgeSaved('browser', 0, text), text).toBe('ok');
     expect(judgeSaved('browser', 0, 'A note added in the Pipeline window is saved')).toBe('person');
     expect(judgeSaved('nothing', 0, 'The filters are saved')).toBe('person');
-    // A point that says outright nothing is kept, or one that does not speak of saving, is judged as before.
+    // A browser-kept word does not outweigh something the server keeps in the same point.
+    for (const text of ['A comment is saved and its icon is shown', 'The role filter shows the saved role setting', 'A note is saved and the dock shows a badge']) expect(judgeSaved('browser', 0, text), text).toBe('person');
+    // A point that says outright nothing is kept, and one with no word of change, passes.
     expect(judgeSaved('nothing', 0, 'Nothing is saved: after a reload all four filters are empty, as today.')).toBe('ok');
-    expect(judgeSaved('nothing', 0, 'The selected value saved for a role does not change; only the text shown changes.')).toBe('ok');
     expect(judgeSaved('nothing', 0, 'The page opens')).toBe('ok');
     expect(judgeSaved('nothing', 0, 'The name is saved and does not change after a reload')).toBe('person');
     expect(judgeSaved(undefined, 0, 'The name is saved')).toBe('person');
+    // A change said in the past: no pass without the save it needs.
+    for (const text of ['The comment, once posted, is still there after a reload', 'After the item is closed, it is still in the list after a reload']) expect(judgeSaved('nothing', 0, text), text).toBe('person');
+    // A refusal being checked: the error seen is the point, whether or not a request went out.
+    const empty = 'Saving an empty title shows an error and nothing is saved';
+    for (const writes of [0, 1]) expect(judgeSaved('nothing', writes, empty)).toBe('ok');
+    expect(judgeSaved('nothing', 0, 'Adding the same rule twice is refused and nothing is saved')).toBe('ok');
+    // No refusal is said to happen: what says it is saved needs its own write.
+    for (const text of ['The comment is saved without an error and nothing is changed', 'The note is saved, an error is not shown and nothing is changed']) expect(judgeSaved('nothing', 0, text), text).toBe('person');
+    expect(judgeSaved('nothing', 0, 'Saving a title shows an error if it is empty, and a full one is saved')).toBe('person');
+    expect(judgeSaved('nothing', 0, `${empty}. A full title is saved.`)).toBe('person');
     expect(judgeSaved(undefined, 3, 'The page opens')).toBe('ok');
+  });
+
+  it('passes a point with "nothing" and no write only when it has no word of change', () => {
+    const goToAPerson = [
+      'A comment can be posted', 'An item can be closed', 'The author deletes a comment', 'A comment is deleted', 'An exclude rule can be added to an item',
+      'The deleted comment is gone after a reload', 'The changed priority is shown after a reload', 'A pinned file is still pinned after a reload',
+      'Closed items stay closed after a reload', 'A dismissed notice stays dismissed after a reload',
+      // "No error" is not a refusal.
+      'Deleting a comment works without an error and nothing is changed', 'A comment is posted and no error is shown and nothing is sent', 'A comment is posted and shows no error and nothing is sent',
+    ];
+    for (const text of goToAPerson) {
+      for (const kept of ['nothing', 'browser', undefined] as const) expect(judgeSaved(kept, 0, text), `${kept} ${text}`).toBe('person');
+    }
+    const display = [
+      'The page opens', 'The list sorts by date', 'The card shows the title and the author', 'Each run shows its cost', 'An empty list says that there is nothing yet',
+      'Choose a status, then press "Clear". Status shows "All".', 'Reload the page and open Runs again. Role and Status show "All".', 'The window has a button named Open',
+    ];
+    for (const text of display) expect(judgeSaved('nothing', 0, text), text).toBe('ok');
+    for (const text of ['Posting an empty comment is not possible and nothing is sent', 'A name that is too long is refused and nothing is saved', 'Adding an empty rule shows an error and nothing is saved']) {
+      expect(judgeSaved('nothing', 0, text), text).toBe('ok');
+    }
   });
 
   it('holds the run against the database record', () => {

@@ -68,6 +68,12 @@ const ALLOWLIST: ReadonlyArray<{ fn: string; owner: string; reason: string }> = 
       "1244 (D#6): the trigger on every table that records or refuses a verification run's write. It must write verify_changes and read agent_runs, which no writer of the guarded table may, so it is SECURITY DEFINER, owned by a NOLOGIN role with no login that can become it, pinned search_path, not executable by public. 0720's invoker-plus-helper shape would leave a helper that could be called to forge the record the restore writes back.",
   },
   {
+    fn: 'verify_refuse_practice_reference()',
+    owner: 'verify_keeper',
+    reason:
+      "1247 (D#6): the trigger on every column that points at work_items, refusing the id of a check's hidden practice item. It must see that row across accounts, which no writer may, so it is SECURITY DEFINER, owned by the same NOLOGIN role as 1244's verify_change_guard, pinned search_path, not executable by public. An invoker-rights trigger would need EXECUTE for every writing role on a helper, and one role forgotten there fails ordinary saves. It only reads one row and raises.",
+  },
+  {
     fn: 'engine_operate_off_supersede()',
     owner: 'machine_jobs_owner',
     reason:

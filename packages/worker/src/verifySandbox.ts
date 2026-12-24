@@ -4,6 +4,7 @@ import { withPlatformOps } from "@fx/core/src/tenancy/withPlatformOps.js";
 import { isSigninAllowed, signinAllowlist } from "@fx/core/src/auth/signinAllowlist.js";
 import { revokeVerifySession, signVerifySession, verifySessionSettings, verifySigningConfigured } from "@fx/core/src/auth/verifyRunSession.js";
 import { restoreVerifyRun } from "@fx/core/src/verify/changes.js";
+import { createPracticeObjects, type PracticeNeeds } from "@fx/core/src/verify/practice.js";
 import type { VerifyDetailCode } from "@fx/core/src/verify/rows.js";
 import { operatorTokenFor, verifyTargetHost, type VerifyAccessPort, type VerifyRouteEntry, type VerifyTarget } from "@fx/runner";
 
@@ -28,6 +29,8 @@ export interface VerifySandbox extends VerifyAccessPort {
   enabled(repoId: string): boolean;
   excused: ReadonlySet<string>;
   saves(): boolean;
+  /** The practice objects a check that may save gets (migration 1246). */
+  practice(runId: string, repoId: string, itemTitle: string, needs: PracticeNeeds): Promise<void>;
   /** Why no session could be signed for this account and address, or null. Signs nothing. */
   check(accountId: string, baseUrl: string): Promise<VerifyDetailCode | null>;
 }
@@ -58,6 +61,7 @@ export function createVerifySandbox(deps: { pool: Pool; platformOpsPool: Pool; e
     check,
     excused: hooks.excused(),
     saves: () => hooks.saves(),
+    practice: (runId, repoId, itemTitle, needs) => createPracticeObjects(deps.platformOpsPool, runId, repoId, itemTitle, needs),
     enabled: (repoId) => verifySessionSettings(env)?.repoIds.has(repoId.toLowerCase()) === true,
     async open({ accountId, runId, baseUrl }) {
       if ((await check(accountId, baseUrl)) !== null) return null;
