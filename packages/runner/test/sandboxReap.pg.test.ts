@@ -4,6 +4,7 @@ import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { STRAY_RUNNING_GRACE_MS, sweepSandboxReap, type SweepSandboxReapInput } from "../src/sandboxReap.js";
 import { SandboxTarget } from "../src/targets/sandboxTarget.js";
 import { createVercelSandboxPort } from "../src/vercelSandboxPort.js";
+import { SnapshotCleanupError } from "../src/sandboxSnapshots.js";
 import { buildExecutionRun } from "../src/startAgentRun.js";
 import { sandboxNameFor } from "../src/sandboxNaming.js";
 import { seedAccount, seedRepo } from "./helpers/seed.js";
@@ -92,6 +93,19 @@ describe("D#2 SANDBOX-REAPER-1a: the end-of-item pass [pg]", () => {
       expect(h.fakeSandbox.state.snapshots).toEqual([]);
       expect(await reapRow(c.name)).toEqual({ state: "deleted", reason: "terminal" });
       expect(await audit(c.name)).toEqual([{ account_id: w.accountId, payload: { reason: "terminal", sandbox_name: c.name, run_id: c.runId } }]);
+    });
+
+    it.each([
+      ["with no delete sent releases the claim at once", new SnapshotCleanupError("provider_error"), "skipped"],
+      ["after a delete was sent leaves the claim to expire", new SnapshotCleanupError("out_of_time", [], true), "claimed"],
+    ])("saved copies that could not be removed: a failure %s; the sandbox stays, an alert is raised, nothing is audited", async (_label, failure, state) => {
+      const w = await world();
+      const c = await candidate(w, 6);
+      const port = { ...deps().port, sandboxState: async () => "stopped" as const, deleteSandbox: async () => Promise.reject(failure) };
+      const result = await sweepSandboxReap({ ...deps(), port }, { pass: "terminal", mode: "on", now: Date.now(), cursor: null, maxCalls: 60, timeBudgetMs: 600_000 });
+      expect(result).toMatchObject({ deleted: 0, skipped: 1, alerts: ["sandbox_snapshots_not_deleted"] });
+      expect(await reapRow(c.name)).toEqual({ state, reason: "terminal" });
+      expect(await audit(c.name)).toEqual([]);
     });
 
     it("the superseded issue row is closed while its typed twin is open: nothing is deleted or claimed", async () => {

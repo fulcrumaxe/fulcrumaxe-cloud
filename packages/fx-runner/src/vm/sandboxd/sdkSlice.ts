@@ -34,6 +34,7 @@ export interface SdkSandbox {
   readonly timeout?: number;
   /** When the sandbox was created: the port tells a kept sandbox from one its own create may have made. */
   readonly createdAt?: Date;
+  readonly currentSnapshotId?: string;
   currentSession(): { readonly sessionId: string; getCommand?(cmdId: string, opts?: { signal?: AbortSignal }): Promise<SdkCommand> };
   listSessions(params?: { limit?: number; cursor?: string; sortOrder?: "asc" | "desc"; signal?: AbortSignal }): Promise<SdkSessionPage>;
 }
@@ -44,7 +45,10 @@ export interface SdkListedSandbox {
   createdAt: number;
   updatedAt: number;
   status: "pending" | "running" | "stopping" | "stopped" | "failed" | "aborted" | "snapshotting";
+  currentSnapshotId?: string;
 }
+
+export interface SdkSnapshot { id: string; sourceSessionId: string; status: "created" | "deleted" | "failed"; createdAt: number }
 export interface SdkSandboxListPage { sandboxes: SdkListedSandbox[]; pagination: { next: string | null } }
 
 export interface VercelCredentials { teamId: string; projectId: string; token: string }
@@ -64,4 +68,8 @@ export interface VercelSandboxSdk {
   create(params: SdkCreateParams): Promise<SdkSandbox>;
   get(params: { name: string; resume?: boolean; signal?: AbortSignal; fetch?: typeof fetch } & VercelCredentials): Promise<SdkSandbox>;
   list?(params: { namePrefix: string; sortBy?: "name"; cursor?: string; signal?: AbortSignal; fetch?: typeof fetch } & VercelCredentials): Promise<SdkSandboxListPage>;
+  snapshots?: {
+    list(params: { name: string; limit: number; cursor?: string; sortOrder?: "asc" | "desc"; signal?: AbortSignal; fetch?: typeof fetch } & VercelCredentials): Promise<{ snapshots: SdkSnapshot[]; pagination: { next: string | null } }>;
+    get(params: { snapshotId: string; signal?: AbortSignal; fetch?: typeof fetch } & VercelCredentials): Promise<{ status: SdkSnapshot["status"]; delete(opts?: { signal?: AbortSignal }): Promise<void> }>;
+  };
 }

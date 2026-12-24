@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { READ_OUTAGE_MS, READ_PAUSE_MAX_MS } from "./readerConfig.js";
-import { Sandbox } from "@vercel/sandbox";
+import { Sandbox, Snapshot } from "@vercel/sandbox";
+import { removeSandboxSnapshots, SnapshotCleanupError, SNAPSHOT_PAGE_LIMIT, type SdkSnapshot } from "./sandboxSnapshots.js";
 import { reportError } from "@fx/telemetry";
 import type { NetworkPolicy, NetworkPolicyRule as SdkNetworkPolicyRule } from "@vercel/sandbox";
 import { GITHUB_FORWARDED_HOSTS, githubForwardUrlForHost, type NetworkPolicyRule } from "./networkPolicy.js";
@@ -265,6 +266,8 @@ export interface SdkSandbox {
   readonly timeout?: number;
   /** When the sandbox was created (the real SDK always has it): tells a kept sandbox from one this create may have made. */
   readonly createdAt?: Date;
+  /** The snapshot the sandbox stands on, when it has one. */
+  readonly currentSnapshotId?: string;
   /**
    * The sandbox's current session. `getCommand` is on the SESSION, deliberately: the Sandbox's own `getCommand`
    * runs inside the SDK's auto-resume wrapper and can start a new, billable session on a stopped sandbox, the
@@ -307,6 +310,8 @@ export interface SdkListedSandbox {
   createdAt: number;
   updatedAt: number;
   status: SandboxProviderStatus;
+  /** The snapshot the sandbox stands on, when it has one. */
+  currentSnapshotId?: string;
 }
 
 export interface SdkSandboxListPage {
@@ -337,15 +342,31 @@ export interface VercelSandboxSdk {
   get(params: { name: string; resume?: boolean; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<SdkSandbox>;
   /** One page of the project's sandboxes (`Sandbox.list`); optional so a test double that never lists needs no body. `fetch` is the SDK's own option and lets a test reach a local server. */
   list?(params: { namePrefix: string; sortBy?: "name"; cursor?: string; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<SdkSandboxListPage>;
+  /** `Snapshot.list`, `Snapshot.get` and `Snapshot.delete`, one page or one snapshot at a time. A port without them removes no snapshot itself. */
+  snapshots?: {
+    list(params: { name: string; limit: number; cursor?: string; sortOrder?: "asc" | "desc"; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<{ snapshots: SdkSnapshot[]; pagination: { next: string | null } }>;
+    get(params: { snapshotId: string; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<{ status: SdkSnapshot["status"]; delete(opts?: { signal?: AbortSignal }): Promise<void> }>;
+  };
 }
+
+/** The SDK's snapshot calls, exported for the contract test that runs them against a stand-in `fetch`. A deleted snapshot stays listed, and `get` answers it with status "deleted". */
+export const vercelSnapshots: NonNullable<VercelSandboxSdk["snapshots"]> = {
+  list: async (params) => {
+    const page = await Snapshot.list({ ...params });
+    return { snapshots: page.snapshots, pagination: { next: page.pagination.next } };
+  },
+  get: (params) => Snapshot.get({ ...params }),
+};
 
 const realSdk: VercelSandboxSdk = {
   create: (params) => Sandbox.create({ ...params }),
   get: (params) => Sandbox.get({ ...params }),
   list: async (params) => {
-    const page = await Sandbox.list({ ...params });
+    // An empty prefix means every sandbox of the project.
+    const page = await Sandbox.list({ ...params, namePrefix: params.namePrefix || undefined });
     return { sandboxes: page.sandboxes, pagination: { next: page.pagination.next } };
   },
+  snapshots: vercelSnapshots,
 };
 
 export interface CreateVercelSandboxPortOptions {
@@ -649,7 +670,7 @@ async function guardedCall<T>(operation: string, fn: () => Promise<T>): Promise<
     return await fn();
   } catch (err) {
     if (err instanceof SandboxNotFoundError || err instanceof SandboxNameConflictError) throw err;
-    if (err instanceof SandboxPortError) throw err;
+    if (err instanceof SandboxPortError || err instanceof SnapshotCleanupError) throw err;
     throw new SandboxPortError(operation, statusOf(err), providerCodeOf((err as { json?: { error?: { code?: unknown } } } | null)?.json?.error?.code));
   }
 }
@@ -1009,6 +1030,8 @@ const OWN_CREATE_SKEW_MS = 30_000;
  * wait. Still busy when it ends: `sandbox_busy`, and Continue can be pressed again. `worker/test/claimLease.test.ts` pins the sum.
  */
 export const RESUME_SETTLE_WAIT_MS = 30_000;
+/** How long replacing a kept sandbox may spend removing its saved copies first. A build waits for it, so its start is this much later at worst. */
+export const replaceCleanupMs = (callTimeoutMs: number): number => callTimeoutMs / 2;
 const SETTLE_POLL_MS = 3_000;
 
 /** The opening marker of a verdict envelope; any message holding one, parsed or not, decides the fallback. */
@@ -1212,6 +1235,104 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
   }
 
   /** Runs `fn` on the named sandbox, treating "already gone" as done. */
+  /**
+   * `removeSandboxSnapshots` on the SDK, logged: what was deleted and kept, or why nothing more was. The answer says whether the sandbox's delete may ask the
+   * provider to drop orphaned copies too: not when a copy older than the sandbox is, or may be, listed under its name, since that one stays.
+   */
+  async function removeSnapshots(sandbox: SdkSandbox, creds: VercelCredentials, path: "delete" | "remake"): Promise<{ orphansToo: boolean }> {
+    const api = sdk.snapshots;
+    const list = sdk.list?.bind(sdk);
+    if (api === undefined || list === undefined) return { orphansToo: true };
+    const name = sandbox.name;
+    // A replaced sandbox is waited for by a build, so it gets half a call's time; a reaper's gets a whole one.
+    const limitMs = path === "remake" ? replaceCleanupMs(callTimeoutMs) : callTimeoutMs;
+    // A reaper's listing of the project's sandboxes has a limit of its own and takes nothing from the time for the deletes.
+    const listingMs = path === "remake" ? 0 : callTimeoutMs;
+    let listedMs = 0;
+    // No delete is begun in the last fifth, so the cut-off below rarely has to abandon one.
+    let until = Date.now() + limitMs * 0.8;
+    // Once given up, nothing more is sent, so `sent` says for certain whether a delete can still land.
+    let givenUp = false;
+    let sent = false;
+    const handles = new Map<string, Promise<SdkSandbox>>([[sandbox.name, Promise.resolve(sandbox)]]);
+    const handleNamed = (of: string): Promise<SdkSandbox> => {
+      let held = handles.get(of);
+      if (held === undefined) {
+        held = sdk.get({ name: of, resume: false, signal: signal(), ...creds, ...fetchOption });
+        handles.set(of, held);
+      }
+      return held;
+    };
+    const gone = async (id: string) => {
+      try {
+        return await api.get({ snapshotId: id, signal: signal(), ...creds, ...fetchOption });
+      } catch (err) {
+        if (statusOf(err) === 404) return null;
+        throw err;
+      }
+    };
+    const log = (event: string, detail: object): void => console.log(JSON.stringify({ event, path, name, ...detail }));
+    try {
+      const report = await bounded(
+        "deleteSnapshots",
+        removeSandboxSnapshots(
+          {
+            listSnapshots: async (n, cursor) => {
+              const page = await guarded("listSnapshots", () => api.list({ name: n, limit: SNAPSHOT_PAGE_LIMIT, sortOrder: "desc", ...(cursor !== undefined && { cursor }), signal: signal(), ...creds, ...fetchOption }));
+              return { snapshots: page.snapshots, next: page.pagination.next };
+            },
+            listSessions: async (of, cursor) => {
+              const page = await guarded("listSessions", async () => (await handleNamed(of)).listSessions({ limit: LIST_SESSIONS_MAX_LIMIT, ...(cursor !== undefined && { cursor }), signal: signal() }));
+              return { sessions: page.sessions, next: page.pagination.next };
+            },
+            listSandboxes: async (cursor) => {
+              const started = Date.now();
+              const page = await guarded("listSandboxes", () => list({ namePrefix: "", ...(cursor !== undefined && { cursor }), signal: signal(), ...creds, ...fetchOption }));
+              if (listingMs > 0) {
+                listedMs += Date.now() - started;
+                if (listedMs > listingMs) throw new SnapshotCleanupError("sandboxes_incomplete");
+                until += Date.now() - started;
+              }
+              return { sandboxes: page.sandboxes, next: page.pagination.next };
+            },
+            snapshotStatus: (id) => guarded("getSnapshot", async () => (await gone(id))?.status ?? null),
+            deleteSnapshot: (id) =>
+              guarded("deleteSnapshot", async () => {
+                try {
+                  const copy = await gone(id);
+                  if (copy === null || copy.status === "deleted") return;
+                  if (givenUp) throw new SnapshotCleanupError("out_of_time");
+                  sent = true;
+                  await copy.delete({ signal: signal() });
+                } catch (err) {
+                  if (statusOf(err) !== 404) throw err;
+                }
+              }),
+          },
+          name,
+          sandbox.currentSnapshotId,
+          sandbox.createdAt?.getTime(),
+          () => !givenUp && Date.now() < until,
+        ),
+        limitMs + listingMs,
+      );
+      const kept = [...report.kept, ...report.older];
+      if (report.deleted.length + kept.length > 0) log("sandbox.snapshots_deleted", { count: report.deleted.length, deleted: report.deleted, kept });
+      return { orphansToo: report.older.length === 0 && !report.truncated };
+    } catch (err) {
+      givenUp = true;
+      // Every failure is the cleanup's own, never a `SandboxPortError`: a 404 from a list is not "the sandbox is gone" and must not end in a delete, and one with no
+      // status is not an answer to close the claim on.
+      const failed =
+        err instanceof SnapshotCleanupError ? new SnapshotCleanupError(err.reason, err.deleted, sent)
+        : new SnapshotCleanupError(err instanceof SandboxPortError && err.operation === "deleteSnapshots" ? "out_of_time" : "provider_error", [], sent);
+      failed.cause = err;
+      log("sandbox.snapshots_not_deleted", { reason: failed.reason, count: failed.deleted.length, deleted: failed.deleted, sent });
+      reportError(err, { stage: "sandbox.snapshots" });
+      throw failed;
+    }
+  }
+
   async function tolerateGone(
     handle: SandboxHandle,
     operation: string,
@@ -2495,8 +2616,10 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     }
     if (existing.name !== name) throw new SandboxPortError("createSandbox");
     if (existing.status !== "stopped" && existing.status !== "failed" && existing.status !== "aborted") throw busy(existing);
+    // Its saved copies first, while the sandbox still says which are its own. A doubt or a failure there never stops a build: it is reported, the copies stay.
+    const { orphansToo } = await removeSnapshots(existing, creds, "remake").catch(() => ({ orphansToo: false }));
     // Without the option the provider keeps the deleted sandbox's snapshot until it expires, and it is paid for until then.
-    await guarded("createSandbox", () => existing.delete({ deleteOrphanSnapshots: true, signal: signal() }));
+    await guarded("createSandbox", () => existing.delete({ ...(orphansToo && { deleteOrphanSnapshots: true }), signal: signal() }));
     sandboxTimeouts.delete(name);
     let recreated: SdkSandbox;
     try {
@@ -2689,7 +2812,18 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     },
 
     async deleteSandbox(handle, opts?: DeleteSandboxOptions) {
-      await tolerateGone(handle, "deleteSandbox", (s) => s.delete({ ...(opts?.deleteSnapshots === true && { deleteOrphanSnapshots: true }), signal: signal() }));
+      await tolerateGone(handle, "deleteSandbox", async (s) => {
+        if (opts?.deleteSnapshots !== true) return s.delete({ signal: signal() });
+        // Copies first. Any doubt throws here, so the sandbox stays and a later pass starts again.
+        const { orphansToo } = await removeSnapshots(s, await credentials(), "delete");
+        try {
+          await guarded("deleteSandbox", () => s.delete({ ...(orphansToo && { deleteOrphanSnapshots: true }), signal: signal() }));
+        } catch (err) {
+          if (err instanceof SandboxPortError && (err.status === 404 || err.status === 410 || err.status === 422)) throw err;
+          // The delete was sent and can still land, even after a time-out.
+          throw new SnapshotCleanupError("sandbox_not_deleted", [], true);
+        }
+      });
       runs.delete(handle.sandboxName);
       sandboxTimeouts.delete(handle.sandboxName);
     },

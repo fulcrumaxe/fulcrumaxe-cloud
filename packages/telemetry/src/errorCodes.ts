@@ -692,6 +692,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "sandbox_cap_exceeded",
   "sandbox_total_high",
   "sandbox_orphan_found",
+  "sandbox_snapshots_not_deleted",
   "sandbox_unsettled_stale",
   "sandbox_name_mismatch",
   "sandbox_reap_mode_invalid",

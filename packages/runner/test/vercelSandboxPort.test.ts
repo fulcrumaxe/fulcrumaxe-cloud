@@ -581,6 +581,21 @@ describe("name conflicts (C15-4)", () => {
     expect(fake.calls.filter((c) => c.op === "get").map((c) => [c.params.name, c.params.resume])).toEqual([[NAME, false], [NAME, true]]);
   });
 
+  it("resume of a sandbox whose saved copy is gone, the provider's 410, rejects hookFired with SandboxNotFoundError, which starts a fresh one", async () => {
+    const fake = createSdkFake();
+    const sdk: VercelSandboxSdk = {
+      ...fake.sdk,
+      // As the service answered on 2026-12-24 to waking a sandbox whose current copy had been deleted.
+      get: async (params) => {
+        if (params.resume === true) throw Object.assign(new Error("Cannot resume sandbox: no snapshot available."), { response: { status: 410 } });
+        return fake.sdk.get(params);
+      },
+    };
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk });
+    const handle = await port.createSandbox(createOpts);
+    await expect(port.resume(handle, "sess", "again", startOpts()).hookFired).rejects.toBeInstanceOf(SandboxNotFoundError);
+  });
+
   it("resume of a sandbox that is gone rejects hookFired with SandboxNotFoundError", async () => {
     const fake = createSdkFake();
     const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: fake.sdk });

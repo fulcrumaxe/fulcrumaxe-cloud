@@ -2,6 +2,7 @@ import type { Pool } from "pg";
 import type { ExecutionRun } from "./executionTarget.js";
 import { parseSandboxName, sandboxNameFor } from "./sandboxNaming.js";
 import type { SandboxHandle, SandboxPort } from "./sandboxPort.js";
+import { SnapshotCleanupError } from "./sandboxSnapshots.js";
 import { DEFAULT_SDK_CALL_TIMEOUT_MS, SandboxPortError } from "./vercelSandboxPort.js";
 import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
@@ -21,7 +22,7 @@ import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
  * (`off`) lives in the cron handler; this module has no `off` mode and is never called when the switch is off.
  */
 
-/** Provider calls a candidate takes: a state read, then a delete (2 in all) or a stop (the stop path makes up to 3). */
+/** Provider calls a candidate takes: a state read, then a delete (2 in all; removing its saved copies is bounded inside the delete) or a stop (the stop path makes up to 3). */
 const CALLS_STATE_AND_DELETE = 2;
 const CALLS_STOP = 3;
 /** The longest one candidate can take: a state read and the slowest action, each bounded by one SDK call timeout. */
@@ -179,6 +180,7 @@ async function reapPublishOrphans(deps: SandboxReapDeps, input: SweepSandboxReap
       } catch (err) {
         // fx-swallow-ok: a gone sandbox (404/410) is done; any other failure leaves it for the next pass
         const status2 = (err as { status?: unknown } | null)?.status;
+        if (err instanceof SnapshotCleanupError) alert("sandbox_snapshots_not_deleted");
         if (status2 !== 404 && status2 !== 410) continue;
       }
       result.deleted++;
@@ -249,6 +251,13 @@ async function reapOne(deps: SandboxReapDeps, input: SweepSandboxReapInput, row:
     } catch (err) {
       // fx-swallow-ok: the failure is classified by its status below (done, left to expire, or closed as skipped); none is dropped unseen
       const status = (err as { status?: unknown } | null)?.status;
+      // Its saved copies could not all be removed, or the sandbox after them. With no delete sent the claim is released at once, so that the item can go on; a
+      // delete that was sent can still land, so then the claim is left to expire. The next pass starts again either way.
+      if (err instanceof SnapshotCleanupError) {
+        alert("sandbox_snapshots_not_deleted");
+        if (!err.sent) await sql("SELECT sandbox_reap_done($1, 'skipped')", row.sandbox_name);
+        return skip();
+      }
       if (typeof status === "number" && (status === 429 || status >= 500)) return skip(); // the claim is left to expire; the next pass tries again
       if (status !== 404 && status !== 410) {
         await sql("SELECT sandbox_reap_done($1, 'skipped')", row.sandbox_name);

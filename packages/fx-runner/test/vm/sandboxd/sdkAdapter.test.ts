@@ -31,6 +31,9 @@ mustBeSame<Same<Awaited<ReturnType<RealSb["runCommand"]>>, Awaited<ReturnType<Lo
 mustBeSame<Same<Parameters<RealCommand["logs"]>, Parameters<LocalCommand["logs"]>>>();
 mustBeSame<Same<Parameters<RealCommand["wait"]>, Parameters<LocalCommand["wait"]>>>();
 mustBeSame<Same<Parameters<RealCommand["kill"]>, Parameters<LocalCommand["kill"]>>>();
+mustBeSame<Same<Parameters<NonNullable<VercelSandboxSdk["snapshots"]>["list"]>[0], Parameters<NonNullable<LocalSdk["snapshots"]>["list"]>[0]>>();
+mustBeSame<Same<Parameters<NonNullable<VercelSandboxSdk["snapshots"]>["get"]>[0], Parameters<NonNullable<LocalSdk["snapshots"]>["get"]>[0]>>();
+mustBeSame<Same<RealSb["currentSnapshotId"], LocalSandbox["currentSnapshotId"]>>();
 mustBeSame<Same<RealListed, LocalListed>>();
 mustBeSame<Same<RealListPage, LocalListPage>>();
 mustBeSame<Same<RealSession, LocalSession>>();
@@ -332,6 +335,16 @@ describe("vercelSandboxPort runs on it unchanged", () => {
   const NAME_PP = "pp-attempt-1";
   const portOn = (sdk: VercelSandboxSdk) => createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, image: IMAGE, measureRetryDelayMs: 5 });
   const create = (port: ReturnType<typeof portOn>, name = NAME_PP) => port.createSandbox({ sandboxName: name, retention: { persistent: false }, timeoutMs: 7_200_000, vcpus: 1, networkPolicy: [{ host: "gh-proxy.example", purpose: "github_proxy" }] });
+
+  it("keeps the sandbox, with a clear error, when asked to remove saved copies the daemon cannot list", async () => {
+    const { sdk } = setup();
+    const port = portOn(sdk);
+    const handle = await create(port);
+    await expect(port.deleteSandbox(handle, { deleteSnapshots: true })).rejects.toMatchObject({ name: "SnapshotCleanupError", sent: false, cause: { operation: "listSnapshots", status: 501 } });
+    await expect(port.sandboxExists!(handle)).resolves.toBe(true);
+    await port.deleteSandbox(handle);
+    await expect(port.sandboxExists!(handle)).resolves.toBe(false);
+  });
 
   it("create, conflict, exists, list, write, run, extend, stop, resume, delete and not-found, through the port's own code", async () => {
     const { sdk, rig, log } = setup();

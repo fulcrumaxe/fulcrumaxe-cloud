@@ -125,6 +125,8 @@ describe("through Node's real connection path: the real SDK against a local serv
   let origin = "";
   const sandbox = (name: string, status = "stopped") => ({ name, persistent: true, status, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_001, currentSessionId: "sess_1" });
   const session = { id: "sess_1", memory: 4096, vcpus: 2, region: "iad1", timeout: 3_600_000, status: "stopped", requestedAt: 1, createdAt: 1, cwd: "/vercel/sandbox", updatedAt: 2 };
+  let snapshotStatus = "created";
+  const snapshot = () => ({ id: "snap_1", sourceSessionId: "sess_1", region: "iad1", status: snapshotStatus, sizeBytes: 1, createdAt: 1_700_000_000_002, updatedAt: 1_700_000_000_003 });
   const readHeader = (req: IncomingMessage, name: string) => (Array.isArray(req.headers[name]) ? req.headers[name]![0] : req.headers[name]);
 
   beforeAll(async () => {
@@ -145,6 +147,15 @@ describe("through Node's real connection path: the real SDK against a local serv
           ? { sandboxes: [sandbox(EX(1)), sandbox(EX(2), "running")], pagination: { count: 2, next: "c2" } }
           : { sandboxes: [sandbox(EX(3))], pagination: { count: 1, next: null } };
         res.end(JSON.stringify(body));
+      } else if (req.method === "GET" && url.pathname === "/v2/sandboxes/sessions") {
+        res.end(JSON.stringify({ sessions: [session], pagination: { count: 1, next: null } }));
+      } else if (req.method === "GET" && url.pathname === "/v2/sandboxes/snapshots") {
+        const snapshots = url.searchParams.get("name") === EX(2) ? [snapshot()] : [];
+        res.end(JSON.stringify({ snapshots, pagination: { count: snapshots.length, next: null } }));
+      } else if (url.pathname === "/v2/sandboxes/snapshots/snap_1") {
+        // As the real service answers: a deleted snapshot is still there, with status "deleted".
+        if (req.method === "DELETE") snapshotStatus = "deleted";
+        res.end(JSON.stringify({ snapshot: snapshot() }));
       } else if (req.method === "GET" && url.pathname.startsWith("/v2/sandboxes/")) {
         res.end(JSON.stringify({ sandbox: sandbox(decodeURIComponent(url.pathname.split("/").pop()!)), session, routes: [] }));
       } else if (req.method === "DELETE" && url.pathname.startsWith("/v2/sandboxes/")) {
@@ -183,15 +194,20 @@ describe("through Node's real connection path: the real SDK against a local serv
     }
   });
 
-  it("delete asks for the snapshots only when told to, and the state read never resumes", async () => {
+  it("delete removes the snapshots first and only when told to, and the state read never resumes", async () => {
     requests.length = 0;
     const p = port();
     await expect(p.sandboxState!({ runId: "r", sandboxName: EX(1) })).resolves.toBe("stopped");
     await p.deleteSandbox({ runId: "r", sandboxName: EX(1) });
     await p.deleteSandbox({ runId: "r", sandboxName: EX(2) }, { deleteSnapshots: true });
     const gets = requests.filter((r) => r.method === "GET");
-    const deletes = requests.filter((r) => r.method === "DELETE");
-    expect(gets.map((r) => r.query.resume)).toEqual(["false", "false", "false"]);
+    const deletes = requests.filter((r) => r.method === "DELETE" && !r.path.startsWith("/v2/sandboxes/snapshots/"));
+    expect(gets.filter((r) => [`/v2/sandboxes/${EX(1)}`, `/v2/sandboxes/${EX(2)}`].includes(r.path)).map((r) => r.query.resume)).toEqual(["false", "false", "false"]);
+    expect(gets.find((r) => r.path === "/v2/sandboxes/snapshots")!.query).toMatchObject({ project: "prj_9", name: EX(2), limit: "50" });
+    // The snapshot goes before the sandbox does.
+    const order = requests.map((r) => `${r.method} ${r.path}`);
+    expect(order.indexOf("DELETE /v2/sandboxes/snapshots/snap_1")).toBeGreaterThan(-1);
+    expect(order.indexOf("DELETE /v2/sandboxes/snapshots/snap_1")).toBeLessThan(order.indexOf(`DELETE /v2/sandboxes/${EX(2)}`));
     expect(deletes.map((r) => [r.path, r.query.deleteOrphanSnapshots])).toEqual([[`/v2/sandboxes/${EX(1)}`, undefined], [`/v2/sandboxes/${EX(2)}`, "true"]]);
     for (const r of deletes) expect(r.query.projectId).toBe("prj_9");
   });

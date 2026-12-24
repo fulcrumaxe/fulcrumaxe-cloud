@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { AGENT_START_TIMEOUT_MS, RESUME_SETTLE_WAIT_MS } from "@fx/runner";
+import { AGENT_START_TIMEOUT_MS, DEFAULT_SDK_CALL_TIMEOUT_MS, RESUME_SETTLE_WAIT_MS, replaceCleanupMs } from "@fx/runner";
 
 /**
  * A preview's perform now waits for the agent command to exist (up to the start window) after the sandbox is created.
@@ -25,5 +25,8 @@ describe("run-action claim lease vs the agent start window", () => {
     const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "pipeline", "src", "runActions", "workflow.ts"), "utf8");
     const lease = Number(/export const CLAIM_LEASE_SECONDS = (\d+);/.exec(source)?.[1]);
     expect(lease * 1000).toBeGreaterThanOrEqual(RESUME_SETTLE_WAIT_MS + AGENT_START_TIMEOUT_MS + 90_000);
+    // Within that: the removal of the old sandbox's saved copies (at most 15 s), its delete and the new create.
+    expect(replaceCleanupMs(DEFAULT_SDK_CALL_TIMEOUT_MS)).toBe(15_000);
+    expect(lease * 1000).toBeGreaterThanOrEqual(RESUME_SETTLE_WAIT_MS + AGENT_START_TIMEOUT_MS + replaceCleanupMs(DEFAULT_SDK_CALL_TIMEOUT_MS) + 2 * DEFAULT_SDK_CALL_TIMEOUT_MS);
   });
 });
