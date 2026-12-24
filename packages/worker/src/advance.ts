@@ -145,6 +145,11 @@ export interface AdvanceStartArgs {
    */
   startRereview?: number;
   /**
+   * The head a parked fix round was owed for, set by the sweep only when the branch has moved on from it by the platform's own merge of the base. The restarted
+   * review takes that head's needs-fix findings to the fix round first: a merge nobody changed is not reviewed again.
+   */
+  startOwedFixHead?: string;
+  /**
    * D#7 DP11c: set by `resume_decision` when it has started the resumed executor run. The workflow does not start a build: it follows this run
    * (outcome, decisions, pull request, review) exactly as it follows a build's. Absent on every other start, and on a workflow started before it existed.
    */

@@ -14,6 +14,7 @@ import { toQueueRank } from "@fx/core/src/work-items/priority.js";
 import { askForRoom, type RaiseEnvelopeAsk } from "./envelopeAsk.js";
 import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
 import { automaticRestartHolds } from "@fx/core/src/decisions/childLaunch.js";
+import { readWaitedHead } from "@fx/core/src/work-items/waitedHead.js";
 
 /**
  * D#483 S5-k1b: the parked-stage sweep. One pass looks at every item whose start a spending limit denied for longer than its workflow waits, and starts the
@@ -134,7 +135,7 @@ const LIST_LIMIT = 200;
 /** Run statuses a run cannot leave (advance.ts ADVANCE_TERMINAL_STATUSES repeats the list and a test holds the two equal). */
 export const STAGE_RESUME_TERMINAL_STATUSES: readonly string[] = STAGE_TERMINAL_STATUSES;
 
-type Plan = { userId: string; actionId: string; haltEpoch: number; specVersion: number | null; attempt: number; head: { sha: string; prNumber: number | null; rereview: number } | null };
+type Plan = { userId: string; actionId: string; haltEpoch: number; specVersion: number | null; attempt: number; /** `sha`: the head the restart is for. `waited`: the head the stored wait names; the sweep's own facts keep naming it. */ head: { sha: string; waited: string; prNumber: number | null; rereview: number } | null };
 type PlanOrSkip = { plan: Plan } | { skip: string };
 
 export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
@@ -157,15 +158,10 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
                 )
               ).rows[0];
               if (!latest || latest.head_sha === null) return { skip: "no_head" };
-              const moved = await client.query(
-                `SELECT 1 FROM work_item_driver_events p
-                  WHERE p.account_id = $1 AND p.work_item_id = $2 AND p.kind = 'pr_head_pushed' AND p.head_sha IS DISTINCT FROM $3
-                    AND p.seq > COALESCE((SELECT min(w.seq) FROM work_item_driver_events w WHERE w.account_id = $1 AND w.work_item_id = $2 AND w.kind = 'stage_waiting' AND w.stage = $4 AND w.head_sha = $3), 0)
-                  LIMIT 1`,
-                [accountId, workItemId, latest.head_sha, entry.stage],
-              );
-              if (moved.rows.length > 0) return { skip: "head_moved" };
-              return { head: { sha: latest.head_sha, prNumber: latest.pr_number, rereview: latest.round ?? 0 } };
+              // The platform's own merge of the base branch is not a push: the wait follows it (@fx/core waitedHead).
+              const { tip, moved } = await readWaitedHead(client, accountId, workItemId, entry.stage, latest.head_sha);
+              if (moved) return { skip: "head_moved" };
+              return { head: { sha: tip, waited: latest.head_sha, prNumber: latest.pr_number, rereview: latest.round ?? 0 } };
             };
       const gate = await stageApprovalGate(client, accountId, workItemId, entry, readHead, opts);
       if ("skip" in gate) return gate;
@@ -221,7 +217,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
   /** One waiting fact on the item (a refresh, or the claim). Deduped by `key`; answers whether this call wrote it. */
   async function fact(entry: ParkedStageEntryInput, accountId: string, workItemId: string, pause: string, attempt: number, key: string, head: Plan["head"] = null): Promise<boolean> {
     // A head-bound stage's refresh and claim carry the head, the pull request and the re-review round the wait was for, so the next pass reads the same wait.
-    const onHead = head === null ? {} : { headSha: head.sha, ...(head.prNumber !== null ? { prNumber: head.prNumber } : {}), round: head.rereview };
+    const onHead = head === null ? {} : { headSha: head.waited,...(head.prNumber !== null ? { prNumber: head.prNumber } : {}), round: head.rereview };
     return withTenant(runnerPool, accountId, async (client) => (await recordDriverEvent(client, accountId, { workItemId, kind: "stage_waiting", stage: entry.stage, code: pause, attempt, dedupeKey: key, ...onHead })).recorded);
   }
 
@@ -242,10 +238,10 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
     if (c.pause === CAPACITY_WAIT) return true;
     // A review parked for a refusal that clears by itself: restarted now (its fact has already aged past the settle time the listing asks for).
     if (entry.stage === "review" && SELF_CLEARING_REVIEW_WAITS.includes(c.pause)) {
-      if (plan.head === null || (await restartsOf(entry, c, plan.head.sha)) < SELF_CLEARING_MAX_PARKS) return true;
+      if (plan.head === null || (await restartsOf(entry, c, plan.head.waited)) < SELF_CLEARING_MAX_PARKS) return true;
       // The cause never cleared: one stop with its own words ends the parking (a stop after the wait is progress, so the item is not listed again).
       await withTenant(runnerPool, c.account_id, async (client) => {
-        await recordDriverEvent(client, c.account_id, { workItemId: c.work_item_id, kind: "stopped", code: `not_started_${c.pause}`, dedupeKey: `stop:${plan.actionId}:review:not_started_${c.pause}`, headSha: plan.head!.sha });
+        await recordDriverEvent(client, c.account_id, { workItemId: c.work_item_id, kind: "stopped", code: `not_started_${c.pause}`, dedupeKey: `stop:${plan.actionId}:review:not_started_${c.pause}`, headSha: plan.head!.waited });
       });
       counts.skipped += 1;
       log(JSON.stringify({ event: "stage_resume.skipped", stage: entry.stage, work_item_id: c.work_item_id, reason: "park_limit" }));
@@ -333,6 +329,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
             ...(entry.respec ? { respec: true } : {}),
             ...(plan.attempt > 0 ? { startAttempt: plan.attempt } : {}),
             ...(plan.head !== null && plan.head.rereview > 0 ? { startRereview: plan.head.rereview } : {}),
+            ...(entry.stage === "fix_round" && plan.head !== null && plan.head.waited !== plan.head.sha ? { startOwedFixHead: plan.head.waited } : {}),
           });
           counts.resumed += 1;
           log(JSON.stringify({ event: "stage_resume.resumed", stage: entry.stage, work_item_id: c.work_item_id, attempt: plan.attempt }));

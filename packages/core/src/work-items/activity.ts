@@ -25,7 +25,8 @@ import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHEC
 import { WORKSPACE_REPLACED_EVENT } from './workspaceReplaced.js';
 import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence } from './dispatchRefusal.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
-import { openPrStopSentence } from './baseSync.js';
+import { openPrStopSentence, HEAD_MOVED_WAIT_SENTENCE } from './baseSync.js';
+import { readOvertakenWait } from './waitedHead.js';
 import { FIX_CANNOT_IN_CODE, fixCannotSentence, fixCannotStep, fixRoundsUsedSentence, type Objection } from './fixStuck.js';
 import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
 import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
@@ -1186,6 +1187,11 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
         if (round?.kind === 'fix_round_refused' && round.code !== null) notice = { kind: 'check_failed', reason: fixRoundRefusalSentence(round.code) };
         else if (round?.kind === 'fix_round_refused') notice = { kind: 'check_failed', reason: FIX_ROUND_REFUSAL_FALLBACK_SENTENCE };
       }
+    }
+
+    // A review or a fix round that waited on a head since replaced: the sweep never starts it again, and everything recorded before the wait is older than it.
+    if (!item.halted && ['pr_opened', 'changes_requested', 'review_passed', 'needs_human'].includes(item.stage) && (await readOvertakenWait(client, workItemId))) {
+      notice = { kind: 'public_update_stopped', reason: HEAD_MOVED_WAIT_SENTENCE };
     }
 
     // D#598 P7c: the newest review round's record says whether it was a merge-only re-check (the code is written by the platform alone).
