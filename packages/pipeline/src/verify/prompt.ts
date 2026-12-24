@@ -37,6 +37,13 @@ function assertOurJourneys(journeys: readonly Journey[]): void {
 export const SUBMIT_LINE =
   'If your tools include submit_answer, hand in that JSON object by calling submit_answer once, with the object as its "envelope" argument: that call is then the only answer that is read, and text you write is ignored. Call it even when the browser does not work and every journey is "blocked".';
 
+/**
+ * D#6: in the sandbox `submit_answer` can also save finished journeys one by one, so a run stopped at a limit keeps them. Conditional on the argument, like SUBMIT_LINE on the tool: a runner's
+ * server has no such argument. Pinned by a test.
+ */
+export const SAVE_LINE =
+  'If submit_answer takes a "more" argument, save as you go: when a journey is done and its undo is done, call submit_answer with "more": true and only the journeys finished since the last call. A check can be stopped at any moment, and only what you handed in is kept. After the last journey, call it once without "more" with every journey; without that call the check does not count.';
+
 /** D#749: a journey can name an example item (a test fixture) that this deployment does not have; the tester must then look at the real data before it answers "blocked". Pinned by a test. */
 export const NO_FIXTURE_LINE =
   'A journey may name an example item that does not exist on this deployment: then check the same thing on any real item that has it, and look further (for example "Show more", older items, other filters) before you answer "blocked".';
@@ -86,6 +93,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     NO_FIXTURE_LINE,
     DETAIL_LINE,
     START_LINE,
+    SAVE_LINE,
     SUBMIT_LINE,
   ].join('\n');
 }

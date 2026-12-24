@@ -18,7 +18,7 @@ describe("D#6 P4b: the verifier's stored envelope is the sandbox's answer file [
   const CLAIM = { journeys: [{ id: "c1", result: "pass", note: "model text" }] };
   const ANSWER: VerifyAnswerRead = { ok: true, origin: "https://app.example.test", answer: { journeys: [] } };
 
-  async function finalize(role: "deploy-verifier" | "code-reviewer", report: TerminalReport, read: VerifyAnswerRead | "throws" | "none") {
+  async function finalize(role: "deploy-verifier" | "code-reviewer", report: TerminalReport, read: VerifyAnswerRead | "throws" | "none", noSpec = false) {
     const accountId = randomUUID();
     const userId = randomUUID();
     const repoId = randomUUID();
@@ -48,7 +48,9 @@ describe("D#6 P4b: the verifier's stored envelope is the sandbox's answer file [
     const target = new SandboxTarget({ ...h.deps, sandboxPort: port });
     const started = await startAgentRun(db.runWriterPool, { sandbox: target }, input);
     if (started.status !== "running") throw new Error("run did not start");
-    await target.finalize({ id: started.id, accountId, repoId, role, product: "team", roleCard: "rc", prompt: "p", model: "haiku-4.5", capUsd: 5, spend: input.spend }, report);
+    // A verifier's run carries its launch spec (only its presence is read here).
+    const spec = role === "deploy-verifier" && !noSpec ? { verify: { method: "playwright_sandbox", baseUrl: "https://app.example.test" } as never } : {};
+    await target.finalize({ id: started.id, accountId, repoId, role, product: "team", roleCard: "rc", prompt: "p", model: "haiku-4.5", capUsd: 5, spend: input.spend, ...spec }, report);
     const { rows } = await db.admin.query<{ status: string; envelope: unknown }>("SELECT status, envelope FROM agent_runs WHERE id = $1", [started.id]);
     return { ...rows[0]!, order, runId: started.id };
   }
@@ -82,9 +84,21 @@ describe("D#6 P4b: the verifier's stored envelope is the sandbox's answer file [
     expect(JSON.stringify(r.envelope)).not.toContain("checkpoint");
   });
 
-  it("an end that was not the agent's keeps its status and stores nothing", async () => {
-    const r = await finalize("deploy-verifier", { status: "failed", envelope: CLAIM }, ANSWER);
+  it.each(["failed", "timed_out", "killed_spend"] as const)("an end that was not the agent's (%s) keeps its status and carries what the tester had saved", async (status) => {
+    const r = await finalize("deploy-verifier", { status, envelope: CLAIM }, ANSWER);
+    expect(r).toMatchObject({ status, order: ["read", "stop"] });
+    expect(r.envelope).toEqual({ fx_sandbox_answer: { v: 1, run_id: r.runId, origin: "https://app.example.test", answer: { journeys: [] } } });
+    expect(JSON.stringify(r.envelope)).not.toContain("model text");
+  });
+
+  it.each([[{ status: "failed" as const, envelope: CLAIM }, true], [{ status: "failed" as const, failureReason: "sandbox_error" as const, envelope: null }, false]])("a failure that is no stop part way reads nothing (%#)", async (report, noSpec) => {
+    const r = await finalize("deploy-verifier", report, ANSWER, noSpec);
     expect(r).toMatchObject({ status: "failed", envelope: null, order: ["stop"] });
+  });
+
+  it("such an end with no readable answer stores nothing", async () => {
+    const r = await finalize("deploy-verifier", { status: "failed", envelope: CLAIM }, { ok: false, reason: "missing" });
+    expect(r).toMatchObject({ status: "failed", envelope: null });
   });
 
   it("another role is as before", async () => {

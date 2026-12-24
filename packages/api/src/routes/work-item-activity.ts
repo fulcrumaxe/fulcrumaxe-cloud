@@ -4,7 +4,7 @@ import { COPY, checkNotRunReason } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { FILE_LIST_NOTICE_COPY_KEY, REVIEW_STOP_COPY_KEY, SPLIT_BUDGET_SHORT_CODE, getWorkItemActivity } from "@fx/core/src/work-items/activity.js";
 import { PUBLIC_CHANGE_STATES } from "@fx/core/src/repos/publicChangeCopy.js";
-import { VERIFY_DETAIL_CODES, VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, VERIFY_RUN_WAITS } from "@fx/core/src/verify/rows.js";
+import { NOT_CHECKED_WHY, VERIFY_DETAIL_CODES,VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, VERIFY_RUN_WAITS } from "@fx/core/src/verify/rows.js";
 import { PERSON_ANSWERS } from "@fx/core/src/verify/personAnswers.js";
 import { JOURNEY_REASONS,JOURNEY_STATUSES, STEP_RESULTS, readVerifyAttempt } from "@fx/core/src/work-items/verifyDetail.js";
 import { APPROVE_BLOCKED_CODES, OPERATOR_ACTIONS } from "@fx/core/src/work-items/operatorActions.js";
@@ -53,6 +53,7 @@ export const verifyAttemptSchema = z.object({
       refused: z.array(z.string()).optional(),
       refused_more: z.boolean().optional(),
       reported_fail: z.boolean().optional(),
+      not_checked: z.enum(NOT_CHECKED_WHY).optional(),
       steps: z.array(z.object({ index: z.number().int(), label: z.string(), result: z.enum(STEP_RESULTS), reason: z.enum(JOURNEY_REASONS).nullable(), note: z.string().nullable() })),
     }),
   ),

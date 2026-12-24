@@ -122,27 +122,33 @@ describe("seat resolver [pg]", () => {
     const a = await team();
     const before = async () => ({ ...(await counts(a)), workItems: Number((await admin.query("SELECT count(*) FROM work_items WHERE account_id = $1", [a.accountId])).rows[0].count) });
     const start = await before();
-    const tester = await okSeat({ accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 1.5 });
+    const tester = await okSeat({ accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 1.5, points: 2 });
     const verify = await okSeat({ accountId: a.accountId, role: "proposal-verifier", repoId: a.repoId, purpose: "verify", capUsd: 0.25 });
     expect(tester.roleCard).toBe(loadPlatformCard("deploy-verifier"));
     expect(tester.roleCard).toBeTruthy();
     expect(tester.roleCard).not.toBe(verify.roleCard);
     expect([tester.capUsd, tester.spend.perSpawnCapUsd, tester.spend.estimateModelUsd]).toEqual([1.5, 1.5, 1.5]);
     expect(tester.model).toBe(verify.model);
-    expect(tester.limits).toEqual(verify.limits);
+    // D#6: its run limits are its own, by the number of points, and no run-limit setting of the account or of the borrowed role changes them.
+    expect(tester.limits).toEqual({ maxRunMs: 11 * MIN, maxTurns: 120, maxModelCalls: 300, meteringSilenceMs: 15 * MIN });
+    await admin.query("INSERT INTO run_limits (account_id, role, max_run_minutes, max_extensions, max_turns, per_run_usd) VALUES ($1, 'project-manager', 30, 2, 50, 12.5), ($1, 'deploy-verifier', 40, 2, 60, 12.5)", [a.accountId]);
+    const again = await okSeat({ accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 1.5, points: 2 });
+    expect([again.limits, again.capUsd, again.maxExtensions]).toEqual([tester.limits, 1.5, 0]);
+    expect((await okSeat({ accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 1.5, points: 20 })).limits).toMatchObject({ maxRunMs: 28 * MIN, maxTurns: 500, maxModelCalls: 550 });
+    await admin.query("DELETE FROM run_limits WHERE account_id = $1", [a.accountId]);
     expect(tester.maxExtensions).toBe(0);
     expect(await before()).toEqual(start);
-    await refusedWith(a, { accountId: a.accountId, role: "proposal-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 1.5 }, "unknown_role");
+    await refusedWith(a, { accountId: a.accountId, role: "proposal-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 1.5, points: 2 }, "unknown_role");
     await refusedWith(a, { accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "verify", capUsd: 1.5 }, "unknown_role");
     await refusedWith(a, { accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "analyse", capUsd: 1.5 }, "unknown_role");
-    await refusedWith(a, { accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 0 }, "model_budget_unset");
+    await refusedWith(a, { accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 0, points: 2 }, "model_budget_unset");
     // Without a purpose the role is no manifest role: the seat refuses it (no fallback card).
     await refusedWith(a, { accountId: a.accountId, role: "deploy-verifier", workItemId: a.workItemId }, "unknown_role");
     // It reads through either team App and through nothing else.
     await setKind(a, "team_readonly");
-    expect((await okSeat({ accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 1.5 })).repoId).toBe(a.repoId);
+    expect((await okSeat({ accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 1.5, points: 2 })).repoId).toBe(a.repoId);
     await setKind(a, "sitekit");
-    await refusedWith(a, { accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 1.5 }, "no_installation");
+    await refusedWith(a, { accountId: a.accountId, role: "deploy-verifier", repoId: a.repoId, purpose: "deploy_verify", capUsd: 1.5, points: 2 }, "no_installation");
     expect(await before()).toEqual(start);
   });
 

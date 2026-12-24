@@ -463,6 +463,64 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     expect(await view(r.itemId)).toMatchObject({ status: "unverified", reason, detail });
     expect(revoked).toEqual([r.row.run_id]);
   });
+  /** How a run at each limit is stored: its checkpoint, or what the CLI said it stopped on. */
+  /** A saved answer holding the first point only, its counts naming that point only, as the server writes it. */
+  const firstOnly = (row: VerifyRow, result = "pass") => {
+    const id = row.journeys[0]!.id;
+    return answer(row, { partial: true, journeys: [journey(id, result)], reloads_seen: { [id]: 1 } });
+  };
+  const LIMIT_ENDS = [
+    ["timed_out", "run_time", null, "time", "run_timed_out"],
+    ["timed_out", "turns", null, "steps", "run_step_limit"],
+    ["timed_out", "model_calls", null, "calls", "run_call_limit"],
+    ["killed_spend", "per_run_usd", null, "money", "run_money_limit"],
+    ["killed_spend", null, null, "money", "run_money_limit"],
+    ["failed", null, "error_max_turns", "steps", "run_step_limit"],
+    ["failed", null, "error_max_budget_usd", "money", "run_money_limit"],
+  ] as const;
+  async function endAtLimit(row: VerifyRow, status: string, checkpoint: string | null, subtype: string | null, envelope: unknown) {
+    await admin.query("UPDATE agent_runs SET status = $2, envelope = $3::jsonb, ended_at = now() WHERE id = $1", [row.run_id, status, envelope === null ? null : JSON.stringify(envelope)]);
+    if (checkpoint !== null) await event(admin, a.accountId, row.run_id!, "checkpoint", { kind: checkpoint });
+    await event(admin, a.accountId, row.run_id!, "run.status_changed", { from: "running", to: status, ...(subtype === null ? {} : { endDetail: { result_subtype: subtype } }) });
+  }
+
+  it.each(LIMIT_ENDS)("a run stored %s (%s, %s) keeps the saved point, names the other as not checked for %s, and is not verified", async (status, checkpoint, subtype, why, detail) => {
+    const r = await running();
+    const [first, second] = r.row.journeys;
+    await endAtLimit(r.row, status, checkpoint, subtype, firstOnly(r.row));
+    await settle(r.repo, r.row);
+    const stored = (await reread(r.row.id))!;
+    expect(stored).toMatchObject({ status: "unverified", reason_code: "run_failed" });
+    expect(stored.result).toMatchObject([{ id: first!.id, result: "pass" }, { id: second!.id, result: "unverified", not_checked: why }]);
+    expect(await view(r.itemId)).toMatchObject({ detail });
+    expect((await tenant(a, (c) => readVerifyAttempt(c, r.itemId)))!.journeys[1]).toMatchObject({ status: "skipped", not_checked: why });
+  });
+
+  it.each(LIMIT_ENDS)("a run stored %s (%s, %s) with every point saved but no final answer is not verified either", async (status, checkpoint, subtype) => {
+    const r = await running();
+    await endAtLimit(r.row, status, checkpoint, subtype, answer(r.row, { partial: true }));
+    await settle(r.repo, r.row);
+    expect(await reread(r.row.id)).toMatchObject({ status: "unverified", reason_code: "run_failed" });
+  });
+
+  it("a limit with nothing saved names every point as not checked", async () => {
+    const r = await running();
+    await endAtLimit(r.row, "timed_out", "turns", null, null);
+    await settle(r.repo, r.row);
+    const stored = (await reread(r.row.id))!;
+    expect(stored.result!.map((j) => j.not_checked)).toEqual(r.row.journeys.map(() => "steps"));
+    expect(await view(r.itemId)).toMatchObject({ status: "unverified", detail: "run_step_limit" });
+  });
+
+  it("a saved fail fails the row though the run was stopped at a limit", async () => {
+    const r = await running();
+    await endAtLimit(r.row, "timed_out", "run_time", null, firstOnly(r.row, "fail"));
+    await settle(r.repo, r.row);
+    const stored = (await reread(r.row.id))!;
+    expect(stored.status).toBe("failed");
+    expect(stored.bug_item_id).not.toBeNull();
+  });
+
   it("a sandbox answer with an emoji across the limit and a lone half in a refused path ends the row", async () => {
     const r = await running();
     const journeys = r.row.journeys.map((j) => ({ ...journey(j.id), steps: [{ did: "opened", dom_fact: `${"f".repeat(299)}\u{1F600}`, number: 1 }] }));

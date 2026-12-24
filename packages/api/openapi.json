@@ -5870,7 +5870,11 @@
                                 "request_not_completed",
                                 "result_not_saved",
                                 "repo_not_reachable",
-                                "account_inactive"
+                                "account_inactive",
+                                "run_step_limit",
+                                "run_call_limit",
+                                "run_money_limit",
+                                "answer_not_final"
                               ]
                             },
                             {
@@ -6410,6 +6414,17 @@
                                       },
                                       "reported_fail": {
                                         "type": "boolean"
+                                      },
+                                      "not_checked": {
+                                        "type": "string",
+                                        "enum": [
+                                          "time",
+                                          "steps",
+                                          "calls",
+                                          "money",
+                                          "stopped",
+                                          "not_final"
+                                        ]
                                       },
                                       "steps": {
                                         "type": "array",
@@ -7029,6 +7044,17 @@
                           },
                           "reported_fail": {
                             "type": "boolean"
+                          },
+                          "not_checked": {
+                            "type": "string",
+                            "enum": [
+                              "time",
+                              "steps",
+                              "calls",
+                              "money",
+                              "stopped",
+                              "not_final"
+                            ]
                           },
                           "steps": {
                             "type": "array",

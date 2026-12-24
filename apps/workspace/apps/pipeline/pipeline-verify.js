@@ -68,6 +68,10 @@ export const VERIFY_DETAIL_SENTENCES = {
   sandbox_stopped: "The check's sandbox stopped before it finished.",
   sandbox_not_started: "The check's sandbox did not start, so nothing was checked.",
   run_timed_out: "The check ran out of time.",
+  run_step_limit: "The check used all the steps it is allowed.",
+  run_call_limit: "The check used all the model calls it is allowed.",
+  run_money_limit: "The check used all the money it is allowed to spend.",
+  answer_not_final: "The tester ended without handing in its final answer.",
   person_step: "A step needs something the checking sign-in is not allowed to do, so a person has to do it.",
   test_account_missing: "The account set for the check does not exist.",
   test_account_not_member: "The account set for the check is no longer a member of this workspace.",
@@ -140,6 +144,16 @@ export function verifyCriteriaLines(criteria, unread = 0) {
 export const VERIFY_JOURNEY_WORDS = { passed: "Passed", failed: "Failed", blocked: "Blocked", unproven: "Not proven", skipped: "Not run", not_judged: "Not judged" };
 /** A step is "Recorded" when the tester wrote it down: nothing checked that step on its own, so it is not called passed. Only the stopping or failing step carries a verdict word. */
 export const VERIFY_STEP_WORDS = { passed: "Recorded", failed: "Failed", not_passed: "Blocked here", not_reached: "Not reached" };
+/** A point the check ended without answering, by the server's `not_checked` word. */
+export const VERIFY_NOT_CHECKED_WORD = "Not checked";
+export const VERIFY_NOT_CHECKED_SENTENCES = {
+  time: "Not checked: the check ran out of time before this point.",
+  steps: "Not checked: the check used all its steps before this point.",
+  calls: "Not checked: the check used all its model calls before this point.",
+  money: "Not checked: the check used all the money it may spend before this point.",
+  stopped: "Not checked: the check stopped before this point.",
+  not_final: "Not checked: the tester ended without reaching this point.",
+};
 export const VERIFY_JOURNEY_REASON_WORDS = {
   defect_found: "A problem was found.",
   blocked: "The tester was stopped before finishing this journey.",
@@ -249,15 +263,16 @@ export function verifyAttemptView(d) {
         note: shortText(s.note, STEP_NOTE_CAP) || null,
       });
     }
+    const notChecked = typeof j.not_checked === "string" && Object.hasOwn(VERIFY_NOT_CHECKED_SENTENCES, j.not_checked) ? j.not_checked : null;
     journeys.push({
       id: j.id.slice(0, 40),
       title: journeyTitle(j),
       status: j.status,
-      statusWord: VERIFY_JOURNEY_WORDS[j.status],
-      reason: j.reported_fail === true ? VERIFY_REPORTED_FAIL_SENTENCE : typeof j.reason === "string" && Object.hasOwn(VERIFY_JOURNEY_REASON_WORDS, j.reason) ? VERIFY_JOURNEY_REASON_WORDS[j.reason] : null,
+      statusWord: notChecked !== null ? VERIFY_NOT_CHECKED_WORD : VERIFY_JOURNEY_WORDS[j.status],
+      reason: notChecked !== null ? VERIFY_NOT_CHECKED_SENTENCES[notChecked] : j.reported_fail === true ? VERIFY_REPORTED_FAIL_SENTENCE : typeof j.reason === "string" && Object.hasOwn(VERIFY_JOURNEY_REASON_WORDS, j.reason) ? VERIFY_JOURNEY_REASON_WORDS[j.reason] : null,
       stepsText: (Number.isInteger(j.steps_done) ? j.steps_done : steps.length) + (steps.length === 1 ? " step recorded" : " steps recorded"),
       // A journey that was not judged has no evidence verdict: the three facts are not shown, so they cannot read as a result.
-      evidence: j.status === "not_judged" ? [] : ["Page fact seen: " + yesNo(ev.page_fact), "Undo checked: " + yesNo(ev.undo_checked), "Reload checked: " + yesNo(ev.reloaded)],
+      evidence: j.status === "not_judged" || notChecked !== null ? [] : ["Page fact seen: " + yesNo(ev.page_fact), "Undo checked: " + yesNo(ev.undo_checked), "Reload checked: " + yesNo(ev.reloaded)],
       steps,
       refused: refusedLine(j.refused, j.refused_more),
     });

@@ -206,5 +206,6 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
       ),
     answerFilter: (json) => redactAnswer(json, redact),
     refusals: new RefusalLog(cleanRefusedPath(redact)),
+    savesPoints: true,
   });
 }

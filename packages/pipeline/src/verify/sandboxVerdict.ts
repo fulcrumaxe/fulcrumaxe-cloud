@@ -1,6 +1,6 @@
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
-import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
+import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
 import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './rules.js';
 
 /**
@@ -22,6 +22,36 @@ export interface SandboxVerdictContext {
   origin: string;
   /** The account the check signs in as. A sandbox check is never judged without one. */
   testAccountLabel: string;
+  /** The run ended before the tester could finish (a limit, money, a failure): why. What it had saved is judged; nothing of it can be `verified`. */
+  cut?: NotCheckedWhy;
+}
+
+const CUT_DETAIL: Readonly<Partial<Record<NotCheckedWhy, VerifyDetailCode>>> = { time: 'run_timed_out', steps: 'run_step_limit', calls: 'run_call_limit', money: 'run_money_limit', not_final: 'answer_not_final' };
+
+/**
+ * An answer that is not a finished one. The points it holds are judged by the usual rules; every other point of the row is stored as not checked, with why. A
+ * reported fail still fails the row, but no other verdict stands: it is `unverified`, even when every point has an answer and only the final call is missing.
+ */
+function unfinishedOutcome(journeys: readonly Journey[], judged: unknown, context: SandboxVerdictContext, why: NotCheckedWhy): RowOutcome {
+  const said = isObject(judged) && Array.isArray(judged.journeys) ? judged.journeys : [];
+  const answered = new Set(said.map((j: unknown) => (isObject(j) ? j.id : undefined)));
+  const notChecked = (j: Journey): JourneyResult => ({ id: j.id, result: 'unverified', steps: [], console_errors: 0, undo_checked: false, reloaded: false, not_checked: why });
+  const detail = CUT_DETAIL[why];
+  const reason = why === 'not_final' ? ('journeys_missing' as const) : ('run_failed' as const);
+  // Nothing was saved: there is nothing to judge.
+  if (said.length === 0) return { input: { status: 'unverified', reason, result: journeys.map(notChecked), ...(detail === undefined ? {} : { detail }) }, failedJourneyIds: [] };
+  const outcome = outcomeFromAnswer(journeys.filter((j) => answered.has(j.id)), judged, { testAccountLabel: context.testAccountLabel, method: WRITES_RECORDING_METHOD });
+  const { input } = outcome;
+  if (input.status === 'unverified' && (input.reason === 'envelope_rejected' || outcome.park !== undefined)) return outcome;
+  const stored = new Map((input.result ?? []).map((r) => [r.id, r]));
+  const result: JourneyResult[] = journeys.map((j) => stored.get(j.id) ?? notChecked(j));
+  if (input.status === 'failed') return { ...outcome, input: { ...input, result } };
+  // Why the account was not trusted stays the reason; anything else is the unfinished run's.
+  if (input.status === 'unverified' && (input.reason === 'wrong_account' || input.reason === 'account_unverifiable')) return { ...outcome, input: { ...input, result } };
+  return {
+    input: { status: 'unverified', reason, result, ...(detail === undefined ? {} : { detail }), ...(input.accountCheck === undefined ? {} : { accountCheck: input.accountCheck }) },
+    failedJourneyIds: [],
+  };
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -185,6 +215,9 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
   const rawRefusals = said.refusals;
   delete said.schema;
   delete said.refusals;
+  // The server's mark on a file that is not the final answer (points saved one by one, or an answer handed back to the tester).
+  const partial = said.partial === true;
+  if (partial) delete said.partial;
   const refusals = refusalsByJourney(rawRefusals, new Set(journeys.map((j) => j.id)));
   // What no journey of the row can be shown to have caused counts against all of them.
   const stray = refusals?.stray.entries.filter((e) => !excused(e)) ?? [];
@@ -224,7 +257,8 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
         }),
       };
 
-  const outcome = outcomeFromAnswer(journeys, judged, { testAccountLabel: context.testAccountLabel, method: WRITES_RECORDING_METHOD });
+  const why = context.cut ?? (partial ? 'not_final' : undefined);
+  const outcome = why === undefined ? outcomeFromAnswer(journeys, judged, { testAccountLabel: context.testAccountLabel, method: WRITES_RECORDING_METHOD }) : unfinishedOutcome(journeys, judged, context, why);
   if (outcome.input.status === 'unverified' && outcome.input.reason === 'envelope_rejected' && isVerifyDetailCode(outcome.rejection)) {
     return { ...outcome, input: { ...outcome.input, detail: outcome.rejection } };
   }

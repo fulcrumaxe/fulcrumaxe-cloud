@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import { cleanVerifyText, JOURNEY_ID_RE } from '../verify/journeys.js';
 import { resolveVerifyHome } from '../verify/siblings.js';
 import { leftForPerson } from './itemVerify.js';
-import { isEvidencedPass, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, type JourneyResult, type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
+import { isEvidencedPass, NOT_CHECKED_WHY, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, type JourneyResult, type NotCheckedWhy,type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
 
 /**
  * D#749 VERIFY-OBSERVABILITY: what each attempt at a merge did, journey by journey and step by step, read from the data the row already holds (no new column):
@@ -60,6 +60,8 @@ export interface VerifyJourneyView {
   refused_more?: boolean;
   /** D#6 P5: present when the tester saw this journey fail while part of the check was refused; its status is then `blocked`, its last step `failed`. */
   reported_fail?: boolean;
+  /** Present when the check ended before this journey was answered: why. Its status is then `skipped`. */
+  not_checked?: NotCheckedWhy;
 }
 export interface VerifyAttemptSummary {
   attempt: number;
@@ -124,8 +126,9 @@ function viewJourney(held: { id?: unknown; source?: unknown; persistence?: unkno
   const source: JourneySource = (SOURCES as readonly unknown[]).includes(held.source) ? (held.source as JourneySource) : 'other';
   const m = source === 'criterion' || source === 'recheck' ? /^c(\d{1,2})$/.exec(held.id) : null;
   const base = { id: held.id, source, criterion: m === null ? null : Number(m[1]) };
-  if (answered === undefined || !Array.isArray(answered.steps)) {
-    return { ...base, status: 'skipped', reason: finished ? 'not_answered' : null, steps_done: 0, evidence: { page_fact: false, undo_checked: false, reloaded: false }, console_errors: 0, steps: [] };
+  const notChecked = answered !== undefined && (NOT_CHECKED_WHY as readonly unknown[]).includes(answered.not_checked) ? answered.not_checked : undefined;
+  if (answered === undefined || notChecked !== undefined || !Array.isArray(answered.steps)) {
+    return { ...base, ...(notChecked === undefined ? {} : { not_checked: notChecked }), status: 'skipped', reason: finished ? 'not_answered' : null, steps_done: 0, evidence: { page_fact: false, undo_checked: false, reloaded: false }, console_errors: 0, steps: [] };
   }
   const status: JourneyStatus = unjudged !== null ? 'not_judged' : answered.result === 'pass' ? (evidenced(answered, held.persistence) ? 'passed' : 'unproven') : answered.result === 'fail' ? 'failed' : answered.result === 'blocked' ? 'blocked' : 'unproven';
   const reportedFail = status === 'blocked' && answered.reported_fail === true;

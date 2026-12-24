@@ -49,6 +49,8 @@ export const VERIFY_DETAIL_CODES = [
   'result_not_saved',
   // D#6 P5: with `run_failed`, the repository or the account stopped being checkable before the row finished.
   'repo_not_reachable', 'account_inactive',
+  // With `run_failed`, the run's limit on steps, model calls or money ended the check (`run_timed_out` is the one on time). With `journeys_missing`, the tester ended without its final answer.
+  'run_step_limit', 'run_call_limit', 'run_money_limit', 'answer_not_final',
 ] as const;
 export type VerifyDetailCode = (typeof VERIFY_DETAIL_CODES)[number];
 export const isVerifyDetailCode = (value: unknown): value is VerifyDetailCode => typeof value === 'string' && (VERIFY_DETAIL_CODES as readonly string[]).includes(value);
@@ -78,6 +80,12 @@ export function verifyWaitOf(status: string, failureReason: string | null): Veri
 export const JOURNEY_RESULTS = ['pass', 'fail', 'blocked', 'unverified'] as const;
 export type JourneyResultWord = (typeof JOURNEY_RESULTS)[number];
 
+/**
+ * Why a journey of the row has no answer: the run's own limit (time, steps, model calls, money), a run that stopped for another reason, or a tester that ended without its final answer.
+ */
+export const NOT_CHECKED_WHY = ['time', 'steps', 'calls', 'money', 'stopped', 'not_final'] as const;
+export type NotCheckedWhy = (typeof NOT_CHECKED_WHY)[number];
+
 /** One journey's stored outcome. `steps` are what the tester did and the page fact that showed it; text from a page is data and was cut and cleaned before it got here. */
 export interface JourneyResult {
   id: string;
@@ -102,6 +110,8 @@ export interface JourneyResult {
   refused_more?: true;
   /** D#6 P5: the tester reported this journey failed, but part of the check was refused, so it is held as blocked for a person to judge. Set only by the cloud. */
   reported_fail?: boolean;
+  /** Set only by the cloud: the check ended with no answer for this journey, so it was not checked (`result` is `unverified`, no steps). */
+  not_checked?: NotCheckedWhy;
 }
 
 /** The table's limit on a stored result, in bytes of the database's own text of it (1003's check). */

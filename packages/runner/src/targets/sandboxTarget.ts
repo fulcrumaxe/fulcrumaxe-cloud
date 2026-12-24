@@ -1931,12 +1931,15 @@ export class SandboxTarget implements ExecutionTarget {
    */
   /**
    * D#6 P4b: a sandbox deploy verifier's terminal report. The envelope comes from the browser server's answer file or says why there is none; the model's envelope, its
-   * checkpoint summary with it, is dropped. An end that was not a clean agent exit keeps its status and carries nothing. No readable answer is a failed run.
+   * checkpoint summary with it, is dropped. An end that was not a clean agent exit but a stop part way (a limit, money, the CLI's own error result) keeps its status and
+   * carries what the tester had saved by then; with no readable file it carries nothing. A clean end with no readable answer is a failed run.
    */
   private async verifierReport(run: ExecutionRun, report: TerminalReport): Promise<TerminalReport> {
     const { agentCheckpoint, ...rest } = report;
     const ended = rest.status === "succeeded" || rest.failureReason === "empty_agent_output" || agentCheckpoint !== undefined;
-    if (!ended) return { ...rest, envelope: null };
+    // A failure that names its own cause (the sandbox, the model key), or a run finalized without its launch spec (a re-attach that could not check what is running), is not
+    // a stop part way: nothing of it is read.
+    if (!ended && rest.status === "failed" && (rest.failureReason !== undefined || run.verify === undefined)) return { ...rest, envelope: null };
     let read: VerifyAnswerRead = { ok: false, reason: "unavailable" };
     try {
       const handle = this.runs.get(run.id)?.handle ?? { runId: run.id, sandboxName: sandboxNameFor({ role: run.role, runId: run.id, accountId: run.accountId, repoId: run.repoId, pr: run.pr }) };
@@ -1945,6 +1948,7 @@ export class SandboxTarget implements ExecutionTarget {
       reportError(err, { stage: "run.verify_answer" });
     }
     const envelope = sandboxAnswerEnvelope(run.id, read);
+    if (!ended) return { ...rest, envelope: read.ok ? envelope : null };
     return read.ok ? { ...rest, status: "succeeded", failureReason: undefined, envelope } : { ...rest, status: "failed", failureReason: "empty_agent_output", envelope };
   }
 
