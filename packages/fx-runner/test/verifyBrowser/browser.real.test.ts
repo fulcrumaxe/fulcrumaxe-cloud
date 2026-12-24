@@ -316,7 +316,8 @@ describe.skipIf(EXE === undefined || NO_SANDBOX || process.platform !== "linux")
     await seen(j, "Local file");
     snap = await j.call("snapshot");
     await j.call("click", { ref: ref("Local file") });
-    expect(await j.call("snapshot")).toContain("Dashboard");
+    snap = await j.call("snapshot");
+    expect(snap).toContain("Dashboard");
 
     // Password and file fields are refused; so is the download link; a download by address writes nothing.
     expect(await j.call("type", { ref: ref("Secret"), text: "hunter2" })).toContain("error: refused_element");
@@ -349,8 +350,10 @@ describe.skipIf(EXE === undefined || NO_SANDBOX || process.platform !== "linux")
     const snap = await j.call("snapshot");
     const ref = /(e\d+) \S+ "Notes icon"/.exec(snap)![1]!;
     expect(await j.call("click", { ref })).toContain("clicked");
-    expect(await j.call("snapshot")).not.toContain("App opened");
-    expect(await j.call("click", { ref, count: 2 })).toContain("clicked");
+    const again = await j.call("snapshot");
+    expect(again).not.toContain("App opened");
+    expect(await j.call("click", { ref, count: 2 })).toContain("error: stale_ref"); // the older snapshot's ref
+    expect(await j.call("click", { ref: /(e\d+) \S+ "Notes icon"/.exec(again)![1]!, count: 2 })).toContain("clicked");
     expect(await j.call("wait_text", { text: "App opened" })).toContain("text_visible");
     await j.server.stop();
   }, 60_000);

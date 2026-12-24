@@ -12,7 +12,7 @@ import { tempDir } from "../helpers/tempTree.js";
 import { authorityFile } from "./authorityFile.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
 import { BASE, FakeDriver, type FakePage, type Rpc } from "./harness.js";
-import { PLANTED_EMAIL } from "./planted.js";
+import { PLANTED_EMAIL, SPLIT_SHAPES } from "./planted.js";
 
 /** D#6 P4c: what was refused during each journey, kept by the browser server and written into the answer. */
 const req = (method: string, p: string, document = false): SeenRequest => ({ method: () => method, url: () => `${BASE}${p}`, isNavigationRequest: () => document });
@@ -167,7 +167,7 @@ async function answered(sandbox: boolean, extra: Record<string, unknown> = {}) {
   let config: DriverConfig | undefined;
   const openDriver = async (cfg: DriverConfig) => ((config = cfg), new FakeDriver(PAGES, cfg));
   const server = sandbox
-    ? startSandboxVerifyServer({ argv: ["--base-url", BASE, "--job-dir", jobDir, "--storage-state", "/unused"], input, output, redactShapes, playwright: { load: async () => Promise.reject(new Error("unused")), available: () => false }, executablePath: "/nonexistent", firewallCaFile: authorityFile(), openDriver })
+    ? startSandboxVerifyServer({ argv: ["--base-url", BASE, "--job-dir", jobDir, "--storage-state", "/unused"], input, output, redactShapes, splitShapes: SPLIT_SHAPES, playwright: { load: async () => Promise.reject(new Error("unused")), available: () => false }, executablePath: "/nonexistent", firewallCaFile: authorityFile(), openDriver })
     : startVerifyBrowserServer({ baseUrl: BASE, jobDir, input, output, hostEnv: {}, executablePath: "/nonexistent", openDriver });
   const waiting: Array<(m: Rpc) => void> = [];
   output.setEncoding("utf8");

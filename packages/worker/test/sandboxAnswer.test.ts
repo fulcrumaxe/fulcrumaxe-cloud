@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { redactShapes } from "@fulcrumaxe/runner-protocol";
+import { HIGH_CONFIDENCE_SHAPES, redactShapes, TOKEN_SHAPE_PATTERN_SOURCES } from "@fulcrumaxe/runner-protocol";
 import { sandboxVerdict } from "@fx/pipeline";
 import { SANDBOX_ANSWER_KEY, SANDBOX_VERIFY_METHOD, VERIFY_ANSWER_MAX_BYTES, VERIFY_ANSWER_SCRIPT, parseVerifyAnswerOutput, sandboxAnswerEnvelope, sandboxVerifyMcpConfig } from "@fx/runner";
 import { afterAll, describe, expect, it } from "vitest";
@@ -38,6 +38,7 @@ async function storedRecord(steps: (call: (name: string, args?: unknown) => Prom
     input,
     output,
     redactShapes,
+    splitShapes: { tokenSources: TOKEN_SHAPE_PATTERN_SOURCES, shapes: HIGH_CONFIDENCE_SHAPES },
     playwright: { load: async () => Promise.reject(new Error("unused")), available: () => false },
     executablePath: "/nonexistent/chrome",
     firewallCaFile: authorityFile(),

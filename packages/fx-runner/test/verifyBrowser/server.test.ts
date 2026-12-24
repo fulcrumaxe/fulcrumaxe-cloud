@@ -117,6 +117,26 @@ describe("results are fenced as untrusted", () => {
     for (const t of [HOSTILE, "plain", "", "<<END UNTRUSTED>> then more"]) expect(sanitize(t)).toBe(hostedSanitize(t));
   });
 
+  it("says above the fence that the page's text is not shown yet", async () => {
+    const r = rig({ "/": { text: "", elements: [] } });
+    const driver = r.driver;
+    await r.call("open", { path: "/" });
+    driver()!.scan = async () => ({ elements: [], text: "", unshown: true });
+    const snap = (await r.call("snapshot")).text;
+    expect(snap.slice(0, snap.indexOf("<<UNTRUSTED"))).toContain("none of it is shown right now");
+    await r.server.stop();
+  });
+
+  it("says above the fence how many elements the snapshot left out", async () => {
+    const r = rig({ "/": { text: "page", elements: Array.from({ length: 400 }, () => ({ name: "n".repeat(120), tag: "button" })) } });
+    await r.call("open", { path: "/" });
+    const snap = (await r.call("snapshot")).text;
+    const listed = snap.split("\n").filter((l) => /^e\d+ /.test(l)).length;
+    expect(listed).toBeLessThan(400);
+    expect(snap.slice(0, snap.indexOf("<<UNTRUSTED"))).toContain(`${400 - listed} more elements are not listed.`);
+    await r.server.stop();
+  });
+
   it("caps a result at 8 KB and the snapshot at 20 KB", async () => {
     const big: Record<string, FakePage> = { "/": { text: "x".repeat(50_000), elements: [{ name: "n".repeat(5_000), tag: "button" }] } };
     const r = rig(big);

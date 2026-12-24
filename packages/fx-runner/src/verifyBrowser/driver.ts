@@ -54,7 +54,7 @@ export const NAVIGATION_MS = 30_000;
 const ENV_ALLOWLIST = ["PATH", "LANG", "LC_ALL", "TZ", "FONTCONFIG_FILE", "FONTCONFIG_PATH"];
 const KEYS = new Set(["Enter", "Escape", "Tab"]);
 /** The shape of an element ref, as SNAPSHOT_SCRIPT numbers them. */
-export const REF = /^e[1-9]\d{0,3}$/;
+export const REF = /^e[1-9]\d{0,5}$/;
 /** Bug 177: whether opening `target` lands on the address the page already shows (same URL, fragment aside). An address that does not parse is not the same. */
 export function sameAddress(target: string, current: string): boolean {
   try {
@@ -92,7 +92,7 @@ const REFUSED_LOAD = /^Failed to load resource: (?:the server responded with a s
 export interface PageDriver {
   go(url: string): Promise<void>;
   url(): string;
-  scan(): Promise<{ elements: RawElement[]; text: string }>;
+  scan(): Promise<{ elements: RawElement[]; text: string; omitted?: number; glued?: number[][][]; unshown?: boolean }>;
   click(ref: string, count?: 1 | 2): Promise<void>;
   fill(ref: string, text: string): Promise<void>;
   choose(ref: string, option: string): Promise<void>;
@@ -474,6 +474,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     // The browser's own message about a load has no arguments; whatever a page logs itself has some, so a page's own error is never taken for a refusal.
     page.on("console", (m) => cfg.onConsole(m.type(), m.text(), m.args().length === 0 && REFUSED_LOAD.test(m.text())));
     page.on("pageerror", (e) => cfg.onConsole("error", e.message));
+    // Refs are numbered across snapshots, so one from an older snapshot never names another element.
+    let refs = 0;
     // The ref comes from the model, so it is checked against a fixed shape before it is used; it is never a selector of the model's making.
     const target = async (ref: string) => {
       if (!REF.test(ref)) throw new ToolError("stale_ref");
@@ -521,7 +523,12 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
           }
         }),
       url: () => page.url(),
-      scan: () => guard(() => page.evaluate(SNAPSHOT_SCRIPT) as Promise<{ elements: RawElement[]; text: string }>),
+      scan: () =>
+        guard(async () => {
+          const found = (await page.evaluate(`${SNAPSHOT_SCRIPT}(${refs})`)) as { elements: RawElement[]; text: string; omitted: number; glued: number[][][]; unshown: boolean };
+          refs += found.elements.length;
+          return found;
+        }),
       click: (ref, count) =>
         guard(async () => {
           const loc = await target(ref);

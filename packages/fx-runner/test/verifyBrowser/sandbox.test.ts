@@ -13,7 +13,7 @@ import { tempDir } from "../helpers/tempTree.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
 import { authorityFile } from "./authorityFile.js";
 import { BASE, FakeDriver, type FakePage, type Rpc } from "./harness.js";
-import { PLANTED, PLANTED_EMAIL, PLANTED_KEY, PLANTED_PAT } from "./planted.js";
+import { PLANTED, PLANTED_EMAIL, PLANTED_KEY, PLANTED_PAT, SPLIT_SHAPES } from "./planted.js";
 
 /** D#6 P4a: the browser server as the sandbox runs it. Nothing credential-shaped and no email address the page holds reaches the model or the answer. */
 const redact = pageRedactor(redactShapes);
@@ -41,6 +41,7 @@ function sandboxRig(pages: Record<string, FakePage>) {
     input,
     output,
     redactShapes,
+    splitShapes: SPLIT_SHAPES,
     playwright: { load: async () => Promise.reject(new Error("unused")), available: () => false },
     executablePath: "/nonexistent/chrome",
     firewallCaFile: authorityFile(),
@@ -111,7 +112,7 @@ describe("what the sandbox's browser server shows the model", () => {
     const inner = new FakeDriver(PAGES);
     inner.waitText = async () => `row ${PLANTED_EMAIL}`;
     inner.textOf = async () => PLANTED_KEY;
-    const d = redactingDriver(inner, redact);
+    const d = redactingDriver(inner, redact, SPLIT_SHAPES);
     expect(await d.waitText("row", 1)).toBe("row [redacted]");
     expect(leaks(await d.textOf("e1"))).toEqual([]);
   });
@@ -120,14 +121,14 @@ describe("what the sandbox's browser server shows the model", () => {
     const inner = new FakeDriver(PAGES);
     const element = { ref: "e1", tag: "a", role: "", type: "", name: "Ok", value: "", disabled: false, download: false };
     inner.scan = async () => ({ elements: [element, { ...element, ref: PLANTED_EMAIL }, { ...element, ref: `e2 ${PLANTED_KEY}` }, { ...element, ref: 3 as never }, null as never], text: "" });
-    expect((await redactingDriver(inner, redact).scan()).elements).toEqual([element]);
+    expect((await redactingDriver(inner, redact, SPLIT_SHAPES).scan()).elements).toEqual([element]);
   });
 
   it("filters an element's tag and type, and a download's content type", async () => {
     const inner = new FakeDriver(PAGES);
     inner.scan = async () => ({ elements: [{ ref: "e1", tag: PLANTED_EMAIL, role: "", type: PLANTED_KEY, name: "", value: "", disabled: false, download: false }], text: "" });
     inner.downloadCheck = async () => ({ status: 200, contentType: `text/${PLANTED_PAT}`, filename: "a.csv" });
-    const d = redactingDriver(inner, redact);
+    const d = redactingDriver(inner, redact, SPLIT_SHAPES);
     expect((await d.scan()).elements[0]).toMatchObject({ tag: "[redacted]", type: "[redacted]" });
     expect((await d.downloadCheck("e1")).contentType).toBe("text/[redacted]");
   });
@@ -140,7 +141,7 @@ describe("what the sandbox's browser server shows the model", () => {
     inner.waitText = async () => long;
     inner.textOf = async () => long;
     inner.current = `${BASE}/${long}`;
-    const d = redactingDriver(inner, redact);
+    const d = redactingDriver(inner, redact, SPLIT_SHAPES);
     const started = performance.now();
     expect(JSON.stringify([await d.scan(), await d.waitText("a", 1), await d.textOf("e1"), d.url()]).length).toBeLessThan(1000);
     expect(performance.now() - started).toBeLessThan(10_000);
@@ -148,7 +149,7 @@ describe("what the sandbox's browser server shows the model", () => {
 
   it("reads the escapes of an address that also holds a stray or broken escape", () => {
     const inner = new FakeDriver(PAGES);
-    const d = redactingDriver(inner, redact);
+    const d = redactingDriver(inner, redact, SPLIT_SHAPES);
     const mail = encodeURIComponent(PLANTED_EMAIL);
     for (const rest of [`/p?to=${mail}&x=%`, `/p/%zz/${mail}`, `/p?to=%FF${mail.replace(/^/, "")}`, `/p?a=%E0%A4&to=${mail}`]) {
       inner.current = `${BASE}${rest}`;
@@ -182,6 +183,14 @@ describe("what the sandbox's browser server shows the model", () => {
     for (const raw of hidden) expect(redact(raw), JSON.stringify(raw)).toBe("[redacted]");
   });
 
+  it("keeps the count of elements that did not fit", async () => {
+    const inner = new FakeDriver({ "/p": { text: "page", elements: [{ name: "a" }] } });
+    inner.current = `${BASE}/p`;
+    const scan = inner.scan.bind(inner);
+    inner.scan = async () => ({ ...(await scan()), omitted: 7 });
+    expect((await redactingDriver(inner, redact, SPLIT_SHAPES).scan()).omitted).toBe(7);
+  });
+
   it("drops the unbroken run the page script cut in half, at the lengths that script cuts at", async () => {
     expect(SNAPSHOT_SCRIPT).toContain(`.slice(0, ${PAGE_CUT_NAME})`);
     expect(SNAPSHOT_SCRIPT).toContain(`.slice(0, ${PAGE_CUT_TEXT})`);
@@ -189,7 +198,7 @@ describe("what the sandbox's browser server shows the model", () => {
     const name = `${"a ".repeat(PAGE_CUT_NAME)}`.slice(0, PAGE_CUT_NAME - half.length) + half;
     const inner = new FakeDriver({ "/p": { text: `${"b ".repeat(PAGE_CUT_TEXT)}`.slice(0, PAGE_CUT_TEXT - half.length) + half, elements: [{ name, value: name }] } });
     inner.current = `${BASE}/p`;
-    const page = await redactingDriver(inner, redact).scan();
+    const page = await redactingDriver(inner, redact, SPLIT_SHAPES).scan();
     expect(JSON.stringify(page)).not.toContain("jane.planted");
   });
 });
@@ -219,5 +228,42 @@ describe("page content cannot change what the tester may do", () => {
     expect(r.config().hostEnv).toBe(SANDBOX_BROWSER_ENV);
     expect(r.config().ignoreHttpsErrors).toBeUndefined();
     await r.server.stop();
+  });
+});
+
+describe("a value the page shows in two parts", () => {
+  /** Assembled here, so no token-shaped text stands in the source. `vck_` is only in the protocol's list of prefixes, `github_pat_` only in its shapes. */
+  const TOKENS = {
+    "sk-ant": ["sk", "ant", "oat01", "Ab3_".repeat(6)].join("-"),
+    vck: `vck${"_"}${"Qw7-".repeat(5)}`,
+    "github_pat": `github${"_pat_"}${"Zx9q".repeat(10)}`,
+  };
+  /** Each value on two lines, as the page script sends two parts that are stacked with no source whitespace between them. */
+  const stacked = (values: readonly string[]) => {
+    let text = "";
+    const glued = values.map((value) => {
+      const start = text.length;
+      const half = 6;
+      text += `${value.slice(0, half)}\n${value.slice(half)}\n`;
+      return [[start, start + half], [start + half + 1, start + value.length + 1]];
+    });
+    return { elements: [], text, glued };
+  };
+
+  it.each(Object.entries(TOKENS))("masks a %s token split over two parts", async (_name, token) => {
+    const inner = new FakeDriver(PAGES);
+    inner.scan = async () => stacked([token]);
+    expect((await redactingDriver(inner, redact, SPLIT_SHAPES).scan()).text).toBe("[redacted]\n[redacted]");
+  });
+
+  it.each([
+    ["no lists", undefined],
+    ["no prefixes", { tokenSources: [], shapes: SPLIT_SHAPES.shapes }],
+    ["no shapes", { tokenSources: SPLIT_SHAPES.tokenSources, shapes: [] }],
+    ["a shape without the g flag", { tokenSources: SPLIT_SHAPES.tokenSources, shapes: [{ source: "x", flags: "i" }] }],
+  ])("does not start with %s", (_name, splitShapes) => {
+    const host = { argv: [], input: new PassThrough(), output: new PassThrough(), redactShapes, splitShapes: splitShapes as never, playwright: { load: async () => Promise.reject(new Error("unused")), available: () => false } };
+    expect(() => startSandboxVerifyServer(host)).toThrow("needs the token shapes");
+    expect(() => redactingDriver(new FakeDriver(PAGES), redact, splitShapes as never)).toThrow("needs the token shapes");
   });
 });

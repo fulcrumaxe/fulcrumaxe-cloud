@@ -11,6 +11,7 @@ import { startSandboxVerifyServer } from "../../src/verifyBrowser/sandbox.js";
 import { generateSelfSignedCert } from "../helpers/selfSignedCert.js";
 import { tempDir } from "../helpers/tempTree.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
+import { SPLIT_SHAPES } from "./planted.js";
 
 /** D#6 P2: the browser accepts the sandbox firewall's authority by its key, and by nothing wider. */
 const authority = generateSelfSignedCert("firewall authority", 1, { ca: true });
@@ -94,6 +95,7 @@ describe("the sandbox entry", () => {
       input,
       output,
       redactShapes: (t) => t,
+      splitShapes: SPLIT_SHAPES,
       playwright: { load: async () => ({}), available: () => true },
       executablePath: "/nonexistent",
       ...(firewallCaFile === undefined ? {} : { firewallCaFile }),

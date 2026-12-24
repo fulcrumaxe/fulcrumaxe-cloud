@@ -362,9 +362,11 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         }
         case "snapshot": {
           const page = await d.scan();
-          const snap = snapshotBody(page.elements, page.text);
+          const snap = snapshotBody(page.elements, page.text, page.omitted);
           for (const piece of snap.observed) observe(piece);
-          reply = ok(fenced(`blocked_requests: ${d.blocked().requests}`, snap.text));
+          const left = snap.omitted === 0 ? "" : `\n${snap.omitted} more elements are not listed. Opening, closing or filtering something, or clicking further down, brings others in.`;
+          const unshown = page.unshown === true ? "\nThe page has text, but none of it is shown right now (it may still be appearing). Wait, then take a new snapshot." : "";
+          reply = ok(fenced(`blocked_requests: ${d.blocked().requests}${left}${unshown}`, snap.text));
           break;
         }
         case "click":
@@ -432,7 +434,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       // fx-swallow-ok: a failed action is answered with a closed error code; the browser's message can carry page text and is not forwarded
       const code = error instanceof ToolError ? error.code : "action_failed";
       // D#749: when the browser cannot start, no journey can be checked; the answer still has to go in through submit_answer, or the run ends with no answer at all.
-      return fail(code, BROWSER_DOWN_CODES.has(code) ? "the browser cannot start: answer every journey blocked with submit_answer now" : "");
+      return fail(code, BROWSER_DOWN_CODES.has(code) ? "the browser cannot start: answer every journey blocked with submit_answer now" : code === "stale_ref" ? "take a new snapshot and use a ref from it" : "");
     }
   };
 

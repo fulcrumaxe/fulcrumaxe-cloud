@@ -13,6 +13,7 @@ import { chromiumSandboxRefused } from "../helpers/chromiumSandbox.js";
 import { tempDir } from "../helpers/tempTree.js";
 import { authorityFile } from "./authorityFile.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
+import { SPLIT_SHAPES } from "./planted.js";
 
 /** D#6 P4c, against a real Chromium: a page cannot hide a refusal from the record, and ordinary traffic puts nothing in it. */
 const EXE = findChromium(process.env);
@@ -99,6 +100,7 @@ describe.skipIf(EXE === undefined || chromiumSandboxRefused(EXE))("the record of
       input,
       output,
       redactShapes,
+      splitShapes: SPLIT_SHAPES,
       playwright: { load: async () => require("playwright-core"), available: () => true },
       executablePath: EXE!,
       firewallCaFile: authorityFile(),

@@ -9,6 +9,7 @@ import { tmpRoot } from "../helpers/tmpRoot.js";
 import { authorityFile } from "./authorityFile.js";
 import { stricter } from "../../src/verifyBrowser/handBack.js";
 import { BASE, FakeDriver, rig, type FakePage, type Rpc } from "./harness.js";
+import { SPLIT_SHAPES } from "./planted.js";
 
 /** D#6: a pass without the evidence the cloud will ask for is handed back to the tester. The server asks again; it never fills in evidence. */
 const PAGES: Record<string, FakePage> = { "/": { text: "Runs\nCount: 3", elements: [{ name: "Clear", tag: "button" }] } };
@@ -170,6 +171,7 @@ describe("the sandbox entry reads the list our cloud wrote", () => {
       input,
       output,
       redactShapes,
+      splitShapes: SPLIT_SHAPES,
       playwright: { load: async () => Promise.reject(new Error("unused")), available: () => false },
       executablePath: "/nonexistent/chrome",
       firewallCaFile: authorityFile(),
