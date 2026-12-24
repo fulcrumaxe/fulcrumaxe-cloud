@@ -17,6 +17,7 @@ import { createReaperSdkFake } from "../../runner/test/helpers/reaperSdkFake.js"
 import { createAdvanceModule, type AdvanceModuleDeps } from "../src/advance.js";
 import { buildWorker } from "../src/compositionRoot.js";
 import { PUBLIC_UNAVAILABLE_NOTE, createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
+import { pressAsShown } from "./pressAsShown.js";
 import { upToDateHeads } from "./withIssuePr.js";
 import { hasPlanScan, planScanStatus } from "./planScan.js";
 import { buildFixPrompt, createStackBasePort, type AdvanceRunPorts, type AdvanceRunRequest } from "@fx/pipeline";
@@ -133,7 +134,7 @@ describe("settling a paired sandbox build, and opening the public pull request a
       ...over,
     };
   }
-  const worker = (over: Partial<PlanePublishDeps> = {}) => createPlanePublish(deps(over));
+  const worker = (over: Partial<PlanePublishDeps> = {}) => pressAsShown(createPlanePublish(deps(over)), writerPool);
 
   beforeAll(async () => {
     adminPool = createPool(process.env.WORKER_DATABASE_URL!);

@@ -2505,7 +2505,7 @@ export function approveView(item, approver, liveRun = false, waiting = null, gat
 //   Request changes      -> POST /work-items/{id}/request-changes { note }, after a dialog with a note box (an open pull request only)
 //
 // Rules this file keeps (those of the approve button above): no request carries a body, except Request changes, whose body
-// is the person's note and nothing else; every sentence a person reads is
+// is the person's note and nothing else, and Try the push again, whose body is the commit the card showed; every sentence a person reads is
 // chosen here, never taken from a server code or message; one request at a time per card; an accepted request is followed
 // for a few moments so a refusal that costs nothing reaches the sentence. An open pull request has no Close: the server says
 // so (`close_on_github`), and the card tells the person to close the pull request on GitHub.
@@ -2599,6 +2599,17 @@ export function operatorActions(data) {
   const listed = data && Array.isArray(data.actions) ? data.actions : [];
   return OPERATOR_ORDER.filter((a) => listed.includes(a));
 }
+/** The private commit the card names for Try the push again, or null. Only a full commit id is taken, shown short and sent back whole. */
+export function retryCommit(data) {
+  const commit = data && data.public_change ? data.public_change.retry_commit : null;
+  return typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit) ? commit : null;
+}
+/** Which commit a press would send, said beside the button. */
+export const retryCommitLine = (commit) =>
+  commit === null
+    ? "The commit on the branch is not shown yet: press once to check it, and nothing is sent until you press again for the commit then shown."
+    : "It sends commit " + commit.slice(0, 12) + ", with the default branch merged in by the cloud if that is needed. If the branch holds anything else, nothing is sent.";
+
 /** True when the server says to point the person at the pull request on the code host instead of offering Close. */
 export const closeOnHost = (data) => !!data && data.close_on_github === true;
 
@@ -2611,12 +2622,13 @@ export function createOperator({ call = api, onChange = () => {}, onDone = () =>
   };
   const busy = (id) => st.itemId === id && (st.phase === "sending" || st.phase === "started");
 
-  async function send(item, action, note) {
+  async function send(item, action, extra) {
     const keepDialog = action in DIALOGS;
     set({ itemId: item.id, phase: "sending", action, text: SENDING, confirm: keepDialog });
     try {
-      // No body (the third argument is undefined, so the request carries no JSON at all), except the note of Request changes.
-      const accepted = await call("POST", OPERATOR_PATHS[action](item.id), action === "request_changes" ? { note } : undefined);
+      // No body (the third argument is undefined, so the request carries no JSON at all), except the note of Request changes and the commit of Try the push again.
+      const body = action === "request_changes" ? { note: extra } : action === "retry_push" ? { commit: typeof extra === "string" ? extra : null } : undefined;
+      const accepted = await call("POST", OPERATOR_PATHS[action](item.id), body);
       // Close answers at once (no agent is involved); every other action is a run action that is followed.
       const { refusal, waiting } = action in CONFIRMED ? { refusal: null, waiting: false } : await followAcceptedOutcome(call, sleep, accepted);
       if (st.itemId !== item.id) return;
@@ -2643,11 +2655,11 @@ export function createOperator({ call = api, onChange = () => {}, onDone = () =>
     settle(itemId) {
       if (st.itemId === itemId && st.phase === "started") set({ ...st, phase: "done" });
     },
-    /** A button was pressed. Close only opens the dialog; the rest send at once. */
-    press(item, action) {
+    /** A button was pressed. Close only opens the dialog; the rest send at once. `commit` is the one the card showed, sent by Try the push again only. */
+    press(item, action, commit) {
       if (!item || !OPERATOR_ORDER.includes(action) || busy(item.id)) return;
       if (action in DIALOGS) return set({ itemId: item.id, phase: "idle", action, text: "", confirm: true });
-      return send(item, action);
+      return send(item, action, commit);
     },
     /** "Yes, close it" / "Yes, reopen it" / "Send" (with the note box's text, checked here first: nothing is sent for an empty or long note). */
     confirmClose(item, note) {
@@ -2680,7 +2692,7 @@ export function createOperatorPanel({ call, onDone, sleep } = {}) {
   // the first is starting) only until a later activity read lists something else: then the card has moved on (Reopen and
   // Close move it at once; a build's run started or ended) and the new buttons may be pressed without reopening the card.
   let lockedOn = null;
-  const viewOf = (d) => JSON.stringify([d && d.stage, operatorActions(d), closeOnHost(d)]);
+  const viewOf = (d) => JSON.stringify([d && d.stage, operatorActions(d), closeOnHost(d), retryCommit(d)]);
   const op = createOperator({ call, sleep, onDone, onChange: () => draw() });
   const el = h("div", { class: "pl-operator", "data-testid": "pl-operator", hidden: true });
 
@@ -2737,7 +2749,9 @@ export function createOperatorPanel({ call, onDone, sleep } = {}) {
     const onHost = item ? closeOnHost(data) : false;
     const blocked = item ? changesBlocked(data) : null;
     const asked = item ? changeRequestLines(data) : [];
-    const sig = JSON.stringify([item && item.id, actions, onHost, blocked, asked, mine.phase, mine.text, mine.confirm]);
+    // The commit this draw shows is the one its button sends: a later read with another commit redraws both together.
+    const commit = retryCommit(data);
+    const sig = JSON.stringify([item && item.id, actions, onHost, blocked, asked, mine.phase, mine.text, mine.confirm, commit]);
     if (sig !== signature) {
       signature = sig;
       const held = el.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.testid : null;
@@ -2754,9 +2768,9 @@ export function createOperatorPanel({ call, onDone, sleep } = {}) {
                     h(
                       "div",
                       { class: "pl-op-buttons", role: "group", "aria-labelledby": "pl-op-h" },
-                      actions.map((a) => h("button", { type: "button", class: "pl-act", "data-testid": OPERATOR_TESTIDS[a], "data-action": a, "aria-disabled": disabled ? "true" : "false", onClick: () => !disabled && op.press(item, a) }, OPERATOR_LABELS[a]))
+                      actions.map((a) => h("button", { type: "button", class: "pl-act", "data-testid": OPERATOR_TESTIDS[a], "data-action": a, "aria-disabled": disabled ? "true" : "false", onClick: () => !disabled && op.press(item, a, commit) }, OPERATOR_LABELS[a]))
                     ),
-                    h("div", { class: "pl-op-notes", "data-testid": "pl-op-notes" }, actions.map((a) => h("p", { class: "pl-muted" }, OPERATOR_NOTES[a]))),
+                    h("div", { class: "pl-op-notes", "data-testid": "pl-op-notes" }, actions.map((a) => h("p", { class: "pl-muted" }, a === "retry_push" ? OPERATOR_NOTES[a] + " " + retryCommitLine(commit) : OPERATOR_NOTES[a]))),
                   ]
                 : []),
               ...(blocked !== null

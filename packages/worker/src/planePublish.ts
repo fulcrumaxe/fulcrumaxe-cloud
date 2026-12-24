@@ -274,8 +274,15 @@ async function mayActUnasked(client: Pick<PoolClient, "query">, accountId: strin
   return item !== undefined && !item.halted && !(TERMINAL_WORK_ITEM_STAGES as readonly string[]).includes(item.stage) && (otherThan === undefined || !item.live);
 }
 
-/** `expectedHead` (the wake): the private branch is sent only while it is still at that commit. */
-async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId: string } | { workItemId: string }, mode: Mode, expectedHead?: string): Promise<PublishResult> {
+/** A person's press of Try the push again: the private commit the card showed them, or null when it showed none. */
+type Press = { commit: string | null };
+
+/**
+ * `expectedHead` (the wake): the private branch is sent only while it is still at that commit. `shown` (a press, mode `retry`): the branch is sent only when it is
+ * at that commit, or at that commit with nothing but the platform's own recorded merges on top. The id checked here is the one the sandbox is handed and fetches, so
+ * a branch that moves afterwards changes nothing that is sent.
+ */
+async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId: string } | { workItemId: string }, mode: Mode, expectedHead?: string, shown: string | null = null): Promise<PublishResult> {
   const now = deps.now ?? Date.now;
   const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, which));
   if (!facts || !facts.sandboxSide) return { kind: "skipped", why: "not_paired" };
@@ -348,12 +355,15 @@ async function attempt(deps: PlanePublishDeps, accountId: string, which: { runId
     // An item held before is bound from here to what the platform has now accounted for.
     if ((await heldHead()) !== null) await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, facts.runId, PROOF_HELD_EVENT, { head }));
   }
-  // A press on an item that was held is for the commit the card names, however the press before it ended.
-  if (mode === "retry") {
-    const held = await heldHead();
-    if (held !== null && !(await onlyPlatformMerges(deps, accountId, facts, build.branch, held, head))) return hold("branch_changed");
-  }
   if (defaultTip === null || !SHA.test(defaultTip)) return refuse("bad_input", "default_tip_missing");
+  // A press is for the commit the card showed, which the press carries: what the record names by now may be something an earlier press has only just written. The hold
+  // records the branch's commit, so the card names it.
+  // Refused before any attempt, the card had no commit to show: the branch's is recorded for it to name, and the reason the item was refused for stays as it is.
+  if (mode === "retry" && shown === null && facts.pushAttempts === 0 && facts.code !== null) {
+    await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, facts.runId, PROOF_HELD_EVENT, { head }));
+    return { kind: "refused", code: facts.code, attemptNo: null };
+  }
+  if (mode === "retry" && (shown === null || !(await onlyPlatformMerges(deps, accountId, facts, build.branch, shown, head)))) return hold(shown === null ? "no_record" : "branch_changed");
   // D#6 FIRST-PUBLISH-BASE-DRIFT: a round before this publish may have merged the pull request's base into the branch, so the diff base is read by the hook from the fetched commits, never from a record. A change on the default
   // branch is diffed from the merge base of its head with the default branch. A stacked change is diffed from the merge base of its head with its parent's branch tip as the build step's own port reads it now (an open parent whose
   // pull request head and branch tip agree). A parent that merged into the default branch left its work there, so the change is a default-branch change; any other end, or a parent that cannot be read, refuses the publish before any
@@ -623,7 +633,7 @@ async function livePullRequestState(deps: PlanePublishDeps, accountId: string, f
  * repository, and the round must carry the base the cloud signed in its create transaction. Whatever goes wrong ends with the item in Needs a person and the push row untouched (it still shows the
  * earlier change), never `refused`: nothing here offers "Try the push again", which would be a first push.
  */
-async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts, recovering = false, press?: { held: string | null }): Promise<PublishResult> {
+async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts, recovering = false, press?: Press): Promise<PublishResult> {
   const now = deps.now ?? Date.now;
   const fixBase = facts.fixBase!;
   const who = { accountId, workItemId: facts.workItemId };
@@ -676,8 +686,8 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
   if (live === "merged") return stopWith(REPUBLISH_PR_MERGED);
   if (live !== "open") return stopWith(REPUBLISH_FAILED);
   if (press !== undefined) {
-    // A press is for the commit the card named.
-    if (press.held === null || !(await onlyPlatformMerges(deps, accountId, facts, fixBase.branch, press.held, head))) return stopWith(REPUBLISH_BRANCH_CHANGED, head);
+    // A press is for the commit the card named, as the press carries it: never for what the record names by now.
+    if (press.commit === null || !(await onlyPlatformMerges(deps, accountId, facts, fixBase.branch, press.commit, head))) return stopWith(REPUBLISH_BRANCH_CHANGED, head);
   } else {
     // What an earlier attempt of this run was allowed to send stays allowed with the platform's merges on top: a recovery after a press goes on, a commit added since does not.
     const sent = facts.updateAttempts > 0 ? (await lastUpdate(deps, accountId, facts)).head : null;
@@ -783,7 +793,7 @@ async function republish(deps: PlanePublishDeps, accountId: string, facts: Facts
   await finish(end, { failed: crashed, usd: cost.usd, envelope: { publish: { attempt_no: attemptNo, kind: "fix_round", outcome: end.kind === "updated" ? "updated" : end.label, seconds, vcpus: PLANE_PUBLISH_VCPUS, usd: cost.usd, basis: cost.basis, private_head: head, private_base: fixBase.sha } } });
   if (!toRecover(end)) return conclude(end);
   const next = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId: facts.runId }));
-  return next === null || next.fixBase === null ? conclude(end) : recoverUpdate(deps, accountId, next);
+  return next === null || next.fixBase === null ? conclude(end) : recoverUpdate(deps, accountId, next, press);
 }
 
 /** The private base the newest update attempt of this run was built from, and how it ended. */
@@ -821,7 +831,7 @@ async function recoveryUnfinished(deps: PlanePublishDeps, accountId: string, fac
  * built from, the update is attempted again (every check and scan runs again). Otherwise the refusal is recorded as before: the item goes to a person, and where the
  * merge conflicts one fix round is owed.
  */
-async function recoverUpdate(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<PublishResult> {
+async function recoverUpdate(deps: PlanePublishDeps, accountId: string, facts: Facts, press?: Press): Promise<PublishResult> {
   const who = { accountId, workItemId: facts.workItemId };
   const fixBase = facts.fixBase!;
   const giveUp = async (): Promise<PublishResult> => {
@@ -840,7 +850,7 @@ async function recoverUpdate(deps: PlanePublishDeps, accountId: string, facts: F
   await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, facts.runId, FIX_BASE_EVENT, { base_sha: up.baseSha, branch: fixBase.branch }));
   console.info(JSON.stringify({ event: "plane.base_recovery", work_item_id: facts.workItemId, attempt: facts.updateAttempts }));
   const next = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { runId: facts.runId }));
-  return next === null || next.fixBase === null ? giveUp() : republish(deps, accountId, next, true);
+  return next === null || next.fixBase === null ? giveUp() : republish(deps, accountId, next, true, press);
 }
 
 /**
@@ -992,13 +1002,13 @@ async function retryStackedPieces(deps: PlanePublishDeps, accountId: string, wor
  * also spends no attempt when the branch was read and has nothing newer (after `public_tip_moved` the same commit can pass, so it is sent); where bringing up
  * to date could not be done it is tried as it is. The automatic path (`auto`) pushes only something newer.
  */
-async function retry(deps: PlanePublishDeps, accountId: string, workItemId: string, mode: "retry" | "auto" = "retry"): Promise<PublishResult> {
+async function retry(deps: PlanePublishDeps, accountId: string, workItemId: string, mode: "retry" | "auto" = "retry", commit: string | null = null): Promise<PublishResult> {
   const facts = await withTenant(deps.pool, accountId, (c) => readFacts(c, accountId, { workItemId }));
   // A person's press on a fix round's held-back update: the same update, for the commit that was held. A press cut off between its two attempts is finished.
   if (mode === "retry" && facts !== null && facts.sandboxSide && facts.fixBase !== null) {
     const push = await withTenant(deps.pool, accountId, (c) => readRetryFacts(c, facts.workItemId));
-    if (push !== null && mayPushHeldUpdate(push)) return republish(deps, accountId, facts, true, { held: push.heldHead ?? null });
-    if (facts.state === "pr_opened" && facts.status === "succeeded" && facts.updateAttempts > 0 && (await recoveryUnfinished(deps, accountId, facts))) return recoverUpdate(deps, accountId, facts);
+    if (push !== null && mayPushHeldUpdate(push)) return republish(deps, accountId, facts, true, { commit });
+    if (facts.state === "pr_opened" && facts.status === "succeeded" && facts.updateAttempts > 0 && (await recoveryUnfinished(deps, accountId, facts))) return recoverUpdate(deps, accountId, facts, { commit });
   }
   // A piece waiting for its merged parent has nothing a push could change: none is made, so none of the three attempts is used.
   if (facts !== null && RESTACK_CURES.includes(facts.code ?? "") && mayRetryPublish(facts) && (await markRestackWaiting(deps.pool, deps.fixHeads, { accountId, workItemId: facts.workItemId }, facts.repo))) return { kind: "refused", code: RESTACK_WAITING, attemptNo: null };
@@ -1016,7 +1026,7 @@ async function retry(deps: PlanePublishDeps, accountId: string, workItemId: stri
     const head = await unpressedHead(deps, accountId, facts);
     return head === null ? { kind: "skipped", why: "not_retryable" } : attempt(deps, accountId, { workItemId }, mode, head);
   }
-  return attempt(deps, accountId, { workItemId }, mode);
+  return attempt(deps, accountId, { workItemId }, mode, undefined, commit);
 }
 
 /** The merge commits our own base sync made on the item's branch, as `syncRunBranch` wrote them from GitHub's answer to its merge call (`base_synced:<first>..<merge>`). */
@@ -1286,8 +1296,12 @@ export interface PlanePublish {
   openPublicPullRequest(input: { accountId: string; workItemId: string }): Promise<OpenPublicResult>;
   /** After an executor run settles: one publish attempt, or a skip (unpaired, not a finished sandbox executor run). */
   publishPairedChange(input: { accountId: string; executorRunId: string }): Promise<PublishResult>;
-  /** "Try the push again": the next attempt (2 or 3), or the stored refusal `retry_limit` / `pairing_off`, or a skip when the item may not retry. */
-  retryPublish(input: { accountId: string; workItemId: string }): Promise<PublishResult>;
+  /**
+   * "Try the push again": the next attempt (2 or 3), or the stored refusal `retry_limit` / `pairing_off`, or a skip when the item may not retry. `commit` is the
+   * private commit the card showed (null: none). Only that commit, alone or under the platform's recorded merges, is sent; otherwise the refusal names what the
+   * branch holds now.
+   */
+  retryPublish(input: { accountId: string; workItemId: string; commit: string | null }): Promise<PublishResult>;
   /** The platform's own retry after a main branch moved on (`wakeRetry`). `skipped: busy` means another publish of the repository is running: ask again. */
   autoRetryPublish(input: { accountId: string; workItemId: string }): Promise<PublishResult>;
 }
@@ -1386,7 +1400,7 @@ export function createPlanePublish(deps: PlanePublishDeps | null): PlanePublish 
     },
     openPublicPullRequest: (i) => openPublicPullRequest(deps, i.accountId, i.workItemId),
     publishPairedChange: (i) => attempt(deps, i.accountId, { runId: i.executorRunId }, "first"),
-    retryPublish: (i) => retry(deps, i.accountId, i.workItemId),
+    retryPublish: (i) => retry(deps, i.accountId, i.workItemId, "retry", i.commit),
     autoRetryPublish: (i) => wakeRetry(deps, i.accountId, i.workItemId),
   };
 }

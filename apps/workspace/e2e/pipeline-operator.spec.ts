@@ -302,6 +302,32 @@ test.describe("D#483: the buttons for a stuck item (mocked API)", () => {
     expect(errors).toEqual([]);
   });
 
+  test("Try the push again names the commit, sends exactly it, is disabled on the click, and shows the new commit when the read moves", async ({ page }) => {
+    const first = "1111111" + "a".repeat(33);
+    // The same first seven characters: the card shows twelve, so the two read differently.
+    const second = "1111111" + "b".repeat(33);
+    const publicChange = (commit: string) => ({ state: "refused", code: "publish_branch_changed", sentence: "Refused.", repo: "acme/widgets-public", branch: "fx/p-1", pr_number: null, pr_url: null, head_sha: null, actions: ["retry_push"], retry_commit: commit });
+    const activity = (commit: string) => ({ status: 200, json: { ...activityFor(NEEDS_HUMAN, "in_progress", ["retry_push"]), public_change: publicChange(commit) } });
+    const { mock } = await setup(page, { stage: "in_progress", kind: "feature", activity: activity(first) });
+    mock.replies["retry-push"] = { status: 202, json: { work_item_id: ITEM, state: "started" } };
+    await openDetail(page);
+    await expect(tid(page, "pl-op-notes")).toContainText("It sends commit 1111111aaaaa,");
+    await press(page, tid(page, "pl-op-retry-push"));
+    await expect(tid(page, "pl-op-retry-push")).toHaveAttribute("aria-disabled", "true");
+    await tid(page, "pl-op-retry-push").dispatchEvent("click"); // a second press anyway
+    await expect(tid(page, "pl-op-note")).toHaveAttribute("data-phase", "started");
+    const sent = () => mock.posts.filter((p) => p.path.endsWith("/retry-push"));
+    expect(sent()).toEqual([{ path: `/api/v1/work-items/${ITEM}/retry-push`, body: JSON.stringify({ commit: first }) }]);
+    // The worker held the push and the read now names another commit: the card says it, and the button may be pressed for it.
+    mock.activity = activity(second);
+    await page.clock.runFor(10_500);
+    await expect(tid(page, "pl-op-notes")).toContainText("It sends commit 1111111bbbbb,");
+    await expect(tid(page, "pl-op-retry-push")).toHaveAttribute("aria-disabled", "false");
+    await press(page, tid(page, "pl-op-retry-push"));
+    await expect(tid(page, "pl-op-note")).toHaveAttribute("data-phase", "started");
+    expect(sent().map((p) => p.body)).toEqual([JSON.stringify({ commit: first }), JSON.stringify({ commit: second })]);
+  });
+
   test("after Build again the buttons stay locked while the server still lists the same ones (no second start)", async ({ page }) => {
     const { mock } = await setup(page, { stage: "needs_human", kind: "feature", activity: { status: 200, json: STUCK } });
     await openDetail(page);

@@ -30,6 +30,8 @@ import {
   closeOnHost,
   createOperator,
   operatorActions,
+  retryCommit,
+  retryCommitLine,
 } from "../apps/pipeline/pipeline-actions.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -373,11 +375,24 @@ describe("Try the push again and Open the pull request again (D#598 P1f-6b)", ()
     expect(OPERATOR_PATHS.open_pr(ID)).toBe("/api/v1/work-items/" + ID + "/open-pr");
   });
 
-  it("Try the push again sends at once with no body and tells the person the push is in flight (the refusal, if any, is the Public change line on the next read)", async () => {
+  it("the card takes only a full commit id from the read, and says which commit a press sends, or that none is shown yet", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    expect(retryCommit({ public_change: { retry_commit: sha } })).toBe(sha);
+    for (const data of [null, {}, { public_change: null }, { public_change: {} }, { public_change: { retry_commit: null } }, { public_change: { retry_commit: sha.slice(0, 7) } }, { public_change: { retry_commit: 7 } }]) expect(retryCommit(data)).toBeNull();
+    expect(retryCommitLine(sha)).toContain("It sends commit 0123456789ab,");
+    expect(retryCommitLine(null)).toContain("nothing is sent until you press again");
+    for (const line of [retryCommitLine(sha), retryCommitLine(null)]) expect(line).not.toMatch(/null|undefined/);
+  });
+
+  it("Try the push again sends at once the commit the card showed and tells the person the push is in flight (the refusal, if any, is the Public change line on the next read)", async () => {
+    const sha = "a".repeat(40);
     const call = fakeCall({ work_item_id: ID, state: "started" });
     const { op, done } = make(call);
-    await op.press(ITEM, "retry_push");
-    expect(posts(call)).toEqual([["POST", "/api/v1/work-items/" + ID + "/retry-push", undefined]]);
+    await op.press(ITEM, "retry_push", sha);
+    expect(posts(call)).toEqual([["POST", "/api/v1/work-items/" + ID + "/retry-push", { commit: sha }]]);
+    const none = fakeCall({ work_item_id: ID, state: "started" });
+    await make(none).op.press(ITEM, "retry_push", null);
+    expect(posts(none)[0][2]).toEqual({ commit: null });
     expect(gets(call)).toEqual([]);
     expect(op.state).toMatchObject({ phase: "started", text: OPERATOR_STARTED.retry_push });
     expect(done).toEqual([[ID, "retry_push"]]);

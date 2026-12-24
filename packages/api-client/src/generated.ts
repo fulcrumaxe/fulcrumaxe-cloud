@@ -623,6 +623,7 @@ export interface Operations {
         pr_url: string | null;
         head_sha: string | null;
         actions: Array<"retry_push" | "open_pr" | "build_again">;
+        retry_commit: string | null;
       }) | (null);
       branch_cleanup?: {
         sentence: string;
@@ -1007,7 +1008,9 @@ export interface Operations {
       id: string;
     };
     query: undefined;
-    body: undefined;
+    body: {
+      commit: (string) | (null);
+    };
     response: {
       work_item_id: string;
       state: "started";
@@ -8867,7 +8870,7 @@ export const operations = {
     idempotency: "optional",
     pathParams: ["id"],
     queryParams: [],
-    hasBody: false,
+    hasBody: true,
   },
   openPrWorkItem: {
     method: "POST",

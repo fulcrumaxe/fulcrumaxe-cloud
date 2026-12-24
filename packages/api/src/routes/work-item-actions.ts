@@ -109,7 +109,7 @@ async function reopen(ctx: RouteContext, id: string) {
  */
 export const publicChangeDeps: {
   /** Starts the durable job that makes the next push attempt (one step: the worker's `retryPublish`). Resolves once the start is accepted. */
-  startRetryPush: ((args: { accountId: string; userId: string; workItemId: string }) => Promise<void>) | null;
+  startRetryPush: ((args: { accountId: string; userId: string; workItemId: string; commit: string | null }) => Promise<void>) | null;
   /** Opens the public pull request for a pushed branch, now, and says how it ended. `skipped`: the item no longer allows it. */
   openPublicPullRequest: ((args: { accountId: string; workItemId: string }) => Promise<{ kind: "opened"; prNumber: number } | { kind: "refused"; code: string } | { kind: "skipped" } | { kind: "not_configured" }>) | null;
 } = { startRetryPush: null, openPublicPullRequest: null };
@@ -118,14 +118,23 @@ const verifyAgainSchema = acceptedSchema.extend({ sentence: z.string().optional(
 const retryStartedSchema = z.object({ work_item_id: z.string().uuid(), state: z.literal("started") });
 const openPrSchema = z.object({ work_item_id: z.string().uuid(), result: z.enum(["opened", "refused"]), code: z.string().nullable(), pr_number: z.number().int().nullable() });
 
+/**
+ * The body of Try the push again: the private commit the card named (`public_change.retry_commit`), null when it named none. A page loaded before this sends no body;
+ * that press is refused as moved on, so it is optional here and checked in the handler, not answered as an invalid request.
+ */
+const retryPushBody = z
+  .object({ commit: z.string().regex(/^[0-9a-f]{40}$/).nullable() })
+  .strict()
+  .optional();
+
 /** Try the push again: the table's verdict and the audit row first, then the durable job; the attempt's outcome reaches the item's public change on its next read. */
-async function retryPush(ctx: RouteContext, id: string) {
+async function retryPush(ctx: RouteContext, id: string, commit: string | null | undefined) {
   if (!UUID_RE.test(id)) throw notFound();
   const start = publicChangeDeps.startRetryPush;
   if (!start) throw new RunActionsUnavailableError();
-  await guarded(() => requestPublicChangeAction({ pool: ctx.pool, principal: ctx.principal, idempotencyKey: ctx.idempotencyKey || null }, id, "retry_push"));
+  await guarded(() => requestPublicChangeAction({ pool: ctx.pool, principal: ctx.principal, idempotencyKey: ctx.idempotencyKey || null }, id, "retry_push", commit));
   // fx-swallow-ok: the job did not start, so no attempt was made; the item still shows the refusal and the button, and the answer is the usual 503
-  await start({ accountId: ctx.principal.accountId, userId: ctx.principal.userId, workItemId: id }).catch(() => {
+  await start({ accountId: ctx.principal.accountId, userId: ctx.principal.userId, workItemId: id, commit: commit! }).catch(() => {
     throw new RunActionsUnavailableError();
   });
   return { work_item_id: id, state: "started" as const };
@@ -375,8 +384,9 @@ export const workItemActionRoutes: RouteEntry[] = [
     operationId: "retryPushWorkItem",
     summary: "Try the push to the public repository again",
     description:
-      "Session only, owner or admin; a token is refused. Takes no request body. `Idempotency-Key` is optional. For a work item whose push to its paired public repository was refused on a build the platform ran: records an audit row and starts one more push attempt (at most three per item). Answers 202 `{ work_item_id, state: 'started' }` before the attempt has run; how it ended is the item's `public_change` on the next activity read, where a refusal shows as its fixed sentence. " +
+      "Session only, owner or admin; a token is refused. Body `{ commit }`: the private commit the card showed (`public_change.retry_commit`), or null when it showed none. `Idempotency-Key` is optional. For a work item whose push to its paired public repository was refused on a build the platform ran: records an audit row and starts one more push attempt (at most three per item). Only that commit is sent, alone or with the platform's own recorded merges of the default branch on top; if the branch holds anything else, or `commit` was null, nothing is sent and the item's public change names the commit now on the branch. A request with no body, or for a commit the card no longer names, is 409 `action_not_available` and nothing is written. Answers 202 `{ work_item_id, state: 'started' }` before the attempt has run; how it ended is the item's `public_change` on the next activity read, where a refusal shows as its fixed sentence. " +
       "Allowed only while `public_change.actions` lists `retry_push` (the same rule): the push is `refused`, its latest attempt ran in the platform's sandbox, fewer than three attempts were made, nobody has taken the branch over, and no agent run of the item is live. A repository that is no longer paired ends the attempt with the stored refusal `pairing_off`, with nothing pushed.",
+    bodySchema: retryPushBody,
     responseSchema: retryStartedSchema,
     successStatus: 202,
     extraResponses: {
@@ -384,7 +394,7 @@ export const workItemActionRoutes: RouteEntry[] = [
       "409": "Error `action_not_available` (the item has no refused push that may be tried again) or `already_running` (an agent run of the item is live, a publish attempt included).",
       "503": UNAVAILABLE_TEXT,
     },
-    handler: (ctx, input) => retryPush(ctx, input.params.id!),
+    handler: (ctx, input) => retryPush(ctx, input.params.id!, (input.body as z.infer<typeof retryPushBody>)?.commit),
   },
   {
     ...common,

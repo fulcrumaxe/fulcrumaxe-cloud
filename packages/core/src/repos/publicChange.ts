@@ -2,7 +2,7 @@ import { raisedPastAskSql } from '../decisions/spendAskState.js';
 import type { PoolClient } from 'pg';
 import { loadPlanData } from '@fx/plan-data';
 import { operatorVerdict, type OperatorFacts } from '../work-items/operatorActions.js';
-import { RESTACK_CURES, readBaseFixDue, readHeldHead, readPlanePush, readRestackFailed, restackBlock, type PlanePushRow } from './planePushRecord.js';
+import { RESTACK_CURES, readBaseFixDue, readHeldHead, readPlanePush, readRestackFailed, readRetryCommit,restackBlock, type PlanePushRow } from './planePushRecord.js';
 import { SCAN_FIXABLE, readScanFixDue } from './scanFixDue.js';
 import { readHeldRestackSentence } from '../work-items/restackHold.js';
 import { readWakeCheck } from './publishWakeCheck.js';
@@ -24,6 +24,8 @@ export interface PublicChange {
   pr_url: string | null;
   head_sha: string | null;
   actions: PublicChangeAction[];
+  /** The private commit a press of Try the push again is for: the card shows it and the press sends it back. Null when none is known, or the button is not offered. */
+  retry_commit: string | null;
 }
 
 /** The buttons the page may draw under the public change: each one the action table (operatorActions.ts) says the caller may press now. */
@@ -190,5 +192,6 @@ export async function readPublicChange(client: Pick<PoolClient, 'query'>, accoun
     pr_url: push.prUrl,
     head_sha: push.headSha,
     actions,
+    retry_commit: actions.includes('retry_push') ? await readRetryCommit(client, accountId, workItemId) : null,
   };
 }

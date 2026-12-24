@@ -21,6 +21,8 @@ import { startPublishProxy, type PublishProxyFake } from "../../runner/test/help
 import { FIX_BASE_EVENT } from "../src/fixRoundBase.js";
 import { BASE_FIX_ROUND, baseMovedNote, readBaseFixDue } from "../src/publishRecovery.js";
 import { createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
+import { pressAsShown } from "./pressAsShown.js";
+import { readRetryCommit } from "@fx/core/src/repos/planePushRecord.js";
 import { createRunPullRequestPort } from "@fx/runner-cloud";
 import { createRefusedPublishScan, refusedPublishItems, WAKE_WINDOW_DAYS } from "../src/publishWake.js";
 import { mainHoldsChange } from "../../pipeline/src/build/planeParity.js";
@@ -202,7 +204,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       mainHoldsChange: (i) => mainHoldsChange({ privateHttp: treeHttp(priv), publicHttp: treeHttp(pub), pairing: { privateRepo: { owner: "acme", name: "widgets" }, publicRepo: { owner: "acme", name: "widgets-public" }, overlayGlobs: i.overlayGlobs }, base: i.base, head: i.head }),
     };
   }
-  const worker = (over: Partial<PlanePublishDeps> = {}) => createPlanePublish({ ...deps(), ...over });
+  const worker = (over: Partial<PlanePublishDeps> = {}) => pressAsShown(createPlanePublish({ ...deps(), ...over }), writerPool);
   const settle = (executorRunId: string) => worker().settlePairedBuild({ accountId: A.accountId, executorRunId });
 
   beforeAll(async () => {
@@ -434,6 +436,100 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     expect(fileAt(pub, await publicBranch(), GEN)).toBe(gen("ITEM", "OTHER"));
   });
 
+  describe("a press sends only the commit the card showed", () => {
+    const named = () => withTenant(appPool, A.accountId, (c) => readRetryCommit(c, A.accountId, A.workItemId));
+    const press = (commit: string | null, over: Partial<PlanePublishDeps> = {}) => worker(over).retryPublish({ accountId: A.accountId, workItemId: A.workItemId, commit });
+
+    /** A first publish refused for a moved main: the card names the commit that was read. */
+    async function refusedAt(): Promise<string> {
+      const build = await built();
+      const shown = rev(priv, BRANCH);
+      land({ [GEN]: gen("one", "OTHER") }, true);
+      expect((await settle(build)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
+      expect(await named()).toBe(shown);
+      commit(priv, "main", { [GEN]: gen("one", "OTHER") });
+      return shown;
+    }
+    /** The same, then a press that merged main into the branch (the platform's own, recorded) and sent nothing. */
+    async function underOurMerge(): Promise<{ shown: string; merge: string }> {
+      const shown = await refusedAt();
+      expect(await press(shown, { networkPolicy: async () => Promise.reject(new Error("down")) })).toMatchObject({ kind: "refused", code: "public_unavailable" });
+      const merge = rev(priv, BRANCH);
+      expect(rev(priv, `${merge}^1`)).toBe(shown);
+      expect(await named()).toBe(shown);
+      return { shown, merge };
+    }
+
+    it("the shown commit under the platform's recorded merge is sent, as exactly that merge", async () => {
+      const { shown, merge } = await underOurMerge();
+      expect(await press(shown)).toMatchObject({ kind: "published", state: "pr_opened" });
+      expect(publishes.at(-1)!.privateHead).toBe(merge);
+    });
+
+    it("one commit more on top of the platform's merge sends nothing, and the card names the branch's commit", async () => {
+      const { shown } = await underOurMerge();
+      const theirs = commit(priv, BRANCH, { "src/added.txt": "by someone\n" });
+      expect(await press(shown)).toEqual({ kind: "refused", code: "publish_branch_changed", attemptNo: null });
+      expect(await publicHasBranch()).toBe(false);
+      expect(await named()).toBe(theirs);
+      expect(await sentenceShown()).toContain(`The commit held is ${theirs.slice(0, 7)}.`);
+    });
+
+    it("a merge that only looks like the platform's (same message, author and signature, no record) sends nothing", async () => {
+      const shown = await refusedAt();
+      const work = mkdtempSync(path.join(root, "x-"));
+      git(root, "clone", "-q", priv, work);
+      git(work, "checkout", "-q", "-B", BRANCH, `origin/${BRANCH}`);
+      git(work, "merge", "-q", "--no-ff", "-m", `Bring ${BRANCH} up to date with main`, rev(priv, "main"));
+      git(work, "push", "-q", "origin", BRANCH);
+      const lookalike = git(work, "rev-parse", "HEAD");
+      rmSync(work, { recursive: true, force: true });
+      appMerges.add(lookalike);
+      expect(await press(shown)).toEqual({ kind: "refused", code: "publish_branch_changed", attemptNo: null });
+      expect(await publicHasBranch()).toBe(false);
+      expect(await named()).toBe(lookalike);
+    });
+
+    it("two overlapping presses of one card: the second sends nothing although the first has just recorded the new commit", async () => {
+      const shown = await refusedAt();
+      const added = commit(priv, BRANCH, { "src/added.txt": "by someone\n" });
+      // The second press is held at its read of the branch until the first has finished, so it reads every record the first one wrote.
+      let firstDone!: () => void;
+      const gate = new Promise<void>((r) => (firstDone = r));
+      const second = press(shown, { privateHead: async (i) => (await gate, rev(priv, i.branch)) });
+      const first = await press(shown);
+      firstDone();
+      expect(first).toEqual({ kind: "refused", code: "publish_branch_changed", attemptNo: null });
+      expect(await second).toEqual({ kind: "refused", code: "publish_branch_changed", attemptNo: null });
+      expect(publishes).toHaveLength(1);
+      expect(await publicHasBranch()).toBe(false);
+      // A press of the card as it reads now sends the commit it names.
+      expect(await named()).not.toBe(shown);
+      expect(await press(await named())).toMatchObject({ kind: "published" });
+      expect(fileAt(pub, await publicBranch(), "src/added.txt")).toBe("by someone\n");
+      expect(git(priv, "merge-base", "--is-ancestor", added, publishes.at(-1)!.privateHead)).toBe("");
+    });
+
+    it("a press that names no commit sends nothing and records the branch's, so the next card names it", async () => {
+      await refusedAt();
+      expect(await press(null)).toEqual({ kind: "refused", code: "publish_no_record", attemptNo: null });
+      expect(await publicHasBranch()).toBe(false);
+      expect(await named()).toBe(rev(priv, BRANCH));
+    });
+
+    it("an item refused before any attempt keeps its reason on the first press, which only records the commit; the second press sends it", async () => {
+      const build = await built();
+      const down = worker({ networkPolicy: async () => Promise.reject(new Error("down")) });
+      expect((await down.settlePairedBuild({ accountId: A.accountId, executorRunId: build })).publish).toEqual({ kind: "refused", code: "public_unavailable", attemptNo: null });
+      expect(await named()).toBeNull();
+      expect(await press(null)).toEqual({ kind: "refused", code: "public_unavailable", attemptNo: null });
+      expect(await planeRow()).toMatchObject({ state: "refused", code: "public_unavailable" });
+      expect(await publicHasBranch()).toBe(false);
+      expect(await named()).toBe(rev(priv, BRANCH));
+      expect(await press(await named())).toMatchObject({ kind: "published" });
+    });
+  });
+
   const PARENT_BRANCH = "fx/issue-40";
   /** A parent item with its own branch, and the item under test (the piece) stacked on it, built and not yet settled. */
   async function stackedOnParent(parentFiles: Record<string, string>, pieceFiles: Record<string, string>) {
@@ -511,7 +607,9 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     expect(await attempts()).toEqual(["push:base_diverged"]);
     expect(await publicHasBranch()).toBe(false);
     expect(await sentenceShown()).toContain("The branch has changed since the build");
-    // A person's press is as before: it sends the branch as it stands.
+    // A person's press is for the commit the card names, the refused one: it sends nothing and names the branch's commit, and the next press sends that.
+    expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused", code: "publish_branch_changed" });
+    expect(await publicHasBranch()).toBe(false);
     expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "published" });
     expect(fileAt(pub, await publicBranch(), "src/added.txt")).toBe("by someone\n");
   });
@@ -658,6 +756,8 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     expect(spent).toMatch(/used all its fix rounds: merge main into the branch .* then press Try the push again/);
     expect(spent).not.toMatch(/Request changes/);
     resolve(BRANCH, gen("ITEM and OTHER"));
+    // The merge is new to the card: the first press names it, the second sends it.
+    expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused", code: "publish_branch_changed" });
     expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "published", state: "pr_opened" });
     expect(fileAt(pub, await publicBranch(), GEN)).toBe(gen("ITEM and OTHER"));
   });
@@ -1856,7 +1956,8 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       spy.mockRestore();
     });
 
-    const press = () => worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId });
+    /** `commit` given: the arguments of an earlier press again, as a replay of its workflow step carries them. */
+    const press = (commit?: string) => worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId, ...(commit === undefined ? {} : { commit }) });
     /** A held update or publish: the card names the commit and offers the button. */
     async function shownHeld(): Promise<void> {
       const card = await view();
@@ -1893,13 +1994,14 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       const down = worker({ networkPolicy: async () => Promise.reject(new Error("down")) });
       expect(await down.retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused", code: "republish_failed" });
       land({ [GEN]: gen("one", "OTHER") }, true);
+      const carried = rev(priv, BRANCH);
       expect(await press()).toEqual({ kind: "refused", code: "republish_failed", attemptNo: 1 });
       // That recovery ran to its end, so nothing is left to finish.
       expect(await press()).toMatchObject({ kind: "skipped" });
       // As if the worker had died before it recorded that refusal: what it wrote after the attempt is gone, and the private main has since caught up.
       await admin.query("DELETE FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'republish_failed' AND created_at > (SELECT max(created_at) FROM plane_push_attempts)", [A.workItemId]);
       commit(priv, "main", { [GEN]: gen("one", "OTHER") });
-      expect(await press()).toEqual({ kind: "updated", attemptNo: 2 });
+      expect(await press(carried)).toEqual({ kind: "updated", attemptNo: 2 });
     });
 
     it("a later build the records account for takes the held commit over: the card names it and a press sends it", async () => {
@@ -1955,12 +2057,13 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
 
     it("a press whose recovery was cut off is finished by pressing it again", async () => {
       await heldRound();
+      const carried = rev(priv, BRANCH);
       land({ [GEN]: gen("one", "OTHER") }, true);
       expect(await press()).toEqual({ kind: "refused", code: "republish_failed", attemptNo: 1 });
       // As if the worker had died before it recorded the refusal, and the private main has since caught up.
       await admin.query("DELETE FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'republish_failed'", [A.workItemId]);
       commit(priv, "main", { [GEN]: gen("one", "OTHER") });
-      expect(await press()).toEqual({ kind: "updated", attemptNo: 2 });
+      expect(await press(carried)).toEqual({ kind: "updated", attemptNo: 2 });
     });
 
     it("a press on a held first publish is for the commit the card named", async () => {

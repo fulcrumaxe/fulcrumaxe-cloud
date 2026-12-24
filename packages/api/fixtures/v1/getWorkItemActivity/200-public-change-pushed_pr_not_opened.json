@@ -34,6 +34,7 @@
     "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "actions": [
       "open_pr"
-    ]
+    ],
+    "retry_commit": null
   }
 }
