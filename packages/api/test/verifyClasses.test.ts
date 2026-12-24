@@ -217,7 +217,7 @@ describe("verify classes: what stays refused", () => {
   it("the writes a check may make are exactly these, and each has a target check", () => {
     const reversible = ROUTES.filter((r) => r.method !== "GET" && verifyClassOfOperation(r) !== "refuse");
     expect(reversible.map((r) => `${verifyClassOfOperation(r)} ${r.operationId}`).sort()).toEqual(
-      ["closeWorkItem", "createDiscussion", "deleteComment", "dismissAccountNotice", "editComment", "postComment", "reopenWorkItem", "reviseDiscussion"].map((o) => `reversible ${o}`),
+      ["closeWorkItem", "createDiscussion", "deleteComment", "deleteContextRule", "deleteWallpaper", "dismissAccountNotice", "editComment", "postComment", "putContextRule", "reopenWorkItem", "reviseDiscussion"].map((o) => `reversible ${o}`),
     );
     expect([...VERIFY_TARGET_CHECKS.keys()].sort()).toEqual(reversible.map((r) => r.operationId).sort());
     expect([...VERIFY_ROUTE_FILE_CLASSES.values()]).not.toContain("reversible");

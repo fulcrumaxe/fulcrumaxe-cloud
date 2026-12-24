@@ -81,11 +81,17 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
   let revoked: string[];
   let revokeFails: boolean;
   let savesOn = false;
+  let practiceFails = false;
+  let practised: { runId: string; repoId: string; title: string; needs: { item: boolean; wallpaper: boolean } }[] = [];
 
   const sandbox: VerifySandbox = {
     enabled: () => on,
     excused: verifyExcusedNames(),
     saves: () => savesOn,
+    practice: async (runId, repoId, title, needs) => {
+      practised.push({ runId, repoId, title, needs });
+      if (practiceFails) throw new Error("practice down");
+    },
     check: async () => problem,
     open: async () => null,
     revoke: async (runId) => {
@@ -119,11 +125,11 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     return id;
   }
   /** A merged, product-merged item with a two-criterion Spec, its row opened and moved to `deploying` by an order (the state a qualified row is in when `ready` is called). */
-  async function deployingRow(who: SeedRefs, repo: string, pr = 7, mergeSha = sha("c")): Promise<{ row: VerifyRow; itemId: string }> {
+  async function deployingRow(who: SeedRefs, repo: string, pr = 7, mergeSha = sha("c"), points = "1. [ui] Open the page\n2. [ui] Save a note"): Promise<{ row: VerifyRow; itemId: string }> {
     const itemId = randomUUID();
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'feature', 'internal', 'merged')`, [itemId, who.accountId, repo]);
     await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merged_by_gate', 'merged', $3, $4, 'k')`, [who.accountId, itemId, mergeSha, pr]);
-    const body = "1. [ui] Open the page\n2. [ui] Save a note";
+    const body = points;
     await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), 'agent')`, [who.accountId, itemId, body]);
     const opened = await tenant(who, (c) => openVerifyRow(c, who.accountId, { workItemId: itemId, prNumber: pr, mergeSha }));
     if (!opened.opened) throw new Error(`not opened: ${opened.reason}`);
@@ -135,11 +141,11 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
   }
   const reread = (id: string) => tenant(a, (c) => readVerifyRow(c, a.accountId, id));
   let n = 0;
-  async function fresh(o: { label?: string | null; mode?: string } = {}) {
+  async function fresh(o: { label?: string | null; mode?: string; points?: string } = {}) {
     n += 1;
     const repo = await newRepo(a, o.mode === undefined ? {} : { mode: o.mode });
     await admin.query("UPDATE verify_settings SET test_account_label = $2 WHERE repo_id = $1", [repo, o.label === undefined ? "octo" : o.label]);
-    const made = await deployingRow(a, repo, 7, shaN(n));
+    const made = await deployingRow(a, repo, 7, shaN(n), o.points);
     return { repo, ...made };
   }
   const ready = (repo: string, row: VerifyRow) => run().ready({ accountId: a.accountId, repoId: repo, row, deployedCommit: row.merge_sha });
@@ -155,10 +161,13 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
   const settle = (repo: string, row: VerifyRow, now: "qualified" | "commit_not_deployed" | "deployment_unreachable" = "qualified") => run().settle({ accountId: a.accountId, repoId: repo, row, requalify: async () => now });
   const journey = (id: string, result = "pass") => ({ id, result, steps: [{ did: "opened the page", dom_fact: "the heading reads Hello", number: 1 }], console_errors: 0, undo_checked: true, reloaded: true });
   /** The browser server's own record: a list for every journey it began, `names` against the first. */
-  const refused = (row: VerifyRow, names: Array<{ method: string; path: string; why?: string }> = []) => ({ journeys: Object.fromEntries(row.journeys.map((j, i) => [j.id, { entries: (i === 0 ? names : []).map((n) => ({ ...n, kind: n.method === "GET" ? "read" : "write", why: n.why ?? "403" })), more: false, saved: true }])), outside: { entries: [], more: false } });
-  const answer = (row: VerifyRow, over: Record<string, unknown> = {}) => ({
-    fx_sandbox_answer: { v: 1, run_id: row.run_id, origin: BASE, answer: { schema: SANDBOX_ANSWER_SCHEMA, refusals: refused(row), journeys: row.journeys.map((j) => journey(j.id)), signed_in_as: "octo", reloads_seen: Object.fromEntries(row.journeys.map((j) => [j.id, 1])), ...over } },
-  });
+  const refused = (row: VerifyRow, names: Array<{ method: string; path: string; why?: string }> = []) => ({ journeys: Object.fromEntries(row.journeys.map((j, i) => [j.id, { entries: (i === 0 ? names : []).map((n) => ({ ...n, kind: n.method === "GET" ? "read" : "write", why: n.why ?? "403" })), more: false }])), outside: { entries: [], more: false } });
+  /** The browser server marks a point one of whose own writes was answered 2xx: here, each point the tester calls saved on the server. */
+  const answer = (row: VerifyRow, over: Record<string, unknown> = {}) => {
+    const out = { schema: SANDBOX_ANSWER_SCHEMA, refusals: refused(row), journeys: row.journeys.map((j) => journey(j.id)), signed_in_as: "octo", reloads_seen: Object.fromEntries(row.journeys.map((j) => [j.id, 1])), ...over };
+    for (const j of out.journeys as { id: string; kept?: string }[]) if (j.kept === "server") Object.assign((out.refusals as ReturnType<typeof refused>).journeys[j.id] ?? {}, { saved: true });
+    return { fx_sandbox_answer: { v: 1, run_id: row.run_id, origin: BASE, answer: out } };
+  };
   const refuse = (row: VerifyRow, method = "POST", route = "workItemApprove") => event(admin, a.accountId, row.run_id!, "verify.refused", { method, route });
   const view = (itemId: string) => tenant(a, (c) => readItemVerify(c, itemId));
 
@@ -180,6 +189,7 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     revoked = [];
     revokeFails = false;
     savesOn = false;
+    practised = [];
   });
 
   it("off for the repository: ends no_browser, exactly as with no sandbox at all", async () => {
@@ -396,6 +406,11 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     const r = await running();
     expect(starter.calls[0]!.prompt).toContain("You may save only these");
     if (table !== null) await changed(r.row, table, outcome);
+    // A practice object the put-back had to leave is nothing a person can find, so the card does not name it.
+    if (outcome === "left_failed") {
+      await changed(r.row, "work_items", "left_in_use");
+      await admin.query("UPDATE verify_changes SET practice = 'made' WHERE run_id = $1 AND table_name = 'work_items'", [r.row.run_id]);
+    }
     await end(r.row, "succeeded", answer(r.row, { journeys: r.row.journeys.map((j) => ({ ...journey(j.id), kept: "server" })), writes_seen: Object.fromEntries(r.row.journeys.map((j) => [j.id, 1])) }));
     await settle(r.repo, r.row);
     expect((await reread(r.row.id))!.status).toBe(status);
@@ -426,6 +441,27 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     await settle(r.repo, r.row);
     expect((await reread(r.row.id))!).toMatchObject({ status: "unverified", reason_code: "journey_blocked" });
     expect((await view(r.itemId))?.detail).toBe("save_unclear");
+  });
+
+  it.each([true, false])("a check gets practice objects only when it may save (%s), and only those its points ask for", async (may) => {
+    savesOn = may;
+    const r = await running({ points: "1. [ui] A person closes and reopens an item" });
+    expect(practised.map((p) => [p.runId, p.needs])).toEqual(may ? [[r.row.run_id, { item: true, wallpaper: false }]] : []);
+  });
+
+  it("a check whose practice objects cannot be made is not run, and the row says the fault was ours", async () => {
+    savesOn = true;
+    practiceFails = true;
+    try {
+      const made = await fresh({ points: "1. [ui] A person closes and reopens an item" });
+      expect(await ready(made.repo, made.row)).toBe("ended");
+      const r = { ...made, row: (await reread(made.row.id))! };
+      expect(r.row).toMatchObject({ status: "unverified", reason_code: "run_failed", bug_item_id: null });
+      expect((await view(r.itemId))?.detail).toBe("practice_not_made");
+      expect(revoked).toContain(practised.at(-1)!.runId);
+    } finally {
+      practiceFails = false;
+    }
   });
 
   it("a journey that fails with evidence fails the row", async () => {

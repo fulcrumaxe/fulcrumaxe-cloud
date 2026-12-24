@@ -1,5 +1,6 @@
 import { readVerifyChanges } from "@fx/core/src/verify/changes.js";
 import { saveShortfall } from "@fx/core/src/verify/saves.js";
+import { practiceItemTitle, practiceNeeds } from "@fx/core/src/verify/practice.js";
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -120,7 +121,7 @@ export interface VerifyRunDeps {
   /** The figures, read when needed (plan data in production). A throw fails closed: nothing starts. */
   limits: () => VerifyRunLimits;
   /** pipeline's `buildVerifyPrompt`. */
-  prompt: (input: { baseUrl: string; mergeSha: string; deployedCommit: string; journeys: readonly Journey[]; sandbox?: { saves: boolean } }) => string;
+  prompt: (input: { baseUrl: string; mergeSha: string; deployedCommit: string; journeys: readonly Journey[]; sandbox?: { saves: boolean; practiceItem?: string; practicePicture?: boolean } }) => string;
   /** The `verify.browser_driver` setting of the repository (and the runner), when one is stored. Not given, or null: the default method. A throw fails closed: nothing starts. */
   browserDriver?: (input: { accountId: string; repoId: string }) => Promise<string | null>;
   /** pipeline's `outcomeFromAnswer`, given the repository's configured test account and the row's signed method (the account is judged from the envelope's `signed_in_as`, written by the verify server on a playwright runner only). */
@@ -285,8 +286,11 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
 
     // The prompt refuses a journey whose id or source is not ours. The row's journeys never change, so that refusal never clears: the row ends rather than being tried every tick.
     let prompt: string;
+    // Practice objects only for a check that may save, and only those its points are about.
+    const practice = sandbox?.saves() === true ? practiceNeeds(row.journeys) : undefined;
+    const practiceTitle = practiceItemTitle(row.id);
     try {
-      prompt = deps.prompt({ baseUrl: state.settings.baseUrl, mergeSha: row.merge_sha, deployedCommit, journeys: row.journeys, ...(sandbox === undefined ? {} : { sandbox: { saves: sandbox.saves() } }) });
+      prompt = deps.prompt({ baseUrl: state.settings.baseUrl, mergeSha: row.merge_sha, deployedCommit, journeys: row.journeys, ...(sandbox === undefined ? {} : { sandbox: { saves: sandbox.saves(), ...(practice?.item === true ? { practiceItem: practiceTitle } : {}), ...(practice?.wallpaper === true ? { practicePicture: true } : {}) } }) });
     } catch (err) {
       reportError(err, { stage: "verify_run.prompt" });
       await endUnverified(accountId, row.id, "run_failed");
@@ -355,6 +359,21 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     const given = deployVerifyFigures(row.journeys.length).limits;
     console.info(JSON.stringify({ event: "verify.run_limits", run_id: started.runId, points: row.journeys.length, minutes: given.maxRunMs / 60_000, turns: given.maxTurns, model_calls: given.maxModelCalls, cap_usd: runUsd }));
     if (sandbox !== undefined) {
+      // Made while the sandbox starts, long before the tester can look. Without them the points about them end blocked; the check itself goes on.
+      // Without them the task text would name things that are not there: the run is ended and the row says the fault was ours.
+      if (practice !== undefined) {
+        const made = await sandbox.practice(started.runId, repoId, practiceTitle, practice).then(() => true, (err: unknown) => {
+          reportError(err, { stage: "verify_run.practice" });
+          return false;
+        });
+        if (!made) {
+          // Sign-in first, so a sandbox already on its way can do nothing; then the run, when it has not started. A started one is ended by the closing sweep.
+          await revoke(started.runId);
+          await deps.endUnstarted?.(accountId, started.runId).catch((err: unknown) => reportError(err, { stage: "verify_run.practice_end" }));
+          await endUnverified(accountId, row.id, "run_failed", "practice_not_made");
+          return "ended";
+        }
+      }
       // The method is set here, by the cloud: there is no job, and nothing the run reports can name it.
       await tenant(accountId, (client) => startRunning(client, accountId, row.id, { method: SANDBOX_VERIFY_METHOD, deployedCommit, runId: started.runId }));
       return "started";
@@ -459,9 +478,9 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       if (input.status === "verified" && refusals.length > 0) input = { status: "unverified", reason: "journey_blocked", result: input.result, accountCheck: input.accountCheck };
       const refused = refusals.length > 0 || ("result" in input && (input.result ?? []).some((j) => (j.refused?.length ?? 0) > 0 || j.refused_more === true));
       // A failure seen on a point where something was refused may be our own limit's doing: that point is blocked, what the tester saw stays on it, marked
-      // `reported_fail`, and no bug item is opened for it. A refusal says nothing about another point. The browser server's record names the point of each refusal,
-      // and `sandboxOutcome` has already turned those to blocked. Only when the app's own record holds a refusal the browser's does not place on any point can
-      // no failure be trusted.
+      // `reported_fail`, and no bug item is opened for it. `sandboxOutcome` has already done this from the browser server's record, which names the point of each
+      // refusal (and for a later point that may follow from it). The app's own record names no point and is not compared refusal by refusal: it holds every
+      // failure only when the browser's record places no refusal at all. Once the browser places one, a refusal only the app recorded holds nothing.
       const unplaced = refusals.length > 0 && outcome.refusalsPlaced !== true;
       const reported = reportedResults(run.envelope);
       const turned = "result" in input && (input.result ?? []).some((j) => j.result === "blocked" && j.for_person === undefined && reported.get(j.id) !== "blocked");

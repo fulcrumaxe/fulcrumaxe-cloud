@@ -241,7 +241,7 @@ test.describe("D#749 V4b: the verify section on the item card (mocked API)", () 
     await expect(tid(page, "pl-verify-journey-status")).toHaveText("Blocked");
     // The stopping step carries the blocked marker; the journey line speaks of the journey, not "this step", and no step reads Passed.
     // D#6 P5: the tester saw this one fail while something was refused: both are said, and no defect is claimed.
-    await expect(tid(page, "pl-verify-journey-reason")).toContainText("The tester saw this journey fail, but part of the check may have been refused");
+    await expect(tid(page, "pl-verify-journey-reason")).toContainText("The tester saw this journey fail, but it may follow from a step that was refused");
     await expect(tid(page, "pl-verify-step")).toHaveAttribute("data-result", "failed");
     await expect(tid(page, "pl-verify-step").locator(".pl-verify-chip")).toHaveText("Failed");
     await expect(tid(page, "pl-verify-step-reason")).toHaveCount(0);

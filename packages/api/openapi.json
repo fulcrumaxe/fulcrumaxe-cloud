@@ -5859,6 +5859,7 @@
                                 "verified_consent_stale",
                                 "sandbox_stopped",
                                 "sandbox_not_started",
+                                "practice_not_made",
                                 "run_timed_out",
                                 "test_account_missing",
                                 "test_account_not_member",

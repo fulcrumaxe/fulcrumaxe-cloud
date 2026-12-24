@@ -166,6 +166,8 @@ export async function createCorrection(ctx: CorrectionCtx, input: CreateCorrecti
 
   return withTenant(ctx.pool, accountId, userId, async (client: PoolClient) => {
     await assertActiveMembership(client, accountId, userId);
+    // Read the item under the row rules first: the foreign key alone would take the id of an item this person cannot see (1246's practice items).
+    if ((await client.query('SELECT 1 FROM work_items WHERE id = $1::uuid', [input.workItemId])).rowCount === 0) throw new NotFoundError(`work item ${input.workItemId} not found`);
     // A public file list never gains a private-only path: the repo's paired overlay list is read here (the publish reads it again).
     if (files.length > 0 && (await privateOnlyAmendFiles(client, input.workItemId, files)).length > 0) {
       throw new CorrectionInputError('add_files holds a private-only path');

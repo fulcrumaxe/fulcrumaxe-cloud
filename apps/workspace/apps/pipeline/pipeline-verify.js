@@ -76,6 +76,7 @@ export const VERIFY_DETAIL_SENTENCES = {
   verified_consent_stale: "The check did not start because this repository's verified-copy consent is out of date. Confirm it in the repository settings, then Verify again.",
   sandbox_stopped: "The check's sandbox stopped before it finished.",
   sandbox_not_started: "The check's sandbox did not start, so nothing was checked.",
+  practice_not_made: "Our check could not set up the practice objects it saves on, so it was not run. This is a fault of our check, not of the app. Verify again starts a new check.",
   run_timed_out: "The check ran out of time.",
   run_step_limit: "The check used all the steps it is allowed.",
   run_call_limit: "The check used all the model calls it is allowed.",
@@ -124,7 +125,7 @@ export const VERIFY_FOR_PERSON_LEAD = "This step is for you: ";
 export const VERIFY_UNNAMED_STEP = "A step the check couldn't name.";
 const unnamed = (title) => "a step the check couldn't name, on the point \u201C" + title + "\u201D";
 export const VERIFY_PAGE_SHOWED_LEAD = "What the page showed: ";
-export const VERIFY_REPORTED_FAIL_SENTENCE = "The tester saw this journey fail, but part of the check may have been refused or got no answer, so this may not be a fault in the app and no bug was opened. A person needs to judge it.";
+export const VERIFY_REPORTED_FAIL_SENTENCE = "The tester saw this journey fail, but it may follow from a step that was refused or got no answer, here or on an earlier point, so no bug was opened. A real bug may be behind it: a person needs to judge it.";
 /** What the app refused as one line of text, or null: only strings, each once, bounded; "and more" when names are left out. */
 function refusedLine(list, more, title) {
   const names = [...new Set((Array.isArray(list) ? list : []).filter((n) => typeof n === "string" && n !== "").map((n) => (n === VERIFY_UNNAMED_STEP && title !== undefined ? unnamed(title) : n)))];

@@ -29,10 +29,24 @@ const ownDiscussion: VerifyTargetCheck = ({ client, runId, params }) => madeByRu
 /** The comment itself was made in this run: a person may have written in the run's own discussion, and their words stay theirs. */
 const ownComment: VerifyTargetCheck = ({ client, runId, params }) => madeByRun(client, runId, "discussion_comments", params.id);
 
+/** One of the check's practice objects (migration 1246): made by the platform for this run, seen by no other. */
+async function practice(client: PoolClient, runId: string, table: "work_items" | "account_wallpapers", id: unknown): Promise<boolean> {
+  if (typeof id !== "string") return false;
+  const made = await client.query("SELECT 1 FROM verify_changes WHERE run_id = $1 AND table_name = $2 AND practice = 'made' AND row_key = jsonb_build_object('id', $3::text) LIMIT 1", [runId, table, id]);
+  return made.rows.length > 0;
+}
+
 const ownItem: VerifyTargetCheck = ({ client, runId, params }) => madeByRun(client, runId, "work_items", params.id);
 
 export const VERIFY_TARGET_CHECKS: ReadonlyMap<string, VerifyTargetCheck> = new Map<string, VerifyTargetCheck>([
   ["dismissAccountNotice", ownAccount],
+  ["deleteWallpaper", ({ client, runId, params }) => practice(client, runId, "account_wallpapers", params.id)],
+  // Only an exclude, and only on the check's own practice item: no run ever reads that one. A repository's rules, and a real item's, are what real runs take.
+  ["putContextRule", async ({ client, runId, body }) => body.kind === "exclude" && body.scope === "item" && (await practice(client, runId, "work_items", body.work_item_id))],
+  ["deleteContextRule", async ({ client, runId, params }) => {
+    const rule = await client.query<{ work_item_id: string | null }>("SELECT work_item_id FROM context_rules WHERE id::text = $1 AND kind = 'exclude'", [params.id]);
+    return practice(client, runId, "work_items", rule.rows[0]?.work_item_id ?? undefined);
+  }],
   // Only without a repository: with one, the item can be picked up by the pipeline.
   ["createDiscussion", async ({ body }) => body.repo_id === undefined || body.repo_id === null],
   ["reviseDiscussion", ownDiscussion],
