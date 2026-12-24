@@ -89,6 +89,8 @@ export interface FakeSandboxState {
   readonly calls: readonly string[];
   /** Names whose snapshot the provider still holds. A delete without `deleteSnapshots` leaves it, one with it removes it. */
   readonly snapshots: readonly string[];
+  /** Saved copies a replacement left behind that are still there, by id (`seedLeftoverSnapshot`). */
+  readonly leftoverCopies: readonly string[];
   /** D#598 P1f-5a: every `runCommand`, as the provider would have seen it. */
   readonly commands: readonly RecordedCommand[];
   /** Every `writeFiles`, with the SHA-256 of each file's bytes in the sandbox. */
@@ -138,6 +140,8 @@ export interface FakeSandboxController {
   healDelete(sandboxName: string): void;
   /** Puts a sandbox in the provider's project without going through the port (another tool's, a spike script's): it is listed and has a state. */
   seedProviderSandbox(sandboxName: string, init?: { status?: SandboxProviderStatus; persistent?: boolean; snapshot?: boolean; createdAt?: number }): void;
+  /** A copy a replacement left behind. `unconfirmed`: a delete cannot be confirmed (it still says it exists, or cannot be read). `inUse`: a sandbox stands on it. */
+  seedLeftoverSnapshot(id: string, init?: { unconfirmed?: boolean; inUse?: boolean }): void;
   /** How many sandboxes one `listSandboxes` page holds (default 100). */
   setListPageSize(size: number): void;
   /** After this call, `listSandboxes` throws a provider error with this status (429, 500, ...). */
@@ -178,6 +182,7 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
   /** The provider's project: every sandbox the port created or a test seeded, in creation order. A deleted one is gone from it. */
   const provider = new Map<string, ListedSandbox>();
   const snapshots = new Set<string>();
+  const leftoverCopies = new Map<string, { unconfirmed?: boolean; inUse?: boolean }>();
   let listPageSize = 100;
   let listFailStatus: number | undefined;
   let createFail: { status: number; code: string | undefined; left: number } | undefined;
@@ -340,6 +345,24 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
       if (opts?.deleteSnapshots === true) snapshots.delete(handle.sandboxName);
     },
 
+    // As the real port: a copy no longer there is gone; one a sandbox stands on is left; one whose delete cannot be confirmed is counted as failed, never as
+    // gone; with no time the deletes are not begun.
+    async deleteLeftoverSnapshots(ids, limits) {
+      calls.push(`leftover:${ids.join(",")}`);
+      const out = { gone: [] as string[], failed: 0, untried: 0 };
+      for (const id of ids) {
+        const copy = leftoverCopies.get(id);
+        if (copy?.inUse) continue;
+        if (limits !== undefined && limits.budgetMs <= 0) out.untried++;
+        else if (copy?.unconfirmed) out.failed++;
+        else {
+          leftoverCopies.delete(id);
+          out.gone.push(id);
+        }
+      }
+      return out;
+    },
+
     /** The fake plays scripted events in-process: it has no record file and no command to re-attach to, so a slice cannot be read from it (the real port is tested over the strict recording VM). */
     async readSlice(): Promise<never> {
       throw new Error("fakeSandbox: readSlice is not supported; the fake has no record file to read in slices");
@@ -402,12 +425,15 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
 
   return {
     port,
-    state: { created, extended, stopped, deleted, calls, commands, writtenFiles, get snapshots() { return [...snapshots]; } },
+    state: { created, extended, stopped, deleted, calls, commands, writtenFiles, get snapshots() { return [...snapshots]; }, get leftoverCopies() { return [...leftoverCopies.keys()]; } },
     hang(sandboxName) {
       hungSandboxNames.add(sandboxName);
     },
     hangLaunch(sandboxName) {
       hungLaunchNames.add(sandboxName);
+    },
+    seedLeftoverSnapshot(id, init = {}) {
+      leftoverCopies.set(id, { ...init });
     },
     scriptComputeState(sandboxName, state) {
       scriptedState.set(sandboxName, state);

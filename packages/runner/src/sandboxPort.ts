@@ -438,6 +438,9 @@ export interface SandboxPort {
    * did); `deleteSnapshots: true` also removes the ones no other sandbox uses. An already-gone sandbox (404, 410) is done.
    */
   deleteSandbox(handle: SandboxHandle, opts?: DeleteSandboxOptions): Promise<void>;
+
+  /** Removes saved copies a replacement left behind (`removeLeftoverSnapshots`). Absent on a port that removes no copy itself. */
+  deleteLeftoverSnapshots?(ids: readonly string[], limits?: { budgetMs: number }): Promise<{ gone: string[]; failed: number; untried?: number }>;
   /**
    * D#2 COMPUTE-SETTLE CS-1: usage for exactly the sessions in `sessionIds` (never by clock
    * window), read after the stop; at most 3 reads. Figures not reported yet are left out, not

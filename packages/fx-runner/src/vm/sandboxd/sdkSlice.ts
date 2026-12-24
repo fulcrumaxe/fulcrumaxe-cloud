@@ -67,7 +67,7 @@ export interface SdkCreateParams extends VercelCredentials {
 export interface VercelSandboxSdk {
   create(params: SdkCreateParams): Promise<SdkSandbox>;
   get(params: { name: string; resume?: boolean; signal?: AbortSignal; fetch?: typeof fetch } & VercelCredentials): Promise<SdkSandbox>;
-  list?(params: { namePrefix: string; sortBy?: "name"; cursor?: string; signal?: AbortSignal; fetch?: typeof fetch } & VercelCredentials): Promise<SdkSandboxListPage>;
+  list?(params: { namePrefix: string; sortBy?: "name"; limit?: number; cursor?: string; signal?: AbortSignal; fetch?: typeof fetch } & VercelCredentials): Promise<SdkSandboxListPage>;
   snapshots?: {
     list(params: { name: string; limit: number; cursor?: string; sortOrder?: "asc" | "desc"; signal?: AbortSignal; fetch?: typeof fetch } & VercelCredentials): Promise<{ snapshots: SdkSnapshot[]; pagination: { next: string | null } }>;
     get(params: { snapshotId: string; signal?: AbortSignal; fetch?: typeof fetch } & VercelCredentials): Promise<{ status: SdkSnapshot["status"]; delete(opts?: { signal?: AbortSignal }): Promise<void> }>;

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { READ_OUTAGE_MS, READ_PAUSE_MAX_MS } from "./readerConfig.js";
 import { Sandbox, Snapshot } from "@vercel/sandbox";
-import { removeSandboxSnapshots, SnapshotCleanupError, SNAPSHOT_PAGE_LIMIT, type SdkSnapshot } from "./sandboxSnapshots.js";
+import { removeLeftoverSnapshots, removeSandboxSnapshots, SnapshotCleanupError, SNAPSHOT_PAGE_LIMIT, type SdkSnapshot, type SnapshotCleanupDeps } from "./sandboxSnapshots.js";
+import type { SnapshotCleanupNote } from "./sandboxSnapshotNotes.js";
 import { reportError } from "@fx/telemetry";
 import type { NetworkPolicy, NetworkPolicyRule as SdkNetworkPolicyRule } from "@vercel/sandbox";
 import { GITHUB_FORWARDED_HOSTS, githubForwardUrlForHost, type NetworkPolicyRule } from "./networkPolicy.js";
@@ -341,7 +342,7 @@ export interface VercelSandboxSdk {
   create(params: SdkCreateParams): Promise<SdkSandbox>;
   get(params: { name: string; resume?: boolean; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<SdkSandbox>;
   /** One page of the project's sandboxes (`Sandbox.list`); optional so a test double that never lists needs no body. `fetch` is the SDK's own option and lets a test reach a local server. */
-  list?(params: { namePrefix: string; sortBy?: "name"; cursor?: string; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<SdkSandboxListPage>;
+  list?(params: { namePrefix: string; sortBy?: "name"; limit?: number; cursor?: string; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<SdkSandboxListPage>;
   /** `Snapshot.list`, `Snapshot.get` and `Snapshot.delete`, one page or one snapshot at a time. A port without them removes no snapshot itself. */
   snapshots?: {
     list(params: { name: string; limit: number; cursor?: string; sortOrder?: "asc" | "desc"; signal?: AbortSignal; fetch?: typeof globalThis.fetch } & VercelCredentials): Promise<{ snapshots: SdkSnapshot[]; pagination: { next: string | null } }>;
@@ -370,6 +371,8 @@ const realSdk: VercelSandboxSdk = {
 };
 
 export interface CreateVercelSandboxPortOptions {
+  /** Told what each cleanup of a sandbox's saved copies removed and left (`snapshotCleanupRecord`). Its failure is reported and changes nothing. */
+  onSnapshotCleanup?: (note: SnapshotCleanupNote) => Promise<void>;
   /** D#587 B-5: the guest the sandboxes run on. Unset is the hosted sandbox; `microvm` makes every command's env be the microVM table (no CA variables), derived from the command's own network rules. */
   guestEngine?: "microvm";
   /** Test seam for the `fetch` the real SDK's `Sandbox.list` uses (a local server in the contract test); production leaves it unset. */
@@ -428,6 +431,9 @@ export const COUNTERS_TIMEOUT_MS = 5_000;
 export const MEASURE_MAX_READS = 3;
 /** The most sessions Vercel returns in one list call; a larger `limit` is rejected ("limit should be <= 50"). */
 export const LIST_SESSIONS_MAX_LIMIT = 50;
+/** Sandboxes asked for in one page, and how many such pages a reaper's cleanup has the time for, each at one call's limit. */
+export const LIST_SANDBOXES_PAGE_LIMIT = 50;
+export const LIST_SANDBOXES_PAGES_TIMED = 4;
 /** Pages read per list (twice the old 20 pages of 100: the same 2000-session reach at the smaller page size). */
 const MEASURE_MAX_PAGES = 40;
 
@@ -1235,25 +1241,81 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
   }
 
   /** Runs `fn` on the named sandbox, treating "already gone" as done. */
+  /** What a failed cleanup had done and had proven, by its error. */
+  const unfinished = new WeakMap<SnapshotCleanupError, { removed: string[]; leftover: string[] }>();
+
+  async function note(of: SnapshotCleanupNote): Promise<void> {
+    try {
+      await options.onSnapshotCleanup?.(of);
+    } catch (err) {
+      reportError(err, { stage: "sandbox.snapshots_record" });
+    }
+  }
+
+  /** The SDK's answers for one cleanup. `giveUp` stops anything further from being sent. */
+  function cleanupCalls(api: NonNullable<VercelSandboxSdk["snapshots"]>, list: NonNullable<VercelSandboxSdk["list"]>, creds: VercelCredentials) {
+    // Once given up, nothing more is sent, so `sent` says for certain whether a delete can still land.
+    // `removed` holds only the copies a delete was sent for and that were then seen to be gone.
+    const state = { givenUp: false, sent: false, removed: [] as string[], listPages: 0, listMs: 0 };
+    const asked = new Set<string>();
+    const gone = async (id: string) => {
+      try {
+        return await api.get({ snapshotId: id, signal: signal(), ...creds, ...fetchOption });
+      } catch (err) {
+        if (statusOf(err) === 404) return null;
+        throw err;
+      }
+    };
+    const deps: Pick<SnapshotCleanupDeps, "listSandboxes" | "snapshotStatus" | "deleteSnapshot"> = {
+      listSandboxes: async (cursor, prefix) => {
+        const started = Date.now();
+        const page = await guarded("listSandboxes", () =>
+          list({ namePrefix: prefix, sortBy: "name", limit: LIST_SANDBOXES_PAGE_LIMIT, ...(cursor !== undefined && { cursor }), signal: signal(), ...creds, ...fetchOption }),
+        );
+        state.listPages++;
+        state.listMs += Date.now() - started;
+        return { sandboxes: page.sandboxes, next: page.pagination.next };
+      },
+      snapshotStatus: (id) =>
+        guarded("getSnapshot", async () => {
+          const status = (await gone(id))?.status ?? null;
+          if ((status === null || status === "deleted") && asked.delete(id)) state.removed.push(id);
+          return status;
+        }),
+      deleteSnapshot: (id) =>
+        guarded("deleteSnapshot", async () => {
+          try {
+            const copy = await gone(id);
+            if (copy === null || copy.status === "deleted") return;
+            if (state.givenUp) throw new SnapshotCleanupError("out_of_time");
+            state.sent = true;
+            asked.add(id);
+            await copy.delete({ signal: signal() });
+          } catch (err) {
+            if (statusOf(err) !== 404) throw err;
+          }
+        }),
+    };
+    return { state, deps };
+  }
+
   /**
    * `removeSandboxSnapshots` on the SDK, logged: what was deleted and kept, or why nothing more was. The answer says whether the sandbox's delete may ask the
    * provider to drop orphaned copies too: not when a copy older than the sandbox is, or may be, listed under its name, since that one stays.
    */
-  async function removeSnapshots(sandbox: SdkSandbox, creds: VercelCredentials, path: "delete" | "remake"): Promise<{ orphansToo: boolean }> {
+  async function removeSnapshots(sandbox: SdkSandbox, creds: VercelCredentials, path: "delete" | "remake"): Promise<{ orphansToo: boolean; removed: string[] }> {
     const api = sdk.snapshots;
     const list = sdk.list?.bind(sdk);
-    if (api === undefined || list === undefined) return { orphansToo: true };
+    if (api === undefined || list === undefined) return { orphansToo: true, removed: [] };
     const name = sandbox.name;
     // A replaced sandbox is waited for by a build, so it gets half a call's time; a reaper's gets a whole one.
     const limitMs = path === "remake" ? replaceCleanupMs(callTimeoutMs) : callTimeoutMs;
-    // A reaper's listing of the project's sandboxes has a limit of its own and takes nothing from the time for the deletes.
-    const listingMs = path === "remake" ? 0 : callTimeoutMs;
-    let listedMs = 0;
+    // A reaper's listing of the project's sandboxes has time of its own, a call's time for each of several pages, and takes nothing from the time for the deletes.
+    const listingMs = path === "remake" ? 0 : LIST_SANDBOXES_PAGES_TIMED * callTimeoutMs;
     // No delete is begun in the last fifth, so the cut-off below rarely has to abandon one.
     let until = Date.now() + limitMs * 0.8;
-    // Once given up, nothing more is sent, so `sent` says for certain whether a delete can still land.
-    let givenUp = false;
-    let sent = false;
+    const { state, deps } = cleanupCalls(api, list, creds);
+    let proven: readonly string[] = [];
     const handles = new Map<string, Promise<SdkSandbox>>([[sandbox.name, Promise.resolve(sandbox)]]);
     const handleNamed = (of: string): Promise<SdkSandbox> => {
       let held = handles.get(of);
@@ -1262,14 +1324,6 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         handles.set(of, held);
       }
       return held;
-    };
-    const gone = async (id: string) => {
-      try {
-        return await api.get({ snapshotId: id, signal: signal(), ...creds, ...fetchOption });
-      } catch (err) {
-        if (statusOf(err) === 404) return null;
-        throw err;
-      }
     };
     const log = (event: string, detail: object): void => console.log(JSON.stringify({ event, path, name, ...detail }));
     try {
@@ -1285,49 +1339,43 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
               const page = await guarded("listSessions", async () => (await handleNamed(of)).listSessions({ limit: LIST_SESSIONS_MAX_LIMIT, ...(cursor !== undefined && { cursor }), signal: signal() }));
               return { sessions: page.sessions, next: page.pagination.next };
             },
-            listSandboxes: async (cursor) => {
+            listSandboxes: async (cursor, prefix) => {
               const started = Date.now();
-              const page = await guarded("listSandboxes", () => list({ namePrefix: "", ...(cursor !== undefined && { cursor }), signal: signal(), ...creds, ...fetchOption }));
+              const page = await deps.listSandboxes(cursor, prefix);
               if (listingMs > 0) {
-                listedMs += Date.now() - started;
-                if (listedMs > listingMs) throw new SnapshotCleanupError("sandboxes_incomplete");
+                if (state.listMs > listingMs) throw new SnapshotCleanupError("sandboxes_incomplete");
                 until += Date.now() - started;
               }
-              return { sandboxes: page.sandboxes, next: page.pagination.next };
+              return page;
             },
-            snapshotStatus: (id) => guarded("getSnapshot", async () => (await gone(id))?.status ?? null),
-            deleteSnapshot: (id) =>
-              guarded("deleteSnapshot", async () => {
-                try {
-                  const copy = await gone(id);
-                  if (copy === null || copy.status === "deleted") return;
-                  if (givenUp) throw new SnapshotCleanupError("out_of_time");
-                  sent = true;
-                  await copy.delete({ signal: signal() });
-                } catch (err) {
-                  if (statusOf(err) !== 404) throw err;
-                }
-              }),
+            snapshotStatus: deps.snapshotStatus,
+            deleteSnapshot: deps.deleteSnapshot,
+            proven: (ids) => {
+              proven = ids;
+            },
           },
           name,
           sandbox.currentSnapshotId,
           sandbox.createdAt?.getTime(),
-          () => !givenUp && Date.now() < until,
+          () => !state.givenUp && Date.now() < until,
         ),
         limitMs + listingMs,
       );
       const kept = [...report.kept, ...report.older];
       if (report.deleted.length + kept.length > 0) log("sandbox.snapshots_deleted", { count: report.deleted.length, deleted: report.deleted, kept });
-      return { orphansToo: report.older.length === 0 && !report.truncated };
+      // The list went on past what was read: live copies may be behind it, and nothing will say whose they are once the sandbox is gone.
+      if (report.truncated) log("sandbox.snapshots_list_truncated", { count: report.deleted.length });
+      return { orphansToo: report.older.length === 0 && !report.truncated, removed: state.removed };
     } catch (err) {
-      givenUp = true;
+      state.givenUp = true;
       // Every failure is the cleanup's own, never a `SandboxPortError`: a 404 from a list is not "the sandbox is gone" and must not end in a delete, and one with no
       // status is not an answer to close the claim on.
       const failed =
-        err instanceof SnapshotCleanupError ? new SnapshotCleanupError(err.reason, err.deleted, sent)
-        : new SnapshotCleanupError(err instanceof SandboxPortError && err.operation === "deleteSnapshots" ? "out_of_time" : "provider_error", [], sent);
+        err instanceof SnapshotCleanupError ? new SnapshotCleanupError(err.reason, err.deleted, state.sent)
+        : new SnapshotCleanupError(err instanceof SandboxPortError && err.operation === "deleteSnapshots" ? "out_of_time" : "provider_error", [], state.sent);
       failed.cause = err;
-      log("sandbox.snapshots_not_deleted", { reason: failed.reason, count: failed.deleted.length, deleted: failed.deleted, sent });
+      log("sandbox.snapshots_not_deleted", { reason: failed.reason, count: state.removed.length, deleted: state.removed, sent: state.sent, sandbox_pages: state.listPages, listing_ms: state.listMs });
+      unfinished.set(failed, { removed: [...state.removed], leftover: proven.filter((id) => !state.removed.includes(id)) });
       reportError(err, { stage: "sandbox.snapshots" });
       throw failed;
     }
@@ -2617,9 +2665,21 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     if (existing.name !== name) throw new SandboxPortError("createSandbox");
     if (existing.status !== "stopped" && existing.status !== "failed" && existing.status !== "aborted") throw busy(existing);
     // Its saved copies first, while the sandbox still says which are its own. A doubt or a failure there never stops a build: it is reported, the copies stay.
-    const { orphansToo } = await removeSnapshots(existing, creds, "remake").catch(() => ({ orphansToo: false }));
+    let cleaned = true;
+    let done: { removed: readonly string[]; leftover: readonly string[] } = { removed: [], leftover: [] };
+    const { orphansToo, removed } = await removeSnapshots(existing, creds, "remake").catch((err: unknown) => {
+      cleaned = false;
+      done = (err instanceof SnapshotCleanupError ? unfinished.get(err) : undefined) ?? done;
+      return { orphansToo: false, removed: [] as string[] };
+    });
+    if (cleaned) done = { removed, leftover: [] };
     // Without the option the provider keeps the deleted sandbox's snapshot until it expires, and it is paid for until then.
-    await guarded("createSandbox", () => existing.delete({ ...(orphansToo && { deleteOrphanSnapshots: true }), signal: signal() }));
+    try {
+      await guarded("createSandbox", () => existing.delete({ ...(orphansToo && { deleteOrphanSnapshots: true }), signal: signal() }));
+    } finally {
+      // Also when the delete failed: what was removed is recorded, and a copy on the list that a sandbox still stands on is left alone.
+      await note({ name, ...done, replaced: cleaned });
+    }
     sandboxTimeouts.delete(name);
     let recreated: SdkSandbox;
     try {
@@ -2811,11 +2871,36 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       return launch(handle, opts, prompt, sessionId) as StartDetachedResult;
     },
 
+    async deleteLeftoverSnapshots(ids, limits) {
+      const api = sdk.snapshots;
+      const list = sdk.list?.bind(sdk);
+      if (api === undefined || list === undefined) return { gone: [], failed: 0, untried: ids.length };
+      const { state, deps } = cleanupCalls(api, list, await credentials());
+      // The listing has time of its own, and the time for the deletes begins when it is done.
+      const budgetMs = limits?.budgetMs ?? callTimeoutMs * 2;
+      let until: number | undefined;
+      const timed: typeof deps = {
+        ...deps,
+        listSandboxes: async (cursor, prefix) => {
+          if (state.listMs > budgetMs / 2) throw new SnapshotCleanupError("sandboxes_incomplete");
+          return deps.listSandboxes(cursor, prefix);
+        },
+      };
+      const out = await removeLeftoverSnapshots(timed, ids, () => Date.now() < (until ??= Date.now() + Math.min(callTimeoutMs, budgetMs / 2)));
+      console.log(JSON.stringify({ event: "sandbox.snapshots_leftover", listed: ids.length, gone: out.gone.length, failed: out.failed, untried: out.untried, listing_ms: state.listMs, deleted: state.removed }));
+      return out;
+    },
+
     async deleteSandbox(handle, opts?: DeleteSandboxOptions) {
       await tolerateGone(handle, "deleteSandbox", async (s) => {
         if (opts?.deleteSnapshots !== true) return s.delete({ signal: signal() });
         // Copies first. Any doubt throws here, so the sandbox stays and a later pass starts again.
-        const { orphansToo } = await removeSnapshots(s, await credentials(), "delete");
+        const { orphansToo, removed } = await removeSnapshots(s, await credentials(), "delete").catch(async (err: unknown) => {
+          const done = err instanceof SnapshotCleanupError ? unfinished.get(err) : undefined;
+          await note({ name: handle.sandboxName, removed: done?.removed ?? [], leftover: [], replaced: null });
+          throw err;
+        });
+        await note({ name: handle.sandboxName, removed, leftover: [], replaced: null });
         try {
           await guarded("deleteSandbox", () => s.delete({ ...(orphansToo && { deleteOrphanSnapshots: true }), signal: signal() }));
         } catch (err) {

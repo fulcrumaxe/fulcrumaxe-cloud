@@ -107,6 +107,9 @@ export async function sweepSandboxReap(deps: SandboxReapDeps, input: SweepSandbo
   const reserveMs = Math.min(REAP_CANDIDATE_WORST_CASE_MS, input.timeBudgetMs / 2);
   const outOfTime = (): boolean => clock() - started + reserveMs > input.timeBudgetMs;
 
+  // First, on a small budget of its own: at the end of a full pass there would be no time or calls left for it.
+  if (input.pass === "ephemeral") await reapLeftoverSnapshots(deps, input, alert);
+
   let stop = false;
   for (let batch = 0; batch < MAX_BATCHES && !stop; batch++) {
     if (batch > 0 && outOfTime()) break;
@@ -141,6 +144,34 @@ export async function sweepSandboxReap(deps: SandboxReapDeps, input: SweepSandbo
   await countOrphans(deps, input.pass === "ephemeral" ? "rn-" : "ex-", result, alert, left);
   if (input.pass === "ephemeral") await reapPublishOrphans(deps, input, result, alert, left);
   return result;
+}
+
+/** Leftover copies one daily pass tries. */
+export const LEFTOVER_SNAPSHOT_BATCH = 50;
+
+/**
+ * Copies a replacement left behind, proven then to be that sandbox's own (migration 1250). Its time is a quarter of the pass's, and its calls are not counted
+ * against the pass's. In dry_run nothing is read or removed.
+ */
+async function reapLeftoverSnapshots(deps: SandboxReapDeps, input: SweepSandboxReapInput, alert: (code: string) => void): Promise<void> {
+  if (!deps.port.deleteLeftoverSnapshots || input.mode !== "on") return;
+  const { rows } = await deps.pool.query<{ sandbox_name: string; snapshot_id: string }>("SELECT sandbox_name, snapshot_id FROM sandbox_leftover_due($1)", [LEFTOVER_SNAPSHOT_BATCH]);
+  if (rows.length === 0) return;
+  let done: { gone: string[]; failed: number; untried?: number };
+  try {
+    done = await deps.port.deleteLeftoverSnapshots(rows.map((r) => r.snapshot_id), { budgetMs: input.timeBudgetMs / 4 });
+  } catch {
+    // fx-swallow-ok: alerted; the copies stay on the list for the next pass
+    alert("sandbox_snapshots_not_deleted");
+    return;
+  }
+  // Also when the time ran out before anything was done: a list that never gets shorter must not be silent.
+  if (done.failed > 0 || (done.gone.length === 0 && (done.untried ?? 0) > 0)) alert("sandbox_snapshots_not_deleted");
+  const gone = new Set(done.gone);
+  for (const name of new Set(rows.map((r) => r.sandbox_name))) {
+    const ids = rows.filter((r) => r.sandbox_name === name && gone.has(r.snapshot_id)).map((r) => r.snapshot_id);
+    if (ids.length > 0) await deps.pool.query("SELECT sandbox_snapshots_note($1, $2::text[], NULL, NULL)", [name, ids]);
+  }
 }
 
 /** A listed publish sandbox that is this young is never an orphan: the same grace sandbox_reap_publish_status gives an attempt with no run yet. */
