@@ -27,8 +27,10 @@ export interface VerifyPart {
 const LOOSE = new Set(['window', 'app']);
 
 /** Whether one point may use what the other saved: they name a thing in common and one of them changes something. */
+const changing = (j: Pick<Journey, 'text' | 'change'>): boolean => (j.change !== undefined && j.change !== 'none') || makesAChange(j.text);
+
 const belongTogether = (a: Journey, b: Journey): boolean => {
-  if (!makesAChange(a.text) && !makesAChange(b.text)) return false;
+  if (!changing(a) && !changing(b)) return false;
   const things = thingsIn(a.text).filter((t) => !LOOSE.has(t));
   return thingsIn(b.text).some((t) => things.includes(t));
 };
@@ -82,7 +84,8 @@ export function goesOn(journeys: readonly Journey[], parts: readonly VerifyPart[
  */
 export function holdFailuresAfterPutBack(journeys: readonly Journey[], earlier: readonly Pick<VerifyPart, 'result'>[], result: readonly JourneyResult[]): { result: JourneyResult[]; held: number } {
   const text = new Map(journeys.map((j) => [j.id, j.text]));
-  const changed = [...answeredIds(earlier)].map((id) => text.get(id) ?? '').filter(makesAChange);
+  const answered = answeredIds(earlier);
+  const changed = journeys.filter((j) => answered.has(j.id) && changing(j)).map((j) => j.text);
   let held = 0;
   const out = result.map((r) => {
     if (r.result !== 'fail' || !changed.some((before) => mayFollow(before, text.get(r.id) ?? ''))) return r;

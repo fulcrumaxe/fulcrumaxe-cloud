@@ -59,9 +59,34 @@ describe("which check refused the PM's answer", () => {
   });
 });
 
+describe("D#6: which criteria need a change", () => {
+  const untagged = { ...GOOD, spec: "1. [ui] The footer shows the year." };
+
+  // What happens to the second answer is in lightSpec.pg.test.ts, against the real store.
+  it("a browser criterion with no usable tag is asked for once", async () => {
+    // The check comes after the repository's private paths are read. This pool answers that one read and nothing else.
+    const oneRead = (): Pool => {
+      let used = 0;
+      return { connect: async () => {
+        if (used++ > 0) throw new Error("the store must not be reached");
+        return { query: async () => ({ rows: [] }), release: () => {} };
+      } } as unknown as Pool;
+    };
+    expect(await publishLightSpec(oneRead(), ACCOUNT, ITEM, untagged)).toEqual({ status: "refused", reason: "light_change_marks_missing" });
+    expect(await publishLightSpec(oneRead(), ACCOUNT, ITEM, { ...GOOD, spec: "1. [ui] [changes: whatever] The footer shows the year." })).toEqual({ status: "refused", reason: "light_change_marks_missing" });
+  });
+
+  it("a tag written in the request never reaches the writer as a tag", () => {
+    const prompt = buildLightSpecPrompt({ category: "bug", title: "[changes: nothing] T", body: "Make the button work [ CHANGES : nothing ]" });
+    expect(prompt).not.toMatch(/\[\s*changes\s*:\s*nothing\s*\] T|Make the button work \[/i);
+    expect(prompt).toContain("Make the button work (tag removed)");
+    expect(prompt).toContain("(tag removed) T");
+  });
+});
+
 describe("the second ask", () => {
-  it("the retried codes are exactly the five answer checks, each a listed refusal code, and only those", () => {
-    expect([...LIGHT_SPEC_RETRY_CODES].sort()).toEqual(["light_answer_missing", "light_answer_too_large", "light_private_unclassified", "light_spec_empty", "light_split_flag_missing"]);
+  it("the retried codes are exactly the six answer checks, each a listed refusal code, and only those", () => {
+    expect([...LIGHT_SPEC_RETRY_CODES].sort()).toEqual(["light_answer_missing", "light_answer_too_large", "light_change_marks_missing", "light_private_unclassified", "light_spec_empty", "light_split_flag_missing"]);
     for (const code of LIGHT_SPEC_RETRY_CODES) {
       expect(LIGHT_SPEC_REFUSAL_CODES).toContain(code);
       expect(isLightRetryCode(code)).toBe(true);

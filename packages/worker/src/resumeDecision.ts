@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
+import { withoutChangeTags } from "@fx/core/src/verify/changeMark.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { reconcileResumeRequests, RESUME_RECONCILE_DEFAULT_LIMIT } from "@fx/db/src/decisionAsks.js";
@@ -465,7 +466,7 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
       );
       if (!spec || String(spec.version) !== held[1] || spec.body_sha256 !== held[2]) return null;
       // The same text `specText` builds for a prompt that carries the body.
-      base = base.replace(SPEC_UNCHANGED_RE, () => `SPEC (version ${spec.version}):\n${sanitize(spec.body)}`);
+      base = base.replace(SPEC_UNCHANGED_RE, () => `SPEC (version ${spec.version}):\n${sanitize(withoutChangeTags(spec.body))}`);
     }
     if (!/^SPEC \(version [1-9][0-9]{0,8}\):$/m.test(base)) return null;
     return `${base}\n\n${renderResumeContext(ctx)}`;

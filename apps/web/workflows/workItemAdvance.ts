@@ -242,7 +242,7 @@ const LIGHT_SPEC_WAIT_MS = 20 * 60_000;
 /** The Spec step's answer when the PM's deadline fired before its run had done the work (same value as the pipeline's refusal code; a test pins it). */
 const PM_TIMED_OUT_EARLY = "pm_timed_out_early";
 /** The short Spec's named answer checks that earn a second ask. Same values as `LIGHT_SPEC_RETRY_CODES` in @fx/pipeline (a workflow body imports no value from a package; a test pins the two equal). */
-const LIGHT_SPEC_RETRY_CODES: readonly string[] = ["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing", "light_private_unclassified"];
+const LIGHT_SPEC_RETRY_CODES: readonly string[] = ["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing", "light_private_unclassified", "light_change_marks_missing"];
 
 export async function advanceLoadStep(accountId: string, workItemId: string): Promise<LoadedAdvance> {
   "use step";

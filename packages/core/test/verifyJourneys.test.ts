@@ -152,6 +152,14 @@ describe('criteria a row must not lose', () => {
     expect(plan.checksOnly).toEqual([3]);
   });
 
+  it('a carried failure takes the new Spec’s mark only when the text is the same', () => {
+    const specBody = spec(['[ui] The list shows the new row [changes: nothing]']);
+    const marks = (text: string, change?: 'comment') => planJourneys({ specBody, standing: [], carried: [{ id: 'c1', text, ...(change === undefined ? {} : { change }) }] }).journeys.map((j) => j.change);
+    expect(marks('The list shows the new row')).toEqual(['none']);
+    expect(marks('A new comment is still there after a reload', 'comment')).toEqual(['comment']);
+    expect(marks('A new comment is still there after a reload')).toEqual([undefined]);
+  });
+
   it('a failure carried from the same item is checked in the browser again under its number', () => {
     const plan = planJourneys({ specBody: spec(['[ui] The list shows the new row', 'The header turns red']), standing: [], carried: [{ id: 'c2', text: 'The header turns red' }] });
     expect(plan.journeys.map((j) => j.id)).toEqual(['c1', 'c2']);

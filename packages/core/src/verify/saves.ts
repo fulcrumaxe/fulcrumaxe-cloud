@@ -1,18 +1,17 @@
 /**
  * D#6: the parts of the sandbox check's rules that turn on a save. Deterministic, no model.
+ *
+ * Whether a point needs a change, and on what, is its mark (changeMark.ts). A pass on a point that needs one has to be said by the mark, by the tester (`SavedIn`)
+ * and by a record. Words only veto: they can send a point to a person, never let one pass.
  */
+import { isBrowserThing, isServerThing, type ChangeMark } from './changeMark.js';
+import { plainlyChanges } from './changeWords.js';
 
-/**
- * A criterion that says its result is saved: it says so, or it names a change and a reload. Words are only a safety net: they can send a point to a person, never let
- * one pass. What decides is the tester's statement of where the change is kept (`SavedIn`) against what the server's records show.
- */
-const SAYS_SAVED = /\b(?:saves|saved|saving|persists?|persisted)\b|^save\b|\b(?:can|person|user) save\b/i;
-const NAMES_A_CHANGE = /\b(?:add(?:s|ed)?|delet(?:e|es|ed)|remov(?:e|es|ed)|creat(?:e|es|ed)|renam(?:e|es|ed)|edit(?:s|ed)?|dismiss(?:es|ed)?|exclud(?:e|es|ed)|post(?:s|ed)?|repl(?:y|ies|ied)|clos(?:es|ed)|reopen(?:s|ed)?)\b/i;
-const AFTER_RELOAD = /\breload(?:s|ed|ing)?\b/i;
+/** On a passed point with no mark: why a person has to look. The card shows at most 120 characters of it. */
+export const NO_MARK_SENTENCE = "The Spec does not say if this needs a change (an edit can drop that), so try it yourself.";
 
-export function claimsSave(text: string): boolean {
-  return SAYS_SAVED.test(text) || (NAMES_A_CHANGE.test(text) && AFTER_RELOAD.test(text));
-}
+/** On a point marked `other`: the server's record covers no such change, so nothing could show it was made. */
+export const NO_RECORD_SENTENCE = 'The app keeps no record of this kind of change.';
 
 /** Where the tester says what it changed on a point is kept. */
 export const SAVED_IN = ['server', 'browser', 'nothing'] as const;
@@ -31,6 +30,8 @@ const CHANGE_WORD = /\b(?:add(?:s|ed|ing)?|delet(?:e|es|ed|ing|ion)|remov(?:e|es
 /** "Nothing is saved" says outright that there is no change: it is not counted as a word of one. */
 const SAYS_NOTHING = /\bnothing (?:is|gets|was) (?:saved|written|sent|changed)\b/gi;
 const namesAnyChange = (text: string): boolean => CHANGE_WORD.test(text.replace(SAYS_NOTHING, ' '));
+/** Something that is to be found again: after a reload, staying or kept where it was put. Read only against a "changes nothing" mark. */
+const KEEPS_SOMETHING = /\bafter (?:a |an |the )?(?:page |full )?(?:reload|refresh)(?:ing)?\b|\bstill (?:there|here|shown|listed|selected|open|applied|set|in|on)\b|\b(?:stays?|stayed|keeps?|kept|remains?|remained|remembers?|remembered|puts|drag(?:s|ged|ging)?)\b/i;
 /**
  * A point about a refusal: something is tried, it is refused and nothing is saved. Seeing the refusal is the whole of it. One sentence of exactly that shape, in which
  * the refusal is said to happen ("shows an error", "is refused", "is not possible"), is not denied ("without an error", "no error"), and no change is said to have
@@ -42,19 +43,23 @@ const DENIES_REFUSAL = /\b(?:without|no|not|never)\b[^.;:,]*?\b(?:error|refus\w*
 const SAYS_DONE = /\b(?:is|are|gets?|was|were)\s+(?:saved|added|created|deleted|removed|renamed|edited|posted|sent|written|changed|closed|reopened)\b|\bsaves\b/i;
 const checksARefusal = (text: string): boolean => ENDS_IN_NOTHING.test(text) && SAYS_REFUSAL.test(text) && !DENIES_REFUSAL.test(text) && !SAYS_DONE.test(text.replace(/\bnothing (?:is|gets|was) \w+/i, ''));
 /**
- * A passed point against the browser server's count of writes while it was checked (`writes`: undefined when the count cannot be trusted).
- * `not_passed`: it says the app saved something and nothing was sent. `person`: statement, record and the point's own words do not fit.
+ * A passed point's mark against the tester's statement and the browser server's count of writes while it was checked (`writes`: undefined when the count cannot be
+ * trusted). `not_passed`: it says the app saved something and nothing was sent. `person`: there is no mark, or mark, statement, count and words do not fit.
+ * A server thing that is `ok` here still needs a row of that thing in the server's record of the run (`unrecordedPoints`).
  */
-export function judgeSaved(kept: SavedIn | undefined, writes: number | undefined, text: string): 'ok' | 'not_passed' | 'person' {
-  if (kept === 'server') return writes === undefined ? 'person' : writes === 0 ? 'not_passed' : 'ok';
-  const changes = namesAnyChange(text);
-  if (kept === undefined) return claimsSave(text) || (changes && !writes) ? 'person' : 'ok';
+export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined, text: string): 'ok' | 'not_passed' | 'person' {
+  if (change === undefined) return 'person';
+  if (isServerThing(change)) return kept !== 'server' || writes === undefined ? 'person' : writes === 0 ? 'not_passed' : 'ok';
+  // Kept in the browser: no record of the server can show it, so the statement, no write and the words about what the browser keeps.
+  if (isBrowserThing(change)) return kept === 'browser' && writes === 0 && KEPT_BY_THE_BROWSER.test(text) && !KEPT_BY_THE_SERVER.test(text) ? 'ok' : 'person';
+  // No change: what was seen is enough. A tester that says it saved something, on the server or in the browser, disagrees with the mark.
+  if (kept === 'server' || kept === 'browser') return 'person';
+  // Words that say something is still there later keep something, unless the point says outright that nothing is saved.
+  if (text.search(SAYS_NOTHING) === -1 && KEEPS_SOMETHING.test(text)) return 'person';
   // A refused try may still send its request, so a count of writes says nothing against it; what the server did save is in its own record, read after the put-back.
   if (kept === 'nothing' && writes !== undefined && checksARefusal(text.trim())) return 'ok';
   if (writes !== undefined && writes > 0) return 'person';
-  // "Nothing" or "browser", and no write seen: only a point with no word of change passes, or one about something the browser keeps.
-  if (!changes) return 'ok';
-  return kept === 'browser' && writes === 0 && KEPT_BY_THE_BROWSER.test(text) && !KEPT_BY_THE_SERVER.test(text) ? 'ok' : 'person';
+  return plainlyChanges(text) ? 'person' : 'ok';
 }
 
 /** What a point is about, as far as its words tell: one name for each kind of thing. */
@@ -65,7 +70,7 @@ const THINGS: readonly (readonly [string, RegExp])[] = (
 /** The kinds of thing a point's words name. */
 export const thingsIn = (text: string): string[] => THINGS.filter(([, words]) => words.test(text)).map(([name]) => name);
 /** Whether a point's words ask for a change to be made. */
-export const makesAChange = (text: string): boolean => namesAnyChange(text);
+export const makesAChange = (text: string): boolean => namesAnyChange(text) || plainlyChanges(text);
 
 /** Whether a failure on the later point may come from a change an earlier part made and the server put back: they name a thing in common, or one of them names none we know. */
 export function mayFollow(earlier: string, later: string): boolean {

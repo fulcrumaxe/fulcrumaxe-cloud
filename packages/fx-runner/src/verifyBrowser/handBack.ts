@@ -54,6 +54,8 @@ export interface Written {
   journeys: Array<Answered & { console_errors: number }>;
   writes_seen?: Record<string, number>;
   reloads_seen?: Record<string, number>;
+  /** Sandbox only: the journeys where a quoted page fact was read after a reload that came after the journey's first action. */
+  seen_after_reload?: string[];
   refusals?: RefusalRecord;
 }
 
@@ -86,7 +88,10 @@ export function stricter<T extends Written>(before: Written, after: T, ids?: Rea
     for (const [id, list] of Object.entries(before.refusals.journeys)) if (ids === undefined || ids.has(id)) journeys[id] = bothLists(list, now.journeys[id]);
     refusals = { ...now, journeys, outside: bothLists(before.refusals.outside, now.outside) };
   }
-  return { ...after, ...(writes === undefined ? {} : { writes_seen: writes }), ...(reloads === undefined ? {} : { reloads_seen: reloads }), ...(refusals === undefined ? {} : { refusals }) };
+  // Never added for a journey the earlier answer did not have it for.
+  const kept = before.seen_after_reload;
+  const seen = kept === undefined ? after.seen_after_reload : after.seen_after_reload?.filter((id) => (ids !== undefined && !ids.has(id)) || kept.includes(id));
+  return { ...after, ...(writes === undefined ? {} : { writes_seen: writes }), ...(reloads === undefined ? {} : { reloads_seen: reloads }), ...(seen === undefined ? {} : { seen_after_reload: seen }), ...(refusals === undefined ? {} : { refusals }) };
 }
 
 /**

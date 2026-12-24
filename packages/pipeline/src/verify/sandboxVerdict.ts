@@ -1,6 +1,7 @@
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
-import { FOR_PERSON, judgeSaved, personStepWords, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
+import { isServerThing,type ServerThing } from '@fx/core/src/verify/changeMark.js';
+import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, personStepWords, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
 import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
 import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './rules.js';
 
@@ -208,7 +209,20 @@ const originOf = (address: string): string | undefined => {
   }
 };
 
+/**
+ * The verdict, with what the server's record still has to show: each passed point marked as changing something the server keeps (`needsRecord`, for the caller to hold
+ * against the run's record), and on each point with no mark, or a thing no record shows, why a person has to look.
+ */
 export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, context: SandboxVerdictContext): RowOutcome {
+  const needsRecord: { id: string; thing: ServerThing }[] = [];
+  const reasons = new Map<string, string>();
+  const outcome = judgeAnswer(journeys, envelope, context, needsRecord, reasons);
+  const result = outcome.input.result;
+  const input = reasons.size === 0 || result == null ? outcome.input : { ...outcome.input, result: [...fitVerifyResult(result.map((r) => (reasons.has(r.id) && r.result === 'blocked' && r.for_person === undefined ? { ...r, for_person: reasons.get(r.id)! } : r)))] };
+  return { ...outcome, input: input as RowOutcome['input'], ...(needsRecord.length === 0 ? {} : { needsRecord }) };
+}
+
+function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: SandboxVerdictContext, needsRecord: { id: string; thing: ServerThing }[], reasons: Map<string, string>): RowOutcome {
   const record = isObject(envelope) && Object.keys(envelope).length === 1 ? envelope[SANDBOX_ANSWER_KEY] : undefined;
   if (!isObject(record) || record.v !== SANDBOX_ANSWER_VERSION || record.run_id !== context.runId) return unverified('envelope_rejected');
   if (typeof record.problem === 'string' && Object.hasOwn(PROBLEM_REASON, record.problem)) {
@@ -225,6 +239,8 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
   const rawRefusals = said.refusals;
   delete said.schema;
   delete said.refusals;
+  const afterReload = new Set<unknown>(Array.isArray(said.seen_after_reload) ? said.seen_after_reload : []);
+  delete said.seen_after_reload;
   // The server's mark on a file that is not the final answer (points saved one by one, or an answer handed back to the tester).
   const partial = said.partial === true;
   if (partial) delete said.partial;
@@ -234,9 +250,10 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
   const strayMore = refusals?.stray.more ?? false;
   const begun = isObject(said.reloads_seen) ? said.reloads_seen : {};
   const wrote = isObject(said.writes_seen) ? said.writes_seen : {};
-  /** A passed point's statement against the writes the browser saw while it was checked. */
+  const pointOf = new Map(journeys.map((j) => [j.id, j]));
+  /** A passed point's mark and statement against the writes the browser saw while it was checked. */
   const saved = (id: string, kept: unknown) =>
-    context.saves !== true ? ('ok' as const) : judgeSaved(kept as SavedIn | undefined, typeof wrote[id] === 'number' ? (wrote[id] as number) : undefined, journeys.find((j) => j.id === id)?.text ?? '');
+    context.saves !== true ? ('ok' as const) : judgeSaved(pointOf.get(id)?.change, kept as SavedIn | undefined, typeof wrote[id] === 'number' ? (wrote[id] as number) : undefined, pointOf.get(id)?.text ?? '');
   /** A person has to look at these: what was said and what was recorded do not fit. */
   let unclear = false;
   const savedOnServer: string[] = [];
@@ -283,6 +300,15 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
             return { ...journey, result: 'blocked' };
           }
           if (journey.result !== 'pass') return journey;
+          const change = pointOf.get(journey.id)?.change;
+          // No mark, or a thing no record of ours can show: a person looks, and the card says why.
+          if (context.saves === true && pointOf.has(journey.id) && (change === undefined || change === 'other')) {
+            reasons.set(journey.id, change === undefined ? NO_MARK_SENTENCE : NO_RECORD_SENTENCE);
+            if (change === 'other') {
+              unclear = true;
+              return { ...journey, result: 'blocked' };
+            }
+          }
           // "The server puts it back" is only ever said of something the server saved.
           if (context.saves === true && journey.put_back_by_server === true && journey.kept !== 'server') {
             unclear = true;
@@ -296,7 +322,13 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
             unclear = true;
             return { ...journey, result: 'blocked' };
           }
+          // A change passes only if the browser server itself read it on a page loaded after the last change: its word, not the tester's.
+          if (context.saves === true && fit === 'ok' && change !== undefined && change !== 'none' && !afterReload.has(journey.id)) {
+            unclear = true;
+            return { ...journey, result: 'blocked' };
+          }
           if (journey.kept === 'server') savedOnServer.push(journey.id);
+          if (context.saves === true && isServerThing(change)) needsRecord.push({ id: journey.id, thing: change });
           if (context.saves === true && journey.put_back_by_server === true) serverUndo += 1;
           const recorded = list !== undefined && Object.hasOwn(begun, journey.id) && fit === 'ok';
           return {

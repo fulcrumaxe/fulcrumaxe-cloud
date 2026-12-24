@@ -58,6 +58,28 @@ describe("publishLightSpec", () => {
     expect(spec!.body).toContain("The footer shows the current year.");
   });
 
+  it("D#6: a browser criterion with no change tag stores nothing the first time; the second answer is published as it stands", async () => {
+    const t = await triagedItem("bug");
+    const untagged = { ...GOOD, spec: "1. [ui] The footer shows the year." };
+    expect(await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, untagged)).toEqual({ status: "refused", reason: "light_change_marks_missing" });
+    expect(await specs(t.workItemId)).toEqual([]);
+    expect(await stageOf(t.workItemId)).toBe("triaged");
+    expect(await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, untagged, true)).toEqual({ status: "published", version: 1 });
+    expect((await specs(t.workItemId))[0]!.body).toContain("1. [ui] The footer shows the year.");
+  });
+
+  it("D#6: a private file the first answer listed stays held when the second answer drops it", async () => {
+    const t = await triagedItem("bug");
+    const repoId = randomUUID();
+    await seedRepo(h.admin, t.accountId, repoId);
+    await h.admin.query("UPDATE work_items SET repo_id = $2 WHERE id = $1", [t.workItemId, repoId]);
+    await h.admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/public', ARRAY['private/**'])", [repoId, t.accountId]);
+    const first = { ...GOOD, spec: "1. [ui] The footer shows the year.", private_files: ["private/notes.md"] };
+    const second = { ...GOOD, spec: "1. [ui] The footer shows the year. [changes: nothing]" };
+    expect(await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, second, true, first)).toEqual({ status: "published", version: 1 });
+    expect((await specs(t.workItemId))[0]!.body).toContain("- `private/notes.md`");
+  });
+
   it.each(["small", "bug", "doc"] as const)("works for a %s item", async (category) => {
     const t = await triagedItem(category);
     expect((await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, GOOD)).status).toBe("published");

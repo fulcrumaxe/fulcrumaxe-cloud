@@ -166,7 +166,7 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
   const refused = (row: VerifyRow, names: Array<{ method: string; path: string; why?: string }> = []) => ({ journeys: Object.fromEntries(row.journeys.map((j, i) => [j.id, { entries: (i === 0 ? names : []).map((n) => ({ ...n, kind: n.method === "GET" ? "read" : "write", why: n.why ?? "403" })), more: false }])), outside: { entries: [], more: false } });
   /** The browser server marks a point one of whose own writes was answered 2xx: here, each point the tester calls saved on the server. */
   const answer = (row: VerifyRow, over: Record<string, unknown> = {}) => {
-    const out = { schema: SANDBOX_ANSWER_SCHEMA, refusals: refused(row), journeys: row.journeys.map((j) => journey(j.id)), signed_in_as: "octo", reloads_seen: Object.fromEntries(row.journeys.map((j) => [j.id, 1])), ...over };
+    const out = { schema: SANDBOX_ANSWER_SCHEMA, refusals: refused(row), journeys: row.journeys.map((j) => journey(j.id)), signed_in_as: "octo", reloads_seen: Object.fromEntries(row.journeys.map((j) => [j.id, 1])), seen_after_reload: row.journeys.map((j) => j.id), ...over };
     for (const j of out.journeys as { id: string; kept?: string }[]) if (j.kept === "server") Object.assign((out.refusals as ReturnType<typeof refused>).journeys[j.id] ?? {}, { saved: true });
     return { fx_sandbox_answer: { v: 1, run_id: row.run_id, origin: BASE, answer: out } };
   };
@@ -405,7 +405,7 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     ["nothing saved at all", null, null, "unverified", "nothing_saved"],
   ] as const)("a check that may save, with its change %s", async (_name, table, outcome, status, detail) => {
     savesOn = true;
-    const r = await running();
+    const r = await running({ points: "1. [ui] Open the page [changes: exclude-rule]\n2. [ui] Save a note [changes: exclude-rule]" });
     expect(starter.calls[0]!.prompt).toContain("You may save only these");
     if (table !== null) await changed(r.row, table, outcome);
     // A practice object the put-back had to leave is nothing a person can find, so the card does not name it.
@@ -424,7 +424,7 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
 
   it("a check that may save: a point that says it saves, with no write seen, is not a pass", async () => {
     savesOn = true;
-    const r = await running();
+    const r = await running({ points: "1. [ui] Open the page [changes: nothing]\n2. [ui] Save a note [changes: exclude-rule]" });
     await changed(r.row, "context_rules", "undone");
     await end(r.row, "succeeded", answer(r.row, { journeys: r.row.journeys.map((j) => ({ ...journey(j.id), kept: j.text === "Save a note" ? "server" : "nothing" })), writes_seen: Object.fromEntries(r.row.journeys.map((j) => [j.id, 0])) }));
     await settle(r.repo, r.row);
@@ -443,6 +443,21 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     await settle(r.repo, r.row);
     expect((await reread(r.row.id))!).toMatchObject({ status: "unverified", reason_code: "journey_blocked" });
     expect((await view(r.itemId))?.detail).toBe("save_unclear");
+  });
+
+  it.each([
+    ["holds a row of the thing the point names", "discussion_comments", "verified"],
+    ["holds only rows of something else", "context_rules", "unverified"],
+  ] as const)("a check that may save: mark, statement and write pass only when the server's record %s", async (_name, table, status) => {
+    savesOn = true;
+    const r = await running({ points: "1. [ui] Open the page [changes: nothing]\n2. [ui] A new comment appears [changes: comment]" });
+    expect(r.row.journeys.map((j) => [j.text, j.change])).toEqual([["Open the page", "none"], ["A new comment appears", "comment"]]);
+    await changed(r.row, table, "undone");
+    await end(r.row, "succeeded", answer(r.row, { journeys: r.row.journeys.map((j) => ({ ...journey(j.id), kept: j.change === "none" ? "nothing" : "server" })), writes_seen: { c1: 0, c2: 1 } }));
+    await settle(r.repo, r.row);
+    expect((await reread(r.row.id))!.status).toBe(status);
+    expect((await reread(r.row.id))!.result!.map((j) => j.result)).toEqual(["pass", status === "verified" ? "pass" : "blocked"]);
+    if (status !== "verified") expect((await view(r.itemId))?.detail).toBe("save_unclear");
   });
 
   it.each([true, false])("a check gets practice objects only when it may save (%s), and only those its points ask for", async (may) => {
@@ -826,6 +841,16 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     const stored = (await reread(r.row.id))!;
     expect(stored.result!.map((j) => j.not_checked)).toEqual(r.row.journeys.map(() => "steps"));
     expect(await view(r.itemId)).toMatchObject({ status: "unverified", detail: "run_step_limit" });
+  });
+
+  it("a run cut at a limit keeps, on a failure held by a refusal, that the tester saw it fail", async () => {
+    const r = await running();
+    await refuse(r.row);
+    await endAtLimit(r.row, "timed_out", "run_time", null, firstOnly(r.row, "fail"));
+    await settle(r.repo, r.row);
+    const stored = (await reread(r.row.id))!;
+    expect(stored.status).toBe("unverified");
+    expect(stored.result![0]).toMatchObject({ result: "blocked", reported_fail: true });
   });
 
   it("a saved fail fails the row though the run was stopped at a limit", async () => {

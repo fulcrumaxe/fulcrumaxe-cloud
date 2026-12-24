@@ -154,6 +154,9 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   const journeyReloads = new Map<string, number>();
   // The browser's reload count as it stood after each journey's last reload: a fact read at that count or later was read after it.
   const lastReloadAt = new Map<string, number>();
+  // The browser's reload count at each journey's last counted write, and at its last action on the page: only a page loaded past the change can show that it is still there.
+  const wroteAt = new Map<string, number>();
+  const actedAt = new Map<string, number>();
   let reloadsBase = 0;
   let currentJourney: string | undefined;
   let writesBase = 0;
@@ -200,6 +203,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     reloadsBase = reloadsTotal;
     if (currentJourney !== undefined) {
       if (reloadsDelta > 0) lastReloadAt.set(currentJourney, reloadsTotal);
+      if (delta > 0) wroteAt.set(currentJourney, reloadsTotal - driver.reloadsSinceWrite());
       if (delta > 0) journeyReloads.set(currentJourney, driver.reloadsSinceWrite());
       else if (reloadsDelta > 0) journeyReloads.set(currentJourney, (journeyReloads.get(currentJourney) ?? 0) + reloadsDelta);
     }
@@ -235,7 +239,11 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     const reloads = driver === undefined || reloaded.length === 0 ? undefined : { reloads_seen: Object.fromEntries(reloaded.map((id) => [id, journeyReloads.get(id)!])) };
     // Set after what the model sent, so neither key can be its own.
     const record = opts.refusals === undefined || waiting === undefined ? undefined : { schema: ANSWER_SCHEMA, refusals: opts.refusals.report(waiting) };
-    return { ...answer, ...extra, ...writes, ...reloads, ...record };
+    // A journey that wrote is measured from its last write. One that did not (what the browser keeps sends nothing) is measured from its last action, so there the page is read
+    // after the reload before anything else is clicked.
+    const changedAt = (id: string): number | undefined => wroteAt.get(id) ?? actedAt.get(id);
+    const after = opts.savesPoints !== true ? undefined : { seen_after_reload: answer.journeys.filter((j) => changedAt(j.id) !== undefined && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, changedAt(j.id)! + 1))).map((j) => j.id) };
+    return { ...answer, ...extra, ...writes, ...reloads, ...after, ...record };
   };
   /** Where points are saved one by one, every file but the final answer says `partial`: the cloud never counts such a file as a finished check. */
   const writeAnswer = async (answer: Written, final = false): Promise<void> => {
@@ -281,6 +289,11 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     }
     driver = started;
     return started;
+  };
+
+  /** Called before a tool that acts on the page. */
+  const acted = (d: PageDriver): void => {
+    if (currentJourney !== undefined) actedAt.set(currentJourney, d.reloads());
   };
 
   /** Records page content the model was shown, with how many reloads came before it. */
@@ -414,6 +427,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           break;
         }
         case "click":
+          acted(d);
           await d.click(str("ref"), a.count === 2 ? 2 : 1);
           reply = shown("clicked", where(d));
           break;
@@ -425,14 +439,17 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           break;
         }
         case "type":
+          acted(d);
           await d.fill(str("ref"), str("text"));
           reply = ok("typed");
           break;
         case "select":
+          acted(d);
           await d.choose(str("ref"), str("option"));
           reply = ok("selected");
           break;
         case "press":
+          acted(d);
           await d.press(str("key"));
           reply = ok("pressed");
           break;
