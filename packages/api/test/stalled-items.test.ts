@@ -182,7 +182,7 @@ describe('R6: stalled items list', () => {
     expect(body.items[0]).toMatchObject({ work_item_id: id, code: 'refused', action_label: 'Approve the Spec and build' });
   });
 
-  it.each(['gate_ask_held', 'setup_restart_held', 'sibling_ask_held'])('%s as the newest fact does not hide the stop before it', async (code) => {
+  it.each(['gate_ask_held', 'setup_restart_held', 'sibling_ask_held', 'take_back_asked'])('%s as the newest fact does not hide the stop before it', async (code) => {
     const f = await fixture();
     const id = await item(f.refs, 'pr_opened');
     await fact(f.refs, id, 'stopped', { code: 'not_started_runner_daily_limit', ageMinutes: 10 });
