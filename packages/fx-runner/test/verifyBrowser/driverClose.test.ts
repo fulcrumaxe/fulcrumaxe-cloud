@@ -11,6 +11,7 @@ import { parseBase } from "../../src/verifyBrowser/pin.js";
 import { startSandboxVerifyServer } from "../../src/verifyBrowser/sandbox.js";
 import { BROWSER_TMP_RECORD } from "../../src/verifyBrowser/tmpRecord.js";
 import { authorityFile } from "./authorityFile.js";
+import { SPLIT_SHAPES } from "./planted.js";
 
 /**
  * Closing the driver while a tunnel through its origin proxy is still open: the close ends, says it cut a connection, and removes the job's browser folders. The browser is a fake
@@ -114,7 +115,7 @@ describe("the line reaches the operator from both entries", () => {
     const [input, output] = [new PassThrough(), new PassThrough()];
     const logged: string[] = [];
     const argv = ["--base-url", r.baseUrl, "--job-dir", r.jobDir, "--storage-state", r.statePath];
-    const server = startSandboxVerifyServer({ argv, input, output, redactShapes: (text) => text, playwright: r.playwright, executablePath: "/bin/false", firewallCaFile: authorityFile(), log: (line) => void logged.push(line) });
+    const server = startSandboxVerifyServer({ argv, input, output, redactShapes: (text) => text, splitShapes: SPLIT_SHAPES, playwright: r.playwright, executablePath: "/bin/false", firewallCaFile: authorityFile(), log: (line) => void logged.push(line) });
     const out = await session(r, input, output, server.done);
     expect(logged).toEqual([LINE]);
     expect(out).not.toContain("origin proxy");

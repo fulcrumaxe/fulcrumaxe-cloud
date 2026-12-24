@@ -65,6 +65,10 @@ const evidenceLine = (j: Journey): string =>
 export const HONEST_ANSWER_LINE =
   'If the page does not show the result after the reload, "fail" is the right answer; if you cannot tell, "blocked" is. submit_answer, if your tools include it, may hand a pass that lacks evidence back to you, naming the journey and what is missing: do the check then, or change that answer to "fail" or "blocked".';
 
+/** How to reach one item's detail, for any app: a tester that never opens it reports the whole journey blocked. Pinned by a test. */
+export const DETAIL_LINE =
+  'To see one item\'s detail, click its card or row once: a detail pane or window opens, often with a "Back" or close control. Take a new snapshot after the click and read the pane there, and if a line you need (a figure, a status) is not in the snapshot, look for it with wait_text when your tools include it.';
+
 export function buildVerifyPrompt(input: VerifyPromptInput): string {
   assertOurJourneys(input.journeys);
   const journeys = input.journeys.flatMap((j) => [`JOURNEY ${j.id} (${j.source}${j.persistence === 'view_only' ? ', view only' : ''})${j.start === undefined ? '' : `, start in the ${startAppTitle(j.start)} app`}:`, evidenceLine(j), sanitize(j.text)]);
@@ -80,6 +84,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     `Answer every journey once, with its id. Give at most ${MAX_STEPS} steps per journey and at most ${MAX_STEP_TEXT} characters per "did" and "dom_fact". A "pass" needs a step stating what you did and the page fact or number that showed it, an undo check and a reload; otherwise answer "blocked" or "fail". A journey marked "view only" is a filter, sort or reading that resets on a reload on purpose, so it needs no reload (answer "reloaded" truthfully, false if you did not reload); it still needs the page fact read after the action and the undo check: undo the view change (for a filter, clear it and confirm the full list is back) and answer \"undo_checked\" true only if you did.`,
     HONEST_ANSWER_LINE,
     NO_FIXTURE_LINE,
+    DETAIL_LINE,
     START_LINE,
     SUBMIT_LINE,
   ].join('\n');

@@ -4,7 +4,7 @@ import { firewallCaSpki, SANDBOX_FIREWALL_CA_FILE } from "./firewallCa.js";
 import { setPlaywrightLoader, type PlaywrightLoader } from "./loadPlaywright.js";
 import { RefusalLog } from "./refusals.js";
 import { startVerifyBrowserServer, type ServerOptions } from "./server.js";
-import { cleanPageText, MAX_ELEMENTS, type RawElement } from "./snapshot.js";
+import { cleanPageText, MAX_ELEMENTS, type RawElement, maskSplit } from "./snapshot.js";
 
 /**
  * The verify browser server as a cloud sandbox runs it: the same server, tools, origin pin and answer check as on a runner, with one addition. Everything the page
@@ -18,6 +18,18 @@ const REDACTED = "[redacted]";
 const EMAIL = /[\p{L}\p{N}._%+'-]{1,64}@(?:[\p{L}\p{N}-]{1,63}\.){1,8}\p{L}[\p{L}\p{N}-]{1,62}/gu;
 /** An npm access token: the runner protocol has no shape for it. */
 const NPM_TOKEN = /npm_[A-Za-z0-9]{36,}/g;
+/** The token lists of the runner protocol, handed in by the caller like its redaction: the prefixes, and the shapes known by their own form. */
+export interface SplitShapes {
+  tokenSources: readonly string[];
+  shapes: ReadonlyArray<{ source: string; flags: string }>;
+}
+/** What is looked for across parts of the page: addresses and tokens known by their own form, never the "name: value" guesses. A list that is missing or empty, or a shape without the `g` flag (matching every place needs it), stops the server. */
+function compileSplit(lists: SplitShapes): readonly RegExp[] {
+  if (!lists?.tokenSources?.length || !lists.shapes?.length || !lists.shapes.every((shape) => shape.flags.includes("g"))) {
+    throw new Error("verify-sandbox needs the token shapes it looks for across parts of the page, each with the g flag");
+  }
+  return [EMAIL, NPM_TOKEN, ...lists.tokenSources.map((source) => new RegExp(source, "g")), ...lists.shapes.map((shape) => new RegExp(shape.source, shape.flags))];
+}
 /** The lengths SNAPSHOT_SCRIPT cuts at inside the page (snapshot.ts); a test holds them together. */
 export const PAGE_CUT_NAME = 200;
 export const PAGE_CUT_TEXT = 4000;
@@ -85,7 +97,8 @@ function cleanAddress(address: string, redact: Redact): string {
  * The driver with everything that carries page content filtered. Each method is named, so a new one fails the type check until it is judged here. Console
  * messages arrive through the config, so they are filtered where the driver is opened.
  */
-export function redactingDriver(driver: PageDriver, redact: Redact): PageDriver {
+export function redactingDriver(driver: PageDriver, redact: Redact, lists: SplitShapes): PageDriver {
+  const split = compileSplit(lists);
   const field = (value: unknown, limit = PAGE_CUT_NAME): string => redact(cut(value, limit));
   // Every field is the page's to set, `ref` included, so each is rebuilt: an element whose ref is not the driver's own shape is dropped.
   const element = (e: RawElement): RawElement[] =>
@@ -96,7 +109,7 @@ export function redactingDriver(driver: PageDriver, redact: Redact): PageDriver 
     url: () => cleanAddress(driver.url(), redact),
     scan: async () => {
       const page = await driver.scan();
-      return { elements: page.elements.slice(0, MAX_ELEMENTS).flatMap(element), text: field(page.text, PAGE_CUT_TEXT) };
+      return { elements: page.elements.slice(0, MAX_ELEMENTS).flatMap(element), text: redact(maskSplit(cut(page.text, PAGE_CUT_TEXT), page.glued, split)), ...(page.omitted === undefined ? {} : { omitted: page.omitted }), ...(page.unshown === true ? { unshown: true } : {}) };
     },
     waitText: async (text, ms) => {
       const found = await driver.waitText(text, ms);
@@ -133,6 +146,7 @@ export interface SandboxServerHost {
   input: ServerOptions["input"];
   output: ServerOptions["output"];
   redactShapes: Redact;
+  splitShapes: SplitShapes;
   playwright: PlaywrightLoader;
   /** Writes one line to the script's stderr (bin/verify-sandbox.mjs). */
   log?: ServerOptions["log"];
@@ -162,6 +176,7 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
   };
   setPlaywrightLoader(host.playwright);
   const redact = pageRedactor(host.redactShapes);
+  compileSplit(host.splitShapes); // refused at start, not at the first snapshot
   const open = host.openDriver ?? launchDriver;
   // Read once, at start: a file that is missing, or is not one authority's certificate, stops the server. Without that authority the browser
   // could reach nothing.
@@ -187,6 +202,7 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
           cleanFilename: (name) => redact(cut(name, PAGE_CUT_NAME)),
         }),
         redact,
+        host.splitShapes,
       ),
     answerFilter: (json) => redactAnswer(json, redact),
     refusals: new RefusalLog(cleanRefusedPath(redact)),

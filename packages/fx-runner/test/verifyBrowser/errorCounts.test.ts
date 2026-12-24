@@ -8,6 +8,7 @@ import { tempDir } from "../helpers/tempTree.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
 import { authorityFile } from "./authorityFile.js";
 import { BASE, FakeDriver, rig, type FakePage, type Rpc } from "./harness.js";
+import { SPLIT_SHAPES } from "./planted.js";
 
 /** D#6: console errors are counted by the server, journey by journey; a request that was refused is not one of them, and the tester's own number is not used. */
 const PAGES: Record<string, FakePage> = { "/": { text: "Runs", elements: [] } };
@@ -76,6 +77,7 @@ describe("console errors by journey", () => {
       input,
       output,
       redactShapes,
+      splitShapes: SPLIT_SHAPES,
       playwright: { load: async () => Promise.reject(new Error("unused")), available: () => false },
       executablePath: "/nonexistent/chrome",
       firewallCaFile: authorityFile(),
