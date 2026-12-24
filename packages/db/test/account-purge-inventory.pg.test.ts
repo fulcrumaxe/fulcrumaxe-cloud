@@ -156,7 +156,7 @@ describe('account purge: table inventory (D#454 H6d)', () => {
 
   it('every DELETE trigger on a purged table is one that was read against the purge', async () => {
     const found = (await q<{ t: string }>(
-      `SELECT tgrelid::regclass::text || '.' || tgname AS t FROM pg_trigger WHERE NOT tgisinternal AND (tgtype & 8) = 8 AND tgrelid::regclass::text = ANY($1::text[])`,
+      `SELECT tgrelid::regclass::text || '.' || tgname AS t FROM pg_trigger WHERE NOT tgisinternal AND tgname <> 'zz_verify_change' /* 1244: on every table; runs only for a verification run, which the purge never is */ AND (tgtype & 8) = 8 AND tgrelid::regclass::text = ANY($1::text[])`,
       [listed],
     )).map((r) => r.t);
     expect(found.sort()).toEqual([...DELETE_TRIGGERS].sort());

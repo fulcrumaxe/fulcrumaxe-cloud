@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { MACHINE_JOB_MAX_LIFE_S, type AppBackendJob } from "@fulcrumaxe/runner-protocol";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * Forge workspace apps FA-03c-3b: the sweep that stops, then removes, the backend of an app that was uninstalled or deleted. Migration 1177 leaves the backend row as a tombstone (no install row, wanting stopped or deleted, at a higher
@@ -67,6 +68,7 @@ export function createTombstoneSweeper(deps: TombstoneSweepDeps): () => Promise<
     const client = await deps.pool.connect();
     try {
       await client.query("BEGIN");
+      await markVerifyTransaction(client);
       await client.query("SELECT set_config('app.account_id', $1, true), set_config('app.user_id', '', true), set_config('app.runner_id', '', true)", [accountId]);
       const out = await work((sql, args) => client.query(sql, args) as never);
       await client.query("COMMIT");

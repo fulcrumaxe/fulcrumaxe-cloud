@@ -3,6 +3,7 @@ import { getMemberRole } from "@fx/core/src/tenancy/authorize.js";
 import { withPlatformOps } from "@fx/core/src/tenancy/withPlatformOps.js";
 import { isSigninAllowed, signinAllowlist } from "@fx/core/src/auth/signinAllowlist.js";
 import { revokeVerifySession, signVerifySession, verifySessionSettings, verifySigningConfigured } from "@fx/core/src/auth/verifyRunSession.js";
+import { restoreVerifyRun } from "@fx/core/src/verify/changes.js";
 import type { VerifyDetailCode } from "@fx/core/src/verify/rows.js";
 import { operatorTokenFor, verifyTargetHost, type VerifyAccessPort, type VerifyRouteEntry, type VerifyTarget } from "@fx/runner";
 
@@ -66,6 +67,8 @@ export function createVerifySandbox(deps: { pool: Pool; platformOpsPool: Pool; e
       // With the settings off no session is accepted at all, so there is nothing to revoke.
       const settings = verifySessionSettings(env);
       if (settings !== null) await revokeVerifySession(deps.platformOpsPool, settings.userId, runId);
+      // What the run changed goes back now; a failure here is retried by the verify stage sweep.
+      await restoreVerifyRun(deps.platformOpsPool, runId);
     },
   };
 }

@@ -1,4 +1,5 @@
 import { Pool, type PoolClient } from 'pg';
+import { markVerifyTransaction } from '@fx/db/src/verifyMark.js';
 
 /**
  * `packages/db` (H02) owns the canonical `createPool`/`withTenant` and
@@ -29,6 +30,7 @@ export async function withTenant<T>(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await markVerifyTransaction(client);
     await client.query('SELECT set_config($1, $2, true)', ['app.account_id', accountId]);
     const result = await fn(client);
     await client.query('COMMIT');

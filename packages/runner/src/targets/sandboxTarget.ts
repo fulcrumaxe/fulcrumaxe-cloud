@@ -89,6 +89,7 @@ import { SandboxPortError, modelIdForCliName } from "../vercelSandboxPort.js";
 import { CLAUDE_CLI_VERSION } from "../sandboxRuntime.js";
 import type { BrokenConnectionCode, ConnectionStatusPort } from "../connectionStatusPort.js";
 import type { ModelProvider, NormalizedEvent } from "../types.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#2 H09b, correction C10: `SandboxTarget` wraps `SandboxPort`,
@@ -2744,6 +2745,7 @@ export class SandboxTarget implements ExecutionTarget {
     const client = await this.deps.pool.connect();
     try {
       await client.query("BEGIN");
+      await markVerifyTransaction(client);
       await client.query("SELECT set_config($1, $2, true)", ["app.account_id", accountId]);
       const result = await fn(client);
       await client.query("COMMIT");

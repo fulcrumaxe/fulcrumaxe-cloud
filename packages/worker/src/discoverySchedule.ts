@@ -5,6 +5,7 @@ import { queueAnalysis } from "@fx/db/src/discoveryAnalyses.js";
 import type { DiscoveryRunDeps } from "@fx/core/src/discovery/run.js";
 import type { AnalysisSettings } from "@fx/plan-data";
 import { reportError } from "@fx/telemetry";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#483 S5-g2: the daily re-discovery sweep, a first pass in the claim verifier's 15-minute tick (no cron of its own). It QUEUES; it runs nothing.
@@ -122,6 +123,7 @@ export function createDiscoverySchedule(deps: DiscoveryScheduleDeps): () => Prom
     const lock = await deps.pool.connect();
     try {
       await lock.query("BEGIN");
+      await markVerifyTransaction(lock);
       const got = await lock.query<{ ok: boolean }>("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok", [SCHEDULE_LOCK]);
       if (got.rows[0]?.ok !== true) return emptyScheduleCounts("busy");
       const fetchPage = (after: SweepCursor | null): Promise<SweepRow[]> =>

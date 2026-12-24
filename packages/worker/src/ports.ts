@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { connectionAad, markBrokenWithClient, markCreditsExhaustedWithClient, open, type KekSource } from "@fx/model-connection";
 import type { BrokenConnectionCode, ConnectionStatusPort, DecryptTenantKey, ModelConnectionPort } from "@fx/runner";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#2 H14c-3-2b: the production bodies of three of the four `WorkerPorts`
@@ -107,6 +108,7 @@ export function createConnectionStatusPort(platformOpsPool: Pool): ConnectionSta
     const client = await platformOpsPool.connect();
     try {
       await client.query("BEGIN");
+      await markVerifyTransaction(client);
       const { rows } = await client.query<{ account_id: string }>("SELECT account_id FROM agent_runs WHERE id = $1", [runId]);
       const accountId = rows[0]?.account_id;
       if (!accountId) throw new Error("worker: connection status write for a run that does not exist");

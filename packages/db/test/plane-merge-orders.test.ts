@@ -293,7 +293,7 @@ describe('plane_merge_orders (migration 0910)', () => {
       expect(fn).toHaveLength(1);
       expect(fn[0].proconfig).toEqual(['search_path=pg_catalog, pg_temp']);
       expect(fn[0]).toMatchObject({ prosecdef: false, app: false, pub: false });
-      const trg = (await admin.query(`SELECT tgname FROM pg_trigger WHERE tgrelid = 'plane_merge_orders'::regclass AND NOT tgisinternal`)).rows.map((r) => r.tgname);
+      const trg = (await admin.query(`SELECT tgname FROM pg_trigger WHERE tgrelid = 'plane_merge_orders'::regclass AND NOT tgisinternal AND tgname <> 'zz_verify_change'`)).rows.map((r) => r.tgname);
       expect(trg).toEqual(['plane_merge_orders_guard']);
     });
     it('the one-open index is partial over the three open states', async () => {

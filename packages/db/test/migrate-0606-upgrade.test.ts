@@ -58,6 +58,8 @@ AFTER_0606.push('1220_engine_start_halt_gate.sql');
 AFTER_0606.push('1233_receipt_reviews.sql');
 // 1242 (D#6) restates 1233's account_purge_tables() and grants account_purger on its new table, so it goes with 1185.
 AFTER_0606.push('1242_verify_person_answers.sql');
+// 1244 (D#6) restates 1242's account_purge_tables() and puts a guard on every table that exists, so it runs after all the held-back ones.
+AFTER_0606.push('1244_verify_changes.sql');
 const UPGRADE_APPLIED = ['0606_derived_account_status.sql', ...AFTER_0606];
 
 describe('migrate: the 0606 upgrade path (D#69 fail-closed backfill)', () => {

@@ -3,6 +3,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { listAuditLog } from "@fx/core/src/audit/read.js";
 import { ExportTooLargeError, RateLimitedError } from "../errors.js";
 import { EXPORT_MANIFEST, type ExportEntry } from "./manifest.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /** Plain statements about what the file leaves out, in the file itself. */
 export const EXPORT_NOTES = { wallpapers: "Generated wallpaper images are not in this file (they are large). Each one's description and size are listed under `wallpapers`; the images themselves can be downloaded from your wallpaper library in the workspace." } as const;
@@ -46,6 +47,7 @@ export async function chargeAndAuditExport(platformOps: Pool, appUser: Pool, acc
   const client = await platformOps.connect();
   try {
     await client.query("BEGIN");
+    await markVerifyTransaction(client);
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`account-export:${accountId}`]);
     const nowMs = Number((await client.query<{ ms: string }>("SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint::text AS ms")).rows[0]!.ms);
     const ages: number[] = [];

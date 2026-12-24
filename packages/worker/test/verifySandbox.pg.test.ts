@@ -66,6 +66,20 @@ describe("createVerifySandbox [pg]", { timeout: 180_000 }, () => {
     if (want !== null) expect(await sandbox(over).open({ accountId, runId: randomUUID(), baseUrl })).toBeNull();
   });
 
+  it("ending a run's sign-in puts back what the run changed", async () => {
+    const run = randomUUID();
+    await admin.query("INSERT INTO agent_runs (id, account_id, role, runtime, status) VALUES ($1, $2, 'deploy-verifier', 'production', 'running')", [run, accountId]);
+    const notice = (await admin.query<{ id: string }>("INSERT INTO account_notices (account_id, user_id, kind, ref) VALUES ($1, $2, 'runner.linked', $3) RETURNING id", [accountId, userId, randomUUID()])).rows[0]!.id;
+    const dismissed = async (): Promise<boolean> => (await admin.query<{ d: boolean }>("SELECT dismissed_at IS NOT NULL AS d FROM account_notices WHERE id = $1", [notice])).rows[0]!.d;
+    await admin.query("BEGIN");
+    await admin.query("SELECT set_config('app.verify_run_id', $1, true)", [run]);
+    await admin.query("UPDATE account_notices SET dismissed_at = now() WHERE id = $1", [notice]);
+    await admin.query("COMMIT");
+    expect(await dismissed()).toBe(true);
+    await sandbox().revoke(run);
+    expect(await dismissed()).toBe(false);
+  });
+
   it("a user who left the workspace", async () => {
     const other = randomUUID();
     await seedAccount(admin, other);

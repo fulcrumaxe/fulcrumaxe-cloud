@@ -4,6 +4,7 @@ import { NOTIFY_OWED_LIMIT, listAskNotifyOwed, listEngineNotifyOwed, recordNotif
 import { loadNotifyConfig } from "./config.js";
 import { createResendTransport, type EmailMessage, type EmailTransport, type SendCode, type SendResult } from "./resend.js";
 import { buildEmailText, type EngineMailItem, type MailRepoLinks } from "./template.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /** One email per account per window. The window is read from the database (migrations 0932 and 1163), so concurrent or later invocations agree on it. */
 export const NOTIFY_WINDOW_SECONDS = 15 * 60;
@@ -92,6 +93,7 @@ async function notifyAccount(
   const client = await deps.pool.connect();
   try {
     await client.query("BEGIN");
+    await markVerifyTransaction(client);
     const lock = await client.query<{ ok: boolean }>("SELECT pg_try_advisory_xact_lock(hashtext($1)) AS ok", [`notify-asks:${accountId}`]);
     if (lock.rows[0]?.ok !== true) return await end(client, "skipped");
     if (!(await isAccountNotifyWindowOpen(client, accountId, deps.windowSeconds ?? NOTIFY_WINDOW_SECONDS))) return await end(client, "skipped");

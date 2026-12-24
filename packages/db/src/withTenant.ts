@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
+import { markVerifyTransaction, noteVerifyRefusal } from './verifyMark.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -124,6 +125,7 @@ export async function withTenant<T>(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await markVerifyTransaction(client);
     await client.query('SELECT set_config($1, $2, true)', ['app.account_id', accountId]);
     if (userId !== undefined) {
       await client.query('SELECT set_config($1, $2, true)', ['app.user_id', userId]);
@@ -135,6 +137,7 @@ export async function withTenant<T>(
     await client.query('COMMIT');
     return result;
   } catch (err) {
+    noteVerifyRefusal(err);
     await client.query('ROLLBACK').catch(() => {
       // Best-effort: the connection may already be unusable after the
       // original error. The original error is what the caller needs.

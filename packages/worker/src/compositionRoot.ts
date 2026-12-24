@@ -120,6 +120,7 @@ import { createPreviewHints, type PreviewResultParser } from "./previewHints.js"
 import { createDocsCodeAnalysisSweep, type DocsCodeAnalysisCounts, type DocsCodeAnalysisDeps } from "./docsCodeAnalysis.js";
 import { createVerifyStageSweep, type VerifyStageCounts, type VerifyStageDeps } from "./verifyStage.js";
 import { createVerifyRun, readBrowserDriver, type VerifyRunDeps } from "./verifyRun.js";
+import { restoreDueVerifyRuns } from "@fx/core/src/verify/changes.js";
 import { createVerifySandbox, type VerifySandboxHooks } from "./verifySandbox.js";
 import { createAutoStartSweep, type AutoStartCounts, type AutoStartDeps } from "./autoStartSweep.js";
 import { PREVIEW_ROLE, createPreviewModule, type PreviewFacade, type PreviewSeatSource } from "./preview.js";
@@ -564,6 +565,12 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     const verifyStage = options.verifyStage
       ? createVerifyStageSweep({ pool: pools.runnerPool, host: options.verifyStage.host, health: options.verifyStage.health, ...(stageReady ? { ready: stageReady } : {}), ...(stageSettle ? { settle: stageSettle } : {}) })
       : async (): Promise<VerifyStageCounts> => ({ idle: "not_configured", listed: 0, opened: 0, ordered: 0, waiting: 0, ready: 0, started: 0, held: 0, settled: 0, unverified: 0, no_merge_commit: 0, failed: 0, active: 0 });
+    // D#6: every tick first puts back what an ended verification run left changed, whether or not the stage is wired.
+    const verifyStageTick = async (): Promise<VerifyStageCounts> => {
+      const failed = (err: unknown): void => reportError(err, { stage: "verify_changes.sweep" });
+      await restoreDueVerifyRuns(pools.platformOpsPool, failed).catch(failed);
+      return verifyStage();
+    };
     const autoStart = options.autoStart
       ? createAutoStartSweep({ receiptPool: pools.receiptPool, ensureAnchor: (input) => ensureSpecAnchorRun(pools.runnerPool, input), firstRunUsd: options.autoStart.firstRunUsd, ...(options.autoStart.child ? { child: options.autoStart.child } : {}), ...(options.autoStart.followUp ? { followUp: options.autoStart.followUp } : {}) }).sweepAutoStart
       : async (): Promise<AutoStartCounts> => ({ idle: "not_configured", listed: 0, started: 0, asked: 0, held_by_rule: 0, no_room: 0, not_ready: 0, replayed: 0, failed: 0 });
@@ -740,7 +747,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       withRunnerPool: (fn) => fn(pools.runnerPool),
       sweepProposalVerification: verifySweep,
       sweepDocsCodeAnalysis: docsCodeAnalysis,
-      sweepVerifyStage: verifyStage,
+      sweepVerifyStage: verifyStageTick,
       sweepAutoStart: autoStart,
       sweepDiscoveryQueue: discoveryDrain,
       sweepDiscoverySchedule: discoverySchedule,

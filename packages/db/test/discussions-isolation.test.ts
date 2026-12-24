@@ -165,7 +165,7 @@ describe('discussions isolation (D#71 DS-1)', () => {
 
       it(`${table}: policy count and role naming match the documented shape -- no policy names platform_ops or PUBLIC`, async () => {
         const { rows } = await admin.query<{ policyname: string; roles: string[]; qual: string; with_check: string }>(
-          `SELECT policyname, roles::text[] AS roles, qual, with_check FROM pg_policies WHERE schemaname = 'public' AND tablename = $1 AND policyname NOT LIKE 'account\\_purge\\_%'`, // 1185's two purge policies (account_purger) are pinned in account-purge-inventory.pg.test.ts
+          `SELECT policyname, roles::text[] AS roles, qual, with_check FROM pg_policies WHERE schemaname = 'public' AND tablename = $1 AND policyname NOT LIKE 'account\\_purge\\_%' AND NOT (policyname = 'verify_keeper_all' AND roles = '{verify_keeper}')`, // 1185's two purge policies (account_purger) are pinned in account-purge-inventory.pg.test.ts; 1244's verify_keeper (NOLOGIN) policy (pinned exactly in api's verifyChanges.pg.test.ts)
           [table],
         );
         for (const row of rows) {

@@ -4,6 +4,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { reportError } from "@fx/telemetry";
 import { PREVIEW_WORKDIR, type StartAgentRunInput } from "@fx/runner";
 import { RunActionInputError, RunActionRefusedError, RunActionUnavailableError, type PerformResult } from "./runActions.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#2 H17c-2b: the worker side of the onboarding preview. `performStartPreview`
@@ -198,6 +199,7 @@ export async function takeDailyLock(pool: Pick<Pool, "connect">): Promise<{ rele
   const lockClient = await pool.connect();
   try {
     await lockClient.query("BEGIN");
+    await markVerifyTransaction(lockClient);
     await lockClient.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [DAILY_COMPUTE_LOCK]);
   } catch (err) {
     await lockClient.query("ROLLBACK").catch((rollbackErr: unknown) => reportError(rollbackErr, { stage: "preview.lock_rollback" }));

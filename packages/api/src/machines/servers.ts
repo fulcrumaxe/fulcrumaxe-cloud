@@ -11,6 +11,7 @@ import { RunnerHttpError, hashBootReportSecret, mintServerProvisioningToken, new
 import { withTenant } from "@fx/db/src/withTenant.js";
 import type { MembershipRole } from "@fx/core/src/tenancy/authorize.js";
 import { ApiError } from "../errors.js";
+import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
 
 /**
  * D#845 MC-4: quote and create a Hetzner Cloud server with the person's own token.
@@ -511,6 +512,7 @@ async function createUnderLock(ctx: ServerCtx, input: CreateInput): Promise<{ se
   lock.on("error", onLockError);
   try {
     await lock.query("BEGIN");
+    await markVerifyTransaction(lock);
     await lock.query(`SET LOCAL lock_timeout = '${KEY_LOCK_TIMEOUT}'`);
     await lock.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`machine-server-create:${ctx.principal.accountId}:${input.idempotencyKey}`]);
     return await createLocked(ctx, input, lock);

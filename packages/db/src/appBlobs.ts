@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { validateBundle, type BundleFileInput, type BundleResult } from "@fx/app-manifest";
 import type { Pool, PoolClient } from "pg";
+import { markVerifyTransaction } from "./verifyMark.js";
 
 /** Forge workspace apps (FA-02): the content store for app bundles (migration 1162), through the six app_blob_* functions. The interface lets an object store replace Postgres later. */
 
@@ -107,6 +108,7 @@ export async function storeBundle(pool: Pick<Pool, "connect">, accountId: string
   const client: PoolClient = await pool.connect();
   try {
     await client.query("BEGIN");
+    await markVerifyTransaction(client);
     await client.query(`SELECT set_config('app.account_id', $1, true)`, [accountId]);
     const store = new PgBundleStore(client);
     for (const f of checked.files) await store.put(byPath.get(f.path)!, f.contentType);
