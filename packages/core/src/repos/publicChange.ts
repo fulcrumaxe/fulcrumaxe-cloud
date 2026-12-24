@@ -2,10 +2,11 @@ import { raisedPastAskSql } from '../decisions/spendAskState.js';
 import type { PoolClient } from 'pg';
 import { loadPlanData } from '@fx/plan-data';
 import { operatorVerdict, type OperatorFacts } from '../work-items/operatorActions.js';
-import { RESTACK_CURES, readBaseFixDue, readPlanePush, readRestackFailed, restackBlock, type PlanePushRow } from './planePushRecord.js';
+import { RESTACK_CURES, readBaseFixDue, readHeldHead, readPlanePush, readRestackFailed, restackBlock, type PlanePushRow } from './planePushRecord.js';
 import { SCAN_FIXABLE, readScanFixDue } from './scanFixDue.js';
 import { readHeldRestackSentence } from '../work-items/restackHold.js';
 import { readWakeCheck } from './publishWakeCheck.js';
+import { REPUBLISH_BRANCH_CHANGED, REPUBLISH_BRANCH_CHANGED_SENTENCE, REPUBLISH_NO_RECORD_SENTENCE } from '../work-items/baseSync.js';
 import { NEWER_MAIN_REFUSALS, OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, SCAN_FIX_NEXT, isPublicChangeState, scanRefusalPlaces, publicChangeNextStep, publicChangeSentence, type PublicChangeState } from './publicChangeCopy.js';
 
 /** What the caller may do to a public change. `build_again` is reserved for the runner-run refusal: the item's top-level `actions` already lists it. */
@@ -47,7 +48,16 @@ function shownCode(push: { state: string; code: string | null; refusals: Readonl
   return push.code;
 }
 
-const RESTACK_FAILED = 'The pull request this change was stacked on has merged, but the cloud could not move this change onto the default branch.';
+/** An open pull request whose update was held back for a person says so, in the same words the item does. */
+function heldUpdateSentence(facts: OperatorFacts | null): string | null {
+  const code = facts?.push?.heldUpdate;
+  return code == null ? null : (code === REPUBLISH_BRANCH_CHANGED ? REPUBLISH_BRANCH_CHANGED_SENTENCE : REPUBLISH_NO_RECORD_SENTENCE) + heldCommitSentence(facts?.push?.heldHead ?? null);
+}
+
+/** Which commit a hold was about, so a press covers what the card showed. */
+const heldCommitSentence = (head: string | null): string => (head === null ? '' : ` The commit held is ${head.slice(0, 7)}.`);
+
+const RESTACK_FAILED ='The pull request this change was stacked on has merged, but the cloud could not move this change onto the default branch.';
 /** Said while both ways of trying again are open to the person reading. */
 export const RESTACK_FAILED_SENTENCE = `${RESTACK_FAILED} It tries again when that branch is next updated, or press Try the push again.`;
 const RESTACK_BLOCKED: Readonly<Record<NonNullable<ReturnType<typeof restackBlock>>, string>> = {
@@ -166,12 +176,14 @@ export async function readPublicChange(client: Pick<PoolClient, 'query'>, accoun
   }
   const actions = publicChangeActions(facts);
   const restackFailed = push.state === 'refused' && RESTACK_CURES.includes(code ?? '') && (await readRestackFailed(client, accountId, workItemId));
+  // A first publish held for a person names the commit the press will send, also after a press that was refused for something else.
+  const heldCommit = push.state === 'refused' ? heldCommitSentence(await readHeldHead(client, accountId, workItemId)) : '';
   return {
     state: push.state,
     code: push.state === 'refused' ? code : null,
-    sentence: (push.state === 'refused' ? await readHeldRestackSentence(client as PoolClient, accountId, workItemId, facts) : null) ?? (restackFailed
+    sentence: heldUpdateSentence(facts) ?? (push.state === 'refused' ? await readHeldRestackSentence(client as PoolClient, accountId, workItemId, facts) : null) ?? (restackFailed
       ? await restackFailedSentence(client, accountId, workItemId, push, latest?.live === true, actions.includes('retry_push'))
-      : [scan, nextStepSentence(push.state, code, latest, owed, blocked), mergeRoundSentence(owed, facts)].reduce(joinSentence, publicChangeSentence(push.state, code, scan === '' ? (latest?.runtime ?? null) : null, [...new Set(paths)])) + failureClassSentence(push, facts)),
+      : [scan, nextStepSentence(push.state, code, latest, owed, blocked), mergeRoundSentence(owed, facts)].reduce(joinSentence, publicChangeSentence(push.state, code, scan === '' ? (latest?.runtime ?? null) : null, [...new Set(paths)])) + failureClassSentence(push, facts) + heldCommit),
     repo: push.codeRepo,
     branch: push.branch,
     pr_number: push.prNumber,

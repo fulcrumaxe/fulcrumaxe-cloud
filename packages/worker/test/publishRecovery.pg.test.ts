@@ -27,6 +27,10 @@ import { mainHoldsChange } from "../../pipeline/src/build/planeParity.js";
 import { surfaceOnFor } from "@fx/features/src/surfaceGuard.js";
 import { clearSurfaceMemo } from "@fx/features/src/surfaceRead.js";
 import { onlyBaseMerges } from "../../pipeline/src/build/platformMerges.js";
+import { recordRunPush } from "./helpers/recordedPush.js";
+import { raiseBranchPushedByPerson } from "@fx/core/src/setup-requests/branchPushed.js";
+import { replaceBranch } from "@fx/core/src/setup-requests/branchPushedAnswer.js";
+import { readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import type { GitHubHttp } from "../../pipeline/src/build/githubMergePort.js";
 import { RESTACK_EVENT, restackDue, restackState, restackNote, wakeRestack, wakeRestacks, type RestackWakeDeps } from "../src/restack.js";
 import { gateRestackStart, restartHeldRestacks } from "../src/restackHeld.js";
@@ -192,7 +196,8 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       fixHeads: { syncBase, privateHead: async (i) => head(i.branch), stackBase: { readParent: async () => parentFacts!() }, retargetToDefault: async () => void (retargeted = true), holdsParent: async (i) => holds(i.parentHead) },
       stackBase: { readParent: async () => parentFacts!() },
       // As the composition root reads it: on the platform login, since the run writer's may not read surfaces.
-      pipelineOn: (accountId) => (clearSurfaceMemo(), surfaceOnFor(opsPool, accountId, "pipeline")),
+      sleep: async () => {},
+      pipelineOn: (accountId) => (clearSurfaceMemo(),surfaceOnFor(opsPool, accountId, "pipeline")),
       onlyBaseMerges: (i) =>onlyBaseMerges({ http: treeHttp(priv), repo: { owner: "acme", name: "widgets" }, branch: i.branch, from: i.from, head: i.head, appLogin: APP_LOGIN, made: i.made, ...(i.parent ? { parent: i.parent } : {}) }),
       mainHoldsChange: (i) => mainHoldsChange({ privateHttp: treeHttp(priv), publicHttp: treeHttp(pub), pairing: { privateRepo: { owner: "acme", name: "widgets" }, publicRepo: { owner: "acme", name: "widgets-public" }, overlayGlobs: i.overlayGlobs }, base: i.base, head: i.head }),
     };
@@ -230,7 +235,13 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     if (o.marker !== undefined) await event(PRIVATE_PR_MARKER, { outcome: "opened", pr: o.marker });
     if (o.base) await event(FIX_BASE_EVENT, { base_sha: o.base.sha, branch: o.base.branch });
     for (const kind of o.events ?? []) await event(kind, {});
+    await pushed(id, o.item);
     return id;
+  }
+  /** What the gh-proxy records for a run that pushed its item's branch as it now stands. */
+  async function pushed(runId: string, item = A.workItemId): Promise<void> {
+    const { rows } = await admin.query("SELECT gh_number FROM work_items WHERE id = $1", [item]);
+    await recordRunPush(admin, priv, { accountId: A.accountId, repoId: A.repoId, workItemId: item, runId, branch: `fx/issue-${rows[0].gh_number}` });
   }
 
   beforeEach(async () => {
@@ -550,6 +561,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     const s = await stackedOnParent({ "src/parent.txt": "parent\n" }, { "src/parent.txt": "parent\npiece\n" });
     commit(priv, PARENT_BRANCH, { "src/parent2.txt": "more\n" });
     await syncBase({ repo: { id: A.repoId, owner: "acme", name: "widgets" }, branch: BRANCH, prNumber: 6 });
+    await pushed(s.piece); // The piece's own run took it in and pushed.
     expect((await settle(s.piece)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
     await parentPublishes(s.parentItem);
     expect(await publicHasBranch()).toBe(false);
@@ -569,6 +581,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     const s = await stackedOnParent({ "src/parent.txt": "parent\n" }, { "src/parent.txt": "parent\npiece\n" });
     commit(priv, PARENT_BRANCH, { "src/parent2.txt": "more\n" });
     await syncBase({ repo: { id: A.repoId, owner: "acme", name: "widgets" }, branch: BRANCH, prNumber: 6 });
+    await pushed(s.piece); // The piece's own run took it in and pushed.
     expect((await settle(s.piece)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
     const before = rev(priv, BRANCH);
     let merged = false;
@@ -1439,7 +1452,10 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       for (const [n, id] of builds.entries()) {
         // The fake proxy serves one branch at a time, so each lane's own is put in place for its settle.
         proxy = proxies.get((await planeRow(lanes[n])).branch)!;
-        if (n > 0) commit(priv, `fx/issue-${50 + n}`, { [GEN]: gen("one", "nine").replace("four", `LANE${n}`) });
+        if (n > 0) {
+          commit(priv, `fx/issue-${50 + n}`, { [GEN]: gen("one", "nine").replace("four", `LANE${n}`) });
+          await pushed(id, lanes[n]);
+        }
         await settle(id);
       }
       const listed = await items();
@@ -1756,4 +1772,359 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     });
   });
 
+  describe("a push nobody pressed sends only a head the platform can account for", () => {
+    const view = async () => withTenant(appPool, A.accountId, async (c) => (await readPublicChange(c, A.accountId, A.workItemId, await readOperatorFacts(c, A.workItemId, "owner")))!);
+    const hand = () => commit(priv, BRANCH, { "src/added.txt": "by someone\n" });
+    const logged = () => vi.spyOn(console, "info");
+    const unproven = (spy: ReturnType<typeof logged>) => spy.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("plane.publish_unproven")).map((l) => JSON.parse(l) as { reason: string; mode: string });
+    const otherItem = async (): Promise<string> => {
+      const id = randomUUID();
+      await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, gh_number, title) VALUES ($1, $2, $3, 'bug', 'internal', 77, 'Other')`, [id, A.accountId, A.repoId]);
+      return id;
+    };
+    const forget = () => admin.query("DELETE FROM platform_ref_pushes WHERE account_id = $1", [A.accountId]);
+
+    /** The first publish was held: nothing public, no attempt spent, the card says why, and a person's press sends the branch. */
+    async function heldFirst(build: string, code: string, words: string): Promise<void> {
+      expect((await settle(build)).publish).toEqual({ kind: "refused", code, attemptNo: null });
+      expect(await attempts()).toEqual([]);
+      expect(await publicHasBranch()).toBe(false);
+      const card = await view();
+      expect(card.sentence).toContain(words);
+      expect(card.actions).toContain("retry_push");
+      expect((await settle(build)).publish).toMatchObject({ kind: "skipped" });
+    }
+
+    it("a commit added by hand after the run's push holds the first publish as branch changed, and a press sends it", async () => {
+      const build = await built();
+      hand();
+      const spy = logged();
+      await heldFirst(build, "publish_branch_changed", "holds a commit the cloud did not make");
+      expect(unproven(spy)).toEqual([{ event: "plane.publish_unproven", work_item_id: A.workItemId, reason: "branch_changed", mode: "enforce" }]);
+      spy.mockRestore();
+      expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "published" });
+    });
+
+    it("a commit added by hand underneath the run's push holds it too", async () => {
+      const base = rev(priv, "main");
+      commit(priv, BRANCH, { "src/added.txt": "by someone\n" }, "main");
+      const below = rev(priv, BRANCH);
+      commit(priv, BRANCH, { [GEN]: gen("ITEM") });
+      const build = await run({ head: base, marker: 5 });
+      await admin.query("UPDATE platform_ref_pushes SET old_sha = $2 WHERE run_id = $1", [build, below]);
+      await heldFirst(build, "publish_branch_changed", "holds a commit the cloud did not make");
+    });
+
+    it("no record of the run's push holds it as no record", async () => {
+      const build = await built();
+      await forget();
+      await heldFirst(build, "publish_no_record", "no complete record");
+    });
+
+    it("a record that arrives late is waited for, and the run publishes by itself", async () => {
+      const build = await built();
+      await forget();
+      const waits: number[] = [];
+      const late = worker({ sleep: async (ms) => void (waits.push(ms), waits.length === 2 && (await pushed(build))) });
+      expect((await late.settlePairedBuild({ accountId: A.accountId, executorRunId: build })).publish).toMatchObject({ kind: "published" });
+      expect(waits).toEqual([1000, 2000]);
+    });
+
+    it("another item's run that pushed this branch does not vouch for it here", async () => {
+      const build = await built();
+      hand();
+      const other = await otherItem();
+      const theirs = await run({ item: other });
+      await recordRunPush(admin, priv, { accountId: A.accountId, repoId: A.repoId, workItemId: other, runId: theirs, branch: BRANCH });
+      await heldFirst(build, "publish_branch_changed", "holds a commit the cloud did not make");
+    });
+
+    it("a recorded push GitHub rejected does not vouch for what the branch holds instead", async () => {
+      const build = await built();
+      const mine = rev(priv, BRANCH);
+      hand();
+      await recordRunPush(admin, priv, { accountId: A.accountId, repoId: A.repoId, workItemId: A.workItemId, runId: build, branch: BRANCH, old: mine, tip: "a".repeat(40) });
+      await heldFirst(build, "publish_branch_changed", "holds a commit the cloud did not make");
+    });
+
+    it("observe logs what it would have held and publishes as before", async () => {
+      const build = await built();
+      hand();
+      const spy = logged();
+      expect((await worker({ proofMode: "observe" }).settlePairedBuild({ accountId: A.accountId, executorRunId: build })).publish).toMatchObject({ kind: "published" });
+      expect(unproven(spy)).toEqual([expect.objectContaining({ reason: "branch_changed", mode: "observe" })]);
+      spy.mockRestore();
+    });
+
+    const press = () => worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId });
+    /** A held update or publish: the card names the commit and offers the button. */
+    async function shownHeld(): Promise<void> {
+      const card = await view();
+      expect(card.actions).toContain("retry_push");
+      expect(card.sentence).toContain(`The commit held is ${rev(priv, BRANCH).slice(0, 7)}.`);
+    }
+    /** A fix round whose update is held because someone added a commit after it. */
+    async function heldRound(): Promise<string> {
+      const round = await fixRoundReady();
+      hand();
+      expect((await settle(round)).publish).toEqual({ kind: "refused", code: "republish_branch_changed", attemptNo: null });
+      await shownHeld();
+      return round;
+    }
+    const reset = (to: string) => git(priv, "update-ref", `refs/heads/${BRANCH}`, to);
+
+    it("a commit held, replaced and put back is held again and named again; a replay of that hold writes nothing", async () => {
+      const round = await heldRound();
+      const a = rev(priv, BRANCH);
+      commit(priv, BRANCH, { "src/b.txt": "not wanted\n" });
+      expect(await press()).toMatchObject({ kind: "refused", code: "republish_branch_changed" });
+      await shownHeld();
+      reset(a);
+      expect(await press()).toMatchObject({ kind: "refused", code: "republish_branch_changed" });
+      await shownHeld();
+      expect(await facts()).toHaveLength(3);
+      expect((await settle(round)).publish).toMatchObject({ kind: "refused", code: "republish_branch_changed" });
+      expect(await facts()).toHaveLength(3);
+      expect(await press()).toMatchObject({ kind: "updated" });
+    });
+
+    it("after a press that failed before any attempt, a later press cut off between its two attempts is still finished", async () => {
+      await heldRound();
+      const down = worker({ networkPolicy: async () => Promise.reject(new Error("down")) });
+      expect(await down.retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused", code: "republish_failed" });
+      land({ [GEN]: gen("one", "OTHER") }, true);
+      expect(await press()).toEqual({ kind: "refused", code: "republish_failed", attemptNo: 1 });
+      // That recovery ran to its end, so nothing is left to finish.
+      expect(await press()).toMatchObject({ kind: "skipped" });
+      // As if the worker had died before it recorded that refusal: what it wrote after the attempt is gone, and the private main has since caught up.
+      await admin.query("DELETE FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'republish_failed' AND created_at > (SELECT max(created_at) FROM plane_push_attempts)", [A.workItemId]);
+      commit(priv, "main", { [GEN]: gen("one", "OTHER") });
+      expect(await press()).toEqual({ kind: "updated", attemptNo: 2 });
+    });
+
+    it("a later build the records account for takes the held commit over: the card names it and a press sends it", async () => {
+      const first = await built();
+      const mine = rev(priv, BRANCH);
+      hand();
+      expect((await settle(first)).publish).toMatchObject({ kind: "refused", code: "publish_branch_changed" });
+      land({ [GEN]: gen("one", "OTHER") }, true);
+      expect(await press()).toMatchObject({ kind: "refused", code: "base_diverged" });
+      // The added commit is dropped, and a later build pushes its own on what the first one pushed.
+      reset(mine);
+      commit(priv, BRANCH, { "src/feature.txt": "feature, built again\n" });
+      const later = await run({});
+      expect((await settle(later)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
+      await shownHeld();
+      commit(priv, "main", { [GEN]: gen("one", "OTHER") });
+      expect(await press()).toMatchObject({ kind: "published" });
+    });
+
+    it("a press on a held update after the public main moved merges main and updates in one press", async () => {
+      await heldRound();
+      land({ [GEN]: gen("one", "OTHER") });
+      expect(await press()).toEqual({ kind: "updated", attemptNo: 2 });
+      const branch = await publicBranch();
+      expect(fileAt(pub, branch, GEN)).toBe(gen("ITEM", "OTHER"));
+      expect(fileAt(pub, branch, "src/added.txt")).toBe("by someone\n");
+    });
+
+    it("a commit added after the hold is not sent by the press: it holds again, naming the new commit, and the next press sends it", async () => {
+      await heldRound();
+      const before = rev(pub, await publicBranch());
+      commit(priv, BRANCH, { "src/later.txt": "added later\n" });
+      expect(await press()).toEqual({ kind: "refused", code: "republish_branch_changed", attemptNo: null });
+      expect(rev(pub, await publicBranch())).toBe(before);
+      await shownHeld();
+      // Two holds of one run under one reason are two facts.
+      expect((await facts()).map((f) => f.code)).toEqual(["republish_branch_changed", "republish_branch_changed"]);
+      expect(await press()).toMatchObject({ kind: "updated" });
+      expect(fileAt(pub, await publicBranch(), "src/later.txt")).toBe("added later\n");
+    });
+
+    it("a commit added between a press's two attempts is not sent: it holds again with the button", async () => {
+      await heldRound();
+      const before = rev(pub, await publicBranch());
+      land({ [GEN]: gen("one", "OTHER") });
+      beforePublish = (n) => void (n === 1 && commit(priv, BRANCH, { "src/later.txt": "added later\n" }));
+      expect(await press()).toEqual({ kind: "refused", code: "republish_branch_changed", attemptNo: null });
+      expect(publishes).toHaveLength(1);
+      expect(rev(pub, await publicBranch())).toBe(before);
+      await shownHeld();
+      expect(await press()).toMatchObject({ kind: "updated" });
+    });
+
+    it("a press whose recovery was cut off is finished by pressing it again", async () => {
+      await heldRound();
+      land({ [GEN]: gen("one", "OTHER") }, true);
+      expect(await press()).toEqual({ kind: "refused", code: "republish_failed", attemptNo: 1 });
+      // As if the worker had died before it recorded the refusal, and the private main has since caught up.
+      await admin.query("DELETE FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'republish_failed'", [A.workItemId]);
+      commit(priv, "main", { [GEN]: gen("one", "OTHER") });
+      expect(await press()).toEqual({ kind: "updated", attemptNo: 2 });
+    });
+
+    it("a press on a held first publish is for the commit the card named", async () => {
+      const build = await built();
+      hand();
+      expect((await settle(build)).publish).toMatchObject({ kind: "refused", code: "publish_branch_changed" });
+      await shownHeld();
+      commit(priv, BRANCH, { "src/later.txt": "added later\n" });
+      expect(await press()).toMatchObject({ kind: "refused", code: "publish_branch_changed" });
+      expect(await publicHasBranch()).toBe(false);
+      await shownHeld();
+      expect(await press()).toMatchObject({ kind: "published" });
+    });
+
+    it("a press refused because main moved stays bound to the commit the card shows: a commit added after it holds again", async () => {
+      const build = await built();
+      hand();
+      expect((await settle(build)).publish).toMatchObject({ kind: "refused", code: "publish_branch_changed" });
+      land({ [GEN]: gen("one", "OTHER") });
+      expect(await press()).toMatchObject({ kind: "refused", code: "base_diverged" });
+      await shownHeld();
+      commit(priv, BRANCH, { "src/foreign.txt": "not shown to anyone\n" });
+      expect(await press()).toMatchObject({ kind: "refused", code: "publish_branch_changed" });
+      expect(await publicHasBranch()).toBe(false);
+      await shownHeld();
+      expect(await press()).toMatchObject({ kind: "published" });
+    });
+
+    it("a press refused because main moved is followed by one that merges main and publishes", async () => {
+      const build = await built();
+      hand();
+      await settle(build);
+      land({ [GEN]: gen("one", "OTHER") });
+      expect(await press()).toMatchObject({ kind: "refused", code: "base_diverged" });
+      expect(await press()).toMatchObject({ kind: "published" });
+      expect(fileAt(pub, await publicBranch(), "src/added.txt")).toBe("by someone\n");
+    });
+
+    /** Published; a person pushes to the public branch, the question is raised and they answer Replace; then the round that resumes is held because of a commit added by hand. */
+    async function heldReplaceRound(): Promise<void> {
+      expect((await settle(await built())).publish).toMatchObject({ kind: "published" });
+      await answerReplace(true);
+      const base = rev(priv, "main");
+      commit(priv, BRANCH, { "src/feature.txt": "feature, replaced\n" });
+      const round = await run({ base: { sha: base, branch: BRANCH }, events: [RUNNER_REPLACE_ROUND_KIND] });
+      hand();
+      expect((await settle(round)).publish).toEqual({ kind: "refused", code: "republish_branch_changed", attemptNo: null });
+      await shownHeld();
+    }
+    /** The person's side: their commit is on the public branch, the question stands (raised here, unless the platform raised it), and they answer Replace. */
+    async function answerReplace(theyPush: boolean): Promise<void> {
+      const branch = await publicBranch();
+      if (theyPush) {
+        commit(pub, branch, { "src/theirs.txt": "theirs\n" });
+        await withTenant(appPool, A.accountId, (c) => raiseBranchPushedByPerson(c, { workItemId: A.workItemId, seenHead: rev(pub, branch) }));
+      }
+      const { rows } = await admin.query("SELECT id, seen_head FROM setup_requests WHERE account_id = $1 AND kind = 'branch_pushed_by_person' AND state = 'open'", [A.accountId]);
+      expect(rows).toHaveLength(1);
+      await replaceBranch({ pool: appPool }, { accountId: A.accountId, userId: A.userId, id: rows[0].id, shownHead: rows[0].seen_head });
+    }
+    const onPublic = async () => git(pub, "diff", "--name-only", "main", await publicBranch());
+
+    it("a held Replace round is published by the press: the person's Replace still stands", async () => {
+      await heldReplaceRound();
+      expect(await press()).toMatchObject({ kind: "updated" });
+      expect(fileAt(pub, await publicBranch(), "src/added.txt")).toBe("by someone\n");
+      expect(await onPublic()).not.toContain("src/theirs.txt");
+      expect((await planeRow()).replace_authorized_head).toBeNull();
+    });
+
+    it("a held Replace round whose public branch moved again ends in the Replace question, and answering it gets the change out", async () => {
+      await heldReplaceRound();
+      commit(pub, await publicBranch(), { "src/theirs-again.txt": "theirs again\n" });
+      const hosted = { ...deps().hosted, branchHead: async (i: { branch: string }) => rev(pub, i.branch) };
+      expect(await worker({ hosted }).retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "refused" });
+      await answerReplace(false);
+      // The round that resumes, on top of the branch as it stands: the hand commit is still under it.
+      const under = rev(priv, BRANCH);
+      const base = rev(priv, "main");
+      commit(priv, BRANCH, { "src/feature.txt": "feature, again\n" });
+      const next = await run({ head: null, base: { sha: base, branch: BRANCH }, events: [RUNNER_REPLACE_ROUND_KIND] });
+      await admin.query("UPDATE platform_ref_pushes SET old_sha = $2 WHERE run_id = $1", [next, under]);
+      expect((await settle(next)).publish).toMatchObject({ kind: "refused", code: "republish_branch_changed" });
+      expect(await press()).toMatchObject({ kind: "updated" });
+      expect(await onPublic()).not.toContain("src/theirs");
+    });
+
+    it("with the three pushes used up nothing is proven: the item ends at the retry limit and goes to a person", async () => {
+      const build = await built();
+      const earlier = await run({});
+      hand();
+      await admin.query("UPDATE work_items SET stage = 'in_progress' WHERE id = $1", [A.workItemId]);
+      await admin.query("INSERT INTO plane_push_attempts (id, account_id, plane_push_id, run_id, runtime, kind, attempt_no) SELECT gen_random_uuid(), account_id, id, $2, 'sandbox', 'push', n FROM plane_pushes, generate_series(1, 3) n WHERE work_item_id = $1", [A.workItemId, earlier]);
+      expect((await settle(build)).publish).toMatchObject({ kind: "refused", code: "retry_limit", attemptNo: null });
+      expect(await stageOf()).toBe("needs_human");
+    });
+
+    it("a later run's publish after a refusal is proven too", async () => {
+      const first = await built();
+      land({ [GEN]: gen("one", "OTHER") }, true);
+      expect((await settle(first)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
+      commit(priv, "main", { [GEN]: gen("one", "OTHER") });
+      const later = await run({});
+      hand();
+      expect((await settle(later)).publish).toMatchObject({ kind: "refused", code: "publish_branch_changed" });
+      expect(await publicHasBranch()).toBe(false);
+    });
+
+    it.each(["another branch", "another repository"])("the run's own record for %s does not vouch for this one", async (which) => {
+      const build = await built();
+      const mine = rev(priv, BRANCH);
+      hand();
+      let repoId = A.repoId;
+      if (which === "another repository") {
+        repoId = randomUUID();
+        await admin.query("INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product, gh_owner, gh_name) SELECT $1, account_id, installation_id, gh_repo_id + 7, product, 'acme', 'elsewhere' FROM repos WHERE id = $2", [repoId, A.repoId]);
+      }
+      await recordRunPush(admin, priv, { accountId: A.accountId, repoId, workItemId: A.workItemId, runId: build, branch: which === "another branch" ? "fx/other" : BRANCH, old: mine, tip: rev(priv, BRANCH) });
+      await heldFirst(build, "publish_branch_changed", "holds a commit the cloud did not make");
+    });
+
+    it("a platform merge below a later push of the run is walked through", async () => {
+      const build = await built();
+      const first = rev(priv, BRANCH);
+      commit(priv, "main", { "src/other.txt": "other\n" });
+      const made = (await syncBase({ repo: { id: A.repoId, owner: "acme", name: "widgets" }, branch: BRANCH, prNumber: 5 })) as { sha: string };
+      await withTenant(appPool, A.accountId, (c) => recordDriverEvent(c, A.accountId, { workItemId: A.workItemId, kind: "pr_head_pushed", code: "base_synced", headSha: made.sha, dedupeKey: `base_synced:${first}..${made.sha}` }));
+      commit(priv, BRANCH, { "src/feature.txt": "feature, after the merge\n" });
+      await recordRunPush(admin, priv, { accountId: A.accountId, repoId: A.repoId, workItemId: A.workItemId, runId: build, branch: BRANCH, old: made.sha });
+      expect((await settle(build)).publish).toMatchObject({ kind: "published" });
+    });
+
+    it("a branch whose creation has no record is proven back to the head last published", async () => {
+      const round = await fixRoundReady();
+      await admin.query("DELETE FROM platform_ref_pushes WHERE account_id = $1 AND old_sha IS NULL", [A.accountId]);
+      expect((await settle(round)).publish).toMatchObject({ kind: "updated" });
+    });
+
+    it("a recorded merge on top of the round's push is also held to what GitHub shows for it", async () => {
+      const round = await fixRoundReady();
+      land({ [GEN]: gen("one", "OTHER") });
+      const out = await worker({ onlyBaseMerges: async () => false }).settlePairedBuild({ accountId: A.accountId, executorRunId: round });
+      expect(out.publish).toEqual({ kind: "refused", code: "republish_branch_changed", attemptNo: null });
+      expect((await attempts()).at(-1)).toBe("fix_round:base_diverged");
+    });
+
+    it.each([
+      ["a commit added by hand",() => hand(), "republish_branch_changed"],
+      ["no record of the round's push", () => admin.query("DELETE FROM platform_ref_pushes WHERE account_id = $1", [A.accountId]), "republish_no_record"],
+    ] as const)("%s holds a fix round's update; the card offers the push, and a press updates the pull request and lets the review go on", async (_l, spoil, code) => {
+      const round = await fixRoundReady();
+      await spoil();
+      const before = rev(pub, await publicBranch());
+      expect((await settle(round)).publish).toEqual({ kind: "refused", code, attemptNo: null });
+      expect(rev(pub, await publicBranch())).toBe(before);
+      expect(await stageOf()).toBe("needs_human");
+      expect((await view()).actions).toContain("retry_push");
+      expect((await view()).sentence).toContain("Try the push again");
+      const held = () => withTenant(appPool, A.accountId, (c) => readReviewHold(c, A.workItemId));
+      expect(await held()).toBe(false);
+      expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "updated" });
+      expect(rev(pub, await publicBranch())).not.toBe(before);
+      expect((await view()).actions).not.toContain("retry_push");
+      expect(await held()).toBe(true);
+    });
+  });
 });

@@ -21,6 +21,8 @@ export const PUBLIC_CHANGE_STATE_SENTENCE: Record<Exclude<PublicChangeState, 're
 export const PUBLIC_CHANGE_REFUSAL_REASON: Readonly<Record<string, string>> = {
   bad_input: 'the change could not be read',
   private_read_failed: "the run's commits could not be read from the private repository",
+  publish_branch_changed: 'the private branch holds a commit the cloud did not make, so it was not sent by itself; look at the branch, then press Try the push again to send it as it stands',
+  publish_no_record: 'the cloud has no complete record of how the private branch got its newest commits, so they were not sent by themselves; look at the branch, then press Try the push again to send it as it stands',
   base_not_ancestor: 'the recorded start of the run is not an ancestor of its last commit',
   base_unavailable: "the run's last commit and the branch it is based on have no common starting point, so the change cannot be published from this build; retrying will not help, so close the item and start the change as a new one",
   base_not_on_parent: "the run started from a commit its parent no longer has (the parent was rewound), so its change cannot be told apart from the parent's dropped work; retrying will not help, so close the item and start the change as a new one",

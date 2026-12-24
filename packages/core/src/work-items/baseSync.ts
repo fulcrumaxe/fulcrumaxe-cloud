@@ -73,6 +73,16 @@ export const REPUBLISH_STACK_PARENT_CLOSED_SENTENCE = "The pull request this cha
  */
 export const REPUBLISH_BRANCH_MOVED = 'republish_branch_moved';
 export const REPUBLISH_FAILED = 'republish_failed';
+/**
+ * The update was held back: the private branch holds a head the cloud's own records cannot account for (`publishProof.ts`). `_branch_changed`: the records rule a commit out.
+ * `_no_record`: they are incomplete. Both offer a person "Try the push again", which sends the branch as it stands.
+ */
+export const REPUBLISH_BRANCH_CHANGED = 'republish_branch_changed';
+export const REPUBLISH_NO_RECORD = 'republish_no_record';
+export const HELD_UPDATE_CODES: readonly string[] = [REPUBLISH_BRANCH_CHANGED, REPUBLISH_NO_RECORD];
+const HELD_UPDATE_NEXT = 'The public pull request still shows the earlier change. Look at the branch, then an owner or admin can press Try the push again to send it as it stands.';
+export const REPUBLISH_BRANCH_CHANGED_SENTENCE = `The private branch holds a commit the cloud did not make, so the cloud did not send it to the public repository. ${HELD_UPDATE_NEXT}`;
+export const REPUBLISH_NO_RECORD_SENTENCE = `The cloud has no complete record of how the private branch got its newest commits, so it did not send them to the public repository. ${HELD_UPDATE_NEXT}`;
 export const REPUBLISH_BRANCH_MOVED_SENTENCE = "The fix round finished, but the public pull request's branch was changed outside the cloud, so it was not updated. Close it or reset its branch, then press Build again.";
 const REPUBLISH_FAILED_LEAD = "The fix round finished, but the cloud couldn't update the public pull request, so it still shows the earlier change. Nothing in the private repository was lost.";
 /** Build again cannot help here (an open pull request stops a rebuild), so the one step is Request changes: a new fix round that publishes again. The generic sentence is true for any viewer; the other two are chosen from what the viewer's card offers. */
@@ -188,6 +198,8 @@ export const FIX_ROUND_STOP_SENTENCE: Readonly<Record<string, string>> = {
   [REPUBLISH_STACK_PARENT_NO_PULL_REQUEST]: REPUBLISH_STACK_PARENT_NO_PULL_REQUEST_SENTENCE,
   [REPUBLISH_BRANCH_MOVED]: REPUBLISH_BRANCH_MOVED_SENTENCE,
   [REPUBLISH_FAILED]: REPUBLISH_FAILED_SENTENCE,
+  [REPUBLISH_BRANCH_CHANGED]: REPUBLISH_BRANCH_CHANGED_SENTENCE,
+  [REPUBLISH_NO_RECORD]: REPUBLISH_NO_RECORD_SENTENCE,
   [REPUBLISH_NO_CHANGE]: REPUBLISH_NO_CHANGE_SENTENCE,
   [REPUBLISH_REPLACE_NO_CHANGE]: REPUBLISH_REPLACE_NO_CHANGE_SENTENCE,
   [REPUBLISH_REPLACE_FAILED]: REPUBLISH_REPLACE_FAILED_SENTENCE,

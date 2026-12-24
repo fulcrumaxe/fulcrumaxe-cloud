@@ -88,6 +88,8 @@ describe("the paired publish step [pg]", () => {
         openPullRequest: async () => Promise.reject(new Error("not used here")),
       },
       now: () => clock,
+      // Made-up commit ids with no push records: the proof is publishRecovery.pg's subject.
+      proofMode: "observe", sleep: async () => {},
     };
   }
   const publish = () => createPlanePublish(deps());

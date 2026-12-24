@@ -6,7 +6,7 @@ import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { IllegalStageTransitionError, WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
 import { emitDomainEvent } from "@fx/core/src/domain-events/emit.js";
-import { BASE_SYNCED, BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, REPLACE_ROUND_CODE_OF, REPUBLISH_BASE_MISSING, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST } from "@fx/core/src/work-items/baseSync.js";
+import { HELD_UPDATE_CODES, REPUBLISH_FAILED, BASE_SYNCED, BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, REPLACE_ROUND_CODE_OF, REPUBLISH_BASE_MISSING, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST } from "@fx/core/src/work-items/baseSync.js";
 import { retryTransientRead } from "@fx/core/src/github/transientRead.js";
 import { readStackParentForRead } from "@fx/core/src/work-items/stackParentPublish.js";
 import { decideStackStart, parentReadInput, StackParentMissingError } from "@fx/pipeline";
@@ -261,14 +261,40 @@ const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
  * Replace started (the cloud's marker on the run `attempt` names) that ends with no change, a moved tip or any other failed update is recorded under the Replace form of the code, whose
  * sentence does not say to build again; the caller raises the question again for it (`raiseAfterLeaseFailure`).
  */
-export async function recordRepublishRefusal(client: PoolClient, who: Who, input: { code: string; prNumber: number | null; moveToNeedsPerson: boolean; attempt: string; keepCode?: true }): Promise<string> {
+export async function recordRepublishRefusal(client: PoolClient, who: Who, input: { code: string; prNumber: number | null; moveToNeedsPerson: boolean; attempt: string; keepCode?: true; headSha?: string }): Promise<string> {
+  let stop = input.attempt;
   const marked = input.keepCode !== true && Object.hasOwn(REPLACE_ROUND_CODE_OF, input.code) && RUN_ID.test(input.attempt) && (await client.query("SELECT 1 FROM run_events WHERE account_id = $1 AND run_id = $2 AND kind = $3 LIMIT 1", [who.accountId, input.attempt, RUNNER_REPLACE_ROUND_KIND])).rows.length > 0;
   const code = marked ? REPLACE_ROUND_CODE_OF[input.code]! : input.code;
-  await clearReplaceAuthorization(client, who.workItemId);
-  await recordDriverEvent(client, who.accountId, { workItemId: who.workItemId, kind: "escalated", dedupeKey: `${code}:${attemptWord(input.attempt)}`, code, ...(input.prNumber !== null ? { prNumber: input.prNumber } : {}) });
+  // A hold keeps a person's Replace: nothing was sent, and the press that follows takes its lease on the head they were shown.
+  if (!HELD_UPDATE_CODES.includes(code)) await clearReplaceAuthorization(client, who.workItemId);
+  if (input.headSha !== undefined) {
+    // A hold. The card shows the newest one, so a hold is written whenever that one does not already say this: a commit held before and held again (A, B, A) is
+    // written again. The row before it names the new one, so a replay of the same hold finds itself newest and writes nothing.
+    const { rows } = await client.query<{ seq: string; code: string | null; head_sha: string | null; run_id: string | null; tried: boolean }>(
+      `SELECT e.seq, e.code, e.head_sha, e.run_id, EXISTS (SELECT 1 FROM plane_push_attempts a JOIN plane_pushes p ON p.account_id = a.account_id AND p.id = a.plane_push_id
+                 WHERE p.account_id = e.account_id AND p.work_item_id = e.work_item_id AND a.kind = 'fix_round' AND a.created_at > e.created_at) AS tried
+         FROM work_item_driver_events e WHERE e.account_id = $1 AND e.work_item_id = $2 AND e.kind = 'escalated' AND e.code = ANY($3::text[]) ORDER BY e.seq DESC LIMIT 1`,
+      [who.accountId, who.workItemId, HELD_UPDATE_CODES],
+    );
+    const last = rows[0];
+    if (last !== undefined && !last.tried && last.code === code && last.head_sha === input.headSha && last.run_id === input.attempt) return code;
+    stop = `${input.attempt}:${input.headSha}:${last?.seq ?? 0}`;
+  }
+  if (code === REPUBLISH_FAILED) {
+    // A failure can be recorded before any update attempt (a press that never started one). The same failure after an attempt is then written beside it, or a
+    // recovery that ended could not be told from one that was cut off (`recoveryUnfinished` looks for a row newer than the attempt).
+    const { rows } = await client.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM plane_push_attempts a JOIN plane_pushes p ON p.account_id = a.account_id AND p.id = a.plane_push_id
+        WHERE p.account_id = $1 AND p.work_item_id = $2 AND a.kind = 'fix_round'
+          AND a.created_at > (SELECT e.created_at FROM work_item_driver_events e WHERE e.account_id = $1 AND e.work_item_id = $2 AND e.kind = 'escalated' AND e.dedupe_key = $3)`,
+      [who.accountId, who.workItemId, `${code}:${attemptWord(stop)}`],
+    );
+    if (rows[0]!.n > 0) stop = `${stop}:after:${rows[0]!.n}`;
+  }
+  await recordDriverEvent(client, who.accountId, { workItemId: who.workItemId, kind: "escalated", dedupeKey: `${code}:${attemptWord(stop)}`, code, ...(input.headSha !== undefined ? { headSha: input.headSha, runId: input.attempt } : {}), ...(input.prNumber !== null ? { prNumber: input.prNumber } : {}) });
   if (!input.moveToNeedsPerson) return code;
   try {
-    const moved = await recordStage(client, { workItemId: who.workItemId, toStage: "needs_human", at: new Date(), source: "control_plane", sourceRef: `${code}-${attemptWord(input.attempt)}` });
+    const moved = await recordStage(client, { workItemId: who.workItemId, toStage: "needs_human", at: new Date(), source: "control_plane", sourceRef: `${code}-${attemptWord(stop)}` });
     if (moved.recorded) await emitDomainEvent(client, { type: "work_item.needs_human", accountId: who.accountId, subjectId: who.workItemId, payload: { workItemId: who.workItemId, reason: code } });
   } catch (err) {
     // A halted item, or one that already left the review stages, stays where it is; the fact above is the record.

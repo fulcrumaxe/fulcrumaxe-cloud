@@ -5,7 +5,7 @@
  * workflow's load all ask this one query, so they cannot disagree.
  */
 import type { PoolClient } from 'pg';
-import { REPLACE_ROUND_CODES, REPUBLISH_BRANCH_MOVED } from './baseSync.js';
+import { HELD_UPDATE_CODES, REPLACE_ROUND_CODES, REPUBLISH_BRANCH_MOVED } from './baseSync.js';
 
 /** The stops that raise the "someone pushed" question (D#598 P1g-3a): a lease that failed at the push, and a Replace round that ended without a landed update (no change, tip moved, any other refusal). Any of them re-enters the review. */
 const BRANCH_QUESTION_CODES: readonly string[] = [REPUBLISH_BRANCH_MOVED, ...REPLACE_ROUND_CODES];
@@ -43,7 +43,19 @@ export const QUEUE_ESCALATION_CODES: readonly string[] = ['merge_queue_retry_use
 export async function readReviewHold(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<boolean> {
   const { code, reasons } = await readEscalation(client, workItemId);
   if (code === UNVERIFIABLE_ESCALATION_CODE) return noCoverSentence(reasons) !== null;
+  // A held update a person has since pushed: the review reads the change again.
+  if (code !== null && HELD_UPDATE_CODES.includes(code)) return readHeldUpdateSent(client, workItemId);
   return code === NO_VERDICT_ESCALATION_CODE || (code !== null && QUEUE_ESCALATION_CODES.includes(code)) || (code !== null && BRANCH_QUESTION_CODES.includes(code) && (await readBranchAnswerHold(client, workItemId)));
+}
+
+/** An update landed after the newest held-update escalation. Derived from the rows, so a later stop needs its own answer. */
+async function readHeldUpdateSent(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<boolean> {
+  const { rows } = await client.query(
+    `SELECT 1 FROM plane_pushes p JOIN plane_push_attempts a ON a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'fix_round' AND a.outcome = 'updated'
+      WHERE p.work_item_id = $1::uuid AND a.created_at > (SELECT max(e.created_at) FROM work_item_driver_events e WHERE e.work_item_id = $1::uuid AND e.kind = 'escalated' AND e.code = ANY($2::text[])) LIMIT 1`,
+    [workItemId, HELD_UPDATE_CODES],
+  );
+  return rows.length > 0;
 }
 
 /** The newest escalation's code since the item last reached Needs a person, or null. */

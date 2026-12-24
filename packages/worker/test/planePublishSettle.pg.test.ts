@@ -128,6 +128,8 @@ describe("settling a paired sandbox build, and opening the public pull request a
       pullRequests: privatePort,
       stackBase,
       now: () => 1_000_000,
+      // Made-up commit ids with no push records: the proof is publishRecovery.pg's subject.
+      proofMode: "observe", sleep: async () => {},
       ...over,
     };
   }

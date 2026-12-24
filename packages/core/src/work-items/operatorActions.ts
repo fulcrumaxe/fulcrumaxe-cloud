@@ -15,7 +15,7 @@
 import type { PoolClient } from 'pg';
 import { readVerifyAgain } from '../verify/rows.js';
 import { loadPlanData } from '@fx/plan-data';
-import { mayOpenPublicPullRequest, mayRetryPublish, readRetryFacts, type RetryFacts } from '../repos/planePushRecord.js';
+import { mayOpenPublicPullRequest, mayPushHeldUpdate, mayRetryPublish, readRetryFacts, type RetryFacts } from '../repos/planePushRecord.js';
 import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
 import { ADVANCE_PANEL_KINDS, advanceActionFor, type AdvanceFacts } from './advance.js';
 import { reviewFixRoundsSql } from './driverEvents.js';
@@ -167,7 +167,7 @@ export function operatorVerdict(action: OperatorAction, f: OperatorFacts): Opera
     // D#598 P1f-6b: both ask the one predicate in planePushRecord.ts that the worker's own retry asks, so the page never offers what the worker would refuse.
     case 'retry_push':
       if (f.push?.publishing === true) return no('state', 'the push is being tried again right now');
-      return f.push && mayRetryPublish(f.push) ? { ok: true } : no('state', 'there is no refused push to try again');
+      return f.push && (mayRetryPublish(f.push) || mayPushHeldUpdate(f.push)) ? { ok: true } : no('state', 'there is no refused push to try again');
     case 'open_pr':
       if (f.push && mayOpenPublicPullRequest(f.push)) return { ok: true };
       return no('state', f.push?.state === 'pushed_pr_not_opened' && f.push.scopeRefused === true ? 'the build was refused for the files it changed, so its branch is not turned into a pull request' : 'there is no pushed branch waiting for a pull request');
