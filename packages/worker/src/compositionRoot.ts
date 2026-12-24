@@ -32,6 +32,7 @@ import {
   PLANE_PUBLISH_ROLE,
   configureAgentRunWiring,
   createVercelSandboxPort,
+  snapshotCleanupRecord,
   defaultResolvePayer,
   githubProxyForwardUrl,
   loadGithubForwardConfig,
@@ -468,6 +469,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       getToken: options.vercel.getToken,
       sdk: options.sdk,
       limits: options.portLimits,
+      onSnapshotCleanup: snapshotCleanupRecord(pools.runnerPool),
     });
     const targetDeps: SandboxTargetDeps = {
       pool: pools.runnerPool,

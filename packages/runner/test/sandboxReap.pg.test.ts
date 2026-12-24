@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { STRAY_RUNNING_GRACE_MS, sweepSandboxReap, type SweepSandboxReapInput } from "../src/sandboxReap.js";
 import { SandboxTarget } from "../src/targets/sandboxTarget.js";
 import { createVercelSandboxPort } from "../src/vercelSandboxPort.js";
 import { SnapshotCleanupError } from "../src/sandboxSnapshots.js";
+import { REPLACE_FAILURES_ALERT, snapshotCleanupRecord } from "../src/sandboxSnapshotNotes.js";
 import { buildExecutionRun } from "../src/startAgentRun.js";
 import { sandboxNameFor } from "../src/sandboxNaming.js";
 import { seedAccount, seedRepo } from "./helpers/seed.js";
@@ -78,6 +79,100 @@ describe("D#2 SANDBOX-REAPER-1a: the end-of-item pass [pg]", () => {
     const { rows } = await db.admin.query(`SELECT sandbox_reap_terminal_stages() AS v`);
     expect(rows[0].v).toEqual([...TERMINAL_WORK_ITEM_STAGES]);
     expect([...TERMINAL_WORK_ITEM_STAGES]).toEqual(expect.arrayContaining(["merged", "closed_unmerged", "closed"]));
+  });
+
+  describe("the record of a sandbox's saved copies", () => {
+    const removals = async (name: string) =>
+      (await db.admin.query(`SELECT account_id, payload FROM audit_log WHERE action = 'sandbox.snapshots_removed' AND payload->>'sandbox_name' = $1 ORDER BY created_at`, [name])).rows;
+    const leftovers = async (name: string) => (await db.admin.query(`SELECT snapshot_id, account_id FROM sandbox_leftover_snapshots WHERE sandbox_name = $1 ORDER BY snapshot_id`, [name])).rows;
+    const failures = async (name: string) => (await db.admin.query(`SELECT replace_failures AS n FROM sandbox_reaps WHERE sandbox_name = $1`, [name])).rows[0]?.n;
+
+    it("audits the removed ids under the account of the name's runs, and records nothing for a name no run has", async () => {
+      const w = await world();
+      const c = await candidate(w, 41);
+      const record = snapshotCleanupRecord(db.runWriterPool);
+      await record({ name: c.name, removed: ["snap_a", "snap_b"], leftover: [], replaced: null });
+      expect(await removals(c.name)).toEqual([{ account_id: w.accountId, payload: expect.objectContaining({ sandbox_name: c.name, run_id: c.runId, snapshot_ids: ["snap_a", "snap_b"] }) }]);
+      const unknown = nameOf(w, 4242);
+      await record({ name: unknown, removed: ["snap_c"], leftover: ["snap_d"], replaced: false });
+      expect([await removals(unknown), await leftovers(unknown), await failures(unknown)]).toEqual([[], [], undefined]);
+    });
+
+    it("counts replacements that failed in a row, alerts once at the third, and a success starts over", async () => {
+      const w = await world();
+      const c = await candidate(w, 42);
+      const record = snapshotCleanupRecord(db.runWriterPool);
+      const alerts: string[] = [];
+      const warn = vi.spyOn(console, "warn").mockImplementation((line) => void alerts.push(String(line)));
+      const fail = () => record({ name: c.name, removed: [], leftover: [], replaced: false });
+      for (let i = 1; i <= REPLACE_FAILURES_ALERT + 2; i++) await fail();
+      expect(await failures(c.name)).toBe(REPLACE_FAILURES_ALERT + 2);
+      expect(alerts.filter((l) => l.includes("sandbox.snapshots_alert"))).toEqual([JSON.stringify({ event: "sandbox.snapshots_alert", name: c.name, work_item_id: c.itemId, failures: REPLACE_FAILURES_ALERT })]);
+      await record({ name: c.name, removed: [], leftover: [], replaced: true });
+      expect(await failures(c.name)).toBe(0);
+      alerts.length = 0;
+      await fail();
+      await fail();
+      expect(alerts).toEqual([]);
+      await fail();
+      expect(alerts).toHaveLength(1);
+      warn.mockRestore();
+      // The row made for counting is no claim: the sandbox is reaped as before.
+      await expect(sweep()).resolves.toMatchObject({ deleted: 1 });
+      expect(await reapRow(c.name)).toEqual({ state: "deleted", reason: "terminal" });
+    });
+
+    it("keeps what a replacement left behind, and the daily pass removes it, audits it and takes it off the list", async () => {
+      const w = await world();
+      const c = await candidate(w, 43, { stage: "in_progress" });
+      const record = snapshotCleanupRecord(db.runWriterPool);
+      await record({ name: c.name, removed: [], leftover: ["snap_l1", "snap_l2"], replaced: false });
+      await record({ name: c.name, removed: [], leftover: ["snap_l1"], replaced: false });
+      expect(await leftovers(c.name)).toEqual([{ snapshot_id: "snap_l1", account_id: w.accountId }, { snapshot_id: "snap_l2", account_id: w.accountId }]);
+      const asked: string[][] = [];
+      const port = {
+        ...deps().port,
+        deleteLeftoverSnapshots: async (ids: readonly string[]) => {
+          asked.push([...ids]);
+          return { gone: ids.filter((id) => id === "snap_l1"), failed: ids.includes("snap_l2") ? 1 : 0 };
+        },
+      };
+      const pass = (over: Partial<SweepSandboxReapInput>) => sweepSandboxReap({ ...deps(), port }, { pass: "ephemeral", mode: "on", now: Date.now(), cursor: null, maxCalls: 60, timeBudgetMs: 600_000, ...over });
+      await pass({ mode: "dry_run" });
+      expect(asked).toEqual([]);
+      expect((await pass({})).alerts).toContain("sandbox_snapshots_not_deleted");
+      expect(await leftovers(c.name)).toEqual([{ snapshot_id: "snap_l2", account_id: w.accountId }]);
+      expect((await removals(c.name)).map((r) => (r.payload as { snapshot_ids: string[] }).snapshot_ids)).toEqual([["snap_l1"]]);
+      // Two passes, or one told twice: only what was still on the list is written, so there is no second row.
+      const offList = () => db.runWriterPool.query("SELECT sandbox_snapshots_note($1, $2::text[], NULL, NULL)", [c.name, ["snap_l1", "snap_l2"]]);
+      await offList();
+      await offList();
+      expect((await removals(c.name)).map((r) => (r.payload as { snapshot_ids: string[] }).snapshot_ids).sort()).toEqual([["snap_l1"], ["snap_l2"]]);
+    });
+
+    it("tries them first, whatever the pass has left, says so when the time ran out before anything was done, and does not hand the same ones to a second pass", async () => {
+      const w = await world();
+      const c = await candidate(w, 44, { stage: "in_progress" });
+      await snapshotCleanupRecord(db.runWriterPool)({ name: c.name, removed: [], leftover: ["snap_t1"], replaced: false });
+      const asked: { ids: string[]; budgetMs: number | undefined }[] = [];
+      const port = {
+        ...deps().port,
+        deleteLeftoverSnapshots: async (ids: readonly string[], limits?: { budgetMs: number }) => {
+          asked.push({ ids: [...ids], budgetMs: limits?.budgetMs });
+          return { gone: [], failed: 0, untried: ids.length };
+        },
+      };
+      // One call and hardly any time: nothing is left for a candidate, and the copies are still tried.
+      const pass = () => sweepSandboxReap({ ...deps(), port }, { pass: "ephemeral", mode: "on", now: Date.now(), cursor: null, maxCalls: 1, timeBudgetMs: 4_000 });
+      expect((await pass()).alerts).toContain("sandbox_snapshots_not_deleted");
+      expect(asked.filter((a) => a.ids.includes("snap_t1"))).toEqual([{ ids: expect.arrayContaining(["snap_t1"]), budgetMs: 1_000 }]);
+      await pass();
+      expect(asked.filter((a) => a.ids.includes("snap_t1"))).toHaveLength(1);
+    });
+
+    it("no role but the reaper's definers touches the list", async () => {
+      for (const sql of ["SELECT * FROM sandbox_leftover_snapshots", "DELETE FROM sandbox_leftover_snapshots"]) await expect(db.runWriterPool.query(sql)).rejects.toMatchObject({ code: "42501" });
+    });
   });
 
   describe("criterion 5: the terminal pass", () => {

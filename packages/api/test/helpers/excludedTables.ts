@@ -46,7 +46,7 @@ export const EXCLUDED_TABLES: readonly string[] = [
   "runner_git_full_clones", "runner_git_upload_pack_bytes", "runner_link_facts", "runner_plan_asks",
   "runner_plan_consents", "runner_provisioning_tokens", "runner_registration_codes", "runner_request_nonces",
   "runner_run_usage", "runner_sandbox_reports", "runner_sandbox_status", "runner_sandboxes", "runner_settings",
-  "runners", "sandbox_commands", "sandbox_inventory", "sandbox_reaps", "setup_requests", "site_versions",
+  "runners", "sandbox_commands", "sandbox_inventory", "sandbox_leftover_snapshots", "sandbox_reaps", "setup_requests", "site_versions",
   "sitekit_checkout_sessions", "sitekit_entitlements", "sitekit_previews", "sites", "spec_corrections",
   "spend_reservations", "staff_audit_log", "start_gate", "state_carries", "state_carry_chunks",
   "stream_leases", "stripe_webhook_events", "support_access_log", "support_grants", "sync_passes", "task_claims",

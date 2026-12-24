@@ -8,7 +8,8 @@
  * begins with this one's (".../1" and ".../10") has its sessions read too, and their copies are left alone.
  *
  * A copy made before the sandbox itself was created is from an earlier sandbox of the same name, or of unknown owner: it is left, and reported as kept. The
- * sandbox's creation time is that of the named sandbox, which waking it does not move. Without both times nothing is deleted. The base image is not a snapshot and is never named here. Deleted copies stay listed, one per stop, so the list is
+ * sandbox's creation time is that of the named sandbox, which stopping and waking it do not move (checked on the real service: the value was the same before and
+ * after a stop, a wake and a second stop; only the session was new). Without both times nothing is deleted. The base image is not a snapshot and is never named here. Deleted copies stay listed, one per stop, so the list is
  * read page by page; only the live ones count.
  */
 
@@ -26,12 +27,14 @@ export interface SnapshotCleanupDeps {
   listSnapshots(name: string, cursor: string | undefined): Promise<{ snapshots: SdkSnapshot[]; next: string | null }>;
   /** One page of the sessions listed for the sandbox of this name: this one, or a neighbour whose name begins with it. */
   listSessions(name: string, cursor: string | undefined): Promise<{ sessions: { id: string }[]; next: string | null }>;
-  /** One page of ALL the project's sandboxes. */
-  listSandboxes(cursor: string | undefined): Promise<{ sandboxes: { name: string; currentSnapshotId?: string }[]; next: string | null }>;
+  /** One page of the project's sandboxes whose names begin with `prefix`; "" is all of them. */
+  listSandboxes(cursor: string | undefined, prefix: string): Promise<{ sandboxes: { name: string; currentSnapshotId?: string }[]; next: string | null }>;
   /** A snapshot's present state; `null` when the service no longer has it (404). */
   snapshotStatus(id: string): Promise<SdkSnapshot["status"] | null>;
   /** Deletes one snapshot; a 404 is done. */
   deleteSnapshot(id: string): Promise<void>;
+  /** Told as soon as it is known which copies are this sandbox's own, before anything slow or any delete: what a failure later leaves can then still be removed. */
+  proven?(ids: readonly string[]): void;
 }
 
 /** `more_to_do`: the list was longer than one pass reads; what was read is deleted and the next pass goes on. */
@@ -100,17 +103,20 @@ export async function removeSandboxSnapshots(deps: SnapshotCleanupDeps, name: st
   if (recent.length === 0) return { deleted: [], kept: [], older, truncated: more };
   // Newest first: once an older copy was read, the unread pages hold only older ones.
   const pending = more && older.length === 0;
-  const sandboxes = await all(async (c) => deps.listSandboxes(c).then((p) => ({ items: p.sandboxes, next: p.next })), MAX_SANDBOX_PAGES, "sandboxes_incomplete");
   const sessionsOf = async (of: string): Promise<Set<string>> =>
     new Set((await all(async (c) => deps.listSessions(of, c).then((p) => ({ items: p.sessions, next: p.next })), MAX_SESSION_PAGES, "sessions_incomplete")).map((s) => s.id));
+  const listed = async (prefix: string) => all(async (c) => deps.listSandboxes(c, prefix).then((p) => ({ items: p.sandboxes, next: p.next })), MAX_SANDBOX_PAGES, "sandboxes_incomplete");
+  // Only the names beginning with this one first: a short list, so that whose the copies are is known before the whole project is read.
+  const beginning = await listed(name);
   const own = await sessionsOf(name);
   const neighbours = new Set<string>();
-  for (const other of sandboxes.filter((s) => s.name !== name && s.name.startsWith(name))) {
+  for (const other of beginning.filter((s) => s.name !== name && s.name.startsWith(name))) {
     for (const id of await sessionsOf(other.name)) neighbours.add(id);
   }
   if (recent.some((s) => !own.has(s.sourceSessionId) && !neighbours.has(s.sourceSessionId))) throw new SnapshotCleanupError("foreign_snapshot");
   const mine = recent.filter((s) => !neighbours.has(s.sourceSessionId));
-  const used = new Set(sandboxes.filter((s) => s.name !== name).map((s) => s.currentSnapshotId));
+  deps.proven?.(mine.map((s) => s.id));
+  const used = new Set((await listed("")).filter((s) => s.name !== name).map((s) => s.currentSnapshotId));
   const report: SnapshotCleanupReport = { deleted: [], kept: mine.filter((s) => used.has(s.id)).map((s) => s.id), older, truncated: more };
   // While more pages wait and there are others to delete, the copy the sandbox stands on is left, so that the sandbox can still be woken between the passes.
   const free = mine.map((s) => s.id).filter((id) => !used.has(id));
@@ -131,4 +137,36 @@ export async function removeSandboxSnapshots(deps: SnapshotCleanupDeps, name: st
   // Something was still to delete in the pages read, so the next pass may find more behind them.
   if (pending && report.deleted.length > 0) throw new SnapshotCleanupError("more_to_do", report.deleted);
   return report;
+}
+
+/**
+ * Removes copies proven earlier to be a replaced sandbox's own. One that any sandbox stands on, of whatever name, is left. A copy that cannot be removed does not
+ * stop the others; `gone` are those no longer there, `failed` counts those that should be and are not, `untried` those the time ran out before.
+ */
+export async function removeLeftoverSnapshots(deps: Pick<SnapshotCleanupDeps, "listSandboxes" | "snapshotStatus" | "deleteSnapshot">, ids: readonly string[], inTime: () => boolean = () => true): Promise<{ gone: string[]; failed: number; untried: number }> {
+  const sandboxes = await all(async (c) => deps.listSandboxes(c, "").then((p) => ({ items: p.sandboxes, next: p.next })), MAX_SANDBOX_PAGES, "sandboxes_incomplete");
+  const used = new Set(sandboxes.map((s) => s.currentSnapshotId));
+  const gone: string[] = [];
+  let failed = 0;
+  let untried = 0;
+  for (const id of ids) {
+    if (used.has(id)) continue;
+    if (!inTime()) {
+      untried++;
+      continue;
+    }
+    try {
+      let status = await deps.snapshotStatus(id);
+      if (status !== null && status !== "deleted") {
+        await deps.deleteSnapshot(id);
+        status = await deps.snapshotStatus(id);
+      }
+      if (status === null || status === "deleted") gone.push(id);
+      else failed++;
+    } catch {
+      // fx-swallow-ok: counted, and the copy stays on the list for the next pass
+      failed++;
+    }
+  }
+  return { gone, failed, untried };
 }

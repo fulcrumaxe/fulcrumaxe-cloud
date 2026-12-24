@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { MAX_SNAPSHOT_PAGES, SnapshotCleanupError } from "../src/sandboxSnapshots.js";
+import type { SnapshotCleanupNote } from "../src/sandboxSnapshotNotes.js";
 import { createVercelSandboxPort, vercelSnapshots, type SdkSandbox, type VercelSandboxSdk } from "../src/vercelSandboxPort.js";
+import { createFakeSandbox } from "../src/fakeSandbox.js";
+import type { AgentRuntime } from "../src/types.js";
+
+const noRuntime = { start: async () => undefined, stop: async () => undefined, resume: async () => undefined } as unknown as AgentRuntime;
 
 const http = (status: number): Error => Object.assign(new Error(`http ${status}`), { response: { status } });
 const NAME = "ex-acme-repo-1";
@@ -10,12 +15,20 @@ const NAME = "ex-acme-repo-1";
  * answers `get` with status "deleted"; the sandbox still names it. A copy gone for good answers 404.
  */
 function service(opts: { pageSize?: number; callTimeoutMs?: number } = {}) {
+  /** What the port told its record, and what it asked each sandbox list for. */
+  const notes: SnapshotCleanupNote[] = [];
+  const lists: { namePrefix: string; limit?: number }[] = [];
+  /** Set, and a create answers: the first time that the name is taken, so that the sandbox of that name is replaced. */
+  let taken = false;
+  const replace = (): void => void (taken = true);
   const sandboxes = new Map<string, { sessions: string[]; current?: string; createdAt?: number }>();
   const snapshots = new Map<string, { name: string; session: string; status: "created" | "deleted" | "failed"; createdAt?: number }>();
   const calls: string[] = [];
   const orphanFlags: boolean[] = [];
   const failures = new Map<string, number>();
   const stuck = new Set<string>();
+  /** Deleted or not, their state cannot be read once a delete was sent. */
+  const unanswered = new Set<string>();
   /** Calls that never answer until the test lets them: a time-out as the port sees it. */
   const hangs = new Map<string, Promise<void>>();
   const hang = (op: string): (() => void) => {
@@ -38,6 +51,7 @@ function service(opts: { pageSize?: number; callTimeoutMs?: number } = {}) {
       status: "stopped",
       currentSnapshotId: sandboxes.get(name)!.current,
       createdAt: sandboxes.get(name)!.createdAt === undefined ? undefined : new Date(sandboxes.get(name)!.createdAt!),
+      currentSession: () => ({ sessionId: `now-${name}` }),
       async delete(p?: { deleteOrphanSnapshots?: boolean }) {
         calls.push(`delete:${name}`);
         orphanFlags.push(p?.deleteOrphanSnapshots === true);
@@ -54,14 +68,18 @@ function service(opts: { pageSize?: number; callTimeoutMs?: number } = {}) {
   /** What a list by name answers; a test can make it answer more than the exact name. */
   const matches = { of: (asked: string, owner: string): boolean => asked === owner };
   const sdk: VercelSandboxSdk = {
-    create: async () => {
-      throw new Error("no create here");
+    create: async ({ name }) => {
+      if (!taken) throw new Error("no create here");
+      if (sandboxes.has(name)) throw http(409);
+      sandboxes.set(name, { sessions: [], createdAt: 9_000 });
+      return handle(name);
     },
     get: async ({ name }) => {
       if (!sandboxes.has(name)) throw http(404);
       return handle(name);
     },
-    list: async ({ cursor, namePrefix }) => {
+    list: async ({ cursor, namePrefix, limit }) => {
+      lists.push({ namePrefix, limit });
       fail("sandbox.list");
       await new Promise((resolve) => setTimeout(resolve, delays.get("sandbox.list") ?? 0));
       const all = [...sandboxes].filter(([n]) => n.startsWith(namePrefix)).map(([name, s]) => ({ name, persistent: true, createdAt: 0, updatedAt: 0, status: "stopped" as const, currentSnapshotId: s.current }));
@@ -89,6 +107,7 @@ function service(opts: { pageSize?: number; callTimeoutMs?: number } = {}) {
             await hangs.get(`snapshot.delete:${snapshotId}`);
             fail(`snapshot.delete:${snapshotId}`);
             if (!stuck.has(snapshotId)) s.status = "deleted";
+            if (unanswered.has(snapshotId)) failures.set(`snapshot.get:${snapshotId}`, 500);
           },
         };
       },
@@ -98,10 +117,10 @@ function service(opts: { pageSize?: number; callTimeoutMs?: number } = {}) {
     sandboxes.set(name, { sessions: ids.map((id) => `sess-${id}`), current, createdAt: 1_000 });
     ids.forEach((id, i) => snapshots.set(id, { name, session: `sess-${id}`, status: "created", createdAt: 2_000 + i }));
   };
-  const port = createVercelSandboxPort({ sdk, teamId: "team", projectId: "prj", getToken: async () => "t", ...(opts.callTimeoutMs !== undefined && { callTimeoutMs: opts.callTimeoutMs }) });
+  const port = createVercelSandboxPort({ sdk, teamId: "team", projectId: "prj", getToken: async () => "t", onSnapshotCleanup: async (n) => void notes.push(n), ...(opts.callTimeoutMs !== undefined && { callTimeoutMs: opts.callTimeoutMs }) });
   const remove = (name = NAME) => port.deleteSandbox({ runId: "r", sandboxName: name }, { deleteSnapshots: true });
   const left = () => [...snapshots].filter(([, s]) => s.status !== "deleted").map(([id]) => id);
-  return { sandboxes, snapshots, calls, failures, stuck, matches, hang, delays, orphanFlags, add, remove, left, port };
+  return { sandboxes, snapshots, calls, failures, stuck, unanswered, matches, hang, delays, orphanFlags, add, remove, left, port, notes, lists, replace };
 }
 
 const reasonOf = async (work: Promise<unknown>): Promise<string> => {
@@ -202,6 +221,15 @@ describe("a sandbox's saved copies are removed before the sandbox", () => {
     s.delays.set("sandbox.list", 180);
     await s.remove();
     expect(s.sandboxes.has(NAME)).toBe(false);
+  });
+
+  it("gives up on a listing that takes more than its own time, however many pages it has", async () => {
+    const s = service({ callTimeoutMs: 100 });
+    s.add(NAME, ["s1"]);
+    for (let i = 0; i < 12; i++) s.add(`ex-other-repo-${i + 10}`, [`n${i}`]);
+    s.delays.set("sandbox.list", 80);
+    expect(await reasonOf(s.remove())).toBe("sandboxes_incomplete");
+    expect(s.calls).toEqual([]);
   });
 
   it.each([
@@ -356,6 +384,125 @@ describe("a sandbox's saved copies are removed before the sandbox", () => {
     await s.port.deleteSandbox({ runId: "r", sandboxName: NAME });
     expect(s.left()).toEqual(["s1"]);
     expect(s.calls).toEqual([`delete:${NAME}`]);
+  });
+});
+
+describe("what a cleanup removed and left is told", () => {
+  const create = (s: ReturnType<typeof service>) => {
+    s.replace();
+    return s.port.createSandbox({ sandboxName: NAME, timeoutMs: 7_200_000, retention: { persistent: true }, vcpus: 2, networkPolicy: [] });
+  };
+
+  it("after a removal: the removed ids, also when the cleanup stopped half way", async () => {
+    const s = service();
+    s.add(NAME, ["s1", "s2"]);
+    s.failures.set("snapshot.delete:s2", 500);
+    expect(await reasonOf(s.remove())).toBe("provider_error");
+    expect(s.notes).toEqual([{ name: NAME, removed: ["s1"], leftover: [], replaced: null }]);
+    s.failures.clear();
+    await s.remove();
+    expect(s.notes.at(-1)).toEqual({ name: NAME, removed: ["s2"], leftover: [], replaced: null });
+  });
+
+  it.each(["still says it exists", "cannot be looked at"])("a copy that %s after its delete was sent is not told as removed, and stays on record", async (how) => {
+    const s = service();
+    s.add(NAME, ["s1", "s2"]);
+    (how === "still says it exists" ? s.stuck : s.unanswered).add("s1");
+    await create(s);
+    expect(s.calls).toContain("snapshot.delete:s1");
+    expect(s.notes).toEqual([{ name: NAME, removed: [], leftover: ["s2", "s1"], replaced: false }]);
+    s.stuck.clear();
+    s.unanswered.clear();
+    s.failures.clear();
+    expect((await s.port.deleteLeftoverSnapshots!(["s1", "s2"])).gone).toEqual(["s1", "s2"]);
+  });
+
+  it("the leftover copies have their deletes' time after the listing, and say how many the time ran out before", async () => {
+    const s = service();
+    s.add("ex-other-repo-2", ["u1"]);
+    s.snapshots.set("l1", { name: NAME, session: "x", status: "created", createdAt: 1 });
+    s.delays.set("sandbox.list", 30);
+    expect(await s.port.deleteLeftoverSnapshots!(["l1"], { budgetMs: 80 })).toEqual({ gone: ["l1"], failed: 0, untried: 0 });
+    s.snapshots.set("l2", { name: NAME, session: "y", status: "created", createdAt: 2 });
+    expect(await s.port.deleteLeftoverSnapshots!(["l2"], { budgetMs: 0 })).toEqual({ gone: [], failed: 0, untried: 1 });
+    expect(s.left()).toEqual(["u1", "l2"]);
+  });
+
+  it("asks for the sandboxes a page at a time: first the names beginning with this one, then all", async () => {
+    const s = service();
+    s.add(NAME, ["s1"]);
+    await s.remove();
+    expect(s.lists.map((l) => [l.namePrefix, l.limit])).toEqual([[NAME, 50], ["", 50]]);
+  });
+
+  it("a replacement whose cleanup succeeds: the removed ids, and that it succeeded", async () => {
+    const s = service();
+    s.add(NAME, ["s1"]);
+    await create(s);
+    expect(s.notes).toEqual([{ name: NAME, removed: ["s1"], leftover: [], replaced: true }]);
+  });
+
+  it("a replacement whose cleanup fails: what was proven to be its own and is still there is left on record, and the build goes on", async () => {
+    const s = service();
+    s.add(NAME, ["s1", "s2"]);
+    s.add(`${NAME}0`, ["o1"]);
+    s.failures.set("snapshot.delete:s1", 500);
+    s.matches.of = (asked, owner) => owner.startsWith(asked);
+    await create(s);
+    expect(s.notes).toEqual([{ name: NAME, removed: [], leftover: ["s2", "s1"], replaced: false }]);
+    expect(s.orphanFlags).toEqual([false]);
+    s.failures.clear();
+    expect(await s.port.deleteLeftoverSnapshots!(["s1", "s2"])).toEqual({ gone: ["s1", "s2"], failed: 0, untried: 0 });
+    expect(s.left()).toEqual(["o1"]);
+  });
+
+  it("a replacement that fails before anything is known to be its own leaves nothing on record", async () => {
+    const s = service();
+    s.add(NAME, ["s1"]);
+    s.failures.set("sandbox.list", 500);
+    await create(s);
+    expect(s.notes).toEqual([{ name: NAME, removed: [], leftover: [], replaced: false }]);
+  });
+
+  it("a leftover copy that a sandbox stands on is left, one that cannot be removed is counted and stops no other", async () => {
+    const s = service();
+    s.add(NAME, ["s1"]);
+    s.add("ex-other-repo-2", ["u1"]);
+    s.snapshots.set("l1", { name: NAME, session: "x", status: "created", createdAt: 1 });
+    s.snapshots.set("l2", { name: NAME, session: "y", status: "created", createdAt: 2 });
+    s.failures.set("snapshot.delete:l1", 500);
+    expect(await s.port.deleteLeftoverSnapshots!(["u1", "l1", "l2", "never-existed"])).toEqual({ gone: ["l2", "never-existed"], failed: 1, untried: 0 });
+    expect(s.left()).toEqual(["s1", "u1", "l1"]);
+  });
+
+  it("says when the list of copies went on past what was read", async () => {
+    const s = service({ pageSize: 1 });
+    s.add(NAME, ["s1"]);
+    for (let i = 0; i < MAX_SNAPSHOT_PAGES; i++) s.snapshots.set(`d${i}`, { name: NAME, session: "gone", status: "deleted", createdAt: 3_000 + i });
+    const log = vi.spyOn(console, "log");
+    await s.remove();
+    expect(log.mock.calls.map((c) => String(c[0])).some((l) => l.includes("sandbox.snapshots_list_truncated"))).toBe(true);
+    expect(s.left()).toEqual(["s1"]);
+    log.mockRestore();
+  });
+});
+
+describe("the fake port answers for leftover copies as the real one does", () => {
+  it("gone only when confirmed gone: an unconfirmed delete is failed, a copy in use is left, a missing one is gone, and with no time nothing is begun", async () => {
+    const real = service();
+    real.add("ex-other-repo-2", ["used"]);
+    for (const [id, at] of [["ok", 1], ["stuck", 2]] as const) real.snapshots.set(id, { name: NAME, session: id, status: "created", createdAt: at });
+    real.unanswered.add("stuck");
+    const fake = createFakeSandbox(noRuntime);
+    fake.seedLeftoverSnapshot("ok");
+    fake.seedLeftoverSnapshot("stuck", { unconfirmed: true });
+    fake.seedLeftoverSnapshot("used", { inUse: true });
+    const ids = ["ok", "stuck", "used", "missing"];
+    const expected = { gone: ["ok", "missing"], failed: 1, untried: 0 };
+    expect(await real.port.deleteLeftoverSnapshots!(ids)).toEqual(expected);
+    expect(await fake.port.deleteLeftoverSnapshots!(ids)).toEqual(expected);
+    expect(fake.state.leftoverCopies).toEqual(["stuck", "used"]);
+    expect(await fake.port.deleteLeftoverSnapshots!(["stuck"], { budgetMs: 0 })).toEqual({ gone: [], failed: 0, untried: 1 });
   });
 });
 

@@ -1042,7 +1042,7 @@ check_sandbox_reaper_exception_shape() {
   local dbname="$1" row rc=0 oids bad
   row="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -F'|' -c "
     SELECT coalesce(string_agg(oid::text, ', ') FILTER (WHERE ok), ''), count(*) FILTER (WHERE NOT ok) FROM (
-      SELECT p.oid, (p.proname IN ('sandbox_reap_candidates_terminal', 'sandbox_reap_claim', 'sandbox_reap_done', 'sandbox_reap_unknown_names')
+      SELECT p.oid, (p.proname IN ('sandbox_reap_candidates_terminal', 'sandbox_reap_claim', 'sandbox_reap_done', 'sandbox_reap_unknown_names', 'sandbox_snapshots_note', 'sandbox_leftover_due')
         AND p.proconfig = ARRAY['search_path=pg_catalog, public, pg_temp'] AND p.proacl IS NOT NULL
         AND EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 'agent_run_writer'::regrole)
         AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner AND (a.grantee <> 'agent_run_writer'::regrole OR a.is_grantable))) AS ok
@@ -1054,18 +1054,19 @@ check_sandbox_reaper_exception_shape() {
   fi
   IFS='|' read -r oids bad <<<"$row"
   if [ "$bad" != "0" ]; then
-    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by sandbox_reaper fail the exception shape (not one of its four definers, a loose search_path, or EXECUTE for anyone but agent_run_writer)"
+    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by sandbox_reaper fail the exception shape (not one of its six definers, a loose search_path, or EXECUTE for anyone but agent_run_writer)"
     return 0
   fi
   echo "$oids"
 }
 
 # D#2 SANDBOX-REAPER-1a: role shape of sandbox_reaper. A no-op when the role does not exist. Every problem is named: NOLOGIN and
-# unprivileged, no member but the migration role and no live membership for it, a member of no role, privileges exactly the 25 granted
-# by 0731 (column SELECTs on four tables, SELECT/INSERT/UPDATE on sandbox_reaps, USAGE on public), owning only its six functions.
+# unprivileged, no member but the migration role and no live membership for it, a member of no role, privileges exactly the 29 granted
+# by 0731 and 1250 (column SELECTs on four tables, SELECT/INSERT/UPDATE on sandbox_reaps, USAGE on public, and 1250's four on
+# sandbox_leftover_snapshots), owning only its functions.
 check_sandbox_reaper_role_shape() {
   local dbname="$1" out rc=0 problems
-  local expected="'column agent_runs.id SELECT','column agent_runs.account_id SELECT','column agent_runs.work_item_id SELECT','column agent_runs.status SELECT','column agent_runs.sandbox_name SELECT','column agent_runs.dispatch_repo_id SELECT','column agent_runs.dispatch_pr_number SELECT','column agent_runs.created_at SELECT','column agent_runs.compute_settle_due_at SELECT','column work_items.id SELECT','column work_items.account_id SELECT','column work_items.repo_id SELECT','column work_items.gh_number SELECT','column work_items.stage SELECT','column run_action_requests.account_id SELECT','column run_action_requests.target_id SELECT','column run_action_requests.state SELECT','column spend_reservations.account_id SELECT','column spend_reservations.run_id SELECT','column spend_reservations.state SELECT','column spend_reservations.budget SELECT','table sandbox_reaps SELECT','table sandbox_reaps INSERT','table sandbox_reaps UPDATE','schema public USAGE'"
+  local expected="'column agent_runs.id SELECT','column agent_runs.account_id SELECT','column agent_runs.work_item_id SELECT','column agent_runs.status SELECT','column agent_runs.sandbox_name SELECT','column agent_runs.dispatch_repo_id SELECT','column agent_runs.dispatch_pr_number SELECT','column agent_runs.created_at SELECT','column agent_runs.compute_settle_due_at SELECT','column work_items.id SELECT','column work_items.account_id SELECT','column work_items.repo_id SELECT','column work_items.gh_number SELECT','column work_items.stage SELECT','column run_action_requests.account_id SELECT','column run_action_requests.target_id SELECT','column run_action_requests.state SELECT','column spend_reservations.account_id SELECT','column spend_reservations.run_id SELECT','column spend_reservations.state SELECT','column spend_reservations.budget SELECT','table sandbox_reaps SELECT','table sandbox_reaps INSERT','table sandbox_reaps UPDATE','schema public USAGE','table sandbox_leftover_snapshots SELECT','table sandbox_leftover_snapshots INSERT','table sandbox_leftover_snapshots UPDATE','table sandbox_leftover_snapshots DELETE'"
   out="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -c "
     WITH r AS (SELECT * FROM pg_roles WHERE rolname = 'sandbox_reaper'),
     held AS (
@@ -1079,11 +1080,11 @@ check_sandbox_reaper_role_shape() {
       CASE WHEN coalesce((SELECT bool_or(inherit_option OR set_option) FROM pg_auth_members WHERE roleid = r.oid AND member = 'fx_migrator'::regrole), false)
                 OR pg_has_role('fx_migrator', 'sandbox_reaper', 'USAGE') THEN 'fx_migrator holds a live membership' END,
       CASE WHEN EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) THEN 'is a member of another role' END,
-      CASE WHEN (SELECT count(*) FROM held) <> 25 OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[$expected])) THEN 'privileges are not exactly the 25 granted by 0731' END,
+      CASE WHEN (SELECT count(*) FROM held) <> 29 OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[$expected])) THEN 'privileges are not exactly the 29 granted by 0731 and 1250' END,
       CASE WHEN EXISTS (SELECT 1 FROM pg_proc p WHERE p.proowner = r.oid AND NOT (p.pronamespace = 'public'::regnamespace AND p.proname IN
-              ('sandbox_reap_terminal_stages', 'sandbox_reap_ex_state', 'sandbox_reap_candidates_terminal', 'sandbox_reap_claim', 'sandbox_reap_done', 'sandbox_reap_unknown_names', 'sandbox_reap_terminal_pending')))
+              ('sandbox_reap_terminal_stages', 'sandbox_reap_ex_state', 'sandbox_reap_candidates_terminal', 'sandbox_reap_claim', 'sandbox_reap_done', 'sandbox_reap_unknown_names', 'sandbox_reap_terminal_pending', 'sandbox_snapshots_note', 'sandbox_leftover_due')))
               OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid) OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)
-              OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) THEN 'owns an object beyond its seven functions' END,
+              OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) THEN 'owns an object beyond its nine functions' END,
       CASE WHEN has_schema_privilege('sandbox_reaper', 'public', 'CREATE') THEN 'still has CREATE on public' END)
     FROM r;" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then

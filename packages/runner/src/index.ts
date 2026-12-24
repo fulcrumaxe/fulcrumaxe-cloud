@@ -51,6 +51,7 @@ export * from "./lostRunSweep.js";
 export * from "@fx/runtime/src/operatorSubscription.js";
 export * from "./repoClone.js";
 export * from "./sandboxReap.js";
+export * from "./sandboxSnapshotNotes.js";
 export * from "./planePublish/run.js";
 export type { PlanePublishInput, PlanePublishLine } from "./planePublish/protocol.js";
 export type { ContextSection, ContextSectionCode, ContextSpill, ContextSpillCode, ContextTrimmedReason } from "@fulcrumaxe/runner-protocol";
