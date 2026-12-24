@@ -74,6 +74,7 @@ import { createRunnerAppPublishFacade, type RunnerAppPublishDeps, type RunnerApp
 import { createRunnerPlaneMergeStore, type RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
 import { RESTACK_CURES, wakeRestack, wakeRestacks } from "./restack.js";
 import { gateRestackStart, restartHeldRestacks } from "./restackHeld.js";
+import { releaseHeldStarts } from "./heldStarts.js";
 import { createHeldArmScan, createRefusedPublishScan, createStalePublishScan, refusedPublishItems } from "./publishWake.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { SIBLING_ENTRY } from "./siblingConflictWake.js";
@@ -345,7 +346,7 @@ export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurv
   confirmReversal(input: { principal: ReversalPrincipal; reversalId: string; confirmEstimateUsd: number }): Promise<ReversalOutcome>;
   /** D#7 DP7-2g: a person's retry of a failed compensation, on the same row. */
   retryReversal(input: { principal: ReversalPrincipal; reversalId: string }): Promise<ReversalOutcome>;
-  approveSubItem(input: { principal: { accountId: string; userId: string; tokenId?: string }; workItemId: string; key: string; viaParentApproval?: boolean; idempotencyKey?: string }): Promise<SubItemApprovalResult>;
+  approveSubItem(input: { principal: { accountId: string; userId: string; tokenId?: string }; workItemId: string; key: string; viaParentApproval?: boolean; pressed?: boolean; idempotencyKey?: string }): Promise<SubItemApprovalResult>;
   /** D#2 SANDBOX-REAPER-1b (C82): the per-account inventory, rebuilt from the provider's list and the run rows. Plain data in and out; for the cron only. */
   sandboxInventory(input: SandboxInventoryInput): Promise<SandboxInventoryResult>;
   close(): Promise<void>;
@@ -718,15 +719,16 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       sweepParkedStages: async (entries) => {
         const out = await stageResume.sweepParkedStages(entries);
         const held = await restartHeldRestacks({ runnerPool: pools.runnerPool, platformOpsPool: pools.platformOpsPool, ports: fixRoundHeadPorts(options.ports), wake: restackDeps });
+        const starts = await releaseHeldStarts({ runnerPool: pools.runnerPool, platformOpsPool: pools.platformOpsPool, reask: { startAdvance } });
         const again = Date.now() + STAGE_RESUME_PASS_SECONDS * 1000;
-        return held.waiting === 0 ? out : { ...out, nextDueAt: Math.min(out.nextDueAt ?? again, again) };
+        return held.waiting + starts.waiting === 0 ? out : { ...out, nextDueAt: Math.min(out.nextDueAt ?? again, again) };
       },
       wakeMergeGate,
       sweepHeldArms,
       wakeConflictingSiblings: gateReask.wakeConflictingSiblings,
       wakeRestacks: (input: { accountId: string; repoId: string }) => wakeRestacks(pools.runnerPool, fixRoundHeadPorts(options.ports), unpressedRestack, input),
       sweepSetupRequestChecks,
-      approveSubItem: (input) => approveSubItem({ pool: pools.receiptPool, principal: input.principal, ...(afterReceipt ? { afterReceipt } : {}), ...(options.autoStart?.child ? { child: options.autoStart.child } : {}) }, { workItemId: input.workItemId, key: input.key, ...(input.viaParentApproval === true ? { viaParentApproval: true } : {}), ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) }),
+      approveSubItem: (input) => approveSubItem({ pool: pools.receiptPool, principal: input.principal, ...(afterReceipt ? { afterReceipt } : {}), ...(options.autoStart?.child ? { child: options.autoStart.child } : {}) }, { workItemId: input.workItemId, key: input.key, ...(input.viaParentApproval === true ? { viaParentApproval: true } : {}), ...(input.pressed !== undefined ? { pressed: input.pressed } : {}), ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) }),
       requestReversal: (input) => requestReversalFor({ pool: pools.receiptPool, planner: createReversalPlanner(pools.receiptPool) }, input.principal, { receiptId: input.receiptId, ...(input.confirmEstimateUsd === undefined ? {} : { confirmEstimateUsd: input.confirmEstimateUsd }) }),
       retryReversal: (input) => retryReversalFor({ pool: pools.receiptPool, planner: createReversalPlanner(pools.receiptPool) }, input.principal, { reversalId: input.reversalId }),
       confirmReversal: (input) => confirmReversalFor({ pool: pools.receiptPool, planner: createReversalPlanner(pools.receiptPool) }, input.principal, { reversalId: input.reversalId, confirmEstimateUsd: input.confirmEstimateUsd }),

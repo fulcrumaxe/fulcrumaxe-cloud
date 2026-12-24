@@ -86,6 +86,13 @@ describe("D#598 P7c: the review section after a merge from main (built output)",
     }
   });
 
+  it("shows the server's sentence while a start nobody presses for is held, and nothing otherwise", async () => {
+    const sentence = "The merge check is not being run again by itself: a spending question about it is not answered yet.";
+    const held = byId((await show(activity({ start_hold: { sentence } }))).el, "pl-start-hold");
+    expect(held.map((e) => e.textContent)).toEqual([sentence]);
+    expect(byId((await show(activity({}))).el, "pl-start-hold")).toHaveLength(0);
+  });
+
   it("ignores a field that is not the merge-only shape (no words of its own)", async () => {
     const panel = await show(activity({ review_recheck: { kind: "something_else", sentence: "x" } }));
     expect(byId(panel.el, "pl-review-recheck")).toHaveLength(0);

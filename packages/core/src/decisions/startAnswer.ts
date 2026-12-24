@@ -1,3 +1,4 @@
+import { pressedHash } from '../runActions/press.js';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { getCurrentDialSetting } from '@fx/db/src/decisions.js';
@@ -38,7 +39,7 @@ export async function answerStartAsk(client: PoolClient, a: StartAnswerArgs): Pr
     const key = `startask:${ask.id}`;
     const req = await client.query<{ action_id: string; replayed: boolean }>(
       'SELECT action_id, replayed FROM run_action_request($1, $2, $3, $4)',
-      ['advance_work_item', ask.work_item_id, key, createHash('sha256').update(`advance_work_item:${ask.work_item_id}`).digest('hex')],
+      ['advance_work_item', ask.work_item_id, key, pressedHash(createHash('sha256').update(`advance_work_item:${ask.work_item_id}`).digest('hex'))],
     );
     if (!req.rows[0]!.replayed) a.onAction(req.rows[0]!.action_id);
   }

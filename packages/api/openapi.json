@@ -5522,6 +5522,18 @@
                         }
                       ]
                     },
+                    "start_hold": {
+                      "type": "object",
+                      "properties": {
+                        "sentence": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sentence"
+                      ],
+                      "additionalProperties": false
+                    },
                     "child_launch": {
                       "type": "object",
                       "properties": {

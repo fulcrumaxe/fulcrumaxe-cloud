@@ -1,6 +1,8 @@
 import type { PoolClient } from 'pg';
 import { automaticRestartHolds } from '../decisions/childLaunch.js';
+import { raisedPastAskSql } from '../decisions/spendAskState.js';
 import { MAX_RESTACKS, RESTACK_CURES, RESTACK_EVENT, restackBlock } from '../repos/planePushRecord.js';
+import { PRESS_MARK } from '../runActions/press.js';
 import { operatorVerdict, type OperatorFacts } from './operatorActions.js';
 import { readStartBlock, type StartBlock } from './startBlock.js';
 
@@ -20,7 +22,7 @@ export async function readRestackHold(client: PoolClient, accountId: string, wor
   // An unanswered spending question, the item's own or (for a planned pull request) its parent's: the round would be refused for money.
   const open = await client.query(
     `SELECT 1 FROM decision_asks a JOIN work_items w ON w.account_id = a.account_id AND w.id = $2
-      WHERE a.account_id = $1 AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue')
+      WHERE a.account_id = $1 AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue') AND NOT ${raisedPastAskSql('a')}
         AND (a.work_item_id = w.id OR (w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL AND a.work_item_id = w.parent_id)) LIMIT 1`,
     [accountId, workItemId],
   );
@@ -60,21 +62,14 @@ export function restackHoldSentence(hold: RestackHold, roundsUsed = false): stri
 }
 
 /**
- * The idempotency keys under which the product files a run-action request in a person's name, or in the dial's: the dial's launch, a launched piece (the released-pieces
- * pass, the dial's retry, and a person's Approve of a piece sent with no key of its own, which the row cannot tell apart), the reversal's rebuild and the restart after a
- * setup request's check. A writer that files without a press must use one of these; packages/db/test/run-action-writers.test.ts holds them to it.
- */
-export const AUTOMATIC_REQUEST_KEYS = Object.freeze(['dial:', 'child:', 'reversal:', 'setup_request_restart:'] as const);
-
-/**
- * A person asked for the item to be worked on after `since` (the three arguments are SQL expressions): a session's Start or Continue request, filed under no key of the
- * product's, that was not refused and did not fail. Anything else reads as no person, so a hold stays. A request row that has been purged reads the same way.
+ * A person asked for the item to be worked on after `since` (the three arguments are SQL expressions): a Start or Continue request carrying the mark of a press
+ * (runActions/press.ts), that was not refused and did not fail. Fail closed: a request without the mark, whatever filed it and under whatever key, is nobody's press,
+ * so a hold stays. A request row that has been purged reads the same way.
  */
 export const personAskedSql = (account: string, item: string, since: string): string =>
   `SELECT 1 FROM run_action_requests q
     WHERE q.account_id = ${account} AND q.target_id = ${item} AND q.kind IN ('advance_work_item', 'continue_work_item') AND q.principal_kind = 'session'
-      AND q.state NOT IN ('refused', 'failed') AND q.created_at > ${since}
-      AND NOT (COALESCE(q.idempotency_key, '') ~ '^(${AUTOMATIC_REQUEST_KEYS.join('|')})')`;
+      AND q.state NOT IN ('refused', 'failed') AND q.created_at > ${since} AND starts_with(q.request_hash, '${PRESS_MARK}')`;
 
 /**
  * The newest of the two events of each item whose push still stands refused for something a restack cures, leaving out an item that a run has followed or that a

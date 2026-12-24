@@ -1001,18 +1001,21 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     });
 
     /** A Start request for the item, as the person's route files one unless `over` says otherwise. */
-    const asked = (over: { key?: string; state?: string; ago?: string } = {}) =>
+    const asked = (over: { key?: string; state?: string; ago?: string; hash?: string } = {}) =>
       admin.query(
         `INSERT INTO run_action_requests (account_id, kind, target_id, requested_by, principal_kind, idempotency_key, request_hash, state, finished_at, created_at)
-         VALUES ($1, 'advance_work_item', $2, $3, 'session', $4, 'h', $5::text, CASE WHEN $5::text = 'accepted' THEN NULL ELSE clock_timestamp() END, clock_timestamp() - $6::interval)`,
-        [A.accountId, A.workItemId, `session:${A.userId}`, over.key ?? randomUUID(), over.state ?? "accepted", over.ago ?? "0 seconds"],
+         VALUES ($1, 'advance_work_item', $2, $3, 'session', $4, $7, $5::text, CASE WHEN $5::text = 'accepted' THEN NULL ELSE clock_timestamp() END, clock_timestamp() - $6::interval)`,
+        [A.accountId, A.workItemId, `session:${A.userId}`, over.key ?? randomUUID(), over.state ?? "accepted", over.ago ?? "0 seconds", over.hash ?? "press:h"],
       );
 
     it.each([
-      ["the dial's launch", { key: "dial:r1", state: "done" }],
-      ["a launched piece", { key: "child:p1:1", state: "done" }],
-      ["a reversal's rebuild", { key: "reversal:c1", state: "done" }],
-      ["a setup check's restart", { key: "setup_request_restart:s1:1", state: "done" }],
+      ["the dial's launch", { key: "dial:r1", state: "done", hash: "h" }],
+      ["a launched piece", { key: "child:p1:1", state: "done", hash: "h" }],
+      ["a reversal's rebuild", { key: "reversal:c1", state: "done", hash: "h" }],
+      ["a setup check's restart", { key: "setup_request_restart:s1:1", state: "done", hash: "h" }],
+      ["a writer nobody has named", { key: "nightly:1", state: "done", hash: "h" }],
+      ["a request with no press mark, under a plain key", { state: "done", hash: "h" }],
+      ["a key dressed as the mark", { key: "press:h", state: "done", hash: "h" }],
       ["a refused request", { state: "refused" }],
       ["a failed request", { state: "failed" }],
       ["a request older than the hold", { state: "done", ago: "1 day" }],
@@ -1024,6 +1027,15 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       expect(await card()).toContain(`${WAITS}you stopped this item at its spending question`);
       expect(await sweep(d)).toEqual({ started: 0, waiting: 0 });
       expect(d.started).toEqual([]);
+    });
+
+    it("is lifted by a person's Approve of a piece sent with no key of its own", async () => {
+      const { d, gated } = await ready();
+      await answer(await question(), "stop_item");
+      await wake(gated);
+      await asked({ key: "child:p1:1", state: "done" });
+      expect(await card()).not.toContain(WAITS);
+      expect(await sweep(d)).toEqual({ started: 0, waiting: 0 });
     });
 
     /** `ready`, held for the dial, with the dial then allowing it: the next pass may start it. */

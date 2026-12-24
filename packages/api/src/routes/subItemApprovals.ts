@@ -16,6 +16,8 @@ export type SubItemApprover = (input: {
   key: string;
   /** Set only by a split parent's own approval (split-parent-children.ts); the sub-item route never sets it. */
   viaParentApproval?: boolean;
+  /** A person pressed Approve: the request this files carries the mark of a press. */
+  pressed?: boolean;
   /** A follow-up child's launch from its own Approve: the client's Idempotency-Key, so a repeat answers the first action. */
   idempotencyKey?: string;
 }) => Promise<SubItemApprovalResult>;
@@ -107,7 +109,7 @@ export const subItemApprovalRoutes: RouteEntry[] = [
       // D#893: launching a sub-item starts pipeline work. Checked here, on the request's own pool, before the worker's approval writes its receipt, so a refusal leaves no receipt.
       await assertSurfaceOn(ctx.pool, accountId, "pipeline", "sub_item_approve");
       try {
-        const done = await approve({ principal: { accountId, userId, ...(tokenId ? { tokenId } : {}) }, workItemId: id, key });
+        const done = await approve({ principal: { accountId, userId, ...(tokenId ? { tokenId } : {}) }, workItemId: id, key, pressed: true });
         if (done.replayed) ctx.markReplayed?.();
         // D#587 bug 171: a planned PR's earlier start request is still open, nothing took it up and no run is live: this press filed nothing and nothing is running, so it is not "started".
         // The run-action sweep settles the old request; the person is told, and a press after that files a fresh start.

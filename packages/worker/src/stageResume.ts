@@ -12,7 +12,7 @@ import type { AdvanceStartArgs } from "./advance.js";
 import { compareQueueOrder } from "@fx/core/src/work-items/queueOrder.js";
 import { toQueueRank } from "@fx/core/src/work-items/priority.js";
 import { askForRoom, type RaiseEnvelopeAsk } from "./envelopeAsk.js";
-import { readStartBlock } from "@fx/core/src/work-items/startBlock.js";
+import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
 import { automaticRestartHolds } from "@fx/core/src/decisions/childLaunch.js";
 
 /**
@@ -142,7 +142,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
   const log = deps.log ?? ((line: string) => console.info(line));
 
   /** Everything the restart depends on, read under the item's own tenant. The decision is @fx/core's `stageApprovalGate`, which the build card's sentence calls too. */
-  async function planFor(entry: ParkedStageEntryInput, accountId: string, workItemId: string, opts: { specChangeOk?: boolean; splitParentOk?: boolean; proposalApprovalOk?: boolean } = {}): Promise<PlanOrSkip> {
+  async function planFor(entry: ParkedStageEntryInput, accountId: string, workItemId: string, opts: { specChangeOk?: boolean; splitParentOk?: boolean; proposalApprovalOk?: boolean; questionLater?: boolean } = {}): Promise<PlanOrSkip> {
     return withTenant(runnerPool, accountId, async (client) => {
       // A stage that waits on one head of an open change resumes only for that head. The head, the pull request and the re-review round are on the waiting fact
       // (the workflow and every refresh write them); a push seen since the wait began, to a different head, ends the parking: the review of a new head is a new ask.
@@ -170,10 +170,12 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
       const gate = await stageApprovalGate(client, accountId, workItemId, entry, readHead, opts);
       if ("skip" in gate) return gate;
       // The database refuses these at run creation (migration 1239); asked here so no restart is claimed or reported for one.
-      const block = await readStartBlock(client, workItemId);
-      if (block !== null) return { skip: block };
       // A piece only the product launched restarts only while the product would still launch it. Otherwise it waits for a person, and its card says so.
-      if (!(await automaticRestartHolds(client, accountId, workItemId))) {
+      // An unanswered spending question holds it too. `questionLater`: the caller looks at it just before its claim, because its room check is what replaces a question gone stale.
+      let hold = await readRestackHold(client, accountId, workItemId);
+      if (hold === "spend_question_open" && opts.questionLater === true) hold = (await automaticRestartHolds(client, accountId, workItemId)) ? null : "start_needs_person";
+      if (hold !== null && hold !== "start_needs_person") return { skip: hold };
+      if (hold === "start_needs_person") {
         await recordDriverEvent(client, accountId, { workItemId, kind: "stopped", code: "start_needs_person", dedupeKey: `stop:${gate.approval.id}:start_needs_person` });
         return { skip: "start_needs_person" };
       }
@@ -296,7 +298,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
       counts.listed += listed.length;
       for (const c of listed) {
         try {
-          const planned = await planFor(entry, c.account_id, c.work_item_id);
+          const planned = await planFor(entry, c.account_id, c.work_item_id, { questionLater: true });
           if ("skip" in planned) {
             counts.skipped += 1;
             log(JSON.stringify({ event: "stage_resume.skipped", stage: entry.stage, work_item_id: c.work_item_id, reason: planned.skip }));
@@ -304,6 +306,12 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
           }
           const { plan } = planned;
           if (!(await mayResume(entry, c, plan, bucket, counts))) continue;
+          // An unanswered spending question holds the restart, whatever room there is.
+          if ((await withTenant(runnerPool, c.account_id, (client) => readRestackHold(client, c.account_id, c.work_item_id))) === "spend_question_open") {
+            counts.skipped += 1;
+            log(JSON.stringify({ event: "stage_resume.skipped", stage: entry.stage, work_item_id: c.work_item_id, reason: "spend_question_open" }));
+            continue;
+          }
           if (deps.startAdvance === null) {
             counts.skipped += 1;
             continue;

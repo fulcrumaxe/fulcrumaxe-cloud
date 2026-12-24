@@ -7,8 +7,8 @@ import { describe, expect, it } from 'vitest';
  * The start check (migration 1239) reads a 'run_action.requested' audit row as a person's press unless it is the dial's or marked automatic. So every writer of that row
  * is named here as one or the other: a new one fails this until someone decides which it is (and marks it, if nobody pressed anything).
  *
- * The holds in @fx/core's restackHold.ts answer the same question from the request row, by its idempotency key: a writer that files without a press uses one of
- * `AUTOMATIC_REQUEST_KEYS`.
+ * The holds in @fx/core's restackHold.ts ask the opposite way round, fail closed: only a request whose `request_hash` carries the mark of a press
+ * (runActions/press.ts) is a person's. So what is checked here is who may write that mark.
  */
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
@@ -61,18 +61,62 @@ describe('who writes run_action.requested', () => {
     for (const marker of Object.values(MARKED)) expect(code(path.join(ROOT, marker)), marker).toMatch(/run_action_mark_automatic|child_launch_release_audit/);
   });
 
-  it('every request nobody pressed is filed under a key the holds know as the product\'s', () => {
-    const read = (file: string) => readFileSync(path.join(ROOT, file), 'utf8');
-    const writers: Record<string, string> = {
-      'dial:': 'packages/db/migrations/0901_dial_start_definers.sql',
-      'child:': 'packages/core/src/decisions/childLaunch.ts',
-      'reversal:': 'packages/worker/src/reversalCompensate.ts',
-      'setup_request_restart:': 'packages/core/src/setup-requests/store.ts',
-    };
-    // Read as text: this package does not depend on @fx/core.
-    const listed = /AUTOMATIC_REQUEST_KEYS = Object\.freeze\(\[([^\]]*)\]/.exec(read('packages/core/src/work-items/restackHold.ts'))?.[1] ?? '';
-    expect([...listed.matchAll(/'([^']+)'/g)].map((m) => m[1])).toEqual(Object.keys(writers));
-    for (const [key, file] of Object.entries(writers)) expect(read(file), file).toContain(key);
+  /** Files that write the mark of a press, and where a person pressed: `always` writes it on every request, `passed on` only for a caller that says `pressed: true`. */
+  const MARKS_ALWAYS = ['packages/api/src/routes/proposal-shared.ts', 'packages/api/src/routes/run-actions.ts', 'packages/api/src/routes/work-item-actions.ts', 'packages/core/src/decisions/startAnswer.ts'];
+  const MARKS_PASSED_ON = ['packages/core/src/decisions/approveSubItem.ts', 'packages/core/src/decisions/childLaunch.ts'];
+  /** Files that may say a person pressed: the routes of the Approve buttons and the answer to an ask. */
+  const SAYS_PRESSED = ['packages/api/src/routes/run-actions.ts', 'packages/api/src/routes/split-parent-children.ts', 'packages/api/src/routes/subItemApprovals.ts', 'packages/core/src/decisions/answer.ts'];
+  // The last two only read it.
+  const DEFINITION = ['packages/core/src/runActions/press.ts', 'packages/core/src/work-items/heldStarts.ts', 'packages/core/src/work-items/restackHold.ts'];
+  const rel = (f: string) => path.relative(ROOT, f);
+  const having = (re: RegExp) => files.filter((f) => re.test(code(f))).map(rel).sort();
+
+  it('only a person\'s own paths can write the mark of a press', () => {
+    // However it is written: the helpers, the constant, the literal, or the module under another name.
+    expect(having(/pressedHash|markedIf|PRESS_MARK|['"`]press:|runActions\/press/)).toEqual([...MARKS_ALWAYS, ...MARKS_PASSED_ON, ...DEFINITION].sort());
+    for (const file of MARKS_PASSED_ON) {
+      const source = code(path.join(ROOT, file));
+      expect(source, file).not.toMatch(/pressedHash\(|PRESS_MARK/);
+      for (const call of source.match(/markedIf\([^,]+,/g) ?? []) expect(call, file).toBe('markedIf(input.pressed === true,');
+    }
+    expect(having(/\bpressed: true\b/)).toEqual(SAYS_PRESSED);
+    const dir = path.join(ROOT, 'packages/db/migrations');
+    expect(readdirSync(dir).filter((f) => f.endsWith('.sql') && readFileSync(path.join(dir, f), 'utf8').includes("'press:"))).toEqual([]);
+  });
+
+  /** Every mention of `pressed` where a request is filed or passed on, by file. A new one in any spelling (`pressed: !0`, `{ pressed }`) changes a count here. */
+  const PRESSED_MENTIONS: Record<string, number> = {
+    'packages/api/src/routes/run-actions.ts': 1,
+    'packages/api/src/routes/split-parent-children.ts': 2,
+    'packages/api/src/routes/subItemApprovals.ts': 2,
+    'packages/core/src/decisions/answer.ts': 1,
+    'packages/core/src/decisions/approveSubItem.ts': 4,
+    'packages/core/src/decisions/childLaunch.ts': 2,
+    'packages/core/src/runActions/press.ts': 2,
+    // A word in a pattern of the verify criteria, not a request.
+    'packages/core/src/verify/criteria.ts': 1,
+    'packages/core/src/work-items/heldStarts.ts': 2,
+    'packages/worker/src/compositionRoot.ts': 4,
+    'packages/worker/src/restack.ts': 2,
+  };
+  /** The functions that write the mark on every request they file, and who may call them. */
+  const ALWAYS_MARKING: Record<string, Record<string, number>> = {
+    answerStartAsk: {
+      'packages/core/src/decisions/answer.ts': 2,
+      'packages/core/src/decisions/startAnswer.ts': 1,
+    },
+    startFiler: {
+      'packages/api/src/routes/proposal-envelopes.ts': 2,
+      'packages/api/src/routes/proposal-shared.ts': 1,
+      'packages/api/src/routes/proposals.ts': 2,
+    },
+  };
+
+  it('no other path can say a person pressed, or call what always marks', () => {
+    const scope = files.filter((f) => /^(packages\/(api|core|worker)\/src|apps\/web\/(app|lib))\//.test(rel(f)) && !/\.test\./.test(f));
+    const count = (re: RegExp) => Object.fromEntries(scope.map((f) => [rel(f), code(f).match(re)?.length ?? 0] as const).filter(([, n]) => n > 0).sort(([a], [b]) => a.localeCompare(b)));
+    expect(count(/\bpressed\b/g)).toEqual(PRESSED_MENTIONS);
+    for (const [name, callers] of Object.entries(ALWAYS_MARKING)) expect(count(new RegExp(`\\b${name}\\b`, 'g')), name).toEqual(callers);
   });
 
   it('no new migration writes the row itself', () => {

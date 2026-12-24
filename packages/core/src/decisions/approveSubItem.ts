@@ -1,3 +1,4 @@
+import { markedIf } from '../runActions/press.js';
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { withdrawSubItemAsk } from '@fx/db/src/decisionAsks.js';
@@ -66,6 +67,8 @@ export interface SubItemApprovalInput {
    * planned PR key: the receipt then names that approval (`approval_id`), so it is told apart from a card click.
    */
   viaParentApproval?: boolean;
+  /** A person pressed Approve (or answered the ask): what this files carries the mark of a press. Absent: nobody's press, so a hold that waits for a person stays. */
+  pressed?: boolean;
   /** The client's Idempotency-Key of a follow-up child's own Approve: it becomes the key of the advance request the launch files. */
   idempotencyKey?: string;
 }
@@ -208,7 +211,7 @@ export async function approveSubItemIn(client: PoolClient, who: { accountId: str
     // A workflow ended waiting on this ask: ONE advance re-enters it (keyed by the ask, so a replay finds the same request). An approval nobody was waiting for files none.
     if ((isFix || isCheck) && advanceActionId === null) {
       const req = await client.query<{ action_id: string; replayed: boolean }>('SELECT action_id, replayed FROM run_action_request($1, $2, $3, $4)',
-        ['advance_work_item', input.workItemId, `subitem:${ask.id}`, createHash('sha256').update(`advance_work_item:${input.workItemId}`).digest('hex')]);
+        ['advance_work_item', input.workItemId, `subitem:${ask.id}`, markedIf(input.pressed === true, createHash('sha256').update(`advance_work_item:${input.workItemId}`).digest('hex'))]);
       if (!req.rows[0]!.replayed) advanceActionId = req.rows[0]!.action_id;
     }
   }
@@ -225,7 +228,7 @@ export async function approveSubItemIn(client: PoolClient, who: { accountId: str
   }
   if (childId !== null && childPlan?.launch === true) {
     try {
-      advanceActionId = await fileChildLaunch(client, { accountId, childId, holdSiblings: input.viaParentApproval === true, ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) });
+      advanceActionId = await fileChildLaunch(client, { accountId, childId, holdSiblings: input.viaParentApproval === true, pressed: input.pressed === true, ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) });
     } catch (err) {
       if (err instanceof ChildLaunchRefusal) throw new SubItemApprovalError(err.code as ChildLaunchCode & SubItemApprovalErrorCode);
       throw err;

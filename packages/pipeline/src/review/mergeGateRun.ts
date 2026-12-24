@@ -1,8 +1,10 @@
+import { GATE_ASK_HELD, isMergeHoldReason, mergeHoldReason, readMergeStartHold, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
+import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { PLANE_MERGE_ORDER_DEADLINE_MINUTES } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
-import { enqueueDedupeKey, listHeadRemovals, recordDriverEvent, toCode } from "@fx/core/src/work-items/driverEvents.js";
+import { enqueueDedupeKey, enqueueGeneration, recordDriverEvent, toCode } from "@fx/core/src/work-items/driverEvents.js";
 import { PERSON_REQUEUE_REASON, queueAgainPending } from "@fx/core/src/work-items/queueIntent.js";
 import { readStackParentPull } from "@fx/core/src/work-items/stackParentPull.js";
 import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
@@ -489,6 +491,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   // D#694 B5: a pull request put in GitHub's queue is a one-time stamp of what was sent. `merged_by_gate` stays for the direct path only; the merge itself is the webhook's to record.
   // TWO-LANE-QUEUE: written by the gate's `onEnqueued` while the repository's merge lease is still held, so the throttle (which reads this fact back) sees a jump before another gate can take
   // the lease and decide. The gate's own result is the only input; the facts below read the same variables the step 5 facts do.
+  let enqueueRecorded = false;
   const recordEnqueued = async (e: { headSha: string; entryId: string | null; via: "queue" | "auto_merge"; jump?: "applied" | "refused" | "throttled" }): Promise<void> => {
     const enqueuedRow = publicPr !== null ? (SHA_PATTERN.test(headSha) ? headSha : null) : SHA_PATTERN.test(e.headSha) ? e.headSha : null;
     const dialFact = dialRead ? { dialVersion: mergeDial.version } : {};
@@ -509,8 +512,14 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         ...dialFact,
         workItemId,
         kind: "merge_enqueued",
-        // A head the queue took out and the gate put back is a new fact (the retry's), not the first one again.
-        dedupeKey: enqueueDedupeKey(e.headSha, (await listHeadRemovals(client, accountId, workItemId, e.headSha, prNumber, { all: true })).length),
+        // A head whose arm went (the queue took it out, or a hold found nothing armed) and that the gate armed again is a new fact, not the first one again.
+        // Removals and hold looks are recorded under the head the item's facts carry: a paired item's private one.
+        // A paired item's older "queued again" facts, and what was counted on them, carry the sent public head instead: both are counted, so such an item arms afresh.
+        dedupeKey: enqueueDedupeKey(
+          e.headSha,
+          (await enqueueGeneration(client, accountId, workItemId, enqueuedRow ?? e.headSha, prNumber)) +
+            (enqueuedRow !== null && enqueuedRow !== e.headSha ? await enqueueGeneration(client, accountId, workItemId, e.headSha, prNumber) : 0),
+        ),
         code: e.via,
         // D#694 B6-5: an enqueue that answers a person's Queue again says so; the retry rule then counts only the removals after it.
         reasons: [
@@ -523,12 +532,18 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         ...(e.entryId !== null ? { queueEntryId: e.entryId } : {}),
       });
     });
+    enqueueRecorded = true;
   };
   const out = await runMergeGate(
     {
       pool,
       github: mergePort,
       onEnqueued: recordEnqueued,
+      // Every merge and enqueue this product makes for a work item passes here: a stop, an unanswered spending question or the dial holds it (core heldStarts.ts).
+      mergeHold: async () => {
+        const hold = await withTenant(pool, accountId, (client) => readMergeStartHold(client, accountId, workItemId));
+        return hold === null ? null : (mergeHoldReason(hold) as MergeBlockReason);
+      },
       // D#483 S5-j2a1: the repository's merge lease, taken before the gate reads anything and freed on every exit. The queue tick holds the slot instead and takes none.
       ...(input.underQueueSlot === true
         ? {}
@@ -623,6 +638,9 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   const goKey = go === undefined ? "" : go.orderId !== undefined ? `go:${go.orderId}:` : "go:";
   // The key carries a short hash of the reasons of a stop for a person: a later answer on the same heads with other reasons (live bug 138: CI went green, the public head stayed unrecorded) is its own fact, not dropped behind the first.
   const reasonKey = out.outcome === "ready_human_merges" && reasons.length > 0 ? `:r${createHash("sha1").update([...reasons].sort().join(",")).digest("hex").slice(0, 8)}` : "";
+  // A hold is recorded anew each time it stops a merge: the same head held again after it was let go is its own answer, so it is asked again again.
+  const heldReason = reasons.some((r) => isMergeHoldReason(r));
+  const holdKey = heldReason ? `:h${await withTenant(pool, accountId, async (client) => (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'stage_waiting' AND code = 'gate_reask'", [accountId, workItemId])).rows[0]!.n)}` : "";
   // Migration 0990: the version the gate read is written on its own facts, so a receipt written later names it instead of re-reading the dial by time.
   const dialFact = dialRead ? { dialVersion: mergeDial.version } : {};
   await withTenant(pool, accountId, async (client) => {
@@ -630,18 +648,25 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       ...dialFact,
       workItemId,
       kind: "merge_gate",
-      dedupeKey: `${keyHead}:${goKey}${out.outcome}${policyHold ? ":policy_hold" : ""}${reasonKey}${busy ? (out.outcome === "ready_human_merges" && out.reasons.includes("ordered_resource_unreadable") ? ":merge_repo_busy_unreadable" : ":merge_repo_busy") : ""}`,
+      dedupeKey: `${keyHead}:${goKey}${out.outcome}${policyHold ? ":policy_hold" : ""}${reasonKey}${holdKey}${busy ? (out.outcome === "ready_human_merges" && out.reasons.includes("ordered_resource_unreadable") ? ":merge_repo_busy_unreadable" : ":merge_repo_busy") : ""}`,
       code: toCode(out.outcome),
       reasons: reasons.map((r) => toCode(r)),
       headSha: headForRow,
       prNumber,
     });
+    if (heldReason) {
+      const seq = (await client.query<{ seq: string }>("SELECT seq::text FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_gate' ORDER BY seq DESC LIMIT 1", [accountId, workItemId])).rows[0]!.seq;
+      await recordHeldStart(client, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `held:${seq}` });
+    }
     if (out.outcome === "merged") {
       await recordDriverEvent(client, accountId, { ...dialFact, workItemId, kind: "merged_by_gate", dedupeKey: `merged:${out.headSha}`, headSha: headForRow, prNumber });
     }
   });
+  // Held: the parked-stage sweep asks the gate again once the hold lifts.
+  if (heldReason) await markWorkPending("stage-resume-sweep");
   // A no-op when `onEnqueued` already wrote it (same dedupe keys); the safety net for a gate that returned `merge_enqueued` without calling it.
-  if (out.outcome === "merge_enqueued") await recordEnqueued(out);
+  // Once written it is not asked again: a hold's look in between would make the same arm a second fact.
+  if (out.outcome === "merge_enqueued" && !enqueueRecorded) await recordEnqueued(out);
   // TWO-LANE-QUEUE: a refused jump is reported in the closed set (the pull request is queued at the back; the fact above says so). Never fails the gate.
   if (out.outcome === "merge_enqueued" && out.jump === "refused") reportError(new Error("merge queue jump refused; enqueued without it"), { stage: "merge.queue", code: "merge_queue_jump_refused" });
   // 6. The receipt (D#7 DW-R4), after the facts: a merge the gate made, or a pull request the policy alone left for a person. It never fails or undoes the merge.

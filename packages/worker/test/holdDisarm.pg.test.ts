@@ -11,9 +11,13 @@ import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { MERGE_HOLD_SENTENCE, readMergeHoldSentence } from "@fx/core/src/work-items/mergeHold.js";
-import { disarmHeld, heldArms, type OpenDisarmGitHub } from "../src/holdDisarm.js";
+import { disarmHeld, heldArms, type OpenDisarmGitHub, HELD_ARMS_PAGE } from "../src/holdDisarm.js";
 import { createRunActionFacade } from "../src/runActions.js";
 import { buildWorker } from "../src/compositionRoot.js";
+import { releaseHeldStarts } from "../src/heldStarts.js";
+import { reaskMergeGate } from "../src/gateReask.js";
+import { GATE_ASK_HELD, readStartHoldSentence, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
+import type { AdvanceStartArgs } from "../src/advance.js";
 
 /** [pg] A hold saved after a merge was armed: what is taken back from GitHub, whose it is, and what is recorded. The rows are real; GitHub is a fake behind the real port. */
 const HEAD = "a".repeat(40);
@@ -30,6 +34,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
   let admin: PoolClient;
   let writerPool: Pool;
   let appPool: Pool;
+  let opsPool: Pool;
   let a: SeedRefs;
   let item: string;
   let gh: Gh;
@@ -38,10 +43,11 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     admin = await adminPool.connect();
     writerPool = createPool(process.env.WORKER_DATABASE_URL_RUN_WRITER!);
     appPool = createPool(process.env.WORKER_DATABASE_URL_APP_USER!);
+    opsPool = createPool(process.env.WORKER_DATABASE_URL_PLATFORM_OPS!);
   });
   afterAll(async () => {
     admin.release();
-    for (const p of [adminPool, writerPool, appPool]) await p.end();
+    for (const p of [adminPool, writerPool, appPool, opsPool]) await p.end();
   });
   beforeEach(async () => {
     a = await seedAccount(admin, randomUUID());
@@ -106,6 +112,218 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
   const recorded = async () => (await admin.query("SELECT kind, code FROM work_item_driver_events WHERE work_item_id = $1 AND kind IN ('merge_dequeued', 'platform_check') ORDER BY seq", [item])).rows.map((r) => `${r.kind}:${r.code}`);
   const TAKEN = ["merge_dequeued:platform_hold"];
   const LEFT = ["platform_check:person_arm_left"];
+
+  const question = async (): Promise<string> =>
+    (
+      await admin.query<{ id: string }>(
+        `INSERT INTO decision_asks (account_id, work_item_id, decision_type, options, proposed, rationale, input_trust_classes, answer_due_at, timeout_outcome)
+         VALUES ($1, $2, 'spend_past_envelope', '[{"id":"raise_limit","label":"Raise"},{"id":"stop_item","label":"Stop"}]', 'stop_item', 'why', '[]', now() + interval '1 day', 'stop_and_flag') RETURNING id`,
+        [a.accountId, item],
+      )
+    ).rows[0]!.id;
+  const answer = (id: string, option: string) => admin.query("UPDATE decision_asks SET state = 'answered', answered_option = $2, answered_by = $3, answered_at = clock_timestamp() WHERE id = $1", [id, option, a.userId]);
+  /** The merge gate answered, a person approved the item earlier, and auto-merge is on: what the gate is asked again from. */
+  const approvedAtGate = async () => {
+    await admin.query("UPDATE repos SET settings = '{\"autoMerge\": true}'::jsonb WHERE id = $1", [a.repoId]);
+    await admin.query(
+      `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome, created_at)
+       VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', $5, 'done', now() - interval '1 hour', $6::jsonb, now() - interval '1 hour')`,
+      [randomUUID(), a.accountId, item, `session:${a.userId}`, "h".repeat(64), JSON.stringify({ work_item_id: item, advance: "started" })],
+    );
+    await fact({ kind: "merge_gate", dedupeKey: "gate", code: "merge_enqueued" });
+  };
+  const removals = () => withTenant(appPool, a.accountId, (c) => listHeadRemovals(c, a.accountId, item, HEAD, PR));
+  const queueState = () => withTenant(appPool, a.accountId, (c) => readMergeQueueState(c, a.accountId, item));
+  const startHold = () => withTenant(appPool, a.accountId, (c) => readStartHoldSentence(c, a.accountId, item));
+  const releases = async () => {
+    const started: AdvanceStartArgs[] = [];
+    await releaseHeldStarts({ runnerPool: writerPool, platformOpsPool: opsPool, reask: { startAdvance: async (x) => void started.push(x), log: () => undefined } });
+    return started.filter((s) => s.workItemId === item).length;
+  };
+
+  it.each([
+    ["answered stop", async () => answer(await question(), "stop_item")],
+    ["open", async () => void (await question())],
+  ])("a spending question %s takes our entry back, once, and the card says so", async (_l, land) => {
+    await approvedAtGate();
+    await armed();
+    expect(await disarm()).toBe("no_hold");
+    expect(await withTenant(writerPool, a.accountId, (c) => heldArms(c, a.accountId))).toEqual([]);
+    await land();
+    expect((await withTenant(writerPool, a.accountId, (c) => heldArms(c, a.accountId))).map((x) => x.workItemId)).toEqual([item]);
+    expect(await disarm()).toBe("taken_back");
+    expect(gh.entry).toBeNull();
+    expect(await recorded()).toEqual(["platform_check:gate_ask_held", ...TAKEN]);
+    expect(await card()).toBe(MERGE_HOLD_SENTENCE.takenBackForStart);
+    expect(await withTenant(writerPool, a.accountId, (c) => heldArms(c, a.accountId))).toEqual([]);
+  });
+
+  it("once the limit is raised the gate is asked once, though GitHub reported our own take-back as a removal", async () => {
+    await approvedAtGate();
+    await armed();
+    const id = await question();
+    await disarm();
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "unspecified", reasons: ["actor_app"] });
+    expect(await releases()).toBe(0);
+    await answer(id, "raise_limit");
+    expect(await releases()).toBe(1);
+    expect(await releases()).toBe(0);
+  });
+
+  // The take-back's answer and GitHub's removal delivery are each something the platform may never see: the gate is asked once in every order.
+  const orders = ["never", "before the release", "after the release"] as const;
+  it.each([
+    ...(["auto_merge", "queue"] as const).flatMap((kind) => orders.flatMap((delivery) => (["received", "lost"] as const).map((reply) => [kind, delivery, reply] as const))),
+  ])("%s taken back, removal delivery %s, answer %s: one gate start once the hold is gone", async (kind, delivery, reply) => {
+    await approvedAtGate();
+    if (kind === "queue") await armed();
+    else {
+      await armed({ code: "auto_merge", queueEntryId: undefined });
+      gh.entry = null;
+      gh.auto = true;
+      gh.autoBy = BOT;
+    }
+    const woken: AdvanceStartArgs[] = [];
+    const deliver = () => fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_user"] }).then(() => reaskMergeGate(writerPool, { startAdvance: async (x) => void woken.push(x), log: () => undefined }, { accountId: a.accountId, workItemId: item, dequeued: true }));
+    const id = await question();
+    gh.take = reply === "lost" ? "lost" : "ok";
+    await disarm();
+    gh.take = "ok";
+    if (reply === "lost") expect(await disarm()).toBe("nothing_armed");
+    if (delivery === "before the release") await deliver();
+    expect((await releases()) + woken.length).toBe(0);
+    expect(await startHold()).toContain("The merge check is not being run again by itself");
+    await answer(id, "raise_limit");
+    let started = await releases();
+    if (delivery === "after the release") await deliver();
+    started += (await releases()) + woken.length;
+    expect(started).toBe(1);
+    expect(await startHold()).toBeNull();
+  });
+
+  it("the hold back again before the start: nothing, then one once it is gone; a hold the gate itself meets after the release is asked once more", async () => {
+    await approvedAtGate();
+    await armed();
+    const first = await question();
+    gh.take = "lost";
+    await disarm();
+    await answer(first, "raise_limit");
+    const second = await question();
+    expect(await releases()).toBe(0);
+    await answer(second, "raise_limit");
+    expect(await releases()).toBe(1);
+    // The workflow that start began meets a new question at the gate, which records its own answer and what it owes.
+    const third = await question();
+    await fact({ kind: "merge_gate", dedupeKey: "gate:2", code: "ready_human_merges", reasons: ["held_spend_question_open"] });
+    await withTenant(writerPool, a.accountId, (c) => recordHeldStart(c, a.accountId, { workItemId: item, code: GATE_ASK_HELD, dedupeKey: "held:gate2" }));
+    expect(await releases()).toBe(0);
+    await answer(third, "raise_limit");
+    expect(await releases()).toBe(1);
+    expect(await releases()).toBe(0);
+  });
+
+  // A lost reply leaves no record that the take-back happened, and GitHub's reason for it is not ours to know.
+  it.each([
+    ["manual", "actor_user"],
+    ["manual", "actor_app"],
+    ["unspecified", "actor_app"],
+    ["unspecified", "actor_user"],
+  ])("answer lost, removal reported as %s by %s: nobody is said to have removed it, no retry is used, one gate start", async (code, actor) => {
+    await approvedAtGate();
+    await armed();
+    const id = await question();
+    gh.take = "lost";
+    await disarm();
+    gh.take = "ok";
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code, reasons: [actor] });
+    expect(await removals()).toEqual([]);
+    expect(await queueState()).toBeNull();
+    expect(await card()).toBe(MERGE_HOLD_SENTENCE.removed);
+    expect(await startHold()).toContain("The merge check is not being run again by itself");
+    await disarm();
+    expect(await card()).toBe(MERGE_HOLD_SENTENCE.nothingArmed);
+    expect(await startHold()).not.toBeNull();
+    await answer(id, "raise_limit");
+    expect(await releases()).toBe(1);
+    expect(await removals()).toEqual([]);
+  });
+
+  it("a take-back GitHub refused discounts nothing: a person's removal afterwards is theirs, and so is a second removal after a lost answer", async () => {
+    await approvedAtGate();
+    await armed();
+    await question();
+    gh.take = "refused";
+    await disarm();
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_user"] });
+    expect(await removals()).toEqual([{ reasons: ["actor_user"] }]);
+    expect(await queueState()).toMatchObject({ state: "removed", removed_by: "person" });
+  });
+
+  it("only the first removal after a lost answer is discounted", async () => {
+    await approvedAtGate();
+    await armed();
+    await question();
+    gh.take = "lost";
+    await disarm();
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_app"] });
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:2", code: "ci_failure", reasons: ["actor_app"] });
+    expect(await removals()).toEqual([{ reasons: ["actor_app"] }]);
+  });
+
+  it("an entry someone removed with no take-back of ours owes the gate nothing", async () => {
+    await approvedAtGate();
+    await armed();
+    gh.entry = null;
+    const id = await question();
+    expect(await disarm()).toBe("nothing_armed");
+    await answer(id, "raise_limit");
+    expect(await releases()).toBe(0);
+  });
+
+  it("the dial asking first takes back a piece the product launched", async () => {
+    await approvedAtGate();
+    await armed();
+    const parent = randomUUID();
+    await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, gh_number, title) VALUES ($1, $2, $3, 'feature', 'internal', 99, 'Parent')", [parent, a.accountId, a.repoId]);
+    await admin.query("SET session_replication_role = replica");
+    try {
+      await admin.query("UPDATE work_items SET planned_pr_key = 'a', parent_id = $2, gh_number = NULL WHERE id = $1", [item, parent]);
+    } finally {
+      await admin.query("SET session_replication_role = DEFAULT");
+    }
+    await admin.query("DELETE FROM run_action_requests WHERE target_id = $1", [item]);
+    await admin.query("INSERT INTO audit_log (account_id, actor, action, payload) VALUES ($1, 'system', 'child_launch.released', $2::jsonb)", [a.accountId, JSON.stringify({ child_id: item })]);
+    await admin.query("INSERT INTO decision_settings (account_id, repo_id, decision_type, disposition, preset, version, changed_by) VALUES ($1, $2, 'launch_sub_item', 'ask', 'balanced', 1, $3)", [a.accountId, a.repoId, a.userId]);
+    expect(await disarm()).toBe("taken_back");
+  });
+
+  it("a person's own entry is left for an answered stop, and a person's start since an open question keeps ours", async () => {
+    await approvedAtGate();
+    await armed();
+    gh.entryBy = SOMEONE;
+    gh.entry = "MQE_theirs";
+    await answer(await question(), "stop_item");
+    expect(await disarm()).toBe("person_arm_left");
+    expect(gh.entry).toBe("MQE_theirs");
+    await admin.query("INSERT INTO audit_log (account_id, actor, action, payload, created_at) VALUES ($1, $2, 'run_action.requested', $3::jsonb, clock_timestamp())", [a.accountId, `session:${a.userId}`, JSON.stringify({ kind: "advance_work_item", target_id: item, action_id: randomUUID() })]);
+    await admin.query(
+      `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, created_at)
+       VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', 'h', 'done', clock_timestamp(), clock_timestamp())`,
+      [randomUUID(), a.accountId, item, `session:${a.userId}`],
+    );
+    gh.calls.length = 0;
+    expect(await disarm()).toBe("no_hold");
+    expect(gh.calls).toEqual([]);
+  });
+
+  it("reads the newest arm by its number, also where the next number has one digit more", async () => {
+    await admin.query("SELECT setval(pg_get_serial_sequence('work_item_driver_events', 'seq'), power(10, length(nextval(pg_get_serial_sequence('work_item_driver_events', 'seq'))::text))::bigint - 2)");
+    await armed({ queueEntryId: "MQE_older" });
+    await armed({ dedupeKey: `enqueued:${HEAD}:r1` });
+    gh.entryBy = SOMEONE;
+    await stop();
+    expect(await disarm()).toBe("taken_back");
+  });
 
   it("Stop takes our queue entry out, records it once, and uses up no queue retry", async () => {
     await armed();
@@ -244,6 +462,24 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
       expect(await found()).toEqual([]);
     });
 
+    it("a held item behind more healthy armed ones than one page", async () => {
+      await autoMerge(true);
+      await stage("review_passed");
+      // Older arms of items nothing holds: a full page and one more before the held one.
+      await admin.query(
+        `WITH made AS (
+           INSERT INTO work_items (id, account_id, repo_id, kind, provenance, title, stage, gh_number)
+           SELECT gen_random_uuid(), $1, $2, 'small', 'internal', 'healthy', 'review_passed', 100000 + n FROM generate_series(1, $3::int) n RETURNING id)
+         INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key)
+         SELECT $1, id, 'merge_enqueued', 'queue', $4, 1, 'enqueued:healthy' FROM made`,
+        [a.accountId, a.repoId, HELD_ARMS_PAGE + 1, HEAD],
+      );
+      await armed();
+      expect(await found()).toEqual([]);
+      await question();
+      expect(await found()).toEqual([{ item, dialOff: false }]);
+    });
+
     it("an armed item once auto-merge is turned off", async () => {
       await autoMerge(false);
       await armed();
@@ -358,9 +594,9 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
   });
 
   // The table: who armed it, how, which hold holds the item, and what GitHub shows now, with the action and the sentence each must give.
-  type Hold = "stopped" | "stage" | "dial" | "private";
+  type Hold = "stopped" | "stage" | "dial" | "private" | "start";
   type How = "entry" | "auto";
-  const HOLDS: Hold[] = ["stopped", "stage", "dial", "private"];
+  const HOLDS: Hold[] = ["stopped", "stage", "dial", "private", "start"];
   const card = () => withTenant(appPool, a.accountId, (c) => readMergeHoldSentence(c, a.accountId, item));
   const found = async () => (await withTenant(writerPool, a.accountId, (c) => heldArms(c, a.accountId))).map((r) => r.workItemId);
   const rows = async (kind: string) => (await admin.query("SELECT code, reasons FROM work_item_driver_events WHERE work_item_id = $1 AND kind = $2 ORDER BY seq", [item, kind])).rows;
@@ -368,6 +604,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     await admin.query("UPDATE repos SET settings = jsonb_set(COALESCE(settings, '{}'), '{autoMerge}', $2::jsonb) WHERE id = $1", [a.repoId, String(kind !== "dial")]);
     if (kind === "stopped") await stop();
     if (kind === "stage") await stage("changes_requested");
+    if (kind === "start") await answer(await question(), "stop_item");
     if (kind === "private") {
       await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['.autonomous-team/**'])", [a.repoId, a.accountId]);
       await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, 'Do it.', encode(sha256(convert_to('Do it.', 'UTF8')), 'hex'), 'system', $3::jsonb)", [a.accountId, item, JSON.stringify({ private_files: [".autonomous-team/x.json"] })]);
@@ -405,7 +642,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     expect(await disarm({ dialOff: h === "dial" })).toBe(taken ? "taken_back" : owner === "person" ? "person_arm_left" : "owner_unknown");
     expect(left(how)).toBe(!taken);
     const sentence = taken
-      ? h === "private" ? MERGE_HOLD_SENTENCE.takenBackForPrivate : MERGE_HOLD_SENTENCE.takenBack
+      ? h === "private" ? MERGE_HOLD_SENTENCE.takenBackForPrivate : h === "start" ? MERGE_HOLD_SENTENCE.takenBackForStart : MERGE_HOLD_SENTENCE.takenBack
       : owner === "unknown" ? MERGE_HOLD_SENTENCE.ownerUnknown : how === "entry" ? MERGE_HOLD_SENTENCE.personsEntry : MERGE_HOLD_SENTENCE.personsOwn;
     expect(await card()).toBe(sentence);
     expect((await rows("escalated")).map((r) => r.code)).toEqual(!taken && owner === "unknown" ? ["hold_owner_unknown"] : []);

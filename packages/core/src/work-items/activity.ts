@@ -11,6 +11,7 @@ import { commandIsClean } from '@fx/runtime/src/toolActivity.js';
 import { redactText } from '@fx/runtime/src/redact.js';
 import { setupPauseFor, type SetupHold, type SetupRequest } from '../setup-requests/store.js';
 import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
+import { readStartHoldSentence } from './heldStarts.js';
 import { readPublicChange, type PublicChange } from '../repos/publicChange.js';
 import { readMergeHoldSentence } from './mergeHold.js';
 import { readStartDecision, type StartDecision } from './startDecision.js';
@@ -276,6 +277,8 @@ export interface WorkItemActivity {
   verify_source?: VerifySource;
   /** D#598 P8c-3: the setup request the item is paused on, read in this same call (no extra request). Null when no request holds it; the API words it. */
   setup_pause: { hold: SetupHold; request: SetupRequest | null } | null;
+  /** A start nobody presses for is waiting on a hold (heldStarts.ts). Absent when none is. */
+  start_hold?: { sentence: string };
   /**
    * What the CALLER may do to this item now, from the one table in operatorActions.ts (the routes ask the same table): Build
    * again, Re-spec, Back to discussion, Treat as a feature, Close. Empty for a member, an external item, a live run or a stage none applies to.
@@ -1261,6 +1264,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       verify: await readVerifyWithDetail(client, workItemId, ctx.principal.role),
       ...(await readVerifySource(client, workItemId).then((source) => (source === null ? {} : { verify_source: source }))),
       setup_pause: await setupPauseFor(client, workItemId),
+      ...(await readStartHoldSentence(client, accountId, workItemId).then((sentence) => (sentence === null ? {} : { start_hold: { sentence } }))),
       actions: facts ? operatorActionsFor(facts) : [],
       ...(approveBlocked === null ? {} : { approve_blocked: approveBlocked }),
       close_on_github: facts ? closeOnGithub(facts) : false,

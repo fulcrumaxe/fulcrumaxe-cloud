@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { HOLD_SEEN, PLATFORM_HOLD_CODE } from './driverEvents.js';
+import { readMergeStartHold } from './heldStarts.js';
 import { readPrivateOnlyNeeds } from './privateNeeds.js';
 
 /**
@@ -15,6 +16,7 @@ export const MERGE_HOLD_SENTENCE = {
   takenBack: "Taken back from GitHub's merge. We will not queue it again until the hold is lifted and the reviews run again.",
   queuedAgain: "This pull request was put in GitHub's merge queue again. It may still merge.",
   takenBackForPrivate: "Taken back from GitHub's merge: a person merges this one.",
+  takenBackForStart: "Taken back from GitHub's merge. The merge check runs again once nothing holds this item.",
   couldNot: 'We could not take this back. Open the pull request and remove it from the queue or turn off auto-merge.',
   couldNotCheck: 'We could not check GitHub. Open the pull request and make sure it is not in the queue and auto-merge is off.',
   cannotTell: 'We can no longer tell whether GitHub still has this set to merge. Open the pull request to check.',
@@ -70,9 +72,11 @@ export async function readMergeHoldSentence(client: Pick<PoolClient, 'query'>, a
     item.halted_at !== null ||
     HELD_STAGES.includes(item.stage) ||
     (arm !== null && item.stage !== 'merged' && item.dial_off) ||
-    (arm !== null && item.stage === 'review_passed' && (await readPrivateOnlyNeeds(client, accountId, workItemId)) !== null);
+    (arm !== null && item.stage === 'review_passed' && (await readPrivateOnlyNeeds(client, accountId, workItemId)) !== null) ||
+    (arm !== null && item.stage === 'review_passed' && (await readMergeStartHold(client as PoolClient, accountId, workItemId)) !== null);
   const taken = since.filter((f) => f.code === PLATFORM_HOLD_CODE).pop();
-  const takenSentence = taken === undefined ? null : taken.reasons?.includes('hold_private') ? MERGE_HOLD_SENTENCE.takenBackForPrivate : MERGE_HOLD_SENTENCE.takenBack;
+  const takenSentence =
+    taken === undefined ? null : taken.reasons?.includes('hold_private') ? MERGE_HOLD_SENTENCE.takenBackForPrivate : taken.reasons?.includes('hold_start') ? MERGE_HOLD_SENTENCE.takenBackForStart : MERGE_HOLD_SENTENCE.takenBack;
   // Shown after the hold is lifted too, until something is armed again.
   if (!held) return since.some((f) => f.code === HOLD_SEEN.queuedAgain) ? null : takenSentence;
   // The newest word on the arm. A removal after our own take-back is GitHub reporting it; one found before a Stop says nothing about what Stop found.

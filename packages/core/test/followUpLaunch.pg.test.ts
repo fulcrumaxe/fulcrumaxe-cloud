@@ -59,7 +59,7 @@ describe('launching a follow-up child [pg]', { timeout: 90_000 }, () => {
   const gate = (f: Fu, over: Partial<ChildLaunchDeps> = {}) => withTenant(receiptPool, f.p.t.accountId, (c) => gateChildLaunch(c, { accountId: f.p.t.accountId, childId: f.child, deps: { ...deps, ...over }, followUp: true }));
   const blocker = (f: Fu, skipExternal = false) => withTenant(appPool, f.p.t.accountId, f.p.t.userId, async (c) => (await c.query<{ b: string | null }>(`SELECT follow_up_child_blocker($1, $2) AS b`, [f.child, skipExternal])).rows[0]!.b);
   const receipts = async (f: Fu) => (await admin.query(`SELECT work_item_id, sub_item_key, spec_version_id, approval_id, actor, chosen FROM decision_receipts WHERE account_id = $1 AND decision_type = 'launch_sub_item'`, [f.p.t.accountId])).rows;
-  const requests = async (f: Fu) => (await admin.query(`SELECT requested_by, idempotency_key FROM run_action_requests WHERE account_id = $1 AND target_id = $2`, [f.p.t.accountId, f.child])).rows;
+  const requests = async (f: Fu) => (await admin.query(`SELECT requested_by, idempotency_key, request_hash FROM run_action_requests WHERE account_id = $1 AND target_id = $2`, [f.p.t.accountId, f.child])).rows;
 
   describe('the launch rule (follow_up_child_blocker)', () => {
     it('answers NULL for a child that may launch, and the first failing check otherwise', async () => {
@@ -220,6 +220,17 @@ describe('launching a follow-up child [pg]', { timeout: 90_000 }, () => {
 
   describe('a person\'s launch (the sub-item approval with the child\'s key)', () => {
     const ctx = (f: Fu) => ({ pool: receiptPool, principal: { accountId: f.p.t.accountId, userId: f.p.t.userId }, child: deps });
+
+    it.each([
+      ['a person\'s Approve with no key of its own carries the mark of a press', true, /^press:[0-9a-f]{64}$/],
+      ['an approval nobody pressed carries no mark', false, /^[0-9a-f]{64}$/],
+    ])('%s', async (_l, pressed, hash) => {
+      const f = await fu({ dial: 'ask' });
+      await approveSubItem(ctx(f), { workItemId: f.p.parent, key: f.key, ...(pressed ? { pressed } : {}) });
+      const [req] = await requests(f);
+      expect(req.idempotency_key).toBe(`child:${f.child}:1`);
+      expect(req.request_hash).toMatch(hash);
+    });
 
     it('writes the person\'s receipt on the parent, sets the child\'s envelope and files the child\'s advance request in the person\'s name', async () => {
       const f = await fu({ dial: 'ask' });

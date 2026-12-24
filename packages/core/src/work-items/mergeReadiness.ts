@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { DEQUEUE_SUCCESS_CODES, DEQUEUE_UNSPECIFIED, PLATFORM_HOLD_CODE } from './driverEvents.js';
+import { DEQUEUE_SUCCESS_CODES, DEQUEUE_UNSPECIFIED, PLATFORM_HOLD_CODE, answersPlatformHoldSql } from './driverEvents.js';
 import { ACTOR_YOU } from './queueIntent.js';
 
 /**
@@ -125,15 +125,15 @@ export async function readMergeQueueState(client: Pick<PoolClient, 'query'>, acc
   );
   const enq = rows[0];
   if (!enq || enq.head_sha === null || enq.pr_number === null) return null;
-  const after = await client.query<{ kind: string; code: string | null; reasons: string[]; head_sha: string | null; created_at: Date }>(
-    `SELECT kind, code, reasons, head_sha, created_at FROM work_item_driver_events
-      WHERE account_id = $1 AND work_item_id = $2 AND seq > $3 AND pr_number = $4 AND kind IN ('merged_via_queue', 'merge_dequeued', 'pr_head_pushed', 'escalated') ORDER BY seq`,
+  const after = await client.query<{ kind: string; code: string | null; reasons: string[]; head_sha: string | null; created_at: Date; ours: boolean }>(
+    `SELECT f.kind, f.code, f.reasons, f.head_sha, f.created_at, (f.kind = 'merge_dequeued' AND ${answersPlatformHoldSql('f')}) AS ours FROM work_item_driver_events f
+      WHERE f.account_id = $1 AND f.work_item_id = $2 AND f.seq > $3 AND f.pr_number = $4 AND f.kind IN ('merged_via_queue', 'merge_dequeued', 'pr_head_pushed', 'escalated') ORDER BY f.seq`,
     [accountId, workItemId, enq.seq, enq.pr_number],
   );
   for (const f of after.rows) {
     if (f.kind === 'merged_via_queue') return null;
     // Taken back for a hold: not waiting in the queue, and not a removal by anyone there. The hold's own sentence says what happened.
-    if (f.kind === 'merge_dequeued' && f.head_sha === enq.head_sha && f.code === PLATFORM_HOLD_CODE) return null;
+    if (f.kind === 'merge_dequeued' && f.head_sha === enq.head_sha && (f.code === PLATFORM_HOLD_CODE || f.ours)) return null;
     if (f.kind === 'merge_dequeued' && f.head_sha === enq.head_sha && !DEQUEUE_SUCCESS_CODES.includes(f.code ?? '')) {
       const removed_by = f.reasons.includes(ACTOR_YOU) ? 'you' : f.reasons.includes('actor_user') ? 'person' : 'github';
       const reason = removed_by === 'github' && f.code !== null && f.code !== DEQUEUE_UNSPECIFIED ? { reason: f.code } : {};

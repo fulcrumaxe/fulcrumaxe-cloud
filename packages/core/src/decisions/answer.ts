@@ -133,7 +133,7 @@ export async function answerAsk(ctx: AskAnswerCtx, input: AskAnswerInput): Promi
         if (ask.sub_item_key === null) throw new AskAnswerError(409, 'ask_no_run');
         if (choice === FIX_ASK_START) {
           try {
-            const done = await approveSubItemIn(client, { accountId, userId }, { workItemId: ask.work_item_id, key: ask.sub_item_key }, ctx.child);
+            const done = await approveSubItemIn(client, { accountId, userId }, { workItemId: ask.work_item_id, key: ask.sub_item_key, pressed: true }, ctx.child);
             startActionId = done.advanceActionId;
             return { askId: ask.id, receiptId: done.receiptId, answeredOption: choice };
           } catch (err) {

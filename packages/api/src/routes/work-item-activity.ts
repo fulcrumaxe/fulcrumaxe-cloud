@@ -153,6 +153,8 @@ export const activityResponseSchema = z.object({
   })).max(5).optional(),
   // D#598 P8c-3: present only while a setup request holds the item. `sentence` is the request's status sentence (null when it has none: a withdrawn request, or one that closed meanwhile; the card then shows its own pause line).
   setup_pause: z.object({ state: z.enum(["open", "withdrawn"]), sentence: z.string().nullable() }).nullable().optional(),
+  // Present only while the merge check or a restart that nobody presses for waits on a stop, a spending question or the dial. `sentence` is fixed words.
+  start_hold: z.object({ sentence: z.string() }).optional(),
   // D#483 S5-b2c-2: present only for a planned PR child that has not started and has something to say: the reason it does not launch (a fixed sentence, derived on this read) and what the card offers with it, and/or the warning that it waits on a sibling (a person may still start it).
   child_launch: z
     .object({

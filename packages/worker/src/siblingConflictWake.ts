@@ -1,8 +1,9 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
-import { automaticRestartHolds } from "@fx/core/src/decisions/childLaunch.js";
-import { readStartBlock } from "@fx/core/src/work-items/startBlock.js";
+import { recordHeldStart, SIBLING_ASK_HELD } from "@fx/core/src/work-items/heldStarts.js";
+import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
+import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { stageApprovalGate, type StageGateEntry } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { reportError } from "@fx/telemetry";
 import type { GateReaskDeps } from "./gateReask.js";
@@ -96,13 +97,18 @@ export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDep
     return { started: false, reason };
   };
   if (deps.startAdvance === null) return skip("advance_unavailable");
-  const planned = await withTenant(runnerPool, accountId, async (client): Promise<{ skip: string } | { approval: { id: string; userId: string }; haltEpoch: number }> => {
+  const planned = await withTenant(runnerPool, accountId, async (client): Promise<{ skip: string; held?: true } | { approval: { id: string; userId: string }; haltEpoch: number }> => {
     const approved = await stageApprovalGate(client, accountId, workItemId, SIBLING_ENTRY);
     if ("skip" in approved) return approved;
-    const block = await readStartBlock(client, workItemId);
-    if (block !== null) return { skip: block };
-    // The same rule as the parked-stage sweep: a piece only the product launched restarts only while the product would still launch it.
-    if (!(await automaticRestartHolds(client, accountId, workItemId))) {
+    // The holds of every start nobody presses for. The same rule as the parked-stage sweep: a piece only the product launched restarts only while the product would still launch it.
+    const hold = await readRestackHold(client, accountId, workItemId);
+    if (hold === "spend_question_open") {
+      // Asked again once the question stops holding (heldStarts.ts), for the same merge.
+      await recordHeldStart(client, accountId, { workItemId, code: SIBLING_ASK_HELD, dedupeKey: `sibling:${input.prNumber}:${input.merged.prNumber}:${input.merged.repoFullName.toLowerCase()}` });
+      return { skip: hold, held: true };
+    }
+    if (hold !== null && hold !== "start_needs_person") return { skip: hold };
+    if (hold === "start_needs_person") {
       await recordDriverEvent(client, accountId, { workItemId, kind: "stopped", code: "start_needs_person", dedupeKey: `stop:${approved.approval.id}:start_needs_person` });
       return { skip: "start_needs_person" };
     }
@@ -144,7 +150,10 @@ export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDep
     if (!claimed.recorded) return { skip: "already_asked" };
     return { approval: approved.approval, haltEpoch: approved.haltEpoch };
   });
-  if ("skip" in planned) return skip(planned.skip);
+  if ("skip" in planned) {
+    if ("held" in planned) await markWorkPending("stage-resume-sweep");
+    return skip(planned.skip);
+  }
   try {
     await deps.startAdvance({ accountId, userId: planned.approval.userId, workItemId, actionId: planned.approval.id, haltEpoch: planned.haltEpoch });
   } catch (err) {

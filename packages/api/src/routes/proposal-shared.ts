@@ -1,3 +1,4 @@
+import { pressedHash } from "@fx/core/src/runActions/press.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { ProposalRefusedError, type RequestStart } from "@fx/core/src/plan/index.js";
@@ -115,7 +116,7 @@ export function startFiler(ctx: RouteContext, opts: { perItemKey?: boolean } = {
   if (!signal) return null;
   const callKey = ctx.idempotencyKey || undefined;
   return async (workItemId) => {
-    const requestHash = createHash("sha256").update(`advance_work_item:${workItemId.toLowerCase()}`).digest("hex");
+    const requestHash = pressedHash(createHash("sha256").update(`advance_work_item:${workItemId.toLowerCase()}`).digest("hex"));
     const key = callKey !== undefined && opts.perItemKey ? createHash("sha256").update(`${callKey}|${workItemId.toLowerCase()}`).digest("hex") : callKey;
     const result = await requestRunAction(
       { pool: ctx.pool, principal: ctx.principal },
