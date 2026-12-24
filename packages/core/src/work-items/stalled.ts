@@ -8,6 +8,7 @@ import { CI_MISSING_PREFIX, CI_RUNNING_PREFIX } from './driverEvents.js';
 import { blockingReasons, isQueuedSql, removedByPerson } from './mergeReadiness.js';
 import { CLOSE_ON_GITHUB_STAGES } from './operatorActions.js';
 import { noCoverSentence, readReviewHold } from './reviewHold.js';
+import { fixedCauseSentence } from './activity.js';
 import { cleanWorkItemTitle } from './title.js';
 
 /**
@@ -224,6 +225,9 @@ export function classifyStall(f: StallFacts): Stall | null {
   const last = f.last;
   const sentenceFor = (code: string | null, fallback: string, reasons: readonly string[] = []): string => {
     if (code === 'ci_wait_timeout') return ciWaitTimeoutWords(reasons);
+    // A project that can never be installed: the row says what the card says.
+    const fixed = fixedCauseSentence(code, reasons);
+    if (fixed !== null) return fixed;
     const noCover = code === 'reviewer_unverifiable' ? noCoverSentence(reasons) : null;
     if (noCover !== null) return `${STOP_WORDS.reviewer_unverifiable} ${noCover} Press Continue the review to read the checks again (no reviewer runs again), or verify it yourself and merge or close the pull request on GitHub, or press Request changes on its card.`;
     // The sentence names the one button this stage really shows (Needs a person only gets here held for the review).
@@ -397,7 +401,8 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
       stage: r.stage,
       code: stall.code,
       why: stall.why,
-      actionLabel: stallActionLabel(r.stage, { discussionId: r.discussion_id, kind: r.kind, hasSpec: r.has_spec, noVerdictHold: r.hold, followUp: r.follow_up, prOpen: r.stage === 'needs_human' && r.needs_human_from !== null && CLOSE_ON_GITHUB_STAGES.includes(r.needs_human_from) }),
+      // For a fixed install cause the reviewers would end the same way again, so the row offers no button.
+      actionLabel: fixedCauseSentence(r.last_code, r.last_reasons ?? []) !== null ? null : stallActionLabel(r.stage, { discussionId: r.discussion_id, kind: r.kind, hasSpec: r.has_spec, noVerdictHold: r.hold, followUp: r.follow_up, prOpen: r.stage === 'needs_human' && r.needs_human_from !== null && CLOSE_ON_GITHUB_STAGES.includes(r.needs_human_from) }),
       since: stall.since,
     });
   }

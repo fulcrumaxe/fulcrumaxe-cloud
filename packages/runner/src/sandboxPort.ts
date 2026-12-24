@@ -1,5 +1,6 @@
 import type { AgentHandle, NormalizedEvent, Role, StartOptions } from "./types.js";
 import type { NetworkPolicyRule } from "./networkPolicy.js";
+import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import type { SandboxRetentionPolicy } from "./sandboxNaming.js";
 import type { ExtensionPolicy } from "./runLimitDecision.js";
 import type { GuardSnapshot, RunLimits } from "./meteringGuard.js";
@@ -116,7 +117,7 @@ export interface StartDetachedOptions extends Omit<StartOptions, "onEvent" | "sa
    * D#2 PREVIEW-RUNNER-EVENTS: called once the sandbox is ready for the agent (locked down, prompt and settings written),
    * just before the agent command starts. Best effort: a rejection is swallowed and never fails the launch.
    */
-  onStage?: (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_install_failed" | "deps_install_unknown") => void | Promise<void>;
+  onStage?: (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | DepsCause) => void | Promise<void>;
   /**
    * D#6 C44-6b: builds the install-phase firewall rules. Called only when the workspace has a lockfile whose install is due,
    * so a run without one never builds (or applies) an install policy. When present and a `workdir` is set, the port runs the

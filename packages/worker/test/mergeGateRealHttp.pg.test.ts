@@ -132,6 +132,8 @@ async function world(o: { local: boolean; pub?: Partial<FakeRepoState> }) {
     for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer"]) {
       await admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha, execution_mode, runner_id) VALUES ($1, $2, $3, 'runner', 'succeeded', '{\"verdict\":\"pass\"}'::jsonb, $4, 'runner_local', $5)", [accountId, workItemId, role, HEAD, runnerId]);
     }
+    // What the runner's install records; a review without it holds the automatic merge.
+    await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) SELECT account_id, id, 1, 'run.stage', '{\"stage\":\"deps_installed\"}'::jsonb FROM agent_runs WHERE work_item_id = $1 AND role <> 'executor'", [workItemId]);
   } else {
     for (const role of ["code-reviewer", "acceptance-tester"]) {
       await admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha, execution_mode) VALUES ($1, $2, $3, 'production', 'succeeded', '{\"verdict\":\"pass\"}'::jsonb, $4, 'sandbox')", [accountId, workItemId, role, HEAD]);

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
-import { ACTIVITY_LIMITS, REVIEW_LIMIT_WAIT_CODE, REVIEW_SELF_CLEARING_WAIT_CODES, readOutcomeCodes, resetDisplayVisibilityCache } from '@fx/core/src/work-items/activity.js';
+import { ACTIVITY_LIMITS, REVIEW_LIMIT_WAIT_CODE, REVIEW_SELF_CLEARING_WAIT_CODES, readOutcomeCodes, resetDisplayVisibilityCache, reviewerNoVerdictSentence } from '@fx/core/src/work-items/activity.js';
 import { requestChanges } from '@fx/core/src/work-items/operatorMoves.js';
 import { maxFixRounds } from '@fx/spend';
 import { RUNNER_DAILY_LIMIT_PAUSE, RUNNER_DAILY_LIMIT_SENTENCE, SELF_CLEARING_REVIEW_WAITS, SELF_CLEARING_WAIT_SENTENCES, markBuildNeedsHuman } from '@fx/pipeline';
@@ -527,6 +527,11 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
         kind: 'needs_human',
         reason: 'The code reviewer could not finish reviewing this pull request: it was stopped at its memory limit, every time it was tried. No verdict was recorded and no changes were requested. An owner or admin can press Continue the review for this item on the Needs you page; a reviewer you retried is counted then if it gave a verdict. Or review it yourself and merge or close it on GitHub.',
       });
+      // A fixed install cause: the card shows the sentence, and no raw code word anywhere it reads from, the pipeline steps included.
+      await escalated(['code_reviewer', 'deps_yarn'], 'k-deps');
+      const card = (await (await get(itemId, { accountId, userId })).json()) as Activity;
+      expect(card.notice!.reason).toBe(reviewerNoVerdictSentence(['code_reviewer', 'deps_yarn']));
+      expect(JSON.stringify(card)).not.toMatch(/deps_yarn|deps yarn/);
       await escalated(['acceptance_tester', 'some_new_code'], 'k2');
       expect((await noticeOf(accountId, userId, itemId))!.reason).toMatch(/^The acceptance tester could not finish reviewing this pull request: its run ended without a verdict,/);
       // A reviewer code that is a property of every object is not a reviewer: the notice falls back to the executor's summary, never an inherited value.

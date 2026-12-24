@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,6 +20,16 @@ import { recordingSdk } from "./helpers/recorderSdk.js";
 import { FX_AGENT_MCP_PATH, FX_AGENT_SETTINGS_PATH, FX_LIMIT_HOOK_PATH, FX_RUN_LIMITS_PATH } from "../src/agentConfig.js";
 import {
   DETECT_TOO_BIG,
+  MAX_SEARCH_DEPTH,
+  MAX_SEARCH_ENTRIES,
+  DETECT_BUN,
+  DETECT_CAUSES,
+  DETECT_LINKED,
+  DETECT_NO_LOCK,
+  DETECT_UNCHECKED,
+  DETECT_SHRINKWRAP,
+  DETECT_SUBFOLDER,
+  DETECT_YARN,
   MAX_LOCKFILE_BYTES,
   registryOnly,
   DEPS_FAILED_LINE,
@@ -215,7 +225,7 @@ describe("order of the install phase", () => {
     const { run, stages, installs } = await launch(f);
     await run.launched;
     expect(sequence(f.log)).toEqual(["firewall:run", "cmd:fx-deps-detect", "cmd:agent"]);
-    expect(stages).toEqual(["sandbox_ready"]);
+    expect(stages).toEqual(["sandbox_ready", "deps_none"]);
     expect(installs).toEqual([]);
     expect(lastPrompt(f)).not.toContain("ependencies were");
   });
@@ -397,13 +407,32 @@ describe("a failed install is a named outcome and never leaves the install firew
   it.each([
     ["the check command throws", { detect: "throws" as const }, "deps_install_unknown"],
     ["the check answers with no exit code the script gives", { detect: 127 }, "deps_install_unknown"],
-    ["the lockfile is too large", { detect: DETECT_TOO_BIG }, "deps_install_failed"],
     ["the lockfile cannot be hashed", { detect: 1 }, "deps_install_failed"],
   ])("%s", async (_name, knob, stage) => {
     const f = fakeSdk({ lock: "pnpm", ...knob });
     const { run, stages } = await launch(f);
     await run.launched;
     expect(stages).toEqual(["sandbox_ready", stage]);
+    expect(lastPrompt(f)).toContain(DEPS_FAILED_LINE);
+  });
+
+  const fixed = Object.entries(DETECT_CAUSES).map(([code, cause]) => [cause, Number(code)] as const);
+
+  it.each(fixed)("%s: a reviewer's agent is never started, and the run says why", async (cause, detected) => {
+    const f = fakeSdk({ lock: "pnpm", detect: detected });
+    const { run, stages } = await launch(f);
+    await expect(run.launched).rejects.toMatchObject({ name: "DepsUnsupportedError", reason: cause });
+    expect(stages).toEqual(["sandbox_ready", "deps_install_failed", cause]);
+    expect(f.log).not.toContain("cmd:agent");
+    expect(f.log.filter((entry) => entry.includes("fx-deps-detect"))).toHaveLength(1);
+  });
+
+  it("a builder still runs on a project that cannot be installed, told that it was not", async () => {
+    const f = fakeSdk({ lock: "pnpm", detect: DETECT_YARN });
+    const { run, stages } = await launch(f, { role: "executor" });
+    await run.launched;
+    expect(stages).toEqual(["sandbox_ready", "deps_install_failed", "deps_yarn"]);
+    expect(f.log).toContain("cmd:agent");
     expect(lastPrompt(f)).toContain(DEPS_FAILED_LINE);
   });
 
@@ -484,7 +513,7 @@ describe("the fixed scripts, run for real in sh", () => {
     expect(detect(ws)).toBe(DETECT_NONE);
     expect(detect(path.join(ws, "missing"))).toBe(DETECT_NONE);
     writeFileSync(path.join(ws, "pnpm-lock.yaml"), "");
-    expect(detect(ws)).toBe(DETECT_NONE);
+    expect(detect(ws)).toBe(DETECT_NO_LOCK);
     writeFileSync(path.join(ws, "package-lock.json"), "{}");
     expect(detect(ws)).toBe(DETECT_NPM);
     writeFileSync(path.join(ws, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
@@ -493,6 +522,157 @@ describe("the fixed scripts, run for real in sh", () => {
     rmSync(path.join(ws, "package-lock.json"));
     writeFileSync(path.join(ws, "real"), "lockfileVersion: 9\n");
     symlinkSync(path.join(ws, "real"), path.join(ws, "pnpm-lock.yaml"));
+    expect(detect(ws)).toBe(DETECT_LINKED);
+  });
+
+  it.each([
+    ["yarn.lock", DETECT_YARN],
+    ["bun.lock", DETECT_BUN],
+    ["bun.lockb", DETECT_BUN],
+    ["npm-shrinkwrap.json", DETECT_SHRINKWRAP],
+    ["web/yarn.lock", DETECT_SUBFOLDER],
+    ["web/package-lock.json", DETECT_SUBFOLDER],
+    ["a b/c/pnpm-lock.yaml", DETECT_SUBFOLDER],
+    ["pnpm-lock.yaml/x", DETECT_NO_LOCK],
+  ])("a project whose dependencies it cannot install (%s) is not read as having none", (file, answer) => {
+    const ws = tmp();
+    mkdirSync(path.dirname(path.join(ws, file)), { recursive: true });
+    writeFileSync(path.join(ws, file), "x\n");
+    expect(detect(ws)).toBe(answer);
+  });
+
+  it.each(["pnpm-lock.yaml", "package-lock.json"])("an empty or piped %s is a missing lockfile, not nothing to install", (name) => {
+    const empty = tmp();
+    writeFileSync(path.join(empty, name), "");
+    expect(detect(empty)).toBe(DETECT_NO_LOCK);
+    const pipe = tmp();
+    execFileSync("mkfifo", [path.join(pipe, name)]);
+    expect(detect(pipe)).toBe(DETECT_NO_LOCK);
+  });
+
+  it.each([
+    ['{"dependencies":{"a":"1"}}'],
+    ['{"devDependencies":{"a":"1"}}'],
+    ['{"depend\\u0065ncies":{"a":"1"}}'],
+    ['{"optionalDependencies":{"a":"1"}}'],
+    ['{"peerDependencies":{"a":"1"}}'],
+    ['{"workspaces":["web"]}'],
+    ['{"workspaces":{"packages":["web"]}}'],
+  ])("a package.json that may declare dependencies, with no lockfile (%s), is a missing lockfile", (manifest) => {
+    const ws = tmp();
+    writeFileSync(path.join(ws, "package.json"), manifest);
+    expect(detect(ws)).toBe(DETECT_NO_LOCK);
+  });
+
+  it("a small project without dependencies still has nothing to install", () => {
+    const ws = tmp();
+    writeFileSync(path.join(ws, "package.json"), '\uFEFF{"name":"tiny","scripts":{"test":"node test.js"},"dependencies":{}}');
+    expect(detect(ws)).toBe(DETECT_NONE);
+  });
+
+  const put = (ws: string, file: string, text: string): void => {
+    mkdirSync(path.dirname(path.join(ws, file)), { recursive: true });
+    writeFileSync(path.join(ws, file), text);
+  };
+
+  it("only a package in a subfolder declares dependencies and there is no lockfile: a missing lockfile", () => {
+    const ws = tmp();
+    put(ws, "web/package.json", '{"dependencies":{"react":"19.0.0"}}');
+    expect(detect(ws)).toBe(DETECT_NO_LOCK);
+    const spaced = tmp();
+    put(spaced, "a b/it's $(x)/package.json", '{"devDependencies":{"vitest":"3"}}');
+    expect(detect(spaced)).toBe(DETECT_NO_LOCK);
+  });
+
+  it("a pnpm workspace with no lockfile is a missing lockfile, though the root declares nothing", () => {
+    const ws = tmp();
+    put(ws, "package.json", '{"name":"root"}');
+    put(ws, "pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+    put(ws, "packages/a/package.json", '{"dependencies":{"zod":"3"}}');
+    expect(detect(ws)).toBe(DETECT_NO_LOCK);
+    rmSync(path.join(ws, "packages"), { recursive: true });
+    expect(detect(ws)).toBe(DETECT_NO_LOCK);
+  });
+
+  describe("a search that cannot see the whole project says so: it is neither nothing-to-install nor a missing lockfile", () => {
+    it("too deep", () => {
+      const deep = tmp();
+      put(deep, `${"d/".repeat(MAX_SEARCH_DEPTH + 1)}notes.txt`, "x");
+      expect(detect(deep)).toBe(DETECT_UNCHECKED);
+      const atBound = tmp();
+      put(atBound, `${"d/".repeat(MAX_SEARCH_DEPTH)}notes.txt`, "x");
+      expect(detect(atBound)).toBe(DETECT_NONE);
+    });
+
+    it("too many entries (the same script with the bound lowered to 3)", () => {
+      const lowered = DETECT_SCRIPT.replace(`++seen>${MAX_SEARCH_ENTRIES}`, "++seen>3");
+      expect(lowered).not.toBe(DETECT_SCRIPT);
+      const ws = tmp();
+      for (const n of ["a", "b", "c"]) put(ws, n, "x");
+      const run = (): number => {
+        try {
+          execFileSync("sh", ["-c", lowered, "fx-deps-detect", ws, "fresh"], { stdio: "pipe" });
+          return 0;
+        } catch (err) {
+          return (err as { status: number }).status;
+        }
+      };
+      expect(run()).toBe(DETECT_NONE);
+      put(ws, "d", "x");
+      expect(run()).toBe(DETECT_UNCHECKED);
+    });
+
+    it.each(["{not json", JSON.stringify({ name: "x".repeat(1_048_576) })])("a package.json that is not JSON or is over 1 MB", (text) => {
+      for (const file of ["package.json", "sub/package.json"]) {
+        const ws = tmp();
+        put(ws, file, text);
+        expect(detect(ws)).toBe(DETECT_UNCHECKED);
+      }
+    });
+
+    it("a package.json that cannot be read", () => {
+      const ws = tmp();
+      put(ws, "sub/package.json", "{}");
+      chmodSync(path.join(ws, "sub/package.json"), 0o000);
+      expect(detect(ws)).toBe(DETECT_UNCHECKED);
+    });
+
+    it("a linked package.json", () => {
+      const linked = tmp();
+      put(linked, "real.json", "{}");
+      mkdirSync(path.join(linked, "sub"));
+      symlinkSync(path.join(linked, "real.json"), path.join(linked, "sub/package.json"));
+      expect(detect(linked)).toBe(DETECT_UNCHECKED);
+    });
+
+    it("what the root declares is found first, whatever lies below: that stays a missing lockfile", () => {
+      const ws = tmp();
+      put(ws, "package.json", '{"dependencies":{"a":"1"}}');
+      put(ws, `${"a/".repeat(MAX_SEARCH_DEPTH + 1)}notes.txt`, "x");
+      put(ws, "sub/package.json", "{not json");
+      expect(detect(ws)).toBe(DETECT_NO_LOCK);
+      expect(DETECT_CAUSES[DETECT_NO_LOCK]).toBe("deps_lockfile_missing");
+      expect(DETECT_CAUSES[DETECT_UNCHECKED]).toBe("deps_project_unchecked");
+    });
+  });
+
+  it("a project with truly no dependencies, subfolders and node_modules included, has nothing to install", () => {
+    const ws = tmp();
+    put(ws, "package.json", '{"name":"tiny"}');
+    put(ws, "tools/package.json", '{"name":"tool","dependencies":{}}');
+    put(ws, "node_modules/x/package.json", '{"dependencies":{"y":"1"}}');
+    put(ws, "src/index.js", "1");
+    mkdirSync(path.join(ws, "empty"));
+    symlinkSync(ws, path.join(ws, "empty/loop"));
+    expect(detect(ws)).toBe(DETECT_NONE);
+  });
+
+  it("a lockfile inside node_modules or .git says nothing about the project", () => {
+    const ws = tmp();
+    for (const dir of ["node_modules/a", "web/node_modules/b", ".git/c"]) {
+      mkdirSync(path.join(ws, dir), { recursive: true });
+      writeFileSync(path.join(ws, dir, "package-lock.json"), "{}");
+    }
     expect(detect(ws)).toBe(DETECT_NONE);
   });
 

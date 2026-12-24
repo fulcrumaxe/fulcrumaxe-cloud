@@ -1,3 +1,4 @@
+import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { SANDBOX_CA_ENV } from "./sandboxEnv.js";
 import type { NetworkPolicyRule } from "./networkPolicy.js";
 
@@ -15,7 +16,9 @@ export function registryOnly(rules: readonly NetworkPolicyRule[]): NetworkPolicy
  *
  * Same behaviour as the local runner's install note: a regular, non-empty `pnpm-lock.yaml` means
  * `pnpm install --frozen-lockfile`, otherwise a regular, non-empty `package-lock.json` means `npm ci`, otherwise
- * nothing happens at all (no network change, no command). The install is its own sandbox command, run under the
+ * nothing happens at all (no network change, no command). A project that declares dependencies this cannot install (no usable lockfile, another
+ * manager's lockfile, a lockfile that is a link, or lockfiles only in subfolders) is a failed install with a fixed cause, not "nothing to install".
+ * The install is its own sandbox command, run under the
  * install-phase firewall; the port puts the run-phase firewall back before the agent command exists.
  *
  * Both scripts are fixed text. The only value that reaches them is the manager name, as a positional argument.
@@ -32,8 +35,55 @@ export const DETECT_NONE = 10;
 export const DETECT_PNPM = 11;
 export const DETECT_SKIP = 12;
 export const DETECT_NPM = 13;
-/** A lockfile over `MAX_LOCKFILE_BYTES`: not read, not installed from; reported as a failed install. */
+/** The answers that are the same on every try (see `DETECT_SCRIPT`): not installed; reported as a failed install with its cause. */
 export const DETECT_TOO_BIG = 14;
+export const DETECT_YARN = 15;
+export const DETECT_BUN = 16;
+export const DETECT_SHRINKWRAP = 17;
+export const DETECT_SUBFOLDER = 18;
+export const DETECT_LINKED = 19;
+export const DETECT_NO_LOCK = 20;
+/** The search for a `package.json` could not finish: nothing is known about the project's dependencies. */
+export const DETECT_UNCHECKED = 21;
+/** The search script's own exit for "a package.json declares dependencies"; any other failure means it could not finish. */
+const SEARCH_DECLARES = 5;
+export const DETECT_CAUSES: Readonly<Record<number, DepsCause>> = {
+  [DETECT_TOO_BIG]: "deps_lockfile_oversized",
+  [DETECT_YARN]: "deps_yarn",
+  [DETECT_BUN]: "deps_bun",
+  [DETECT_SHRINKWRAP]: "deps_shrinkwrap",
+  [DETECT_SUBFOLDER]: "deps_lockfile_subfolder",
+  [DETECT_LINKED]: "deps_lockfile_linked",
+  [DETECT_NO_LOCK]: "deps_lockfile_missing",
+  [DETECT_UNCHECKED]: "deps_project_unchecked",
+};
+const OTHER_LOCKFILES: ReadonlyArray<readonly [string, number]> = [["yarn.lock", DETECT_YARN], ["bun.lock", DETECT_BUN], ["bun.lockb", DETECT_BUN], ["npm-shrinkwrap.json", DETECT_SHRINKWRAP]];
+const LOCKFILE_NAMES = ["pnpm-lock.yaml", "package-lock.json", ...OTHER_LOCKFILES.map(([name]) => name)];
+/** How far the search for a `package.json` goes. A project larger than this is not called one with nothing to install. */
+export const MAX_SEARCH_DEPTH = 16;
+export const MAX_SEARCH_ENTRIES = 100_000;
+/**
+ * Exits 0 only when every `package.json` in the workspace (not under `node_modules` or `.git`) can be read and declares nothing to install, and the
+ * whole tree was looked at; `SEARCH_DECLARES` when one declares something; anything else when the search could not finish (too deep or too large, or a
+ * `package.json` that is a link, not a file, too big, unreadable or not JSON). Read as JSON, so no spelling of a key hides it. A folder's own
+ * `package.json` is read before its subfolders, so what the root declares is found whatever lies below. Links are not followed. File names stay
+ * inside node: none is part of the script text.
+ */
+const NO_DEPENDENCIES = [
+  'const fs=require("fs"),path=require("path");let seen=0;',
+  'const keys=["dependencies","devDependencies","optionalDependencies","peerDependencies","workspaces"];',
+  'const own=(e)=>e.name==="package.json"?0:1;',
+  "const walk=(d,depth)=>{for(const e of fs.readdirSync(d,{withFileTypes:true}).sort((a,b)=>own(a)-own(b))){",
+  'if(e.name==="node_modules"||e.name===".git")continue;',
+  `if(++seen>${MAX_SEARCH_ENTRIES})process.exit(1);`,
+  "const p=path.join(d,e.name);",
+  'if(e.name==="package.json"){',
+  "if(!e.isFile()||fs.statSync(p).size>1048576)process.exit(1);",
+  'const j=JSON.parse(fs.readFileSync(p,"utf8").replace(/^\\uFEFF/,""));',
+  `if(keys.some(k=>j[k]&&Object.keys(j[k]).length>0))process.exit(${SEARCH_DECLARES});`,
+  `}else if(e.isDirectory()){if(depth>=${MAX_SEARCH_DEPTH})process.exit(1);walk(p,depth+1);}}};`,
+  'walk(".",0);',
+].join("");
 export const MAX_LOCKFILE_BYTES = 20 * 1024 * 1024;
 
 /** The marker the install leaves inside `node_modules` once it succeeded: `<manager>:<sha256 of the lockfile>`. */
@@ -47,7 +97,18 @@ export const DETECT_SCRIPT = [
   'cd "$1" 2>/dev/null || exit ' + DETECT_NONE,
   'if [ -f pnpm-lock.yaml ] && [ ! -L pnpm-lock.yaml ] && [ -s pnpm-lock.yaml ]; then m=pnpm; f=pnpm-lock.yaml',
   'elif [ -f package-lock.json ] && [ ! -L package-lock.json ] && [ -s package-lock.json ]; then m=npm; f=package-lock.json',
-  `else exit ${DETECT_NONE}; fi`,
+  'else',
+  `  for l in pnpm-lock.yaml package-lock.json; do if [ -L "$l" ]; then exit ${DETECT_LINKED}; fi; done`,
+  `  for l in pnpm-lock.yaml package-lock.json; do if [ -e "$l" ]; then exit ${DETECT_NO_LOCK}; fi; done`,
+  ...OTHER_LOCKFILES.map(([name, code]) => `  if [ -e ${name} ] || [ -L ${name} ]; then exit ${code}; fi`),
+  // A search that fails says nothing about the project: it is asked again, and then counts as a check that did not answer.
+  `  sub=$(find . \\( -name node_modules -o -name .git \\) -prune -o -path './*/*' \\( ${LOCKFILE_NAMES.map((n) => `-name ${n}`).join(" -o ")} \\) -print) || exit 2`,
+  `  if [ -n "$sub" ]; then exit ${DETECT_SUBFOLDER}; fi`,
+  // No lockfile anywhere: a project that declares dependencies is not one with nothing to install.
+  `  if [ -e pnpm-workspace.yaml ] || [ -L pnpm-workspace.yaml ]; then exit ${DETECT_NO_LOCK}; fi`,
+  `  node -e '${NO_DEPENDENCIES}' 2>/dev/null`,
+  `  case $? in 0) ;; ${SEARCH_DECLARES}) exit ${DETECT_NO_LOCK} ;; *) exit ${DETECT_UNCHECKED} ;; esac`,
+  `  exit ${DETECT_NONE}; fi`,
   `if [ "$(wc -c < "$f")" -gt ${MAX_LOCKFILE_BYTES} ]; then exit ${DETECT_TOO_BIG}; fi`,
   'h=$(sha256sum "$f" | cut -d" " -f1) || exit 1',
   // The marker counts only on a resumed workspace ($2 = resume): on a fresh run the repo could ship its own.

@@ -542,9 +542,27 @@ export function failureSentence(e) {
   return WORDS.failed;
 }
 
+/**
+ * The causes the approve route refuses a review for, by the words its sentence carries, with what helps. A copy of packages/core/src/runActions/depsCause.ts
+ * (a core test pins the two equal). The server's text is only compared with these; what is shown is from here.
+ */
+const READ_IT_YOURSELF = "Review it yourself and merge or close it on GitHub.";
+const FIXED_CAUSES = [
+  ["this project uses yarn, which isn't supported yet", READ_IT_YOURSELF],
+  ["this project uses bun, which isn't supported yet", READ_IT_YOURSELF],
+  ["this project uses npm-shrinkwrap.json, which isn't supported yet", READ_IT_YOURSELF],
+  ["this project's only lockfile is in a subfolder, which isn't supported yet", READ_IT_YOURSELF],
+  ["this project's lockfile is a link, which isn't used", READ_IT_YOURSELF],
+  ["this project's lockfile is too large to install from", READ_IT_YOURSELF],
+  ["the lockfile is missing or empty", "Commit a pnpm-lock.yaml or package-lock.json in the root folder to the pull request, or review it yourself and merge or close it on GitHub."],
+  ["the whole project could not be checked for dependencies (it is too large or deep to search, or a package.json in it is a link, over 1 MB or could not be read)", READ_IT_YOURSELF],
+];
+
 /** The sentence for a refused press of a stalled row's button: the approve route's own refusals have their own words; the rest are the common ones. */
 export function stalledFailureSentence(e) {
   if (e && e.status === 409 && e.code === "already_running") return WORDS.stalledBusy;
+  const fixed = e && e.status === 409 && e.code === "not_approvable" ? FIXED_CAUSES.find(([words]) => String(e.message).includes(": " + words + ". ")) : undefined;
+  if (fixed) return "The cloud can't review this pull request: " + fixed[0] + ". " + fixed[1];
   if (e && (e.status === 404 || (e.status === 409 && e.code === "not_approvable"))) return WORDS.stalledGone;
   return failureSentence(e);
 }

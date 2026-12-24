@@ -455,9 +455,9 @@ export async function advanceReviewRunsStep(accountId: string, userId: string, w
 }
 
 /** Whether a reviewer whose run ended without a verdict is started again, and under which attempt (bounded by the fix-round limit; see reviewRerunBody). */
-export async function advanceReviewRerunStep(accountId: string, userId: string, workItemId: string, haltEpoch: number, headSha: string, rereview: number, role: string, ends: number): Promise<RerunOut> {
+export async function advanceReviewRerunStep(accountId: string, userId: string, workItemId: string, haltEpoch: number, headSha: string, rereview: number, role: string, ends: number, endCode?: string | null): Promise<RerunOut> {
   "use step";
-  return reviewRerunBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, headSha, rereview, role, ends);
+  return reviewRerunBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, headSha, rereview, role, ends, endCode);
 }
 
 export async function advanceReviewerOutcomeStep(accountId: string, runId: string): Promise<ReviewerOutcome> {
@@ -1515,7 +1515,7 @@ async function reviewUntilVerdict(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { 
     const v = await waitForReviewer(args, role, runId, async () => (await advanceStartReviewerStep(accountId, userId, workItemId, args.haltEpoch, ctx, pr, role, prior, rereview, (attemptOf.get(role) ?? 0) > 0 ? attemptOf.get(role) : undefined)).runId);
     if ("end" in v) return v;
     if (!v.noVerdict) return { verdict: v, pause: null };
-    const next = await advanceReviewRerunStep(accountId, userId, workItemId, args.haltEpoch, pr.headSha, rereview, role, ends);
+    const next = await advanceReviewRerunStep(accountId, userId, workItemId, args.haltEpoch, pr.headSha, rereview, role, ends, v.endCode);
     if (!next.rerun) {
       await advanceLogStep("advance.review_no_verdict", { work_item_id: workItemId, role, run_id: v.runId, reason: v.endCode, ends });
       return { verdict: v, pause: null };

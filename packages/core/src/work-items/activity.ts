@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { isItemWaitingOnAnswer } from '@fx/db/src/decisionAsks.js';
 import { clampForVisibility, type ClampVisibility } from '@fx/db/src/publicRepoClamp.js';
 import { NotFoundError } from '../tenancy/errors.js';
+import { DEPS_CAUSE_WORDS, depsCauseHelp, depsCauseOf } from '../runActions/depsCause.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { holdsSlotSql } from './slotRelease.js';
 import { HANDOFF_KIND, PROGRESS_EVENT_KINDS, RUNNER_EVENT_KIND, RUNNER_STATE_TYPES, RUNNER_WAITING_KIND, buildFeed } from '../onboarding/previewProgress.js';
@@ -408,6 +409,9 @@ export function reviewerNoVerdictSentence(reasons: readonly string[]): string | 
   const key = reasons[0] ?? '';
   const name = Object.hasOwn(REVIEWER_NAMES, key) ? REVIEWER_NAMES[key] : undefined;
   if (name === undefined) return null;
+  // A project that can never be installed: no model was run, and running the reviewer again would change nothing.
+  const cause = depsCauseOf(reasons);
+  if (cause !== undefined) return `The ${name} did not review this pull request: ${DEPS_CAUSE_WORDS[cause]}. No model was run for it and no changes were requested. ${depsCauseHelp(cause)}`;
   // A pass the platform did not count: the person is told what failed and what to do about it, not only that there is no verdict.
   if (reasons[1] === 'deps_install_failed' || reasons[1] === 'deps_install_unknown') {
     const what = reasons[1] === 'deps_install_failed' ? "the project's dependencies did not install where it ran" : 'we could not tell whether the project was installed where it ran';
@@ -416,6 +420,10 @@ export function reviewerNoVerdictSentence(reasons: readonly string[]): string | 
   const end = reasons[1] !== undefined && Object.hasOwn(NO_VERDICT_ENDS, reasons[1]) ? NO_VERDICT_ENDS[reasons[1]] : 'its run ended without a verdict';
   return `The ${name} could not finish reviewing this pull request: ${end}, every time it was tried. No verdict was recorded and no changes were requested. An owner or admin can press Continue the review for this item on the Needs you page; a reviewer you retried is counted then if it gave a verdict. Or review it yourself and merge or close it on GitHub.`;
 }
+
+/** The card's sentence when this stop is for a fixed install cause, else null. Such an item gets no button and no new review: it would end the same way. */
+export const fixedCauseSentence = (code: string | null, reasons: readonly string[]): string | null =>
+  code === 'reviewer_no_verdict' && depsCauseOf(reasons) !== undefined ? reviewerNoVerdictSentence(reasons) : null;
 
 /**
  * The notice for an item a reviewer could not verify here (`escalated` with code `reviewer_unverifiable`; reasons: the roles). It lists each criterion the reviewer

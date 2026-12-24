@@ -5,6 +5,8 @@ import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
+import { DEPS_CAUSE_WORDS } from '@fx/core/src/runActions/depsCause.js';
+import { reviewerNoVerdictSentence } from '@fx/core/src/work-items/activity.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 
@@ -171,6 +173,35 @@ describe('R6: stalled items list', () => {
     const byId = new Map((await read(f.who)).items.map((i) => [i.work_item_id, i]));
     expect(byId.get(fromPr)).toMatchObject({ stage: 'needs_human', action_label: null, can_act: false });
     expect(byId.get(fromBuild)).toMatchObject({ stage: 'needs_human', action_label: 'Build again', can_act: true });
+  });
+
+  it.each(Object.keys(DEPS_CAUSE_WORDS))('a review hold for the fixed cause %s: the row says what the card says and offers no button', async (cause) => {
+    const f = await fixture();
+    const id = await item(f.refs, 'needs_human');
+    const reasons = ['code_reviewer', cause, 'acceptance_tester', cause];
+    await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'pr_opened', 'needs_human', now() - interval '10 minutes', 'control_plane', 'x')`, [f.refs.accountId, id]);
+    await fact(f.refs, id, 'escalated', { code: 'reviewer_no_verdict', reasons, ageMinutes: 0 });
+    const row = (await read(f.who)).items[0]!;
+    expect(row).toMatchObject({ work_item_id: id, why: reviewerNoVerdictSentence(reasons), action_label: null, can_act: false });
+    expect(row.why).not.toMatch(/kept ending|Continue the review/);
+  });
+
+  it('after a new commit the row for a fixed cause offers Continue the review again', async () => {
+    const f = await fixture();
+    const id = await item(f.refs, 'needs_human');
+    await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'pr_opened', 'needs_human', now() - interval '10 minutes', 'control_plane', 'x')`, [f.refs.accountId, id]);
+    await fact(f.refs, id, 'escalated', { code: 'reviewer_no_verdict', reasons: ['code_reviewer', 'deps_lockfile_missing'], ageMinutes: 0 });
+    await fact(f.refs, id, 'pr_head_pushed', { code: 'synchronize', ageMinutes: 0 });
+    expect((await read(f.who)).items[0]).toMatchObject({ work_item_id: id, action_label: 'Continue the review', can_act: true });
+  });
+
+  it('a normal review hold keeps its sentence and the Continue the review button', async () => {
+    const f = await fixture();
+    const id = await item(f.refs, 'needs_human');
+    await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'pr_opened', 'needs_human', now() - interval '10 minutes', 'control_plane', 'x')`, [f.refs.accountId, id]);
+    // Dated after the move to Needs a person, as the real escalation is: only then is it a hold.
+    await fact(f.refs, id, 'escalated', { code: 'reviewer_no_verdict', reasons: ['code_reviewer', 'resource_limit'], ageMinutes: 0 });
+    expect((await read(f.who)).items[0]).toMatchObject({ why: 'A reviewer kept ending without a verdict.', action_label: 'Continue the review', can_act: true });
   });
 
   it('a build the worker refused at Spec ready is listed with the build button', async () => {

@@ -112,7 +112,9 @@ describe("the runner's own events in the event list", () => {
     expect(runnerEventLine({ type: "stage", stage: "deps_install_failed" })).toBe("Dependencies did not install");
     expect(runnerEventLine({ type: "stage", stage: "writing_result" })).toBe("Writing up the result");
     expect(runnerEventLine({ type: "stage", stage: "deps_install_unknown" })).toBe("Whether dependencies installed could not be checked");
-    expect(runnerEventLine({ type: "stage", stage: "pass_not_counted" })).toBe("This pass does not count: the dependencies were not installed");
+    expect(runnerEventLine({ type: "stage", stage: "pass_not_counted" })).toBe("This pass does not count: nothing shows the dependencies were installed");
+    expect(runnerEventLine({ type: "stage", stage: "deps_none" })).toBe("No dependencies to install");
+    expect(runnerEventLine({ type: "stage", stage: "deps_yarn" })).toBe("This project uses yarn, which isn't supported yet");
     expect(runnerEventLine({ type: "stage", stage: "later" })).toBe("Runner step");
   });
 });

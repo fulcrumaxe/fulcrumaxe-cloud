@@ -1,6 +1,7 @@
 import type { AdvanceFacade, AdvancePrSource, AdvanceRunStart } from "@fx/worker";
 import type { InstallationHttp, InstallationHttpKind, InstallationHttpTarget } from "@fx/github";
 import { ciWaitStopReasons, toCode } from "@fx/core/src/work-items/driverEvents.js";
+import { isDepsCause } from "@fx/core/src/runActions/depsCause.js";
 import {
   ReviewPromptInputError,
   assembleFixPrompt,
@@ -249,9 +250,10 @@ export interface RerunOut {
  * verdict, since the item's last `reviewer_no_verdict` escalation). The stored count is what a workflow that restarted (a spending-limit pause resumed it, so `ends`
  * began again at 1) cannot lose. It starts again only after a person's Approve at Needs a person: that is the one way past the escalation.
  */
-export async function reviewRerunBody(worker: ReviewWorker | null, who: StepWho, headSha: string, rereview: number, role: string, ends: number): Promise<RerunOut> {
+export async function reviewRerunBody(worker: ReviewWorker | null, who: StepWho, headSha: string, rereview: number, role: string, ends: number, endCode?: string | null): Promise<RerunOut> {
   const bound = noVerdictEndsBound();
-  if (!worker || typeof worker.advanceReviewRuns !== "function" || !REVIEW_ROLES.includes(role) || ends >= bound) return { rerun: false, attempt: 0, bound };
+  // A project that can never be installed ends every run of the reviewer the same way: it is not started again.
+  if (!worker || typeof worker.advanceReviewRuns !== "function" || !REVIEW_ROLES.includes(role) || ends >= bound || isDepsCause(endCode)) return { rerun: false, attempt: 0, bound };
   const mine = (await worker.advanceReviewRuns(who, { headSha, rereview })).find((r) => r.role === role);
   if ((mine?.noVerdictEnds ?? 0) >= bound) return { rerun: false, attempt: 0, bound };
   return { rerun: true, attempt: (mine?.attempt ?? 0) + 1, bound };

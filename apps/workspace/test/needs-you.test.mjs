@@ -764,6 +764,13 @@ describe("items that stopped on their own (R6)", () => {
     expect(JSON.stringify(f.list.state)).not.toContain(SERVER_TEXT);
   });
 
+  it("a press refused for a known install cause says that cause on the card, not that the item moved on", async () => {
+    const refusal = "The code reviewer did not review this pull request: this project uses yarn, which isn't supported yet. No model was run for it and no changes were requested. Review it yourself and merge or close it on GitHub.";
+    const f = await loaded({ [GET]: listOf([]), [STALLED_GET]: { items: [stalled(1)], not_shown: 0 }, [APPROVE(1)]: fail(409, "not_approvable", { message: refusal }) });
+    await f.list.unstick(f.list.state.rows[0].id);
+    expect(f.list.state.error).toBe("The cloud can't review this pull request: this project uses yarn, which isn't supported yet. Review it yourself and merge or close it on GitHub.");
+  });
+
   it("a row with no button sends nothing when its id is pressed", async () => {
     const f = await loaded({ [GET]: listOf([]), [STALLED_GET]: { items: [stalled(1, { can_act: false })], not_shown: 0 } });
     await f.list.unstick(f.list.state.rows[0].id);

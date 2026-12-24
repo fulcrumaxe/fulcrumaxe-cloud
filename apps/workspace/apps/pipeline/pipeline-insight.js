@@ -194,6 +194,7 @@ const REASON_WORDS = {
   held_spend_question_open: "a spending question about it is not answered yet, so the cloud did not merge it",
   held_start_needs_person: "your settings ask first, so the cloud did not merge it",
   public_repo_clamp: "this repository is public or could not be checked, so a person merges",
+  install_unrecorded: "a review did not record whether the dependencies were installed, so a person merges",
   human_merge_only: "the operator set this repository so that a person merges",
   removed_from_merge_queue_by_you: "you removed it from GitHub's merge queue, so the cloud does not queue or merge it until you press Queue again or Check the merge",
   removed_from_merge_queue_by_person: "a person removed it from GitHub's merge queue, so the cloud does not queue or merge it until you press Queue again or Check the merge",
@@ -733,6 +734,7 @@ export function childLaunchLine(data) {
 export const PERSON_MERGES_REASONS = [
   "auto_merge_not_allowed",
   "public_repo_clamp",
+  "install_unrecorded",
   "human_merge_only",
   "local_review_not_enabled",
   "local_reviews_passed_advisory",

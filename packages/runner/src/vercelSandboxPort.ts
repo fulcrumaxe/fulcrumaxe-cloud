@@ -13,7 +13,7 @@ import {
   DETECT_PNPM,
   DETECT_SCRIPT,
   DETECT_SKIP,
-  DETECT_TOO_BIG,
+  DETECT_CAUSES,
   INSTALL_OUTPUT_BUFFER_CHARS,
   INSTALL_SCRIPT,
   INSTALL_TAIL_MAX_CHARS,
@@ -22,6 +22,9 @@ import {
   installEnv,
   type DepsOutcome,
 } from "./depsInstall.js";
+import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
+import { REVIEWER_ROLES } from "@fx/core/src/runActions/retryKind.js";
+import { DepsUnsupportedError } from "./executionTarget.js";
 import { CLONE_EXIT_TOO_LARGE, CLONE_OUTPUT_BUFFER_CHARS, CLONE_TIMEOUT_MS, CloneError, buildCloneCommand, redactedCloneTail, type CloneTarget } from "./repoClone.js";
 import { isKnownStreamJsonType, isMalformedAssistant, normalizeMessage } from "@fx/runtime/src/streamJson.js";
 import type { AgentHandle, NormalizedEvent } from "./types.js";
@@ -1463,7 +1466,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     opts: StartDetachedOptions,
     workdir: string,
     resuming: boolean,
-  ): Promise<{ outcome: DepsOutcome; exitCode?: number | null; tail?: string; unknown?: boolean }> {
+  ): Promise<{ outcome: DepsOutcome; exitCode?: number | null; tail?: string; unknown?: boolean; cause?: DepsCause }> {
     const where = { env: installEnv(workdir) };
     const detect = async (): Promise<number | undefined> => {
       try {
@@ -1474,14 +1477,17 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       }
     };
     // The answers the script gives. Any other, or none, is asked for once more: it changes nothing, and one lost answer must not leave the project uninstalled.
-    const answers: ReadonlyArray<number | undefined> = [DETECT_NONE, DETECT_SKIP, DETECT_PNPM, DETECT_NPM, DETECT_TOO_BIG, 1];
+    const answers: ReadonlyArray<number | undefined> = [DETECT_NONE, DETECT_SKIP, DETECT_PNPM, DETECT_NPM, ...Object.keys(DETECT_CAUSES).map(Number), 1];
     let detected = await detect();
     if (!answers.includes(detected)) detected = await detect();
     if (detected === DETECT_NONE) return { outcome: "none" };
     if (detected === DETECT_SKIP) return { outcome: "skipped" };
     // `unknown`: the check itself did not answer (the command threw, or an exit no line of the script gives), so whether there is anything to install is not known.
-    // Exit 1 is a lockfile that could not be hashed and `DETECT_TOO_BIG` one that is too large: both found a lockfile.
-    if (detected !== DETECT_PNPM && detected !== DETECT_NPM) return { outcome: "failed", exitCode: detected ?? null, tail: "", ...(detected !== 1 && detected !== DETECT_TOO_BIG && { unknown: true }) };
+    // Exit 1 is a lockfile that could not be hashed: something to install was found. A `cause` is an answer every later try gives too.
+    if (detected !== DETECT_PNPM && detected !== DETECT_NPM) {
+      const cause = detected === undefined ? undefined : DETECT_CAUSES[detected];
+      return { outcome: "failed", exitCode: detected ?? null, tail: "", ...(cause !== undefined ? { cause } : detected !== 1 && { unknown: true }) };
+    }
 
     let installRules: NetworkPolicyRule[];
     try {
@@ -1699,7 +1705,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         await writeAgentFiles();
         // D#2 PREVIEW-RUNNER-EVENTS: the sandbox is up, locked down and loaded; the agent command is next. Best effort:
         // a progress mark that fails to record never fails the launch.
-        const mark = async (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_install_failed" | "deps_install_unknown"): Promise<void> => {
+        const mark = async (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | DepsCause): Promise<void> => {
           try {
             await opts.onStage?.(stage);
           } catch {
@@ -1716,7 +1722,15 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         if (opts.installPolicy !== undefined && opts.workdir !== undefined) {
           const deps = await installDependencies(sandbox, opts, opts.workdir, resuming);
           if (run.stopped) return undefined;
+          if (deps.cause !== undefined) {
+            await mark("deps_install_failed");
+            await mark(deps.cause);
+            // A review of a project that can never be installed could not count: it ends here, before any model is called.
+            if (REVIEWER_ROLES.includes(opts.role)) throw new DepsUnsupportedError(deps.cause);
+          }
           const line = depsPromptLine(deps.outcome);
+          // A reviewer's pass counts only where an install mark says how the project was set up, so "nothing to install" is marked too.
+          if (line === undefined) await mark("deps_none");
           if (line !== undefined) {
             // Repo scripts ran as the agent's own user (which can sudo): what the agent will be started from is checked again and
             // rewritten from the runner's own text, never trusted from before the install. A CLI that no longer matches its pin
@@ -1725,7 +1739,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
             if (run.stopped) return undefined;
             promptBody = `${promptBody}\n\n${line}`;
             await writeAgentFiles();
-            await mark(deps.unknown ? "deps_install_unknown" : deps.outcome === "failed" ? "deps_install_failed" : "deps_installed");
+            if (deps.cause === undefined) await mark(deps.unknown ? "deps_install_unknown" : deps.outcome === "failed" ? "deps_install_failed" : "deps_installed");
             try {
               opts.onInstall?.({ outcome: deps.outcome === "failed" ? "failed" : deps.outcome === "skipped" ? "skipped" : "installed", ...(deps.exitCode !== undefined && { exitCode: deps.exitCode }), ...(deps.tail !== undefined && { tail: deps.tail }) });
             } catch {

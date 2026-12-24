@@ -71,6 +71,11 @@ async function world(mode: Mode): Promise<World> {
         [accountId, workItemId, role, HEAD, runnerId],
       );
     }
+    // What the runner's install records; a review without it holds the automatic merge.
+    await h.admin.query(
+      `INSERT INTO run_events (account_id, run_id, seq, kind, payload) SELECT account_id, id, 1, 'run.stage', '{"stage":"deps_installed"}'::jsonb FROM agent_runs WHERE work_item_id = $1 AND role <> 'executor'`,
+      [workItemId],
+    );
   } else {
     for (const role of ["code-reviewer", "acceptance-tester"]) {
       await h.admin.query(

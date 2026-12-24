@@ -88,13 +88,18 @@ async function world(opts: { executionMode?: string; repo?: Partial<FakeRepoStat
 const httpFor = (w: World) => (w.local ? fakeGitHubLocal(w.gh).http : fakeGitHubRest(w.gh));
 
 /** A reviewer run on HEAD. Runner runs are `runner_local` ones by default. */
-async function run(w: World, role: string, verdict: string, over: { runnerId?: string | null; runtime?: string; mode?: string | null; head?: string; extra?: Record<string, unknown> } = {}): Promise<void> {
+async function run(w: World, role: string, verdict: string, over: { runnerId?: string | null; runtime?: string; mode?: string | null; head?: string; extra?: Record<string, unknown>; installMark?: "deps_installed" | "deps_none" | null } = {}): Promise<void> {
   const runtime = over.runtime ?? "runner";
-  await h.admin.query(
+  const { rows } = await h.admin.query<{ id: string }>(
     `INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha, execution_mode, runner_id)
-     VALUES ($1, $2, $3, $4, 'succeeded', $5::jsonb, $6, $7, $8)`,
+     VALUES ($1, $2, $3, $4, 'succeeded', $5::jsonb, $6, $7, $8) RETURNING id`,
     [w.accountId, w.workItemId, role, runtime, JSON.stringify({ verdict, ...(over.extra ?? {}) }), over.head ?? HEAD, over.mode === undefined ? (runtime === "runner" ? "runner_local" : "sandbox") : over.mode, over.runnerId === undefined ? (runtime === "runner" ? w.adminRunner : null) : over.runnerId],
   );
+  // What the install records; the gate holds the automatic merge of a review that has none.
+  const mark = over.installMark === undefined ? "deps_installed" : over.installMark;
+  // A cloud run's launch records `sandbox_ready` before the install.
+  const stages = [...(runtime === "production" ? ["sandbox_ready"] : []), ...(mark === null ? [] : [mark])];
+  for (const [i, stage] of stages.entries()) await h.admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, $3, 'run.stage', $4::jsonb)", [w.accountId, rows[0]!.id, i + 1, JSON.stringify({ stage })]);
 }
 /** Every reviewer the gate requires passes. On a runner_local repo that includes the security reviewer: the file list has paths and no patches, so it is always required. */
 const passBoth = async (w: World, over: Parameters<typeof run>[3] = {}) => {
@@ -133,6 +138,33 @@ describe("runner_local: every condition met", () => {
     const out = await gate(w);
     expect(reasonsOf(out)).toEqual(["no_branch_protection"]);
     expect(w.gh.merges).toEqual([]);
+  });
+
+  it("a review that recorded nothing to install counts like an installed one", async () => {
+    const w = await world();
+    await passBoth(w, { installMark: "deps_none" });
+    expect((await gate(w)).outcome).toBe("merged");
+  });
+
+  it("a passing review with no install mark: the cloud does not merge by itself, and only that reason is given", async () => {
+    const w = await world();
+    await passBoth(w, { installMark: null });
+    const out = await gate(w);
+    expect(reasonsOf(out)).toEqual(["install_unrecorded"]);
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("a cloud review with no mark (one that ended before the mark was required) holds the automatic merge too", async () => {
+    const w = await world({ executionMode: "sandbox" });
+    await passBoth(w, { runtime: "production", installMark: null });
+    expect(reasonsOf(await gate(w))).toEqual(["install_unrecorded"]);
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("where a person merges anyway, the missing mark adds no reason", async () => {
+    const w = await world({ autoMerge: false });
+    await passBoth(w, { installMark: null });
+    expect(reasonsOf(await gate(w))).toEqual(["auto_merge_not_allowed"]);
   });
 
   it("the owner of the account counts as an admin registrant", async () => {
