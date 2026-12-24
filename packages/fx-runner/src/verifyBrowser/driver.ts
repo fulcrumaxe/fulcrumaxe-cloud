@@ -87,6 +87,8 @@ export class ToolError extends Error {
   }
 }
 
+const REFUSED_LOAD = /^Failed to load resource: (?:the server responded with a status of 40[13] |net::ERR_BLOCKED_BY_CLIENT)/;
+
 export interface PageDriver {
   go(url: string): Promise<void>;
   url(): string;
@@ -147,7 +149,8 @@ export interface DriverConfig {
   trustedCaSpki?: string | undefined;
   /** The Vercel protection bypass secret, only when the server found the base origin to be the registered cloud origin. Sent to the base origin alone (bypass.ts); never logged or reported. */
   bypassSecret?: string | undefined;
-  onConsole(type: string, text: string): void;
+  /** `refusedLoad`: the browser's own message for a request answered 401 or 403, or stopped by our rules. */
+  onConsole(type: string, text: string, refusedLoad?: boolean): void;
   /** When set, told of every request the browser sends and how it ended (refusals.ts). The sandbox server sets it; a runner does not. */
   refusals?: RefusalLog | undefined;
   /** Run on a download's file name before it is reduced to the safe alphabet. The sandbox server removes values with it; a runner sets nothing. */
@@ -468,7 +471,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       answer.catch(() => undefined);
     });
     await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Response" }] });
-    page.on("console", (m) => cfg.onConsole(m.type(), m.text()));
+    // The browser's own message about a load has no arguments; whatever a page logs itself has some, so a page's own error is never taken for a refusal.
+    page.on("console", (m) => cfg.onConsole(m.type(), m.text(), m.args().length === 0 && REFUSED_LOAD.test(m.text())));
     page.on("pageerror", (e) => cfg.onConsole("error", e.message));
     // The ref comes from the model, so it is checked against a fixed shape before it is used; it is never a selector of the model's making.
     const target = async (ref: string) => {

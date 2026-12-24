@@ -32,6 +32,12 @@ beforeAll(async () => {
       loads.push(`${url.pathname}${url.search}`);
       return void res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><body><p>Page ${url.pathname}</p><button onclick="fetch('/api/save', { method: 'POST', body: '{}' })">Save</button></body>`);
     }
+    // A page that causes each kind of console error; the last line of its own repeats the browser's words for a refusal.
+    if (url.pathname === "/errors") {
+      return void res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><script>fetch('/refused'); fetch('/broken'); fetch('http://elsewhere.invalid/x').catch(() => {}); console.error('Failed to load resource: the server responded with a status of 403 (own)'); setTimeout(() => { throw new Error('boom'); }, 0)</script>`);
+    }
+    if (url.pathname === "/refused") return void res.writeHead(403).end();
+    if (url.pathname === "/broken") return void res.writeHead(500).end();
     return void res.writeHead(204).end();
   });
   await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
@@ -146,3 +152,20 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the verify server with a real 
     expect(answer.reloads_seen).toEqual({ c1: 1, c2: 0 });
   }, 90_000);
 });
+
+describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver tells a refused load from a page's own error", () => {
+  it("marks only the browser's own message about a refused request", async () => {
+    const seen: Array<[string, boolean]> = [];
+    const d = await launchDriver({ base, executablePath: EXE!, jobDir: work, hostEnv: { PATH: process.env.PATH }, onConsole: (type, text, refused) => void (type === "error" && seen.push([text, refused === true])) });
+    try {
+      await d.go(`${base.origin}/errors`);
+      await expect.poll(() => seen.length, { timeout: 15_000 }).toBe(5);
+      const said = seen.map(([text, refused]) => `${refused ? "refused" : "error"} ${/status of (\d+)|net::(\w+)|(boom)/.exec(text)?.slice(1).find(Boolean)}`).sort();
+      // The second "403" is the page's own line, which is an error of the app like any other.
+      expect(said).toEqual(["error 403", "error 500", "error boom", "refused 403", "refused ERR_BLOCKED_BY_CLIENT"]);
+    } finally {
+      await d.close();
+    }
+  }, 60_000);
+});
+

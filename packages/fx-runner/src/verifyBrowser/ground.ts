@@ -9,7 +9,7 @@ const MAX_ENVELOPE_BYTES = 1_048_576;
 const MAX_JOURNEYS = 60;
 const MAX_STEPS = 20;
 const MAX_STEP_TEXT = 300;
-const MAX_CONSOLE_ERRORS = 100_000;
+export const MAX_CONSOLE_ERRORS = 100_000;
 const JOURNEY_ID = /^[a-z][a-z0-9_]{0,39}$/;
 const RESULTS = ["pass", "fail", "blocked"];
 /** The most writes one journey may report (the cloud's parse holds the same bound). */

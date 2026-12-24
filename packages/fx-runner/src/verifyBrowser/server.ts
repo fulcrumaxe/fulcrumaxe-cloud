@@ -4,7 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import { bypassAllowedFor } from "./bypass.js";
 import { proofLine, proofValues } from "./download.js";
 import { findChromium, launchDriver, ToolError, type DriverConfig, type PageDriver } from "./driver.js";
-import { SIGNED_IN_AS_UNAVAILABLE, groundAnswer } from "./ground.js";
+import { SIGNED_IN_AS_UNAVAILABLE, groundAnswer, MAX_CONSOLE_ERRORS } from "./ground.js";
 import { MAX_HAND_BACKS, handBackText, lackingIds, missingEvidence, notPassed, stricter, withdraw, type Written } from "./handBack.js";
 import { ANSWER_SCHEMA, REFUSAL_SETTLE_MS, type RefusalLog } from "./refusals.js";
 import { isAllowedUrl, parseBase, resolveOpenPath, type BasePin } from "./pin.js";
@@ -191,6 +191,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   /** A checked answer with the server's own facts about it, as the browser has them now. */
   const compose = (journeys: Written["journeys"], extra: Record<string, unknown>, waiting: ReturnType<RefusalLog["waiting"]> | undefined): Written => {
     const answer = { journeys };
+    // The error count is the server's own, journey by journey: what the model sent is replaced.
+    for (const j of answer.journeys) j.console_errors = Math.min(trace.errorsOf(j.id), MAX_CONSOLE_ERRORS);
     // Bug 175: for every journey this answer names that was begun, how many writes the browser saw while it was checked. Left out when no browser ever started (nothing was observed).
     const named = answer.journeys.map((j) => j.id).filter((id) => journeyWrites.has(id) && !unknownJourneys.has(id));
     const writes = driver === undefined || named.length === 0 ? undefined : { writes_seen: Object.fromEntries(named.map((id) => [id, journeyWrites.get(id)!])) };
@@ -236,7 +238,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     if (driver !== undefined) return driver;
     const executablePath = opts.executablePath ?? findChromium(opts.hostEnv);
     if (executablePath === undefined) throw new ToolError("no_browser");
-    const started = await open({ base, executablePath, jobDir: opts.jobDir, storageStatePath: opts.storageStatePath, hostEnv: opts.hostEnv, ignoreHttpsErrors: opts.ignoreHttpsErrors, ...(opts.bypassSecret !== undefined && bypassAllowedFor(base, opts.cloudOrigin) ? { bypassSecret: opts.bypassSecret } : {}), ...(opts.log === undefined ? {} : { log: opts.log }), onConsole: (t, x) => trace.console(t, cleanPageText(x, 300)), ...(opts.refusals === undefined ? {} : { refusals: opts.refusals }) });
+    const started = await open({ base, executablePath, jobDir: opts.jobDir, storageStatePath: opts.storageStatePath, hostEnv: opts.hostEnv, ignoreHttpsErrors: opts.ignoreHttpsErrors, ...(opts.bypassSecret !== undefined && bypassAllowedFor(base, opts.cloudOrigin) ? { bypassSecret: opts.bypassSecret } : {}), ...(opts.log === undefined ? {} : { log: opts.log }), onConsole: (t, x, r) => trace.console(t, cleanPageText(x, 300), r), ...(opts.refusals === undefined ? {} : { refusals: opts.refusals }) });
     // The job may have been stopped while the browser was starting: nothing launched after a stop is kept.
     if (stopped) {
       await started.close().catch(() => undefined);
@@ -337,7 +339,10 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       if (!journeyReloads.has(currentJourney)) journeyReloads.set(currentJourney, 0);
       return ok("journey started");
     }
-    if (name === "console") return shown(`console_errors: ${trace.consoleErrors}`, trace.consoleLines.join("\n"));
+    if (name === "console") {
+      const here = trace.consoleHere();
+      return shown(`console_errors: ${here.errors}\nrefused_requests_not_counted: ${here.refused}`, here.lines.join("\n"));
+    }
     if (!trace.started()) return fail("no_journey", "call begin_journey with the journey id first");
     if (!trace.takeCall()) return fail("call_budget_used", "submit_answer now");
     const d = await browser();
