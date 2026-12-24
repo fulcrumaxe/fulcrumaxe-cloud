@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { readPublicPull } from "@fx/core/src/repos/planePushRecord.js";
 import { removeIntentRecent } from "@fx/core/src/work-items/queueIntent.js";
 import { DEQUEUE_SUCCESS_CODES, dequeueReasonCode, enqueueDedupeKey, enqueueGeneration, enqueuedHead, personRequeueCycle, queueEscalationKey, queueRemovalActor, recordDriverEvent, removalFactReason, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
@@ -34,15 +35,16 @@ export const NOT_IN_QUEUE_CODE = "not_in_queue_reconciled";
  * any other reason is the queue's). It fails toward a person (no automatic retry, never toward a merge): no event, a read that failed (`undefined`), an event for another head
  * than the queued one, or an actor that is neither a `User` nor a `Bot` all read as `user`. Who "you" are is not decided here; the removal is matched with the audit row at read time (B6-5).
  */
-export function removalActor(removal: QueueRemovalReading | null | undefined, queuedHead: string): "user" | "app" {
-  if (!removal || removal.beforeCommitOid !== queuedHead) return "user";
-  if (removal.actorType !== "User" && removal.actorType !== "Bot") return "user";
+export function removalActor(removal: QueueRemovalReading | null | undefined, queuedHead: string): "user" | "app" | "unknown" {
+  if (!removal || removal.beforeCommitOid !== queuedHead) return "unknown";
+  if (removal.actorType !== "User" && removal.actorType !== "Bot") return "unknown";
   return queueRemovalActor(dequeueReasonCode(removal.reason), removal.actorType);
 }
 
 export interface ReconcileDeps {
   /** Opens the repository's GitHub client, only when there is something to read; null when the cloud does not read this repository. */
-  github(): Promise<{ getQueueEntry(pr: PullRequestRef): Promise<QueueEntryReading>; getLastQueueRemoval?(pr: PullRequestRef): Promise<QueueRemovalReading | null> } | null>;
+  /** `code`: a paired item's public repository, where its queued pull request is. Absent: the item's own repository. */
+  github(code?: { owner: string; name: string }): Promise<{ getQueueEntry(pr: PullRequestRef): Promise<QueueEntryReading>; getLastQueueRemoval?(pr: PullRequestRef): Promise<QueueRemovalReading | null> } | null>;
   inTenant<T>(accountId: string, fn: (client: PoolClient) => Promise<T>): Promise<T>;
   now?(): Date;
 }
@@ -68,6 +70,8 @@ interface Candidate {
   enqueueCode: string | null;
   queueEntryId: string | null;
   enqueuedAt: Date;
+  /** A paired item's public pull request, the one in the queue. `prNumber` and `headSha` stay the private pair its facts use. */
+  public?: { owner: string; name: string; prNumber: number } | null;
   /** The newest removal of the enqueued head by GitHub's queue (not its success reason), or null while the facts still say it waits there. */
   removedAt: Date | null;
 }
@@ -107,16 +111,31 @@ export async function reconcileHostQueued(deps: ReconcileDeps, input: { accountI
   const out: ReconcileResult = { reads: 0, settled: 0, escalated: 0 };
   if (input.maxReads <= 0) return out;
   const now = deps.now?.() ?? new Date();
-  const due = await deps.inTenant(accountId, (c) => candidates(c, accountId, repoId, now, input.maxReads));
+  // Which pull request is in each entry's queue is read with the entries: a paired item's is its public one, and the private one must never be read in its place.
+  const due = await deps.inTenant(accountId, async (c) => {
+    const rows = await candidates(c, accountId, repoId, now, input.maxReads);
+    for (const row of rows) row.public = await readPublicPull(c, accountId, row.workItemId);
+    return rows;
+  });
   if (due.length === 0) return out;
   // A client that cannot be opened (token, or a repository the cloud no longer reads) is no answer either: nothing is read, and the no-answer limit still applies.
-  let github: Awaited<ReturnType<ReconcileDeps["github"]>> = null;
-  try {
-    github = await deps.github();
-  } catch (err) {
-    reportError(err, { stage: "merge_queue.reconcile_open" });
-  }
+  // One client per repository read: the item's own, and a paired item's public one.
+  const clients = new Map<string, Awaited<ReturnType<ReconcileDeps["github"]>>>();
+  const open = async (code?: { owner: string; name: string }): Promise<Awaited<ReturnType<ReconcileDeps["github"]>>> => {
+    const key = code === undefined ? "" : `${code.owner}/${code.name}`;
+    if (!clients.has(key)) {
+      try {
+        clients.set(key, await deps.github(code));
+      } catch (err) {
+        clients.set(key, null);
+        reportError(err, { stage: "merge_queue.reconcile_open" });
+      }
+    }
+    return clients.get(key)!;
+  };
   for (const row of due) {
+    const github = await open(row.public ?? undefined);
+    const read = { repoId, prNumber: row.public?.prNumber ?? row.prNumber };
     let reading: QueueEntryReading | null = null;
     if (github !== null) {
       try {
@@ -129,7 +148,7 @@ export async function reconcileHostQueued(deps: ReconcileDeps, input: { accountI
       }
       out.reads += 1;
       try {
-        reading = await github.getQueueEntry({ repoId, prNumber: row.prNumber });
+        reading = await github.getQueueEntry(read);
       } catch (err) {
         // An unreadable answer is not an answer: the entry is read again after the interval, and the no-answer limit still applies.
         reportError(err, { stage: "merge_queue.reconcile_read" });
@@ -143,7 +162,7 @@ export async function reconcileHostQueued(deps: ReconcileDeps, input: { accountI
       try {
         // A recent Remove press of this head is "you" and needs no answer from GitHub: the read is skipped.
         pressed = await deps.inTenant(accountId, (c) => removeIntentRecent(c, accountId, row.workItemId, row.prNumber, row.headSha));
-        if (!pressed && github?.getLastQueueRemoval) removal = await github.getLastQueueRemoval({ repoId, prNumber: row.prNumber });
+        if (!pressed && github?.getLastQueueRemoval) removal = await github.getLastQueueRemoval(read);
       } catch (err) {
         reportError(err, { stage: "merge_queue.reconcile_removal_read" });
       }
@@ -165,11 +184,13 @@ async function settle(client: PoolClient, a: { accountId: string; repoId: string
   if (reading?.merged) {
     // The queue's merge, as the webhook records it: one row per pull request and head, the entry settled as the gate's, then the item.
     const merged = reading.headSha;
-    await recordDriverEvent(client, accountId, { ...base, kind: "merged_via_queue", dedupeKey: `mergedq:${row.prNumber}:${merged}`, headSha: merged, ...(row.queueEntryId !== null ? { queueEntryId: row.queueEntryId } : {}) });
+    // The merge is of the pull request that was in the queue (a paired item's public one), as the webhook records it.
+    const mergedPr = row.public?.prNumber ?? row.prNumber;
+    await recordDriverEvent(client, accountId, { ...base, prNumber: mergedPr, kind: "merged_via_queue", dedupeKey: `mergedq:${mergedPr}:${merged}`, headSha: merged, ...(row.queueEntryId !== null ? { queueEntryId: row.queueEntryId } : {}) });
     // D#7 DW-R4: the receipt for the queue's merge, as the webhook writes it (one per merge; a replay answers the first). A miss is reported and never stops the settle.
     await recordMergeReceiptOn(client, { accountId, workItemId: row.workItemId, eventHead: merged, reviewHeads: [merged, row.headSha], outcome: "merged", decidedBy: { kind: "merge_enqueued", head: row.headSha } });
     if (merged !== row.sentHead) {
-      const { recorded } = await recordDriverEvent(client, accountId, { ...base, kind: "escalated", dedupeKey: `merged_head_differs:${row.prNumber}:${merged}`, code: "merged_head_differs", headSha: merged });
+      const { recorded } = await recordDriverEvent(client, accountId, { ...base, prNumber: mergedPr, kind: "escalated", dedupeKey: `merged_head_differs:${mergedPr}:${merged}`, code: "merged_head_differs", headSha: merged });
       if (recorded) reportError(new Error("merged head differs from the head the merge gate sent to the merge queue"), { stage: "github.merged_head_differs" });
     }
     const entry = await settlePullRequest(client, { accountId, repoId, prNumber: row.prNumber, merged: true });
@@ -183,7 +204,7 @@ async function settle(client: PoolClient, a: { accountId: string; repoId: string
     let changed = false;
     if (row.removedAt === null) {
       const key = `dequeued:reconciled:${row.enqueueSeq}`;
-      changed = (await recordDriverEvent(client, accountId, { ...base, kind: "merge_dequeued", dedupeKey: key, code: NOT_IN_QUEUE_CODE, reasons: [removalFactReason(pressed, removalActor(removal, row.headSha))], headSha: row.headSha, ...(row.queueEntryId !== null ? { queueEntryId: row.queueEntryId } : {}) })).recorded;
+      changed = (await recordDriverEvent(client, accountId, { ...base, kind: "merge_dequeued", dedupeKey: key, code: NOT_IN_QUEUE_CODE, reasons: [removalFactReason(pressed, removalActor(removal, row.sentHead))], headSha: row.headSha, ...(row.queueEntryId !== null ? { queueEntryId: row.queueEntryId } : {}) })).recorded;
     }
     const s = await settleHostDequeue(client, { accountId, repoId, prNumber: row.prNumber, headSha: row.headSha });
     if (s.outcome === "exhausted") await handToPerson(client, accountId, row.workItemId, row.headSha);

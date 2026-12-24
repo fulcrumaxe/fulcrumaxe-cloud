@@ -750,6 +750,8 @@ describe("D#483 S5-j2a2: the order check of a paired item reads the code reposit
         { accountId: w.accountId, workItemId: w.workItemId, prNumber: w.priv.prNumber },
       );
       expect(out.outcome).toBe("merge_enqueued");
+      // The fixture sets the stage directly; a real item has the transition that put it there, which a press is read against.
+      await h.admin.query("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'discussing', 'pr_opened', now(), 'control_plane', gen_random_uuid()::text)", [w.accountId, w.workItemId]);
       return w;
     };
     const holders = async (w: World) => (await h.admin.query<{ holder: string }>("SELECT holder FROM repo_merge_leases WHERE repo_id = $1", [w.repoId])).rows.map((r) => r.holder);
@@ -787,6 +789,69 @@ describe("D#483 S5-j2a2: the order check of a paired item reads the code reposit
       const { rows } = await h.admin.query<{ head_sha: string; dedupe_key: string }>("SELECT head_sha, dedupe_key FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_enqueued'", [w.workItemId]);
       expect(rows.map((r) => r.head_sha)).toEqual([HEAD]);
       expect(rows.map((r) => enqueuedHead(r.dedupe_key, r.head_sha))).toEqual([PUB_HEAD]);
+    });
+
+    const remove = (w: World, reasons: string[]) =>
+      h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, dedupe_key, code, reasons, head_sha, pr_number) VALUES ($1, $2, 'merge_dequeued', gen_random_uuid()::text, 'manual', $3::text[], $4, 41)", [w.accountId, w.workItemId, reasons, HEAD]);
+    const press = (w: World) =>
+      h.admin.query(`INSERT INTO run_action_requests (account_id, kind, target_id, requested_by, principal_kind, idempotency_key, request_hash, state, outcome, finished_at) VALUES ($1, 'advance_work_item', $2, 'session:x', 'session', gen_random_uuid()::text, $3, 'done', '{"advance":"started"}'::jsonb, now())`, [w.accountId, w.workItemId, `press:${createHash("sha256").update(`advance_work_item:${w.workItemId}`).digest("hex")}`]);
+
+    it("after a person removes it from the queue the gate neither queues nor merges, with or without a queue, until a person presses; then it queues it again as a new fact", async () => {
+      const w = await enqueuedPaired();
+      await remove(w, ["actor_user"]);
+      w.pub.mergeQueue = { ...w.pub.mergeQueue!, entry: null, mutations: [] };
+      await lapse(w);
+      expect(await reread(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["removed_from_merge_queue_by_person"] });
+      expect(w.pub.mergeQueue.mutations).toEqual([]);
+      // No queue at all: the direct merge is held by the same rule.
+      const queue = w.pub.mergeQueue;
+      const rules = w.pub.rulesetRules;
+      delete w.pub.mergeQueue;
+      delete w.pub.rulesetRules;
+      clearMergeQueueModeCache();
+      expect(await reread(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["removed_from_merge_queue_by_person"] });
+      expect(w.pub.merges).toEqual([]);
+      w.pub.mergeQueue = queue;
+      w.pub.rulesetRules = rules;
+      clearMergeQueueModeCache();
+      await press(w);
+      await lapse(w);
+      expect(await reread(w)).toMatchObject({ outcome: "merge_enqueued" });
+      expect((await h.admin.query("SELECT dedupe_key FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_enqueued' ORDER BY seq", [w.workItemId])).rows.map((r) => r.dedupe_key)).toEqual([`enqueued:${PUB_HEAD}`, `enqueued:${PUB_HEAD}:r1`]);
+    });
+
+    it.each([["through the queue", true], ["directly", false]] as const)("a removal that lands while the check is running is honoured: %s", async (_l, queued) => {
+      const w = await enqueuedPaired();
+      w.pub.mergeQueue = { ...w.pub.mergeQueue!, entry: null, mutations: [] };
+      if (!queued) {
+        w.pub.mergeQueue = { exists: false, mutations: [] };
+        w.pub.rulesetRules = [];
+        // The first enqueue's hold on the repository cannot be read with no queue there.
+        await h.admin.query("DELETE FROM repo_merge_leases WHERE repo_id = $1", [w.repoId]);
+      }
+      clearMergeQueueModeCache();
+      await lapse(w);
+      const http = fakeGitHubRest(w.pub);
+      let removed = false;
+      const late = {
+        ...http,
+        request: async (req: Parameters<typeof http.request>[0]) => {
+          if (!removed && req.path.includes("/check-runs")) {
+            removed = true;
+            await remove(w, ["actor_user"]);
+          }
+          return http.request(req);
+        },
+      };
+      const out = await runMergeGateForItem(
+        { pool: h.runWriterPool, repoVisibility: async () => "private" as const, authorTrust: BOT_TRUST, http: fakeGitHubRest(w.priv), queueDocuments: docs, publicPlane: { open: async () => late, read: readPublicPullRequest(h.runWriterPool) } },
+        { accountId: w.accountId, workItemId: w.workItemId, prNumber: w.priv.prNumber },
+      );
+      expect(removed).toBe(true);
+      expect(out).toMatchObject({ outcome: "ready_human_merges", reasons: ["removed_from_merge_queue_by_person"] });
+      expect(w.pub.merges).toEqual([]);
+      expect(w.pub.mergeQueue?.mutations ?? []).toEqual([]);
+      clearMergeQueueModeCache();
     });
 
     it("a paired item left on an auto-merge armed before holds past its lapse while the public pull request is open (the hold is read by the item, not by a pull request number), and frees when it closes", async () => {

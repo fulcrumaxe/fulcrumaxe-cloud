@@ -30,13 +30,13 @@ describe("removalActor", () => {
   it("the reason MANUAL is a person whatever the actor's type, in any case or spelling GitHub's code takes", () => {
     for (const reason of ["MANUAL", "manual", "Manual "]) expect(removalActor(ev({ reason }), HEAD)).toBe("user");
   });
-  it("fails toward a person: no event, another head, no commit, no actor, or a type that is not a Bot", () => {
-    expect(removalActor(null, HEAD)).toBe("user");
-    expect(removalActor(undefined, HEAD)).toBe("user");
-    expect(removalActor(ev({ beforeCommitOid: "b".repeat(40) }), HEAD)).toBe("user");
-    expect(removalActor(ev({ beforeCommitOid: null }), HEAD)).toBe("user");
-    expect(removalActor(ev({ actorType: null }), HEAD)).toBe("user");
-    expect(removalActor(ev({ actorType: "Mannequin", reason: null }), HEAD)).toBe("user");
-    expect(removalActor(ev({ actorType: "bot" }), HEAD)).toBe("user");
+  it("says unknown, never a name: no event, another head, no commit, no actor, or a type that is not a Bot", () => {
+    expect(removalActor(null, HEAD)).toBe("unknown");
+    expect(removalActor(undefined, HEAD)).toBe("unknown");
+    expect(removalActor(ev({ beforeCommitOid: "b".repeat(40) }), HEAD)).toBe("unknown");
+    expect(removalActor(ev({ beforeCommitOid: null }), HEAD)).toBe("unknown");
+    expect(removalActor(ev({ actorType: null }), HEAD)).toBe("unknown");
+    expect(removalActor(ev({ actorType: "Mannequin", reason: null }), HEAD)).toBe("unknown");
+    expect(removalActor(ev({ actorType: "bot" }), HEAD)).toBe("unknown");
   });
 });

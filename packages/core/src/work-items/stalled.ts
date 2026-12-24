@@ -53,6 +53,9 @@ const PERSON_HEAD_WORDS: Readonly<Record<string, string>> = Object.freeze({
 
 /** D#694 B5: gate reasons with a sentence of their own (every other code is shown with its underscores as spaces). */
 const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  removed_from_merge_queue_by_you: 'you removed it from the merge queue: press Queue again or Check the merge to put it back',
+  removed_from_merge_queue_by_person: 'a person removed it from the merge queue: press Queue again or Check the merge to put it back',
+  removed_from_merge_queue_unknown: 'it left the merge queue and who removed it is not known: press Queue again or Check the merge to put it back',
   merge_queue_unreadable: "GitHub's merge queue state could not be read; try again or merge by hand",
   merge_repo_busy: 'another merge on this repository was still finishing',
   protected_file_outside_spec: "the change touches a protected file that the Spec's file list does not name, so a person has to merge it",
@@ -363,7 +366,7 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
          LEFT JOIN LATERAL (SELECT v.kind, v.code, v.reasons, v.created_at FROM work_item_driver_events v
                              WHERE v.account_id = w.account_id AND v.work_item_id = w.id
                                -- That an automatic start was held (heldStarts.ts) says nothing new about where the item stands.
-                               AND v.code IS DISTINCT FROM 'gate_ask_held' AND v.code IS DISTINCT FROM 'setup_restart_held' AND v.code IS DISTINCT FROM 'sibling_ask_held' ORDER BY v.seq DESC LIMIT 1) e ON true
+                               AND v.code IS DISTINCT FROM 'gate_ask_held' AND v.code IS DISTINCT FROM 'setup_restart_held' AND v.code IS DISTINCT FROM 'sibling_ask_held' AND v.code IS DISTINCT FROM 'take_back_asked' ORDER BY v.seq DESC LIMIT 1) e ON true
         WHERE w.account_id = $1::uuid AND w.provenance = 'internal' AND w.repo_id IS NOT NULL AND w.gh_number IS NOT NULL AND w.stage = ANY($2::text[])`,
       [accountId, [...STALL_STAGES]],
     );

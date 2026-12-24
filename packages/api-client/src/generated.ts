@@ -633,7 +633,7 @@ export interface Operations {
       merge_queue?: {
         state: "queued" | "removed" | "not_in_queue" | "no_answer";
         position?: number;
-        removed_by?: "you" | "person" | "github";
+        removed_by?: "you" | "person" | "unknown" | "github";
         reason?: string;
         at: string;
       };

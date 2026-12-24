@@ -195,6 +195,9 @@ const REASON_WORDS = {
   held_start_needs_person: "your settings ask first, so the cloud did not merge it",
   public_repo_clamp: "this repository is public or could not be checked, so a person merges",
   human_merge_only: "the operator set this repository so that a person merges",
+  removed_from_merge_queue_by_you: "you removed it from GitHub's merge queue, so the cloud does not queue or merge it until you press Queue again or Check the merge",
+  removed_from_merge_queue_by_person: "a person removed it from GitHub's merge queue, so the cloud does not queue or merge it until you press Queue again or Check the merge",
+  removed_from_merge_queue_unknown: "it left GitHub's merge queue and who removed it is not known, so the cloud does not queue or merge it until you press Queue again or Check the merge",
   local_reviews_passed_advisory: "Reviews passed on your machine. A person merges this pull request.",
   merge_call_refused: "GitHub refused the merge",
   // D#483 S5-j2a1: another merge on this repository (a direct merge or the queue's slot) holds it for now; this one asks again.
@@ -897,6 +900,7 @@ export const QUEUE_SENTENCES = Object.freeze({
   queued: "In GitHub's merge queue",
   removed_you: "Removed from the merge queue by you",
   removed_person: "Removed from the merge queue by a person on GitHub",
+  removed_unknown: "Removed from the merge queue; who removed it is not known",
   removed_by_host: "GitHub removed it from the merge queue",
   reconciled: "GitHub's merge queue no longer lists it (found on a later check)",
   head_moved: "Waiting for review of the new commit",
@@ -925,6 +929,7 @@ export function queueLine(data, timeZone) {
   const reason = typeof q.reason === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(q.reason) ? q.reason : "";
   if (q.removed_by === "you") return { kind: "removed_you", text: QUEUE_SENTENCES.removed_you + at + "." };
   if (q.removed_by === "person") return { kind: "removed_person", text: QUEUE_SENTENCES.removed_person + at + "." };
+  if (q.removed_by === "unknown") return { kind: "removed_unknown", text: QUEUE_SENTENCES.removed_unknown + at + "." };
   if (reason === RECONCILED_CODE) return { kind: "reconciled", text: QUEUE_SENTENCES.reconciled + at + "." };
   return { kind: "removed_by_host", text: QUEUE_SENTENCES.removed_by_host + at + (reason === "" ? "" : ": " + reason.replace(/_/g, " ")) + ".", ...(/timeout|timed_out/.test(reason) ? { hint: QUEUE_TIMEOUT_HINT } : {}) };
 }

@@ -127,7 +127,7 @@ export const activityResponseSchema = z.object({
   merge_hold: z.object({ sentence: z.string() }).optional(),
   // D#694 B6-5: the item's merge-queue state, derived on this read from its facts (never stored), the same function the merge-ready list, Inbox and the stalled list use. Absent when the item was never queued. `at` is an ISO instant for the viewer's zone.
   merge_queue: z
-    .object({ state: z.enum(["queued", "removed", "not_in_queue", "no_answer"]), position: z.number().int().optional(), removed_by: z.enum(["you", "person", "github"]).optional(), reason: z.string().optional(), at: z.string() })
+    .object({ state: z.enum(["queued", "removed", "not_in_queue", "no_answer"]), position: z.number().int().optional(), removed_by: z.enum(["you", "person", "unknown", "github"]).optional(), reason: z.string().optional(), at: z.string() })
     .optional(),
   // D#519 MQ4-d: present only while a merge-conflict fix round runs for the item (derived on this read; gone on the next read after it ends). `of` is the round bound.
   conflict_round: z.object({ running: z.literal(true), kind: z.enum(["conflict", "renumber", "overlap", "overlap_review"]).optional(), attempt: z.number().int(), of: z.number().int(), base_ref: z.string().nullable() }).optional(),

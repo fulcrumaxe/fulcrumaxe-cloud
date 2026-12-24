@@ -1,3 +1,4 @@
+import { readPersonRemovalHold } from "@fx/core/src/work-items/queueRemovalHold.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PoolClient } from "pg";
@@ -169,6 +170,58 @@ describe("reconcile of entries waiting in the host's queue [pg]", () => {
     expect(await facts(unknown.it, "escalated")).toEqual(["merged_head_differs"]);
   });
 
+  it("a paired item's entry is read on its public pull request: the merge is recorded with the public number, a person's removal under the private pair", async () => {
+    for (const merged of [true, false]) {
+      const { r, it } = await paired();
+      const pub = it.pr + 1000;
+      await db.admin.query(
+        `INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, state, head_sha, tip_sha, pr_number, pr_url, source_head) VALUES ($1, $2, $3, 'acme/public', $4, 'pr_opened', $5, $5, $6, 'https://github.com/acme/public/pull/1', $7)`,
+        [r.accountId, it.workItemId, r.repoId, "d".repeat(64), it.head, pub, PRIVATE_HEAD],
+      );
+      const asked: unknown[] = [];
+      await reconcileHostQueued(
+        {
+          github: async (code) => ({
+            getQueueEntry: async (pr) => (asked.push([code?.name, pr.prNumber]), { state: merged ? "closed" : "open", merged, headSha: it.head, entry: null }),
+            getLastQueueRemoval: async () => ({ createdAt: "2026-11-01T10:00:00Z", reason: "MANUAL", actorType: "User", beforeCommitOid: it.head }),
+          }),
+          inTenant: (id, fn) => withTenant(db.pureAppUserPool, id, fn),
+        },
+        { accountId: r.accountId, repoId: r.repoId, maxReads: 5 },
+      );
+      expect(asked).toEqual([["public", pub]]);
+      const rows = (await db.admin.query(`SELECT kind, pr_number, head_sha, reasons FROM work_item_driver_events WHERE work_item_id = $1 AND kind IN ('merged_via_queue', 'merge_dequeued', 'escalated')`, [it.workItemId])).rows;
+      expect(rows).toEqual([merged ? { kind: "merged_via_queue", pr_number: pub, head_sha: it.head, reasons: [] } : { kind: "merge_dequeued", pr_number: it.pr, head_sha: PRIVATE_HEAD, reasons: ["actor_user"] }]);
+    }
+  });
+
+  // GitHub's removal event on a paired item names the PUBLIC head that was in its queue, never the private one the facts hold.
+  it.each([
+    ["our own", "Bot", "DEQUEUED", ["actor_app"], true],
+    ["a person's", "User", "MANUAL", ["actor_user"], false],
+    ["one GitHub does not name", null, "DEQUEUED", ["actor_unknown"], false],
+  ] as const)("a paired item's removal the reconcile finds is read against the sent head: %s", async (_l, actor, reason, reasons, retried) => {
+    const { r, it } = await paired();
+    await db.admin.query(
+      `INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, state, head_sha, tip_sha, pr_number, pr_url, source_head) VALUES ($1, $2, $3, 'acme/public', $4, 'pr_opened', $5, $5, $6, 'https://github.com/acme/public/pull/1', $7)`,
+      [r.accountId, it.workItemId, r.repoId, "d".repeat(64), it.head, it.pr + 1000, PRIVATE_HEAD],
+    );
+    await reconcileHostQueued(
+      {
+        github: async () => ({
+          getQueueEntry: async () => ({ state: "open" as const, merged: false, headSha: it.head, entry: null }),
+          getLastQueueRemoval: async () => ({ createdAt: "2026-11-01T10:00:00Z", reason, actorType: actor, beforeCommitOid: it.head }),
+        }),
+        inTenant: (id, fn) => withTenant(db.pureAppUserPool, id, fn),
+      },
+      { accountId: r.accountId, repoId: r.repoId, maxReads: 5 },
+    );
+    const rows = (await db.admin.query(`SELECT reasons FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_dequeued'`, [it.workItemId])).rows;
+    expect(rows).toEqual([{ reasons }]);
+    expect(await r.entry(7)).toMatchObject({ state: retried ? "queued" : "stopped" });
+    expect(await tenant(r, (c) => readPersonRemovalHold(c, r.accountId, it.workItemId))).toBe(retried ? null : actor === "User" ? "person" : "unknown");
+  });
+
   it("closed without merging ends the entry as closed", async () => {
     const r = await setup([7]);
     await run(r, world(r, { 7: { state: "closed" } }));
@@ -242,7 +295,7 @@ describe("reconcile of entries waiting in the host's queue [pg]", () => {
     }
   });
 
-  it("fails toward a person: a failed read, no event, an event for another head, or an actor GitHub did not name each record the removal as a person's, with no retry", async () => {
+  it("fails toward a person: a failed read, no event, an event for another head, or an actor GitHub did not name each record it as nobody's we can name, with no retry", async () => {
     const cases: Array<[string, (h: string) => Record<string, unknown>]> = [
       ["the read fails (HTTP 502)", () => ({ removal: removedBy("x".repeat(40), "Bot"), removalFails: true })],
       ["there is no removal event", () => ({})],
@@ -254,7 +307,7 @@ describe("reconcile of entries waiting in the host's queue [pg]", () => {
       const r = await setup([7]);
       const it = r.items.get(7)!;
       await run(r, world(r, { 7: over(it.head) }));
-      expect(await recorded(r, it), name).toEqual({ reasons: [["actor_user"]], retry: false });
+      expect(await recorded(r, it), name).toEqual({ reasons: [["actor_unknown"]], retry: false });
       expect(await r.entry(7), name).toMatchObject({ state: "stopped", reason: HOST_DEQUEUED_REASON });
     }
   });

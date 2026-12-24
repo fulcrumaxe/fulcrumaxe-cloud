@@ -110,7 +110,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
   const stop = () => admin.query("UPDATE work_items SET halted_at = now(), halt_action_id = $2, halt_epoch = halt_epoch + 1 WHERE id = $1", [item, randomUUID()]);
   const stage = (s: string) => admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [item, s]);
   const recorded = async () => (await admin.query("SELECT kind, code FROM work_item_driver_events WHERE work_item_id = $1 AND kind IN ('merge_dequeued', 'platform_check') ORDER BY seq", [item])).rows.map((r) => `${r.kind}:${r.code}`);
-  const TAKEN = ["merge_dequeued:platform_hold"];
+  const TAKEN = ["platform_check:take_back_asked", "merge_dequeued:platform_hold"];
   const LEFT = ["platform_check:person_arm_left"];
 
   const question = async (): Promise<string> =>
@@ -153,7 +153,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     expect((await withTenant(writerPool, a.accountId, (c) => heldArms(c, a.accountId))).map((x) => x.workItemId)).toEqual([item]);
     expect(await disarm()).toBe("taken_back");
     expect(gh.entry).toBeNull();
-    expect(await recorded()).toEqual(["platform_check:gate_ask_held", ...TAKEN]);
+    expect(await recorded()).toEqual(["platform_check:gate_ask_held", "merge_dequeued:platform_hold"]);
     expect(await card()).toBe(MERGE_HOLD_SENTENCE.takenBackForStart);
     expect(await withTenant(writerPool, a.accountId, (c) => heldArms(c, a.accountId))).toEqual([]);
   });

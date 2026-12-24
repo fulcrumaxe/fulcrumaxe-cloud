@@ -463,6 +463,11 @@ export type MergeBlockReason =
   /** D#845 ON-10e2b: the settings and the merge dial allow auto-merge and only the repository's visibility (not clearly private) holds the merge for a person. */
   | "public_repo_clamp"
   | "human_merge_only"
+  /** A person took it out of GitHub's merge queue (with the Remove button, or on GitHub) and has not pressed for the item since. */
+  | "removed_from_merge_queue_by_you"
+  | "removed_from_merge_queue_by_person"
+  /** It left GitHub's merge queue and nothing says who took it out: held like a person's removal. */
+  | "removed_from_merge_queue_unknown"
   /** D#598 P1d-1: the pull request was opened by someone who is not an admin or maintainer of its repository, the platform's app or on the allowlist. Nothing in the product merges it. */
   | "pr_author_untrusted"
   /** D#598 P1d-1: who opened the pull request could not be checked now (a failed or refused read); nothing merged, and the next run asks again. */

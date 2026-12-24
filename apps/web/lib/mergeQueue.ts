@@ -228,8 +228,8 @@ export function sweepMergeQueue(deps: MergeQueueTickerDeps): Promise<mergeQueue.
       }
       return mergeQueue.reconcileHostQueued(
         {
-          github: async () => {
-            const github = await openQueueGitHub(deps.pool, deps.open ?? openInstallationHttp, target);
+          github: async (code) => {
+            const github = await openQueueGitHub(deps.pool, deps.open ?? openInstallationHttp, { ...target, code });
             return github ? { getQueueEntry: (pr) => github.getQueueEntry!(pr), getLastQueueRemoval: (pr) => github.getLastQueueRemoval!(pr) } : null;
           },
           inTenant: (accountId, fn) => withTenant(deps.pool, accountId, fn),

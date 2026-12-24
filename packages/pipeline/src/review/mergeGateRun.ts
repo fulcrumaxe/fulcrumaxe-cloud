@@ -1,4 +1,5 @@
 import { GATE_ASK_HELD, isMergeHoldReason, mergeHoldReason, readMergeStartHold, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
+import { readPersonRemovalHold } from "@fx/core/src/work-items/queueRemovalHold.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
@@ -482,6 +483,13 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   }
 
   extraBlockReasons.push(...personStops);
+  // A person took it out of GitHub's queue: nothing is queued or merged until they press for the item again (queueRemovalHold.ts). Every route to a merge comes through here.
+  const removalHold = async (): Promise<MergeBlockReason | null> => {
+    const by = await withTenant(pool, accountId, (client) => readPersonRemovalHold(client, accountId, workItemId, headSha));
+    return by === null ? null : by === "you" ? "removed_from_merge_queue_by_you" : by === "person" ? "removed_from_merge_queue_by_person" : "removed_from_merge_queue_unknown";
+  };
+  const removed = await removalHold();
+  if (removed !== null) extraBlockReasons.push(removed);
 
   // 4. The gate. It merges (bound to the head's sha) or marks the PR for a person.
   // The merge dial as the gate read it (D#7 DW-R4); what the receipt names. No row: the catalogue default at version 0.
@@ -541,6 +549,9 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       onEnqueued: recordEnqueued,
       // Every merge and enqueue this product makes for a work item passes here: a stop, an unanswered spending question or the dial holds it (core heldStarts.ts).
       mergeHold: async () => {
+        // Read again here: a person may take it out of the queue while the checks above run.
+        const removedSince = await removalHold();
+        if (removedSince !== null) return removedSince;
         const hold = await withTenant(pool, accountId, (client) => readMergeStartHold(client, accountId, workItemId));
         return hold === null ? null : (mergeHoldReason(hold) as MergeBlockReason);
       },

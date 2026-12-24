@@ -78,8 +78,8 @@ export function removalRetryAllowed(removals: ReadonlyArray<{ reasons: readonly 
   return removals.length === 1 && last !== undefined && !removedByPerson(last.reasons);
 }
 
-/** D#694 B6-5: a removal a person made (on GitHub: `actor_user`; with the Remove button: `actor_you`). Neither is ever retried by the product. */
-export const removedByPerson = (reasons: readonly string[]): boolean => reasons.includes('actor_user') || reasons.includes(ACTOR_YOU);
+/** D#694 B6-5: a removal a person made (on GitHub: `actor_user`; with the Remove button: `actor_you`), or may have made (`actor_unknown`). None is ever retried by the product. */
+export const removedByPerson = (reasons: readonly string[]): boolean => reasons.includes('actor_user') || reasons.includes('actor_unknown') || reasons.includes(ACTOR_YOU);
 
 /**
  * The item's queued-to-merge state for a reader: the enqueued head and pull request number, or null when it is not queued. The label never shows without both
@@ -104,7 +104,7 @@ export interface MergeQueueState {
   /** `queued`: waiting in the host's queue. `removed`: the queue took it out unmerged. `not_in_queue`: it was enqueued, then the head moved on (a new commit, waiting for review). `no_answer`: the host said nothing for the bound (B6-4 stopped it) and no removal is on record. */
   state: 'queued' | 'removed' | 'not_in_queue' | 'no_answer';
   position?: number;
-  removed_by?: 'you' | 'person' | 'github';
+  removed_by?: 'you' | 'person' | 'unknown' | 'github';
   /** The host's removal reason as a plain code (never text), only when the host removed it and gave one. */
   reason?: string;
   /** When the enqueue (queued) or the removal or push (the others) was recorded. */
@@ -135,7 +135,7 @@ export async function readMergeQueueState(client: Pick<PoolClient, 'query'>, acc
     // Taken back for a hold: not waiting in the queue, and not a removal by anyone there. The hold's own sentence says what happened.
     if (f.kind === 'merge_dequeued' && f.head_sha === enq.head_sha && (f.code === PLATFORM_HOLD_CODE || f.ours)) return null;
     if (f.kind === 'merge_dequeued' && f.head_sha === enq.head_sha && !DEQUEUE_SUCCESS_CODES.includes(f.code ?? '')) {
-      const removed_by = f.reasons.includes(ACTOR_YOU) ? 'you' : f.reasons.includes('actor_user') ? 'person' : 'github';
+      const removed_by = f.reasons.includes(ACTOR_YOU) ? 'you' : f.reasons.includes('actor_user') ? 'person' : f.reasons.includes('actor_unknown') ? 'unknown' : 'github';
       const reason = removed_by === 'github' && f.code !== null && f.code !== DEQUEUE_UNSPECIFIED ? { reason: f.code } : {};
       return { state: 'removed', removed_by, ...reason, at: f.created_at.toISOString() };
     }

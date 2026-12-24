@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 import { markWorkPending } from '../pendingWork.js';
 import { isPersonOnlyStop, SLOT_RELEASE_STAGES } from './slotRelease.js';
-import { ACTOR_YOU, PERSON_REQUEUE_REASON, QUEUE_AGAIN_ACTION, queueAuditAtSql } from './queueIntent.js';
+import { ACTOR_YOU, PERSON_REQUEUE_REASON, QUEUE_AGAIN_ACTION, queueAuditAtSql, queuePressSql } from './queueIntent.js';
 
 /**
  * D#483 P3: the stage driver's recorded decisions (work_item_driver_events, migration 0709), as facts a read route can
@@ -134,15 +134,22 @@ export const SEEN_IN_QUEUE_REASON = 'seen_in_queue';
 
 /** The dedupe key of the gate ask recorded BEFORE a hold's take-back is sent to GitHub: this, then the arm's (`merge_enqueued`) sequence (packages/worker holdDisarm.ts). */
 export const TAKE_BACK_ASK_KEY = 'held:dq:arm:';
+/** `platform_check`: the same record for a hold that starts nothing again, so it has its own code and key (holdDisarm.ts), with the arm's sequence after the key. */
+export const TAKE_BACK_ASKED_CODE = 'take_back_asked';
+export const TAKE_BACK_ASKED_KEY = 'held:asked:arm:';
 /**
  * SQL, true when removal `r` answers a hold's take-back: GitHub reports our dequeue as a removal of its own, so it says nothing about a person or about the queue.
- *  - the take-back is on record as done, before or after the removal, with no enqueue between;
+ *  - the take-back is on record as done, with no enqueue between (GitHub's own report of a queuing again counts as one). A removal recorded before the take-back only counts
+ *    if it came after the platform recorded that it was about to take the arm back: an older one is someone else's, and the platform found nothing left to take;
  *  - or its reply was lost: the record made before the call is all there is, and this is the first removal after it. A take-back GitHub refused, an entry queued again since
  *    and a removal by the Remove button are not that. Whose removal it was cannot be known then, so it is not read as anyone's.
  */
 export const answersPlatformHoldSql = (r: string): string =>
   `(EXISTS (SELECT 1 FROM work_item_driver_events h WHERE h.account_id = ${r}.account_id AND h.work_item_id = ${r}.work_item_id AND h.kind = 'merge_dequeued' AND h.code = '${PLATFORM_HOLD_CODE}' AND h.head_sha = ${r}.head_sha
-       AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND n.kind = 'merge_enqueued' AND n.seq > least(h.seq, ${r}.seq) AND n.seq < greatest(h.seq, ${r}.seq)))
+       AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND (n.kind = 'merge_enqueued' OR (n.kind = 'platform_check' AND n.code = '${HOLD_SEEN.queuedAgain}')) AND n.seq > least(h.seq, ${r}.seq) AND n.seq < greatest(h.seq, ${r}.seq))
+       AND (h.seq <= ${r}.seq OR EXISTS (SELECT 1 FROM work_item_driver_events i WHERE i.account_id = ${r}.account_id AND i.work_item_id = ${r}.work_item_id AND i.kind = 'platform_check' AND i.code IN ('gate_ask_held', '${TAKE_BACK_ASKED_CODE}') AND i.seq < ${r}.seq
+             AND i.dedupe_key IN (SELECT key || max(e.seq)::text FROM work_item_driver_events e CROSS JOIN (VALUES ('${TAKE_BACK_ASK_KEY}'), ('${TAKE_BACK_ASKED_KEY}')) AS keys(key)
+                   WHERE e.account_id = ${r}.account_id AND e.work_item_id = ${r}.work_item_id AND e.kind = 'merge_enqueued' AND e.seq < ${r}.seq GROUP BY key))))
     OR (NOT ('${ACTOR_YOU}' = ANY(${r}.reasons))
        AND EXISTS (SELECT 1 FROM work_item_driver_events k WHERE k.account_id = ${r}.account_id AND k.work_item_id = ${r}.work_item_id AND k.kind = 'platform_check' AND k.code = 'gate_ask_held' AND k.seq < ${r}.seq
          AND k.dedupe_key = '${TAKE_BACK_ASK_KEY}' || (SELECT max(e.seq) FROM work_item_driver_events e WHERE e.account_id = ${r}.account_id AND e.work_item_id = ${r}.work_item_id AND e.kind = 'merge_enqueued' AND e.seq < ${r}.seq)::text
@@ -170,15 +177,21 @@ export function queueRemovalActor(reasonCode: string | null, senderType: unknown
   return (reasonCode === null || reasonCode === DEQUEUE_UNSPECIFIED) && senderType === 'User' ? 'user' : 'app';
 }
 
-/** The reason a removal fact carries: a recent Remove press of the head is "you"; otherwise the removal's actor. The webhook and the reconcile both write it this way. */
-export function removalFactReason(byYou: boolean, actor: 'user' | 'app'): string {
+/** A second reason on a removal fact whose head could not be tied to what was sent: the recorded head says nothing about which change was taken out. */
+export const HEAD_UNKNOWN = 'head_unknown';
+
+/**
+ * The reason a removal fact carries: a recent Remove press of the head is "you"; otherwise the removal's actor. The webhook and the reconcile both write it this way.
+ * `unknown`: nothing says who. It is treated as a person's (held, never retried) and worded as unknown.
+ */
+export function removalFactReason(byYou: boolean, actor: 'user' | 'app' | 'unknown'): string {
   return byYou ? ACTOR_YOU : `actor_${actor}`;
 }
 
 /**
  * D#694 B6-3: the removals of one head of one pull request, oldest first, as `reasons` (`actor_user` | `actor_app` | `actor_you`). GitHub's success reasons are left out, so the count of these is the count of
  * times the queue took the head out WITHOUT merging it: the number the one-automatic-retry rule is derived from (never a stored counter).
- * B6-5: the rule counts only the removals NEWER than a person's Queue again (the newest `merge_enqueued` of the head that carries `person_requeue`, or, until the gate has
+ * B6-5: the rule counts only the removals NEWER than a person's queue press (`queuePressSql`: Check the merge or Queue again), and newer than a Queue again (the newest `merge_enqueued` of the head that carries `person_requeue`, or, until the gate has
  * made that enqueue, the Queue again audit row), so earlier removals no longer block the retry. `all: true` lists every removal (the enqueue facts' dedupe keys count those).
  */
 export async function listHeadRemovals(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string, headSha: string, prNumber: number, opts: { all?: boolean } = {}): Promise<Array<{ reasons: string[] }>> {
@@ -188,7 +201,8 @@ export async function listHeadRemovals(client: Pick<PoolClient, 'query'>, accoun
         AND ($6::boolean OR NOT ${answersPlatformHoldSql('r')})
         AND ($6::boolean
              OR (r.seq > COALESCE((SELECT max(q.seq) FROM work_item_driver_events q WHERE q.account_id = $1 AND q.work_item_id = $2 AND q.kind = 'merge_enqueued' AND q.head_sha = $3 AND q.pr_number = $5 AND $7 = ANY(q.reasons)), 0)
-                 AND r.created_at > COALESCE(${queueAuditAtSql(QUEUE_AGAIN_ACTION, '$2', '$5', '$3')}, '-infinity'::timestamptz)))
+                 AND r.created_at > COALESCE(${queueAuditAtSql(QUEUE_AGAIN_ACTION, '$2', '$5', '$3')}, '-infinity'::timestamptz)))${opts.all === true ? '' : `
+        AND NOT ${queuePressSql('r.account_id', 'r.work_item_id', 'r.pr_number', 'r.head_sha', 'r.created_at')}`}
       ORDER BY r.seq`,
     [accountId, workItemId, headSha, [...DEQUEUE_SUCCESS_CODES], prNumber, opts.all === true, PERSON_REQUEUE_REASON],
   );

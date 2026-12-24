@@ -5,7 +5,7 @@ import { ARM_WINDOW_DAYS, HELD_STAGES } from "@fx/core/src/work-items/mergeHold.
 import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
 import { GATE_ASK_HELD, readMergeStartHold, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
-import { HOLD_SEEN, PLATFORM_HOLD_CODE, recordDriverEvent, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
+import { HOLD_SEEN, PLATFORM_HOLD_CODE, TAKE_BACK_ASKED_CODE, TAKE_BACK_ASKED_KEY, recordDriverEvent, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
 import type { ArmActor, ArmPort, ArmReading, MergeGateGitHubPort } from "@fx/pipeline";
 
 /**
@@ -194,7 +194,12 @@ async function record(c: PoolClient, accountId: string, workItemId: string, held
  * delivery that never comes and a process that dies all leave the same record; `reaskMergeGate` works from it. Keyed by the arm.
  */
 async function askLater(c: PoolClient, accountId: string, workItemId: string, held: Held): Promise<void> {
-  if (held.hold.kind !== "start" || held.arm === null) return;
+  if (held.arm === null) return;
+  // Every take-back is recorded before it is sent, so a removal older than it is not read as its answer. Only a start hold's record also starts the gate again.
+  if (held.hold.kind !== "start") {
+    await recordDriverEvent(c, accountId, { workItemId, kind: "platform_check", code: TAKE_BACK_ASKED_CODE, dedupeKey: `${TAKE_BACK_ASKED_KEY}${held.arm.seq}` });
+    return;
+  }
   await recordHeldStart(c, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `held:dq:arm:${held.arm.seq}` });
 }
 
