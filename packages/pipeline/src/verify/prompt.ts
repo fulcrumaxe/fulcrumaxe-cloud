@@ -78,7 +78,7 @@ export const HONEST_ANSWER_LINE =
 
 /** D#6: said to a sandbox check that may save, so that it does not spend its time on what its sign-in is refused. */
 export const BILLING_LINE =
-  'This sign-in is refused Budget & billing. Do not open it unless a journey is about it, and a refusal there is not a failure of a different journey.';
+  'Budget & billing is closed to this sign-in: do not open it, not even to check a figure. Read a limit or an amount used on the item\'s card or in the window the journey is about. A journey that asks what a billing page shows, even as one step, is blocked: a figure read anywhere else is not that page. A refusal there is not a failure of a different journey.';
 
 /** D#6: what a sandbox check may save, matching the `reversible` routes and their target checks in @fx/api. Pinned by a test. */
 export const SAVES_ON_LINE =
