@@ -42,6 +42,11 @@ export const VERIFY_REASON_SENTENCES = {
   account_unverifiable: "The signed-in account could not be confirmed with this browser method, so the result was not trusted.",
   sign_in_expired: "The checking account's saved sign-in ended and was not renewed in time, so the check was not made.",
   no_visible_journeys: "Nothing in this request's checklist was checked in a browser, so the check reached no verdict on it.",
+  versions_differ: "The app was updated while the check ran in parts, so the parts did not all check the same version. A person needs to check this.",
+  over_daily_amount: "This check has too many points for the repository's daily checking amount, so a person needs to check the rest.",
+  put_back_failed: "A change the check made could not be put back, so the check stopped. A person needs to look at the app and check the rest.",
+  method_changed: "How this repository is checked changed while the check ran in parts, so a person needs to check the rest.",
+  budget_wait_expired: "The account's budget had no room for this check for a whole day, so a person needs to check it.",
 };
 export const VERIFY_REASON_UNKNOWN = "The check could not be made.";
 /**
@@ -125,7 +130,8 @@ export const VERIFY_FOR_PERSON_LEAD = "This step is for you: ";
 export const VERIFY_UNNAMED_STEP = "A step the check couldn't name.";
 const unnamed = (title) => "a step the check couldn't name, on the point \u201C" + title + "\u201D";
 export const VERIFY_PAGE_SHOWED_LEAD = "What the page showed: ";
-export const VERIFY_REPORTED_FAIL_SENTENCE = "The tester saw this journey fail, but it may follow from a step that was refused or got no answer, here or on an earlier point, so no bug was opened. A real bug may be behind it: a person needs to judge it.";
+export const VERIFY_REPORTED_FAIL_SENTENCE = "The tester saw this journey fail, but it may follow from a step that was refused or got no answer, here or on an earlier point, or from a change an earlier part of the check made and put back, so no bug was opened. A real bug may be behind it: a person needs to judge it.";
+export const VERIFY_PARTS_VERSIONS_SENTENCE = "The app was updated between parts.";
 /** What the app refused as one line of text, or null: only strings, each once, bounded; "and more" when names are left out. */
 function refusedLine(list, more, title) {
   const names = [...new Set((Array.isArray(list) ? list : []).filter((n) => typeof n === "string" && n !== "").map((n) => (n === VERIFY_UNNAMED_STEP && title !== undefined ? unnamed(title) : n)))];
@@ -302,7 +308,16 @@ export function verifyAttemptView(d) {
     .filter((a) => isObj(a) && Number.isInteger(a.attempt) && typeof a.status === "string" && Object.hasOwn(VERIFY_STATUS_WORDS, a.status))
     .slice(-20)
     .map((a) => ({ n: a.attempt, label: "Attempt " + a.attempt + ": " + attemptWords(a) }));
-  return { attempt: d.attempt, title: "Attempt " + d.attempt, times: times.length > 0 ? times.join(". ") + ". " + VERIFY_TIMES_NOTE : null, journeys, attempts };
+  return { attempt: d.attempt, title: "Attempt " + d.attempt, times: times.length > 0 ? times.join(". ") + ". " + VERIFY_TIMES_NOTE : null, progress: progressLine(d), journeys, attempts };
+}
+/** What the card says about a check made in parts, or null for one made in one run. */
+function progressLine(d) {
+  const p = isObj(d.progress) ? d.progress : null;
+  if (p === null || countOf(p.parts) === null || countOf(p.checked) === null || countOf(p.total) === null) return null;
+  const finished = d.status === "verified" || d.status === "failed" || d.status === "unverified";
+  const lead = finished ? "Checked in " + p.parts + (p.parts === 1 ? " part: " : " parts: ") + p.checked + " of " + p.total + " points." : "This check is made in parts: " + p.checked + " of " + p.total + " points checked so far.";
+  const problem = !finished && countOf(p.problem_part) !== null && p.problem_part > 0 ? " Part " + p.problem_part + " found a problem, the rest is still running." : "";
+  return lead + problem + (p.commits_differ === true ? " " + VERIFY_PARTS_VERSIONS_SENTENCE : "");
 }
 const countOf = (n) => (Number.isInteger(n) && n >= 0 ? n : null);
 function attemptWords(a) {
@@ -617,6 +632,7 @@ export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
       vPick === null || vPick.phase === "ready"
         ? [
             shown.times ? h("p", { class: "pl-muted", "data-testid": "pl-verify-attempt-times" }, shown.times) : null,
+            shown.progress ? h("p", { class: "pl-muted", "data-testid": "pl-verify-progress" }, shown.progress) : null,
             shown.journeys.length > 0 ? h("div", { "data-testid": "pl-verify-journeys" }, shown.journeys.map((j) => journeyRow(j, shown.attempt))) : null,
           ]
         : null

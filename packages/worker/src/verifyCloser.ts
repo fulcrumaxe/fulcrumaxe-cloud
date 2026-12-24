@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { fileBugItem } from "@fx/core/src/verify/bugItem.js";
 import { cancelOpenOrders } from "@fx/core/src/verify/orders.js";
 import { finishVerifyRow, type FinishInput } from "@fx/core/src/verify/rows.js";
 import { reportError } from "@fx/telemetry";
@@ -35,7 +36,18 @@ export function createVerifyCloser(pool: Pool, end: (accountId: string, runId: s
       () => pool.query<{ account_id: string; row_id: string; why: string }>("SELECT account_id, row_id, why FROM verify_row_list_unlisted($1)", [VERIFY_CLOSE_BATCH]),
       async (r) => {
         await withTenant(pool, r.account_id, async (client) => {
-          if (!(await finishVerifyRow(client, r.account_id, r.row_id, ENDS[r.why]!)).moved) return;
+          const ended = await finishVerifyRow(client, r.account_id, r.row_id, ENDS[r.why]!);
+          if (!ended.moved) return;
+          // D#6: a check made in parts may end `failed` here, on what an earlier part found. Its bug is filed as at any other end; a refused item keeps the result.
+          if (ended.row.status === "failed") {
+            await client.query("SAVEPOINT verify_bug_item");
+            try {
+              await fileBugItem(client, r.account_id, r.row_id, (ended.row.result ?? []).filter((j) => j.result === "fail").map((j) => j.id));
+            } catch (err) {
+              await client.query("ROLLBACK TO SAVEPOINT verify_bug_item");
+              reportError(err, { stage: "verify_closer.bug_item" });
+            }
+          }
           await cancelOpenOrders(client, r.account_id, [r.row_id]);
           done.rows += 1;
         });

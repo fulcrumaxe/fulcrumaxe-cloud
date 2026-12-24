@@ -1,8 +1,9 @@
+import { fileBugItem } from "@fx/core/src/verify/bugItem.js";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { expireOrder, placeDeployOrder, readOrderOfRow, type DeployOrder } from "@fx/core/src/verify/orders.js";
 import { genuineSyncCommit, qualifyDeployedCommit, type CommitFacts, type CommitRelation } from "@fx/core/src/verify/qualify.js";
-import { finishVerifyRow, openVerifyRow, readVerifyRow, startDeploying, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
+import { appWaitOver, clearAppWait, finishVerifyRow, openVerifyRow, readVerifyRow, startDeploying, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readVerifyTurn, signInWaitExpired } from "@fx/core/src/verify/queue.js";
 import { PRODUCT_MERGE_KINDS_SQL, siblingGateOpenSql } from "@fx/core/src/verify/siblings.js";
@@ -82,6 +83,8 @@ export interface VerifyStageDeps {
    * `started` (the tester job is running and the row is `running`), `held` (the repository's daily cap, or no seat yet: read again next tick), `ended` (it ended the row `unverified`).
    */
   ready?: (input: { accountId: string; repoId: string; row: VerifyRow; deployedCommit: string }) => Promise<ReadyOutcome | void>;
+  /** D#6: asked of a row that waits to start, before its deploy is ordered; `ended` when it ended the row. */
+  opened?: (input: { accountId: string; repoId: string; row: VerifyRow }) => Promise<"ended" | undefined>;
   /** Reads a `running` row's tester job and, when it ended, writes the row's outcome (verifyRun.ts). Absent: a running row is left alone. `settled`: the row is finished. */
   settle?: (input: { accountId: string; repoId: string; row: VerifyRow; requalify?: Requalify }) => Promise<"settled" | "waiting">;
   /** Tests only: replaces the cross-account list. */
@@ -124,6 +127,8 @@ export type QualifyStep =
   | "same_commit"
   | "sync_identical"
   | "sync_descends"
+  /** Between parts only: a later commit that holds the merge (`holdsMerge`). */
+  | "later_commit"
   | "unreachable"
   | "no_commit_reported"
   | "no_commit"
@@ -131,7 +136,7 @@ export type QualifyStep =
   | `relation_${CommitRelation}`
   | "host_error"
   | "not_a_commit_id";
-const QUALIFIED: ReadonlySet<QualifyStep> = new Set<QualifyStep>(["same_commit", "sync_identical", "sync_descends"]);
+const QUALIFIED: ReadonlySet<QualifyStep> = new Set<QualifyStep>(["same_commit", "sync_identical", "sync_descends", "later_commit"]);
 const emptyCounts = (): VerifyStageCounts => ({ listed: 0, opened: 0, ordered: 0, waiting: 0, ready: 0, started: 0, held: 0, settled: 0, unverified: 0, not_qualified: {}, no_merge_commit: 0, failed: 0, active: 0 });
 
 interface RepoInfo {
@@ -144,7 +149,12 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
 
   /** Ends a row `unverified`; true when this call did. */
   async function endRow(accountId: string, rowId: string, reason: VerifyReasonCode, counts: VerifyStageCounts): Promise<boolean> {
-    const r = await tenant(accountId, (client) => finishVerifyRow(client, accountId, rowId, { status: "unverified", reason }));
+    const r = await tenant(accountId, async (client) => {
+      const done = await finishVerifyRow(client, accountId, rowId, { status: "unverified", reason });
+      // A check made in parts may end `failed` here, on what an earlier part found.
+      if (done.moved && done.row.status === "failed") await fileBugItem(client, accountId, rowId, (done.row.result ?? []).filter((j) => j.result === "fail").map((j) => j.id));
+      return done;
+    });
     if (r.moved) counts.unverified += 1;
     return r.moved;
   }
@@ -175,7 +185,11 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
         continue;
       }
       const opened = await tenant(accountId, (client) => openVerifyRow(client, accountId, { workItemId: item.work_item_id, prNumber: item.pr_number, mergeSha: sha }));
-      if (opened.opened) counts.opened += 1;
+      if (opened.opened) {
+        counts.opened += 1;
+        const row = deps.opened === undefined ? null : await tenant(accountId, (client) => readVerifyRow(client, accountId, opened.rowId));
+        if (row?.status === "pending" && (await deps.opened!({ accountId, repoId, row })) === "ended") counts.unverified += 1;
+      }
       taken += 1;
     }
   }
@@ -198,13 +212,17 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
     return qualifyDeployedCommit({ ...input, namedRelation: relation }).qualifies ? "sync_descends" : `relation_${relation}`;
   }
 
-  /** The same commit as the one checked, a sync that holds the merge, or a later commit of the merge's own repository keeps the verdict. */
+  /** The same commit as the one checked, a sync that holds the merge, or a later commit of the merge's own repository: all of them hold the merge. */
+  async function holdsMerge(target: VerifyTarget, row: VerifyRow, deployed: string): Promise<boolean> {
+    return deployed === row.deployed_commit || QUALIFIED.has(await qualifies(target, row, deployed)) || (!target.codeRepo && (await deps.host.relation(target, row.merge_sha, deployed)) === "ahead");
+  }
+
   async function requalified(accountId: string, target: VerifyTarget, baseUrl: string, row: VerifyRow): ReturnType<Requalify> {
     const health = await deps.health(baseUrl, { accountId });
     const deployed = health.kind === "ok" ? health.commit?.toLowerCase() : null;
     if (!deployed) return "deployment_unreachable";
     try {
-      if (deployed === row.deployed_commit || QUALIFIED.has(await qualifies(target, row, deployed)) || (!target.codeRepo && (await deps.host.relation(target, row.merge_sha, deployed)) === "ahead")) return "qualified";
+      if (await holdsMerge(target, row, deployed)) return "qualified";
     } catch (err) {
       reportError(err, { stage: "verify_stage.requalify" });
     }
@@ -212,13 +230,17 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
   }
 
   async function readiness(accountId: string, repoId: string, target: VerifyTarget, baseUrl: string, row: VerifyRow, order: DeployOrder, counts: VerifyStageCounts): Promise<boolean> {
-    const capped = order.finished_at !== null && order.db_now.getTime() - order.finished_at.getTime() > READINESS_CAP_MINUTES * 60_000;
+    // The wait is counted from the deploy; between parts from the first read that did not qualify (below), however long the row was held before it.
+    const later = row.parts.length > 0;
+    let capped = !later && order.finished_at !== null && order.db_now.getTime() - order.finished_at.getTime() > READINESS_CAP_MINUTES * 60_000;
     const health = await deps.health(baseUrl, { accountId });
     const deployed = health.kind === "ok" ? health.commit : null;
     let step: QualifyStep = health.kind === "unreachable" ? "unreachable" : "no_commit_reported";
     if (deployed !== null) {
       try {
         step = await qualifies(target, row, deployed.toLowerCase());
+        // Between parts a later merge may have been deployed: what keeps a finished check's verdict lets the next part start.
+        if (later && !QUALIFIED.has(step) && (await holdsMerge(target, row, deployed.toLowerCase()))) step = "later_commit";
       } catch (err) {
         // The host could not answer: the app may well be right, so this tick learns nothing and the poll goes on until the cap.
         reportError(err, { stage: "verify_stage.qualify" });
@@ -226,6 +248,7 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
       }
       if (QUALIFIED.has(step)) {
         counts.ready += 1;
+        if (later) await tenant(accountId, (client) => clearAppWait(client, accountId, row.id));
         const outcome = await deps.ready?.({ accountId, repoId, row, deployedCommit: deployed.toLowerCase() });
         if (outcome === "started") counts.started += 1;
         if (outcome === "held") counts.held += 1;
@@ -238,6 +261,7 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
     }
     const tally = (counts.not_qualified ??= {});
     tally[step] = (tally[step] ?? 0) + 1;
+    if (later) capped = await tenant(accountId, (client) => appWaitOver(client, accountId, row.id, READINESS_CAP_MINUTES));
     if (!capped) {
       counts.waiting += 1;
       return false;
@@ -276,6 +300,10 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
       }
       counts.waiting += 1;
       return false;
+    }
+    if (row.status === "pending" && deps.opened !== undefined && (await deps.opened({ accountId, repoId, row })) === "ended") {
+      counts.unverified += 1;
+      return true;
     }
     if (row.status === "pending") {
       // D#749 VERIFY-SIGNIN-EXPIRY: a check parked for a new sign-in (it was running) is out of the line (queue.ts) until a runner reports a good one newer than the park; once it is the head

@@ -65,10 +65,10 @@ export const analysisRunKey = (analysisId: string, attempt: number): string => `
 
 /**
  * D#749 V3b: the post-merge tester's run key, `verify-stage:<verify_row_id>`. The row id stays the second `:` field. D#749 VERIFY-SIGNIN-EXPIRY: a row that was parked for a new sign-in and starts
- * again takes `verify-stage:<verify_row_id>:<n>` (n = how many times it was parked), so the second job is not the first one replayed; a row never parked keeps the plain key.
+ * again takes `verify-stage:<verify_row_id>:<n>` (n = how many times it was parked), so the second job is not the first one replayed; a row never parked keeps the plain key. D#6: each further part of a check made in parts adds `:p<n>` (n = parts finished).
  */
 export const VERIFY_STAGE_KEY_PREFIX = 'verify-stage:';
-export const verifyStageRunKey = (rowId: string, parks = 0): string => (parks > 0 ? `${VERIFY_STAGE_KEY_PREFIX}${rowId}:${parks}` : `${VERIFY_STAGE_KEY_PREFIX}${rowId}`);
+export const verifyStageRunKey = (rowId: string, parks = 0, part = 0): string => `${VERIFY_STAGE_KEY_PREFIX}${rowId}${parks > 0 ? `:${parks}` : ''}${part > 0 ? `:p${part}` : ''}`;
 
 /**
  * The repository's day is counted in TWO counters that never see each other's runs (D#749):
@@ -105,6 +105,21 @@ export async function testerStartsToday(client: Query, accountId: string, repoId
     [accountId, repoId, `${VERIFY_STAGE_KEY_PREFIX}%`],
   );
   return rows[0]?.n ?? 0;
+}
+
+/**
+ * D#6: whether one check's own runs (every part and every repeat of one, on any day: ledger rows and open reservations) plus `nextUsd` are past `capUsd`. A check
+ * made in parts may cost no more than the repository's day, however many days it takes.
+ */
+export async function overCheckUsd(client: Query, accountId: string, rowId: string, nextUsd: number, capUsd: number): Promise<boolean> {
+  const { rows } = await client.query<{ over: boolean }>(
+    `WITH runs AS (SELECT run_id FROM agent_run_idempotency_keys WHERE account_id = $1 AND (idempotency_key = $2::text OR idempotency_key LIKE $2::text || ':%'))
+     SELECT (COALESCE((SELECT sum(l.usd) FROM ledger l WHERE l.account_id = $1 AND l.run_id IN (SELECT run_id FROM runs)), 0)
+           + COALESCE((SELECT sum(s.usd_reserved) FROM spend_reservations s WHERE s.account_id = $1 AND s.state = 'open' AND s.run_id IN (SELECT run_id FROM runs)), 0)
+           + $3::numeric) > $4::numeric AS over`,
+    [accountId, `${VERIFY_STAGE_KEY_PREFIX}${rowId}`, String(nextUsd), String(capUsd)],
+  );
+  return rows[0]?.over !== false;
 }
 
 /** D#6: what the card and "Verify again" say for a check held by the count: fixed words and the number of checks that started today. */

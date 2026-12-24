@@ -9,7 +9,7 @@ import { readSignInReports, signInGate, type SignInReport } from './signIn.js';
  *  - A row parked for a sign-in only a runner can report (`hold_reason = needs_sign_in`, `pending` or `deploying`) whose gate still says `park` gives up its turn: it is not in the line and
  *    the rows behind it go on. It comes back into the line the moment a runner reports a good sign-in newer than its park (the same `signInGate` the stage and the starter use).
  *  - The line: a `running` row first (the tester has the app); then a `deploying` row with an open deploy order (a deploy is in flight); then the other `deploying` rows (deployed, waiting
- *    for the app's commit or a check); then `pending` rows. Inside each group the older row goes first. A deploy order is placed only by the row at the head of a line that has none of the
+ *    for the app's commit or a check); then `pending` rows. Inside each group the older row goes first (a row between two parts counts from when its last part ended). A deploy order is placed only by the row at the head of a line that has none of the
  *    first three groups, so two deploys never overlap and a deploy never starts under a running check.
  */
 export interface QueueRow {
@@ -20,6 +20,8 @@ export interface QueueRow {
   hold_reason: string | null;
   hold_since: Date | null;
   created_at: Date;
+  /** D#6: when the row's last finished part ended, on a check made in parts. */
+  part_ended_at?: Date | null;
   method?: string | null;
   /** True when the row has a deploy order that no runner has finished (`pending` or `claimed`). */
   open_order: boolean;
@@ -27,7 +29,7 @@ export interface QueueRow {
 
 export async function readUnfinishedRows(client: Pick<PoolClient, 'query'>, accountId: string, repoId: string): Promise<QueueRow[]> {
   const { rows } = await client.query<QueueRow>(
-    `SELECT r.id, r.work_item_id, r.pr_number, r.status, r.method, r.hold_reason, r.hold_since, r.created_at,
+    `SELECT r.id, r.work_item_id, r.pr_number, r.status, r.method, r.hold_reason, r.hold_since, r.created_at, (r.parts -> -1 ->> 'at')::timestamptz AS part_ended_at,
             EXISTS (SELECT 1 FROM verify_deploy_orders o WHERE o.account_id = r.account_id AND o.verify_row_id = r.id AND o.state IN ('pending', 'claimed')) AS open_order
        FROM verify_rows r
       WHERE r.account_id = $1 AND r.repo_id = $2 AND r.status IN ('pending', 'deploying', 'running')`,
@@ -51,11 +53,14 @@ export function signInWaitExpired(row: Pick<QueueRow, 'hold_since'>, nowMs: numb
 
 const groupOf = (r: QueueRow): number => (r.status === 'running' ? 0 : r.status === 'deploying' ? (r.open_order ? 1 : 2) : 3);
 
+/** A row between two parts stands where a row opened when its last part ended would: every row already waiting gets its turn first. */
+const since = (r: QueueRow): number => (r.part_ended_at ?? r.created_at).getTime();
+
 /** Pure: the rows in the line, in turn order, with the parked ones left out. */
 export function lineOf(rows: readonly QueueRow[], parkedIds: ReadonlySet<string>): QueueRow[] {
   return rows
     .filter((r) => !parkedIds.has(r.id))
-    .sort((a, b) => groupOf(a) - groupOf(b) || a.created_at.getTime() - b.created_at.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    .sort((a, b) => groupOf(a) - groupOf(b) || since(a) - since(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 export interface VerifyTurn {

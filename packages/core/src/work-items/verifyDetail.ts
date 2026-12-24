@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { cleanVerifyText, JOURNEY_ID_RE } from '../verify/journeys.js';
 import { resolveVerifyHome } from '../verify/siblings.js';
+import { answeredIds, type VerifyPart } from '../verify/parts.js';
 import { leftForPerson } from './itemVerify.js';
 import { isEvidencedPass, NOT_CHECKED_WHY, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, type JourneyResult, type NotCheckedWhy,type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
 
@@ -83,6 +84,8 @@ export interface VerifyAttemptDetail {
   started_at: string | null;
   finished_at: string | null;
   journeys: VerifyJourneyView[];
+  /** D#6: present on a check made in parts. `parts` counts the parts that have run to their end, `checked` the points any of them answered; `commits_differ`: the parts did not all check the same version; `problem_part`: on a row not finished, the first part that saw a failure. */
+  progress?: { parts: number; checked: number; total: number; commits_differ: boolean; problem_part?: number };
   /** Every attempt at this merge, oldest first (at most 20, the newest kept). */
   attempts: VerifyAttemptSummary[];
 }
@@ -101,6 +104,20 @@ interface Row {
   created_at: Date;
   result: JourneyResult[] | null;
   journeys: { id?: unknown; source?: unknown; persistence?: unknown }[];
+  parts: VerifyPart[];
+  deployed_commit: string | null;
+  run_id: string | null;
+}
+
+/** The progress of a check made in parts. A finished row's last part is the row's own (`run_id`, `deployed_commit`), not one of the stored ones. */
+function progressOf(row: Row, journeys: readonly VerifyJourneyView[], finished: boolean): VerifyAttemptDetail['progress'] {
+  if (!Array.isArray(row.parts) || row.parts.length === 0) return undefined;
+  const answered = answeredIds(finished && row.result !== null ? [...row.parts, { result: row.result }] : row.parts);
+  const commits = new Set([...row.parts.map((p) => p.commit), ...(row.status === 'pending' || row.deployed_commit === null ? [] : [row.deployed_commit])]);
+  // What an earlier part found is said at once; its bug is filed when the row ends. A part signed in as somebody else found nothing.
+  const problem = row.parts.findIndex((p) => p.reason !== 'wrong_account' && p.reason !== 'account_unverifiable' && p.result.some((r) => r.result === 'fail'));
+  const last = finished && row.run_id !== null && !row.parts.some((p) => p.run_id === row.run_id) ? 1 : 0;
+  return { parts: row.parts.length + last, checked: journeys.filter((j) => answered.has(j.id)).length, total: journeys.length, commits_differ: commits.size > 1, ...(problem < 0 || finished ? {} : { problem_part: problem + 1 }) };
 }
 
 const FINISHED = ['verified', 'failed', 'unverified'];
@@ -159,7 +176,7 @@ export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, itemI
   // Bug 174: a child checked together with its sibling shows the shared row's attempts.
   const workItemId = (await resolveVerifyHome(client, itemId)).homeId;
   const { rows } = await client.query<Row>(
-    `SELECT r.attempt, r.status, r.reason_code, r.method, r.started_at, r.finished_at, r.created_at, r.result, r.journeys, r.person_criteria, r.unread_criteria,
+    `SELECT r.attempt, r.status, r.reason_code, r.method, r.started_at, r.finished_at, r.created_at, r.result, r.journeys, r.parts, r.deployed_commit, r.run_id, r.person_criteria, r.unread_criteria,
             EXISTS (SELECT 1 FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'broken') AS person_broken,
             (SELECT COALESCE(sum(CASE WHEN a.point = 0 THEN r.unread_criteria ELSE 1 END), 0)::int FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'works') AS person_works
        FROM verify_rows r
@@ -176,7 +193,9 @@ export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, itemI
   const finished = FINISHED.includes(pick.status);
   const answers = new Map((Array.isArray(pick.result) ? pick.result : []).map((j) => [j.id, j]));
   const journeys = (Array.isArray(pick.journeys) ? pick.journeys : []).slice(0, 60).map((j) => viewJourney(j, answers.get(j.id as string), finished, pick.status === 'unverified' && pick.reason_code !== null && UNJUDGED_ROW_REASONS.includes(pick.reason_code) ? pick.reason_code : null)).filter((j): j is VerifyJourneyView => j !== null);
+  const progress = progressOf(pick, journeys, finished);
   return {
+    ...(progress === undefined ? {} : { progress }),
     attempt: pick.attempt,
     status: pick.status,
     reason: pick.status === 'unverified' && pick.reason_code !== null && VERIFY_REASON_CODES.includes(pick.reason_code) ? pick.reason_code : null,

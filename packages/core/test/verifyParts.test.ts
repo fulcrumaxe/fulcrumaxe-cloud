@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import { combineParts, goesOn, groupPoints, holdFailuresAfterPutBack, MAX_PARTS, nextPartPoints, PART_SIZE, type VerifyPart } from '../src/verify/parts.js';
+import type { Journey } from '../src/verify/journeys.js';
+import type { JourneyResult } from '../src/verify/rows.js';
+
+const point = (n: number, text = `Page number ${n} opens`, start?: string): Journey => ({ id: `c${n}`, text, ...(start === undefined ? {} : { start }) }) as Journey;
+const many = (count: number): Journey[] => Array.from({ length: count }, (_, i) => point(i + 1));
+const answer = (id: string, result: JourneyResult['result'] = 'pass', extra: Partial<JourneyResult> = {}): JourneyResult => ({ id, result, steps: [], console_errors: 0, undo_checked: true, reloaded: true, ...extra });
+const part = (result: JourneyResult[], extra: Partial<VerifyPart> = {}): VerifyPart => ({ at: '2026-01-01T00:00:00.000Z', commit: 'a'.repeat(40), run_id: 'r', status: 'verified', reason: null, detail: null, account_check: 'matched', result, ...extra });
+const ids = (groups: Journey[][]) => groups.map((g) => g.map((j) => j.id));
+
+describe('D#6: the parts of a check with many points', () => {
+  it('is not a pass when the parts checked different versions', () => {
+    const points = many(8);
+    const first = part(points.slice(0, 6).map((j) => answer(j.id)));
+    const second = (commit: string) => part([answer('c7'), answer('c8')], { commit });
+    expect(combineParts(points, [first, second('a'.repeat(40))])).toMatchObject({ status: 'verified' });
+    expect(combineParts(points, [first, second('b'.repeat(40))])).toMatchObject({ status: 'unverified', reason: 'versions_differ', accountCheck: 'matched' });
+    // A failure found stays a failure.
+    expect(combineParts(points, [part(points.slice(0, 6).map((j) => answer(j.id, 'fail'))), second('b'.repeat(40))])).toMatchObject({ status: 'failed' });
+  });
+
+  it('keeps up to one part size together and cuts the rest, in row order', () => {
+    expect(ids(groupPoints(many(PART_SIZE)))).toEqual([['c1', 'c2', 'c3', 'c4', 'c5', 'c6']]);
+    expect(ids(groupPoints(many(14))).map((g) => g.length)).toEqual([6, 6, 2]);
+    expect(groupPoints([])).toEqual([]);
+  });
+
+  it('puts a point that uses what another changes into the same part, even when that part is then smaller', () => {
+    const points = many(9);
+    points[0] = point(1, 'A comment can be added');
+    points[8] = point(9, 'The comment count shows one more');
+    const first = ids(groupPoints(points))[0]!;
+    expect(first).toEqual(expect.arrayContaining(['c1', 'c9']));
+    expect(first).toEqual([...first].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))));
+  });
+
+  it('cuts a group larger than a part', () => {
+    const points = Array.from({ length: 8 }, (_, i) => point(i + 1, `A comment can be added (${i + 1})`));
+    expect(ids(groupPoints(points)).map((g) => g.length)).toEqual([6, 2]);
+  });
+
+  it('takes up where the answered points end, and counts a point a run did not reach as not answered', () => {
+    const points = many(8);
+    const first = part([...['c1', 'c2', 'c3', 'c4', 'c5'].map((id) => answer(id)), answer('c6', 'unverified', { not_checked: 'run_step_limit' as never })]);
+    expect(nextPartPoints(points, [first]).map((j) => j.id)).toEqual(['c6', 'c7', 'c8']);
+  });
+
+  it('goes on only while the row is split, the part answered something, points are left and nothing ends the check', () => {
+    const points = many(8);
+    const first = part(['c1', 'c2'].map((id) => answer(id)));
+    expect(goesOn(points, [], first)).toBe(true);
+    expect(goesOn(many(2), [], first)).toBe(false);
+    expect(goesOn(points, [], part([]))).toBe(false);
+    expect(goesOn(points, [], { ...first, reason: 'wrong_account' })).toBe(false);
+    expect(goesOn(points, Array.from({ length: MAX_PARTS - 1 }, () => part([])), first)).toBe(false);
+    expect(goesOn(points, [], part(points.map((j) => answer(j.id))))).toBe(false);
+  });
+
+  it('holds a failure that may need a change an earlier part made and put back', () => {
+    const points = [point(1, 'A comment can be added'), point(2, 'The comment count shows one more'), point(3, 'The budget page shows the month')];
+    const held = holdFailuresAfterPutBack(points, [part([answer('c1')])], [answer('c2', 'fail'), answer('c3', 'fail')]);
+    expect(held.held).toBe(1);
+    expect(held.result).toMatchObject([{ id: 'c2', result: 'blocked', reported_fail: true }, { id: 'c3', result: 'fail' }]);
+  });
+
+  it('adds the parts up: any failure fails, all passed verifies, and otherwise the first poor part says why', () => {
+    const points = many(8);
+    const passes = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => answer(`c${from + i}`));
+    expect(combineParts(points, [part(passes(1, 6)), part(passes(7, 8))])).toMatchObject({ status: 'verified', accountCheck: 'matched' });
+    expect(combineParts(points, [part([answer('c1', 'fail'), ...passes(2, 6)], { status: 'failed' }), part(passes(7, 8))])).toMatchObject({ status: 'failed' });
+    expect(combineParts(points, [part(passes(1, 6), { status: 'unverified', reason: 'journey_blocked' }), part(passes(7, 8))])).toMatchObject({ status: 'unverified', reason: 'journey_blocked' });
+    expect(combineParts(points, [part(passes(1, 6))])).toMatchObject({ status: 'unverified', reason: 'journeys_missing' });
+    // Signed in as somebody else: what failed there says nothing about the app.
+    const other = part([answer('c7', 'fail'), answer('c8')], { status: 'unverified', reason: 'wrong_account', account_check: 'mismatch' });
+    expect(combineParts(points, [part(passes(1, 6)), other], { reason: 'wrong_account' })).toMatchObject({ status: 'unverified', reason: 'wrong_account', accountCheck: 'mismatch' });
+  });
+});

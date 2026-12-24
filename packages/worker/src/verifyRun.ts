@@ -1,4 +1,4 @@
-import { readVerifyChanges } from "@fx/core/src/verify/changes.js";
+import { readVerifyPutBackState, readVerifyChanges } from "@fx/core/src/verify/changes.js";
 import { saveShortfall } from "@fx/core/src/verify/saves.js";
 import { practiceItemTitle, practiceNeeds } from "@fx/core/src/verify/practice.js";
 import { createHash } from "node:crypto";
@@ -6,11 +6,12 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { readVerifyRefusedNames } from "@fx/core/src/work-items/itemVerify.js";
 import { DEPLOY_VERIFIER_ROLE, isBrowserMethod, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
-import { overRepoDailyUsd, testerStartsToday, verifyStageRunKey } from "@fx/core/src/plan/proposalVerifyLimits.js";
+import { overCheckUsd, overRepoDailyUsd, testerStartsToday, verifyStageRunKey } from "@fx/core/src/plan/proposalVerifyLimits.js";
 import { BugItemNotAttachedError, fileBugItem } from "@fx/core/src/verify/bugItem.js";
 import { VerifyInputError, type Journey } from "@fx/core/src/verify/journeys.js";
 import { readPersistence } from "@fx/core/src/verify/criteria.js";
-import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, finishVerifyRow, isVerifyDetailCode, parkVerifyRow, readVerifyRow, setVerifyHold, startRunning, runFailureReasonSql, verifyWaitOf, type FinishInput, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode,type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
+import { PART_SIZE, answeredIds, combineParts, goesOn, holdFailuresAfterPutBack, nextPartPoints, plannedUsd, type VerifyPart } from "@fx/core/src/verify/parts.js";
+import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, endPart, finishVerifyRow, isVerifyDetailCode, parkVerifyRow, readVerifyRow, setVerifyHold, startRunning, runFailureReasonSql, verifyWaitOf, type FinishInput, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode,type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { RUNNER_EVENT_KIND } from "@fx/core/src/onboarding/previewProgress.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readSignInReports, signInGate } from "@fx/core/src/verify/signIn.js";
@@ -42,6 +43,8 @@ import type { ReadyOutcome, Requalify, VerifyStageDeps } from "./verifyStage.js"
  * cancelled deploy order and the bug item, and imports no merge call site.
  */
 const ENDED = new Set(["succeeded", "refused_spend", "failed", "timed_out", "killed_spend", "cancelled"]);
+
+const failedOf = (row: VerifyRow): string[] => (row.result ?? []).filter((r) => r.result === "fail").map((r) => r.id);
 
 /** Each journey's result as the browser server's answer file has it, before any rule of ours changed it. */
 function reportedResults(envelope: unknown): Map<string, JourneyResult["result"]> {
@@ -78,6 +81,8 @@ const isRefusedResult = (err: unknown): boolean => {
   return err instanceof VerifyInputError || err instanceof BugItemNotAttachedError || err instanceof UnjudgeableAnswerError || (typeof code === "string" && /^(?:2[23]|54)[0-9A-Z]{3}$|^P0001$/.test(code));
 };
 
+/** How long a further part waits for the earlier one's put-back before the check goes to a person. The sweep retries it on every pass until then. */
+export const PUT_BACK_WAIT_MINUTES = 30;
 const PLAN_DATA_CODES: ReadonlySet<string> = new Set(["deploy_verify_unconfigured", "deploy_verify_run_over_daily"]);
 /** The hold reason each plan-data refusal is stored as on the row (migration 1013): the code without its `deploy_verify_` prefix. */
 const HOLD_OF_PLAN_CODE: Readonly<Record<string, VerifyHoldReason>> = { deploy_verify_unconfigured: "unconfigured", deploy_verify_run_over_daily: "run_over_daily" };
@@ -145,7 +150,7 @@ export async function readBrowserDriver(pool: Pool, q: { accountId: string; repo
 
 const requestHash = (row: VerifyRow, deployed: string): string => createHash("sha256").update(JSON.stringify(["verify-stage", row.id, row.merge_sha, deployed])).digest("hex");
 
-export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageDeps, "ready" | "settle">> {
+export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageDeps, "ready" | "settle" | "opened">> {
   const tenant = <T>(accountId: string, fn: (client: PoolClient) => Promise<T>): Promise<T> => withTenant(deps.pool, accountId, fn);
   /** `<repo>:<UTC day>` keys of today's daily-cap holds already reported. Keys of earlier days are dropped on the next report, so the set stays as small as one day's held repositories. */
   const reportedDailyHold = new Set<string>();
@@ -156,6 +161,8 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       // A refused start says why beside the reason, when the card has words for it.
       const r = await finishVerifyRow(client, accountId, rowId, { status: "unverified", reason, ...(accountCheck ? { accountCheck } : {}), ...(isVerifyDetailCode(why) ? { detail: why } : {}) });
       if (r.moved) await cancelOpenOrders(client, accountId, [rowId]);
+      // A check made in parts may end `failed` here, on what an earlier part found.
+      if (r.moved && r.row.status === "failed") await fileBug(client, accountId, rowId, failedOf(r.row), false);
       return r.moved;
     });
   }
@@ -181,17 +188,39 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     const mode = await readExecutionMode(deps.pool, accountId, repoId);
     // D#6 P5: a repository with no runner is checked in our sandbox when verification sessions are on for it, and not at all otherwise.
     const sandbox = !isRunnerMode(mode) && deps.sandbox?.enabled(repoId) === true ? deps.sandbox : undefined;
+    // D#6: parts are the sandbox's own. A repository now checked another way would drop the finished ones, so the row is a person's, never a pass.
+    if (row.parts.length > 0 && sandbox === undefined) {
+      await endUnverified(accountId, row.id, "method_changed");
+      return "ended";
+    }
     if (!isRunnerMode(mode) && sandbox === undefined) {
       await endUnverified(accountId, row.id, "no_browser");
       return "ended";
     }
+    // D#6: a sandbox check of many points is made in parts; this run takes the next one. A runner's job takes them all, as before.
+    const split = sandbox !== undefined && row.journeys.length > PART_SIZE;
+    const points = split ? nextPartPoints(row.journeys, row.parts) : row.journeys;
+    // D#6: a further part starts only on what the earlier ones left as they found it.
+    if (split && row.parts.length > 0) {
+      const putBack = await tenant(accountId, (client) => readVerifyPutBackState(client, accountId, row.id));
+      if (putBack === "pending" && Date.now() - Date.parse(row.parts.at(-1)!.at) <= PUT_BACK_WAIT_MINUTES * 60_000) return "held";
+      if (putBack !== "done") {
+        await endUnverified(accountId, row.id, "put_back_failed");
+        return "ended";
+      }
+    }
     // D#749 VERIFY-SIGNIN-EXPIRY: a row parked and started again takes a key of its own (the first job's key would replay the first job).
-    let key = verifyStageRunKey(row.id, row.sign_in_parks);
+    let key = verifyStageRunKey(row.id, row.sign_in_parks, row.parts.length);
     let budgetRefused = false;
     if (sandbox !== undefined) {
       // A run the budget or the capacity refused keeps its key, so the next ask takes a key of its own, one per refusal.
       const next = await nextSandboxKey(accountId, key);
       if (next === null) return "held";
+      // A wait for the account's budget has a limit like the others: then a person.
+      if (next.budgetExpired) {
+        await endUnverified(accountId, row.id, "budget_wait_expired");
+        return "ended";
+      }
       ({ key, budgetRefused } = next);
     }
     let limits: VerifyRunLimits;
@@ -206,12 +235,15 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       return "held";
     }
     // What this run may spend grows with its points; the configured per-run figure is the ceiling.
-    const runUsd = deployVerifyCapUsd(limits.runUsd, row.journeys.length);
+    const runUsd = deployVerifyCapUsd(limits.runUsd, points.length);
     const state = await tenant(accountId, async (client) => {
       const current = await readVerifyRow(client, accountId, row.id);
       const started = await client.query("SELECT 1 FROM agent_run_idempotency_keys WHERE account_id = $1 AND idempotency_key = $2", [accountId, key]);
       // A job that already started is answered, not held back by the cap it was counted in.
       const over = started.rows.length > 0 ? false : await overRepoDailyUsd(client, accountId, repoId, runUsd, limits.perRepoDailyUsd, "tester");
+      // D#6: a check made in parts may cost no more than the day's amount altogether: at its start all planned parts, before each later run what it has used and that run.
+      const need = row.parts.length === 0 && row.sign_in_parks === 0 ? plannedCost(row, limits) : runUsd;
+      const tooCostly = split && started.rows.length === 0 && (await overCheckUsd(client, accountId, row.id, need, limits.perRepoDailyUsd));
       // D#6: the count of the day, read in the same pass as the money and protected by the same thing only: the sweep's lock (verifyStage.ts). A second starter of these
       // jobs would need its own protection, or two could take the last place.
       const startedToday = started.rows.length > 0 ? 0 : await testerStartsToday(client, accountId, repoId);
@@ -219,10 +251,14 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       const settings = await readVerifySettings(client, repoId);
       const repo = await client.query<{ gh_owner: string | null; gh_name: string | null }>("SELECT gh_owner, gh_name FROM repos WHERE id = $1 AND account_id = $2", [repoId, accountId]);
       const pairing = await client.query<{ code_repo: string }>("SELECT code_repo FROM repo_pairing WHERE repo_id = $1 AND account_id = $2", [repoId, accountId]);
-      return { current, over, full, settings, repo: repo.rows[0], codeRepo: pairing.rows[0]?.code_repo ?? null };
+      return { current, over, full, tooCostly, settings, repo: repo.rows[0], codeRepo: pairing.rows[0]?.code_repo ?? null };
     });
     // The row moved on (ended by a switch-off, or started by another pass): nothing to do.
     if (state.current === null || state.current.status !== "deploying") return "held";
+    if (state.tooCostly) {
+      await endUnverified(accountId, row.id, "over_daily_amount");
+      return "ended";
+    }
     // D#749 VERIFY-SIGNIN-EXPIRY: the runners' saved sign-in is gone (every runner that said anything says expired or missing): the job would only come back without an account, so the row waits for a
     // new one. A wait that stood 24 hours ends the row. Nothing is read from a runner but its closed state word; a runner that never said one (an older build) does not hold the row.
     // A row behind another row of the repository that is parked for the sign-in waits on the same one (the park's start): the saved sign-in is as gone for this row's job, and a report newer
@@ -287,10 +323,10 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     // The prompt refuses a journey whose id or source is not ours. The row's journeys never change, so that refusal never clears: the row ends rather than being tried every tick.
     let prompt: string;
     // Practice objects only for a check that may save, and only those its points are about.
-    const practice = sandbox?.saves() === true ? practiceNeeds(row.journeys) : undefined;
+    const practice = sandbox?.saves() === true ? practiceNeeds(points) : undefined;
     const practiceTitle = practiceItemTitle(row.id);
     try {
-      prompt = deps.prompt({ baseUrl: state.settings.baseUrl, mergeSha: row.merge_sha, deployedCommit, journeys: row.journeys, ...(sandbox === undefined ? {} : { sandbox: { saves: sandbox.saves(), ...(practice?.item === true ? { practiceItem: practiceTitle } : {}), ...(practice?.wallpaper === true ? { practicePicture: true } : {}) } }) });
+      prompt = deps.prompt({ baseUrl: state.settings.baseUrl, mergeSha: row.merge_sha, deployedCommit, journeys: points, ...(sandbox === undefined ? {} : { sandbox: { saves: sandbox.saves(), ...(practice?.item === true ? { practiceItem: practiceTitle } : {}), ...(practice?.wallpaper === true ? { practicePicture: true } : {}) } }) });
     } catch (err) {
       reportError(err, { stage: "verify_run.prompt" });
       await endUnverified(accountId, row.id, "run_failed");
@@ -305,7 +341,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       return "held";
     }
 
-    const seat = await deps.resolveSeat({ accountId, repoId, role: DEPLOY_VERIFIER_ROLE, purpose: "deploy_verify", capUsd: runUsd, points: row.journeys.length });
+    const seat = await deps.resolveSeat({ accountId, repoId, role: DEPLOY_VERIFIER_ROLE, purpose: "deploy_verify", capUsd: runUsd, points: points.length });
     if (!seat.ok) {
       reportError(new Error(seat.reason), { stage: "verify_run.seat", code: seat.reason });
       return "held";
@@ -323,7 +359,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       repoId,
       role: DEPLOY_VERIFIER_ROLE,
       // D#6 P5: a runner is never asked for the sandbox's method; the sandbox run takes no checkout.
-      ...(sandbox === undefined ? { browserMethod, cloneRepo: { owner: clone!.owner, name: clone!.name, sha: row.merge_sha } } : { verify: { method: SANDBOX_VERIFY_METHOD, baseUrl, reload: row.journeys.filter((j) => readPersistence(j.persistence) !== "view_only").map((j) => j.id) } }),
+      ...(sandbox === undefined ? { browserMethod, cloneRepo: { owner: clone!.owner, name: clone!.name, sha: row.merge_sha } } : { verify: { method: SANDBOX_VERIFY_METHOD, baseUrl, reload: points.filter((j) => readPersistence(j.persistence) !== "view_only").map((j) => j.id) } }),
       product: "team",
       expectedExecutionMode: mode,
       prompt,
@@ -356,8 +392,8 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       await endUnverified(accountId, row.id, "run_failed", started.refused);
       return "ended";
     }
-    const given = deployVerifyFigures(row.journeys.length).limits;
-    console.info(JSON.stringify({ event: "verify.run_limits", run_id: started.runId, points: row.journeys.length, minutes: given.maxRunMs / 60_000, turns: given.maxTurns, model_calls: given.maxModelCalls, cap_usd: runUsd }));
+    const given = deployVerifyFigures(points.length).limits;
+    console.info(JSON.stringify({ event: "verify.run_limits", run_id: started.runId, points: points.length, ...(split ? { part: row.parts.length + 1 } : {}), minutes: given.maxRunMs / 60_000, turns: given.maxTurns, model_calls: given.maxModelCalls, cap_usd: runUsd }));
     if (sandbox !== undefined) {
       // Made while the sandbox starts, long before the tester can look. Without them the points about them end blocked; the check itself goes on.
       // Without them the task text would name things that are not there: the run is ended and the row says the fault was ours.
@@ -375,7 +411,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
         }
       }
       // The method is set here, by the cloud: there is no job, and nothing the run reports can name it.
-      await tenant(accountId, (client) => startRunning(client, accountId, row.id, { method: SANDBOX_VERIFY_METHOD, deployedCommit, runId: started.runId }));
+      await tenant(accountId, (client) => startRunning(client, accountId, row.id, { method: SANDBOX_VERIFY_METHOD, deployedCommit, runId: started.runId, partPoints: split ? points.map((j) => j.id) : null }));
       return "started";
     }
     // The row's method is read back from the job the run was signed with: the value the claim gated on and the tool digest covers. Nothing a run reports can reach it. A run without a valid one cannot be
@@ -393,21 +429,40 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
   };
 
   /** The key of the row's next sandbox run: the one in use, or a new one after each refusal for room. Null: the capacity refused too recently to ask again. */
-  async function nextSandboxKey(accountId: string, base: string): Promise<{ key: string; budgetRefused: boolean } | null> {
+  async function nextSandboxKey(accountId: string, base: string): Promise<{ key: string; budgetRefused: boolean; budgetExpired?: boolean } | null> {
     const { rows } = await tenant(accountId, (client) =>
-      client.query<{ key: string; status: string; failure_reason: string | null; recent: boolean }>(
-        `SELECT k.idempotency_key AS key, r.status, ${runFailureReasonSql("r")} AS failure_reason, r.created_at > now() - make_interval(mins => $3::int) AS recent
+      client.query<{ key: string; status: string; failure_reason: string | null; recent: boolean; stale: boolean }>(
+        `SELECT k.idempotency_key AS key, r.status, ${runFailureReasonSql("r")} AS failure_reason, r.created_at > now() - make_interval(mins => $3::int) AS recent, r.created_at <= now() - make_interval(hours => $4::int) AS stale
            FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id
           WHERE k.account_id = $1 AND (k.idempotency_key = $2::text OR k.idempotency_key LIKE $2::text || ':w%') ORDER BY r.created_at DESC, r.id DESC`,
-        [accountId, base, RUN_WAIT_RETRY_MINUTES],
+        [accountId, base, RUN_WAIT_RETRY_MINUTES, SIGN_IN_WAIT_HOURS],
       ),
     );
     const live = rows.find((r) => verifyWaitOf(r.status, r.failure_reason) === null);
     if (live !== undefined) return { key: live.key, budgetRefused: false };
     const last = rows[0] === undefined ? null : verifyWaitOf(rows[0].status, rows[0].failure_reason);
     if (last === "sandbox_capacity" && rows[0]!.recent) return null;
-    return { key: rows.length === 0 ? base : `${base}:w${rows.length}`, budgetRefused: last === "account_budget" };
+    // The wait is counted from the first refusal for the budget: none of these runs ever started.
+    const budgetExpired = last === "account_budget" && rows.some((r) => r.stale && verifyWaitOf(r.status, r.failure_reason) === "account_budget");
+    return { key: rows.length === 0 ? base : `${base}:w${rows.length}`, budgetRefused: last === "account_budget", budgetExpired };
   }
+
+  const plannedCost = (row: VerifyRow, limits: VerifyRunLimits): number => plannedUsd(row.journeys, (points) => deployVerifyCapUsd(limits.runUsd, points));
+
+  /** D#6: asked when a row is waiting to start: a check whose planned parts cost more than the day's amount goes to a person at once, before anything is deployed. */
+  const opened: Required<Pick<VerifyStageDeps, "opened">>["opened"] = async ({ accountId, repoId, row }) => {
+    if (row.journeys.length <= PART_SIZE || row.parts.length > 0 || row.sign_in_parks > 0 || deps.sandbox?.enabled(repoId) !== true) return undefined;
+    if (isRunnerMode(await readExecutionMode(deps.pool, accountId, repoId))) return undefined;
+    let limits: VerifyRunLimits;
+    try {
+      limits = deps.limits();
+    } catch {
+      // fx-swallow-ok: figures that cannot be read decide nothing here; `ready` reports them and holds the row
+      return undefined;
+    }
+    if (plannedCost(row, limits) <= limits.perRepoDailyUsd) return undefined;
+    return (await endUnverified(accountId, row.id, "over_daily_amount")) ? "ended" : undefined;
+  };
 
   /** D#6 P5: a sandbox row's end. The verdict reads the stored run only (a cancel or the watchdog may have won the race), never a status someone resumed with. */
   /**
@@ -442,6 +497,9 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     }
     if (run !== undefined && run.status !== "succeeded" && !ENDED.has(run.status)) return "waiting";
 
+    // The points this run was given: all of the row's, unless it is one part of them.
+    const split = row.part_points !== null;
+    const points = split ? row.journeys.filter((j) => row.part_points!.includes(j.id)) : row.journeys;
     let input: FinishInput;
     let failed: string[] = [];
     let savedOnServer = 0;
@@ -455,21 +513,21 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     const context = { runId: row.run_id ?? "", origin: settings.baseUrl ?? "", testAccountLabel: settings.testAccountLabel ?? "", ...(saves ? { saves } : {}), ...(cut === undefined ? {} : { cut }) };
     const saved = stored?.answer !== undefined;
     if (run !== undefined && run.status !== "succeeded" && typeof problem === "string") {
-      const judged = judge(() => deps.sandboxOutcome!(row.journeys, run.envelope, context)).input;
+      const judged = judge(() => deps.sandboxOutcome!(points, run.envelope, context)).input;
       input = judged.status === "unverified" ? judged : { status: "unverified", reason: "run_failed" };
       if (problem === "sandbox_stopped") input = { status: "unverified", reason: "run_failed", detail: "sandbox_stopped" };
     } else if (run === undefined || (run.status !== "succeeded" && !saved)) {
       const limit = cut === undefined ? undefined : LIMIT_DETAIL[cut];
       const detail = run === undefined ? "sandbox_stopped" : (limit ?? sandboxRunEnd(run.status, run.failure_reason));
       // A limit ended the run before anything was saved: every point is named as not checked.
-      const result = limit === undefined ? undefined : row.journeys.map((j) => ({ id: j.id, result: "unverified" as const, steps: [], console_errors: 0, undo_checked: false, reloaded: false, not_checked: cut! }));
+      const result = limit === undefined ? undefined : points.map((j) => ({ id: j.id, result: "unverified" as const, steps: [], console_errors: 0, undo_checked: false, reloaded: false, not_checked: cut! }));
       input = { status: "unverified", reason: "run_failed", ...(detail === null ? {} : { detail }), ...(result === undefined ? {} : { result }) };
     } else {
       // Two records of refusals: our app's `verify.refused` rows (read here) and the browser server's own list in the answer (read by `sandboxOutcome`). Where they
       // differ, neither outranks the other: a refusal in EITHER that is not excused means no pass. Both excuse only the reads in SANDBOX_EXCUSED_READS; the app's own
       // shell asks for those, so they say nothing about a journey. Every other name, and any not matched exactly, counts.
       const refusals = (await tenant(accountId, (client) => readVerifyRefusedNames(client, accountId, row.run_id!))).filter((name) => !deps.sandbox?.excused.has(name));
-      const outcome = judge(() => deps.sandboxOutcome!(row.journeys, run.envelope, context));
+      const outcome = judge(() => deps.sandboxOutcome!(points, run.envelope, context));
       input = outcome.input;
       failed = outcome.failedJourneyIds;
       savedOnServer = outcome.savedOnServer ?? 0;
@@ -508,7 +566,8 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
         const short = saveShortfall(changes, savedOnServer, serverUndo);
         if (short !== null) input = { status: "unverified", reason: "hollow_pass", result: input.result, accountCheck: input.accountCheck, detail: short };
       }
-      if (input.status !== "unverified") {
+      // A part is kept only for a build that holds the merge, whatever it found: the later parts are added to it.
+      if (input.status !== "unverified" || (split && (input.result ?? []).some((j) => j.not_checked === undefined))) {
         // The app may have moved on while the check ran: the verdict stands only for a build that still holds the merge.
         const now = await requalify();
         if (now !== "qualified") {
@@ -517,15 +576,40 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
         }
       }
     }
+    if (split && "result" in input && input.result != null) {
+      if (saves && input.status === "failed") {
+        const after = holdFailuresAfterPutBack(row.journeys, row.parts, input.result);
+        if (after.held > 0) {
+          failed = after.result.filter((j) => j.result === "fail").map((j) => j.id);
+          input = failed.length > 0 ? { ...input, result: after.result } : { status: "unverified", reason: "journey_blocked", detail: "save_unclear", result: after.result, accountCheck: input.accountCheck };
+        }
+      }
+      const part: VerifyPart = {
+        at: new Date().toISOString(), commit: row.deployed_commit!, run_id: row.run_id!, status: input.status, reason: input.status === "unverified" ? input.reason : null,
+        detail: input.status === "unverified" ? (input.detail ?? null) : null, account_check: input.accountCheck ?? null, result: input.result ?? [],
+      };
+      if (goesOn(row.journeys, row.parts, part)) {
+        // What this part changed goes back before the next one can start; one that fails here is retried by the sweep, and the next part waits for it.
+        await revoke(row.run_id!);
+        // The row goes back to the line with this part recorded; the next pass starts the next one. A repeat after a crash finds the run no longer the row's.
+        if (await tenant(accountId, (client) => endPart(client, accountId, row.id, part))) {
+          console.info(JSON.stringify({ event: "verify.run_used", run_id: row.run_id, status: part.status, part: row.parts.length + 1, points: points.length, answered: answeredIds([part]).size, ...(cut === undefined ? {} : { cut }), seconds: run?.seconds, model_calls: run?.model_calls, tokens_out: run?.tokens_out, usd: run?.usd }));
+        }
+        return "settled";
+      }
+      input = combineParts(row.journeys, [...row.parts, part]);
+      failed = input.status === "failed" ? input.result.filter((j) => j.result === "fail").map((j) => j.id) : [];
+    }
     const moved = await tenant(accountId, async (client) => {
       const done = await finishVerifyRow(client, accountId, row.id, input);
-      if (done.moved && input.status === "failed") await fileBug(client, accountId, row.id, failed, giveUpBug);
+      // The row may end `failed` on an earlier part's finding even when this run's own end says less.
+      if (done.moved && done.row.status === "failed") await fileBug(client, accountId, row.id, input.status === "failed" ? failed : failedOf(done.row), giveUpBug);
       return done.moved;
     });
     if (moved && run !== undefined) {
       // What the run used, so the figures in deployVerifyFigures.ts can be corrected from real runs. Counts and closed words only.
-      const answered = "result" in input ? (input.result ?? []).filter((j) => j.not_checked === undefined).length : 0;
-      console.info(JSON.stringify({ event: "verify.run_used", run_id: row.run_id, status: input.status, points: row.journeys.length, answered, ...(cut === undefined ? {} : { cut }), seconds: run.seconds, model_calls: run.model_calls, tokens_out: run.tokens_out, usd: run.usd }));
+      const answered = "result" in input ? (input.result ?? []).filter((j) => j.not_checked === undefined && points.some((p) => p.id === j.id)).length : 0;
+      console.info(JSON.stringify({ event: "verify.run_used", run_id: row.run_id, status: input.status, points: points.length, answered, ...(cut === undefined ? {} : { cut }), seconds: run.seconds, model_calls: run.model_calls, tokens_out: run.tokens_out, usd: run.usd }));
     }
     // Backstop for an end the sandbox target did not see (a watchdog or a lost run). The session ends by itself in 45 minutes if this fails.
     if (row.run_id !== null) await revoke(row.run_id);
@@ -610,7 +694,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     return "settled";
   };
 
-  return { ready, settle };
+  return { ready, settle, opened };
 }
 
 /** The detail a limit puts on the card. */
