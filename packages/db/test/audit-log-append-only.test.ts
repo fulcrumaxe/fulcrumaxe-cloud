@@ -632,7 +632,7 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         // 1244 (D#6) restates 1242's account_purge_tables() and puts a guard on every table that exists, so it runs after all the held-back ones.
         '1244_verify_changes.sql',
         // 1245 (D#6) replaces 1244's functions, so it runs after it.
-        '1245_verify_restore_order.sql', '1246_verify_practice_objects.sql', '1247_verify_practice_closes.sql', '1248_verify_parts.sql',
+        '1245_verify_restore_order.sql', '1246_verify_practice_objects.sql', '1247_verify_practice_closes.sql', '1248_verify_parts.sql', '1249_verify_parts_pass_guard.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

@@ -8,9 +8,10 @@ import { readSignInReports, signInGate, type SignInReport } from './signIn.js';
  *
  *  - A row parked for a sign-in only a runner can report (`hold_reason = needs_sign_in`, `pending` or `deploying`) whose gate still says `park` gives up its turn: it is not in the line and
  *    the rows behind it go on. It comes back into the line the moment a runner reports a good sign-in newer than its park (the same `signInGate` the stage and the starter use).
- *  - The line: a `running` row first (the tester has the app); then a `deploying` row with an open deploy order (a deploy is in flight); then the other `deploying` rows (deployed, waiting
- *    for the app's commit or a check); then `pending` rows. Inside each group the older row goes first (a row between two parts counts from when its last part ended). A deploy order is placed only by the row at the head of a line that has none of the
- *    first three groups, so two deploys never overlap and a deploy never starts under a running check.
+ *  - The line: a `running` row first (the tester has the app); then a `deploying` row with an open deploy order (a deploy is in flight); then a check between two parts that keeps its place
+ *    (`PARTS_PLACE_HOURS`); then the other `deploying` rows (deployed, waiting for the app's commit or a check); then `pending` rows; then the rows that step back for now (`steps_back`).
+ *    Inside each group the older row goes first (a row between two parts counts from when its last part ended). Only the head is acted on, so a deploy order is placed only when nothing is
+ *    running and no deploy is in flight: two deploys never overlap and a deploy never starts under a running check. No deploy is made for a row a daily limit would hold today.
  */
 export interface QueueRow {
   id: string;
@@ -25,15 +26,38 @@ export interface QueueRow {
   method?: string | null;
   /** True when the row has a deploy order that no runner has finished (`pending` or `claimed`). */
   open_order: boolean;
+  /** A check between two parts that is not waiting for anything, its first part ended within `PARTS_PLACE_HOURS`: it goes before the rows that have not started. */
+  keeps_place?: boolean;
+  /** Waits behind the others for now: held for today's daily amount or count, or between parts and held for something else and not due another look. */
+  steps_back?: boolean;
 }
+
+/** How long a check made in parts keeps its place at the head of the line, counted from the end of its first part and never longer. */
+export const PARTS_PLACE_HOURS = 2;
+
+/** How often the stage runs: the schedule of the cron that drives it (apps/web/vercel.json, `proposal-verify-sweep`; a test holds the two together). */
+export const STAGE_TICK_MINUTES = 15;
+
+/**
+ * A row between parts that is held for something a person can solve (a sign-in, a setting) is behind the others for `HELD_BACK_MINUTES`, then has its own turn by
+ * age for `HELD_TURN_MINUTES`, so that the stage looks at it and notices, and so on. The turn is longer than a tick, so that every turn has a tick in it, also one
+ * that comes late. Derived from `hold_since`, which the sign-in wait's own limit also counts from and which therefore does not move.
+ */
+export const HELD_BACK_MINUTES = 2 * STAGE_TICK_MINUTES;
+export const HELD_TURN_MINUTES = STAGE_TICK_MINUTES + 1;
 
 export async function readUnfinishedRows(client: Pick<PoolClient, 'query'>, accountId: string, repoId: string): Promise<QueueRow[]> {
   const { rows } = await client.query<QueueRow>(
     `SELECT r.id, r.work_item_id, r.pr_number, r.status, r.method, r.hold_reason, r.hold_since, r.created_at, (r.parts -> -1 ->> 'at')::timestamptz AS part_ended_at,
+            COALESCE(r.hold_reason IS NULL AND (r.parts -> 0 ->> 'at')::timestamptz > now() - make_interval(hours => $3::int), false) AS keeps_place,
+            COALESCE(CASE
+                       WHEN r.hold_reason IN ('daily_cap', 'daily_count') THEN (r.hold_since AT TIME ZONE 'UTC')::date = (now() AT TIME ZONE 'UTC')::date
+                       WHEN r.hold_reason IS NOT NULL AND r.parts -> 0 IS NOT NULL THEN mod(GREATEST(floor(extract(epoch FROM now() - r.hold_since)), 0)::bigint, ($4::int + $5::int) * 60) < $4::int * 60
+                     END, false) AS steps_back,
             EXISTS (SELECT 1 FROM verify_deploy_orders o WHERE o.account_id = r.account_id AND o.verify_row_id = r.id AND o.state IN ('pending', 'claimed')) AS open_order
        FROM verify_rows r
       WHERE r.account_id = $1 AND r.repo_id = $2 AND r.status IN ('pending', 'deploying', 'running')`,
-    [accountId, repoId],
+    [accountId, repoId, PARTS_PLACE_HOURS, HELD_BACK_MINUTES, HELD_TURN_MINUTES],
   );
   return rows;
 }
@@ -51,9 +75,10 @@ export function signInWaitExpired(row: Pick<QueueRow, 'hold_since'>, nowMs: numb
   return row.hold_since !== null && nowMs - row.hold_since.getTime() > SIGN_IN_WAIT_HOURS * 3_600_000;
 }
 
-const groupOf = (r: QueueRow): number => (r.status === 'running' ? 0 : r.status === 'deploying' ? (r.open_order ? 1 : 2) : 3);
+/** Running, then a deploy in flight, then a check between parts that keeps its place, then deployed, then waiting, then those that step back. */
+const groupOf = (r: QueueRow): number => (r.status === 'running' ? 0 : r.status === 'deploying' && r.open_order ? 1 : r.steps_back ? 5 : r.keeps_place ? 2 : r.status === 'deploying' ? 3 : 4);
 
-/** A row between two parts stands where a row opened when its last part ended would: every row already waiting gets its turn first. */
+/** Without its place, a row between two parts stands where a row opened when its last part ended would: every row already waiting gets its turn first. */
 const since = (r: QueueRow): number => (r.part_ended_at ?? r.created_at).getTime();
 
 /** Pure: the rows in the line, in turn order, with the parked ones left out. */

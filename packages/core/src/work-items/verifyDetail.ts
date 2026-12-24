@@ -63,6 +63,8 @@ export interface VerifyJourneyView {
   refused_more?: boolean;
   /** D#6 P5: present when the tester saw this journey fail while part of the check was refused; its status is then `blocked`, its last step `failed`. */
   reported_fail?: boolean;
+  /** The version (short) that failure was seen on, when the app changed after it. */
+  seen_on?: string;
   /** Present when the check ended before this journey was answered: why. Its status is then `skipped`. */
   not_checked?: NotCheckedWhy;
 }
@@ -85,7 +87,7 @@ export interface VerifyAttemptDetail {
   finished_at: string | null;
   journeys: VerifyJourneyView[];
   /** D#6: present on a check made in parts. `parts` counts the parts that have run to their end, `checked` the points any of them answered; `commits_differ`: the parts did not all check the same version; `problem_part`: on a row not finished, the first part that saw a failure. */
-  progress?: { parts: number; checked: number; total: number; commits_differ: boolean; problem_part?: number };
+  progress?: { parts: number; checked: number; total: number; commits_differ: boolean; problem_part?: number; asked_again?: boolean };
   /** Every attempt at this merge, oldest first (at most 20, the newest kept). */
   attempts: VerifyAttemptSummary[];
 }
@@ -105,6 +107,7 @@ interface Row {
   result: JourneyResult[] | null;
   journeys: { id?: unknown; source?: unknown; persistence?: unknown }[];
   parts: VerifyPart[];
+  part_points: string[] | null;
   deployed_commit: string | null;
   run_id: string | null;
 }
@@ -117,7 +120,14 @@ function progressOf(row: Row, journeys: readonly VerifyJourneyView[], finished: 
   // What an earlier part found is said at once; its bug is filed when the row ends. A part signed in as somebody else found nothing.
   const problem = row.parts.findIndex((p) => p.reason !== 'wrong_account' && p.reason !== 'account_unverifiable' && p.result.some((r) => r.result === 'fail'));
   const last = finished && row.run_id !== null && !row.parts.some((p) => p.run_id === row.run_id) ? 1 : 0;
-  return { parts: row.parts.length + last, checked: journeys.filter((j) => answered.has(j.id)).length, total: journeys.length, commits_differ: commits.size > 1, ...(problem < 0 || finished ? {} : { problem_part: problem + 1 }) };
+  // A point asked on one version and again on another (the part in flight counts with the points it was given).
+  const runs = [
+    ...row.parts.map((p) => ({ commit: p.commit, ids: [...answeredIds([p])] })),
+    ...(last === 1 && row.deployed_commit !== null ? [{ commit: row.deployed_commit, ids: [...answeredIds([{ result: row.result ?? [] }])] }] : []),
+    ...(row.status === 'running' && row.deployed_commit !== null ? [{ commit: row.deployed_commit, ids: row.part_points ?? [] }] : []),
+  ];
+  const askedAgain = runs.some((later, n) => runs.slice(0, n).some((earlier) => earlier.commit !== later.commit && later.ids.some((id) => earlier.ids.includes(id))));
+  return { parts: row.parts.length + last, checked: journeys.filter((j) => answered.has(j.id)).length, total: journeys.length, commits_differ: commits.size > 1, ...(askedAgain ? { asked_again: true } : {}), ...(problem < 0 || finished ? {} : { problem_part: problem + 1 }) };
 }
 
 const FINISHED = ['verified', 'failed', 'unverified'];
@@ -165,7 +175,7 @@ function viewJourney(held: { id?: unknown; source?: unknown; persistence?: unkno
   const refused = (Array.isArray(answered.refused) ? answered.refused : []).slice(0, 20).map((n) => cleanVerifyText(n, STEP_LABEL_MAX)).filter((n) => n !== '');
   const refusedMore = answered.refused_more === true;
   const forPerson = typeof answered.for_person === 'string' ? cleanVerifyText(answered.for_person, STEP_LABEL_MAX) : '';
-  return { ...base, ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(forPerson === '' ? {} : { for_person: forPerson }), ...(reportedFail ? { reported_fail: true } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true, ...(answered.put_back_by_server === true ? { put_back_by_server: true as const } : {}) }, console_errors: consoleErrors, steps };
+  return { ...base, ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(forPerson === '' ? {} : { for_person: forPerson }), ...(reportedFail ? { reported_fail: true } : {}), ...(reportedFail && typeof answered.seen_commit === 'string' && /^[0-9a-f]{40}$/.test(answered.seen_commit) ? { seen_on: answered.seen_commit.slice(0, 7) } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true, ...(answered.put_back_by_server === true ? { put_back_by_server: true as const } : {}) }, console_errors: consoleErrors, steps };
 }
 
 /**
@@ -176,7 +186,7 @@ export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, itemI
   // Bug 174: a child checked together with its sibling shows the shared row's attempts.
   const workItemId = (await resolveVerifyHome(client, itemId)).homeId;
   const { rows } = await client.query<Row>(
-    `SELECT r.attempt, r.status, r.reason_code, r.method, r.started_at, r.finished_at, r.created_at, r.result, r.journeys, r.parts, r.deployed_commit, r.run_id, r.person_criteria, r.unread_criteria,
+    `SELECT r.attempt, r.status, r.reason_code, r.method, r.started_at, r.finished_at, r.created_at, r.result, r.journeys, r.parts, r.part_points, r.deployed_commit, r.run_id, r.person_criteria, r.unread_criteria,
             EXISTS (SELECT 1 FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'broken') AS person_broken,
             (SELECT COALESCE(sum(CASE WHEN a.point = 0 THEN r.unread_criteria ELSE 1 END), 0)::int FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'works') AS person_works
        FROM verify_rows r

@@ -11,7 +11,7 @@ import { overCheckUsd, overRepoDailyUsd, testerStartsToday, verifyStageRunKey } 
 import { BugItemNotAttachedError, fileBugItem } from "@fx/core/src/verify/bugItem.js";
 import { VerifyInputError, type Journey } from "@fx/core/src/verify/journeys.js";
 import { readPersistence } from "@fx/core/src/verify/criteria.js";
-import { PART_SIZE, answeredIds, combineParts, goesOn, holdFailuresAfterPutBack, nextPartPoints, plannedUsd, type VerifyPart } from "@fx/core/src/verify/parts.js";
+import { MAX_PARTS, PART_SIZE, answeredIds, combineParts, countedParts, groupPoints, goesOn, holdFailuresAfterPutBack, nextPartPoints, plannedUsd, type VerifyPart } from "@fx/core/src/verify/parts.js";
 import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, endPart, finishVerifyRow, isVerifyDetailCode, parkVerifyRow, readVerifyRow, setVerifyHold, startRunning, runFailureReasonSql, verifyWaitOf, type FinishInput, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode,type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { RUNNER_EVENT_KIND } from "@fx/core/src/onboarding/previewProgress.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
@@ -153,7 +153,7 @@ export async function readBrowserDriver(pool: Pool, q: { accountId: string; repo
 
 const requestHash = (row: VerifyRow, deployed: string): string => createHash("sha256").update(JSON.stringify(["verify-stage", row.id, row.merge_sha, deployed])).digest("hex");
 
-export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageDeps, "ready" | "settle" | "opened">> {
+export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageDeps, "ready" | "settle" | "opened" | "dailyHold">> {
   const tenant = <T>(accountId: string, fn: (client: PoolClient) => Promise<T>): Promise<T> => withTenant(deps.pool, accountId, fn);
   /** `<repo>:<UTC day>` keys of today's daily-cap holds already reported. Keys of earlier days are dropped on the next report, so the set stays as small as one day's held repositories. */
   const reportedDailyHold = new Set<string>();
@@ -187,6 +187,12 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     }
   }
 
+  /** A hold for the day's amount or count, dated to the day it was last found: the line puts today's behind the others (core's verify/queue.ts). */
+  async function noteDailyHold(accountId: string, rowId: string, reason: VerifyHoldReason, current: VerifyRow): Promise<void> {
+    if (current.hold_reason === reason && current.hold_since !== null && current.hold_since.toISOString().slice(0, 10) < new Date().toISOString().slice(0, 10)) await noteHold(accountId, rowId, null);
+    await noteHold(accountId, rowId, reason);
+  }
+
   const ready: Required<Pick<VerifyStageDeps, "ready">>["ready"] = async ({ accountId, repoId, row, deployedCommit }): Promise<ReadyOutcome> => {
     const mode = await readExecutionMode(deps.pool, accountId, repoId);
     // D#6 P5: a repository with no runner is checked in our sandbox when verification sessions are on for it, and not at all otherwise.
@@ -202,7 +208,21 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     }
     // D#6: a sandbox check of many points is made in parts; this run takes the next one. A runner's job takes them all, as before.
     const split = sandbox !== undefined && row.journeys.length > PART_SIZE;
-    const points = split ? nextPartPoints(row.journeys, row.parts) : row.journeys;
+    // The app may have changed since the earlier parts (a deploy by hand, a rollback, a merge after the two-hour place ran out): see `countedParts`.
+    const standing = split ? countedParts(row.parts, deployedCommit) : [];
+    if (standing === null) {
+      await endUnverified(accountId, row.id, "versions_differ");
+      return "ended";
+    }
+    const repeating = answeredIds(standing).size < answeredIds(row.parts).size;
+    const done = answeredIds(standing);
+    const open = row.journeys.filter((j) => !done.has(j.id));
+    // Asking points again must fit the table's parts as a whole, or it is not begun.
+    if (repeating && row.parts.length + groupPoints(open).length > MAX_PARTS) {
+      await endUnverified(accountId, row.id, "versions_differ");
+      return "ended";
+    }
+    const points = split ? nextPartPoints(row.journeys, standing) : row.journeys;
     // D#6: a further part starts only on what the earlier ones left as they found it.
     if (split && row.parts.length > 0) {
       const putBack = await tenant(accountId, (client) => readVerifyPutBackState(client, accountId, row.id));
@@ -245,7 +265,8 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       // A job that already started is answered, not held back by the cap it was counted in.
       const over = started.rows.length > 0 ? false : await overRepoDailyUsd(client, accountId, repoId, runUsd, limits.perRepoDailyUsd, "tester");
       // D#6: a check made in parts may cost no more than the day's amount altogether: at its start all planned parts, before each later run what it has used and that run.
-      const need = row.parts.length === 0 && row.sign_in_parks === 0 ? plannedCost(row, limits) : runUsd;
+      // Points asked again for a new version are begun only when all that is left of the check fits.
+      const need = repeating ? plannedUsd(open, (n) => deployVerifyCapUsd(limits.runUsd, n)) : row.parts.length === 0 && row.sign_in_parks === 0 ? plannedCost(row, limits) : runUsd;
       const tooCostly = split && started.rows.length === 0 && (await overCheckUsd(client, accountId, row.id, need, limits.perRepoDailyUsd));
       // D#6: the count of the day, read in the same pass as the money and protected by the same thing only: the sweep's lock (verifyStage.ts). A second starter of these
       // jobs would need its own protection, or two could take the last place.
@@ -259,7 +280,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     // The row moved on (ended by a switch-off, or started by another pass): nothing to do.
     if (state.current === null || state.current.status !== "deploying") return "held";
     if (state.tooCostly) {
-      await endUnverified(accountId, row.id, "over_daily_amount");
+      await endUnverified(accountId, row.id, repeating ? "versions_differ" : "over_daily_amount");
       return "ended";
     }
     // D#749 VERIFY-SIGNIN-EXPIRY: the runners' saved sign-in is gone (every runner that said anything says expired or missing): the job would only come back without an account, so the row waits for a
@@ -289,7 +310,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
         reportError(new Error("deploy_verify_daily_cap"), { stage: "verify_run.daily_cap", code: "deploy_verify_daily_cap" });
       }
       // The log line above is once a day; the note on the row is what the card reads, and it is kept current on every tick (a repeat of the same reason writes nothing).
-      await noteHold(accountId, row.id, "daily_cap");
+      await noteDailyHold(accountId, row.id, "daily_cap", state.current);
       return "held";
     }
     if (state.full) {
@@ -300,7 +321,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
         reportedDailyHold.add(day);
         reportError(new Error("deploy_verify_daily_count"), { stage: "verify_run.daily_count", code: "deploy_verify_daily_count" });
       }
-      await noteHold(accountId, row.id, "daily_count");
+      await noteDailyHold(accountId, row.id, "daily_count", state.current);
       return "held";
     }
     // None of the limits holds this row now: whatever reason an earlier tick wrote is gone (a later wait, for the seat or the address, has no reason of its own).
@@ -591,6 +612,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     }
     if (split && "result" in input && input.result != null) {
       if (saves && input.status === "failed") {
+        // Every earlier part, superseded ones too: their answers no longer count, but their changes were made and put back all the same.
         const after = holdFailuresAfterPutBack(row.journeys, row.parts, input.result);
         if (after.held > 0) {
           failed = after.result.filter((j) => j.result === "fail").map((j) => j.id);
@@ -707,7 +729,23 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     return "settled";
   };
 
-  return { ready, settle, opened };
+  /** The daily limit that would hold this row's next check today, so that no deploy is made for a check that cannot start. Figures that cannot be read answer null: `ready` says why. */
+  async function dailyHold({ accountId, repoId, row }: { accountId: string; repoId: string; row: VerifyRow }): Promise<"daily_cap" | "daily_count" | null> {
+    let limits: VerifyRunLimits;
+    try {
+      limits = deps.limits();
+    } catch {
+      // fx-swallow-ok: `ready` reads the same figures and reports the refusal; here nothing is decided on it
+      return null;
+    }
+    const points = row.journeys.length > PART_SIZE ? nextPartPoints(row.journeys, row.parts) : row.journeys;
+    return tenant(accountId, async (client) => {
+      if (await overRepoDailyUsd(client, accountId, repoId, deployVerifyCapUsd(limits.runUsd, points.length), limits.perRepoDailyUsd, "tester")) return "daily_cap";
+      return (await testerStartsToday(client, accountId, repoId)) >= limits.perRepoDailyRuns ? "daily_count" : null;
+    });
+  }
+
+  return { ready, settle, opened, dailyHold };
 }
 
 /** The detail a limit puts on the card. */

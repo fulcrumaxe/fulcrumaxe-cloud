@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
+import { readUnfinishedRows, STAGE_TICK_MINUTES } from "@fx/core/src/verify/queue.js";
 import { saveVerifySettings } from "@fx/core/src/verify/rows.js";
 import { readItemVerify } from "@fx/core/src/work-items/itemVerify.js";
 import { plannedFixture, row as planRow, type PlannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
@@ -71,8 +75,9 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
   let healthAnswer: HealthRead;
   let readyCalls: Array<{ rowId: string; deployedCommit: string }>;
 
-  const sweep = () =>
+  const sweep = (extra: Partial<Parameters<typeof createVerifyStageSweep>[0]> = {}) =>
     createVerifyStageSweep({
+      ...extra,
       pool: writerPool,
       host,
       health: async (url, who) => {
@@ -489,6 +494,110 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
       readyCalls.length = 0;
       return { repo, row };
     }
+
+    /** Writes what only the stage's own moves write, with the row's triggers off. */
+    async function force(sql: string, params: unknown[]) {
+      await admin.query("ALTER TABLE verify_rows DISABLE TRIGGER USER");
+      try {
+        await admin.query(sql, params);
+      } finally {
+        await admin.query("ALTER TABLE verify_rows ENABLE TRIGGER USER");
+      }
+    }
+    const partsEndedAgo = (rowId: string, hoursAgo: number[]) =>
+      force("UPDATE verify_rows SET parts = $2::jsonb WHERE id = $1", [rowId, JSON.stringify(hoursAgo.map((h) => ({ at: new Date(Date.now() - h * 3_600_000).toISOString(), commit: sha("c"), run_id: randomUUID(), status: "verified", reason: null, detail: null, account_check: null, result: [] })))]);
+    /** A row between parts, and a later merge of the same repository. The last part is dated a little ahead, so that without its place the row would be behind that merge. */
+    async function withAWaitingRow(hoursAgo: number[]) {
+      const made = await betweenParts(a, sha("c"));
+      await partsEndedAgo(made.row.id, hoursAgo);
+      await mergedItem(a, made.repo, 8, { mergeSha: sha("d") });
+      healthAnswer = { kind: "ok", commit: sha("c") };
+      return made;
+    }
+    const deployedOrAsked = async (repo: string, rowId: string) => ({ orders: (await ordersOf(repo)).length, asked: readyCalls.some((c) => c.rowId === rowId) });
+
+    it("keeps a check in parts first in line: no other merge is deployed while it goes on", async () => {
+      const { repo, row } = await withAWaitingRow([1.5, 0.5, -0.01]);
+      await sweep();
+      await sweep();
+      expect(await deployedOrAsked(repo, row.id)).toEqual({ orders: 1, asked: true });
+    });
+
+    it("counts its place from the end of the first part, which later parts and a repeat do not extend", async () => {
+      const { repo, row } = await withAWaitingRow([2.1, 0.5, -0.01]);
+      await sweep();
+      await sweep();
+      expect(await deployedOrAsked(repo, row.id)).toEqual({ orders: 2, asked: false });
+    });
+
+    it.each(["daily_cap", "daily_count", "needs_sign_in"])("steps back at once when it waits for %s", async (reason) => {
+      const { repo, row } = await withAWaitingRow([-0.01]);
+      await force("UPDATE verify_rows SET hold_reason = $2, hold_since = now() WHERE id = $1", [row.id, reason]);
+      await sweep();
+      expect(await deployedOrAsked(repo, row.id)).toEqual({ orders: 2, asked: false });
+    });
+
+    it.each([
+      ["today", "now()", 2],
+      ["yesterday", "now() - interval '1 day'", 1],
+    ])("puts a row held for the daily amount behind the others for that day only (held %s)", async (_when, since, orders) => {
+      const { repo, row } = await deployed(a);
+      await mergedItem(a, repo, 8, { mergeSha: sha("d") });
+      await force(`UPDATE verify_rows SET hold_reason = 'daily_cap', hold_since = ${since} WHERE id = $1`, [row.id]);
+      healthAnswer = { kind: "ok", commit: sha("c") };
+      await sweep();
+      expect((await ordersOf(repo)).length).toBe(orders);
+    });
+
+    it("gives a part-way row its turn again the day after a daily wait, however many merges have arrived since", async () => {
+      const { repo, row } = await withAWaitingRow([30, 26]);
+      await mergedItem(a, repo, 9, { mergeSha: sha("e") });
+      await force("UPDATE verify_rows SET hold_reason = 'daily_cap', hold_since = now() - interval '1 day' WHERE id = $1", [row.id]);
+      await sweep();
+      await sweep();
+      expect(await deployedOrAsked(repo, row.id)).toEqual({ orders: 1, asked: true });
+    });
+
+    it.each([
+      ["has just begun to wait", 1, 2, false],
+      ["has waited long enough to be looked at again", 31, 1, true],
+      ["was looked at and still waits", 47, 2, false],
+    ])("a part-way row that %s for a sign-in (%i min)", async (_label, minutes, orders, asked) => {
+      const { repo, row } = await withAWaitingRow([3]);
+      await force("UPDATE verify_rows SET status = 'deploying', method = 'playwright_sandbox', hold_reason = 'needs_sign_in', hold_since = now() - make_interval(mins => $2) WHERE id = $1", [row.id, minutes]);
+      await sweep();
+      await sweep();
+      expect(await deployedOrAsked(repo, row.id)).toEqual({ orders, asked });
+    });
+
+    it.each([0, 1, 7, 14])("gives a held part-way row a turn in every hour of ticks 15 minutes apart, shifted by %i", async (shift) => {
+      const { repo, row } = await withAWaitingRow([3]);
+      await force("UPDATE verify_rows SET status = 'deploying', method = 'playwright_sandbox', hold_reason = 'needs_sign_in', hold_since = now() WHERE id = $1", [row.id]);
+      const back: boolean[] = [];
+      for (let tick = 0; tick < 24; tick++) {
+        await force("UPDATE verify_rows SET hold_since = now() - make_interval(mins => $2) WHERE id = $1", [row.id, tick * STAGE_TICK_MINUTES + shift]);
+        back.push((await readUnfinishedRows(admin, a.accountId, repo)).find((r) => r.id === row.id)!.steps_back!);
+      }
+      // Behind the others at first, then never more than three ticks in a row.
+      expect(back.slice(0, 2)).toEqual([true, true]);
+      expect(back.map((v) => (v ? "b" : "t")).join("")).not.toContain("bbbb");
+      expect(back).toContain(false);
+    });
+
+    it("counts the stage's tick as the cron is scheduled", () => {
+      const vercel = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "apps", "web", "vercel.json"), "utf8")) as { schedules: Record<string, { schedule: string }> };
+      expect(vercel.schedules["proposal-verify-sweep"]!.schedule).toBe(`*/${STAGE_TICK_MINUTES} * * * *`);
+    });
+
+    it("deploys for no waiting row once today's checks are used up, says why on each, and deploys again when they are not", async () => {
+      const repo = await newRepo(a);
+      for (const [pr, hex] of [[7, "c"], [8, "d"], [9, "e"]] as const) await mergedItem(a, repo, pr, { mergeSha: sha(hex) });
+      for (let i = 0; i < 5; i++) await sweep({ dailyHold: async () => "daily_count" });
+      expect(await ordersOf(repo)).toEqual([]);
+      expect((await admin.query("SELECT DISTINCT hold_reason, status FROM verify_rows WHERE repo_id = $1", [repo])).rows).toEqual([{ hold_reason: "daily_count", status: "pending" }]);
+      await sweep({ dailyHold: async () => null });
+      expect(await ordersOf(repo)).toHaveLength(1);
+    });
 
     it("starts the next part when a later merge is deployed, on a repository with one plane", async () => {
       const { row } = await betweenParts(a, sha("c"));

@@ -6382,6 +6382,9 @@
                                       "type": "integer",
                                       "minimum": 1,
                                       "maximum": 9007199254740991
+                                    },
+                                    "asked_again": {
+                                      "type": "boolean"
                                     }
                                   },
                                   "required": [
@@ -6498,6 +6501,9 @@
                                       },
                                       "reported_fail": {
                                         "type": "boolean"
+                                      },
+                                      "seen_on": {
+                                        "type": "string"
                                       },
                                       "not_checked": {
                                         "type": "string",
@@ -7064,6 +7070,9 @@
                           "type": "integer",
                           "minimum": 1,
                           "maximum": 9007199254740991
+                        },
+                        "asked_again": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -7180,6 +7189,9 @@
                           },
                           "reported_fail": {
                             "type": "boolean"
+                          },
+                          "seen_on": {
+                            "type": "string"
                           },
                           "not_checked": {
                             "type": "string",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { combineParts, goesOn, groupPoints, holdFailuresAfterPutBack, MAX_PARTS, nextPartPoints, PART_SIZE, type VerifyPart } from '../src/verify/parts.js';
+import { combineParts, countedParts, goesOn, groupPoints, holdFailuresAfterPutBack, MAX_PARTS, nextPartPoints, PART_SIZE, type VerifyPart } from '../src/verify/parts.js';
 import type { Journey } from '../src/verify/journeys.js';
 import type { JourneyResult } from '../src/verify/rows.js';
 
@@ -10,14 +10,50 @@ const part = (result: JourneyResult[], extra: Partial<VerifyPart> = {}): VerifyP
 const ids = (groups: Journey[][]) => groups.map((g) => g.map((j) => j.id));
 
 describe('D#6: the parts of a check with many points', () => {
-  it('is not a pass when the parts checked different versions', () => {
+  it('is a pass only when every point was answered on the last version, after at most one change', () => {
     const points = many(8);
-    const first = part(points.slice(0, 6).map((j) => answer(j.id)));
+    const [A, B] = ['a'.repeat(40), 'b'.repeat(40)];
+    const first = (commit: string, result: JourneyResult['result'] = 'pass') => part(points.slice(0, 6).map((j) => answer(j.id, result)), { commit });
     const second = (commit: string) => part([answer('c7'), answer('c8')], { commit });
-    expect(combineParts(points, [first, second('a'.repeat(40))])).toMatchObject({ status: 'verified' });
-    expect(combineParts(points, [first, second('b'.repeat(40))])).toMatchObject({ status: 'unverified', reason: 'versions_differ', accountCheck: 'matched' });
-    // A failure found stays a failure.
-    expect(combineParts(points, [part(points.slice(0, 6).map((j) => answer(j.id, 'fail'))), second('b'.repeat(40))])).toMatchObject({ status: 'failed' });
+    expect(combineParts(points, [first(A), second(A)])).toMatchObject({ status: 'verified' });
+    expect(combineParts(points, [first(A), second(B)])).toMatchObject({ status: 'unverified', reason: 'versions_differ', accountCheck: 'matched' });
+    expect(combineParts(points, [first(A), first(B), second(B)])).toMatchObject({ status: 'verified' });
+    expect(combineParts(points, [first(A), first(B), second(A)])).toMatchObject({ status: 'unverified', reason: 'versions_differ' });
+    // A failure seen once stays, whatever a later answer on another version says.
+    const after = combineParts(points, [first(A, 'fail'), first(B), second(B)]);
+    expect(after).toMatchObject({ status: 'failed' });
+    expect((after as { result: JourneyResult[] }).result.filter((r) => r.result === 'fail')).toHaveLength(6);
+  });
+
+  it('never lets a failure the tester saw be asked away by a new version', () => {
+    const points = many(8);
+    const [A, B] = ['a'.repeat(40), 'b'.repeat(40)];
+    const seen = part(points.slice(0, 6).map((j, i) => (i === 0 ? { ...answer(j.id, 'blocked'), reported_fail: true } : answer(j.id))), { commit: A, status: 'unverified', reason: 'journey_blocked' });
+    expect(countedParts([seen], B)!.flatMap((p) => p.result.map((r) => r.id))).toEqual(['c1']);
+    const again = part(points.slice(1, 6).map((j) => answer(j.id)), { commit: B });
+    const rest = part([answer('c7'), answer('c8')], { commit: B });
+    // Even an answer for that very point on the new version does not replace what was seen.
+    const over = part([answer('c1')], { commit: B });
+    for (const parts of [[seen, again, rest], [seen, again, rest, over]]) {
+      const ended = combineParts(points, parts);
+      expect(ended).toMatchObject({ status: 'unverified', reason: 'journey_blocked' });
+      expect((ended as { result: JourneyResult[] }).result[0]).toMatchObject({ id: 'c1', result: 'blocked', reported_fail: true, seen_commit: A });
+    }
+  });
+
+  it('asks an unclear point with no observed failure again, once, like any other', () => {
+    const [A, B] = ['a'.repeat(40), 'b'.repeat(40)];
+    expect(countedParts([part([answer('c1', 'blocked')], { commit: A })], B)).toEqual([]);
+  });
+
+  it('counts the parts that still stand at the version the app is on', () => {
+    const [A, B] = ['a'.repeat(40), 'b'.repeat(40)];
+    const at = (commit: string, result: JourneyResult['result'] = 'pass') => part([answer('c1', result)], { commit });
+    expect(countedParts([at(A)], A)).toHaveLength(1);
+    expect(countedParts([at(A)], B)).toEqual([]);
+    expect(countedParts([at(A), at(B)], B)).toHaveLength(1);
+    expect(countedParts([at(A), at(B)], A)).toBeNull();
+    expect(countedParts([at(A, 'fail'), at(B)], A)).toHaveLength(2);
   });
 
   it('keeps up to one part size together and cuts the rest, in row order', () => {
