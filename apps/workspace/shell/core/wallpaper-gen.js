@@ -13,6 +13,11 @@ export const MAX_PROMPT = 500;
 const API = '/api/v1/account/wallpapers';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REQUEST_TIMEOUT_MS = 150000;
+const DELETE_TIMEOUT_MS = 15000;
+// A row's layout can shift the instant it starts asking (another row collapsing back, this one growing), so a second tap
+// that lands at the same screen spot right after can hit "Delete for good" by coincidence of position, not intent. Rather
+// than chase positions, "Delete for good" is ignored outright for this long after its own row started asking.
+const CONFIRM_GUARD_MS = 500;
 
 // ── Fixed words ────────────────────────────────────────────────────────────────
 export const WORDS = Object.freeze({
@@ -44,6 +49,11 @@ export const WORDS = Object.freeze({
   libraryEmpty: 'No saved wallpapers yet',
   libraryLoading: 'Loading your wallpapers...',
   deleteFailed: 'Could not delete that wallpaper. Try again.',
+  deleteConfirm: 'Delete for good?',
+  deleteForGood: 'Delete for good',
+  keep: 'Keep',
+  deleting: 'Deleting...',
+  deleted: 'Deleted.',
   gone: 'That wallpaper is no longer available, so the previous one is back.',
   untitled: 'Untitled wallpaper',
   ready: 'Your wallpaper is ready. Find it in My wallpapers.'
@@ -134,6 +144,18 @@ export function afterGone(state, goneId) {
   return { current: state.current, previous: state.previous };
 }
 
+/**
+ * After a row is deleted, which row's id (from `ids`, the order before the delete) should take focus: the row that now
+ * occupies the deleted row's position, else the new last row, else null (meaning the "Back" button) when none are left.
+ */
+export function focusAfterDelete(ids, deletedId) {
+  const idx = ids.indexOf(deletedId);
+  if (idx < 0) return null;
+  const rest = ids.filter((id) => id !== deletedId);
+  if (!rest.length) return null;
+  return rest[Math.min(idx, rest.length - 1)];
+}
+
 // ── The library (server) ──────────────────────────────────────────────────────
 /** {ok:true, items:[{id,label,date}], limit} or {ok:false}. Read from the server each time; nothing is cached. */
 export async function loadLibrary(doFetch = fetch) {
@@ -150,14 +172,18 @@ export async function loadLibrary(doFetch = fetch) {
   }
 }
 
-/** True when the wallpaper is gone afterwards (deleted now, or already missing). */
-export async function deleteWallpaper(uuid, doFetch = fetch) {
+/** True when the wallpaper is gone afterwards (deleted now, or already missing). False on a refusal, or on no answer within `timeoutMs`. */
+export async function deleteWallpaper(uuid, doFetch = fetch, timeoutMs = DELETE_TIMEOUT_MS) {
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
   try {
     // The server refuses any mutation without the JSON content type, one with no body included.
-    const res = await doFetch(API + '/' + encodeURIComponent(uuid), { method: 'DELETE', credentials: 'include', headers: { Accept: 'application/json', 'Content-Type': 'application/json' } });
+    const res = await doFetch(API + '/' + encodeURIComponent(uuid), { method: 'DELETE', credentials: 'include', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, signal: ac ? ac.signal : undefined });
     return res.ok || res.status === 404;
   } catch (e) {
     return false;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -206,7 +232,10 @@ function h(tag, props, kids) {
 // One dialog at a time; its model lives here, not in the DOM, so a run that outlives a closed dialog still lands somewhere.
 const S = {
   view: 'make', busy: false, text: '', error: null, action: null, preview: null, applied: false, undone: false,
-  surpriseHidden: false, lib: { state: 'idle', items: [], limit: 10 }, libError: ''
+  surpriseHidden: false, lib: { state: 'idle', items: [], limit: 10 }, libError: '',
+  // The library's own delete-confirm ask: the id of the row asking (null when none), when it started asking (for the
+  // confirm guard below), the success line, and whether a delete is in flight.
+  askId: null, askStartedAt: 0, librarySuccess: '', deleteBusy: false
 };
 let dom = null;
 let host = null;
@@ -217,7 +246,16 @@ function focusables() {
 }
 
 function onKey(e) {
-  if (e.key === 'Escape') { e.stopPropagation(); closeDialog(); return; }
+  if (e.key === 'Escape') {
+    e.stopPropagation();
+    if (S.view === 'library' && S.askId !== null) {
+      // A delete under way must not look kept: Escape is absorbed (the dialog stays open) but does nothing until it settles.
+      if (!S.deleteBusy) keepRow();
+      return;
+    }
+    closeDialog();
+    return;
+  }
   if (e.key !== 'Tab') return;
   const f = focusables();
   if (!f.length) { e.preventDefault(); return; }
@@ -232,6 +270,9 @@ export function closeDialog() {
   document.removeEventListener('keydown', onKey, true);
   dom.overlay.remove();
   dom = null;
+  S.askId = null;
+  S.askStartedAt = 0;
+  S.librarySuccess = '';
   if (opener && opener.isConnected) opener.focus({ preventScroll: true });
   opener = null;
 }
@@ -274,6 +315,10 @@ function render() {
 }
 
 function renderLibrary() {
+  // A row that starts (or stops) asking is drawn by replaceChildren below, so its own text node is a fresh element each
+  // time and is not reliably announced. dom.askStatus lives outside that rebuilt subtree and only ever has its text
+  // updated, so a screen reader sees it change rather than appear.
+  dom.askStatus.textContent = S.askId === null ? '' : (S.deleteBusy ? WORDS.deleting : WORDS.deleteConfirm);
   const box = dom.libBody;
   box.replaceChildren();
   const L = S.lib;
@@ -284,34 +329,115 @@ function renderLibrary() {
     return;
   }
   if (S.libError) box.appendChild(h('p', { role: 'alert', text: S.libError }));
+  else if (S.librarySuccess) box.appendChild(h('p', { role: 'status', text: S.librarySuccess }));
   if (!L.items.length) { box.appendChild(h('p', { text: WORDS.libraryEmpty })); return; }
   const list = h('ul', { class: 'wpgen-list' });
   L.items.forEach((it) => {
     const active = host.current() === it.id;
-    list.appendChild(h('li', { class: 'wpgen-row' }, [
+    const asking = S.askId === it.id;
+    const row = h('li', { class: asking ? 'wpgen-row wpgen-row-asking' : 'wpgen-row' }, [
       h('span', { class: 'wpgen-row-label', text: it.label + (active ? ' (in use)' : '') }),
-      h('span', { class: 'wpgen-row-date', text: it.date }),
-      h('button', { type: 'button', class: 'fulc-modal-btn', 'aria-label': 'Apply ' + it.label, text: 'Apply', onclick: () => { host.apply(it.id).then(render); } }),
-      h('button', { type: 'button', class: 'fulc-modal-btn', 'aria-label': 'Delete ' + it.label, text: 'Delete', onclick: () => removeFromLibrary(it) })
-    ]));
+      h('span', { class: 'wpgen-row-date', text: it.date })
+    ]);
+    if (asking) {
+      row.appendChild(h('span', { class: 'wpgen-row-ask', text: S.deleteBusy ? WORDS.deleting : WORDS.deleteConfirm }));
+      // No aria-label on either button: with only one row ever asking, the visible text is already the accessible
+      // name, so axe's label-in-name rule stays clean.
+      const keepBtn = h('button', { type: 'button', class: 'fulc-modal-btn wpgen-keep-btn', text: WORDS.keep, onclick: () => keepRow() });
+      const forGoodBtn = h('button', { type: 'button', class: 'fulc-modal-btn wpgen-deleteforgood-btn', text: WORDS.deleteForGood, onclick: () => confirmDelete(it) });
+      if (S.deleteBusy) { keepBtn.disabled = true; forGoodBtn.disabled = true; }
+      row.appendChild(keepBtn);
+      row.appendChild(forGoodBtn);
+    } else {
+      row.appendChild(h('button', { type: 'button', class: 'fulc-modal-btn wpgen-apply-btn', 'aria-label': 'Apply ' + it.label, text: 'Apply', onclick: () => { host.apply(it.id).then(render); } }));
+      const deleteBtn = h('button', { type: 'button', class: 'fulc-modal-btn wpgen-delete-btn', 'aria-label': 'Delete ' + it.label, text: 'Delete', onclick: () => askDelete(it.id) });
+      // While another row's delete is in flight, this row's Delete must not look like it is safe to press: a tap on it
+      // here cannot start a second ask that would (wrongly) read as the first picture having been kept.
+      if (S.deleteBusy) deleteBtn.disabled = true;
+      row.appendChild(deleteBtn);
+    }
+    list.appendChild(row);
   });
   box.appendChild(list);
 }
 
+/** The row (by id) now showing in the library view, or null when it is not there (deleted, or the library is not shown). */
+function libRow(id) {
+  if (!dom) return null;
+  const idx = S.lib.items.findIndex((x) => x.id === id);
+  if (idx < 0) return null;
+  return dom.libBody.querySelectorAll('.wpgen-row')[idx] || null;
+}
+function focusInRow(id, selector) {
+  const row = libRow(id);
+  const btn = row && row.querySelector(selector);
+  if (btn) btn.focus();
+  else if (dom) dom.back.focus();
+}
+
+function askDelete(id) {
+  S.askId = id;
+  S.askStartedAt = Date.now();
+  S.libError = '';
+  S.librarySuccess = '';
+  render();
+  focusInRow(id, '.wpgen-keep-btn');
+}
+
+function keepRow() {
+  if (S.deleteBusy) return; // a delete in flight for this row cannot be waved off as "kept"
+  const id = S.askId;
+  S.askId = null;
+  S.askStartedAt = 0;
+  render();
+  focusInRow(id, '.wpgen-delete-btn');
+}
+
+/** True when the wallpaper ends up gone (removed here, or already missing); never renders — the caller does, once, with the final state. */
 export async function removeFromLibrary(it) {
   const gone = await deleteWallpaper(it.uuid);
-  if (!gone) { S.libError = WORDS.deleteFailed; render(); return false; }
-  S.libError = '';
+  if (!gone) return false;
   S.lib.items = S.lib.items.filter((x) => x.id !== it.id);
   await host.onDeleted(it.id);
   if (S.preview && S.preview.id === it.id) { S.preview = null; S.applied = false; }
-  render();
   return true;
+}
+
+async function confirmDelete(it) {
+  // Ignored, not merely delayed: a row's layout can change the instant it starts asking, so a tap landing here this
+  // soon is read as the leftover of whatever the screen looked like a moment ago, not as this button being meant.
+  if (Date.now() - S.askStartedAt < CONFIRM_GUARD_MS) return;
+  if (S.deleteBusy) return;
+  S.deleteBusy = true;
+  S.libError = '';
+  S.librarySuccess = '';
+  render(); // shows "Deleting..." and disables this row's and every other row's delete controls
+  const idsBefore = S.lib.items.map((x) => x.id);
+  const gone = await removeFromLibrary(it);
+  S.deleteBusy = false;
+  if (!gone) {
+    S.askId = null;
+    S.askStartedAt = 0;
+    S.libError = WORDS.deleteFailed;
+    render();
+    focusInRow(it.id, '.wpgen-delete-btn');
+    return;
+  }
+  S.askId = null;
+  S.askStartedAt = 0;
+  S.librarySuccess = WORDS.deleted;
+  render();
+  const nextId = focusAfterDelete(idsBefore, it.id);
+  if (nextId) focusInRow(nextId, '.wpgen-apply-btn');
+  else if (dom) dom.back.focus();
 }
 
 async function showLibrary() {
   S.view = 'library';
   S.libError = '';
+  S.librarySuccess = '';
+  S.askId = null;
+  S.askStartedAt = 0;
   S.lib = { state: 'loading', items: [], limit: 10 };
   render();
   const r = await loadLibrary();
@@ -366,6 +492,9 @@ export function openGenerateDialog(hostApi, view) {
   const title = h('h2', { id: 'wpgen-title', class: 'wpgen-title' });
   const back = h('button', { type: 'button', class: 'fulc-modal-btn', text: 'Back' });
   const libBody = h('div', { class: 'wpgen-lib' });
+  // Lives outside libBody (which renderLibrary rebuilds wholesale with replaceChildren) and is never itself replaced, so a
+  // screen reader hears its text change when a row starts or stops asking, instead of missing a node that only just appeared.
+  const askStatus = h('p', { class: 'wpgen-sr-status', role: 'status' });
 
   const makeView = h('div', { class: 'wpgen-make' }, [
     h('label', { for: 'wpgen-prompt', class: 'wpgen-label', text: 'Describe your wallpaper' }),
@@ -374,13 +503,13 @@ export function openGenerateDialog(hostApi, view) {
     status, error, errorActions, previewBox,
     h('div', { class: 'wpgen-actions' }, [apply, undo])
   ]);
-  const libView = h('div', { class: 'wpgen-libview' }, [libBody, h('div', { class: 'wpgen-actions' }, [back])]);
+  const libView = h('div', { class: 'wpgen-libview' }, [askStatus, libBody, h('div', { class: 'wpgen-actions' }, [back])]);
   const dialog = h('div', { class: 'wpgen-dialog fulc-modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'wpgen-title' },
     [h('div', { class: 'fulc-modal-body' }, [title, makeView, libView, h('div', { class: 'wpgen-actions wpgen-foot' }, [close])])]);
   const overlay = h('div', { class: 'wpgen-overlay' }, [dialog]);
   overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeDialog(); });
 
-  dom = { overlay, dialog, input, counter, surprise, generate: gen, myWalls, status, error, errorActions, img, caption, previewBox, apply, undo, makeView, libView, libBody, back, title };
+  dom = { overlay, dialog, input, counter, surprise, generate: gen, myWalls, status, error, errorActions, img, caption, previewBox, apply, undo, makeView, libView, libBody, askStatus, back, title };
   input.addEventListener('input', () => { S.text = input.value; counter.textContent = Array.from(S.text).length + ' / ' + MAX_PROMPT; });
   gen.addEventListener('click', () => {
     const text = S.text.normalize('NFC').trim();
@@ -391,7 +520,7 @@ export function openGenerateDialog(hostApi, view) {
   apply.addEventListener('click', async () => { if (!S.preview) return; await host.apply(S.preview.id); S.applied = true; render(); if (dom) { if (undo.hidden) close.focus(); else undo.focus(); } });
   undo.addEventListener('click', async () => { await host.undo(); S.applied = false; render(); if (dom) apply.focus(); });
   close.addEventListener('click', closeDialog);
-  back.addEventListener('click', () => { S.view = 'make'; render(); myWalls.focus(); });
+  back.addEventListener('click', () => { S.view = 'make'; S.askId = null; S.askStartedAt = 0; S.librarySuccess = ''; render(); myWalls.focus(); });
   myWalls.addEventListener('click', showLibrary);
   img.addEventListener('error', () => { if (S.preview) { S.error = WORDS.previewFailed; S.action = null; S.preview = null; render(); } });
 

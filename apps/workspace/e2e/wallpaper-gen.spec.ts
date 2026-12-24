@@ -61,9 +61,13 @@ class Fake {
   reply: Reply | null = null;
   surprise = "an astronaut garden on a quiet moon";
   listStatus = 200;
+  deleteStatus: number | null = null;
   gate: Promise<void> | null = null;
+  deleteGate: Promise<void> | null = null;
   sent: Sent[] = [];
   deletes: string[] = [];
+  /** Every DELETE the fake's route handler saw, whether or not it went on to delete anything. */
+  deleteCalls: string[] = [];
   /** Add a library item directly (a wallpaper made earlier, or on another device). */
   add(prompt: string, rgb: RGB): Item {
     const n = ++this.made;
@@ -101,6 +105,9 @@ class Fake {
       return route.fulfill({ status: 200, contentType: "image/png", headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }, body: solidPng(256, 144, it.rgb) });
     }
     if (m && !m[2] && req.method() === "DELETE") {
+      this.deleteCalls.push(m[1]!);
+      if (this.deleteGate) await this.deleteGate;
+      if (this.deleteStatus) return err(this.deleteStatus, "boom");
       const i = this.lib.findIndex((x) => x.id === m[1]);
       if (i < 0 || this.gone.has(m[1]!)) return err(404, "not_found");
       this.deletes.push(m[1]!);
@@ -195,6 +202,16 @@ async function generateAndApply(page: Page, text = PROMPT) {
 async function closeDialog(page: Page) {
   await dialog(page).getByRole("button", { name: "Close", exact: true }).click();
   await expect(dialog(page)).toHaveCount(0);
+}
+/**
+ * Presses Delete on the named row, then Delete for good, waiting out the module's own confirm-delete guard
+ * (CONFIRM_GUARD_MS, 500 ms) first: a press that soon after asking is ignored by design (owner's note), so a test
+ * that wants the delete to go through has to let that window pass, the same as a person would in practice.
+ */
+async function deleteRow(page: Page, label: string) {
+  await dialog(page).getByRole("button", { name: `Delete ${label}` }).click();
+  await page.waitForTimeout(600);
+  await dialog(page).getByRole("button", { name: "Delete for good", exact: true }).click();
 }
 
 /** Mean colour of a PNG, decoded in a blank page (numbers, never a file size). */
@@ -322,7 +339,7 @@ test.describe("generated wallpapers", () => {
     // Delete the active one (B) from My wallpapers: the desktop goes to the previous one (A) in the same click.
     await pick(page, "My wallpapers");
     await expect(dialog(page).getByText(/^wallpaper B/)).toBeVisible();
-    await dialog(page).getByRole("button", { name: "Delete wallpaper B" }).click();
+    await deleteRow(page, "wallpaper B");
     await expect(dialog(page).getByText(/^wallpaper B/)).toHaveCount(0);
     expect(fake.deletes).toEqual([b.id]);
     await expectStored(page, WALLPAPER_KEY, "gen:" + a.id);
@@ -331,7 +348,7 @@ test.describe("generated wallpapers", () => {
     await expectPatch(page, a.rgb);
     // Delete A as well: nothing remembered, so Matrix Rain.
     await pick(page, "My wallpapers");
-    await dialog(page).getByRole("button", { name: "Delete wallpaper A" }).click();
+    await deleteRow(page, "wallpaper A");
     await expect(dialog(page).getByText("No saved wallpapers yet")).toBeVisible();
     await expectStored(page, WALLPAPER_KEY, "matrix");
     await closeDialog(page);
@@ -553,8 +570,212 @@ test.describe("generated wallpapers", () => {
     await expect(dialog(page).getByRole("button", { name: "Back" })).toBeFocused().catch(() => undefined);
     await expect(dialog(page).getByRole("heading", { name: "My wallpapers" })).toBeVisible();
     await serious("library");
-    await page.keyboard.press("Escape");
+    // Delete turns the row into the asking state; no serious violation while it asks.
+    for (let i = 0; i < 6 && (await focusedText()) !== "Delete"; i++) await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await expect(dialog(page).getByRole("button", { name: "Keep", exact: true })).toBeFocused();
+    await serious("asking");
+    await page.keyboard.press("Enter"); // Keep: back to Apply/Delete
+    await expect(dialog(page).getByRole("button", { name: /^Delete /, exact: false })).toBeFocused();
+    await page.keyboard.press("Escape"); // no row asking, so this closes the dialog
     await expect(dialog(page)).toHaveCount(0);
+  });
+
+  test("delete-confirm criteria 1, 2, 3, 5, 6, 8, 10: deleting a wallpaper asks first, inside the row", async ({ page }) => {
+    const fake = new Fake();
+    await boot(page, fake);
+    fake.add("wallpaper A", RED);
+    const b = fake.add("wallpaper B", BLUE);
+    await pick(page, "My wallpapers");
+    const dlg = dialog(page);
+    const rowA = dlg.locator(".wpgen-row", { hasText: "wallpaper A" });
+    const rowB = dlg.locator(".wpgen-row", { hasText: "wallpaper B" });
+
+    // Criterion 1: Delete turns the row into the asking state; the row (and the others) are otherwise unchanged.
+    await rowB.getByRole("button", { name: "Delete wallpaper B" }).click();
+    await expect(rowB.getByText("Delete for good?")).toBeVisible();
+    await expect(rowB.getByRole("button", { name: "Delete for good", exact: true })).toBeVisible();
+    await expect(rowB.getByRole("button", { name: "Keep", exact: true })).toBeVisible();
+    await expect(rowB.getByRole("button", { name: "Apply wallpaper B" })).toHaveCount(0);
+    await expect(rowA.getByRole("button", { name: "Apply wallpaper A" })).toBeVisible();
+    await expect(rowA.getByRole("button", { name: "Delete wallpaper A" })).toBeVisible();
+    // Criterion 2: one press of Delete sends no DELETE.
+    expect(fake.deleteCalls).toEqual([]);
+    // Criterion 8: focus moves to Keep when the row starts asking.
+    await expect(rowB.getByRole("button", { name: "Keep", exact: true })).toBeFocused();
+
+    // Criterion 3: Keep puts the row back, with nothing sent and nothing shown.
+    await rowB.getByRole("button", { name: "Keep", exact: true }).click();
+    await expect(rowB.getByRole("button", { name: "Apply wallpaper B" })).toBeVisible();
+    await expect(rowB.getByRole("button", { name: "Delete wallpaper B" })).toBeVisible();
+    await expect(dlg.getByText("Deleted.")).toHaveCount(0);
+    expect(fake.deleteCalls).toEqual([]);
+    await expect(rowB.getByRole("button", { name: "Delete wallpaper B" })).toBeFocused(); // criterion 8
+
+    // Criterion 6: with one row asking, Delete on the other row leaves exactly that one asking.
+    await rowA.getByRole("button", { name: "Delete wallpaper A" }).click();
+    await expect(rowA.getByText("Delete for good?")).toBeVisible();
+    await rowB.getByRole("button", { name: "Delete wallpaper B" }).click();
+    await expect(rowB.getByText("Delete for good?")).toBeVisible();
+    await expect(rowA.getByText("Delete for good?")).toHaveCount(0);
+    await expect(rowA.getByRole("button", { name: "Apply wallpaper A" })).toBeVisible();
+    await expect(rowA.getByRole("button", { name: "Delete wallpaper A" })).toBeVisible();
+
+    // Criterion 5: Escape puts the asking row back and leaves the dialog open; Escape again (nothing asking) closes it.
+    await page.keyboard.press("Escape");
+    await expect(rowB.getByRole("button", { name: "Apply wallpaper B" })).toBeVisible();
+    await expect(dlg).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dlg).toHaveCount(0);
+    await pick(page, "My wallpapers");
+
+    // Owner's note: while a delete is on its way, Keep, Escape and the other row's Delete must not pretend the
+    // picture is kept, so the row's own controls disable and say "Deleting...", and the other row's Delete disables too.
+    let release!: () => void;
+    fake.deleteGate = new Promise<void>((r) => { release = r; });
+    await dlg.getByRole("button", { name: "Delete wallpaper B" }).click();
+    const forGoodB = dlg.getByRole("button", { name: "Delete for good", exact: true });
+    const keepB = dlg.getByRole("button", { name: "Keep", exact: true });
+    await page.waitForTimeout(600); // past the confirm-delete guard: this first press is meant to go through
+    await forGoodB.click();
+    await expect(rowB.getByText("Deleting...")).toBeVisible();
+    await expect(forGoodB).toBeDisabled();
+    await expect(keepB).toBeDisabled();
+    await expect(rowA.getByRole("button", { name: "Delete wallpaper A" })).toBeDisabled();
+    // Escape and Keep do nothing while the row's own delete is in flight; the dialog stays open.
+    await page.keyboard.press("Escape");
+    await expect(dlg).toBeVisible();
+    await expect(rowB.getByText("Deleting...")).toBeVisible();
+
+    // Criterion 10: a second "Delete for good" press before the request settles sends exactly one DELETE. The row's
+    // own disabling makes a second physical press impossible, but the module's own guard is checked too (a fast
+    // double-tap can reach the handler twice before the first render disables anything).
+    await forGoodB.click({ timeout: 300 }).catch(() => undefined);
+    await expect.poll(() => fake.deleteCalls.length).toBe(1);
+    // Wait well past the point the first request was recorded, so a slow second request would also have shown up
+    // by now: this is not stopping at the first sighting of exactly one call.
+    await page.waitForTimeout(500);
+    expect(fake.deleteCalls.length).toBe(1);
+    release();
+
+    // Criterion 10 (continued, with criterion 8's focus): the row leaves the list, "Deleted." is shown, and focus moves
+    // to the first button of the row taking the deleted row's place (here the only row left).
+    await expect(dlg.getByRole("status").filter({ hasText: "Deleted." })).toBeVisible();
+    await expect(dlg.getByText(/^wallpaper B/)).toHaveCount(0);
+    expect(fake.deletes).toEqual([b.id]);
+    await expect(rowA.getByRole("button", { name: "Apply wallpaper A" })).toBeFocused();
+    await expect(rowA.getByRole("button", { name: "Delete wallpaper A" })).toBeEnabled(); // re-enabled once the delete settled
+
+    // Criterion 10: leaving and re-entering "My wallpapers" shows no asking row and no "Deleted." line.
+    await dlg.getByRole("button", { name: "Back", exact: true }).click();
+    await dlg.getByRole("button", { name: "My wallpapers", exact: true }).click();
+    await expect(dlg.getByText("Deleted.")).toHaveCount(0);
+    await expect(dlg.getByText("Delete for good?")).toHaveCount(0);
+  });
+
+  test("delete-confirm criterion 7: a failed delete (500) keeps the wallpaper, re-shows Apply/Delete, and shows the failure sentence", async ({ page }) => {
+    const fake = new Fake();
+    await boot(page, fake);
+    fake.add("wallpaper A", RED);
+    await pick(page, "My wallpapers");
+    const dlg = dialog(page);
+    const row = dlg.locator(".wpgen-row", { hasText: "wallpaper A" });
+    await row.getByRole("button", { name: "Delete wallpaper A" }).click();
+    fake.deleteStatus = 500;
+    await page.waitForTimeout(600); // past the confirm-delete guard
+    await row.getByRole("button", { name: "Delete for good", exact: true }).click();
+    await expect(dlg.getByRole("alert")).toHaveText("Could not delete that wallpaper. Try again.");
+    await expect(dlg.getByText("Deleted.")).toHaveCount(0);
+    await expect(row.getByRole("button", { name: "Apply wallpaper A" })).toBeVisible();
+    await expect(row.getByRole("button", { name: "Delete wallpaper A" })).toBeVisible();
+    expect(fake.deletes).toEqual([]);
+    // Owner's note: focus returns to that row's Delete after a failed delete.
+    await expect(row.getByRole("button", { name: "Delete wallpaper A" })).toBeFocused();
+  });
+
+  test("delete-confirm criterion 7b: no answer within the delete timeout is treated as a failure, not a stuck row", async ({ page }) => {
+    const fake = new Fake();
+    await boot(page, fake);
+    fake.add("wallpaper A", RED);
+    await pick(page, "My wallpapers");
+    const dlg = dialog(page);
+    const row = dlg.locator(".wpgen-row", { hasText: "wallpaper A" });
+    await row.getByRole("button", { name: "Delete wallpaper A" }).click();
+    fake.deleteGate = new Promise(() => undefined); // never resolves: the client's own 15 s timeout must act
+    await page.waitForTimeout(600); // past the confirm-delete guard
+    await row.getByRole("button", { name: "Delete for good", exact: true }).click();
+    await expect(dlg.getByRole("alert")).toHaveText("Could not delete that wallpaper. Try again.", { timeout: 20_000 });
+    await expect(dlg.getByText("Deleted.")).toHaveCount(0);
+    await expect(row.getByRole("button", { name: "Apply wallpaper A" })).toBeVisible();
+    await expect(row.getByRole("button", { name: "Delete wallpaper A" })).toBeFocused();
+    expect(fake.deletes).toEqual([]);
+  });
+
+  test("delete-confirm phone widths: two quick taps at the same screen spot never delete (owner's note)", async ({ page }) => {
+    const fake = new Fake();
+    await boot(page, fake);
+    fake.add("wallpaper A", RED);
+    await pick(page, "My wallpapers");
+    const dlg = dialog(page);
+    const row = dlg.locator(".wpgen-row", { hasText: "wallpaper A" });
+    for (const width of [390, 412]) {
+      await page.setViewportSize({ width, height: 800 });
+      const del = row.getByRole("button", { name: "Delete wallpaper A" });
+      await expect(del).toBeVisible();
+      const spot = await del.boundingBox();
+      if (!spot) throw new Error(`Delete button has no box at ${width}px`);
+      const x = spot.x + spot.width / 2;
+      // Owner's note: not just the button's centre, also near its top and bottom edges.
+      const ys = [spot.y + 2, spot.y + spot.height / 2, spot.y + spot.height - 2];
+      for (const y of ys) {
+        await page.mouse.click(x, y); // first tap: Delete, at (x, y)
+        await expect(row.getByText("Delete for good?")).toBeVisible();
+        await page.mouse.click(x, y); // second tap, at that exact same screen position, right after the row grew
+        expect(fake.deleteCalls).toEqual([]);
+        // Wherever that second tap landed (Keep, the ignored Delete for good, or neither), settle the row back to
+        // Apply/Delete before the next position is tried.
+        const keep = row.getByRole("button", { name: "Keep", exact: true });
+        if (await keep.count()) await keep.click();
+        await expect(row.getByRole("button", { name: "Apply wallpaper A" })).toBeVisible();
+      }
+    }
+  });
+
+  test("delete-confirm: a rapid double-tap on another row's Delete never deletes, even as the asking row's own layout shifts (owner's note)", async ({ page }) => {
+    const fake = new Fake();
+    await boot(page, fake);
+    // Added in this order so "upper" ends up on top (the fake unshifts, newest first).
+    fake.add("wallpaper lower", BLUE);
+    fake.add("wallpaper upper", RED);
+    await pick(page, "My wallpapers");
+    const dlg = dialog(page);
+    const rowUpper = dlg.locator(".wpgen-row", { hasText: "wallpaper upper" });
+    const rowLower = dlg.locator(".wpgen-row", { hasText: "wallpaper lower" });
+
+    // This spec runs on the desktop project only, so 1280 (its default-ish width), 412 and 390 are all set here.
+    for (const width of [1280, 412, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      await rowUpper.getByRole("button", { name: "Delete wallpaper upper" }).click();
+      await expect(rowUpper.getByText("Delete for good?")).toBeVisible();
+      const del = rowLower.getByRole("button", { name: "Delete wallpaper lower" });
+      await expect(del).toBeVisible();
+      const spot = await del.boundingBox();
+      if (!spot) throw new Error(`lower row's Delete button has no box at ${width}px`);
+      const x = spot.x + spot.width / 2;
+      const y = spot.y + spot.height / 2;
+      // The first tap asks on the lower row, which clears the upper row's ask: the upper row shrinks back to
+      // Apply/Delete while the lower one grows, so the second tap, at that same now-stale screen position, can land
+      // on "Delete for good" purely by coincidence of the layout shift — the owner's reported failure.
+      await page.mouse.click(x, y);
+      await page.mouse.click(x, y);
+      await page.waitForTimeout(600); // past the confirm-delete guard: proves the tap was dropped, not merely delayed
+      expect(fake.deleteCalls).toEqual([]);
+      // Settle back to a clean state (whichever row ended up asking, if any) before the next width.
+      const keep = dlg.getByRole("button", { name: "Keep", exact: true });
+      if (await keep.count()) await keep.click();
+      await expect(rowUpper.getByRole("button", { name: "Apply wallpaper upper" })).toBeVisible();
+      await expect(rowLower.getByRole("button", { name: "Apply wallpaper lower" })).toBeVisible();
+    }
   });
 
   test("criterion 10: at 390 px the dialog does not scroll sideways, in every view", async ({ page }) => {
