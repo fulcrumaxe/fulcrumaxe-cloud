@@ -13,7 +13,7 @@ import {
 } from '../src/work-items/operatorActions.js';
 
 /** The four ways a person moves a stuck work item. One table; the routes, the activity read and the Pipeline app's buttons all ask it. */
-const BASE: OperatorFacts = { stage: 'needs_human', discussion_id: 'd', kind: 'feature', has_spec: true, provenance: 'internal', repo_id: 'r', gh_number: '12', live_run: false, role: 'admin', spec_file_list_known: true };
+const BASE: OperatorFacts = { stage: 'needs_human', discussion_id: 'd', kind: 'feature', has_spec: true, provenance: 'internal', repo_id: 'r', has_issue: true, live_run: false, role: 'admin', spec_file_list_known: true };
 const at = (over: Partial<OperatorFacts>): OperatorFacts => ({ ...BASE, ...over });
 
 describe('Re-spec (D#6 R4d-5b, C34 section 2.3)', () => {
@@ -33,7 +33,7 @@ describe('Re-spec (D#6 R4d-5b, C34 section 2.3)', () => {
     expect(operatorVerdict('respec', noList({ role: 'member' }))).toMatchObject({ ok: false, reason: 'role' });
     expect(operatorVerdict('respec', noList({ provenance: 'external' }))).toMatchObject({ ok: false, reason: 'external' });
     expect(operatorVerdict('respec', noList({ repo_id: null }))).toMatchObject({ ok: false, reason: 'no_repo' });
-    expect(operatorVerdict('respec', noList({ gh_number: null }))).toMatchObject({ ok: false, reason: 'no_issue' });
+    expect(operatorVerdict('respec', noList({ has_issue: false }))).toMatchObject({ ok: false, reason: 'no_issue' });
     expect(operatorVerdict('respec', noList({ live_run: true }))).toMatchObject({ ok: false, reason: 'live' });
   });
 
@@ -105,9 +105,9 @@ describe('operatorVerdict / operatorActionsFor', () => {
 
   it('the driver-run actions need the repository and the issue; Close does not', () => {
     expect(operatorVerdict('build_again', at({ repo_id: null }))).toMatchObject({ ok: false, reason: 'no_repo' });
-    expect(operatorVerdict('back_to_discussion', at({ gh_number: null }))).toMatchObject({ ok: false, reason: 'no_issue' });
+    expect(operatorVerdict('back_to_discussion', at({ has_issue: false }))).toMatchObject({ ok: false, reason: 'no_issue' });
     expect(operatorVerdict('treat_as_feature', at({ stage: 'discussing', kind: 'project', repo_id: null }))).toMatchObject({ ok: false, reason: 'no_repo' });
-    expect(operatorVerdict('close', at({ repo_id: null, gh_number: null }))).toEqual({ ok: true });
+    expect(operatorVerdict('close', at({ repo_id: null, has_issue: false }))).toEqual({ ok: true });
   });
 
   it('Treat as a feature is for a project only, at discussing', () => {
@@ -263,7 +263,7 @@ describe('Remove from queue and Queue again (D#694 B6-5)', () => {
     expect(operatorVerdict('queue_again', q('removed', { provenance: 'external' }))).toMatchObject({ ok: false, reason: 'external' });
     expect(operatorVerdict('remove_from_queue', q('queued', { live_run: true }))).toMatchObject({ ok: false, reason: 'live' });
     expect(operatorVerdict('queue_again', q('removed', { repo_id: null }))).toMatchObject({ ok: false, reason: 'no_repo' });
-    expect(operatorVerdict('queue_again', q('removed', { gh_number: null }))).toMatchObject({ ok: false, reason: 'no_issue' });
+    expect(operatorVerdict('queue_again', q('removed', { has_issue: false }))).toMatchObject({ ok: false, reason: 'no_issue' });
   });
 });
 
@@ -300,19 +300,22 @@ describe('Request changes', () => {
     expect(operatorVerdict('request_changes', pr({ role: 'member' }))).toMatchObject({ ok: false, reason: 'role' });
     expect(operatorVerdict('request_changes', pr({ provenance: 'external' }))).toMatchObject({ ok: false, reason: 'external' });
     expect(operatorVerdict('request_changes', pr({ repo_id: null }))).toMatchObject({ ok: false, reason: 'no_repo' });
-    expect(operatorVerdict('request_changes', pr({ gh_number: null }))).toMatchObject({ ok: false, reason: 'no_issue' });
+    expect(operatorVerdict('request_changes', pr({ has_issue: false }))).toMatchObject({ ok: false, reason: 'no_issue' });
     expect(operatorVerdict('request_changes', pr({ has_spec: false }))).toMatchObject({ ok: false, reason: 'state' });
     expect(operatorVerdict('request_changes', pr({ live_run: true }))).toMatchObject({ ok: false, reason: 'live' });
   });
 });
 
-describe('a planned PR child (no issue number of its own; it builds on its parent\'s)', () => {
-  // A child has no discussion, its own kind, and the parent's issue answers for it.
-  const child = (over: Partial<OperatorFacts> = {}): OperatorFacts => at({ child: true, gh_number: null, parent_gh_number: '41', discussion_id: null, kind: 'small', stage: 'pr_opened', pr_open: true, fix_rounds_started: 0, ...over });
+describe.each([
+  { label: 'a planned PR child', follow_up: false },
+  { label: 'a follow-up child', follow_up: true },
+])('$label (no issue number of its own; it builds on its parent\'s has_issue)', ({ follow_up }) => {
+  // A child has no discussion, its own kind, and the parent's issue (has_issue, resolved by the one read) answers for it.
+  const child = (over: Partial<OperatorFacts> = {}): OperatorFacts =>
+    at({ child: true, follow_up, has_issue: true, discussion_id: null, kind: 'small', stage: 'pr_opened', pr_open: true, fix_rounds_started: 0, ...over });
 
   it('is offered Request changes where an issue-backed item is', () => {
     expect(operatorVerdict('request_changes', child())).toEqual({ ok: true });
-    expect(operatorVerdict('request_changes', at({ stage: 'pr_opened', pr_open: true, fix_rounds_started: 0 }))).toEqual({ ok: true });
     expect(operatorVerdict('request_changes', child({ stage: 'needs_human', pr_open: true }))).toEqual({ ok: true });
   });
 
@@ -321,18 +324,18 @@ describe('a planned PR child (no issue number of its own; it builds on its paren
     expect(operatorVerdict('build_again', child({ stage: 'needs_human', has_spec: false }))).toMatchObject({ ok: false, reason: 'state' });
   });
 
-  it('is offered Close where an issue-backed item is, with or without a parent number', () => {
+  it('is offered Close where an issue-backed item is', () => {
     expect(operatorVerdict('close', child({ stage: 'needs_human' }))).toEqual({ ok: true });
-    expect(operatorVerdict('close', child({ stage: 'needs_human', parent_gh_number: null }))).toEqual({ ok: true });
+    expect(operatorVerdict('close', child({ stage: 'needs_human', has_issue: false }))).toEqual({ ok: true });
   });
 
-  it('is refused the driven actions when the parent has no issue, with a sentence that names the parent', () => {
+  it('is refused the driven actions when the parent has no issue, with a sentence that names the parent; no_issue is never the refusal for queue_again or treat_as_feature at a stage that fits', () => {
     for (const a of ['request_changes', 'build_again'] as const) {
-      const v = operatorVerdict(a, child({ stage: 'needs_human', parent_gh_number: null }));
+      const v = operatorVerdict(a, child({ stage: 'needs_human', has_issue: false }));
       expect(v, a).toMatchObject({ ok: false, reason: 'no_issue' });
       expect((v as { message: string }).message).toContain('planned PR belongs to');
+      expect((v as { message: string }).message).not.toBe('work item has no GitHub issue');
     }
-    expect(operatorVerdict('request_changes', child({ parent_gh_number: undefined }))).toMatchObject({ ok: false, reason: 'no_issue' });
   });
 
   it('keeps every other refusal: role, external, no repo, a live run', () => {
@@ -342,13 +345,40 @@ describe('a planned PR child (no issue number of its own; it builds on its paren
     expect(operatorVerdict('request_changes', child({ live_run: true }))).toMatchObject({ ok: false, reason: 'live' });
   });
 
-  it('is not re-specced or sent back to discussion (its Spec and its discussion are its parent\'s), with a sentence that says so', () => {
-    expect(operatorVerdict('respec', child({ stage: 'needs_human', spec_file_list_known: false }))).toMatchObject({ ok: false, reason: 'state' });
-    expect(operatorVerdict('back_to_discussion', child({ stage: 'needs_human', discussion_id: 'd', kind: 'feature' }))).toMatchObject({ ok: false, reason: 'state' });
+  it('is not re-specced or sent back to discussion (its Spec and its discussion are its parent\'s), with a sentence that says so, never no_issue', () => {
+    const respec = operatorVerdict('respec', child({ stage: 'needs_human', spec_file_list_known: false }));
+    expect(respec).toMatchObject({ ok: false, reason: 'state' });
+    expect((respec as { message: string }).message).toContain('parent');
+    const back = operatorVerdict('back_to_discussion', child({ stage: 'needs_human', discussion_id: 'd', kind: 'feature' }));
+    expect(back).toMatchObject({ ok: false, reason: 'state' });
+    expect((back as { message: string }).message).toContain('parent');
   });
 
-  it('an issue-backed item with no issue is still refused, even if it carries a parent number', () => {
-    expect(operatorVerdict('request_changes', at({ stage: 'pr_opened', pr_open: true, fix_rounds_started: 0, gh_number: null, parent_gh_number: '41' }))).toMatchObject({ ok: false, reason: 'no_issue' });
+  it('Treat as a feature is refused for a stage reason (a child is never at discussing)', () => {
+    expect(operatorVerdict('treat_as_feature', child())).toMatchObject({ ok: false, reason: 'stage' });
+  });
+
+  it('Queue again and Remove from queue answer exactly as for a top-level item in the same queue state', () => {
+    const queued = child({ stage: 'review_passed', merge_queue: 'queued' });
+    const removed = child({ stage: 'review_passed', merge_queue: 'removed' });
+    expect(operatorVerdict('remove_from_queue', queued)).toEqual(operatorVerdict('remove_from_queue', at({ stage: 'review_passed', merge_queue: 'queued' })));
+    expect(operatorVerdict('queue_again', removed)).toEqual(operatorVerdict('queue_again', at({ stage: 'review_passed', merge_queue: 'removed' })));
+  });
+
+  it('no verdict for this child answers no_issue when the parent has an issue', () => {
+    for (const a of OPERATOR_ACTIONS) expect(operatorVerdict(a, child()), a).not.toMatchObject({ reason: 'no_issue' });
+  });
+});
+
+describe('no_issue stays answered for a top-level item, and for a child whose parent row is gone (has_issue false either way)', () => {
+  it('a top-level item with no GitHub issue is refused on the driven actions, with the plain sentence', () => {
+    const v = operatorVerdict('request_changes', at({ stage: 'pr_opened', pr_open: true, fix_rounds_started: 0, has_issue: false }));
+    expect(v).toMatchObject({ ok: false, reason: 'no_issue', message: 'work item has no GitHub issue' });
+  });
+
+  it('a child whose parent row is gone (has_issue false) is refused with the parent sentence', () => {
+    const v = operatorVerdict('build_again', at({ child: true, has_issue: false, stage: 'needs_human' }));
+    expect(v).toMatchObject({ ok: false, reason: 'no_issue', message: 'the item this planned PR belongs to has no GitHub issue' });
   });
 });
 
@@ -374,6 +404,6 @@ describe('Verify again (D#749)', () => {
   });
 
   it('needs neither a repository nor an issue number of its own in the table (the fact already needs the check to be on for the repository)', () => {
-    expect(operatorVerdict('verify_again', v({ gh_number: null }))).toEqual({ ok: true });
+    expect(operatorVerdict('verify_again', v({ has_issue: false }))).toEqual({ ok: true });
   });
 });

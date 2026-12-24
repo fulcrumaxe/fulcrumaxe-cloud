@@ -163,6 +163,8 @@ describe('the build identity source scan (D#483 S5-b2c-3, R7)', () => {
       // converted in S5-b2c-4 (paired publish): the sandbox publish step and the runner's plane push grant
       'packages/worker/src/planePublish.ts',
       'packages/worker/src/runnerPlanePush.ts',
+      // converted to hasIssueSql (the card's one fact read): no second reader of gh_number for a child's issue
+      'packages/core/src/work-items/operatorActions.ts',
     ];
     /** The exemptions: only the resolver itself, which is not a consumer. */
     const EXEMPT: ReadonlyArray<{ file: string; why: string }> = [{ file: 'packages/core/src/work-items/buildIdentity.ts', why: 'the resolver: the only definition of the branch builders' }];

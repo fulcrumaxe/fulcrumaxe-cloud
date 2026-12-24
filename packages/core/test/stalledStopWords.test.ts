@@ -201,7 +201,7 @@ describe('stalled card words for merge-queue stops', () => {
 
   it('every step a sentence names is one the item offers in the state it stalls in', () => {
     const actions = readFileSync(new URL('../../../apps/workspace/apps/pipeline/pipeline-actions.js', import.meta.url), 'utf8');
-    const base: OperatorFacts = { stage: 'review_passed', discussion_id: 'd', kind: 'feature', has_spec: true, provenance: 'internal', repo_id: 'r', gh_number: '12', live_run: false, role: 'admin', spec_file_list_known: true };
+    const base: OperatorFacts = { stage: 'review_passed', discussion_id: 'd', kind: 'feature', has_spec: true, provenance: 'internal', repo_id: 'r', has_issue: true, live_run: false, role: 'admin', spec_file_list_known: true };
     for (const { code, steps } of FORMER_GAPS) {
       for (const step of steps) {
         expect(STOP_WORDS[code], code).toContain(step);

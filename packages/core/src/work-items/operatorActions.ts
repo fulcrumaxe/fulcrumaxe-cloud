@@ -18,6 +18,7 @@ import { loadPlanData } from '@fx/plan-data';
 import { mayOpenPublicPullRequest, mayPushHeldUpdate, mayRetryPublish, readRetryFacts, type RetryFacts } from '../repos/planePushRecord.js';
 import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
 import { ADVANCE_PANEL_KINDS, advanceActionFor, type AdvanceFacts } from './advance.js';
+import { hasIssueSql } from './buildIdentity.js';
 import { reviewFixRoundsSql } from './driverEvents.js';
 import { QUEUE_ESCALATION_CODES, readEscalationCode } from './reviewHold.js';
 import { readMergeQueueState, type MergeQueueState } from './mergeReadiness.js';
@@ -65,14 +66,16 @@ export const REQUEST_CHANGES_NOTE_MAX = 2000;
 export interface OperatorFacts extends AdvanceFacts {
   provenance: string;
   repo_id: string | null;
-  gh_number: string | number | null;
   /**
-   * The item is a planned PR child (it carries a planned PR key). It has no issue number of its own and builds on its parent's, so its driven actions ask `parent_gh_number`
-   * instead. Absent or false: every other item, as before.
+   * Whether a GitHub issue is behind the item: its own number for a top-level item, its parent's for any child (a planned PR child or a follow-up child; both have no number
+   * of their own). The only fact a driven action asks about the issue (`buildIdentity.ts`'s `hasIssueSql` is the only place that says which issue an item builds on).
+   */
+  has_issue: boolean;
+  /**
+   * The item is a planned PR child (it carries a planned PR key). It has no issue number of its own and builds on its parent's (`has_issue` answers for it), and the parent
+   * is named in its refusal sentences. Absent or false: every other item, as before.
    */
   child?: boolean;
-  /** A planned PR child's parent's issue number, or null when the parent has none or is gone. Read only for a child. */
-  parent_gh_number?: string | number | null;
   /** Any agent run of the item is pending, running or paused. */
   live_run: boolean;
   /** The caller's role in the account. */
@@ -117,10 +120,9 @@ export function operatorVerdict(action: OperatorAction, f: OperatorFacts): Opera
   if (f.provenance !== 'internal') return no('external', 'only an internal work item can be moved from here');
   if (DRIVEN.includes(action)) {
     if (f.repo_id === null) return no('no_repo', 'work item has no repository');
-    // A planned PR child builds on its parent's issue, so that number answers for it; the sentence names the parent when that is what is missing.
-    if (f.child === true) {
-      if (f.parent_gh_number === undefined || f.parent_gh_number === null) return no('no_issue', 'the item this planned PR belongs to has no GitHub issue');
-    } else if (f.gh_number === null) return no('no_issue', 'work item has no GitHub issue');
+    // A planned PR child (or a follow-up child) builds on its parent's issue, so that number answers for it (has_issue, resolved by the one read below);
+    // the sentence names the parent when that is what is missing.
+    if (!f.has_issue) return no('no_issue', f.child === true ? 'the item this planned PR belongs to has no GitHub issue' : 'work item has no GitHub issue');
   }
   if (f.live_run) return no('live', 'agents are already working on this work item');
   const stageFacts = { stage: f.stage, discussion_id: f.discussion_id, kind: f.kind, has_spec: f.has_spec, ...(f.follow_up === true ? { follow_up: true } : {}), ...(f.child === true ? { child: true } : {}) };
@@ -217,15 +219,16 @@ export function closeOnGithub(f: Pick<OperatorFacts, 'stage' | 'provenance' | 'r
  * second sees the first's stage. Null when the item does not exist for this account.
  */
 export async function readOperatorFacts(client: PoolClient, workItemId: string, role: string, lock = false): Promise<OperatorFacts | null> {
-  const { rows } = await client.query<{ account_id: string; stage: string; provenance: string; repo_id: string | null; gh_number: string | null; child: boolean; parent_gh_number: string | null; discussion_id: string | null; kind: string | null; follow_up: boolean; has_spec: boolean; acceptance_files: unknown; live_run: boolean; needs_human_from: string | null; fix_rounds_started: string }>(
-    `SELECT w.account_id, w.stage, w.provenance, w.repo_id, w.gh_number, w.discussion_id, CASE WHEN w.planned_pr_key IS NULL THEN d.kind ELSE w.kind END AS kind, (w.follow_up_id IS NOT NULL) AS follow_up,
-            (w.planned_pr_key IS NOT NULL) AS child, (SELECT p.gh_number FROM work_items p WHERE p.account_id = w.account_id AND p.id = w.parent_id AND w.planned_pr_key IS NOT NULL) AS parent_gh_number,
+  const { rows } = await client.query<{ account_id: string; stage: string; provenance: string; repo_id: string | null; has_issue: boolean; child: boolean; discussion_id: string | null; kind: string | null; follow_up: boolean; has_spec: boolean; acceptance_files: unknown; live_run: boolean; needs_human_from: string | null; fix_rounds_started: string }>(
+    `SELECT w.account_id, w.stage, w.provenance, w.repo_id, w.discussion_id, CASE WHEN w.planned_pr_key IS NULL THEN d.kind ELSE w.kind END AS kind, (w.follow_up_id IS NOT NULL) AS follow_up,
+            (w.planned_pr_key IS NOT NULL) AS child, ${hasIssueSql('w', 'p')} AS has_issue,
             EXISTS (SELECT 1 FROM spec_versions s WHERE s.account_id = w.account_id AND s.erased_at IS NULL AND ${specOfItemSql('s', 'w')}) AS has_spec,
-            (SELECT s.frontmatter -> 'acceptance_files' FROM spec_versions s WHERE s.work_item_id = w.id AND s.erased_at IS NULL ORDER BY s.version DESC LIMIT 1) AS acceptance_files,
+            (SELECT s.frontmatter -> 'acceptance_files' FROM spec_versions s WHERE s.account_id = w.account_id AND s.erased_at IS NULL AND ${specOfItemSql('s', 'w')} ORDER BY s.version DESC LIMIT 1) AS acceptance_files,
             EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = w.id AND r.status NOT IN ('succeeded', 'failed', 'timed_out', 'killed_spend', 'refused_spend', 'cancelled')) AS live_run,
             (SELECT t.from_stage FROM work_item_transitions t WHERE t.work_item_id = w.id AND t.to_stage = 'needs_human' ORDER BY t.at DESC, t.created_at DESC LIMIT 1) AS needs_human_from,
             (SELECT count(*)::text FROM work_item_driver_events e WHERE e.work_item_id = w.id AND ${reviewFixRoundsSql('e')}) AS fix_rounds_started
        FROM work_items w LEFT JOIN discussions d ON d.id = w.discussion_id
+       LEFT JOIN work_items p ON p.account_id = w.account_id AND p.id = w.parent_id AND w.planned_pr_key IS NOT NULL
       WHERE w.id = $1::uuid${lock ? ' FOR UPDATE OF w' : ''}`,
     [workItemId],
   );
