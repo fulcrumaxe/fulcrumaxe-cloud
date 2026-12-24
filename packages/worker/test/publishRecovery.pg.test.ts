@@ -9,6 +9,7 @@ import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { stampPlanePush } from "@fx/core/src/repos/planePushRecord.js";
+import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { readPublicChange, RESTACK_FAILED_SENTENCE } from "@fx/core/src/repos/publicChange.js";
 import { readOperatorFacts } from "@fx/core/src/work-items/operatorActions.js";
 import { PRIVATE_PR_MARKER } from "@fx/core/src/work-items/stackParentPull.js";
@@ -192,7 +193,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       stackBase: { readParent: async () => parentFacts!() },
       // As the composition root reads it: on the platform login, since the run writer's may not read surfaces.
       pipelineOn: (accountId) => (clearSurfaceMemo(), surfaceOnFor(opsPool, accountId, "pipeline")),
-      onlyBaseMerges: (i) =>onlyBaseMerges({ http: treeHttp(priv), repo: { owner: "acme", name: "widgets" }, branch: i.branch, from: i.from, head: i.head, appLogin: APP_LOGIN, made: i.made }),
+      onlyBaseMerges: (i) =>onlyBaseMerges({ http: treeHttp(priv), repo: { owner: "acme", name: "widgets" }, branch: i.branch, from: i.from, head: i.head, appLogin: APP_LOGIN, made: i.made, ...(i.parent ? { parent: i.parent } : {}) }),
       mainHoldsChange: (i) => mainHoldsChange({ privateHttp: treeHttp(priv), publicHttp: treeHttp(pub), pairing: { privateRepo: { owner: "acme", name: "widgets" }, publicRepo: { owner: "acme", name: "widgets-public" }, overlayGlobs: i.overlayGlobs }, base: i.base, head: i.head }),
     };
   }
@@ -468,6 +469,47 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     await parentPublishes(s.parentItem);
     expect(await planeRow()).toMatchObject({ state: "pr_opened" });
     expect(fileAt(pub, await publicBranch(), GEN)).toBe(gen("ITEM", "OTHER"));
+  });
+
+  const sentenceShown = async () => (await withTenant(appPool, A.accountId, async (c) => (await readPublicChange(c, A.accountId, A.workItemId, await readOperatorFacts(c, A.workItemId, "owner")))!)).sentence;
+
+  it("a commit pushed by hand to a stacked piece is not sent when its parent's public change lands, and the card says the branch changed", async () => {
+    const s = await refusedPiece();
+    commit(priv, BRANCH, { "src/added.txt": "by someone\n" });
+    await parentPublishes(s.parentItem);
+    expect(await attempts()).toEqual(["push:base_diverged"]);
+    expect(await publicHasBranch()).toBe(false);
+    expect(await sentenceShown()).toContain("The branch has changed since the build");
+  });
+
+  /** A first publish refused for a moved main, with a hand commit landing before the automatic second push. */
+  async function handCommitBeforeRecovery(over: Partial<PlanePublishDeps> = {}) {
+    const build = await built();
+    land({ [GEN]: gen("one", "OTHER") });
+    const sync = deps().fixHeads!.syncBase!;
+    const fixHeads = { ...deps().fixHeads!, syncBase: async (i: Parameters<typeof sync>[0]) => {
+      if (!i.readOnly) commit(priv, BRANCH, { "src/added.txt": "by someone\n" });
+      return sync(i);
+    } };
+    return { build, result: await worker({ fixHeads, ...over }).settlePairedBuild({ accountId: A.accountId, executorRunId: build }) };
+  }
+
+  it("a commit pushed by hand between a first refusal and the automatic push is not sent", async () => {
+    const { result } = await handCommitBeforeRecovery();
+    expect(result.publish).toMatchObject({ kind: "refused", code: "base_diverged" });
+    expect(await attempts()).toEqual(["push:base_diverged"]);
+    expect(await publicHasBranch()).toBe(false);
+    expect(await sentenceShown()).toContain("The branch has changed since the build");
+    // A person's press is as before: it sends the branch as it stands.
+    expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "published" });
+    expect(fileAt(pub, await publicBranch(), "src/added.txt")).toBe("by someone\n");
+  });
+
+  it("the same hand commit is still not sent when the step was cut off and is replayed", async () => {
+    const { build } = await handCommitBeforeRecovery({ onlyBaseMerges: async () => Promise.reject(new Error("died")) });
+    expect((await settle(build)).publish).toMatchObject({ kind: "refused", code: "base_diverged" });
+    expect(await attempts()).toEqual(["push:base_diverged"]);
+    expect(await publicHasBranch()).toBe(false);
   });
 
   const stops: Array<[string, () => Promise<unknown>]> = [
@@ -1460,6 +1502,42 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
       git(work, "merge", "-q", "--no-ff", "-m", "Merge branch 'main'", "origin/main");
       git(work, "push", "-q", "origin", BRANCH);
       rmSync(work, { recursive: true, force: true });
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect(await untouched()).toEqual(AS_REFUSED);
+    });
+
+    /** A merge of main into the item's branch that GitHub would list as the App's (made with an App token), with a file of its own slipped in. */
+    function appSignedMerge(): string {
+      const work = mkdtempSync(path.join(root, "f-"));
+      git(root, "clone", "-q", priv, work);
+      git(work, "checkout", "-q", "-B", BRANCH, `origin/${BRANCH}`);
+      git(work, "merge", "-q", "--no-ff", "--no-commit", "origin/main");
+      writeFileSync(path.join(work, "src/added.txt"), "slipped in\n");
+      git(work, "add", "-A");
+      git(work, "commit", "-q", "-m", `Bring ${BRANCH} up to date with main`);
+      git(work, "push", "-q", "origin", BRANCH);
+      const made = git(work, "rev-parse", "HEAD");
+      rmSync(work, { recursive: true, force: true });
+      appMerges.add(made);
+      return made;
+    }
+    const fact = (item: string, code: string, sha: string) => withTenant(writerPool, A.accountId, (c) => recordDriverEvent(c, A.accountId, { workItemId: item, kind: "pr_head_pushed", dedupeKey: `${code}:${rev(priv, `${sha}^`)}..${sha}`, code, headSha: sha }));
+
+    it("a head the platform only saw pushed is not one of its merges, however GitHub signs it", async () => {
+      await refused();
+      caughtUp();
+      // What the webhook writes for every push to the branch.
+      await fact(A.workItemId, "observed", appSignedMerge());
+      expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect(await untouched()).toEqual(AS_REFUSED);
+    });
+
+    it("a merge recorded for another item proves nothing for this one", async () => {
+      await refused();
+      caughtUp();
+      const other = randomUUID();
+      await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, gh_number, title) VALUES ($1, $2, $3, 'bug', 'internal', 77, 'Other')`, [other, A.accountId, A.repoId]);
+      await fact(other, "base_synced", appSignedMerge());
       expect(await wake()).toEqual({ kind: "skipped", why: "not_retryable" });
       expect(await untouched()).toEqual(AS_REFUSED);
     });

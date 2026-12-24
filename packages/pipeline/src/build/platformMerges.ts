@@ -40,8 +40,10 @@ export async function onlyBaseMerges(input: {
   appLogin: string;
   /** The ids of the merges the platform's own base sync recorded for this work item. */
   made: readonly string[];
+  /** A stacked item: the base sync also merges the parent's branch. Accepted only for exactly the parent head our push record says was published. */
+  parent?: { branch: string; head: string };
 }): Promise<boolean> {
-  const { http, repo, branch, from, head, appLogin, made } = input;
+  const { http, repo, branch, from, head, appLogin, made, parent } = input;
   if (head === from) return true;
   if (!SHA.test(head) || !SHA.test(from) || !BOT_LOGIN.test(appLogin)) return false;
   const root = `/repos/${repo.owner}/${repo.name}`;
@@ -79,8 +81,12 @@ export async function onlyBaseMerges(input: {
     const commit = own.get(at);
     if (merged.length >= MAX_MERGES || commit === undefined) return false;
     if (!made.includes(at) || commit.author !== appLogin || commit.committer !== GITHUB_COMMITTER || commit.verified !== true) return false;
-    if (commit.parents.length !== 2 || commit.subject !== `Bring ${branch} up to date with ${main}`) return false;
-    merged.push(commit.parents[1]!);
+    if (commit.parents.length !== 2) return false;
+    const second = commit.parents[1]!;
+    if (!(parent !== undefined && second === parent.head && commit.subject === `Bring ${branch} up to date with ${parent.branch}`)) {
+      if (commit.subject !== `Bring ${branch} up to date with ${main}`) return false;
+      merged.push(second);
+    }
     at = commit.parents[0]!;
   }
   const history = await commits(tip, 1);

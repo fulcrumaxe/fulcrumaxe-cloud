@@ -95,7 +95,7 @@ export interface PlanePublishDeps {
    * Whether the private branch moved from `from` to `head` only by the platform's own merges of the default branch (platformMerges.ts). It lets the wake go on
    * after a crash between such a merge and its push. `made` is the ids of the merges our base sync recorded for the item. Absent: a branch that moved at all is left to a person.
    */
-  onlyBaseMerges?: (input: { repo: { id: string; owner: string; name: string }; branch: string; from: string; head: string; made: readonly string[] }) => Promise<boolean>;
+  onlyBaseMerges?: (input: { repo: { id: string; owner: string; name: string }; branch: string; from: string; head: string; made: readonly string[]; parent?: { branch: string; head: string } }) => Promise<boolean>;
   /** Whether the account's pipeline surface is on, read on a login that may read it. The composition root provides it; absent, the wake reads it on `pool`. */
   pipelineOn?: (accountId: string) => Promise<boolean>;
   /** D#598 P1f-5c: a stacked item's pull request opens against its parent's branch, read through the build step's own port. */
@@ -839,6 +839,43 @@ async function parentPublishedHead(deps: PlanePublishDeps, accountId: string, pa
   return push?.sourceHead != null && SHA.test(push.sourceHead) ? { parentFinalHead: push.sourceHead } : {};
 }
 
+/** A stacked item's parent as the platform published it: its branch, and the head our push record has. */
+async function publishedParent(deps: PlanePublishDeps, accountId: string, workItemId: string): Promise<{ parent?: { branch: string; head: string } }> {
+  const row = await withTenant(deps.pool, accountId, (c) => readStackParentForRead(c, accountId, workItemId));
+  if (row === null) return {};
+  const branch = await resolveIdentity(deps.pool, accountId, row.parentId, "observe");
+  const { parentFinalHead } = await parentPublishedHead(deps, accountId, row.parentId, workItemId);
+  return branch.ok && parentFinalHead !== undefined ? { parent: { branch: branch.identity.branch, head: parentFinalHead } } : {};
+}
+
+/**
+ * The private head a push nobody pressed may send after a refusal: the refused commit itself, or only the platform's own merges of the default branch on top of it.
+ * Null: nothing is sent and nothing is spent. A branch holding anything else is said on the card, and a person's "Try the push again" still sends it.
+ */
+async function unpressedHead(deps: PlanePublishDeps, accountId: string, facts: Facts): Promise<string | null> {
+  const resolved = await resolveIdentity(deps.pool, accountId, facts.workItemId, "observe");
+  const { rows } = await withTenant(deps.pool, accountId, (c) =>
+    c.query<{ head: string | null }>(
+      `SELECT r.envelope->'publish'->>'private_head' AS head FROM plane_push_attempts a JOIN agent_runs r ON r.account_id = a.account_id AND r.id = a.run_id
+        WHERE a.account_id = $1 AND a.plane_push_id = $2 AND a.kind = 'push' ORDER BY a.attempt_no DESC LIMIT 1`,
+      [accountId, facts.pushId],
+    ),
+  );
+  const refused = rows[0]?.head ?? null;
+  if (!resolved.ok || refused === null) return null;
+  const branch = resolved.identity.branch;
+  try {
+    const head = await deps.privateHead({ repo: facts.repo, branch });
+    if (head === null) return null;
+    if (head === refused || (await deps.onlyBaseMerges?.({ repo: facts.repo, branch, from: refused, head, made: await recordedMerges(deps.pool, accountId, facts.workItemId), ...(await publishedParent(deps, accountId, facts.workItemId)) }))) return head;
+  } catch {
+    // fx-swallow-ok: GitHub could not be asked; nothing is sent and the refusal stays
+    return null;
+  }
+  await withTenant(deps.pool, accountId, (c) => insertRunEvent(c, accountId, facts.runId, WAKE_NOTE_EVENT, { why: "branch_changed" satisfies WakeNote }));
+  return null;
+}
+
 /** After a first publish refused `base_diverged`: one automatic push of the updated branch. The last of the three push attempts is left for a person's "Try the push again". */
 async function recoverPush(deps: PlanePublishDeps, accountId: string, runId: string, result: PublishResult): Promise<PublishResult> {
   if (result.kind !== "refused" || result.code !== "base_diverged") return result;
@@ -848,8 +885,11 @@ async function recoverPush(deps: PlanePublishDeps, accountId: string, runId: str
   // While the merged parent is not on the default branch yet, nothing merges that branch in.
   if (await markRestackWaiting(deps.pool, deps.fixHeads, { accountId, workItemId: facts.workItemId }, facts.repo)) return result;
   if ((await freshenForPush(deps, accountId, facts)) !== "newer") return result;
+  // Read after the merge, and pinned: what is proven is what is sent.
+  const head = await unpressedHead(deps, accountId, facts);
+  if (head === null) return result;
   console.info(JSON.stringify({ event: "plane.base_recovery", work_item_id: facts.workItemId, attempt: facts.pushAttempts }));
-  const next = await attempt(deps, accountId, { runId }, "recover");
+  const next = await attempt(deps, accountId, { runId }, "recover", head);
   return next.kind === "skipped" ? result : next;
 }
 
@@ -900,6 +940,11 @@ async function retry(deps: PlanePublishDeps, accountId: string, workItemId: stri
       return { kind: "refused", code: "base_diverged", attemptNo: null };
     }
     if (fresh === "conflict" || (fresh === "same" && facts.code === "base_diverged") || (mode === "auto" && fresh === "unknown")) return { kind: "refused", code: facts.code!, attemptNo: null };
+  }
+  // A stacked piece tried again because its parent landed: nobody pressed, so only a proven branch is sent. A person's press is not held to this.
+  if (mode === "auto" && facts !== null && facts.sandboxSide && mayRetryPublish(facts)) {
+    const head = await unpressedHead(deps, accountId, facts);
+    return head === null ? { kind: "skipped", why: "not_retryable" } : attempt(deps, accountId, { workItemId }, mode, head);
   }
   return attempt(deps, accountId, { workItemId }, mode);
 }

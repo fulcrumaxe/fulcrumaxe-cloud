@@ -42,8 +42,8 @@ function github(branch: Commit[], main: number[], older: number[] = []): GitHubH
   } as unknown as GitHubHttp;
 }
 /** `made` defaults to every commit on the branch, so a refusal below is the check's own and not the missing record. */
-const ask = (branch: Commit[], main: number[], o: { older?: number[]; made?: string[]; appLogin?: string } = {}) =>
-  onlyBaseMerges({ http: github(branch, main, o.older), repo: { owner: "acme", name: "widgets" }, branch: BRANCH, from: REFUSED, head: branch[0]!.sha, appLogin: o.appLogin ?? APP, made: o.made ?? branch.map((c) => c.sha) });
+const ask = (branch: Commit[], main: number[], o: { older?: number[]; made?: string[]; appLogin?: string; parent?: { branch: string; head: string } } = {}) =>
+  onlyBaseMerges({ http: github(branch, main, o.older), repo: { owner: "acme", name: "widgets" }, branch: BRANCH, from: REFUSED, head: branch[0]!.sha, appLogin: o.appLogin ?? APP, made: o.made ?? branch.map((c) => c.sha), ...(o.parent ? { parent: o.parent } : {}) });
 const with_ = (over: (c: Commit) => void): Commit => {
   const c = commit(2, [1, 10]);
   over(c);
@@ -84,6 +84,15 @@ describe("onlyBaseMerges", () => {
     const edited = commit(3, [1, 10]);
     expect(await ask([edited], [10], { made: [sha(2)] })).toBe(false);
     expect(await ask([edited], [10], { made: [] })).toBe(false);
+  });
+
+  it("takes a merge of a stacked item's parent only for exactly the head that was published", async () => {
+    const parent = { branch: "fx/issue-6", head: sha(55) };
+    const taken = commit(2, [1, 55], `Bring ${BRANCH} up to date with ${parent.branch}`);
+    expect(await ask([taken], [10], { parent })).toBe(true);
+    expect(await ask([taken], [10])).toBe(false);
+    expect(await ask([taken], [10], { parent: { ...parent, head: sha(56) } })).toBe(false);
+    expect(await ask([commit(2, [1, 55])], [10], { parent })).toBe(false);
   });
 
   it("is false when any one step was not recorded", async () => {
