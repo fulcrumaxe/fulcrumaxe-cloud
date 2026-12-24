@@ -12,4 +12,10 @@ describe("D#6: what a sandbox check is told it may save", () => {
     const added = lines({ saves: true }).filter((l) => !lines().includes(l));
     expect(added).toEqual([BILLING_LINE, SAVES_ON_LINE, KEPT_LINE, PERSON_LINE]);
   });
+
+  it("billing pages are closed to the tester, who reads figures on the card instead", () => {
+    expect(BILLING_LINE).toContain("do not open it, not even to check a figure");
+    expect(BILLING_LINE).toContain("on the item's card");
+    expect(BILLING_LINE).toContain("A journey that asks what a billing page shows, even as one step, is blocked: a figure read anywhere else is not that page.");
+  });
 });
