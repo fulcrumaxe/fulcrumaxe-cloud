@@ -1358,14 +1358,15 @@ describe("a stacked piece restacked onto the default branch after its parent mer
     }
     return sh(world.priv, "rev-parse", "HEAD");
   };
-  const agentEnv = (): NodeJS.ProcessEnv => ({ ...cleanEnv(), GIT_AUTHOR_NAME: "Agent", GIT_AUTHOR_EMAIL: "a@example.test", GIT_COMMITTER_NAME: "Agent", GIT_COMMITTER_EMAIL: "a@example.test" });
+  // A UTF-8 locale, as the sandbox may have: the block must read bytes whatever it is.
+  const agentEnv = (): NodeJS.ProcessEnv => ({ ...cleanEnv(), LC_ALL: "C.UTF-8", GIT_AUTHOR_NAME: "Agent", GIT_AUTHOR_EMAIL: "a@example.test", GIT_COMMITTER_NAME: "Agent", GIT_COMMITTER_EMAIL: "a@example.test" });
   /** Other people's work lands on both default branches; null deletes a file. */
-  const mainMoves = (files: Record<string, string | null>, message: string): void => {
+  const mainMoves = (files: Record<string, string | Buffer | null>, message: string): void => {
     const pubWork = path.join(world.root, "pubwork");
     on("main");
     for (const [dir, push_] of [[world.priv, () => push("main")], [pubWork, () => sh(pubWork, "push", "-q", world.pubBare, "main")]] as const) {
       for (const [file, content] of Object.entries(files)) if (content === null) sh(dir, "rm", "-q", file);
-      put(dir, Object.fromEntries(Object.entries(files).filter((e): e is [string, string] => e[1] !== null)));
+      put(dir, Object.fromEntries(Object.entries(files).filter((e): e is [string, string | Buffer] => e[1] !== null)));
       commitAll(dir, message);
       push_();
     }
@@ -1538,7 +1539,10 @@ describe("a stacked piece restacked onto the default branch after its parent mer
     expect(at("src/s.txt")).toMatch(/^safe\n/);
   }, 60_000);
 
-  const runner = async (args: string[], env?: Record<string, string>): Promise<string> => execFileSync("git", args, { cwd: world.priv, env: { ...cleanEnv(), ...env }, stdio: "pipe" }).toString().trim();
+  const runner = async (args: string[], env?: Record<string, string>, raw?: "utf8" | "latin1"): Promise<string> => {
+    const out = execFileSync("git", args, { cwd: world.priv, env: { ...cleanEnv(), ...env }, stdio: "pipe" });
+    return raw === undefined ? out.toString().trim() : out.toString(raw);
+  };
   const who = { GIT_AUTHOR_NAME: "A", GIT_AUTHOR_EMAIL: "a@example.test", GIT_COMMITTER_NAME: "A", GIT_COMMITTER_EMAIL: "a@example.test" };
   /** A restack commit made by hand, measured from `base`. */
   const byHand = (base: string): void => {
@@ -1613,6 +1617,164 @@ describe("a stacked piece restacked onto the default branch after its parent mer
     byHand(found!.base);
     expect(sh(world.priv, "show", "HEAD:src/s.txt")).not.toContain("LINE");
     expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  /** The parent merges and is then reverted on main; the piece takes both by ordinary merges, so it holds main's file without the parent's line. The line then lands again. */
+  const tookAReversion = (): void => {
+    mainMoves({ "src/s.txt": body("safe", "5", "9") }, "s.txt");
+    sh(world.priv, "checkout", "-q", "-B", "fx/parent", "main");
+    start = work({ "src/s.txt": body("safe", "5 parent", "9") }, "parent");
+    parentFinal = start;
+    child({ "src/c.ts": "export const c = 3;\n" });
+    mainMoves({ "src/s.txt": body("safe", "5 parent", "9") }, "parent merged");
+    mergeMain();
+    mainMoves({ "src/s.txt": body("safe", "5", "9") }, "parent reverted");
+    mergeMain();
+    push("fx/parent");
+  };
+
+  it("main reverted the parent, the piece took that, and the line landed again: the piece is not published as removing it", async () => {
+    tookAReversion();
+    mainMoves({ "src/s.txt": body("safe", "5 parent", "9") }, "the line lands again");
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  }, 60_000);
+
+  it("and it is not restacked: there is no base, and the block stops", async () => {
+    tookAReversion();
+    mainMoves({ "src/s.txt": body("safe edited", "5 parent", "9") }, "the line lands again, and another");
+    expect(await restackBase(runner, "fx/child", "main", parentFinal, who)).toBeNull();
+    const before = sh(world.priv, "rev-parse", "fx/child");
+    expect(() => restack()).toThrow(/Command failed/);
+    expect(sh(world.priv, "rev-parse", "HEAD")).toBe(before);
+  }, 60_000);
+
+  /**
+   * A parent on top of `s.txt`, committed once per entry of `parent`, and a piece that writes `own`. The parent merges as its last commit left it; the piece takes main by an ordinary merge,
+   * then main does `after` (a revert, or anything else) and the piece takes that too.
+   */
+  const took = (parent: Array<string | Buffer>, after: string | Buffer | null, own: Record<string, string> = { "src/c.ts": "export const c = 3;\n" }): void => {
+    mainMoves({ "src/s.txt": body("safe", "5", "9") }, "s.txt");
+    sh(world.priv, "checkout", "-q", "-B", "fx/parent", "main");
+    for (const [i, text] of parent.entries()) {
+      put(world.priv, { "src/s.txt": text });
+      parentFinal = commitAll(world.priv, `parent ${i}`);
+      if (i === 0) start = parentFinal;
+    }
+    start = parentFinal;
+    child(own);
+    mainMoves({ "src/s.txt": parent.at(-1)! }, "parent merged");
+    mergeMain();
+    if (after !== null) {
+      mainMoves({ "src/s.txt": after }, "main changes it");
+      mergeMain();
+    }
+    push("fx/parent");
+  };
+  const refusedAndNotRestacked = async (landsAgain: string | Buffer, file = "src/s.txt"): Promise<void> => {
+    mainMoves({ [file]: landsAgain }, "the parent's line lands again");
+    expect(await restackBase(runner, "fx/child", "main", parentFinal, who)).toBeNull();
+    const before = sh(world.priv, "rev-parse", "fx/child");
+    // The block stops on this rule, not on some other failure further on.
+    let said = "";
+    try {
+      restack();
+    } catch (error) {
+      said = String((error as { stdout?: Buffer }).stdout);
+    }
+    expect(said).toMatch(/STOP: (main has taken out|a file is as main has it)/);
+    expect(sh(world.priv, "rev-parse", "HEAD")).toBe(before);
+    expect((await publish()).line).toMatchObject({ phase: "refused", code: "merge_in_change" });
+  };
+
+  it("the same when the piece changes another line of that file", async () => {
+    took([body("safe", "5 parent", "9")], body("safe", "5", "9"), { "src/s.txt": body("safe", "5 parent", "9 child") });
+    await refusedAndNotRestacked(body("safe", "5 parent", "9"));
+  }, 60_000);
+
+  it("the same when the parent has several commits and main reverts one of them", async () => {
+    took([body("safe", "5 parent", "9"), body("safe parent", "5 parent", "9")], body("safe parent", "5", "9"), { "src/s.txt": body("safe parent", "5 parent", "9 child") });
+    await refusedAndNotRestacked(body("safe parent", "5 parent", "9"));
+  }, 60_000);
+
+  it("the same for a file with no lines to read", async () => {
+    took(["\u0000parent\n"], body("safe", "5", "9"));
+    await refusedAndNotRestacked("\u0000parent\n");
+  }, 60_000);
+
+  it("the same after main renames the file: the parent's line is looked for under both names", async () => {
+    took([body("safe", "5 parent", "9")], body("safe", "5", "9"));
+    mainMoves({ "src/s.txt": null, "src/t.txt": body("safe", "5", "9") }, "renamed");
+    mergeMain();
+    push("fx/parent");
+    await refusedAndNotRestacked(body("safe", "5 parent", "9"), "src/t.txt");
+  }, 60_000);
+
+  it("the same when an attribute in the branch says its files are not to be diffed", async () => {
+    took([body("safe", "5 parent", "9")], body("safe", "5", "9"), { "src/s.txt": body("safe", "5 parent", "9 child"), ".gitattributes": "* -diff\n" });
+    await refusedAndNotRestacked(body("safe", "5 parent", "9"));
+  }, 60_000);
+
+  it("the same for a line that is not valid UTF-8", async () => {
+    // The parent only adds a line, so that one line is all the rule has to go by.
+    const latin = (five: string): Buffer => Buffer.from(body("safe", five, "9"), "latin1");
+    took([latin("5\ncaf\u00e9 parent")], latin("5"), { "src/s.txt": body("safe", "5", "9 child") });
+    await refusedAndNotRestacked(latin("5\ncaf\u00e9 parent"));
+  }, 60_000);
+
+  it("a name that starts with a space is read whole", async () => {
+    took([body("safe", "5 parent", "9")], null, { " lead.txt": "x\n" });
+    const { line, paths } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["lead.txt"]);
+  }, 60_000);
+
+  it.each([
+    ["binary", Buffer.from("\u0000parent\n")],
+    ["empty", Buffer.alloc(0)],
+  ])("a piece that deletes a parent's %s file, after merging main from before the parent, goes through", async (_l, content) => {
+    sh(world.priv, "checkout", "-q", "-B", "fx/parent", "main");
+    put(world.priv, { "src/p.bin": content });
+    parentFinal = commitAll(world.priv, "parent");
+    start = parentFinal;
+    child({ "src/c.ts": "export const c = 3;\n" });
+    sh(world.priv, "rm", "-q", "src/p.bin");
+    commitAll(world.priv, "take the parent's file away");
+    mainMoves({ "src/other.ts": "export const other = 1;\n" }, "other work");
+    mergeMain();
+    mainMoves({ "src/p.bin": content }, "parent merged");
+    expect((await publish()).line).toMatchObject({ phase: "pr_opened" });
+  }, 60_000);
+
+  it("main changing the parent's file elsewhere is no reason: the piece publishes its own lines", async () => {
+    took([body("safe", "5 parent", "9")], body("safe main", "5 parent", "9"), { "src/s.txt": body("safe", "5 parent", "9 child") });
+    const { line, paths, at } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/s.txt"]);
+    expect(at("src/s.txt")).toBe(body("safe main", "5 parent", "9 child").trimEnd());
+  }, 60_000);
+
+  it("a piece with its own change in the parent's file, and no revert, goes through", async () => {
+    took([body("safe", "5 parent", "9")], null, { "src/s.txt": body("safe", "5 parent", "9 child") });
+    const { line, paths } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    expect(paths()).toEqual(["src/s.txt"]);
+  }, 60_000);
+
+  it.each([["deletes", false], ["renames", true]])("a piece that %s a file the parent added, after merging main from before the parent, goes through", async (_l, renamed) => {
+    sh(world.priv, "checkout", "-q", "-B", "fx/parent", "main");
+    start = work({ "src/p.ts": "export const p = 1;\n" }, "parent");
+    parentFinal = start;
+    child({ "src/c.ts": "export const c = 3;\n" });
+    sh(world.priv, "rm", "-q", "src/p.ts");
+    if (renamed) put(world.priv, { "src/moved.ts": "export const p = 1;\n" });
+    commitAll(world.priv, "take the parent's file away");
+    mainMoves({ "src/other.ts": "export const other = 1;\n" }, "other work");
+    mergeMain();
+    mainMoves({ "src/p.ts": "export const p = 1;\n" }, "parent merged");
+    const { line, paths } = await publish();
+    expect(line).toMatchObject({ phase: "pr_opened" });
+    // git shows a rename under its new name only.
+    expect(paths()).toEqual(renamed ? ["src/c.ts", "src/moved.ts"] : ["src/c.ts", "src/p.ts"]);
   }, 60_000);
 
   it("an ordinary merge after a restack keeps the line that landed on its own", async () => {

@@ -10,6 +10,7 @@ import {
   restackBase,
   restackSides,
   routeAndPush,
+  undoneOnDefault,
   type PlaneRefusalCode,
   type PublicApi,
   type PublicGitTransport,
@@ -155,7 +156,10 @@ const refusedMerge = (): PlaneRouteError => new PlaneRouteError("merge_in_change
  */
 async function baseAfterParentMerges(work: string, input: PlanePublishInput, gitOrigin: string, unreadable: (cls: PrivateReadClass) => void): Promise<string> {
   if (input.parentFinalHead === undefined) throw refusedMerge();
-  const git = async (args: string[], env?: Record<string, string>): Promise<string> => (await planePushGit(work, args, undefined, env)).toString("utf8").trim();
+  const git = async (args: string[], env?: Record<string, string>, raw?: "utf8" | "latin1"): Promise<string> => {
+    const out = await planePushGit(work, args, undefined, env);
+    return raw === undefined ? out.toString("utf8").trim() : out.toString(raw);
+  };
   const inHistory = async (commit: string, ref: string): Promise<boolean> => {
     try {
       await git(["merge-base", "--is-ancestor", commit, ref]);
@@ -266,7 +270,10 @@ async function baseAfterParentMerges(work: string, input: PlanePublishInput, git
   if (await inHistory(ofParent, ofDefault)) return ofDefault;
   if (await inHistory(ofDefault, ofParent)) return ofParent;
   // A commit of its own, never pushed or referenced: it only gives the two histories one name for the diff.
-  return git(["commit-tree", await mergedTree(ofParent, ofDefault), "-p", ofParent, "-p", ofDefault, "-m", "diff base"], who);
+  const combined = await git(["commit-tree", await mergedTree(ofParent, ofDefault), "-p", ofParent, "-p", ofDefault, "-m", "diff base"], who);
+  // Parent work the default branch has since taken out, which the piece holds as taken out, would be published as the piece's removal.
+  if (await undoneOnDefault(git, { head: "refs/fx/head", held: ofParent, seen: ofDefault, base: combined })) throw refusedMerge();
+  return combined;
 }
 
 export interface PlanePublishDeps {

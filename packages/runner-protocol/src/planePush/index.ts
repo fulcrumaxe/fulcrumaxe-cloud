@@ -11,4 +11,4 @@ export { git as planePushGit } from "./planePushGit.js";
 export * from "./mergeQueueGraphql.js";
 export * from "./coveredCommits.js";
 export { secretShaped } from "./planePushSecretShaped.js";
-export { restackBase, restackScript, restackSides, type RestackGit } from "./restackBase.js";
+export { restackBase, restackScript, restackSides, undoneOnDefault, type RestackGit } from "./restackBase.js";
