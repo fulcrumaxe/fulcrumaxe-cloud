@@ -40,10 +40,12 @@ const PLAIN: readonly RegExp[] = [
   /\bnew\s+(?:comment|note|reply|item|discussion|rule)s?\b[^.;]{0,30}\bappears?\b/i,
 ];
 const EMPTIES: readonly RegExp[] = patterns(EMPTYING);
+/** Closing something that is only on the screen changes nothing the app keeps. */
+const CLOSES_A_VIEW = /\bclos(?:e|es|ing)\s+(?:(?:the|a|its|this)\s+)?(?:[\w-]+\s+)?(?:dialog|menu|popup|pop-up|tooltip|drawer|overlay|lightbox)\b/gi;
 /** Says outright that there is no change. */
 const SAYS_NOTHING = /\bnothing (?:is|gets|was) (?:saved|written|sent|changed)\b/gi;
 
 export function plainlyChanges(text: string): boolean {
-  const said = text.replace(SAYS_NOTHING, ' ');
+  const said = text.replace(SAYS_NOTHING, ' ').replace(CLOSES_A_VIEW, ' ');
   return PLAIN.some((p) => p.test(said)) || (!EMPTIES_THE_SCREEN.test(said) && EMPTIES.some((p) => p.test(said)));
 }

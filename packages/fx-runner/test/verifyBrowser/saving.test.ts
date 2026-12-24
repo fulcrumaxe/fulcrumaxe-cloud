@@ -125,6 +125,8 @@ describe("saving finished journeys one by one", () => {
     await r.call("snapshot");
     await r.submit([entry("c2")], true);
     expect(seen()).toEqual(["c1"]);
+    // It says too where the tester acted: c2 only opened and read.
+    expect((r.written() as { acted?: string[] }).acted).toEqual(["c1"]);
     await r.server.stop();
     const runner = rig(false);
     await runner.look("c1");

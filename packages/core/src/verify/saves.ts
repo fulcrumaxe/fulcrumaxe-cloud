@@ -17,10 +17,13 @@ export const NO_RECORD_SENTENCE = 'The app keeps no record of this kind of chang
 export const SAVED_IN = ['server', 'browser', 'nothing'] as const;
 export type SavedIn = (typeof SAVED_IN)[number];
 
-/** What the browser keeps by itself: our list, so a tester's "browser" is believed only for these. "Window" alone is where a point happens, not what it keeps. */
-const KEPT_BY_THE_BROWSER = /\b(?:theme|dock|filters?|(?:desktop )?icons?|window (?:position|size|layout|placement)s?|open windows)\b|\bwallpaper (?:choice|chosen|selected)\b|\b(?:choos\w*|chose|chosen|pick\w*|select\w*)\b[^.;]{0,40}\bwallpaper\b/i;
-/** What only the server keeps. A point that names one of these is not the browser's to answer for, whatever browser-kept word it also has. */
-const KEPT_BY_THE_SERVER = /\b(?:comments?|repl(?:y|ies)|discussions?|notes?|items?|rules?|exclud\w*|exclusions?|pins?|notices?|repos?|repositor(?:y|ies)|settings?|roles?|budgets?|limits?|tokens?|webhooks?|runners?|memor(?:y|ies)|accounts?|titles?|names?|priority|specs?|proposals?|approvals?|connections?)\b/i;
+/**
+ * What only the server keeps. A point marked as kept in the browser whose words are about one of these says two things at once, so a person looks. The mark decides
+ * otherwise: the words are not asked to name what the browser keeps. A repository, an account or a settings page is where such a point often happens, so none counts.
+ */
+const KEPT_BY_THE_SERVER = /\b(?:comments?|repl(?:y|ies)|discussions?|notes?|items?|rules?|exclud\w*|exclusions?|pins?|notices?|roles?|budgets?|limits?|tokens?|webhooks?|runners?|memor(?:y|ies)|titles?|names?|priority|specs?|proposals?|approvals?|connections?)\b/i;
+/** "The item filter" is a filter: the word before only says which one. */
+const SAYS_WHICH_FILTER = /\b[\w-]+ (?=(?:filters?|menu)\b)/gi;
 /**
  * A word of change in any form: the verb, the participle also where it describes ("the deleted comment", "a pinned file"), "can be ...". A point that has one asks
  * for a change, or for what a change left behind, and words cannot say which. So with no write seen it never passes by itself. Verbs that only work the screen
@@ -31,7 +34,10 @@ const CHANGE_WORD = /\b(?:add(?:s|ed|ing)?|delet(?:e|es|ed|ing|ion)|remov(?:e|es
 const SAYS_NOTHING = /\bnothing (?:is|gets|was) (?:saved|written|sent|changed)\b/gi;
 const namesAnyChange = (text: string): boolean => CHANGE_WORD.test(text.replace(SAYS_NOTHING, ' '));
 /** Something that is to be found again: after a reload, staying or kept where it was put. Read only against a "changes nothing" mark. */
-const KEEPS_SOMETHING = /\bafter (?:a |an |the )?(?:page |full )?(?:reload|refresh)(?:ing)?\b|\bstill (?:there|here|shown|listed|selected|open|applied|set|in|on)\b|\b(?:stays?|stayed|keeps?|kept|remains?|remained|remembers?|remembered|puts|drag(?:s|ged|ging)?)\b/i;
+// Kept short on purpose: what really guards a wrong mark is the person who reads the marks at approval, and the writes the browser server counted.
+const KEEPS_SOMETHING = /\bafter (?:a |an |the )?(?:page |full )?(?:reload|refresh)(?:ing)?\b|\bstill (?:there|here|shown|listed|visible|selected|open|applied|set|in|on)\b|\b(?:stays?|stayed|keeps?(?! (?:showing|saying|reading)\b)|kept|remains?|remained|remembers?|remembered|survives?|switches|puts|drag(?:s|ged|ging)?)\b/i;
+/** "Nothing is saved", said of the whole point and not of a part of it ("nothing is saved twice"). */
+const SAYS_NOTHING_AT_ALL = /\bnothing (?:is|gets|was) (?:saved|written|sent|changed)(?=\s*(?:[.:,;]|$))/i;
 /**
  * A point about a refusal: something is tried, it is refused and nothing is saved. Seeing the refusal is the whole of it. One sentence of exactly that shape, in which
  * the refusal is said to happen ("shows an error", "is refused", "is not possible"), is not denied ("without an error", "no error"), and no change is said to have
@@ -42,20 +48,41 @@ const SAYS_REFUSAL = /\b(?:shows?|gives?|displays?|returns?) (?:an? |the )?(?:[\
 const DENIES_REFUSAL = /\b(?:without|no|not|never)\b[^.;:,]*?\b(?:error|refus\w*|reject\w*|validation)/i;
 const SAYS_DONE = /\b(?:is|are|gets?|was|were)\s+(?:saved|added|created|deleted|removed|renamed|edited|posted|sent|written|changed|closed|reopened)\b|\bsaves\b/i;
 const checksARefusal = (text: string): boolean => ENDS_IN_NOTHING.test(text) && SAYS_REFUSAL.test(text) && !DENIES_REFUSAL.test(text) && !SAYS_DONE.test(text.replace(/\bnothing (?:is|gets|was) \w+/i, ''));
+/** "The board stays as it was": words that say outright that something did not change, which is what "changes nothing" means. */
+const SAYS_UNCHANGED = /\b(?:is|are|stays?|stayed|remains?|remained|looks?) (?:exactly )?(?:as (?:it|they) (?:was|were|is|are)(?: before)?|as before|as today|unchanged|where (?:it|they) (?:was|were))\b/gi;
+const saysKept = (words: RegExp, text: string): boolean => !SAYS_NOTHING_AT_ALL.test(text) && words.test(text.replace(SAYS_UNCHANGED, ' '));
+/** Words that leave no doubt that something is kept: after a reload, or remembered. */
+const SURELY_KEEPS = /\bafter (?:a |an |the )?(?:page |full )?(?:reload|refresh)(?:ing)?\b|\b(?:remembers?|remembered|survives?|(?:is|are|stays?) (?:kept|saved|stored)|keeps? (?:the |its |their )?(?:chosen|selected|picked|new|last)\b)/i;
+
+/**
+ * Whether a point's words say outright the opposite of its mark. Read when the Spec is written, before anything is spent: the writer is asked again, and a point
+ * still at odds with its mark is shown to the approver as a person's. Narrower than the check's own rule (`judgeSaved`), which also sees what the tester did.
+ */
+export function wordsAgainstMark(change: ChangeMark | undefined, text: string): boolean {
+  if (change === 'none') return saysKept(SURELY_KEEPS, text) || (plainlyChanges(text) && !checksARefusal(text.trim()));
+  return isBrowserThing(change) && namesServerThing(change, text);
+}
+
+/** Whether the words of a point kept in the browser are about something only the server keeps. A role or a repository is something a list is filtered by. */
+const namesServerThing = (change: ChangeMark | undefined, text: string): boolean =>
+  KEPT_BY_THE_SERVER.test(text.replace(SAYS_WHICH_FILTER, ' ').replace(change === 'filters' ? /\b(?:roles?|repos?|repositor(?:y|ies))\b/gi : /(?!)/g, ' '));
+
 /**
  * A passed point's mark against the tester's statement and the browser server's count of writes while it was checked (`writes`: undefined when the count cannot be
  * trusted). `not_passed`: it says the app saved something and nothing was sent. `person`: there is no mark, or mark, statement, count and words do not fit.
  * A server thing that is `ok` here still needs a row of that thing in the server's record of the run (`unrecordedPoints`).
  */
-export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined, text: string): 'ok' | 'not_passed' | 'person' {
+export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined, text: string, acted?: boolean):'ok' | 'not_passed' | 'person' {
   if (change === undefined) return 'person';
   if (isServerThing(change)) return kept !== 'server' || writes === undefined ? 'person' : writes === 0 ? 'not_passed' : 'ok';
-  // Kept in the browser: no record of the server can show it, so the statement, no write and the words about what the browser keeps.
-  if (isBrowserThing(change)) return kept === 'browser' && writes === 0 && KEPT_BY_THE_BROWSER.test(text) && !KEPT_BY_THE_SERVER.test(text) ? 'ok' : 'person';
+  // Kept in the browser: no record of the server can show it, so the mark, the statement and no write. The caller also wants the page read after a reload that
+  // followed the last action.
+  if (isBrowserThing(change)) return kept === 'browser' && writes === 0 && !namesServerThing(change, text) ? 'ok' : 'person';
   // No change: what was seen is enough. A tester that says it saved something, on the server or in the browser, disagrees with the mark.
   if (kept === 'server' || kept === 'browser') return 'person';
-  // Words that say something is still there later keep something, unless the point says outright that nothing is saved.
-  if (text.search(SAYS_NOTHING) === -1 && KEEPS_SOMETHING.test(text)) return 'person';
+  // Words that say something is still there later keep something, unless the point says outright that nothing is saved. Where the tester only opened and read
+  // (`acted` false) there was nothing it could have kept, and the mark decides.
+  if (acted !== false && saysKept(KEEPS_SOMETHING, text)) return 'person';
   // A refused try may still send its request, so a count of writes says nothing against it; what the server did save is in its own record, read after the put-back.
   if (kept === 'nothing' && writes !== undefined && checksARefusal(text.trim())) return 'ok';
   if (writes !== undefined && writes > 0) return 'person';

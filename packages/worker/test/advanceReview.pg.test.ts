@@ -1202,6 +1202,14 @@ describe("advance: reviews, fix rounds and the merge gate [pg]", { timeout: 60_0
       const t = build();
       expect(await t.module.advanceLoadSpecText(who(a, w), 1)).toEqual({ version: 1, body: "spec", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
       expect(await t.module.advanceLoadSpecText(who(a, w), 2)).toBeNull();
+      // D#6: the check's marks stay in the Spec (a Re-spec publishes it again), and the builder's and reviewer's prompts get it without them.
+      const marked = "1. [ui] The theme stays. [changes: theme] [person: state]";
+      await admin.query("UPDATE spec_versions SET body = $2, body_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex') WHERE work_item_id = $1", [w, marked]);
+      const read = await t.module.advanceLoadSpecText(who(a, w), 1);
+      expect(read!.body).toBe(marked);
+      expect(read!.promptBody).toContain("The theme stays.");
+      expect(read!.promptBody).not.toContain("[changes:");
+      expect(read!.promptBody).not.toContain("[person:");
       expect(await t.module.advanceLoadSpecText(who(a, w), 0)).toBeNull();
       expect(await t.module.advanceLoadSpecText({ ...who(a, w), workItemId: "nope" }, 1)).toBeNull();
       const other = await seedAccount(admin, randomUUID());
@@ -1392,6 +1400,24 @@ describe("advance: reviews, fix rounds and the merge gate [pg]", { timeout: 60_0
       const l = lightDeps({ status: "published", version: 1 });
       await build(l.deps).module.advanceLightSpec(who(a, w), second, action, true);
       expect(l.lightSpec.mock.calls[0]!.slice(1)).toEqual([a.accountId, w, { spec: "1. x" }, true, { private_files: ["private/a.md"] }]);
+    });
+
+    it.each([":p1", ":s1", ":s1:p2"])("D#6: the first ask's answer is found under the key of a restarted run (%s), never the second ask's or another approval's", async (suffix) => {
+      const a = await seedAccount(admin, randomUUID());
+      const w = await item(a, { stage: "triaged", kind: "bug", spec: false });
+      const approval = randomUUID();
+      const keyed = async (tail: string, envelope: unknown, status = "succeeded") => {
+        const id = await pmRun(a, w, envelope, status);
+        await admin.query("INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)", [a.accountId, `advance:${w}:light-spec:${tail}`, id, "0".repeat(64)]);
+        return id;
+      };
+      await keyed(approval, {}, "cancelled");
+      await keyed(`${approval}${suffix}`, { private_files: ["private/a.md"] });
+      const second = await keyed(`${approval}:rt`, { spec: "1. x" });
+      await keyed(randomUUID(), { private_files: ["private/other.md"] });
+      const l = lightDeps({ status: "published", version: 1 });
+      await build(l.deps).module.advanceLightSpec(who(a, w), second, approval, true);
+      expect((l.lightSpec.mock.calls[0] as unknown[])[5]).toEqual({ private_files: ["private/a.md"] });
     });
 
     it("a replay after the Spec was published publishes nothing more (a second publish would add a version)", async () => {

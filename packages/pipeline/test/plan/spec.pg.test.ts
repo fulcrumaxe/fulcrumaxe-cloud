@@ -167,6 +167,29 @@ describe("H15c criterion 5 (as replaced by C20): the Spec is a spec_versions row
     expect(await withTenant(h.runWriterPool, accountId, (c) => readPrivateOnlyNeeds(c, accountId, workItemId))).toMatchObject({ paths: ["docs/ops/staging.md"] });
   });
 
+  it("D#6: a private file only the MIDDLE answer listed stays held", async () => {
+    const accountId = await tenant();
+    const repoId = randomUUID();
+    await seedRepo(h.admin, accountId, repoId);
+    await h.admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['docs/ops/**'])", [repoId, accountId]);
+    const { workItemId } = await discussingItem(h.runWriterPool, accountId, { ...TEXT, repoId });
+    const writer = new FixtureWriter(h.admin, accountId);
+    await h.admin.query("UPDATE work_items SET repo_id = $2 WHERE id = $1", [workItemId, repoId]);
+    const base = writer.output;
+    // First: names a path without listing it. Second (asked about the path): lists it, points untagged. Third (asked about the tags): drops it all.
+    writer.output = (req) => ({
+      ...(base(req) as Record<string, unknown>),
+      ...(req.idempotencyKey.endsWith(":cm")
+        ? { spec: "1. [ui] The page shows the year. [changes: nothing]" }
+        : req.idempotencyKey.endsWith(":pv")
+          ? { spec: "1. [ui] The page shows the year.", private_files: ["docs/ops/staging.md"] }
+          : { spec: "1. [ui] The page shows the year. See `docs/ops/staging.md`." }),
+    });
+    expect(await runSpecStep({ pool: h.runWriterPool, accountId, runner: new FixtureRunner(h.admin, accountId), writer, trigger: async () => {} }, { workItemId })).toMatchObject({ status: "published" });
+    expect(writer.calls).toHaveLength(3);
+    expect(await withTenant(h.runWriterPool, accountId, (c) => readPrivateOnlyNeeds(c, accountId, workItemId))).toMatchObject({ paths: ["docs/ops/staging.md"] });
+  });
+
   it("DP-C6: a halted discussing item gets no Spec from the pipeline: refused item_halted, nothing published, no trigger, still discussing", async () => {
     const r = await rig();
     // The customer's halt commits after the project manager's run ended and before its Spec is published.
@@ -492,6 +515,7 @@ describe("hostile PM output and PM failures: nothing the model writes decides st
   it.each([
     ["the second answer is better, so it is published", "1. [ui] [changes: nothing] The page shows the year.", "[changes: nothing] The page shows the year."],
     ["the second answer is no better, so the first is kept", "1. [ui] The page shows the month.", "The page shows the year."],
+    ["the second answer has no numbered point, which is not better", "It works well.", "The page shows the year."],
   ])("D#6: a browser criterion with no change tag is asked for ONCE, naming it: %s", async (_name, second, published) => {
     const r = await rig();
     r.writer.output = (req) => ({ summary: "s", spec: req.idempotencyKey.endsWith(":cm") ? second : "1. [ui] The page shows the year.", acceptance_files: ["src/a.ts"] });

@@ -226,6 +226,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     }
     return { all: [...saved.values()].map((j) => ({ ...j })), kept, early };
   };
+  /** The browser's reload count at the journey's last change: a fact read on a later page is one that shows what stayed. */
+  const changedAt = (id: string): number | undefined => wroteAt.get(id) ?? actedAt.get(id);
   /** A checked answer with the server's own facts about it, as the browser has them now. */
   const compose = (journeys: Written["journeys"], extra: Record<string, unknown>, waiting: ReturnType<RefusalLog["waiting"]> | undefined): Written => {
     const answer = { journeys };
@@ -241,8 +243,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     const record = opts.refusals === undefined || waiting === undefined ? undefined : { schema: ANSWER_SCHEMA, refusals: opts.refusals.report(waiting) };
     // A journey that wrote is measured from its last write. One that did not (what the browser keeps sends nothing) is measured from its last action, so there the page is read
     // after the reload before anything else is clicked.
-    const changedAt = (id: string): number | undefined => wroteAt.get(id) ?? actedAt.get(id);
-    const after = opts.savesPoints !== true ? undefined : { seen_after_reload: answer.journeys.filter((j) => changedAt(j.id) !== undefined && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, changedAt(j.id)! + 1))).map((j) => j.id) };
+    // `acted`: the journeys where the tester clicked, typed, chose or pressed. A point that only opened and read saved nothing by the tester's own hand.
+    const after = opts.savesPoints !== true ? undefined : { acted: answer.journeys.filter((j) => actedAt.has(j.id)).map((j) => j.id), seen_after_reload:answer.journeys.filter((j) => changedAt(j.id) !== undefined && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, changedAt(j.id)! + 1))).map((j) => j.id) };
     return { ...answer, ...extra, ...writes, ...reloads, ...after, ...record };
   };
   /** Where points are saved one by one, every file but the final answer says `partial`: the cloud never counts such a file as a finished check. */
@@ -364,6 +366,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           writes: (id) => journeyWrites.get(id) ?? 0,
           reloads: (id) => journeyReloads.get(id) ?? 0,
           readAfterReload: (id, fact) => trace.sawFactSince(id, fact, lastReloadAt.get(id) ?? Number.POSITIVE_INFINITY),
+          ...(opts.savesPoints === true ? { readAfterAction: (id: string, fact: string) => changedAt(id) !== undefined && trace.sawFactSince(id, fact, changedAt(id)! + 1) } : {}),
         });
         // A hand-back is a call of the job's budget; with none left the answer stands as it is.
         // A journey still lacking evidence gains none by being submitted again.

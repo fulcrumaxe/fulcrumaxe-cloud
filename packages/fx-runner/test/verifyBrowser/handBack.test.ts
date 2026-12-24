@@ -59,6 +59,23 @@ describe("a pass that lacks evidence is handed back", () => {
     await r.server.stop();
   });
 
+  it("D#6: where points are saved, a browser-kept pass read after a later action is asked for again, and passes once read after a reload with nothing done since", async () => {
+    const r = rig(PAGES, { needsReload: new Set(["c1"]), savesPoints: true }, false);
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("open", { path: "/" });
+    await r.call("press", { key: "Enter" });
+    await r.call("reload");
+    await r.call("press", { key: "Escape" });
+    await r.call("snapshot");
+    const kept = envelope(pass("c1", { kept: "browser" }));
+    expect((await r.call("submit_answer", kept)).text).toContain("c1: no step quotes a page fact read after a reload with nothing clicked or typed since");
+    await r.call("reload");
+    await r.call("snapshot");
+    expect((await r.call("submit_answer", kept)).isError).toBe(false);
+    expect((written(r.jobDir) as unknown as { seen_after_reload: string[] }).seen_after_reload).toEqual(["c1"]);
+    await r.server.stop();
+  });
+
   it("a view-only journey needs no reload unless the browser saw it write", async () => {
     const quiet = await looked([]);
     expect((await quiet.call("submit_answer", envelope(pass("c1", { reloaded: false })))).isError).toBe(false);
@@ -158,6 +175,16 @@ describe("a pass that lacks evidence is handed back", () => {
     const r = await looked(undefined);
     expect((await r.call("submit_answer", envelope(pass("c1", { undo_checked: false })))).isError).toBe(false);
     await r.server.stop();
+  });
+});
+
+describe("what a second answer may not take back", () => {
+  const list = (wrote: string[]) => ({ entries: [], more: false, saved: true as const, wrote });
+  const refusals = (wrote: string[]) => ({ journeys: { c1: list(wrote) }, outside: { entries: [], more: false } });
+  it("D#6: the writes of both answers stay, and so does every point the tester acted on", () => {
+    const out = stricter({ journeys: [], refusals: refusals(["PUT /api/v1/context-rules"]), acted: ["c1"] }, { journeys: [], refusals: refusals(["POST /api/v1/discussions"]), acted: [] });
+    expect(out.refusals!.journeys.c1).toMatchObject({ saved: true, wrote: ["PUT /api/v1/context-rules", "POST /api/v1/discussions"] });
+    expect(out.acted).toEqual(["c1"]);
   });
 });
 

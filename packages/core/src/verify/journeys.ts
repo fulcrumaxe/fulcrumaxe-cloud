@@ -1,4 +1,5 @@
-import { extractChange, isChangeMark, type ChangeMark } from './changeMark.js';
+import { extractChange, extractPerson, isChangeMark, personReason, type ChangeMark, type PersonWhy } from './changeMark.js';
+import { wordsAgainstMark } from './saves.js';
 import { classifyCriteria, classifyPersistence, type PersistenceKind } from './criteria.js';
 import { extractStart, isStartApp } from './startApps.js';
 
@@ -175,7 +176,41 @@ export function parseSpecCriteria(body: string | null | undefined): string[] {
 
 /** The numbers of the browser criteria of a Spec text that say nothing usable about needing a change: what the Spec writer is asked for once more. */
 export function unmarkedCriteria(specText: string): number[] {
-  return planJourneys({ specBody: specText, standing: [] }).journeys.filter((j) => j.change === undefined).map((j) => Number(j.id.slice(1)));
+  const plan = planJourneys({ specBody: specText, standing: [] });
+  const untagged = plan.journeys.filter((j) => j.change === undefined).map((j) => Number(j.id.slice(1)));
+  const atOdds = personPointTexts(specText, plan.personCriteria).filter((p) => p.why === 'disagrees').map((p) => p.n);
+  return [...untagged, ...atOdds].sort((a, b) => a - b);
+}
+
+/** What the person approving a Spec is told before anything is spent: who checks its points after the merge. */
+export interface ApprovalPoints {
+  total: number;
+  browser: number;
+  checks: number;
+  /** The points the browser will check, each with what the Spec writer marked it as, so that a person can see a wrong mark before anything is built. */
+  marked: { n: number; text: string; change: ChangeMark | null }[];
+  /** The points a person will check, with the reason when there is one. */
+  person: { n: number; text: string; why: PersonWhy | null }[];
+  /** How many more are a person's past the ones listed (a Spec with very many criteria). In `total`. */
+  person_unlisted?: number;
+  /** The Spec writer marked points for a person and left none for the browser. Such a Spec is never approved by itself. */
+  nothing_by_browser: boolean;
+}
+
+export function approvalPoints(specBody: string | null | undefined): ApprovalPoints {
+  const plan = planJourneys({ specBody: specBody ?? null, standing: [] });
+  const person = personPointTexts(specBody, plan.personCriteria).map((p) => ({ n: p.n, text: p.text, why: p.why ?? null }));
+  // Past the list the check reads, a very long Spec's criteria are too many to show one by one: they are counted, never left out.
+  const unlisted = plan.unreadCriteria > MAX_UNREAD_LISTED ? plan.unreadCriteria : 0;
+  return {
+    ...(unlisted === 0 ? {} : { person_unlisted: unlisted }),
+    total: plan.journeys.length + plan.checksOnly.length + person.length + unlisted,
+    browser: plan.journeys.length,
+    checks: plan.checksOnly.length,
+    marked: plan.journeys.map((j) => ({ n: Number(j.id.slice(1)), text: j.text, change: j.change ?? null })),
+    person,
+    nothing_by_browser: plan.journeys.length === 0 && person.some((p) => p.why !== null),
+  };
 }
 
 /** How many numbered criteria lie past the ones that are read. */
@@ -190,6 +225,18 @@ export const MAX_UNREAD_LISTED = 60;
 export interface PersonPoint {
   n: number;
   text: string;
+  /** Why no check can do it: the Spec writer's `[person: ...]`, or words at odds with the mark. Absent on a point left to a person for any other reason. */
+  why?: PersonWhy;
+}
+
+/** One criterion with its markers taken off: the app it starts in, whether it needs a change, and why only a person can check it. */
+function readCriterion(raw: string): { start?: ReturnType<typeof extractStart>['start']; text: string; change?: ChangeMark; why?: PersonWhy } {
+  const started = extractStart(raw);
+  const changed = extractChange(started.text);
+  const marked = extractPerson(changed.text);
+  // A point whose words say the opposite of its mark cannot pass in the browser, so it is a person's before anything is spent on it.
+  const why = personReason(marked.person, changed.change) ?? (wordsAgainstMark(changed.change, marked.text) ? 'disagrees' : undefined);
+  return { start: started.start, text: marked.text, change: changed.change, why };
 }
 
 /**
@@ -199,9 +246,13 @@ export interface PersonPoint {
 export function personPointTexts(body: string | null | undefined, personCriteria: readonly number[]): PersonPoint[] {
   const all = numberedCriteria(body);
   const listed = all.length - MAX_CRITERIA <= MAX_UNREAD_LISTED ? all.slice(MAX_CRITERIA).map((_, i) => MAX_CRITERIA + 1 + i) : [];
-  // The same stripping as a journey's text (start marker, then the class tag).
-  const texts = classifyCriteria(all.map((t) => extractChange(extractStart(t).text).text));
-  return [...personCriteria, ...listed].map((n) => ({ n, text: cleanVerifyText(texts[n - 1]?.text) || '(This criterion has no readable text.)' }));
+  // The same stripping as a journey's text (the markers, then the class tag).
+  const read = all.map(readCriterion);
+  const texts = classifyCriteria(read.map((r) => r.text));
+  return [...personCriteria, ...listed].map((n) => {
+    const why = texts[n - 1]?.kind === 'code' ? undefined : read[n - 1]?.why;
+    return { n, text: cleanVerifyText(texts[n - 1]?.text) || '(This criterion has no readable text.)', ...(why === undefined ? {} : { why }) };
+  });
 }
 
 function numberedCriteria(body: string | null | undefined): string[] {
@@ -272,15 +323,16 @@ export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
   const out: Journey[] = [];
   const checksOnly: number[] = [];
   const personCriteria: number[] = [];
-  const extracted = parseSpecCriteria(input.specBody).map((raw) => {
-    const start = extractStart(raw);
-    return { ...start, ...extractChange(start.text) };
-  });
+  const markedForPerson = new Map<string, string>();
+  const extracted = parseSpecCriteria(input.specBody).map(readCriterion);
   for (const c of classifyCriteria(extracted.map((e) => e.text))) {
-    const { start, change } = extracted[c.n - 1]!;
+    const { start, change, why } = extracted[c.n - 1]!;
     if (c.kind === 'code') checksOnly.push(c.n);
-    else if (c.kind === 'person') personCriteria.push(c.n);
-    else if (c.text !== '') {
+    // A point the Spec writer marked for a person is no journey: it takes no part, no share of the money and no place among the row's points.
+    else if (c.kind === 'person' || why !== undefined) {
+      personCriteria.push(c.n);
+      if (why !== undefined) markedForPerson.set(`c${c.n}`, c.text);
+    } else if (c.text !== '') {
       const j: Journey = { id: `c${c.n}`, source: 'criterion', text: c.text };
       if (start !== undefined) j.start = start;
       if (change !== undefined) j.change = change;
@@ -290,7 +342,8 @@ export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
   }
   for (const s of input.standing.slice(0, MAX_STANDING)) {
     if (!STANDING_ID_RE.test(s.id)) continue;
-    const { text, change } = extractChange(cleanVerifyText(s.text));
+    // A standing journey is the repository's own: a person mark on it means nothing and is only taken off.
+    const { text, change } = extractChange(extractPerson(cleanVerifyText(s.text)).text);
     out.push({ id: `s_${s.id}`, source: 'standing', text, ...(change === undefined ? {} : { change }) });
   }
   for (const carried of input.carried ?? []) {
@@ -298,6 +351,9 @@ export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
     const c = carried.foreign === true && /^c\d+$/.test(carried.id) ? { ...carried, id: `${FOREIGN_PREFIX}${carried.id}` } : carried;
     if (!JOURNEY_ID_RE.test(c.id)) continue;
     const text = cleanVerifyText(c.text);
+    // A point the Spec now marks for a person goes to the person, also when the browser failed it before: looking again would spend money on what it cannot do.
+    const marked = /^c\d+$/.test(c.id) ? markedForPerson.get(c.id) : undefined;
+    if (marked !== undefined && (text === '' || text === marked)) continue;
     const at = out.findIndex((j) => j.id === c.id);
     // The current Spec wins either way: a journey it has (same id) keeps ITS start or none (a dropped marker drops the carried start); only a journey the Spec no longer has keeps the carried one.
     const start = at >= 0 ? out[at]!.start : isStartApp(c.start) ? c.start : undefined;
@@ -311,6 +367,6 @@ export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
     else if (text !== '') out.push(withStart({ id: c.id, source: 'recheck', text }));
   }
   const journeys = out.filter((j) => j.text !== '').slice(0, MAX_JOURNEYS);
-  // A failure carried from an earlier row is checked in the browser again, whatever its line reads as now.
+  // A failure carried from an earlier row is checked in the browser again, whatever its line reads as now, unless its own words are now marked for a person.
   return { journeys, checksOnly, personCriteria: personCriteria.filter((n) => !journeys.some((j) => j.id === `c${n}`)), unreadCriteria: countUnreadCriteria(input.specBody) };
 }

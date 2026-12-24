@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { splitChildrenLines } from "../apps/pipeline/pipeline-insight.js";
-import { APPROVE_BLOCKED, APPROVE_BUILD_LABEL, APPROVE_LABEL, FOLLOW_POLLS, LABELS, STARTED_GRACE_MS, NOTES, SENDING, APPROVE_SENTENCES as SENTENCES, actionPath, anyLiveRun, approveFacts, approvePath, approveView, canApprove, createApprove, labelFor, whyNoBuildButton, approveSentenceFor as sentenceFor } from "../apps/pipeline/pipeline-actions.js";
+import { APPROVE_BLOCKED, APPROVE_BUILD_LABEL, APPROVE_LABEL, FOLLOW_POLLS, LABELS, STARTED_GRACE_MS, NOTES, SENDING, APPROVE_SENTENCES as SENTENCES, actionPath, anyLiveRun, approveFacts, approvePath, approveView, canApprove, createApprove, approvalCheckLines, NOTHING_BY_BROWSER, labelFor,whyNoBuildButton, approveSentenceFor as sentenceFor } from "../apps/pipeline/pipeline-actions.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ID = "22222222-2222-4222-8222-222222222222";
@@ -504,7 +504,8 @@ describe("the source", () => {
     // ... or for a card whose runner runs wait for this person (a pending run is live, which alone would hide the button)
     // ... and never when the activity read says the server would refuse it
     expect(app).toMatch(/\(waiting \|\| \(!blocked && canApprove\(openItem, live\)\)\);/);
-    expect(app).toMatch(/offered \? \[approveView\(openItem, approver, live, waiting \? runs : null, gateNote, split\)\]/);
+    // ... with who checks what after the merge drawn above it
+    expect(app).toMatch(/offered \? \[\.\.\.\(check \? \[approvalCheckView\(check\)\] : \[\]\), approveView\(openItem, approver, live, waiting \? runs : null, gateNote, split\)\]/);
     // the slot is redrawn on its own: a change of "a run is live" never rebuilds the Runs section (and the focus held in it)
     expect(app).toMatch(/onChange: \(\) => \{\s*paint\(\);\s*syncApprove\(\);/);
   });
@@ -627,6 +628,14 @@ describe("what the activity read says about the button", () => {
     expect(approveFacts(ITEM, { stage: "triaged", approve_blocked: "a_new_code" }).blocked).toBe(false);
     expect(approveFacts(ITEM, null).blocked).toBe(false);
   });
+  it("says who checks what after the merge, and what each browser point was marked as", () => {
+    const check = { total: 2, browser: 1, checks: 0, nothing_by_browser: false, marked: [{ n: 1, text: "The theme stays", mark: "marked as changing nothing" }], person: [{ n: 2, text: "A member sees no button", why: "needs another role than the test account has" }] };
+    expect(approvalCheckLines(check)).toEqual({ lead: "1 of 2 points goes to a person to check after the merge:", points: ["Point 2: A member sees no button (needs another role than the test account has)"], marked: ["Point 1: The theme stays (marked as changing nothing)"] });
+    expect(approvalCheckLines({ ...check, person: [] })).toMatchObject({ lead: null, points: [], marked: [expect.any(String)] });
+    expect(approvalCheckLines({ ...check, nothing_by_browser: true, marked: [] }).lead).toContain(NOTHING_BY_BROWSER);
+    expect(approvalCheckLines({ ...check, person: [], marked: [] })).toBeNull();
+    expect(approveFacts({ ...ITEM, stage: "spec_ready" }, { stage: "spec_ready", approval_check: check }).check.marked).toHaveLength(1);
+  });
   it("a held planned PR has no button (its own line says why); one with only a warning keeps it", () => {
     expect(approveFacts(ITEM, { stage: "triaged", child_launch: { code: "parent_envelope_reached" } })).toEqual({ blocked: true, why: null, split: false });
     expect(approveFacts(ITEM, { stage: "triaged", child_launch: { code: null, offers: "start" } }).blocked).toBe(false);
@@ -645,5 +654,13 @@ describe("the split parent's lines add up", () => {
   it("says started, held with or without a reason, closed and not yet made", () => {
     const lines = splitChildrenLines({ split_children: { planned: 6, made: 5, started: 2, closed: 1, held: [{ sentence: "Waiting.", count: 1 }, { sentence: null, count: 1 }] } });
     expect(lines.slice(1)).toEqual(["2 of 6 planned pull requests have started.", "1 not started: Waiting.", "1 not started.", "1 closed without merging.", "1 not made into items yet."]);
+  });
+});
+
+describe("D#6: points past the list on the approval card", () => {
+  it("counts them in the lead and says they are not listed", () => {
+    const lines = approvalCheckLines({ total: 95, browser: 30, checks: 0, marked: [], person: [], nothing_by_browser: false, person_unlisted: 65 });
+    expect(lines.lead).toBe("65 of 95 points go to a person to check after the merge:");
+    expect(lines.points).toEqual(["65 more points are too many to list here. Read them in the Spec."]);
   });
 });

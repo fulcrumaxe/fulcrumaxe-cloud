@@ -26,7 +26,7 @@ import { api, isBillingRedirect, isRateLimited } from "../_lib/api.js";
 import { NEEDS_YOU_APP, createInsightPanel, createPlan, personMergeStop } from "./pipeline-insight.js";
 // One source for the count: the Needs you app's own reads and row rules (D#37 C47). Nothing of them is copied here.
 import { LIVE_EVENTS, entryLabel, readNeedsYouCount } from "../needs-you/needs-you-model.js";
-import { approveFacts, approveView, canApprove, createApprove, createInbox, whyNoBuildButton } from "./pipeline-actions.js";
+import { approvalCheckView, approveFacts, approveView,canApprove, createApprove, createInbox, whyNoBuildButton } from "./pipeline-actions.js";
 import { createRepoLoader, getAllPages } from "./pipeline-storage.js";
 
 // ---- Account notices (FU-562, D#845) ---- kept in this file, not a file of its own, because the boot budget allows an app five files.
@@ -417,14 +417,15 @@ function mountApp(contentEl, launchArg) {
     const live = !!runs && runs.hasLive();
     const stop = personMergeStop(activity);
     const gateNote = stop === null ? null : stop.note;
-    const { blocked, why, split } = approveFacts(openItem, activity);
+    const { blocked, why, split, check } = approveFacts(openItem, activity);
     if (openItem) approver.effective(openItem, live, gateNote, split); // a "Started" counts only while a run is live (bug 136); the live flag is read here even while the button is hidden
     // Runner runs waiting for this person's go-ahead also make the button show: it approves them (a pending run counts as live, so canApprove alone hid it).
     const waiting = !!runs && (runs.approvableCount() > 0 || (approver.forRuns && approver.state.itemId === (openItem && openItem.id)));
     const offered = !!openItem && (waiting || (!blocked && canApprove(openItem, live)));
     const reason = offered ? null : blocked && !live ? why : whyNoBuildButton(openItem, live);
-    // dom-insert-ok: approveView always returns an element
-    approveSlot.replaceChildren(...(offered ? [approveView(openItem, approver, live, waiting ? runs : null, gateNote, split)] : reason ? [h("p", { class: "pl-muted", "data-testid": "pl-approve-why" }, reason)] : []));
+    // Who checks what after the merge stands above the button, so it is read before anything is spent.
+    // dom-insert-ok: approvalCheckView and approveView always return an element
+    approveSlot.replaceChildren(...(offered ? [...(check ? [approvalCheckView(check)] : []), approveView(openItem, approver, live, waiting ? runs : null, gateNote, split)] : reason ? [h("p", { class: "pl-muted", "data-testid": "pl-approve-why" }, reason)] : []));
   }
 
   // The action buttons live in a slot of their own, like the approve button, so a redraw of the Runs section beside it

@@ -33,7 +33,10 @@ export interface RefusalList {
   more: boolean;
   /** D#6: a write this journey itself sent was answered 2xx. */
   saved?: true;
+  /** D#6: those writes, as `METHOD /path` (at most `WRITES_KEPT`). The cloud reads which thing each one makes from its own list. */
+  wrote?: string[];
 }
+const WRITES_KEPT = 20;
 export interface RefusalRecord {
   journeys: Record<string, RefusalList>;
   /** Seen before any journey began: stored, and held against none. */
@@ -86,7 +89,7 @@ export class RefusalLog {
   private readonly shown = new Set<string>();
   /** D#6: the journey each request was sent in (not the others it is charged to), and the journeys one of whose own writes was answered 2xx. */
   private readonly sentBy = new WeakMap<SeenRequest, string>();
-  private readonly saving = new Set<string>();
+  private readonly saving = new Map<string, Set<string>>();
   /** Addresses whose response the driver is about to drop itself, after reading its status. */
   private readonly dropped = new Set<string>();
 
@@ -148,7 +151,12 @@ export class RefusalLog {
   /** A write of the app's own was answered 2xx. */
   wrote(request: SeenRequest): void {
     const journey = this.sentBy.get(request);
-    if (journey !== undefined) this.saving.add(journey);
+    if (journey === undefined) return;
+    const writes = this.saving.get(journey) ?? new Set<string>();
+    // Kept as a refused path is: cleaned of anything that must not be stored.
+    const address = addressOf(request)?.replace(/ .*/s, (path) => ` ${this.cleanPath(path.slice(1))}`);
+    if (address !== undefined && address.length <= 200 && writes.size < WRITES_KEPT) writes.add(address);
+    this.saving.set(journey, writes);
   }
 
   /** The response for this address is dropped by the driver itself, which has read what it needed: its end is not an unknown result. */
@@ -179,7 +187,7 @@ export class RefusalLog {
     const lists = new Map<string | undefined, Kept>([...this.lists].map(([id, kept]) => [id, { more: kept.more, entries: new Map([...kept.entries].map(([k, e]) => [k, { ...e }])) }]));
     for (const request of this.pending) if (unknownIfLost(request) || this.counts(request, asOf)) for (const journey of this.sentIn.get(request) ?? this.charged()) this.add(lists, journey, this.entry(request, "no_response", true));
     const listOf = (kept: Kept | undefined): RefusalList => ({ entries: [...(kept?.entries.values() ?? [])], more: kept?.more ?? false });
-    return { journeys: Object.fromEntries([...lists].flatMap(([id, kept]) => (id === undefined ? [] : [[id, { ...listOf(kept), ...(this.saving.has(id) ? { saved: true as const } : {}) }]]))), outside: listOf(lists.get(undefined)) };
+    return { journeys: Object.fromEntries([...lists].flatMap(([id, kept]) => (id === undefined ? [] : [[id, { ...listOf(kept), ...(this.saving.has(id) ? { saved: true as const, wrote: [...this.saving.get(id)!] } : {}) }]]))), outside: listOf(lists.get(undefined)) };
   }
 
   private counts(read: SeenRequest, asOf: ReadonlySet<SeenRequest> | undefined): boolean {

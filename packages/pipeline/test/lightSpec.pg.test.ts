@@ -80,6 +80,24 @@ describe("publishLightSpec", () => {
     expect((await specs(t.workItemId))[0]!.body).toContain("- `private/notes.md`");
   });
 
+  it.each([
+    ["cannot be published", { ...GOOD, spec: "" }],
+    ["has no readable file list", { ...GOOD, acceptance_files: ["**"] }],
+    ["has no numbered point", { ...GOOD, spec: "It works well." }],
+  ])("D#6: when the second answer %s, the first is published", async (_name, second) => {
+    const t = await triagedItem("bug");
+    const first = { ...GOOD, spec: "1. [ui] The footer shows the year." };
+    expect(await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, second, true, first)).toEqual({ status: "published", version: 1 });
+    expect((await specs(t.workItemId))[0]!.body).toContain("1. [ui] The footer shows the year.");
+  });
+
+  it("D#6: a Spec that leaves the browser nothing is asked about once, then published for a person to approve", async () => {
+    const t = await triagedItem("bug");
+    const none = { ...GOOD, spec: "1. [ui] [changes: other] [person: role] A member sees no button." };
+    expect(await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, none)).toEqual({ status: "refused", reason: "light_no_browser_point" });
+    expect(await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, none, true, none)).toEqual({ status: "published", version: 1 });
+  });
+
   it.each(["small", "bug", "doc"] as const)("works for a %s item", async (category) => {
     const t = await triagedItem(category);
     expect((await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, GOOD)).status).toBe("published");

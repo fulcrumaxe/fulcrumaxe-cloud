@@ -1321,6 +1321,7 @@ describe("the short-Spec refusal notice (spec_refused)", () => {
     light_spec_empty: "The Spec writer's answer had an empty Spec, so no Spec was published." + TAIL,
     light_private_unclassified: "The Spec writer named a private-only path without saying whether it needs a change, so it was asked again." + TAIL,
     light_change_marks_missing: "The Spec writer didn't say for every point whether checking it needs a change, so it was asked again." + TAIL,
+    light_no_browser_point: "The Spec writer left nothing for the browser check to look at, so it was asked again." + TAIL,
     light_split_flag_missing: "The Spec writer's answer didn't say whether the work should be split into several pull requests, so no Spec was published." + TAIL,
     invalid_file_scope: "The Spec writer didn't give a readable list of the files the change may touch, so no Spec was published." + TAIL,
     invalid_planned_prs: "The Spec writer's list of planned pull requests couldn't be read, so no Spec was published." + TAIL,

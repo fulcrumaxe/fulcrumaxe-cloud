@@ -115,6 +115,22 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       expect(mine(started, a)).toEqual([]);
     });
 
+    it("D#6: a Spec that leaves the browser nothing is not built by the dial, and the card shows why and what each point was marked as", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await parked(a);
+      const body = "1. [ui] [changes: other] [person: role] A member sees no button.";
+      await admin.query("UPDATE spec_versions SET body = $2, body_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex') WHERE work_item_id = $1", [w.id, body]);
+      const started: AdvanceStartArgs[] = [];
+      await sweeper(started).sweepSpecBuildDue(entry, 1);
+      expect(mine(started, a)).toEqual([]);
+      const read = () => getWorkItemActivity({ pool: writerPool, principal: { accountId: a.accountId, userId: a.userId } }, w.id);
+      expect((await read()).approval_check).toMatchObject({ total: 1, browser: 0, nothing_by_browser: true, marked: [], person: [{ n: 1, why: "needs another role than the test account has" }] });
+      const marked = "1. [ui] [changes: nothing] The theme stays.";
+      await admin.query("UPDATE spec_versions SET body = $2, body_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex') WHERE work_item_id = $1", [w.id, marked]);
+      expect((await read()).approval_check).toMatchObject({ person: [], marked: [{ n: 1, text: "The theme stays.", mark: "marked as changing nothing" }] });
+    });
+
     it("a halted item and an item with no approval are left alone", async () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");

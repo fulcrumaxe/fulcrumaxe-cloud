@@ -6,7 +6,7 @@ import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { neutraliseChangeTags } from "@fx/core/src/verify/changeMark.js";
 import { CRITERION_TAG_RULES } from "@fx/core/src/verify/criteria.js";
-import { unmarkedCriteria } from "@fx/core/src/verify/journeys.js";
+import { approvalPoints, parseSpecCriteria, unmarkedCriteria } from "@fx/core/src/verify/journeys.js";
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
 import { WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
 import { DiscussionsError, MAX_BODY_BYTES, MAX_PLANNED_PRS, MAX_PLANNED_PR_TITLE, isBuildableKind, parsePlannedPrs, plannedPrsSection, publishSpec, utf8ByteLength, type DiscussionsContext, type PlannedPr } from "@fx/discussions";
@@ -507,7 +507,7 @@ export const PLANNED_PRS_RULES = [
 ].join("\n");
 
 /** The PM prompt. The instructions are ours; the title, body and every comment are untrusted and each goes through `sanitize`. */
-export function buildSpecPrompt(input: { title: string; body: string; comments: ReadonlyArray<{ role: string; body: string }>; missingRoles: readonly PanelRole[]; retryFileList?: boolean; privatePaths?: readonly string[]; classify?: readonly string[]; unmarked?: readonly number[] }): string {
+export function buildSpecPrompt(input: { title: string; body: string; comments: ReadonlyArray<{ role: string; body: string }>; missingRoles: readonly PanelRole[]; retryFileList?: boolean; privatePaths?: readonly string[]; classify?: readonly string[]; unmarked?: readonly number[]; noBrowser?: boolean }): string {
   const lines = [
     "You are the project-manager on a software team. The consensus panel below has finished (or timed out).",
     "Your answer is read from the AGENT_OUTPUT block at the very end of this prompt: a JSON object with a `summary` (the consensus, one **<role>**: entry per panel comment), a `spec` (the Spec, acceptance criteria as a numbered pass/fail list) and an `acceptance_files` list. Optionally it has `planned_prs`, described below.",
@@ -524,7 +524,8 @@ export function buildSpecPrompt(input: { title: string; body: string; comments: 
     ...(input.retryFileList === true ? ["Your previous answer was refused because `acceptance_files` was missing or unreadable, so no Spec was published. Answer again with a Spec and a valid `acceptance_files` list, following the rules above.", ""] : []),
     ...(input.classify && input.classify.length > 0 ? [`Your previous Spec named these private-only paths without classifying them: ${input.classify.map((p) => `\`${p.replace(/\`/g, "")}\``).join(", ")}. For each: does it need a change there (then list it in \`private_files\`), or is it only mentioned (then list it in \`private_mentioned\`)? Answer again with the whole Spec and both lists.`, ""] : []),
     PLANNED_PRS_RULES,
-    ...(input.unmarked && input.unmarked.length > 0 ? ["", `Your previous Spec left criteria ${input.unmarked.join(", ")} without a usable "[changes: ...]" tag. Answer again with the whole Spec and the file list, every "[ui]" criterion tagged with "[changes: nothing]" or "[changes: <thing>]" from the list above.`] : []),
+    ...(input.unmarked && input.unmarked.length > 0 ? ["", `Your previous Spec left criteria ${input.unmarked.join(", ")} without a usable "[changes: ...]" tag, or with one its words disagree with ("nothing" beside something kept, saved or remembered; a browser thing beside something only the server keeps). Answer again with the whole Spec and the file list, every "[ui]" criterion tagged with "[changes: nothing]" or "[changes: <thing>]" from the list above.`] : []),
+    ...(input.noBrowser ? ["", `Your previous Spec left nothing for the browser check: every point was for a person or the tests. Answer again with the whole Spec and the file list. Give the browser every point that only reads something the page shows; if truly nothing can be seen or done there, answer the same.`] : []),
     "",
     "TITLE:",
     neutraliseChangeTags(sanitize(input.title)),
@@ -690,7 +691,9 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
 
   // One synthesis per panel, after the last round has finished or timed out. SPEC-REFUSED-SILENT: a PM answer with no readable file list is asked for ONCE more, with the
   // refusal named in the prompt, before the step stops. The second run has its own key (`:fl`), so a replay of this step follows both runs and never starts a third.
-  const askPm = async (retry: boolean, classify?: readonly string[], unmarked?: readonly number[]):Promise<{ refused: SpecRefusal } | { out: unknown }> => {
+  // Every answer that came back: a private file any of them listed stays held, whichever is published.
+  const answers: unknown[] = [];
+  const askPm = async (retry: boolean, classify?: readonly string[], unmarked?: readonly number[], noBrowser = false):Promise<{ refused: SpecRefusal } | { out: unknown }> => {
     const controller = new AbortController();
     const totalMs = deps.writerTimeoutMs ?? DEFAULT_PANEL_TIMEOUT_MS;
     const budget = new WaitBudget(totalMs, () => controller.abort());
@@ -702,7 +705,7 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
           {
             workItemId: wi,
             discussionId: panel.discussionId,
-            prompt: buildSpecPrompt({ title: item.title ?? "", body: item.body ?? "", comments: signedForPrompt, missingRoles: panel.missingRoles, ...(retry ? { retryFileList: true } : {}), ...(item.private_paths ? { privatePaths: item.private_paths } : {}), ...(classify ? { classify } : {}), ...(unmarked ? { unmarked } : {}) }),
+            prompt: buildSpecPrompt({ title: item.title ?? "", body: item.body ?? "", comments: signedForPrompt, missingRoles: panel.missingRoles, ...(retry ? { retryFileList: true } : {}), ...(item.private_paths ? { privatePaths: item.private_paths } : {}), ...(classify ? { classify } : {}), ...(unmarked ? { unmarked } : {}), ...(noBrowser ? { noBrowser } : {}) }),
             idempotencyKey: `spec:${panel.discussionId}${generation.n === 0 ? "" : `:g${generation.n}`}:pm${deps.pmAttempt ? `:${deps.pmAttempt}` : ""}${retry ? ":fl" : ""}${classify ? ":pv" : ""}${unmarked ? ":cm" : ""}`,
           },
           controller.signal,
@@ -724,11 +727,12 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
     // something other than the PM's work. That is not the PM taking too long: it is told apart so the driver can ask once more under a new key. A run with no such record
     // (a sandbox run) is a real timeout.
     if (pm === "timeout") return { refused: budget.observed !== null && (budget.observed.runningMs ?? 0) < totalMs / 2 ? "pm_timed_out_early" : "pm_timed_out" };
-    return { out: pm !== null && typeof pm === "object" ? ownData(pm, "agentOutput") : undefined };
+    const out = pm !== null && typeof pm === "object" ? ownData(pm, "agentOutput") : undefined;
+    answers.push(out);
+    return { out };
   };
   let asked = await askPm(false);
   if ("refused" in asked) return { status: "refused", reason: asked.refused };
-  const firstAnswer = asked.out;
   const wellFormed = (o: unknown): boolean => o !== null && typeof o === "object" && typeof ownData(o, "summary") === "string" && typeof ownData(o, "spec") === "string" && (ownData(o, "spec") as string).trim() !== "";
   if (wellFormed(asked.out) && validAcceptanceFiles(ownData(asked.out as object, "acceptance_files")) === null) {
     const again = await askPm(true);
@@ -743,16 +747,20 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
     const again = await askPm(false, unclassified);
     if (!("refused" in again) && listOf(again.out) !== null) asked = again;
   }
-  // D#6: a browser criterion with no change tag would go to a person on every check, so it is asked for once. An answer that is no better leaves the first.
+  // D#6: a browser criterion with no change tag would go to a person on every check, and so would a Spec that leaves the browser nothing at all, so either is asked
+  // about once. An answer that is no better leaves the first.
   const specOf = (o: unknown): string => (wellFormed(o) ? (ownData(o as object, "spec") as string) : "");
   const unmarked = listOf(asked.out) === null ? [] : unmarkedCriteria(specOf(asked.out));
-  if (unmarked.length > 0) {
-    const again = await askPm(false, unclassified.length > 0 ? unclassified : undefined, unmarked);
+  const noBrowser = listOf(asked.out) !== null && approvalPoints(specOf(asked.out)).nothing_by_browser;
+  const worse = (spec: string): number => (approvalPoints(spec).nothing_by_browser ? 1000 : 0) + unmarkedCriteria(spec).length;
+  if (unmarked.length > 0 || noBrowser) {
+    const again = await askPm(false, unclassified.length > 0 ? unclassified : undefined, unmarked, noBrowser);
     if (!("refused" in again)) {
       const list = listOf(again.out);
       const table = list === null ? null : parsePlannedPrs(ownData(again.out as object, "planned_prs")).kind;
       const usable = list !== null && table !== "invalid" && table !== "too_large" && (!item.private_paths || unclassifiedPrivatePaths(item.private_paths, again.out, list).length <= unclassifiedPrivatePaths(item.private_paths, asked.out, listOf(asked.out)!).length);
-      if (usable && unmarkedCriteria(specOf(again.out)).length < unmarked.length) asked = again;
+      // An answer with no numbered point has nothing left unmarked, which is not better than what there was.
+      if (usable && parseSpecCriteria(specOf(again.out)).length > 0 && worse(specOf(again.out)) < worse(specOf(asked.out))) asked = again;
     }
   }
   const out: unknown = asked.out;
@@ -769,7 +777,7 @@ export async function runSpecStep(deps: SpecStepDeps, input: { workItemId: strin
   if (planned.kind === "too_large") return { status: "refused", reason: "planned_prs_too_large" };
   const plannedPrs = planned.kind === "ok" ? planned.rows : undefined;
 
-  const privateLists: PrivateLists = item.private_paths ? mergedPrivateLists(firstAnswer, out) : { privateWork: [], privateMentioned: [] };
+  const privateLists: PrivateLists = item.private_paths ? mergedPrivateLists(...answers) : { privateWork: [], privateMentioned: [] };
   const assembled = assembleSpecBodyChecked({
     privateLists,
     expectedRoles: panel.expectedRoles,

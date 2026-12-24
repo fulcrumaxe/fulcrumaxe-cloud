@@ -1,6 +1,6 @@
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
-import { isServerThing,type ServerThing } from '@fx/core/src/verify/changeMark.js';
+import { isServerThing, writeMakes, type ServerThing } from '@fx/core/src/verify/changeMark.js';
 import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, personStepWords, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
 import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
 import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './rules.js';
@@ -126,6 +126,8 @@ interface RefusalList {
   more: boolean;
   /** A write of this journey's own was answered 2xx. */
   saved?: boolean;
+  /** Those writes, as `METHOD /path`. */
+  wrote?: string[];
 }
 
 const KINDS = ['document', 'write', 'read'];
@@ -139,10 +141,11 @@ const SHELL_OWN_WRITES: ReadonlySet<string> = new Set(['POST /api/rum', 'POST /a
 const only = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
 
 function refusalList(value: unknown): RefusalList | undefined {
-  if (!isObject(value) || !only(value, ['entries', 'more', 'saved']) || !Array.isArray(value.entries) || typeof value.more !== 'boolean' || (value.saved !== undefined && typeof value.saved !== 'boolean')) return undefined;
+  if (!isObject(value) || !only(value, ['entries', 'more', 'saved', 'wrote']) || !Array.isArray(value.entries) || typeof value.more !== 'boolean' || (value.saved !== undefined && typeof value.saved !== 'boolean')) return undefined;
+  if (value.wrote !== undefined && !(Array.isArray(value.wrote) && value.wrote.every((w) => typeof w === 'string'))) return undefined;
   const fits = (e: unknown): boolean =>
     isObject(e) && only(e, ['method', 'path', 'kind', 'why', 'count']) && (e.count === undefined || typeof e.count === 'number') && typeof e.method === 'string' && typeof e.path === 'string' && KINDS.includes(e.kind as string) && WHYS.includes(e.why as string);
-  return value.entries.every(fits) ? { entries: value.entries as Refusal[], more: value.more, ...(value.saved === true ? { saved: true } : {}) } : undefined;
+  return value.entries.every(fits) ? { entries: value.entries as Refusal[], more: value.more, ...(value.saved === true ? { saved: true, wrote: (value.wrote as string[] | undefined) ?? [] } : {}) } : undefined;
 }
 
 /**
@@ -241,6 +244,9 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
   delete said.refusals;
   const afterReload = new Set<unknown>(Array.isArray(said.seen_after_reload) ? said.seen_after_reload : []);
   delete said.seen_after_reload;
+  // Which journeys the tester acted in. A server that does not say leaves it unknown, which counts as acted.
+  const actedIn = Array.isArray(said.acted) ? new Set<unknown>(said.acted) : undefined;
+  delete said.acted;
   // The server's mark on a file that is not the final answer (points saved one by one, or an answer handed back to the tester).
   const partial = said.partial === true;
   if (partial) delete said.partial;
@@ -253,7 +259,7 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
   const pointOf = new Map(journeys.map((j) => [j.id, j]));
   /** A passed point's mark and statement against the writes the browser saw while it was checked. */
   const saved = (id: string, kept: unknown) =>
-    context.saves !== true ? ('ok' as const) : judgeSaved(pointOf.get(id)?.change, kept as SavedIn | undefined, typeof wrote[id] === 'number' ? (wrote[id] as number) : undefined, pointOf.get(id)?.text ?? '');
+    context.saves !== true ? ('ok' as const) : judgeSaved(pointOf.get(id)?.change, kept as SavedIn | undefined, typeof wrote[id] === 'number' ? (wrote[id] as number) : undefined, pointOf.get(id)?.text ?? '', actedIn?.has(id));
   /** A person has to look at these: what was said and what was recorded do not fit. */
   let unclear = false;
   const savedOnServer: string[] = [];
@@ -318,6 +324,11 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
           // "Saved on the server" needs a write of this point's own that the app answered 2xx: the database's record counts for the whole run.
           // And a write of its own that the app answered 2xx contradicts "nothing" and "browser", whatever the count and the point's words say.
           const ownWrite = list?.saved === true;
+          // And it has to be a write of the thing the point's mark names: the run's record would hold that table for any other point's change just as well.
+          if (context.saves === true && journey.kept === 'server' && fit === 'ok' && ownWrite && isServerThing(change) && !(list?.wrote ?? []).some((w) => writeMakes(change, w))) {
+            unclear = true;
+            return { ...journey, result: 'blocked' };
+          }
           if (fit === 'person' || (context.saves === true && (journey.kept === 'server' ? fit === 'ok' && !ownWrite : ownWrite && (journey.kept === 'nothing' || journey.kept === 'browser')))) {
             unclear = true;
             return { ...journey, result: 'blocked' };

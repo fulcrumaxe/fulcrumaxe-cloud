@@ -100,6 +100,31 @@ describe('D#6: the parts of a check with many points', () => {
     expect(held.result).toMatchObject([{ id: 'c2', result: 'blocked', reported_fail: true }, { id: 'c3', result: 'fail' }]);
   });
 
+  // [the earlier point's change, the later point's words, its mark, whether its failure is held]
+  it.each([
+    ['comment', 'The item shows its title', 'none', false],
+    ['comment', 'The discussion lists the newest entry', 'none', true],
+    ['comment', 'The page shows the right count', 'none', true],
+    ['comment', 'The budget page shows the month', 'none', false],
+    ['comment', 'The item can be pinned', 'item', false],
+    ['comment', 'A second reply is kept', 'comment', true],
+    ['comment', 'The theme stays', 'theme', false],
+    ['item', 'The item shows its title', 'none', true],
+    ['item', 'The excluded file is listed', 'none', true],
+    ['item', 'The notice is shown', 'none', false],
+    ['correction', 'The item shows its title', 'none', true],
+    ['exclude-rule', 'The item shows its title', 'none', true],
+    ['notice', 'The item shows its title', 'none', false],
+    ['theme', 'The theme is still dark', 'none', true],
+    ['theme', 'The item shows its title', 'none', false],
+    ['windows', 'The window is where it was left', 'none', true],
+    // `other` names no table, so the words of the two points decide, and this earlier one names nothing.
+    ['other', 'The budget page shows the month', 'none', true],
+  ] as const)('after a %s change, a failure of "%s" (%s) is held: %s', (change, text, mark, held) => {
+    const points: Journey[] = [{ id: 'c1', source: 'criterion', text: 'The tester makes the change', change }, { id: 'c2', source: 'criterion', text, change: mark }];
+    expect(holdFailuresAfterPutBack(points, [part([answer('c1')])], [answer('c2', 'fail')]).held).toBe(held ? 1 : 0);
+  });
+
   it('adds the parts up: any failure fails, all passed verifies, and otherwise the first poor part says why', () => {
     const points = many(8);
     const passes = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => answer(`c${from + i}`));

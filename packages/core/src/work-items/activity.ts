@@ -11,7 +11,8 @@ import { commandIsClean } from '@fx/runtime/src/toolActivity.js';
 import { redactText } from '@fx/runtime/src/redact.js';
 import { setupPauseFor, type SetupHold, type SetupRequest } from '../setup-requests/store.js';
 import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
-import { withoutChangeTags } from '../verify/changeMark.js';
+import { changeMarkWords, PERSON_WHY, withoutChangeTags } from '../verify/changeMark.js';
+import { approvalPoints } from '../verify/journeys.js';
 import { readStartHoldSentence } from './heldStarts.js';
 import { readPublicChange, type PublicChange } from '../repos/publicChange.js';
 import { readMergeHoldSentence } from './mergeHold.js';
@@ -214,6 +215,7 @@ export const LIGHT_SPEC_REFUSAL_CODES: readonly string[] = Object.freeze([
   'light_split_flag_missing',
   'light_private_unclassified',
   'light_change_marks_missing',
+  'light_no_browser_point',
   'invalid_file_scope',
   'spec_list_unreadable', // SPEC_LIST_UNREADABLE_CODE: a first panel Spec's list, recorded by the worker (the app test reads this list as quoted strings)
   'invalid_planned_prs',
@@ -289,6 +291,11 @@ export interface WorkItemActivity {
   actions: OperatorAction[];
   /** Present only on an already-sorted item at Triaged that the approve route would refuse: the card draws no approve button and says why. */
   approve_blocked?: ApproveBlockedCode;
+  /**
+   * Present only on an item at Spec ready whose Spec leaves a point to a person: who checks what after the merge, shown before the build is approved. `why` is the
+   * app's own sentence for the Spec writer's mark, null when the point has none.
+   */
+  approval_check?: { total: number; browser: number; checks: number; marked: { n: number; text: string; mark: string }[]; person:{ n: number; text: string; why: string | null }[]; nothing_by_browser: boolean; person_unlisted?: number };
   /** True when the caller could close this item but it has an open pull request: the app says to close the pull request on GitHub instead of offering Close. */
   close_on_github: boolean;
   /**
@@ -861,6 +868,21 @@ async function readVerifyWithDetail(client: Parameters<typeof readItemVerify>[0]
   return { ...v, ...person, ...(putBack === null ? {} : { put_back: putBack }), attempt_detail: await readVerifyAttempt(client, workItemId) };
 }
 
+/** At Spec ready: the points of the newest Spec that a person will check. The whole body is read, so a long Spec is counted as the check will count it. */
+async function readApprovalCheck(client: PoolClient, workItemId: string): Promise<Pick<WorkItemActivity, 'approval_check'>> {
+  const { rows } = await client.query<{ body: string }>('SELECT body FROM spec_versions WHERE work_item_id = $1::uuid AND erased_at IS NULL ORDER BY version DESC LIMIT 1', [workItemId]);
+  const points = approvalPoints(rows[0]?.body ?? null);
+  // A Spec with no mark at all says nothing a person could check before the build.
+  if (points.person.length === 0 && points.marked.every((p) => p.change === null)) return {};
+  return {
+    approval_check: {
+      ...points,
+      marked: points.marked.map((p) => ({ n: p.n, text: safeModelText(p.text, 300), mark: changeMarkWords(p.change) })),
+      person: points.person.map((p) => ({ n: p.n, text: safeModelText(p.text, 300), why: p.why === null ? null : PERSON_WHY[p.why] })),
+    },
+  };
+}
+
 export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string): Promise<WorkItemActivity> {
   if (!UUID_RE.test(workItemId)) throw new NotFoundError(`work item ${workItemId} not found`);
   const { accountId, userId } = ctx.principal;
@@ -1290,6 +1312,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       ...(await readStartHoldSentence(client, accountId, workItemId).then((sentence) => (sentence === null ? {} : { start_hold: { sentence } }))),
       actions: facts ? operatorActionsFor(facts) : [],
       ...(approveBlocked === null ? {} : { approve_blocked: approveBlocked }),
+      ...(item.stage === 'spec_ready' ? await readApprovalCheck(client, workItemId) : {}),
       close_on_github: facts ? closeOnGithub(facts) : false,
       request_changes_blocked: requestChangesBlocked,
       change_requests: changeRows.reverse().map((c) => ({

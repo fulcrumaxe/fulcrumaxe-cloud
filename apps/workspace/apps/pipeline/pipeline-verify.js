@@ -339,21 +339,26 @@ export function verifySection(data) {
   const passed = isObj(v.journeys) ? countOf(v.journeys.passed) : null;
   const failed = isObj(v.journeys) ? countOf(v.journeys.failed) : null;
   const counts = finished && total !== null && passed !== null && failed !== null ? passed + " of " + total + " steps passed" + (failed > 0 ? ", " + failed + " failed" : "") + "." : null;
+  // Points are the Spec's: the repository's standing journeys that passed are named apart.
+  const standing = (isObj(v.journeys) ? countOf(v.journeys.standing) : null) ?? 0;
+  const checkedPoints = passed === null ? null : Math.max(0, passed - standing);
   const reason = v.status === "unverified" ? (typeof v.reason === "string" && Object.hasOwn(VERIFY_REASON_SENTENCES, v.reason) ? VERIFY_REASON_SENTENCES[v.reason] : VERIFY_REASON_UNKNOWN) : null;
   const when = !held && typeof v.at === "string" ? formatWhen(v.at) : "";
   // A pass with points left for a person says so in the first line, so it never reads as if everything was checked.
   const left = countOf(v.left_for_person);
+  // Nothing was there for the browser to check: say how many points are a person's, not only that there is no verdict.
+  const reasonWords = v.reason === "no_visible_journeys" && left > 0 ? "0 points checked, " + left + " left for a person. " + reason : reason;
   const person = verifyPersonView(v.person_check);
   const answered = (answer) => (person === null ? 0 : person.points.reduce((n, p) => n + (p.answer === answer ? p.count : 0), 0));
   const open = left === null ? 0 : Math.max(0, left - answered("works"));
   let statusWords = VERIFY_STATUS_WORDS[v.status];
   if (person !== null && person.verdict === "broken") {
     statusWords = "Failed: a person found that " + pointsWord(answered("broken")) + (answered("broken") === 1 ? " does" : " do") + " not work.";
-  } else if (person !== null && person.verdict === "works" && passed !== null) {
+  } else if (person !== null && person.verdict === "works" && checkedPoints !== null) {
     // Never "verified" alone: it says who checked how much.
-    statusWords = "Verified on the deployed app: the browser checked " + pointsWord(passed) + " and a person " + answered("works") + ".";
+    statusWords = "Verified on the deployed app: the browser checked " + pointsWord(checkedPoints) + " and a person " + answered("works") + ".";
   } else if (v.status === "verified" && open > 0) {
-    statusWords = VERIFY_PART_WORDS + ": " + open + (open === 1 ? " point is" : " points are") + " left for a person to check.";
+    statusWords = VERIFY_PART_WORDS + ": " + (checkedPoints === null ? "" : pointsWord(checkedPoints) + " checked, ") + open + " left for a person.";
   }
   // The answerable points replace the number-only lines; a row whose points cannot be answered keeps them and says why.
   const criteria = verifyCriteriaLines(v.criteria, v.criteria_unread);
@@ -369,9 +374,9 @@ export function verifySection(data) {
   return {
     heading: VERIFY_HEADING,
     status: held ? "waiting" : v.status,
-    text: waitsFor !== null ? waitsFor : statusWords + (when !== "" ? " " + when + "." : ""),
+    text: waitsFor !== null ? waitsFor : statusWords + (when !== "" ? " " + when + "." : "") + (finished && standing > 0 ? " Besides the points, " + standing + (standing === 1 ? " standing journey passed." : " standing journeys passed.") : ""),
     together: verifyOwnSentence(v.with_sibling),
-    reason,
+    reason: reason === null ? null : reasonWords,
     detail: v.status === "unverified" && typeof v.detail === "string" && Object.hasOwn(VERIFY_DETAIL_SENTENCES, v.detail) ? VERIFY_DETAIL_SENTENCES[v.detail] : null,
     putBack: putBackSentence(v.put_back),
     hold: holdWhy === null ? null : holdWhy + (holdWhen !== "" ? " Waiting since " + holdWhen + "." : ""),

@@ -174,6 +174,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "light_spec_empty",
   "light_private_unclassified",
   "light_change_marks_missing",
+  "light_no_browser_point",
   "light_split_flag_missing",
   "planned_prs_too_large",
   "planned_split_missing",

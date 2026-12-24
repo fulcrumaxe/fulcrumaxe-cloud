@@ -242,7 +242,7 @@ const LIGHT_SPEC_WAIT_MS = 20 * 60_000;
 /** The Spec step's answer when the PM's deadline fired before its run had done the work (same value as the pipeline's refusal code; a test pins it). */
 const PM_TIMED_OUT_EARLY = "pm_timed_out_early";
 /** The short Spec's named answer checks that earn a second ask. Same values as `LIGHT_SPEC_RETRY_CODES` in @fx/pipeline (a workflow body imports no value from a package; a test pins the two equal). */
-const LIGHT_SPEC_RETRY_CODES: readonly string[] = ["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing", "light_private_unclassified", "light_change_marks_missing"];
+const LIGHT_SPEC_RETRY_CODES: readonly string[] = ["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing", "light_private_unclassified", "light_change_marks_missing", "light_no_browser_point"];
 
 export async function advanceLoadStep(accountId: string, workItemId: string): Promise<LoadedAdvance> {
   "use step";
@@ -891,13 +891,25 @@ async function lightPhase(args: AdvanceStartArgs, rootId: string, issue: { categ
   // the check, runs under its own key, and its refusal (any) is final. `retry` is that check's code for the second round, undefined for the first.
   let retry: string | undefined;
   let published: LightPublished;
+  // The first answer's run, when what it failed still leaves a Spec that could be published: a second ask that yields nothing must not lose it.
+  let publishable: string | undefined;
+  const publishFirst = async (): Promise<LightPublished | undefined> => {
+    if (publishable === undefined) return undefined;
+    const first = await advanceLightSpecPublishStep(accountId, userId, rootId, args.haltEpoch, publishable, actionId, true);
+    return first.status === "published" ? first : undefined;
+  };
   for (;;) {
     const asked = await askUntilAllowed(args, "spec", rootId, firstAttempt, (n) => advanceStartLightSpecStep(accountId, userId, rootId, args.haltEpoch, issue, actionId, n > 0 ? n : undefined, retry), (r) => (r.ok ? null : r.reason));
     const started = asked.answer;
     if (!started.ok) {
       if (asked.pause !== null) return pausedEnd(rootId, "spec", asked.pause, asked.attempt);
       if (isHaltReason(started.reason)) return haltedEnd(args, "light_spec_start");
-      await advanceLogStep("advance.failed", { work_item_id: rootId, at: "light_spec_start", reason: started.reason });
+      const kept = await publishFirst();
+      if (kept !== undefined) {
+        published = kept;
+        break;
+      }
+      await advanceLogStep("advance.failed",{ work_item_id: rootId, at: "light_spec_start", reason: started.reason });
       return { status: "failed", detail: `light_spec_refused:${started.reason}` };
     }
     const followed = await followSeat(args, rootId, "light_spec", started.runId, (id) => advanceBuildOutcomeStep(accountId, id), LIGHT_SPEC_WAIT_MS);
@@ -905,10 +917,20 @@ async function lightPhase(args: AdvanceStartArgs, rootId: string, issue: { categ
     const outcome = followed.outcome;
     if (!outcome.done) {
       await advanceCancelStep(accountId, userId, rootId, outcome.tailRunId);
+      const kept = await publishFirst();
+      if (kept !== undefined) {
+        published = kept;
+        break;
+      }
       await advanceLogStep("advance.stopped", { work_item_id: rootId, at: "light_spec", reason: "wait_timeout" });
       return { status: "light_spec_failed", detail: "wait_timeout" };
     }
     if (outcome.status !== "succeeded") {
+      const kept = await publishFirst();
+      if (kept !== undefined) {
+        published = kept;
+        break;
+      }
       await advanceLogStep("advance.stopped", { work_item_id: rootId, at: "light_spec", reason: `run_${outcome.status}` });
       return { status: "light_spec_failed", detail: `run_${outcome.status}` };
     }
@@ -916,6 +938,7 @@ async function lightPhase(args: AdvanceStartArgs, rootId: string, issue: { categ
     if (retry === undefined && published.status === "refused" && published.reason !== null && LIGHT_SPEC_RETRY_CODES.includes(published.reason)) {
       await advanceLogStep("advance.light_spec_retry", { work_item_id: rootId, at: "light_spec", reason: published.reason });
       retry = published.reason;
+      if (["light_private_unclassified", "light_change_marks_missing", "light_no_browser_point"].includes(retry)) publishable = followed.runId;
       continue;
     }
     break;
@@ -933,6 +956,8 @@ async function lightPhase(args: AdvanceStartArgs, rootId: string, issue: { categ
   // D#483 S5-b2b / A-S5-8: a Spec that plans two or more pull requests is a split. It waits at Spec ready like a panel Spec does: a person's approval of the Spec makes the
   // children (the only place they are made), and the item itself is never built.
   if (published.split === true) return { status: "spec_ready" };
+  // D#6: a Spec that leaves the browser check nothing is not built on the earlier approval, which was given before there was a Spec to read.
+  if (published.nothingByBrowser === true) return { status: "spec_ready" };
   // The Spec is published: the build, pinned to this version, then the review. The pipeline's card for the issue is the root.
   // The build asks from its own first attempt: a restart attempt of the short Spec's start is not the build's.
   const { startAttempt: _spent, ...forBuild } = args;

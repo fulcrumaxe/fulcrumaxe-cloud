@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { neutraliseChangeTags } from "@fx/core/src/verify/changeMark.js";
 import { CRITERION_TAG_RULES } from "@fx/core/src/verify/criteria.js";
-import { unmarkedCriteria } from "@fx/core/src/verify/journeys.js";
+import { approvalPoints, parseSpecCriteria, unmarkedCriteria } from "@fx/core/src/verify/journeys.js";
 import { WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
 import { parsePlannedPrs, publishSpec, type DiscussionsContext } from "@fx/discussions";
 import { systemPrincipal } from "@fx/discussions/server";
@@ -34,7 +34,7 @@ export function isLightCategory(category: unknown): category is LightSpecCategor
  * The checks of the PM's answer that name their own refusal. Each is a fixed code, so the card can say which check failed and the second ask can name it. A refusal
  * with one of these codes is asked for ONCE more (the workflow), with the failed check named in the prompt; any other refusal stops at once.
  */
-export const LIGHT_SPEC_RETRY_CODES = ["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing", "light_private_unclassified", "light_change_marks_missing"] as const;
+export const LIGHT_SPEC_RETRY_CODES = ["light_answer_missing", "light_answer_too_large", "light_spec_empty", "light_split_flag_missing", "light_private_unclassified", "light_change_marks_missing", "light_no_browser_point"] as const;
 export type LightSpecRetryCode = (typeof LIGHT_SPEC_RETRY_CODES)[number];
 
 export function isLightRetryCode(code: unknown): code is LightSpecRetryCode {
@@ -48,7 +48,8 @@ const RETRY_NOTES: Readonly<Record<LightSpecRetryCode, string>> = Object.freeze(
   light_spec_empty: 'Your previous answer had an empty "spec". Unless the request is not feasible, "spec" must hold the numbered acceptance criteria and the tests to add.',
   light_split_flag_missing: 'Your previous answer left out "split_proposed", or it was not a JSON true or false. Give it as a bare boolean, true only when "planned_prs" lists two or more rows.',
   light_private_unclassified: 'Your previous answer named a private-only path without classifying it. For each private-only path you name: does it need a change there (then list it in "private_files"), or is it only mentioned (then list it in "private_mentioned")? Answer again with the whole Spec and both lists.',
-  light_change_marks_missing: 'Your previous answer left one or more "[ui]" criteria without a usable "[changes: ...]" tag. Answer again with the whole Spec, every "[ui]" criterion tagged with "[changes: nothing]" or "[changes: <thing>]" from the list below.',
+  light_change_marks_missing: 'Your previous answer left one or more "[ui]" criteria without a usable "[changes: ...]" tag, or with one its words disagree with ("nothing" beside something kept, saved or remembered; a browser thing beside something only the server keeps). Answer again with the whole Spec, every "[ui]" criterion tagged with "[changes: nothing]" or "[changes: <thing>]" from the list below.',
+  light_no_browser_point: "Your previous answer left nothing for the browser check: every point was for a person or the tests. Answer again with the whole Spec. Give the browser every point that only reads something the page shows; if truly nothing can be seen or done there, answer the same.",
 });
 
 export function buildLightSpecPrompt(input: { category: LightSpecCategory; title: string; body: string; retry?: LightSpecRetryCode; privatePaths?: readonly string[] }): string {
@@ -94,12 +95,31 @@ export type LightSpecOutcome =
 /** Only a plain code ever leaves as a refusal reason. */
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
+/** How many numbered points an answer's Spec has. */
+const pointsOf = (answer: unknown): number => (answer !== null && typeof answer === "object" && typeof (answer as { spec?: unknown }).spec === "string" ? parseSpecCriteria((answer as { spec: string }).spec).length : 0);
+
 /**
  * `retried`: this answer is the second ask's, which is published as it stands (a path still unclassified then holds the merge as unclear).
- * `firstOutput`: the first ask's answer then, so a private path it listed stays held.
+ * `firstOutput`: the first ask's answer then. A private path it listed stays held, and it is published instead when the second answer cannot be, or has no
+ * numbered point where the first has: asking again must never lose a Spec there already was.
  */
 export async function publishLightSpec(pool: Pool, accountId: string, workItemId: string, output: unknown, retried = false, firstOutput?: unknown): Promise<LightSpecOutcome> {
-  const o = output !== null && typeof output === "object" && !Array.isArray(output) ? (output as Record<string, unknown>) : null;
+  const answers = retried && firstOutput !== undefined ? [firstOutput, output] : [output];
+  const publish = (answer: unknown): Promise<LightSpecOutcome> => publishAnswer(pool, accountId, workItemId, answer, retried, answers);
+  if (answers.length === 1) return publish(output);
+  const feasible = (output as { feasible?: unknown } | null)?.feasible !== false;
+  if (feasible && pointsOf(output) === 0 && pointsOf(firstOutput) > 0) {
+    const first = await publish(firstOutput);
+    if (first.status === "published") return first;
+  }
+  const second = await publish(output);
+  if (second.status !== "refused") return second;
+  const first = await publish(firstOutput);
+  return first.status === "published" ? first : second;
+}
+
+async function publishAnswer(pool: Pool, accountId: string, workItemId: string, output: unknown, retried: boolean, answers: unknown[]): Promise<LightSpecOutcome> {
+  const o =output !== null && typeof output === "object" && !Array.isArray(output) ? (output as Record<string, unknown>) : null;
   // The answer the runner kept is an object. No object at all, or the marker the runner stores in place of an answer over its size cap, is its own named check.
   if (o === null) return { status: "refused", reason: "light_answer_missing" };
   if (Object.hasOwn(o, "dropped") && !Object.hasOwn(o, "spec") && !Object.hasOwn(o, "feasible")) return { status: "refused", reason: "light_answer_too_large" };
@@ -131,7 +151,8 @@ export async function publishLightSpec(pool: Pool, accountId: string, workItemId
   if (globs && !retried && unclassifiedPrivatePaths(globs, o, acceptanceFiles).length > 0) return { status: "refused", reason: "light_private_unclassified" };
   // D#6: asked for once; the second answer is published as it stands, and an untagged point then goes to a person at the check.
   if (!retried && unmarkedCriteria(spec).length > 0) return { status: "refused", reason: "light_change_marks_missing" };
-  const privateLists = globs ? mergedPrivateLists(firstOutput, o) : { privateWork: [], privateMentioned: [] };
+  if (!retried && approvalPoints(spec).nothing_by_browser) return { status: "refused", reason: "light_no_browser_point" };
+  const privateLists = globs ? mergedPrivateLists(...answers) :{ privateWork: [], privateMentioned: [] };
   const assembled = assembleSpecBodyChecked({ privateLists, expectedRoles: [], postedRoles: new Set(), missingReasons: {}, round2Ran: false, summary, spec, acceptanceFiles,...(plannedPrs === undefined ? {} : { plannedPrs }) });
   if (!assembled.ok) return { status: "refused", reason: assembled.reason };
   const ctx: DiscussionsContext = { pool, principal: systemPrincipal(accountId, "pipeline.light_spec") };
