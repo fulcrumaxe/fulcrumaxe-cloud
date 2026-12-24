@@ -32,14 +32,16 @@ interface Scope {
   /** For each entry of `seen`, how many reloads the browser had performed when it was read. */
   at: number[];
   nums: Set<number>;
+  /** The page's console errors while this journey was current, without those the browser logs for a request that was refused; `refused` counts those. */
+  errors: number;
+  refused: number;
+  lines: string[];
 }
 
 export class Trace {
   private readonly scopes = new Map<string, Scope>();
   private current: Scope | undefined;
   private calls = 0;
-  readonly consoleLines: string[] = [];
-  consoleErrors = 0;
 
   constructor(private readonly startedAt: number) {}
 
@@ -47,7 +49,7 @@ export class Trace {
   begin(id: string): void {
     let scope = this.scopes.get(id);
     if (scope === undefined) {
-      scope = { seen: [], at: [], nums: new Set() };
+      scope = { seen: [], at: [], nums: new Set(), errors: 0, refused: 0, lines: [] };
       this.scopes.set(id, scope);
     }
     this.current = scope;
@@ -86,8 +88,19 @@ export class Trace {
   expired(now: number): boolean {
     return now - this.startedAt > MAX_JOB_MS;
   }
-  console(type: string, text: string): void {
-    if (type === "error") this.consoleErrors += 1;
-    if (this.consoleLines.length < MAX_CONSOLE_KEPT) this.consoleLines.push(`${type}: ${text.slice(0, 200)}`);
+  /** Kept with the journey that is current when the browser reports it. What is logged before any journey begins is no journey's. */
+  console(type: string, text: string, refusedLoad = false): void {
+    const scope = this.current;
+    if (scope === undefined) return;
+    if (type === "error") scope[refusedLoad ? "refused" : "errors"] += 1;
+    // Refused loads are counted only, so they cannot push the page's own errors out of the few lines kept.
+    if (!refusedLoad && scope.lines.length < MAX_CONSOLE_KEPT) scope.lines.push(`${type}: ${text.slice(0, 200)}`);
+  }
+  /** The current journey's console, as the tester may read it. */
+  consoleHere(): { errors: number; refused: number; lines: readonly string[] } {
+    return this.current ?? { errors: 0, refused: 0, lines: [] };
+  }
+  errorsOf(journey: string): number {
+    return this.scopes.get(journey)?.errors ?? 0;
   }
 }
