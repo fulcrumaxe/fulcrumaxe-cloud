@@ -69,13 +69,37 @@ export function nextPartPoints(journeys: readonly Journey[], parts: readonly Pic
   return groupPoints(journeys.filter((j) => !done.has(j.id)))[0] ?? [];
 }
 
+/** What a part saw while signed in as somebody else says nothing: its failures are not counted against the app. */
+const trusted = (p: Pick<VerifyPart, 'reason'>): boolean => p.reason !== 'wrong_account' && p.reason !== 'account_unverifiable';
+/** How often the version changes along these commits, in their order. */
+const versionChanges = (commits: readonly string[]): number => commits.filter((c, i) => i > 0 && c !== commits[i - 1]).length;
+
+/**
+ * The finished parts whose answers still stand when the app is at `current`. All of them while the version holds. After one change the older version's parts are
+ * superseded: their points are asked again, except one the tester saw fail (`reported_fail`): that observation stands, for a person, and is never asked away.
+ * After a second change null: no further part can make a pass. Once a part saw a failure all stand and nothing is asked
+ * again: the check can no longer pass, the points not yet asked are still worth their faults.
+ */
+export function countedParts(parts: readonly VerifyPart[], current: string): VerifyPart[] | null {
+  if (parts.some((p) => trusted(p) && p.result.some((r) => r.result === 'fail'))) return [...parts];
+  const changes = versionChanges([...parts.map((p) => p.commit), current]);
+  if (changes === 0) return [...parts];
+  if (changes !== 1) return null;
+  return parts.flatMap((p) => {
+    if (p.commit === current) return [p];
+    const seen = trusted(p) ? p.result.filter((r) => r.reported_fail === true) : [];
+    return seen.length === 0 ? [] : [{ ...p, result: seen }];
+  });
+}
+
 /** Reasons that say the whole check cannot go on: no further part is run. */
 const ENDS_THE_CHECK: ReadonlySet<VerifyReasonCode> = new Set(['wrong_account', 'account_unverifiable', 'commit_not_deployed', 'deployment_unreachable', 'envelope_rejected', 'sign_in_refused', 'verify_disabled']);
 
 /** Whether the row goes on to another part after `last`: the row is a split one, this part answered something, points are left and the table has room. */
 export function goesOn(journeys: readonly Journey[], parts: readonly VerifyPart[], last: VerifyPart): boolean {
   if (journeys.length <= PART_SIZE || (last.reason !== null && ENDS_THE_CHECK.has(last.reason)) || answeredIds([last]).size === 0) return false;
-  return parts.length + 1 < MAX_PARTS && nextPartPoints(journeys, [...parts, last]).length > 0;
+  const standing = countedParts([...parts, last], last.commit);
+  return standing !== null && parts.length + 1 < MAX_PARTS && nextPartPoints(journeys, standing).length > 0;
 }
 
 /**
@@ -104,20 +128,28 @@ export interface Ending {
 /** What the runs of a whole check are planned to cost: each part's own cap, added up. */
 export const plannedUsd = (journeys: readonly Journey[], partUsd: (points: number) => number): number => groupPoints(journeys).reduce((sum, part) => sum + partUsd(part.length), 0);
 
-/** Each point's latest answer; a point no part answered is named as not checked. */
+/** Each point's latest answer, except that a failure seen once stays; a point no part answered is named as not checked. */
 function combinedResult(journeys: readonly Journey[], parts: readonly VerifyPart[]): JourneyResult[] {
   const latest = new Map<string, JourneyResult>();
-  // What a part saw while signed in as somebody else says nothing: its failures are not counted against the app.
-  const trusted = (p: VerifyPart) => p.reason !== 'wrong_account' && p.reason !== 'account_unverifiable';
   const answers = parts.map((p) => (trusted(p) ? p.result : p.result.map((r) => (r.result === 'fail' ? { ...r, result: 'blocked' as const, reported_fail: true } : r))));
-  for (const result of answers) for (const r of result) if (r.not_checked === undefined || !latest.has(r.id) || latest.get(r.id)!.not_checked !== undefined) latest.set(r.id, r);
+  const last = parts.at(-1)?.commit;
+  answers.forEach((result, i) => {
+    const commit = parts[i]!.commit;
+    for (const r of result) {
+      const held = latest.get(r.id);
+      // A failure stays, and so does one the tester saw, unless a later answer is a failure itself.
+      if (held?.result === 'fail' || (held?.reported_fail === true && r.result !== 'fail')) continue;
+      if (r.not_checked !== undefined && held !== undefined && held.not_checked === undefined) continue;
+      latest.set(r.id, r.reported_fail === true && commit !== last ? { ...r, seen_commit: commit } : r);
+    }
+  });
   return journeys.map((j) => latest.get(j.id) ?? { id: j.id, result: 'unverified', steps: [], console_errors: 0, undo_checked: false, reloaded: false, not_checked: 'stopped' });
 }
 
 /**
  * What the parts add up to. A failure found by any part fails the row, however the later ones ended, unless the account was not the test account. Otherwise `ending`
- * (why the row cannot go on), else `verified` only when every part passed, every point was answered and all checked one version, else the first part that did not pass
- * says why.
+ * (why the row cannot go on), else `verified` only when the parts that still stand at the last one's version (`countedParts`) all passed and between them answered
+ * every point, else the first of them that did not pass says why.
  */
 export function combineParts(journeys: readonly Journey[], parts: readonly VerifyPart[], ending?: Ending): FinishInput {
   const result = combinedResult(journeys, parts);
@@ -125,10 +157,12 @@ export function combineParts(journeys: readonly Journey[], parts: readonly Verif
   const badAccount = ending?.reason === 'wrong_account' || ending?.reason === 'account_unverifiable';
   if (!badAccount && result.some((r) => r.result === 'fail')) return { status: 'failed', result, ...(matched === 'matched' ? { accountCheck: matched } : {}) };
   // A standing-only part reads `no_visible_journeys`; whether the row has a criterion at all is decided on the whole row when it finishes.
-  const poor = parts.find((p) => p.status !== 'verified' && p.reason !== 'no_visible_journeys');
+  const standing = parts.length === 0 ? [] : countedParts(parts, parts.at(-1)!.commit);
+  const poor = (standing ?? []).find((p) => p.status !== 'verified' && p.reason !== 'no_visible_journeys');
   const why: Ending | undefined = ending ?? (poor !== undefined ? { reason: poor.reason ?? 'journeys_missing', detail: poor.detail, accountCheck: poor.account_check } : result.some((r) => r.not_checked !== undefined) ? { reason: 'journeys_missing' } : undefined);
-  // A pass is of one version. Parts that checked different ones, each holding the change, are a person's to take.
-  if (why === undefined && new Set(parts.map((p) => p.commit)).size > 1) return { status: 'unverified', reason: 'versions_differ', result, ...(matched === null ? {} : { accountCheck: matched }) };
+  // A pass is of one version: every point answered on the last one. Anything else, with no other reason, is a person's to take.
+  const answeredThere = answeredIds(standing ?? []);
+  if (why === undefined && (standing === null || journeys.some((j) => !answeredThere.has(j.id)))) return { status: 'unverified', reason: 'versions_differ', result, ...(matched === null ? {} : { accountCheck: matched }) };
   if (why === undefined) return { status: 'verified', result, ...(matched === null ? {} : { accountCheck: matched }) };
   const accountCheck = why.accountCheck ?? (why.reason === 'wrong_account' ? 'mismatch' : why.reason === 'account_unverifiable' ? 'unverifiable' : matched === 'matched' ? matched : null);
   return { status: 'unverified', reason: why.reason, result, ...(why.detail == null ? {} : { detail: why.detail }), ...(accountCheck === null ? {} : { accountCheck }) };

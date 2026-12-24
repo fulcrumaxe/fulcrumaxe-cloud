@@ -182,10 +182,13 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
     await admin.query("UPDATE agent_runs SET created_at = now() - make_interval(secs => $2) WHERE id = $1", [runId, seconds]);
     await admin.query("COMMIT");
   }
-  /** Cuts the connection that holds the stage's pass lock: what a killed function leaves behind. */
+  /**
+   * Cuts the connection that holds the stage's pass lock: what a killed function leaves behind. It returns only once that backend has exited: the signal alone is answered
+   * before the lock is free, and a pass started in between finds the stage busy and does nothing.
+   */
   async function cutPass(): Promise<void> {
-    const cut = await admin.query(`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtextextended($1, 0)`, [SWEEP_LOCK]);
-    expect(cut.rowCount).toBe(1);
+    const cut = await admin.query(`SELECT pg_terminate_backend(pid, 10000) AS gone FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtextextended($1, 0)`, [SWEEP_LOCK]);
+    expect(cut.rows).toEqual([{ gone: true }]);
   }
   const until = async (what: () => boolean | Promise<boolean>): Promise<void> => {
     for (let i = 0; i < 400; i++) {
@@ -216,15 +219,15 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
     const { repo } = await world(2);
     const p = provider();
     let hang = false;
-    const dead = await worker(p, { hangToken: () => hang });
+    let tokenHung = false;
+    const dead = await worker(p, { hangToken: () => (tokenHung ||= hang) });
     await dead.sweepVerifyStage();
     await orderSucceeds(repo);
     if (where === "before_create") hang = true;
     else p.state.hang = where;
     void dead.sweepVerifyStage().catch(() => undefined);
-    await until(async () => (await runs()).length === 1 && (where === "before_create" || p.state.held === 1));
-    // Past the insert and the holds, and at the point named.
-    await new Promise((r) => setTimeout(r, 200));
+    // At the point named, which lies past the run's insert and its holds. Waited for, never slept for.
+    await until(async () => (await runs()).length === 1 && (where === "before_create" ? tokenHung : p.state.held === 1));
     await cutPass();
     p.state.hang = "none";
     const [stuck] = await runs();

@@ -281,6 +281,7 @@ describe("D#749: the journeys and steps of an attempt", () => {
     expect(line("pending", { parts: 1, checked: 6, total: 14, commits_differ: false })).toBe("This check is made in parts: 6 of 14 points checked so far.");
     expect(line("verified", { parts: 3, checked: 14, total: 14, commits_differ: true })).toBe("Checked in 3 parts: 14 of 14 points. The app was updated between parts.");
     expect(line("pending", { parts: 1, checked: 6, total: 14, commits_differ: false, problem_part: 1 })).toBe("This check is made in parts: 6 of 14 points checked so far. Part 1 found a problem, the rest is still running.");
+    expect(line("verified", { parts: 3, checked: 14, total: 14, commits_differ: true, asked_again: true })).toBe("Checked in 3 parts: 14 of 14 points. Some points were asked again because staging changed.");
     expect(line("failed", undefined)).toBeNull();
     expect(line("failed", { parts: "3", checked: 1, total: 2 })).toBeNull();
   });
@@ -358,6 +359,7 @@ describe("D#6 P5: a check run in the sandbox", () => {
     // D#6 P5: a failure seen while something was refused is said as what it is, beside what was refused.
     const seen = { ...attempt, journeys: [{ ...attempt.journeys[0], reason: null, reported_fail: true }] };
     expect(verifyAttemptView(seen).journeys[0]).toMatchObject({ reason: VERIFY_REPORTED_FAIL_SENTENCE, refused: VERIFY_REFUSED_LEAD + "GET billing." });
+    expect(verifyAttemptView({ ...seen, journeys: [{ ...seen.journeys[0], seen_on: "abc1234" }] }).journeys[0].reason).toBe(VERIFY_REPORTED_FAIL_SENTENCE + " Seen failing on version abc1234; staging has changed since.");
     const line = (patch) => verifyAttemptView({ ...attempt, journeys: [{ ...attempt.journeys[0], ...patch }] }).journeys[0].refused;
     expect(line({ refused: ["GET billing", "GET billing"], refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "GET billing and more.");
     expect(line({ refused: undefined, refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "more actions than can be listed here.");

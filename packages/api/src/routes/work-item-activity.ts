@@ -40,7 +40,7 @@ export const verifyAttemptSchema = z.object({
   method: z.enum(VERIFY_METHODS).nullable(),
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
-  progress: z.object({ parts: z.number().int().min(0), checked: z.number().int().min(0), total: z.number().int().min(0), commits_differ: z.boolean(), problem_part: z.number().int().min(1).optional() }).optional(),
+  progress: z.object({ parts: z.number().int().min(0), checked: z.number().int().min(0), total: z.number().int().min(0), commits_differ: z.boolean(), problem_part: z.number().int().min(1).optional(), asked_again: z.boolean().optional() }).optional(),
   journeys: z.array(
     z.object({
       id: z.string(),
@@ -55,6 +55,7 @@ export const verifyAttemptSchema = z.object({
       refused_more: z.boolean().optional(),
       for_person: z.string().optional(),
       reported_fail: z.boolean().optional(),
+      seen_on: z.string().optional(),
       not_checked: z.enum(NOT_CHECKED_WHY).optional(),
       steps: z.array(z.object({ index: z.number().int(), label: z.string(), result: z.enum(STEP_RESULTS), reason: z.enum(JOURNEY_REASONS).nullable(), note: z.string().nullable() })),
     }),

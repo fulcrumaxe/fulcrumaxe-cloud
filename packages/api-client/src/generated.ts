@@ -815,6 +815,7 @@ export interface Operations {
             total: number;
             commits_differ: boolean;
             problem_part?: number;
+            asked_again?: boolean;
           };
           journeys: Array<{
             id: string;
@@ -834,6 +835,7 @@ export interface Operations {
             refused_more?: boolean;
             for_person?: string;
             reported_fail?: boolean;
+            seen_on?: string;
             not_checked?: "time" | "steps" | "calls" | "money" | "stopped" | "not_final";
             steps: Array<{
               index: number;
@@ -897,6 +899,7 @@ export interface Operations {
         total: number;
         commits_differ: boolean;
         problem_part?: number;
+        asked_again?: boolean;
       };
       journeys: Array<{
         id: string;
@@ -916,6 +919,7 @@ export interface Operations {
         refused_more?: boolean;
         for_person?: string;
         reported_fail?: boolean;
+        seen_on?: string;
         not_checked?: "time" | "steps" | "calls" | "money" | "stopped" | "not_final";
         steps: Array<{
           index: number;

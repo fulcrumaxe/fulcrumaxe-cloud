@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { expireOrder, placeDeployOrder, readOrderOfRow, type DeployOrder } from "@fx/core/src/verify/orders.js";
 import { genuineSyncCommit, qualifyDeployedCommit, type CommitFacts, type CommitRelation } from "@fx/core/src/verify/qualify.js";
-import { appWaitOver, clearAppWait, finishVerifyRow, openVerifyRow, readVerifyRow, startDeploying, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
+import { appWaitOver, clearAppWait, finishVerifyRow, noteDailyWait, openVerifyRow, readVerifyRow, startDeploying, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readVerifyTurn, signInWaitExpired } from "@fx/core/src/verify/queue.js";
 import { PRODUCT_MERGE_KINDS_SQL, siblingGateOpenSql } from "@fx/core/src/verify/siblings.js";
@@ -83,6 +83,8 @@ export interface VerifyStageDeps {
    * `started` (the tester job is running and the row is `running`), `held` (the repository's daily cap, or no seat yet: read again next tick), `ended` (it ended the row `unverified`).
    */
   ready?: (input: { accountId: string; repoId: string; row: VerifyRow; deployedCommit: string }) => Promise<ReadyOutcome | void>;
+  /** The daily limit that would keep this row's check from starting today, or null. Asked before a deploy is made for it. */
+  dailyHold?: (input: { accountId: string; repoId: string; row: VerifyRow }) => Promise<"daily_cap" | "daily_count" | null>;
   /** D#6: asked of a row that waits to start, before its deploy is ordered; `ended` when it ended the row. */
   opened?: (input: { accountId: string; repoId: string; row: VerifyRow }) => Promise<"ended" | undefined>;
   /** Reads a `running` row's tester job and, when it ended, writes the row's outcome (verifyRun.ts). Absent: a running row is left alone. `settled`: the row is finished. */
@@ -309,6 +311,13 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
       // D#749 VERIFY-SIGNIN-EXPIRY: a check parked for a new sign-in (it was running) is out of the line (queue.ts) until a runner reports a good one newer than the park; once it is the head
       // again it deploys. After 24 hours the wait ends the row (settleParked).
       // The move and the order are one transaction: a row never deploys without its order, and a replay of the pass places no second one.
+      // No deploy for a check that cannot start today: the row says so, and steps behind the others until tomorrow (queue.ts).
+      const limit = await deps.dailyHold?.({ accountId, repoId, row });
+      if (limit) {
+        await tenant(accountId, (client) => noteDailyWait(client, accountId, row.id, limit));
+        counts.held += 1;
+        return false;
+      }
       const placed = await tenant(accountId, async (client) => {
         const moved = await startDeploying(client, accountId, row.id, true);
         if (!moved.moved) return false;

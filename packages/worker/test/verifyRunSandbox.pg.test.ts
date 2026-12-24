@@ -720,16 +720,103 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
       expect(starter.calls).toHaveLength(1);
     });
 
-    it("is not verified when the parts checked different versions", async () => {
+    /** Ends the part in flight, settles it, and asks the next one on the app's version at `commit`: no deploy order of ours in between. */
+    async function thenOn(r: { repo: string; row: VerifyRow }, commit: string, results: (row: VerifyRow) => Record<string, unknown> = () => ({})) {
+      const row = (await reread(r.row.id))!;
+      await end(row, "succeeded", answer(part(row), results(row)));
+      await settle(r.repo, row);
+      const later = await between(r.row.id);
+      return run().ready({ accountId: a.accountId, repoId: r.repo, row: later, deployedCommit: commit });
+    }
+
+    it("asks the earlier points again, once, when the version changed between two parts, and then can verify", async () => {
+      const r = await running({ points: eight });
+      expect(await thenOn(r, sha("e"))).toBe("started");
+      expect((await reread(r.row.id))!.part_points).toEqual(["c1", "c2", "c3", "c4", "c5", "c6"]);
+      expect((await tenant(a, (c) => readVerifyAttempt(c, r.itemId)))!.progress).toMatchObject({ asked_again: true });
+      expect(await thenOn(r, sha("e"))).toBe("started");
+      const last = (await reread(r.row.id))!;
+      expect(last.part_points).toEqual(["c7", "c8"]);
+      await end(last, "succeeded", answer(part(last)));
+      await settle(r.repo, last);
+      expect((await reread(r.row.id))!).toMatchObject({ status: "verified" });
+      expect((await reread(r.row.id))!.parts).toHaveLength(2);
+    });
+
+    it("gives the check to a person, and pays for nothing more, when the version changes a second time", async () => {
+      const r = await running({ points: eight });
+      expect(await thenOn(r, sha("e"))).toBe("started");
+      expect(await thenOn(r, r.row.merge_sha)).toBe("ended");
+      expect((await reread(r.row.id))!).toMatchObject({ status: "unverified", reason_code: "versions_differ" });
+      expect(starter.calls).toHaveLength(2);
+    });
+
+    it("asks nothing again when all that is left no longer fits the day's amount", async () => {
       const r = await running({ points: eight });
       await end(r.row, "succeeded", answer(part(r.row)));
       await settle(r.repo, r.row);
+      await spent(r.row.run_id!, deployVerifyCapUsd(RUN_USD, 6));
       const later = await between(r.row.id);
-      expect(await run().ready({ accountId: a.accountId, repoId: r.repo, row: later, deployedCommit: sha("e") })).toBe("started");
+      // Room for the two points that were left, not for all eight again.
+      expect(await daily(planned()).ready({ accountId: a.accountId, repoId: r.repo, row: later, deployedCommit: sha("e") })).toBe("ended");
+      expect((await reread(r.row.id))!).toMatchObject({ status: "unverified", reason_code: "versions_differ" });
+      expect(starter.calls).toHaveLength(1);
+    });
+
+    it("goes on to the points not yet asked after a failure, repeats none for a new version, and fails", async () => {
+      const r = await running({ points: eight });
+      expect(await thenOn(r, sha("e"), (row) => ({ journeys: part(row).journeys.map((j, i) => journey(j.id, i === 0 ? "fail" : "pass")) }))).toBe("started");
       const second = (await reread(r.row.id))!;
+      expect(second.part_points).toEqual(["c7", "c8"]);
       await end(second, "succeeded", answer(part(second)));
       await settle(r.repo, second);
-      expect((await reread(r.row.id))!).toMatchObject({ status: "unverified", reason_code: "versions_differ" });
+      expect((await reread(r.row.id))!).toMatchObject({ status: "failed" });
+    });
+
+    it("never asks again a point the tester saw fail: it goes to a person, with the version it was seen on, whatever the new version does", async () => {
+      const r = await running({ points: eight });
+      // The first part's first point is reported failed while something was refused, so it is held for a person.
+      expect(await thenOn(r, sha("e"), (row) => ({ journeys: part(row).journeys.map((j, i) => journey(j.id, i === 0 ? "fail" : "pass")), refusals: refused(part(row), [{ method: "POST", path: "/api/v1/work-items/{id}/approve" }]) }))).toBe("started");
+      expect((await reread(r.row.id))!.parts[0]!.result[0]).toMatchObject({ id: "c1", result: "blocked", reported_fail: true });
+      // The other points of that part are asked again on the new version; this one is not.
+      expect((await reread(r.row.id))!.part_points).not.toContain("c1");
+      for (;;) {
+        const row = (await reread(r.row.id))!;
+        await end(row, "succeeded", answer(part(row)));
+        await settle(r.repo, row);
+        if ((await reread(r.row.id))!.status !== "pending") break;
+        expect(await run().ready({ accountId: a.accountId, repoId: r.repo, row: await between(r.row.id), deployedCommit: sha("e") })).toBe("started");
+      }
+      expect((await reread(r.row.id))!.status).toBe("unverified");
+      const shown = (await tenant(a, (c) => readVerifyAttempt(c, r.itemId)))!.journeys[0]!;
+      expect(shown).toMatchObject({ reported_fail: true, seen_on: r.row.merge_sha.slice(0, 7) });
+    });
+
+    it("says which daily limit would keep a row's check from starting today", async () => {
+      const r = await fresh({ points: eight });
+      expect(await daily(planned()).dailyHold({ accountId: a.accountId, repoId: r.repo, row: r.row })).toBeNull();
+      expect(await daily(deployVerifyCapUsd(RUN_USD, 6) / 2).dailyHold({ accountId: a.accountId, repoId: r.repo, row: r.row })).toBe("daily_cap");
+    });
+
+    it("still holds a failure that may follow from a change a superseded part made and put back", async () => {
+      savesOn = true;
+      const r = await running({ points: eight.replace("Page number 1 opens", "The person saves a new name") });
+      expect(await thenOn(r, sha("e"))).toBe("started");
+      const second = (await reread(r.row.id))!;
+      await end(second, "succeeded", answer(part(second), { journeys: part(second).journeys.map((j) => journey(j.id, j.id === "c2" ? "fail" : "pass")) }));
+      await settle(r.repo, second);
+      const stored = (await reread(r.row.id))!;
+      expect(stored.parts[1]!.result.find((x) => x.id === "c2")).toMatchObject({ result: "blocked", reported_fail: true });
+      expect(stored.status).not.toBe("failed");
+    });
+
+    it("cannot be written as verified while a stored part holds a failure", async () => {
+      const r = await running({ points: eight });
+      await end(r.row, "succeeded", answer(part(r.row), { journeys: part(r.row).journeys.map((j) => journey(j.id, "fail")) }));
+      await settle(r.repo, r.row);
+      // As an older deployment would: all points again in one run, and a pass.
+      const again = await next(r.repo, r.row.id);
+      await expect(admin.query("UPDATE verify_rows SET status = 'verified', finished_at = now(), result = '[]'::jsonb WHERE id = $1", [again.id])).rejects.toThrow("a part holds a failure");
     });
 
     it("waits when the next part finds no room left, and does not end the row", async () => {

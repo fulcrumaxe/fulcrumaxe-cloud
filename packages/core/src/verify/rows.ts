@@ -120,6 +120,8 @@ export interface JourneyResult {
   refused_more?: true;
   /** D#6 P5: the tester reported this journey failed, but part of the check was refused, so it is held as blocked for a person to judge. Set only by the cloud. */
   reported_fail?: boolean;
+  /** Set only by the cloud, on a check made in parts: the version that failure was seen on, when the app has changed since. */
+  seen_commit?: string;
   /** Set only by the cloud: the check ended with no answer for this journey, so it was not checked (`result` is `unverified`, no steps). */
   not_checked?: NotCheckedWhy;
 }
@@ -476,6 +478,16 @@ export async function setVerifyHold(client: Pick<PoolClient, 'query'>, accountId
     `UPDATE verify_rows SET hold_reason = $3::text, hold_since = CASE WHEN $3::text IS NULL THEN NULL WHEN hold_reason = $3::text THEN hold_since ELSE COALESCE($4::timestamptz, now()) END
       WHERE id = $1 AND account_id = $2 AND status = 'deploying' AND hold_reason IS DISTINCT FROM $3::text`,
     [rowId, accountId, reason, since ?? null],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
+/** A daily limit holds a row that has not been deployed for: the same note `setVerifyHold` writes, dated today. A repeat on the same UTC day writes nothing. */
+export async function noteDailyWait(client: Pick<PoolClient, 'query'>, accountId: string, rowId: string, reason: 'daily_cap' | 'daily_count'): Promise<boolean> {
+  const r = await client.query(
+    `UPDATE verify_rows SET hold_reason = $3::text, hold_since = now()
+      WHERE id = $1 AND account_id = $2 AND status = 'pending' AND (hold_reason IS DISTINCT FROM $3::text OR (hold_since AT TIME ZONE 'UTC')::date < (now() AT TIME ZONE 'UTC')::date)`,
+    [rowId, accountId, reason],
   );
   return (r.rowCount ?? 0) > 0;
 }
