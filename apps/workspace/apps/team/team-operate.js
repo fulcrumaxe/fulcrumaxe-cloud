@@ -45,7 +45,7 @@ export const OP_WORDS = {
   stop: "Stop", stopPending: "A stop is already on its way.", stopTitle: "Stop this agent?", stopText: "It stops now, and work it has not finished can be lost.", stopYes: "Yes, stop it", cancel: "Cancel",
   dials: "Engine dials", dialClass: "Dial", level: "Level", levelHint: "Lower levels ask more often; higher levels ask less.", ttl: "Lasts", apply: "Apply", setDial: "Set a dial on the engine",
   commands: "Commands", earlierRun: (sentAt, startedAt) => "Sent " + sentAt + ", before the engine's current run started at " + startedAt + ". It reached an earlier run and says nothing about the engine now.", noCommands: "No commands have been sent.", noDials: "The engine dials aren't available.", listFailed: "This list couldn't be read.", noData: "no data yet",
-  sent: "Sent. Waiting for the engine.", startingOn: "Engine starting on ", startingNoName: "Engine starting.", cancelled: "Command cancelled.", dialSaved: "Dial saved.", operateSaved: "Saved.", badSpawn: "Choose a role and enter a Discussion number of 1 or more.",
+  sent: "Sent. Waiting for the engine.", startingOn: "Engine starting on ", startingNoName: "Engine starting.", cancelled: "Command cancelled.", dialSaved: "Dial saved.", dialRowSaved: "Saved", dialRowSaving: "Saving…", dialSame: "Already the saved setting. Choose a different one to apply.", operateSaved: "Saved.", badSpawn: "Choose a role and enter a Discussion number of 1 or more.",
   badDial: "Choose a dial, a level from 1 to 5 and how long it lasts.", sendFailed: "That didn't send. Try again.", forbidden: "Only an owner or admin can send commands.", gone: "That repository or command no longer exists.",
   dialForbidden: "Only an owner or admin can change dials.", dialRefused: "That setting isn't allowed for this dial.", dialChanged: "A dial changed while you saved. Reload and try again.", dialFailed: "That dial didn't save. Try again.",
   unknownAgent: "an agent",
@@ -552,7 +552,7 @@ export function nextNodes(v, go, mv, whyLink) {
   ];
 }
 
-export const NO_OP = { commands: null, commandsAt: "", commandsFailed: false, dials: null, dialsAt: "", dialsFailed: false, saving: false, notice: "", confirmStop: null, confirmHalt: null, haltNote: "", stopBusy: false, stopNote: "", updateBusy: false, moveBusy: false, mergeConfirm: null, mergeBusy: false, mergeOffer: null, layout: null, updateNote: "", updateRepo: "", nextBusy: false, nextNote: "", nextRepo: "", move: null, awaitStartAt: 0 };
+export const NO_OP = { commands: null, commandsAt: "", commandsFailed: false, dials: null, dialsAt: "", dialsFailed: false, saving: false, notice: "", dialRow: null, confirmStop: null, confirmHalt: null, haltNote: "", stopBusy: false, stopNote: "", updateBusy: false, moveBusy: false, mergeConfirm: null, mergeBusy: false, mergeOffer: null, layout: null, updateNote: "", updateRepo: "", nextBusy: false, nextNote: "", nextRepo: "", move: null, awaitStartAt: 0 };
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const stamp = (v) => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
@@ -652,7 +652,7 @@ export function describeOperate(st, nowMs, repo, asOf, agentRows) {
   const live = !!repo && !removed && s.watch;
   const list = (items, at, failed, empty, rows) => ({ asOf: at ? asOf(at) : OP_WORDS.noData, failed, empty, rows: items ? rows(items) : [] });
   return {
-    show: true, start: { pending: live && startDayPending(op.commands, nowMs), line: live ? engineStartLine(st, repo, nowMs) : { kind: "", text: "" } }, reason, removed: removed ? OP_WORDS.removed : "", offline: live && repo.machine === "offline" ? OP_WORDS.offline : "", saving: op.saving, notice: op.notice,
+    show: true, start: { pending: live && startDayPending(op.commands, nowMs), line: live ? engineStartLine(st, repo, nowMs) : { kind: "", text: "" } }, reason, removed: removed ? OP_WORDS.removed : "", offline: live && repo.machine === "offline" ? OP_WORDS.offline : "", saving: op.saving, notice: op.notice, dialRow: op.dialRow,
     sw: { on: s.operate, enabled: s.watch && !op.saving, why: s.watch ? "" : OP_WORDS.watchFirst },
     // The question closes with its agent: once the agent is no longer a running one with a Stop control, there is nothing left to confirm.
     confirm: op.confirmStop && (!agentRows || agentRows.some((a) => a.stopId === op.confirmStop.id && a.stop))
@@ -958,7 +958,14 @@ export function createOperate({ client, signal, get, set, refresh, aborted, assi
     },
     stop(id) { return isAgentId(id) ? send("stop_agent", { agent_id: id }) : Promise.resolve(false); },
     cancel: (id) => run(() => client.cancel(id, signal), OP_WORDS.cancelled, cancelFailure, { isLocked: cancelLocked, refreshOn409: true }),
-    saveDial: (type, value) => (ENGINE_DIALS.includes(type) && Object.hasOwn(DISPOSITION_TEXT, value) ? run((rid) => client.setDial(rid, type, value, signal), OP_WORDS.dialSaved, dialFailure) : Promise.resolve(false)),
+    // The row's own status sits beside its Apply (the panel notice stays too: every other control reports there); only the applied row shows one.
+    saveDial: async (type, value) => {
+      if (!(ENGINE_DIALS.includes(type) && Object.hasOwn(DISPOSITION_TEXT, value)) || locked()) return false;
+      patch({ dialRow: { type, text: OP_WORDS.dialRowSaving, busy: true } });
+      const ok = await run((rid) => client.setDial(rid, type, value, signal), OP_WORDS.dialSaved, dialFailure);
+      patch({ dialRow: { type, text: ok ? OP_WORDS.dialRowSaved : get().op.notice, busy: false } });
+      return ok;
+    },
     setOperate(on) {
       const st = get();
       if (!st.settings || !st.settings.canEdit || !st.settings.watch || st.op.saving || st.saving) return Promise.resolve(false);
