@@ -76,7 +76,7 @@ export interface EngineConfig {
 /** How a run ended. `failureReason` is a closed code; no model text is ever in it. */
 export interface RunOutcome {
   status: "ok" | "failed";
-  failureReason?: "credential_mismatch" | "no_init_line" | "claude_flags_unsupported" | "permission_mode_forced" | "agent_error" | "agent_exit" | "resource_limit" | "verify_browser_unavailable";
+  failureReason?: "credential_mismatch" | "no_init_line" | "claude_flags_unsupported" | "permission_mode_forced" | "agent_error" | "agent_exit" | "resource_limit" | "verify_browser_unavailable" | "turn_limit";
   /** The agent build the run used. */
   engineVersion: string;
   /** `no_init_line` only: the first line's closed `type/subtype` words (never its text), for the journal. */

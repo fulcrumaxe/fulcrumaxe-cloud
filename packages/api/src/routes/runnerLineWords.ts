@@ -13,6 +13,8 @@ export function runEndedSentence(why: { reason: string; detail: string | null; s
       return jobRefusedText(why.detail ?? "other");
     case "agent_failed":
       return COPY.agentFailed;
+    case "turn_limit":
+      return COPY.turnLimit;
     case "resource_limit":
       return resourceLimitText(why.memory_limit_bytes ?? undefined);
     case "push_rejected":

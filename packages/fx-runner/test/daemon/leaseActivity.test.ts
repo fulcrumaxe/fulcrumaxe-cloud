@@ -168,3 +168,27 @@ describe("flush timing (fake clock)", () => {
     await lease.close();
   });
 });
+
+describe("the turn-limit reason against a cloud that does not know it", () => {
+  it("the refused batch is sent again with agent_failed, and nothing else in it changes", async () => {
+    const clock = manualClock(T0);
+    const sent: LocalOnlyEvent[][] = [];
+    const client: Pick<RunnerClient, "heartbeat" | "events"> = {
+      async heartbeat() {
+        return ok;
+      },
+      async events(_run, _gen, events) {
+        sent.push([...events]);
+        return events.some((e) => e.reason === "turn_limit") ? { kind: "error", status: 400, code: "invalid_message" } : accepted(events.length);
+      },
+    };
+    const lease = startLease({ client, clock, runId: RUN, leaseGeneration: 1 });
+    lease.push(use(0, 0));
+    lease.push({ seq: 1, ts: at(1), type: "run_ended", reason: "turn_limit" });
+    await lease.flush();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual([sent[0]![0], { ...sent[0]![1]!, reason: "agent_failed" }]);
+    expect(lease.pending()).toBe(0);
+    await lease.close();
+  });
+});

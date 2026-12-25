@@ -92,6 +92,8 @@ export const COPY = {
   /** D#6 R4a-6 (C16 section 1.3): on the runner screen for a runner whose sandbox does not work. `{reason}` is the closed code it reported. */
   sandboxUnavailable: "Sandbox not working on this machine ({reason}). Run `fx-runner doctor` there to see the fix.",
   agentFailed: "The agent stopped without finishing. Retry, or open the run for details.",
+  /** A run the job's turn limit ended (run_ended `turn_limit`, failure reason `turn_limit`). */
+  turnLimit: "This job was stopped at the turn limit before it finished. It is not started again by itself. Retry, or split the work into smaller pieces.",
   /** D#6 RUNNER-AGENT-NO-FULLCHECK: a run whose agent the job's memory limit ended (run_ended `resource_limit`, failure reason `resource_limit`). */
   resourceLimit: "This job hit its memory limit on your runner, so the agent was stopped before it finished. Retry, or give jobs more memory on that machine (`fx-runner config set budget.light.memory` or `budget.heavy.memory`).",
   /** D#6 CARD-OOM-CAUSE-WORDS: the same sentence with the cap the job ran under; `{limit}` is `memoryLimitText` of the runner's `memory_limit_bytes`. Used only for a valid value, else `resourceLimit`. */

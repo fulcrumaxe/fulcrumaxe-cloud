@@ -396,6 +396,7 @@ const NO_VERDICT_ENDS: Readonly<Record<string, string>> = Object.freeze({
   cancelled: 'its run was cancelled',
   runner_lost: 'the runner lost contact with it',
   agent_failed: 'its agent stopped before it finished',
+  turn_limit: 'it was stopped at the turn limit',
   succeeded: 'it finished without giving a verdict',
   empty_agent_output: 'it finished without giving a verdict',
   no_verdict: 'it finished without giving a verdict',
@@ -418,7 +419,9 @@ export function reviewerNoVerdictSentence(reasons: readonly string[]): string | 
     return `The ${name}'s pass did not count: ${what}, so it may not have run the project. It was tried again and still gave no verdict that counts. No changes were requested. The platform did not record why: check that a clean install from the committed lockfile works with only the public package registry. On a local runner, its terminal names the cause; if the registry is not allowed there, add registry.npmjs.org to .fulcrumaxe/runner-sandbox.json and have an owner or admin approve it under Sandbox allowances in the Repos app. Then an owner or admin can press Continue the review for this item on the Needs you page. Or review it yourself and merge or close it on GitHub.`;
   }
   const end = reasons[1] !== undefined && Object.hasOwn(NO_VERDICT_ENDS, reasons[1]) ? NO_VERDICT_ENDS[reasons[1]] : 'its run ended without a verdict';
-  return `The ${name} could not finish reviewing this pull request: ${end}, every time it was tried. No verdict was recorded and no changes were requested. An owner or admin can press Continue the review for this item on the Needs you page; a reviewer you retried is counted then if it gave a verdict. Or review it yourself and merge or close it on GitHub.`;
+  // A run stopped at the turn limit is not started again, so the sentence does not speak of repeated tries.
+  const tries = reasons[1] === 'turn_limit' ? ', so it was not run again' : ', every time it was tried';
+  return `The ${name} could not finish reviewing this pull request: ${end}${tries}. No verdict was recorded and no changes were requested. An owner or admin can press Continue the review for this item on the Needs you page; a reviewer you retried is counted then if it gave a verdict. Or review it yourself and merge or close it on GitHub.`;
 }
 
 /** The card's sentence when this stop is for a fixed install cause, else null. Such an item gets no button and no new review: it would end the same way. */
@@ -1150,6 +1153,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
         ? (await client.query(`SELECT 1 FROM run_events WHERE run_id = $1::uuid AND kind = 'run.status_changed' AND payload->>'to' = 'failed' AND payload->>'failureReason' = 'sandbox_busy'`, [ex.id])).rows.length > 0
         : false;
       const memoryEnd: RunEndedWhy | undefined = exEnd?.reason === 'resource_limit' ? { reason: 'resource_limit', detail: null, size_mb: null, memory_limit_bytes: memoryLimitOf(exEnd.memory_limit_bytes) } : undefined;
+      const turnEnd: RunEndedWhy | undefined = exEnd?.reason === 'turn_limit' ? { reason: 'turn_limit', detail: null, size_mb: null } : undefined;
+      const runnerEnd = memoryEnd ?? turnEnd;
       const summary = ex?.summary?.trim() ? safeModelText(ex.summary, ACTIVITY_LIMITS.maxNoticeChars) : null;
       // The item was halted for a public change the scan refuses: the notice names the refusal (place and rule key), never the executor's summary.
       const scanHalt = rebuildSentence || branchStop || contStopSentence !== null ? null : await readPublishScanHalt(client, accountId, workItemId);
@@ -1175,8 +1180,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
           ? { kind: 'needs_human', reason: dispatchRefusalSentence(dispatchCode) }
           : sandboxBusy
           ? { kind: 'needs_human', reason: SANDBOX_BUSY_SENTENCE }
-          : memoryEnd
-          ? { kind: 'needs_human', reason: endedSentence(ex!.status, prNumber), ended: memoryEnd }
+          : runnerEnd
+          ? { kind: 'needs_human', reason: endedSentence(ex!.status, prNumber), ended: runnerEnd }
           : {
             kind: 'needs_human',
             reason: summary ?? (ex ? endedSentence(ex.status, prNumber) : 'The pipeline stopped and needs a person.'),

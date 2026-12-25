@@ -60,6 +60,15 @@ export const chromeFlagFor = (role: string, method: BrowserMethod | undefined): 
  * Not used, on purpose: the bare mode (it never reads a subscription login), the flag that makes a session
  * unresumable, the one that forks a session, and any flag that skips permission checks.
  */
+/** Flags the argument list uses that `--help` does not list, so the `--help` check cannot ask for them. */
+export const UNLISTED_FLAGS: readonly string[] = Object.freeze(["--max-turns"]);
+
+/**
+ * The most turns one agent command of a job may take before the CLI stops it (`error_max_turns`, reported as `turn_limit`). It is the sandbox path's limit on model calls. In
+ * `UNLISTED_FLAGS`, not `REQUIRED_FLAGS`: `--help` does not list the flag, and a build that dropped it ends as `claude_flags_unsupported` (streamRun.ts).
+ */
+export const JOB_MAX_TURNS = 300;
+
 export function claudeArgv(input: ArgvInput): string[] {
   return [
     "-p",
@@ -76,6 +85,7 @@ export function claudeArgv(input: ArgvInput): string[] {
     "--permission-prompts", "none",
     "--disable-slash-commands",
     "--model", input.cliModel,
+    "--max-turns", String(JOB_MAX_TURNS),
     ...(input.jsonSchema === undefined ? [] : ["--json-schema", JSON.stringify(input.jsonSchema)]),
     ...(input.resumeSessionId === undefined ? [] : ["--resume", input.resumeSessionId]),
   ];
