@@ -17,12 +17,16 @@ import {
   enqueuePlanWriteback,
   getEntryByPlanWriteback,
   holdWritebackForPush,
+  listStoppedWritebacks,
   releaseWritebackAfterPush,
   stopEntry,
+  WRITEBACK_STOP_CODES,
+  type WritebackStopCode,
 } from "../mergeQueue/store.js";
 import { compileOverlay } from "@fulcrumaxe/runner-protocol/planePush";
 import { PLAN_UPDATE_BRANCH_PREFIX, WritebackGitHubError, type WritebackGitHub } from "./planWritebackGitHub.js";
 import {
+  getLiveWriteback,
   getWriteback,
   insertOpening,
   loadWritebackContext,
@@ -101,6 +105,28 @@ export function writebackNotice(
   }
   if (n.kind === "plan_file_not_in_overlay") return `Add ${n.path} to the overlay paths.`;
   return "Plan update waiting";
+}
+
+/** The sentence for a stopped queue entry: the merge decision's own, then the reasons the queue itself stops a plan update with, then a plain fallback. */
+function stoppedSentence(reason: string, autoMerge: boolean): string {
+  // The switch is already on: the entry goes back to the queue at the next check unless something else holds it.
+  if (reason === "ready_human_merges" && autoMerge) return "Plan update ready. A person can merge it. If nothing else holds it, it is taken up again at the next queue check.";
+  if ((WRITEBACK_STOP_CODES as readonly string[]).includes(reason)) return writebackNotice({ kind: reason as WritebackStopCode });
+  if (reason === "merge_call_refused") return "GitHub refused to merge this plan update, for example because the branch also requires a review. A person merges it.";
+  if (reason === "ci_not_green") return "The checks on this plan update failed or did not finish in time. A person needs to look at it.";
+  if (reason === "merge_conflict") return "This plan update no longer merges cleanly. A person needs to look at it.";
+  return "This plan update stopped. A person needs to look at it.";
+}
+
+/** Every plan update of the repo that waits for a person, as the sentences the Repos screen shows. Read from what is stored: one that is resolved leaves by itself. */
+export async function listWritebackWaiting(client: Pick<PoolClient, "query">, input: { accountId: string; repoId: string; autoMerge: boolean }): Promise<string[]> {
+  const out: string[] = [];
+  const live = await getLiveWriteback(client, input.accountId, input.repoId);
+  if (live?.state === "needs_setup" && live.reason === "plan_file_not_in_overlay") out.push(writebackNotice({ kind: "plan_file_not_in_overlay", path: live.planPath }));
+  if (live?.state === "changed_by_other" && live.prNumber !== null) out.push(writebackNotice({ kind: "changed_by_other", prNumber: live.prNumber }));
+  // `writeback_changed_by_other` is left out: the record's own state above already says it.
+  for (const w of await listStoppedWritebacks(client, input)) if (w.reason !== "writeback_changed_by_other") out.push(`Pull request #${w.prNumber}: ${stoppedSentence(w.reason, input.autoMerge)}`);
+  return out;
 }
 
 // ---- the pure content ------------------------------------------------------------------------------------------------------------

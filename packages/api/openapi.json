@@ -31640,13 +31640,20 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "waiting": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
                     "auto_merge",
                     "default",
                     "merge_dial",
-                    "recent_merges"
+                    "recent_merges",
+                    "waiting"
                   ],
                   "additionalProperties": false
                 }
@@ -31813,13 +31820,20 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "waiting": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
                     "auto_merge",
                     "default",
                     "merge_dial",
-                    "recent_merges"
+                    "recent_merges",
+                    "waiting"
                   ],
                   "additionalProperties": false
                 }

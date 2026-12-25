@@ -109,6 +109,11 @@ export async function getWriteback(client: Queryable, accountId: string, id: str
   return one(client, `SELECT ${COLUMNS} FROM plan_writebacks WHERE account_id = $1 AND id = $2`, [accountId, id]);
 }
 
+/** The repo's live write-back (at most one), or null. */
+export async function getLiveWriteback(client: Queryable, accountId: string, repoId: string): Promise<PlanWritebackRow | null> {
+  return one(client, `SELECT ${COLUMNS} FROM plan_writebacks WHERE account_id = $1 AND repo_id = $2 AND state IN ${LIVE}`, [accountId, repoId]);
+}
+
 /** A new row for a branch the platform is about to make. The caller chose `id` so the branch name can carry it. */
 export async function insertOpening(
   client: Queryable,

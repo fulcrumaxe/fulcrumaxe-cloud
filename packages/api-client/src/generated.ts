@@ -3602,6 +3602,7 @@ export interface Operations {
         at: string;
         chosen: "act" | "announce";
       }>;
+      waiting: Array<string>;
     };
   };
   setPlanWritebackSetting: {
@@ -3621,6 +3622,7 @@ export interface Operations {
         at: string;
         chosen: "act" | "announce";
       }>;
+      waiting: Array<string>;
     };
   };
   keepPublicBranch: {
