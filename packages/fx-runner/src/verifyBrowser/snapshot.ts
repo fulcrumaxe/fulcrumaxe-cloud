@@ -38,12 +38,19 @@ export function cleanPageText(raw: string, max: number): string {
   return noLinks.replace(INVISIBLE, " ").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim().slice(0, max).trim();
 }
 
-// Characters the eye does not see; they are passed over so they cannot keep a split value from matching.
-const UNSEEN = /[\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
+// Characters the eye does not see (or sees as a blank or an accent); they are passed over so they cannot keep a split value from matching.
+const UNSEEN = /[\p{Default_Ignorable_Code_Point}\p{Mn}\u2028\u2029\u2800]/u;
 // What `maskSqueezed` reads past: white space, unseen characters and the marks between the sections of a snapshot.
-const PASSED_OVER = /[\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\uE000\uE001]/;
+const PASSED_OVER = /[\s\p{Default_Ignorable_Code_Point}\p{Mn}\u2028\u2029\u2800\uE000\uE001]/u;
 /** The same for the text of a whole page, whose line breaks come from its layout: what stands on two lines is joined by what is on screen (`maskSplit`), not here. */
-export const PASSED_OVER_ON_A_PAGE = /[^\S\n]|[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\uE000\uE001]/;
+export const PASSED_OVER_ON_A_PAGE = /[^\S\n]|[\p{Default_Ignorable_Code_Point}\p{Mn}\u2800\uE000\uE001]/u;
+
+/** A letter under its accent: cleaning puts a combining mark and the letter before it into one character, which would keep a value from matching. */
+function plain(char: string): string {
+  if (char < "\u0080") return char;
+  const parts = char.normalize("NFD");
+  return /^[A-Za-z][\u0300-\u036f]+$/.test(parts) ? parts[0]! : char;
+}
 
 /** `text` with every character of `hidden` taken out, each unbroken run of them shown as `[redacted]`. */
 const masked = (text: string, hidden: ReadonlySet<number>): string => {
@@ -57,27 +64,35 @@ const masked = (text: string, hidden: ReadonlySet<number>): string => {
  * value put on two lines, or joined apart, is still found. A match is tried only where a word starts in the text as it reads, and counts only when it reaches over
  * something that was passed over. It can only mask, and what it masks too much is page text beside an address or a token.
  */
-export function maskSqueezed(text: string, shapes: readonly RegExp[], passedOver: RegExp = PASSED_OVER): string {
+export function maskSqueezed(text: string, shapes: readonly RegExp[], passedOver: RegExp = PASSED_OVER, anywhere: readonly RegExp[] = []): string {
   let squeezed = "";
   const at: number[] = [];
+  const accented = new Set<number>();
   for (let i = 0; i < text.length; i += 1) {
     // A value with a covered word inside it is still that value, so our own mark is read past too.
     if (text.startsWith("[covered]", i)) {
       i += "[covered]".length - 1;
       continue;
     }
-    if (passedOver.test(text[i]!)) continue;
-    squeezed += text[i];
+    const point = String.fromCodePoint(text.codePointAt(i)!);
+    if (passedOver.test(point)) {
+      i += point.length - 1;
+      continue;
+    }
+    const letter = plain(text[i]!);
+    if (letter !== text[i]) accented.add(at.length);
+    squeezed += letter;
     at.push(i);
   }
   const starts = at.flatMap((i, k) => (i === 0 || !/[\p{L}\p{N}_]/u.test(text[i - 1]!) ? [k] : []));
   const hidden = new Set<number>();
   for (const shape of shapes) {
     const here = new RegExp(shape.source, `${shape.flags.replace(/[gy]/g, "")}y`);
-    for (const k of starts) {
+    for (const k of anywhere.includes(shape) ? at.keys() : starts) {
       here.lastIndex = 0;
       const length = squeezed.slice(k).match(here)?.[0].length ?? 0;
-      if (length === 0 || at[k + length - 1]! - at[k]! < length) continue;
+      // Only what the pattern could not see as the text stands: something was read past, a letter was under an accent, or (tried inside a word) the pattern looks behind it.
+      if (length === 0 || (at[k + length - 1]! - at[k]! < length && !(anywhere.includes(shape) && shape.source.startsWith("(?<")) &&![...accented].some((j) => j >= k && j < k + length))) continue;
       for (let j = k; j < k + length; j += 1) hidden.add(at[j]!);
     }
   }
