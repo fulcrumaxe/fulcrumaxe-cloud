@@ -135,11 +135,10 @@ describe("preview clone through the target [pg]", () => {
       expect(r.asked).toEqual([]);
     });
 
-    it("a run with no recorded head named no commit: it is cloned and judged as before", async () => {
+    it("a run with no recorded head is not cloned as an ordinary run: its review is asked for with nothing to show, which the checkout refuses", async () => {
       const none = await reviewed(OTHER, { headSha: undefined });
-      expect(none.run.status).toBe("succeeded");
       expect(none.asked).toEqual([]);
-      expect(none.clone).toEqual({ owner: "acme", name: "widgets" });
+      expect(none.clone).toEqual({ owner: "acme", name: "widgets", reviewAt: "", reviewBase: "" });
     });
   });
 

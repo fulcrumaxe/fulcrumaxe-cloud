@@ -109,4 +109,12 @@ describe("the reviewer's checkout can show the change", () => {
     // Left empty: there is no command. (The type does not let the field be left out.)
     for (const reviewBase of ["","-x", "a b", "a..b", "a:b", "a*", "x/"]) expect(() => buildReviewCheckoutCommand({ ...target, reviewBase }, "/w"), reviewBase).toThrow(CloneError);
   });
+
+  it("a review with no head commit is refused with the reason the card can say, whether or not a base came with it", () => {
+    for (const reviewBase of ["", "main"]) {
+      expect(() => buildReviewCheckoutCommand({ owner: "acme", name: "widgets", reviewAt: "", reviewBase }, "/w"), reviewBase).toThrow(
+        expect.objectContaining({ name: "CloneError", reason: "review_diff_unavailable" }),
+      );
+    }
+  });
 });

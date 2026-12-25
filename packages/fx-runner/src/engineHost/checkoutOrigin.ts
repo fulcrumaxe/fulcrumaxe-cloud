@@ -8,6 +8,8 @@
  *    repository token file (`$FX_ENGINE_REPO_TOKEN_FILE`) at each call, so a rotated token is used on the next call; the token is never in the config, in a URL or in an argument. It answers only for `host=github.com`.
  * Then, in the background, the real history is fetched (`--unshallow` for the runner's shallow base) so `git pull` works. A failure of either step is a fixed log line, never a failed start.
  */
+import { GIT_NO_MAINTENANCE } from "@fulcrumaxe/runner-protocol";
+
 const SLUG = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/;
 
 /** The repository's github.com HTTPS URL for an `owner/name` slug, or undefined when the slug is not a plain GitHub one (no path pieces, no `.`/`..`, no `.git` already on, no other characters). */
@@ -56,8 +58,11 @@ export const ORIGIN_SCRIPT = [
   '[ "$(git config --local --get branch.main.merge || true)" = refs/heads/main ] || git config --local branch.main.merge refs/heads/main',
 ].join("\n");
 
-/** The real history: everything the remote has (`--unshallow` first when the checkout is the runner's shallow one). No ref and no file of the checkout is moved by a fetch. */
-export const FETCH_SCRIPT = ["set -eu", GIT_GUARD, 'D=$(git rev-parse --git-dir)', 'if [ -e "$D/shallow.lock" ] || [ -e "$D/index.lock" ]; then echo "fx-fetch: a git lock is held, history fetch skipped" >&2; exit 0; fi', 'if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch --quiet --unshallow origin; else git fetch --quiet origin; fi'].join("\n");
+/**
+ * The real history: everything the remote has (`--unshallow` first when the checkout is the runner's shallow one). No ref and no file of the checkout is moved by a fetch.
+ * No automatic maintenance: it would go on rewriting `.git/shallow` and the packs in the background, under the engine's own first pull.
+ */
+export const FETCH_SCRIPT = ["set -eu", GIT_GUARD, 'D=$(git rev-parse --git-dir)', 'if [ -e "$D/shallow.lock" ] || [ -e "$D/index.lock" ]; then echo "fx-fetch: a git lock is held, history fetch skipped" >&2; exit 0; fi', `if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git ${GIT_NO_MAINTENANCE} fetch --quiet --unshallow origin; else git ${GIT_NO_MAINTENANCE} fetch --quiet origin; fi`].join("\n");
 
 /** The process specs' file and arguments (run with the checkout as the working directory). Every value reaches the script as an argument, never inside its text. */
 export const originArgs = (url: string): { file: string; args: string[] } => ({ file: "sh", args: ["-c", ORIGIN_SCRIPT, "fx-origin", url, CREDENTIAL_HELPER, ...CREDENTIAL_SCOPES] });

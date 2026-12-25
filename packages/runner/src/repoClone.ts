@@ -17,6 +17,7 @@
  * the script while the clone runs and once more when it ends).
  */
 
+import { GIT_NO_MAINTENANCE, GIT_NO_MAINTENANCE_CLONE } from "@fulcrumaxe/runner-protocol";
 import { redactText } from "@fx/runtime/src/redact.js";
 
 /** A clone that takes longer than this fails the run. Fits inside the preview's 9-minute cap. */
@@ -118,7 +119,8 @@ export const CLONE_SCRIPT = [
   // fresh start in that same sandbox, and a clone refuses a directory that is not empty, so a leftover CHECKOUT (a directory
   // holding a .git) is removed first. Anything that is not a checkout is left alone, and the clone then fails as it always did.
   'if [ -d "$2/.git" ]; then rm -rf "$2"; fi',
-  'git -c core.symlinks=false clone --depth 1 --single-branch --no-tags -c push.negotiate=true --quiet -- "$1" "$2" &',
+  // No automatic maintenance here or in any later fetch of this checkout, the agent's own included (the switch is kept in its config).
+  `git -c core.symlinks=false clone --depth 1 --single-branch --no-tags -c push.negotiate=true --quiet ${GIT_NO_MAINTENANCE_CLONE} -- "$1" "$2" &`,
   "pid=$!",
   'while kill -0 "$pid" 2>/dev/null; do',
   '  kb=$(du -sk "$2" 2>/dev/null | cut -f1)',
@@ -157,14 +159,14 @@ export const CLONE_PINNED_SCRIPT = [
   'if [ -d "$2/.git" ]; then rm -rf "$2"; fi',
   'git -c init.defaultBranch=fx init --quiet "$2" || exit $?',
   'git -C "$2" config core.symlinks false || exit $?',
-  'git -C "$2" -c core.symlinks=false fetch --depth 1 --no-tags --quiet "$1" "$4" &',
+  // Kept in the checkout's config too, so that a later fetch by anyone in it starts no maintenance either.
+  'git -C "$2" config maintenance.auto false && git -C "$2" config gc.auto 0 || exit $?',
+  `git -C "$2" ${GIT_NO_MAINTENANCE} -c core.symlinks=false fetch --depth 1 --no-tags --quiet "$1" "$4" &`,
   ...SIZE_WATCH,
   'git -C "$2" -c core.symlinks=false -c advice.detachedHead=false checkout --quiet --detach "$4" || exit $?',
   `[ "$(git -C "$2" rev-parse --verify HEAD)" = "$4" ] || exit ${CLONE_EXIT_NOT_PINNED}`,
   ...SIZE_CHECK,
 ].join("\n");
-
-const NO_MAINTENANCE = "-c maintenance.auto=false -c gc.auto=0";
 
 /**
  * Puts a checkout on the commit under review (`$4`), detached. It runs once, AFTER the dependency install of the default branch, so no script of the
@@ -177,7 +179,7 @@ export const REVIEW_CHECKOUT_SCRIPT = [
   'git -C "$2" config core.symlinks false || exit $?',
   // A fetch starts git's automatic maintenance in the background and does not wait for it. It rewrites `.git/shallow` and the packs while the next fetch
   // here deepens them, which fails that fetch ("shallow file has changed since we read it"). So no fetch of this script starts it.
-  `git -C "$2" cat-file -e "$4^{commit}" 2>/dev/null || git -C "$2" ${NO_MAINTENANCE} -c core.symlinks=false -c core.hooksPath=/dev/null fetch --no-tags --quiet "$1" "$4" || exit $?`,
+  `git -C "$2" cat-file -e "$4^{commit}" 2>/dev/null || git -C "$2" ${GIT_NO_MAINTENANCE} -c core.symlinks=false -c core.hooksPath=/dev/null fetch --no-tags --quiet "$1" "$4" || exit $?`,
   'git -C "$2" -c core.symlinks=false -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --force --detach "$4" || exit $?',
   `[ "$(git -C "$2" rev-parse --verify HEAD)" = "$4" ] || exit ${CLONE_EXIT_NOT_PINNED}`,
   // The reviewer sees the change with `git diff origin/<base>...<sha>`. The clone holds one commit of the default branch, so once that branch moved
@@ -187,7 +189,7 @@ export const REVIEW_CHECKOUT_SCRIPT = [
   `no() { echo "review checkout: $1" >&2; exit ${CLONE_EXIT_NO_DIFF}; }`,
   `base="\${FX_REVIEW_BASE:-}"; [ -n "$base" ] || no "no base branch given"`,
   'url=$1; dir=$2; max=$3; sha=$4',
-  `pull() { git -C "$dir" ${NO_MAINTENANCE} -c core.hooksPath=/dev/null fetch --no-tags --quiet "$@" "$url" "+refs/heads/$base:refs/remotes/origin/$base"; }`,
+  `pull() { git -C "$dir" ${GIT_NO_MAINTENANCE} -c core.hooksPath=/dev/null fetch --no-tags --quiet "$@" "$url" "+refs/heads/$base:refs/remotes/origin/$base"; }`,
   // A fetch that fails is tried once more: one dropped connection does not stop a review.
   `get() { pull "$@" || pull "$@" || no "fetch of the base branch failed (\${*:-first fetch}, git exit $?)"; kb=$(du -sk "$dir/.git" 2>/dev/null | cut -f1); [ "\${kb:-0}" -le "$max" ] || exit ${CLONE_EXIT_TOO_LARGE}; }`,
   'joined() { git -C "$dir" merge-base "refs/remotes/origin/$base" "$sha" >/dev/null 2>&1; }',
@@ -208,10 +210,11 @@ const BRANCH_RE = /^(?![-/.])(?!.*(\.\.|\/\/|@\{))[^\x00-\x20~^:?*[\\\x7f]{1,200
 
 /** `buildCloneCommand`'s companion for a reviewer's checkout: the same checks on the name, directory and commit. */
 export function buildReviewCheckoutCommand(target: CloneTarget, workdir: string, maxKb: number = MAX_CLONE_KB): { cmd: string; args: string[]; env: Record<string, string> } {
-  const { args } = buildCloneCommand({ owner: target.owner, name: target.name, sha: target.reviewAt }, workdir, maxKb);
   if (target.reviewAt === undefined) throw new Error("repository clone: no commit under review");
-  // No base branch (empty), or not a branch name: the reviewer never starts.
-  if (!BRANCH_RE.test(target.reviewBase)) throw new CloneError("review_diff_unavailable");
+  // No head commit or no base branch (empty), or a base that is not a branch name: the reviewer never starts. Asked before the commit is checked as a
+  // commit, which would fail an empty one with no reason the card can say.
+  if (target.reviewAt === "" || !BRANCH_RE.test(target.reviewBase)) throw new CloneError("review_diff_unavailable");
+  const { args } = buildCloneCommand({ owner: target.owner, name: target.name, sha: target.reviewAt }, workdir, maxKb);
   // The base branch is an environment variable of this one command: it is not in the run's environment, so the reviewer's session never has it.
   return { cmd: "sh", args: ["-c", REVIEW_CHECKOUT_SCRIPT, "fx-checkout", ...args.slice(3)], env: { FX_REVIEW_BASE: target.reviewBase } };
 }
@@ -232,7 +235,8 @@ export const DEEPEN_SCRIPT = [
   // Job control gives the fetch its own process group, so an oversize kill reaches git's helpers (index-pack, the transport) too: killed alone, the parent leaves them writing into the checkout while `rm -rf` walks it, and the removal fails with "Directory not empty".
   'set -m 2>/dev/null',
   // `--` ends the options, so a refspec that starts with a dash is a refspec (git then refuses it) and never an option such as `--upload-pack`.
-  'git fetch --depth=2147483647 -- origin "$@" &',
+  // No automatic maintenance: it would rewrite `.git/shallow` and the packs under this fetch or the agent's next one, and it outlives the size watch.
+  `git ${GIT_NO_MAINTENANCE} fetch --depth=2147483647 -- origin "$@" &`,
   'pid=$!',
   // However this shell ends (a signal to it, or a normal exit), the fetch's group goes with it. `-s KILL` is the spelling dash accepts for a negative pid.
   'trap "exit 143" TERM INT HUP',
