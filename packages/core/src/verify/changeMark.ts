@@ -39,11 +39,18 @@ const WRITES_OF: Readonly<Record<keyof typeof SERVER_THINGS, readonly RegExp[]>>
   other: [],
 };
 
+const routeOf = (write: string): string => write.replace(/ \/api\/(?:v1\/)?/, ' /').replace(/\/$/, '');
+
 /** Whether one write a journey sent is a write of this thing. */
 export function writeMakes(thing: keyof typeof SERVER_THINGS, write: string): boolean {
-  const asked = write.replace(/ \/api\/(?:v1\/)?/, ' /').replace(/\/$/, '');
-  return WRITES_OF[thing].some((re) => re.test(asked));
+  return WRITES_OF[thing].some((re) => re.test(routeOf(write)));
 }
+
+/** The app's writes that make a new thing. A write not on this list is not taken for one. */
+const CREATES: readonly RegExp[] = [
+  /^POST \/discussions$/, /^POST \/discussions\/[^/]+\/comments$/, /^POST \/work-items\/[^/]+\/corrections$/, /^POST \/account\/wallpapers(?:\/generate)?$/, /^POST \/interview-sessions$/,
+];
+export const writeCreates = (write: string): boolean => CREATES.some((re) => re.test(routeOf(write)));
 /** What stays in the browser: the server records nothing of it. */
 export const BROWSER_THINGS = ['theme', 'dock', 'windows', 'wallpaper', 'filters', 'icons'] as const;
 

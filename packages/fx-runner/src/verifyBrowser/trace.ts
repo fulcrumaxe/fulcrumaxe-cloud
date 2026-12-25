@@ -106,4 +106,8 @@ export class Trace {
   errorsOf(journey: string): number {
     return this.scopes.get(journey)?.errors ?? 0;
   }
+  /** The journey's first console error that was kept, for whoever reads the stored result. */
+  firstErrorOf(journey: string): string | undefined {
+    return this.scopes.get(journey)?.lines.find((line) => line.startsWith("error: "))?.slice("error: ".length);
+  }
 }

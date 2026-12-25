@@ -271,7 +271,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     // after the reload before anything else is clicked.
     // `acted`: the journeys where the tester clicked, typed, chose or pressed. A point that only opened and read saved nothing by the tester's own hand.
     const after = opts.savesPoints !== true ? undefined : { acted: answer.journeys.filter((j) => actedAt.has(j.id)).map((j) => j.id), seen_after_reload:answer.journeys.filter((j) => changedAt(j.id) !== undefined && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, changedAt(j.id)! + 1))).map((j) => j.id) };
-    return { ...answer, ...extra, ...writes, ...reloads, ...after, ...record };
+    const firsts = opts.savesPoints !== true ? [] : answer.journeys.flatMap((j) => { const line = trace.firstErrorOf(j.id); return line === undefined ? [] : [[j.id, line] as const]; });
+    return { ...answer, ...extra, ...writes, ...reloads, ...after, ...(firsts.length === 0 ? {} : { console_first: Object.fromEntries(firsts) }), ...record };
   };
   /** Where points are saved one by one, every file but the final answer says `partial`: the cloud never counts such a file as a finished check. */
   const writeAnswer = async (answer: Written, final = false): Promise<void> => {

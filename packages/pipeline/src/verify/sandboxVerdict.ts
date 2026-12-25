@@ -1,7 +1,7 @@
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
-import { isServerThing, writeMakes, type ServerThing } from '@fx/core/src/verify/changeMark.js';
-import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, personStepWords, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
+import { isBrowserThing, isServerThing, SERVER_THINGS, writeCreates, writeMakes,type ServerThing } from '@fx/core/src/verify/changeMark.js';
+import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, personStepWords, SAVED_IN, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
 import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type HeldBy, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
 import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './rules.js';
 
@@ -223,7 +223,8 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
   const outcome = judgeAnswer(journeys, envelope, context, needsRecord, reasons, held);
   const result = outcome.input.result;
   const said = testerSaid(envelope);
-  const input = result == null ? outcome.input : { ...outcome.input, result: [...fitVerifyResult(result.map((plain) => {
+  const note = noteOf(journeys, envelope, context);
+  const input = result == null ? outcome.input : { ...outcome.input, result: [...fitVerifyResult(result.map(note).map((plain) => {
     const r = reasons.has(plain.id) && plain.result === 'blocked' && plain.for_person === undefined ? { ...plain, for_person: reasons.get(plain.id)! } : plain;
     if (r.not_checked !== undefined || (r.result !== 'blocked' && r.result !== 'unverified')) return r;
     // The tester's own word is kept only where no rule of ours changed it. A rule that names no code here leaves none, and the card then quotes nothing.
@@ -231,6 +232,27 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
     return by === undefined ? r : { ...r, held_by: by };
   }))] };
   return { ...outcome, input: input as RowOutcome['input'], ...(needsRecord.length === 0 ? {} : { needsRecord }) };
+}
+
+/**
+ * For whoever reads a row later: on each judged point of a check that may save, its mark, where the tester said the change is kept and how many of its own writes the
+ * app accepted; and the first console error the browser server kept. Stored only, never judged and never shown on the card.
+ */
+function noteOf(journeys: readonly Journey[], envelope: unknown, context: SandboxVerdictContext): (r: JourneyResult) => JourneyResult {
+  const record = isObject(envelope) ? envelope[SANDBOX_ANSWER_KEY] : undefined;
+  const answer = isObject(record) && isObject(record.answer) ? record.answer : {};
+  const said = new Map((Array.isArray(answer.journeys) ? answer.journeys : []).filter(isObject).map((j) => [j.id, j.kept]));
+  const errors = isObject(answer.console_first) ? answer.console_first : {};
+  const lists = isObject(answer.refusals) && isObject(answer.refusals.journeys) ? answer.refusals.journeys : {};
+  return (r) => {
+    if (context.saves !== true || r.not_checked !== undefined) return r;
+    const mark = journeys.find((j) => j.id === r.id)?.change;
+    const kept = SAVED_IN.find((word) => word === said.get(r.id));
+    const list = Object.hasOwn(lists, r.id) ? lists[r.id] : undefined;
+    const wrote = isObject(list) && Array.isArray(list.wrote) ? list.wrote.length : 0;
+    const error = Object.hasOwn(errors, r.id) && typeof errors[r.id] === 'string' ? cleanVerifyText(errors[r.id] as string, 160) : '';
+    return { ...r, noted: { ...(mark === undefined ? {} : { mark }), ...(kept === undefined ? {} : { kept }), wrote }, ...(error === '' ? {} : { console_first: error }) };
+  };
 }
 
 /** What the answer file itself calls each journey, before any rule of ours. */
@@ -271,6 +293,7 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
   // Which journeys the tester acted in. A server that does not say leaves it unknown, which counts as acted.
   const actedIn = Array.isArray(said.acted) ? new Set<unknown>(said.acted) : undefined;
   delete said.acted;
+  delete said.console_first;
   // The server's mark on a file that is not the final answer (points saved one by one, or an answer handed back to the tester).
   const partial = said.partial === true;
   if (partial) delete said.partial;
@@ -283,7 +306,7 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
   const pointOf = new Map(journeys.map((j) => [j.id, j]));
   /** A passed point's mark and statement against the writes the browser saw while it was checked. */
   const saved = (id: string, kept: unknown) =>
-    context.saves !== true ? ('ok' as const) : judgeSaved(pointOf.get(id)?.change, kept as SavedIn | undefined, typeof wrote[id] === 'number' ? (wrote[id] as number) : undefined, pointOf.get(id)?.text ?? '', actedIn?.has(id));
+    context.saves !== true ? ('ok' as const) : judgeSaved(pointOf.get(id)?.change, kept as SavedIn | undefined, typeof wrote[id] === 'number' ? (wrote[id] as number) : undefined, pointOf.get(id)?.text ?? '', actedIn?.has(id), afterReload.has(id));
   /** A person has to look at these: what was said and what was recorded do not fit. */
   let unclear = false;
   const savedOnServer: string[] = [];
@@ -345,30 +368,41 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
               return hold('no_record_kind');
             }
           }
+          // A write of this point's own that the app answered 2xx, of the thing its mark names, is our own record that the server saved it. The tester's word for where
+          // the change is kept is then not asked for. The database's record of the run is still read after the put-back.
+          const ownWrite = list?.saved === true;
+          // Where the words speak of taking away, making a new thing is no write of it: a posted comment is no proof that one was deleted.
+          const takesAway = /\b(?:delet|remov|eras|discard|dismiss)|\bgone\b|\bclear(?:s|ed|ing)? away\b/i.test(pointOf.get(journey.id)?.text ?? '');
+          const recordedSave = context.saves === true && ownWrite && isServerThing(change) && (list?.wrote ?? []).some((w) => writeMakes(change, w) && !(takesAway && writeCreates(w)));
+          const kept = recordedSave ? 'server' : journey.kept;
+          // The mark says the browser keeps it, and our record says the app saved a thing of its own: the mark is wrong, and that is said as such.
+          if (context.saves === true && ownWrite && isBrowserThing(change) && (list?.wrote ?? []).some((w) => Object.keys(SERVER_THINGS).some((t) => writeMakes(t as ServerThing, w)))) {
+            unclear = true;
+            return hold('mark_unfit');
+          }
           // "The server puts it back" is only ever said of something the server saved.
-          if (context.saves === true && journey.put_back_by_server === true && journey.kept !== 'server') {
+          if (context.saves === true && journey.put_back_by_server === true && kept !== 'server') {
             unclear = true;
             return hold(reasons.has(journey.id) ? 'no_mark' : 'put_back_unsaved');
           }
-          const fit = saved(journey.id, journey.kept);
+          const fit = saved(journey.id, kept);
           // "Saved on the server" needs a write of this point's own that the app answered 2xx: the database's record counts for the whole run.
           // And a write of its own that the app answered 2xx contradicts "nothing" and "browser", whatever the count and the point's words say.
-          const ownWrite = list?.saved === true;
           // And it has to be a write of the thing the point's mark names: the run's record would hold that table for any other point's change just as well.
-          if (context.saves === true && journey.kept === 'server' && fit === 'ok' && ownWrite && isServerThing(change) && !(list?.wrote ?? []).some((w) => writeMakes(change, w))) {
+          if (context.saves === true && kept === 'server' && fit === 'ok' && ownWrite && isServerThing(change) && !recordedSave) {
             unclear = true;
             return hold('other_thing_saved');
           }
-          if (fit === 'person' || (context.saves === true && (journey.kept === 'server' ? fit === 'ok' && !ownWrite : ownWrite && (journey.kept === 'nothing' || journey.kept === 'browser')))) {
+          if (fit === 'person' || (context.saves === true && (kept === 'server' ? fit === 'ok' && !ownWrite : ownWrite && (kept === 'nothing' || kept === 'browser')))) {
             unclear = true;
-            return hold(reasons.has(journey.id) ? 'no_mark' : fit === 'person' ? 'save_mismatch' : journey.kept === 'server' ? 'no_write_seen' : 'unexpected_write');
+            return hold(reasons.has(journey.id) ? 'no_mark' : fit === 'person' ? 'save_mismatch' : kept === 'server' ? 'no_write_seen' : 'unexpected_write');
           }
           // A change passes only if the browser server itself read it on a page loaded after the last change: its word, not the tester's.
           if (context.saves === true && fit === 'ok' && change !== undefined && change !== 'none' && !afterReload.has(journey.id)) {
             unclear = true;
             return hold('not_seen_after_reload');
           }
-          if (journey.kept === 'server') savedOnServer.push(journey.id);
+          if (kept === 'server') savedOnServer.push(journey.id);
           if (context.saves === true && isServerThing(change)) needsRecord.push({ id: journey.id, thing: change });
           if (context.saves === true && journey.put_back_by_server === true) serverUndo += 1;
           const recorded = list !== undefined && Object.hasOwn(begun, journey.id) && fit === 'ok';
