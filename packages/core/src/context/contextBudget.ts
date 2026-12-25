@@ -29,7 +29,7 @@ export const ROLE_CONTEXT_DEFAULTS: Readonly<Record<ContextBudgetRole, number>> 
   fix: 43_008,
   "code-reviewer": 27_648,
   "acceptance-tester": 27_648,
-  "security-reviewer": 27_648,
+  "security-reviewer": 28_672,
   debater: 34_816,
 });
 

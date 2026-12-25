@@ -104,7 +104,8 @@ describe("the review prompt by execution mode, and the job's reviewed commit [pg
     });
     const { prompt } = await startReviewer(module(registry), w, "code-reviewer", "sandbox").catch(() => ({ prompt: "", out: null }));
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toContain(`git fetch origin fx/issue-7 && git checkout ${HEAD}`);
+    expect(seen[0]).toContain(`already checked out at commit ${HEAD}`);
+    expect(seen[0]).not.toContain("git fetch");
     expect(seen[0]).not.toContain("detached HEAD");
     expect(prompt === "" || seen[0] === prompt).toBe(true);
   });

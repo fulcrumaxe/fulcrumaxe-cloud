@@ -331,6 +331,7 @@ export async function startReviewerBody(
     contextAssembly: { ms: assemblyMs },
     clone: true,
     headSha: pr.headSha,
+    reviewBase: pr.baseRef,
     expectedExecutionMode: ctx.executionMode,
   }));
   if (!started.ok) return { role, runId: null, reason: started.reason };

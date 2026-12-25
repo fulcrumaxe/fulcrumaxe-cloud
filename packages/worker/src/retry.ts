@@ -6,6 +6,7 @@ import { BUILD_BRANCH_KIND } from "@fx/core/src/work-items/buildIdentity.js";
 import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { IdempotencyKeyTakenError, NoSpecVersionError, RunPrecheckRefusedError, StartBlockedError, WorkItemHaltedError, ExecutionModeChangedError, recordBuildBranch, RUNNER_RUN_BRANCH, isRunnerMode, cancelRun, acceptQueuedRunnerRun, checkRetryAuthor, EXECUTOR_ROLE, startAgentRun, type AuthorCheckProvider, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { restartReviewBase } from "./continuation.js";
 import { createRunLaunch, type RunFollower } from "./starter.js";
 import { advanceRunInput, PUBLISH_HALTED, type AdvanceRunRequest } from "./advance.js";
 // A relative import: @fx/model-router is not a dependency of this package and this change may not touch the lockfile.
@@ -34,7 +35,7 @@ import { RunActionInputError, RunActionRefusedError, RunActionUnavailableError, 
  */
 export const RETRY_OF_START_REQUEST: Record<keyof AdvanceRunRequest, "restored" | "not_kept" | "fresh" | "checked"> = {
   accountId: "restored", workItemId: "restored", role: "restored", prompt: "restored", clone: "restored", pr: "restored", headSha: "restored",
-  expectedExecutionMode: "restored", specVersionId: "restored", parentRunId: "restored", buildBranch: "restored", fixedBranch: "restored",
+  expectedExecutionMode: "restored", reviewBase: "restored", specVersionId: "restored", parentRunId: "restored", buildBranch: "restored", fixedBranch: "restored",
   contextSections: "not_kept", contextAssembly: "not_kept", contextSpill: "not_kept", memoryTokens: "not_kept", jobMemory: "not_kept",
   step: "fresh", runId: "fresh", decisionSnapshot: "fresh",
   haltEpoch: "checked", exclusive: "checked",
@@ -133,6 +134,8 @@ interface Found {
   failureReason: string | null;
   /** The retained start prompt; null when no `run.input` row exists or only its hash was kept. */
   prompt: string | null;
+  /** What was recorded with that row. */
+  meta: unknown;
   /** What a retry of this run can start (see `retryKind`). */
   kind: RetryKind;
 }
@@ -196,7 +199,7 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
       const run = (
         await client.query<RunRow>("SELECT id, status, role, work_item_id, dispatch_pr_number, head_sha, execution_mode, spec_version_id FROM agent_runs WHERE id = $1 AND account_id = $2", [runId, accountId])
       ).rows[0];
-      const input = (await client.query<{ payload: { prompt?: unknown } }>("SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.input' ORDER BY seq LIMIT 1", [runId])).rows[0];
+      const input = (await client.query<{ payload: { prompt?: unknown; meta?: unknown } }>("SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.input' ORDER BY seq LIMIT 1", [runId])).rows[0];
       const prompt = typeof input?.payload.prompt === "string" ? input.payload.prompt : null;
       const why = (
         await client.query<{ v: string | null }>(
@@ -205,7 +208,7 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
         )
       ).rows[0]?.v;
       const origin = run ? (await client.query<{ key: string | null }>(`SELECT ${originKeySql("$1::uuid")} AS key`, [runId])).rows[0]?.key ?? null : null;
-      return { run, prompt, kind: retryKind(run?.role ?? "", origin), failureReason: typeof why === "string" && CODE_RE.test(why) ? why : null };
+      return { run, prompt, meta: input?.payload.meta, kind: retryKind(run?.role ?? "", origin), failureReason: typeof why === "string" && CODE_RE.test(why) ? why : null };
     });
     const run = found.run;
     if (!run) return refused("target_not_found");
@@ -317,6 +320,8 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
           role: run.role,
           prompt,
           clone: true,
+          // The branch a review compares with, as it was recorded with the run being retried.
+          ...(kind.kind === "review" ? restartReviewBase(found.meta, found.prompt!) : {}),
           pr: seat.pr ?? dispatchPr,
           ...((seat.headSha ?? run.head_sha) === null ? {} : { headSha: (seat.headSha ?? run.head_sha)! }),
           ...(run.execution_mode === null ? {} : { expectedExecutionMode: run.execution_mode }),

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { PREVIEW_WORKDIR, EXECUTOR_ROLE } from "@fx/runner";
-import { assembleSeatPrompt, type ContinueAfterLimitInput } from "@fx/pipeline";
+import { assembleSeatPrompt, reviewBaseOf, type ContinueAfterLimitInput } from "@fx/pipeline";
 import { resolveBuildIdentity, type BuildIdentityRefusal } from "@fx/core/src/work-items/buildIdentity.js";
 import type { SeatRefusal, SeatRequest, SeatResult } from "./seat.js";
 
@@ -61,6 +61,16 @@ const storedInput = async (client: PoolClient, accountId: string, runId: string)
   (await client.query<{ payload: StoredInput }>(`SELECT payload FROM run_events WHERE account_id = $1 AND run_id = $2 AND kind = 'run.input' ORDER BY seq LIMIT 1`, [accountId, runId])).rows[0]?.payload;
 
 /**
+ * The base branch a review is started again with: what was recorded with the run. A run from before that recording has only the platform's words above the
+ * Spec in its stored prompt (`reviewBaseOf`). Neither: the review is started without one, and its checkout refuses it (`review_diff_unavailable`).
+ */
+export const restartReviewBase = (meta: unknown, prompt: string): { reviewBase?: string } => {
+  const recorded = (meta as { review_base?: unknown } | null | undefined)?.review_base;
+  const reviewBase = typeof recorded === "string" && recorded !== "" ? recorded : reviewBaseOf(prompt);
+  return reviewBase === undefined ? {} : { reviewBase };
+};
+
+/**
  * The prompt this run starts again from, with the run it came from. Executor: the nearest run on its own parent chain (at most 32 parents) that stored a start prompt.
  * Any other seat: the chain's first run, named by the ended run's own `continuation_base_run_id` (or the ended run itself), which must be the same item and the same role.
  */
@@ -116,7 +126,8 @@ export async function continuationStartInput(deps: ContinuationDeps, accountId: 
       : (await client.query<{ id: string }>(`SELECT id FROM spec_versions WHERE account_id = $1 AND work_item_id = $2 ORDER BY version DESC LIMIT 1`, [accountId, workItemId])).rows[0]?.id ?? null;
     // D#483 S5-b2c-3 (R7): the executor's issue number is the build identity's (a planned PR child's is its parent's, and its launch checks are run again now).
     const identity = row.role === EXECUTOR_ROLE ? await resolveBuildIdentity(client, accountId, workItemId, "start") : null;
-    return { ...row, workItemId, identity, summary: note.rows[0]?.summary ?? undefined, base, specMoved: row.role !== EXECUTOR_ROLE && row.spec_version_id !== null && newest !== row.spec_version_id };
+    const meta = (await storedInput(client, accountId, endedRunId))?.meta;
+    return { ...row, workItemId, identity, meta, summary: note.rows[0]?.summary ?? undefined, base, specMoved: row.role !== EXECUTOR_ROLE && row.spec_version_id !== null && newest !== row.spec_version_id };
   });
   if (!ended) return REFUSE("run_not_found");
   const isExecutor = ended.role === EXECUTOR_ROLE;
@@ -146,6 +157,6 @@ export async function continuationStartInput(deps: ContinuationDeps, accountId: 
     ...(ended.run_mode === null ? {} : { expectedExecutionMode: ended.run_mode }),
     // The executor's clone is for the fresh session only (its kept workspace is gone or from another image): a resume clones nothing.
     ...(isExecutor || rule.clone ? { workdir: PREVIEW_WORKDIR } : {}),
-    ...((isExecutor || rule.clone) && ended.gh_owner !== null && ended.gh_name !== null ? { cloneRepo: { owner: ended.gh_owner, name: ended.gh_name } } : {}),
+    ...((isExecutor || rule.clone) && ended.gh_owner !== null && ended.gh_name !== null ? { cloneRepo: { owner: ended.gh_owner, name: ended.gh_name, ...(SITE_RULES.reviewer.roles.includes(ended.role) ? restartReviewBase(ended.meta, ended.base.prompt) : {}) } } : {}),
   };
 }

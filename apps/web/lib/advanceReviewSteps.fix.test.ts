@@ -133,9 +133,11 @@ describe("D#519 MQ3-b-2: startReviewerBody with a delta", () => {
   it("passes the delta to the prompt unchanged, under a key of its own, and a bad delta is a fixed reason with no run", async () => {
     const f = fixture("sandbox");
     expect(await startReviewerBody(f.worker, WHO, f.ctx, PR, "code-reviewer", [], 0, 0, DELTA)).toEqual({ role: "code-reviewer", runId: "r1", reason: null });
-    const req = f.started.mock.calls[0]!.at(-1) as { prompt: string; step: string };
-    expect(req.prompt).toContain(`git diff ${PR_SIDE}..${HEAD}`);
-    expect(req.prompt).toContain(`git diff ${MAIN_SIDE}..${HEAD}`);
+    const req = f.started.mock.calls[0]!.at(-1) as { prompt: string; step: string; reviewBase?: string };
+    expect(req.prompt).toContain(`git diff --no-ext-diff --no-textconv ${PR_SIDE}..${HEAD}`);
+    expect(req.prompt).toContain(`git diff --no-ext-diff --no-textconv ${MAIN_SIDE}..${HEAD}`);
+    // The base branch goes to the sandbox's checkout, which fetches enough of it to compare with.
+    expect(req.reviewBase).toBe(PR.baseRef);
     expect(req.step).toBe(`delta:${HEAD}:code-reviewer`);
     const g = fixture("sandbox");
     const out = await startReviewerBody(g.worker, WHO, g.ctx, PR, "code-reviewer", [], 0, 0, { ...DELTA, changedFiles: [] });

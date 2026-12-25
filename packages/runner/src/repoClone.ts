@@ -28,7 +28,9 @@ export const CLONE_EXIT_TOO_LARGE = 87;
 /** The fixed directory a preview's repository is cloned into, and the agent works in. */
 export const PREVIEW_WORKDIR = "/vercel/sandbox/repo";
 
-export type CloneFailureReason = "clone_failed" | "clone_too_large";
+export type CloneFailureReason = "clone_failed" | "clone_too_large" | "review_diff_unavailable";
+/** The review checkout's exit code for "the reviewer could not see the change": no merge base with the base branch, or an empty diff. */
+export const CLONE_EXIT_NO_DIFF = 91;
 
 /** What a failed clone leaves for the operator: its exit code (null when it was killed at the time limit) and the redacted end of its output. */
 export interface CloneFailureDetail {
@@ -68,7 +70,14 @@ export function redactedCloneTail(raw: string, truncated: boolean, secrets: read
   return redacted.length > CLONE_TAIL_MAX_CHARS ? redacted.slice(-CLONE_TAIL_MAX_CHARS) : redacted;
 }
 
-export interface CloneTarget {
+/**
+ * `reviewAt`: a reviewer's run. After the default-branch clone and its dependency install, the platform puts the checkout on this commit, the one under
+ * review; the agent is started only when HEAD is that commit and the change can be shown. It cannot be asked for without the branch the change is
+ * compared with: the two come together or not at all.
+ */
+export type CloneTarget = CloneRepository & ({ reviewAt?: undefined; reviewBase?: undefined } | { reviewAt: string; /** The pull request's base branch; empty: none is known, and the checkout refuses. */ reviewBase: string });
+
+interface CloneRepository {
   owner: string;
   name: string;
   /**
@@ -76,11 +85,6 @@ export interface CloneTarget {
    * cites are re-read at; other callers leave it unset and keep the default-branch clone.
    */
   sha?: string;
-  /**
-   * A reviewer's run: after the default-branch clone and its dependency install, the platform puts the checkout on this commit, the one under
-   * review. The agent is started only when HEAD is that commit.
-   */
-  reviewAt?: string;
 }
 
 /** GitHub owner and repository names: letters, digits, dot, dash and underscore only. */
@@ -160,6 +164,8 @@ export const CLONE_PINNED_SCRIPT = [
   ...SIZE_CHECK,
 ].join("\n");
 
+const NO_MAINTENANCE = "-c maintenance.auto=false -c gc.auto=0";
+
 /**
  * Puts a checkout on the commit under review (`$4`), detached. It runs once, AFTER the dependency install of the default branch, so no script of the
  * change has run when the review starts and `.git` has not been in the change's hands. Tracked files the install changed are put back; untracked ones
@@ -169,16 +175,45 @@ export const CLONE_PINNED_SCRIPT = [
  */
 export const REVIEW_CHECKOUT_SCRIPT = [
   'git -C "$2" config core.symlinks false || exit $?',
-  'git -C "$2" cat-file -e "$4^{commit}" 2>/dev/null || git -C "$2" -c core.symlinks=false -c core.hooksPath=/dev/null fetch --no-tags --quiet "$1" "$4" || exit $?',
+  // A fetch starts git's automatic maintenance in the background and does not wait for it. It rewrites `.git/shallow` and the packs while the next fetch
+  // here deepens them, which fails that fetch ("shallow file has changed since we read it"). So no fetch of this script starts it.
+  `git -C "$2" cat-file -e "$4^{commit}" 2>/dev/null || git -C "$2" ${NO_MAINTENANCE} -c core.symlinks=false -c core.hooksPath=/dev/null fetch --no-tags --quiet "$1" "$4" || exit $?`,
   'git -C "$2" -c core.symlinks=false -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --force --detach "$4" || exit $?',
   `[ "$(git -C "$2" rev-parse --verify HEAD)" = "$4" ] || exit ${CLONE_EXIT_NOT_PINNED}`,
+  // The reviewer sees the change with `git diff origin/<base>...<sha>`. The clone holds one commit of the default branch, so once that branch moved
+  // past the point the change started from there is no merge base, and a stacked change's base is not there at all. `FX_REVIEW_BASE` is the base branch
+  // (none: no start). It is fetched and deepened until the merge base is there, and the reviewer starts only where that diff answers and is not empty.
+  // Every such exit says which of its reasons it was, in fixed words: no address, no name from the repository.
+  `no() { echo "review checkout: $1" >&2; exit ${CLONE_EXIT_NO_DIFF}; }`,
+  `base="\${FX_REVIEW_BASE:-}"; [ -n "$base" ] || no "no base branch given"`,
+  'url=$1; dir=$2; max=$3; sha=$4',
+  `pull() { git -C "$dir" ${NO_MAINTENANCE} -c core.hooksPath=/dev/null fetch --no-tags --quiet "$@" "$url" "+refs/heads/$base:refs/remotes/origin/$base"; }`,
+  // A fetch that fails is tried once more: one dropped connection does not stop a review.
+  `get() { pull "$@" || pull "$@" || no "fetch of the base branch failed (\${*:-first fetch}, git exit $?)"; kb=$(du -sk "$dir/.git" 2>/dev/null | cut -f1); [ "\${kb:-0}" -le "$max" ] || exit ${CLONE_EXIT_TOO_LARGE}; }`,
+  'joined() { git -C "$dir" merge-base "refs/remotes/origin/$base" "$sha" >/dev/null 2>&1; }',
+  // Nothing is fetched where the diff can already be read, so a second pass needs no remote.
+  "joined || get",
+  'for more in 50 500 5000; do joined && break; get --deepen="$more"; done',
+  'if ! joined && [ -f "$dir/.git/shallow" ]; then get --unshallow; fi',
+  // Measured once more whether or not anything was fetched here: the review commit's own fetch is inside the limit too.
+  `kb=$(du -sk "$dir/.git" 2>/dev/null | cut -f1); [ "\${kb:-0}" -le "$max" ] || exit ${CLONE_EXIT_TOO_LARGE}`,
+  'git -C "$dir" diff --no-ext-diff --no-textconv --quiet "refs/remotes/origin/$base...$sha"',
+  'rc=$?',
+  `if [ $rc -eq 0 ]; then no "nothing differs from the base branch"; fi`,
+  `if [ $rc -ne 1 ]; then if joined; then no "git diff failed (git exit $rc)"; else no "no common history with the base branch (git exit $rc)"; fi; fi`,
 ].join("\n");
 
+/** A branch name that is safe to put in a refspec: it reaches the script as one quoted argument. */
+const BRANCH_RE = /^(?![-/.])(?!.*(\.\.|\/\/|@\{))[^\x00-\x20~^:?*[\\\x7f]{1,200}(?<![/.])$/;
+
 /** `buildCloneCommand`'s companion for a reviewer's checkout: the same checks on the name, directory and commit. */
-export function buildReviewCheckoutCommand(target: CloneTarget, workdir: string, maxKb: number = MAX_CLONE_KB): { cmd: string; args: string[] } {
+export function buildReviewCheckoutCommand(target: CloneTarget, workdir: string, maxKb: number = MAX_CLONE_KB): { cmd: string; args: string[]; env: Record<string, string> } {
   const { args } = buildCloneCommand({ owner: target.owner, name: target.name, sha: target.reviewAt }, workdir, maxKb);
   if (target.reviewAt === undefined) throw new Error("repository clone: no commit under review");
-  return { cmd: "sh", args: ["-c", REVIEW_CHECKOUT_SCRIPT, "fx-checkout", ...args.slice(3)] };
+  // No base branch (empty), or not a branch name: the reviewer never starts.
+  if (!BRANCH_RE.test(target.reviewBase)) throw new CloneError("review_diff_unavailable");
+  // The base branch is an environment variable of this one command: it is not in the run's environment, so the reviewer's session never has it.
+  return { cmd: "sh", args: ["-c", REVIEW_CHECKOUT_SCRIPT, "fx-checkout", ...args.slice(3)], env: { FX_REVIEW_BASE: target.reviewBase } };
 }
 
 /**

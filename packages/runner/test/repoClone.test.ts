@@ -131,8 +131,8 @@ describe("the clone script on a real shell (local repository standing in for the
     expect(run(`file://${origin}`, dir, MAX_CLONE_KB).status).toBe(0);
     const side = execFileSync("git", ["-C", origin, "rev-parse", "side"], { encoding: "utf8" }).trim();
     const to = (sha: string, url = `file://${origin}`) => {
-      const built = buildReviewCheckoutCommand({ owner: "acme", name: "widgets", reviewAt: sha }, dir);
-      return spawnSync(built.cmd, ["-c", REVIEW_CHECKOUT_SCRIPT, "fx-checkout", url, dir, String(MAX_CLONE_KB), sha], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: 60_000 });
+      const built = buildReviewCheckoutCommand({ owner: "acme", name: "widgets", reviewAt: sha, reviewBase: "trunk" }, dir);
+      return spawnSync(built.cmd, ["-c", REVIEW_CHECKOUT_SCRIPT, "fx-checkout", url, dir, String(MAX_CLONE_KB), sha], { encoding: "utf8", env: { ...process.env, ...built.env, GIT_TERMINAL_PROMPT: "0" }, timeout: 60_000 });
     };
     expect(to(side).status).toBe(0);
     expect(head(dir)).toBe(side);

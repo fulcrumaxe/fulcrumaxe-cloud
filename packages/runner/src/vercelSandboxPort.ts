@@ -20,13 +20,15 @@ import {
   INSTALL_TAIL_MAX_CHARS,
   INSTALL_TIMEOUT_MS,
   depsPromptLine,
+  DEPS_INSTALLED_LINE,
+  DEPS_INSTALLED_REVIEW_LINE,
   installEnv,
   type DepsOutcome,
 } from "./depsInstall.js";
 import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { REVIEWER_ROLES } from "@fx/core/src/runActions/retryKind.js";
 import { DepsUnsupportedError } from "./executionTarget.js";
-import { CLONE_EXIT_TOO_LARGE, CLONE_OUTPUT_BUFFER_CHARS, CLONE_TIMEOUT_MS, CloneError, buildCloneCommand, buildReviewCheckoutCommand, redactedCloneTail, type CloneTarget } from "./repoClone.js";
+import { CLONE_EXIT_NO_DIFF, CLONE_EXIT_TOO_LARGE, CLONE_OUTPUT_BUFFER_CHARS, CLONE_TIMEOUT_MS, CloneError, buildCloneCommand, buildReviewCheckoutCommand, redactedCloneTail, type CloneTarget } from "./repoClone.js";
 import { isKnownStreamJsonType, isMalformedAssistant, normalizeMessage } from "@fx/runtime/src/streamJson.js";
 import type { AgentHandle, NormalizedEvent } from "./types.js";
 import { assertSandboxEnvMatchesRole } from "./fakeSandbox.js";
@@ -1462,9 +1464,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
    * command is built by `buildCloneCommand` (fixed script, values as arguments). Its output is drained and never kept.
    * Past the time bound it is killed. Throws `CloneError` with a fixed reason; the launch fails with it.
    */
-  async function cloneRepository(sandbox: SdkSandbox, clone: CloneTarget, workdir: string, env: Record<string, string>, built = buildCloneCommand(clone, workdir)): Promise<void> {
+  async function cloneRepository(sandbox: SdkSandbox, clone: CloneTarget, workdir: string, env: Record<string, string>, built: { cmd: string; args: string[]; env?: Record<string, string> } = buildCloneCommand(clone, workdir)): Promise<void> {
     const command = await guarded("runCommand", () =>
-      sandbox.runCommand({ cmd: built.cmd, args: built.args, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, detached: true, signal: signal() }),
+      sandbox.runCommand({ cmd: built.cmd, args: built.args, env: { ...env, ...built.env, GIT_TERMINAL_PROMPT: "0" }, detached: true, signal: signal() }),
     );
     // Only the end of the output is held (bounded memory); it is read for the operator only if the clone fails.
     let held = "";
@@ -1488,6 +1490,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       return undefined;
     });
     if (exit?.exitCode === CLONE_EXIT_TOO_LARGE) throw new CloneError("clone_too_large");
+    if (exit?.exitCode === CLONE_EXIT_NO_DIFF) throw new CloneError("review_diff_unavailable", { exitCode: exit.exitCode, tail: redactedCloneTail(held, truncated, Object.values(env).filter((v) => v.length >= 12)) });
     if (exit?.exitCode !== 0) {
       // Credential shapes are removed, and so are the env's own values (long ones only: a short value like "1" would shred the text).
       const tail = redactedCloneTail(held, truncated, Object.values(env).filter((v) => v.length >= 12));
@@ -1791,6 +1794,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         await mark("sandbox_ready");
         if (opts.clone !== undefined && !resuming) {
           if (opts.workdir === undefined) throw new Error("createVercelSandboxPort: a clone needs a workdir");
+          // A review that cannot be put on its change (no base branch) ends here, before anything is cloned or installed.
+          if (opts.clone.reviewAt !== undefined) buildReviewCheckoutCommand(opts.clone, opts.workdir);
           await cloneRepository(sandbox, opts.clone, opts.workdir, opts.env);
           if (run.stopped) return undefined;
           await mark("cloned");
@@ -1804,7 +1809,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
             // A review of a project that can never be installed could not count: it ends here, before any model is called.
             if (REVIEWER_ROLES.includes(opts.role)) throw new DepsUnsupportedError(deps.cause);
           }
-          const line = depsPromptLine(deps.outcome);
+          const said = depsPromptLine(deps.outcome);
+          const line = said === DEPS_INSTALLED_LINE && opts.clone?.reviewAt !== undefined && !resuming ? DEPS_INSTALLED_REVIEW_LINE : said;
           // A reviewer's pass counts only where an install mark says how the project was set up, so "nothing to install" is marked too.
           if (line === undefined) await mark("deps_none");
           if (line !== undefined) {
