@@ -5871,6 +5871,10 @@
                                 "verified_consent_stale",
                                 "sandbox_stopped",
                                 "sandbox_not_started",
+                                "sandbox_start_timed_out",
+                                "sandbox_start_busy",
+                                "sandbox_start_unpaid",
+                                "sandbox_start_not_allowed",
                                 "practice_not_made",
                                 "run_timed_out",
                                 "test_account_missing",
@@ -6131,7 +6135,8 @@
                                 "daily_count",
                                 "needs_sign_in",
                                 "account_budget",
-                                "sandbox_capacity"
+                                "sandbox_capacity",
+                                "sandbox_restart"
                               ]
                             },
                             "since": {

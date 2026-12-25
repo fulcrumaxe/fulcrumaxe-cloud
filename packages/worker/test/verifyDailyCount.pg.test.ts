@@ -43,6 +43,8 @@ class Starter implements RunStarter {
     await admin.query(`INSERT INTO agent_runs (id, account_id, role, runtime, status, head_sha) VALUES ($1, $2, $3, 'local', 'pending', $4)`, [runId, input.accountId, input.role, input.headSha]);
     await admin.query(`INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)`, [input.accountId, key, runId, input.idempotency!.requestHash]);
     await admin.query("UPDATE agent_runs SET status = $2 WHERE id = $1", [runId, this.fail ? "failed" : "running"]);
+    // As the real start does: why it failed is on the run's status event.
+    if (this.fail) await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.status_changed', '{"from":"pending","to":"failed","failureReason":"sandbox_busy"}'::jsonb)`, [input.accountId, runId]);
     if (this.fail) throw new DispatchFailedError(runId, new Error("busy"), "sandbox_busy");
     return { runId };
   }
@@ -150,17 +152,25 @@ describe("D#6: browser checks started per repository and UTC day [pg]", { timeou
     expect(await reread(second.row.id)).toMatchObject({ status: "running", hold_reason: null });
   });
 
-  it("a sandbox that never started uses no place, and its row is not tried again by itself", async () => {
+  it("a sandbox that was tried and did not start uses a place, so repeats are bounded by the day", async () => {
     const repo = await newCheckedRepo();
     starter.fail = true;
     const failed = await nextRow(repo);
-    expect(await ready(repo, failed.row)).toBe("ended");
+    expect(await ready(repo, failed.row)).toBe("held");
+    expect(await count(repo)).toBe(1);
     expect(await ready(repo, failed.row)).toBe("held");
     expect(starter.calls).toHaveLength(1);
-    expect(await reread(failed.row.id)).toMatchObject({ status: "unverified", reason_code: "run_failed" });
-    expect(await count(repo)).toBe(0);
+    expect((await view(failed.itemId))?.hold?.reason).toBe("sandbox_restart");
+    // Once the wait has passed, the repeat meets the day's count like any start.
+    await admin.query("BEGIN");
+    await admin.query("SET LOCAL session_replication_role = replica");
+    await admin.query("UPDATE agent_runs SET created_at = created_at - interval '10 minutes', ended_at = ended_at - interval '10 minutes' WHERE id = (SELECT run_id FROM agent_run_idempotency_keys WHERE idempotency_key = $1)", [`verify-stage:${failed.row.id}`]);
+    await admin.query("COMMIT");
+    expect(await ready(repo, failed.row)).toBe("held");
+    expect(starter.calls).toHaveLength(1);
+    expect((await view(failed.itemId))?.hold?.reason).toBe("daily_count");
     starter.fail = false;
-    expect(await ready(repo, (await nextRow(repo)).row)).toBe("started");
+    expect(await ready(repo, (await nextRow(repo)).row)).toBe("held");
   });
 
   it("zero starts nothing", async () => {

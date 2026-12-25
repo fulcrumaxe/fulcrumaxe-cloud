@@ -4,7 +4,7 @@ import { cleanVerifyText, type PersonPoint } from '../verify/journeys.js';
 import { PERSON_NOTE_MAX, readPersonCheck, requiredPoints, type PersonCheck } from '../verify/personAnswers.js';
 import { readWaitsFor } from '../verify/queue.js';
 import { readFamily, resolveVerifyHome, unfinishedSibling, type FamilyMember } from '../verify/siblings.js';
-import { ACCOUNT_CHECKS, VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, isVerifyDetailCode, runFailureReasonSql, verifyWaitOf, type VerifyRunWait, type AccountCheck, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
+import { ACCOUNT_CHECKS, VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, isSandboxStartFailure, isVerifyDetailCode,runFailureReasonSql, verifyWaitOf, type VerifyRunWait, type AccountCheck, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
 
 /**
  * D#749 V4b: the verify section of an item's activity read. The newest verify row of the item (one row per merge), read only, from `verify_rows` and
@@ -264,7 +264,8 @@ async function readRunWait(client: Pick<PoolClient, 'query'>, accountId: string,
     [accountId, verifyStageRunKey(rowId)],
   );
   const run = rows[0];
-  const reason = run === undefined ? null : verifyWaitOf(run.status, run.failure_reason);
+  // A row still waiting whose newest run is a failed start is one that is started again (the last try ends the row instead).
+  const reason = run === undefined ? null : (verifyWaitOf(run.status, run.failure_reason) ?? (isSandboxStartFailure(run.status, run.failure_reason) ? 'sandbox_restart' : null));
   return reason === null ? undefined : { reason, since: run!.created_at.toISOString() };
 }
 

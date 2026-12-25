@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DEPLOY_VERIFIER_ROLE } from "@fulcrumaxe/runner-protocol";
-import { DispatchFailedError, type StartAgentRunInput } from "@fx/runner";
+import { DispatchFailedError, JobIssueError, type StartAgentRunInput } from "@fx/runner";
+import { providerRefusal } from "../../runner/test/helpers/sdkError.js";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
@@ -37,7 +38,9 @@ const KEY_RE = /^verify-stage:[0-9a-f-]{36}(:[1-9])?(:p\d+)?(:w\d+)?$/;
 const sha = (c: string): string => c.repeat(40);
 const shaN = (n: number): string => n.toString(16).padStart(40, "0");
 
-type StartResult = "running" | "budget" | "capacity" | "not_started";
+type StartResult = "running" | "budget" | "capacity" | "not_started" | "broken" | "unauthorized" | "unpaid" | "refused" | "job_refused";
+/** Starts that fail in a way no later try would mend, each with what the start threw: the provider's refusal is the installed SDK's own error. */
+const PERMANENT: Record<string, () => Error> = { unauthorized: () => providerRefusal(401), unpaid: () => providerRefusal(402), refused: () => providerRefusal(403), job_refused: () => new JobIssueError("no_repository") };
 
 async function statusEvent(admin: PoolClient, accountId: string, runId: string, to: string, failureReason: string | null): Promise<void> {
   await event(admin, accountId, runId, "run.status_changed", { from: "running", to, ...(failureReason === null ? {} : { failureReason }) });
@@ -61,13 +64,15 @@ class SandboxStarter implements RunStarter {
     const existing = await admin.query<{ run_id: string }>("SELECT run_id FROM agent_run_idempotency_keys WHERE account_id = $1 AND idempotency_key = $2", [input.accountId, key]);
     if (existing.rows[0] !== undefined) return { runId: existing.rows[0].run_id };
     const runId = randomUUID();
-    const [status, reason] = { running: ["running", null], budget: ["refused_spend", "model_budget_exceeded"], capacity: ["cancelled", "provider_capacity"], not_started: ["failed", "sandbox_busy"] }[this.next];
+    const [status, reason] = { running: ["running", null], budget: ["refused_spend", "model_budget_exceeded"], capacity: ["cancelled", "provider_capacity"], not_started: ["failed", "sandbox_busy"], broken: ["failed", "sandbox_error"], unauthorized: ["failed", "internal_error"], unpaid: ["failed", "internal_error"], refused: ["failed", "internal_error"], job_refused: ["failed", "internal_error"] }[this.next];
     await admin.query(`INSERT INTO agent_runs (id, account_id, role, runtime, status, head_sha) VALUES ($1, $2, $3, 'local', $4, $5)`, [runId, input.accountId, input.role, status, input.headSha]);
     await statusEvent(admin, input.accountId, runId, status!, reason ?? null);
     await admin.query(`INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)`, [input.accountId, key, runId, input.idempotency!.requestHash]);
     if (this.next === "budget") return { runId, refused: "model_budget_exceeded" };
     if (this.next === "capacity") throw new DispatchFailedError(runId, new Error("429"), "provider_capacity");
     if (this.next === "not_started") throw new DispatchFailedError(runId, new Error("busy"), "sandbox_busy");
+    if (this.next === "broken") throw new DispatchFailedError(runId, new Error("launch"), "sandbox_error");
+    if (PERMANENT[this.next] !== undefined) throw new DispatchFailedError(runId, PERMANENT[this.next]!(), "internal_error");
     return { runId };
   }
 }
@@ -315,12 +320,67 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
     expect(await reread(r.row.id)).toMatchObject({ status: "unverified", reason_code: "journey_blocked" });
   });
 
-  it("a sandbox that does not start ends the row, with no automatic retry", async () => {
-    starter.next = "not_started";
+  /** Every run of the row, made old enough for its wait to have passed. */
+  async function waited(rowId: string): Promise<void> {
+    await admin.query("BEGIN");
+    await admin.query("SET LOCAL session_replication_role = replica");
+    await admin.query("UPDATE agent_runs SET created_at = created_at - interval '1 hour', ended_at = ended_at - interval '1 hour' WHERE id IN (SELECT run_id FROM agent_run_idempotency_keys WHERE idempotency_key LIKE $1)", [`verify-stage:${rowId}%`]);
+    await admin.query("COMMIT");
+  }
+
+  it.each([
+    ["not_started", "sandbox_start_busy"],
+    ["broken", "sandbox_not_started"],
+  ] as const)("a sandbox that does not start (%s) is tried three times, each under its own key, then ends with why", async (how, detail) => {
+    starter.next = how;
+    const r = await fresh();
+    for (const [i, key] of ["", ":w1"].entries()) {
+      expect(await ready(r.repo, r.row)).toBe("held");
+      expect((await view(r.itemId))?.hold?.reason).toBe("sandbox_restart");
+      // Not before the wait.
+      expect(await ready(r.repo, r.row)).toBe("held");
+      expect(starter.calls).toHaveLength(i + 1);
+      expect(starter.calls.at(-1)!.idempotency!.key).toBe(`verify-stage:${r.row.id}${key}`);
+      await waited(r.row.id);
+    }
+    expect(await ready(r.repo, r.row)).toBe("ended");
+    expect(starter.calls.map((c) => c.idempotency!.key)).toEqual(["", ":w1", ":w2"].map((k) => `verify-stage:${r.row.id}${k}`));
+    expect(await view(r.itemId)).toMatchObject({ status: "unverified", reason: "run_failed", detail });
+    expect(revoked).toHaveLength(3);
+  });
+
+  it.each([
+    ["unauthorized", "sandbox_start_not_allowed"],
+    ["unpaid", "sandbox_start_unpaid"],
+    ["refused", "sandbox_start_not_allowed"],
+    ["job_refused", "sandbox_not_started"],
+  ] as const)("a start that no later try would mend (%s) ends the check at once, with why", async (how, detail) => {
+    starter.next = how;
     const r = await fresh();
     expect(await ready(r.repo, r.row)).toBe("ended");
-    expect(await view(r.itemId)).toMatchObject({ status: "unverified", reason: "run_failed", detail: "sandbox_not_started" });
-    expect(revoked).toHaveLength(1);
+    expect(starter.calls).toHaveLength(1);
+    expect(await view(r.itemId)).toMatchObject({ status: "unverified", reason: "run_failed", detail });
+  });
+
+  it.each(["closed", "halted"] as const)("an item %s by a person between two tries gets no further one", async (how) => {
+    starter.next = "not_started";
+    const r = await fresh();
+    expect(await ready(r.repo, r.row)).toBe("held");
+    await admin.query(how === "closed" ? "UPDATE work_items SET stage = 'closed' WHERE id = $1" : "UPDATE work_items SET halted_at = now(), halt_action_id = gen_random_uuid() WHERE id = $1", [r.itemId]);
+    await waited(r.row.id);
+    expect(await ready(r.repo, r.row)).toBe("ended");
+    expect(starter.calls).toHaveLength(1);
+    expect(await view(r.itemId)).toMatchObject({ status: "unverified", detail: "sandbox_not_started" });
+  });
+
+  it("a start that works on the second try runs the check", async () => {
+    starter.next = "not_started";
+    const r = await fresh();
+    expect(await ready(r.repo, r.row)).toBe("held");
+    await waited(r.row.id);
+    starter.next = "running";
+    expect(await ready(r.repo, r.row)).toBe("started");
+    expect(await reread(r.row.id)).toMatchObject({ status: "running" });
   });
 
   it("a reported failure with no readable record of refusals is blocked, kept, and opens no bug item", async () => {
