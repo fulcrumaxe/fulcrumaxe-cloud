@@ -168,7 +168,9 @@ test.describe("D#37 WS-E follow-up: workspace squares and theme menus by form fa
         await expect(surface, `${theme}: #desktop-surface must be visible to test its desktop menu`).toBeVisible();
       }
       if (theme !== "orchard") {
-        await surface.click({ button: "right", position: { x: vp.width - 3, y: Math.round(vp.height / 2) } });
+        // The desktop's own far edge: a dock at the side makes it narrower than the window.
+        const width = (await surface.boundingBox())!.width;
+        await surface.click({ button: "right", position: { x: width - 3, y: Math.round(vp.height / 2) } });
         await expect(page.locator(".fulc-context-menu").first()).toBeVisible();
         await expectInViewport(page, ".fulc-context-menu", `${project}/${theme} desktop menu`);
         await shot(page, `${project}-menu-${theme}-desktop`);

@@ -17,6 +17,21 @@
     /* No padding, flex, or gap — icons use absolute positioning now */
 }
 
+/* A dock at the top or a side takes that edge: the desktop starts beside it, so no icon lies under it. */
+body[data-taskbar-position="top"] #desktop-surface {
+    top: var(--taskbar-size, 48px);
+}
+
+body[data-taskbar-position="left"] #desktop-surface,
+body[data-taskbar-position="right"] #desktop-surface {
+    width: calc(100% - var(--taskbar-size, 48px));
+    height: 100vh;
+}
+
+body[data-taskbar-position="left"] #desktop-surface {
+    left: var(--taskbar-size, 48px);
+}
+
 #desktop-surface.wallpaper-active {
     /* CSS wallpapers apply directly to the surface */
 }

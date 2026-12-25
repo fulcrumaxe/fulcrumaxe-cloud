@@ -321,6 +321,18 @@ export const FULCDesktop = {};
   // ── Drop indicator ─────────────────────────────────────────────────
   let dropIndicator = null;
 
+  // A dock at the side takes no height from the desktop; one at the top or bottom does.
+  function availHeight() {
+    const side = /^(left|right)$/.test(document.body.dataset.taskbarPosition || '');
+    return window.innerHeight - (side ? 0 : document.getElementById('taskbar')?.offsetHeight || 48);
+  }
+
+  // A pointer position as the desktop sees it: a dock at the left or top moves the desktop away from the window's corner.
+  function onSurface(clientX, clientY) {
+    const rect = surface.getBoundingClientRect();
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  }
+
   function showDropIndicator(clientX, clientY) {
     if (!dropIndicator) {
       dropIndicator = document.createElement('div');
@@ -328,12 +340,12 @@ export const FULCDesktop = {};
       surface.appendChild(dropIndicator);
     }
 
-    let col = Math.round((clientX - GRID_PADDING - GRID_CELL_W / 2) / (GRID_CELL_W + GRID_GAP));
-    let row = Math.round((clientY - GRID_PADDING - GRID_CELL_H / 2) / (GRID_CELL_H + GRID_GAP));
+    const at = onSurface(clientX, clientY);
+    let col = Math.round((at.x - GRID_PADDING - GRID_CELL_W / 2) / (GRID_CELL_W + GRID_GAP));
+    let row = Math.round((at.y - GRID_PADDING - GRID_CELL_H / 2) / (GRID_CELL_H + GRID_GAP));
 
     const surfaceRect = surface.getBoundingClientRect();
-    const taskbarH = document.getElementById('taskbar')?.offsetHeight || 48;
-    const availH = window.innerHeight - taskbarH;
+    const availH = availHeight();
     const cols = Math.floor((surfaceRect.width - GRID_PADDING * 2 + GRID_GAP) / (GRID_CELL_W + GRID_GAP));
     const rows = Math.floor((availH - GRID_PADDING * 2 + GRID_GAP) / (GRID_CELL_H + GRID_GAP));
 
@@ -391,12 +403,12 @@ export const FULCDesktop = {};
 
         if (!isDragging) return;
 
-        let dropCol = Math.round((e2.clientX - GRID_PADDING - GRID_CELL_W / 2) / (GRID_CELL_W + GRID_GAP));
-        let dropRow = Math.round((e2.clientY - GRID_PADDING - GRID_CELL_H / 2) / (GRID_CELL_H + GRID_GAP));
+        const at = onSurface(e2.clientX, e2.clientY);
+        let dropCol = Math.round((at.x - GRID_PADDING - GRID_CELL_W / 2) / (GRID_CELL_W + GRID_GAP));
+        let dropRow = Math.round((at.y - GRID_PADDING - GRID_CELL_H / 2) / (GRID_CELL_H + GRID_GAP));
 
         const surfaceRect = surface.getBoundingClientRect();
-        const taskbarH = document.getElementById('taskbar')?.offsetHeight || 48;
-        const availH = window.innerHeight - taskbarH;
+        const availH = availHeight();
         const cols = Math.floor((surfaceRect.width - GRID_PADDING * 2 + GRID_GAP) / (GRID_CELL_W + GRID_GAP));
         const rows = Math.floor((availH - GRID_PADDING * 2 + GRID_GAP) / (GRID_CELL_H + GRID_GAP));
 
@@ -606,8 +618,7 @@ export const FULCDesktop = {};
     surface.replaceChildren();
 
     const surfaceRect = surface.getBoundingClientRect();
-    const taskbarH = document.getElementById('taskbar')?.offsetHeight || 48;
-    const availH = window.innerHeight - taskbarH;
+    const availH = availHeight();
     const availW = surfaceRect.width || window.innerWidth;
 
     const cols = Math.floor((availW - GRID_PADDING * 2 + GRID_GAP) / (GRID_CELL_W + GRID_GAP));
@@ -783,8 +794,7 @@ export const FULCDesktop = {};
 
     const positions = {};
     const surfaceRect = surface.getBoundingClientRect();
-    const taskbarH = document.getElementById('taskbar')?.offsetHeight || 48;
-    const availH = window.innerHeight - taskbarH;
+    const availH = availHeight();
     const rows = Math.floor((availH - GRID_PADDING * 2 + GRID_GAP) / (GRID_CELL_H + GRID_GAP));
 
     visibleIcons.forEach(function (iconDef, index) {
