@@ -26,10 +26,12 @@ beforeAll(() => {
   symlinkSync(LIBRARY, path.join(lib, "node_modules", "playwright-core"));
 });
 afterAll(() => {
-  if (lib !== "") rmSync(lib, { recursive: true, force: true });
+  if (lib !== "") rmSync(lib, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
-const check = (...args: string[]) => spawnSync(process.execPath, [SCRIPT, "--lib", lib, ...args], { encoding: "utf8", timeout: 60_000 });
+// The script starts a real browser, which puts `.org.chromium.Chromium.*` entries in its TMPDIR for as long as it runs. That is this suite's own folder, not the run's
+// temp root, which every other test file shares.
+const check = (...args: string[]) => spawnSync(process.execPath, [SCRIPT, "--lib", lib, ...args], { encoding: "utf8", timeout: 60_000, env: { ...process.env, TMPDIR: lib } });
 
 describe("the image's browser check", () => {
   it("refuses a library of another version, and a lib directory with no library", () => {
