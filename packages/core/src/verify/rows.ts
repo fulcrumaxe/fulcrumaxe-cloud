@@ -107,6 +107,7 @@ export const HELD_BY = [
   'tester', 'person_step', 'app_refused', 'rule_stopped', 'no_response', 'stray_request', 'too_many_refusals', 'follows_refusal', 'no_refusal_record', 'no_mark',
   'no_record_kind', 'put_back_unsaved', 'other_thing_saved', 'save_mismatch', 'no_write_seen', 'unexpected_write', 'not_seen_after_reload', 'not_in_record',
   'nothing_sent', 'point_not_begun', 'fact_removed', 'mark_unfit', 'words_ask_change', 'said_saved', 'write_seen', 'mark_needs_change',
+  'not_read_after_last', 'kept_not_said', 'not_acted',
 ] as const;
 export type HeldBy = (typeof HELD_BY)[number];
 
@@ -134,6 +135,8 @@ export interface JourneyResult {
   refused?: string[];
   /** D#6: set only by the cloud, never read from an answer. */
   held_by?: HeldBy;
+  /** D#6: set only by the cloud: what else would still hold the point once `held_by` is put right. */
+  held_also?: HeldBy[];
   /** D#6: for reading a row later, on a check that may save: the point's mark, the tester's word for where it saved, and how many own writes the app accepted. */
   noted?: { mark?: string; kept?: string; wrote: number };
   /** D#6: the first console error of the point as the browser server kept it, masked and cut. Never shown on the card. */

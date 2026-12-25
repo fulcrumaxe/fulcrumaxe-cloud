@@ -409,7 +409,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           writes: (id) => journeyWrites.get(id) ?? 0,
           reloads: (id) => journeyReloads.get(id) ?? 0,
           readAfterReload: (id, fact) => trace.sawFactSince(id, fact, lastReloadAt.get(id) ?? Number.POSITIVE_INFINITY),
-          ...(opts.savesPoints === true ? { readAfterAction: (id: string, fact: string) => changedAt(id) !== undefined && trace.sawFactSince(id, fact, changedAt(id)! + 1) } : {}),
+          ...(opts.savesPoints === true ? { readAfterAction: (id: string, fact: string) => changedAt(id) !== undefined && trace.sawFactSince(id, fact, changedAt(id)! + 1), acted: (id: string) => actedAt.has(id) } : {}),
         });
         // A hand-back is a call of the job's budget; with none left the answer stands as it is.
         // A journey still lacking evidence gains none by being submitted again.
@@ -418,7 +418,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           handBacks += 1;
           held = { answer, extra };
           await writeAnswer(answer);
-          return fail("answer_handed_back", handBackText(lines));
+          const lacking = lackingIds(lines);
+          return fail("answer_handed_back", handBackText(lines, journeys.filter((j) => j.kept === "nothing" && lacking.has(j.id)).map((j) => j.id)));
         }
       }
       if (partial) {

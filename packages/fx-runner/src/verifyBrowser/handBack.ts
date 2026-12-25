@@ -19,6 +19,8 @@ export interface Observed {
   readAfterReload: (journey: string, fact: string) => boolean;
   /** Where points are saved: whether the fact was read on a page loaded after the journey's last action. It is what the cloud asks of a change the browser keeps. */
   readAfterAction?: (journey: string, fact: string) => boolean;
+  /** Whether the tester acted on the page in the journey. */
+  acted?: (journey: string) => boolean;
 }
 
 interface Answered {
@@ -42,7 +44,8 @@ export function missingEvidence(journeys: readonly Answered[], seen: Observed): 
       else if (!j.steps.some((s) => seen.readAfterReload(j.id, s.dom_fact))) lacks.push("no step quotes a page fact read after the reload");
       else if (!j.reloaded) lacks.push('"reloaded" is false');
     }
-    if (lacks.length === 0 && j.kept === "browser" && seen.writes(j.id) === 0 && seen.readAfterAction !== undefined && !j.steps.some((s) => seen.readAfterAction!(j.id, s.dom_fact))) {
+    // A point the tester acted on and says it changed nothing is asked for the same read: the cloud passes a backed-out change only from one.
+    if (lacks.length === 0 && (j.kept === "browser" || (j.kept === "nothing" && seen.acted?.(j.id) === true)) && seen.writes(j.id) === 0 &&seen.readAfterAction !== undefined && !j.steps.some((s) => seen.readAfterAction!(j.id, s.dom_fact))) {
       lacks.push("no step quotes a page fact read after a reload with nothing clicked or typed since");
     }
     if (!j.undo_checked && j.put_back_by_server !== true) lacks.push("the undo check");
@@ -138,5 +141,6 @@ export function withdraw<T extends Written>(answer: T, ids: ReadonlySet<string> 
   return { ...answer, journeys: answer.journeys.map((j) => (j.result === "pass" && (ids === "all" || ids.has(j.id)) ? { ...j, result: "blocked", steps: [], undo_checked: false, reloaded: false } : j)) };
 }
 
-export const handBackText = (lines: readonly string[]): string =>
-  `Not final yet. These passes lack evidence:\n${lines.join("\n")}\nFor each one: call begin_journey with its id, do what is missing, then submit_answer again with every journey. A reload counts only when you read the page again after it and quote what you read. If the page does not show the result after the reload, "fail" is the right answer; if you cannot tell, "blocked" is. Both are good answers. Never state a reload or an undo check you did not do.`;
+/** D#6: `unchanged`: the lacking journeys the tester says changed nothing. Their result is not there after a reload, so no reload that lacks it is a fault. */
+export const handBackText = (lines: readonly string[], unchanged: readonly string[] = []): string =>
+  `Not final yet. These passes lack evidence:\n${lines.join("\n")}\nFor each one: call begin_journey with its id, do what is missing, then submit_answer again with every journey. A reload counts only when you read the page again after it and quote what you read. ${unchanged.length === 0 ? "If" : `For ${unchanged.join(", ")}, which you say changed nothing, judge the result by what you read right after your action: the read after the reload shows that nothing was kept or changed that the journey does not say is there, and a dialog, menu or question that is closed then is no fault. Where the journey itself says what is there after a reload, that must be on the page then; if it is not, the answer is "fail". For a journey not named here: if`} the page does not show the result after the reload, "fail" is the right answer; if you cannot tell, "blocked" is. Both are good answers. Never state a reload or an undo check you did not do.`;

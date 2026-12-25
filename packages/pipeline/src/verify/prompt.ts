@@ -72,9 +72,24 @@ const evidenceLine = (j: Journey): string =>
     ? `Evidence for ${j.id}: view only, so no reload is needed (unless your action saved something: then reload and read the page again).`
     : `Evidence for ${j.id}: a reload is needed. After your action, reload the page, read it again, and quote in a step what you read then: the result of the action must still be there.`;
 
+/** D#6: a point that changes nothing may itself say what a reload has to show; a closed dialog being normal must never pass such a point where that is missing. */
+const AFTER_RELOAD_SAID = 'Where the journey itself says what is there after a reload, that must be on the page then; if it is not, the answer is "fail".';
+
+/**
+ * D#6: said instead of the line above to a check that may save, for a point marked as changing nothing. The result is on the page right after the action; the read
+ * the server asks for, on a load after the last action, shows only that nothing was kept, so it must not be told to find the result there.
+ */
+export const unchangedEvidenceLine = (id: string): string =>
+  `Evidence for ${id}: it changes nothing. The result of an action is what you read right after it: quote that in a step. Then, after your very last action, a key press included, reload the page, read it with nothing clicked or typed since, quote what you read then, and answer "reloaded" true. That last read shows that nothing was kept or changed that the journey does not say is there: a dialog, menu or question that is closed after the reload is normal and no fault. ${AFTER_RELOAD_SAID}`;
+
+const HAND_BACK_NOTE = 'submit_answer, if your tools include it, may hand a pass that lacks evidence back to you, naming the journey and what is missing: do the check then, or change that answer to "fail" or "blocked".';
+
 /** Said with the evidence lines, so that asking for evidence never reads as asking for a pass. */
 export const HONEST_ANSWER_LINE =
-  'If the page does not show the result after the reload, "fail" is the right answer; if you cannot tell, "blocked" is. submit_answer, if your tools include it, may hand a pass that lacks evidence back to you, naming the journey and what is missing: do the check then, or change that answer to "fail" or "blocked".';
+  `If the page does not show the result after the reload, "fail" is the right answer; if you cannot tell, "blocked" is. ${HAND_BACK_NOTE}`;
+/** D#6: said instead of the line above where a journey changes nothing: its result is not there after a reload. */
+export const HONEST_ANSWER_UNCHANGED_LINE =
+  `For a journey that changes something: if the page does not show the result after the reload, "fail" is the right answer. For a journey that changes nothing, judge the result by what you read right after your action: "fail" is right if that did not show it, or if the page after the reload shows something kept or changed that the journey does not say is there. ${AFTER_RELOAD_SAID} If you cannot tell, "blocked" is. ${HAND_BACK_NOTE}`;
 
 /** D#6: said to a sandbox check that may save, so that it does not spend its time on what its sign-in is refused. */
 export const BILLING_LINE =
@@ -84,7 +99,7 @@ export const BILLING_LINE =
 export const SAVES_ON_LINE =
   'You may save only these, and each works as for a person: dismiss one of your own notices; start a discussion of your own without a repository, and revise it, comment on it, and close or reopen its item; choose a track that is not chosen yet; change the setting that lets members start an interview; start an interview of your own, not from a project setup, and answer its questions (not edit, skip or finish it, and never another interview). Theme, dock, windows, wallpaper choice, filters and icons are kept in the browser: there a reload in this same browser is the proof. A dismissed notice has no undo in the app and the platform puts it back after the check: dismiss it, reload, see that it is gone, and answer "undo_checked" false with "put_back_by_server": true. A chosen track and a started interview have no undo in the app either: check them after a reload and answer the same way.';
 export const KEPT_LINE =
-  'In each journey of your answer also give "kept": "server" if what you changed there is saved by the app, "browser" if it stays in this browser only (theme, dock, windows, wallpaper choice, filters, icons), or "nothing" if you changed nothing. Say in a step what you changed. After your last change in a journey, an undo included, reload and take a snapshot that shows the result; for something kept in the browser, do that before you click anything else. An answer that does not fit what the app recorded goes to a person.';
+  'In each journey of your answer also give "kept": "server" if what you changed there is saved by the app, "browser" if it stays in this browser only (theme, dock, windows, wallpaper choice, filters, icons), or "nothing" if you changed nothing. Say in a step what you changed. After your last change in a journey that changes something, an undo included, reload and take a snapshot that shows the result; for something kept in the browser, do that before you click anything else. An answer that does not fit what the app recorded goes to a person.';
 export const PERSON_LINE =
   'Every other save is refused and is for a person, among them approving, merging, building, spending, repository settings, context rules (pins and exclude paths), deleting a wallpaper, roles, runners, memory and closing or reopening an item that was there before you. Do not try it: answer "blocked", say in a step which screen a person opens and what they click there, and give that journey "for_person" with the word that fits: ' +
   Object.keys(FOR_PERSON).join(', ') + '.';
@@ -102,7 +117,10 @@ export const DETAIL_LINE =
 
 export function buildVerifyPrompt(input: VerifyPromptInput): string {
   assertOurJourneys(input.journeys);
-  const journeys = input.journeys.flatMap((j) => [`JOURNEY ${j.id} (${j.source}${j.persistence === 'view_only' ? ', view only' : ''})${j.start === undefined ? '' : `, start in the ${startAppTitle(j.start)} app`}:`, evidenceLine(j), sanitize(j.text)]);
+  // With saving off every line stays as it was, to the character.
+  const unchanged = (j: Journey): boolean => input.sandbox?.saves === true && j.change === 'none';
+  const anyUnchanged = input.journeys.some(unchanged);
+  const journeys = input.journeys.flatMap((j) => [`JOURNEY ${j.id} (${j.source}${j.persistence === 'view_only' ? ', view only' : ''})${j.start === undefined ? '' : `, start in the ${startAppTitle(j.start)} app`}:`, unchanged(j) ? unchangedEvidenceLine(j.id) : evidenceLine(j), sanitize(j.text)]);
   return [
     'Check the deployed app against the journeys below, in the browser only: open the app, act on it and read what the page shows. You have no access to the code and do not need it; a collapsed section (a summary line) opens with a click. Your own check shows up in the app as a running run; never use it as the run under test.',
     `Stay on the origin of this base URL: ${input.baseUrl}. Do not open any other site, and do not follow a link that leaves it.`,
@@ -114,8 +132,8 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     ...journeys,
     '',
     'Answer with one JSON object and nothing else: {"journeys":[{"id","result":"pass"|"fail"|"blocked","steps":[{"did","dom_fact","number"?}],"console_errors":<integer>,"undo_checked":<boolean>,"reloaded":<boolean>}]}.',
-    `Answer every journey once, with its id. Give at most ${MAX_STEPS} steps per journey and at most ${MAX_STEP_TEXT} characters per "did" and "dom_fact". A "pass" needs a step stating what you did and the page fact or number that showed it, an undo check and a reload; otherwise answer "blocked" or "fail". A journey marked "view only" is a filter, sort or reading that resets on a reload on purpose, so it needs no reload (answer "reloaded" truthfully, false if you did not reload); it still needs the page fact read after the action and the undo check: undo the view change (for a filter, clear it and confirm the full list is back) and answer \"undo_checked\" true only if you did.`,
-    HONEST_ANSWER_LINE,
+    `Answer every journey once, with its id. Give at most ${MAX_STEPS} steps per journey and at most ${MAX_STEP_TEXT} characters per "did" and "dom_fact". A "pass" needs a step stating what you did and the page fact or number that showed it, an undo check and a reload; otherwise answer "blocked" or "fail". A journey marked "view only" is a filter, sort or reading that resets on a reload on purpose, so it needs no reload (answer "reloaded" truthfully, false if you did not reload); it still needs the page fact read after the action and the undo check: undo the view change (for a filter, clear it and confirm the full list is back) and answer \"undo_checked\" true only if you did.${anyUnchanged ? ' A journey that changes nothing reloads as its own evidence line says.' : ''}`,
+    anyUnchanged ? HONEST_ANSWER_UNCHANGED_LINE : HONEST_ANSWER_LINE,
     NO_FIXTURE_LINE,
     DETAIL_LINE,
     START_LINE,

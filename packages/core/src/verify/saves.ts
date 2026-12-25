@@ -114,10 +114,42 @@ export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undef
   return plainlyChanges(text) || /\bfor good\b/i.test(text) ? 'person' : 'ok';
 }
 
+/** What can hold a point marked as changing nothing. */
+export type NoneReason = 'said_saved' | 'write_seen' | 'words_ask_change' | 'not_acted' | 'not_read_after_last' | 'kept_not_said';
+
+/** What the check's own record and the tester showed of a point. */
+export interface SeenOfPoint {
+  text: string;
+  acted?: boolean;
+  readAfterReload?: boolean;
+}
+
+/**
+ * Every reason a point that changes nothing is held, so that one attempt tells all of them; the first is the main one. The words count only where they would hold the
+ * point with everything else there. A missing read, action or "kept" counts only where the words need it.
+ */
+export function noneReasons(kept: SavedIn | undefined, writes: number, seen: SeenOfPoint): NoneReason[] {
+  const passes = (said: SavedIn | undefined, acted: boolean, read: boolean): boolean => judgeSaved('none', said, 0, seen.text, acted, read) === 'ok';
+  const words = passes('nothing', true, true);
+  const out: NoneReason[] = [];
+  if (kept === 'server' || kept === 'browser') out.push('said_saved');
+  if (writes > 0) out.push('write_seen');
+  if (!words) out.push('words_ask_change');
+  if (words && seen.acted === false && !passes('nothing', false, true)) out.push('not_acted');
+  if (seen.readAfterReload !== true && !passes('nothing', true, false)) out.push('not_read_after_last');
+  if (words && kept === undefined && !passes(undefined, true, true)) out.push('kept_not_said');
+  return out;
+}
+
 /** Which side of `judgeSaved` sent a passed point to a person, for the card. Read only after it answered `person`; `save_mismatch` where none of these says it. */
-export function unfitBy(change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined): 'save_mismatch' | 'words_ask_change' | 'said_saved' | 'write_seen' | 'mark_needs_change' {
+export function unfitBy(
+  change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined, seen?: SeenOfPoint,
+): NoneReason | 'save_mismatch' | 'mark_needs_change' {
   if (change === undefined || writes === undefined) return 'save_mismatch';
-  if (change === 'none') return kept === 'server' || kept === 'browser' ? 'said_saved' : writes > 0 ? 'write_seen' : 'words_ask_change';
+  if (change === 'none') {
+    if (seen !== undefined) return noneReasons(kept, writes, seen)[0] ?? 'words_ask_change';
+    return kept === 'server' || kept === 'browser' ? 'said_saved' : writes > 0 ? 'write_seen' : 'words_ask_change';
+  }
   if (kept !== (isServerThing(change) ? 'server' : 'browser')) return 'mark_needs_change';
   return writes > 0 ? 'write_seen' : 'save_mismatch';
 }

@@ -169,6 +169,30 @@ describe("saving finished journeys one by one", () => {
     await r.server.stop();
   });
 
+  it("a last key press after the last reload leaves the point unread, and one more reload and read sees it", async () => {
+    const r = rig(true);
+    const seen = () => (r.written() as { seen_after_reload?: string[] }).seen_after_reload;
+    const press = (key: string) => r.call("press", { key });
+    await r.look("c1");
+    // Delete, Escape, Escape, reload, open again, Delete, Escape, Escape.
+    await press("Enter");
+    await press("Escape");
+    await press("Escape");
+    await r.call("reload");
+    await r.call("snapshot");
+    await press("Enter");
+    await press("Escape");
+    await press("Escape");
+    await r.call("snapshot");
+    await r.submit([entry("c1")], true);
+    expect(seen()).toEqual([]);
+    await r.call("reload");
+    await r.call("snapshot");
+    await r.submit([entry("c1")], true);
+    expect(seen()).toEqual(["c1"]);
+    await r.server.stop();
+  });
+
   it("is offered by the sandbox's server only:a runner's has no `more` and writes no mark", async () => {
     const sandbox = rig(true);
     const runner = rig(false);
