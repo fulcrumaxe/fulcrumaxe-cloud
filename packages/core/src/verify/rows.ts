@@ -3,6 +3,7 @@ import { recordDriverEvent, type DriverEventKind } from '../work-items/driverEve
 import { specOfItemSql } from '../work-items/stages.js';
 import { cancelOpenOrders } from './orders.js';
 import { readPersistence } from './criteria.js';
+import { isRunnerMode } from '../repos/runnerModes.js';
 import { planJourneys, personPointTexts, VerifyInputError, type Journey, CRITERION_JOURNEY_RE } from './journeys.js';
 import { resolveVerifyHome, siblingGateOpenSql } from './siblings.js';
 import { combineParts, type VerifyPart } from './parts.js';
@@ -106,7 +107,7 @@ export type NotCheckedWhy = (typeof NOT_CHECKED_WHY)[number];
 export const HELD_BY = [
   'tester', 'person_step', 'app_refused', 'rule_stopped', 'no_response', 'stray_request', 'too_many_refusals', 'follows_refusal', 'no_refusal_record', 'no_mark',
   'no_record_kind', 'put_back_unsaved', 'other_thing_saved', 'save_mismatch', 'no_write_seen', 'unexpected_write', 'not_seen_after_reload', 'not_in_record',
-  'nothing_sent', 'point_not_begun', 'fact_removed', 'mark_unfit', 'words_ask_change', 'said_saved', 'write_seen', 'mark_needs_change',
+  'nothing_sent', 'point_not_begun', 'fact_removed', 'nothing_done', 'mark_unfit', 'words_ask_change', 'said_saved', 'write_seen', 'mark_needs_change',
   'not_read_after_last', 'kept_not_said', 'not_acted',
 ] as const;
 export type HeldBy = (typeof HELD_BY)[number];
@@ -120,6 +121,8 @@ export interface JourneyResult {
   undo_checked: boolean;
   /** D#6: the tester undid nothing because the app cannot; the platform puts the change back after the check. Only a sandbox check that may save keeps it. */
   put_back_by_server?: boolean;
+  /** D#6: a sandbox pass on a point where nothing was clicked, typed or chosen, which the tester says it judged by looking. Shown to whoever approves. */
+  judged_without_acting?: boolean;
   reloaded: boolean;
   /**
    * Bug 175 (D#587): how many state-changing requests (POST, PUT, PATCH, DELETE) the app saw from the verify browser while this journey was checked, counted by the runner's own browser driver and
@@ -374,9 +377,12 @@ async function insertRow(
       ORDER BY s.version DESC LIMIT 1`,
     [row.workItemId, accountId],
   );
-  const { journeys, checksOnly, personCriteria, unreadCriteria } = planJourneys({ specBody: spec.rows[0]?.body ?? null, standing: row.settings.standingJourneys, carried: await readCarriedFailures(client, accountId, row.workItemId) });
+  // A repository with no runner is checked in our sandbox or not at all, and the sandbox's sign-in cannot open billing. A runner checks with the owner's own, which can.
+  const repo = await client.query<{ execution_mode: string }>(`SELECT execution_mode FROM repos WHERE id = $1 AND account_id = $2`, [row.repoId, accountId]);
+  const billingClosed = !isRunnerMode(repo.rows[0]?.execution_mode);
+  const { journeys, checksOnly, personCriteria, unreadCriteria } = planJourneys({ specBody: spec.rows[0]?.body ?? null, standing: row.settings.standingJourneys, carried: await readCarriedFailures(client, accountId, row.workItemId), billingClosed });
 
-  const personPoints = personPointTexts(spec.rows[0]?.body ?? null, personCriteria);
+  const personPoints = personPointTexts(spec.rows[0]?.body ?? null, personCriteria, billingClosed);
   const batch = await client.query<{ id: string }>(`INSERT INTO verify_batches (account_id, repo_id) VALUES ($1, $2) RETURNING id`, [accountId, row.repoId]);
   const batchId = batch.rows[0]!.id;
   const inserted = await client.query<{ id: string }>(

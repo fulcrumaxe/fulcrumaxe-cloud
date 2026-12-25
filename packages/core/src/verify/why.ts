@@ -49,6 +49,7 @@ export const HELD_SENTENCES: Readonly<Record<Exclude<HeldBy, 'tester'>, string>>
   nothing_sent: notConfirmed('the tester said the change was saved, but nothing was sent to the app'),
   point_not_begun: notConfirmed('the check has no record of its browser starting this point'),
   fact_removed: notConfirmed('what the tester quoted from the page had been removed for safety, so it proves nothing'),
+  nothing_done: notConfirmed('the tester passed it without clicking or typing anything and did not say it was judged by looking'),
 };
 
 /** A stored code, or for a row from before codes, the two sentences that were stored as a step for a person. */

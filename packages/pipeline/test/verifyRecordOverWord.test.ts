@@ -74,7 +74,7 @@ describe('D#6: a deletion the server itself recorded needs no phrase from the te
     expect(judge({ ...point, text, change: 'exclude-rule' }, { undo_checked: true, kept: 'server' }, list(wrote('PUT /api/v1/context-rules')), 1).input).toMatchObject({ status: 'verified' });
   });
 
-  it.each(['Removing the exclude rule brings the excluded file back', 'The exclusion is deleted and the file is no longer ignored', 'Excluding can be undone: remove the rule', 'Remove the pattern that excludes logs', 'Remove a hidden file from the exclude list', 'Clicking Remove on a path in the exclude list stops hiding it'])('asks for the DELETE where the rule itself goes: %s', (text) => {
+  it.each(['Removing the exclude rule brings the excluded file back', 'The exclusion is deleted and the file is no longer ignored', 'Excluding can be undone: remove the rule', 'Remove the pattern that excludes logs', 'Remove a hidden file from the exclude list', 'Clicking Remove on a path in the exclude list stops hiding it', 'Undo excluding a file: the row is removed', 'Ignoring stops once the path is removed', 'Stop ignoring a path removes it from the list'])('asks for the DELETE where the rule itself goes: %s', (text) => {
     expect(judge({ ...point, text, change: 'exclude-rule' }, { undo_checked: true, kept: 'server' }, list(wrote('PUT /api/v1/context-rules')), 1).input).toMatchObject({ result: [{ result: 'blocked', held_by: 'other_thing_saved' }] });
   });
 

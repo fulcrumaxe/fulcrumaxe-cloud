@@ -6542,6 +6542,10 @@
                                       "reported_fail": {
                                         "type": "boolean"
                                       },
+                                      "judged_without_acting": {
+                                        "type": "boolean",
+                                        "const": true
+                                      },
                                       "seen_unsure": {
                                         "type": "string",
                                         "enum": [
@@ -7386,6 +7390,10 @@
                           },
                           "reported_fail": {
                             "type": "boolean"
+                          },
+                          "judged_without_acting": {
+                            "type": "boolean",
+                            "const": true
                           },
                           "seen_unsure": {
                             "type": "string",

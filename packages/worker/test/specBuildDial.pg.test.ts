@@ -131,6 +131,22 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       expect((await read()).approval_check).toMatchObject({ person: [], marked: [{ n: 1, text: "The theme stays.", mark: "marked as changing nothing" }] });
     });
 
+    it("D#6: in a repository checked in our sandbox, a Spec with only billing points waits for a person; one with other points too is built", async () => {
+      const build = async (body: string) => {
+        const a = await seedAccount(admin, randomUUID());
+        await dial(a, "act");
+        const w = await parked(a);
+        await admin.query("UPDATE spec_versions SET body = $2, body_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex') WHERE work_item_id = $1", [w.id, body]);
+        const started: AdvanceStartArgs[] = [];
+        await sweeper(started).sweepSpecBuildDue(entry, 1);
+        const card = await getWorkItemActivity({ pool: writerPool, principal: { accountId: a.accountId, userId: a.userId } }, w.id);
+        return { started: mine(started, a).length, check: card.approval_check };
+      };
+      const billing = "1. [ui] [changes: nothing] Open Budget & Billing and read the month line.";
+      expect(await build(billing)).toMatchObject({ started: 0, check: { browser: 0, nothing_by_browser: true, person: [{ n: 1, why: "is about what the Budget & Billing page shows, and the check cannot open that page" }] } });
+      expect(await build(`${billing}\n2. [ui] [changes: nothing] The theme stays.`)).toMatchObject({ started: 1 });
+    });
+
     it("a halted item and an item with no approval are left alone", async () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");

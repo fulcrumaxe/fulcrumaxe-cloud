@@ -97,7 +97,7 @@ export function outcomeFromAnswer(journeys: readonly Journey[], raw: unknown, co
   if (journeys.length === 0 || journeys.some((j) => !answered.has(j.id))) return { input: { status: 'unverified', reason: 'journeys_missing', ...checked }, failedJourneyIds: [] };
 
   // Only a sandbox check that may save is told of this answer; from anyone else it is the model's own text.
-  if (context.serverUndo !== true) for (const j of parsed.journeys) delete j.put_back_by_server;
+  if (context.serverUndo !== true) for (const j of parsed.journeys) { delete j.put_back_by_server; delete j.judged_without_acting; }
   // In the row's own order, with a pass that shows nothing rewritten.
   const result: JourneyResult[] = journeys.map((j) => {
     const r = answered.get(j.id)!;

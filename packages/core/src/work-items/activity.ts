@@ -13,7 +13,7 @@ import { redactText } from '@fx/runtime/src/redact.js';
 import { setupPauseFor, type SetupHold, type SetupRequest } from '../setup-requests/store.js';
 import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
 import { changeMarkWords, PERSON_WHY, withoutChangeTags, YOURS_NOTES } from '../verify/changeMark.js';
-import { approvalPoints } from '../verify/journeys.js';
+import { approvalPointsIn } from '../verify/journeys.js';
 import { readStartHoldSentence } from './heldStarts.js';
 import { readPublicChange, type PublicChange } from '../repos/publicChange.js';
 import { readMergeHoldSentence } from './mergeHold.js';
@@ -889,8 +889,8 @@ async function readVerifyWithDetail(client: Parameters<typeof readItemVerify>[0]
 
 /** At Spec ready: the points of the newest Spec that a person will check. The whole body is read, so a long Spec is counted as the check will count it. */
 async function readApprovalCheck(client: PoolClient, workItemId: string): Promise<Pick<WorkItemActivity, 'approval_check'>> {
-  const { rows } = await client.query<{ body: string }>('SELECT body FROM spec_versions WHERE work_item_id = $1::uuid AND erased_at IS NULL ORDER BY version DESC LIMIT 1', [workItemId]);
-  const points = approvalPoints(rows[0]?.body ?? null);
+  const { rows } = await client.query<{ body: string; execution_mode: string | null }>('SELECT s.body, r.execution_mode FROM spec_versions s JOIN work_items w ON w.id = s.work_item_id AND w.account_id = s.account_id LEFT JOIN repos r ON r.id = w.repo_id AND r.account_id = w.account_id WHERE s.work_item_id = $1::uuid AND s.erased_at IS NULL ORDER BY s.version DESC LIMIT 1', [workItemId]);
+  const points = approvalPointsIn(rows[0]?.body ?? null, rows[0]?.execution_mode);
   // A Spec with no mark at all says nothing a person could check before the build.
   if (points.person.length === 0 && points.marked.every((p) => p.change === null)) return {};
   return {

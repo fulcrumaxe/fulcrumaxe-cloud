@@ -29,6 +29,7 @@ interface Answered {
   reloaded: boolean;
   undo_checked: boolean;
   put_back_by_server?: boolean;
+  judged_without_acting?: boolean;
   kept?: string;
   steps: Array<{ did: string; dom_fact: string }>;
 }

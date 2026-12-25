@@ -18,7 +18,7 @@ const JOURNEY_KEYS = ["id", "result", "steps", "console_errors", "undo_checked",
 /** Asked of a sandbox check that may save: where what it changed is kept. */
 const KEPT = ["server", "browser", "nothing"];
 /** The other two answers only a sandbox check that may save is asked for. */
-const SAVE_KEYS = ["kept", "put_back_by_server", "for_person"];
+const SAVE_KEYS = ["kept", "put_back_by_server", "for_person", "judged_without_acting"];
 
 /** The signed-in account's GitHub login, as the server recorded it: 1 to 100 characters, no control character. */
 export const SIGNED_IN_AS = /^[^\u0000-\u001f\u007f]{1,100}$/;
@@ -92,7 +92,7 @@ export function groundAnswer(raw: unknown, trace: Pick<Trace, "sawFact" | "sawNu
   if (!isObject(value) || !onlyKeys(value, ["journeys", "signed_in_as", "signed_in_as_unavailable", "browser_not_started", "writes_seen", "reloads_seen"], ["journeys"]) || !Array.isArray(value.journeys) || value.journeys.length > MAX_JOURNEYS) return { ok: false, reason: "bad_shape" };
   const seen = new Set<string>();
   for (const [j, entry] of value.journeys.entries()) {
-    if (!isObject(entry) || !onlyKeys(entry, [...JOURNEY_KEYS, ...SAVE_KEYS, ...(opts.signedInAs === true ? ["seen_fail_unsure", "unseen_text"] : ["visible_fault"])], JOURNEY_KEYS) || (Object.hasOwn(entry, "visible_fault") && (typeof entry.visible_fault !== "string" || entry.visible_fault.length > MAX_STEP_TEXT)) ||(Object.hasOwn(entry, "kept") && !KEPT.includes(entry.kept as string)) || (Object.hasOwn(entry, "put_back_by_server") && typeof entry.put_back_by_server !== "boolean") || (Object.hasOwn(entry, "for_person") && !/^[a-z_]{1,32}$/.test(String(entry.for_person)))) return { ok: false, reason: `journey ${j}: bad_shape` };
+    if (!isObject(entry) || !onlyKeys(entry, [...JOURNEY_KEYS, ...SAVE_KEYS, ...(opts.signedInAs === true ? ["seen_fail_unsure", "unseen_text"] : ["visible_fault"])], JOURNEY_KEYS) || (Object.hasOwn(entry, "visible_fault") && (typeof entry.visible_fault !== "string" || entry.visible_fault.length > MAX_STEP_TEXT)) ||(Object.hasOwn(entry, "kept") && !KEPT.includes(entry.kept as string)) || (Object.hasOwn(entry, "put_back_by_server") && typeof entry.put_back_by_server !== "boolean") || (Object.hasOwn(entry, "judged_without_acting") && typeof entry.judged_without_acting !== "boolean") ||(Object.hasOwn(entry, "for_person") && !/^[a-z_]{1,32}$/.test(String(entry.for_person)))) return { ok: false, reason: `journey ${j}: bad_shape` };
     const { id, result, steps, console_errors: errors } = entry;
     if (typeof id !== "string" || !JOURNEY_ID.test(id) || seen.has(id)) return { ok: false, reason: `journey ${j}: bad_id` };
     seen.add(id);

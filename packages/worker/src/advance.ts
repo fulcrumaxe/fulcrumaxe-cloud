@@ -11,7 +11,7 @@ import { VERDICT_ROLES } from "@fx/core/src/work-items/verdictRoles.js";
 import { IllegalStageTransitionError, WorkItemHaltedError as StageHaltedError, hasLivePlannedChildSql, readsOwnSpecSql, specOfItemSql } from "@fx/core/src/work-items/stages.js";
 import { decideSpecBuild } from "@fx/core/src/decisions/specBuildDial.js";
 import { withoutChangeTags } from "@fx/core/src/verify/changeMark.js";
-import { approvalPoints } from "@fx/core/src/verify/journeys.js";
+import { approvalPointsIn } from "@fx/core/src/verify/journeys.js";
 import { makeSplitChildrenByDial } from "./splitSpecChildren.js";
 import { MAX_WAITING_ATTEMPT, SPEC_LIST_UNREADABLE_CODE, assertDriverEvent, recordDriverEvent, type DriverEventInput } from "@fx/core/src/work-items/driverEvents.js";
 import { markRunnerWork, markWorkPending } from "@fx/core/src/pendingWork.js";
@@ -2402,9 +2402,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
   /** D#6: whether this Spec version leaves the browser check nothing, so a person approves it before the build: no short Spec of that kind is built by itself. */
   async function specWaitsForPerson(who: AdvanceStepWho, version: number): Promise<{ nothingByBrowser?: true }> {
     const rows = await withTenant(runnerPool, who.accountId, async (client) =>
-      (await client.query<{ body: string }>("SELECT body FROM spec_versions WHERE account_id = $1 AND work_item_id = $2 AND version = $3 AND erased_at IS NULL", [who.accountId, who.workItemId, version])).rows,
+      (await client.query<{ body: string; execution_mode: string | null }>("SELECT s.body, r.execution_mode FROM spec_versions s JOIN work_items w ON w.account_id = s.account_id AND w.id = s.work_item_id LEFT JOIN repos r ON r.account_id = w.account_id AND r.id = w.repo_id WHERE s.account_id = $1 AND s.work_item_id = $2 AND s.version = $3 AND s.erased_at IS NULL", [who.accountId, who.workItemId, version])).rows,
     );
-    return approvalPoints(rows[0]?.body ?? null).nothing_by_browser ? { nothingByBrowser: true } : {};
+    return approvalPointsIn(rows[0]?.body ?? null, rows[0]?.execution_mode).nothing_by_browser ? { nothingByBrowser: true } : {};
   }
 
   /**

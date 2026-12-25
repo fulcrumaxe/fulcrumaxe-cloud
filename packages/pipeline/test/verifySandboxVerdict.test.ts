@@ -358,6 +358,49 @@ describe('D#6: a sandbox check that may save', () => {
     expect(out.needsRecord).toBeUndefined();
   });
 
+  it('a pass with nothing done stands only where the tester says it judged by looking, and says so', () => {
+    const looked = (c2: Record<string, unknown>, acted: string[] | undefined = ['c1']) =>
+      sandboxVerdict(MARKED, stored(answer({ journeys: [journey('c1', { kept: 'server' }), journey('c2', { kept: 'nothing', ...c2 })], writes_seen: { c1: 1, c2: 0 }, refusals: record(ruleSaved()), seen_after_reload: ['c1'], acted })), { ...CONTEXT, saves: true }).input;
+    const stood = looked({ judged_without_acting: true }) as unknown as { status: string; result: Record<string, unknown>[] };
+    expect(stood.status).toBe('verified');
+    expect(stood.result[1]).toMatchObject({ result: 'pass', judged_without_acting: true });
+    for (const c2 of [{}, { judged_without_acting: false }]) {
+      expect(looked(c2)).toMatchObject({ status: 'unverified', reason: 'journey_blocked', result: [{ result: 'pass' }, { result: 'blocked', held_by: 'nothing_done' }] });
+    }
+    // Where the server saw something done, or does not say, the tester's statement is not kept.
+    for (const acted of [['c1', 'c2'], undefined]) {
+      const out = looked({ judged_without_acting: true }, acted === undefined ? (null as unknown as undefined) : acted) as unknown as { result: Record<string, unknown>[] };
+      expect(out.result[1]).not.toHaveProperty('judged_without_acting');
+    }
+  });
+
+  const untouched = (text: string) => sandboxVerdict([MARKED[0]!, { ...MARKED[1]!, text }], stored(answer({ journeys: [journey('c1', { kept: 'server' }), journey('c2', { kept: 'nothing', judged_without_acting: true })], writes_seen: { c1: 1, c2: 0 }, refusals: record(ruleSaved()), seen_after_reload: ['c1'], acted: ['c1'] })), { ...CONTEXT, saves: true }).input;
+
+  it.each([
+    'Clicking the button opens the window', 'Click the row and the detail shows', 'Press Escape and the menu is gone', 'Tap an item to see its date', 'Type a name and the list narrows',
+    'Choose the second tab: the chart shows', 'Drag the card to Done', 'The panel is opened by the gear button', 'Click Details and the line shows',
+  ])('holds a point that names an action where nothing was done, whatever the tester says: %s', (text) => {
+    expect(untouched(text)).toMatchObject({ status: 'unverified', result: [{ result: 'pass' }, { result: 'blocked', held_by: 'nothing_done' }] });
+  });
+
+  // Some of these words also ask for a change, and that rule then names the hold: either way the point is not passed with nothing done.
+  it.each([
+    'Press "Save": a toast appears.', 'Click "Save" and the dialog closes.', "Click 'Save': the row stays.", 'Tap "Add" to see the row', 'Choose "Dark": the page turns dark',
+    'Select "All" and the list grows', 'Type "abc" and the hint shows', 'Choose Dark.', 'Select two files.', 'PRESS SAVE', 'Toggle the switch and the hint hides',
+    'Switch to the History tab: the runs show', 'Search for "api": one row shows', 'Sort by name: the first row is Alpha', 'Submit the form: a toast appears', 'Open the account menu: Sign out is there',
+  ])('does not pass an order of another wording where nothing was done: %s', (text) => {
+    expect(untouched(text)).toMatchObject({ status: 'unverified', result: [{ result: 'pass' }, { result: 'blocked' }] });
+  });
+
+  it.each([
+    'The list shows the file type of each item','The card says what was clicked last', 'The page shows the selected theme', 'The button reads "Click here to start"',
+    'A click count is shown for each link', 'The row shows when you chose it', 'The press release is listed', 'Each entry has its date by its name',
+    'Results sort by date, newest first', 'The theme switches to dark at night', 'The search for runs box is shown', 'The submit button is greyed',
+    'The open menu shows three entries', 'The Choose Theme panel is visible', 'The label reads "PRESS HERE"','Each file shows its type "image"', 'A hint says "Select two files to compare"',
+  ])('leaves a point that is only looked at to pass: %s', (text) => {
+    expect(untouched(text)).toMatchObject({ status: 'verified' });
+  });
+
   it('names the thing each saved point must be in the record for', () => {
     expect(run({ kept: 'server' }).needsRecord).toEqual([{ id: 'c1', thing: 'exclude-rule' }]);
     expect(run({ kept: 'nothing' }, 0).needsRecord).toBeUndefined();

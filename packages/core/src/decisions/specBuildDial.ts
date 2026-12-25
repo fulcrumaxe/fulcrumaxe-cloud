@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { getCurrentDialSetting } from '@fx/db/src/decisions.js';
 import { withTenant } from '../tenancy/withTenant.js';
-import { approvalPoints } from '../verify/journeys.js';
+import { approvalPointsIn } from '../verify/journeys.js';
 
 /**
  * D#587: the `approve_spec_build` dial, read. After a Feature (or Critical) item's Spec is published, the build follows with no second click only when the
@@ -39,8 +39,9 @@ export async function specBuildDialIsAct(client: PoolClient, repoId: string): Pr
  */
 export async function readSpecBuildDecision(client: PoolClient, accountId: string, workItemId: string, opts: { allowSplit?: boolean } = {}): Promise<SpecBuildDecision> {
   const item = (
-    await client.query<{ stage: string; provenance: string; repo_id: string | null; halted: boolean; planned_count: number | null; spec_body: string | null }>(
+    await client.query<{ stage: string; provenance: string; repo_id: string | null; halted: boolean; planned_count: number | null; spec_body: string | null; execution_mode: string | null }>(
       `SELECT w.stage, w.provenance, w.repo_id, w.halted_at IS NOT NULL AS halted,
+              (SELECT r.execution_mode FROM repos r WHERE r.account_id = w.account_id AND r.id = w.repo_id) AS execution_mode,
               (SELECT s.body FROM spec_versions s WHERE s.account_id = w.account_id AND s.work_item_id = w.id AND s.erased_at IS NULL ORDER BY s.version DESC LIMIT 1) AS spec_body,
               (SELECT CASE WHEN jsonb_typeof(s.frontmatter -> 'planned_prs') = 'array' THEN jsonb_array_length(s.frontmatter -> 'planned_prs') ELSE 0 END
                  FROM spec_versions s WHERE s.account_id = w.account_id AND s.work_item_id = w.id AND s.erased_at IS NULL ORDER BY s.version DESC LIMIT 1) AS planned_count
@@ -60,7 +61,7 @@ export async function readSpecBuildDecision(client: PoolClient, accountId: strin
   const split = Number(item.planned_count ?? 0) >= 2;
   if (split && opts.allowSplit !== true) return { go: false, why: 'parent_splits' };
   // D#6: a Spec that leaves nothing to the browser check is a person's to approve, so they see that before anything is spent.
-  if (approvalPoints(item.spec_body).nothing_by_browser) return { go: false, why: 'nothing_checked_by_browser' };
+  if (approvalPointsIn(item.spec_body, item.execution_mode).nothing_by_browser)return { go: false, why: 'nothing_checked_by_browser' };
   // A hold a person put on the start (`declined`), or a start question still open, stands: the dial does not override it.
   const held = await client.query('SELECT 1 FROM start_gate WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND outcome IN (\'declined\', \'asked\') LIMIT 1', [accountId, workItemId]);
   if (held.rows.length > 0) return { go: false, why: 'start_held' };

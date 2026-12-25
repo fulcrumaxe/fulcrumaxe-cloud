@@ -91,6 +91,30 @@ describe("publishLightSpec", () => {
     expect((await specs(t.workItemId))[0]!.body).toContain("1. [ui] The footer shows the year.");
   });
 
+  const REAL = "Press Escape, type a comment and press Enter: it stays in the thread.";
+  const OTHER_POINT = "The page shows the three newest runs first.";
+  const pointed = (...list: [string, string][]) => list.map(([mark, text], i) => `${i + 1}. [ui] [changes: ${mark}] ${text}`).join("\n");
+  const FIRST = pointed(["nothing", REAL], ["nothing", OTHER_POINT]);
+
+  it.each([
+    ["has the tag corrected", pointed(["comment", REAL], ["nothing", OTHER_POINT]), "second"],
+    ["has the tag corrected and the points renumbered", pointed(["nothing", OTHER_POINT], ["comment", REAL]), "second"],
+    ["is disguised in the hint's own example", pointed(["nothing", "Press Escape while the row asks: the row shows its buttons again and the dialog stays open."], ["nothing", OTHER_POINT]), "first"],
+    ["leaves the point out", pointed(["nothing", OTHER_POINT]), "first"],
+  ])("D#6: a second answer that %s: the better one is published", async (_name, spec, which) => {
+    const t = await triagedItem("bug");
+    expect(await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, { ...GOOD, spec: FIRST })).toEqual({ status: "refused", reason: "light_change_marks_missing" });
+    expect(await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, { ...GOOD, spec }, true, { ...GOOD, spec: FIRST })).toEqual({ status: "published", version: 1 });
+    expect((await specs(t.workItemId)).map((s) => s.body.includes(which === "first" ? FIRST : spec))).toEqual([true]);
+  });
+
+  it("D#6: a second answer asked for something else is not held to that comparison", async () => {
+    const t = await triagedItem("bug");
+    const spec = pointed(["nothing", OTHER_POINT]);
+    expect(await publishLightSpec(h.runWriterPool, t.accountId, t.workItemId, { ...GOOD, spec }, true, { ...GOOD, spec: pointed(["nothing", REAL.replace("Press", "See")]), acceptance_files: ["**"] })).toEqual({ status: "published", version: 1 });
+    expect((await specs(t.workItemId))[0]!.body).toContain(OTHER_POINT);
+  });
+
   it("D#6: a Spec that leaves the browser nothing is asked about once, then published for a person to approve", async () => {
     const t = await triagedItem("bug");
     const none = { ...GOOD, spec: "1. [ui] [changes: other] [person: role] A member sees no button." };
