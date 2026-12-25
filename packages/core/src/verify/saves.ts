@@ -53,6 +53,10 @@ const SAYS_UNCHANGED = /\b(?:is|are|stays?|stayed|remains?|remained|looks?) (?:e
 const saysKept = (words: RegExp, text: string): boolean => !SAYS_NOTHING_AT_ALL.test(text) && words.test(text.replace(SAYS_UNCHANGED, ' '));
 /** Words that leave no doubt that something is kept: after a reload, or remembered. */
 const SURELY_KEEPS = /\bafter (?:a |an |the )?(?:page |full )?(?:reload|refresh)(?:ing)?\b|\b(?:remembers?|remembered|survives?|(?:is|are|stays?) (?:kept|saved|stored)|keeps? (?:the |its |their )?(?:chosen|selected|picked|new|last)\b)/i;
+/** Words that look past this visit to the page: what "stays" then speaks of is something remembered. */
+const SPEAKS_OF_LATER = /\b(?:reload|refresh)|\b(?:com(?:e|es|ing) back|next time|again|tomorrow|later)\b/i;
+/** A view said to stay open or in sight: the one kind of "stays" that is about the screen alone. Kept to these phrasings. */
+const VIEW_STAYS = /\b(?:dialog|menu|popup|pop-up|drawer|window|panel|question|overlay|tooltip|lightbox)\s+(?:(?:stays?|stayed|remains?|remained)\s+|(?:is|are)\s+still\s+)(?:open|visible|shown)\b/gi;
 
 /**
  * Whether a point's words say outright the opposite of its mark. Read when the Spec is written, before anything is spent: the writer is asked again, and a point
@@ -72,7 +76,7 @@ const namesServerThing = (change: ChangeMark | undefined, text: string): boolean
  * trusted). `not_passed`: it says the app saved something and nothing was sent. `person`: there is no mark, or mark, statement, count and words do not fit.
  * A server thing that is `ok` here still needs a row of that thing in the server's record of the run (`unrecordedPoints`).
  */
-export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined, text: string, acted?: boolean):'ok' | 'not_passed' | 'person' {
+export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined, text: string, acted?: boolean, readAfterReload?: boolean):'ok' | 'not_passed' | 'person' {
   if (change === undefined) return 'person';
   if (isServerThing(change)) return kept !== 'server' || writes === undefined ? 'person' : writes === 0 ? 'not_passed' : 'ok';
   // Kept in the browser: no record of the server can show it, so the mark, the statement and no write. The caller also wants the page read after a reload that
@@ -82,7 +86,10 @@ export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undef
   if (kept === 'server' || kept === 'browser') return 'person';
   // Words that say something is still there later keep something, unless the point says outright that nothing is saved. Where the tester only opened and read
   // (`acted` false) there was nothing it could have kept, and the mark decides.
-  if (acted !== false && saysKept(KEEPS_SOMETHING, text)) return 'person';
+  // "The dialog stays open" is about the screen, where our own record agrees: no write was counted, the tester says it changed nothing, and the browser server itself
+  // read the page on a load after the last action. Only those phrases are set aside; every other word of keeping still sends the point to a person.
+  const nothingWritten = kept === 'nothing' && writes === 0 && readAfterReload === true && !SPEAKS_OF_LATER.test(text);
+  if (acted !== false && saysKept(KEEPS_SOMETHING, nothingWritten ? text.replace(VIEW_STAYS, ' ') : text)) return 'person';
   // A refused try may still send its request, so a count of writes says nothing against it; what the server did save is in its own record, read after the put-back.
   if (kept === 'nothing' && writes !== undefined && checksARefusal(text.trim())) return 'ok';
   if (writes !== undefined && writes > 0) return 'person';

@@ -64,6 +64,7 @@ const CASES: Record<Exclude<HeldBy, 'not_in_record'>, Case> = {
   no_refusal_record: { lists: null, c1: { result: 'fail' } },
   no_mark: { change: null },
   no_record_kind: { change: 'other' },
+  mark_unfit: { change: 'wallpaper', lists: { c1: saved('DELETE /api/v1/account/wallpapers/w1') } },
   put_back_unsaved: { c1: { put_back_by_server: true } },
   other_thing_saved: { change: 'exclude-rule', c1: { kept: 'server' }, writes: 1, lists: { c1: saved('POST /api/v1/discussions') }, seenAfterReload: ['c1'] },
   save_mismatch: { c1: { kept: 'server' } },

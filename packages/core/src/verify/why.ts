@@ -21,6 +21,7 @@ export const HELD_SENTENCES: Readonly<Record<Exclude<HeldBy, 'tester'>, string>>
   no_refusal_record: notConfirmed('the check kept no readable record of refused requests'),
   no_mark: NO_MARK_SENTENCE,
   no_record_kind: `${NO_RECORD_SENTENCE} A person has to look.`,
+  mark_unfit: notConfirmed("the Spec's mark does not fit what happened: it says the browser keeps this change, and the app saved one"),
   put_back_unsaved: notConfirmed('the tester left the change for the server to put back but did not say the server had saved it'),
   other_thing_saved: notConfirmed('what was saved on the server is not the kind of thing this point is about'),
   save_mismatch: notConfirmed('what the point says should change and what the tester saw saved do not fit'),
