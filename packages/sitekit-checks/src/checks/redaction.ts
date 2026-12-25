@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import { emailMatches, PAGE_KEY_SHAPES } from "@fulcrumaxe/runner-protocol";
+import { emailMatches, PAGE_KEY_SHAPES, redactShapes } from "@fulcrumaxe/runner-protocol";
 import type { CheckOptions, CheckResult, Finding } from "../types.js";
 import { walkFiles } from "../lib/walk.js";
 
@@ -113,10 +113,59 @@ function buildDenyPatterns(options: RedactionOptions): [string, RegExp][] {
   return out;
 }
 
-/** The rows that came with the shared key list. Their findings show where a key is, not the key. */
-const ADDED_RULES: ReadonlySet<string> = new Set([...PAGE_KEY_SHAPES.map(([name]) => name), "AWS temporary access key", "Stripe live key", "Slack token"]);
 const EMAIL_RULE = "email address";
 const HEX_RULE = "40+ char hex blob";
+
+/**
+ * The rows whose match is not a key, so a finding may quote it (the header of a private key block holds no key). Deny-list rows are quoted too.
+ * Every other generic row finds a key: its finding shows where the key is, not the key.
+ */
+const QUOTED_RULES: ReadonlySet<string> = new Set([EMAIL_RULE, "absolute home path", "private key block"]);
+
+/** How far each side of a quoted match is read, at most. A key has no white space in it, so what is read ends at white space. */
+const AROUND = 8 * 1024;
+const SPACE = /\s/;
+
+/** The unbroken text that holds `from` to `to`, where it begins, and whether the limit cut it: then what stands in it is not all known. */
+function around(text: string, from: number, to: number): { at: number; piece: string; cut: boolean } {
+  let a = from;
+  while (a > 0 && from - a < AROUND && !SPACE.test(text[a - 1]!)) a -= 1;
+  let b = to;
+  while (b < text.length && b - to < AROUND && !SPACE.test(text[b]!)) b += 1;
+  return { at: a, piece: text.slice(a, b), cut: (a > 0 && !SPACE.test(text[a - 1]!)) || (b < text.length && !SPACE.test(text[b]!)) };
+}
+
+/** A character a key can be made of: the word around a match is the run of these. */
+const IN_WORD = /[\w.-]/;
+
+/**
+ * Whether the shared redaction would change what is quoted of `text` from `from` to `to` (its first 60 characters): it knows keys that no row here matches.
+ * The reading starts at the beginning of the word that holds the match and ends where its last word does, so that a match in the middle of a key does not
+ * quote the rest of it. A key glued to the word before it is not seen at its word boundary, so it is also read from each place inside a word. A word that
+ * starts too far before the match is not all read: then the answer is yes.
+ */
+function redacts(text: string, from = 0, to = text.length): boolean {
+  let start = from;
+  while (start > 0 && from - start <= 128 && IN_WORD.test(text[start - 1]!)) start -= 1;
+  if (from - start > 128) return true;
+  let end = to;
+  while (end < text.length && end - start < 4096 && IN_WORD.test(text[end]!)) end += 1;
+  for (let i = start; i < Math.min(to, from + 60); i += 1) {
+    if (i > start && !IN_WORD.test(text[i - 1]!)) continue;
+    const rest = text.slice(i, Math.min(end, i + 4096));
+    if (redactShapes(rest) !== rest) return true;
+  }
+  return false;
+}
+
+/** Where `re` matches in `piece`, as places in the page. */
+const spansIn = (piece: string, at: number, re: RegExp): [number, number][] =>
+  Array.from(piece.matchAll(new RegExp(re.source, re.flags)), (m) => [at + m.index, at + m.index + m[0].length]);
+
+/** Where the key rows match in `text`, so that a quoted match of another row never carries a key along (a token as the name part of an address). */
+function keySpans(piece: string, at: number): [number, number][] {
+  return GENERIC_LEAK_PATTERNS.flatMap(([name, re]) => (QUOTED_RULES.has(name) ? [] : spansIn(piece, at, re)));
+}
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const REPO_SLUG = /^[\w.-]+\/[\w.-]+$/;
 const NAMED_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
@@ -183,6 +232,28 @@ function exemptShaRanges(html: string, ev: EvidenceCommits): Map<number, number>
   return out;
 }
 
+/**
+ * The password of an address with a sign-in in it (`scheme://user:password@host`, also with escaped slashes). No finding shows any character of it:
+ * the address row reads `password@host` as an e-mail address. Up to the last `@` before the path; a password with `/`, `?` or `#` in it up to the next
+ * `@`, unless what follows the colon is a port.
+ */
+const PASSWORD_IN_ADDRESS =
+  /(?<=(?:\\?\/){2}[^\s/\\?#:"'<>]{0,1024}:)(?:[^\s"'<>/\\?#]+(?=@)|(?!\d{1,5}[/\\?#])[^\s"'<>]{1,256}?(?=@))/g;
+
+/** `text` from `from` to `to` with every part inside `hidden` shown as `***`, or undefined when none of it is. */
+function without(text: string, from: number, to: number, hidden: readonly [number, number][]): string | undefined {
+  let out = "";
+  let done = from;
+  let cut = false;
+  for (const [a, b] of hidden) {
+    if (b <= done || a >= to) continue;
+    out += `${text.slice(done, Math.max(done, a))}***`;
+    done = Math.min(b, to);
+    cut = true;
+  }
+  return cut ? out + text.slice(done, to) : undefined;
+}
+
 export async function run(renderedDir: string, options: RedactionOptions = {}): Promise<CheckResult> {
   const extensions = options.extensions ?? DEFAULT_EXTENSIONS;
   const patterns = [...GENERIC_LEAK_PATTERNS, ...buildDenyPatterns(options)];
@@ -201,11 +272,35 @@ export async function run(renderedDir: string, options: RedactionOptions = {}): 
       // their first match per file, as before.
       while (m && name === HEX_RULE && exempt.get(m.index) === m.index + m[0].length) m = re.exec(text);
       if (m) {
+        // A finding is kept with the site's report, so a key is not copied into it: its first four characters, length and line say where it is.
+        const quotes = !GENERIC_LEAK_PATTERNS.some(([generic]) => generic === name) || QUOTED_RULES.has(name);
+        const from = m.index;
+        const to = from + m[0].length;
+        const line = (): number => text.slice(0, from).split("\n").length;
+        // Where nothing is quoted because not all around the match was read, a reader needs the column too: a minified file is one line.
+        const place = (): string => `line ${line()}${cut ? `, column ${from - text.slice(0, from).lastIndexOf("\n")}` : ""}`;
+        const { at, piece, cut } = around(text, from, to);
+        const passwords = spansIn(piece, at, PASSWORD_IN_ADDRESS);
+        // A match that would show some of a password is shown without it and without any key: what is left says which address, and the line where.
+        // A quoting row shows the whole match; the others show its first four characters.
+        if (passwords.some(([a, b]) => a < (quotes ? to : from + 4) && b > from)) {
+          const rest = without(text, from, to, [...passwords, ...keySpans(piece, at)].sort(([a], [b]) => a - b)) ?? "";
+          const shown = cut || redacts(rest) ? "***" : JSON.stringify(rest.slice(0, 60));
+          findings.push({ path: relPath, kind: "leak", message: `${name}: ${shown} (${place()}, a password in a web address is not shown)`, severity: "error" });
+          continue;
+        }
+        // Where not all around the match was read, a quoting row shows none of it.
+        if (quotes && cut) {
+          findings.push({ path: relPath, kind: "leak", message: `${name}: *** (${m[0].length} chars, ${place()})`, severity: "error" });
+          continue;
+        }
+        const quoted = quotes && !keySpans(piece, at).some(([a, b]) => a < to && b > from) && !redacts(piece, from - at, to - at);
         findings.push({
           path: relPath,
           kind: "leak",
-          // A finding is kept with the site's report. A key found by one of the added rows is not copied into it.
-          message: ADDED_RULES.has(name) ? `${name}: ${m[0].slice(0, 4)}… (${m[0].length} chars)` : `${name}: ${JSON.stringify(m[0].slice(0, 60))}`,
+          message: quoted
+            ? `${name}: ${JSON.stringify(m[0].slice(0, 60))}`
+            : `${name}: ${m[0].slice(0, 4)}… (${m[0].length} chars, line ${line()})`,
           severity: "error",
         });
       }

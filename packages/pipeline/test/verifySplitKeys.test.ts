@@ -61,6 +61,20 @@ describe('D#6: a key shown in pieces is not stored', () => {
     expect(stored(`Your key ${key.slice(0, -3)} ${key.slice(-3)} was made`)).toBe('Your key [redacted] was made');
   });
 
+  // Cut into one width, a key in lower-case letters reads as words all through: the even cut is what tells it.
+  const LOWER = ['vck', 'qmzkbtrwpxncdhvyjsgflaoeiubk'].join('_');
+  const cut = (key: string) => key.match(/.{1,6}/g)!.join(' ');
+
+  it('a lower-case key cut into one width', () => {
+    for (const stop of ['', '.']) expect(stored(`Your key ${cut(LOWER)}${stop}`)).toBe(`Your key [redacted]${stop}`);
+    expect(stored(`Your key ${cut(LOWER)} was made`)).not.toContain(LOWER.slice(10, 28));
+  });
+
+  it('a word after a mixed-case key cut into one width stays, though it has that width', () => {
+    const key = ['vck', TAIL.slice(0, 28)].join('_');
+    expect(stored(`Your key ${key.match(/.{1,8}/g)!.join(' ')} accepted today`)).toBe('Your key [redacted] accepted today');
+  });
+
   it('a key broken in three places', () => {
     const key = KEYS[0]![1];
     expect(stored(`${key.slice(0, 7)} ${key.slice(7, 15)}\n${key.slice(15)}`)).toBe('[redacted]');
