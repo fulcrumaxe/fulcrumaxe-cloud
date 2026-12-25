@@ -5,10 +5,12 @@
  * tests' self-signed server needs): nothing here can reach it (test/verifyBrowser/wiring.test.ts pins both the built options and the files that mention it).
  */
 import path from "node:path";
+import { HIGH_CONFIDENCE_SHAPES, redactShapes, TOKEN_SHAPE_PATTERN_SOURCES } from "@fulcrumaxe/runner-protocol";
 import { CliError } from "../cliError.js";
 import type { Flags } from "../context.js";
 import { bypassRefusalText, loadBypass } from "../protectionBypass.js";
 import { parseBase } from "../verifyBrowser/pin.js";
+import { maskedServer } from "../verifyBrowser/sandbox.js";
 import { startVerifyBrowserServer, type ServerOptions } from "../verifyBrowser/server.js";
 
 export interface VerifyServerHost {
@@ -48,6 +50,8 @@ export function serverOptionsFrom(flags: Flags, host: VerifyServerHost): ServerO
 }
 
 export async function verifyBrowserServerCommand(flags: Flags, host: VerifyServerHost): Promise<number> {
-  await startVerifyBrowserServer(serverOptionsFrom(flags, host)).done;
+  // What the page gave is masked before the model, the record or the answer file get it, as in a cloud sandbox.
+  const { openDriver, answerFilter } = maskedServer(redactShapes, { tokenSources: TOKEN_SHAPE_PATTERN_SOURCES, shapes: HIGH_CONFIDENCE_SHAPES });
+  await startVerifyBrowserServer({ ...serverOptionsFrom(flags, host), openDriver, answerFilter }).done;
   return 0;
 }

@@ -42,15 +42,28 @@ const PAGE_CUT_SNAPSHOT = PAGE_CUT_TEXT * 3 + 200;
  */
 export function pageRedactor(shapes: Redact): Redact {
   return (raw) => {
-    let text = raw;
-    for (let pass = 0; pass < 4; pass += 1) {
-      const next = cleanPageText(stripControlTokens(text), Number.MAX_SAFE_INTEGER);
-      if (next === text) break;
-      text = next;
-    }
-    return shapes(text).replace(NPM_TOKEN, REDACTED).replace(EMAIL, REDACTED);
+    const kept = asShown(raw).replace(FORM_MESSAGE, `$1${HELD_COLON}`);
+    return shapes(kept).replace(NPM_TOKEN, REDACTED).replace(EMAIL, REDACTED).replaceAll(HELD_COLON, ":");
   };
 }
+
+/** The text in the form the model would be shown. */
+function asShown(raw: string): string {
+  let text = raw.replaceAll(HELD_COLON, " ");
+  for (let pass = 0; pass < 4; pass += 1) {
+    const next = cleanPageText(stripControlTokens(text), Number.MAX_SAFE_INTEGER);
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
+
+/**
+ * A form's own message about a field, "Password: must be at least 8 characters", which the "name: value" rule would take for a value. Kept only when the whole rest of
+ * the line is ordinary words of up to 15 letters and numbers of up to 3 figures after one of these openings, so nothing that could be a key fits.
+ */
+const FORM_MESSAGE = /((?:password|passcode|passphrase|token|secret|key)s?[ \t]*):(?=[ \t]*(?:must|should|cannot|can not|may not|needs?|has to|is required|is too|is not|required)(?:[ \t]+(?:[A-Za-z'’]{1,15}|[0-9]{1,3})[,;]?)*[.!]?[ \t]*(?:$|\n))/gi;
+const HELD_COLON = "\uE002";
 
 /**
  * A string from the page, held to the length the page script cuts at (the page can get round the script's own cut, so the length is not trusted). A cut string may end
@@ -103,12 +116,18 @@ function cleanAddress(address: string, redact: Redact): string {
  * Masking too much of one element's text is accepted; it is never a fault of the app (`textHidden`, see the server).
  */
 /**
- * The one way page text leaves: `redact` (which cleans the text and runs the patterns over it as it reads), then the value shapes again with white space taken out.
+ * The one way a single string from the page leaves: first the token shapes over the text with its white space taken out, BEFORE any pattern has replaced a part of
+ * it (a token broken over a line would keep its head or its tail readable), then `redact` over the text as it reads, then all shapes, addresses too, with white
+ * space taken out. A token known by its own opening is also tried inside a word, so a label run together with it does not hide it.
  * Every string the sandbox's browser hands on goes through what this returns, so a new way out has to call it (`exits.test.ts` holds the driver to that).
  */
 export function pageGate(redact: Redact, lists: SplitShapes): Redact {
   const shapes = compileSplit(lists);
-  return (text) => maskSqueezed(redact(text), shapes);
+  // Addresses are left to the last look: read past spaces from the start of a word, one would take the words before it along.
+  const tokens = shapes.filter((shape) => shape !== EMAIL);
+  // Not the ones that have to look behind them: inside a word they match ordinary words ("risk-free..." reads as a key). A JWT's opening is its own.
+  const inWords = tokens.filter((shape) => !shape.source.startsWith("(?<") || shape.source.includes("eyJ"));
+  return (text) => maskSqueezed(redact(maskSqueezed(asShown(text), tokens, undefined, inWords)), shapes);
 }
 
 /**
@@ -166,6 +185,30 @@ export function redactingDriver(driver: PageDriver, redact: Redact, lists: Split
   };
 }
 
+/**
+ * What makes a verify browser server mask what the page gave, in a sandbox and on a person's own runner alike: the driver it opens (with the console and file names
+ * that reach it past the driver) and the answer file. `trustedCaSpki`-like settings stay with `open`.
+ */
+export function maskedServer(redactShapes: Redact, lists: SplitShapes, open: (cfg: DriverConfig) => Promise<PageDriver> = launchDriver): Required<Pick<ServerOptions, "openDriver" | "answerFilter">> & { gate: Redact } {
+  const redact = pageRedactor(redactShapes);
+  const gate = pageGate(redact, lists); // a list that is wrong is refused here, at start
+  return {
+    gate,
+    openDriver: async (cfg) =>
+      redactingDriver(
+        await open({
+          ...cfg,
+          onConsole: (type, text, refusedLoad) => cfg.onConsole(type, gate(cut(text, PAGE_CUT_TEXT)), refusedLoad),
+          // Before the name is cut to its safe letters: that drops the `@` an email address is known by.
+          cleanFilename: (name) => gate(cut(name, PAGE_CUT_NAME)),
+        }),
+        redact,
+        lists,
+      ),
+    answerFilter: (json) => redactAnswer(json, gate),
+  };
+}
+
 /** The answer file's text with every string value filtered; the shape and the numbers are untouched. */
 export function redactAnswer(json: string, redact: Redact): string {
   return JSON.stringify(JSON.parse(json, (_key, value: unknown) => (typeof value === "string" ? redact(value) : value)));
@@ -205,9 +248,9 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
     return value;
   };
   setPlaywrightLoader(host.playwright);
-  const redact = pageRedactor(host.redactShapes);
-  const gate = pageGate(redact, host.splitShapes); // a list that is wrong is refused here, at start
   const open = host.openDriver ?? launchDriver;
+  // The lists are checked first. `trustedCaSpki` is read just below, before any browser is opened.
+  const { gate, openDriver, answerFilter } = maskedServer(host.redactShapes, host.splitShapes, (cfg) => open({ ...cfg, trustedCaSpki, ownApp: true }));
   // Read once, at start: a file that is missing, or is not one authority's certificate, stops the server. Without that authority the browser
   // could reach nothing.
   const trustedCaSpki = firewallCaSpki(host.firewallCaFile ?? SANDBOX_FIREWALL_CA_FILE);
@@ -222,20 +265,8 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
     hostEnv: SANDBOX_BROWSER_ENV,
     ...(host.log === undefined ? {} : { log: host.log }),
     ...(host.executablePath === undefined ? {} : { executablePath: host.executablePath }),
-    openDriver: async (cfg) =>
-      redactingDriver(
-        await open({
-          ...cfg,
-          trustedCaSpki,
-          ownApp: true,
-          onConsole: (type, text, refusedLoad) => cfg.onConsole(type, gate(cut(text, PAGE_CUT_TEXT)), refusedLoad),
-          // Before the name is cut to its safe letters: that drops the `@` an email address is known by.
-          cleanFilename: (name) => gate(cut(name, PAGE_CUT_NAME)),
-        }),
-        redact,
-        host.splitShapes,
-      ),
-    answerFilter: (json) => redactAnswer(json, gate),
+    openDriver,
+    answerFilter,
     refusals: new RefusalLog(cleanRefusedPath(gate)),
     savesPoints: true,
   });
