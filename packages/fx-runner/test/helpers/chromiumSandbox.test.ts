@@ -1,6 +1,6 @@
 import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { findChromium } from "../../src/verifyBrowser/driver.js";
 import { chromiumSandboxRefused, chromiumStartsWithSandbox } from "./chromiumSandbox.js";
 import { tempDir } from "./tempTree.js";
@@ -35,8 +35,15 @@ describe("the Chromium sandbox skip for the real-browser suites", () => {
     const dir = tempDir("chromium-stub-", tmpRoot());
     const stub = path.join(dir, "chrome");
     writeFileSync(stub, '#!/bin/sh\n: > "$TMPDIR/.org.chromium.Chromium.stubbed"\n', { mode: 0o755 });
-    expect(chromiumStartsWithSandbox(stub)).toBe(true);
-    expect(readdirSync(tmpRoot()).filter((name) => name.startsWith(".org.chromium."))).toEqual([]);
+    // A temp root of this test's own: the run's is shared with test files that drive real browsers meanwhile, and their entries are not the probe's.
+    const root = tempDir("probe-root-", tmpRoot());
+    vi.stubEnv("TMPDIR", root);
+    try {
+      expect(chromiumStartsWithSandbox(stub)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(readdirSync(root)).toEqual([]);
   });
 
   it("a missing binary is a probe that answers 'does not start', not an error", () => {
