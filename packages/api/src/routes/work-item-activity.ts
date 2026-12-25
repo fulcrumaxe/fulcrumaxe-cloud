@@ -260,7 +260,7 @@ export const activityResponseSchema = z.object({
   approve_blocked: z.enum(APPROVE_BLOCKED_CODES).optional(),
   // Present only on an item at `spec_ready` whose Spec leaves a point to a person: who checks what after the merge.
   approval_check: z
-    .object({ total: z.number().int(), browser: z.number().int(), checks: z.number().int(), marked: z.array(z.object({ n: z.number().int(), text: z.string(), mark: z.string() })), person: z.array(z.object({ n: z.number().int(), text: z.string(), why: z.string().nullable() })), nothing_by_browser: z.boolean(), person_unlisted: z.number().int().optional() })
+    .object({ total: z.number().int(), browser: z.number().int(), checks: z.number().int(), marked: z.array(z.object({ n: z.number().int(), text: z.string(), mark: z.string(), note: z.string().optional() })), person: z.array(z.object({ n: z.number().int(), text: z.string(), why: z.string().nullable() })), nothing_by_browser: z.boolean(), person_unlisted: z.number().int().optional() })
     .optional(),
   // Present only on an item at `spec_ready` whose Spec plans two or more pull requests: the item itself is never built.
   split_children: z

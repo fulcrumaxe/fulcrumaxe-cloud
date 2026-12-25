@@ -1,5 +1,5 @@
 import { extractChange, extractPerson, isChangeMark, personReason, type ChangeMark, type PersonWhy } from './changeMark.js';
-import { wordsAgainstMark } from './saves.js';
+import { plannedWords, wordsAgainstMark } from './saves.js';
 import { classifyCriteria, classifyPersistence, type PersistenceKind } from './criteria.js';
 import { extractStart, isStartApp } from './startApps.js';
 
@@ -179,7 +179,44 @@ export function unmarkedCriteria(specText: string): number[] {
   const plan = planJourneys({ specBody: specText, standing: [] });
   const untagged = plan.journeys.filter((j) => j.change === undefined).map((j) => Number(j.id.slice(1)));
   const atOdds = personPointTexts(specText, plan.personCriteria).filter((p) => p.why === 'disagrees').map((p) => p.n);
-  return [...untagged, ...atOdds].sort((a, b) => a - b);
+  // And a browser point the check will likely hand back for its words; it stays a browser point whatever the writer answers. A guess (`may`) asks nothing.
+  const likely = approvalPoints(specText).marked.filter((p) => p.yours === 'probably').map((p) => p.n);
+  return [...untagged, ...atOdds, ...likely].sort((a, b) => a - b);
+}
+
+/** The words of a point that tell it apart from another. */
+const wordsOf = (text: string): Set<string> => new Set((text.toLowerCase().match(/[a-z]{3,}/g) ?? []).filter((w) => !['the', 'and', 'then', 'that', 'with', 'its'].includes(w)));
+/** Half the words of the two together are in both: the same point, reworded. */
+const samePoint = (a: Set<string>, b: Set<string>): number => {
+  const both = [...a].filter((w) => b.has(w)).length;
+  return both === 0 ? 0 : both / (a.size + b.size - both);
+};
+
+/**
+ * How many of the points the check would likely have handed back in the first text the second one has not answered: gone, replaced by another, or only called a
+ * change nobody can name (`other`). A point is found by its words, so a renumbered answer is judged the same; by its number only where the second answer says
+ * it saves a named thing, since a point rewritten to say what is saved may share few words with the first.
+ */
+function unanswered(first: string, second: string): number {
+  const after = approvalPoints(second);
+  const points: { n: number; text: string; change?: ChangeMark | null }[] = [...after.marked, ...after.person];
+  return approvalPoints(first).marked.filter((p) => p.yours === 'probably').filter((p) => {
+    const words = wordsOf(p.text);
+    const best = points.map((q) => ({ q, like: samePoint(words, wordsOf(q.text)) })).filter((m) => m.like >= 0.5).sort((a, b) => b.like - a.like)[0]?.q;
+    const found = best ?? points.find((q) => q.n === p.n && q.change != null && q.change !== 'none');
+    return found === undefined || found.change === 'other';
+  }).length;
+}
+
+/**
+ * Whether a second answer is better than the first: something for the browser where there was nothing, then fewer points to ask about. One with fewer criteria
+ * than the first never is, and neither a new `other` tag nor a point swapped for one that reads well answers a point.
+ */
+export function betterAnswer(first: string, second: string): boolean {
+  const criteria = parseSpecCriteria(second).length;
+  if (criteria === 0 || criteria < parseSpecCriteria(first).length) return false;
+  const owed = (spec: string): number => (approvalPoints(spec).nothing_by_browser ? 1000 : 0) + unmarkedCriteria(spec).length;
+  return owed(second) + unanswered(first, second) < owed(first);
 }
 
 /** What the person approving a Spec is told before anything is spent: who checks its points after the merge. */
@@ -188,7 +225,7 @@ export interface ApprovalPoints {
   browser: number;
   checks: number;
   /** The points the browser will check, each with what the Spec writer marked it as, so that a person can see a wrong mark before anything is built. */
-  marked: { n: number; text: string; change: ChangeMark | null }[];
+  marked: { n: number; text: string; change: ChangeMark | null; yours?: Exclude<ReturnType<typeof plannedWords>, 'ok'> }[];
   /** The points a person will check, with the reason when there is one. */
   person: { n: number; text: string; why: PersonWhy | null }[];
   /** How many more are a person's past the ones listed (a Spec with very many criteria). In `total`. */
@@ -207,7 +244,10 @@ export function approvalPoints(specBody: string | null | undefined): ApprovalPoi
     total: plan.journeys.length + plan.checksOnly.length + person.length + unlisted,
     browser: plan.journeys.length,
     checks: plan.checksOnly.length,
-    marked: plan.journeys.map((j) => ({ n: Number(j.id.slice(1)), text: j.text, change: j.change ?? null })),
+    marked: plan.journeys.map((j) => {
+      const said = j.change === 'none' ? plannedWords(j.text) : 'ok';
+      return { n: Number(j.id.slice(1)), text: j.text, change: j.change ?? null, ...(said === 'ok' ? {} : { yours: said }) };
+    }),
     person,
     nothing_by_browser: plan.journeys.length === 0 && person.some((p) => p.why !== null),
   };

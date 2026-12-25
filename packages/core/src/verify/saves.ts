@@ -68,6 +68,19 @@ export function wordsAgainstMark(change: ChangeMark | undefined, text: string): 
   return isBrowserThing(change) && namesServerThing(change, text);
 }
 
+/** Words that name an act on the page itself: a press, a click, typing, dragging, submitting, choosing, a key. Looking, scrolling and filtering name none. */
+const NAMES_AN_ACT = /\b(?:press(?:es|ing)?|click(?:s|ing)?|tap(?:s|ping)?|typ(?:e|es|ing)|drag(?:s|ging)?|submit(?:s|ting)?|choos(?:e|es|ing)|cancel(?:s|l?ing)?|escape|esc|enter|tab key|arrow keys?|backspace|space bar)\b/i;
+
+/**
+ * For the Spec writer and the approver only, on a point marked as changing nothing: how the check's own rule will likely answer its words. `probably`: the words
+ * name an act (or none is needed) and the check would hold them. `may`: it would hold them only if the tester had to act, which the words do not say. This never
+ * decides which points the check runs.
+ */
+export function plannedWords(text: string): 'ok' | 'probably' | 'may' {
+  if (judgeSaved('none', 'nothing', 0, text, NAMES_AN_ACT.test(text), true) === 'person') return 'probably';
+  return judgeSaved('none', 'nothing', 0, text, true, true) === 'person' ? 'may' : 'ok';
+}
+
 /** Whether the words of a point kept in the browser are about something only the server keeps. A role or a repository is something a list is filtered by. */
 const namesServerThing = (change: ChangeMark | undefined, text: string): boolean =>
   KEPT_BY_THE_SERVER.test(text.replace(SAYS_WHICH_FILTER, ' ').replace(change === 'filters' ? /\b(?:roles?|repos?|repositor(?:y|ies))\b/gi : /(?!)/g, ' '));

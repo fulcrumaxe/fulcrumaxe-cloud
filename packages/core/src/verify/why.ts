@@ -1,8 +1,9 @@
 /**
- * D#6: one short sentence per point of a check saying why it came out as it did, built from what the row already holds. The words are ours. The only thing quoted is
- * the page fact the card already shows (cleaned by the caller), and only where the tester itself answered `fail` or `blocked`: a point a rule of ours holds says
- * that rule. Where nothing says why, the sentence says so.
+ * D#6: one short sentence per point of a check saying why it came out as it did, built from what the row already holds. The words are ours. What is quoted is the
+ * page fact the card already shows (cleaned by the caller), only where the tester itself answered `fail` or `blocked`, and, for a point held on its words, the
+ * part of the Spec's own sentence our rule could not read. A point a rule of ours holds says that rule. Where nothing says why, the sentence says so.
  */
+import { unreadClause } from './backingOut.js';
 import { PERSON_WHY } from './changeMark.js';
 import type { HeldBy } from './rows.js';
 import { NO_MARK_SENTENCE, NO_RECORD_SENTENCE } from './saves.js';
@@ -88,6 +89,8 @@ export interface JourneyFacts {
   refused: boolean;
   /** The stored code of what holds the point (rows.ts `HeldBy`; read as text, a later code is not known here). */
   heldBy?: string;
+  /** The point's own words from the Spec, cleaned. */
+  point?: string;
   /** No rule of ours can have changed the tester's word: the row's method has none that does. */
   ownWord: boolean;
   reloaded: boolean;
@@ -108,6 +111,13 @@ const list = (words: readonly string[]): string => (words.length < 2 ? words.joi
 
 /** The sentence for one browser journey, or null while the check has not finished (there is no outcome to explain). */
 export function journeyWhy(f: JourneyFacts): string | null {
+  const why = outcomeWhy(f);
+  // A point held on its words that tries to say it only backs out: name the part that was not read, so that nobody has to guess.
+  const clause = why === HELD_SENTENCES.words_ask_change && f.point !== undefined ? unreadClause(f.point) : null;
+  return clause === null ? why : `${why} The check did not read ${quoted(clause)} as only backing out.`;
+}
+
+function outcomeWhy(f: JourneyFacts): string | null {
   if (!f.finished) return null;
   if (f.notChecked !== undefined) return NOT_CHECKED_SENTENCES[f.notChecked];
   if (f.status === 'skipped') return NOT_ANSWERED_SENTENCE;

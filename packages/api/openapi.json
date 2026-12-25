@@ -6856,6 +6856,9 @@
                               },
                               "mark": {
                                 "type": "string"
+                              },
+                              "note": {
+                                "type": "string"
                               }
                             },
                             "required": [

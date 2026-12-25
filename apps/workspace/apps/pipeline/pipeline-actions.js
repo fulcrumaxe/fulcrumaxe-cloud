@@ -2334,7 +2334,7 @@ export function approvalCheckLines(check) {
   return {
     lead: people === 0 ? null : (check.nothing_by_browser === true ? NOTHING_BY_BROWSER + " " : "") + people + " of " + check.total + (people === 1 ? " points goes" : " points go") + " to a person to check after the merge:",
     points: [...points.map((p) => "Point " + p.n + ": " + p.text + (typeof p.why === "string" && p.why !== "" ? " (" + p.why + ")" : "")), ...(unlisted === 0 ? [] : [unlisted + " more points are too many to list here. Read them in the Spec."])],
-    marked: marked.map((p) => "Point " + p.n + ": " + p.text + " (" + p.mark + ")"),
+    marked: marked.map((p) => "Point " + p.n + ": " + p.text + " (" + p.mark + ")" + (typeof p.note === "string" && p.note !== "" ? " " + p.note : "")),
   };
 }
 
