@@ -81,6 +81,10 @@ export const VERIFY_DETAIL_SENTENCES = {
   verified_consent_stale: "The check did not start because this repository's verified-copy consent is out of date. Confirm it in the repository settings, then Verify again.",
   sandbox_stopped: "The check's sandbox stopped before it finished.",
   sandbox_not_started: "The check's sandbox did not start, so nothing was checked.",
+  sandbox_start_timed_out: "The check's sandbox did not start after three tries, so nothing was checked. At the last try it did not start in time.",
+  sandbox_start_busy: "The check's sandbox did not start after three tries, so nothing was checked. At the last try the sandbox service said it was still in use.",
+  sandbox_start_unpaid: "The sandbox service refused to start the check: it asked for payment. Nothing was checked.",
+  sandbox_start_not_allowed: "The sandbox service refused to start the check: it did not allow this account. Nothing was checked.",
   practice_not_made: "Our check could not set up the practice objects it saves on, so it was not run. This is a fault of our check, not of the app. Verify again starts a new check.",
   run_timed_out: "The check ran out of time.",
   run_step_limit: "The check used all the steps it is allowed.",
@@ -121,6 +125,7 @@ export const VERIFY_HOLD_SENTENCES = {
   needs_sign_in: "The check is waiting for a new sign-in of the checking account on the runner. It runs again once the runner has a fresh one.",
   account_budget: "The check has not started: the account's budget has no room for it. It starts when there is room.",
   sandbox_capacity: "The check has not started: there is no room for another sandbox right now. It starts when there is room.",
+  sandbox_restart: "The check's sandbox did not start. It is being tried again by itself.",
 };
 /** A sandbox check signs in by itself: a parked one asks nothing of a person or a runner. */
 export const VERIFY_SANDBOX_SIGN_IN_SENTENCE = "The app did not recognise the check's sign-in. The check runs again by itself with a new one.";

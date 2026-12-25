@@ -13,6 +13,7 @@ import { buildVerifyPrompt } from "../../pipeline/src/verify/prompt.js";
 import { outcomeFromAnswer } from "../../pipeline/src/verify/rules.js";
 import { sandboxVerdict } from "../../pipeline/src/verify/sandboxVerdict.js";
 import { recordingSdk } from "../../runner/test/helpers/recorderSdk.js";
+import { providerRefusal } from "../../runner/test/helpers/sdkError.js";
 import { createFakeModelConnectionPort } from "../../runner/test/helpers/sandboxTargetFakes.js";
 import { CLAUDE_CLI_VERSION } from "@fx/runner";
 import { buildWorker, type BuiltWorker } from "../src/compositionRoot.js";
@@ -27,14 +28,14 @@ const MERGE = "c".repeat(40);
 const SWEEP_LOCK = "fx:verify_stage_sweep";
 const AGE_LIMIT_SECONDS = 20 * 60;
 
-type Hang = "none" | "before_create" | "during_create" | "after_create";
+type Hang = "none" | "before_create" | "during_create" | "after_create" | "at_command";
 
 /** A provider that keeps what it was asked to make; its agent command never ends, so a started run stays running. */
 function provider() {
   const made = new Set<string>();
   const stopped: string[] = [];
   const agents: string[] = [];
-  const state = { hang: "none" as Hang, release: () => undefined as void, held: 0 };
+  const state = { hang: "none" as Hang, release: () => undefined as void, held: 0, refuse: undefined as number | undefined };
   const gate = () =>
     new Promise<void>((resolve) => {
       state.held++;
@@ -47,6 +48,7 @@ function provider() {
     async runCommand(params): Promise<SdkCommand> {
       const isAgent = params.args?.includes("fx-agent") === true;
       if (isAgent) agents.push(name);
+      if (isAgent && state.hang === "at_command") await gate();
       const out = params.args?.[2] === "fx-pin" ? `${CLAUDE_CLI_VERSION}\n` : params.cmd === "sh" && String(params.args?.[1]).includes("proc") ? "12.5 3000 4096\n" : "";
       return {
         cmdId: `cmd-${agents.length}`,
@@ -67,6 +69,7 @@ function provider() {
   });
   const sdk: VercelSandboxSdk = recordingSdk({
     create: async (p) => {
+      if (state.refuse !== undefined) throw providerRefusal(state.refuse);
       if (state.hang === "during_create") await gate();
       made.add(p.name);
       if (state.hang === "after_create") await gate();
@@ -125,7 +128,7 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
   }
 
   /** A worker process: its own pool, so that a pass of it can be cut off. */
-  async function worker(p: ReturnType<typeof provider>, opts: { env?: Record<string, string | undefined>; hangToken?: () => boolean; commit?: () => string } = {}): Promise<BuiltWorker> {
+  async function worker(p: ReturnType<typeof provider>, opts: { env?: Record<string, string | undefined>; hangToken?: () => boolean; tokenGate?: (release: () => void) => void; commit?: () => string } = {}): Promise<BuiltWorker> {
     const runnerPool = createPool(process.env.WORKER_DATABASE_URL_RUN_WRITER!);
     runnerPool.on("error", () => undefined);
     runnerPool.on("connect", (c) => c.on("error", () => undefined));
@@ -146,7 +149,7 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
     };
     const built = await buildWorker({
       env,
-      vercel: { teamId: "team_1", projectId: "prj_1", getToken: async () => (opts.hangToken?.() ? new Promise<never>(() => undefined) : "tok") },
+      vercel: { teamId: "team_1", projectId: "prj_1", getToken: async () => (opts.hangToken?.() ? new Promise<string>((resolve) => opts.tokenGate?.(() => resolve("tok"))) : "tok") },
       ports: { decryptTenantKey: async () => "fake-key", modelConnection: createFakeModelConnectionPort(), connectionStatus: createTestConnectionStatusPort(), hooks: { resume: async () => undefined }, follow: async () => undefined, repoVisibility: { visibility: async () => "private" }, runnerLimits: { runsPerDay: () => null } },
       sdk: p.sdk,
       lookup: async () => [{ address: "140.82.112.3", family: 4 }],
@@ -215,12 +218,21 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
     expect((await rows(repo))[0]).toMatchObject({ status: "running" });
   });
 
-  it.each(["before_create", "during_create", "after_create"] as const)("a start that died %s: held for the bound, then ended, revoked, and the next item gets its turn", async (where) => {
-    const { repo } = await world(2);
+  /** A failed start waits before the next one; this stands in for the wait having passed. */
+  async function waited(runId: string): Promise<void> {
+    await admin.query("BEGIN");
+    await admin.query("SET LOCAL session_replication_role = replica");
+    await admin.query("UPDATE agent_runs SET created_at = created_at - interval '1 hour', ended_at = ended_at - interval '1 hour' WHERE id = $1", [runId]);
+    await admin.query("COMMIT");
+  }
+
+  it.each(["before_create", "during_create", "after_create"] as const)("a start that died %s: held for the bound, then ended for good and started again, and the old one comes up to nothing", async (where) => {
+    const { repo } = await world();
     const p = provider();
     let hang = false;
     let tokenHung = false;
-    const dead = await worker(p, { hangToken: () => (tokenHung ||= hang) });
+    let releaseToken = (): void => undefined;
+    const dead = await worker(p, { hangToken: () => (tokenHung ||= hang), tokenGate: (resolve) => (releaseToken = resolve) });
     await dead.sweepVerifyStage();
     await orderSucceeds(repo);
     if (where === "before_create") hang = true;
@@ -237,40 +249,104 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
 
     const next = await worker(p);
     await next.sweepVerifyStage();
-    const first = (await rows(repo))[0]!;
-    expect(first).toMatchObject({ status: "running", run_id: stuck.id });
+    expect((await rows(repo))[0]).toMatchObject({ status: "deploying", run_id: null });
     await age(stuck.id, AGE_LIMIT_SECONDS - 60);
     await next.sweepVerifyStage();
-    expect((await rows(repo))[0]).toMatchObject({ status: "running" });
-    expect((await runs())[0]).toMatchObject({ status: "pending" });
+    expect((await runs())).toMatchObject([{ id: stuck.id, status: "pending" }]);
 
     await age(stuck.id, AGE_LIMIT_SECONDS + 1);
-    // Two passes at once: one holds the stage's lock, and the row is ended once.
+    // Two passes at once: one holds the stage's lock, and the run is ended once.
     const other = await worker(p);
     await Promise.all([next.sweepVerifyStage(), other.sweepVerifyStage()]);
-    expect((await rows(repo))[0]).toMatchObject({ status: "unverified", reason_code: "run_failed" });
-    expect((await runs())[0]).toMatchObject({ id: stuck.id, status: "timed_out" });
-    expect((await detail(first.id)).map((r) => r.code)).toContain("sandbox_not_started");
+    expect((await rows(repo))[0]).toMatchObject({ status: "deploying", run_id: null });
+    expect(await runs()).toMatchObject([{ id: stuck.id, status: "timed_out" }]);
     expect(await revoked(stuck.id)).toBe(true);
     // The model hold is closed. The compute hold has no figures yet, and is the compute sweep's to close.
-    expect((await admin.query("SELECT budget FROM spend_reservations WHERE run_id = $1 AND state = 'open'", [stuck.id])).rows.map((r) => r.budget)).toEqual(["foreground_compute"]);
+    expect(await openHolds(stuck.id)).toEqual(["foreground_compute"]);
     // A sandbox that was made and never recorded is stopped by its own name.
     if (where === "after_create") expect(p.stopped).toContain(name);
 
-    // The next merged item of the repository gets its turn.
+    // The second start waits, then is made as a run of its own.
     await next.sweepVerifyStage();
-    await orderSucceeds(repo);
+    expect(await runs()).toHaveLength(1);
+    await waited(stuck.id);
     await next.sweepVerifyStage();
-    expect((await rows(repo))[1]).toMatchObject({ status: "running", method: "playwright_sandbox" });
+    const [, second] = await runs();
+    expect(second).toMatchObject({ status: "running" });
+    expect((await rows(repo))[0]).toMatchObject({ status: "running", run_id: second.id });
+    const agents = [...p.agents];
+    expect(agents).toHaveLength(1);
 
-    if (where === "during_create") {
-      // The dead start's create answers after all: it reads that its run is over, stops the sandbox and starts no agent in it.
-      const before = p.agents.length;
-      p.state.release();
-      await until(() => p.stopped.length > 0);
-      await new Promise((r) => setTimeout(r, 200));
-      expect(p.agents).toHaveLength(before);
-    }
+    // The first start comes up now: it reads that its run is over, stops its sandbox, starts no tester and changes nothing.
+    const stopped = p.stopped.length;
+    if (where === "before_create") releaseToken();
+    else p.state.release();
+    if (where === "during_create") await until(() => p.stopped.length > stopped);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(p.agents).toEqual(agents);
+    expect(await runs()).toMatchObject([{ id: stuck.id, status: "timed_out" }, { id: second.id, status: "running" }]);
+    expect((await rows(repo))[0]).toMatchObject({ status: "running", run_id: second.id });
+  });
+
+  it("a process that dies after the tester command started, before the run is running: no second tester, the check goes to a person", async () => {
+    const { repo } = await world();
+    const p = provider();
+    const dead = await worker(p);
+    await dead.sweepVerifyStage();
+    await orderSucceeds(repo);
+    p.state.hang = "at_command";
+    void dead.sweepVerifyStage().catch(() => undefined);
+    await until(async () => p.state.held === 1);
+    await cutPass();
+    p.state.hang = "none";
+    const [stuck] = await runs();
+    expect(stuck).toMatchObject({ status: "pending" });
+    expect(p.agents).toHaveLength(1);
+
+    const next = await worker(p);
+    await age(stuck.id, AGE_LIMIT_SECONDS + 1);
+    await next.sweepVerifyStage();
+    await waited(stuck.id);
+    await next.sweepVerifyStage();
+    expect(await runs()).toHaveLength(1);
+    expect(p.agents).toHaveLength(1);
+    const [row] = await rows(repo);
+    expect(row).toMatchObject({ status: "unverified", reason_code: "run_failed" });
+    expect((await detail(row.id)).map((r) => r.code)).toContain("sandbox_stopped");
+    expect(await revoked(stuck.id)).toBe(true);
+  });
+
+  // Through the real port and the real start, so the status is read from where the SDK's own error keeps it.
+  it.each([
+    [401, "sandbox_start_not_allowed"],
+    [402, "sandbox_start_unpaid"],
+    [403, "sandbox_start_not_allowed"],
+  ] as const)("a create the provider refuses with %i ends the check at once, with why, and is not repeated", async (status, why) => {
+    const { repo } = await world();
+    const p = provider();
+    p.state.refuse = status;
+    const w = await worker(p);
+    await w.sweepVerifyStage();
+    await orderSucceeds(repo);
+    await w.sweepVerifyStage();
+    const [row] = await rows(repo);
+    expect(row).toMatchObject({ status: "unverified", reason_code: "run_failed" });
+    expect((await detail(row.id)).map((r) => r.code)).toContain(why);
+    const made = await runs();
+    expect(made).toMatchObject([{ status: "failed" }]);
+    expect(await revoked(made[0]!.id)).toBe(true);
+  });
+
+  it("a create the provider fails with 500 is left in line to be repeated", async () => {
+    const { repo } = await world();
+    const p = provider();
+    p.state.refuse = 500;
+    const w = await worker(p);
+    await w.sweepVerifyStage();
+    await orderSucceeds(repo);
+    await w.sweepVerifyStage();
+    expect((await rows(repo))[0]).toMatchObject({ status: "deploying" });
+    expect(await runs()).toMatchObject([{ status: "failed" }]);
   });
 
   it("two calls at once end a stuck run once; a running run is left alone", async () => {
@@ -337,20 +413,6 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
     await new Promise((r) => setTimeout(r, 200));
     expect(p.agents).toHaveLength(0);
   }
-
-  it("a start that died, the row running, then switched off: no call and no pass, and the settle sweep's tick ends row, run, sign-in and both holds", async () => {
-    const p = provider();
-    const { repo, stuck, next } = await deadStart(p);
-    await next.sweepVerifyStage();
-    expect((await rows(repo))[0]).toMatchObject({ status: "running", run_id: stuck.id });
-    expect((await set(repo, false)).endedRows).toEqual([]);
-    expect(await openHolds(stuck.id)).toContain("foreground_compute");
-    await sweepUntil(next, async () => (await rowEnded(repo)()) && (await runEnded()));
-    expect((await rows(repo))[0]).toMatchObject({ status: "unverified", reason_code: "verify_disabled" });
-    // The row is over, so its run goes too, however young.
-    expect((await runs())[0]).toMatchObject({ id: stuck.id, status: "timed_out" });
-    await closedInFull(p, next, stuck.id);
-  });
 
   it("a start that died, the row still deploying, then switched off: the run is ended with no call from the switch", async () => {
     const p = provider();

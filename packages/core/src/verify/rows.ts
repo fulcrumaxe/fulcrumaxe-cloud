@@ -44,7 +44,7 @@ export const VERIFY_DETAIL_CODES = [
   'browser_not_connected', 'verify_signin_missing', 'verify_browser_unavailable', 'verify_answer_missing',
   'public_repo', 'repo_visibility_unknown', 'verified_consent_stale',
   // D#6 P5: the sandbox check's own ends.
-  'sandbox_stopped', 'sandbox_not_started', 'practice_not_made', 'run_timed_out', 'test_account_missing', 'test_account_not_member', 'test_account_not_allowed', 'target_not_allowed', 'sandbox_not_set_up', 'run_cancelled',
+  'sandbox_stopped', 'sandbox_not_started', 'sandbox_start_timed_out', 'sandbox_start_busy', 'sandbox_start_unpaid', 'sandbox_start_not_allowed','practice_not_made', 'run_timed_out', 'test_account_missing', 'test_account_not_member', 'test_account_not_allowed', 'target_not_allowed', 'sandbox_not_set_up', 'run_cancelled',
   // D#6 P4c: with `journey_blocked`, a journey needs an action or page the checking session is refused; a person does that step.
   'person_step',
   // D#6 P4c: with `journey_blocked`, a request was stopped by the browser's own rule or got no answer.
@@ -76,8 +76,15 @@ export type VerifyHoldReason = (typeof VERIFY_HOLD_REASONS)[number];
 /** `agent_runs` has no column for why a run ended: it is on the run's own status event. `run` is the alias of the `agent_runs` row in the caller's query. */
 export const runFailureReasonSql = (run: string): string =>
   `(SELECT e.payload->>'failureReason' FROM run_events e WHERE e.account_id = ${run}.account_id AND e.run_id = ${run}.id AND e.kind = 'run.status_changed' AND e.payload->>'to' = ${run}.status::text ORDER BY e.seq DESC LIMIT 1)`;
-/** D#6 P5: the two waits of a sandbox check that are not stored: derived from the row's last run (`verifyWaitOf`), so they need no hold column value. */
-export const VERIFY_RUN_WAITS = ['account_budget', 'sandbox_capacity'] as const;
+/** How a run whose sandbox or tester never started is stored as failed (a start past its bound is `timed_out` with `agent_start_timeout`). */
+const START_FAILURES: readonly string[] = ['agent_start_timeout', 'sandbox_error', 'sandbox_busy', 'internal_error'];
+/** D#6: whether a run is a sandbox start that failed. The caller knows the run never began: no status `running` and no model call. */
+export const isSandboxStartFailure = (status: string, failureReason: string | null): boolean =>
+  (status === 'failed' && START_FAILURES.includes(failureReason ?? '')) || (status === 'timed_out' && failureReason === 'agent_start_timeout');
+/** D#6: how many times a check's sandbox is started before the check ends for it: one start and two repeats. */
+export const MAX_SANDBOX_STARTS = 3;
+/** D#6 P5: the waits of a sandbox check that are not stored: derived from the row's last run, so they need no hold column value. */
+export const VERIFY_RUN_WAITS = ['account_budget', 'sandbox_capacity', 'sandbox_restart'] as const;
 export type VerifyRunWait = (typeof VERIFY_RUN_WAITS)[number];
 export function verifyWaitOf(status: string, failureReason: string | null): VerifyRunWait | null {
   if (status === 'refused_spend' && (failureReason === 'model_budget_exceeded' || failureReason === 'compute_cap_exceeded')) return 'account_budget';

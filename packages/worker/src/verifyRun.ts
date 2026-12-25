@@ -12,13 +12,13 @@ import { BugItemNotAttachedError, fileBugItem } from "@fx/core/src/verify/bugIte
 import { VerifyInputError, type Journey } from "@fx/core/src/verify/journeys.js";
 import { readPersistence } from "@fx/core/src/verify/criteria.js";
 import { MAX_PARTS, PART_SIZE, answeredIds, combineParts, countedParts, groupPoints, goesOn, holdFailuresAfterPutBack, nextPartPoints, plannedUsd, type VerifyPart } from "@fx/core/src/verify/parts.js";
-import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, endPart, finishVerifyRow, isVerifyDetailCode, parkVerifyRow, readVerifyRow, setVerifyHold, startRunning, runFailureReasonSql, verifyWaitOf, type FinishInput, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode,type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
+import { MAX_SANDBOX_STARTS, MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, endPart, finishVerifyRow, isSandboxStartFailure, isVerifyDetailCode,parkVerifyRow, readVerifyRow, setVerifyHold, startRunning, runFailureReasonSql, verifyWaitOf, type FinishInput, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode,type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { RUNNER_EVENT_KIND } from "@fx/core/src/onboarding/previewProgress.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readSignInReports, signInGate } from "@fx/core/src/verify/signIn.js";
 import { readVerifyTurn } from "@fx/core/src/verify/queue.js";
 import { cancelOpenOrders } from "@fx/core/src/verify/orders.js";
-import { DispatchFailedError, RunPrecheckRefusedError, SANDBOX_ANSWER_KEY, SANDBOX_VERIFY_METHOD, VERIFIER_WORKDIR, isRunnerMode, readExecutionMode, type StartAgentRunInput } from "@fx/runner";
+import { AGENT_STARTING_EVENT, DispatchFailedError,RunPrecheckRefusedError, SANDBOX_ANSWER_KEY, SANDBOX_VERIFY_METHOD, VERIFIER_WORKDIR, isRunnerMode, readExecutionMode, type StartAgentRunInput } from "@fx/runner";
 import { reportError } from "@fx/telemetry";
 import { checkHeadroom } from "@fx/spend";
 import { headroomSpendFor } from "./panelHeadroom.js";
@@ -58,6 +58,47 @@ export const RUN_WAIT_RETRY_MINUTES = 30;
 
 /** D#6 P5: how long a sandbox run may stay unstarted. A start is timed out at 15 minutes, so past this nobody is starting it, and its sign-in is still alive to be revoked. */
 export const UNSTARTED_RUN_BOUND_SECONDS = 20 * 60;
+
+/**
+ * D#6: a sandbox that did not start is tried again on a later pass. Passes run about every 15 minutes, so that is how far apart the tries are; this only keeps two
+ * passes that happen to follow closely from trying at once.
+ */
+export const SANDBOX_RESTART_MINUTES = 5;
+
+/**
+ * The HTTP status of a provider's refusal. The SDK's own `APIError` keeps it on `response.status`; our sandbox port turns that into `SandboxPortError.status`; either
+ * may sit under a wrapper as its `cause`.
+ */
+function providerStatusOf(error: unknown): number | undefined {
+  for (let e = error, depth = 0; typeof e === "object" && e !== null && depth < 3; e = (e as { cause?: unknown }).cause, depth += 1) {
+    const { status, response } = e as { status?: unknown; response?: { status?: unknown } | null };
+    const found = typeof status === "number" ? status : response?.status;
+    if (typeof found === "number") return found;
+  }
+  return undefined;
+}
+
+/** Refusals that waiting does not mend: a person has to pay or change the account's access, so the check is not tried again. */
+const NOT_REPEATED: ReadonlySet<VerifyDetailCode> = new Set<VerifyDetailCode>(["sandbox_start_unpaid", "sandbox_start_not_allowed"]);
+
+/** Faults of our own set-up that every later try would meet the same way. */
+const PERMANENT_ERRORS: ReadonlySet<string> = new Set(["SandboxImageConfigError", "SandboxPolicyRequiredError", "VerifyPolicyRefusedError", "UnsupportedFundingError", "GithubForwardConfigError"]);
+
+/** A start that will fail again however often it is asked: a refusal only a person can lift, a fault of our set-up, or a job the issuer refused for good. */
+function isPermanent(error: unknown, detail: VerifyDetailCode): boolean {
+  const e = error as { name?: unknown; retryable?: unknown } | null | undefined;
+  if (typeof e?.name === "string" && (PERMANENT_ERRORS.has(e.name) || (e.name === "JobIssueError" && e.retryable !== true))) return true;
+  return NOT_REPEATED.has(detail);
+}
+
+/** D#6: what the card says when the last try to start a check's sandbox failed: the provider's refusal as far as our closed words go (never its message). */
+function startFailureDetail(failureReason: string, providerError?: unknown): VerifyDetailCode {
+  if (failureReason === "agent_start_timeout") return "sandbox_start_timed_out";
+  if (failureReason === "sandbox_busy") return "sandbox_start_busy";
+  const status = providerStatusOf(providerError);
+  if (status === 402) return "sandbox_start_unpaid";
+  return status === 401 || status === 403 ? "sandbox_start_not_allowed" : "sandbox_not_started";
+}
 
 /** How often a result the database refuses is tried before the row ends without it. */
 const RESULT_TRIES = 3;
@@ -234,11 +275,37 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     }
     // D#749 VERIFY-SIGNIN-EXPIRY: a row parked and started again takes a key of its own (the first job's key would replay the first job).
     let key = verifyStageRunKey(row.id, row.sign_in_parks, row.parts.length);
+    const baseKey = key;
     let budgetRefused = false;
     if (sandbox !== undefined) {
-      // A run the budget or the capacity refused keeps its key, so the next ask takes a key of its own, one per refusal.
+      // A run the budget or the capacity refused, or whose sandbox did not start, keeps its key, so the next ask takes a key of its own.
       const next = await nextSandboxKey(accountId, key);
       if (next === null) return "held";
+      // A tester command may have run and the run never got to running: the process that was starting it died, or the start failed after it. Never a second one.
+      if (next.lost !== undefined) {
+        if (next.lost.open) {
+          if (!next.lost.overdue || deps.endUnstarted === undefined || !(await deps.endUnstarted(accountId, next.lost.runId))) return "held";
+          await revoke(next.lost.runId);
+        }
+        await endUnverified(accountId, row.id, "run_failed", "sandbox_stopped");
+        return "ended";
+      }
+      // Closed or halted by a person between two tries: nothing more is started for it.
+      if (next.retry === true && (await itemStopped(accountId, row.work_item_id))) {
+        await endUnverified(accountId, row.id, "run_failed", "sandbox_not_started");
+        return "ended";
+      }
+      if (next.startsExhausted !== undefined) {
+        await endUnverified(accountId, row.id, "run_failed", next.startsExhausted);
+        return "ended";
+      }
+      // A start already under way, or one whose pass died: the row is not running until its run is. Past the bound the run is ended for good
+      // (compare-and-set: a start that comes up late reads that before it starts a tester, and stops its sandbox), and a later pass starts again.
+      if (next.pending !== undefined) {
+        if (!next.pending.overdue || deps.endUnstarted === undefined || !(await deps.endUnstarted(accountId, next.pending.runId))) return "held";
+        await revoke(next.pending.runId);
+        return afterFailedStart(accountId, row.id, baseKey, "agent_start_timeout");
+      }
       // A wait for the account's budget has a limit like the others: then a person.
       if (next.budgetExpired) {
         await endUnverified(accountId, row.id, "budget_wait_expired");
@@ -396,11 +463,10 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       started = await deps.starter.start(input);
     } catch (err) {
       if (sandbox !== undefined && err instanceof DispatchFailedError) {
-        // No room for a sandbox: the row waits, and its card reads that from the run. Any other start failure ends the row; a person may ask again.
+        // No room for a sandbox: the row waits. Any other failed start is tried again, a bounded number of times. The card reads either from the run.
         await revoke(err.runId);
         if (err.failureReason === "provider_capacity") return "held";
-        await endUnverified(accountId, row.id, "run_failed", "sandbox_not_started");
-        return "ended";
+        return afterFailedStart(accountId, row.id, baseKey, err.failureReason, err.originalError);
       }
       if (!(err instanceof RunPrecheckRefusedError)) throw err;
       // Refused before a run row exists: the row cannot be verified. A throw would leave it `deploying` and asked again on every pass, ahead of the repository's other rows.
@@ -452,23 +518,61 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     return "started";
   };
 
-  /** The key of the row's next sandbox run: the one in use, or a new one after each refusal for room. Null: the capacity refused too recently to ask again. */
-  async function nextSandboxKey(accountId: string, base: string): Promise<{ key: string; budgetRefused: boolean; budgetExpired?: boolean } | null> {
+  const itemStopped = async (accountId: string, workItemId: string): Promise<boolean> =>
+    tenant(accountId, async (client) =>
+      (await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND (stage IN ('closed', 'closed_unmerged') OR halted_at IS NOT NULL)", [accountId, workItemId])).rows.length > 0);
+
+  /** The sandbox runs made under one key of a row, newest first. `began`: a tester may have run in it, so it is never made again. */
+  async function sandboxRuns(accountId: string, base: string) {
     const { rows } = await tenant(accountId, (client) =>
-      client.query<{ key: string; status: string; failure_reason: string | null; recent: boolean; stale: boolean }>(
-        `SELECT k.idempotency_key AS key, r.status, ${runFailureReasonSql("r")} AS failure_reason, r.created_at > now() - make_interval(mins => $3::int) AS recent, r.created_at <= now() - make_interval(hours => $4::int) AS stale
+      client.query<{ key: string; run_id: string; status: string; failure_reason: string | null; began: boolean; lost: boolean; overdue: boolean; just_ended: boolean; recent: boolean; stale: boolean }>(
+        `SELECT k.idempotency_key AS key, r.id AS run_id, r.status, ${runFailureReasonSql("r")} AS failure_reason,
+                (coalesce(r.metered_model_calls, 0) > 0 OR EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND ((e.kind = 'run.status_changed' AND e.payload->>'to' = 'running') OR e.kind = $7))) AS began,
+                (EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND e.kind = $7)
+                  AND NOT EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND e.kind = 'run.status_changed' AND e.payload->>'to' = 'running')) AS lost,
+                now() - r.created_at >= make_interval(secs => $5) AS overdue, coalesce(r.ended_at, r.created_at) > now() - make_interval(mins => $6::int) AS just_ended,
+                r.created_at > now() - make_interval(mins => $3::int) AS recent, r.created_at <= now() - make_interval(hours => $4::int) AS stale
            FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id
           WHERE k.account_id = $1 AND (k.idempotency_key = $2::text OR k.idempotency_key LIKE $2::text || ':w%') ORDER BY r.created_at DESC, r.id DESC`,
-        [accountId, base, RUN_WAIT_RETRY_MINUTES, SIGN_IN_WAIT_HOURS],
+        [accountId, base, RUN_WAIT_RETRY_MINUTES, SIGN_IN_WAIT_HOURS, UNSTARTED_RUN_BOUND_SECONDS, SANDBOX_RESTART_MINUTES, AGENT_STARTING_EVENT],
       ),
     );
-    const live = rows.find((r) => verifyWaitOf(r.status, r.failure_reason) === null);
-    if (live !== undefined) return { key: live.key, budgetRefused: false };
+    return rows.map((r) => ({ ...r, startFailed: !r.began && isSandboxStartFailure(r.status, r.failure_reason) }));
+  }
+
+  /**
+   * The key of the row's next sandbox run: the one in use, or a new one after each refusal for room and each failed start. Null: refused or failed too recently to
+   * ask again. `pending`: the key's run has not started yet. `startsExhausted`: the last try failed and nothing ended the row for it. `lost`: a tester may have started
+   * in a run that never got as far as running, so it is not made again. `retry`: the last try did not start.
+   */
+  async function nextSandboxKey(accountId: string, base: string): Promise<{ key: string; budgetRefused: boolean; budgetExpired?: boolean; pending?: { runId: string; overdue: boolean }; startsExhausted?: VerifyDetailCode; lost?: { runId: string; open: boolean; overdue: boolean }; retry?: boolean } | null> {
+    const rows = await sandboxRuns(accountId, base);
+    const newest = rows[0];
+    if (newest?.lost === true) return { key: newest.key, budgetRefused: false, lost: { runId: newest.run_id, open: newest.status === "pending" || newest.status === "paused", overdue: newest.overdue } };
+    const live = rows.find((r) => verifyWaitOf(r.status, r.failure_reason) === null && !r.startFailed);
+    if (live !== undefined) return { key: live.key, budgetRefused: false, ...(live.status === "pending" && !live.began ? { pending: { runId: live.run_id, overdue: live.overdue } } : {}) };
+    if (rows[0]?.startFailed === true) {
+      if (rows.filter((r) => r.startFailed).length >= MAX_SANDBOX_STARTS) return { key: rows[0].key, budgetRefused: false, startsExhausted: startFailureDetail(rows[0].failure_reason ?? "") };
+      if (rows[0].just_ended) return null;
+    }
     const last = rows[0] === undefined ? null : verifyWaitOf(rows[0].status, rows[0].failure_reason);
     if (last === "sandbox_capacity" && rows[0]!.recent) return null;
     // The wait is counted from the first refusal for the budget: none of these runs ever started.
     const budgetExpired = last === "account_budget" && rows.some((r) => r.stale && verifyWaitOf(r.status, r.failure_reason) === "account_budget");
-    return { key: rows.length === 0 ? base : `${base}:w${rows.length}`, budgetRefused: last === "account_budget", budgetExpired };
+    return { key: rows.length === 0 ? base : `${base}:w${rows.length}`, budgetRefused: last === "account_budget", budgetExpired, ...(rows[0]?.startFailed === true ? { retry: true } : {}) };
+  }
+
+  /**
+   * A sandbox that did not start: the row stays in line for another try. The last try, or a failure that waiting does not mend, ends it with what stopped that one. So
+   * does a start whose tester command may have run.
+   */
+  async function afterFailedStart(accountId: string, rowId: string, base: string, failureReason: string, providerError?: unknown): Promise<"held" | "ended"> {
+    const detail = startFailureDetail(failureReason, providerError);
+    const rows = await sandboxRuns(accountId, base);
+    const lost = rows[0]?.lost === true;
+    if (!lost && !isPermanent(providerError, detail) && rows.filter((r) => r.startFailed).length < MAX_SANDBOX_STARTS) return "held";
+    await endUnverified(accountId, rowId, "run_failed", lost ? "sandbox_stopped" : detail);
+    return "ended";
   }
 
   const plannedCost = (row: VerifyRow, limits: VerifyRunLimits): number => plannedUsd(row.journeys, (points) => deployVerifyCapUsd(limits.runUsd, points));

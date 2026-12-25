@@ -233,6 +233,8 @@ export const NEW_WORKSPACE_LINE =
  * and its sandbox is stopped and measured, instead of sitting in `running` with nothing in it.
  */
 export const AGENT_START_TIMEOUT_MS = 3 * 60_000;
+/** D#6: the run event written before a browser check's tester command is started (verify runs only). */
+export const AGENT_STARTING_EVENT = "run.agent_starting";
 const ENDED_WITHOUT_SUCCESS: readonly string[] = ["failed", "cancelled", "timed_out", "killed_spend"];
 /** After a start that failed before any session answered, the waits between this process's looks for a sandbox that woke late. The compute-settle sweep looks too, if this process is gone. */
 export const LATE_WAKE_LOOKS_MS: readonly number[] = [15_000, 30_000, 60_000];
@@ -625,6 +627,13 @@ export class SandboxTarget implements ExecutionTarget {
     // every window that was previously open for the length of an
     // `await`, which is exactly what was still open after fix round 1's
     // single re-check.
+    //
+    // D#6: a browser check is never paid for twice. What says its tester may have started is written BEFORE the command is, so a process that dies right after
+    // leaves it behind; it comes before the re-check, which stays the last thing awaited.
+    // (Not for a run that is already over, whose tester is not going to start: the re-check below stops it.)
+    if (run.role === DEPLOY_VERIFIER_ROLE && (await this.isRunStillPending(run.accountId, run.id))) {
+      await this.withAccount(run.accountId, (client) => insertRunEvent(client, run.accountId, run.id, AGENT_STARTING_EVENT, {}));
+    }
     if (!(await this.isRunStillPending(run.accountId, run.id))) {
       bk.stoppedDirectly = true; // the cancel that follows must not stop (and re-measure) it again
       await this.stopIfOwn(run, bk, handle);

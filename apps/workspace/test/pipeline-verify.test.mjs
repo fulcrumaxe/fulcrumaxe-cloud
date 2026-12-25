@@ -143,7 +143,8 @@ describe("D#749 V4b: verify section states", () => {
 
   it("a waiting row held by a hold or waiting for room says why, in a fixed sentence and with when the wait began; never the code", () => {
     const codes = [...coreList("VERIFY_HOLD_REASONS"), ...coreList("VERIFY_RUN_WAITS")];
-    expect(codes).toEqual(["unconfigured", "run_over_daily", "daily_cap", "daily_count", "needs_sign_in", "account_budget", "sandbox_capacity"]);
+    expect(codes).toEqual(["unconfigured", "run_over_daily", "daily_cap", "daily_count", "needs_sign_in", "account_budget", "sandbox_capacity", "sandbox_restart"]);
+    expect(VERIFY_HOLD_SENTENCES.sandbox_restart).toBe("The check's sandbox did not start. It is being tried again by itself.");
     expect(Object.keys(VERIFY_HOLD_SENTENCES).sort()).toEqual([...codes].sort());
     expect(new Set(Object.values(VERIFY_HOLD_SENTENCES)).size).toBe(codes.length);
     for (const status of ["pending", "deploying"]) {
