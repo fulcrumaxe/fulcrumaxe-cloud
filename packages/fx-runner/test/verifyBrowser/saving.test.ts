@@ -135,6 +135,180 @@ describe("saving finished journeys one by one", () => {
     await runner.server.stop();
   });
 
+  it("a change read after its reload stays read over one later writing act, and no more (item 444, attempt 2)", async () => {
+    const drivers: FakeDriver[] = [];
+    const r = rig(true, drivers);
+    const seen = () => (r.written() as { seen_after_reload?: string[] }).seen_after_reload;
+    const write = async () => {
+      await r.call("press", { key: "Enter" });
+      drivers[0]!.write();
+    };
+    const reloadAndRead = async () => {
+      await r.call("reload");
+      await r.call("snapshot");
+    };
+    const given = async (id: string) => {
+      await r.submit([entry(id)], true);
+      return seen()!.includes(id);
+    };
+    // Change, reload, read, undo: seen, and the tester is told a reload is still owed.
+    await r.look("c1");
+    await r.call("press", { key: "Enter" });
+    drivers[0]!.write();
+    expect(await r.call("snapshot")).toContain("needs one more reload");
+    await r.call("reload");
+    expect(await r.call("snapshot")).not.toContain("needs one more reload");
+    await write();
+    expect(await r.call("snapshot")).toContain("needs one more reload");
+    // Nothing was read since the undo's reload is still owed.
+    expect(await given("c1")).toBe(false);
+    expect((r.written() as unknown as { reloads_seen: Record<string, number> }).reloads_seen).toEqual({ c1: 0 });
+    await reloadAndRead();
+    expect(await given("c1")).toBe(true);
+    // Change and undo with no reload between them.
+    await r.look("c2");
+    await write();
+    await r.call("snapshot");
+    await write();
+    await reloadAndRead();
+    await write();
+    await write();
+    expect(await given("c2")).toBe(false);
+    // A page that writes by itself as it loads, then a read, then the real change.
+    await r.look("c3");
+    drivers[0]!.write();
+    await reloadAndRead();
+    await write();
+    expect(await given("c3")).toBe(false);
+    // Change A, reload, read, change B, undo B, reload: the read is two writing acts old. A read after that reload is newer than both.
+    await r.look("c4");
+    await write();
+    await reloadAndRead();
+    await write();
+    await write();
+    await r.call("reload");
+    expect(await given("c4")).toBe(false);
+    await r.call("snapshot");
+    expect(await given("c4")).toBe(true);
+    // A write that no act holds, after the first writing one: whose it is cannot be told, so only a read after the last write counts.
+    await r.look("c5");
+    await write();
+    await reloadAndRead();
+    await r.call("reload");
+    drivers[0]!.write();
+    await write();
+    expect(await given("c5")).toBe(false);
+    await r.server.stop();
+  });
+
+  describe("what a read after the change may not rest on (item 444, review)", () => {
+    const fact = (id: string, text: string) => ({ ...entry(id), steps: [{ did: "looked", dom_fact: text }] });
+    const setup = async () => {
+      const drivers: FakeDriver[] = [];
+      const r = rig(true, drivers);
+      await r.look("c1");
+      // The page's words change under the test; the shared pages are left alone.
+      const driver = drivers[0]!;
+      const show = (text: string) => Object.assign(driver, { pages: { "/items": { text, elements: [{ name: "Name", tag: "input" }] } } });
+      const act = async (writes: boolean, name = "press", args: Record<string, unknown> = { key: "Enter" }) => {
+        await r.call(name, args);
+        if (writes) driver.write();
+      };
+      const read = async (text: string) => {
+        show(text);
+        await r.call("snapshot");
+      };
+      const reload = () => r.call("reload");
+      const seen = async (text: string) => {
+        await r.submit([fact("c1", text)], true);
+        return (r.written() as unknown as { seen_after_reload: string[] }).seen_after_reload.includes("c1");
+      };
+      return { r, act, read, reload, seen, show };
+    };
+
+    it.each(["type", "press", "select"])("a value on screen after the tester used %s since the load is only a look", async (name) => {
+      const t = await setup();
+      await t.act(true);
+      await t.reload();
+      await t.read("Name Old");
+      await t.act(false, name, name === "type" ? { ref: "e1", text: "New" } : name === "select" ? { ref: "e1", option: "New" } : { key: "Tab" });
+      await t.read("Name New");
+      await t.act(true, "click", { ref: "e1" });
+      await t.reload();
+      await t.read("Name Old");
+      expect(await t.seen("Name New")).toBe(false);
+      expect(await t.seen("Name Old")).toBe(true);
+      await t.r.server.stop();
+    });
+
+    it("after the last writing act the page must be read again after its reload", async () => {
+      const t = await setup();
+      await t.act(true);
+      await t.reload();
+      await t.read("Closed");
+      await t.act(true);
+      await t.reload();
+      expect(await t.seen("Closed")).toBe(false);
+      await t.read("Open");
+      expect(await t.seen("Closed")).toBe(true);
+      await t.r.server.stop();
+    });
+
+    it.each([
+      ["the undo", "Closed"],
+      ["the real change, after another write", "Ready"],
+    ])("a second write the app loses, with no read after its reload, is held: %s", async (_name, quoted) => {
+      const t = await setup();
+      await t.act(true);
+      await t.reload();
+      await t.read(quoted);
+      await t.act(true);
+      await t.reload();
+      expect(await t.seen(quoted)).toBe(false);
+      await t.r.server.stop();
+    });
+
+    it("does not hand back an answer for the order it allows", async () => {
+      const t = await setup();
+      await t.act(true);
+      await t.reload();
+      await t.read("Closed");
+      await t.act(true);
+      await t.reload();
+      await t.read("Open");
+      expect(await t.r.submit([{ ...fact("c1", "Closed"), reloaded: true }])).toBe("answer accepted");
+      await t.r.server.stop();
+    });
+  });
+
+  it("keeps each call's tool, start, length and answer size, and nothing it said", async () => {
+    const r = rig(true);
+    await r.look("c1");
+    await r.call("no such tool", { text: "secret words" });
+    await r.submit([entry("c1")], true);
+    const calls = (r.written() as unknown as { tool_calls: [string, number, number, number][] }).tool_calls;
+    expect(calls.map((c) => c[0])).toEqual(["begin_journey", "open", "snapshot", "unknown"]);
+    for (const [, start, ms, chars] of calls) expect([start >= 0, ms >= 0, chars > 0]).toEqual([true, true, true]);
+    expect(JSON.stringify(calls)).not.toContain("secret");
+    await r.server.stop();
+  });
+
+  it("keeps which waited-for text could not be seen, at which call, and says what to do", async () => {
+    const drivers: FakeDriver[] = [];
+    const r = rig(true, drivers);
+    await r.look("c1");
+    let unseen = 0;
+    Object.assign(drivers[0]!, { unseen: () => unseen });
+    drivers[0]!.waitText = async () => {
+      unseen += 1;
+      return false;
+    };
+    expect(await r.call("wait_text", { text: `Closed ${"x".repeat(150)}` })).toContain("bring it to the front and look again");
+    await r.submit([entry("c1")], true);
+    expect((r.written() as unknown as { covered: [string, number, string][] }).covered).toEqual([["c1", 3, `Closed ${"x".repeat(93)}`]]);
+    await r.server.stop();
+  });
+
   it.each([
     ["written to the server", true],
     ["kept in the browser", false],

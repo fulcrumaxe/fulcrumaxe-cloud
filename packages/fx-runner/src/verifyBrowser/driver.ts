@@ -111,7 +111,8 @@ const REFUSED_LOAD = /^Failed to load resource: (?:the server responded with a s
 export interface PageDriver {
   go(url: string): Promise<void>;
   url(): string;
-  scan(): Promise<{ elements: RawElement[]; text: string; omitted?: number; glued?: number[][][]; unshown?: boolean }>;
+  /** With `find`, only the places that hold that text are listed, and `found` says how many there are. `matched` is what each matched by, unmasked and for the redacting driver only, and `keep` names the places to list. */
+  scan(find?: string, keep?: readonly number[]): Promise<{ elements: RawElement[]; text: string; omitted?: number; glued?: number[][][]; unshown?: boolean; found?: number; matched?: string[][] }>;
   /** A right-click also says whether a menu appeared. */
   click(ref: string, count?: 1 | 2, button?: "right"): Promise<{ menu: boolean } | void>;
   fill(ref: string, text: string): Promise<void>;
@@ -583,9 +584,9 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       url: () => page.url(),
       quietWrites: () => quietWrites,
       look: (ref) => guard(async () => (ref === undefined ? page.evaluate(`${SIGHT_SCRIPT}()`) : onElement(page, await target(ref), SIGHT_SCRIPT))),
-      scan: () =>
+      scan: (find, keep) =>
         guard(async () => {
-          const found = (await page.evaluate(`${SNAPSHOT_SCRIPT}(${refs})`)) as { elements: RawElement[]; text: string; omitted: number; glued: number[][][]; unshown: boolean };
+          const found = (await page.evaluate(`${SNAPSHOT_SCRIPT}(${refs}, ${JSON.stringify(find)}, ${JSON.stringify(keep)})`)) as { elements: RawElement[]; text: string; omitted: number; glued: number[][][]; unshown: boolean; found?: number; matched?: string[][] };
           refs += found.elements.length;
           if (found.text.includes(UNCHECKED_MARK) || found.elements.some((e) => e.unchecked === true)) tooLarge += 1;
           return found;

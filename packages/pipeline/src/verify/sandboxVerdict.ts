@@ -335,6 +335,9 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
   delete said.acts;
   delete said.acts_v;
   delete said.console_kinds;
+  // What each tool call took, and which waited-for texts could not be seen (item 444): kept with the run's answer, never judged.
+  delete said.tool_calls;
+  delete said.covered;
   // The server's mark on a file that is not the final answer (points saved one by one, or an answer handed back to the tester).
   const partial = said.partial === true;
   if (partial) delete said.partial;

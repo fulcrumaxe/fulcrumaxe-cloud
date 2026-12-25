@@ -9,6 +9,10 @@ import { JOINED, UNCHECKED_MARK, VEIL, VEIL_MARK } from "./veil.js";
 export const MAX_RESULT_CHARS = 8_000;
 export const MAX_SNAPSHOT_CHARS = 20_000;
 export const MAX_ELEMENTS = 200;
+/** A snapshot asked for around a text lists at most this many places that hold it. */
+export const FIND_PLACES = 5;
+export const FIND_MIN = 3;
+export const FIND_COUNTED = 50;
 const PAGE_TEXT_CHARS = 2_000;
 
 /** One element as the page reported it. Every string is page text and is treated as hostile. */
@@ -193,7 +197,7 @@ export function snapshotBody(elements: readonly RawElement[], pageText: string, 
  * The page text joins parts by their boxes on screen, so an address or a number split over elements that touch stays whole for the redaction that follows;
  * a gap is a space, and another line, cell or layer a new line. `glued` names the parts with no source whitespace between them (see `maskSplit`). Refs carry on from `from`, so one from an older snapshot matches nothing.
  */
-export const SNAPSHOT_SCRIPT = `((from) => {
+export const SNAPSHOT_SCRIPT = `((from, find, keep) => {
   for (const old of document.querySelectorAll('[data-fx-ref]')) old.removeAttribute('data-fx-ref');
   const sel = 'a[href],button,summary,input,select,textarea,h1,h2,h3,h4,h5,h6,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=region][aria-label],[role=status],[role=alert],[aria-live],output';
   const limit = ${PAGE_TEXT_CHARS * 2};
@@ -220,8 +224,56 @@ export const SNAPSHOT_SCRIPT = `((from) => {
     const at = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
     return !!at && el.contains(at);
   };
+  // With find: only the places that hold the text, each the card or row around it, so a busy page is read a part at a time.
+  let near = null, found = 0, matched = [];
+  if (find && document.body) {
+    const flat = (words) => String(words || '').toLowerCase().replace(/\\s+/g, ' ').trim();
+    const needle = flat(find);
+    const has = (words) => flat(words).includes(needle);
+    const hits = [];
+    // Read node by node, never by the element's own text: that holds words no one can see. A password's value is never asked.
+    const words = new Map();
+    const look = (el) => {
+      if (el.matches('script,style,noscript,template')) return false;
+      let inner = false, said = '';
+      const style = getComputedStyle(el);
+      for (const node of el.childNodes) {
+        if (node.nodeType === 3 && style.visibility === 'visible') said += node.nodeValue;
+        else if (node.nodeType === 1) {
+          inner = look(node) || inner;
+          said += words.get(node) || '';
+        }
+      }
+      if (style.display === 'none') said = '';
+      words.set(el, said);
+      if (inner) return true;
+      const typed = el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['password', 'file', 'hidden'].includes((el.getAttribute('type') || '').toLowerCase())) ? el.value : '';
+      const marks = [el.getAttribute('aria-label'), el.getAttribute('placeholder'), typed].filter(has);
+      if (!marks.length && !has(said)) return false;
+      if (!el.getClientRects().length || style.visibility !== 'visible') return false;
+      hits.push([el, marks]);
+      return true;
+    };
+    look(document.body);
+    const places = [];
+    for (const [hit] of hits) {
+      let place = hit.closest('article,li,tr,[role=row],[role=listitem]');
+      if (!place || words.get(place).length > 1500) {
+        place = hit;
+        while (place !== document.body && place.parentElement && place.parentElement !== document.body && place.querySelectorAll(sel).length < 2 && words.get(place.parentElement).length <= 800) place = place.parentElement;
+      }
+      if (!places.some((other) => other.contains(place))) places.push(place);
+    }
+    // What each place matched by, for the server to mask before it counts the place (sandbox.ts): keep then names the places that still hold the text.
+    places.length = Math.min(places.length, ${FIND_COUNTED});
+    matched = places.map((place) => [String(words.get(place)).slice(0, 4000), ...hits.filter(([hit]) => place.contains(hit)).flatMap(([, marks]) => marks).slice(0, 10)]);
+    const picked = keep ? places.filter((_, i) => keep.includes(i)) : places;
+    found = picked.length;
+    near = picked.slice(0, ${FIND_PLACES});
+  }
   const groups = [[], [], []];
-  for (const el of document.querySelectorAll(sel)) {
+  const listed = near ? [...new Set(near.flatMap((place) => [...(place.matches(sel) ? [place] : []), ...place.querySelectorAll(sel)]))] : document.querySelectorAll(sel);
+  for (const el of listed) {
     const box = el.getBoundingClientRect();
     const style = getComputedStyle(el);
     if (style.visibility === 'hidden' || style.display === 'none' || (box.width === 0 && box.height === 0)) continue;
@@ -413,11 +465,14 @@ export const SNAPSHOT_SCRIPT = `((from) => {
     if (left && text) text += NL + '[covered]';
     return skipped;
   };
-  if (pane) read(pane, false);
-  if (read(document.body, true)) read(document.body, false);
+  if (near) for (const place of near) read(place, false);
+  else {
+    if (pane) read(pane, false);
+    if (read(document.body, true)) read(document.body, false);
+  }
   // Text that is there but not shown (a page still fading in) is said so: an empty page would read as a broken one.
   let unshown = false;
-  if (!text && document.body) {
+  if (!near && !text && document.body) {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node && !unshown; node = walker.nextNode()) unshown = !!node.nodeValue.trim() && !node.parentElement.closest('script,style,noscript,template,textarea');
   }
@@ -451,7 +506,7 @@ export const SNAPSHOT_SCRIPT = `((from) => {
     glued.push(list.map(([, copies]) => copies[0]));
     if (list.some(([, copies]) => copies.length > 1)) glued.push(list.map(([, copies]) => copies[copies.length - 1]));
   }
-  return { elements: out, omitted: all.length - out.length, text, glued, unshown };
+  return { elements: out, omitted: all.length - out.length, text, glued, unshown, ...(near ? { found, matched } : {}) };
   } finally {
     veil.done();
   }

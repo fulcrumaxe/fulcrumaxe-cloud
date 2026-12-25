@@ -42,7 +42,7 @@ export function missingEvidence(journeys: readonly Answered[], seen: Observed): 
     const lacks: string[] = [];
     if (seen.needsReload.has(j.id) || seen.writes(j.id) > 0) {
       if (seen.reloads(j.id) === 0) lacks.push("no reload after the last change, followed by a read of the page");
-      else if (!j.steps.some((s) => seen.readAfterReload(j.id, s.dom_fact))) lacks.push("no step quotes a page fact read after the reload");
+      else if (!j.steps.some((s) => seen.readAfterReload(j.id, s.dom_fact))) lacks.push("no step quotes a page fact read after the reload with nothing typed, chosen or keyed since it");
       else if (!j.reloaded) lacks.push('"reloaded" is false');
     }
     // A point the tester acted on and says it changed nothing is asked for the same read: the cloud passes a backed-out change only from one.
