@@ -193,6 +193,7 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
   const commandScripts = new Map<string, ScriptedCommand>();
   /** The session each sandbox is in; a created or resumed sandbox gets a new one. */
   const sessionOf = new Map<string, string>();
+  const checkoutHeads = new Map<string, string>();
   let sessionSeq = 0;
   const newSession = (sandboxName: string): string => {
     const id = `sess-${++sessionSeq}`;
@@ -261,7 +262,16 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
     },
 
     startDetached(handle, opts) {
+      // As the real port: the clone leaves the checkout on the commit under review.
+      if (opts.clone?.reviewAt !== undefined) checkoutHeads.set(handle.sandboxName, opts.clone.reviewAt);
       return runStart(handle, opts);
+    },
+
+    async readCheckoutHead(handle) {
+      calls.push(`readCheckoutHead:${handle.sandboxName}`);
+      // The real port never wakes a stopped sandbox.
+      if (provider.get(handle.sandboxName)?.status === "stopped") return undefined;
+      return checkoutHeads.get(handle.sandboxName);
     },
 
     async runCommand(handle, opts: RunCommandOptions): Promise<RunCommandResult> {

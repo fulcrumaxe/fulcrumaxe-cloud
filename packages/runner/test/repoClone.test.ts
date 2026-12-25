@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { CLONE_EXIT_EMPTY, CLONE_EXIT_TOO_LARGE, CLONE_PINNED_SCRIPT, CLONE_SCRIPT, MAX_CLONE_KB, PREVIEW_WORKDIR, buildCloneCommand } from "../src/repoClone.js";
+import { CLONE_EXIT_EMPTY, CLONE_EXIT_TOO_LARGE, CLONE_PINNED_SCRIPT, CLONE_SCRIPT, MAX_CLONE_KB, PREVIEW_WORKDIR, REVIEW_CHECKOUT_SCRIPT, buildCloneCommand, buildReviewCheckoutCommand } from "../src/repoClone.js";
 import { overlapsAgentConfigDir } from "../src/agentConfig.js";
 
 /** D#2 PREVIEW-RUNNER-EVENTS: the clone command is built safely, and the script it runs does what it says on a real shell. */
@@ -124,6 +124,41 @@ describe("the clone script on a real shell (local repository standing in for the
     const r = run(`file://${empty}`, dir, MAX_CLONE_KB);
     expect(r.status).toBe(CLONE_EXIT_EMPTY);
     expect(existsSync(dir)).toBe(false);
+  });
+
+  it("a review's checkout: from a default-branch clone onto the commit under review, over whatever stands there, and back again", () => {
+    const dir = path.join(base, "review");
+    expect(run(`file://${origin}`, dir, MAX_CLONE_KB).status).toBe(0);
+    const side = execFileSync("git", ["-C", origin, "rev-parse", "side"], { encoding: "utf8" }).trim();
+    const to = (sha: string, url = `file://${origin}`) => {
+      const built = buildReviewCheckoutCommand({ owner: "acme", name: "widgets", reviewAt: sha }, dir);
+      return spawnSync(built.cmd, ["-c", REVIEW_CHECKOUT_SCRIPT, "fx-checkout", url, dir, String(MAX_CLONE_KB), sha], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: 60_000 });
+    };
+    expect(to(side).status).toBe(0);
+    expect(head(dir)).toBe(side);
+    expect(head(dir)).not.toBe(tip); // the fake that stands on the wrong commit is the plain clone
+    expect(readFileSync(path.join(dir, "side.txt"), "utf8")).toBe("side\n");
+    // `origin` is kept, so the reviewer can still fetch the branch and compare.
+    expect(execFileSync("git", ["-C", dir, "remote"], { encoding: "utf8" }).trim()).toBe("origin");
+    // What an install changed in tracked files, a moved HEAD and a hook do not survive the second pass; untracked files do.
+    execFileSync("git", ["-C", dir, "checkout", "-q", tip], { stdio: "pipe" });
+    writeFileSync(path.join(dir, "README.md"), "changed by the install\n");
+    writeFileSync(path.join(dir, "installed.txt"), "kept\n");
+    writeFileSync(path.join(dir, ".git", "hooks", "post-checkout"), "#!/bin/sh\necho hooked > hooked.txt\n", { mode: 0o755 });
+    expect(to(side, "file:///nowhere").status).toBe(0); // already there: nothing is fetched
+    expect(head(dir)).toBe(side);
+    expect(readFileSync(path.join(dir, "README.md"), "utf8")).toBe("hello\n");
+    expect(existsSync(path.join(dir, "installed.txt"))).toBe(true);
+    expect(existsSync(path.join(dir, "hooked.txt"))).toBe(false);
+    expect(execFileSync("git", ["-C", dir, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" })).toBe("");
+    // What the reviewer is told to do to compare: a separate worktree on another commit. It works from this shallow clone and leaves HEAD where it is.
+    const other = path.join(base, "review-base");
+    execFileSync("git", ["-C", dir, "worktree", "add", "--detach", other, tip], { stdio: "pipe" });
+    expect(head(other)).toBe(tip);
+    expect(head(dir)).toBe(side);
+    // A commit the remote does not have: a failed launch, never a review of another tree.
+    expect(to("c".repeat(40)).status).not.toBe(0);
+    expect(() => buildReviewCheckoutCommand({ owner: "acme", name: "widgets" }, dir)).toThrow();
   });
 
   it("pinned: checks out exactly the pinned commit (not the branch tip), shallow, and HEAD is that commit", () => {

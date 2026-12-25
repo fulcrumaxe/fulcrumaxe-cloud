@@ -76,6 +76,11 @@ export interface CloneTarget {
    * cites are re-read at; other callers leave it unset and keep the default-branch clone.
    */
   sha?: string;
+  /**
+   * A reviewer's run: after the default-branch clone and its dependency install, the platform puts the checkout on this commit, the one under
+   * review. The agent is started only when HEAD is that commit.
+   */
+  reviewAt?: string;
 }
 
 /** GitHub owner and repository names: letters, digits, dot, dash and underscore only. */
@@ -154,6 +159,27 @@ export const CLONE_PINNED_SCRIPT = [
   `[ "$(git -C "$2" rev-parse --verify HEAD)" = "$4" ] || exit ${CLONE_EXIT_NOT_PINNED}`,
   ...SIZE_CHECK,
 ].join("\n");
+
+/**
+ * Puts a checkout on the commit under review (`$4`), detached. It runs once, AFTER the dependency install of the default branch, so no script of the
+ * change has run when the review starts and `.git` has not been in the change's hands. Tracked files the install changed are put back; untracked ones
+ * (`node_modules`) stay. The commit is fetched only when the checkout does not hold it, from `$1` and never from a remote the checkout names. No hook
+ * runs, and nothing is measured or removed: the clone's size limit is the clone's, and the installed tree would count against it. HEAD must then be
+ * `$4`, or the script exits `CLONE_EXIT_NOT_PINNED`: the run never starts on another tree.
+ */
+export const REVIEW_CHECKOUT_SCRIPT = [
+  'git -C "$2" config core.symlinks false || exit $?',
+  'git -C "$2" cat-file -e "$4^{commit}" 2>/dev/null || git -C "$2" -c core.symlinks=false -c core.hooksPath=/dev/null fetch --no-tags --quiet "$1" "$4" || exit $?',
+  'git -C "$2" -c core.symlinks=false -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --force --detach "$4" || exit $?',
+  `[ "$(git -C "$2" rev-parse --verify HEAD)" = "$4" ] || exit ${CLONE_EXIT_NOT_PINNED}`,
+].join("\n");
+
+/** `buildCloneCommand`'s companion for a reviewer's checkout: the same checks on the name, directory and commit. */
+export function buildReviewCheckoutCommand(target: CloneTarget, workdir: string, maxKb: number = MAX_CLONE_KB): { cmd: string; args: string[] } {
+  const { args } = buildCloneCommand({ owner: target.owner, name: target.name, sha: target.reviewAt }, workdir, maxKb);
+  if (target.reviewAt === undefined) throw new Error("repository clone: no commit under review");
+  return { cmd: "sh", args: ["-c", REVIEW_CHECKOUT_SCRIPT, "fx-checkout", ...args.slice(3)] };
+}
 
 /**
  * CX7-FOLLOWUPS: the conflict round deepens the clone to full history after the clone's own size watch has ended. This is the same watch (`SIZE_WATCH` and `SIZE_CHECK` above) over

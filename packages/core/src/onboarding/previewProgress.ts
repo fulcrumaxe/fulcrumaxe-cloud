@@ -68,7 +68,7 @@ export type RunEndCode = keyof typeof RUN_END_SENTENCES;
 
 /** The kinds whose payload is read at all, and the only payload fields that leave the database for them. */
 export const PROGRESS_EVENT_KINDS = [ACTIVITY_KIND, STAGE_KIND, STATUS_KIND] as const;
-export const PROGRESS_EVENT_FIELDS = ['tool', 'path', 'pattern', 'stage', 'to', 'failureReason'] as const;
+export const PROGRESS_EVENT_FIELDS = ['tool', 'path', 'pattern', 'stage', 'to', 'failureReason', 'sha'] as const;
 
 /**
  * D#6 C42-3: the runner's own states, read by `readRunLines` for a run on a person's machine. `runner.waiting` is a row of its own; the other
@@ -168,6 +168,8 @@ export function lineFor(kind: string, f: EventFields): string | null {
     // The runner merged the default branch into the branch a fix round continues, before the agent started.
     if (f.stage === 'base_updated') return 'The branch was brought up to date with the default branch before this run.';
     if (f.stage === 'writing_result') return 'Writing up the result';
+    // The platform's own reading of the commit the reviewer's checkout ended on.
+    if (f.stage === 'review_commit_read') return typeof f.sha === 'string' && /^[0-9a-f]{40}$/.test(f.sha) ? `The review ended on commit ${f.sha.slice(0, 7)}` : null;
     // FIXROUND-REFRESH-HEAD: a fix round found its pull request's branch ahead of the head the cloud had recorded.
     if (f.stage === 'branch_moved') return "The pull request's branch had moved; the fix round started from its latest commit.";
     // FIXROUND-BASE-SYNC: the cloud merged the pull request's base into the branch before the round.

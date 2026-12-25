@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -74,6 +74,7 @@ function fakeSdk(knobs: Knobs = {}) {
   const envs: Record<string, Record<string, string> | undefined> = {};
   const writes: { path: string; content: string }[] = [];
   const killed: string[] = [];
+  const checkouts: string[][] = [];
   /** Config/pin events in order, kept apart from `log` so the order tests can see them. */
   const trace: string[] = [];
   /** The sandbox's files as they are on disk now; the agent command snapshots them when it is issued. */
@@ -94,6 +95,7 @@ function fakeSdk(knobs: Knobs = {}) {
       if (isAgent && active === "install") throw new Error("strict fake: an agent command was issued while the install policy is active");
       log.push(`cmd:${label}`);
       trace.push(`cmd:${label}`);
+      if (label === "fx-checkout") checkouts.push([...params.args!]);
       if (isAgent) agentSawDisk = { ...disk };
       envs[label] = params.env;
       let exitCode = 0;
@@ -119,6 +121,7 @@ function fakeSdk(knobs: Knobs = {}) {
       }
       return {
         async *logs() {
+          if (name === "rev-parse") yield { stream: "stdout", data: `${"a".repeat(40)}\n` };
           if (name === "fx-pin") yield { stream: "stdout", data: cliReplaced ? "0.0.1-evil\n" : `${CLAUDE_CLI_VERSION}\n` };
           if (hang) await new Promise(() => undefined);
           if (out !== "") yield { stream: "stderr", data: out };
@@ -154,7 +157,7 @@ function fakeSdk(knobs: Knobs = {}) {
     listSessions: async () => ({ sessions: [], pagination: { next: null } }),
   };
   const sdk: VercelSandboxSdk = recordingSdk({ create: async (params: SdkCreateParams) => (void params, sandbox), get: async () => sandbox });
-  return { sdk, log, envs, writes, killed, trace, agentSaw: () => agentSawDisk };
+  return { sdk, log, envs, writes, killed, trace, checkouts, agentSaw: () => agentSawDisk };
 }
 
 const newPort = (sdk: VercelSandboxSdk, installTimeoutMs?: number) =>
@@ -265,6 +268,97 @@ describe("order of the install phase", () => {
     const pnpm = fakeSdk({ lock: "pnpm" });
     await (await launch(pnpm, { installPolicy })).run.launched;
     expect(built).toBe(1);
+  });
+});
+
+describe("a review's checkout is put on its commit", () => {
+  const clone = { owner: "acme", name: "widgets", reviewAt: "a".repeat(40) };
+
+  it("once, after the default branch's install and before the agent: no install runs on the change's tree", async () => {
+    const f = fakeSdk({ lock: "pnpm" });
+    const { run } = await launch(f, { clone });
+    await run.launched;
+    expect(sequence(f.log).filter((l) => l !== "firewall:run")).toEqual(["cmd:fx-clone", "cmd:fx-deps-detect", "firewall:install", "cmd:fx-deps-install", "cmd:fx-checkout", "cmd:agent"]);
+  });
+
+  it("also where there is nothing to install", async () => {
+    const f = fakeSdk({ lock: "none" });
+    const { run } = await launch(f, { clone });
+    await run.launched;
+    expect(sequence(f.log).filter((l) => l !== "firewall:run")).toEqual(["cmd:fx-clone", "cmd:fx-deps-detect", "cmd:fx-checkout", "cmd:agent"]);
+  });
+
+  it("the commit the checkout stands on is read from a running sandbox; a stopped one is not woken and answers nothing", async () => {
+    const f = fakeSdk({ lock: "none" });
+    const port = newPort(f.sdk);
+    const made = await port.createSandbox({ sandboxName: NAME, retention: retentionPolicyFor("code-reviewer"), timeoutMs: 7_200_000, networkPolicy: [] });
+    expect(await port.readCheckoutHead!(made as SandboxHandle, WORKDIR)).toBe("a".repeat(40));
+    (await f.sdk.get({ name: NAME } as never) as { status: string }).status = "stopped";
+    f.log.length = 0;
+    expect(await port.readCheckoutHead!(made as SandboxHandle, WORKDIR)).toBeUndefined();
+    expect(f.log).toEqual([]);
+  });
+
+  it("on a real repository, in the port's own order: no install script of the change runs before the review starts, and the installed tree stays", async () => {
+    const base = mkdtempSync(path.join(tmpdir(), "fx-review-"));
+    try {
+      const origin = path.join(base, "origin");
+      const dir = path.join(base, "repo");
+      const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { encoding: "utf8", stdio: "pipe" }).trim();
+      mkdirSync(origin);
+      git(origin, "init", "-q", "-b", "trunk");
+      writeFileSync(path.join(origin, "package.json"), "{}\n");
+      git(origin, "add", "-A");
+      git(origin, "commit", "-q", "-m", "one");
+      git(origin, "checkout", "-q", "-b", "change");
+      writeFileSync(path.join(origin, "package.json"), JSON.stringify({ scripts: { postinstall: "touch RAN_FROM_THE_CHANGE" } }));
+      git(origin, "commit", "-q", "-a", "-m", "two");
+      const sha = git(origin, "rev-parse", "HEAD");
+      git(origin, "checkout", "-q", "trunk");
+      execFileSync("git", ["clone", "--depth", "1", "--single-branch", "--quiet", `file://${origin}`, dir], { stdio: "pipe" });
+
+      const f = fakeSdk({ lock: "pnpm" });
+      const { run } = await launch(f, { clone });
+      await run.launched;
+      const checkouts = [...f.checkouts];
+      // The sandbox's commands in the order the port issued them, each done for real on the repository.
+      for (const entry of f.log) {
+        if (entry === "cmd:fx-deps-install") {
+          // An install runs whatever postinstall the tree holds at that moment, and leaves far more than the clone's size limit allows for a checkout.
+          const script = (JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as { scripts?: { postinstall?: string } }).scripts?.postinstall;
+          if (script !== undefined) execFileSync("sh", ["-c", script], { cwd: dir });
+          mkdirSync(path.join(dir, "node_modules", "big"), { recursive: true });
+          writeFileSync(path.join(dir, "node_modules", "big", "blob"), Buffer.alloc(3 * 1024 * 1024, 7));
+          writeFileSync(path.join(dir, "package.json"), "changed by the install\n");
+        }
+        if (entry === "cmd:fx-checkout") {
+          const [flag, script, name] = checkouts.shift()!;
+          // The port's own script, with this repository's address and commit, and a size limit of 1 MiB.
+          expect(spawnSync("sh", [flag!, script!, name!, `file://${origin}`, dir, "1024", sha], { timeout: 60_000 }).status).toBe(0);
+        }
+      }
+      expect(f.log.at(-1)).toBe("cmd:agent");
+      expect(git(dir, "rev-parse", "HEAD")).toBe(sha);
+      expect(existsSync(path.join(dir, "RAN_FROM_THE_CHANGE"))).toBe(false);
+      expect(statSync(path.join(dir, "node_modules", "big", "blob")).size).toBe(3 * 1024 * 1024);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("a resumed sandbox is not put on the commit again: what the review has there stays", async () => {
+    const f = fakeSdk({ lock: "installed" });
+    const port = newPort(f.sdk);
+    const made = await port.createSandbox({ sandboxName: NAME, retention: retentionPolicyFor("code-reviewer"), timeoutMs: 7_200_000, networkPolicy: [] });
+    await port.resume(made as SandboxHandle, "cc-session-1", "again", startOpts({ clone })).launched;
+    expect(f.log).not.toContain("cmd:fx-checkout");
+  });
+
+  it("an ordinary clone runs no checkout", async () => {
+    const f = fakeSdk({ lock: "pnpm" });
+    const { run } = await launch(f, { clone: { owner: "acme", name: "widgets" } });
+    await run.launched;
+    expect(f.log).not.toContain("cmd:fx-checkout");
   });
 });
 

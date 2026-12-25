@@ -360,8 +360,8 @@ export async function recordDecisionIdsEvent(
 }
 
 /** D#2 PREVIEW-RUNNER-EVENTS: one `run.stage` row. The caller has already limited `stage` to a fixed name. */
-export async function recordRunStage(pool: Pool, p: { accountId: string; runId: string; stage: string }): Promise<void> {
-  await withTenant(pool, p.accountId, (client) => insertRunEvent(client, p.accountId, p.runId, "run.stage", { stage: p.stage }));
+export async function recordRunStage(pool: Pool, p: { accountId: string; runId: string; stage: string; sha?: string }): Promise<void> {
+  await withTenant(pool, p.accountId, (client) => insertRunEvent(client, p.accountId, p.runId, "run.stage", { stage: p.stage, ...(p.sha !== undefined && { sha: p.sha }) }));
 }
 
 /** D#2 PREVIEW-RUNNER-EVENTS: one `agent.activity` row. The caller has already reduced the payload to a kind plus a safe path or term. */

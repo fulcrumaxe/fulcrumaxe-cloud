@@ -159,6 +159,7 @@ const DEPS_CAUSE_LINES = {
   deps_lockfile_oversized: "This project's lockfile is too large to install from",
   deps_lockfile_missing: "The lockfile is missing or empty",
   deps_project_unchecked: "The whole project could not be checked for dependencies (it is too large or deep to search, or a package.json in it is a link, over 1 MB or could not be read)",
+  review_commit_unconfirmed: "The reviewer's checkout could not be confirmed to be on the commit under review when it answered, so the answer does not count",
 };
 const STAGE_LINES = { ...DEPS_CAUSE_LINES, deps_none: "No dependencies to install", workspace_ready: "The secure sandbox is ready", cloned: "Repository cloned", deps_installed: "Dependencies installed", deps_install_failed: "Dependencies did not install", deps_install_unknown: "Whether dependencies installed could not be checked", pass_not_counted: "This pass does not count: nothing shows the dependencies were installed", base_updated: "The branch was brought up to date with the default branch", writing_result: "Writing up the result" };
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;

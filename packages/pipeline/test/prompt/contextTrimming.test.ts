@@ -281,7 +281,8 @@ describe("ROLE_CONTEXT_DEFAULTS (acceptance 6; provisional until CX-10 measures 
     }
     // The code reviewer's fixed text has its own ceiling, inside its rounded KiB.
     const cr = fixture.reviewer("code-reviewer");
-    expect(bytes(cr.prompt) - specOf(cr)).toBeLessThanOrEqual(5376);
+    // 5.5 KiB since the line about staying on the reviewed commit: the same rounded KiB, so no default moved.
+    expect(bytes(cr.prompt) - specOf(cr)).toBeLessThanOrEqual(5632);
     const d = fixture.reviewer("debater");
     expect(ROLE_CONTEXT_DEFAULTS.debater).toBe(fixed(d.prompt, specOf(d)) + SPEC_ALLOWANCE + MEMORY + NOTES + 8 * KIB);
   });

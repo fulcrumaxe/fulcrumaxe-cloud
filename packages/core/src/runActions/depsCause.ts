@@ -11,7 +11,12 @@ export const DEPS_CAUSE_WORDS = Object.freeze({
   deps_lockfile_oversized: "this project's lockfile is too large to install from",
   deps_lockfile_missing: 'the lockfile is missing or empty',
   deps_project_unchecked: 'the whole project could not be checked for dependencies (it is too large or deep to search, or a package.json in it is a link, over 1 MB or could not be read)',
+  // Not a dependency cause: the same rules apply to it (no second paid review of this commit, and a person with the reason).
+  review_commit_unconfirmed: "the reviewer's checkout could not be confirmed to be on the commit under review when it answered, so the answer does not count",
 } as const);
+
+/** The one cause found only after the model has run. */
+export const afterModelCause = (cause: string): boolean => cause === 'review_commit_unconfirmed';
 
 export type DepsCause = keyof typeof DEPS_CAUSE_WORDS;
 

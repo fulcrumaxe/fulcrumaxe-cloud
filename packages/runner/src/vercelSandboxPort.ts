@@ -26,7 +26,7 @@ import {
 import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { REVIEWER_ROLES } from "@fx/core/src/runActions/retryKind.js";
 import { DepsUnsupportedError } from "./executionTarget.js";
-import { CLONE_EXIT_TOO_LARGE, CLONE_OUTPUT_BUFFER_CHARS, CLONE_TIMEOUT_MS, CloneError, buildCloneCommand, redactedCloneTail, type CloneTarget } from "./repoClone.js";
+import { CLONE_EXIT_TOO_LARGE, CLONE_OUTPUT_BUFFER_CHARS, CLONE_TIMEOUT_MS, CloneError, buildCloneCommand, buildReviewCheckoutCommand, redactedCloneTail, type CloneTarget } from "./repoClone.js";
 import { isKnownStreamJsonType, isMalformedAssistant, normalizeMessage } from "@fx/runtime/src/streamJson.js";
 import type { AgentHandle, NormalizedEvent } from "./types.js";
 import { assertSandboxEnvMatchesRole } from "./fakeSandbox.js";
@@ -1435,8 +1435,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
    * command is built by `buildCloneCommand` (fixed script, values as arguments). Its output is drained and never kept.
    * Past the time bound it is killed. Throws `CloneError` with a fixed reason; the launch fails with it.
    */
-  async function cloneRepository(sandbox: SdkSandbox, clone: CloneTarget, workdir: string, env: Record<string, string>): Promise<void> {
-    const built = buildCloneCommand(clone, workdir);
+  async function cloneRepository(sandbox: SdkSandbox, clone: CloneTarget, workdir: string, env: Record<string, string>, built = buildCloneCommand(clone, workdir)): Promise<void> {
     const command = await guarded("runCommand", () =>
       sandbox.runCommand({ cmd: built.cmd, args: built.args, env: { ...env, GIT_TERMINAL_PROMPT: "0" }, detached: true, signal: signal() }),
     );
@@ -1794,6 +1793,12 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
               // fx-swallow-ok: an observer never fails the launch
             }
           }
+        }
+        // A review goes onto the commit under review only now: what was installed above is the default branch's, so no script of the change has run
+        // when the review starts. A resumed sandbox was put there when it was launched and is left as the review has it.
+        if (opts.clone?.reviewAt !== undefined && opts.workdir !== undefined && !resuming) {
+          await cloneRepository(sandbox, opts.clone, opts.workdir, opts.env, buildReviewCheckoutCommand(opts.clone, opts.workdir));
+          if (run.stopped) return undefined;
         }
         // D#2 RLR-3b: the agent command is the recorder; no `logs()` subscriber is ever attached to it before it has exited.
         return startAgentCommand(sandbox, { promptFile, runId: opts.runId, agentArgv, cwd: opts.workdir, env: opts.env, timeoutMs: callTimeoutMs });
@@ -2955,6 +2960,30 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       } catch (err) {
         reportError(err, { stage: "sandbox.counters" });
         if (held.command) await killQuietly(handle.sandboxName, held.command, held.sessionId);
+        return undefined;
+      }
+    },
+
+    async readCheckoutHead(handle, workdir): Promise<string | undefined> {
+      try {
+        return await bounded(
+          "readCheckoutHead",
+          (async (): Promise<string | undefined> => {
+            const sandbox = await open(handle, "readCheckoutHead", false);
+            // Never wake a stopped sandbox: a woken one is not the checkout the agent ended on.
+            if (sandbox.status !== "running") return undefined;
+            const command = await sandbox.runCommand({ cmd: "git", args: ["-C", workdir, "rev-parse", "--verify", "HEAD"], detached: true, signal: signal() });
+            let out = "";
+            for await (const entry of command.logs()) {
+              if (entry.stream === "stdout" && typeof entry.data === "string" && out.length < 100) out += entry.data;
+            }
+            if ((await command.wait()).exitCode !== 0) return undefined;
+            return /^[0-9a-f]{40}$/.test(out.trim()) ? out.trim() : undefined;
+          })(),
+          callTimeoutMs,
+        );
+      } catch (err) {
+        reportError(err, { stage: "sandbox.checkout_head" });
         return undefined;
       }
     },

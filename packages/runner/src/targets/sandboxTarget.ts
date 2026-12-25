@@ -60,7 +60,8 @@ import { savedSessionId } from "../savedSession.js";
 import { RunProgressRecorder } from "../runProgress.js";
 import { CloneError } from "../repoClone.js";
 import { detectModelFailure, type ModelFailureCode } from "../modelFailure.js";
-import { insertRunEvent, pauseQueuedRuns, recordAgentOutputCapped, recordLimitExtended, writeRunStatus } from "../runStatusWriter.js";
+import { insertRunEvent, pauseQueuedRuns, recordAgentOutputCapped, recordLimitExtended, recordRunStage, writeRunStatus } from "../runStatusWriter.js";
+import { REVIEWER_ROLES } from "@fx/core/src/runActions/retryKind.js";
 import { noteReaderFlag } from "../runEndReason.js";
 import type { ExtensionPolicy, ExtensionPolicyInput } from "../runLimitDecision.js";
 import { BACKENDS } from "../backends.js";
@@ -653,7 +654,7 @@ export class SandboxTarget implements ExecutionTarget {
       model: run.model,
       ...(run.backend !== undefined && { backend: run.backend }),
       workdir: run.workdir,
-      ...(run.cloneRepo && { clone: run.cloneRepo }),
+      ...(run.cloneRepo && { clone: cloneFor(run, run.cloneRepo) }),
       ...(run.verify && { verify: run.verify }),
       capUsd: perSpawnCapUsd(run),
       networkPolicy: networkPolicyRules,
@@ -1797,6 +1798,8 @@ export class SandboxTarget implements ExecutionTarget {
 
     // D#6 P4b: a verifier's answer is in its sandbox and is taken before the stop below; what the model said is replaced, never stored.
     if (run.role === DEPLOY_VERIFIER_ROLE) report = await this.verifierReport(run, report);
+    // A review's verdict is taken only where the checkout is still on the commit under review, which is read before the stop too.
+    if (REVIEWER_ROLES.includes(run.role) && report.status === "succeeded") report = await this.reviewReport(run, report);
 
     // CS-1: the run is over, so stop its VM now (it used to run to the sandbox timeout): stop, measure, delete.
     const measured = await this.endSandbox(run);
@@ -1964,6 +1967,27 @@ export class SandboxTarget implements ExecutionTarget {
     const envelope = sandboxAnswerEnvelope(run.id, read);
     if (!ended) return { ...rest, envelope: read.ok ? envelope : null };
     return read.ok ? { ...rest, status: "succeeded", failureReason: undefined, envelope } : { ...rest, status: "failed", failureReason: "empty_agent_output", envelope };
+  }
+
+  /**
+   * A reviewer's terminal report. The commit its sandbox's checkout ended on is read by the platform and recorded; unless it is the run's own `head_sha`,
+   * the verdict does not count: the run fails with a fixed cause (never run again on the same commit, a person is asked). A read that does not answer
+   * that commit is made once more before a finished review is discarded; a head that cannot be read confirms nothing, and so does a run with no
+   * checkout to read. A run with no recorded head reviewed no named commit and is left as it is.
+   */
+  private async reviewReport(run: ExecutionRun, report: TerminalReport): Promise<TerminalReport> {
+    const expected = await this.withAccount(run.accountId, async (c) =>
+      (await c.query<{ head_sha: string | null }>("SELECT head_sha FROM agent_runs WHERE account_id = $1 AND id = $2", [run.accountId, run.id])).rows[0]?.head_sha,
+    );
+    if (!expected) return report;
+    const handle = this.runs.get(run.id)?.handle ?? { runId: run.id, sandboxName: sandboxNameFor({ role: run.role, runId: run.id, accountId: run.accountId, repoId: run.repoId, pr: run.pr }) };
+    const readHead = async () => (run.workdir === undefined ? undefined : this.deps.sandboxPort.readCheckoutHead?.(handle, run.workdir));
+    let read = await readHead();
+    if (read !== expected) read = (await readHead()) ?? read;
+    if (read !== undefined) await recordRunStage(this.deps.pool, { accountId: run.accountId, runId: run.id, stage: "review_commit_read", sha: read });
+    if (read === expected) return report;
+    console.warn(JSON.stringify({ event: "run.review_commit_unconfirmed", run_id: run.id, expected: expected.slice(0, 12), read: read?.slice(0, 12) ?? null }));
+    return { ...report, status: "failed", failureReason: "review_commit_unconfirmed", envelope: null };
   }
 
   /** D#6 P5: ends a deploy verifier's session once its run is over. A failure is reported and changes nothing: the session ends by itself in 45 minutes. */
@@ -2943,6 +2967,11 @@ function meteringOf(meteredUsd: number, reportedUsd: number | undefined, snap: M
 }
 
 /** W3: the report's token counts are the METERED figures, never the VM's last result. */
+/** What a run's sandbox clones: a reviewer's checkout is then put on the run's head by the platform (a clone already pinned to a commit stays as it is). */
+function cloneFor(run: ExecutionRun, repo: NonNullable<ExecutionRun["cloneRepo"]>): { owner: string; name: string; sha?: string; reviewAt?: string } {
+  return REVIEWER_ROLES.includes(run.role) && run.headSha && repo.sha === undefined ? { ...repo, reviewAt: run.headSha } : repo;
+}
+
 function meteredTokenCounts(t: TokenTotals): { tokensIn?: number; tokensOut?: number } {
   return t.inputTokens + t.outputTokens + t.cacheWriteTokens + t.cacheReadTokens > 0 ? { tokensIn: t.inputTokens, tokensOut: t.outputTokens } : {};
 }
