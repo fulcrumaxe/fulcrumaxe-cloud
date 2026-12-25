@@ -2295,6 +2295,13 @@
                             ],
                             "description": "The whole percent of the model's context window that the item's running run has filled, only once it reaches the warning level; null otherwise (no run going, no figure yet, the window not known, or still below the level)."
                           },
+                          "closed_at": {
+                            "description": "When stage is closed, the ISO instant of the newest closed transition; null for every other stage and when no such transition was recorded.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "created_at": {
                             "type": "string"
                           },
@@ -2317,6 +2324,7 @@
                           "own_plan_usage_state",
                           "own_plan_tokens",
                           "context_pct",
+                          "closed_at",
                           "created_at",
                           "updated_at"
                         ],
@@ -2604,6 +2612,13 @@
                       ],
                       "description": "The whole percent of the model's context window that the item's running run has filled, only once it reaches the warning level; null otherwise (no run going, no figure yet, the window not known, or still below the level)."
                     },
+                    "closed_at": {
+                      "description": "When stage is closed, the ISO instant of the newest closed transition; null for every other stage and when no such transition was recorded.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "created_at": {
                       "type": "string"
                     },
@@ -2698,6 +2713,7 @@
                     "own_plan_usage_state",
                     "own_plan_tokens",
                     "context_pct",
+                    "closed_at",
                     "created_at",
                     "updated_at",
                     "envelope"
@@ -3019,6 +3035,13 @@
                       ],
                       "description": "The whole percent of the model's context window that the item's running run has filled, only once it reaches the warning level; null otherwise (no run going, no figure yet, the window not known, or still below the level)."
                     },
+                    "closed_at": {
+                      "description": "When stage is closed, the ISO instant of the newest closed transition; null for every other stage and when no such transition was recorded.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "created_at": {
                       "type": "string"
                     },
@@ -3041,6 +3064,7 @@
                     "own_plan_usage_state",
                     "own_plan_tokens",
                     "context_pct",
+                    "closed_at",
                     "created_at",
                     "updated_at"
                   ],

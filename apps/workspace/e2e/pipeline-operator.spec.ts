@@ -46,6 +46,7 @@ const dlg = (page: Page) => page.locator('dialog[data-testid="pl-op-dialog"]');
 const ACCEPTED = { action_id: "77777777-7777-4777-8777-777777777777", state: "accepted" };
 const DONE = { action_id: ACCEPTED.action_id, kind: "advance_work_item", target_id: ITEM, state: "done", outcome: null, error_code: null, created_at: "2026-10-03T10:00:00.000Z", finished_at: "2026-10-03T10:00:01.000Z" };
 const uuidN = (n: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, "0")}`;
+const CLOSE_INSTANT = "2026-10-03T10:30:00.000Z";
 
 interface Reply {
   status: number;
@@ -57,6 +58,8 @@ interface Mock {
   posts: { path: string; body: string | null }[];
   stage: string;
   kind: string;
+  /** The server's own `closed_at`: set to CLOSE_INSTANT by the close route, cleared by reopen, as the real server does. */
+  closedAt: string | null;
   activity: Reply;
   /** What each action route answers (the path's last segment). */
   replies: Record<string, Reply>;
@@ -80,6 +83,7 @@ async function mockApi(page: Page, init: { stage: string; kind: string; activity
     posts: [],
     stage: init.stage,
     kind: init.kind,
+    closedAt: init.item && "closed_at" in init.item ? (init.item.closed_at as string | null) : init.stage === "closed" ? CLOSE_INSTANT : null,
     activity: init.activity,
     replies: {},
     extra: 0,
@@ -90,7 +94,7 @@ async function mockApi(page: Page, init: { stage: string; kind: string; activity
   };
   const send = (route: Route, status: number, json: unknown) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(json) }).catch(() => undefined);
   const items = () => [
-    { ...LIST.data[0], ...mock.item, stage: mock.stage, kind: mock.kind },
+    { ...LIST.data[0], ...mock.item, stage: mock.stage, kind: mock.kind, closed_at: mock.closedAt },
     ...Array.from({ length: mock.extra }, (_, i) => ({ ...LIST.data[0], id: uuidN(i + 1), issue_number: 100 + i, stage: mock.stage, kind: mock.kind })),
   ];
   await page.route((u) => u.pathname.startsWith("/api/v1/") && u.pathname !== "/api/v1/events", async (route) => {
@@ -103,8 +107,8 @@ async function mockApi(page: Page, init: { stage: string; kind: string; activity
       const last = p.split("/").pop()!;
       const r = mock.replies[last];
       if (r) return send(route, r.status, r.json);
-      if (last === "close") mock.stage = "closed";
-      if (last === "reopen") mock.stage = "triaged";
+      if (last === "close") { mock.stage = "closed"; mock.closedAt = CLOSE_INSTANT; }
+      if (last === "reopen") { mock.stage = "triaged"; mock.closedAt = null; }
       if (last === "reopen") return send(route, 200, { work_item_id: ITEM, stage: "triaged" });
       return last === "close" ? send(route, 200, { work_item_id: ITEM, stage: "closed" }) : send(route, 202, ACCEPTED);
     }
@@ -300,6 +304,51 @@ test.describe("D#483: the buttons for a stuck item (mocked API)", () => {
     await press(page, tid(page, "pl-op-close"));
     await expect(dlg(page).locator("h2")).toHaveText("Close this work item?");
     expect(errors).toEqual([]);
+  });
+
+  test("Close puts the closing time on the card chip and the detail meta line (Closed said once on each); Reopen takes it off both", async ({ page }) => {
+    const { mock } = await setup(page, { stage: "needs_human", kind: "feature", activity: { status: 200, json: STUCK } });
+    await openDetail(page);
+    await press(page, tid(page, "pl-op-close"));
+    await press(page, dlg(page).locator('[data-testid="pl-op-confirm"]'));
+    await expect(tid(page, "pl-detail")).toBeHidden();
+
+    const chip = tid(page, "pl-closed");
+    await expect(chip.locator("time")).toHaveAttribute("datetime", CLOSE_INSTANT);
+    expect((await chip.textContent())?.match(/Closed/g) ?? []).toHaveLength(1);
+
+    mock.activity = { status: 200, json: activityFor(NEEDS_HUMAN, "closed", ["reopen"]) };
+    await openDetail(page);
+    const detailClosed = tid(page, "pl-detail-closed");
+    await expect(detailClosed.locator("time")).toHaveAttribute("datetime", CLOSE_INSTANT);
+    expect((await tid(page, "pl-detail").textContent())?.match(/Closed/g) ?? []).toHaveLength(1);
+
+    await press(page, tid(page, "pl-op-reopen"));
+    await press(page, dlg(page).locator('[data-testid="pl-op-confirm"]'));
+    await expect(tid(page, "pl-op-note")).toHaveText("Reopened. The card is back in Triaged.");
+    await expect(tid(page, "pl-detail-closed")).toHaveCount(0);
+    expect(await tid(page, "pl-detail").textContent()).not.toContain("Closed");
+
+    await press(page, tid(page, "pl-back"));
+    await expect(tid(page, "pl-closed")).toHaveCount(0);
+  });
+
+  test("a closed item with no recorded closed_at shows the bare Closed chip with no time and no dangling separator", async ({ page }) => {
+    const closed = activityFor(NEEDS_HUMAN, "closed", ["reopen"]);
+    await setup(page, { stage: "closed", kind: "feature", activity: { status: 200, json: closed }, item: { closed_at: null } });
+    await expect(tid(page, "pl-closed")).toHaveText("Closed");
+    await openDetail(page);
+    await expect(tid(page, "pl-detail-closed")).toHaveCount(0);
+    await expect(tid(page, "pl-detail").locator(".pl-detail-meta")).toHaveText("Closed · Feature");
+  });
+
+  test("opening the board makes no per-card activity or timeline request; opening a closed item's detail reads each exactly once", async ({ page }) => {
+    const closed = activityFor(NEEDS_HUMAN, "closed", ["reopen"]);
+    const { mock } = await setup(page, { stage: "closed", kind: "feature", activity: { status: 200, json: closed }, item: { closed_at: CLOSE_INSTANT } });
+    expect(mock.requests.filter((r) => r.endsWith("/activity") || r.endsWith("/timeline"))).toEqual([]);
+    await openDetail(page);
+    expect(mock.requests.filter((r) => r.endsWith("/activity"))).toHaveLength(1);
+    expect(mock.requests.filter((r) => r.endsWith("/timeline"))).toHaveLength(1);
   });
 
   test("Try the push again names the commit, sends exactly it, is disabled on the click, and shows the new commit when the read moves", async ({ page }) => {

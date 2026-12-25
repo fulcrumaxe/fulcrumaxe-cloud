@@ -90,11 +90,12 @@ describe('work-items/read (D#31 API-3a, corrected by C10)', () => {
         own_plan_usage_state: 'recorded',
         own_plan_tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
         context_pct: null,
+        closed_at: null,
         created_at: createdAt.toISOString(),
         updated_at: createdAt.toISOString(),
       });
       expect(Object.keys(dto).sort()).toEqual(
-        ['id', 'repo_id', 'kind', 'issue_number', 'title', 'stage', 'provenance', 'priority', 'queue_rank', 'cost_usd', 'own_plan_api_equivalent_usd', 'own_plan_usage_state', 'own_plan_tokens', 'context_pct', 'created_at', 'updated_at'].sort(),
+        ['id', 'repo_id', 'kind', 'issue_number', 'title', 'stage', 'provenance', 'priority', 'queue_rank', 'cost_usd', 'own_plan_api_equivalent_usd', 'own_plan_usage_state', 'own_plan_tokens', 'context_pct', 'closed_at', 'created_at', 'updated_at'].sort(),
       );
     });
 
@@ -199,6 +200,66 @@ describe('work-items/read (D#31 API-3a, corrected by C10)', () => {
         const listed = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200 });
         expect(listed.data.find((w) => w.id === item)?.context_pct).toBe(80);
         await expect(getWorkItem({ pool: appUserPool, principal: refsB }, item)).rejects.toThrow();
+      });
+    });
+
+    // Surfacing only (no new column): closed_at is the newest `closed` transition's own `at`, derived on every read.
+    describe('closed_at', () => {
+      const close = async (refs: SeedRefs, workItemId: string, at: Date, sourceRef = 'closed-by-a-person') =>
+        admin.query(
+          `INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'triaged', 'closed', $3, 'control_plane', $4)`,
+          [refs.accountId, workItemId, at, sourceRef],
+        );
+      const closedAt = async (refs: SeedRefs, id: string) => (await getWorkItem({ pool: appUserPool, principal: refs }, id)).closed_at;
+
+      it('is null for an open item, and the instant of the closed transition once closed', async () => {
+        const item = await insertWorkItem(refsA, { stage: 'triaged', createdAt: new Date() });
+        expect(await closedAt(refsA, item)).toBeNull();
+        const at = new Date('2026-05-01T10:00:00.000Z');
+        await admin.query(`UPDATE work_items SET stage = 'closed' WHERE id = $1`, [item]);
+        await close(refsA, item, at);
+        expect(await closedAt(refsA, item)).toBe(at.toISOString());
+      });
+
+      it('close, reopen, close again: the second close, not the first', async () => {
+        const item = await insertWorkItem(refsA, { stage: 'triaged', createdAt: new Date() });
+        const first = new Date('2026-05-01T10:00:00.000Z');
+        await admin.query(`UPDATE work_items SET stage = 'closed' WHERE id = $1`, [item]);
+        await close(refsA, item, first);
+        expect(await closedAt(refsA, item)).toBe(first.toISOString());
+        await admin.query(`UPDATE work_items SET stage = 'triaged' WHERE id = $1`, [item]);
+        expect(await closedAt(refsA, item)).toBeNull();
+        const second = new Date('2026-05-02T11:00:00.000Z');
+        await admin.query(`UPDATE work_items SET stage = 'closed' WHERE id = $1`, [item]);
+        await close(refsA, item, second, 'closed-by-a-person-again');
+        expect(await closedAt(refsA, item)).toBe(second.toISOString());
+      });
+
+      it('is null for merged and closed_unmerged, and for a closed row with no recorded closed transition', async () => {
+        const merged = await insertWorkItem(refsA, { stage: 'merged', createdAt: new Date() });
+        expect(await closedAt(refsA, merged)).toBeNull();
+        const closedUnmerged = await insertWorkItem(refsA, { stage: 'closed_unmerged', createdAt: new Date() });
+        expect(await closedAt(refsA, closedUnmerged)).toBeNull();
+        const noTransition = await insertWorkItem(refsA, { stage: 'closed', createdAt: new Date() });
+        expect(await closedAt(refsA, noTransition)).toBeNull();
+      });
+
+      it('listWorkItems carries the same value as getWorkItem for a closed row', async () => {
+        const item = await insertWorkItem(refsA, { stage: 'triaged', createdAt: new Date() });
+        const at = new Date('2026-05-03T09:00:00.000Z');
+        await admin.query(`UPDATE work_items SET stage = 'closed' WHERE id = $1`, [item]);
+        await close(refsA, item, at);
+        const listed = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, stage: 'closed' });
+        expect(listed.data.find((w) => w.id === item)?.closed_at).toBe(at.toISOString());
+      });
+
+      it('a superseded: bookkeeping close is shown by getWorkItem', async () => {
+        const item = await insertWorkItem(refsA, { stage: 'triaged', createdAt: new Date() });
+        const root = await insertWorkItem(refsA, { stage: 'discussing', createdAt: new Date() });
+        const at = new Date('2026-05-04T09:00:00.000Z');
+        await admin.query(`UPDATE work_items SET stage = 'closed' WHERE id = $1`, [item]);
+        await close(refsA, item, at, `superseded:${root}`);
+        expect(await closedAt(refsA, item)).toBe(at.toISOString());
       });
     });
 
