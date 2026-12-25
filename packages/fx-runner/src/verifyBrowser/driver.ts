@@ -4,6 +4,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import type { LoginSession } from "../commands/verifyLogin.js";
 import { identityGetter, signedInAs } from "./identity.js";
 import { loadPlaywright } from "./loadPlaywright.js";
+import { clickBareRegion, KEY_NAMES, keyProblem, watchForMenu } from "./gestures.js";
 import { isDownloadResponse, proofFromHeaders, type DownloadProof } from "./download.js";
 import { readScopedState } from "./stateScope.js";
 import { headersWithBypass } from "./bypass.js";
@@ -53,7 +54,7 @@ export function browserTmpParent(candidates: ReadonlyArray<string | undefined> =
 }
 export const NAVIGATION_MS = 30_000;
 const ENV_ALLOWLIST = ["PATH", "LANG", "LC_ALL", "TZ", "FONTCONFIG_FILE", "FONTCONFIG_PATH"];
-const KEYS = new Set(["Enter", "Escape", "Tab"]);
+const KEYS: ReadonlySet<string> = new Set(KEY_NAMES);
 /** The shape of an element ref, as SNAPSHOT_SCRIPT numbers them. */
 export const REF = /^e[1-9]\d{0,5}$/;
 /** Bug 177: whether opening `target` lands on the address the page already shows (same URL, fragment aside). An address that does not parse is not the same. */
@@ -108,7 +109,8 @@ export interface PageDriver {
   go(url: string): Promise<void>;
   url(): string;
   scan(): Promise<{ elements: RawElement[]; text: string; omitted?: number; glued?: number[][][]; unshown?: boolean }>;
-  click(ref: string, count?: 1 | 2): Promise<void>;
+  /** A right-click also says whether a menu appeared. */
+  click(ref: string, count?: 1 | 2, button?: "right"): Promise<{ menu: boolean } | void>;
   fill(ref: string, text: string): Promise<void>;
   choose(ref: string, option: string): Promise<void>;
   press(key: string): Promise<void>;
@@ -563,13 +565,20 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
           if (found.text.includes(UNCHECKED_MARK) || found.elements.some((e) => e.unchecked === true)) tooLarge += 1;
           return found;
         }),
-      click: (ref, count) =>
+      click: (ref, count, button) =>
         guard(async () => {
           const loc = await target(ref);
-          const kind = await loc.evaluate((el) => ({ type: el.getAttribute("type") ?? "", download: el.hasAttribute("download") }));
+          const kind = await loc.evaluate((el) => ({ type: el.getAttribute("type") ?? "", download: el.hasAttribute("download"), role: el.getAttribute("role") ?? "" }));
           if (kind.download || kind.type.toLowerCase() === "file") throw new ToolError("refused_element");
           // A desktop-style icon opens on a double-click; a plain click only selects it.
-          await (count === 2 ? loc.dblclick() : loc.click());
+          // A right-click opens the element's own menu, once; it passes the same checks as a left click.
+          const how = { button: button ?? "left", clickCount: button === undefined && count === 2 ? 2 : 1 } as const;
+          const menu = button === "right" ? await watchForMenu(page) : undefined;
+          if (kind.role === "region") {
+            const problem = await clickBareRegion(page, loc, how);
+            if (problem !== null) throw new ToolError(problem);
+          } else await loc.click(how);
+          if (menu !== undefined) return { menu: await menu() };
         }),
       fill: (ref, text) =>
         guard(async () => {
@@ -586,6 +595,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       press: (key) =>
         guard(async () => {
           if (!KEYS.has(key)) throw new ToolError("refused_key");
+          const problem = await keyProblem(page, key);
+          if (problem !== null) throw new ToolError(problem);
           await page.keyboard.press(key);
         }),
       downloadCheck: (ref) =>

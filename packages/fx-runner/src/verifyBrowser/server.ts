@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { bypassAllowedFor } from "./bypass.js";
 import { proofLine, proofValues } from "./download.js";
+import { KEY_NAMES } from "./gestures.js";
 import { findChromium, launchDriver, ToolError, type DriverConfig, type PageDriver } from "./driver.js";
 import { SIGNED_IN_AS_UNAVAILABLE, groundAnswer, MAX_CONSOLE_ERRORS } from "./ground.js";
 import { MAX_HAND_BACKS, handBackText, lackingIds, missingEvidence, notPassed, stricter, withdraw, type SeenFailUnsure, type Written } from "./handBack.js";
@@ -31,13 +32,13 @@ const REF = { type: "string", max: 8 } as const;
 
 /** The closed tool table. The advertised schemas and the argument checks are both built from it, so they cannot drift. */
 export const TOOLS: Readonly<Record<string, ToolDef>> = {
-  begin_journey: { description: "Start checking a journey, by its id, before any other browser tool; call it again to switch journeys. An answer may quote only what the page showed while that journey was being checked.", props: { id: { type: "string", max: 40 } }, required: ["id"] },
+  begin_journey: { description: "Start checking a journey, by its id, before any other browser tool; call it again to switch journeys. An answer may quote only what the page showed while that journey was being checked. These tools cannot drag, press a Ctrl or Alt shortcut, choose a file or long-press: when a journey can be done no other way, do not keep searching; answer it \"blocked\" at once, with a step whose \"did\" starts \"needs_gesture: drag\" (or shortcut, file, long_press) and whose dom_fact quotes a line from a snapshot.", props: { id: { type: "string", max: 40 } }, required: ["id"] },
   open: { description: "Open a page of the app by path, for example /items. Takes a path that starts with one slash, never an address.", props: { path: { type: "string", max: 500 } }, required: ["path"] },
-  snapshot: { description: "List the visible buttons, links, fields, headings and status elements with refs (e1, e2, ...), and a slice of the page text. What is covered or not shown is marked and listed apart, and may not be quoted.", props: {}, required: [] },
-  click: { description: "Click the element with this ref from the latest snapshot. count 2 double-clicks (a desktop-style icon opens its app with a double-click; one click only selects it). A taskbar or toolbar button opens with one click.", props: { ref: REF, count: { type: "integer", max: 2 } }, required: ["ref"] },
+  snapshot: { description: "List the visible buttons, links, fields, headings, status elements and named areas with refs (e1, e2, ...), and a slice of the page text. What is covered or not shown is marked and listed apart, and may not be quoted. An area is listed as region: region \"Desktop\" is the empty desktop, which you can right-click.", props: {}, required: [] },
+  click: { description: "Click the element with this ref from the latest snapshot. count 2 double-clicks (a desktop-style icon opens its app with a double-click; one click only selects it). A taskbar or toolbar button opens with one click. button \"right\" right-clicks and opens that element's own menu: use it when what a journey names has no button on screen (right-click region \"Desktop\", the empty desktop, for the desktop menu with Wallpaper; an icon, a dock item or a column header for theirs). A menu item with a submenu opens it on a plain click.", props: { ref: REF, count: { type: "integer", max: 2 }, button: { type: "string", enum: ["left", "right"] } }, required: ["ref"] },
   type: { description: "Type text into the text field or textarea with this ref. Password and file fields are refused.", props: { ref: REF, text: TEXT }, required: ["ref", "text"] },
   select: { description: "Choose an option, by its visible label, in the select with this ref.", props: { ref: REF, option: TEXT }, required: ["ref", "option"] },
-  press: { description: "Press Enter, Escape or Tab.", props: { key: { type: "string", enum: ["Enter", "Escape", "Tab"] } }, required: ["key"] },
+  press: { description: "Press one key on what has the focus: Enter, Space, Escape, Tab, Delete, Home, End, an arrow key (moves within a menu, the desktop icons, the dock or a row of tabs), or Shift+F10 (opens the focused element's menu, like a right-click). Password and file fields take no key.", props: { key: { type: "string", enum: KEY_NAMES } }, required: ["key"] },
   reload: { description: "Reload the current page.", props: {}, required: [] },
   wait_text: { description: "Wait up to 10 seconds for text to be visible on the page. When it is, the reply holds the text of the row it sits in (a label with its value), which you may quote as a dom_fact.", props: { text: TEXT, seconds: { type: "integer", max: 10 } }, required: ["text"] },
   read_number: { description: "Read the element with this ref and return its text and the number it holds.", props: { ref: REF }, required: ["ref"] },
@@ -490,11 +491,12 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           }
           break;
         }
-        case "click":
+        case "click": {
           acted(d);
-          await d.click(str("ref"), a.count === 2 ? 2 : 1);
-          reply = shown("clicked", where(d));
+          const after = await d.click(str("ref"), a.count === 2 ? 2 : 1, a.button === "right" ? "right" : undefined);
+          reply = shown(a.button !== "right" ? "clicked" : after?.menu === false ? "right-clicked, but no menu appeared" : "right-clicked", where(d));
           break;
+        }
         case "download_check": {
           const proof = await d.downloadCheck(str("ref"));
           // The values are what the app's headers said, cleaned to a short alphabet in download.ts; they are the only text of this tool the answer may quote.

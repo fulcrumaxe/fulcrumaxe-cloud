@@ -151,7 +151,7 @@ export function redactingDriver(driver: PageDriver, redact: Redact, lists: Split
       return { ...proof, contentType: gate(proof.contentType), filename: gate(proof.filename) };
     },
     go: (url) => driver.go(url),
-    click: (ref, count) => driver.click(ref, count),
+    click: (ref, count, button) => driver.click(ref, count, button),
     fill: (ref, text) => driver.fill(ref, text),
     choose: (ref, option) => driver.choose(ref, option),
     press: (key) => driver.press(key),
