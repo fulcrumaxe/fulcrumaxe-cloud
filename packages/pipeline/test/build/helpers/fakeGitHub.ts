@@ -169,7 +169,8 @@ export function snap(
   };
 }
 
-export function greenCi(headSha: string, requiredContexts: readonly string[] = []): CiSnapshot {
+/** Green, and the base branch requires one of these checks: without a required check of the repository's own the gate leaves the merge to a person. */
+export function greenCi(headSha: string, requiredContexts: readonly string[] = ["check"]): CiSnapshot {
   return snap(
     headSha,
     [

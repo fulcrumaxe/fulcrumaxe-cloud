@@ -55,8 +55,8 @@ describe("a queue arm that went and came again is taken back by the next hold [p
     for (const role of ["code-reviewer", "acceptance-tester"]) {
       await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'production', 'succeeded', '{\"verdict\":\"pass\"}', $4)", [accountId, workItemId, role, HEAD]);
     }
-    const priv = freshRepo({ headSha: HEAD, checks: { [HEAD]: paired ? [] : green }, files: [file], authorLogin: BOT_LOGIN });
-    const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: PUB_PR, isPublic: true, authorLogin: BOT_LOGIN, headSha: PUB_HEAD, checks: { [PUB_HEAD]: green }, files: [file] });
+    const priv = freshRepo({ headSha: HEAD, checks: { [HEAD]: paired ? [] : green }, requiredContexts: paired ? [] : ["build"], files: [file], authorLogin: BOT_LOGIN });
+    const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: PUB_PR, isPublic: true, authorLogin: BOT_LOGIN, headSha: PUB_HEAD, checks: { [PUB_HEAD]: green }, requiredContexts: ["build"], files: [file] });
     const gh = paired ? pub : priv;
     for (const r of [priv, pub]) {
       r.mergeQueue = { exists: false, mutations: [] };

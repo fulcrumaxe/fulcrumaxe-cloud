@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createGitHubMergeGatePort, type GitHubHttp, type GitHubHttpRequest } from "../../src/build/githubMergePort.js";
-import { isCiGreen, runMergeGate } from "../../src/build/mergeGate.js";
+import { hasRequiredCheckOfItsOwn, isCiGreen, runMergeGate } from "../../src/build/mergeGate.js";
 import { seedAccount, seedRepo } from "./helpers/seed.js";
 import { pgHarness } from "../helpers/pgHarness.js";
 
@@ -149,6 +149,45 @@ describe("H14c-1 GitHub merge port: CI collection", () => {
     expect(snap.requiredContexts).toEqual([]);
     expect(isCiGreen(snap, HEAD)).toBe(true);
     expect(isCiGreen(await portOver(fakeGitHub()).port.getCiSnapshot(PR, HEAD), HEAD)).toBe(false); // no signal at all
+  });
+
+  it("a branch protected only by a ruleset (classic endpoint 404 'Branch not protected') has its required check: nothing reads as unreadable", async () => {
+    const rules = [{ type: "pull_request" }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "check" }, { context: "fx-gate1" }] } }];
+    const f = fakeGitHub({ checks: [ok("check"), ok("fx-gate1")], rules });
+    const snap = await portOver(f).port.getCiSnapshot(PR, HEAD);
+    expect(snap).toMatchObject({ baseBranchProtected: true, requiredContexts: ["check", "fx-gate1"] });
+    expect(snap.protectionUnreadable).toBeUndefined();
+    expect(hasRequiredCheckOfItsOwn(snap)).toBe(true);
+    expect(isCiGreen(snap, HEAD)).toBe(true);
+  });
+
+  // A token that may not read the classic rule. The rulesets answer where they require a check of the repository's own.
+  describe.each([
+    ["403", { status: 403, body: { message: "Resource not accessible by integration" } }],
+    ["404 'Not Found'", { status: 404, body: { message: "Not Found" } }],
+  ])("a classic endpoint that answers %s", (_l, protection) => {
+    const requires = (...contexts: string[]) => [{ type: "required_status_checks", parameters: { required_status_checks: contexts.map((context) => ({ context })) } }];
+
+    it("beside a ruleset that requires the repository's own check: the condition is met", async () => {
+      const f = fakeGitHub({ checks: [ok("check")], protection, rules: requires("check") });
+      const snap = await portOver(f).port.getCiSnapshot(PR, HEAD);
+      expect(snap).toMatchObject({ baseBranchProtected: true, requiredContexts: ["check"] });
+      expect(snap.protectionUnreadable).toBeUndefined();
+      expect(hasRequiredCheckOfItsOwn(snap)).toBe(true);
+      expect(isCiGreen(snap, HEAD)).toBe(true);
+    });
+
+    it.each([
+      ["no ruleset", []],
+      ["only the platform's statuses", requires("fx-gate1", "fulcrumaxe/review")],
+      ["only empty names", requires("", "  ")],
+      ["a rule of another kind", [{ type: "pull_request" }]],
+    ])("with %s nothing readable shows a required check: unreadable, as before", async (_case, rules) => {
+      const snap = await portOver(fakeGitHub({ checks: [ok("check")], protection, rules })).port.getCiSnapshot(PR, HEAD);
+      expect(snap).toMatchObject({ baseBranchProtected: false, requiredContexts: [], protectionUnreadable: true });
+      expect(hasRequiredCheckOfItsOwn(snap)).toBe(false);
+      expect(isCiGreen(snap, HEAD)).toBe(false);
+    });
   });
 
   it.each([
@@ -322,15 +361,18 @@ describe("H14c-1 runMergeGate over the real port [pg]", () => {
     return { result, requested, marks };
   }
 
+  /** A base branch that requires the repository's "build" check: the gate merges by itself only there. */
+  const requiresBuild = { status: 200, body: { contexts: ["build"], checks: [{ context: "build", app_id: null }] } };
+
   it("all green: exactly one merge, bound to the reviewed head", async () => {
-    const f = fakeGitHub({ checks: [ok("build")] });
+    const f = fakeGitHub({ checks: [ok("build")], protection: requiresBuild });
     const { result } = await run(f);
     expect(result).toEqual({ outcome: "merged", headSha: HEAD });
     expect(f.state.merged).toEqual([HEAD]);
   });
 
   it("D#598 P3b: a PR whose base is its parent's branch is never merged: no merge request reaches GitHub, and the stop names why", async () => {
-    const f = fakeGitHub({ checks: [ok("build")], baseRef: "fx/issue-41", defaultBranch: "main" });
+    const f = fakeGitHub({ checks: [ok("build")], baseRef: "fx/issue-41", defaultBranch: "main", protection: requiresBuild });
     const { result } = await run(f);
     expect(result).toMatchObject({ outcome: "ready_human_merges", reasons: ["stacked_on_open_pr"] });
     expect(f.state.merged).toEqual([]);
@@ -344,7 +386,7 @@ describe("H14c-1 runMergeGate over the real port [pg]", () => {
   });
 
   it("a push lands between the gate's reads and the merge call: GitHub refuses the stale sha, nothing merges, the new head gets reviews", async () => {
-    const f = fakeGitHub({ checks: [ok("build")], onMerge: (s) => void (s.headSha = NEW) });
+    const f = fakeGitHub({ checks: [ok("build")], protection: requiresBuild, onMerge: (s) => void (s.headSha = NEW) });
     const { result, requested } = await run(f);
     expect(result).toEqual({ outcome: "head_moved", staleHeadSha: HEAD, newHeadSha: NEW });
     expect(f.state.merged).toEqual([]);

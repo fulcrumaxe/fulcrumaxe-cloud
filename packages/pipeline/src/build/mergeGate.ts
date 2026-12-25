@@ -464,6 +464,8 @@ export type MergeBlockReason =
   | "public_repo_clamp"
   /** A review this merge stands on did not record whether the dependencies were installed: the automatic merge is held, a merge by hand is not. */
   | "install_unrecorded"
+  /** The base branch requires no check of the repository's own, or its rules could not be read: the automatic merge is held, a merge by hand is not. */
+  | "no_required_checks"
   | "human_merge_only"
   /** A person took it out of GitHub's merge queue (with the Remove button, or on GitHub) and has not pressed for the item since. */
   | "removed_from_merge_queue_by_you"
@@ -599,6 +601,18 @@ export function hasRepoOwnCi(snapshot: CiSnapshot): boolean {
     snapshot.checkRuns.some((c) => c.name.toLowerCase() !== ours && c.status === "completed" && (c.conclusion === "success" || c.conclusion === "neutral")) ||
     snapshot.statuses.some((s) => s.context.toLowerCase() !== ours && s.state === "success")
   );
+}
+
+/** A required context that is the repository's own: not empty, and neither of the platform's two statuses (its review status, and the Gate 1 status it posts). */
+export function isOwnRequiredCheck(context: string): boolean {
+  // "fx-gate1" is review/gate1Attest.ts's GATE1_CONTEXT, which imports this file; a test pins the two.
+  const name = context.trim().toLowerCase();
+  return name !== "" && name !== REVIEW_STATUS_CONTEXT_NAME.toLowerCase() && name !== "fx-gate1";
+}
+
+/** The base branch requires at least one check or status of the repository's own. Rules that could not be read count as none. */
+export function hasRequiredCheckOfItsOwn(snapshot: CiSnapshot): boolean {
+  return snapshot.protectionUnreadable !== true && Array.isArray(snapshot.requiredContexts) && snapshot.requiredContexts.some(isOwnRequiredCheck);
 }
 
 /**
@@ -1078,6 +1092,8 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   if (allowed === true) reasons.push(...(input.autoMergeHolds ?? []));
   // A review with no install mark may not have run the project at all, so the cloud does not merge on it by itself: a missing mark is never permission.
   if (allowed === true && rows.some((r) => r.is_latest && r.install_unrecorded === true && (roles as readonly string[]).includes(r.role))) reasons.push("install_unrecorded");
+  // Checks that are merely green are not a rule: unless the base branch requires one of the repository's own, a check that has not posted yet cannot be told from one that does not exist.
+  if (allowed === true && !hasRequiredCheckOfItsOwn(ci)) reasons.push("no_required_checks");
   // D#6 M1G-a: the operator's lock. A reason is always added, so the merge call below is unreachable for a locked repo.
   if (input.humanMergeOnly === true) reasons.push("human_merge_only");
   for (const r of input.extraBlockReasons ?? []) if (!reasons.includes(r)) reasons.push(r);
@@ -1142,7 +1158,7 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
  * fix does not make worse. `public_head_unrecorded` is NOT here: the round's start answers review-again for a public head that is not the stamped one, so it would start nothing and loop the review. Every other stop (a reviewer, CI, the author, a draft, a stacked item, a person-managed branch, an unreviewed public head, order, a busy repository) keeps the gate's own
  * answer: no paid round runs for an item held for those. The stop itself stays in the reasons; the gate runs all its checks again once the round has put a new head up.
  */
-const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left", "install_unrecorded"];
+const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left", "install_unrecorded", "no_required_checks"];
 
 /** Bug 147: whether GitHub now calls the pull request conflicting at the gated head. Only a clear `dirty` with `mergeable: false` counts; a read that fails or is not settled is "no" (the stop stands as it was). */
 async function isConflicting(github: MergeGateGitHubPort, pr: PullRequestRef, headSha: string): Promise<boolean> {

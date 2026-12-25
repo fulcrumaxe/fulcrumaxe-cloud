@@ -102,7 +102,7 @@ async function world(o: Opts = {}) {
   const runnerId = randomUUID();
   const k = randomUUID().replace(/-/g, "").padEnd(43, "k");
   await h.admin.query("INSERT INTO runners (id, account_id, registered_by, public_key_jwk, jkt, credential_mode) VALUES ($1, $2, $3, $4::jsonb, $5, 'subscription')", [runnerId, accountId, admin, JSON.stringify({ kty: "OKP", crv: "Ed25519", x: k }), k]);
-  const priv = freshRepo({ ghId: ghRepoId, headSha: HEAD, draft: true, checks: { [HEAD]: [green] }, protectedWithoutChecks: true, runBranch: BRANCH, files: [(local ? file : patched)("src/ui/button.tsx")], ...o.priv });
+  const priv = freshRepo({ ghId: ghRepoId, headSha: HEAD, draft: true, checks: { [HEAD]: [green] }, requiredContexts: [green.name], runBranch: BRANCH, files: [(local ? file : patched)("src/ui/button.tsx")], ...o.priv });
   if (local) {
     // What the runner's `done` recorded: the private pull request and the run branch it came from.
     const executor = randomUUID();
@@ -132,7 +132,7 @@ async function world(o: Opts = {}) {
   }
   const pubBranch = o.pairing === false ? "fx/none" : String((await h.admin.query("SELECT branch FROM plane_pushes WHERE work_item_id = $1", [workItemId])).rows[0].branch);
   const pubHead = o.pub?.headSha ?? PUB_HEAD;
-  const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: PUB_PR, isPublic: true, authorLogin: BOT_LOGIN, headSha: pubHead, checks: { [pubHead]: [green] }, protectedWithoutChecks: true, runBranch: pubBranch, files: [(local ? file : patched)("src/ui/button.tsx")], ghId: 8123456, ...o.pub });
+  const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: PUB_PR, isPublic: true, authorLogin: BOT_LOGIN, headSha: pubHead, checks: { [pubHead]: [green] }, requiredContexts: [o.pub?.checks?.[pubHead]?.[0]?.name ?? green.name], runBranch: pubBranch, files: [(local ? file : patched)("src/ui/button.tsx")], ghId: 8123456, ...o.pub });
   return { accountId, workItemId, repoId, ghRepoId, priv, pub, pubBranch, local, privLocal: fakeGitHubLocal(priv), pubLocal: fakeGitHubLocal(pub, { exclude: ["A10"], ...(o.queue ? { queue: o.queue } : {}) }) };
 }
 type World = Awaited<ReturnType<typeof world>>;
@@ -218,10 +218,10 @@ describe("a paired runner_local item: the gate judges the public pull request", 
   it("the public repository has no CI of its own, or no protection on its default branch: the stops the opt-in requires", async () => {
     const noCi = await world({ pub: { checks: { [PUB_HEAD]: [] } } });
     expect(reasons(await gate(noCi))).toContain("repo_ci_missing");
-    const open = await world({ pub: { protectedWithoutChecks: false } });
-    expect(reasons(await gate(open))).toEqual(["no_branch_protection"]);
+    const open = await world({ pub: { requiredContexts: [] } });
+    expect(reasons(await gate(open)).sort()).toEqual(["no_branch_protection", "no_required_checks"]);
     // A private copy that has all of it does not change that.
-    expect(open.priv.protectedWithoutChecks).toBe(true);
+    expect(open.priv.requiredContexts).toEqual(["build"]);
     expectNoMergeAnywhere(noCi);
     expectNoMergeAnywhere(open);
   });
@@ -238,7 +238,8 @@ describe("a paired runner_local item: the gate judges the public pull request", 
   });
 
   describe("a code repository guarded by a ruleset (and a merge queue) instead of a classic protection rule", () => {
-    const ruleset = { pub: { protectedWithoutChecks: false, rulesetRules: [{ type: "pull_request", enforcement: "active" }] } };
+    const requiresBuild = { type: "required_status_checks", enforcement: "active", parameters: { required_status_checks: [{ context: "build" }] } };
+    const ruleset = { pub: { requiredContexts: [], rulesetRules: [{ type: "pull_request", enforcement: "active" }, requiresBuild] } };
 
     it("is protected: the stop is the cloud's own merge reason, never no_branch_protection, and the ruleset was read through A11", async () => {
       const w = await world({ ...ruleset, queue: { graphql: true, rules: true } });
@@ -259,16 +260,16 @@ describe("a paired runner_local item: the gate judges the public pull request", 
 
     it("a ruleset that is not active, or that only forbids deletion, is not protection", async () => {
       for (const rules of [[{ type: "pull_request", enforcement: "evaluate" }], [{ type: "deletion", enforcement: "active" }], []]) {
-        const w = await world({ pub: { protectedWithoutChecks: false, rulesetRules: rules } });
-        expect(reasons(await gate(w)), JSON.stringify(rules)).toEqual(["no_branch_protection"]);
+        const w = await world({ pub: { requiredContexts: [], rulesetRules: rules } });
+        expect(reasons(await gate(w)).sort(), JSON.stringify(rules)).toEqual(["no_branch_protection", "no_required_checks"]);
       }
     });
 
     it("a check the ruleset requires that the head has not reported is ci_not_green, and once it reports the gate passes", async () => {
       const required = { type: "required_status_checks", enforcement: "active", parameters: { required_status_checks: [{ context: "e2e" }] } };
-      const missing = await world({ pub: { protectedWithoutChecks: false, rulesetRules: [required] } });
+      const missing = await world({ pub: { requiredContexts: [], rulesetRules: [required] } });
       expect(reasons(await gate(missing))).toEqual(["ci_not_green"]);
-      const reported = await world({ pub: { protectedWithoutChecks: false, rulesetRules: [required], checks: { [PUB_HEAD]: [green, { name: "e2e", status: "completed", conclusion: "success" }] } } });
+      const reported = await world({ pub: { requiredContexts: [], rulesetRules: [required], checks: { [PUB_HEAD]: [green, { name: "e2e", status: "completed", conclusion: "success" }] } } });
       expect(reasons(await gate(reported))).toEqual(["runner_merge_unavailable"]);
     });
 
@@ -284,7 +285,7 @@ describe("a paired runner_local item: the gate judges the public pull request", 
     });
 
     it("an UNPAIRED runner_local repository is unchanged: its ruleset stays invisible, no rules read is made, and it reads as unprotected", async () => {
-      const w = await world({ pairing: false, priv: { protectedWithoutChecks: false, rulesetRules: [{ type: "pull_request", enforcement: "active" }] } });
+      const w = await world({ pairing: false, priv: { requiredContexts: [], rulesetRules: [{ type: "pull_request", enforcement: "active" }] } });
       const out = await gate(w);
       expect(reasons(out)).toContain("no_branch_protection");
       expect(w.privLocal.calls.map((c) => c.label)).not.toContain("A11");
@@ -913,7 +914,7 @@ describe("the go phase: the whole gate again from fresh reads, with the runner's
       ["CI turned red", () => world({ pub: { checks: { [PUB_HEAD]: [{ name: "build", status: "completed", conclusion: "failure" }] } } }), "ci_not_green", () => undefined],
       ["the public pull request became a draft", () => world({ pub: { draft: true } }), "pr_draft", () => undefined],
       ["the base is not the default branch", () => world({ pub: { baseRef: "feature", defaultBranch: "main" } }), "stacked_on_open_pr", () => undefined],
-      ["the repository has no branch protection", () => world({ pub: { protectedWithoutChecks: false } }), "no_branch_protection", () => undefined],
+      ["the repository has no branch protection", () => world({ pub: { requiredContexts: [] } }), "no_branch_protection", () => undefined],
       ["the public repository has no CI of its own", () => world({ pub: { checks: { [PUB_HEAD]: [] } } }), "repo_ci_missing", () => undefined],
       ["the public pull request merged or closed", () => world({ state: "pr_merged" }), "public_pr_not_open", () => undefined],
       ["the operator locked the private repository", async () => { const w = await world(); process.env[ENV] = String(w.ghRepoId); return w; }, "human_merge_only", () => undefined],
