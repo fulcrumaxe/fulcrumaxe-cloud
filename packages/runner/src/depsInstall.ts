@@ -135,6 +135,8 @@ export const INSTALL_SCRIPT = [
 
 /** The fixed prompt lines. Runner text; nothing from the job or the install output is in them. */
 export const DEPS_INSTALLED_LINE = "Dependencies were installed from the lockfile before this run started.";
+/** A review: the install ran on the default branch, before the checkout moved to the commit under review. */
+export const DEPS_INSTALLED_REVIEW_LINE = "Dependencies were installed from the default branch's lockfile before this commit was checked out: what this commit adds or changes in them is not installed.";
 export const DEPS_FAILED_LINE =
   "Dependencies were not installed (deps_install_failed). Report what you could not verify because of it, with the error; do not try to get around the network rules.";
 

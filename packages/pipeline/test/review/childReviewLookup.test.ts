@@ -53,7 +53,7 @@ describe("a child's pull request lookup", () => {
 
   it("the review prompt of a child names the child's branch", () => {
     const prompt = buildReviewPrompt({ role: "code-reviewer", owner: "acme", name: "widgets", issue: 41, pr: 52, headSha: HEAD, baseRef: "main", branch: "fx/41-api", version: 1, spec: "S" } as never);
-    expect(prompt).toContain("git fetch origin fx/41-api");
+    expect(prompt).toContain("Its branch is fx/41-api;");
     expect(prompt).not.toContain("fx/issue-41");
   });
 });

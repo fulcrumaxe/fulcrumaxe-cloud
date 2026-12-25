@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { PREVIEW_WORKDIR, insertAgentRun, recordBuildBranch, writeRunStatus, type ExecutionRun, type ExecutionTarget, type ExecutionTargetRegistry } from "@fx/runner";
+import { PREVIEW_WORKDIR, insertAgentRun, recordBuildBranch, startAgentRun, writeRunStatus, type ExecutionRun, type ExecutionTarget, type ExecutionTargetRegistry } from "@fx/runner";
+import { continuationStartInput } from "../src/continuation.js";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
@@ -91,7 +92,7 @@ describe("retry of a pipeline run [pg]", { timeout: 60_000 }, () => {
     });
     const who = { accountId: a.accountId, userId: a.userId, workItemId: w, haltEpoch: 0 };
     const listed = (head = HEAD, rereview = 0) => advance.advanceReviewRuns(who, { headSha: head, rereview });
-    return { a, w, issue, admitted, advance, retry, who, listed, mode, github };
+    return { a, w, issue, admitted, advance, retry, who, listed, mode, github, registry };
   }
   type World = Awaited<ReturnType<typeof world>>;
 
@@ -130,6 +131,51 @@ describe("retry of a pipeline run [pg]", { timeout: 60_000 }, () => {
     expect(differing.sort()).toEqual(["id", "model", "parentRunId"]);
     const rows = (await admin.query("SELECT head_sha, execution_mode, spec_version_id, dispatch_repo_id, dispatch_pr_number FROM agent_runs WHERE id = ANY($1::uuid[])", [[first, second]])).rows;
     expect(rows[0]).toEqual(rows[1]);
+  });
+
+  // Every way a reviewer is started. The change is stacked on `fx/issue-6`, and the prompt names no base (as a delta review's does), so only what is kept
+  // with the run can carry it. A start that drops it would check the change against the default branch, or not at all.
+  it.each(ROLES)("a stacked %s review keeps its base branch however it is started again", async (role) => {
+    const t = await world();
+    const STACK = "fx/issue-6";
+    const start = async (step: string) => {
+      const out = await t.advance.advanceStartRun({ accountId: t.a.accountId, workItemId: t.w, haltEpoch: 0, step, role, prompt: "review it", clone: true, headSha: HEAD, reviewBase: STACK, expectedExecutionMode: t.mode });
+      if (!out.ok) throw new Error(out.reason);
+      return out.runId;
+    };
+    const end = (runId: string) => writeRunStatus(writerPool, { accountId: t.a.accountId, runId, from: "running", to: "failed" });
+    const continued = async (runId: string) => {
+      const resolveRunSeat = async () => ({ ok: true as const, seat: seatFor(t.a.repoId) });
+      const input = await continuationStartInput({ pool: writerPool, resolveRunSeat: resolveRunSeat as never }, t.a.accountId, runId, "reviewer");
+      if ("refused" in input) throw new Error(input.refused);
+      // What the pipeline's continue adds to the input: the account, the item, the role and the run it continues.
+      return (await startAgentRun(writerPool, t.registry, { ...input, accountId: t.a.accountId, workItemId: t.w, role: role as never, parentRunId: runId })).id;
+    };
+    const again = async (runId: string) => idOf(await retryOf(t, runId));
+
+    const paths: Array<[string, () => Promise<string>]> = [];
+    const first = await start(`review:${HEAD}:${role}`);
+    await end(first);
+    let last = first;
+    paths.push(
+      ["first start", async () => first],
+      ["retry", async () => again(first)],
+      ["retry of a retry", async () => again(last)],
+      ["continuation", async () => continued(last)],
+      ["retry of a continuation", async () => again(last)],
+      ["continuation of a continuation's retry", async () => continued(last)],
+      ["re-review after a fix round", async () => start(`review:${HEAD}:${role}:rr1`)],
+      ["delta review", async () => start(`delta:${HEAD}:${role}`)],
+      // A person's Retry refuses a delta review (`retry_delta`); continuing one is the way it starts again.
+      ["continuation of a delta review", async () => continued(last)],
+    );
+    for (const [name, path] of paths) {
+      const id = await path();
+      const run = t.admitted.find((r) => r.id === id);
+      expect(run?.cloneRepo?.reviewBase, name).toBe(STACK);
+      if (name !== "first start") await end(id);
+      last = id;
+    }
   });
 
   it("on the local runner the retried review is queued with what the first had, and counts the same way", async () => {

@@ -1821,9 +1821,12 @@ describe("a runner run's pull request is the one its done recorded (D#6 C25 sect
     expect(listCalls(t.requests)).toHaveLength(1);
     expect(t.requests.some((r) => r.path === "/repos/acme/widgets/pulls/41")).toBe(false);
     for (const req of t.started) expect(req.prompt).toContain("Its branch is fx/issue-7;");
-    // D#6 R4d-4a (C33): the reviewers' prompt is the sandbox variant, with its fetch and checkout, and says which mode it was built for.
+    // D#6 R4d-4a (C33): the reviewers' prompt is the sandbox variant, and says which mode it was built for. The platform fetches and checks the
+    // commit out before the agent starts, so the prompt names it and asks for no checkout.
     for (const req of t.started) {
-      expect(req.prompt).toContain(`git fetch origin fx/issue-7 && git checkout ${H1}`);
+      expect(req.prompt).toContain(`already checked out at commit ${H1}.`);
+      expect(req.prompt).toContain(`git diff --no-ext-diff --no-textconv origin/main...${H1}`);
+      expect(req.prompt).not.toContain("git checkout");
       expect(req.prompt).not.toContain("detached HEAD");
       expect(req.expectedExecutionMode).toBe("sandbox");
     }

@@ -543,6 +543,8 @@ export interface AdvanceRunRequest {
   exclusive?: boolean;
   /** Reviewer runs: the pull request head the review is for. Stored on the run (`head_sha`), which is what the merge gate reads. */
   headSha?: string;
+  /** Reviewer runs that clone: the pull request's base branch, which the sandbox's checkout is given enough history to be compared with. */
+  reviewBase?: string;
   /** The halt epoch the caller's workflow was started under. A start under an older epoch is refused (`halted_since_approval`). */
   haltEpoch: number;
   /** D#6 R4d-1 (C32): the repository's execution mode the prompt was built for. Another mode at start refuses `execution_mode_changed`, and the role card is the one for this mode. */
@@ -610,7 +612,7 @@ export function advanceRunInput(
     ...(req.pr !== undefined ? { pr: req.pr } : {}),
     ...(req.headSha !== undefined ? { headSha: req.headSha } : {}),
     // The runner clones this repository (shallow, default branch) into the workdir before the agent starts.
-    ...(repo.cloneFrom ? { workdir: PREVIEW_WORKDIR, cloneRepo: repo.cloneFrom } : {}),
+    ...(repo.cloneFrom ? { workdir: PREVIEW_WORKDIR, cloneRepo: { ...repo.cloneFrom, ...(req.reviewBase !== undefined ? { reviewBase: req.reviewBase } : {}) } } : {}),
   };
 }
 

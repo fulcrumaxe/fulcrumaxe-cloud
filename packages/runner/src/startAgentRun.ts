@@ -142,7 +142,7 @@ export interface StartAgentRunInput {
   scopeExtra?: readonly string[];
   workdir?: string;
   /** D#2 PREVIEW-RUNNER-EVENTS: see `ExecutionRun.cloneRepo` (`sha`: the proposal verifier's pinned checkout). */
-  cloneRepo?: { owner: string; name: string; sha?: string };
+  cloneRepo?: { owner: string; name: string; sha?: string; reviewBase?: string };
   capUsd: number;
   /** Milliseconds. Spec: "2 h default" for the sandbox itself -- distinct
    * from `QUEUE_TTL_MS`, which bounds how long `dispatch` may take to
@@ -546,7 +546,8 @@ export async function startAgentRun(
     idempotency: input.idempotency,
     inCreateTransaction: input.inCreateTransaction,
     startPrompt: input.prompt,
-    startMeta: input.startMeta,
+    // A review's base branch is kept with the run: a retry and a continuation start from what is stored, and a review cannot start without it.
+    startMeta: input.cloneRepo?.reviewBase ? { ...input.startMeta, review_base: input.cloneRepo.reviewBase } : input.startMeta,
   });
 
   const run: ExecutionRun = buildExecutionRun(id, keyed);

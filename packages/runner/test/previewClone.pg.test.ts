@@ -79,7 +79,7 @@ describe("preview clone through the target [pg]", () => {
 
     /** A reviewer's run through the target over a sandbox whose checkout stands on `standsOn` when the verdict is taken. */
     async function reviewed(standsOn: string | undefined, extra: Partial<StartAgentRunInput> = {}) {
-      const input = await scenario({ headSha: HEAD, ...extra });
+      const input = await scenario({ headSha: HEAD, cloneRepo: { owner: "acme", name: "widgets", reviewBase: "fx/issue-6" }, ...extra });
       const asked: Array<[string, string]> = [];
       const t = target((port, seen) => ({
         ...port,
@@ -97,7 +97,9 @@ describe("preview clone through the target [pg]", () => {
 
     it("the launch is told to put the checkout on the run's commit; a checkout still on it keeps the verdict, and the commit read is stored", async () => {
       const r = await reviewed(HEAD);
-      expect(r.clone).toEqual({ owner: "acme", name: "widgets", reviewAt: HEAD });
+      expect(r.clone).toEqual({ owner: "acme", name: "widgets", reviewAt: HEAD, reviewBase: "fx/issue-6" });
+      // A reviewer's start that carried no base branch is still asked for as a review, with an empty one, which the checkout refuses.
+      expect((await reviewed(HEAD, { cloneRepo: { owner: "acme", name: "widgets" } })).clone).toEqual({ owner: "acme", name: "widgets", reviewAt: HEAD, reviewBase: "" });
       expect(r.asked).toEqual([[expect.stringContaining(r.id), PREVIEW_WORKDIR]]);
       expect(r.run).toMatchObject({ status: "succeeded", envelope: { verdict: "pass" } });
       expect(r.read).toEqual([HEAD]);

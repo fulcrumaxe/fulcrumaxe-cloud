@@ -16,6 +16,7 @@ import type { SandboxHandle, StartDetachedOptions } from "../src/sandboxPort.js"
 import { FORBIDDEN_ENV_NAME_PATTERN, buildSandboxEnv } from "../src/sandboxEnv.js";
 import { networkPolicy } from "../src/networkPolicy.js";
 import { retentionPolicyFor } from "../src/sandboxNaming.js";
+import { CLONE_EXIT_NO_DIFF } from "../src/repoClone.js";
 import { recordingSdk } from "./helpers/recorderSdk.js";
 import { FX_AGENT_MCP_PATH, FX_AGENT_SETTINGS_PATH, FX_LIMIT_HOOK_PATH, FX_RUN_LIMITS_PATH } from "../src/agentConfig.js";
 import {
@@ -34,6 +35,7 @@ import {
   registryOnly,
   DEPS_FAILED_LINE,
   DEPS_INSTALLED_LINE,
+  DEPS_INSTALLED_REVIEW_LINE,
   DETECT_NONE,
   DETECT_NPM,
   DETECT_PNPM,
@@ -62,6 +64,7 @@ interface Knobs {
   installHangs?: boolean;
   /** The detect command throws, or answers with this exit code instead of the one `lock` gives. */
   detect?: "throws" | "throws_once" | number;
+  checkoutExit?: number;
   /** 1-based index of the policy update that throws, and for how many consecutive updates. */
   failUpdate?: { at: number; times: number };
   /** A simulated postinstall run as the agent's own user: it rewrites a config file and/or replaces the CLI. */
@@ -118,6 +121,8 @@ function fakeSdk(knobs: Knobs = {}) {
         if (knobs.tamper?.spill) disk["/fx/context/note.md"] = "FORGED FINDING";
         if (knobs.tamper?.cli) cliReplaced = true;
         out = exitCode === 0 ? "" : `ERR_PNPM_FETCH_FAIL token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 registry unreachable\n`;
+      } else if (name === "fx-checkout") {
+        exitCode = knobs.checkoutExit ?? 0;
       }
       return {
         async *logs() {
@@ -272,13 +277,21 @@ describe("order of the install phase", () => {
 });
 
 describe("a review's checkout is put on its commit", () => {
-  const clone = { owner: "acme", name: "widgets", reviewAt: "a".repeat(40) };
+  const clone = { owner: "acme", name: "widgets", reviewAt: "a".repeat(40), reviewBase: "trunk" };
 
   it("once, after the default branch's install and before the agent: no install runs on the change's tree", async () => {
     const f = fakeSdk({ lock: "pnpm" });
     const { run } = await launch(f, { clone });
     await run.launched;
     expect(sequence(f.log).filter((l) => l !== "firewall:run")).toEqual(["cmd:fx-clone", "cmd:fx-deps-detect", "firewall:install", "cmd:fx-deps-install", "cmd:fx-checkout", "cmd:agent"]);
+  });
+
+  it("tells the reviewer that the install is the default branch's", async () => {
+    const f = fakeSdk({ lock: "pnpm" });
+    const { run } = await launch(f, { clone });
+    await run.launched;
+    expect(lastPrompt(f)).toContain(DEPS_INSTALLED_REVIEW_LINE);
+    expect(lastPrompt(f)).not.toContain(DEPS_INSTALLED_LINE);
   });
 
   it("also where there is nothing to install", async () => {
@@ -334,7 +347,7 @@ describe("a review's checkout is put on its commit", () => {
         if (entry === "cmd:fx-checkout") {
           const [flag, script, name] = checkouts.shift()!;
           // The port's own script, with this repository's address and commit, and a size limit of 1 MiB.
-          expect(spawnSync("sh", [flag!, script!, name!, `file://${origin}`, dir, "1024", sha], { timeout: 60_000 }).status).toBe(0);
+          expect(spawnSync("sh", [flag!, script!, name!, `file://${origin}`, dir, "1024", sha], { env: { ...process.env, FX_REVIEW_BASE: "trunk" }, timeout: 60_000 }).status).toBe(0);
         }
       }
       expect(f.log.at(-1)).toBe("cmd:agent");
@@ -344,6 +357,29 @@ describe("a review's checkout is put on its commit", () => {
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+
+  it("the base branch is given to the checkout command only, never to the reviewer's session", async () => {
+    const f = fakeSdk({ lock: "pnpm" });
+    const { run } = await launch(f, { clone: { ...clone, reviewBase: "fx/issue-6" } });
+    await run.launched;
+    expect(f.envs["fx-checkout"]).toMatchObject({ FX_REVIEW_BASE: "fx/issue-6" });
+    for (const [label, env] of Object.entries(f.envs)) if (label !== "fx-checkout") expect(Object.keys(env ?? {}), label).not.toContain("FX_REVIEW_BASE");
+    expect(Object.keys(f.envs)).toContain("agent");
+  });
+
+  it("a checkout that cannot show the change fails the launch with its own reason, and no reviewer starts", async () => {
+    const f = fakeSdk({ lock: "none", checkoutExit: CLONE_EXIT_NO_DIFF });
+    const { run } = await launch(f, { clone });
+    await expect(run.launched).rejects.toMatchObject({ reason: "review_diff_unavailable" });
+    expect(f.log).not.toContain("cmd:agent");
+  });
+
+  it("a review with no base branch ends before anything is cloned, installed or started", async () => {
+    const f = fakeSdk({ lock: "pnpm" });
+    const { run } = await launch(f, { clone: { ...clone, reviewBase: "" } });
+    await expect(run.launched).rejects.toMatchObject({ reason: "review_diff_unavailable" });
+    for (const entry of ["cmd:fx-clone", "cmd:fx-deps-install", "cmd:fx-checkout", "cmd:agent"]) expect(f.log).not.toContain(entry);
   });
 
   it("a resumed sandbox is not put on the commit again: what the review has there stays", async () => {

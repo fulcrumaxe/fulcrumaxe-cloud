@@ -7,7 +7,7 @@
     "fix": 43008,
     "code-reviewer": 27648,
     "acceptance-tester": 27648,
-    "security-reviewer": 27648,
+    "security-reviewer": 28672,
     "debater": 34816
   },
   "effective_by_role": {

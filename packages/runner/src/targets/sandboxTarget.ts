@@ -58,7 +58,7 @@ import { sliceEndMs, type ReaderConfig } from "../readerConfig.js";
 import { parseSliceFacts, runOfSliceFacts, sliceFactsOf } from "../sliceRun.js";
 import { savedSessionId } from "../savedSession.js";
 import { RunProgressRecorder } from "../runProgress.js";
-import { CloneError } from "../repoClone.js";
+import { CloneError, type CloneTarget } from "../repoClone.js";
 import { detectModelFailure, type ModelFailureCode } from "../modelFailure.js";
 import { insertRunEvent, pauseQueuedRuns, recordAgentOutputCapped, recordLimitExtended, recordRunStage, writeRunStatus } from "../runStatusWriter.js";
 import { REVIEWER_ROLES } from "@fx/core/src/runActions/retryKind.js";
@@ -2971,9 +2971,14 @@ function meteringOf(meteredUsd: number, reportedUsd: number | undefined, snap: M
 }
 
 /** W3: the report's token counts are the METERED figures, never the VM's last result. */
-/** What a run's sandbox clones: a reviewer's checkout is then put on the run's head by the platform (a clone already pinned to a commit stays as it is). */
-function cloneFor(run: ExecutionRun, repo: NonNullable<ExecutionRun["cloneRepo"]>): { owner: string; name: string; sha?: string; reviewAt?: string } {
-  return REVIEWER_ROLES.includes(run.role) && run.headSha && repo.sha === undefined ? { ...repo, reviewAt: run.headSha } : repo;
+/**
+ * What a run's sandbox clones: a reviewer's checkout is then put on the run's head by the platform (a clone already pinned to a commit stays as it is).
+ * This is the one place every sandbox review passes, however it was started. A review with no base branch is still asked for as a review: the checkout
+ * refuses it (`review_diff_unavailable`), so no reviewer ever starts without its change.
+ */
+function cloneFor(run: ExecutionRun, repo: NonNullable<ExecutionRun["cloneRepo"]>): CloneTarget {
+  const { reviewBase, ...rest } = repo;
+  return REVIEWER_ROLES.includes(run.role) && run.headSha && repo.sha === undefined ? { ...rest, reviewAt: run.headSha, reviewBase: reviewBase ?? "" } : rest;
 }
 
 function meteredTokenCounts(t: TokenTotals): { tokensIn?: number; tokensOut?: number } {

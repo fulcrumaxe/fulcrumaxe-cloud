@@ -22,8 +22,8 @@ describe("1. a delta prompt", () => {
     expect(p).toContain(`${MAIN_SIDE} (main_side`);
     expect(p).toContain("src/footer.ts");
     expect(p).toContain("docs/old-name.md");
-    expect(p).toContain(`git diff ${PR_SIDE}..${MERGE}`);
-    expect(p).toContain(`git diff ${MAIN_SIDE}..${MERGE}`);
+    expect(p).toContain(`git diff --no-ext-diff --no-textconv ${PR_SIDE}..${MERGE}`);
+    expect(p).toContain(`git diff --no-ext-diff --no-textconv ${MAIN_SIDE}..${MERGE}`);
     expect(p).toContain("did the merge keep both sides' intent, and did it add anything that neither parent contains");
     expect(p).toContain("Acceptance: the footer shows the year.");
   });
@@ -47,8 +47,13 @@ describe("1. a delta prompt", () => {
     const p = buildReviewPrompt({ ...BASE, delta: DELTA, runtime: "runner" });
     expect(p).toContain(`Confirm \`git rev-parse HEAD\` prints ${MERGE} before you review. If it does not, your verdict is \`fail\``);
     expect(p).toContain(RUNNER_TESTS_LINE);
-    // The sandbox prompt checks the commit out itself, so it has neither.
-    expect(buildReviewPrompt({ ...BASE, delta: DELTA })).not.toContain("rev-parse HEAD");
+    expect(p).toContain(`git diff ${PR_SIDE}..${MERGE}`);
+    expect(p).not.toContain("--no-ext-diff");
+    // The sandbox prompt says the platform checked the commit out, and has neither of the runner's lines.
+    const sandbox = buildReviewPrompt({ ...BASE, delta: DELTA });
+    expect(sandbox).toContain(`already checked out at commit ${MERGE}`);
+    expect(sandbox).not.toContain("Confirm `git rev-parse HEAD`");
+    expect(sandbox).not.toContain(RUNNER_TESTS_LINE);
   });
 
   it.each(["code-reviewer", "security-reviewer"] as const)("%s: names the files outside the Spec's list with the builder's claim", (role) => {
@@ -126,7 +131,7 @@ describe("5. a renumber (plain diff) delta prompt", () => {
   it.each(ROLES)("%s: names the head and the one diff, asks the two scope questions, and mentions no second parent", (role) => {
     const p = buildReviewPrompt({ ...BASE, role, delta: PLAIN });
     expect(p).toContain("(renumber)");
-    expect(p).toContain(`git diff ${PR_SIDE}..${MERGE}`);
+    expect(p).toContain(`git diff --no-ext-diff --no-textconv ${PR_SIDE}..${MERGE}`);
     expect(p).toContain("packages/db/migrations/0713_x.sql");
     expect(p).toContain("are the changed paths only the renamed resource files and the files that refer to them, and does each reference now name the new key");
     expect(p).toContain("FILES THE RENUMBER CHANGED");
@@ -134,9 +139,10 @@ describe("5. a renumber (plain diff) delta prompt", () => {
     expect(p).not.toContain("origin/main...");
   });
 
-  it("a runner prompt makes the reviewer confirm HEAD is the head; the sandbox prompt has its own checkout step", () => {
+  it("a runner prompt makes the reviewer confirm HEAD is the head; the sandbox prompt says it is checked out", () => {
     expect(buildReviewPrompt({ ...BASE, delta: PLAIN, runtime: "runner" })).toContain(`Confirm \`git rev-parse HEAD\` prints ${MERGE}`);
-    expect(buildReviewPrompt({ ...BASE, delta: PLAIN })).toContain(`git fetch origin fx/issue-7 && git ch${"eckout"} ${MERGE}`);
+    expect(buildReviewPrompt({ ...BASE, delta: PLAIN, runtime: "runner" })).not.toContain("--no-ext-diff");
+    expect(buildReviewPrompt({ ...BASE, delta: PLAIN })).toContain(`already checked out at commit ${MERGE}`);
   });
 
   it("the merge shapes are unchanged by it: a two-parent renumber, or a one-parent merge trigger, is refused", () => {
@@ -165,7 +171,7 @@ describe("6. a delta prompt that spans a chain of rounds", () => {
     expect(p).toContain(`${PR_SIDE} (pr_side, the last reviewed head, before the earlier merge commits)`);
     expect(p).not.toContain("the branch before the merge");
     expect(p).not.toContain("The rest of the pull request was reviewed before");
-    expect(p).toContain(`git diff ${PR_SIDE}..${MERGE}`);
+    expect(p).toContain(`git diff --no-ext-diff --no-textconv ${PR_SIDE}..${MERGE}`);
   });
 
   it("a renumber round that continues a chain says the same for its plain diff", () => {

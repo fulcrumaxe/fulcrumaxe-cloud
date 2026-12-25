@@ -62,6 +62,8 @@ export type FailureReason =
   | "empty_agent_output"
   /** A preview's repository is over the clone size limit. */
   | "clone_too_large"
+  /** A reviewer's checkout could not show the change (no merge base with the base branch, or an empty diff): the run ended before its agent was started. */
+  | "review_diff_unavailable"
   /** A reviewer's project can never be installed (`DEPS_CAUSE_WORDS`): the run ended before its agent was started. */
   | DepsCause
   /** An executor build found its persistent sandbox in use by another session, and refused to touch it. */
@@ -364,7 +366,7 @@ export interface ExecutionRun {
    * D#2 PREVIEW-RUNNER-EVENTS: the repository to clone into `workdir` before the agent starts. D#483 S4-b2a: with `sha` (the proposal verifier only),
    * exactly that commit is fetched and checked out, and a commit that cannot be fetched fails the launch (`CloneError`); without it, the default branch.
    */
-  cloneRepo?: { owner: string; name: string; sha?: string };
+  cloneRepo?: { owner: string; name: string; sha?: string; reviewBase?: string };
   capUsd: number;
   /** Milliseconds. Spec: "2 h default". */
   timeoutMs?: number;
@@ -541,7 +543,7 @@ export class DispatchFailedError extends Error {
 export class AgentStartError extends Error {
   constructor(
     public readonly runId: string,
-    public readonly failureReason: Extract<FailureReason, "agent_start_timeout" | "sandbox_error" | "clone_failed" | "clone_too_large" | "sandbox_busy" | "sandbox_rate_limited" | DepsCause>,
+    public readonly failureReason: Extract<FailureReason, "agent_start_timeout" | "sandbox_error" | "clone_failed" | "clone_too_large" | "review_diff_unavailable" | "sandbox_busy" | "sandbox_rate_limited" | DepsCause>,
   ) {
     super(`agent did not start for run ${runId}: ${failureReason}`);
     this.name = "AgentStartError";

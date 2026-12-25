@@ -7,7 +7,7 @@
     "fix": 43008,
     "code-reviewer": 27648,
     "acceptance-tester": 27648,
-    "security-reviewer": 27648,
+    "security-reviewer": 28672,
     "debater": 34816
   },
   "effective_by_role": {
@@ -31,7 +31,7 @@
     "fix": 86016,
     "code-reviewer": 55296,
     "acceptance-tester": 55296,
-    "security-reviewer": 55296,
+    "security-reviewer": 57344,
     "debater": 69632
   },
   "source_by_role": {

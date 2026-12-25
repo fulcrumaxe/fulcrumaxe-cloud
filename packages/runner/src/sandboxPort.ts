@@ -1,3 +1,4 @@
+import type { CloneTarget } from "./repoClone.js";
 import type { AgentHandle, NormalizedEvent, Role, StartOptions } from "./types.js";
 import type { NetworkPolicyRule } from "./networkPolicy.js";
 import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
@@ -132,7 +133,7 @@ export interface StartDetachedOptions extends Omit<StartOptions, "onEvent" | "sa
    * starts, through the GitHub proxy forward rule. A failed clone fails the launch with a `CloneError`. Ignored on resume.
    * With `sha` (D#483 S4-b2a), that commit is fetched and checked out instead, and HEAD must equal it (repoClone.ts).
    */
-  clone?: { owner: string; name: string; sha?: string; reviewAt?: string };
+  clone?: CloneTarget;
   networkPolicy: NetworkPolicyRule[];
   /**
    * D#221 R1a: which agent backend runs this start or resume, by registered name. Absent = "claude-code". A name that
