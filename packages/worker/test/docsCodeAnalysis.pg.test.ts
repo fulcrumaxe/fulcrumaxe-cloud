@@ -9,12 +9,12 @@ import { analysisSettings, discoverySettings, resetPlanDataCache, type AnalysisS
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { overRepoDailyUsd } from "../../core/src/plan/proposalVerifyLimits.js";
 import { buildAnalystPrompt } from "../../pipeline/src/discovery/analystPrompt.js";
-import { parseAnalystOutput } from "../../pipeline/src/discovery/analystOutput.js";
+import { parseAnalystIdeasSoFar, parseAnalystOutput } from "../../pipeline/src/discovery/analystOutput.js";
 import { buildVerifierPrompt } from "../../pipeline/src/discovery/verifierPrompt.js";
 import { recordFromOutput } from "../../pipeline/src/discovery/verifierResult.js";
 import { createFakeModelConnectionPort } from "../../runner/test/helpers/sandboxTargetFakes.js";
 import { buildWorker, type Worker } from "../src/compositionRoot.js";
-import { createDocsCodeAnalysisSweep, MAX_ANALYSIS_ATTEMPTS, type DocsCodeAnalysisCounts, type DocsCodeAnalysisDeps } from "../src/docsCodeAnalysis.js";
+import { createDocsCodeAnalysisSweep, MAX_ANALYSIS_ATTEMPTS, UNFINISHED_SEARCH_NOTE, type DocsCodeAnalysisCounts, type DocsCodeAnalysisDeps } from "../src/docsCodeAnalysis.js";
 import { createDiscoverySchedule } from "../src/discoverySchedule.js";
 import { createProposalVerifySweep } from "../src/proposalVerify.js";
 import { createRunStarter } from "../src/starter.js";
@@ -39,6 +39,13 @@ const PER_RUN = 1.3;
 
 let envelope: unknown = CANDIDATES;
 let cloneExit = 0;
+/** The agent's own command dies with no result line. */
+let agentCrashes = false;
+/** Messages the agent says before it dies, stored by the real output writer. */
+let said: string[] = [];
+const saidLines = (): string => said.map((text, i) => `${JSON.stringify({ type: "assistant", message: { id: `m${i}`, role: "assistant", content: [{ type: "text", text }], usage: { input_tokens: 10, output_tokens: 5 } }, session_id: "cc-1", parent_tool_use_id: null })}\n`).join("");
+const idea = (n: number, title: string): string =>
+  `<!-- IDEA ${n} -->\n${JSON.stringify({ kind: "docs", title, summary: "Say it.", refs: [] })}\n<!-- /IDEA ${n} -->`;
 let head = SHA;
 let markerPresent = false;
 const writes: Array<{ path: string; content: string }> = [];
@@ -54,12 +61,12 @@ function sdkFake(): VercelSandboxSdk {
     async runCommand(params): Promise<SdkCommand> {
       const isClone = params.cmd === "sh" && params.args?.[0] === "-c" && params.args?.[2] === "fx-clone";
       if (isClone) clones.push([...(params.args ?? [])]);
-      const out = params.args?.[2] === "fx-pin" ? `${CLAUDE_CLI_VERSION}\n` : params.cmd === "sh" && params.args?.[0] === "-c" && String(params.args?.[1]).includes("proc") ? "12.5 3000 4096\n" : params.args?.includes("fx-agent") ? finalLine() : "";
+      const out = params.args?.[2] === "fx-pin" ? `${CLAUDE_CLI_VERSION}\n` : params.cmd === "sh" && params.args?.[0] === "-c" && String(params.args?.[1]).includes("proc") ? "12.5 3000 4096\n" : params.args?.includes("fx-agent") ? (agentCrashes ? saidLines() : finalLine()) : "";
       return {
         async *logs() {
           if (out) yield { stream: "stdout", data: out };
         },
-        wait: async () => ({ exitCode: isClone ? cloneExit : 0 }),
+        wait: async () => ({ exitCode: isClone ? cloneExit : params.args?.includes("fx-agent") && agentCrashes ? 137 : 0 }),
         kill: async () => undefined,
       };
     },
@@ -111,6 +118,7 @@ describe("the docs-and-code analysis pass [pg]", { timeout: 120_000 }, () => {
       settings: () => settings(),
       prompt: buildAnalystPrompt,
       parse: parseAnalystOutput,
+      ideasSoFar: parseAnalystIdeasSoFar,
       list: async () => forced ?? (await writerPool.query<{ account_id: string; analysis_id: string }>("SELECT account_id, analysis_id FROM discovery_analysis_list_due(200)")).rows.filter((r) => only === null || only.includes(r.analysis_id)),
     };
     sweep = createDocsCodeAnalysisSweep(deps);
@@ -132,6 +140,8 @@ describe("the docs-and-code analysis pass [pg]", { timeout: 120_000 }, () => {
   afterEach(() => {
     envelope = CANDIDATES;
     cloneExit = 0;
+    agentCrashes = false;
+    said = [];
     head = SHA;
     markerPresent = false;
     forced = null;
@@ -271,6 +281,95 @@ describe("the docs-and-code analysis pass [pg]", { timeout: 120_000 }, () => {
     expect(runs.every((r) => r.status === "failed")).toBe(true);
     expect(await row(id)).toMatchObject({ state: "failed", skip_reason: "run_failed", attempts: MAX_ANALYSIS_ATTEMPTS });
     expect(await proposalsOf(repoId)).toEqual([]);
+  });
+
+  // This file's in-process run keeps no reader state, so the end a detached run records at a limit is written as that writer writes it (as verifyRunSandbox does).
+  async function endedAs(id: string, accountId: string, status: string, payload: Record<string, unknown>): Promise<void> {
+    const run = (await runsOf(id)).at(-1)!;
+    await admin.query("UPDATE agent_runs SET status = $2 WHERE id = $1", [run.id, status]);
+    await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 900, 'run.status_changed', $3::jsonb)", [accountId, run.id, JSON.stringify({ from: "running", to: status, ...payload })]);
+  }
+
+  async function withheld(id: string): Promise<void> {
+    await pass(id);
+    await ended(id);
+    expect(await row(id)).toMatchObject({ state: "running", attempts: 1 });
+  }
+
+  it.each([
+    ["the CLI's own budget stop", "failed", { endDetail: { result_subtype: "error_max_budget_usd" } }],
+    ["the meter's kill at the per-run limit", "killed_spend", { abortReason: "per_run_cap" }],
+  ] as const)("a run that ended at its cost limit (%s) ends the analysis: the same commit is not paid for again", async (_name, status, payload) => {
+    const { a, repoId } = await target();
+    agentCrashes = true;
+    const id = await queued(a, repoId);
+    // The launch is noted and the run has ended; nothing has answered it yet.
+    await withheld(id);
+    await endedAs(id, a.accountId, status, payload);
+    await pass(id);
+    expect(await row(id)).toMatchObject({ state: "failed", skip_reason: "run_cost_limit", attempts: 1 });
+    const reserved = await reservations(a.accountId);
+    // Later passes, and queueing the same commit again, start nothing and reserve nothing.
+    await queueAnalysis(writerPool, a.accountId, repoId, SHA);
+    for (let i = 0; i < MAX_ANALYSIS_ATTEMPTS; i++) await pass(id);
+    expect(await runsOf(id)).toHaveLength(1);
+    expect(await reservations(a.accountId)).toBe(reserved);
+    expect(await proposalsOf(repoId)).toEqual([]);
+  });
+
+  it("a run stopped at its cost limit keeps the ideas it had written down, each saying the search did not finish", async () => {
+    const { a, repoId } = await target();
+    agentCrashes = true;
+    const cut = idea(3, "Idea three");
+    said = [idea(1, "Idea one"), "Reading on.", idea(2, "Idea two"), cut.slice(0, cut.length - 10)];
+    const id = await queued(a, repoId);
+    await withheld(id);
+    await endedAs(id, a.accountId, "failed", { endDetail: { result_subtype: "error_max_budget_usd" } });
+    await pass(id);
+    expect(await row(id)).toMatchObject({ state: "failed", skip_reason: "run_cost_limit", attempts: 1, counts: { created: 2, candidates: 2, incomplete: 1 } });
+    const kept = (await admin.query<{ title: string; summary: string; verification: string }>("SELECT title, summary, verification FROM proposals WHERE repo_id = $1 ORDER BY title", [repoId])).rows;
+    const summary = `${UNFINISHED_SEARCH_NOTE} Say it.`;
+    expect(kept).toEqual([{ title: "Idea one", summary, verification: "pending" }, { title: "Idea two", summary, verification: "pending" }]);
+    await pass(id);
+    expect(await runsOf(id)).toHaveLength(1);
+  });
+
+  it("an idea written down by a run that crashed is not used: the run is tried again", async () => {
+    const { a, repoId } = await target();
+    agentCrashes = true;
+    said = [idea(1, "Idea one")];
+    const id = await queued(a, repoId);
+    await withheld(id);
+    await pass(id);
+    expect(await row(id)).toMatchObject({ state: "running", attempts: 1, run_id: null, skip_reason: "run_failed" });
+    expect(await proposalsOf(repoId)).toEqual([]);
+  });
+
+  it("a run killed for the account's monthly budget is not a run at its cost limit: the attempt is used and the row waits for the next", async () => {
+    const { a, repoId } = await target();
+    agentCrashes = true;
+    const id = await queued(a, repoId);
+    await withheld(id);
+    await endedAs(id, a.accountId, "killed_spend", { abortReason: "monthly_budget" });
+    await pass(id);
+    expect(await row(id)).toMatchObject({ state: "running", attempts: 1, run_id: null, skip_reason: "run_killed_spend" });
+  });
+
+  it("an agent that crashed mid-run is still tried again, on a new key, up to the third", async () => {
+    const { a, repoId } = await target();
+    agentCrashes = true;
+    const id = await queued(a, repoId);
+    await pass(id);
+    await ended(id);
+    await pass(id);
+    expect(await row(id)).toMatchObject({ state: "running", attempts: 1, run_id: null, skip_reason: "run_failed" });
+    for (let i = 0; i < MAX_ANALYSIS_ATTEMPTS; i++) {
+      await pass(id);
+      await ended(id);
+      await pass(id);
+    }
+    expect((await runsOf(id)).map((r) => r.status)).toEqual(["failed", "failed", "failed"]);
+    expect(await row(id)).toMatchObject({ state: "failed", skip_reason: "run_failed", attempts: MAX_ANALYSIS_ATTEMPTS });
   });
 
   it("a seat that refuses (no model budget) counts an attempt each pass and the third ends the analysis with the seat's code; no run is made", async () => {

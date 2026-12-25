@@ -90,3 +90,42 @@ export function parseAnalystOutput(envelope: unknown): ParsedAnalystOutput {
   }
   return { ok: true, candidates };
 }
+
+/** The markers of one idea the analyst writes down as it goes, numbered 1, 2, 3. Not the answer's markers: the runner never takes one of these for the run's envelope. */
+export const ideaOpen = (n: number): string => `<!-- IDEA ${n} -->`;
+export const ideaClose = (n: number): string => `<!-- /IDEA ${n} -->`;
+const IDEA_END_RE = /<!-- \/IDEA \d{1,2} -->$/;
+const IDEA_BLOCK_RE = /<!-- IDEA (\d{1,2}) -->((?:(?!<!-- \/?IDEA )[\s\S])*)<!-- \/IDEA \1 -->/g;
+
+/** One written idea, held to the same strict parser as an answer; null when it is not one. */
+function parseIdea(body: string): AnalystCandidate | null {
+  try {
+    const parsed = parseAnalystOutput({ candidates: [JSON.parse(body.trim().replace(/^```(?:json)?/, "").replace(/```$/, ""))] });
+    return parsed.ok ? parsed.candidates[0]! : null;
+  } catch {
+    // fx-swallow-ok: a body that is not JSON is a damaged idea; it and what follows it are dropped
+    return null;
+  }
+}
+
+/**
+ * The ideas a run wrote down before it was stopped, from its stored messages, newest first: ideas 1, 2, 3 ... up to the first one that is
+ * missing or damaged. A message counts only when it ENDS with a closing marker, so an idea cut off anywhere is not there, and one quoted with
+ * prose after it is not one. The newest writing of a number stands. Null when there is none to keep.
+ */
+export function parseAnalystIdeasSoFar(newestFirst: readonly string[]): ParsedAnalystOutput | null {
+  const bodies = new Map<number, string>();
+  for (const text of newestFirst) {
+    const t = text.trimEnd();
+    if (!IDEA_END_RE.test(t)) continue;
+    for (const m of [...t.matchAll(IDEA_BLOCK_RE)].reverse()) if (!bodies.has(Number(m[1]))) bodies.set(Number(m[1]), m[2]!);
+  }
+  const candidates: AnalystCandidate[] = [];
+  for (let n = 1; n <= MAX_CANDIDATES; n++) {
+    const body = bodies.get(n);
+    const idea = body === undefined ? null : parseIdea(body);
+    if (idea === null) break;
+    candidates.push(idea);
+  }
+  return candidates.length > 0 ? { ok: true, candidates } : null;
+}

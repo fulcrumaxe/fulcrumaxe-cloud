@@ -27,8 +27,10 @@ import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
  *     - The current attempt's run (`docs-code-analysis:<id>:<attempts>`, while the row still names a run) still going: wait.
  *     - It ended: the repository is looked at again (connected, discovery on, account active; else the analysis ends `skipped` and NOTHING is
  *       merged). A run that succeeded at the row's pinned sha is parsed; a rejected envelope ends the analysis `failed` / `output_rejected` with
- *       nothing written, otherwise `mergeCandidates` writes and the analysis ends `succeeded` with its counts. A run that failed, timed out, was
- *       killed at its cap, was cancelled or was refused at admit has used its attempt: the third is the last (`run_*` code); otherwise the row lets go of
+ *       nothing written, otherwise `mergeCandidates` writes and the analysis ends `succeeded` with its counts. A run that stopped at its cost limit
+ *       ends the analysis at once (`run_cost_limit`): that commit is not paid for again. The ideas a sandbox run wrote down as it went are
+ *       still merged, each summary saying the search did not finish. A run that failed otherwise, timed out, was killed for the
+ *       month's budget, was cancelled or was refused at admit has used its attempt: the third is the last (`run_*` code); otherwise the row lets go of
  *       the run (its code kept as the hold reason) and the next attempt starts on a LATER pass, never this one, as the verifier does (S4-f3-f).
  *     - No run to answer: the repository is looked at; the default branch's head is read and must still be the row's (`head_moved`); the shared
  *       daily rule holds it (`daily_cap`, still queued, nothing reserved); the seat is resolved (purpose "analyse": `analysisPerRunUsd` is the
@@ -53,6 +55,9 @@ const MAX_EXISTING_SHOWN = 50;
 const SWEEP_LOCK = "fx:docs_code_analysis_sweep";
 const ENDED = new Set(["succeeded", "refused_spend", "failed", "timed_out", "killed_spend", "cancelled"]);
 const SHA_RE = /^[0-9a-f]{40}$/;
+const MAX_MESSAGES_READ = 200;
+/** Put before the summary of an idea from a search that did not finish. The platform's words; the person reads them on the card. */
+export const UNFINISHED_SEARCH_NOTE = "This search stopped at its cost limit, so its list of ideas may be incomplete.";
 
 /** What pipeline's `parseAnalystOutput` answers (this package does not import @fx/pipeline). */
 export type AnalystParse = { ok: true; candidates: AnalysisCandidate[] } | { ok: false; reason: "output_rejected" };
@@ -71,9 +76,11 @@ export interface DocsCodeAnalysisDeps {
   /** plan-data's `analysisSettings`. */
   settings: () => AnalysisSettings;
   /** pipeline's `buildAnalystPrompt`. */
-  prompt: (input: { owner: string; name: string; sha: string; existing: ReadonlyArray<{ id: string; title: string }> }) => string;
+  prompt: (input: { owner: string; name: string; sha: string; existing: ReadonlyArray<{ id: string; title: string }>; handInAsYouGo?: boolean }) => string;
   /** pipeline's `parseAnalystOutput`. */
   parse: (envelope: unknown) => AnalystParse;
+  /** pipeline's `parseAnalystIdeasSoFar`. Absent: a run stopped at its cost limit keeps nothing. */
+  ideasSoFar?: (newestFirst: readonly string[]) => AnalystParse | null;
   /** Tests only: replaces the cross-account list. */
   list?: () => Promise<Array<{ account_id: string; analysis_id: string }>>;
   now?: () => number;
@@ -113,6 +120,10 @@ interface RunRow {
   status: string;
   head_sha: string | null;
   envelope: unknown;
+  /** What the CLI's last `result` line said it stopped on, from the run's end event (a sandbox run that failed). */
+  subtype: string | null;
+  /** Why the meter killed the run (`killed_spend` only). */
+  abort_reason: string | null;
 }
 
 const emptyCounts = (): DocsCodeAnalysisCounts => ({ listed: 0, started: 0, waiting: 0, recorded: 0, daily_cap: 0, skipped: 0, failed: 0 });
@@ -132,7 +143,9 @@ async function readAnalysis(client: PoolClient, accountId: string, id: string): 
 
 async function readRun(client: PoolClient, accountId: string, key: string): Promise<RunRow | undefined> {
   const { rows } = await client.query<RunRow>(
-    `SELECT r.id, r.status, r.head_sha, r.envelope FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id
+    `SELECT r.id, r.status, r.head_sha, r.envelope, e.payload#>>'{endDetail,result_subtype}' AS subtype, e.payload->>'abortReason' AS abort_reason
+       FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id
+       LEFT JOIN LATERAL (SELECT x.payload FROM run_events x WHERE x.account_id = r.account_id AND x.run_id = r.id AND x.kind = 'run.status_changed' AND x.payload->>'to' = r.status::text ORDER BY x.seq DESC LIMIT 1) e ON true
       WHERE k.account_id = $1 AND k.idempotency_key = $2`,
     [accountId, key],
   );
@@ -152,6 +165,13 @@ function skipReasonOf(r: AnalysisRow): string | null {
 }
 
 const failCodeOf = (status: string): string => (status === "refused_spend" ? "run_refused" : `run_${status}`);
+
+/**
+ * The run stopped at the most one run may cost: the CLI's own budget stop (the run ends `failed`) or the meter's kill. The same commit read again under the
+ * same limit would be paid for again and end the same way. A kill for the account's monthly budget is not this: admission answers the next attempt.
+ */
+const endedAtCostLimit = (run: RunRow): boolean =>
+  (run.status === "killed_spend" && run.abort_reason !== "monthly_budget") || (run.status === "failed" && run.subtype === "error_max_budget_usd");
 
 export function createDocsCodeAnalysisSweep(deps: DocsCodeAnalysisDeps): () => Promise<DocsCodeAnalysisCounts> {
   const now = deps.now ?? Date.now;
@@ -176,6 +196,35 @@ export function createDocsCodeAnalysisSweep(deps: DocsCodeAnalysisDeps): () => P
         [accountId, RUNNER_CAPABILITY_FOR_ROLE[DISCOVERY_ANALYST_ROLE], repoId, DISCOVERY_ANALYST_ROLE],
       )).rowCount === 1,
     );
+
+  /** A search stopped at its cost limit ends the analysis; the ideas it had written down are merged, each saying the search did not finish. */
+  async function keepIdeasSoFar(accountId: string, r: AnalysisRow, run: RunRow): Promise<Outcome> {
+    let counts: Record<string, number> | null = null;
+    if (deps.ideasSoFar !== undefined && run.head_sha === r.head_sha) {
+      // A message stored cut short (`truncated`) is never read.
+      const { rows } = await withTenant(deps.pool, accountId, (client) =>
+        client.query<{ text: string }>(
+          "SELECT payload->>'text' AS text FROM run_events WHERE account_id = $1 AND run_id = $2 AND kind = 'agent.output' AND payload->>'truncated' IS NULL ORDER BY seq DESC LIMIT $3",
+          [accountId, run.id, MAX_MESSAGES_READ],
+        ),
+      );
+      const list = deps.ideasSoFar(rows.map((m) => m.text));
+      if (list?.ok === true && list.candidates.length > 0) {
+        let hasLoop: boolean;
+        try {
+          hasLoop = (await readHead(r).readFile(ENGINE_LOOP_MARKER, r.head_sha)) !== null;
+        } catch (err) {
+          reportError(err, { stage: "docs_code_analysis.owner" });
+          return "waiting";
+        }
+        const candidates = list.candidates.map((c) => ({ ...c, summary: `${UNFINISHED_SEARCH_NOTE} ${c.summary}` }));
+        const merged = await mergeCandidates(deps.pool, accountId, { repoId: r.repo_id, analysisId: r.id, ownerProcess: decideOwnerProcess({ repoHasEngineLoop: hasLoop, kind: "task" }), candidates });
+        if (merged.state === "merged") counts = { ...merged.counts, candidates: candidates.length, incomplete: 1 };
+      }
+    }
+    await endAnalysis(deps.pool, accountId, r.id, "failed", "run_cost_limit", counts);
+    return "failed";
+  }
 
   /** An ended run is answered: merge its candidates, or count the failed attempt. */
   async function settle(accountId: string, r: AnalysisRow, run: RunRow): Promise<Outcome> {
@@ -208,7 +257,8 @@ export function createDocsCodeAnalysisSweep(deps: DocsCodeAnalysisDeps): () => P
       await endAnalysis(deps.pool, accountId, r.id, "succeeded", null, { ...merged.counts, candidates: parsed.candidates.length });
       return "recorded";
     }
-    // Failed, timed out, killed at its cap, cancelled, refused at admit, or a run at another commit: the attempt is used. The next one starts on a later pass.
+    if (endedAtCostLimit(run)) return keepIdeasSoFar(accountId, r, run);
+    // Failed, timed out, killed for the month's budget, cancelled, refused at admit, or a run at another commit: the attempt is used. The next one starts on a later pass.
     const code = run.status === "succeeded" ? "run_head_mismatch" : failCodeOf(run.status);
     if (r.attempts >= MAX_ANALYSIS_ATTEMPTS) await endAnalysis(deps.pool, accountId, r.id, "failed", code);
     else await releaseAnalysisRun(deps.pool, accountId, r.id, run.id, code);
@@ -274,7 +324,7 @@ export function createDocsCodeAnalysisSweep(deps: DocsCodeAnalysisDeps): () => P
         product: "team",
         // The mode read above: a repository that moved since starts nothing (`ExecutionModeChangedError`), and the run is tried again next pass.
         expectedExecutionMode: placement.mode,
-        prompt: deps.prompt({ owner: repo.owner, name: repo.name, sha, existing }),
+        prompt: deps.prompt({ owner: repo.owner, name: repo.name, sha, existing, handInAsYouGo: placement.mode === "sandbox" && deps.ideasSoFar !== undefined }),
         workdir: VERIFIER_WORKDIR,
         // The pinned commit, not the default branch: the agent reads exactly the tree the row names, or the launch fails.
         cloneRepo: { owner: repo.owner, name: repo.name, sha },

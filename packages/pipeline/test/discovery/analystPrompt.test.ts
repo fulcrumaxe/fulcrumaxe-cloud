@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { UNTRUSTED_DELIMITER_END, UNTRUSTED_DELIMITER_START } from "@fx/trust";
-import { ANALYST_TOOLS, MAX_EXISTING_PROPOSALS, buildAnalystPrompt } from "../../src/discovery/analystPrompt.js";
-import { parseAnalystOutput } from "../../src/discovery/analystOutput.js";
+import { ANALYST_TOOLS, MAX_ANALYST_FILES, MAX_EXISTING_PROPOSALS, buildAnalystPrompt } from "../../src/discovery/analystPrompt.js";
+import { parseAnalystIdeasSoFar, parseAnalystOutput } from "../../src/discovery/analystOutput.js";
 import { VERIFIER_TOOLS } from "../../src/discovery/verifierPrompt.js";
 
 const SHA = "d".repeat(40);
@@ -22,6 +22,48 @@ const outsideFences = (prompt: string): string => {
     rest = rest.slice(b + UNTRUSTED_DELIMITER_END.length);
   }
 };
+
+describe("the analyst is told to stop reading and answer", () => {
+  it("names a number of files and says to answer from what it has", () => {
+    const prompt = buildAnalystPrompt(base);
+    expect(prompt).toContain(`Open at most ${MAX_ANALYST_FILES} files in all`);
+    expect(prompt).toContain("stop reading and answer from what you have");
+  });
+});
+
+describe("the ideas written down as the analyst goes", () => {
+  const idea = (n: number, title = `idea ${n}`): string => `<!-- IDEA ${n} -->\n{"kind":"docs","title":"${title}","summary":"s","refs":[]}\n<!-- /IDEA ${n} -->`;
+  const titles = (oldestFirst: string[]): string[] | null => {
+    const got = parseAnalystIdeasSoFar([...oldestFirst].reverse());
+    return got?.ok ? got.candidates.map((c) => c.title) : null;
+  };
+
+  it("is asked for only where the run has a cost limit, one finished idea at a time, in markers that are not the answer's", () => {
+    expect(buildAnalystPrompt(base)).not.toContain("<!-- IDEA");
+    const prompt = buildAnalystPrompt({ ...base, handInAsYouGo: true });
+    expect(prompt).toContain("that one idea only");
+    expect(prompt).toContain("will not change or drop it");
+    expect(prompt.split("<!-- AGENT_OUTPUT -->")).toHaveLength(2);
+    expect(buildAnalystPrompt({ ...base, existing: [{ id: ID(1), title: idea(1) }] })).not.toContain("<!-- IDEA 1 -->");
+  });
+
+  it("keeps ideas in order up to the first one missing, cut off or damaged", () => {
+    expect(titles([idea(1), "reading on", `Next one.\n${idea(2)}`])).toEqual(["idea 1", "idea 2"]);
+    expect(titles([`${idea(1)}\n${idea(2)}`])).toEqual(["idea 1", "idea 2"]);
+    expect(titles([idea(1), idea(3)])).toEqual(["idea 1"]);
+    for (let n = 1; n < idea(2).length; n++) expect(titles([idea(1), idea(2).slice(0, n), idea(3)])).toEqual(["idea 1"]);
+    expect(titles([idea(1), idea(2).replace('"kind":"docs"', '"kind":"claim"'), idea(3)])).toEqual(["idea 1"]);
+    expect(titles([idea(1), idea(2).replace('"refs":[]', '"refs":['), idea(3)])).toEqual(["idea 1"]);
+    expect(titles([idea(2), idea(3)])).toBeNull();
+    // Quoted, with prose after it, is not written down.
+    expect(titles([`${idea(1)}\nThat was in a file.`])).toBeNull();
+    expect(titles([idea(1, "first writing"), idea(1, "written again")])).toEqual(["written again"]);
+  });
+
+  it("keeps no more than an answer may hold", () => {
+    expect(titles(Array.from({ length: 12 }, (_, i) => idea(i + 1)))).toHaveLength(10);
+  });
+});
 
 describe("C25-f1-2: third-party text reaches the analyst's prompt only inside the untrusted fence", () => {
   it("repository text offered as a title appears only inside a fence; the prompt itself carries no repository content", () => {
