@@ -88,7 +88,7 @@ describe("evidence commits for check-redaction (D3-REDACT)", () => {
       writeFileSync(page, html.replace(`/blob/${SHA}/`, `/blob/${OTHER}/`));
       const r = await real.checkRedaction(dir, { evidenceCommits: evidenceCommitsOf(content, content.repo_sha, content.claims) });
       expect(r.ok).toBe(false);
-      expect(r.findings.map((f) => f.message)).toEqual([`40+ char hex blob: ${JSON.stringify(OTHER)}`]);
+      expect(r.findings.map((f) => f.message)).toEqual([expect.stringMatching(new RegExp(`^40\\+ char hex blob: ${OTHER.slice(0, 4)}… \\(40 chars, line \\d+\\)$`))]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -128,7 +128,7 @@ describe("an added shape never leaves part of a longer secret readable", () => {
     const at = mkdtempSync(path.join(dir, "m-"));
     writeFileSync(path.join(at, "page.html"), `a line with ${value} in it`);
     const { findings } = await checkRedaction(at, {});
-    expect(findings.map((f) => f.message)).toEqual([`gitlab_pat: ${value.slice(0, 4)}… (${value.length} chars)`]);
+    expect(findings.map((f) => f.message)).toEqual([`gitlab_pat: ${value.slice(0, 4)}… (${value.length} chars, line 1)`]);
   });
 
   it("the scrub takes a whole web token out, whatever stands inside it", () => {

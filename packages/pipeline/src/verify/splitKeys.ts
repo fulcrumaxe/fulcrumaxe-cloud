@@ -35,6 +35,30 @@ const matchAt = (shape: RegExp, text: string): string | undefined => {
   return shape.exec(text)?.[0];
 };
 
+/**
+ * The length, from `k`, of a key that stands cut into one width: three or more whole pieces of the same length, the first holding more than the key's marker,
+ * with a shorter piece that closes the match. 0 when the text does not stand so.
+ */
+function evenlyCut(squeezed: string, at: readonly number[], k: number, starts: readonly number[], length: number): number {
+  /** Does a piece end after `end` characters: nothing follows, or something was passed over. */
+  const ends = (end: number): boolean => k + end >= at.length || at[k + end]! !== at[k + end - 1]! + 1;
+  const width = starts[1] ?? 0;
+  if (width === 0 || /[-_]$/.test(squeezed.slice(k, k + width))) return 0;
+  let n = 1;
+  while (n < starts.length && (starts[n + 1] ?? length) - starts[n]! === width && ends(starts[n]! + width)) n += 1;
+  if (n < 3) return 0;
+  const piece = (i: number): string => squeezed.slice(k + starts[i]!, k + starts[i]! + width);
+  let m = n;
+  // A key in lower-case letters only reads as words all through. In any other, a word at the end of the run is the sentence.
+  if (starts.slice(1, n - 1).some((_from, i) => !/^[a-z]+$/.test(piece(i + 1)))) while (m > 1 && ORDINARY.test(piece(m - 1))) m -= 1;
+  if (m < 2) return 0;
+  let end = starts[m - 1]! + width;
+  // What is shorter than the width and closes the match is the key's last piece.
+  const stopped = ends(length) || (/^[.,;:!?)\]"']/.test(squeezed.slice(k + length)) && ends(length + 1));
+  if (m === n && n === starts.length - 1 && length - starts[n]! < width && stopped) end = length;
+  return end;
+}
+
 /** `text` with every key that stands in pieces shown as `[redacted]`. A key in one piece is left for the mask that follows. */
 export function maskSplitKeys(text: string): string {
   let squeezed = '';
@@ -59,6 +83,9 @@ export function maskSplitKeys(text: string): string {
       /** Where the pieces begin, counted from `k`. */
       const starts = [0];
       for (let j = 1; j < found.length; j += 1) if (at[k + j] !== at[k + j - 1]! + 1) starts.push(j);
+      // A key cut into one width stays a key when its pieces read as words. This only ever hides more than what follows does.
+      const cutTo = evenlyCut(squeezed, at, k, starts, found.length);
+      if (cutTo !== 0) hidden.push([at[k]!, at[k + cutTo - 1]! + 1]);
       let end = found.length;
       // A shape with no fixed end runs on into the sentence. Two plain words in a row are the sentence, and so is one after a marker that goes on in plain words.
       const piece = (n: number): string => found.slice(starts[n], starts[n + 1] ?? end);
