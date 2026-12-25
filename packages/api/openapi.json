@@ -6551,6 +6551,12 @@
                                         "minimum": -9007199254740991,
                                         "maximum": 9007199254740991
                                       },
+                                      "console_kinds": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string"
+                                        }
+                                      },
                                       "refused": {
                                         "type": "array",
                                         "items": {
@@ -7399,6 +7405,12 @@
                             "type": "integer",
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991
+                          },
+                          "console_kinds": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
                           },
                           "refused": {
                             "type": "array",

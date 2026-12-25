@@ -1,3 +1,4 @@
+import { FAULTS_MAX } from "./acts.js";
 /**
  * D#749 V2c-2a: what the page actually showed the model, kept as the server returned it (cleaned and cut, before the fence), one log per journey. The answer is
  * checked against the journey's own log, so a fact the model quotes has to be page text the server really handed over while that journey was being checked.
@@ -36,6 +37,8 @@ interface Scope {
   errors: number;
   refused: number;
   lines: string[];
+  /** The kinds of failed load and page error (acts.ts), each once, the first few. */
+  faults: string[];
 }
 
 export class Trace {
@@ -49,7 +52,7 @@ export class Trace {
   begin(id: string): void {
     let scope = this.scopes.get(id);
     if (scope === undefined) {
-      scope = { seen: [], at: [], nums: new Set(), errors: 0, refused: 0, lines: [] };
+      scope = { seen: [], at: [], nums: new Set(), errors: 0, refused: 0, lines: [], faults: [] };
       this.scopes.set(id, scope);
     }
     this.current = scope;
@@ -100,6 +103,14 @@ export class Trace {
     if (!refusedLoad && scope.lines.length < MAX_CONSOLE_KEPT) scope.lines.push(`${type}: ${text.slice(0, 200)}`);
   }
   /** The current journey's console, as the tester may read it. */
+  /** Kept with the current journey, each kind once. */
+  fault(kind: string): void {
+    const kept = this.current?.faults;
+    if (kept !== undefined && kept.length < FAULTS_MAX && !kept.includes(kind)) kept.push(kind);
+  }
+  faultsOf(journey: string): readonly string[] {
+    return this.scopes.get(journey)?.faults ?? [];
+  }
   consoleHere(): { errors: number; refused: number; lines: readonly string[] } {
     return this.current ?? { errors: 0, refused: 0, lines: [] };
   }

@@ -72,6 +72,7 @@ export interface VerifyJourneyView {
   /** The three facts the pass rule reads. `page_fact`: at least one step states what the tester did together with a page fact or a number (the pass rule's own definition). */
   evidence: { page_fact: boolean; undo_checked: boolean; reloaded: boolean; put_back_by_server?: true; /** How the record says that put-back stands; absent where there is no record. */ put_back?: 'done' | 'pending' | 'failed' };
   console_errors: number;
+  console_kinds?: string[];
   steps: VerifyStepView[];
   /** D#6 P5: what the check was refused on this journey, by the app's own names; absent when nothing was. */
   refused?: string[];
@@ -206,6 +207,7 @@ export function viewJourney(held: { id?: unknown; source?: unknown; persistence?
   });
   const pageFact = raw.some(stepProves);
   const consoleErrors = Number.isInteger(answered.console_errors) && answered.console_errors >= 0 ? Math.min(answered.console_errors, 100_000) : 0;
+  const consoleKinds = (Array.isArray(answered.console_kinds) ? answered.console_kinds : []).slice(0, 5).map((k) => cleanVerifyText(k, 160)).filter((k) => k !== '');
   const refused = (Array.isArray(answered.refused) ? answered.refused : []).slice(0, 20).map((n) => cleanVerifyText(n, STEP_LABEL_MAX)).filter((n) => n !== '');
   const refusedMore = answered.refused_more === true;
   const forPerson = typeof answered.for_person === 'string' ? cleanVerifyText(answered.for_person, STEP_LABEL_MAX) : '';
@@ -221,7 +223,7 @@ export function viewJourney(held: { id?: unknown; source?: unknown; persistence?
   ];
   const why = journeyWhy({ status, reason, finished, note: steps.at(-1)?.note ?? null, ...(unsure === undefined ? {} : { unsure }), reportedFail, ...(seenOn === undefined ? {} : { seenOn }), forPerson: forPerson !== '', forPersonText: forPerson, refused: refused.length > 0 || refusedMore, ...(typeof answered.held_by === 'string' ? { heldBy: answered.held_by } : {}), ...(Array.isArray(answered.held_also) ? { heldAlso: answered.held_also.filter((code) => typeof code === 'string') } : {}),...(typeof held.text === 'string' ? { point: shown(held.text, 500) } : {}), ownWord: method !== null && method !== 'playwright_sandbox', reloaded: answered.reloaded === true && answered.reloads_seen !== 0, undoChecked: answered.undo_checked === true, ...(putBack === undefined ? {} : { putBack }), missing });
   const noted = status === 'blocked' && typeof answered.held_by === 'string' && answered.held_by !== 'tester' ? notedOf(answered.noted) : undefined;
-  return { ...base, ...(status === 'passed' && answered.judged_without_acting === true ? { judged_without_acting: true as const } : {}), ...(why === null ? {} : { why }), ...(noted === undefined ? {} : { noted }), ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(forPerson === '' ? {} : { for_person: forPerson }), ...(reportedFail ? { reported_fail: true } : {}), ...(status === 'blocked' && (answered.seen_unsure === 'page_too_large' || answered.seen_unsure === 'text_hidden' || answered.seen_unsure === 'text_unseen') ? { seen_unsure: answered.seen_unsure } : {}),...(reportedFail && typeof answered.seen_commit === 'string' && /^[0-9a-f]{40}$/.test(answered.seen_commit) ? { seen_on: answered.seen_commit.slice(0, 7) } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true, ...(answered.put_back_by_server === true ? { put_back_by_server: true as const } : {}), ...(putBack === undefined ? {} : { put_back: putBack }) }, console_errors: consoleErrors, steps };
+  return { ...base, ...(status === 'passed' && answered.judged_without_acting === true ? { judged_without_acting: true as const } : {}), ...(why === null ? {} : { why }), ...(noted === undefined ? {} : { noted }), ...(consoleKinds.length === 0 ? {} : { console_kinds: consoleKinds }), ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(forPerson === '' ? {} : { for_person: forPerson }), ...(reportedFail ? { reported_fail: true } : {}), ...(status === 'blocked' && (answered.seen_unsure === 'page_too_large' || answered.seen_unsure === 'text_hidden' || answered.seen_unsure === 'text_unseen') ? { seen_unsure: answered.seen_unsure } : {}),...(reportedFail && typeof answered.seen_commit === 'string' && /^[0-9a-f]{40}$/.test(answered.seen_commit) ? { seen_on: answered.seen_commit.slice(0, 7) } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true, ...(answered.put_back_by_server === true ? { put_back_by_server: true as const } : {}), ...(putBack === undefined ? {} : { put_back: putBack }) }, console_errors: consoleErrors, steps };
 }
 
 /**

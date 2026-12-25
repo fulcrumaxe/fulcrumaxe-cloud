@@ -13,6 +13,7 @@ import { hostRulesArg, isAllowedUrl, type BasePin } from "./pin.js";
 import { startOriginProxy, type OriginProxy } from "./proxy.js";
 import { SNAPSHOT_SCRIPT, type RawElement } from "./snapshot.js";
 import { SEEN_TEXT, SHOWN_ROW, UNCHECKED_MARK } from "./veil.js";
+import { failedLoadKind, pageErrorKind, SIGHT_SCRIPT } from "./acts.js";
 // The record names this job's TMPDIR so a re-claim can remove the folder of a server killed before its own `close` (settingsFile.ts `clearVerifyLeftovers`).
 import { BROWSER_TMP_PREFIX, BROWSER_TMP_RECORD } from "./tmpRecord.js";
 
@@ -78,6 +79,8 @@ const WRITE_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH", "DEL
  * no store behind it. Not counted as writes when our own app is checked (`DriverConfig.ownApp`). In any other app these paths may well save.
  */
 export const OWN_APP_NOT_A_SAVE = /^\/api\/(?:rum|csp-report|preferences|shell\/session)\/?$/;
+/** Of those, the ones that could keep something after all: counted apart for the record of acts, which decides nothing. */
+const QUIET_SAVE = /^\/api\/(?:preferences|shell\/session)\/?$/;
 /** No window.open, target=_blank link or form target opens a page: a second page would have no redirect check of its own. */
 export const NO_POPUPS_FLAG = "--block-new-web-contents";
 /** Loopback goes through the proxy too (the browser would otherwise bypass it for 127.0.0.1, localhost and ::1). */
@@ -135,6 +138,10 @@ export interface PageDriver {
    * text. Page loads, script and style fetches and every other GET or HEAD are not writes. A request to another origin is refused and counted as blocked, not here.
    */
   writes(): number;
+  /** How many writes of our own app to the two paths above were left out of `writes`. */
+  quietWrites?(): number;
+  /** What is on screen now and, with a ref, the element it names (else the focused one): acts.ts `SIGHT_SCRIPT`. */
+  look?(ref?: string): Promise<unknown>;
   /**
    * Bug 177: how many times the driver itself reloaded the page or opened the address the page was already on (a same-URL navigation), since the browser started. Counted by the driver when the load
    * finished, never from page or model text; a reload that failed is not counted. It is what the server writes as `reloads_seen`.
@@ -178,6 +185,8 @@ export interface DriverConfig {
   ownApp?: boolean | undefined;
   /** `refusedLoad`: the browser's own message for a request answered 401 or 403, or stopped by our rules. */
   onConsole(type: string, text: string, refusedLoad?: boolean): void;
+  /** A load that failed (other than a 401 or 403) or a page error, as a kind of acts.ts: only our own words, though the page chooses which. */
+  onFault?: ((kind: string) => void) | undefined;
   /** When set, told of every request the browser sends and how it ended (refusals.ts). The sandbox server sets it; a runner does not. */
   refusals?: RefusalLog | undefined;
   /** Run on a download's file name before it is reduced to the safe alphabet. The sandbox server removes values with it; a runner sets nothing. */
@@ -295,6 +304,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     context.setDefaultNavigationTimeout(NAVIGATION_MS);
     let blockedRequests = 0;
     let writesSeen = 0;
+    let quietWrites = 0;
     let reloadsSeen = 0;
     let tooLarge = 0;
     let unseen = 0;
@@ -332,6 +342,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     await context.route("**/*", async (route) => {
       const request = route.request();
       if (isAllowedUrl(request.url(), cfg.base)) {
+        if (cfg.ownApp === true && WRITE_METHODS.has(request.method()) && QUIET_SAVE.test(new URL(request.url()).pathname)) quietWrites += 1;
         if (countsAsWrite(request.method(), request.url())) {
           writesSeen += 1;
           reloadsSinceWrite = 0;
@@ -508,7 +519,19 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Response" }] });
     // The browser's own message about a load has no arguments; whatever a page logs itself has some, so a page's own error is never taken for a refusal.
     page.on("console", (m) => cfg.onConsole(m.type(), m.text(), m.args().length === 0 && REFUSED_LOAD.test(m.text())));
-    page.on("pageerror", (e) => cfg.onConsole("error", e.message));
+    page.on("pageerror", (e) => {
+      cfg.onConsole("error", e.message);
+      cfg.onFault?.(pageErrorKind(e.name));
+    });
+    context.on("response", (res) => {
+      const request = res.request();
+      const status = res.status();
+      if (status >= 400 && status !== 401 && status !== 403 && isAllowedUrl(request.url(), cfg.base)) cfg.onFault?.(failedLoadKind(request.method(), request.url(), status));
+    });
+    // A load given up by the page itself (a reload, a closed view) is no failure.
+    context.on("requestfailed", (r) => {
+      if (isAllowedUrl(r.url(), cfg.base) && !/ERR_(?:ABORTED|BLOCKED_BY_CLIENT)/.test(r.failure()?.errorText ?? "")) cfg.onFault?.(failedLoadKind(r.method(), r.url(), 0));
+    });
     // Refs are numbered across snapshots, so one from an older snapshot never names another element.
     let refs = 0;
     // The ref comes from the model, so it is checked against a fixed shape before it is used; it is never a selector of the model's making.
@@ -558,6 +581,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
           }
         }),
       url: () => page.url(),
+      quietWrites: () => quietWrites,
+      look: (ref) => guard(async () => (ref === undefined ? page.evaluate(`${SIGHT_SCRIPT}()`) : onElement(page, await target(ref), SIGHT_SCRIPT))),
       scan: () =>
         guard(async () => {
           const found = (await page.evaluate(`${SNAPSHOT_SCRIPT}(${refs})`)) as { elements: RawElement[]; text: string; omitted: number; glued: number[][][]; unshown: boolean };

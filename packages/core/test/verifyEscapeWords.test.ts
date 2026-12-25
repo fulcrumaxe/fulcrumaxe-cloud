@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { FORMS, onlyBacksOut, onlyBacksOutByFirstForms } from '../src/verify/backingOut.js';
+import { FORMS, onlyBacksOut, onlyBacksOutByFirstForms, unreadClause } from '../src/verify/backingOut.js';
 import { judgeSaved, noneReasons, plannedWords, wordsAgainstMark } from '../src/verify/saves.js';
 
 const PASSES = [
@@ -200,5 +200,21 @@ describe('one unknown clause takes the further forms away', () => {
   it("is read as only backing out by none of them", () => {
     expect(mutated.length).toBeGreaterThan(500);
     expect(mutated.filter((text) => onlyBacksOut(text))).toEqual([]);
+  });
+});
+
+describe("item 427 step 0", () => {
+  it.each([
+    'Press Remove, press No: the page shows Remove.',
+    'Press Remove, press No: the Cancel everything dialog closes.',
+  ])("a button name that fills a slot is a person's: %s", (text) => expect(onlyBacksOut(text)).toBe(false));
+  it("a button name outside a slot is not", () => expect(onlyBacksOut('Press Remove, press No: the dialog closes.')).toBe(true));
+  it('the card names the clause nobody reads', () => {
+    expect(unreadClause('With a row asking, Escape puts that row back to "Apply" and "Delete" and the plan is Free.')).toBe("the plan is Free");
+  });
+  it('two quoted names joined by "and" are read as the pair', () => {
+    expect(onlyBacksOut('With a row asking, Escape puts the row back to "Apply" and "Delete".')).toBe(true);
+    expect(onlyBacksOut('With a row asking, Escape puts the row back to "Apply" and "Halted".')).toBe(false);
+    expect(onlyBacksOut('With a row asking, Escape puts the row back to "Apply" and "Delete" and the plan is Free.')).toBe(false);
   });
 });

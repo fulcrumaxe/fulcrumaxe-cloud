@@ -269,3 +269,37 @@ describe("a value the page shows in two parts", () => {
     expect(() => redactingDriver(new FakeDriver(PAGES), redact, splitShapes as never)).toThrow("needs the token shapes");
   });
 });
+
+describe("item 427: the record of acts in a sandbox's answer", () => {
+  const PAGE: Record<string, FakePage> = { "/items": { text: "Status Ready", elements: [{ name: "Delete" }] } };
+
+  it("says what each act saw and wrote, a late write included, and the kinds behind the console count", async () => {
+    const r = sandboxRig(PAGE);
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("open", { path: "/items" });
+    // What the page would answer a look with; `words` outside our list and a role outside our set must not get through.
+    const driver = r.driver() as FakeDriver & { look?: (ref?: string) => Promise<unknown> };
+    driver.look = async (ref) => ({ dialogs: ref === undefined ? 1 : 0, backs: 0, ...(ref === undefined ? {} : { on: { role: "button", words: ["delete", "Sentence from the page"], only: true } }) });
+    await r.call("snapshot");
+    await r.call("click", { ref: "e1" });
+    driver.write();
+    driver.look = async () => ({ dialogs: 0, backs: 0, on: { role: "<img>", words: [], only: false } });
+    await r.call("press", { key: "Enter" });
+    r.config().onFault!("request failed: GET /api/v1/:id/:id 404");
+    await r.call("snapshot");
+    await r.call("submit_answer", { envelope: { journeys: [{ id: "c1", result: "pass", steps: [{ did: "looked", dom_fact: "Status Ready" }], console_errors: 0, undo_checked: true, reloaded: false }] } });
+    const answer = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8"));
+    expect(answer.acts_v).toBe(1);
+    expect(answer.acts.journeys.c1).toEqual({
+      more: false,
+      list: [
+        expect.objectContaining({ t: "open" }),
+        { t: "click", before: { dialogs: 0, backs: 0 }, after: { dialogs: 1, backs: 0 }, role: "button", words: ["delete"], only: true, writes: 1, quiet: 0 },
+        { t: "key", key: "enter", unseen: true, writes: 0, quiet: 0 },
+      ],
+    });
+    expect(answer.console_kinds).toEqual({ c1: ["request failed: GET /api/v1/:id/:id 404"] });
+    expect(JSON.stringify(answer)).not.toContain("Sentence from the page");
+    await r.server.stop();
+  });
+});

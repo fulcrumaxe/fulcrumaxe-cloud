@@ -235,6 +235,10 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
   return { ...outcome, input: input as RowOutcome['input'], ...(needsRecord.length === 0 ? {} : { needsRecord }) };
 }
 
+/** A kind as the browser server writes one (fx-runner acts.ts): our words, a path with its ids taken out, a status or an error's type. Anything else is dropped. */
+const FAULT_KIND = /^(?:request failed: [A-Z]{3,7} \/[\w.:/-]{0,120} \d{1,3}|page error: [A-Za-z]{1,40})$/;
+const FAULTS_STORED = 5;
+
 /**
  * For whoever reads a row later: on each judged point of a check that may save, its mark, where the tester said the change is kept and how many of its own writes the
  * app accepted; and the first console error the browser server kept. Stored only, never judged and never shown on the card.
@@ -245,7 +249,11 @@ function noteOf(journeys: readonly Journey[], envelope: unknown, context: Sandbo
   const said = new Map((Array.isArray(answer.journeys) ? answer.journeys : []).filter(isObject).map((j) => [j.id, j.kept]));
   const errors = isObject(answer.console_first) ? answer.console_first : {};
   const lists = isObject(answer.refusals) && isObject(answer.refusals.journeys) ? answer.refusals.journeys : {};
-  return (r) => {
+  const kinds = isObject(answer.console_kinds) ? answer.console_kinds : {};
+  return (plain) => {
+    const listed = Object.hasOwn(kinds, plain.id) ? kinds[plain.id] : undefined;
+    const found = Array.isArray(listed) ? listed.filter((k): k is string => typeof k === 'string' && FAULT_KIND.test(k)).slice(0, FAULTS_STORED).map((k) => cleanVerifyText(k, 160)) : [];
+    const r = found.length === 0 || plain.not_checked !== undefined ? plain : { ...plain, console_kinds: found };
     if (context.saves !== true || r.not_checked !== undefined) return r;
     const mark = journeys.find((j) => j.id === r.id)?.change;
     const kept = SAVED_IN.find((word) => word === said.get(r.id));
@@ -323,6 +331,10 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
   const actedIn = Array.isArray(said.acted) ? new Set<unknown>(said.acted) : undefined;
   delete said.acted;
   delete said.console_first;
+  // The record of what each act did (item 427) and the kinds of console error: kept with the run's answer and on the row, never judged.
+  delete said.acts;
+  delete said.acts_v;
+  delete said.console_kinds;
   // The server's mark on a file that is not the final answer (points saved one by one, or an answer handed back to the tester).
   const partial = said.partial === true;
   if (partial) delete said.partial;

@@ -471,3 +471,18 @@ describe('D#6: a sandbox check that may save', () => {
     expect(point).not.toHaveProperty('refused');
   });
 });
+
+describe('item 427: the record of acts and the kinds of console error', () => {
+  const acts = { acts_v: 1, acts: { journeys: { c1: { list: [{ t: 'click', words: ['delete'], writes: 0, quiet: 0 }], more: false } } } };
+
+  it('change no verdict', () => {
+    expect(judge(stored(answer(acts)))).toEqual(judge(stored(answer())));
+  });
+
+  it('put the kinds on their point, and only text in the shape the browser server writes', () => {
+    const kinds = ['request failed: GET /api/v1/things/:id 404', 'page error: TypeError', 'Sentence from the page', 'request failed: GET /a b 404', 7];
+    const result = (judge(stored(answer({ console_kinds: { c1: kinds }, ...acts }))) as unknown as { result: Array<Record<string, unknown>> }).result;
+    expect(result[0]!.console_kinds).toEqual(['request failed: GET /api/v1/things/:id 404', 'page error: TypeError']);
+    expect(result[1]).not.toHaveProperty('console_kinds');
+  });
+});
