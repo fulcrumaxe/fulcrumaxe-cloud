@@ -43,6 +43,8 @@
  * redact before commit. The H11 redaction function is reused for this."
  */
 
+import { GITLAB_PAT_PATTERN_SOURCE, GOOGLE_API_KEY_PATTERN_SOURCE, NPM_TOKEN_PATTERN_SOURCE } from '@fulcrumaxe/runner-protocol';
+
 const REDACTED = '[redacted]';
 
 /** Pattern SOURCES (strings, not compiled `RegExp`s) -- see
@@ -93,6 +95,10 @@ export const RUN_EVENT_SECRET_PATTERN_SOURCES: readonly string[] = [
   ANTHROPIC_KEY_PATTERN_SOURCE,
   AWS_ACCESS_KEY_PATTERN_SOURCE,
   HETZNER_TOKEN_PATTERN_SOURCE,
+  // The runner protocol's own sources, so this list and that one cannot drift apart on them.
+  GOOGLE_API_KEY_PATTERN_SOURCE,
+  GITLAB_PAT_PATTERN_SOURCE,
+  NPM_TOKEN_PATTERN_SOURCE,
 ];
 
 function compileGlobal(source: string): RegExp {

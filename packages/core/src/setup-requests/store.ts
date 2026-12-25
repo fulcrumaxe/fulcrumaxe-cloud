@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { redactShapes } from '@fx/runtime/src/redact.js';
+import { hasRefusedShape } from '@fulcrumaxe/runner-protocol';
 import { readRestackHold } from '../work-items/restackHold.js';
 import { markWorkPending } from '../pendingWork.js';
 import { NotFoundError } from '../tenancy/errors.js';
@@ -167,8 +167,8 @@ export async function proposeSetupRequest(client: PoolClient, input: ProposeSetu
   if (!isValidTarget(input.target)) bad('target', 'target must be 1 to 200 characters without control characters');
   if (!isValidReason(input.reason)) bad('reason', 'reason must be 1 to 1000 characters of plain text');
   // A request never carries a secret: text shaped like a credential is refused, not stored and not redacted into something that looks fine.
-  if (redactShapes(input.target) !== input.target) bad('target', 'target looks like a credential; a request names a step and never carries a value');
-  if (redactShapes(input.reason) !== input.reason) bad('reason', 'reason looks like a credential; a request names a step and never carries a value');
+  if (hasRefusedShape(input.target)) bad('target', 'target looks like a credential; a request names a step and never carries a value');
+  if (hasRefusedShape(input.reason))bad('reason', 'reason looks like a credential; a request names a step and never carries a value');
   const envName = input.envName ?? null;
   if ((input.kind === 'env_var') !== (envName !== null)) bad('env_name', input.kind === 'env_var' ? 'an env_var request names the variable' : 'only an env_var request names a variable');
   if (envName !== null && !ENV_NAME_RE.test(envName)) bad('env_name', 'env_name must be a variable name');

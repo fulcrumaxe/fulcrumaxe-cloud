@@ -1,4 +1,4 @@
-import { redactShapes } from '@fx/runtime/src/redact.js';
+import { hasRefusedShape } from '@fulcrumaxe/runner-protocol';
 import { NotFoundError } from '../tenancy/errors.js';
 import { MEMORY_KINDS, MemoryInputError, holdsLiveSecret, inSession, type MemoryAuthorKind, type MemoryCtx, type MemoryKind, type LiveSecretsSource } from './index.js';
 import { formatRepoGroup, memoryText } from './format.js';
@@ -115,7 +115,7 @@ export async function buildMemoryExport(
   let omitted = 0;
   for (const r of found.rows) {
     const texts = [r.body, r.why ?? ''];
-    if (texts.some((t) => redactShapes(t) !== t || holdsLiveSecret(t, secrets))) omitted += 1;
+    if (texts.some((t) => hasRefusedShape(t) ||holdsLiveSecret(t, secrets))) omitted += 1;
     else kept.push(r);
   }
 

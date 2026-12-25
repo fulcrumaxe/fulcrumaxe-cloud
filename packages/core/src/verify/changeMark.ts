@@ -46,6 +46,9 @@ export function writeMakes(thing: keyof typeof SERVER_THINGS, write: string): bo
   return WRITES_OF[thing].some((re) => re.test(routeOf(write)));
 }
 
+/** Whether the app takes this kind of thing away by a DELETE of its own. */
+export const hasDeleteRoute = (thing: unknown): boolean => typeof thing === 'string' && Object.hasOwn(WRITES_OF, thing) && WRITES_OF[thing as keyof typeof SERVER_THINGS].some((re) => re.source.includes('DELETE'));
+
 /** The app's writes that make a new thing. A write not on this list is not taken for one. */
 const CREATES: readonly RegExp[] = [
   /^POST \/discussions$/, /^POST \/discussions\/[^/]+\/comments$/, /^POST \/work-items\/[^/]+\/corrections$/, /^POST \/account\/wallpapers(?:\/generate)?$/, /^POST \/interview-sessions$/,

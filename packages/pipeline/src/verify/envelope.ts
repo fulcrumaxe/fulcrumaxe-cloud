@@ -1,5 +1,6 @@
 import { cleanVerifyText, JOURNEY_ID_RE, MAX_JOURNEYS } from '@fx/core/src/verify/journeys.js';
 import { redactText } from '@fx/runtime/src/redact.js';
+import { maskSplitKeys } from './splitKeys.js';
 import { FOR_PERSON, SAVED_IN } from '@fx/core/src/verify/saves.js';
 import { JOURNEY_RESULTS, type JourneyResult, type JourneyResultWord } from '@fx/core/src/verify/rows.js';
 
@@ -52,8 +53,19 @@ function keysIn(o: Record<string, unknown>, allowed: readonly string[], required
 
 /** Characters that show as nothing. They are taken out, not made spaces, so that a key split by one still looks like a key to the mask. */
 const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
-/** A step's words as they are stored: unseen characters out, then anything shaped like a credential masked, then the cut. */
-const storedText = (raw: string): string => cleanVerifyText(redactText(cleanVerifyText(raw.replace(UNSEEN, ''), MAX_ENVELOPE_BYTES), []), MAX_STEP_TEXT);
+/**
+ * A form's own message about a field, "Password: must be at least 8 characters", which the "name: value" rule would take for a value. Kept only when the whole rest of
+ * the line is ordinary words of up to 15 letters and numbers of up to 3 figures after one of these openings, so nothing that could be a key fits. The sandbox's
+ * browser keeps the same messages (fx-runner verifyBrowser/sandbox.ts).
+ */
+const FORM_MESSAGE = /((?:password|passcode|passphrase|token|secret|key)s?[ \t]*):(?=[ \t]*(?:must|should|cannot|can not|may not|needs?|has to|is required|is too|is not|required)(?:[ \t]+(?:[A-Za-z'’]{1,15}|[0-9]{1,3})[,;]?)*[.!]?[ \t]*(?:$|\n))/gi;
+const HELD_COLON = '\uE002';
+/** A step's words as they are stored: unseen characters out, keys that stand in pieces masked, then anything shaped like a credential, then the cut. */
+const storedText = (raw: string): string => {
+  const shown = raw.replace(UNSEEN, '').replaceAll(HELD_COLON, ' ').replace(FORM_MESSAGE, `$1${HELD_COLON}`);
+  // The pieces are looked for in the cleaned text: a control character has become a space there, and padding is gone, so neither hides a key from the look.
+  return cleanVerifyText(redactText(maskSplitKeys(cleanVerifyText(shown, MAX_ENVELOPE_BYTES)), []).replaceAll(HELD_COLON, ':'), MAX_STEP_TEXT);
+};
 
 /** The raw answer: JSON text, or an already parsed value. */
 export function parseEnvelope(raw: unknown): ParsedEnvelope {

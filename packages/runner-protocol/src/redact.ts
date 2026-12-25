@@ -63,6 +63,11 @@ export const SK_ANT_API_PATTERN_SOURCE = "sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{10,}"
 export const SK_ANT_ADMIN_PATTERN_SOURCE = "sk-ant-admin[0-9]{2}-[A-Za-z0-9_-]{10,}";
 export const VCK_PATTERN_SOURCE = "vck_[A-Za-z0-9_-]{10,}";
 
+/** A Google API key, a GitLab personal access token and an npm access token. Named here so that every list that masks can use the same sources. */
+export const GOOGLE_API_KEY_PATTERN_SOURCE = "(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}";
+export const GITLAB_PAT_PATTERN_SOURCE = "(?<![A-Za-z0-9_-])glpat-[A-Za-z0-9_-]{20,}";
+export const NPM_TOKEN_PATTERN_SOURCE = "npm_[A-Za-z0-9]{36,}";
+
 export const TOKEN_SHAPE_PATTERN_SOURCES: readonly string[] = [
   SK_ANT_OAT_PATTERN_SOURCE,
   SK_ANT_API_PATTERN_SOURCE,
@@ -160,6 +165,9 @@ export const TELEMETRY_SHAPES: readonly TelemetryShape[] = [
   { name: "openai_proj_key", source: "sk-proj-[A-Za-z0-9_-]{20,}", flags: "g", replacement: REDACTED },
   { name: "openai_legacy_key", source: "(?<![A-Za-z0-9_-])sk-[A-Za-z0-9]{32,}", flags: "g", replacement: REDACTED },
   { name: "aws_access_key", source: "AKIA[0-9A-Z]{16}", flags: "g", replacement: REDACTED },
+  { name: "google_api_key", source: GOOGLE_API_KEY_PATTERN_SOURCE, flags: "g", replacement: REDACTED },
+  { name: "gitlab_pat", source: GITLAB_PAT_PATTERN_SOURCE, flags: "g", replacement: REDACTED },
+  { name: "npm_token", source: NPM_TOKEN_PATTERN_SOURCE, flags: "g", replacement: REDACTED },
   // Bounded userinfo: an unbounded `[^@\s]+` before a required `@` is quadratic on "postgres://postgres://...".
   { name: "postgres_uri", source: "postgres(?:ql)?://[^@\\s]{1,256}@[^\\s\"']+", flags: "g", replacement: REDACTED },
   { name: "fxat", source: "fxat_[A-Za-z0-9_-]{10,}", flags: "g", replacement: REDACTED },
@@ -299,14 +307,28 @@ function replaceChunked(text: string, source: string, flags: string, replacement
 /** Redact every substring matching a known credential shape, regardless of
  * whether its exact value was ever captured as a "known secret". */
 export function redactShapes(text: string): string {
+  return redactWith(text, TELEMETRY_SHAPES);
+}
+
+function redactWith(text: string, shapes: readonly TelemetryShape[]): string {
   let out = text;
   for (const source of TOKEN_SHAPE_PATTERN_SOURCES) {
     out = replaceChunked(out, source, "g", REDACTED);
   }
-  for (const shape of TELEMETRY_SHAPES) {
+  for (const shape of shapes) {
     out = replaceChunked(out, shape.source, shape.flags, shape.replacement, shape.prose);
   }
   return out;
+}
+
+/**
+ * Shapes that are masked and are never a reason to refuse, block or hold work. A Google API key stands in many web apps' own config by design (Firebase, Maps).
+ */
+export const MASK_ONLY_NAMES: readonly string[] = ["google_api_key"];
+
+/** True when a shape that may refuse something stands in the text: what `redactShapes` would change, less the mask-only shapes. Every refusal asks this. */
+export function hasRefusedShape(text: string): boolean {
+  return redactWith(text, TELEMETRY_SHAPES.filter((shape) => !MASK_ONLY_NAMES.includes(shape.name))) !== text;
 }
 
 /**
@@ -317,8 +339,12 @@ export function redactShapes(text: string): string {
 export const HIGH_CONFIDENCE_NAMES: readonly string[] = [
   "github_pat", "github_prefixed_token", "slack_token", "sk_ant_key", "sk_ant_family", "pem_private_key", "github_short_token", "fxrr", "fxrp",
   "openai_proj_key", "openai_legacy_key", "aws_access_key", "postgres_uri", "fxat", "vercel_token", "whsec", "stripe_key", "jwt_token", "url_userinfo",
+  "gitlab_pat", "npm_token",
 ];
 export const HIGH_CONFIDENCE_SHAPES: readonly TelemetryShape[] = Object.freeze(TELEMETRY_SHAPES.filter((shape) => HIGH_CONFIDENCE_NAMES.includes(shape.name)));
+
+/** What a look for a key shown in pieces masks: the high-confidence shapes and the mask-only ones. For masking only, never to refuse. */
+export const SPLIT_MASK_SHAPES: readonly TelemetryShape[] = Object.freeze(TELEMETRY_SHAPES.filter((shape) => HIGH_CONFIDENCE_NAMES.includes(shape.name) || MASK_ONLY_NAMES.includes(shape.name)));
 
 /** True when `text` holds a high-confidence secret shape (`HIGH_CONFIDENCE_SHAPES` and the token shape list). Read in windows like `redactShapes`. */
 export function hasHighConfidenceSecret(text: string): boolean {
