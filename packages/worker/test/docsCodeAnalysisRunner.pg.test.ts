@@ -165,6 +165,20 @@ describe("the docs-and-code analysis pass on a runner [pg]", { timeout: 120_000 
     expect(await proposalTitles(repoId)).toEqual([]);
   });
 
+  // A runner has no money limit of ours today, so it never writes this record; it is written by hand to show the rule reads the run, not where it went.
+  it("a runner run recorded as stopped at a cost limit is not tried again", async () => {
+    const { a, repoId, id } = await target();
+    await runnerWith(a, repoId, ["discovery_analyst"]);
+    await pass(id);
+    const [run] = await runsOf(id);
+    await admin.query("UPDATE agent_runs SET status = 'failed' WHERE id = $1", [run!.id]);
+    await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 900, 'run.status_changed', $3::jsonb)", [a.accountId, run!.id, JSON.stringify({ from: "running", to: "failed", endDetail: { result_subtype: "error_max_budget_usd" } })]);
+    await pass(id);
+    await pass(id);
+    expect(await runsOf(id)).toHaveLength(1);
+    expect(await row(id)).toMatchObject({ state: "failed", skip_reason: "run_cost_limit", attempts: 1 });
+  });
+
   it("C25-f4-2: a repository GitHub says is public, or whose visibility cannot be read, starts nothing, reserves nothing and uses no attempt; made private again it starts", async () => {
     for (const answer of ["public", "unknown"] as const) {
       const { a, repoId, id } = await target();

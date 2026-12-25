@@ -225,7 +225,7 @@ export interface CreateWorkerOptions {
    * D#483 S4-f3: the docs-and-code analysis pass's injected pieces (pipeline's `buildAnalystPrompt` and `parseAnalystOutput`; this package cannot import
    * @fx/pipeline). It reads the repository through `verify.github`. Absent (or without `verify`), `sweepDocsCodeAnalysis` starts nothing and answers `idle: "not_configured"`.
    */
-  analysis?: Pick<DocsCodeAnalysisDeps, "prompt" | "parse">;
+  analysis?: Pick<DocsCodeAnalysisDeps, "prompt" | "parse" | "ideasSoFar">;
   /**
    * D#749 V3a: the post-merge verify stage's injected pieces: what the host says about a merge and a deployed commit, the reader of the app's /api/health, and the next
    * stage's entry. Absent, `sweepVerifyStage` runs nothing and answers `idle: "not_configured"`.
@@ -554,7 +554,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       : async (): Promise<DiscoveryScheduleCounts> => emptyScheduleCounts("not_configured");
     const docsCodeAnalysis =
       previewStarter && options.verify && options.analysis
-        ? createDocsCodeAnalysisSweep({ pool: pools.runnerPool, resolveSeat: resolveRunSeat, starter: previewStarter, ...(advanceStarter ? { runnerStarter: advanceStarter } : {}), visibility: repoVisibility, github: options.verify.github, settings: analysisSettings, prompt: options.analysis.prompt, parse: options.analysis.parse })
+        ? createDocsCodeAnalysisSweep({ pool: pools.runnerPool, resolveSeat: resolveRunSeat, starter: previewStarter, ...(advanceStarter ? { runnerStarter: advanceStarter } : {}), visibility: repoVisibility, github: options.verify.github, settings: analysisSettings, prompt: options.analysis.prompt, parse: options.analysis.parse, ...(options.analysis.ideasSoFar ? { ideasSoFar: options.analysis.ideasSoFar } : {}) })
         : async (): Promise<DocsCodeAnalysisCounts> => ({ idle: "not_configured", listed: 0, started: 0, waiting: 0, recorded: 0, daily_cap: 0, skipped: 0, failed: 0 });
     // D#749 V3c: the tester hand-offs over the pieces this root already holds: the real seat resolver, the starter that accepts a run queued for a runner (the job waits for one; its end is
     // the next pass's read) and the repository's browser driver, read from its verify settings. With no follower there is no starter, so nothing could start a job and no hand-off is wired.
