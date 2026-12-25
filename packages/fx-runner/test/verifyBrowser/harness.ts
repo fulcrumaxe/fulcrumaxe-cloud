@@ -1,6 +1,7 @@
 import { PassThrough } from "node:stream";
 import { ToolError, type DriverConfig, type PageDriver } from "../../src/verifyBrowser/driver.js";
 import { startVerifyBrowserServer, type ServerOptions } from "../../src/verifyBrowser/server.js";
+import { KEY_NAMES } from "../../src/verifyBrowser/gestures.js";
 import type { DownloadProof } from "../../src/verifyBrowser/download.js";
 import type { RawElement } from "../../src/verifyBrowser/snapshot.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
@@ -9,7 +10,7 @@ import { tempDir } from "../helpers/tempTree.js";
 export const BASE = "https://app.example.test";
 
 export interface FakePage {
-  elements: Array<Partial<RawElement> & { name: string; goes?: string; proof?: DownloadProof }>;
+  elements: Array<Partial<RawElement> & { name: string; goes?: string; proof?: DownloadProof; noMenu?: boolean }>;
   text: string;
 }
 
@@ -65,9 +66,9 @@ export class FakeDriver implements PageDriver {
     if (e === undefined) throw new ToolError("stale_ref");
     return e;
   }
-  async click(ref: string, count: 1 | 2 = 1): Promise<void> {
+  async click(ref: string, count: 1 | 2 = 1, button?: "right"): Promise<{ menu: boolean } | void> {
     const e = this.el(ref);
-    this.calls.push(count === 2 ? `dblclick ${ref}` : `click ${ref}`);
+    this.calls.push(button === "right" ? `rightclick ${ref}` : count === 2 ? `dblclick ${ref}` : `click ${ref}`);
     if (e.download || e.type === "file") throw new ToolError("refused_element");
     if (e.goes !== undefined) {
       const u = new URL(e.goes, BASE);
@@ -78,6 +79,7 @@ export class FakeDriver implements PageDriver {
       this.current = u.href;
       this.refs.clear();
     }
+    if (button === "right") return { menu: e.noMenu !== true };
   }
   /** A download control answers with the proof it was given; one without a proof is a control that downloads nothing. A file picker is refused, as in the real driver. */
   async downloadCheck(ref: string): Promise<DownloadProof> {
@@ -95,7 +97,7 @@ export class FakeDriver implements PageDriver {
     this.el(ref);
   }
   async press(key: string): Promise<void> {
-    if (!["Enter", "Escape", "Tab"].includes(key)) throw new ToolError("refused_key");
+    if (!(KEY_NAMES as readonly string[]).includes(key)) throw new ToolError("refused_key");
   }
   async reload(): Promise<void> {
     this.refs.clear();

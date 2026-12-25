@@ -46,7 +46,7 @@ describe("the tool table", () => {
     // `download_check` (bug 175) is the one name with "download" in it: it saves nothing and reads no body (download.real.test.ts proves both).
     for (const t of toolList().filter((x) => x.name !== "download_check")) expect(t.name, t.name).not.toMatch(banned);
     const props = toolList().flatMap((t) => Object.keys((t.inputSchema as { properties: object }).properties));
-    expect(new Set(props)).toEqual(new Set(["id", "path", "ref", "text", "option", "key", "seconds", "count", "envelope"]));
+    expect(new Set(props)).toEqual(new Set(["id", "path", "ref", "text", "option", "key", "seconds", "count", "button", "envelope"]));
     for (const t of toolList()) expect((t.inputSchema as { additionalProperties: boolean }).additionalProperties).toBe(false);
   });
 
@@ -124,6 +124,17 @@ describe("results are fenced as untrusted", () => {
     driver()!.scan = async () => ({ elements: [], text: "", unshown: true });
     const snap = (await r.call("snapshot")).text;
     expect(snap.slice(0, snap.indexOf("<<UNTRUSTED"))).toContain("none of it is shown right now");
+    await r.server.stop();
+  });
+
+  it("says so when a right-click brought no menu up", async () => {
+    const r = rig({ "/": { text: "page", elements: [{ name: "Has one" }, { name: "Has none", noMenu: true }] } });
+    await r.call("open", { path: "/" });
+    await r.call("snapshot");
+    expect((await r.call("click", { ref: "e1", button: "right" })).text).toContain("right-clicked");
+    expect((await r.call("click", { ref: "e1", button: "right" })).text).not.toContain("no menu");
+    expect((await r.call("click", { ref: "e2", button: "right" })).text).toContain("right-clicked, but no menu appeared");
+    expect((await r.call("click", { ref: "e2" })).text).not.toContain("no menu");
     await r.server.stop();
   });
 
