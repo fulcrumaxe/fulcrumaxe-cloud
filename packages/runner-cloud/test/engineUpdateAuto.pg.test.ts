@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { claimEngineUpdate, completeEngineUpdatePr, ENGINE_MERGE_REASONS, readEngineUpdateAuto, runAutoEngineUpdateMerge, setEngineUpdateAuto, type EngineUpdateClaim } from "../src/index.js";
+import { claimEngineUpdate, completeEngineUpdatePr, ENGINE_MERGE_REASONS, mergeEngineUpdate, readEngineUpdateAuto, readEngineUpdateMerge,runAutoEngineUpdateMerge, setEngineUpdateAuto, type EngineUpdateClaim } from "../src/index.js";
 import { createRunPullRequestPort, type SetupInstallPort } from "../src/runPullRequest.js";
 import { harness, newKey, registerKey, type Harness } from "./helpers.js";
 import { FAKE_APP_LOGIN, FakeGithub, openInstallationKinds, type FakePullRequest, type FakeRepo } from "./helpers/githubFake.js";
@@ -48,6 +48,7 @@ describe("applying engine updates automatically [pg]", () => {
     expect(await completeEngineUpdatePr({ pool: h.opsPool, port }, claim)).toBe("opened");
     const pr = repo.pulls[0]!;
     pr.checks = "SUCCESS"; // a repository whose CI has passed; the no-checks cases set it back to none
+    pr.requiredChecks = ["ci"]; // its base branch requires that check; the no-required-check cases change it
     fake.calls.length = 0;
     return { who, updateId, fake, repo, pr, number: pr.number, deps: h.deps({ setupInstall: port }) };
   }
@@ -69,6 +70,79 @@ describe("applying engine updates automatically [pg]", () => {
   const readAuto = async (r: Rig, userId = r.who.userId) => (await readEngineUpdateAuto(r.deps, as(r, userId), r.who.repoId)).body;
   const settingsAudits = async (accountId: string) => (await h.admin.query<{ actor: string; payload: Record<string, unknown> }>("SELECT actor, payload FROM audit_log WHERE account_id = $1 AND action = 'engine_bridge.settings_changed' AND payload->>'kind' LIKE 'auto_update_%' ORDER BY created_at", [accountId])).rows;
   const wake = (r: Rig, port: SetupInstallPort = r.deps.setupInstall!, headSha: string | null = null) => runAutoEngineUpdateMerge({ pool: h.appPool, port: () => port, sleep: async () => undefined }, r.who.accountId, r.who.repoId, headSha);
+
+  describe("a default branch that requires no check of the repository's own", () => {
+    it.each([
+      ["no required check at all", []],
+      ["only the platform's two statuses", ["fulcrumaxe/review", "fx-gate1"]],
+      ["only an empty name", ["  "]],
+    ])("with %s: never merged by itself, the card's read says so, and the button still merges", async (_case, required) => {
+      const r = await rig();
+      r.pr.requiredChecks = required;
+      await set(r, true);
+      r.fake.calls.length = 0;
+      expect(await wake(r)).toEqual({ done: "refused", reason: "no_required_checks" });
+      expect(mergeCalls(r)).toBe(0);
+      expect(await audits(r.who.accountId)).toEqual([]);
+      expect((await readEngineUpdateMerge(r.deps, as(r), r.who.repoId)).body).toEqual({ pr: r.number, can_merge: true, reason: null, auto_held: true });
+      expect((await mergeEngineUpdate(r.deps, as(r), r.who.repoId)).status).toBe(200);
+      expect(mergeCalls(r)).toBe(1);
+    });
+
+    const refused = { type: "FORBIDDEN", path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"], message: "Resource not accessible by integration" };
+    it.each([
+      ["refused outright", { data: null, errors: [refused] }],
+      // GitHub answers what it may and names what it may not beside it: a required check in the filled part is still not taken.
+      ["refused with partly filled data", { data: { repository: { pullRequest: { headRefOid: HEAD, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: { nodes: [{ name: "ci", isRequired: true }, null] } } } }] } } } }, errors: [refused] }],
+    ])("the required-checks read is %s: the automatic merge holds with its reason, and the card and the button work as before", async (_case, body) => {
+      const r = await rig();
+      await set(r, true);
+      const inject = () => (r.fake.inject = { label: /A1 EngineUpdateRequiredChecks/, reply: { status: 200, body } });
+      inject();
+      expect(await wake(r)).toEqual({ done: "refused", reason: "no_required_checks" });
+      expect(mergeCalls(r)).toBe(0);
+      inject();
+      expect((await readEngineUpdateMerge(r.deps, as(r), r.who.repoId)).body).toEqual({ pr: r.number, can_merge: true, reason: null, auto_held: true });
+      expect((await mergeEngineUpdate(r.deps, as(r), r.who.repoId)).status).toBe(200);
+      expect(mergeCalls(r)).toBe(1);
+    });
+
+    it("asked on the pull request token, which holds no checks or statuses, the read is refused and nothing merges by itself", async () => {
+      const r = await rig();
+      await set(r, true);
+      const narrow = createRunPullRequestPort({ open: (repo) => openInstallationKinds(r.fake)(repo), appLogin: async () => FAKE_APP_LOGIN, sleep: async () => undefined });
+      expect(await narrow.engineUpdateOwnRequiredCheck({ repo: { id: r.who.repoId, owner: "acme", name: "widgets" }, number: r.number, head: HEAD })).toBe(false);
+      expect(await r.deps.setupInstall!.engineUpdateOwnRequiredCheck({ repo: { id: r.who.repoId, owner: "acme", name: "widgets" }, number: r.number, head: HEAD })).toBe(true);
+    });
+
+    it("closes the client of the required-checks read, which revokes its token, after an answer and after a refusal; a failed close changes no answer", async () => {
+      const r = await rig();
+      const closed: string[] = [];
+      const port = (purposeAs?: "runner_pr", closeFails = false) =>
+        createRunPullRequestPort({
+          open: async (repo, purpose) => {
+            const inner = await openInstallationKinds(r.fake)(repo, purposeAs === "runner_pr" ? undefined : purpose);
+            return { request: (req) => inner.request(req), close: async () => { closed.push(String(purpose)); if (closeFails) throw new Error("revoke failed"); } };
+          },
+          appLogin: async () => FAKE_APP_LOGIN,
+          sleep: async () => undefined,
+        });
+      const ask = { repo: { id: r.who.repoId, owner: "acme", name: "widgets" }, number: r.number, head: HEAD };
+      expect(await port().engineUpdateOwnRequiredCheck(ask)).toBe(true);
+      expect(await port("runner_pr").engineUpdateOwnRequiredCheck(ask)).toBe(false);
+      expect(await port(undefined, true).engineUpdateOwnRequiredCheck(ask)).toBe(true);
+      expect(closed).toEqual(["engine_checks", "engine_checks", "engine_checks"]);
+    });
+
+    it("says nothing about it while the setting is off, or where a check is required", async () => {
+      const off = await rig();
+      off.pr.requiredChecks = [];
+      expect((await readEngineUpdateMerge(off.deps, as(off), off.who.repoId)).body).toEqual({ pr: off.number, can_merge: true, reason: null });
+      const on = await rig();
+      await set(on, true);
+      expect((await readEngineUpdateMerge(on.deps, as(on), on.who.repoId)).body).toEqual({ pr: on.number, can_merge: true, reason: null });
+    });
+  });
 
   describe("the setting", () => {
     it("is off until someone turns it on, and a project nobody touched has no row", async () => {
@@ -122,7 +196,7 @@ describe("applying engine updates automatically [pg]", () => {
       const r = await rig();
       await set(r, true);
       expect(await wake(r)).toEqual({ done: "merged", number: r.number });
-      expect(r.fake.calls.map((c) => c.label).slice(-2)).toEqual(["A1 EngineUpdateMerge", "A10"]);
+      expect(r.fake.calls.map((c) => c.label).slice(-3)).toEqual(["A1 EngineUpdateMerge", "A1 EngineUpdateRequiredChecks", "A10"]);
       expect(mergeCalls(r)).toBe(1);
       expect(r.pr).toMatchObject({ merged: true, state: "closed", mergedWith: "squash" });
       expect(r.fake.denied).toBe(0);

@@ -4,7 +4,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
 import type { SetupInstallPort } from "./runPullRequest.js";
-import { readAwaitingEngineUpdate, runEngineUpdateMerge, type EngineMergeReason } from "./engineUpdateMerge.js";
+import { readAutoApply, readAwaitingEngineUpdate, runEngineUpdateMerge, type EngineMergeReason } from "./engineUpdateMerge.js";
 
 /**
  * D#587: "Apply engine updates automatically", a per-project setting that is off until an owner or admin turns it on.
@@ -18,6 +18,7 @@ import { readAwaitingEngineUpdate, runEngineUpdateMerge, type EngineMergeReason 
  *   - the setting is read again immediately before the GitHub call (turning it off mid-update stops a merge that has not been sent);
  *   - the person who last set it must still be an owner or admin of the account, else nothing merges (and the setting stays as it is, for the Team page to show);
  *   - a head commit with no checks is never merged from here, young or old (the button's "no checks" confirmation is a person's click; this path cannot carry it);
+ *   - a default branch that requires no check of the repository's own is never merged into from here (`no_required_checks`); the button still works;
  *   - the audit rows are written as that person (kind auto_update_merge): "attempted", committed before the call, then the outcome; no transaction is open while GitHub is called.
  * Nothing here moves the update on: the merge is a pull request event and the webhook's watch advances it, as it does for a person's merge.
  */
@@ -26,11 +27,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NO_STORE = { "cache-control": "no-store" };
 const refuse = (status: number, code: string, message: string): RunnerHttpError => new RunnerHttpError(status, code, message);
 
-/** The setting of one project: `{enabled, set_by}`. No row is off. Runs on a tenant transaction. */
-export async function readAutoApply(client: Pick<PoolClient, "query">, accountId: string, repoId: string): Promise<{ enabled: boolean; setBy: string | null }> {
-  const { rows } = await client.query<{ enabled: boolean; set_by: string | null }>(`SELECT enabled, set_by FROM engine_update_auto_apply WHERE account_id = $1 AND repo_id = $2`, [accountId, repoId]);
-  return { enabled: rows[0]?.enabled === true, setBy: rows[0]?.set_by ?? null };
-}
+export { readAutoApply };
 
 export interface EngineUpdateAutoRead { enabled: boolean; can_edit: boolean }
 
@@ -130,7 +127,7 @@ async function once(deps: { pool: Pool; port: () => SetupInstallPort }, accountI
       await writeEngineAudit(client, "engine_command.issued", { repo_id: repoId, kind: "auto_update_merge", head_sha: f.head, pr_number: f.number, outcome: "attempted" });
     });
     attempted = true;
-  }).catch((err: unknown) => {
+  }, { requireOwnCheck: true }).catch((err: unknown) => {
     if (err instanceof AutoOff) return null;
     throw err;
   });

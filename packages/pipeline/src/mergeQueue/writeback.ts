@@ -32,6 +32,8 @@ export interface WritebackTickPort {
   open(target: { accountId: string; repoId: string }): Promise<{ truth: WritebackTruth; github: WritebackGitHub } | null>;
   /** The one merge call; it must send `sha`. */
   merge(pr: PullRequestRef, args: { sha: string }): Promise<MergeCallOutcome>;
+  /** Whether the base branch requires a check of the repository's own (`hasRequiredCheckOfItsOwn` over a CI snapshot of `sha`). */
+  ownRequiredCheck(pr: PullRequestRef, sha: string): Promise<boolean>;
 }
 
 /** What the comparison read; `unfinished` is anything that could not be read or computed. */
@@ -151,7 +153,7 @@ export async function runWritebackGate(
   input: { accountId: string; repoId: string; planWritebackId: string; pr: PullRequestRef; headSha: string },
 ): Promise<WritebackGateResult> {
   const target = { accountId: input.accountId, repoId: input.repoId };
-  const stop = (reason: "ready_human_merges" | "writeback_content_mismatch" | "writeback_pr_mismatch" | "writeback_check_unfinished" | "writeback_merge_dial_ask"): WritebackGateResult => ({ outcome: "ready_human_merges", reasons: [reason] });
+  const stop = (reason: "ready_human_merges" | "writeback_content_mismatch" | "writeback_pr_mismatch" | "writeback_check_unfinished" | "writeback_merge_dial_ask" | "no_required_checks"): WritebackGateResult => ({ outcome: "ready_human_merges", reasons: [reason] });
   const record = await deps.inTenant(input.accountId, (c) => getWriteback(c, input.accountId, input.planWritebackId));
   if (record === null) return stop("writeback_check_unfinished");
   const { setting, locks, dial } = await writebackPermission(deps, target);
@@ -162,6 +164,8 @@ export async function runWritebackGate(
   const evidence: WritebackEvidence = port === null ? { kind: "unfinished" } : await gatherEvidence(port, record, input.headSha);
   const decided = decideWritebackMerge({ ...base, evidence });
   if (decided.decision !== "merge") return stop(decided.decision === "writeback_content_mismatch" || decided.decision === "writeback_pr_mismatch" ? decided.decision : "writeback_check_unfinished");
+  // As for a work item: without a required check of the repository's own the platform merges nothing by itself. A read that fails is "none".
+  if (!(await deps.writeback.ownRequiredCheck(input.pr, decided.sha).catch(() => false))) return stop("no_required_checks");
   const out = await deps.writeback.merge(input.pr, { sha: decided.sha });
   // A 5xx does not say whether GitHub merged. One re-read: merged at the sent head by a bot is the gate's merge (as for a work item); anything else stays a stop.
   const landed = "httpStatus" in out && out.httpStatus >= 500 && port !== null && (await port.github.readPull(input.pr.prNumber).then((p) => p.merged && p.headSha === decided.sha && p.mergedByType === "Bot", () => false));

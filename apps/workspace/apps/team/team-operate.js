@@ -223,6 +223,7 @@ export const UPDATE_WORDS = {
   merge: "Merge update", merging: "Merging…", mergeForbidden: "Only an owner or admin can merge the update.", mergeChecking: "Checking whether the pull request can be merged…",
   mergeDone: "Merged. This card moves on when GitHub confirms the merge.", mergeAlready: "That pull request is already merged. This card moves on when GitHub confirms it.",
   mergeAnyway: "Merge anyway",
+  autoHeld: "This won't be merged automatically: no required check of your own could be read on the default branch. Require your own CI check there, or press Merge update.",
   mergeWhy: {
     no_checks: "This repository runs no checks on the update. Merge it only if you have looked at it.",
     unknown: "We couldn't check the pull request just now. This tries again by itself.", not_waiting: "No update is waiting to be merged.", pr_changed: "The pull request was closed or changed on GitHub. Look at it there.",
@@ -270,7 +271,7 @@ export function readMergeOffer(raw) {
   if (!isObj(raw)) return { can: false, reason: "unknown" };
   // Bug 79: the cloud found the pull request merged or closed and moved the update on itself (its webhook was lost); the card reads the list again to show where the update is now.
   if (raw.advanced === "merged" || raw.advanced === "closed") return { can: false, reason: "merged", advanced: true };
-  if (raw.can_merge === true && raw.reason === null) return { can: true, reason: "" };
+  if (raw.can_merge === true && raw.reason === null) return raw.auto_held === true ? { can: true, reason: "", autoHeld: true } : { can: true, reason: "" };
   return { can: false, reason: raw.can_merge === false && typeof raw.reason === "string" && Object.hasOwn(UPDATE_WORDS.mergeWhy, raw.reason) ? raw.reason : "unknown" };
 }
 /** What one merge read was made for: the repo and its update's pull request, while the update waits for the merge. Empty when nothing waits. */
@@ -317,7 +318,7 @@ function describeMerge(st, repo, can) {
   if (!offer || offer.key !== key) return { label: UPDATE_WORDS.merge, disabled: true, why: UPDATE_WORDS.mergeChecking };
   // A repository that runs no checks on the head commit: the first click asks (the warning is already beside the button), the second, "Merge anyway", sends the person's explicit confirmation.
   if (!offer.can && offer.reason === "no_checks") return { label: st.op.mergeConfirm === key ? UPDATE_WORDS.mergeAnyway : UPDATE_WORDS.merge, disabled: st.op.updateBusy === true || st.op.moveBusy === true, why: UPDATE_WORDS.mergeWhy.no_checks };
-  return offer.can ? { label: UPDATE_WORDS.merge, disabled: st.op.updateBusy === true || st.op.moveBusy === true, why: "" } : { label: UPDATE_WORDS.merge, disabled: true, why: UPDATE_WORDS.mergeWhy[offer.reason] };
+  return offer.can ? { label: UPDATE_WORDS.merge, disabled: st.op.updateBusy === true || st.op.moveBusy === true, why: offer.autoHeld === true ? UPDATE_WORDS.autoHeld : "" } : { label: UPDATE_WORDS.merge, disabled: true, why: UPDATE_WORDS.mergeWhy[offer.reason] };
 }
 
 /**

@@ -524,6 +524,12 @@ describe("the merge read", () => {
     }
     expect(updateMergeUrl(REPO_A)).toBe(updateUrl(REPO_A) + "/merge");
   });
+  it("an update the automatic path will not merge stays mergeable by the button, with the reason beside it", async () => {
+    const held = { ...CAN, auto_held: true };
+    expect(readMergeOffer(held)).toEqual({ can: true, reason: "", autoHeld: true });
+    expect((await mergeCard(held)).card().merge).toEqual({ label: UPDATE_WORDS.merge, disabled: false, why: UPDATE_WORDS.autoHeld });
+    expect((await mergeCard()).card().merge).toEqual({ label: UPDATE_WORDS.merge, disabled: false, why: "" });
+  });
   it("bug 79: an answer that says the cloud moved the update on itself is read as advanced, whatever else it carries", () => {
     expect(readMergeOffer({ pr: 52, can_merge: false, reason: "merged", advanced: "merged" })).toEqual({ can: false, reason: "merged", advanced: true });
     expect(readMergeOffer({ pr: 52, can_merge: false, reason: "pr_changed", advanced: "closed" })).toEqual({ can: false, reason: "merged", advanced: true });

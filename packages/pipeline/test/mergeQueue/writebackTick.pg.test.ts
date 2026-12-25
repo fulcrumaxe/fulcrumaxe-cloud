@@ -5,6 +5,7 @@ import { reportError } from "@fx/telemetry";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import type { PullFacts } from "@fx/core/src/plan/index.js";
 import { createGitHubMergeGatePort } from "../../src/build/githubMergePort.js";
+import { hasRequiredCheckOfItsOwn } from "../../src/build/mergeGate.js";
 import { runPlanWriteback, type PlanWritebackDeps } from "../../src/build/planWriteback.js";
 import { createWritebackGitHub } from "../../src/build/planWritebackGitHub.js";
 import { endWritebackEntry, listWritebackNeedsYou, readAutoMerge, runQueueTick, settlePullRequest, type QueueTickDeps } from "../../src/mergeQueue/index.js";
@@ -129,6 +130,8 @@ describe("D#598 P5c-b plan write-back in the queue tick [pg]", () => {
       writeback: {
         open: async () => ({ github: createWritebackGitHub({ http: planHttp, owner: OWNER, name: NAME }), truth }),
         merge: (pr, args) => port.mergePullRequest(pr, args),
+        // Bound as apps/web/lib/mergeQueue.ts binds it.
+        ownRequiredCheck: async (pr, sha) => hasRequiredCheckOfItsOwn(await port.getCiSnapshot(pr, sha)),
       },
     };
     return w;
@@ -215,6 +218,19 @@ describe("D#598 P5c-b plan write-back in the queue tick [pg]", () => {
       await tick(w);
       expect(await receipts(w)).toHaveLength(1);
       expect(failedReports()).toEqual([]);
+    });
+
+    it("a base branch with no required check: no merge call, its own stop, no receipt, and it is not requeued", async () => {
+      const w = await world();
+      await on(w);
+      Object.assign(w.g.world, { protectionStrict: undefined, requiredChecks: [], rules: [] });
+      expect((await tick(w)).steps[0]).toMatchObject({ step: "released", why: "no_required_checks" });
+      expect(mergeCalls(w)).toBe(0);
+      expect(await entry(w)).toMatchObject({ state: "stopped", reason: "no_required_checks" });
+      expect(await needsYou(w)).toMatchObject([{ code: "no_required_checks" }]);
+      expect(await receipts(w)).toEqual([]);
+      await tick(w);
+      expect(await entry(w)).toMatchObject({ state: "stopped", reason: "no_required_checks" });
     });
 
     it("announce is recorded as announce with the version that decided", async () => {

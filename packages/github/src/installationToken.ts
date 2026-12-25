@@ -224,7 +224,7 @@ export class InstallationTokenCache {
  * permission set no other purpose may ask for (see MERGE_GATE_PERMISSIONS). It exists so the check-run, status and
  * branch-protection reads, and the commit-status write, are NOT in the allowlist of every other purpose.
  */
-export const MINT_PURPOSES = ["run", "preview_read", "sitekit_read", "merge_gate", "plan_read", "runner_git", "plane_push", "plane_merge", "plane_publish_read", "branch_delete", "branch_sync", "pairing_read", "issue_read", "receipt_block", "retraction", "revert_pr", "plane_parity", "setup_push", "setup_labels", "setup_finish", "setup_ready", "engine_session", "engine_code_pr", "engine_code_push", "two_repo_check_read"] as const;
+export const MINT_PURPOSES = ["run", "preview_read", "sitekit_read", "merge_gate", "plan_read", "runner_git", "plane_push", "plane_merge", "plane_publish_read", "branch_delete", "branch_sync", "pairing_read", "issue_read", "receipt_block", "retraction", "revert_pr", "plane_parity", "setup_push", "setup_labels", "setup_finish", "setup_ready", "engine_session", "engine_code_pr", "engine_code_push", "two_repo_check_read", "engine_checks_read"] as const;
 export type MintPurpose = (typeof MINT_PURPOSES)[number];
 
 /**
@@ -593,6 +593,22 @@ export function assertIssueReadToken(minted: Pick<MintedAccessToken, "permission
   if (!readOnly || !coversOnly) throw new InstallationTokenError("token_scope_mismatch");
 }
 
+/**
+ * The one read of which checks a base branch requires for an engine update's pull request: `checks: read`, `statuses: read` and `pull_requests: read` of ONE repository. Read-only, fresh for every client and revoked by its
+ * `close()`. Its own purpose so that the shared pull request token is not widened for every caller.
+ */
+export const ENGINE_CHECKS_READ_PERMISSIONS: Readonly<Record<string, "read">> = Object.freeze({ metadata: "read", pull_requests: "read", checks: "read", statuses: "read" });
+
+/** GitHub's answer to an `engine_checks_read` mint must say the token covers exactly the one repository, holds `checks` and `statuses` read, and nothing but reads from the fixed set. */
+export function assertEngineChecksReadToken(minted: Pick<MintedAccessToken, "permissions" | "repositories">, repo: string): void {
+  const perms = minted.permissions;
+  if (perms === undefined || perms === null || typeof perms !== "object" || Array.isArray(perms)) throw new InstallationTokenError("token_scope_mismatch");
+  const readOnly = Object.entries(perms).every(([k, v]) => v === "read" && k in ENGINE_CHECKS_READ_PERMISSIONS) && perms.checks === "read" && perms.statuses === "read";
+  const repos = minted.repositories;
+  const coversOnly = Array.isArray(repos) && repos.length === 1 && repos[0]!.toLowerCase() === repo.toLowerCase();
+  if (!readOnly || !coversOnly) throw new InstallationTokenError("token_scope_mismatch");
+}
+
 /** GitHub's answer to a `pairing_read` mint must say the token covers exactly the one repository asked for and holds `metadata: read` and nothing else. */
 export function assertPairingReadToken(minted: Pick<MintedAccessToken, "permissions" | "repositories">, repo: string): void {
   const perms = minted.permissions;
@@ -797,6 +813,13 @@ export async function getInstallationToken(params: GetInstallationTokenParams): 
     allowed = Object.keys(ISSUE_READ_PERMISSIONS);
     appKind = params.appKind;
     namespace = "issue_read:";
+  } else if (params.purpose === "engine_checks_read" && params.appKind === "team") {
+    // One repository, read-only. Minted per client, never cached.
+    if (isWide(params.scope)) throw new InstallationTokenError("purpose_not_allowed");
+    scope = { repositories: params.scope.repositories, permissions: ENGINE_CHECKS_READ_PERMISSIONS };
+    allowed = Object.keys(ENGINE_CHECKS_READ_PERMISSIONS);
+    appKind = params.appKind;
+    namespace = "engine_checks_read:";
   } else if (params.purpose === "pairing_read" && (params.appKind === "team" || params.appKind === "team_readonly")) {
     // D#598 PAIR-PICKER-API: one repository, metadata read. Minted per read, never cached.
     if (isWide(params.scope)) throw new InstallationTokenError("purpose_not_allowed");
@@ -839,7 +862,7 @@ export async function getInstallationToken(params: GetInstallationTokenParams): 
     throw new InstallationTokenError("permission_not_allowed");
   }
 
-  const neverCached = params.purpose === "issue_read" || params.purpose === "plane_push" || params.purpose === "plane_merge" || params.purpose === "plane_publish_read" || params.purpose === "branch_delete" || params.purpose === "branch_sync" || params.purpose === "pairing_read" || params.purpose === "retraction" || params.purpose === "revert_pr" || params.purpose === "plane_parity" || params.purpose === "setup_push" || params.purpose === "setup_labels" || params.purpose === "setup_finish" || params.purpose === "setup_ready" || params.purpose === "engine_session" || params.purpose === "engine_code_pr" || params.purpose === "engine_code_push" || params.purpose === "two_repo_check_read";
+  const neverCached = params.purpose === "engine_checks_read" || params.purpose === "issue_read" ||params.purpose === "plane_push" || params.purpose === "plane_merge" || params.purpose === "plane_publish_read" || params.purpose === "branch_delete" || params.purpose === "branch_sync" || params.purpose === "pairing_read" || params.purpose === "retraction" || params.purpose === "revert_pr" || params.purpose === "plane_parity" || params.purpose === "setup_push" || params.purpose === "setup_labels" || params.purpose === "setup_finish" || params.purpose === "setup_ready" || params.purpose === "engine_session" || params.purpose === "engine_code_pr" || params.purpose === "engine_code_push" || params.purpose === "two_repo_check_read";
   if (params.fresh === true && !neverCached) throw new InstallationTokenError("purpose_not_allowed");
   // D#598 C4: a plane_push token is never cached on any path, so it is fresh whatever the caller passes. Nothing is read from or written to the cache for it.
   // The same holds for a plane_publish_read token, which is minted and revoked for one proxied request.
@@ -897,6 +920,14 @@ export async function getInstallationToken(params: GetInstallationTokenParams): 
   if (params.purpose === "issue_read") {
     try {
       assertIssueReadToken(minted, (scope as MergeGateScope).repositories[0]);
+    } catch (error) {
+      await params.revoke?.(minted.token).catch(() => undefined);
+      throw error;
+    }
+  }
+  if (params.purpose === "engine_checks_read") {
+    try {
+      assertEngineChecksReadToken(minted, (scope as MergeGateScope).repositories[0]);
     } catch (error) {
       await params.revoke?.(minted.token).catch(() => undefined);
       throw error;

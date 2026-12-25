@@ -308,7 +308,7 @@ describe("installation-wide token (WideScope)", () => {
 
 describe("no purpose ever requests repository administration (D#2 RC-1a, C64 section 3)", () => {
   // A Record keyed by MintPurpose: a new purpose fails typecheck until it is listed here.
-  const KIND: Record<MintPurpose, string> = { run: "team", preview_read: "team_readonly", sitekit_read: "sitekit", merge_gate: "team", plan_read: "team_readonly", runner_git: "team", plane_push: "team", plane_merge: "team", plane_publish_read: "team", branch_delete: "team", branch_sync: "team", pairing_read: "team_readonly", issue_read: "team_readonly", receipt_block: "team", retraction: "team", revert_pr: "team", plane_parity: "team", setup_push: "team", setup_labels: "team", setup_finish: "team", setup_ready: "team", engine_session: "team", engine_code_pr: "team", engine_code_push: "team", two_repo_check_read: "team" };
+  const KIND: Record<MintPurpose, string> = { run: "team", preview_read: "team_readonly", sitekit_read: "sitekit", merge_gate: "team", plan_read: "team_readonly", runner_git: "team", plane_push: "team", plane_merge: "team", plane_publish_read: "team", branch_delete: "team", branch_sync: "team", pairing_read: "team_readonly", issue_read: "team_readonly", engine_checks_read: "team", receipt_block: "team", retraction: "team", revert_pr: "team", plane_parity: "team", setup_push: "team", setup_labels: "team", setup_finish: "team", setup_ready: "team", engine_session: "team", engine_code_pr: "team", engine_code_push: "team", two_repo_check_read: "team" };
   const scopes = [
     { repositories: ["r"] as [string], permissions: { metadata: "write", contents: "write", issues: "write", pull_requests: "write", discussions: "write" } as const },
     { installationWide: true as const, permissions: { metadata: "read" } as const },
@@ -319,7 +319,7 @@ describe("no purpose ever requests repository administration (D#2 RC-1a, C64 sec
       // runner_git takes only metadata and contents, so both generic scopes here are refused outright: runnerProxyDecision.test.ts covers it.
       if (purpose === "runner_git") continue;
       if (purpose === "retraction") continue; // takes exactly one single-key set, not these generic scopes: retraction.test.ts covers it
-      if ((purpose === "merge_gate" || purpose === "plan_read" || purpose === "plane_push" || purpose === "plane_merge" || purpose === "plane_publish_read" || purpose === "branch_delete" || purpose === "branch_sync" || purpose === "pairing_read" || purpose === "issue_read" || purpose === "receipt_block" || purpose === "revert_pr" || purpose === "plane_parity" || purpose === "setup_push" || purpose === "setup_labels" || purpose === "setup_finish" || purpose === "setup_ready" || purpose === "engine_session" || purpose === "engine_code_pr" || purpose === "engine_code_push" || purpose === "two_repo_check_read") && "installationWide" in scope) continue; // refused outright: see the merge_gate, plan_read, plane_push, plane_publish_read and branch_delete tests
+      if ((purpose === "merge_gate" || purpose === "plan_read" || purpose === "plane_push" || purpose === "plane_merge" || purpose === "plane_publish_read" || purpose === "branch_delete" || purpose === "branch_sync" || purpose === "pairing_read" || purpose === "issue_read" || purpose === "engine_checks_read" || purpose === "receipt_block" || purpose === "revert_pr" || purpose === "plane_parity" || purpose === "setup_push" || purpose === "setup_labels" || purpose === "setup_finish" || purpose === "setup_ready" || purpose === "engine_session" || purpose === "engine_code_pr" || purpose === "engine_code_push" || purpose === "two_repo_check_read") && "installationWide" in scope) continue; // refused outright: see the merge_gate, plan_read, plane_push, plane_publish_read and branch_delete tests
       // A plan_read mint is refused unless GitHub's answer says the token is read-only, so the answer says so.
       const answer: { permissions: Record<string, string>; repositories?: string[] } =
         purpose === "plane_push"
@@ -328,6 +328,8 @@ describe("no purpose ever requests repository administration (D#2 RC-1a, C64 sec
             ? { permissions: { metadata: "read" }, repositories: ["r"] }
           : purpose === "issue_read"
             ? { permissions: { metadata: "read", issues: "read" }, repositories: ["r"] }
+          : purpose === "engine_checks_read"
+            ? { permissions: { metadata: "read", pull_requests: "read", checks: "read", statuses: "read" }, repositories: ["r"] }
           : purpose === "plane_publish_read" || purpose === "plane_parity"
             ? { permissions: { metadata: "read", contents: "read" }, repositories: ["r"] }
             : purpose === "plane_merge" || purpose === "branch_delete" || purpose === "setup_push"
@@ -402,6 +404,9 @@ describe("no purpose ever requests repository administration (D#2 RC-1a, C64 sec
       } else if (purpose === "plane_publish_read" || purpose === "plane_parity") {
         // D#598 P1f-4b: whatever the caller asked for, exactly the contents read of the one repository.
         expect(granted).toEqual({ metadata: "read", contents: "read" });
+      } else if (purpose === "engine_checks_read") {
+        // Whatever the caller asked for, exactly the four read levels: nothing can be written with it.
+        expect(granted).toEqual({ metadata: "read", pull_requests: "read", checks: "read", statuses: "read" });
       } else if (purpose === "merge_gate") {
         // D#483 P3: the one purpose that reads branch protection; read-only, and nothing else outside its own list.
         for (const k of keys) expect(Object.keys(MERGE_GATE_PERMISSIONS)).toContain(k);

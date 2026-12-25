@@ -3,7 +3,7 @@ import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { reportError } from "@fx/telemetry";
 import { readPublicPull } from "@fx/core/src/repos/planePushRecord.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
-import { createGitHubMergeGatePort, createPgLocalReviewOptIn, mergeQueue, mergeRecordedHead, readReviewJudgement, type GitHubHttp } from "@fx/pipeline";
+import { createGitHubMergeGatePort, createPgLocalReviewOptIn, hasRequiredCheckOfItsOwn, mergeQueue, mergeRecordedHead, readReviewJudgement, type GitHubHttp } from "@fx/pipeline";
 import type { AdvanceReviewDeps, RunnerPlaneMergeStore } from "@fx/worker";
 import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, DISABLE_AUTO_MERGE_DOCUMENT, MERGE_ARM_READ_DOCUMENT,MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT, type GithubWebhookPayload, type GithubWebhookEventName } from "@fx/github";
 import { createReviewDeps } from "./advanceReview";
@@ -100,6 +100,7 @@ export async function dequeueQueuedItem(pool: Pool, input: { accountId: string; 
 function bindWritebackPort(deps: { pool: Pool; open: typeof openInstallationHttp; github: ReturnType<typeof createGitHubMergeGatePort> }): mergeQueue.WritebackTickPort {
   return {
     merge: (pr, args) => mergeRecordedHead(deps.github, pr, args.sha),
+    ownRequiredCheck: async (pr, sha) => hasRequiredCheckOfItsOwn(await deps.github.getCiSnapshot(pr, sha)),
     open: async (target) => {
       const repo = await withTenant(deps.pool, target.accountId, async (c) =>
         (await c.query<{ gh_owner: string | null; gh_name: string | null; execution_mode: string }>(`SELECT gh_owner, gh_name, execution_mode FROM repos WHERE account_id = $1 AND id = $2`, [target.accountId, target.repoId])).rows[0],

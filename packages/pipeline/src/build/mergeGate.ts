@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { reportError } from "@fx/telemetry";
+import { isOwnRequiredCheck } from "@fx/core/src/requiredChecks.js";
 import { defectUnverifiableSql, environmentSql, findingsSql, installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql } from "@fx/core/src/runActions/retryKind.js";
 import { MAX_REFRESHES } from "../mergeQueue/policy.js";
 import { effectiveRunRows, type HeadRuns } from "../mergeQueue/carryForward.js";
@@ -603,12 +604,7 @@ export function hasRepoOwnCi(snapshot: CiSnapshot): boolean {
   );
 }
 
-/** A required context that is the repository's own: not empty, and neither of the platform's two statuses (its review status, and the Gate 1 status it posts). */
-export function isOwnRequiredCheck(context: string): boolean {
-  // "fx-gate1" is review/gate1Attest.ts's GATE1_CONTEXT, which imports this file; a test pins the two.
-  const name = context.trim().toLowerCase();
-  return name !== "" && name !== REVIEW_STATUS_CONTEXT_NAME.toLowerCase() && name !== "fx-gate1";
-}
+export { isOwnRequiredCheck };
 
 /** The base branch requires at least one check or status of the repository's own. Rules that could not be read count as none. */
 export function hasRequiredCheckOfItsOwn(snapshot: CiSnapshot): boolean {
