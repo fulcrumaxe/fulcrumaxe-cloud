@@ -160,9 +160,20 @@ export function redactingDriver(driver: PageDriver, redact: Redact, lists: Split
       : [];
   return {
     url: () => cleanAddress(driver.url(), gate),
-    scan: async () => {
-      const page = await driver.scan();
-      return { elements: page.elements.slice(0, MAX_ELEMENTS).flatMap(element), text: pageText(page.text, page.glued), ...(page.omitted === undefined ? {} : { omitted: page.omitted }), ...(page.unshown === true ? { unshown: true } : {}) };
+    scan: async (find) => {
+      let page = await driver.scan(find);
+      // A place counts only if it still holds the text once masked: otherwise the count would answer what a masked value contains.
+      if (find !== undefined && page.matched !== undefined) {
+        const flat = (words: string): string => words.toLowerCase().replace(/\s+/g, " ").trim();
+        const holds = (m: unknown): boolean => Array.isArray(m) && m.some((words) => flat(gate(String(words))).includes(flat(find)));
+        const keep = page.matched.flatMap((m, i) => (holds(m) ? [i] : []));
+        if (keep.length !== page.matched.length) {
+          page = await driver.scan(find, keep);
+          // The page may have changed in between: then nothing of it is listed.
+          if (!keep.every((i) => holds(page.matched?.[i]))) return { elements: [], text: "", found: 0 };
+        }
+      }
+      return { elements: page.elements.slice(0, MAX_ELEMENTS).flatMap(element), text: pageText(page.text, page.glued), ...(page.omitted === undefined ? {} : { omitted: page.omitted }), ...(page.unshown === true ? { unshown: true } : {}), ...(Number.isSafeInteger(page.found) ? { found: page.found } : {}) };
     },
     tooLarge: () => driver.tooLarge?.() ?? 0,
     waitText: async (text, ms) => {

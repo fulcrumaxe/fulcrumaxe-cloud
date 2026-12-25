@@ -68,7 +68,7 @@ describe("a pass that lacks evidence is handed back", () => {
     await r.call("press", { key: "Escape" });
     await r.call("snapshot");
     const kept = envelope(pass("c1", { kept: "browser" }));
-    expect((await r.call("submit_answer", kept)).text).toContain("c1: no step quotes a page fact read after a reload with nothing clicked or typed since");
+    expect((await r.call("submit_answer", kept)).text).toContain("c1: no step quotes a page fact read after the reload with nothing typed, chosen or keyed since it");
     await r.call("reload");
     await r.call("snapshot");
     expect((await r.call("submit_answer", kept)).isError).toBe(false);

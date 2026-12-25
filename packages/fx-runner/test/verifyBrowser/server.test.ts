@@ -46,7 +46,7 @@ describe("the tool table", () => {
     // `download_check` (bug 175) is the one name with "download" in it: it saves nothing and reads no body (download.real.test.ts proves both).
     for (const t of toolList().filter((x) => x.name !== "download_check")) expect(t.name, t.name).not.toMatch(banned);
     const props = toolList().flatMap((t) => Object.keys((t.inputSchema as { properties: object }).properties));
-    expect(new Set(props)).toEqual(new Set(["id", "path", "ref", "text", "option", "key", "seconds", "count", "button", "envelope"]));
+    expect(new Set(props)).toEqual(new Set(["id", "path", "ref", "text", "option", "key", "seconds", "count", "button", "envelope", "find"]));
     for (const t of toolList()) expect((t.inputSchema as { additionalProperties: boolean }).additionalProperties).toBe(false);
   });
 
@@ -145,6 +145,20 @@ describe("results are fenced as untrusted", () => {
     const listed = snap.split("\n").filter((l) => /^e\d+ /.test(l)).length;
     expect(listed).toBeLessThan(400);
     expect(snap.slice(0, snap.indexOf("<<UNTRUSTED"))).toContain(`${400 - listed} more elements are not listed.`);
+    await r.server.stop();
+  });
+
+  it("says how many places a part snapshot found, and refuses a text too short to mean one", async () => {
+    const r = rig({ "/": { text: "page", elements: [] } });
+    let asked: string | undefined;
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("open", { path: "/" });
+    const driver = r.driver()!;
+    const scan = driver.scan.bind(driver);
+    driver.scan = async (find?: string) => ({ ...(await scan()), ...(find === undefined ? {} : ((asked = find), { found: 7 })) });
+    expect((await r.call("snapshot", { find: "  Practice " })).text).toContain("found: 7 places with your text, so check which one you mean; the first 5 are listed; only they and what is around them are listed");
+    expect(asked).toBe("Practice");
+    expect((await r.call("snapshot", { find: " a " })).text).toContain("bad_arguments");
     await r.server.stop();
   });
 

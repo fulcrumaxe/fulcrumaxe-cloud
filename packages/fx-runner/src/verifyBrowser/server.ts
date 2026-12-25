@@ -10,7 +10,7 @@ import { MAX_HAND_BACKS, handBackText, lackingIds, missingEvidence, notPassed, s
 import { ANSWER_SCHEMA, REFUSAL_SETTLE_MS, type RefusalLog } from "./refusals.js";
 import { isAllowedUrl, parseBase, resolveOpenPath, type BasePin } from "./pin.js";
 import { ActLog, actKey } from "./acts.js";
-import { cleanPageText, fenced, MAX_RESULT_CHARS, snapshotBody } from "./snapshot.js";
+import { cleanPageText, fenced, MAX_RESULT_CHARS, snapshotBody, FIND_MIN, FIND_PLACES, FIND_COUNTED } from "./snapshot.js";
 import { MAX_JOB_MS, Trace, numbersIn } from "./trace.js";
 
 const JOURNEY_ID = /^[a-z][a-z0-9_]{0,39}$/;
@@ -35,7 +35,7 @@ const REF = { type: "string", max: 8 } as const;
 export const TOOLS: Readonly<Record<string, ToolDef>> = {
   begin_journey: { description: "Start checking a journey, by its id, before any other browser tool; call it again to switch journeys. An answer may quote only what the page showed while that journey was being checked. These tools cannot drag, press a Ctrl or Alt shortcut, choose a file or long-press: when a journey can be done no other way, do not keep searching; answer it \"blocked\" at once, with a step whose \"did\" starts \"needs_gesture: drag\" (or shortcut, file, long_press) and whose dom_fact quotes a line from a snapshot.", props: { id: { type: "string", max: 40 } }, required: ["id"] },
   open: { description: "Open a page of the app by path, for example /items. Takes a path that starts with one slash, never an address.", props: { path: { type: "string", max: 500 } }, required: ["path"] },
-  snapshot: { description: "List the visible buttons, links, fields, headings, status elements and named areas with refs (e1, e2, ...), and a slice of the page text. What is covered or not shown is marked and listed apart, and may not be quoted. An area is listed as region: region \"Desktop\" is the empty desktop, which you can right-click.", props: {}, required: [] },
+  snapshot: { description: "List the visible buttons, links, fields, headings, status elements and named areas with refs (e1, e2, ...), and a slice of the page text. What is covered or not shown is marked and listed apart, and may not be quoted. An area is listed as region: region \"Desktop\" is the empty desktop, which you can right-click. With find, only the places that hold that text are listed: the card or row around it, its controls and its words. Use find once you know what you are looking for; it is much shorter and finds what a full list leaves out. Only the refs of the latest snapshot work.", props: { find: TEXT }, required: [] },
   click: { description: "Click the element with this ref from the latest snapshot. count 2 double-clicks (a desktop-style icon opens its app with a double-click; one click only selects it). A taskbar or toolbar button opens with one click. button \"right\" right-clicks and opens that element's own menu: use it when what a journey names has no button on screen (right-click region \"Desktop\", the empty desktop, for the desktop menu with Wallpaper; an icon, a dock item or a column header for theirs). A menu item with a submenu opens it on a plain click.", props: { ref: REF, count: { type: "integer", max: 2 }, button: { type: "string", enum: ["left", "right"] } }, required: ["ref"] },
   type: { description: "Type text into the text field or textarea with this ref. Password and file fields are refused.", props: { ref: REF, text: TEXT }, required: ["ref", "text"] },
   select: { description: "Choose an option, by its visible label, in the select with this ref.", props: { ref: REF, option: TEXT }, required: ["ref", "option"] },
@@ -93,6 +93,10 @@ function checkArgs(def: ToolDef, args: unknown): Record<string, unknown> | undef
   }
   return given;
 }
+
+/** More than the budget of browser calls, so only a tester that keeps calling after it is spent is cut off. */
+const MAX_SPENT = 1_000;
+const MAX_COVERED = 50;
 
 /** The tools that act on the page, so what it sends afterwards may be the current journey's doing. */
 const ACTIONS: ReadonlySet<string> = new Set(["open", "click", "type", "select", "press", "reload", "download_check"]);
@@ -244,6 +248,12 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   };
   /** The browser's reload count at the journey's last change: a fact read on a later page is one that shows what stayed. */
   const changedAt = (id: string): number | undefined => wroteAt.get(id) ?? actedAt.get(id);
+  /** Change, reload, read, undo: the read stands for the change. A read older than the last writing act but one does not. */
+  const afterChange = (id: string, fact: string): boolean => {
+    const { acts, loose } = writingOf(id);
+    // The page must also have been read for this point after a load that followed its last write: else a lost undo, or a lost second change, is nobody's to see.
+    return !loose && acts > 0 && trace.readSince(id, (wroteAt.get(id) ?? Number.POSITIVE_INFINITY) + 1) && trace.sawFactAfterChange(id, fact, Math.max(1, acts - 1));
+  };
   /** A checked answer with the server's own facts about it, as the browser has them now. */
   const compose = (journeys: Written["journeys"], extra: Record<string, unknown>, waiting: ReturnType<RefusalLog["waiting"]> | undefined): Written => {
     const answer = { journeys };
@@ -275,11 +285,11 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     // `acted`: the journeys where the tester clicked, typed, chose or pressed. A point that only opened and read saved nothing by the tester's own hand.
     const faults = acts === undefined ? [] : answer.journeys.flatMap((j) => (trace.faultsOf(j.id).length === 0 ? [] : [[j.id, trace.faultsOf(j.id)] as const]));
     const seenActs = acts === undefined ? undefined : { ...acts.report(), ...(faults.length === 0 ? {} : { console_kinds: Object.fromEntries(faults) }) };
-    const after = opts.savesPoints !== true ? undefined : { acted: answer.journeys.filter((j) => actedAt.has(j.id)).map((j) => j.id), seen_after_reload:answer.journeys.filter((j) => changedAt(j.id) !== undefined && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, changedAt(j.id)! + 1))).map((j) => j.id),
+    const after = opts.savesPoints !== true ? undefined : { acted: answer.journeys.filter((j) => actedAt.has(j.id)).map((j) => j.id), seen_after_reload:answer.journeys.filter((j) => changedAt(j.id) !== undefined && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, changedAt(j.id)! + 1) || afterChange(j.id, s.dom_fact))).map((j) => j.id),
       // A journey that changed nothing has no last change to be measured from: there, a quoted fact read since its own last reload. Never counted for a change.
       seen_on_reload: answer.journeys.filter((j) => changedAt(j.id) === undefined && lastReloadAt.has(j.id) && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, lastReloadAt.get(j.id)!))).map((j) => j.id) };
     const firsts = opts.savesPoints !== true ? [] : answer.journeys.flatMap((j) => { const line = trace.firstErrorOf(j.id); return line === undefined ? [] : [[j.id, line] as const]; });
-    return { ...answer, ...extra, ...writes, ...reloads, ...after, ...(firsts.length === 0 ? {} : { console_first: Object.fromEntries(firsts) }), ...seenActs, ...record };
+    return { ...answer, ...extra, ...writes, ...reloads, ...after, ...(firsts.length === 0 ? {} : { console_first: Object.fromEntries(firsts) }), ...seenActs, ...record, ...(opts.refusals === undefined ? {} : { tool_calls: spent.slice(), ...(covered.length === 0 ? {} : { covered: covered.slice() }) }) };
   };
   /** Where points are saved one by one, every file but the final answer says `partial`: the cloud never counts such a file as a finished check. */
   const writeAnswer = async (answer: Written, final = false): Promise<void> => {
@@ -332,8 +342,33 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     if (currentJourney !== undefined) actedAt.set(currentJourney, d.reloads());
   };
 
-  /** Records page content the model was shown, with how many reloads came before it. */
-  const observe = (text: string): void => trace.observe(text, driver?.reloads() ?? 0);
+  // How many of a journey's clicks, keys, typings and choices wrote. A write outside one (a page that writes as it loads, or a late one) is nobody's; after the first writing
+  // act it may be a late part of the change or the undo, so it is `loose`, and then only a read after the last write counts.
+  const writing = new Map<string, { acts: number; loose: boolean }>();
+  let span = { acting: false, from: 0 };
+  const writingOf = (id: string): { acts: number; loose: boolean } => {
+    const kept = writing.get(id) ?? { acts: 0, loose: false };
+    if (id !== currentJourney || (driver?.writes() ?? 0) <= span.from) return kept;
+    return span.acting ? { acts: kept.acts + 1, loose: kept.loose } : { acts: kept.acts, loose: kept.loose || kept.acts > 0 };
+  };
+  /** Called before an act, a load or a change of journey: what was written since the last such call is charged to it. */
+  const newSpan = (acting: boolean): void => {
+    if (currentJourney !== undefined) writing.set(currentJourney, writingOf(currentJourney));
+    span = { acting, from: driver?.writes() ?? 0 };
+  };
+  /** Said when an act of this point has written and the page has not been loaded since. */
+  const reloadOwed = (): string =>
+    opts.savesPoints === true && driver !== undefined && currentJourney !== undefined && writingOf(currentJourney).acts > 0 && driver.reloadsSinceWrite() === 0
+      ? "\nnote: this point has saved something since the page was last loaded; it needs one more reload, and a read of the page after it, before it counts."
+      : "";
+
+  // The browser's load count when something was last typed, chosen or keyed: until the next load the screen may hold what the tester put there, so a read then is no proof of what was saved.
+  let typedAt: number | undefined;
+  /** Records page content the model was shown, with how many reloads came before it and, on a page loaded after the latest write, how many writing acts it can show. */
+  const observe = (text: string): void => {
+    if (typedAt !== undefined && typedAt === driver?.reloads()) trace.observe(text);
+    else trace.observe(text, driver?.reloads() ?? 0, currentJourney !== undefined && (driver?.reloadsSinceWrite() ?? 0) > 0 ? writingOf(currentJourney).acts : 0);
+  };
 
   /** Text the model is shown: cleaned, cut and fenced. Not logged for grounding: use `fromPage` for what the page itself held. */
   const shown = (status: string, raw: string, max = MAX_RESULT_CHARS): Reply => ok(fenced(status, cleanPageText(raw, max)));
@@ -415,7 +450,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           needsReload: opts.needsReload,
           writes: (id) => journeyWrites.get(id) ?? 0,
           reloads: (id) => journeyReloads.get(id) ?? 0,
-          readAfterReload: (id, fact) => trace.sawFactSince(id, fact, lastReloadAt.get(id) ?? Number.POSITIVE_INFINITY),
+          readAfterReload: (id, fact) => trace.sawFactSince(id, fact, lastReloadAt.get(id) ?? Number.POSITIVE_INFINITY) || (opts.savesPoints === true && afterChange(id, fact)),
           ...(opts.savesPoints === true ? { readAfterAction: (id: string, fact: string) => changedAt(id) !== undefined && trace.sawFactSince(id, fact, changedAt(id)! + 1), acted: (id: string) => actedAt.has(id) } : {}),
         });
         // A hand-back is a call of the job's budget; with none left the answer stands as it is.
@@ -443,6 +478,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       if (!JOURNEY_ID.test(a.id as string)) return fail("bad_arguments");
       await quietWait();
       settleWrites(true);
+      newSpan(false);
       trace.begin(a.id as string);
       currentJourney = a.id as string;
       opts.refusals?.journey(currentJourney);
@@ -483,6 +519,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         case "open": {
           const target = base === undefined ? undefined : resolveOpenPath(str("path"), base);
           if (target === undefined) return fail("bad_path");
+          newSpan(false);
           await acts?.before(d, currentJourney, { t: "open" });
           await d.go(target);
           reply = shown(blockedBefore > refusalsTold ? "opened (before this, the page tried to load an address outside the app and was refused)" : "opened", where(d));
@@ -490,13 +527,18 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           break;
         }
         case "snapshot": {
-          const page = await d.scan();
+          const find = a.find === undefined ? undefined : str("find").trim();
+          if (find !== undefined && find.length < FIND_MIN) return fail("bad_arguments", `find takes at least ${FIND_MIN} characters`);
+          const page = await d.scan(find);
+          const found = page.found ?? 0;
+          const part = find === undefined ? "" : found === 0 ? "\nfound: no place shows that text now; take a snapshot without find" : found === 1 ? "\nfound: 1 place with your text; only it and what is around it are listed" : `\nfound: ${found}${found >= FIND_COUNTED ? " or more" : ""} places with your text, so check which one you mean${found > FIND_PLACES ? `; the first ${FIND_PLACES} are listed` : ""}; only they and what is around them are listed`;
           const snap = snapshotBody(page.elements, page.text, page.omitted);
           for (const piece of snap.observed) observe(piece);
           const left = snap.omitted === 0 ? "" : `\n${snap.omitted} more elements are not listed. Opening, closing or filtering something, or clicking further down, brings others in.`;
           const unshown = page.unshown === true ? "\nThe page has text, but none of it is shown right now (it may still be appearing). Wait, then take a new snapshot." : "";
-          reply = ok(fenced(`blocked_requests: ${d.blocked().requests}${left}${unshown}`, snap.text));
-          if (currentJourney !== undefined && (d.tooLarge?.() ?? 0) === large && !snap.text.includes("[redacted]")) {
+          reply = ok(fenced(`blocked_requests: ${d.blocked().requests}${part}${left}${unshown}`, snap.text));
+          // A look at a part of the page is no whole look.
+          if (find === undefined && currentJourney !== undefined && (d.tooLarge?.() ?? 0) === large && !snap.text.includes("[redacted]")) {
             poorLook.delete(currentJourney);
             seenWhole.add(currentJourney);
           }
@@ -504,12 +546,14 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         }
         case "click": {
           acted(d);
+          newSpan(true);
           await acts?.before(d, currentJourney, { t: a.button === "right" ? "right" : a.count === 2 ? "double" : "click" }, str("ref"));
           const after = await d.click(str("ref"), a.count === 2 ? 2 : 1, a.button === "right" ? "right" : undefined);
           reply = shown(a.button !== "right" ? "clicked" : after?.menu === false ? "right-clicked, but no menu appeared" : "right-clicked", where(d));
           break;
         }
         case "download_check": {
+          newSpan(false);
           await acts?.before(d, currentJourney, { t: "download" }, str("ref"));
           const proof = await d.downloadCheck(str("ref"));
           // The values are what the app's headers said, cleaned to a short alphabet in download.ts; they are the only text of this tool the answer may quote.
@@ -519,32 +563,40 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         }
         case "type":
           acted(d);
+          newSpan(true);
           await acts?.before(d, currentJourney, { t: "type" });
+          typedAt = d.reloads();
           await d.fill(str("ref"), str("text"));
           reply = ok("typed");
           break;
         case "select":
           acted(d);
+          newSpan(true);
           await acts?.before(d, currentJourney, { t: "select" });
+          typedAt = d.reloads();
           await d.choose(str("ref"), str("option"));
           reply = ok("selected");
           break;
         case "press":
           acted(d);
+          newSpan(true);
           await acts?.before(d, currentJourney, { t: "key", key: actKey(str("key")) });
+          typedAt = d.reloads();
           await d.press(str("key"));
           reply = ok("pressed");
           break;
         case "reload":
+          newSpan(false);
           await acts?.before(d, currentJourney, { t: "reload" });
           await d.reload();
           reply = shown("reloaded", where(d));
           break;
         case "wait_text": {
           const found = await d.waitText(str("text"), (a.seconds === undefined ? 5 : (a.seconds as number)) * 1000);
+          if (found === false && currentJourney !== undefined && (d.unseen?.() ?? 0) > unseenBefore && covered.length < MAX_COVERED) covered.push([currentJourney, spent.length, str("text").slice(0, 100)]);
           // Seen now: what was hidden before is not held against the point.
           if (found !== false && currentJourney !== undefined) unseen.get(currentJourney)?.delete(`text:${str("text")}`);
-          reply = typeof found === "string" ? fromPage("text_visible", found, 300) : ok(found ? "text_visible" : (d.tooLarge?.() ?? 0) > large ? "text_not_checked: the page was too large to check; report the point blocked, not failed" : noteUnseen() ? 'text_unseen: the text is on the page but cannot be seen. If you can also SEE a fault (an error, a wrong value), add "visible_fault": "<the line that shows it>" to this journey when you answer; without it a person judges this point. A pass also goes to a person while this text stays unseen: uncover it and look for it again if you can.' : "text_not_visible");
+          reply = typeof found === "string" ? fromPage("text_visible", found, 300) : ok(found ? "text_visible" : (d.tooLarge?.() ?? 0) > large ? "text_not_checked: the page was too large to check; report the point blocked, not failed" : noteUnseen() ? 'text_unseen: the text is on the page but cannot be seen, most often because another window or a dialog covers it: bring it to the front and look again. If you can also SEE a fault (an error, a wrong value), add "visible_fault": "<the line that shows it>" to this journey when you answer; without it a person judges this point. A pass also goes to a person while this text stays unseen: uncover it and look for it again if you can.' : "text_not_visible");
           break;
         }
         default: {
@@ -571,6 +623,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     }
     noteTooLarge();
     settleWrites();
+    if (["click", "type", "select", "press", "snapshot"].includes(name as string)) reply = { ...reply, text: reply.text + reloadOwed() };
     lastActionAt = Date.now();
     return (await afterAction(d, blockedBefore)) ?? reply;
   };
@@ -619,13 +672,22 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   };
 
   /** Every reply goes through here last: the exact bypass secret, should a page echo the header it was sent, is replaced by a fixed placeholder. */
+  // What the check spent its calls and time on, kept where refusals are: the tool, when it began, how long it took and how long its answer was. Nothing it said or was told.
+  const born = now();
+  const spent: [tool: string, atMs: number, ms: number, chars: number][] = [];
+  // A waited-for text that was on the page and could not be seen: the point, the call's place in `spent`, and the tester's own search words, cut short. Never the page's.
+  const covered: [journey: string, call: number, sought: string][] = [];
   const call = async (name: unknown, args: unknown): Promise<Reply> => {
+    const from = now();
     const before = handBacks;
     const reply = await callRaw(name, args);
     const takenBack = await tightenHeld(name, args, handBacks !== before);
     // The tester is told, or it would go on saving new points only and never learn that earlier passes no longer count.
     const note = takenBack.length === 0 ? "" : `\nNo longer counted as passed, because this submit_answer did not say so or could not be read: ${takenBack.join(", ")}. Send each of them again.`;
-    return { ...reply, text: scrub(reply.text + note) };
+    const text = scrub(reply.text + note);
+    const tool = typeof name === "string" && Object.hasOwn(toolTable(opts.savesPoints === true), name) ? name : "unknown";
+    if (opts.refusals !== undefined && spent.length < MAX_SPENT) spent.push([tool, from - born, now() - from, text.length]);
+    return { ...reply, text };
   };
 
   const send = (message: unknown): void => void opts.output.write(`${JSON.stringify(message)}\n`);
