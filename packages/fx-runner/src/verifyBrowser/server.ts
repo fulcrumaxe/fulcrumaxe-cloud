@@ -9,6 +9,7 @@ import { SIGNED_IN_AS_UNAVAILABLE, groundAnswer, MAX_CONSOLE_ERRORS } from "./gr
 import { MAX_HAND_BACKS, handBackText, lackingIds, missingEvidence, notPassed, stricter, withdraw, type SeenFailUnsure, type Written } from "./handBack.js";
 import { ANSWER_SCHEMA, REFUSAL_SETTLE_MS, type RefusalLog } from "./refusals.js";
 import { isAllowedUrl, parseBase, resolveOpenPath, type BasePin } from "./pin.js";
+import { ActLog, actKey } from "./acts.js";
 import { cleanPageText, fenced, MAX_RESULT_CHARS, snapshotBody } from "./snapshot.js";
 import { MAX_JOB_MS, Trace, numbersIn } from "./trace.js";
 
@@ -148,6 +149,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   const open = opts.openDriver ?? launchDriver;
   const scrub = (text: string): string => (opts.bypassSecret === undefined || opts.bypassSecret === "" ? text : text.split(opts.bypassSecret).join("[redacted]"));
   let driver: PageDriver | undefined;
+  // What each act was seen to do (acts.ts), kept where refusals are: the sandbox. Recorded only.
+  const acts = opts.refusals === undefined ? undefined : new ActLog();
   // Bug 175: the state-changing requests the driver's route counted, attributed to the journey being checked when they were seen. A request that fires after a tool call returned lands in the
   // next settle (the next tool call, a journey switch, or the answer), always under the journey that was current at that moment.
   const journeyWrites = new Map<string, number>();
@@ -270,11 +273,13 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     // A journey that wrote is measured from its last write. One that did not (what the browser keeps sends nothing) is measured from its last action, so there the page is read
     // after the reload before anything else is clicked.
     // `acted`: the journeys where the tester clicked, typed, chose or pressed. A point that only opened and read saved nothing by the tester's own hand.
+    const faults = acts === undefined ? [] : answer.journeys.flatMap((j) => (trace.faultsOf(j.id).length === 0 ? [] : [[j.id, trace.faultsOf(j.id)] as const]));
+    const seenActs = acts === undefined ? undefined : { ...acts.report(), ...(faults.length === 0 ? {} : { console_kinds: Object.fromEntries(faults) }) };
     const after = opts.savesPoints !== true ? undefined : { acted: answer.journeys.filter((j) => actedAt.has(j.id)).map((j) => j.id), seen_after_reload:answer.journeys.filter((j) => changedAt(j.id) !== undefined && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, changedAt(j.id)! + 1))).map((j) => j.id),
       // A journey that changed nothing has no last change to be measured from: there, a quoted fact read since its own last reload. Never counted for a change.
       seen_on_reload: answer.journeys.filter((j) => changedAt(j.id) === undefined && lastReloadAt.has(j.id) && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, lastReloadAt.get(j.id)!))).map((j) => j.id) };
     const firsts = opts.savesPoints !== true ? [] : answer.journeys.flatMap((j) => { const line = trace.firstErrorOf(j.id); return line === undefined ? [] : [[j.id, line] as const]; });
-    return { ...answer, ...extra, ...writes, ...reloads, ...after, ...(firsts.length === 0 ? {} : { console_first: Object.fromEntries(firsts) }), ...record };
+    return { ...answer, ...extra, ...writes, ...reloads, ...after, ...(firsts.length === 0 ? {} : { console_first: Object.fromEntries(firsts) }), ...seenActs, ...record };
   };
   /** Where points are saved one by one, every file but the final answer says `partial`: the cloud never counts such a file as a finished check. */
   const writeAnswer = async (answer: Written, final = false): Promise<void> => {
@@ -312,7 +317,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     if (driver !== undefined) return driver;
     const executablePath = opts.executablePath ?? findChromium(opts.hostEnv);
     if (executablePath === undefined) throw new ToolError("no_browser");
-    const started = await open({ base, executablePath, jobDir: opts.jobDir, storageStatePath: opts.storageStatePath, hostEnv: opts.hostEnv, ignoreHttpsErrors: opts.ignoreHttpsErrors, ...(opts.bypassSecret !== undefined && bypassAllowedFor(base, opts.cloudOrigin) ? { bypassSecret: opts.bypassSecret } : {}), ...(opts.log === undefined ? {} : { log: opts.log }), onConsole: (t, x, r) => trace.console(t, cleanPageText(x, 300), r), ...(opts.refusals === undefined ? {} : { refusals: opts.refusals }) });
+    const started = await open({ base, executablePath, jobDir: opts.jobDir, storageStatePath: opts.storageStatePath, hostEnv: opts.hostEnv, ignoreHttpsErrors: opts.ignoreHttpsErrors, ...(opts.bypassSecret !== undefined && bypassAllowedFor(base, opts.cloudOrigin) ? { bypassSecret: opts.bypassSecret } : {}), ...(opts.log === undefined ? {} : { log: opts.log }), onConsole: (t, x, r) => trace.console(t, cleanPageText(x, 300), r), ...(opts.refusals === undefined ? {} : { onFault: (kind: string) => trace.fault(kind) }), ...(opts.refusals === undefined ? {} : { refusals: opts.refusals }) });
     // The job may have been stopped while the browser was starting: nothing launched after a stop is kept.
     if (stopped) {
       await started.close().catch(() => undefined);
@@ -441,6 +446,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       trace.begin(a.id as string);
       currentJourney = a.id as string;
       opts.refusals?.journey(currentJourney);
+      acts?.journey(currentJourney);
       if (!journeyWrites.has(currentJourney)) journeyWrites.set(currentJourney, 0);
       if (!journeyReloads.has(currentJourney)) journeyReloads.set(currentJourney, 0);
       return ok("journey started");
@@ -477,6 +483,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         case "open": {
           const target = base === undefined ? undefined : resolveOpenPath(str("path"), base);
           if (target === undefined) return fail("bad_path");
+          await acts?.before(d, currentJourney, { t: "open" });
           await d.go(target);
           reply = shown(blockedBefore > refusalsTold ? "opened (before this, the page tried to load an address outside the app and was refused)" : "opened", where(d));
           refusalsTold = blockedBefore;
@@ -497,11 +504,13 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         }
         case "click": {
           acted(d);
+          await acts?.before(d, currentJourney, { t: a.button === "right" ? "right" : a.count === 2 ? "double" : "click" }, str("ref"));
           const after = await d.click(str("ref"), a.count === 2 ? 2 : 1, a.button === "right" ? "right" : undefined);
           reply = shown(a.button !== "right" ? "clicked" : after?.menu === false ? "right-clicked, but no menu appeared" : "right-clicked", where(d));
           break;
         }
         case "download_check": {
+          await acts?.before(d, currentJourney, { t: "download" }, str("ref"));
           const proof = await d.downloadCheck(str("ref"));
           // The values are what the app's headers said, cleaned to a short alphabet in download.ts; they are the only text of this tool the answer may quote.
           observe(proofValues(proof));
@@ -510,20 +519,24 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         }
         case "type":
           acted(d);
+          await acts?.before(d, currentJourney, { t: "type" });
           await d.fill(str("ref"), str("text"));
           reply = ok("typed");
           break;
         case "select":
           acted(d);
+          await acts?.before(d, currentJourney, { t: "select" });
           await d.choose(str("ref"), str("option"));
           reply = ok("selected");
           break;
         case "press":
           acted(d);
+          await acts?.before(d, currentJourney, { t: "key", key: actKey(str("key")) });
           await d.press(str("key"));
           reply = ok("pressed");
           break;
         case "reload":
+          await acts?.before(d, currentJourney, { t: "reload" });
           await d.reload();
           reply = shown("reloaded", where(d));
           break;
@@ -544,7 +557,9 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           reply = fromPage(`numbers: ${JSON.stringify(numbers)}${partly ? " (part of this text is hidden from you: if what you look for is missing, report the point blocked, not failed)" : ""}`, text);
         }
       }
+      if (ACTIONS.has(name as string)) await acts?.after();
     } catch (error) {
+      if (ACTIONS.has(name as string)) await acts?.after(true);
       noteTooLarge();
       noteUnseen();
       settleWrites();

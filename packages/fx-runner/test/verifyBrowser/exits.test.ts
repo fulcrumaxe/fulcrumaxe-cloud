@@ -26,7 +26,7 @@ const EXITS: Record<string, { plant: (d: FakeDriver, raw: string) => void; read:
   url: { plant: (d, raw) => (d.current = `${BASE}/x?q=${encodeURIComponent(raw)}`), read: (d) => d.url() },
 };
 /** The methods that carry no page text: actions, counts, and the account login our own lookup read (the answer it goes into passes the same gate). */
-const NO_TEXT = ["go", "click", "fill", "choose", "press", "reload", "blocked", "writes", "reloads", "reloadsSinceWrite", "activity", "identity", "close", "tooLarge", "textHidden", "unseen"];
+const NO_TEXT = ["go", "click", "fill", "choose", "press", "reload", "blocked", "writes", "reloads", "reloadsSinceWrite", "activity", "identity", "close", "tooLarge", "textHidden", "unseen", "quietWrites", "look"];
 
 const halves = (value: string, between: string): string => value.slice(0, value.indexOf(value.includes("@") ? "@" : "-") + 1) + between + value.slice(value.indexOf(value.includes("@") ? "@" : "-") + 1);
 const FORMS: [string, (value: string) => string][] = [
@@ -38,6 +38,12 @@ const FORMS: [string, (value: string) => string][] = [
 const squeeze = (value: unknown): string => JSON.stringify(value).replace(/\\n|\\u[0-9a-f]{4}|%20|%0A|[\s\uE000\uE001]/gi, "");
 
 describe("page text leaves through one gate", () => {
+  it("lets only our own words through a look", async () => {
+    const d = new FakeDriver({}) as FakeDriver & { look: (ref?: string) => Promise<unknown> };
+    d.look = async () => ({ dialogs: 1, backs: 0, note: "words of the page", on: { role: "button", words: ["delete", "words of the page"], only: false } });
+    expect(await redactingDriver(d, redactShapes, SPLIT_SHAPES).look!()).toEqual({ dialogs: 1, backs: 0, on: { role: "button", words: ["delete"], only: false } });
+  });
+
   it("has every method of the driver placed, as an exit in the table or as one that carries no text", () => {
     expect(Object.keys(redactingDriver(new FakeDriver({}), redact, SPLIT_SHAPES)).sort()).toEqual([...Object.keys(EXITS), ...NO_TEXT].sort());
   });

@@ -841,6 +841,7 @@ export interface Operations {
               put_back?: "done" | "pending" | "failed";
             };
             console_errors: number;
+            console_kinds?: Array<string>;
             refused?: Array<string>;
             refused_more?: boolean;
             for_person?: string;
@@ -952,6 +953,7 @@ export interface Operations {
           put_back?: "done" | "pending" | "failed";
         };
         console_errors: number;
+        console_kinds?: Array<string>;
         refused?: Array<string>;
         refused_more?: boolean;
         for_person?: string;

@@ -18,6 +18,11 @@ const PRESS = '(?:press(?:es|ed|ing)?|click(?:s|ed|ing)?|tap(?:s|ped|ping)?)';
 const ON_ROW = '(?: on (?:a|the|the same) row)?';
 /** What a slot takes: a quoted text, or a capitalised word that is not a key or a button of these forms. */
 const FILLS_A_SLOT = /\bQ\b|\b(?!(?:Escape|Esc|Delete|Remove|Keep|Cancel|Apply|No)\b)[A-Z]/;
+/**
+ * The same names standing IN a slot fill it: after "shows", "reads" or "to" (one name; the two joined are the row's own buttons), or naming a dialog, window, panel
+ * or menu ("the Cancel everything dialog").
+ */
+const BUTTON_IN_A_SLOT = /\b(?:shows?|reads?|to) (?:the |its )?(?:Escape|Esc|Delete|Remove|Keep|Cancel|Apply|No)\b(?![+])|\b(?:Escape|Esc|Delete|Remove|Keep|Cancel|Apply|No)(?: (?!closes\b|keeps\b|leaves\b|opens\b|the\b|a\b)[a-z]+)? (?=(?:dialog|window|panel|menu)\b)/;
 
 export interface Form {
   source: string;
@@ -152,7 +157,7 @@ function clausesOf(text: string, more: boolean): { read: string; shown: string }
 function reading(text: string, more: boolean): { ok: boolean; backsOut: boolean; unread?: string } {
   const clauses = clausesOf(text, more);
   // With the further forms, a form with a slot reads only a clause that leaves the slot empty.
-  const is = (one: Form, read: string): boolean => one.test(read) && !(more && one.slot === 'open' && FILLS_A_SLOT.test(read));
+  const is = (one: Form, read: string): boolean => one.test(read) && !(more && one.slot === 'open' && (FILLS_A_SLOT.test(read) || BUTTON_IN_A_SLOT.test(read)));
   const any = (forms: readonly Form[], read: string): boolean => forms.some((one) => is(one, read));
   const further = (forms: readonly Form[], read: string): boolean => more && any(forms, read);
   const has = (one: Form): boolean => clauses.some(({ read }) => further([one], read));
@@ -202,8 +207,8 @@ function eitherReading(text: string): { ok: boolean; backsOut: boolean; unread?:
   const first = reading(text, false);
   if (first.ok) return first;
   const second = reading(text, true);
-  // Where a slot is filled the further forms do not apply, so the first reading says what stopped it.
-  return second.ok || !FILLS_A_SLOT.test(clausesOf(text, true).map((clause) => clause.read).join(' ')) ? second : first;
+  // The further forms read more clauses, so where neither reading passes, theirs names the clause nobody reads; the first speaks only when theirs names none.
+  return second.ok || second.unread !== undefined ? second : first;
 }
 
 /** Whether a point only backs out by the first forms alone. */

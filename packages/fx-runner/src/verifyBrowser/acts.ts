@@ -1,0 +1,275 @@
+/**
+ * D#6: what the browser server saw each act of the tester do, so that a point can later be judged by the acts and not by its words. Recorded only: nothing here
+ * decides anything. The page is untrusted, so nothing it says is stored: an element's name is reduced to the words of a fixed list, a role to a fixed set, and the
+ * rest is counts. What a failed load or a page error was is kept the same way, as a method, a path with its ids taken out and a status, or the error's type.
+ */
+export const BACK_WORDS = ["keep", "cancel", "no"] as const;
+export const CONFIRM_WORDS = ["delete", "remove", "apply", "save", "yes", "ok"] as const;
+const WORDS: readonly string[] = [...BACK_WORDS, ...CONFIRM_WORDS];
+export const ACT_ROLES = ["button", "link", "menuitem", "checkbox", "radio", "tab", "option", "select", "field", "region", "other"] as const;
+export const ACTS_VERSION = 1;
+/** Per journey, and for the whole answer: past either, the journey's list says `more`, so a record that was cut off is known to be. */
+export const ACTS_PER_JOURNEY = 60;
+export const ACTS_MAX = 600;
+export const FAULTS_MAX = 5;
+/** How long one look at the page may take: a limit of our own, since a blocked page answers when it likes, or never. */
+export const LOOK_MS = 2_000;
+const LATE = Symbol("late");
+
+export type ActKind = "click" | "double" | "right" | "key" | "type" | "select" | "reload" | "open" | "download";
+export type ActKey = "enter" | "space" | "escape" | "delete" | "other";
+
+/** What is on screen: how many dialogs, how many buttons that back out of something, and the element acted on. */
+export interface ActSight {
+  dialogs: number;
+  backs: number;
+  on?: { role: (typeof ACT_ROLES)[number]; words: string[]; only: boolean };
+}
+
+export interface Act {
+  t: ActKind;
+  key?: ActKey;
+  role?: string;
+  words?: string[];
+  /** The element's whole name is that one word. */
+  only?: true;
+  before?: { dialogs: number; backs: number };
+  after?: { dialogs: number; backs: number };
+  /** Writes the browser sent from this act until the next one, and the app's own that are not counted as a save (preferences, the shell session). */
+  writes: number;
+  quiet: number;
+  /** Writes sent between the act before and this one, the look at the page included: no act's own. */
+  between?: number;
+  quiet_between?: number;
+  /** The page could not be looked at for this act. */
+  unseen?: true;
+  failed?: true;
+}
+
+interface Counted {
+  writes: number;
+  quiet: number;
+}
+
+interface Kept {
+  list: Act[];
+  more: boolean;
+  /** Writes of this journey's time that no act holds: past the cap, or with no act after them. */
+  loose?: Counted;
+}
+
+export interface ActRecord {
+  journeys: Record<string, Kept>;
+  /** Writes sent while no journey was current. With each act's own and between, and each journey's loose, they add up to every write. */
+  rest?: Counted;
+}
+
+/**
+ * Runs in the page, on the element given or on the focused one. `readSight` holds its answer to the fixed shape, but the page can still say what it likes within it:
+ * a delete button can be reported as a cancel, with a dialog that is not there. Page words and dialog counts may hold a point, never pass one alone.
+ */
+export const SIGHT_SCRIPT = `((el) => {
+  const words = ${JSON.stringify(WORDS)};
+  const back = ${JSON.stringify(BACK_WORDS)};
+  const type = (e) => (e.getAttribute('type') || '').toLowerCase();
+  const pressable = (e) => e.tagName === 'INPUT' && ['button', 'submit', 'reset'].includes(type(e));
+  const roleOf = (e) => {
+    const role = (e.getAttribute('role') || '').toLowerCase();
+    if (['button', 'link', 'menuitem', 'checkbox', 'radio', 'tab', 'option', 'region'].includes(role)) return role;
+    if (e.tagName === 'BUTTON' || e.tagName === 'SUMMARY' || pressable(e)) return 'button';
+    if (e.tagName === 'A') return 'link';
+    if (e.tagName === 'SELECT') return 'select';
+    if (e.tagName === 'INPUT' && (type(e) === 'checkbox' || type(e) === 'radio')) return type(e);
+    return e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' ? 'field' : 'other';
+  };
+  const nameOf = (e) => e.getAttribute('aria-label') || (pressable(e) ? e.value : e.textContent) || e.getAttribute('title') || '';
+  const said = (e) => String(nameOf(e)).toLowerCase().split(/[^\\p{L}]+/u).filter(Boolean);
+  const visible = (e) => e.getClientRects().length > 0 && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  const count = (selector, test) => Math.min(999, [...document.querySelectorAll(selector)].filter((e) => visible(e) && test(e)).length);
+  const sight = {
+    dialogs: count('dialog[open],[role=dialog],[role=alertdialog],[aria-modal="true"]', () => true),
+    backs: count('button,[role=button],input[type=button],input[type=submit]', (e) => said(e).some((w) => back.includes(w))),
+  };
+  const target = el || document.activeElement;
+  if (!target || target === document.body || target === document.documentElement) return sight;
+  const role = roleOf(target);
+  // The name of a thing that holds other things is their names too: only a control's is read.
+  const all = ['other', 'region', 'field', 'select'].includes(role) ? [] : said(target);
+  sight.on = { role, words: words.filter((w) => all.includes(w)), only: all.length === 1 && words.includes(all[0]) };
+  return sight;
+})`;
+
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+const count = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 999;
+
+export function readSight(value: unknown): ActSight | undefined {
+  if (!isObject(value) || !count(value.dialogs) || !count(value.backs)) return undefined;
+  const sight: ActSight = { dialogs: value.dialogs, backs: value.backs };
+  const on = value.on;
+  if (on === undefined) return sight;
+  if (!isObject(on) || !ACT_ROLES.includes(on.role as never) || !Array.isArray(on.words) || typeof on.only !== "boolean") return undefined;
+  return { ...sight, on: { role: on.role as never, words: WORDS.filter((w) => (on.words as unknown[]).includes(w)), only: on.only } };
+}
+
+export const actKey = (key: string): ActKey => {
+  const word = key.toLowerCase();
+  return word === "enter" || word === "space" || word === "escape" || word === "delete" ? word : "other";
+};
+
+/** Path parts that are our own route words. Any other part is an id to us, letters only included: a person's name can be one. */
+const ROUTE_WORDS: ReadonlySet<string> = new Set(
+  [
+    "abandon accept account action-rules activity adopt-plan agents answer api app-bridge-calls app-installs approve approve-batch approve-rules apps ask-settings asks assets assistant attest",
+    "audit audit-log auth autostart-envelope back-to-discussion billing bridge bring budgets build-concurrency calls cancel candidates catalog check checkout-session clear close commands comments",
+    "confirm context context-rules context-settings core corrections create-intent csp-report decide decide-batch decision-asks decision-settings decisions delete delete-data delete-orphan",
+    "delete-with-project deliveries deny details device dial disconnect-all discovery discussions dismiss done edit engine engine-command engine-quantity envelope-margin envelopes estimate events",
+    "export fill-gaps finish follow-up follow-ups gap-check gates generate github github-identity halt handoff health hetzner history image insight install install-url interview-manifests",
+    "interview-sessions interview-settings issues keep labs lanes latest link log lookup machine-credentials machine-servers machine-ssh-keys machines make-item memory merge merge-ready messages",
+    "mode model-connection model-limits new-project-interview not-sure notices notification-preferences oauth onboarding open open-pr pairing park paths pause pending-counts plan plan-imports",
+    "plan-writeback poll portal-session prd preflight preset preview priority probe proposals public-branch question queue queue-again quote reapprove reboot receipts redeliver reject release",
+    "remove-from-queue render reopen replace repos request-changes reset respec restore restore-previous resume resync retry retry-push reversals reverse revert review reviewed revisions revoke",
+    "revoke-mine roles rollback rotate-secret rum run-actions run-limits runner runner-concurrency runner-routing runners runs scaleway scopes setting settings setup-checkout setup-requests shell",
+    "signals site-versions sites skip stalled-items start stats stripe sub-items sync-cancel sync-checkout sync-status system test timeline tokens track treat-as-feature twin twin-create twins",
+    "uninstall usage v1 vercel-connection verify-again verify-attempts verify-judgement verify-judgement-bug verify-settings verify-sign-in versions visual-qa wallpapers watch webhook-endpoints",
+    "withdraw withdraw-approval work-items",
+  ].flatMap((line) => line.split(" ")),
+);
+
+export function failedLoadKind(method: string, url: string, status: number): string {
+  let path = "/";
+  try {
+    path = new URL(url).pathname.split("/").slice(0, 9).map((part) => (part === "" || ROUTE_WORDS.has(part) ? part : ":id")).join("/");
+  } catch {
+    // fx-swallow-ok: an address that does not parse is reported without a path
+  }
+  return `request failed: ${/^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(method) ? method : "OTHER"} ${path.slice(0, 120)} ${status}`;
+}
+
+export const pageErrorKind = (name: string): string => `page error: ${/^(?:[A-Z][A-Za-z]{0,30})?(?:Error|Exception)$/.test(name) ? name : "Error"}`;
+
+export interface ActDriver {
+  writes(): number;
+  quietWrites?(): number;
+  look?(ref?: string): Promise<unknown>;
+}
+
+interface Open {
+  act: Act;
+  driver: ActDriver;
+  writes: number;
+  quiet: number;
+}
+
+const counted = (driver: ActDriver): { writes: number; quiet: number } => ({ writes: driver.writes(), quiet: driver.quietWrites?.() ?? 0 });
+
+export class ActLog {
+  private readonly journeys = new Map<string, Kept>();
+  private current: Kept | undefined;
+  private readonly rest: Counted = { writes: 0, quiet: 0 };
+  private total = 0;
+  private last: Open | undefined;
+  /** How far each driver's writes have been placed. */
+  private readonly placed = new Map<ActDriver, Counted>();
+  /** A look went unanswered: the document is not asked again until a reload or an open brings another. */
+  private blind = false;
+
+  constructor(private readonly lookMs = LOOK_MS) {}
+
+  journey(id: string): void {
+    this.settle();
+    this.last = undefined;
+    if (!this.journeys.has(id) && this.journeys.size < 100) this.journeys.set(id, { list: [], more: false });
+    this.current = this.journeys.get(id);
+  }
+
+  /** Before the act: what is on screen and, for a click or an Enter or Space, what is acted on. */
+  async before(driver: ActDriver, journey: string | undefined, act: { t: ActKind; key?: ActKey }, ref?: string): Promise<void> {
+    // Sealed before the look: a write sent while we look is between acts, not the earlier act's.
+    this.seal();
+    this.last = undefined;
+    if (!this.placed.has(driver)) this.placed.set(driver, { writes: 0, quiet: 0 });
+    const kept = journey === undefined ? undefined : this.journeys.get(journey);
+    if (kept === undefined) return;
+    if (kept.list.length >= ACTS_PER_JOURNEY || this.total >= ACTS_MAX) {
+      kept.more = true;
+      return;
+    }
+    const sight = await this.sight(driver, ref);
+    if (act.t === "reload" || act.t === "open") this.blind = false;
+    const entry: Act = { ...act, writes: 0, quiet: 0 };
+    if (sight === undefined) entry.unseen = true;
+    else {
+      entry.before = { dialogs: sight.dialogs, backs: sight.backs };
+      // A key other than Enter or Space is not a press of what has the focus.
+      const presses = act.t === "click" || act.t === "double" || act.t === "right" || act.t === "download" || act.key === "enter" || act.key === "space";
+      if (presses && sight.on !== undefined) Object.assign(entry, { role: sight.on.role, words: sight.on.words, ...(sight.on.only ? { only: true as const } : {}) });
+    }
+    kept.list.push(entry);
+    this.total += 1;
+    const at = counted(driver);
+    const placed = this.placed.get(driver)!;
+    if (at.writes > placed.writes) entry.between = at.writes - placed.writes;
+    if (at.quiet > placed.quiet) entry.quiet_between = at.quiet - placed.quiet;
+    this.placed.set(driver, at);
+    this.last = { act: entry, driver, ...at };
+  }
+
+  async after(failed = false): Promise<void> {
+    const open = this.last;
+    if (open === undefined) return;
+    if (failed) open.act.failed = true;
+    const sight = await this.sight(open.driver);
+    if (sight === undefined) open.act.unseen = true;
+    else open.act.after = { dialogs: sight.dialogs, backs: sight.backs };
+  }
+
+  private async sight(driver: ActDriver, ref?: string): Promise<ActSight | undefined> {
+    if (this.blind) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const late = new Promise<typeof LATE>((resolve) => {
+        timer = setTimeout(resolve, this.lookMs, LATE);
+      });
+      const seen = await Promise.race([driver.look?.(ref), late]);
+      if (seen !== LATE) return readSight(seen);
+      this.blind = true;
+      return undefined;
+    } catch {
+      // fx-swallow-ok: a page that cannot be looked at is recorded as unseen
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** The last act takes the writes seen since it, a late one included. */
+  private seal(): void {
+    const open = this.last;
+    if (open === undefined) return;
+    const at = counted(open.driver);
+    open.act.writes = at.writes - open.writes;
+    open.act.quiet = at.quiet - open.quiet;
+    this.placed.set(open.driver, at);
+  }
+
+  /** Seals the last act and gives whatever no act holds to the current journey, or to the run when there is none. */
+  private settle(): void {
+    this.seal();
+    for (const [driver, placed] of this.placed) {
+      const at = counted(driver);
+      const writes = at.writes - placed.writes;
+      const quiet = at.quiet - placed.quiet;
+      if (writes <= 0 && quiet <= 0) continue;
+      const into = this.current === undefined ? this.rest : (this.current.loose ??= { writes: 0, quiet: 0 });
+      into.writes += writes;
+      into.quiet += quiet;
+      this.placed.set(driver, at);
+    }
+  }
+
+  report(): { acts_v: number; acts: ActRecord } {
+    this.settle();
+    const rest = this.rest.writes > 0 || this.rest.quiet > 0 ? { rest: { ...this.rest } } : {};
+    return { acts_v: ACTS_VERSION, acts: { ...rest, journeys: Object.fromEntries([...this.journeys].map(([id, kept]) => [id, { ...kept, list: kept.list.map((a) => ({ ...a })) }])) } };
+  }
+}

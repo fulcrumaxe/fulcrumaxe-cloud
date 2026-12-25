@@ -2,6 +2,7 @@ import { stripControlTokens } from "../assistant/fence.js";
 import { launchDriver, REF, type DriverConfig, type PageDriver } from "./driver.js";
 import { firewallCaSpki, SANDBOX_FIREWALL_CA_FILE } from "./firewallCa.js";
 import { setPlaywrightLoader, type PlaywrightLoader } from "./loadPlaywright.js";
+import { readSight } from "./acts.js";
 import { RefusalLog } from "./refusals.js";
 import { startVerifyBrowserServer, type ServerOptions } from "./server.js";
 import { cleanPageText, MAX_ELEMENTS, type RawElement, maskSplit, maskSqueezed, PASSED_OVER_ON_A_PAGE } from "./snapshot.js";
@@ -187,6 +188,9 @@ export function redactingDriver(driver: PageDriver, redact: Redact, lists: Split
     reload: () => driver.reload(),
     blocked: () => driver.blocked(),
     writes: () => driver.writes(),
+    quietWrites: () => driver.quietWrites?.() ?? 0,
+    // Only our own words and counts pass (acts.ts `readSight`), so there is nothing of the page's to mask.
+    look: async (ref) => readSight(await driver.look?.(ref)),
     reloads: () => driver.reloads(),
     reloadsSinceWrite: () => driver.reloadsSinceWrite(),
     activity: () => driver.activity(),

@@ -144,6 +144,8 @@ export interface JourneyResult {
   noted?: { mark?: string; kept?: string; wrote: number };
   /** D#6: the first console error of the point as the browser server kept it, masked and cut. Never shown on the card. */
   console_first?: string;
+  /** D#6: the kinds of failed load and page error behind the count, a few, made of our own words (the page chooses which). Sent by the activity API, not shown; decides nothing. */
+  console_kinds?: string[];
   /** D#6: the step this journey left to a person, as screen and action in our own words. Nothing was refused. */
   for_person?: string;
   /** Some of those names are left out, to keep the stored row within its size limit. */
@@ -183,6 +185,7 @@ export function fitVerifyResult(result: readonly JourneyResult[]): readonly Jour
   const cutTo = (from: readonly JourneyResult[], keep: number): JourneyResult[] => from.map((r) => ({ ...r, steps: r.steps.map((s) => ({ ...s, did: cut(s.did, keep), dom_fact: cut(s.dom_fact, keep) })) }));
   const fits = (from: readonly JourneyResult[], keep: number): boolean => storedBytes(cutTo(from, keep)) <= RESULT_MAX_BYTES;
   let base = [...result];
+  if (!fits(base, SHORT_TEXT)) base = base.map(({ console_kinds: _kinds, ...r }) => r);
   if (!fits(base, SHORT_TEXT)) base = base.map((r) => (r.steps.length > 2 ? { ...r, steps: [r.steps[0]!, r.steps.at(-1)!] } : r));
   while (!fits(base, SHORT_TEXT)) {
     const most = Math.max(0, ...base.map((r) => r.refused?.length ?? 0));
