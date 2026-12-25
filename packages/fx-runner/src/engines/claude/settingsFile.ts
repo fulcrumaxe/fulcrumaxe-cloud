@@ -1,4 +1,4 @@
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CONFINED_READ_ROLES, DEPLOY_VERIFIER_DENIED_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE, RESEARCHER_ROLE, SURVEY_ROLE, excludeDenyRules, isBrowserJobRole, VERIFIER_READ_GUARD_SCRIPT, isGuardableCheckout, verifierReadGuardHook, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
 import { CREDENTIAL_ENV_NAMES } from "../../job/cleanEnv.js";
@@ -6,28 +6,45 @@ import { roleToolsFor } from "../../job/roleTools.js";
 import type { ProtectedPaths } from "../../sandbox/sandboxSettings.js";
 import { anchored, checkCommandDenyRules, confineFileTools, denyRules, readRulesFor, workspaceProtectedEditRules } from "./filePermissions.js";
 import type { VerifyServerSpec } from "../../verifyBrowser/spec.js";
+import { buildReadGuardHook, type GuardTools } from "./buildReadGuard.js";
+import { NIX_STORE } from "../../job/nixShellEnv.js";
 import { BROWSER_TMP_NAME, BROWSER_TMP_RECORD } from "../../verifyBrowser/tmpRecord.js";
 import { EngineRefusal } from "./refusal.js";
 
 export type { VerifyServerSpec };
 
+/** A system tool by a fixed, root-owned path (NixOS keeps them under the current system), or empty when the machine has it in none of them. */
+const systemTool = (name: string): string => [`/usr/bin/${name}`, `/bin/${name}`, `/run/current-system/sw/bin/${name}`].find((candidate) => existsSync(candidate)) ?? "";
+
+/** The read guard's two tools on this machine. */
+export const guardTools = (): GuardTools => ({ readlink: systemTool("readlink"), head: systemTool("head") });
+
 /**
- * The runner's settings file for one role. No hooks (they run outside the shell sandbox), no `env`, no key helper, no
+ * The runner's settings file for one role. One hook for a job on this machine, the read guard (`buildReadGuard.ts`); no `env`, no key helper, no
  * model and no status line. `defaultMode` is set here and only here (the command line has no `--permission-mode`), so a resumed run, which does not
  * inherit the mode it started with, gets it too. File tools are confined to the workspace (allow), the protected paths are denied
  * (deny outranks allow) and reads outside the working directory are refused. The bytes depend only on the role, the
  * workspace and the sandbox block, so a fresh run and a resume get the same file.
+ * `readRoots` is what the read guard allows besides the workspace; left out (a microVM guest, which holds none of the person's files) there is no hook.
  */
-export function settingsFor(role: string, sandbox: Record<string, unknown>, workspace: string, protectedList: ProtectedPaths, excludes: readonly string[] = [], spillDir?: string, checkArgv?: readonly string[], browserMethod?: BrowserMethod): Record<string, unknown> {
+export function settingsFor(role: string, sandbox: Record<string, unknown>, workspace: string, protectedList: ProtectedPaths, excludes: readonly string[] = [], spillDir?: string, checkArgv?: readonly string[], browserMethod?: BrowserMethod, readRoots?: readonly string[]): Record<string, unknown> {
   // Bug 135 part 2: the researcher is confined like the verifiers (the read guard hook, the deny list) though it is not in CONFINED_READ_ROLES, which also steers other paths.
   if (CONFINED_READ_ROLES.has(role) || role === RESEARCHER_ROLE) return verifierSettings(role, sandbox, workspace, protectedList, excludes, browserMethod, spillDir);
+  const guard = readRoots === undefined ? undefined : withoutCredentials(buildReadGuardHook(workspace, readRoots, guardTools()));
   return {
-    disableAllHooks: true,
+    disableAllHooks: guard === undefined,
+    ...(guard === undefined ? {} : { hooks: { PreToolUse: [guard] } }),
     // D#600 CX-4b: the run's spill directory is read-only to the file tools: a `Read` rule for it, and no `Edit` rule (the bare file tools of the role are confined to the workspace).
     // D#6 RUNNER-AGENT-NO-FULLCHECK: the job's approved check is denied to the agent's shell (the runner runs it after the agent); a job without one adds nothing.
     permissions: { defaultMode: "dontAsk", allow: [...confineFileTools(roleToolsFor(role, browserMethod), workspace), ...(spillDir === undefined ? [] : readRulesFor(spillDir))], deny: [...denyRules(protectedList), ...workspaceProtectedEditRules(workspace), ...excludeRules(excludes), ...checkCommandDenyRules(checkArgv)], blockReadsOutsideWorkingDirectories: true },
     sandbox,
   };
+}
+
+/** What the read guard of a build or review job allows besides the workspace: what the sandbox block lets the job read, the spill directory and the Nix store. */
+export function readRootsOf(sandbox: Record<string, unknown>, spillDir?: string): string[] {
+  const named = (sandbox as { filesystem?: { allowRead?: readonly string[] } }).filesystem?.allowRead ?? [];
+  return [...named, ...(spillDir === undefined ? [] : [spillDir]), NIX_STORE];
 }
 
 /** The checkout's own files the verifier never reads, whatever its allow rule says (the cloud sandbox's list, `VERIFIER_DENY`, under this checkout). */
@@ -212,7 +229,7 @@ export function writeJobFiles(jobDir: string, workspace: string, role: string, s
   mkdirSync(jobDir, { recursive: true, mode: 0o700 });
   const settingsPath = path.join(jobDir, "settings.json");
   const mcpPath = path.join(jobDir, "mcp.json");
-  const settings = settingsFor(role, sandbox, path.resolve(workspace), protectedList, excludes, spillDir, checkArgv, browser.browserMethod);
+  const settings = settingsFor(role, sandbox, path.resolve(workspace), protectedList, excludes, spillDir, checkArgv, browser.browserMethod, readRootsOf(sandbox, spillDir));
   writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
   writeFileSync(mcpPath, `${JSON.stringify(mcpConfigFor({ role, browserMethod: browser.browserMethod }, jobDir, browser.verifyServer), null, 2)}\n`, { mode: 0o600 });
   return { settingsPath, mcpPath, settings };

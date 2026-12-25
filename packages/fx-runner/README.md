@@ -196,6 +196,19 @@ writes the token to the job's files, its command lines, its logs or its events.
   the runner's name (1 to 64 printable characters; it needs a cloud that accepts names). `doctor` warns when a per-user unit is
   installed and the account does not linger (`loginctl show-user` says `Linger=no`): the service would stop at logout.
 
+## What a job can read
+
+A job's shell cannot read the home directory, any top-level folder that is not a system one (`/srv`, `/opt`, `/var`, `/mnt`, `/media`
+and the like), external disks under `/run/media`, or the unpacked secrets under `/run`. Its own work folder, its tools and the folders the repository's settings name stay
+readable. **If a build breaks because of this**, a command in the job or in its check step reports "No such file or directory" for a
+file that is there on the machine. A folder under `/srv`, `/opt` or `/var` is opened by a `read` entry in
+`.fulcrumaxe/runner-sandbox.json`, approved under Sandbox allowances in Repos. A folder under a home directory, `/mnt` or `/media`
+cannot be named: move the data to `/srv`, `/opt` or `/var`, or into the repository. `fx-runner doctor` lists what is blocked.
+
+Two limits. `/run/media` is closed only if it exists when the job starts, so the first external disk plugged in during a job stays
+readable to it. On a computer without a `head` program in a system path, the edit tools are not held to the project by the runner's
+guard; the agent CLI's own rules still apply.
+
 ## Build from source
 
 `scripts/build-sea.mjs` builds the release program: one executable with Node inside it, for the platform it runs on.

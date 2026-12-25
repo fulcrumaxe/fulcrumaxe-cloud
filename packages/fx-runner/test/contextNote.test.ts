@@ -163,14 +163,15 @@ describe("D#600 CX-6b: the context note at the next turn", () => {
     }
   });
 
-  it("acceptance 3: hooks stay off in the daemon's settings and no hook file is written", async () => {
+  it("acceptance 3: the daemon's settings hold the read guard and no other hook, and no hook file is written", async () => {
     const s = session();
     await s.step(streamAt(144_000), { context_window: WINDOW });
     await s.step(streamAt(144_000), { context_window: WINDOW });
     const dir = path.join(s.rig.config.jobsDir, RUN_ID);
     const settings = JSON.parse(readFileSync(path.join(dir, "settings.json"), "utf8")) as Line;
-    expect(settings.disableAllHooks).toBe(true);
-    expect("hooks" in settings).toBe(false);
+    expect(settings.disableAllHooks).toBe(false);
+    expect(Object.keys(settings.hooks as Line)).toEqual(["PreToolUse"]);
+    expect((settings.hooks as { PreToolUse: Array<{ matcher: string }> }).PreToolUse.map((h) => h.matcher)).toEqual(["Read|Glob|Grep|LS|Edit|MultiEdit|Write|NotebookEdit"]);
     expect(readdirSync(dir).sort()).toEqual(["mcp.json", "settings.json"]);
     expect(JSON.stringify(settings)).not.toContain("Context is at");
   });

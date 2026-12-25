@@ -29,6 +29,7 @@ import { clearWsl } from "../sandbox/wslGate.js";
 import { detectDistro, nestedFixLines, readAppArmorFacts, sandboxFixLines } from "../sandbox/sandboxFix.js";
 import { checkJobShell } from "../sandbox/jobShellProbe.js";
 import { toolchainReport } from "../sandbox/toolchain.js";
+import { deniedMachineRoots, listTopLevel } from "../sandbox/sandboxSettings.js";
 import { findCliStubs } from "../daemon/cliStubs.js";
 import { ENGINE_LINES, engineLineOf, missingCaps, type SandboxEngine, type VmHostFacts } from "../vm/limits.js";
 import { vmTokenLine, vmTokenStatus } from "../credentials/vmToken.js";
@@ -482,6 +483,12 @@ export async function doctorCommand(ctx: CommandContext, host: DoctorHost, optio
   if (toolchain !== undefined) {
     line(toolchain.level, "Runner PATH", toolchain.line);
     for (const warning of toolchain.warnings) line("WARN", "Runner PATH", warning);
+  }
+  // What a job's shell may not read, and the one way to open a folder. The home directory is denied too; the job's own folders and tools are not affected.
+  if (host.home !== undefined && (host.platform === "linux" || host.platform === "darwin")) {
+    // Top-level folders by name; the home directory is not spelled out (doctor prints no paths of the person's own).
+    const blocked = deniedMachineRoots(listTopLevel(), host.platform).filter((dir) => !dir.startsWith("/run/"));
+    line("INFO", "Job reads", `jobs cannot read your home directory, ${blocked.join(", ")}. A folder under /srv, /opt or /var can be opened with a read entry in .fulcrumaxe/runner-sandbox.json, approved under Sandbox allowances in Repos; folders under a home directory, /mnt or /media cannot`);
   }
   if (host.hasCommand !== undefined) {
     const warning = engineHostToolsWarning(missingEngineHostCommands(host.hasCommand));

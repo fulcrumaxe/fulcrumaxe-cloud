@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { outcomeOf } from "../../../src/engines/claude/engine.js";
 import { checkCommandDenyRules, denyRules, workspaceProtectedEditRules } from "../../../src/engines/claude/filePermissions.js";
-import { settingsFor } from "../../../src/engines/claude/settingsFile.js";
+import { settingsFor, readRootsOf } from "../../../src/engines/claude/settingsFile.js";
 import { CHECK_NOT_YOURS, checkNote } from "../../../src/job/prompt.js";
 import { RUN_ID, engineFor, makeRig, type Rig } from "./rig.js";
 
@@ -48,14 +48,14 @@ describe("the settings file carries the check's deny rules", () => {
     expect((await outcomeOf(handle)).status).toBe("ok");
     expect(denyOf(rig)).toEqual([...denyRules(rig.config.protectedPaths), ...workspaceProtectedEditRules(rig.workdir), ...checkCommandDenyRules(CHECK_ARGV)]);
     const file = JSON.parse(readFileSync(settingsFile(rig), "utf8")) as { permissions: Record<string, unknown> } & Record<string, unknown>;
-    const plain = settingsFor("executor", rig.config.sandboxSettings, rig.workdir, rig.config.protectedPaths) as typeof file;
+    const plain = settingsFor("executor", rig.config.sandboxSettings, rig.workdir, rig.config.protectedPaths, [], undefined, undefined, undefined, readRootsOf(rig.config.sandboxSettings)) as typeof file;
     expect({ ...file, permissions: { ...file.permissions, deny: [] } }).toEqual({ ...plain, permissions: { ...plain.permissions, deny: [] } });
   });
 
   it("a job without a check writes exactly the bytes it wrote before the field existed", async () => {
     const rig = makeRig();
     await outcomeOf((await engineFor(rig).start(rig.startOptions())).handle);
-    expect(readFileSync(settingsFile(rig), "utf8")).toBe(`${JSON.stringify(settingsFor("executor", rig.config.sandboxSettings, rig.workdir, rig.config.protectedPaths), null, 2)}\n`);
+    expect(readFileSync(settingsFile(rig), "utf8")).toBe(`${JSON.stringify(settingsFor("executor", rig.config.sandboxSettings, rig.workdir, rig.config.protectedPaths, [], undefined, undefined, undefined, readRootsOf(rig.config.sandboxSettings)), null, 2)}\n`);
   });
 
   it("a resume writes the rules again", async () => {

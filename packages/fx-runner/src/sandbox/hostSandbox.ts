@@ -48,7 +48,7 @@ import {
   type StartDetachedOptions,
   type StartDetachedResult,
 } from "./port.js";
-import { MODEL_HOST, assertEnabledSandbox, protectedPaths, sandboxSettings, type ProtectedPaths } from "./sandboxSettings.js";
+import { MODEL_HOST, assertEnabledSandbox, listTopLevel, protectedPaths, sandboxSettings, type ProtectedPaths } from "./sandboxSettings.js";
 
 /** An agent runtime that can also be sent an interrupt (SIGINT, which ends the agent's turn cleanly), for a take-over (D#6 R4a-7). */
 export type InterruptibleRuntime = AgentRuntime & { interrupt?(handle: AgentHandle): void };
@@ -64,6 +64,8 @@ export interface HostSandboxConfig {
   makeRuntime(sandbox: Record<string, unknown>, protectedList: ProtectedPaths, jobEnv: Readonly<Record<string, string>> | undefined, runId: string): InterruptibleRuntime;
   /** The user's home directory (absolute). Its reads are denied to the job. */
   home: string;
+  /** The machine's top-level folders, for the ones a job may not read. Default: listed at each launch. A test names its own. */
+  topLevelDirs?: readonly string[];
   /** Per-job temp directories are made under here (0700) and removed with the sandbox. */
   tempRoot: string;
   /** The directory every job workspace is made under (the workspace store's root). A workspace elsewhere is refused. */
@@ -233,6 +235,8 @@ export function createHostSandbox(config: HostSandboxConfig): HostSandbox {
       workspace: workdir,
       tempDir: entry.tempDir,
       home: config.home,
+      topLevelDirs: config.topLevelDirs ?? listTopLevel(),
+      platform: config.platform ?? "linux",
       stateDir: config.stateDir,
       binaryDir: config.binaryDir,
       workspaceRoot: config.workspaceRoot,

@@ -13,7 +13,7 @@
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { cacheRootsFor } from "../daemon/mirror.js";
-import { canGrantRead, pathsOverlap, protectedPaths } from "./sandboxSettings.js";
+import { canGrantRead, deniedMachineRoots, listTopLevel, pathsOverlap, protectedPaths } from "./sandboxSettings.js";
 
 /** The commands looked for, in the order `doctor` lists them. */
 export const TOOLCHAIN_TOOLS: readonly string[] = Object.freeze(["node", "npm", "npx", "pnpm", "yarn", "git"]);
@@ -55,7 +55,13 @@ export interface ToolchainFacts {
   binaryDir: string;
   /** The directories jobs work in or mirror into (workspaces, job temp directories, mirrors). A tool that resolves under one is never put on the PATH. */
   jobAreas?: readonly string[];
+  /** The machine's top-level folders (`listTopLevel`, the default); a tool under one a job may not read is granted its prefix as one under the home directory is. */
+  topLevelDirs?: readonly string[];
+  platform?: NodeJS.Platform;
 }
+
+/** Folders under a denied top-level folder that hold many unrelated things: a tool found directly in one is not granted its prefix. */
+const BROAD_ELSEWHERE: readonly string[] = Object.freeze(["/var/lib", "/var/opt", "/var/local"]);
 
 function isExecutableFile(candidate: string): boolean {
   try {
@@ -96,6 +102,7 @@ export function resolveToolchain(searchPath: string, facts: ToolchainFacts): Too
   const result: Toolchain = { tools: [], refused: [], missing: [] };
   const home = path.normalize(facts.home);
   const realHome = realOr(home);
+  const denied = deniedMachineRoots(facts.topLevelDirs ?? listTopLevel(), facts.platform);
   const protectedList = protectedPaths({ home, stateDir: facts.stateDir, binaryDir: facts.binaryDir });
   const guarded = [...protectedList.noAccess, ...protectedList.noEdit];
   for (const name of TOOLCHAIN_TOOLS) {
@@ -121,6 +128,8 @@ export function resolveToolchain(searchPath: string, facts: ToolchainFacts): Too
     }
     const places = [...new Set([prefixOf(binDir), prefixOf(path.dirname(realBinary))])];
     const underHome = places.filter((place) => inside(home, place) || inside(realHome, place));
+    // Under a folder outside home that jobs are denied too (`/opt`, `/var`, another account's home): the same grant, never of the folder itself or of a whole account.
+    const elsewhere = places.filter((place) => !underHome.includes(place) && denied.some((root) => inside(root, place)));
     // The directories a grant would have to cover must all be fine, or the tool is refused outright.
     let refused = [binDir, realBinary].some((place) => guarded.some((guard) => pathsOverlap(guard, place)));
     const grants: string[] = [];
@@ -128,6 +137,10 @@ export function resolveToolchain(searchPath: string, facts: ToolchainFacts): Too
       const rel = path.relative(inside(home, place) ? home : realHome, place);
       if (rel === "" || BROAD_UNDER_HOME.includes(rel)) refused = true;
       else if (!canGrantRead(place, facts)) refused = true;
+      else grants.push(place);
+    }
+    for (const place of elsewhere) {
+      if (denied.includes(place) || BROAD_ELSEWHERE.includes(place) || path.dirname(place) === "/home" || !canGrantRead(place, facts)) refused = true;
       else grants.push(place);
     }
     if (refused) {
@@ -146,7 +159,7 @@ export function toolchainPathDirs(toolchain: Toolchain | undefined): string[] {
   return toolchain === undefined ? [] : [...new Set(toolchain.tools.map((tool) => tool.binDir))];
 }
 
-/** The distinct read-only grants: the install prefixes under the home directory, and nothing else. */
+/** The distinct read-only grants: the install prefixes under the home directory or another denied folder, and nothing else. */
 export function toolchainReadPaths(toolchain: Toolchain | undefined): string[] {
   return toolchain === undefined ? [] : [...new Set(toolchain.tools.flatMap((tool) => (tool.readPrefix === undefined ? [] : [tool.readPrefix])))];
 }
