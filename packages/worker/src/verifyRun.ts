@@ -287,7 +287,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
           if (!next.lost.overdue || deps.endUnstarted === undefined || !(await deps.endUnstarted(accountId, next.lost.runId))) return "held";
           await revoke(next.lost.runId);
         }
-        await endUnverified(accountId, row.id, "run_failed", "sandbox_stopped");
+        await endUnverified(accountId, row.id, "run_failed", "sandbox_start_unconfirmed");
         return "ended";
       }
       // Closed or halted by a person between two tries: nothing more is started for it.
@@ -525,11 +525,11 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
   /** The sandbox runs made under one key of a row, newest first. `began`: a tester may have run in it, so it is never made again. */
   async function sandboxRuns(accountId: string, base: string) {
     const { rows } = await tenant(accountId, (client) =>
-      client.query<{ key: string; run_id: string; status: string; failure_reason: string | null; began: boolean; lost: boolean; overdue: boolean; just_ended: boolean; recent: boolean; stale: boolean }>(
+      client.query<{ key: string; run_id: string; status: string; failure_reason: string | null; calls: boolean; ran: boolean; starting: boolean; overdue: boolean; just_ended: boolean; recent: boolean; stale: boolean }>(
         `SELECT k.idempotency_key AS key, r.id AS run_id, r.status, ${runFailureReasonSql("r")} AS failure_reason,
-                (coalesce(r.metered_model_calls, 0) > 0 OR EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND ((e.kind = 'run.status_changed' AND e.payload->>'to' = 'running') OR e.kind = $7))) AS began,
-                (EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND e.kind = $7)
-                  AND NOT EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND e.kind = 'run.status_changed' AND e.payload->>'to' = 'running')) AS lost,
+                coalesce(r.metered_model_calls, 0) > 0 AS calls,
+                EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND e.kind = 'run.status_changed' AND e.payload->>'to' = 'running') AS ran,
+                EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND e.kind = $7) AS starting,
                 now() - r.created_at >= make_interval(secs => $5) AS overdue, coalesce(r.ended_at, r.created_at) > now() - make_interval(mins => $6::int) AS just_ended,
                 r.created_at > now() - make_interval(mins => $3::int) AS recent, r.created_at <= now() - make_interval(hours => $4::int) AS stale
            FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id
@@ -537,7 +537,12 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
         [accountId, base, RUN_WAIT_RETRY_MINUTES, SIGN_IN_WAIT_HOURS, UNSTARTED_RUN_BOUND_SECONDS, SANDBOX_RESTART_MINUTES, AGENT_STARTING_EVENT],
       ),
     );
-    return rows.map((r) => ({ ...r, startFailed: !r.began && isSandboxStartFailure(r.status, r.failure_reason) }));
+    return rows.map((r) => {
+      // "Starting" says the tester may have been started. A start refused for the rate limit says it was not (sandboxTarget.ts) unless model calls are on record.
+      const starting = r.starting && !(r.failure_reason === "sandbox_rate_limited" && !r.calls);
+      const began = r.calls || r.ran || starting;
+      return { ...r, began, lost: starting && !r.ran, startFailed: !began && isSandboxStartFailure(r.status, r.failure_reason) };
+    });
   }
 
   /**
@@ -571,7 +576,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     const rows = await sandboxRuns(accountId, base);
     const lost = rows[0]?.lost === true;
     if (!lost && !isPermanent(providerError, detail) && rows.filter((r) => r.startFailed).length < MAX_SANDBOX_STARTS) return "held";
-    await endUnverified(accountId, rowId, "run_failed", lost ? "sandbox_stopped" : detail);
+    await endUnverified(accountId, rowId, "run_failed", lost ? "sandbox_start_unconfirmed" : detail);
     return "ended";
   }
 
@@ -880,7 +885,7 @@ function sandboxRunEnd(status: string, failureReason: string | null): VerifyDeta
   if (status === "cancelled") return "run_cancelled";
   if (failureReason === "empty_agent_output") return "verify_answer_missing";
   if (failureReason === "sandbox_stopped" || failureReason === "sandbox_error") return "sandbox_stopped";
-  return failureReason === "sandbox_busy" || failureReason === "internal_error" ? "sandbox_not_started" : null;
+  return failureReason === "sandbox_busy" || failureReason === "sandbox_rate_limited" || failureReason === "internal_error" ? "sandbox_not_started" : null;
 }
 
 /**
