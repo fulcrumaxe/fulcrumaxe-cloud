@@ -169,8 +169,8 @@ describe("a verified job runs and is reported done", () => {
     expect(rig.runJobCalls()).toBe(1);
     expect(rig.port.calls).toEqual(["create", "stop", "delete"]);
     expect(sentToCloud()).toEqual(["/api/runner/claim", "/api/runner/runs/:id/events", "/api/runner/runs/:id/done"]);
-    // The two stage marks the handler makes (workspace_ready, cloned) come first; the engine's two events follow on the same seq line.
-    expect(cloud.runs.get(claimed.runId)?.events.map((e) => `${e.type}:${e.seq}`)).toEqual(["stage:0", "stage:1", "tool_use:2", "tool_use:3"]);
+    // The stage marks the handler makes (workspace_ready, cloned, deps_none) come first; the engine's two events follow on the same seq line.
+    expect(cloud.runs.get(claimed.runId)?.events.map((e) => `${e.type}:${e.seq}`)).toEqual(["stage:0", "stage:1", "stage:2", "tool_use:3", "tool_use:4"]);
     expect(cloud.seen.at(-1)?.body).toEqual({ run_id: claimed.runId, lease_generation: 1, session_id: "sess-1", agentOutput: { verdict: "done" } });
     const index = JSON.parse(readFileSync(rig.sessionsFile, "utf8")) as Record<string, { workspace: string }>;
     expect(Object.keys(index)).toEqual(["sess-1"]);
@@ -540,8 +540,8 @@ describe("what the cloud is told when a run does not finish (D#6 R4a-2, C24 sect
       }) as SandboxPort["startDetached"];
       expect(await rig.handle(claimed)).toEqual({ status: "failed", reason: "agent_error" });
       const calls = eventsCalls().map((s) => (s.body as { events: Array<{ seq: number; type: string }> }).events.map((e) => `${e.type}:${e.seq}`));
-      expect(calls).toEqual([["stage:0", "stage:1", "tool_use:2", "tool_use:3"], ["run_ended:4"]]);
-      expect(eventsOf(claimed.runId).at(-1)).toMatchObject({ type: "run_ended", seq: 4, reason: "agent_failed" });
+      expect(calls).toEqual([["stage:0", "stage:1", "stage:2", "tool_use:3", "tool_use:4"], ["run_ended:5"]]);
+      expect(eventsOf(claimed.runId).at(-1)).toMatchObject({ type: "run_ended", seq: 5, reason: "agent_failed" });
     });
 
     const CODES: Array<[code: string, reason: string, detail?: string]> = [
@@ -729,7 +729,7 @@ describe("what the cloud is told when a run does not finish (D#6 R4a-2, C24 sect
       rig.relay.emit(claimed.runId, localEvent(1));
       shutdown.abort();
       await running;
-      expect(eventsOf(claimed.runId).map((e) => `${e.type}:${e.seq}`)).toEqual(["stage:0", "stage:1", "tool_use:2", "tool_use:3", "run_ended:4"]);
+      expect(eventsOf(claimed.runId).map((e) => `${e.type}:${e.seq}`)).toEqual(["stage:0", "stage:1", "stage:2", "tool_use:3", "tool_use:4", "run_ended:5"]);
     });
 
     it("does not wait longer than five seconds for a call that does not answer, and returns", async () => {
@@ -1189,9 +1189,9 @@ describe("the stage marks (D#6 C42-2)", () => {
     }) as SandboxPort["startDetached"];
     expect((await rig.handle(claimed)).status).toBe("completed");
     const events = cloud.runs.get(claimed.runId)?.events ?? [];
-    expect(stagesOf(claimed.runId)).toEqual(["workspace_ready", "cloned"]);
-    expect(events.map((e) => e.type)).toEqual(["stage", "stage", "tool_use", "tool_use"]);
-    expect(events.map((e) => e.seq)).toEqual([0, 1, 2, 3]);
+    expect(stagesOf(claimed.runId)).toEqual(["workspace_ready", "cloned", "deps_none"]);
+    expect(events.map((e) => e.type)).toEqual(["stage", "stage", "stage", "tool_use", "tool_use"]);
+    expect(events.map((e) => e.seq)).toEqual([0, 1, 2, 3, 4]);
   });
 
   it("a job refused before the workspace (the path will not push it) sends no workspace_ready and no cloned", async () => {
@@ -1207,7 +1207,7 @@ describe("the stage marks (D#6 C42-2)", () => {
     await rig.handle(await rig.claim(signed));
     const again = await rig.claim(signed);
     expect(await rig.handle(again)).toEqual({ status: "duplicate" });
-    expect(cloud.runs.get(again.runId)?.events.filter((e) => e.type === "stage")).toHaveLength(2);
+    expect(cloud.runs.get(again.runId)?.events.filter((e) => e.type === "stage")).toHaveLength(3);
   });
 
   it("a workspace that could not be filled sends workspace_ready but never cloned", async () => {
@@ -1224,7 +1224,7 @@ describe("the stage marks (D#6 C42-2)", () => {
     rig.deps.run.planSession = () => ({ kind: "resume", sessionId: "s1", workspace: kept });
     const claimed = await rig.claim(signRaw(continuing()) as never);
     expect((await rig.handle(claimed)).status).toBe("completed");
-    expect(stagesOf(claimed.runId)).toEqual(["workspace_ready", "cloned"]);
+    expect(stagesOf(claimed.runId)).toEqual(["workspace_ready", "cloned", "deps_none"]);
   });
 });
 

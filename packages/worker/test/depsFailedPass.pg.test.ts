@@ -8,6 +8,9 @@ import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { createAdvanceModule } from "../src/advance.js";
 import { createRunActionFacade } from "../src/runActions.js";
 import { createRunStarter } from "../src/starter.js";
+import { RUNNER_DEPS_CAUSES } from "@fulcrumaxe/runner-protocol";
+import { DEPS_CAUSE_WORDS, type DepsCause } from "@fx/core/src/runActions/depsCause.js";
+import { installUnrecordedSql, runDepsCauseSql } from "@fx/core/src/runActions/retryKind.js";
 import { createRetryModule, type RetrySeatConfig } from "../src/retry.js";
 import { loadRunsOnSha, reviewerReasons } from "../../pipeline/src/build/mergeGate.js";
 
@@ -96,7 +99,7 @@ describe("a pass from a run whose install failed [pg]", { timeout: 60_000 }, () 
     expect(await createRunActionFacade(writerPool, {} as ExecutionTargetRegistry).claimRunAction(row.action_id, 600)).not.toBeNull();
     return row.action_id;
   }
-  type Stage = "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | null;
+  type Stage = "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | DepsCause | null;
   interface Ended {
     role?: string;
     attempt?: number;
@@ -118,10 +121,11 @@ describe("a pass from a run whose install failed [pg]", { timeout: 60_000 }, () 
   }
   async function mark(t: World, runId: string, stage: Exclude<Stage, null>): Promise<void> {
     if (t.mode === "sandbox") return recordRunStage(writerPool, { accountId: t.a.accountId, runId, stage });
-    // A local runner sends a stage event (it has no "unknown", having no detect command, and no "none" yet); the platform projects it.
-    if (stage === "deps_install_unknown" || stage === "deps_none") throw new Error("a runner never marks this");
+    // A local runner sends a stage event (it has no "unknown", having no detect command); the platform projects it.
+    if (stage === "deps_install_unknown") throw new Error("a runner never marks this");
     await withTenant(writerPool, t.a.accountId, async (c) => projectRunnerProgress(c, { accountId: t.a.accountId, runId, stored: [{ type: "stage", stage, seq: 1, ts: new Date().toISOString() } as never] }));
   }
+  const unrecorded = async (runId: string): Promise<boolean> => (await admin.query(`SELECT ${installUnrecordedSql("a")} AS u FROM agent_runs a WHERE a.id = $1`, [runId])).rows[0]!.u as boolean;
   const stages = async (runId: string): Promise<string[]> => (await admin.query("SELECT payload->>'stage' AS s FROM run_events WHERE run_id = $1 AND kind = 'run.stage' ORDER BY seq", [runId])).rows.map((r) => r.s as string);
   // Only the verdict's own reason: a local runner's run also carries the gate's runner reasons, which are not about this.
   const gate = async (t: World, role = "code-reviewer") => reviewerReasons([role as "code-reviewer"], await loadRunsOnSha(writerPool, t.a.accountId, t.w, HEAD)).filter((r) => r.startsWith("verdict_"));
@@ -171,6 +175,33 @@ describe("a pass from a run whose install failed [pg]", { timeout: 60_000 }, () 
     expect(await stages(run)).toEqual([stage]);
     expect((await read(t, run)).envelope).toMatchObject({ verdict: "pass" });
     expect(await gate(t)).toEqual([]);
+  });
+
+  it("the causes a runner may send are the platform's own", () => {
+    expect([...RUNNER_DEPS_CAUSES].sort()).toEqual(Object.keys(DEPS_CAUSE_WORDS).sort());
+  });
+
+  it("a local runner's pass counts after nothing to install, and the merge gate has its mark", async () => {
+    const t = await world("runner_local");
+    const run = await ended(t, { stage: "deps_none" });
+    expect(await stages(run)).toEqual(["deps_none"]);
+    expect((await read(t, run)).envelope).toMatchObject({ verdict: "pass" });
+    expect(await unrecorded(run)).toBe(false);
+  });
+
+  it("a local runner's run with no mark is what the merge gate holds", async () => {
+    const t = await world("runner_local");
+    expect(await unrecorded(await ended(t, { stage: null }))).toBe(true);
+  });
+
+  it("a local runner's pass with a fixed install cause does not count, and is read with the cause, so it is not run again", async () => {
+    const t = await world("runner_local");
+    const run = await ended(t, { stage: "deps_yarn" });
+    expect(await stages(run)).toEqual(["deps_install_failed", "deps_yarn", "pass_not_counted"]);
+    expect(await read(t, run)).toMatchObject({ status: "succeeded", done: true, envelope: null, failureReason: "deps_yarn" });
+    expect(await gate(t)).toEqual(["verdict_not_pass_code_reviewer"]);
+    const stored = (await admin.query(`SELECT ${runDepsCauseSql("a.id", "a.account_id")} AS cause FROM agent_runs a WHERE a.id = $1`, [run])).rows[0]!.cause;
+    expect(stored).toBe("deps_yarn");
   });
 
   it("a cloud run that ended for a fixed install cause is read with that cause, so it is not run again", async () => {

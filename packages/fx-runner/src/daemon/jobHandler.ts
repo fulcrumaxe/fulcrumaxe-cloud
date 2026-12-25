@@ -45,6 +45,7 @@ import type { WorkspaceArchive } from "../vm/workspace/guestWorkspace.js";
 import type { SdkSandbox } from "../vm/sandboxd/sdkSlice.js";
 import type { AppliedBundle } from "./vmBundle.js";
 import type { Claimed, RunnerClient } from "./client.js";
+import { detectDeps, type DepsCauseMark } from "./depsDetect.js";
 import { GitPathError } from "./git.js";
 import type { GitPath } from "./gitPath.js";
 import type { PlaneBaseLedger, PlanePushOutcome, PlanePushRunEnd } from "./planePush.js";
@@ -84,6 +85,9 @@ export type JobResult =
   | { status: "unconfirmed" }
   /** The run was moved to the other side: `detail` is what `run_ended` said. `note` is the agent's handoff note, kept on this machine (never sent from here). */
   | { status: "handed_off"; detail: (typeof HANDED_OFF_DETAILS)[number]; note?: CheckpointNote };
+
+/** The one dependency mark a run can send. */
+type DepsStage = "deps_installed" | "deps_install_failed" | "deps_none" | DepsCauseMark;
 
 export interface JobHandlerDeps {
   client: RunnerClient;
@@ -515,11 +519,23 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
   }
 
   /**
-   * D#6 C44-4. A test-running role in a repo with a lockfile: with no npm registry host in the job's domains the job still runs with one fixed line (the install
-   * cannot download); with one, the runner installs on the host before the agent starts (`depsInstall.ts`, no repo code), marks `deps_installed` or
-   * `deps_install_failed`, and the agent gets one fixed line. Neither outcome fails the run.
+   * D#6 C44-4. For a test-running role the run says how the project was set up, as a cloud run does: nothing to install (`deps_none`), a fixed cause why it can never be
+   * installed (`deps_yarn` and the rest), or the outcome of the install. In a repo with a lockfile: with no npm registry host in the job's domains the job still runs with one
+   * fixed line (the install cannot download); with one, the runner installs on the host before the agent starts (`depsInstall.ts`, no repo code), marks `deps_installed` or
+   * `deps_install_failed`, and the agent gets one fixed line. No outcome fails the run.
+   *
+   * `inVm`: the agent runs in a guest that gets the sources only, so an install on the host proves nothing about where it runs: it is not marked and not announced.
    */
-  async function prepareDeps(job: Job, workspace: string, notes: string[], signal: AbortSignal, mark: (stage: "deps_installed" | "deps_install_failed") => void): Promise<void> {
+  async function prepareDeps(job: Job, workspace: string, notes: string[], signal: AbortSignal, mark: (stage: DepsStage) => void, inVm: boolean): Promise<void> {
+    if (!TEST_ROLES.has(job.role)) return;
+    const found = await detectDeps(workspace);
+    if (found === undefined) return;
+    if (found.kind === "none") return mark("deps_none");
+    if (found.kind === "cause") {
+      mark(found.cause);
+      notes.push(DEPS_FAILED_NOTE);
+      return;
+    }
     const domains = (job.sandbox_allowances?.entries ?? []).filter((entry) => entry.kind === "domain").map((entry) => entry.value);
     const registryHost = registryHostOf(domains);
     if (registryHost === undefined) {
@@ -530,7 +546,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
       notes.push(DEPS_REGISTRY_NOTE);
       return;
     }
-    if (deps.depsInstall === undefined || deps.packageStoreRoot === undefined || !TEST_ROLES.has(job.role)) return;
+    if (deps.depsInstall === undefined || deps.packageStoreRoot === undefined) return;
     let storeDir: string;
     try {
       storeDir = segmentUnder(deps.packageStoreRoot, storeKeyOf(job.repo));
@@ -542,6 +558,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
     const outcome = await deps.depsInstall.run({ workspace, registryHost, storeDir, signal });
     if (outcome.kind === "none") return;
     if (outcome.kind === "refused") deps.onDepsDetail?.("deps_lockfile_refused");
+    if (inVm && outcome.kind === "installed") return;
     mark(outcome.kind === "installed" ? "deps_installed" : "deps_install_failed");
     notes.push(outcome.kind === "installed" ? DEPS_INSTALLED_NOTE : DEPS_FAILED_NOTE);
   }
@@ -599,13 +616,13 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
       if (!takeoverOpen || tookOver || handoff !== undefined) return;
       handoff = { deadline };
       void interruptAgent();
-    }, client: clientOf(claimed.runId), clock: deps.clock, runId: claimed.runId, leaseGeneration: claimed.leaseGeneration, ...(deps.heartbeatMs === undefined ? {} : { heartbeatMs: deps.heartbeatMs }), ...(deps.flushMs === undefined ? {} : { flushMs: deps.flushMs }), ...(deps.activityFlushMs === undefined ? {} : { activityFlushMs: deps.activityFlushMs }) });
+    }, client: clientOf(claimed.runId), clock: deps.clock, runId: claimed.runId, leaseGeneration: claimed.leaseGeneration, ...(deps.heartbeatMs === undefined ? {} : { heartbeatMs: deps.heartbeatMs }), ...(deps.flushMs === undefined ? {} : { flushMs: deps.flushMs }), say: (line) => deps.onStep?.(`fx-runner: run ${claimed.runId}: ${line}`), ...(deps.activityFlushMs === undefined ? {} : { activityFlushMs: deps.activityFlushMs }) });
     const stopRun = deps.shutdown === undefined ? lease.signal : AbortSignal.any([lease.signal, deps.shutdown]);
     // One run, one `seq` line: the engine numbers its events from 0 on each start and the stage marks below are made here, so every event is
     // renumbered as it is queued (a stage mark sent before the engine starts would otherwise share its numbers).
     const next = (): number => (lease.highestSeq() ?? -1) + 1;
     const detach = deps.events.attach(claimed.runId, (event) => lease.push({ ...event, seq: next() }));
-    const mark = (stage: "workspace_ready" | "cloned" | "deps_installed" | "deps_install_failed" | "base_updated"): void => lease.push({ seq: next(), ts: deps.clock.now().toISOString(), type: "stage", stage });
+    const mark = (stage: "workspace_ready" | "cloned" | "base_updated" | DepsStage): void => lease.push({ seq: next(), ts: deps.clock.now().toISOString(), type: "stage", stage });
     let abandonSend = false;
     // D#587 B-5b item 6: a deploy-verifier job (the one kind that carries a browser method) is never run in a VM. That browser holds the person's sign-in state on this machine,
     // which a guest must never see, so such a job runs on the host sandbox as it always did; a microVM runner with no host sandbox wired refuses it (below).
@@ -712,7 +729,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
               if (resumed.updatedTo !== undefined) { mark("base_updated"); step(`branch brought up to date with the default branch (${resumed.updatedTo})`); }
               // The resumed session gets the same dev shell a fresh start would (same step, same skips), built at the resumed head.
               if (grant !== undefined) await prepareNix(job, git, grant, resumed.base, promptNotes);
-              await prepareDeps(job, wanted.workspace, promptNotes, stopRun, mark);
+              await prepareDeps(job, wanted.workspace, promptNotes, stopRun, mark, vmRun);
               stubsBefore = stubBaseline(wanted.workspace);
             }
             else {
@@ -745,7 +762,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
             pinsHeld.read = await readJobPins(job, workspace);
             // D#6 R7c: the repo's Nix dev shell, only for a job with signed, approved allowances. A skip or a failure leaves the job without one.
             if (grant !== undefined) await prepareNix(job, git, grant, started.base, promptNotes);
-            await prepareDeps(job, workspace, promptNotes, stopRun, mark);
+            await prepareDeps(job, workspace, promptNotes, stopRun, mark, vmRun);
             stubsBefore = stubBaseline(workspace);
             // A cancel or a daemon stop seen while the workspace was being set up ends the job here: the install and the clone report it as a
             // soft outcome (the install says `aborted`), and without this the agent would start on a run the cloud already closed.

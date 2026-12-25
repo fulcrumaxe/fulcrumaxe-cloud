@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import type { LocalOnlyEvent } from "@fulcrumaxe/runner-protocol";
+import { RUNNER_DEPS_CAUSES, type LocalOnlyEvent } from "@fulcrumaxe/runner-protocol";
 import { RUN_PROGRESS_LIMITS, activityFor, type RunStage } from "./runProgress.js";
 import { recordAgentActivityCappedOn, recordAgentActivityOn, recordRunStageOn } from "./runStatusWriter.js";
 
@@ -68,9 +68,12 @@ export async function projectRunnerProgress(client: PoolClient, input: { account
   for (const event of input.stored) {
     if (event.type === "stage" && event.stage !== undefined) {
       const stage: ProjectedStage = event.stage === "workspace_ready" ? "sandbox_ready" : event.stage;
-      if (!stages.has(stage)) {
-        stages.add(stage);
-        rows.push({ seq: event.seq, stage });
+      // A runner's cause arrives alone; the record is the sandbox's: a failed install, then why.
+      const marks: ProjectedStage[] = (RUNNER_DEPS_CAUSES as readonly string[]).includes(stage) ? ["deps_install_failed", stage] : [stage];
+      for (const mark of marks) {
+        if (stages.has(mark)) continue;
+        stages.add(mark);
+        rows.push({ seq: event.seq, stage: mark });
       }
       continue;
     }

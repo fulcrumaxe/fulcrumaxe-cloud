@@ -107,18 +107,19 @@ describe("D#6 C44-4: deps_registry_not_allowed", () => {
     expect(r.stages()).not.toContain("deps_install_failed");
   });
 
-  it("no lockfile: neither", async () => {
+  it("no lockfile: neither, and the run says there is nothing to install", async () => {
     const r = rig(undefined);
     expect((await r.go({ ...allowances(OTHER) })).status).toBe("completed");
     expect(r.details).toEqual([]);
     expect(r.starts[0]!.prompt).not.toContain(DEPS_REGISTRY_NOTE);
-    expect(r.stages()).not.toContain("deps_install_failed");
+    expect(r.stages()).toEqual(["workspace_ready", "cloned", "deps_none"]);
   });
 
   it("an empty lockfile (the sandbox's own stub) is not a lockfile", async () => {
     const empty = rig((workspace) => writeFileSync(path.join(workspace, "pnpm-lock.yaml"), ""));
     expect((await empty.go({ ...allowances(OTHER) })).status).toBe("completed");
     expect(empty.details).toEqual([]);
+    expect(empty.stages()).toEqual(["workspace_ready", "cloned", "deps_lockfile_missing"]);
   });
 
   it("a lockfile that is a link is not followed, so it is not a lockfile", async () => {
@@ -128,6 +129,7 @@ describe("D#6 C44-4: deps_registry_not_allowed", () => {
     });
     expect((await linked.go({ ...allowances(OTHER) })).status).toBe("completed");
     expect(linked.details).toEqual([]);
+    expect(linked.stages()).toEqual(["workspace_ready", "cloned", "deps_lockfile_linked"]);
   });
 
   it("package-lock.json counts as a lockfile", async () => {
@@ -198,11 +200,12 @@ describe("D#6 C44-4: the host-side dependency install", () => {
     expect(r.starts[0]!.prompt).toContain(DEPS_FAILED_NOTE);
   });
 
-  it("no lockfile: the installer says none, so no stage and no line", async () => {
-    const { stub } = installer({ kind: "none" });
+  it("no lockfile and nothing declared: deps_none, the installer is not called, and no line", async () => {
+    const { stub, calls } = installer({ kind: "installed" });
     const r = rig(undefined, undefined, stub);
     expect((await r.go({ ...allowances(NPM) })).status).toBe("completed");
-    expect(r.stages()).toEqual(["workspace_ready", "cloned"]);
+    expect(calls).toHaveLength(0);
+    expect(r.stages()).toEqual(["workspace_ready", "cloned", "deps_none"]);
     expect(r.starts[0]!.prompt).not.toContain(DEPS_INSTALLED_NOTE);
     expect(r.starts[0]!.prompt).not.toContain(DEPS_FAILED_NOTE);
   });
@@ -214,6 +217,25 @@ describe("D#6 C44-4: the host-side dependency install", () => {
     expect(calls).toHaveLength(0);
     expect(r.details).toEqual(["deps_registry_not_allowed"]);
     expect(r.stages()).toEqual(["workspace_ready", "cloned", "deps_install_failed"]);
+  });
+
+  it("a project that can never be installed: its cause is the one mark, no install runs, and the agent is told", async () => {
+    const { stub, calls } = installer({ kind: "installed" });
+    const r = rig((workspace) => writeFileSync(path.join(workspace, "yarn.lock"), "# yarn\n"), undefined, stub);
+    expect((await r.go({ ...allowances(NPM) })).status).toBe("completed");
+    expect(calls).toHaveLength(0);
+    expect(r.stages()).toEqual(["workspace_ready", "cloned", "deps_yarn"]);
+    expect(r.starts[0]!.prompt).toContain(DEPS_FAILED_NOTE);
+  });
+
+  it.each([
+    ["nothing to install", undefined],
+    ["a fixed cause", (workspace: string) => writeFileSync(path.join(workspace, "bun.lock"), "{}\n")],
+  ])("a cloud from before the new marks, %s: the mark is dropped, everything else arrives, and the run completes", async (_name, lockfile) => {
+    cloud.olderStages = true;
+    const r = rig(lockfile);
+    expect((await r.go({ ...allowances(NPM) })).status).toBe("completed");
+    expect(r.stages()).toEqual(["workspace_ready", "cloned"]);
   });
 
   it("a role that does not run tests never installs", async () => {

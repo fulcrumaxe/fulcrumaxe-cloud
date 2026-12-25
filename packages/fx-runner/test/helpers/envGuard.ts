@@ -170,6 +170,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/daemon/appBackendSupervisor.ts": ["path"], // path joins of the install's directories; time, process, socket and scope are injected ports
   "src/sandbox/serviceScope.ts": ["fs", "path"], // Forge FA-12a: reads and writes the scope's own cgroup files (cgroup.procs, cpu.stat, memory.events, cgroup.kill); the user id arrives from the caller; systemctl runs through the injected capture
   "src/sandbox/serviceProbe.ts": ["path"], // Forge FA-12a: the search path of the service tools; every program (systemd-run, node, the probe service) runs through the injected capture
+  "src/daemon/depsDetect.ts": ["fs", "fs/promises", "path"], // what there is to install in a checkout: lstat, directory listings that follow no link, and O_NOFOLLOW bounded reads of package.json; read only, nothing started
   "src/job/lockfileCheck.ts": ["path"], // D#6 C44-4: normalising a repo-relative link target
   "src/daemon/conflictAttest.ts": ["fs", "path"], // D#519 MQ4-e2-c1: the same throwaway object store as the conflict facts, in a directory the caller supplies; every program runs through the shared reader
   "src/daemon/conflictFacts.ts": ["fs", "path"], // D#519 MQ4-e2-a: the throwaway object store of a conflict check gets an alternates file (mkdir, write) and its path is joined; every program runs through the shared reader
