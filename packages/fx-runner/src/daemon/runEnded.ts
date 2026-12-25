@@ -51,6 +51,7 @@ export function endOfFailure(code: string, sizeMb?: number, memoryLimitBytes?: n
   // `resource_limit` (D#6 C43-5): the kernel ended the job in its own scope for going past its memory budget. It has its own reason on the wire (it used to be sent as
   // `agent_failed`, which reads as the agent giving up), so the run view can say the job hit its memory limit. A retry would hit the same limit: the cloud makes none.
   if (code === "resource_limit") return { reason: "resource_limit", ...(memoryLimitBytes === undefined ? {} : { memoryLimitBytes }) };
+  if (code === "turn_limit") return { reason: "turn_limit" };
   if (AGENT_CODES.has(code)) return { reason: "agent_failed" };
   if (code === "push_too_large") return { reason: "runner_setup", detail: "push_too_large", ...(sizeMb === undefined ? {} : { sizeMb }) };
   if (SETUP_CODES.has(code)) return { reason: "runner_setup", detail: code as RunEndedDetail };

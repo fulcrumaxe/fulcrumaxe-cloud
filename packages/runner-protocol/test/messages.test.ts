@@ -146,9 +146,9 @@ describe("LocalOnlyEvent", () => {
 
   describe("run_ended (D#6 R4a-2, C24 section 1)", () => {
     const ended = { ...EVENT, type: "run_ended" };
-    it("is a local-only event type, with exactly the ten reasons", () => {
+    it("is a local-only event type, with exactly the eleven reasons", () => {
       expect(LOCAL_ONLY_EVENT_TYPES).toContain("run_ended");
-      expect(Object.keys(DETAILS_OF_RUN_ENDED).sort()).toEqual(["agent_failed", "check_failed", "handed_off", "job_refused", "push_rejected", "repo_not_private", "resource_limit", "runner_setup", "runner_shutdown", "wall_clock"]);
+      expect(Object.keys(DETAILS_OF_RUN_ENDED).sort()).toEqual(["agent_failed", "check_failed", "handed_off", "job_refused", "push_rejected", "repo_not_private", "resource_limit", "runner_setup", "runner_shutdown", "turn_limit", "wall_clock"]);
     });
 
     it("takes each reason, and for the two reasons with a closed detail set, each of that set's codes", () => {

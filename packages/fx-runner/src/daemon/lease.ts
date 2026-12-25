@@ -83,6 +83,8 @@ export interface LeaseConfig {
 /** A stage mark that a cloud from before it does not know. */
 const newerMark = (event: LocalOnlyEvent): boolean => event.type === "stage" && (RUNNER_NEWER_STAGES as readonly (string | undefined)[]).includes(event.stage);
 
+const turnLimitEnd = (event: LocalOnlyEvent): boolean => event.type === "run_ended" && event.reason === "turn_limit";
+
 export function startLease(config: LeaseConfig): Lease {
   const { client, clock, runId, leaseGeneration } = config;
   const stopCtl = new AbortController();
@@ -132,6 +134,10 @@ export function startLease(config: LeaseConfig): Lease {
         // A cloud from before these marks refuses the whole batch. The marks are dropped and the rest is sent: without one, a person decides about the merge.
         queue = queue.filter((event) => !newerMark(event));
         config.say?.("this cloud does not know the dependency mark; sent without it, so a person decides about the merge");
+      } else if (reply.status === 400 && reply.code === "invalid_message" && batch.some(turnLimitEnd)) {
+        // A cloud from before this reason refuses the whole batch. The run ended all the same, so it is told with the general reason it does know.
+        queue = queue.map((event) => (turnLimitEnd(event) ? { ...event, reason: "agent_failed" as const } : event));
+        config.say?.("this cloud does not know the turn-limit reason; reported as an agent failure");
       } else {
         failed(reply.status);
         return;

@@ -285,6 +285,8 @@ export function runAgentStream(input: AgentStreamInput): Promise<RunOutcome> {
     if (!sawInit && end.code !== 0 && /unknown (option|argument)|unrecognized (option|argument)|invalid option/i.test(stderrTail)) return { status: "failed", failureReason: "claude_flags_unsupported", engineVersion };
     // A lost command is reported as one: a result line that was seen stays in the outcome's fields, but only a clean end is `ok`.
     if (result === undefined) return { status: "failed", failureReason: "agent_exit", ...base, ...(sawOutput ? {} : { startFailure: earlyExit(end, stderrLast, secrets, input.home, stderrCut) }) };
+    // Checked before `is_error`: the turn limit is its own reason, whatever the CLI says about the flag on that line.
+    if (result.subtype === "error_max_turns") return { status: "failed", failureReason: "turn_limit", ...base };
     if (result.is_error === true) return { status: "failed", failureReason: "agent_error", ...base };
     return { status: "ok", ...base };
   })();

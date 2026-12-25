@@ -1975,6 +1975,15 @@ describe("reviewers that end without a verdict", () => {
     expect(logs.find((l) => l.event === "advance.stopped")).toMatchObject({ reason: "reviewer_no_verdict", roles: "code-reviewer", ends: "resource_limit" });
   });
 
+  it("a reviewer stopped at the turn limit is not run again, and is neither a pass nor a fail: the item goes to a person", async () => {
+    const t = setup(fresh({ listRuns: true, realDecide: true, verdict: (role) => (role === "code-reviewer" ? { ...OOM, failureReason: "turn_limit" } : PASS) }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "reviewer_no_verdict" });
+    expect(stepsOf(t.started, "code-reviewer")).toEqual([reviewStep(H1, "code-reviewer", 0, 0)]);
+    expect(t.worker.advanceStartFix).not.toHaveBeenCalled();
+    expect(t.worker.advanceMergeGate).not.toHaveBeenCalled();
+    expect(t.worker.advanceRecordRound.mock.calls[0]![1].verdicts.find((x) => x.role === "code-reviewer")).toMatchObject({ noVerdict: true, endCode: "turn_limit" });
+  });
+
   it("the re-run's prompt names how the first run ended; the first run's prompt does not, and both say to write nothing after the block", async () => {
     const t = setup(fresh({ listRuns: true, realDecide: true, verdict: (role) => (role === "code-reviewer" ? OOM : PASS) }));
     await workItemAdvanceWorkflow(ARGS);

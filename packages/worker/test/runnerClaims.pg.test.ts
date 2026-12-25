@@ -890,6 +890,7 @@ describe("runner claim, heartbeat and events [pg]", () => {
         ["agent_failed", undefined, "failed", "agent_failed"],
         // The job's own memory limit ended the agent: a reason of its own, not agent_failed.
         ["resource_limit", undefined, "failed", "resource_limit"],
+        ["turn_limit", undefined, "failed", "turn_limit"],
         ["wall_clock", undefined, "timed_out", "wall_clock_limit"],
         ["runner_setup", "claude_binary_missing", "failed", "runner_setup_failed"],
         ["runner_setup", "other", "failed", "runner_setup_failed"],

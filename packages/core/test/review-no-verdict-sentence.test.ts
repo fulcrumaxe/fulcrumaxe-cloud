@@ -25,6 +25,12 @@ describe('reviewerNoVerdictSentence', () => {
     expect(s).toContain('press Continue the review for this item on the Needs you page');
   });
 
+  it('a reviewer the turn limit stopped is named so, and is not said to have been tried again', () => {
+    const s = reviewerNoVerdictSentence(['code_reviewer', 'turn_limit']);
+    expect(s).toContain('it was stopped at the turn limit, so it was not run again. No verdict was recorded');
+    expect(s).not.toContain('every time');
+  });
+
   it.each(['succeeded', 'no_verdict', 'empty_agent_output'])('a run that finished with no verdict block (%s) reads as finished without a verdict, not as an environment problem', (end) => {
     const s = reviewerNoVerdictSentence(['security_reviewer', end]);
     expect(s).toContain('The security reviewer could not finish reviewing this pull request: it finished without giving a verdict');

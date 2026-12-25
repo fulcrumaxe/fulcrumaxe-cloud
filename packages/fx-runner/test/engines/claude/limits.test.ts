@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { outcomeOf } from "../../../src/engines/claude/engine.js";
 import type { JobLimits } from "../../../src/sandbox/jobLimits.js";
-import { RUN_ID, engineFor, makeRig } from "./rig.js";
+import { RUN_ID, engineFor, makeRig, streamWith } from "./rig.js";
 
 /** Limits that start the program unchanged (the scope itself is proven against the real systemd in jobLimits.real.test.ts) and answer as told. */
 function recording(exceeded: boolean): JobLimits & { wrapped: Array<{ runId: string; role: string; command: string }>; asked: string[] } {
@@ -63,6 +63,15 @@ describe("per-job limits in the engine (D#6 C43-5)", () => {
     other.fake.set("exit-code", "137");
     other.config.limits = failing;
     expect((await outcomeOf((await engineFor(other).start(other.startOptions())).handle)).failureReason).not.toBe("resource_limit");
+  });
+
+  it.each([true, false])("a run the turn limit stopped ends turn_limit, not agent_error (is_error %s)", async (isError) => {
+    const rig = makeRig();
+    const stream = streamWith("none").split("\n").filter((line) => line !== "");
+    const at = stream.findIndex((line) => (JSON.parse(line) as { type?: unknown }).type === "result");
+    stream[at] = JSON.stringify({ ...(JSON.parse(stream[at]!) as object), subtype: "error_max_turns", is_error: isError });
+    rig.fake.set("stream.jsonl", `${stream.join("\n")}\n`);
+    expect(await outcomeOf((await engineFor(rig).start(rig.startOptions())).handle)).toMatchObject({ status: "failed", failureReason: "turn_limit" });
   });
 
   it("without limits the start is exactly as before", async () => {

@@ -1,7 +1,7 @@
 import { createClaudeCodeBackend } from "@fx/runtime/src/backends/claudeCode.js";
 import { describe, expect, it } from "vitest";
 import { DEPLOY_VERIFIER_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE, RUNNER_ELIGIBLE_ROLES } from "@fulcrumaxe/runner-protocol";
-import { REQUIRED_FLAGS, baseToolNames, claudeArgv } from "../../../src/engines/claude/argv.js";
+import { REQUIRED_FLAGS, UNLISTED_FLAGS, baseToolNames, claudeArgv } from "../../../src/engines/claude/argv.js";
 import { roleToolsFor } from "../../../src/job/roleTools.js";
 
 const allowRules = ["Read(//ws)", "Read(//ws/**)", "Glob", "Bash(git:*)"];
@@ -13,7 +13,7 @@ describe("argv", () => {
       "-p", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--settings", "/jobs/r/settings.json",
       "--strict-mcp-config", "--mcp-config", "/jobs/r/mcp.json", "--no-chrome", "--tools", "Read,Glob,Grep,LS,Bash",
       "--allowedTools", ...allowRules, "--disallowedTools", "WebFetch", "WebSearch", "--permission-prompts", "none",
-      "--disable-slash-commands", "--model", "sonnet",
+      "--disable-slash-commands", "--model", "sonnet", "--max-turns", "300",
     ]);
   });
 
@@ -75,7 +75,7 @@ describe("argv", () => {
   it("REQUIRED_FLAGS is exactly the set of flags the argument list uses (with and without the browser), so the --help check cannot drift from it", () => {
     const flags = (argv: string[]): string[] => argv.filter((part) => /^-/.test(part) && part !== "");
     const used = [...flags(claudeArgv({ ...input, resumeSessionId: "s-1" })), ...flags(claudeArgv({ ...input, chrome: true })), ...flags(claudeArgv({ ...input, jsonSchema: { type: "object" } }))];
-    expect([...new Set(used)].sort()).toEqual([...REQUIRED_FLAGS].sort());
+    expect([...new Set(used)].sort()).toEqual([...REQUIRED_FLAGS, ...UNLISTED_FLAGS].sort());
   });
 
   // D#749 V2b: the CLI reaches the Claude in Chrome extension through its own flag. `--chrome` rides only a browser job; every other job pins `--no-chrome`, so a person's own
