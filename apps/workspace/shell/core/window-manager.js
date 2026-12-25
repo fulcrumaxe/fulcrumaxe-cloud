@@ -26,6 +26,7 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
 
   const windows = {};  // id -> windowState
   let topZ = 100;
+  let focusCount = 0;
   // Focuses that did not come from a restore finishing; restore() compares it
   // to decide whether its deferred focus is still wanted.
   let externalFocusCount = 0;
@@ -775,6 +776,9 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
     const ws = windows[appId];
     if (!ws) return;
 
+    // Asked before anything changes: only closing the window in front passes the focus on.
+    const wasInFront = ws.el.classList.contains('active') && _canBeInFront(ws);
+
     if (ws.app.onClose) ws.app.onClose();
 
     // A minimize still in flight must not land on a window that is going away.
@@ -801,7 +805,29 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
       ws.el.remove();
     }
 
+    // A phone hides the others behind the one it shows, so without this closing that one would leave nothing on screen.
+    if (wasInFront) _focusLastUsed();
+
     if (window.FULCTaskbar) window.FULCTaskbar.update();
+  }
+
+  // Not minimized, not on its way there, and on this workspace (0 is every workspace).
+  function _canBeInFront(ws) {
+    return ws.state !== 'minimized' && ws.minimizeTimer == null && (ws.workspace === activeWorkspace || ws.workspace === 0);
+  }
+
+  // Focus the most recently focused window that can take it, and put the keyboard in it unless its app already has.
+  function _focusLastUsed() {
+    const id = Object.keys(windows)
+      .filter(function (key) { return _canBeInFront(windows[key]); })
+      .sort(function (a, b) { return (windows[b].focusSeq || 0) - (windows[a].focusSeq || 0); })[0];
+    if (!id) return;
+    focus(id);
+    const el = windows[id] && windows[id].el;
+    if (!el || el.contains(document.activeElement)) return;
+    el.setAttribute('tabindex', '-1');
+    el.addEventListener('blur', function () { el.removeAttribute('tabindex'); }, { once: true });
+    el.focus({ preventScroll: true });
   }
 
   // ── Minimize ───────────────────────────────────────────────────────
@@ -1150,6 +1176,8 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
     }
     ws.el.classList.add('active');
     ws.lastFocusTime = Date.now();
+    // Two focuses can share a millisecond; the count orders them.
+    ws.focusSeq = ++focusCount;
 
     if (FULCPhoneMode && FULCPhoneMode.isPhone()) _phoneShowOnly(appId);
 
