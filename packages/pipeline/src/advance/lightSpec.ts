@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
-import { neutraliseChangeTags } from "@fx/core/src/verify/changeMark.js";
+import { BACKING_OUT_RETRY, neutraliseChangeTags } from "@fx/core/src/verify/changeMark.js";
 import { CRITERION_TAG_RULES } from "@fx/core/src/verify/criteria.js";
 import { approvalPoints, parseSpecCriteria, unmarkedCriteria } from "@fx/core/src/verify/journeys.js";
 import { WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
@@ -48,7 +48,7 @@ const RETRY_NOTES: Readonly<Record<LightSpecRetryCode, string>> = Object.freeze(
   light_spec_empty: 'Your previous answer had an empty "spec". Unless the request is not feasible, "spec" must hold the numbered acceptance criteria and the tests to add.',
   light_split_flag_missing: 'Your previous answer left out "split_proposed", or it was not a JSON true or false. Give it as a bare boolean, true only when "planned_prs" lists two or more rows.',
   light_private_unclassified: 'Your previous answer named a private-only path without classifying it. For each private-only path you name: does it need a change there (then list it in "private_files"), or is it only mentioned (then list it in "private_mentioned")? Answer again with the whole Spec and both lists.',
-  light_change_marks_missing: 'Your previous answer left one or more "[ui]" criteria without a usable "[changes: ...]" tag, or with one its words disagree with ("nothing" beside something kept, saved or remembered; a browser thing beside something only the server keeps). Answer again with the whole Spec, every "[ui]" criterion tagged with "[changes: nothing]" or "[changes: <thing>]" from the list below.',
+  light_change_marks_missing: 'Your previous answer left one or more "[ui]" criteria without a usable "[changes: ...]" tag, or with one its words disagree with ("nothing" beside something kept, saved or remembered; a browser thing beside something only the server keeps). Answer again with the whole Spec, every "[ui]" criterion tagged with "[changes: nothing]" or "[changes: <thing>]" from the list below. ' + BACKING_OUT_RETRY,
   light_no_browser_point: "Your previous answer left nothing for the browser check: every point was for a person or the tests. Answer again with the whole Spec. Give the browser every point that only reads something the page shows; if truly nothing can be seen or done there, answer the same.",
 });
 

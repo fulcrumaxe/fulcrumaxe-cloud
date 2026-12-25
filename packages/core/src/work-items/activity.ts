@@ -12,7 +12,7 @@ import { commandIsClean } from '@fx/runtime/src/toolActivity.js';
 import { redactText } from '@fx/runtime/src/redact.js';
 import { setupPauseFor, type SetupHold, type SetupRequest } from '../setup-requests/store.js';
 import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
-import { changeMarkWords, PERSON_WHY, withoutChangeTags } from '../verify/changeMark.js';
+import { changeMarkWords, PERSON_WHY, withoutChangeTags, YOURS_NOTES } from '../verify/changeMark.js';
 import { approvalPoints } from '../verify/journeys.js';
 import { readStartHoldSentence } from './heldStarts.js';
 import { readPublicChange, type PublicChange } from '../repos/publicChange.js';
@@ -296,7 +296,7 @@ export interface WorkItemActivity {
    * Present only on an item at Spec ready whose Spec leaves a point to a person: who checks what after the merge, shown before the build is approved. `why` is the
    * app's own sentence for the Spec writer's mark, null when the point has none.
    */
-  approval_check?: { total: number; browser: number; checks: number; marked: { n: number; text: string; mark: string }[]; person:{ n: number; text: string; why: string | null }[]; nothing_by_browser: boolean; person_unlisted?: number };
+  approval_check?: { total: number; browser: number; checks: number; marked: { n: number; text: string; mark: string; note?: string }[]; person:{ n: number; text: string; why: string | null }[]; nothing_by_browser: boolean; person_unlisted?: number };
   /** True when the caller could close this item but it has an open pull request: the app says to close the pull request on GitHub instead of offering Close. */
   close_on_github: boolean;
   /**
@@ -896,7 +896,7 @@ async function readApprovalCheck(client: PoolClient, workItemId: string): Promis
   return {
     approval_check: {
       ...points,
-      marked: points.marked.map((p) => ({ n: p.n, text: safeModelText(p.text, 300), mark: changeMarkWords(p.change) })),
+      marked: points.marked.map((p) => ({ n: p.n, text: safeModelText(p.text, 300), mark: changeMarkWords(p.change), ...(p.yours === undefined ? {} : { note: YOURS_NOTES[p.yours] }) })),
       person: points.person.map((p) => ({ n: p.n, text: safeModelText(p.text, 300), why: p.why === null ? null : PERSON_WHY[p.why] })),
     },
   };

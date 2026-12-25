@@ -879,6 +879,7 @@ export interface Operations {
           n: number;
           text: string;
           mark: string;
+          note?: string;
         }>;
         person: Array<{
           n: number;

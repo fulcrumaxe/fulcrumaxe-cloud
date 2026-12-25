@@ -17,7 +17,6 @@ const PASSES = [
   'Escape puts the question back as it was, and the window stays open.',
   'Click Delete on a row, then press Escape: the row shows Apply and Delete again and the dialog stays open.',
   'Click "Delete", press Keep on the row, reload the page: the list is unchanged.',
-  'Press Cancel: the panel closes.',
   'Cancel closes the menu; nothing is changed.',
   'Press Escape. The box stays closed.',
   // The four steps of #999's check, written as a point.
@@ -88,6 +87,8 @@ describe('D#6: a point that only backs out', () => {
   it.each(NOT_READ)('is not read, and stays with a person or as before: %s', (text) => expect(onlyBacksOut(text)).toBe(false));
   it.each(HELD)('is not backing out: %s', (text) => expect(onlyBacksOut(text)).toBe(false));
   it.each(HELD.slice(0, 35))('is held: %s', (text) => expect(nothingDone(text)).toBe('person'));
+  // Some buttons labelled Cancel send a change, so a bare one, with nothing asked or opened before it, goes to a person.
+  it.each(['Press Cancel: the panel closes.', 'Press Cancel: the page shows Cancelled.'])('is held, a Cancel that answers nothing: %s', (text) => expect(nothingDone(text)).toBe('person'));
 
   it('needs every part of our record', () => {
     const [text] = PASSES as [string];
@@ -113,6 +114,52 @@ describe('D#6: a point that only backs out', () => {
     expect(unfitBy('wallpaper', 'browser', 1)).toBe('write_seen');
     expect(unfitBy(undefined, 'nothing', 0)).toBe('save_mismatch');
     expect(unfitBy('none', 'nothing', undefined)).toBe('save_mismatch');
+  });
+});
+
+describe('D#6: ways a Spec writer says that backing out leaves things as they were', () => {
+  it.each([
+    'With no row asking, Escape closes the dialog.',
+    'Press Escape again with no row asking: the dialog closes.',
+    'When no row is asking, pressing Escape closes the dialog.',
+    'A second Escape closes the dialog.',
+    'Otherwise Escape closes the dialog.',
+    'Escape closes the dialog when no row asks.',
+    'While a row asks, Escape puts it back without closing the dialog.',
+    'Press Delete on a row and press Escape: the question goes away and the dialog is still open.',
+    'Press Delete on a row. Press Keep: the row is back as it was.',
+    'Open "My wallpapers", press Delete on a row, press Escape: the row returns to Apply and Delete and the "My wallpapers" dialog stays open.',
+    'Press Delete on a row, press Escape: the My wallpapers dialog stays open.',
+    'Press Escape on a row that asks: the row goes back and the dialog stays open.',
+    'After pressing Delete on a row, Escape restores the row and keeps the dialog open.',
+    'Reload the page, open "My wallpapers", press Delete on the same row, then press Escape: the row shows Apply and Delete and the dialog is still open.',
+    'Pressing Escape with no question open closes the dialog.',
+    'The next Escape closes the dialog.',
+    'Press Delete on a row, press Escape: the row is back; press Escape again: the dialog closes.',
+    'Escape while the row asks puts it back; the next press closes the dialog.',
+  ])('reads: %s', (text) => expect(onlyBacksOut(text)).toBe(true));
+
+  it.each([
+    'Press Cancel with no row asking: the dialog closes.',
+    'With no row asking, press Delete on a row: the row is removed.',
+    'Press Delete on a row, press Escape: the row is back and the wallpaper is gone.',
+    'Press Delete on a row: the question goes away.',
+    'Otherwise press Escape, the row is deleted.',
+    'The next press closes the dialog.',
+    'A second Escape deletes the row.',
+    'Press Delete on a row, press Escape: the row shows Applied.',
+  ])('still does not read: %s', (text) => expect(onlyBacksOut(text)).toBe(false));
+
+  const point = (text: string) =>
+    viewJourney({ id: 'c5', text }, { id: 'c5', result: 'blocked', steps: [], console_errors: 0, undo_checked: true, reloaded: true, held_by: 'words_ask_change' } as never, true, null, 'playwright_sandbox')!.why!;
+
+  it('names the part of a held point that was not read', () => {
+    expect(point('Press Delete on a row, press Escape: the "Sea" row glows and the dialog stays open.')).toContain(`did not read "the 'Sea' row glows" as only backing out.`);
+  });
+
+  it('names nothing where the point does not try to back out', () => {
+    expect(point('The list shows the newest first.')).not.toContain('did not read');
+    expect(point('Press Escape: the dialog closes.')).not.toContain('did not read');
   });
 });
 

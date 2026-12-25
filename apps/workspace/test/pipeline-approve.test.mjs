@@ -632,6 +632,8 @@ describe("what the activity read says about the button", () => {
     const check = { total: 2, browser: 1, checks: 0, nothing_by_browser: false, marked: [{ n: 1, text: "The theme stays", mark: "marked as changing nothing" }], person: [{ n: 2, text: "A member sees no button", why: "needs another role than the test account has" }] };
     expect(approvalCheckLines(check)).toEqual({ lead: "1 of 2 points goes to a person to check after the merge:", points: ["Point 2: A member sees no button (needs another role than the test account has)"], marked: ["Point 1: The theme stays (marked as changing nothing)"] });
     expect(approvalCheckLines({ ...check, person: [] })).toMatchObject({ lead: null, points: [], marked: [expect.any(String)] });
+    // A browser point the check will likely hand back carries its note on the same line, and stays a browser point.
+    expect(approvalCheckLines({ ...check, marked: [{ ...check.marked[0], note: "This one may end up for you." }] }).marked).toEqual(["Point 1: The theme stays (marked as changing nothing) This one may end up for you."]);
     expect(approvalCheckLines({ ...check, nothing_by_browser: true, marked: [] }).lead).toContain(NOTHING_BY_BROWSER);
     expect(approvalCheckLines({ ...check, person: [], marked: [] })).toBeNull();
     expect(approveFacts({ ...ITEM, stage: "spec_ready" }, { stage: "spec_ready", approval_check: check }).check.marked).toHaveLength(1);
