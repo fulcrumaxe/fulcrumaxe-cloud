@@ -231,10 +231,38 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
     return "commit_not_deployed";
   }
 
-  async function readiness(accountId: string, repoId: string, target: VerifyTarget, baseUrl: string, row: VerifyRow, order: DeployOrder, counts: VerifyStageCounts): Promise<boolean> {
-    // The wait is counted from the deploy; between parts from the first read that did not qualify (below), however long the row was held before it.
-    const later = row.parts.length > 0;
-    let capped = !later && order.finished_at !== null && order.db_now.getTime() - order.finished_at.getTime() > READINESS_CAP_MINUTES * 60_000;
+  /**
+   * "Verify again" (attempt 2 and up) of a merge the app already runs needs no deploy. True only when the repository's newest deploy order succeeded, the verify settings
+   * have not been saved since it finished, and the commit the app reports holds the row's merge. Anything that cannot be read, or does not compare, answers false: deploy.
+   * A first check always deploys: the streak counts only a check the stage's own order deployed (`nextStreak`), and a second try is a person step already.
+   */
+  async function alreadyLive(accountId: string, repoId: string, target: VerifyTarget, baseUrl: string, row: VerifyRow): Promise<boolean> {
+    if (row.attempt <= 1) return false;
+    const last = await tenant(accountId, async (client) =>
+      (await client.query<{ usable: boolean }>(
+        `SELECT (o.state = 'succeeded' AND o.finished_at >= s.updated_at) AS usable
+           FROM verify_deploy_orders o JOIN verify_settings s ON s.account_id = o.account_id AND s.repo_id = o.repo_id
+          WHERE o.account_id = $1 AND o.repo_id = $2 ORDER BY o.created_at DESC, o.id DESC LIMIT 1`,
+        [accountId, repoId],
+      )).rows[0],
+    );
+    if (last?.usable !== true) return false;
+    const health = await deps.health(baseUrl, { accountId });
+    const deployed = health.kind === "ok" ? health.commit?.toLowerCase() : null;
+    if (!deployed) return false;
+    try {
+      return await holdsMerge(target, row, deployed);
+    } catch (err) {
+      reportError(err, { stage: "verify_stage.already_live" });
+      return false;
+    }
+  }
+
+  /** `order` is null for a check that started without a deploy (`alreadyLive`). */
+  async function readiness(accountId: string, repoId: string, target: VerifyTarget, baseUrl: string, row: VerifyRow, order: DeployOrder | null, counts: VerifyStageCounts): Promise<boolean> {
+    // The wait is counted from the deploy; between parts, and with no deploy at all, from the first read that did not qualify (below), however long the row was held before it.
+    const later = row.parts.length > 0 || order === null;
+    let capped = !later && order !== null && order.finished_at !== null && order.db_now.getTime() - order.finished_at.getTime() > READINESS_CAP_MINUTES * 60_000;
     const health = await deps.health(baseUrl, { accountId });
     const deployed = health.kind === "ok" ? health.commit : null;
     let step: QualifyStep = health.kind === "unreachable" ? "unreachable" : "no_commit_reported";
@@ -260,6 +288,12 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
         }
         return false;
       }
+    }
+    // The app no longer holds the merge (or cannot say), and nothing was deployed for this row: deploy after all. Never between parts, which must keep seeing one version.
+    if (order === null && row.parts.length === 0) {
+      const placed = await tenant(accountId, (client) => placeDeployOrder(client, accountId, { rowId: row.id, repoId, mergeSha: row.merge_sha }));
+      if (placed.placed) counts.ordered += 1;
+      return false;
     }
     const tally = (counts.not_qualified ??= {});
     tally[step] = (tally[step] ?? 0) + 1;
@@ -318,6 +352,13 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
         counts.held += 1;
         return false;
       }
+      // A row that already has its order (a check between parts, or parked for a sign-in) keeps the path it began on.
+      const ordered = (await tenant(accountId, (client) => readOrderOfRow(client, accountId, row.id))) !== null;
+      // A further part of a check that never deployed does not deploy now: it must see the version the earlier parts saw.
+      if (!ordered && row.attempt > 1 && (row.parts.length > 0 || (await alreadyLive(accountId, repoId, target, baseUrl, row)))) {
+        await tenant(accountId, (client) => startDeploying(client, accountId, row.id, false));
+        return false;
+      }
       const placed = await tenant(accountId, async (client) => {
         const moved = await startDeploying(client, accountId, row.id, true);
         if (!moved.moved) return false;
@@ -331,6 +372,8 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
       if (found !== null && (found.state === "pending" || found.state === "claimed") && found.deadline_at.getTime() <= found.db_now.getTime() && (await expireOrder(client, accountId, found.id))) return readOrderOfRow(client, accountId, row.id);
       return found;
     });
+    // No order and `deploy_by_order` false: this check started on what was already live.
+    if (order === null && !row.deploy_by_order) return readiness(accountId, repoId, target, baseUrl, row, null, counts);
     if (order === null || order.state === "failed" || order.state === "expired" || order.state === "cancelled") {
       return endRow(accountId, row.id, "deploy_failed", counts);
     }

@@ -235,6 +235,8 @@ export const activityResponseSchema = z.object({
         .optional(),
       hold: z.object({ reason: z.enum([...VERIFY_HOLD_REASONS, ...VERIFY_RUN_WAITS]), since: z.string(), sentence: z.string().optional() }).optional(),
       refused: z.array(z.string()).optional(),
+      // D#6: a second try that checks what the app already runs, with no deploy: the first 7 characters of that commit.
+      live_version: z.string().optional(),
       // D#6: what the newest check saved and has not put back, read now: `pending` while it is still being tried, `left` the kinds of thing given up on,
       // `changed` those left because someone else changed them meanwhile, `used` those left because they have been used.
       put_back: z.object({ pending: z.boolean(), left: z.array(z.string()), changed: z.array(z.string()).optional(), used: z.array(z.string()).optional() }).optional(),

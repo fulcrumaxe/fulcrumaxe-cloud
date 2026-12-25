@@ -410,6 +410,7 @@ export function verifySection(data) {
     account: v.account === "matched" ? "Signed in as the account set for checking." : null,
     attempt: verifyAttemptView(v.attempt_detail),
     refused: refusedLine(v.refused),
+    liveVersion: typeof v.live_version === "string" && /^[0-9a-f]{7}$/.test(v.live_version) ? "Checked against the live version " + v.live_version + ", not deployed again." : null,
     // A bug item filed for a person's "doesn't work" stays linked if the answer is later changed.
     bugItemId: (v.status === "failed" || person !== null) &&typeof v.bug_item_id === "string" && ITEM_ID.test(v.bug_item_id) ? v.bug_item_id.toLowerCase() : null,
     // The server decides (its list of actions); this only checks the status is one the button belongs to.
@@ -676,6 +677,7 @@ export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
       h("h3", { class: "pl-detail-sub", "data-testid": "pl-verify-heading" }, v.heading),
       h("p", { role: "status", "data-testid": "pl-verify-status" }, v.text, v.method ? [" ", h("span", { class: "pl-verify-badge", "data-testid": "pl-verify-method", "data-method": v.method.id }, v.method.label)] : null),
       v.together ? h("p", { "data-testid": "pl-verify-together" }, v.together) : null,
+      v.liveVersion ? h("p", { class: "pl-muted", "data-testid": "pl-verify-live-version" }, v.liveVersion) : null,
       v.reason ? h("p", { "data-testid": "pl-verify-reason" }, v.reason) : null,
       v.detail ? h("p", { class: "pl-muted", "data-testid": "pl-verify-detail" }, v.detail) : null,
       v.putBack ? h("p", { class: "pl-muted", "data-testid": "pl-verify-put-back" }, v.putBack) : null,

@@ -783,6 +783,7 @@ export interface Operations {
           sentence?: string;
         };
         refused?: Array<string>;
+        live_version?: string;
         put_back?: {
           pending: boolean;
           left: Array<string>;
