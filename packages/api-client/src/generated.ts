@@ -255,6 +255,7 @@ export interface Operations {
           cache_write: number;
         };
         context_pct: (number) | (null);
+        closed_at: string | null;
         created_at: string;
         updated_at: string;
       }>;
@@ -288,6 +289,7 @@ export interface Operations {
         cache_write: number;
       };
       context_pct: (number) | (null);
+      closed_at: string | null;
       created_at: string;
       updated_at: string;
       envelope: ({
@@ -335,6 +337,7 @@ export interface Operations {
         cache_write: number;
       };
       context_pct: (number) | (null);
+      closed_at: string | null;
       created_at: string;
       updated_at: string;
     };

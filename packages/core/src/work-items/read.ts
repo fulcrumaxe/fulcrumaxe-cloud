@@ -61,6 +61,8 @@ export interface WorkItemDTO {
    * has ended, or a later run that starts clear, takes the chip away with no other change.
    */
   context_pct: number | null;
+  /** When `stage` is `closed`, the instant of the newest `closed` transition; null for every other stage and when no such transition was recorded. Derived on each read, never stored. */
+  closed_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -86,6 +88,7 @@ interface WorkItemRow {
   own_plan_cache_read: string;
   own_plan_cache_write: string;
   live_context_pct: string | null;
+  closed_at: Date | null;
   created_at: Date;
   updated_at: Date;
   created_at_cursor: string; // fix round 1: see runs/read.ts's RunRow.created_at_cursor
@@ -128,7 +131,9 @@ const WORK_ITEM_SELECT = `
          (SELECT CASE WHEN f.last_context_tokens IS NULL OR f.window_tokens IS NULL THEN NULL ELSE LEAST((f.last_context_tokens * 100) / f.window_tokens, 100) END
             FROM (SELECT rr.account_id, rr.id FROM agent_runs rr WHERE rr.work_item_id = wi.id AND rr.account_id = wi.account_id AND rr.status = 'running'
                    ORDER BY rr.created_at DESC, rr.id DESC LIMIT 1) newest
-            LEFT JOIN run_context_figure f ON f.account_id = newest.account_id AND f.run_id = newest.id) AS live_context_pct
+            LEFT JOIN run_context_figure f ON f.account_id = newest.account_id AND f.run_id = newest.id) AS live_context_pct,
+         -- Surfacing only: the newest closed transition's own at, not a stored column. NULL for any other stage, so an open row pays nothing.
+         (SELECT CASE WHEN wi.stage = 'closed' THEN (SELECT MAX(t.at) FROM work_item_transitions t WHERE t.account_id = wi.account_id AND t.work_item_id = wi.id AND t.to_stage = 'closed') END) AS closed_at
     FROM work_items wi
     LEFT JOIN agent_runs ar ON ar.work_item_id = wi.id AND ar.account_id = wi.account_id
 `;
@@ -167,6 +172,7 @@ function toDTO(row: WorkItemRow): WorkItemDTO {
     own_plan_usage_state: ownState,
     own_plan_tokens: { input: Number(row.own_plan_input), output: Number(row.own_plan_output), cache_read: Number(row.own_plan_cache_read), cache_write: Number(row.own_plan_cache_write) },
     context_pct: row.live_context_pct !== null && Number(row.live_context_pct) >= CONTEXT_WARN_PCT ? Math.min(Math.floor(Number(row.live_context_pct)), 100) : null,
+    closed_at: row.closed_at === null ? null : row.closed_at.toISOString(),
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };

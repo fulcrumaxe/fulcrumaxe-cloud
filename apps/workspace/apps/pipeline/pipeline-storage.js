@@ -113,6 +113,17 @@ export const isUuid = (v) => typeof v === "string" && UUID.test(v);
 export const columnOf = (stage) => COLUMN_OF.get(stage) || null;
 export const verdictFor = (stage) => VERDICTS[stage] || null;
 
+/**
+ * The ISO instant to show as "Closed <when>", or null when there is none to show: the guard that matters is
+ * catching a missing or unparseable instant here, before `timeNode(null, true)` would render it as "Jan 1, 1970".
+ */
+export function closedStamp(item) {
+  if (item.stage !== "closed") return null;
+  const raw = item.closed_at;
+  if (typeof raw !== "string" || raw === "" || Number.isNaN(Date.parse(raw))) return null;
+  return raw;
+}
+
 /** Items grouped by column id, newest update first. Unknown stages are left out. */
 export function groupByColumn(items) {
   const out = Object.fromEntries(COLUMNS.map((c) => [c.id, []]));

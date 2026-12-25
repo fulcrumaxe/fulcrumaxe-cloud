@@ -13,6 +13,7 @@ import {
   COLUMNS,
   REVIEWER_LABELS,
   STAGE_LABELS,
+  closedStamp,
   createBoard,
   groupByColumn,
   isUuid,
@@ -321,6 +322,7 @@ function mountApp(contentEl, launchArg) {
   function card(item, repos) {
     const { repo, number, title, kind } = itemHeading(item, repos);
     const verdict = verdictFor(item.stage);
+    const stamp = closedStamp(item);
     return h(
       "li",
       null,
@@ -339,9 +341,11 @@ function mountApp(contentEl, launchArg) {
           Number.isInteger(item.context_pct) && item.context_pct >= 0 && item.context_pct <= 100
             ? h("span", { class: "pl-tag pl-ctx", "data-testid": "pl-ctx-chip", title: "The context window of this item's running run is " + item.context_pct + "% full" }, "Context " + item.context_pct + "%")
             : null,
-          item.stage === "merged" || item.stage === "closed_unmerged" || item.stage === "closed"
-            ? h("span", { class: "pl-tag pl-tag-done" }, STAGE_LABELS[item.stage])
-            : null
+          item.stage === "closed"
+            ? h("span", { class: "pl-tag pl-tag-done", "data-testid": "pl-closed" }, stamp ? ["Closed ", timeNode(stamp, true)] : "Closed")
+            : item.stage === "merged" || item.stage === "closed_unmerged"
+              ? h("span", { class: "pl-tag pl-tag-done" }, STAGE_LABELS[item.stage])
+              : null
         ),
         verdict ? h("span", { class: "pl-verdict", "data-testid": "pl-verdict" }, verdict) : null,
         runs && runs.itemId === item.id && runs.label() ? h("span", { class: "pl-verdict", "data-testid": "pl-pending" }, runs.label()) : null
@@ -441,6 +445,7 @@ function mountApp(contentEl, launchArg) {
       return;
     }
     const { repo, number, title } = itemHeading(openItem, board.getState().repos);
+    const stamp = closedStamp(openItem);
     const hadFocus = detail.contains(document.activeElement) && document.activeElement.dataset.testid === "pl-back";
     let body;
     if (!history || history.status === "loading") body = h("p", { class: "pl-muted" }, "Loading history…");
@@ -474,7 +479,9 @@ function mountApp(contentEl, launchArg) {
       h(
         "p",
         { class: "pl-detail-meta" },
-        STAGE_LABELS[openItem.stage] || "Another stage",
+        stamp
+          ? h("span", { "data-testid": "pl-detail-closed" }, "Closed ", timeNode(stamp, true))
+          : STAGE_LABELS[openItem.stage] || "Another stage",
         " · ",
         kindLabel(openItem.kind),
         openItem.provenance === "external" ? " · External" : ""

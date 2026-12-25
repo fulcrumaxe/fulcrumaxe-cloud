@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ACTIVE_STAGES, COLUMNS, KIND_LABELS, POLL_MS, cleanTitle, columnOf, createBoard, getAllPages, groupByColumn, isUuid, itemHeading, kindLabel, sameItems, verdictFor } from "../apps/pipeline/pipeline-storage.js";
+import { ACTIVE_STAGES, COLUMNS, KIND_LABELS, POLL_MS, cleanTitle, closedStamp, columnOf, createBoard, getAllPages, groupByColumn, isUuid, itemHeading, kindLabel, sameItems, verdictFor } from "../apps/pipeline/pipeline-storage.js";
 
 // The server's rule is read as text, not imported: the app declares no dependency on @fx/core, and the rule is a plain predicate.
 const SERVER_TITLE_SRC = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "core", "src", "work-items", "title.ts"), "utf8");
@@ -96,6 +96,24 @@ describe("columns and verdicts", () => {
     const groups = groupByColumn([...PAGE.data, { ...IN_REVIEW, id: OTHER }]);
     expect(groups.in_progress.map((i) => i.id)).toEqual([ID]);
     expect(groups.changes_requested.map((i) => i.id)).toEqual([OTHER]);
+  });
+});
+
+describe("closedStamp", () => {
+  it("is null for a stage that is not closed, including merged", () => {
+    for (const stage of ["triaged", "discussing", "spec_ready", "in_progress", "pr_opened", "changes_requested", "review_passed", "needs_human", "merged", "closed_unmerged"]) {
+      expect(closedStamp({ stage, closed_at: "2026-12-25T11:50:00.000Z" })).toBeNull();
+    }
+  });
+
+  it("is null when closed_at is null, empty or unparseable, even for a closed item", () => {
+    expect(closedStamp({ stage: "closed", closed_at: null })).toBeNull();
+    expect(closedStamp({ stage: "closed", closed_at: "" })).toBeNull();
+    expect(closedStamp({ stage: "closed", closed_at: "not a date" })).toBeNull();
+  });
+
+  it("is the ISO string for a closed item with a good instant", () => {
+    expect(closedStamp({ stage: "closed", closed_at: "2026-12-25T11:50:00.000Z" })).toBe("2026-12-25T11:50:00.000Z");
   });
 });
 
