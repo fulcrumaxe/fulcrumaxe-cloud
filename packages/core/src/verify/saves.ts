@@ -4,6 +4,7 @@
  * Whether a point needs a change, and on what, is its mark (changeMark.ts). A pass on a point that needs one has to be said by the mark, by the tester (`SavedIn`)
  * and by a record. Words only veto: they can send a point to a person, never let one pass.
  */
+import { onlyBacksOut } from './backingOut.js';
 import { isBrowserThing, isServerThing, type ChangeMark } from './changeMark.js';
 import { plainlyChanges } from './changeWords.js';
 
@@ -84,6 +85,9 @@ export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undef
   if (isBrowserThing(change)) return kept === 'browser' && writes === 0 && !namesServerThing(change, text) ? 'ok' : 'person';
   // No change: what was seen is enough. A tester that says it saved something, on the server or in the browser, disagrees with the mark.
   if (kept === 'server' || kept === 'browser') return 'person';
+  // A point that only backs out, where our own record says nothing was done: no write of this point's, in a count that can be trusted, by a tester that acted and says
+  // nothing was saved, and the page read by the browser server on a load after the last action. (The page fact is asked for by the pass rule.)
+  if ((kept === undefined || kept === 'nothing') && writes === 0 && acted === true && readAfterReload === true && onlyBacksOut(text)) return 'ok';
   // Words that say something is still there later keep something, unless the point says outright that nothing is saved. Where the tester only opened and read
   // (`acted` false) there was nothing it could have kept, and the mark decides.
   // "The dialog stays open" is about the screen, where our own record agrees: no write was counted, the tester says it changed nothing, and the browser server itself
@@ -93,7 +97,16 @@ export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undef
   // A refused try may still send its request, so a count of writes says nothing against it; what the server did save is in its own record, read after the put-back.
   if (kept === 'nothing' && writes !== undefined && checksARefusal(text.trim())) return 'ok';
   if (writes !== undefined && writes > 0) return 'person';
-  return plainlyChanges(text) ? 'person' : 'ok';
+  // "Delete for good" is a change asked for, though no article follows the verb.
+  return plainlyChanges(text) || /\bfor good\b/i.test(text) ? 'person' : 'ok';
+}
+
+/** Which side of `judgeSaved` sent a passed point to a person, for the card. Read only after it answered `person`; `save_mismatch` where none of these says it. */
+export function unfitBy(change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined): 'save_mismatch' | 'words_ask_change' | 'said_saved' | 'write_seen' | 'mark_needs_change' {
+  if (change === undefined || writes === undefined) return 'save_mismatch';
+  if (change === 'none') return kept === 'server' || kept === 'browser' ? 'said_saved' : writes > 0 ? 'write_seen' : 'words_ask_change';
+  if (kept !== (isServerThing(change) ? 'server' : 'browser')) return 'mark_needs_change';
+  return writes > 0 ? 'write_seen' : 'save_mismatch';
 }
 
 /** What a point is about, as far as its words tell: one name for each kind of thing. */

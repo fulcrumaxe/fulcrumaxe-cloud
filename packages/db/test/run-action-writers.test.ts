@@ -93,6 +93,8 @@ describe('who writes run_action.requested', () => {
     'packages/core/src/decisions/approveSubItem.ts': 4,
     'packages/core/src/decisions/childLaunch.ts': 2,
     'packages/core/src/runActions/press.ts': 2,
+    // A variable in the reading of a criterion's words: a key or button is named there. Nothing about who pressed, and no request.
+    'packages/core/src/verify/backingOut.ts': 4,
     // A word in a pattern of the verify criteria, not a request.
     'packages/core/src/verify/criteria.ts': 1,
     'packages/core/src/work-items/heldStarts.ts': 2,

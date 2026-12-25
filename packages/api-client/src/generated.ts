@@ -846,6 +846,11 @@ export interface Operations {
             seen_on?: string;
             not_checked?: "time" | "steps" | "calls" | "money" | "stopped" | "not_final";
             why?: string;
+            noted?: {
+              mark?: "none" | "comment" | "discussion" | "item" | "correction" | "notice" | "picture" | "exclude-rule" | "track" | "interview-setting" | "interview" | "other" | "theme" | "dock" | "windows" | "wallpaper" | "filters" | "icons";
+              kept?: "server" | "browser" | "nothing";
+              wrote: number;
+            };
             steps: Array<{
               index: number;
               label: string;
@@ -950,6 +955,11 @@ export interface Operations {
         seen_on?: string;
         not_checked?: "time" | "steps" | "calls" | "money" | "stopped" | "not_final";
         why?: string;
+        noted?: {
+          mark?: "none" | "comment" | "discussion" | "item" | "correction" | "notice" | "picture" | "exclude-rule" | "track" | "interview-setting" | "interview" | "other" | "theme" | "dock" | "windows" | "wallpaper" | "filters" | "icons";
+          kept?: "server" | "browser" | "nothing";
+          wrote: number;
+        };
         steps: Array<{
           index: number;
           label: string;
