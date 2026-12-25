@@ -21,6 +21,7 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { inflateRawSync, inflateSync } from "node:zlib";
+import { TELEMETRY_SHAPES } from "@fulcrumaxe/runner-protocol";
 import { envSecretValues, type MaskRegistry } from "./mask.js";
 
 export class ScrubError extends Error {
@@ -64,6 +65,12 @@ interface Shape {
   kind: string;
   /** The secret is the capture group `v`, and it is the LAST thing the match consumes. */
   re: RegExp;
+}
+
+function sharedShape(name: string): Shape {
+  const found = TELEMETRY_SHAPES.find((s) => s.name === name);
+  if (found === undefined) throw new Error(`scrub: the shared key list has no shape ${name}`);
+  return { kind: name.replaceAll("_", "-"), re: new RegExp(`(?<v>${found.source})`, "g") };
 }
 
 // A redaction placeholder must never be matched again by the context shapes below.
@@ -142,6 +149,10 @@ const SHAPES: readonly Shape[] = [
     kind: "env-assignment",
     re: new RegExp(String.raw`\b[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|_KEY|_PAT|_DSN)[A-Z0-9_]*\s*=\s*["']?${NOT_PLACEHOLDER}(?<v>[^\s"']{8,})`, "g"),
   },
+  // Shapes taken as they stand from the shared key list: old-style OpenAI keys and this product's own tokens. Not the Hetzner Cloud shape: it has no
+  // prefix (64 letters and digits), and random base64 in a report holds such runs, which would stop a clean upload. LAST: `redact` replaces row by
+  // row, and a shorter shape taken out of the middle of a longer secret first would leave the longer row nothing to match.
+  ...["openai_legacy_key", "fxat", "fxrr", "fxrp"].map(sharedShape),
 ];
 
 export const SHAPE_KINDS: readonly string[] = SHAPES.map((s) => s.kind);

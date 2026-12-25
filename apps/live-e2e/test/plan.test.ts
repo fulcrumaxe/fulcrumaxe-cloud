@@ -107,7 +107,7 @@ describe("plan: starts no browser", () => {
 
   it("package.json declares no cross-package or browser dependency this slice does not use", () => {
     const pkg = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
-    expect(Object.keys(pkg.dependencies ?? {}).sort()).toEqual(["tsx"]);
+    expect(Object.keys(pkg.dependencies ?? {}).sort()).toEqual(["@fulcrumaxe/runner-protocol", "tsx"]); // the shared key list, for the scrub
   });
 });
 

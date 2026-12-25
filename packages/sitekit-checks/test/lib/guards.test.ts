@@ -46,7 +46,8 @@ describe("browser seam guards", () => {
   it("no browser is in the runtime graph", async () => {
     for (const file of await tsFiles(SRC)) expect(await fs.readFile(file, "utf8")).not.toMatch(/playwright/i);
     const pkg = JSON.parse(await fs.readFile(path.join(PKG, "package.json"), "utf8"));
-    expect(Object.keys(pkg.dependencies ?? {})).toEqual([]);
+    // The one runtime dependency is the shared key list, which has no browser in it.
+    expect(Object.keys(pkg.dependencies ?? {})).toEqual(["@fulcrumaxe/runner-protocol"]);
     expect(pkg.devDependencies["playwright-core"]).toBe("1.63.0");
   });
 

@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@fulcrumaxe/runner-protocol": "workspace:*",
     "@fx/sitekit-checks": "workspace:*",
     "@fx/sitekit-claims": "workspace:*",
     "@fx/sitekit-template": "workspace:*"

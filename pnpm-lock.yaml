@@ -73,13 +73,25 @@ importers:
 
   apps/live-e2e:
     dependencies:
+      '@fulcrumaxe/runner-protocol':
+        specifier: workspace:*
+        version: link:../../packages/runner-protocol
       tsx:
         specifier: ^4.19.2
         version: 4.23.15
     devDependencies:
+      '@fx/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@fx/github':
         specifier: workspace:*
         version: link:../../packages/github
+      '@fx/sitekit-checks':
+        specifier: workspace:*
+        version: link:../../packages/sitekit-checks
+      '@fx/sitekit-publish-gates':
+        specifier: workspace:*
+        version: link:../../packages/sitekit-publish-gates
       '@playwright/test':
         specifier: 1.63.0
         version: 1.63.0
@@ -1634,6 +1646,10 @@ importers:
         version: 2.1.9(@types/node@24.19.0)(supports-color@10.2.2)
 
   packages/sitekit-checks:
+    dependencies:
+      '@fulcrumaxe/runner-protocol':
+        specifier: workspace:*
+        version: link:../runner-protocol
     devDependencies:
       '@types/node':
         specifier: ^24.19.0
@@ -1691,6 +1707,9 @@ importers:
 
   packages/sitekit-publish-gates:
     dependencies:
+      '@fulcrumaxe/runner-protocol':
+        specifier: workspace:*
+        version: link:../runner-protocol
       '@fx/sitekit-checks':
         specifier: workspace:*
         version: link:../sitekit-checks

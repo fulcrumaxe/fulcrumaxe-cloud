@@ -43,7 +43,7 @@
  * redact before commit. The H11 redaction function is reused for this."
  */
 
-import { GITLAB_PAT_PATTERN_SOURCE, GOOGLE_API_KEY_PATTERN_SOURCE, NPM_TOKEN_PATTERN_SOURCE } from '@fulcrumaxe/runner-protocol';
+import { GITLAB_PAT_PATTERN_SOURCE, GOOGLE_API_KEY_PATTERN_SOURCE, NPM_TOKEN_PATTERN_SOURCE, TELEMETRY_SHAPES } from '@fulcrumaxe/runner-protocol';
 
 const REDACTED = '[redacted]';
 
@@ -67,9 +67,13 @@ export const API_TOKEN_PATTERN_SOURCE = 'fxat_[0-9A-Za-z]{49}';
  * webhook secret and a D#31 API-4 webhook secret -- same prefix
  * convention, same shape. */
 export const WEBHOOK_SECRET_PATTERN_SOURCE = 'whsec_[0-9A-Za-z+/=_-]{20,}';
-/** Three base64url segments, the first starting `eyJ` (base64 for the
- * two ASCII bytes `{"`, i.e. every JSON JWT header). */
-export const JWT_SHAPE_PATTERN_SOURCE = 'eyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}';
+/**
+ * Three base64url segments, the first starting `eyJ` (base64 for the two ASCII bytes `{"`, i.e. every JSON JWT header).
+ * The lookbehind leaves only the first `eyJ` in a run of token characters (a later one can succeed only where the first
+ * does), so the time grows with the length of the text and not with its square. What stands in front of it (a name glued
+ * to the token, as in `x_eyJ...`) is kept.
+ */
+export const JWT_SHAPE_PATTERN_SOURCE = 'eyJ(?<!eyJ[A-Za-z0-9_-]*?eyJ)[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}';
 
 /** GitHub user/OAuth/refresh/personal tokens (`ghs_` installation tokens have their own source above). */
 export const GH_TOKEN_PATTERN_SOURCE = 'gh[pour]_[A-Za-z0-9]{20,}';
@@ -101,18 +105,47 @@ export const RUN_EVENT_SECRET_PATTERN_SOURCES: readonly string[] = [
   NPM_TOKEN_PATTERN_SOURCE,
 ];
 
+/** Shapes taken as they stand from the shared list, with its flags and replacement (a URL keeps its user name and host). */
+const SHARED_NAMES = [
+  'pem_private_key',
+  'postgres_uri',
+  'url_userinfo',
+  'openai_proj_key',
+  'openai_legacy_key',
+  'fxat',
+  'fxrp',
+  'fxrr',
+  'slack_token',
+  'vercel_token',
+];
+const SHARED_SHAPES = SHARED_NAMES.map((name) => {
+  const shape = TELEMETRY_SHAPES.find((s) => s.name === name);
+  if (shape === undefined) throw new Error(`run-event redaction: the shared key list has no shape ${name}`);
+  return shape;
+});
+
 function compileGlobal(source: string): RegExp {
   return new RegExp(source, 'g');
 }
 
 /** Redact every substring of `text` matching any known run-event secret
- * shape. */
+ * shape. The regular expression engine gives up with a `RangeError` on one
+ * unbroken run of millions of characters; a text it cannot be read through is
+ * hidden whole, so this never throws and never lets such a text out unread. */
 export function redactEventText(text: string): string {
-  let out = text;
-  for (const source of RUN_EVENT_SECRET_PATTERN_SOURCES) {
-    out = out.replace(compileGlobal(source), REDACTED);
+  try {
+    let out = text;
+    for (const source of RUN_EVENT_SECRET_PATTERN_SOURCES) {
+      out = out.replace(compileGlobal(source), REDACTED);
+    }
+    for (const shape of SHARED_SHAPES) {
+      out = out.replace(new RegExp(shape.source, shape.flags), shape.replacement);
+    }
+    return out;
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return REDACTED;
   }
-  return out;
 }
 
 function redactAny(value: unknown): unknown {
@@ -124,13 +157,16 @@ function redactAny(value: unknown): unknown {
   }
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {};
+    const nextSuffix = new Map<string, number>();
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      let safeKey = redactEventText(key);
-      if (safeKey !== key) {
+      const redactedKey = redactEventText(key);
+      let safeKey = redactedKey;
+      if (redactedKey !== key) {
         // Two secret keys can both collapse to the same redacted text; keep both values (redacted) under distinct names.
-        for (let n = 2; Object.prototype.hasOwnProperty.call(out, safeKey); n++) {
-          safeKey = `${redactEventText(key)}#${n}`;
-        }
+        // The next free number is remembered per text, so many such keys do not try every earlier number again.
+        let n = nextSuffix.get(redactedKey) ?? 2;
+        while (Object.prototype.hasOwnProperty.call(out, safeKey)) safeKey = `${redactedKey}#${n++}`;
+        nextSuffix.set(redactedKey, n);
       }
       out[safeKey] = redactAny(val);
     }

@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import { emailMatches, PAGE_KEY_SHAPES } from "@fulcrumaxe/runner-protocol";
 import type { CheckOptions, CheckResult, Finding } from "../types.js";
 import { walkFiles } from "../lib/walk.js";
 
@@ -44,13 +45,20 @@ const DEFAULT_EXTENSIONS = [".html", ".htm", ".json", ".txt", ".xml", ".js", ".c
 
 /** Generic secret-shaped patterns, independent of any single site's private strings. */
 export const GENERIC_LEAK_PATTERNS: [string, RegExp][] = [
+  // The shared key list, as it applies to published pages; the rows below are this check's own.
+  ...PAGE_KEY_SHAPES.map(([name, source]): [string, RegExp] => [name, new RegExp(source, "g")]),
   ["absolute home path", /\/(?:home|Users)\/[A-Za-z0-9._-]+/g],
   ["email address", /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g],
   ["GitHub token", /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g],
   ["OpenAI-style key", /\bsk-[A-Za-z0-9_-]{16,}\b/g],
   ["AWS access key", /\bAKIA[0-9A-Z]{16}\b/g],
+  ["AWS temporary access key", /\bASIA[0-9A-Z]{16}\b/g],
+  // Like the shared shapes above, these two ask for a digit and 16 characters, so a written placeholder passes.
+  ["Stripe live key", /\b[sr]k_live_(?=[A-Za-z0-9]{0,200}\d)[A-Za-z0-9]{16,}\b/g],
+  ["Slack token", /\bxox[abprs]-(?=[A-Za-z0-9-]{0,200}\d)[A-Za-z0-9-]{16,}\b/g],
   ["private key block", /-----BEGIN [A-Z ]*PRIVATE KEY-----/g],
-  ["JWT", /\bey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
+  // The lookbehind leaves only the first start in a run of token characters: a later one can succeed only where the first does.
+  ["JWT", /\bey(?<!\bey[A-Za-z0-9_-]*?ey)[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
   ["40+ char hex blob", /\b[A-Fa-f0-9]{40,}\b/g],
 ];
 
@@ -61,9 +69,29 @@ export const GENERIC_LEAK_PLANTS: Record<string, string> = {
   "GitHub token": "token ghp_abcdefghijklmnopqrstuv",
   "OpenAI-style key": "key sk-abcdefghijklmnopqrstuv",
   "AWS access key": "AKIAABCDEFGHIJKLMNOP",
+  "AWS temporary access key": ["AS", "IAABCDEFGHIJKLMNOP"].join(""),
   "private key block": "-----BEGIN RSA PRIVATE KEY-----",
   JWT: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
   "40+ char hex blob": "a".repeat(40),
+  "Stripe live key": ["sk", "live", "a1b2c3d4".repeat(3)].join("_"),
+  "Slack token": ["xoxb", "1234567890", "a1b2c3d4"].join("-"),
+  // One plant per shared shape, each a generated-looking value put together here.
+  ...Object.fromEntries(
+    Object.entries({
+      github_pat: "github_pat_",
+      sk_ant_family: "sk-ant-api03-",
+      openai_proj_key: "sk-proj-",
+      gateway_key: "vck_",
+      fxrr: "fxrr_",
+      fxrp: "fxrp_",
+      fxat: "fxat_",
+      vercel_token: "vcp_",
+      whsec: "whsec_",
+      gitlab_pat: "glpat-",
+      npm_token: "npm_",
+    }).map(([name, prefix]) => [name, prefix + "Q7m2Xk9p".repeat(5)]),
+  ),
+  postgres_uri: ["postgres://app", "Q7m2Xk9pL4vN@db.example.net/app"].join(":"),
 };
 
 function escapeRegExp(literal: string): string {
@@ -85,6 +113,9 @@ function buildDenyPatterns(options: RedactionOptions): [string, RegExp][] {
   return out;
 }
 
+/** The rows that came with the shared key list. Their findings show where a key is, not the key. */
+const ADDED_RULES: ReadonlySet<string> = new Set([...PAGE_KEY_SHAPES.map(([name]) => name), "AWS temporary access key", "Stripe live key", "Slack token"]);
+const EMAIL_RULE = "email address";
 const HEX_RULE = "40+ char hex blob";
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const REPO_SLUG = /^[\w.-]+\/[\w.-]+$/;
@@ -164,7 +195,8 @@ export async function run(renderedDir: string, options: RedactionOptions = {}): 
     const exempt = options.evidenceCommits && /\.html?$/i.test(file) ? exemptShaRanges(text, options.evidenceCommits) : new Map<number, number>();
     for (const [name, re] of patterns) {
       re.lastIndex = 0;
-      let m = re.exec(text);
+      // The e-mail row is matched by its own scan, which gives the same matches in linear time.
+      let m = name === EMAIL_RULE ? (emailMatches(text, re)[0] ?? null) : re.exec(text);
       // The hex rule looks at every match, so an exempt commit id cannot hide a later one. The other patterns report
       // their first match per file, as before.
       while (m && name === HEX_RULE && exempt.get(m.index) === m.index + m[0].length) m = re.exec(text);
@@ -172,7 +204,8 @@ export async function run(renderedDir: string, options: RedactionOptions = {}): 
         findings.push({
           path: relPath,
           kind: "leak",
-          message: `${name}: ${JSON.stringify(m[0].slice(0, 60))}`,
+          // A finding is kept with the site's report. A key found by one of the added rows is not copied into it.
+          message: ADDED_RULES.has(name) ? `${name}: ${m[0].slice(0, 4)}… (${m[0].length} chars)` : `${name}: ${JSON.stringify(m[0].slice(0, 60))}`,
           severity: "error",
         });
       }

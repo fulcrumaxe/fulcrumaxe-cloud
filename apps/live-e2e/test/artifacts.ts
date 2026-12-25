@@ -70,6 +70,8 @@ export function plantedShapes(): Planted[] {
     mk("google-api-key", ["AI", "za", f("go", 35)].join(""), (s) => `key=${s}`),
     mk("gitlab-token", ["gl", "pat-", f("gl", 24)].join(""), (s) => `gitlab ${s}`),
     mk("npm-token", ["npm", "_", f("np", 36)].join(""), (s) => `//registry:_authToken=${s}`),
+    mk("openai-legacy-key", ["sk", "-", f("ol", 48).replace(/[-_]/g, "a")].join(""), (s) => `key ${s}`),
+    ...["at", "rr", "rp"].map((k) => mk(`fx${k}`, ["fx", k, "_", f(`fx${k}`, 40)].join(""), (s) => `token ${s} here`)),
     mk("github-token", ["ghp", "_", f("g", 36)].join("")),
     mk("github-token", ["gho", "_", f("h", 36)].join("")),
     mk("github-token", ["ghs", "_", f("i", 36)].join("")),

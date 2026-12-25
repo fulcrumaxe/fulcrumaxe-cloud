@@ -14,10 +14,14 @@
     "lint": "eslint ."
   },
   "dependencies": {
+    "@fulcrumaxe/runner-protocol": "workspace:*",
     "tsx": "^4.19.2"
   },
   "devDependencies": {
+    "@fx/core": "workspace:*",
     "@fx/github": "workspace:*",
+    "@fx/sitekit-checks": "workspace:*",
+    "@fx/sitekit-publish-gates": "workspace:*",
     "@playwright/test": "1.63.0",
     "@types/node": "^24.19.0",
     "live-e2e": "workspace:*",
