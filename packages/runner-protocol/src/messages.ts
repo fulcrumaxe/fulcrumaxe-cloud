@@ -60,8 +60,15 @@ export const ActivityField = z
   .strict();
 export type ActivityField = z.infer<typeof ActivityField>;
 
-/** D#6 C42-1: the stages a runner marks, once each per run. `base_updated`: the runner merged the default branch into the branch a fix round continues, before the agent started. `workspace_ready` is stored as the sandbox runs' `sandbox_ready`. D#6 C44-4: `deps_installed` and `deps_install_failed` are the closed outcomes of the host-side dependency install, at most one of them per run. */
-export const RUNNER_STAGES = ["workspace_ready", "cloned", "deps_installed", "deps_install_failed", "base_updated", "writing_result"] as const;
+/**
+ * Why a project's dependencies can never be installed from the commit, as the cloud sandbox marks it (`deps_*` causes). A runner sends one as its only dependency mark, and the
+ * cloud records it together with `deps_install_failed`. A test keeps this list equal to the platform's own.
+ */
+export const RUNNER_DEPS_CAUSES = ["deps_yarn", "deps_bun", "deps_shrinkwrap", "deps_lockfile_subfolder", "deps_lockfile_linked", "deps_lockfile_oversized", "deps_lockfile_missing", "deps_project_unchecked"] as const;
+/** The dependency marks a cloud from before them refuses, with the whole batch they are in; a runner then drops them and sends the rest. */
+export const RUNNER_NEWER_STAGES = ["deps_none", ...RUNNER_DEPS_CAUSES] as const;
+/** D#6 C42-1: the stages a runner marks, once each per run. `base_updated`: the runner merged the default branch into the branch a fix round continues, before the agent started. `workspace_ready` is stored as the sandbox runs' `sandbox_ready`. A run sends at most one dependency mark: `deps_installed`, `deps_install_failed`, `deps_none` (nothing to install) or one cause. */
+export const RUNNER_STAGES = ["workspace_ready", "cloned", "deps_installed", "deps_install_failed", ...RUNNER_NEWER_STAGES, "base_updated", "writing_result"] as const;
 export const RunnerStage = z.enum(RUNNER_STAGES);
 export type RunnerStage = z.infer<typeof RunnerStage>;
 

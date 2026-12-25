@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { RIG_IDENTITY, boundJob } from "./signedJob.js";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import {
+import { RUNNER_NEWER_STAGES,
   CLAIM_IDLE_RETRY_AFTER_SECONDS, ClaimMessage, ClaimReply, DoneMessage, DoneReply, DoneRetryReply, EventsMessage, EventsReply, HeartbeatMessage, HelloMessage,
   HeartbeatReply, HelloReply, SeqNotIncreasingReply, StopReply, WAKE_CAPABILITY, WakeGrant, jwkThumbprint, verifyRunnerRequest, type Ed25519Jwk, type LocalOnlyEvent,
   KVM_FACT_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, PREFLIGHT_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEM_PROPOSAL_CAPABILITY, MEMORY_PROPOSALS_PATH, MemoryProposalsMessage, MemoryProposalsReply, MEM_SYNC_CAPABILITY, MEMORY_SYNC_PATH, MemorySyncMessage, MemorySyncReply, MemorySyncDownReply, MEMORY_SYNC_RESULTS,
@@ -124,6 +124,8 @@ export interface StrictRunnerCloud {
   kvmCloud: FakeKvmCloud;
   preflightCloud: FakePreflightCloud;
   platformCloud: FakePlatformCloud;
+  /** A cloud from before the newer dependency marks: a batch holding one is refused whole, as its schema would. */
+  olderStages: boolean;
   close(): Promise<void>;
 }
 
@@ -171,6 +173,7 @@ export async function startStrictRunnerCloud(): Promise<StrictRunnerCloud> {
     kvmCloud: "unlisted",
     preflightCloud: "unlisted",
     platformCloud: "unlisted",
+    olderStages: false,
     close: async () => undefined,
   };
   /** Whether the runner's latest accepted hello listed `wake_v1` (the real cloud keeps this in runner_capabilities). */
@@ -340,6 +343,7 @@ export async function startStrictRunnerCloud(): Promise<StrictRunnerCloud> {
       const schemas = { hello: HelloMessage, claim: ClaimMessage, heartbeat: HeartbeatMessage, events: EventsMessage, done: DoneMessage } as const;
       const message = schemas[route].safeParse(json);
       if (!message.success) return refuse(400, "invalid_message");
+      if (route === "events" && state.olderStages && (message.data as { events: LocalOnlyEvent[] }).events.some((e) => (RUNNER_NEWER_STAGES as readonly (string | undefined)[]).includes(e.stage))) return refuse(400, "invalid_message");
       if (route === "hello") {
         const hello = message.data as { capabilities?: string[]; facts?: Record<string, unknown> };
         const askedKvm = (hello.capabilities ?? []).includes(KVM_FACT_HELLO_CAPABILITY);

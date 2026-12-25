@@ -4,7 +4,7 @@
  * cannot be reached for a whole lease (90 seconds) the hold is lost the same way. `seq_not_increasing` is not a stop: the
  * events at or below `last_accepted_seq` are dropped and the rest are sent again.
  */
-import { MAX_EVENTS_PER_BATCH, RUNNER_LEASE_SECONDS, LocalOnlyEvent, type StopReason } from "@fulcrumaxe/runner-protocol";
+import { MAX_EVENTS_PER_BATCH, RUNNER_LEASE_SECONDS, RUNNER_NEWER_STAGES, LocalOnlyEvent, type StopReason } from "@fulcrumaxe/runner-protocol";
 import type { RunnerClient } from "./client.js";
 
 export const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -76,7 +76,12 @@ export interface LeaseConfig {
   activityFlushMs?: number;
   /** Called once, with the deadline, the first time a heartbeat reply carries a handoff request (the cloud asks the run to move to the other side). */
   onHandoff?: (deadline: Date) => void;
+  /** One fixed line for the person at this machine. */
+  say?: (line: string) => void;
 }
+
+/** A stage mark that a cloud from before it does not know. */
+const newerMark = (event: LocalOnlyEvent): boolean => event.type === "stage" && (RUNNER_NEWER_STAGES as readonly (string | undefined)[]).includes(event.stage);
 
 export function startLease(config: LeaseConfig): Lease {
   const { client, clock, runId, leaseGeneration } = config;
@@ -123,6 +128,10 @@ export function startLease(config: LeaseConfig): Lease {
         // The cloud has these already (a batch resent after a lost reply): keep only what is newer, then carry on.
         queue = queue.filter((event) => event.seq > reply.lastAcceptedSeq);
         if (++resyncs > MAX_RESYNCS) return;
+      } else if (reply.status === 400 && reply.code === "invalid_message" && batch.some(newerMark)) {
+        // A cloud from before these marks refuses the whole batch. The marks are dropped and the rest is sent: without one, a person decides about the merge.
+        queue = queue.filter((event) => !newerMark(event));
+        config.say?.("this cloud does not know the dependency mark; sent without it, so a person decides about the merge");
       } else {
         failed(reply.status);
         return;

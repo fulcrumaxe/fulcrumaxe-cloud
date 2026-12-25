@@ -24,7 +24,7 @@ import { cancelRun, ensureSpecAnchorRun, DuplicateExecutorRunError, ExecutionMod
 import { reportError } from "@fx/telemetry";
 import { assembleFixNotePrompt, recordRunFollowUps } from "@fx/pipeline";
 import { isDepsCause } from "@fx/core/src/runActions/depsCause.js";
-import { LIVE_REVIEWER_INDEX, environmentRestartSql, environmentSql, findingsSql, originKeySql, installFailedSql, passNotCountedSql, passWordSql, rejectsSql, retryKind } from "@fx/core/src/runActions/retryKind.js";
+import { LIVE_REVIEWER_INDEX, environmentRestartSql, environmentSql, findingsSql, originKeySql, installFailedSql, passNotCountedSql, passWordSql, rejectsSql, retryKind, runDepsCauseSql } from "@fx/core/src/runActions/retryKind.js";
 import { nearestExecutorNote, withNoteSection } from "./fixRoundNote.js";
 import { checkFixRound, envelopeRunUsd } from "@fx/spend";
 import { checkRoundHeadroom } from "./panelHeadroom.js";
@@ -1395,8 +1395,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const outcome = await withTenant(runnerPool, accountId, async (client) => {
       let currentId = runId;
       for (let seen = 1; ; seen++) {
-        const r = await client.query<{ status: string; envelope: unknown; runtime: string; running_ms: string | null; not_counted: boolean; install_failed: boolean }>(
-          `SELECT status, envelope, runtime, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::bigint AS running_ms, ${passNotCountedSql("r.id", "r.account_id")} AS not_counted, ${installFailedSql("r.id", "r.account_id")} AS install_failed FROM agent_runs r WHERE id = $1 AND account_id = $2`,
+        const r = await client.query<{ status: string; envelope: unknown; runtime: string; running_ms: string | null; not_counted: boolean; install_failed: boolean; deps_cause: string | null }>(
+          `SELECT status, envelope, runtime, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::bigint AS running_ms, ${passNotCountedSql("r.id", "r.account_id")} AS not_counted, ${installFailedSql("r.id", "r.account_id")} AS install_failed, ${runDepsCauseSql("r.id", "r.account_id")} AS deps_cause FROM agent_runs r WHERE id = $1 AND account_id = $2`,
           [currentId, accountId],
         );
         const row = r.rows[0];
@@ -1462,7 +1462,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
           if (isDepsCause(e.rows[0]?.reason)) reason = e.rows[0]!.reason;
         }
         // A pass the platform does not count is read as a run that gave no verdict, so the reviewer is run again within the usual bound.
-        if (row.not_counted) reason = row.install_failed ? "deps_install_failed" : "deps_install_unknown";
+        // Where the cause is fixed (a runner's mark) it is the reason, so the reviewer is not run again.
+        if (row.not_counted) reason = isDepsCause(row.deps_cause) ? row.deps_cause : row.install_failed ? "deps_install_failed" : "deps_install_unknown";
         const envelope = !row.not_counted && row.envelope !== null && typeof row.envelope === "object" && !Array.isArray(row.envelope) ? (row.envelope as Record<string, unknown>) : null;
         return { status: row.status, done: TERMINAL.has(row.status), envelope, ...(notRun ? { checkNotRun: "out_of_scope" as const } : {}), runtime: row.runtime, ...(row.runtime === "runner" ? { runningMs: row.running_ms === null ? null : Math.max(Number(row.running_ms), 0) } : {}), tailRunId: currentId, failureReason: reason };
       }

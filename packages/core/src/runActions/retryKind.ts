@@ -71,7 +71,7 @@ export const installMarkedSql = (runId: string, accountId: string): string => st
 
 /**
  * SQL, true when the run `a` should have an install mark and has none: a run on a person's machine, or a cloud run whose sandbox was launched (it records `sandbox_ready` first). The merge gate
- * holds the automatic merge on one; it matters for a runner, which does not yet say "nothing to install", and for a cloud run that ended before the mark was required.
+ * holds the automatic merge on one; it matters for an older runner, which does not say "nothing to install", and for a cloud run that ended before the mark was required.
  */
 export const installUnrecordedSql = (a: string): string =>
   `((${a}.runtime = 'runner' OR ${stageSql(`${a}.id`, `${a}.account_id`, 'sandbox_ready')}) AND NOT ${installMarkedSql(`${a}.id`, `${a}.account_id`)})`;
@@ -156,10 +156,17 @@ export async function environmentRestartSpent(client: Querier, workItemId: strin
   return rows.length > 0;
 }
 
-/** SQL, the fixed install cause the platform recorded when the run `runId` failed, or NULL. A retry reviews the same commit, so it would end the same way. */
+const DEPS_CAUSES_SQL = Object.keys(DEPS_CAUSE_WORDS).map((c) => `'${c}'`).join(', ');
+
+/**
+ * SQL, the fixed install cause the platform recorded for the run `runId`, or NULL. A retry reviews the same commit, so it would end the same way. A cloud run ends with the
+ * cause as its failure reason; a reviewer on a person's machine runs on, and the cause is a stage row of it.
+ */
 export const runDepsCauseSql = (runId: string, accountId: string): string =>
-  `(SELECT f.payload ->> 'failureReason' FROM run_events f WHERE f.account_id = ${accountId} AND f.run_id = ${runId} AND f.kind = 'run.status_changed' AND f.payload ->> 'to' = 'failed'
-      AND f.payload ->> 'failureReason' IN (${Object.keys(DEPS_CAUSE_WORDS).map((c) => `'${c}'`).join(', ')}) LIMIT 1)`;
+  `COALESCE((SELECT f.payload ->> 'failureReason' FROM run_events f WHERE f.account_id = ${accountId} AND f.run_id = ${runId} AND f.kind = 'run.status_changed' AND f.payload ->> 'to' = 'failed'
+      AND f.payload ->> 'failureReason' IN (${DEPS_CAUSES_SQL}) LIMIT 1),
+    (SELECT c.payload ->> 'stage' FROM run_events c JOIN agent_runs cr ON cr.account_id = c.account_id AND cr.id = c.run_id WHERE c.account_id = ${accountId} AND c.run_id = ${runId}
+      AND cr.runtime = 'runner' AND cr.role IN (${REVIEWER_ROLES_SQL}) AND c.kind = 'run.stage' AND c.payload ->> 'stage' IN (${DEPS_CAUSES_SQL}) LIMIT 1))`;
 
 export type ReviewRetryAnswer = 'retry_has_verdict' | 'retry_environment';
 
