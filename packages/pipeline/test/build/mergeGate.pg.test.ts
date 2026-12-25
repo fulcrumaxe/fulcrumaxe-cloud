@@ -568,6 +568,13 @@ const CASES: Case[] = [
     reasons: ["verdict_not_pass_acceptance_tester"],
   },
   {
+    name: "acceptance-tester `unverifiable` with no list that can be read is not covered, whatever CI says",
+    runs: [pass("code-reviewer"), { role: "acceptance-tester", envelope: { verdict: "unverifiable", unverifiable: ["AC1"] } }],
+    ci: "all_succeeded",
+    expect: "human",
+    reasons: ["verdict_not_pass_acceptance_tester"],
+  },
+  {
     name: "acceptance-tester `unverifiable` with CI entirely green on the head is covered by CI",
     runs: [pass("code-reviewer"), { role: "acceptance-tester", verdict: "unverifiable" }],
     ci: "all_succeeded",
@@ -797,7 +804,7 @@ describe("H14b merge gate: table [pg]", () => {
   async function insertRun(world: Awaited<ReturnType<typeof seedWorld>>, spec: RunSpec): Promise<void> {
     const sha = spec.sha === undefined ? HEAD : spec.sha;
     const status = spec.status ?? "succeeded";
-    const envelope = "envelope" in spec ? spec.envelope : { verdict: spec.verdict ?? "pass" };
+    const envelope = "envelope" in spec ? spec.envelope : { verdict: spec.verdict ?? "pass", ...(spec.verdict === "unverifiable" ? { unverifiable: [{ criterion: "AC1", reason: "no browser here" }] } : {}) };
     await db.admin.query(
       `INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha, created_at)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::timestamptz)`,

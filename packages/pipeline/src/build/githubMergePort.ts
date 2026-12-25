@@ -20,6 +20,7 @@ import {
   type UpdateBranchOutcome,
   type RequiredAppCheck,
   isOwnRequiredCheck,
+  isRedConclusion,
 } from "./mergeGate.js";
 import { hasUnmatchablePath, MAX_PATH, type ResourceRule } from "../mergeQueue/orderedResources.js";
 import { readCleanMerge, readTreeEntries, type CleanMergeReading, type TreeReading } from "./treeMerge.js";
@@ -615,6 +616,22 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
     return { contexts: [...contexts].sort(), appBound, protectedBase, unreadable: false };
   }
 
+  /** The check suites of the head, read only when a run is red. Not readable leaves them unknown, so the red counts as it always did. */
+  async function redSuites(repo: string, headSha: string, runs: readonly { conclusion: string | null; suiteId: number | null }[]): Promise<Map<number, { status: string; conclusion: string | null }>> {
+    const out = new Map<number, { status: string; conclusion: string | null }>();
+    if (!runs.some((c) => isRedConclusion(c.conclusion) && c.suiteId !== null)) return out;
+    const path = `${repo}/commits/${headSha}/check-suites`;
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const res = await get(path, { per_page: PER_PAGE, page });
+      if (res.status !== 200 || !isObj(res.body) || !Array.isArray(res.body.check_suites)) return out;
+      for (const s of res.body.check_suites) {
+        if (isObj(s) && typeof s.id === "number" && typeof s.status === "string") out.set(s.id, { status: s.status, conclusion: typeof s.conclusion === "string" ? s.conclusion : null });
+      }
+      if (res.body.check_suites.length < PER_PAGE) break;
+    }
+    return out;
+  }
+
   /** A9: every check run and status context on the pull request's last commit, from the fixed `CommitChecks` document. Names, states and conclusions only. */
   async function localSnapshot(pr: PullRequestRef, baseRef: string): Promise<CiSnapshot> {
     const local = deps.local!;
@@ -654,7 +671,9 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
           if (node.conclusion !== null && typeof node.conclusion !== "string") bad("check_run.conclusion");
           const app = isObj(node.checkSuite) && isObj(node.checkSuite.app) ? node.checkSuite.app.databaseId : null;
           const settled = settleCheckRun({ status: (node.status as string).toLowerCase(), conclusion: node.conclusion === null ? null : (node.conclusion as string).toLowerCase(), completedAt: typeof node.completedAt === "string" ? node.completedAt : null });
-          checkRuns.push({ name: node.name as string, status: settled.status, conclusion: settled.conclusion, appId: typeof app === "number" ? app : null });
+          const su = node.checkSuite;
+          const suite = isRedConclusion(settled.conclusion) && isObj(su) && typeof su.status === "string" ? { status: su.status.toLowerCase(), conclusion: typeof su.conclusion === "string" ? su.conclusion.toLowerCase() : null } : null;
+          checkRuns.push({ name: node.name as string, status: settled.status, conclusion: settled.conclusion, appId: typeof app === "number" ? app : null, ...(suite ? { suite } : {}) });
         } else if (node.__typename === "StatusContext") {
           if (typeof node.context !== "string" || typeof node.state !== "string") bad("status");
           statuses.push({ context: node.context as string, state: (node.state as string).toLowerCase() });
@@ -989,7 +1008,7 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
       if (deps.local) return localSnapshot(pr, baseRef);
 
       let attributedSha = headSha;
-      const checks = await collect<CheckRunState & { id: string }>(`${repo}/commits/${headSha}/check-runs`, "check_runs", { filter: opts?.allRuns ? "all" : "latest" }, (raw) => {
+      const checks = await collect<CheckRunState & { id: string; suiteId: number | null }>(`${repo}/commits/${headSha}/check-runs`, "check_runs", { filter: opts?.allRuns ? "all" : "latest" }, (raw) => {
         if (!isObj(raw) || typeof raw.name !== "string" || typeof raw.status !== "string") bad("check_run");
         if (raw.conclusion !== null && typeof raw.conclusion !== "string") bad("check_run.conclusion");
         // A run GitHub attributes to another commit makes the snapshot
@@ -998,8 +1017,10 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
         if (typeof raw.id !== "number" && typeof raw.id !== "string") bad("check_run.id");
         const appId = isObj(raw.app) && typeof raw.app.id === "number" ? raw.app.id : null;
         const settled = settleCheckRun({ status: raw.status, conclusion: raw.conclusion, completedAt: typeof raw.completed_at === "string" ? raw.completed_at : null });
-        return { id: String(raw.id), name: raw.name, status: settled.status, conclusion: settled.conclusion, appId };
+        const suiteId = isObj(raw.check_suite) && typeof raw.check_suite.id === "number" ? raw.check_suite.id : null;
+        return { id: String(raw.id), name: raw.name, status: settled.status, conclusion: settled.conclusion, appId, suiteId };
       }, (c) => c.id);
+      const suites = await redSuites(repo, headSha, checks.items);
       const statuses = await collect<CommitStatusState>(`${repo}/commits/${headSha}/status`, "statuses", {}, (raw) => {
         if (!isObj(raw) || typeof raw.context !== "string" || typeof raw.state !== "string") bad("status");
         return { context: raw.context, state: raw.state };
@@ -1009,7 +1030,10 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
       const required = await requiredContexts(pr, baseRef);
       const snapshot: CiSnapshot = {
         headSha: attributedSha,
-        checkRuns: checks.items.map(({ id, name, status, conclusion, appId }) => ({ id, name, status, conclusion, appId })),
+        checkRuns: checks.items.map(({ id, name, status, conclusion, appId, suiteId }) => {
+          const suite = isRedConclusion(conclusion) && suiteId !== null ? suites.get(suiteId) : undefined;
+          return { id, name, status, conclusion, appId, ...(suite ? { suite } : {}) };
+        }),
         checkRunsTotalCount: checks.totalCount,
         statuses: statuses.items,
         statusesTotalCount: statuses.totalCount,

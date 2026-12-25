@@ -570,10 +570,13 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       const redacted = (await noticeOf(accountId, userId, itemId))!.reason;
       expect(redacted).toContain('1. AC1 (could not verify because: needs ');
       expect(redacted).not.toContain(secret);
-      // A run with no usable list is not shown as an unverifiable notice: the notice falls back to the executor's summary, as for any escalation it has no sentence for.
+      // A run with no usable list says so, and never as a list of criteria or as the executor's own summary.
       const empty = await seedRun(accountId, itemId, { role: 'acceptance-tester', status: 'succeeded', createdAt: '2026-10-03T12:00:00Z', envelope: { verdict: 'unverifiable', unverifiable: [] } });
       await escalated('reviewer_unverifiable', ['acceptance_tester'], 'u3', empty);
-      expect(await noticeOf(accountId, userId, itemId)).toEqual({ kind: 'needs_human', reason: 'Opened the pull request.' });
+      expect(await noticeOf(accountId, userId, itemId)).toEqual({
+        kind: 'needs_human',
+        reason: 'The acceptance tester could not check something and gave no list of it that can be read, so no changes were requested and nothing was sent back to the builder. A person needs to check the change, then merge or close the pull request on GitHub.',
+      });
       // A newer escalation for another cause replaces it.
       await escalated('reviewer_no_verdict', ['code_reviewer', 'resource_limit'], 'n1', null);
       expect((await noticeOf(accountId, userId, itemId))!.reason).toMatch(/^The code reviewer could not finish reviewing/);

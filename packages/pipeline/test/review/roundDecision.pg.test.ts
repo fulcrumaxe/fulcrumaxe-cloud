@@ -285,6 +285,33 @@ describe("recordRound [pg]", () => {
     }
   });
 
+  describe("an `unverifiable` whose list cannot be read", () => {
+    async function unreadRun(accountId: string, workItemId: string, role: string, list: unknown): Promise<string> {
+      const id = randomUUID();
+      const envelope = { verdict: "unverifiable", findings: [], summary: "s", ...(list === undefined ? {} : { unverifiable: list }) };
+      await db.admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, $6, 'production', 'succeeded', $4::jsonb, $5)`, [id, accountId, workItemId, JSON.stringify(envelope), HEAD, role]);
+      return id;
+    }
+
+    it.each([
+      ["code-reviewer", undefined],
+      ["code-reviewer", ["the browser test"]],
+      ["acceptance-tester", "AC4"],
+    ])("from the %s (%j), with CI entirely green: a person, never changes requested and never a pass", async (role, list) => {
+      const { accountId, workItemId, registry } = await seed();
+      const other = role === "code-reviewer" ? "acceptance-tester" : "code-reviewer";
+      const pass = await reviewerRun(accountId, workItemId, other, "pass");
+      const unread = await unreadRun(accountId, workItemId, role, list);
+      const verdicts = [{ role: other, runId: pass, verdict: "pass" }, { role, runId: unread, verdict: "fail", unverifiable: true }] as GatheredVerdict[];
+      const out = await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts }, { read: async () => ({ state: "settled", reasons: [], allGreen: true, suitesRan: true }) });
+      expect(out.decision).toBe("unverifiable");
+      expect(out.recorded).toEqual([]);
+      expect(await transitions(workItemId)).toEqual([]);
+      expect(await stageOf(accountId, workItemId)).toBe("needs_human");
+      expect((await events(accountId, workItemId)).filter((e) => e.kind === "escalated")).toEqual([expect.objectContaining({ code: "reviewer_unverifiable", reasons: [role.replace("-", "_"), "list_unread"], run_id: unread })]);
+    });
+  });
+
   describe("the acceptance tester's `unverifiable` and CI that finished", () => {
     const ciOf = (reading: Awaited<ReturnType<CiGate["read"]>>): CiGate => ({ read: async () => reading });
     const roundWith = async (gate: CiGate) => {

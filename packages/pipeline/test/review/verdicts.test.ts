@@ -49,14 +49,14 @@ describe("readVerdict", () => {
     expect(readVerdict("failed", { verdict: "fail", environment_failure: true }).environmentFailure).toBe(false);
     expect(readVerdict("succeeded", Object.create({ environment_failure: true }) as Record<string, unknown>).environmentFailure).toBe(false);
   });
-  it("unverifiable: the word with a usable list reads as a fail plus the flag; every other shape is a plain fail with no flag", () => {
+  it("unverifiable: the word with a usable list reads as a fail plus the flag, and so does a list nobody can read", () => {
     const list = [{ criterion: "AC4 bwrap test", reason: "namespaces cannot be created here" }, { criterion: "AC5", reason: "skipped" }];
     expect(readVerdict("succeeded", { verdict: "unverifiable", unverifiable: list, summary: "s" })).toMatchObject({ verdict: "fail", unverifiable: true, hasVerdict: true, summary: "s" });
-    // Nothing usable to show: a claim without criteria is a fail like any other wrong word.
+    // A list that is missing or unreadable does not turn "I could not check this" into a complaint: the flag stays, for a person.
     for (const bad of [undefined, [], "AC4", [{ reason: "x" }], [{ criterion: "" }], [{ criterion: 4 }], [null, 3, "x"], { criterion: "AC4" }]) {
       const env: Record<string, unknown> = { verdict: "unverifiable", ...(bad === undefined ? {} : { unverifiable: bad }) };
       expect(readVerdict("succeeded", env), JSON.stringify(bad)).toMatchObject({ verdict: "fail", hasVerdict: true });
-      expect(readVerdict("succeeded", env).unverifiable, JSON.stringify(bad)).toBeUndefined();
+      expect(readVerdict("succeeded", env).unverifiable, JSON.stringify(bad)).toBe(true);
     }
     // A list under any other word does not turn it into the outcome, and the word needs a run that succeeded and its own keys.
     expect(readVerdict("succeeded", { verdict: "needs-fix", unverifiable: list }).unverifiable).toBeUndefined();

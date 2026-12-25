@@ -1140,7 +1140,7 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1c: a cloud item counts fx-gate1 only when
     const untested = async (creator: typeof OURS) => {
       const t = await posted(creator);
       t.w.pub.checks[PUB_HEAD] = [green, { name: "tests", status: "completed", conclusion: "skipped" }];
-      await h.admin.query("UPDATE agent_runs SET envelope = '{\"verdict\":\"unverifiable\"}'::jsonb WHERE work_item_id = $1 AND role = 'acceptance-tester'", [t.w.workItemId]);
+      await h.admin.query("UPDATE agent_runs SET envelope = '{\"verdict\":\"unverifiable\",\"unverifiable\":[{\"criterion\":\"AC1\"}]}'::jsonb WHERE work_item_id = $1 AND role = 'acceptance-tester'", [t.w.workItemId]);
       return t;
     };
     const ours = await untested(OURS);

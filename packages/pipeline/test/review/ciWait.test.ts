@@ -17,6 +17,34 @@ function snap(over: Partial<CiSnapshot> = {}): CiSnapshot {
 }
 const run = (name: string, status: string, conclusion: string | null = null) => ({ name, status, conclusion, appId: 1 });
 
+describe("red that comes only from a cancelled or repeated run", () => {
+  const red = (name: string, status: string, conclusion: string | null) => ({ ...run(name, "completed", "failure"), suite: { status, conclusion } });
+  const waiting = { state: "pending", reasons: ["check_cancelled"] };
+
+  it.each([
+    ["the run was cancelled", "completed", "cancelled"],
+    ["the run is queued again", "queued", null],
+    ["the run is being repeated", "in_progress", null],
+  ])("%s: its summary job's failure is waited out, never a finding and never green", (_name, status, conclusion) => {
+    const reading = readCiWaitNamed(snap({ checkRuns: [run("shard", "completed", "cancelled"), red("check", status, conclusion)] }), HEAD);
+    expect(reading).toEqual(waiting);
+  });
+
+  it("a red run of a finished suite stays red", () => {
+    expect(readCiWaitNamed(snap({ checkRuns: [red("check", "completed", "failure")] }), HEAD)).toMatchObject({ state: "settled", failed: ["check"] });
+    // A suite nobody could read counts as it always did.
+    expect(readCiWaitNamed(snap({ checkRuns: [run("check", "completed", "failure")] }), HEAD)).toMatchObject({ state: "settled", failed: ["check"] });
+  });
+
+  it("beside a real red, or a failed status, the round goes on with the real ones only", () => {
+    const stale = red("check", "completed", "cancelled");
+    expect(readCiWaitNamed(snap({ checkRuns: [stale, red("lint", "completed", "failure")] }), HEAD)).toMatchObject({ state: "settled", failed: ["lint"] });
+    const withStatus = readCiWaitNamed(snap({ checkRuns: [stale], statuses: [{ context: "ci/x", state: "failure" }] }), HEAD);
+    expect(withStatus).toMatchObject({ state: "settled", failed: ["ci/x"] });
+    expect(withStatus.allGreen).toBeUndefined();
+  });
+});
+
 describe("readCiWait", () => {
   it("every check completed: settled, with no reasons", () => {
     expect(readCiWait(snap(), HEAD)).toEqual({ state: "settled", reasons: [] });

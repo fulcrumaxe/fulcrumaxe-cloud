@@ -22,8 +22,8 @@ describe('reviewerUnverifiableSentence', () => {
     expect(reviewerUnverifiableSentence([key], [{ criterion: 'A', reason: 'r' }])).toBeNull();
   });
 
-  it.each([undefined, null, [], 'AC4', [{ reason: 'x' }], [{ criterion: 3 }], {}])('a stored value with no usable item (%j) is null', (stored) => {
-    expect(reviewerUnverifiableSentence(['acceptance_tester'], stored)).toBeNull();
+  it.each([undefined, null, [], 'AC4', [{ reason: 'x' }], [{ criterion: 3 }], {}])('a stored value with no usable item (%j) says there is no list that can be read', (stored) => {
+    expect(reviewerUnverifiableSentence(['code_reviewer', 'list_unread'], stored)).toBe('The code reviewer could not check something and gave no list of it that can be read, so no changes were requested and nothing was sent back to the builder. A person needs to check the change, then merge or close the pull request on GitHub.');
   });
 
   it('no reasons: null', () => {

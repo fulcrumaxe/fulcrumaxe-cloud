@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { reportError } from "@fx/telemetry";
 import { isOwnRequiredCheck } from "@fx/core/src/requiredChecks.js";
-import { defectUnverifiableSql, environmentSql, findingsSql, installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql } from "@fx/core/src/runActions/retryKind.js";
+import { defectUnverifiableSql, environmentSql, findingsSql, installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql, unreadUnverifiableSql } from "@fx/core/src/runActions/retryKind.js";
 import { MAX_REFRESHES } from "../mergeQueue/policy.js";
 import { effectiveRunRows, type HeadRuns } from "../mergeQueue/carryForward.js";
 import { requiredReviewers, shouldDispatchDebater } from "./requiredReviewers.js";
@@ -112,6 +112,8 @@ export interface CheckRunState {
   /** The GitHub App that reported the run. Absent or null never satisfies an
    * app-bound required check. */
   appId?: number | null;
+  /** The check suite of the run, filled in for a red run only: a red run of a suite that was cancelled or is running again is not yet a failure of the code. */
+  suite?: { status: string; conclusion: string | null };
 }
 
 /** A required check that protection or a ruleset binds to one GitHub App:
@@ -635,6 +637,9 @@ export function repoOwnCiRunning(snapshot: CiSnapshot): boolean {
 
 export const SHA_PATTERN =/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
+/** The conclusions that say a check found a failure. Cancelled, stale, action_required and neutral runs are not something code can fix. */
+export const isRedConclusion = (conclusion: string | null): boolean => conclusion === "failure" || conclusion === "timed_out";
+
 /** Check-run conclusions that count as green. `neutral` and `skipped` are
  * GitHub's non-blocking outcomes; everything else (failure, cancelled,
  * timed_out, action_required, stale, null) is not green. */
@@ -881,6 +886,8 @@ export async function readRunsOnSha(client: PoolClient, accountId: string, workI
                                (SELECT min(${rejectionWordSql("e")}) FROM rows_on_head e WHERE e.role = ar.role AND ${environmentSql("e")} AND ${findingsSql("e")}),
                                'pass')
                  WHEN ${defectUnverifiableSql("ar")} THEN 'needs-fix'
+                 -- With no readable list there is nothing for green CI to cover.
+                 WHEN envelope ->> 'verdict' = 'unverifiable' AND ${unreadUnverifiableSql("ar")} THEN 'fail'
                  ELSE envelope ->> 'verdict' END AS verdict,
             COALESCE(created_at = max(created_at) OVER (PARTITION BY role), false) AS is_latest,
             COALESCE(

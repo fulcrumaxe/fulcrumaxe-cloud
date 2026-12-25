@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import type { PublicPullRequestLookup } from "./publicPullRequest.js";
-import type { CiSnapshot } from "../build/mergeGate.js";
-import { ranEverySuite, SHA_PATTERN } from "../build/mergeGate.js";
+import type { CheckRunState, CiSnapshot } from "../build/mergeGate.js";
+import { isRedConclusion, ranEverySuite, SHA_PATTERN } from "../build/mergeGate.js";
 import type { GitHubHttp } from "../build/githubMergePort.js";
 import { attestGate1Head, gate1AttestEnabled, GATE1_CONTEXT } from "./gate1Attest.js";
 import { readGate1CreatorFor } from "./gate1Creator.js";
@@ -23,7 +23,8 @@ import { createReviewGitHubPort } from "./mergeGateRun.js";
  *     GraphQL read answers for a required status that was never reported);
  *   - a context the base branch requires (branch protection or a ruleset) that has not appeared on the commit yet. A repo-wide
  *     guard is exactly that: a required check that GitHub has not started or reported;
- *   - a snapshot that is not complete (a list shorter than GitHub's own total).
+ *   - a snapshot that is not complete (a list shorter than GitHub's own total);
+ *   - red that comes only from a check suite that was cancelled, or that is running again: its summary jobs end "failure" though no test did (`check_cancelled`).
  * A snapshot that answers for ANOTHER commit than the reviewed one is not "still running" when the read follows the pull request's
  * last commit (a `runner_local` repo): the head moved after the review, so the answer is `head_moved`, nothing is waited for or recorded, and
  * the driver reviews the new head. Where the read is of the reviewed sha itself, a snapshot for another commit stays a wait (`wrong_head`).
@@ -40,7 +41,7 @@ import { createReviewGitHubPort } from "./mergeGateRun.js";
  * `gate1_waiting` and `gate1_attest_off` (D#6 CLOUD-POSTS-FX-GATE1) only ever follow `required_missing` when `fx-gate1` is the one context missing on a
  * paired item's public head: the cloud's attester is waiting for a full CI run, or the attester is off (`FX_GATE1_ATTEST_REPOS` unset).
  */
-export type CiWaitReason = "wrong_head" | "incomplete_snapshot" | "check_running" | "status_pending" | "required_missing" | "gate1_waiting" | "gate1_attest_off";
+export type CiWaitReason = "wrong_head" | "incomplete_snapshot" | "check_running" | "status_pending" | "required_missing" | "check_cancelled" | "gate1_waiting" | "gate1_attest_off";
 
 export interface CiWaitReading {
   /** `head_moved`: the pull request's head is no longer the reviewed one (only when the snapshot follows the PR). Nothing is recorded. */
@@ -68,10 +69,12 @@ export interface CiWaitReading {
 const MAX_MISSING_NAMES = 5;
 const MAX_NAME_LENGTH = 100;
 
-const REASON_ORDER: readonly CiWaitReason[] = ["wrong_head", "incomplete_snapshot", "check_running", "status_pending", "required_missing", "gate1_waiting", "gate1_attest_off"];
+const REASON_ORDER: readonly CiWaitReason[] = ["wrong_head", "incomplete_snapshot", "check_running", "status_pending", "required_missing", "check_cancelled", "gate1_waiting", "gate1_attest_off"];
 
 /** Commit status states that are final. Any other state (pending, expected, one GitHub adds later) is still running. */
 const FINISHED_STATUS_STATES: ReadonlySet<string> = new Set(["success", "failure", "error"]);
+
+const notYetAFailure = (c: CheckRunState): boolean => c.suite !== undefined && (c.suite.status !== "completed" || c.suite.conclusion === "cancelled");
 
 /** The required contexts (other than our own review status) that have not appeared on the commit, in the snapshot's order. Pure. */
 function missingRequiredContexts(snapshot: CiSnapshot): string[] {
@@ -96,9 +99,8 @@ export function readCiWaitNamed(snapshot: CiSnapshot, headSha: string, opts: { f
     out.running = names([...checks, ...states]);
   }
   if (reading.state === "settled") {
-    // Only a real failure is a fix round's work. Cancelled, stale, action_required and neutral runs are not something code can fix.
-    const RED = new Set(["failure", "timed_out"]);
-    const badChecks = (Array.isArray(snapshot.checkRuns) ? snapshot.checkRuns : []).filter((c) => c.status === "completed" && c.conclusion !== null && RED.has(c.conclusion)).map((c) => c.name);
+    // Only a real failure is a fix round's work (see `isRedConclusion`); beside one, a cancelled run's red is left out of its findings.
+    const badChecks = (Array.isArray(snapshot.checkRuns) ? snapshot.checkRuns : []).filter((c) => c.status === "completed" && isRedConclusion(c.conclusion) && !notYetAFailure(c)).map((c) => c.name);
     const badStates = (Array.isArray(snapshot.statuses) ? snapshot.statuses : []).filter((s) => s.context !== REVIEW_STATUS_CONTEXT && (s.state === "failure" || s.state === "error")).map((s) => s.context);
     const failed = names([...badChecks, ...badStates]);
     if (failed.length > 0) out.failed = failed;
@@ -132,6 +134,9 @@ export function readCiWait(snapshot: CiSnapshot, headSha: string, opts: { follow
   if (statuses.some((s) => !FINISHED_STATUS_STATES.has(s.state))) reasons.add("status_pending");
   // Required contexts are UNKNOWN (not empty) when the protection read was refused; the observed signals above are then all there is.
   if (missingRequiredContexts(snapshot).length > 0) reasons.add("required_missing");
+  // Red that comes only from a cancelled run, or from a run being run again, says nothing about the code: wait for the newest try of the head.
+  const red = checkRuns.filter((c) => c.status === "completed" && isRedConclusion(c.conclusion));
+  if (red.some(notYetAFailure) && red.every(notYetAFailure) && !statuses.some((s) => s.state === "failure" || s.state === "error")) reasons.add("check_cancelled");
   const list = REASON_ORDER.filter((r) => reasons.has(r));
   return { state: list.length === 0 ? "settled" : "pending", reasons: list };
 }
@@ -213,7 +218,8 @@ export function createCiGate(deps: {
         // its own reasons plus the Gate 1 one; after a post GitHub is read again.
         // "Still missing" is read from the head's own statuses, not from the required list: a repository need not require `fx-gate1` for the attester to be wanted.
         const gate1Absent = !(snapshot.statuses ?? []).some((s) => s.context === GATE1_CONTEXT);
-        if ((onlyGate1Missing(reading, snapshot) || (reading.state === "pending" && gate1Absent && deps.gate1 !== undefined && deps.gate1.repos.size > 0)) && !publicPr.managedByPerson && publicPr.stampedHead === live) {
+        // Not while the only red is a cancelled suite, or one running again: the attester would see the red run, post a failure, and that is final.
+        if (!reading.reasons.includes("check_cancelled") && (onlyGate1Missing(reading, snapshot) || (reading.state === "pending" && gate1Absent && deps.gate1 !== undefined && deps.gate1.repos.size > 0)) && !publicPr.managedByPerson && publicPr.stampedHead === live) {
           const gate1 = deps.gate1;
           if (gate1 === undefined || gate1.repos.size === 0) {
             reading = { ...reading, state: "pending", reasons: [...reading.reasons, "gate1_attest_off"] };

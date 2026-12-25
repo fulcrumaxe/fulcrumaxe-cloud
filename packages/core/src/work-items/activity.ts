@@ -439,7 +439,8 @@ export function reviewerUnverifiableSentence(reasons: readonly string[], stored:
   const key = reasons[0] ?? '';
   const name = Object.hasOwn(REVIEWER_NAMES, key) ? REVIEWER_NAMES[key] : undefined;
   const items = readUnverifiable(stored);
-  if (name === undefined || items.length === 0) return null;
+  if (name === undefined) return null;
+  if (items.length === 0) return `The ${name} could not check something and gave no list of it that can be read, so no changes were requested and nothing was sent back to the builder. A person needs to check the change, then merge or close the pull request on GitHub.`;
   const lines = items.map((item, i) => {
     const criterion = safeModelText(item.criterion, 300);
     const reason = safeModelText(item.reason, 300);
