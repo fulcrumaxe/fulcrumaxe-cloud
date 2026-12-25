@@ -1,4 +1,5 @@
 import { cleanVerifyText, JOURNEY_ID_RE, MAX_JOURNEYS } from '@fx/core/src/verify/journeys.js';
+import { redactText } from '@fx/runtime/src/redact.js';
 import { FOR_PERSON, SAVED_IN } from '@fx/core/src/verify/saves.js';
 import { JOURNEY_RESULTS, type JourneyResult, type JourneyResultWord } from '@fx/core/src/verify/rows.js';
 
@@ -9,7 +10,7 @@ import { JOURNEY_RESULTS, type JourneyResult, type JourneyResultWord } from '@fx
  *                    "console_errors": 0, "undo_checked": true, "reloaded": true } ] }
  *
  * Every key is required except a step's `number`, the top-level `writes_seen` (an object of journey id to the whole number of state-changing requests the verify server's browser saw, written only by it) and the top-level `signed_in_as` (a string of 1 to 100 characters with no control character, written only by the trusted verify server) and `signed_in_as_unavailable` (the one word `sign_in_expired`, the same writer, never beside `signed_in_as`) and `browser_not_started` (`true`, the same writer, never beside either); any other key, at any depth, rejects the whole envelope. An answer over one megabyte is rejected unread.
- * What a page showed (`did`, `dom_fact`) is data: it is cut, stripped of control and invisible characters and markdown links, and kept as text. It never
+ * What a page showed (`did`, `dom_fact`) is data: it is cut, stripped of control and invisible characters and markdown links, has anything shaped like a credential masked, and is kept as text. It never
  * decides anything and nothing here forwards it to a prompt.
  */
 export const MAX_ENVELOPE_BYTES = 1_048_576;
@@ -48,6 +49,11 @@ function keysIn(o: Record<string, unknown>, allowed: readonly string[], required
   if (keys.some((k) => !allowed.includes(k))) return 'extra_key';
   return required.every((k) => Object.hasOwn(o, k)) ? 'ok' : 'bad_shape';
 }
+
+/** Characters that show as nothing. They are taken out, not made spaces, so that a key split by one still looks like a key to the mask. */
+const UNSEEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+/** A step's words as they are stored: unseen characters out, then anything shaped like a credential masked, then the cut. */
+const storedText = (raw: string): string => cleanVerifyText(redactText(cleanVerifyText(raw.replace(UNSEEN, ''), MAX_ENVELOPE_BYTES), []), MAX_STEP_TEXT);
 
 /** The raw answer: JSON text, or an already parsed value. */
 export function parseEnvelope(raw: unknown): ParsedEnvelope {
@@ -113,7 +119,7 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
       const sk = keysIn(step, STEP_KEYS, STEP_REQUIRED);
       if (sk !== 'ok') return { ok: false, rejection: sk };
       if (typeof step.did !== 'string' || typeof step.dom_fact !== 'string') return { ok: false, rejection: 'bad_value' };
-      const out: JourneyResult['steps'][number] = { did: cleanVerifyText(step.did, MAX_STEP_TEXT), dom_fact: cleanVerifyText(step.dom_fact, MAX_STEP_TEXT) };
+      const out: JourneyResult['steps'][number] = { did: storedText(step.did), dom_fact: storedText(step.dom_fact) };
       if (Object.hasOwn(step, 'number')) {
         if (typeof step.number !== 'number' || !Number.isFinite(step.number) || Math.abs(step.number) > 1e12) return { ok: false, rejection: 'bad_value' };
         out.number = step.number;

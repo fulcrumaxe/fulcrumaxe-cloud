@@ -55,6 +55,8 @@ export const VERIFY_REASON_UNKNOWN = "The check could not be made.";
  */
 /** A failed check whose bug item the database would not take: the result is kept, and the card says what is missing. */
 export const VERIFY_NO_BUG_SENTENCE = "The bug item for this could not be filed.";
+/** D#6: a point's change that was left to the server, as the record says it stands. With no record the card claims nothing. */
+const VERIFY_PUT_BACK_WORDS = { done: "Undo: put back by the server", pending: "Undo: the server is still putting it back", failed: "Undo: not everything could be put back" };
 /** D#6: what a check saved that is not back yet, from the server's `verify.put_back`. */
 function putBackSentence(p) {
   if (!p || typeof p !== "object") return null;
@@ -249,6 +251,7 @@ export function verifyPersonView(pc) {
         count: p.count,
         title: pointTitle(p),
         text: shortText(p.text, POINT_TEXT_CAP),
+        why: shortText(p.why, WHY_CAP) || null,
         answer,
         note: shortText(p.note, VERIFY_NOTE_MAX),
         answered: answer === null ? "Not answered yet." : "Answered \"" + word + "\" by " + (by || "a member of this workspace") + (when === "" ? "." : ", " + when + "."),
@@ -276,6 +279,7 @@ export function verifySourceView(data) {
 }
 
 const STEP_LABEL_CAP = 120;
+const WHY_CAP = 400;
 const STEP_NOTE_CAP = 200;
 const shortText = (t, cap) => (typeof t === "string" ? t.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]/g, " ").replace(/\s+/g, " ").trim().slice(0, cap) : "");
 const yesNo = (b) => (b === true ? "yes" : "no");
@@ -312,10 +316,11 @@ export function verifyAttemptView(d) {
       title: journeyTitle(j),
       status: j.status,
       statusWord: notChecked !== null ? VERIFY_NOT_CHECKED_WORD : VERIFY_JOURNEY_WORDS[j.status],
-      reason: notChecked !== null ? VERIFY_NOT_CHECKED_SENTENCES[notChecked] : j.reported_fail === true || Object.hasOwn(VERIFY_UNSURE_SENTENCES, j.seen_unsure ?? "") ? (Object.hasOwn(VERIFY_UNSURE_SENTENCES, j.seen_unsure ?? "") ? VERIFY_UNSURE_SENTENCES[j.seen_unsure] : VERIFY_REPORTED_FAIL_SENTENCE) +(typeof j.seen_on === "string" ? ` Seen failing on version ${j.seen_on}; staging has changed since.` : "") : typeof j.reason === "string" && Object.hasOwn(VERIFY_JOURNEY_REASON_WORDS, j.reason) ? VERIFY_JOURNEY_REASON_WORDS[j.reason] : null,
+      // D#6: the server's own sentence for why the point came out so; an older answer has none, and the card then says what it can.
+      reason: shortText(j.why, WHY_CAP) || (notChecked !== null ? VERIFY_NOT_CHECKED_SENTENCES[notChecked] : j.reported_fail === true || Object.hasOwn(VERIFY_UNSURE_SENTENCES, j.seen_unsure ?? "") ? (Object.hasOwn(VERIFY_UNSURE_SENTENCES, j.seen_unsure ?? "") ? VERIFY_UNSURE_SENTENCES[j.seen_unsure] : VERIFY_REPORTED_FAIL_SENTENCE) +(typeof j.seen_on === "string" ? ` Seen failing on version ${j.seen_on}; staging has changed since.` : "") : typeof j.reason === "string" && Object.hasOwn(VERIFY_JOURNEY_REASON_WORDS, j.reason) ? VERIFY_JOURNEY_REASON_WORDS[j.reason] : null),
       stepsText: (Number.isInteger(j.steps_done) ? j.steps_done : steps.length) + (steps.length === 1 ? " step recorded" : " steps recorded"),
       // A journey that was not judged has no evidence verdict: the three facts are not shown, so they cannot read as a result.
-      evidence: j.status === "not_judged" || notChecked !== null ? [] : ["Page fact seen: " + yesNo(ev.page_fact), ev.put_back_by_server === true ? "Undo: put back by the server" : "Undo checked: " + yesNo(ev.undo_checked), "Reload checked: " + yesNo(ev.reloaded)],
+      evidence: j.status === "not_judged" || notChecked !== null ? [] : ["Page fact seen: " + yesNo(ev.page_fact), ev.put_back_by_server === true ? (Object.hasOwn(VERIFY_PUT_BACK_WORDS, ev.put_back ?? "") ? VERIFY_PUT_BACK_WORDS[ev.put_back] : "Undo: left to the server") : "Undo checked: " + yesNo(ev.undo_checked), "Reload checked: " + yesNo(ev.reloaded)],
       steps,
       refused: refusedLine(j.refused, j.refused_more, journeyTitle(j)),
       forPerson: typeof j.for_person !== "string" || j.for_person === "" ? null : VERIFY_FOR_PERSON_LEAD + (j.for_person === VERIFY_UNNAMED_STEP ? unnamed(journeyTitle(j)) + "." : j.for_person),
@@ -379,6 +384,7 @@ export function verifySection(data) {
   }
   // The answerable points replace the number-only lines; a row whose points cannot be answered keeps them and says why.
   const criteria = verifyCriteriaLines(v.criteria, v.criteria_unread);
+  if (criteria !== null && criteria.checks !== null && shortText(v.checks_why, WHY_CAP) !== "") criteria.checks += " " + shortText(v.checks_why, WHY_CAP);
   if (criteria !== null && person !== null && person.judgeable) {
     criteria.person = null;
     criteria.unread = null;
@@ -506,6 +512,7 @@ export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
       "li",
       { "data-testid": "pl-verify-point", "data-point": String(p.point), "data-answer": p.answer ?? "none" },
       h("p", { id: textId }, h("strong", { "data-testid": "pl-verify-point-title" }, p.title), p.text ? [": ", h("span", { "data-testid": "pl-verify-point-text" }, p.text)] : null),
+      p.why ? h("p", { class: "pl-muted", "data-testid": "pl-verify-point-why" }, p.why) : null,
       h("p", { class: "pl-muted", "data-testid": "pl-verify-point-answered" }, p.answered),
       p.note ? h("p", { "data-testid": "pl-verify-point-note" }, VERIFY_NOTE_LEAD + p.note) : null,
       person.canAnswer

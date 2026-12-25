@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { cleanVerifyText, type PersonPoint } from './journeys.js';
+import { personWhy } from './why.js';
 
 /**
  * D#6: what a person answered about the points a verified row left to a person (migration 1242). A point is a criterion's number; point 0 is the one answer for every
@@ -17,6 +18,8 @@ export interface PersonCheckPoint {
   count: number;
   /** The criterion's text as the row was opened with it; null for point 0. */
   text: string | null;
+  /** D#6: why a person has to look, as one sentence in our words. */
+  why?: string;
   answer: PersonAnswer | null;
   note: string | null;
   /** Who answered last, by name; null when nobody has, or the account that did is gone or nameless. */
@@ -65,10 +68,11 @@ export async function readPersonCheck(client: Pick<PoolClient, 'query'>, row: Pe
   );
   const answers = new Map(rows.map((a) => [a.point, a]));
   const points = requiredPoints(row).map((p) => {
+    const why = personWhy(p.point, row.person_points?.find((s) => s.n === p.point)?.why);
     const a = answers.get(p.point);
     const note = a === undefined || a.note === null ? '' : cleanVerifyText(a.note, PERSON_NOTE_MAX);
     const name = a === undefined || a.name === null ? '' : cleanVerifyText(a.name, 100);
-    return { ...p, answer: a?.answer ?? null, note: note === '' ? null : note, by: name === '' ? null : name, at: a === undefined ? null : a.answered_at.toISOString() };
+    return { ...p, why, answer: a?.answer ?? null, note: note === '' ? null : note, by: name === '' ? null : name, at: a === undefined ? null : a.answered_at.toISOString() };
   });
   const judgeable = Array.isArray(row.person_points);
   const verdict: PersonVerdict = points.some((p) => p.answer === 'broken') ? 'broken' : points.length > 0 && points.every((p) => p.answer === 'works') ? 'works' : 'open';

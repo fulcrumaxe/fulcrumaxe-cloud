@@ -99,6 +99,17 @@ export type JourneyResultWord = (typeof JOURNEY_RESULTS)[number];
 export const NOT_CHECKED_WHY = ['time', 'steps', 'calls', 'money', 'stopped', 'not_final'] as const;
 export type NotCheckedWhy = (typeof NOT_CHECKED_WHY)[number];
 
+/**
+ * Why a journey that did not pass is held where it is. `tester`: it answered `blocked` itself, and only then is its page fact quoted as the reason. Every other code
+ * is a rule of ours, each with its own sentence (why.ts). Absent on a sandbox row: nothing says why, and that is what the card says.
+ */
+export const HELD_BY = [
+  'tester', 'person_step', 'app_refused', 'rule_stopped', 'no_response', 'stray_request', 'too_many_refusals', 'follows_refusal', 'no_refusal_record', 'no_mark',
+  'no_record_kind', 'put_back_unsaved', 'other_thing_saved', 'save_mismatch', 'no_write_seen', 'unexpected_write', 'not_seen_after_reload', 'not_in_record',
+  'nothing_sent', 'point_not_begun', 'fact_removed',
+] as const;
+export type HeldBy = (typeof HELD_BY)[number];
+
 /** One journey's stored outcome. `steps` are what the tester did and the page fact that showed it; text from a page is data and was cut and cleaned before it got here. */
 export interface JourneyResult {
   id: string;
@@ -121,6 +132,8 @@ export interface JourneyResult {
   reloads_seen?: number;
   /** D#6 P4c and P5: what the app refused while this journey was checked, as `METHOD /route` (our side's own record, or the browser server's), never the model's words. A person has to do these. */
   refused?: string[];
+  /** D#6: set only by the cloud, never read from an answer. */
+  held_by?: HeldBy;
   /** D#6: the step this journey left to a person, as screen and action in our own words. Nothing was refused. */
   for_person?: string;
   /** Some of those names are left out, to keep the stored row within its size limit. */

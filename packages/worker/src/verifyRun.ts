@@ -700,7 +700,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
         await revoke(row.run_id);
         const unrecorded = new Set(unrecordedPoints(await tenant(accountId, (client) => readVerifyChanges(client, accountId, row.run_id!)), needsRecord));
         if (unrecorded.size > 0) {
-          const result = input.result.map((j) => (unrecorded.has(j.id) && j.result === "pass" ? { ...j, result: "blocked" as const } : j));
+          const result = input.result.map((j) => (unrecorded.has(j.id) && j.result === "pass" ? { ...j, result: "blocked" as const, held_by: "not_in_record" as const } : j));
           input = input.status === "verified" ? { status: "unverified", reason: "journey_blocked", detail: "save_unclear", result, accountCheck: input.accountCheck } : { ...input, result };
         }
       }
