@@ -265,6 +265,30 @@ function testerSaid(envelope: unknown): Map<unknown, unknown> {
 }
 
 /** Which rule a refused, stopped or unanswered request puts on a point. `own`: the ones the record ties to this point. */
+/**
+ * Whether a point's words tell the tester to do something: a verb of action with what it is done to. Words in quotes are what the page says, not what to do, so a
+ * quoted part only counts as what is acted on ('Press "Save"'); a noun ("a click count", "the file type of each item") is no action. Where it reads an action that
+ * is not one, the point goes to a person.
+ */
+const ACTION = /\b(?:click|press|tap|drag|choos|select|enter|typ)(?:e|es|s|ed|ping|ging)?\s+(?:a|an|the|on|it|its|one|any|each|this|that|your|in|into|all|another|enter|escape|tab)\b|\b(?:clicking|pressing|tapping|typing|dragging|choosing|selecting)\b|\bopen(?:s|ed|ing)?\s+(?:(?:[\w-]+\s+){1,3}by\b|by\s+(?:the|a|an|its|pressing|clicking)\b)/i;
+const ACTION_ON_A_NAME = /\b(?:[Cc]lick|[Pp]ress|[Tt]ap)(?:s|es|ing)?\s+[A-Z]/;
+/** A quoted part, which stands as one word (`qq`), so that what is pressed or typed is still there to be acted on. */
+const QUOTED = /["“][^"“”]*["”]|(?<![A-Za-z0-9])['‘][^'‘’]{1,80}['’](?![A-Za-z0-9])/g;
+const ACTION_ON_QUOTED = /(?<!\b(?:a|an|the|its|their|this|that|each|file)\s)\b(?:click(?:s|ing)?|press(?:es|ing)?|tap(?:s|ping)?|choos(?:e|es|ing)|select(?:s|ing)?|typ(?:e|es|ing))\s+qq\b/i;
+/** Where an order begins: the start of the point or of a clause, after "and" or "then", or said to "you". */
+const ORDER = String.raw`(?:^|[.;:,]\s*|\b(?:and|then|you)\s+)`;
+/** An order with a name or a number as what it is done to ("Choose Dark", "Select two files"), and the verbs that are only read as an order. */
+const ORDER_ON_A_NAME = new RegExp(`${ORDER}(?:[Cc]hoose|[Ss]elect|[Ee]nter|[Tt]ype|[Dd]rag)\\s+(?:[A-Z]|(?:two|three|both|several)\\b)`);
+const ORDER_OF_ANOTHER_KIND = new RegExp(
+  `${ORDER}(?:(?:toggl(?:e|ing)|submit(?:ting)?)\\s+(?:a|an|the|it|its|this|that|your|qq|[A-Z])|(?:switch(?:ing)?\\s+to|search(?:ing)?\\s+for|sort(?:ing)?\\s+by)\\b|open(?:ing)?\\s+the\\s+(?:[\\w-]+\\s+){0,2}menu\\b)`,
+  'i',
+);
+const ORDER_IN_CAPITALS = /\b(?:CLICK|PRESS|TAP|DRAG|CHOOSE|SELECT|ENTER|TYPE|TOGGLE|SUBMIT)\s+\S/;
+function namesAction(text: string): boolean {
+  const said = text.replace(QUOTED, ' qq ').replace(/\s+/g, ' ').trim();
+  return [ACTION, ACTION_ON_A_NAME, ACTION_ON_QUOTED, ORDER_ON_A_NAME, ORDER_OF_ANOTHER_KIND, ORDER_IN_CAPITALS].some((form) => form.test(said));
+}
+
 function refusalHold(own: readonly Refusal[], ownMore: boolean, stray: number): HeldBy {
   if (own.length === 0 && !ownMore && stray > 0) return 'stray_request';
   if (own.some(byApp)) return 'app_refused';
@@ -377,9 +401,10 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
           // route (saving a new exclude rule is a PUT, and removes none); the others (a notice is dismissed, an item closed) refuse only a write that makes a new thing.
           const words = pointOf.get(journey.id)?.text ?? '';
           // "Excluding a file removes it from the list" saves a new rule: what goes there is not the rule, unless the words say the rule itself does. Only where excluding,
-          // hiding or ignoring is said before any word of taking away: "Remove the pattern that excludes logs" removes the rule.
+          // hiding or ignoring is said before any word of taking away: "Remove the pattern that excludes logs" removes the rule. And never where the words undo or end
+          // that: "Undo excluding a file" and "Ignoring stops once the path is removed" take the rule away.
           const firstOf = /\b(?:(excluding|excludes?(?!\s+(?:rules?|list)\b)|hid(?:e|es|ing)|ignor(?:e|es|ing))\b|(?:delet|remov|eras|discard|dismiss|clear))/i.exec(words);
-          const addsExclusion = change === 'exclude-rule' && firstOf?.[1] !== undefined
+          const addsExclusion = change === 'exclude-rule' && firstOf?.[1] !== undefined && !/\bundo(?:es|ing)?\b|\b(?:excluding|hiding|ignoring)\s+(?:stops|ends)\b|\bstop(?:s|ped|ping)?\s+(?:excluding|hiding|ignoring)\b/i.test(words)
             && !/\b(?:delet|remov|eras|discard)\w*\s+(?:(?:the|a|an|this|that|its|your)\s+)?(?:[\w-]+\s+)?(?:exclude|exclusion|rule)s?\b|\b(?:exclude rule|exclusion|rule)s?\s+(?:(?:is|are|gets?)\s+)?(?:removed|deleted)\b/i.test(words);
           const takesAway = !addsExclusion && /\b(?:delet|remov|eras|discard|dismiss)|\bclear(?:s|ed|ing)? away\b|\b(?:comment|reply|picture|wallpaper|image|rule|exclusion|notice|item|discussion|it|they)s?\s+(?:is|are|was|stays?|remains?)\s+gone\b/i.test(words);
           const proves = (w: string): boolean => !takesAway || (hasDeleteRoute(change) ? w.startsWith('DELETE ') : !writeCreates(w));
@@ -417,6 +442,14 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
             unclear = true;
             return hold('not_seen_after_reload');
           }
+          // Nothing was clicked, typed or chosen here: the pass stands only where the tester says it judged by looking. Its word, so the card says so to whoever approves.
+          // A point that names an action was not judged by looking, whatever the tester says.
+          const didNothing = context.saves === true && actedIn !== undefined && !actedIn.has(journey.id);
+          if (didNothing && (journey.judged_without_acting !== true || namesAction(pointOf.get(journey.id)?.text ?? ''))) {
+            unclear = true;
+            return hold('nothing_done');
+          }
+          const { judged_without_acting: looked, ...passed } = journey;
           if (kept === 'server') savedOnServer.push(journey.id);
           if (context.saves === true && isServerThing(change)) needsRecord.push({ id: journey.id, thing: change });
           if (context.saves === true && journey.put_back_by_server === true) serverUndo += 1;
@@ -434,7 +467,7 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
           });
           // The pass is about to count for nothing because of us: say which of our rules took its evidence.
           if (removed && !left) held.set(journey.id, refusals === null ? 'no_refusal_record' : list === undefined || !Object.hasOwn(begun, journey.id) ? 'point_not_begun' : fit !== 'ok' ? 'nothing_sent' : 'fact_removed');
-          return { ...journey, steps };
+          return { ...passed, ...(didNothing && looked === true ? { judged_without_acting: true } : {}), steps };
         }),
       };
 

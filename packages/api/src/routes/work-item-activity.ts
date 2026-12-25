@@ -56,6 +56,7 @@ export const verifyAttemptSchema = z.object({
       refused_more: z.boolean().optional(),
       for_person: z.string().optional(),
       reported_fail: z.boolean().optional(),
+      judged_without_acting: z.literal(true).optional(),
       seen_unsure: z.enum(["page_too_large", "text_hidden", "text_unseen"]).optional(),
       seen_on: z.string().optional(),
       not_checked: z.enum(NOT_CHECKED_WHY).optional(),

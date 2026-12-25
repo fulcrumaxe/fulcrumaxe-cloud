@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { BACKING_OUT_RETRY, neutraliseChangeTags } from "@fx/core/src/verify/changeMark.js";
 import { CRITERION_TAG_RULES } from "@fx/core/src/verify/criteria.js";
-import { approvalPoints, parseSpecCriteria, unmarkedCriteria } from "@fx/core/src/verify/journeys.js";
+import { approvalPoints, betterAnswer, parseSpecCriteria, unmarkedCriteria } from "@fx/core/src/verify/journeys.js";
 import { WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
 import { parsePlannedPrs, publishSpec, type DiscussionsContext } from "@fx/discussions";
 import { systemPrincipal } from "@fx/discussions/server";
@@ -98,10 +98,12 @@ const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 /** How many numbered points an answer's Spec has. */
 const pointsOf = (answer: unknown): number => (answer !== null && typeof answer === "object" && typeof (answer as { spec?: unknown }).spec === "string" ? parseSpecCriteria((answer as { spec: string }).spec).length : 0);
 
+const specOf = (answer: unknown): string => (answer !== null && typeof answer === "object" && typeof (answer as { spec?: unknown }).spec === "string" ? (answer as { spec: string }).spec : "");
+
 /**
- * `retried`: this answer is the second ask's, which is published as it stands (a path still unclassified then holds the merge as unclear).
- * `firstOutput`: the first ask's answer then. A private path it listed stays held, and it is published instead when the second answer cannot be, or has no
- * numbered point where the first has: asking again must never lose a Spec there already was.
+ * `retried`: this answer is the second ask's, which passes the checks it was asked about as it stands (a path still unclassified then holds the merge as unclear).
+ * `firstOutput`: the first ask's answer then. A private path it listed stays held. It is published instead when the second answer cannot be, or has no numbered
+ * point where the first has, or was asked for the change tags or for a point for the browser and is no better: asking again must never lose a Spec there already was.
  */
 export async function publishLightSpec(pool: Pool, accountId: string, workItemId: string, output: unknown, retried = false, firstOutput?: unknown): Promise<LightSpecOutcome> {
   const answers = retried && firstOutput !== undefined ? [firstOutput, output] : [output];
@@ -111,6 +113,17 @@ export async function publishLightSpec(pool: Pool, accountId: string, workItemId
   if (feasible && pointsOf(output) === 0 && pointsOf(firstOutput) > 0) {
     const first = await publish(firstOutput);
     if (first.status === "published") return first;
+  }
+  if (feasible && pointsOf(output) > 0) {
+    // Why the first was asked again: its own checks say, and a refused answer publishes nothing.
+    const asked = await publishAnswer(pool, accountId, workItemId, firstOutput, false, answers);
+    if (asked.status === "published") return asked;
+    const forPoints = asked.status === "refused" && (asked.reason === "light_change_marks_missing" || asked.reason === "light_no_browser_point");
+    // As on the panel path (core `betterAnswer`): an answer that is no better leaves the first.
+    if (forPoints && !betterAnswer(specOf(firstOutput), specOf(output))) {
+      const first = await publish(firstOutput);
+      if (first.status === "published") return first;
+    }
   }
   const second = await publish(output);
   if (second.status !== "refused") return second;

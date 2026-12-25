@@ -1,3 +1,5 @@
+import { isRunnerMode } from '../repos/runnerModes.js';
+import { needsBillingPage } from './billing.js';
 import { extractChange, extractPerson, isChangeMark, personReason, type ChangeMark, type PersonWhy } from './changeMark.js';
 import { plannedWords, wordsAgainstMark } from './saves.js';
 import { classifyCriteria, classifyPersistence, type PersistenceKind } from './criteria.js';
@@ -234,9 +236,10 @@ export interface ApprovalPoints {
   nothing_by_browser: boolean;
 }
 
-export function approvalPoints(specBody: string | null | undefined): ApprovalPoints {
-  const plan = planJourneys({ specBody: specBody ?? null, standing: [] });
-  const person = personPointTexts(specBody, plan.personCriteria).map((p) => ({ n: p.n, text: p.text, why: p.why ?? null }));
+export function approvalPoints(specBody: string | null | undefined, billingClosed = false): ApprovalPoints {
+  // `billingClosed`: as the check will plan it (rows.ts), so that the person approves what is then checked.
+  const plan = planJourneys({ specBody: specBody ?? null, standing: [], billingClosed });
+  const person = personPointTexts(specBody, plan.personCriteria, billingClosed).map((p) => ({ n: p.n, text: p.text, why: p.why ?? null }));
   // Past the list the check reads, a very long Spec's criteria are too many to show one by one: they are counted, never left out.
   const unlisted = plan.unreadCriteria > MAX_UNREAD_LISTED ? plan.unreadCriteria : 0;
   return {
@@ -251,6 +254,14 @@ export function approvalPoints(specBody: string | null | undefined): ApprovalPoi
     person,
     nothing_by_browser: plan.journeys.length === 0 && person.some((p) => p.why !== null),
   };
+}
+
+/**
+ * `approvalPoints` for a repository in `executionMode`: with no runner it is checked in our sandbox, which cannot open billing. The panel, the automatic build and the
+ * advance step all ask this, so that what a person approves and what goes on by itself are what the check will do (rows.ts).
+ */
+export function approvalPointsIn(specBody: string | null | undefined, executionMode: string | null | undefined): ApprovalPoints {
+  return approvalPoints(specBody, !isRunnerMode(executionMode));
 }
 
 /** How many numbered criteria lie past the ones that are read. */
@@ -283,14 +294,15 @@ function readCriterion(raw: string): { start?: ReturnType<typeof extractStart>['
  * The text of each point a new row leaves to a person: the criteria classed for a person, then the unread ones when there are few enough to list (all or none, so a
  * row's unread criteria are answered either one by one or with one answer). The text is kept with the row, so an answer is about what the row was opened with.
  */
-export function personPointTexts(body: string | null | undefined, personCriteria: readonly number[]): PersonPoint[] {
+export function personPointTexts(body: string | null | undefined, personCriteria: readonly number[], billingClosed = false): PersonPoint[] {
   const all = numberedCriteria(body);
   const listed = all.length - MAX_CRITERIA <= MAX_UNREAD_LISTED ? all.slice(MAX_CRITERIA).map((_, i) => MAX_CRITERIA + 1 + i) : [];
   // The same stripping as a journey's text (the markers, then the class tag).
   const read = all.map(readCriterion);
   const texts = classifyCriteria(read.map((r) => r.text));
   return [...personCriteria, ...listed].map((n) => {
-    const why = texts[n - 1]?.kind === 'code' ? undefined : read[n - 1]?.why;
+    const billing = billingClosed && needsBillingPage(texts[n - 1]?.text ?? '', read[n - 1]?.start) ? ('billing' as const) : undefined;
+    const why = texts[n - 1]?.kind === 'code' ? undefined : (read[n - 1]?.why ?? billing);
     return { n, text: cleanVerifyText(texts[n - 1]?.text) || '(This criterion has no readable text.)', ...(why === undefined ? {} : { why }) };
   });
 }
@@ -337,6 +349,8 @@ export interface DeriveJourneysInput {
   standing: readonly StandingJourney[];
   /** Journeys an earlier row failed, to check again. A carried journey replaces the journey with the same id, or is added after the others. */
   carried?: readonly { id: string; text: string; start?: string; change?: ChangeMark; foreign?: boolean }[];
+  /** The check's sign-in cannot open the billing page (a check in our sandbox): a point that has to be looked at there is a person's from the start. */
+  billingClosed?: boolean;
 }
 
 /** The journeys of a new row and the criteria it leaves to the checks. */
@@ -369,9 +383,9 @@ export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
     const { start, change, why } = extracted[c.n - 1]!;
     if (c.kind === 'code') checksOnly.push(c.n);
     // A point the Spec writer marked for a person is no journey: it takes no part, no share of the money and no place among the row's points.
-    else if (c.kind === 'person' || why !== undefined) {
+    else if (c.kind === 'person' || why !== undefined || (input.billingClosed === true && needsBillingPage(c.text, start))) {
       personCriteria.push(c.n);
-      if (why !== undefined) markedForPerson.set(`c${c.n}`, c.text);
+      if (why !== undefined || c.kind !== 'person') markedForPerson.set(`c${c.n}`, c.text);
     } else if (c.text !== '') {
       const j: Journey = { id: `c${c.n}`, source: 'criterion', text: c.text };
       if (start !== undefined) j.start = start;
@@ -393,7 +407,8 @@ export function planJourneys(input: DeriveJourneysInput): JourneyPlan {
     const text = cleanVerifyText(c.text);
     // A point the Spec now marks for a person goes to the person, also when the browser failed it before: looking again would spend money on what it cannot do.
     const marked = /^c\d+$/.test(c.id) ? markedForPerson.get(c.id) : undefined;
-    if (marked !== undefined && (text === '' || text === marked)) continue;
+    // A carried failure that itself has to be looked at on the closed billing page stays with them too, in whatever words it was carried.
+    if (marked !== undefined && (text === '' || text === marked || (input.billingClosed === true && needsBillingPage(text, c.start)))) continue;
     const at = out.findIndex((j) => j.id === c.id);
     // The current Spec wins either way: a journey it has (same id) keeps ITS start or none (a dropped marker drops the carried start); only a journey the Spec no longer has keeps the carried one.
     const start = at >= 0 ? out[at]!.start : isStartApp(c.start) ? c.start : undefined;

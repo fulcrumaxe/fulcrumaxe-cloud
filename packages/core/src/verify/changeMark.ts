@@ -96,9 +96,13 @@ export const PERSON_REASONS = {
   state: 'needs a situation the test app does not have',
 } as const;
 export type PersonReason = keyof typeof PERSON_REASONS;
-/** Why a point is a person's: the writer's reason, or ours, for a point whose words say the opposite of its mark (saves.ts `wordsAgainstMark`). */
-export type PersonWhy = PersonReason | 'disagrees';
-export const PERSON_WHY: Readonly<Record<PersonWhy, string>> = { ...PERSON_REASONS, disagrees: 'its words and what it is marked as changing disagree' };
+/** Why a point is a person's: the writer's reason, or ours, for a point whose words say the opposite of its mark (saves.ts `wordsAgainstMark`) or that has to be looked at on a page the check cannot open (billing.ts). */
+export type PersonWhy = PersonReason | 'disagrees' | 'billing';
+export const PERSON_WHY: Readonly<Record<PersonWhy, string>> = {
+  ...PERSON_REASONS,
+  disagrees: 'its words and what it is marked as changing disagree',
+  billing: 'is about what the Budget & Billing page shows, and the check cannot open that page',
+};
 
 /** A point that changes nothing cannot do any of these, so the check can read it and the mark is not believed. */
 const NEEDS_A_CHANGE: ReadonlySet<PersonReason> = new Set(['spend', 'approval', 'merge-deploy']);

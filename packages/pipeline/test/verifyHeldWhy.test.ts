@@ -58,6 +58,7 @@ function judged(k: Case) {
 
 const CASES: Record<Exclude<HeldBy, 'not_in_record'>, Case> = {
   tester: { c1: { result: 'blocked' } },
+  nothing_done: { acted: [] },
   person_step: { c1: { for_person: 'approve' } },
   app_refused: { lists: { c1: list([refused('403')]) } },
   rule_stopped: { lists: { c1: list([refused('rule')]) } },

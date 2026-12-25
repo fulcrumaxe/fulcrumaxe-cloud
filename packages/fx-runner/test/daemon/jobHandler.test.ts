@@ -479,11 +479,16 @@ describe("a run that does not finish is not reported done", () => {
     const running = rig.handle(claimed);
     await until(() => rig.port.calls.includes("create"));
     rig.relay.emit(claimed.runId, localEvent(0));
+    // Stage marks may have gone out already, in one batch or more: that depends on the machine's speed. What counts is what is sent from here on.
+    const before = cloud.seen.length;
     cloud.stopRun(claimed.runId, "stale_generation");
     expect(await running).toEqual({ status: "stopped", reason: "stale_generation" });
     expect(cloud.seen.some((s) => s.path.endsWith("/done"))).toBe(false);
-    // The one events call was the batch the stop answered; no run_ended followed it.
-    expect(cloud.seen.filter((s) => s.path.endsWith("/events"))).toHaveLength(1);
+    // The one call from there on is the batch the stop answered. Nothing follows it, no run_ended included, after a few flush intervals either.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const after = cloud.seen.slice(before);
+    expect(after).toHaveLength(1);
+    expect(after[0]!.path).toMatch(/\/events$/);
     expect(cloud.runs.get(claimed.runId)?.events.some((e) => e.type === "run_ended")).toBe(false);
   });
 

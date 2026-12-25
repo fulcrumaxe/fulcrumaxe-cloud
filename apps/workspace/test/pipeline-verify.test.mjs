@@ -385,6 +385,9 @@ describe("D#6 P5: a check run in the sandbox", () => {
     expect(line({ refused: ["GET billing", "GET billing"], refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "GET billing and more.");
     expect(line({ refused: undefined, refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "more actions than can be listed here.");
     expect(line({ refused: Array.from({ length: 21 }, (_, i) => "GET n" + i) })).toMatch(/GET n19 and more\.$/);
+    // D#6: a pass by looking alone says so to whoever approves.
+    expect(verifyAttemptView({ ...attempt, journeys: [{ ...attempt.journeys[0], judged_without_acting: true }] }).journeys[0].lookedOnly).toBe("Judged by looking, nothing was clicked.");
+    expect(verifyAttemptView(attempt).journeys[0].lookedOnly).toBe(null);
     // D#6: a step left to a person is not something the app refused.
     const left = verifyAttemptView({ ...attempt, journeys: [{ ...attempt.journeys[0], refused: undefined, for_person: "Pipeline: approve the item." }] }).journeys[0];
     expect(left).toMatchObject({ forPerson: "This step is for you: Pipeline: approve the item.", refused: null });

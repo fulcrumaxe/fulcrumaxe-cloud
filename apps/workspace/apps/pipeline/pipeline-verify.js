@@ -114,7 +114,7 @@ export const VERIFY_DETAIL_SENTENCES = {
   change_left_standing: "The check did not undo something it changed, and the server put it back, so it does not count as passed.",
   nothing_saved: "A point says something is saved, but the check saved nothing, so it does not count as passed.",
   change_being_put_back: "A change the check made was still being put back when it ended, so nothing counts as passed yet.",
-  save_unclear: "What a point says is saved does not fit what was recorded: no save was seen, or one the check did not report. A person has to look at the point.",
+  save_unclear: "What a point says it did or saved does not fit what was recorded. A person has to look at the point.",
   request_not_completed: "A step's request was stopped by the checking browser's own rule or got no answer, so it could not be checked.",
 };
 export const VERIFY_METHOD_WORDS = {
@@ -324,6 +324,7 @@ export function verifyAttemptView(d) {
       evidence: j.status === "not_judged" || notChecked !== null ? [] : ["Page fact seen: " + yesNo(ev.page_fact), ev.put_back_by_server === true ? (Object.hasOwn(VERIFY_PUT_BACK_WORDS, ev.put_back ?? "") ? VERIFY_PUT_BACK_WORDS[ev.put_back] : "Undo: left to the server") : "Undo checked: " + yesNo(ev.undo_checked), "Reload checked: " + yesNo(ev.reloaded)],
       steps,
       refused: refusedLine(j.refused, j.refused_more, journeyTitle(j)),
+      lookedOnly: j.judged_without_acting === true ? "Judged by looking, nothing was clicked." : null,
       forPerson: typeof j.for_person !== "string" || j.for_person === "" ? null : VERIFY_FOR_PERSON_LEAD + (j.for_person === VERIFY_UNNAMED_STEP ? unnamed(journeyTitle(j)) + "." : j.for_person),
     });
   }
@@ -612,6 +613,7 @@ export function createVerifyCard({ deps, el, fold, render, load, itemId }) {
         h("span", { class: "pl-muted", "data-testid": "pl-verify-journey-steps" }, j.stepsText),
       ],
       j.reason ? h("p", { "data-testid": "pl-verify-journey-reason" }, j.reason) : null,
+      j.lookedOnly ? h("p", { "data-testid": "pl-verify-journey-looked-only" }, j.lookedOnly) : null,
       j.refused ? h("p", { "data-testid": "pl-verify-journey-refused" }, j.refused) : null,
       j.forPerson ? h("p", { "data-testid": "pl-verify-journey-for-person" }, j.forPerson) : null,
       j.evidence.length > 0 ? h("p", { class: "pl-muted", "data-testid": "pl-verify-journey-evidence" }, j.evidence.join(". ") + ".") : null,

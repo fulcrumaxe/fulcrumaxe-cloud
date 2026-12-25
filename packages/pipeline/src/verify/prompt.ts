@@ -100,6 +100,9 @@ export const SAVES_ON_LINE =
   'You may save only these, and each works as for a person: dismiss one of your own notices; start a discussion of your own without a repository, and revise it, comment on it, and close or reopen its item; choose a track that is not chosen yet; change the setting that lets members start an interview; start an interview of your own, not from a project setup, and answer its questions (not edit, skip or finish it, and never another interview). Theme, dock, windows, wallpaper choice, filters and icons are kept in the browser: there a reload in this same browser is the proof. A dismissed notice has no undo in the app and the platform puts it back after the check: dismiss it, reload, see that it is gone, and answer "undo_checked" false with "put_back_by_server": true. A chosen track and a started interview have no undo in the app either: check them after a reload and answer the same way.';
 export const KEPT_LINE =
   'In each journey of your answer also give "kept": "server" if what you changed there is saved by the app, "browser" if it stays in this browser only (theme, dock, windows, wallpaper choice, filters, icons), or "nothing" if you changed nothing. Say in a step what you changed. After your last change in a journey that changes something, an undo included, reload and take a snapshot that shows the result; for something kept in the browser, do that before you click anything else. An answer that does not fit what the app recorded goes to a person.';
+/** D#6: said with the lines above. The verdict holds a pass with nothing done and no such statement (sandboxVerdict.ts). */
+export const LOOKED_LINE =
+  'In each journey of your answer also give "judged_without_acting": true when you judged it only by looking, with nothing clicked, typed, chosen or pressed in that journey, and false otherwise. Do not click something only to avoid saying true. A pass with nothing done and without it goes to a person.';
 export const PERSON_LINE =
   'Every other save is refused and is for a person, among them approving, merging, building, spending, repository settings, context rules (pins and exclude paths), deleting a wallpaper, roles, runners, memory and closing or reopening an item that was there before you. Do not try it: answer "blocked", say in a step which screen a person opens and what they click there, and give that journey "for_person" with the word that fits: ' +
   Object.keys(FOR_PERSON).join(', ') + '.';
@@ -127,7 +130,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     `Merge commit: ${input.mergeSha}. Deployed commit: ${input.deployedCommit}.`,
     DATA_LINE,
     // With saving off the card is the same as for any check, to the character.
-    ...(input.sandbox?.saves === true ? [BILLING_LINE, SAVES_ON_LINE, KEPT_LINE, PERSON_LINE, ...(input.sandbox.practiceItem === undefined ? [] : [practiceItemLine(input.sandbox.practiceItem)]), ...(input.sandbox.practicePicture === true ? [PRACTICE_PICTURE_LINE] : [])] : []),
+    ...(input.sandbox?.saves === true ? [BILLING_LINE, SAVES_ON_LINE, KEPT_LINE, LOOKED_LINE, PERSON_LINE,...(input.sandbox.practiceItem === undefined ? [] : [practiceItemLine(input.sandbox.practiceItem)]), ...(input.sandbox.practicePicture === true ? [PRACTICE_PICTURE_LINE] : [])] : []),
     '',
     ...journeys,
     '',
