@@ -80,6 +80,31 @@ describe('verify attempt detail [pg]', { timeout: 120_000 }, () => {
     expect(v.journeys[0]!.steps).toEqual([{ index: 1, label: 'opened the page', result: 'passed', reason: null, note: null }]);
     expect(v.journeys[1]).toMatchObject({ id: 'c2', status: 'failed', reason: 'defect_found', steps_done: 2, console_errors: 2, evidence: { undo_checked: false, reloaded: false } });
     expect(v.journeys[1]!.steps.map((s) => [s.result, s.reason, s.note])).toEqual([['passed', null, null], ['failed', 'defect_found', 'an error banner says: Could not save']]);
+    // D#6: each point says why, in our words; only the failing one quotes the page fact the card already shows.
+    expect(v.journeys.map((j) => j.why)).toEqual(['Passed: the tester recorded what the page showed, reloaded the page and checked the undo.', 'Failed: the page showed "an error banner says: Could not save".']);
+  });
+
+  it.each<[string, (string | null)[], string | undefined, string]>([
+    ['done', ['restored', 'undone'], 'done', ', and the server put the change back.'],
+    ['still pending', ['restored', null], 'pending', ', and the server is still putting a change back.'],
+    ['failed', ['restored', 'left_failed', null], 'failed', ', but not everything the check changed could be put back.'],
+    ['nothing recorded', [], undefined, ' and reloaded the page.'],
+    ['only the app\'s own undo recorded', ['undone'], undefined, ' and reloaded the page.'],
+  ])('a point left to the server says what the record says of the put-back: %s', async (_name, outcomes, state, ending) => {
+    const item = await newItem(await newRepo(true));
+    const row = await open(item);
+    await toRunning(row);
+    const runId = randomUUID();
+    await admin.query(`INSERT INTO agent_runs (id, account_id, role, runtime, status, work_item_id) VALUES ($1, $2, 'deploy-verifier', 'local', 'pending', $3)`, [runId, a.accountId, item]);
+    await admin.query(`INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)`, [a.accountId, `verify-stage:${row}`, runId, 'd'.repeat(64)]);
+    for (const outcome of outcomes) {
+      await admin.query(`INSERT INTO verify_changes (account_id, run_id, table_name, row_key, op, outcome) VALUES ($1, $2, 'account_notices', jsonb_build_object('id', gen_random_uuid()::text), 'update', $3)`, [a.accountId, runId, outcome]);
+    }
+    await finish(row, { status: 'verified', result: [{ ...ev('c1'), undo_checked: false, put_back_by_server: true }, ev('c2')] });
+    const point = (await read(item))!.journeys[0]!;
+    expect(point.evidence.put_back).toBe(state);
+    expect(point.why!.endsWith(ending)).toBe(true);
+    if (state !== 'done') expect(point.why).not.toContain('server put the change back');
   });
 
   it('a journey the tester never answered is skipped; a hollow pass is unproven; a blocked one is blocked', async () => {

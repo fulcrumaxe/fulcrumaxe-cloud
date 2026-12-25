@@ -2,7 +2,7 @@ import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
 import { isServerThing, writeMakes, type ServerThing } from '@fx/core/src/verify/changeMark.js';
 import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, personStepWords, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
-import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
+import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type HeldBy, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
 import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './rules.js';
 
 /**
@@ -219,13 +219,37 @@ const originOf = (address: string): string | undefined => {
 export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, context: SandboxVerdictContext): RowOutcome {
   const needsRecord: { id: string; thing: ServerThing }[] = [];
   const reasons = new Map<string, string>();
-  const outcome = judgeAnswer(journeys, envelope, context, needsRecord, reasons);
+  const held = new Map<string, HeldBy>();
+  const outcome = judgeAnswer(journeys, envelope, context, needsRecord, reasons, held);
   const result = outcome.input.result;
-  const input = reasons.size === 0 || result == null ? outcome.input : { ...outcome.input, result: [...fitVerifyResult(result.map((r) => (reasons.has(r.id) && r.result === 'blocked' && r.for_person === undefined ? { ...r, for_person: reasons.get(r.id)! } : r)))] };
+  const said = testerSaid(envelope);
+  const input = result == null ? outcome.input : { ...outcome.input, result: [...fitVerifyResult(result.map((plain) => {
+    const r = reasons.has(plain.id) && plain.result === 'blocked' && plain.for_person === undefined ? { ...plain, for_person: reasons.get(plain.id)! } : plain;
+    if (r.not_checked !== undefined || (r.result !== 'blocked' && r.result !== 'unverified')) return r;
+    // The tester's own word is kept only where no rule of ours changed it. A rule that names no code here leaves none, and the card then quotes nothing.
+    const by = held.get(r.id) ?? (r.result === 'blocked' && said.get(r.id) === 'blocked' ? 'tester' : undefined);
+    return by === undefined ? r : { ...r, held_by: by };
+  }))] };
   return { ...outcome, input: input as RowOutcome['input'], ...(needsRecord.length === 0 ? {} : { needsRecord }) };
 }
 
-function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: SandboxVerdictContext, needsRecord: { id: string; thing: ServerThing }[], reasons: Map<string, string>): RowOutcome {
+/** What the answer file itself calls each journey, before any rule of ours. */
+function testerSaid(envelope: unknown): Map<unknown, unknown> {
+  const record = isObject(envelope) ? envelope[SANDBOX_ANSWER_KEY] : undefined;
+  const answer = isObject(record) ? record.answer : undefined;
+  const list = isObject(answer) && Array.isArray(answer.journeys) ? answer.journeys : [];
+  return new Map(list.filter(isObject).map((j) => [j.id, j.result]));
+}
+
+/** Which rule a refused, stopped or unanswered request puts on a point. `own`: the ones the record ties to this point. */
+function refusalHold(own: readonly Refusal[], ownMore: boolean, stray: number): HeldBy {
+  if (own.length === 0 && !ownMore && stray > 0) return 'stray_request';
+  if (own.some(byApp)) return 'app_refused';
+  if (own.some((e) => e.why === 'rule')) return 'rule_stopped';
+  return own.length > 0 ? 'no_response' : 'too_many_refusals';
+}
+
+function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: SandboxVerdictContext, needsRecord: { id: string; thing: ServerThing }[], reasons: Map<string, string>, held: Map<string, HeldBy>): RowOutcome {
   const record = isObject(envelope) && Object.keys(envelope).length === 1 ? envelope[SANDBOX_ANSWER_KEY] : undefined;
   if (!isObject(record) || record.v !== SANDBOX_ANSWER_VERSION || record.run_id !== context.runId) return unverified('envelope_rejected');
   if (typeof record.problem === 'string' && Object.hasOwn(PROBLEM_REASON, record.problem)) {
@@ -285,6 +309,12 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
     : {
         ...said,
         journeys: said.journeys.map((journey: unknown) => {
+          /** The one place a rule of ours turns a point into `blocked`, so each says which rule it was. */
+          const hold = (by: HeldBy) => {
+            const point = journey as Record<string, unknown> & { id: string };
+            held.set(point.id, by);
+            return { ...point, result: 'blocked' };
+          };
           if (!isObject(journey) || typeof journey.id !== 'string' || !Array.isArray(journey.steps)) return journey;
           const list = refusals?.lists.get(journey.id);
           const blocking = [...(list?.entries.filter((e) => !excused(e)) ?? []), ...stray];
@@ -294,16 +324,16 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
             appRefused ||= names.length > 0;
             refusalsPlaced ||= names.length > 0;
             notCompleted ||= blocking.some((e) => !byApp(e));
-            return { ...journey, result: 'blocked' };
+            return hold(refusalHold(list?.entries.filter((e) => !excused(e)) ?? [], (list?.more ?? false) || strayMore, stray.length));
           }
           // The failure may be only what the refused step did not do.
-          if (journey.result === 'fail' && followsARefusal(journey.id)) return { ...journey, result: 'blocked' };
+          if (journey.result === 'fail' && followsARefusal(journey.id)) return hold('follows_refusal');
           // With no readable record nothing shows that a failure was the app's doing: it is held as blocked, never a defect.
-          if (refusals === null && journey.result === 'fail') return { ...journey, result: 'blocked' };
+          if (refusals === null && journey.result === 'fail') return hold('no_refusal_record');
           // A step the card says is a person's: named for them with screen and action. Whatever the tester called the point, it never passes.
           if (journey.result !== 'fail' && context.saves === true && typeof journey.for_person === 'string') {
             forPerson.set(journey.id, FOR_PERSON[Object.hasOwn(FOR_PERSON, journey.for_person) ? (journey.for_person as ForPerson) : 'other']);
-            return { ...journey, result: 'blocked' };
+            return hold('person_step');
           }
           if (journey.result !== 'pass') return journey;
           const change = pointOf.get(journey.id)?.change;
@@ -312,13 +342,13 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
             reasons.set(journey.id, change === undefined ? NO_MARK_SENTENCE : NO_RECORD_SENTENCE);
             if (change === 'other') {
               unclear = true;
-              return { ...journey, result: 'blocked' };
+              return hold('no_record_kind');
             }
           }
           // "The server puts it back" is only ever said of something the server saved.
           if (context.saves === true && journey.put_back_by_server === true && journey.kept !== 'server') {
             unclear = true;
-            return { ...journey, result: 'blocked' };
+            return hold(reasons.has(journey.id) ? 'no_mark' : 'put_back_unsaved');
           }
           const fit = saved(journey.id, journey.kept);
           // "Saved on the server" needs a write of this point's own that the app answered 2xx: the database's record counts for the whole run.
@@ -327,29 +357,35 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
           // And it has to be a write of the thing the point's mark names: the run's record would hold that table for any other point's change just as well.
           if (context.saves === true && journey.kept === 'server' && fit === 'ok' && ownWrite && isServerThing(change) && !(list?.wrote ?? []).some((w) => writeMakes(change, w))) {
             unclear = true;
-            return { ...journey, result: 'blocked' };
+            return hold('other_thing_saved');
           }
           if (fit === 'person' || (context.saves === true && (journey.kept === 'server' ? fit === 'ok' && !ownWrite : ownWrite && (journey.kept === 'nothing' || journey.kept === 'browser')))) {
             unclear = true;
-            return { ...journey, result: 'blocked' };
+            return hold(reasons.has(journey.id) ? 'no_mark' : fit === 'person' ? 'save_mismatch' : journey.kept === 'server' ? 'no_write_seen' : 'unexpected_write');
           }
           // A change passes only if the browser server itself read it on a page loaded after the last change: its word, not the tester's.
           if (context.saves === true && fit === 'ok' && change !== undefined && change !== 'none' && !afterReload.has(journey.id)) {
             unclear = true;
-            return { ...journey, result: 'blocked' };
+            return hold('not_seen_after_reload');
           }
           if (journey.kept === 'server') savedOnServer.push(journey.id);
           if (context.saves === true && isServerThing(change)) needsRecord.push({ id: journey.id, thing: change });
           if (context.saves === true && journey.put_back_by_server === true) serverUndo += 1;
           const recorded = list !== undefined && Object.hasOwn(begun, journey.id) && fit === 'ok';
-          return {
-            ...journey,
-            steps: journey.steps.map((step: unknown) => {
-              if (!isObject(step) || typeof step.dom_fact !== 'string' || (recorded && !isMarker(step.dom_fact))) return step;
-              // What the tester says it did is kept; nothing is left that counts as evidence.
-              return { did: step.did, dom_fact: '' };
-            }),
-          };
+          let removed = false;
+          let left = false;
+          const steps = journey.steps.map((step: unknown) => {
+            if (!isObject(step) || typeof step.dom_fact !== 'string' || (recorded && !isMarker(step.dom_fact))) {
+              left ||= isObject(step) && ((typeof step.dom_fact === 'string' && step.dom_fact.trim() !== '') || typeof step.number === 'number');
+              return step;
+            }
+            // What the tester says it did is kept; nothing is left that counts as evidence.
+            removed ||= step.dom_fact !== '';
+            return { did: step.did, dom_fact: '' };
+          });
+          // The pass is about to count for nothing because of us: say which of our rules took its evidence.
+          if (removed && !left) held.set(journey.id, refusals === null ? 'no_refusal_record' : list === undefined || !Object.hasOwn(begun, journey.id) ? 'point_not_begun' : fit !== 'ok' ? 'nothing_sent' : 'fact_removed');
+          return { ...journey, steps };
         }),
       };
 

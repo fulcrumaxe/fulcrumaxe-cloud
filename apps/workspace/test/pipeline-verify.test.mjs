@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildInsight } from "../apps/pipeline/pipeline-insight.js";
-import { verifySection, verifySourceView, verifyAttemptView,VERIFY_REFUSED_LEAD, VERIFY_REPORTED_FAIL_SENTENCE, VERIFY_UNSURE_SENTENCES, VERIFY_SANDBOX_SIGN_IN_SENTENCE, VERIFY_BUG_LABEL, VERIFY_DETAIL_SENTENCES, VERIFY_HEADING, VERIFY_HOLD_SENTENCES, VERIFY_METHOD_WORDS, VERIFY_REASON_SENTENCES, VERIFY_REASON_UNKNOWN, VERIFY_STATUS_WORDS, VERIFY_STEP_WORDS } from "../apps/pipeline/pipeline-verify.js";
+import { verifySection, verifySourceView, verifyAttemptView, verifyPersonView, VERIFY_REFUSED_LEAD, VERIFY_REPORTED_FAIL_SENTENCE, VERIFY_UNSURE_SENTENCES, VERIFY_SANDBOX_SIGN_IN_SENTENCE, VERIFY_BUG_LABEL, VERIFY_DETAIL_SENTENCES, VERIFY_HEADING, VERIFY_HOLD_SENTENCES, VERIFY_METHOD_WORDS, VERIFY_REASON_SENTENCES, VERIFY_REASON_UNKNOWN, VERIFY_STATUS_WORDS, VERIFY_STEP_WORDS } from "../apps/pipeline/pipeline-verify.js";
 
 const PACKAGES = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages");
 const fx = (name) => JSON.parse(readFileSync(join(PACKAGES, "api", "fixtures", "v1", "getWorkItemActivity", name), "utf8"));
@@ -492,7 +492,20 @@ describe("D#6: what a check saved and what became of it", () => {
   });
 
   it("never says the tester checked an undo that the server does", () => {
-    const attempt = { attempt: 1, attempts: [1], status: "verified", journeys: [{ id: "c1", source: "criterion", text: "Dismiss the notice", status: "passed", reason: null, steps_done: 0, evidence: { page_fact: true, undo_checked: false, reloaded: true, put_back_by_server: true }, console_errors: 0, steps: [] }] };
+    const attempt = { attempt: 1, attempts: [1], status: "verified", journeys: [{ id: "c1", source: "criterion", text: "Dismiss the notice", status: "passed", reason: null, steps_done: 0, evidence: { page_fact: true, undo_checked: false, reloaded: true, put_back_by_server: true, put_back: "done" }, console_errors: 0, steps: [] }] };
     expect(verifyAttemptView(attempt).journeys[0].evidence).toEqual(["Page fact seen: yes", "Undo: put back by the server", "Reload checked: yes"]);
+    for (const [put_back, line] of [["pending", "Undo: the server is still putting it back"], ["failed", "Undo: not everything could be put back"], [undefined, "Undo: left to the server"]]) {
+      const evidence = { ...attempt.journeys[0].evidence, put_back };
+      expect(verifyAttemptView({ ...attempt, journeys: [{ ...attempt.journeys[0], evidence }] }).journeys[0].evidence[1]).toBe(line);
+    }
+  });
+});
+
+describe("D#6: why a point came out as it did", () => {
+  it("shows the server's sentence for a journey, a passed one too, and for a person's point", () => {
+    const view = verifyAttemptView({ attempt: 1, status: "verified", journeys: [{ id: "c1", source: "criterion", criterion: 1, status: "passed", reason: null, steps_done: 0, evidence: {}, steps: [], why: "Passed: the tester recorded what the page showed." }], attempts: [] });
+    expect(view.journeys[0].reason).toBe("Passed: the tester recorded what the page showed.");
+    const person = verifyPersonView({ row_id: "11111111-1111-4111-8111-111111111111", merge_sha: "a".repeat(40), judgeable: true, verdict: "open", points: [{ point: 2, count: 1, text: "x", why: "A person has to look: it needs an approval." }] });
+    expect(person.points[0].why).toBe("A person has to look: it needs an approval.");
   });
 });

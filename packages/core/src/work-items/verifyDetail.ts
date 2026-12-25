@@ -1,6 +1,10 @@
 import type { PoolClient } from 'pg';
 import { cleanVerifyText, JOURNEY_ID_RE } from '../verify/journeys.js';
 import { resolveVerifyHome } from '../verify/siblings.js';
+import { readVerifyServerPutBack } from '../verify/changes.js';
+import { redactText } from '@fx/runtime/src/redact.js';
+import { journeyWhy } from '../verify/why.js';
+import { readPersistence } from '../verify/criteria.js';
 import { answeredIds, type VerifyPart } from '../verify/parts.js';
 import { leftForPerson } from './itemVerify.js';
 import { isEvidencedPass, NOT_CHECKED_WHY, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, type JourneyResult, type NotCheckedWhy,type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
@@ -52,7 +56,7 @@ export interface VerifyJourneyView {
   reason: JourneyReason | null;
   steps_done: number;
   /** The three facts the pass rule reads. `page_fact`: at least one step states what the tester did together with a page fact or a number (the pass rule's own definition). */
-  evidence: { page_fact: boolean; undo_checked: boolean; reloaded: boolean; put_back_by_server?: true };
+  evidence: { page_fact: boolean; undo_checked: boolean; reloaded: boolean; put_back_by_server?: true; /** How the record says that put-back stands; absent where there is no record. */ put_back?: 'done' | 'pending' | 'failed' };
   console_errors: number;
   steps: VerifyStepView[];
   /** D#6 P5: what the check was refused on this journey, by the app's own names; absent when nothing was. */
@@ -68,6 +72,8 @@ export interface VerifyJourneyView {
   seen_on?: string;
   /** Present when the check ended before this journey was answered: why. Its status is then `skipped`. */
   not_checked?: NotCheckedWhy;
+  /** D#6: one sentence saying why the point came out as it did (verify/why.ts). Absent while the check has not finished. */
+  why?: string;
 }
 export interface VerifyAttemptSummary {
   attempt: number;
@@ -94,6 +100,8 @@ export interface VerifyAttemptDetail {
 }
 
 interface Row {
+  id: string;
+  account_id: string;
   person_criteria: number[] | null;
   unread_criteria: number | null;
   person_broken: boolean;
@@ -136,6 +144,12 @@ const FINISHED = ['verified', 'failed', 'unverified'];
 /** Row reasons that end a row before the answer's evidence is judged: the stored answer is the tester's own. */
 const UNJUDGED_ROW_REASONS: readonly VerifyReasonCode[] = ['wrong_account', 'account_unverifiable'];
 
+/**
+ * The tester's words as they are shown: zero-width and direction characters are taken OUT first (cleaning would make each a space, and a key split by one would no
+ * longer look like a key), then anything shaped like a credential is masked, then the cut.
+ */
+const shown = (raw: unknown, max: number): string => cleanVerifyText(redactText(cleanVerifyText(typeof raw === 'string' ? raw.replace(/\p{Cf}/gu, '') : '', 4_000), []), max);
+
 /** The pass rule's step test, on stored data that may be malformed: a step counts when it states an action and a page fact or a number. */
 function stepProves(s: unknown): boolean {
   const o = (s ?? {}) as { did?: unknown; dom_fact?: unknown; number?: unknown };
@@ -151,14 +165,15 @@ function evidenced(answered: JourneyResult, persistence?: unknown): boolean {
   }
 }
 
-function viewJourney(held: { id?: unknown; source?: unknown; persistence?: unknown }, answered: JourneyResult | undefined, finished: boolean, unjudged: VerifyReasonCode | null): VerifyJourneyView | null {
+export function viewJourney(held: { id?: unknown; source?: unknown; persistence?: unknown }, answered: JourneyResult | undefined, finished: boolean, unjudged: VerifyReasonCode | null, method: VerifyMethod | null, record?: 'done' | 'pending' | 'failed'): VerifyJourneyView | null {
   if (typeof held.id !== 'string' || !JOURNEY_ID_RE.test(held.id)) return null;
   const source: JourneySource = (SOURCES as readonly unknown[]).includes(held.source) ? (held.source as JourneySource) : 'other';
   const m = source === 'criterion' || source === 'recheck' ? /^c(\d{1,2})$/.exec(held.id) : null;
   const base = { id: held.id, source, criterion: m === null ? null : Number(m[1]) };
   const notChecked = answered !== undefined && (NOT_CHECKED_WHY as readonly unknown[]).includes(answered.not_checked) ? answered.not_checked : undefined;
   if (answered === undefined || notChecked !== undefined || !Array.isArray(answered.steps)) {
-    return { ...base, ...(notChecked === undefined ? {} : { not_checked: notChecked }), status: 'skipped', reason: finished ? 'not_answered' : null, steps_done: 0, evidence: { page_fact: false, undo_checked: false, reloaded: false }, console_errors: 0, steps: [] };
+    const why = journeyWhy({ status: 'skipped', reason: null, finished, note: null, ownWord: false, ...(notChecked === undefined ? {} : { notChecked }), reportedFail: false, forPerson: false, refused: false, reloaded: false, undoChecked: false, missing: [] });
+    return { ...base, ...(why === null ? {} : { why }), ...(notChecked === undefined ? {} : { not_checked: notChecked }), status: 'skipped', reason: finished ? 'not_answered' : null, steps_done: 0, evidence: { page_fact: false, undo_checked: false, reloaded: false }, console_errors: 0, steps: [] };
   }
   const status: JourneyStatus = unjudged !== null ? 'not_judged' : answered.result === 'pass' ? (evidenced(answered, held.persistence) ? 'passed' : 'unproven') : answered.result === 'fail' ? 'failed' : answered.result === 'blocked' ? 'blocked' : 'unproven';
   const reportedFail = status === 'blocked' && answered.reported_fail === true;
@@ -168,15 +183,26 @@ function viewJourney(held: { id?: unknown; source?: unknown; persistence?: unkno
     const last = i === raw.length - 1;
     const failedHere = last && (status === 'failed' || reportedFail);
     const blockedHere = last && status === 'blocked' && !reportedFail;
-    const note = last && status !== 'passed' && status !== 'not_judged' ? cleanVerifyText(s?.dom_fact, STEP_NOTE_MAX) : '';
-    return { index: i + 1, label: cleanVerifyText(s?.did, STEP_LABEL_MAX), result: failedHere ? 'failed' : blockedHere ? 'not_passed' : 'passed', reason: failedHere && !reportedFail ? 'defect_found' : blockedHere ? 'blocked' : null, note: note === '' ? null : note };
+    const note = last && status !== 'passed' && status !== 'not_judged' ? shown(s?.dom_fact, STEP_NOTE_MAX) : '';
+    return { index: i + 1, label: shown(s?.did, STEP_LABEL_MAX), result: failedHere ? 'failed' : blockedHere ? 'not_passed' : 'passed', reason: failedHere && !reportedFail ? 'defect_found' : blockedHere ? 'blocked' : null, note: note === '' ? null : note };
   });
   const pageFact = raw.some(stepProves);
   const consoleErrors = Number.isInteger(answered.console_errors) && answered.console_errors >= 0 ? Math.min(answered.console_errors, 100_000) : 0;
   const refused = (Array.isArray(answered.refused) ? answered.refused : []).slice(0, 20).map((n) => cleanVerifyText(n, STEP_LABEL_MAX)).filter((n) => n !== '');
   const refusedMore = answered.refused_more === true;
   const forPerson = typeof answered.for_person === 'string' ? cleanVerifyText(answered.for_person, STEP_LABEL_MAX) : '';
-  return { ...base, ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(forPerson === '' ? {} : { for_person: forPerson }), ...(reportedFail ? { reported_fail: true } : {}), ...(status === 'blocked' && (answered.seen_unsure === 'page_too_large' || answered.seen_unsure === 'text_hidden' || answered.seen_unsure === 'text_unseen') ? { seen_unsure: answered.seen_unsure } : {}),...(reportedFail && typeof answered.seen_commit === 'string' && /^[0-9a-f]{40}$/.test(answered.seen_commit) ? { seen_on: answered.seen_commit.slice(0, 7) } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true, ...(answered.put_back_by_server === true ? { put_back_by_server: true as const } : {}) }, console_errors: consoleErrors, steps };
+  const unsure = status === 'blocked' && (answered.seen_unsure === 'page_too_large' || answered.seen_unsure === 'text_hidden' || answered.seen_unsure === 'text_unseen') ? answered.seen_unsure : undefined;
+  const seenOn = reportedFail && typeof answered.seen_commit === 'string' && /^[0-9a-f]{40}$/.test(answered.seen_commit) ? answered.seen_commit.slice(0, 7) : undefined;
+  const putBack = answered.put_back_by_server === true ? record : undefined;
+  // What the pass rule (isEvidencedPass) asks and this answer does not show.
+  const needsReload = readPersistence(held.persistence) !== 'view_only' || (Number.isInteger(answered.writes_seen) && answered.writes_seen! > 0);
+  const missing = [
+    ...(pageFact ? [] : ['a page fact' as const]),
+    ...(answered.undo_checked === true || answered.put_back_by_server === true ? [] : ['an undo' as const]),
+    ...(needsReload && (answered.reloaded !== true || answered.reloads_seen === 0) ? ['a reload' as const] : []),
+  ];
+  const why = journeyWhy({ status, reason, finished, note: steps.at(-1)?.note ?? null, ...(unsure === undefined ? {} : { unsure }), reportedFail, ...(seenOn === undefined ? {} : { seenOn }), forPerson: forPerson !== '', forPersonText: forPerson, refused: refused.length > 0 || refusedMore, ...(typeof answered.held_by === 'string' ? { heldBy: answered.held_by } : {}), ownWord: method !== null && method !== 'playwright_sandbox', reloaded: answered.reloaded === true && answered.reloads_seen !== 0, undoChecked: answered.undo_checked === true, ...(putBack === undefined ? {} : { putBack }), missing });
+  return { ...base, ...(why === null ? {} : { why }), ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(forPerson === '' ? {} : { for_person: forPerson }), ...(reportedFail ? { reported_fail: true } : {}), ...(status === 'blocked' && (answered.seen_unsure === 'page_too_large' || answered.seen_unsure === 'text_hidden' || answered.seen_unsure === 'text_unseen') ? { seen_unsure: answered.seen_unsure } : {}),...(reportedFail && typeof answered.seen_commit === 'string' && /^[0-9a-f]{40}$/.test(answered.seen_commit) ? { seen_on: answered.seen_commit.slice(0, 7) } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true, ...(answered.put_back_by_server === true ? { put_back_by_server: true as const } : {}), ...(putBack === undefined ? {} : { put_back: putBack }) }, console_errors: consoleErrors, steps };
 }
 
 /**
@@ -187,7 +213,7 @@ export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, itemI
   // Bug 174: a child checked together with its sibling shows the shared row's attempts.
   const workItemId = (await resolveVerifyHome(client, itemId)).homeId;
   const { rows } = await client.query<Row>(
-    `SELECT r.attempt, r.status, r.reason_code, r.method, r.started_at, r.finished_at, r.created_at, r.result, r.journeys, r.parts, r.part_points, r.deployed_commit, r.run_id, r.person_criteria, r.unread_criteria,
+    `SELECT r.id, r.account_id, r.attempt, r.status, r.reason_code, r.method, r.started_at, r.finished_at, r.created_at, r.result, r.journeys, r.parts, r.part_points, r.deployed_commit, r.run_id, r.person_criteria, r.unread_criteria,
             EXISTS (SELECT 1 FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'broken') AS person_broken,
             (SELECT COALESCE(sum(CASE WHEN a.point = 0 THEN r.unread_criteria ELSE 1 END), 0)::int FROM verify_person_answers a WHERE a.account_id = r.account_id AND a.verify_row_id = r.id AND a.answer = 'works') AS person_works
        FROM verify_rows r
@@ -203,7 +229,9 @@ export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, itemI
   if (pick === undefined) return null;
   const finished = FINISHED.includes(pick.status);
   const answers = new Map((Array.isArray(pick.result) ? pick.result : []).map((j) => [j.id, j]));
-  const journeys = (Array.isArray(pick.journeys) ? pick.journeys : []).slice(0, 60).map((j) => viewJourney(j, answers.get(j.id as string), finished, pick.status === 'unverified' && pick.reason_code !== null && UNJUDGED_ROW_REASONS.includes(pick.reason_code) ? pick.reason_code : null)).filter((j): j is VerifyJourneyView => j !== null);
+  // The put-back runs after the verdict, so what a point says of it is read now, not stored.
+  const record = [...answers.values()].some((j) => j.put_back_by_server === true) ? await readVerifyServerPutBack(client, pick.account_id, pick.id) : undefined;
+  const journeys = (Array.isArray(pick.journeys) ? pick.journeys : []).slice(0, 60).map((j) => viewJourney(j, answers.get(j.id as string), finished, pick.status === 'unverified' && pick.reason_code !== null && UNJUDGED_ROW_REASONS.includes(pick.reason_code) ? pick.reason_code : null, pick.method, record)).filter((j): j is VerifyJourneyView => j !== null);
   const progress = progressOf(pick, journeys, finished);
   return {
     ...(progress === undefined ? {} : { progress }),
@@ -214,7 +242,7 @@ export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, itemI
     started_at: pick.started_at === null ? null : pick.started_at.toISOString(),
     finished_at: pick.finished_at === null ? null : pick.finished_at.toISOString(),
     // A row that has not finished shows no journey outcomes: nothing was answered yet.
-    journeys: finished ? journeys : journeys.map((j) => ({ ...j, status: 'skipped' as const, reason: null })),
+    journeys: finished ? journeys : journeys.map(({ why: _why, ...j }) => ({ ...j, status: 'skipped' as const, reason: null })),
     attempts: known
       .map((r) => ({ attempt: r.attempt, status: r.status, reason: r.status === 'unverified' && r.reason_code !== null && VERIFY_REASON_CODES.includes(r.reason_code) ? r.reason_code : null, at: (r.finished_at ?? r.created_at).toISOString(), ...(r.person_criteria === null ? {} : { left_for_person: leftForPerson(r) }), ...(r.person_broken ? { person_judged: 'broken' as const } : r.person_works > 0 && r.person_works >= leftForPerson(r) ? { person_judged: 'works' as const } : {}) }))
       .reverse(),

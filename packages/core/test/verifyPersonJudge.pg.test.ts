@@ -87,7 +87,7 @@ describe('Judging the points left to a person [pg]', () => {
       merge_sha: p.target.mergeSha,
       verdict: 'open',
       judgeable: true,
-      points: [2, 3].map((point) => ({ point, count: 1, text: point === 2 ? 'Everything keeps working' : 'Everything keeps working well', answer: null, note: null, by: null, at: null })),
+      points: [2, 3].map((point) => ({ point, count: 1, text: point === 2 ? 'Everything keeps working' : 'Everything keeps working well', why: 'A person has to look at this. No reason was recorded.', answer: null, note: null, by: null, at: null })),
     });
     expect(await streak(repo)).toBe(0);
     await judge(p, 2, 'works', '  opened it\u0000 twice  ');
@@ -179,7 +179,7 @@ describe('Judging the points left to a person [pg]', () => {
     await judge(few, 32, 'works');
     expect(await streak(repo)).toBe(1);
     const many = await passed(repo, lines(120));
-    expect((await read(many.item))!.person_check!.points).toEqual([{ point: 0, count: 90, text: null, answer: null, note: null, by: null, at: null }]);
+    expect((await read(many.item))!.person_check!.points).toEqual([{ point: 0, count: 90, text: null, why: 'A person has to look: only the first 30 points are read.', answer: null, note: null, by: null, at: null }]);
     await judge(many, 0, 'works');
     expect(await streak(repo)).toBe(2);
   });

@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { dailyCheckCountSentence, testerStartsToday, verifyStageRunKey } from '../plan/proposalVerifyLimits.js';
 import { cleanVerifyText, type PersonPoint } from '../verify/journeys.js';
+import { CODE_POINTS_SENTENCE } from '../verify/why.js';
 import { PERSON_NOTE_MAX, readPersonCheck, requiredPoints, type PersonCheck } from '../verify/personAnswers.js';
 import { readWaitsFor } from '../verify/queue.js';
 import { readFamily, resolveVerifyHome, unfinishedSibling, type FamilyMember } from '../verify/siblings.js';
@@ -43,6 +44,8 @@ export interface ItemVerify {
    * before they were recorded.
    */
   criteria: { browser: number[]; checks: number[]; person?: number[] };
+  /** D#6: why `criteria.checks` were left to the code checks. Present only when some were. */
+  checks_why?: string;
   /** How many criteria were past the ones the check reads; counted in `left_for_person`. Absent when none. */
   criteria_unread?: number;
   /** How many criteria are left for a person: above 0, `verified` covers only part of the checklist. Absent with `criteria.person`. */
@@ -244,6 +247,7 @@ async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: stri
     journeys: finishedWithResult ? countJourneys(r.result) : null,
     account: r.account_check !== null && ACCOUNT_CHECKS.includes(r.account_check) ? r.account_check : null,
     criteria: criteriaOf(r),
+    ...(criteriaOf(r).checks.length > 0 ? { checks_why: CODE_POINTS_SENTENCE } : {}),
     ...(r.person_criteria === null ? {} : { left_for_person: leftForPerson(r) }),
     ...((r.unread_criteria ?? 0) > 0 ? { criteria_unread: r.unread_criteria! } : {}),
     ...((r.status === 'pending' || r.status === 'deploying') && r.hold_reason !== null && r.hold_since !== null && VERIFY_HOLD_REASONS.includes(r.hold_reason) ? { hold: { reason: r.hold_reason, since: r.hold_since.toISOString(), ...(startedToday > 0 ? { sentence: dailyCheckCountSentence(startedToday) } : {}) } } : {}),

@@ -757,6 +757,7 @@ export interface Operations {
           checks: Array<number>;
           person?: Array<number>;
         };
+        checks_why?: string;
         left_for_person?: number;
         criteria_unread?: number;
         person_check?: {
@@ -769,6 +770,7 @@ export interface Operations {
             point: number;
             count: number;
             text: string | null;
+            why?: string;
             answer: ("works" | "broken") | (null);
             note: string | null;
             by: string | null;
@@ -832,6 +834,7 @@ export interface Operations {
               undo_checked: boolean;
               reloaded: boolean;
               put_back_by_server?: true;
+              put_back?: "done" | "pending" | "failed";
             };
             console_errors: number;
             refused?: Array<string>;
@@ -841,6 +844,7 @@ export interface Operations {
             seen_unsure?: "page_too_large" | "text_hidden" | "text_unseen";
             seen_on?: string;
             not_checked?: "time" | "steps" | "calls" | "money" | "stopped" | "not_final";
+            why?: string;
             steps: Array<{
               index: number;
               label: string;
@@ -934,6 +938,7 @@ export interface Operations {
           undo_checked: boolean;
           reloaded: boolean;
           put_back_by_server?: true;
+          put_back?: "done" | "pending" | "failed";
         };
         console_errors: number;
         refused?: Array<string>;
@@ -943,6 +948,7 @@ export interface Operations {
         seen_unsure?: "page_too_large" | "text_hidden" | "text_unseen";
         seen_on?: string;
         not_checked?: "time" | "steps" | "calls" | "money" | "stopped" | "not_final";
+        why?: string;
         steps: Array<{
           index: number;
           label: string;
