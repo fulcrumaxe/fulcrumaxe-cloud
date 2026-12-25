@@ -26,6 +26,7 @@ interface Case {
   writes?: number;
   reloads?: Record<string, number>;
   seenAfterReload?: string[];
+  acted?: string[];
   point?: 'c1' | 'c2';
   /** Point c1's words, where the case turns on them. */
   text?: string;
@@ -46,6 +47,7 @@ function judged(k: Case) {
     writes_seen: { c1: k.writes ?? 0, c2: 0 },
     reloads_seen: k.reloads ?? { c1: 1, c2: 1 },
     ...(k.seenAfterReload === undefined ? {} : { seen_after_reload: k.seenAfterReload }),
+    ...(k.acted === undefined ? {} : { acted: k.acted }),
   };
   const envelope = sandboxAnswerEnvelope('run-1', { ok: true, origin: ORIGIN, answer: JSON.parse(JSON.stringify(answer)) as Record<string, unknown> });
   const out = sandboxVerdict(journeys, envelope, { runId: 'run-1', origin: `${ORIGIN}/`, testAccountLabel: 'octo', saves: true });
@@ -70,7 +72,10 @@ const CASES: Record<Exclude<HeldBy, 'not_in_record'>, Case> = {
   put_back_unsaved: { c1: { put_back_by_server: true } },
   other_thing_saved: { change: 'exclude-rule', c1: { kept: 'server' }, writes: 1, lists: { c1: saved('POST /api/v1/discussions') }, seenAfterReload: ['c1'] },
   save_mismatch: { change: 'filters', text: 'The items keep their order', c1: { kept: 'browser' } },
-  words_ask_change: { text: 'Renaming the item works' },
+  words_ask_change: { text: 'Renaming the item works', seenAfterReload: ['c1'] },
+  not_read_after_last: { text: 'Press Delete on a row, press Escape: the dialog stays open.', c1: { kept: 'nothing' }, acted: ['c1'] },
+  kept_not_said: { text: 'The dialog stays open', seenAfterReload: ['c1'] },
+  not_acted: { text: 'Press Delete on a row, press Escape: the dialog stays open.', c1: { kept: 'nothing' }, acted: [], seenAfterReload: ['c1'] },
   said_saved: { c1: { kept: 'server' } },
   write_seen: { writes: 1 },
   mark_needs_change: { change: 'exclude-rule', c1: { kept: 'nothing' } },

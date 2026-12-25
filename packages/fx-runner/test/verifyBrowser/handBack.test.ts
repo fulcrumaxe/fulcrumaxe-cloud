@@ -76,6 +76,37 @@ describe("a pass that lacks evidence is handed back", () => {
     await r.server.stop();
   });
 
+  it("D#6: where points are saved, a pass that changed nothing and ends on a key press is asked for one more reload and read", async () => {
+    const r = rig(PAGES, { needsReload: new Set<string>(), savesPoints: true }, false);
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("open", { path: "/" });
+    await r.call("press", { key: "Enter" });
+    await r.call("reload");
+    await r.call("press", { key: "Escape" });
+    await r.call("snapshot");
+    const none = envelope(pass("c1", { kept: "nothing" }));
+    const back = (await r.call("submit_answer", none)).text;
+    expect(back).toContain("c1: no step quotes a page fact read after a reload with nothing clicked or typed since");
+    expect(back).toContain("For c1, which you say changed nothing, judge the result by what you read right after your action");
+    // A point that says something is open again after a reload is not passed by the line above.
+    expect(back).toContain('Where the journey itself says what is there after a reload, that must be on the page then; if it is not, the answer is "fail".');
+    expect(back).not.toContain("only shows");
+    await r.call("reload");
+    await r.call("snapshot");
+    expect((await r.call("submit_answer", none)).isError).toBe(false);
+    expect((written(r.jobDir) as unknown as { seen_after_reload: string[] }).seen_after_reload).toEqual(["c1"]);
+    await r.server.stop();
+  });
+
+  it("D#6: a pass that only looked is not asked for that read", async () => {
+    const r = rig(PAGES, { needsReload: new Set<string>(), savesPoints: true }, false);
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("open", { path: "/" });
+    await r.call("snapshot");
+    expect((await r.call("submit_answer", envelope(pass("c1", { kept: "nothing", reloaded: false })))).isError).toBe(false);
+    await r.server.stop();
+  });
+
   it("a view-only journey needs no reload unless the browser saw it write", async () => {
     const quiet = await looked([]);
     expect((await quiet.call("submit_answer", envelope(pass("c1", { reloaded: false })))).isError).toBe(false);

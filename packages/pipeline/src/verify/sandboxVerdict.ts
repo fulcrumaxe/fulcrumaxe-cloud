@@ -1,7 +1,7 @@
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
 import { isBrowserThing, isServerThing, SERVER_THINGS, hasDeleteRoute, writeCreates, writeMakes,type ServerThing } from '@fx/core/src/verify/changeMark.js';
-import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, personStepWords, SAVED_IN, unfitBy, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
+import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, noneReasons, personStepWords, SAVED_IN, unfitBy, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
 import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type HeldBy, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
 import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './rules.js';
 
@@ -220,7 +220,8 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
   const needsRecord: { id: string; thing: ServerThing }[] = [];
   const reasons = new Map<string, string>();
   const held = new Map<string, HeldBy>();
-  const outcome = judgeAnswer(journeys, envelope, context, needsRecord, reasons, held);
+  const heldAlso = new Map<string, HeldBy[]>();
+  const outcome = judgeAnswer(journeys, envelope, context, needsRecord, reasons, held, heldAlso);
   const result = outcome.input.result;
   const said = testerSaid(envelope);
   const note = noteOf(journeys, envelope, context);
@@ -229,7 +230,7 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
     if (r.not_checked !== undefined || (r.result !== 'blocked' && r.result !== 'unverified')) return r;
     // The tester's own word is kept only where no rule of ours changed it. A rule that names no code here leaves none, and the card then quotes nothing.
     const by = held.get(r.id) ?? (r.result === 'blocked' && said.get(r.id) === 'blocked' ? 'tester' : undefined);
-    return by === undefined ? r : { ...r, held_by: by };
+    return by === undefined ? r : { ...r, held_by: by, ...(heldAlso.has(r.id) ? { held_also: heldAlso.get(r.id)! } : {}) };
   }))] };
   return { ...outcome, input: input as RowOutcome['input'], ...(needsRecord.length === 0 ? {} : { needsRecord }) };
 }
@@ -271,7 +272,7 @@ function refusalHold(own: readonly Refusal[], ownMore: boolean, stray: number): 
   return own.length > 0 ? 'no_response' : 'too_many_refusals';
 }
 
-function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: SandboxVerdictContext, needsRecord: { id: string; thing: ServerThing }[], reasons: Map<string, string>, held: Map<string, HeldBy>): RowOutcome {
+function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: SandboxVerdictContext, needsRecord: { id: string; thing: ServerThing }[], reasons: Map<string, string>, held: Map<string, HeldBy>, heldAlso: Map<string, HeldBy[]>): RowOutcome {
   const record = isObject(envelope) && Object.keys(envelope).length === 1 ? envelope[SANDBOX_ANSWER_KEY] : undefined;
   if (!isObject(record) || record.v !== SANDBOX_ANSWER_VERSION || record.run_id !== context.runId) return unverified('envelope_rejected');
   if (typeof record.problem === 'string' && Object.hasOwn(PROBLEM_REASON, record.problem)) {
@@ -333,9 +334,10 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
         ...said,
         journeys: said.journeys.map((journey: unknown) => {
           /** The one place a rule of ours turns a point into `blocked`, so each says which rule it was. */
-          const hold = (by: HeldBy) => {
+          const hold = (by: HeldBy, also: readonly HeldBy[] = []) => {
             const point = journey as Record<string, unknown> & { id: string };
             held.set(point.id, by);
+            if (also.length > 0) heldAlso.set(point.id, [...also]);
             return { ...point, result: 'blocked' };
           };
           if (!isObject(journey) || typeof journey.id !== 'string' || !Array.isArray(journey.steps)) return journey;
@@ -403,7 +405,12 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
           }
           if (fit === 'person' || (context.saves === true && (kept === 'server' ? fit === 'ok' && !ownWrite : ownWrite && (kept === undefined || kept === 'nothing' || kept === 'browser')))) {
             unclear = true;
-            return hold(reasons.has(journey.id) ? 'no_mark' : fit === 'person' ? unfitBy(change, kept as SavedIn | undefined, typeof wrote[journey.id] === 'number' ? (wrote[journey.id] as number) : undefined) : kept === 'server' ? 'no_write_seen' : 'unexpected_write');
+            if (reasons.has(journey.id)) return hold('no_mark');
+            if (fit !== 'person') return hold(kept === 'server' ? 'no_write_seen' : 'unexpected_write');
+            const count = typeof wrote[journey.id] === 'number' ? (wrote[journey.id] as number) : undefined;
+            const seen = { text: pointOf.get(journey.id)?.text ?? '', acted: actedIn?.has(journey.id), readAfterReload: afterReload.has(journey.id) };
+            const also = change === 'none' && count !== undefined ? noneReasons(kept as SavedIn | undefined, count, seen).slice(1) : [];
+            return hold(unfitBy(change, kept as SavedIn | undefined, count, seen), also);
           }
           // A change passes only if the browser server itself read it on a page loaded after the last change: its word, not the tester's.
           if (context.saves === true && fit === 'ok' && change !== undefined && change !== 'none' && !afterReload.has(journey.id)) {
