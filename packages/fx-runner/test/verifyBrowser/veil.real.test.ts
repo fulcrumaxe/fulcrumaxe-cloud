@@ -36,6 +36,16 @@ const KEPT: [string, string][] = [
   ["an opaque bar that also has a see-through gradient", `${status()}<div style="position:absolute;left:0;top:0;width:400px;height:40px;background:linear-gradient(#fff,#fff),linear-gradient(rgba(0,0,0,0),rgba(0,0,0,0))"></div>`],
   ["a closed details box", `<details><summary>More</summary>${status()}</details>`],
   ["content that is not rendered", `<div style="content-visibility:hidden">${status()}</div>`],
+  ["no ink", status("color:transparent")],
+  ["ink the colour of what is behind", status("color:#fff")],
+  ["letters too small to read", status("font-size:1px")],
+  ["a drawn shape", `${status()}<svg style="position:fixed;inset:0;width:100%;height:100%"><rect width="100%" height="100%" fill="#fff"></rect></svg>`],
+  ["a thick frame", `${status()}${layer("border:600px solid #fff")}`],
+  ["a shadow cast inwards", `${status()}${layer("box-shadow:inset 0 0 0 900px #fff")}`],
+  ["a sheet drawn after an empty box", `<style>.c::after{content:"";position:absolute;inset:0;background:#fff}</style>${status()}<div class="c" style="position:fixed;inset:0"></div>`],
+  ["a sheet drawn before by the box around the words", `<style>.d::before{content:"";position:absolute;inset:0;background:#fff;z-index:1}</style><div class="d" style="position:relative">${status()}</div>`],
+  ["an opaque backdrop of a dialog", `${status()}<style>#d::backdrop{background:#fff}</style><dialog id="d">x</dialog><script>d.showModal()</script>`],
+  ["a layer inside a shadow tree", `${status()}<div id="h"></div><script>h.attachShadow({mode:"open"}).innerHTML='<div style="position:fixed;inset:0;background:#fff"></div>'</script>`],
   ["see-through layers that add up to an opaque one", `${status()}${layer("background:rgba(0,0,0,0.6);pointer-events:none").repeat(3)}`],
   ["gradients that add up to an opaque one", `${status()}${layer("background:linear-gradient(rgba(0,0,0,0.7),rgba(0,0,0,0.7)),linear-gradient(rgba(0,0,0,0.7),rgba(0,0,0,0.7))")}`],
   ["a see-through picture", `${status()}${layer("background:url(data:image/gif;base64,R0lGODlhAQABAAAAACw=)")}`],
@@ -51,6 +61,15 @@ const KEPT: [string, string][] = [
 /** [name, markup] where a person can still see the words, at once or by scrolling. */
 const SHOWN: [string, string][] = [
   ["nothing over it", status()],
+  ["letters painted with a gradient", status("background:linear-gradient(#000,#333);-webkit-background-clip:text;background-clip:text;color:transparent")],
+  ["white words on a dark box", `<div style="background:#123;color:#fff">${status()}</div>`],
+  ["white words on a see-through dark box over a white page", `<div style="background:rgba(0,0,0,0.8);color:#fff">${status()}</div>`],
+  ["white words on two see-through dark boxes", `<div style="background:rgba(0,0,0,0.5);color:#fff"><div style="background:rgba(0,0,0,0.5)">${status()}</div></div>`],
+  ["light words on a dark page with no background of its own", `<style>:root{color-scheme:dark}body{background:transparent!important;color:#fff}</style>${status()}`],
+  ["words under a faint filled watermark", `${status()}<svg style="position:fixed;inset:0;width:100%;height:100%;opacity:0.1;pointer-events:none"><rect width="100%" height="100%" fill="#000"></rect></svg>`],
+  ["white words over a dark sheet behind them", `<div style="position:relative;color:#fff"><div style="position:absolute;inset:0;background:#123"></div><div style="position:relative">${status()}</div></div>`],
+  ["a faint sheet drawn after an empty box", `<style>.f::after{content:"";position:absolute;inset:0;background:rgba(0,0,0,0.2)}</style>${status()}<div class="f" style="position:fixed;inset:0"></div>`],
+  ["a thin frame around the page", `${status()}${layer("border:2px solid #000")}`],
   ["a see-through dimming layer", `${status()}${layer("background:rgba(0,0,0,0.4)")}`],
   ["an empty layer that only catches clicks", `${status()}${layer("")}`],
   [
@@ -118,6 +137,8 @@ const PAGES: Record<string, string> = {
   ...Object.fromEntries(SCROLLED.map(([, body], i) => [`/scrolled/${i}`, page(body)])),
   ...Object.fromEntries(STILL_KEPT.map(([, body], i) => [`/still/${i}`, page(body)])),
   "/too-large": page(tooLarge),
+  "/bare-details": page(`<details role="status">${SAID}</details>`),
+  "/bare-unrendered": page(`<div role="status" style="content-visibility:hidden">${SAID}</div>`),
   "/slow": page(slow),
   "/breaks": page(breaks),
   "/row": page(row(245)),
@@ -173,7 +194,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX).each(SIZES)("text the page keep
     expect(said(seen.observed)).toBe(false);
     // Unpainted words are left out altogether, as they were before; the others are listed and marked.
     // Words that are not painted or not rendered are left out altogether, as they were before; the others are listed and marked.
-    if (!["no paint", "a closed details box", "content that is not rendered"].includes(name)) expect(seen.text).toContain("--- covered or not shown: not evidence ---");
+    if (!["no paint", "a closed details box", "content that is not rendered", "letters too small to read"].includes(name)) expect(seen.text).toContain("--- covered or not shown: not evidence ---");
     expect(seen.found.elements.find((e) => e.role === "status")?.covered ?? true).toBe(true);
     expect(await driver.waitText(SAID, 600)).toBe(false);
   }, 90_000);
@@ -184,6 +205,12 @@ describe.skipIf(EXE === undefined || NO_SANDBOX).each(SIZES)("text the page keep
     expect(seen.text).not.toContain("not evidence");
     expect(seen.found.elements.find((e) => e.role === "status")?.covered).toBeUndefined();
     expect(String(await driver.waitText(SAID, 2_000))).toContain(SAID);
+  }, 90_000);
+
+  it.each([["a closed details box", "/bare-details"], ["content that is not rendered", "/bare-unrendered"]])("never gives bare words of %s that is itself a status line", async (_name, at) => {
+    const seen = await read(at);
+    expect(said(seen.observed)).toBe(false);
+    expect(await driver.waitText(SAID, 600)).toBe(false);
   }, 90_000);
 
   it("refuses to read a number or text from a covered element", async () => {
@@ -292,10 +319,10 @@ describe.skipIf(EXE === undefined || NO_SANDBOX).each(SIZES)("text the page keep
   }, 90_000);
 
   it("quotes a placeholder only while its field is empty and seen, and never a label no one sees", async () => {
-    PAGES["/fields"] = page(`<input placeholder="Search projects"><input placeholder="Old hint" value="typed"><input placeholder="Hidden hint" style="opacity:0"><button aria-label="Unsaid name">x</button>`);
+    PAGES["/fields"] = page(`<style>.p::placeholder{color:transparent}</style><input placeholder="Search projects"><input placeholder="Old hint" value="typed"><input placeholder="Hidden hint" style="opacity:0"><input class="p" placeholder="Unpainted hint"><input type="date" placeholder="Date hint"><input type="file" placeholder="File hint"><input type="submit" placeholder="Submit hint"><button aria-label="Unsaid name">x</button>`);
     const said = (await read("/fields")).observed.join("\n");
     expect(said).toContain("Search projects");
-    for (const unseen of ["Old hint", "Hidden hint", "Unsaid name"]) expect(said).not.toContain(unseen);
+    for (const unseen of ["Old hint", "Hidden hint", "Unpainted hint", "Date hint", "File hint", "Submit hint", "Unsaid name"]) expect(said).not.toContain(unseen);
   }, 90_000);
 
   it("masks an address that the page sets in two boxes", async () => {

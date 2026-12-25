@@ -76,10 +76,86 @@ export const VEIL = `(() => {
     const painted = ['IMG', 'VIDEO', 'CANVAS', 'IFRAME'].includes(over.tagName) ? 1 : 1 - (1 - alpha(style.backgroundColor)) * (1 - (fade ? 0 : imageAlpha(image)));
     return opacity * (unsure && painted > 0 ? 1 : painted);
   };
+  // A sheet its host draws over itself, its frame or a shadow cast inwards: paint the box's own background does not tell of.
+  const drawn = (over, x, y) => {
+    const style = getComputedStyle(over);
+    if (style.visibility !== 'visible') return 0;
+    if (over instanceof SVGGeometryElement) return style.fill === 'none' ? 0 : (style.fill.startsWith('url(') ? 1 : alpha(style.fill) * parseFloat(style.fillOpacity)) * opacityOf(over);
+    const box = over.getBoundingClientRect();
+    const outside = x < box.left || x > box.right || y < box.top || y > box.bottom;
+    let most = 0;
+    // Outside its own box, a modal dialog is hit where its backdrop is.
+    if (outside && over.tagName === 'DIALOG' && over.matches(':modal')) {
+      const back = getComputedStyle(over, '::backdrop');
+      most = 1 - (1 - alpha(back.backgroundColor)) * (1 - imageAlpha(back.backgroundImage));
+    }
+    if (!outside) {
+      for (const [side, depth] of [['Left', x - box.left], ['Right', box.right - x], ['Top', y - box.top], ['Bottom', box.bottom - y]]) {
+        if (depth < parseFloat(style['border' + side + 'Width'])) most = Math.max(most, alpha(style['border' + side + 'Color']));
+      }
+      for (const shadow of style.boxShadow === 'none' ? [] : layers(style.boxShadow)) {
+        const color = shadow.match(/(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\([^()]*\\)/);
+        if (!color || !shadow.includes('inset')) continue;
+        const [dx, dy, , spread = 0] = shadow.replace(color[0], '').replace('inset', '').trim().split(/\\s+/).map(parseFloat);
+        if (x - box.left < spread + dx || box.right - x < spread - dx || y - box.top < spread + dy || box.bottom - y < spread - dy) most = Math.max(most, alpha(color[0]));
+      }
+    }
+    for (const which of ['::before', '::after']) {
+      const sheet = getComputedStyle(over, which);
+      if (sheet.content === 'none' || sheet.display === 'none' || sheet.visibility !== 'visible' || !/absolute|fixed/.test(sheet.position) || parseInt(sheet.zIndex, 10) < 0) continue;
+      if (!outside && !(parseFloat(sheet.width) >= box.width - 2 && parseFloat(sheet.height) >= box.height - 2)) continue;
+      most = Math.max(most, parseFloat(sheet.opacity) * (1 - (1 - alpha(sheet.backgroundColor)) * (1 - imageAlpha(sheet.backgroundImage))));
+    }
+    return most * opacityOf(over);
+  };
   // Adds the layers over one point, the way the eye does: what gets through one is dimmed again by the next.
-  const stack = (el) => {
+  const stack = (el, x, y) => {
     let through = 1;
-    return (over) => (through *= 1 - hides(over, el)) <= 1 - ${HIDING};
+    return (over) => (through *= 1 - Math.max(hides(over, el), drawn(over, x, y))) <= 1 - ${HIDING};
+  };
+  // What is drawn at a point inside a shadow tree, which the page's own hit test reports only as its host.
+  const inShadow = (host, x, y, hidden) => !!host.shadowRoot && host.shadowRoot.elementsFromPoint(x, y).some((inner) => inner.getRootNode() === host.shadowRoot && (hidden(inner) || inShadow(inner, x, y, hidden)));
+  // Whether words are not painted to be seen: 'gone' for letters too small to be letters (they are left out), true for no ink or ink the colour of what is behind.
+  const ink = (el) => {
+    if (el instanceof SVGElement) return false;
+    const style = getComputedStyle(el);
+    if (parseFloat(style.fontSize) < 4) return 'gone';
+    if (style.textShadow !== 'none' || parseFloat(style.webkitTextStrokeWidth) > 0) return false;
+    for (let a = el; a; a = a.parentElement) if (getComputedStyle(a).backgroundClip === 'text') return false;
+    const color = style.webkitTextFillColor || style.color;
+    if (alpha(color) < 0.1) return true;
+    if (!color.startsWith('rgb')) return false;
+    // What is behind: the backgrounds of the boxes holding the words down to the first opaque one, the see-through ones laid over it.
+    const veils = [];
+    let ground = null;
+    for (let a = el; a && !ground; a = a.parentElement) {
+      const own = getComputedStyle(a);
+      if (own.backgroundImage !== 'none') return false;
+      const share = alpha(own.backgroundColor);
+      if (share === 0) continue;
+      if (!own.backgroundColor.startsWith('rgb')) return false;
+      if (share > 0.9) ground = own.backgroundColor; else veils.push(own.backgroundColor);
+    }
+    // With no box of its own that is opaque, a dark page has a dark canvas, whose colour is not told.
+    if (!ground && style.colorScheme.includes('dark')) return false;
+    const parts = (c) => c.match(/[\\d.]+/g).map(Number);
+    const other = veils.reduceRight((under, veil) => under.map((v, i) => parts(veil)[i] * alpha(veil) + v * (1 - alpha(veil))), ground ? parts(ground).slice(0, 3) : [255, 255, 255]);
+    const [r, g, b] = parts(color);
+    if (Math.max(Math.abs(r - other[0]), Math.abs(g - other[1]), Math.abs(b - other[2])) > 6) return false;
+    // A layer that is not one of its boxes may stand between the words and that colour.
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rect = range.getClientRects()[0];
+    if (!rect) return true;
+    let passed = false;
+    for (const under of el.getRootNode().elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)) {
+      if (under === el) passed = true;
+      else if (passed && !under.contains(el)) {
+        const own = getComputedStyle(under);
+        if (alpha(own.backgroundColor) > 0.1 || own.backgroundImage !== 'none' || /^(IMG|VIDEO|CANVAS|svg)$/.test(under.tagName) || under instanceof SVGElement) return false;
+      }
+    }
+    return true;
   };
   const floats = (over, el) => {
     for (let a = over; a && a !== el; a = a.parentElement) if (['absolute', 'fixed'].includes(getComputedStyle(a).position)) return true;
@@ -111,15 +187,16 @@ export const VEIL = `(() => {
   const covered = (el, x, y, box) => {
     if (until === 0) until = Date.now() + ${MAX_HIT_MS};
     if (++tests > ${MAX_HIT_TESTS} || Date.now() > until) return 'unchecked';
-    const hidden = stack(el);
+    const hidden = stack(el, x, y);
     for (const over of el.getRootNode().elementsFromPoint(x, y)) {
       if (over === el) return false;
       if (el.contains(over)) {
         if (floats(over, el) && hidden(over)) return true;
         continue;
       }
-      if (over.contains(el)) return false;
-      if (!scrolledUnder(over, el, box) && hidden(over)) return true;
+      // A box of its own, met before the words are: it is its \`::before\` or \`::after\` that lies over them.
+      if (over.contains(el)) return drawn(over, x, y) >= ${HIDING};
+      if (!scrolledUnder(over, el, box) && (hidden(over) || inShadow(over, x, y, hidden))) return true;
     }
     return false;
   };
@@ -182,7 +259,7 @@ export const VEIL = `(() => {
     }
     return !reachable;
   };
-  return { of, done: () => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet); } };
+  return { of, ink, done: () => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet); } };
 })()`;
 
 /** The same, before what was not checked because the page was too large. */
@@ -225,7 +302,9 @@ export const JOINED = `(veil, box, forName) => {
       if (node.tagName === 'BR') space = true;
       continue;
     }
-    if (node.parentElement.closest('script,style,noscript,template')) continue;
+    const holder = node.parentElement;
+    // Bare words of a closed \`<details>\`, and words of a box whose content is not rendered, have boxes all the same.
+    if (holder.closest('script,style,noscript,template') || (holder.tagName === 'DETAILS' && !holder.open) || getComputedStyle(holder).contentVisibility === 'hidden') continue;
     const value = node.nodeValue.replace(/\\s+/g, ' ');
     if (!value.trim()) {
       if (value && node.parentElement.checkVisibility()) space = true;
@@ -236,7 +315,9 @@ export const JOINED = `(veil, box, forName) => {
     // Not laid out at all (display: none, the options of a closed list): no part of what the box shows.
     if (!rects.length) continue;
     if (++count > 1000) return null;
-    const state = veil.of(node.parentElement, rects);
+    const faint = veil.ink ? veil.ink(node.parentElement) : false;
+    if (faint === 'gone') continue;
+    const state = faint || veil.of(node.parentElement, rects);
     if (state === 'unchecked') return false;
     // Left out without a mark, as to the eye nothing is missing there.
     if (state && readOut(node)) continue;
@@ -273,6 +354,9 @@ export const SHOWN_ROW = `(el) => {
   try {
     const own = veil.of(el);
     if (own) return own === 'unchecked' ? false : null;
+    // A wait may match words that are not there to be read (bare in a closed box, no ink): an element none of whose words can be read is not evidence.
+    const words = joined(veil, el, true);
+    if (words && el.firstChild && !words.text.split('[covered]').join('').trim()) return null;
     const dt = el.closest('dt');
     const boxes = dt ? [dt, ...(dt.nextElementSibling ? [dt.nextElementSibling] : [])] : [el.closest('tr, li, dd') || el.parentElement || el];
     const parts = boxes.map((box) => ({ box, read: joined(veil, box) }));

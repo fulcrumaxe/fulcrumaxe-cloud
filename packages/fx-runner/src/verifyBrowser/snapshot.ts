@@ -241,7 +241,12 @@ export const SNAPSHOT_SCRIPT = `((from) => {
     el.setAttribute('data-fx-ref', ref);
     const state = veil.of(el);
     // An empty field shows its placeholder, so that too is something a person reads.
-    const hint = (tag === 'input' || tag === 'textarea') && !el.value ? el.getAttribute('placeholder') || '' : '';
+    let hint = '';
+    if (!el.value && (tag === 'textarea' || (tag === 'input' && ['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number'].includes(type)))) {
+      const drawn = getComputedStyle(el, '::placeholder');
+      const clear = drawn.color === 'transparent' || /^rgba\\(.*, 0\\)$/.test(drawn.color);
+      if (!clear && drawn.visibility === 'visible' && drawn.opacity !== '0' && parseFloat(drawn.fontSize) >= 4) hint = el.getAttribute('placeholder') || '';
+    }
     const said = state ? '' : String((joined(veil, el) || {}).text || '') || hint;
     // The name is what a ref is picked by, never what is quoted: where no word of it is seen, or the element has another one, it is named all the same.
     const named = (box) => String((joined(all_seen, box) || {}).text || '');
@@ -357,7 +362,9 @@ export const SNAPSHOT_SCRIPT = `((from) => {
       if (!rects.length) return;
       if (start > 0) space = true;
       const onScreen = visibleOnly && rects.some((rect) => seen(parent, rect));
-      add(node, words, { ...here, rtl: style.direction === 'rtl' }, boxAt(node, start, rects[0]), boxAt(node, stripped.length - 1, rects[rects.length - 1]), onScreen, veil.of(parent, rects));
+      const faint = veil.ink(parent);
+      if (faint === 'gone') return;
+      add(node, words, { ...here, rtl: style.direction === 'rtl' }, boxAt(node, start, rects[0]), boxAt(node, stripped.length - 1, rects[rects.length - 1]), onScreen, faint || veil.of(parent, rects));
       space = stripped.length < raw.length;
     };
     // What an element's text inherits, worked out on the way down.
