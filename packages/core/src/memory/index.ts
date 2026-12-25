@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
-import { redactSecrets, redactShapes } from '@fx/runtime/src/redact.js';
-import { MEMORY_HIDDEN_CLASS, removeHiddenMemoryChars } from '@fulcrumaxe/runner-protocol';
+import { redactSecrets } from '@fx/runtime/src/redact.js';
+import { hasRefusedShape, MEMORY_HIDDEN_CLASS, removeHiddenMemoryChars } from '@fulcrumaxe/runner-protocol';
 import { stripControlTokens } from '@fx/trust';
 import { ForbiddenError, NotFoundError } from '../tenancy/errors.js';
 import { assertActiveMembership } from '../tenancy/scopedAccess.js';
@@ -212,7 +212,7 @@ export function base64Forms(secret: string): string[] {
  * re-scans nothing, and a token can become live after an entry was written, so stored text is checked again whenever it is about to leave the store.
  */
 export function storedTextHoldsSecret(text: string, secrets: readonly (string | undefined)[]): boolean {
-  return redactShapes(text) !== text || holdsLiveSecret(text, secrets);
+  return hasRefusedShape(text) || holdsLiveSecret(text, secrets);
 }
 
 /**
@@ -254,7 +254,7 @@ export function prepareMemoryText(body: unknown, why?: string | null, secrets: r
   if (cleanBody === '' || bytes(cleanBody) > MEMORY_BODY_MAX_BYTES) throw new MemoryInputError('invalid_message', `a memory is 1 to ${MEMORY_BODY_MAX_BYTES} bytes`);
   if (cleanWhy !== null && bytes(cleanWhy) > MEMORY_WHY_MAX_BYTES) throw new MemoryInputError('invalid_message', `a reason is at most ${MEMORY_WHY_MAX_BYTES} bytes`);
   for (const text of [cleanBody, cleanWhy ?? '']) {
-    if (redactShapes(text) !== text || holdsLiveSecret(text, secrets)) throw new MemoryInputError('secret_detected', 'that text looks like it holds a credential, so it was not stored');
+    if (hasRefusedShape(text) || holdsLiveSecret(text, secrets)) throw new MemoryInputError('secret_detected', 'that text looks like it holds a credential, so it was not stored');
   }
   return { body: cleanBody, why: cleanWhy === '' ? null : cleanWhy };
 }

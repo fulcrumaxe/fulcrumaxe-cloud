@@ -55,7 +55,7 @@ const saysKept = (words: RegExp, text: string): boolean => !SAYS_NOTHING_AT_ALL.
 /** Words that leave no doubt that something is kept: after a reload, or remembered. */
 const SURELY_KEEPS = /\bafter (?:a |an |the )?(?:page |full )?(?:reload|refresh)(?:ing)?\b|\b(?:remembers?|remembered|survives?|(?:is|are|stays?) (?:kept|saved|stored)|keeps? (?:the |its |their )?(?:chosen|selected|picked|new|last)\b)/i;
 /** Words that look past this visit to the page: what "stays" then speaks of is something remembered. */
-const SPEAKS_OF_LATER = /\b(?:reload|refresh)|\b(?:com(?:e|es|ing) back|next time|again|tomorrow|later)\b/i;
+const SPEAKS_OF_LATER = /\b(?:reload|refresh)|\b(?:com(?:e|es|ing) back|next (?:time|visit|day)|tomorrow|again later|(?:open|visit|load|start|return|sign(?:s|ed|ing)? (?:back )?in)(?:s|ed|ing)? (?:[\w-]+ ){0,3}?(?:again|later))\b|\blater[.!]?\s*$/i;
 /** A view said to stay open or in sight: the one kind of "stays" that is about the screen alone. Kept to these phrasings. */
 const VIEW_STAYS = /\b(?:dialog|menu|popup|pop-up|drawer|window|panel|question|overlay|tooltip|lightbox)\s+(?:(?:stays?|stayed|remains?|remained)\s+|(?:is|are)\s+still\s+)(?:open|visible|shown)\b/gi;
 

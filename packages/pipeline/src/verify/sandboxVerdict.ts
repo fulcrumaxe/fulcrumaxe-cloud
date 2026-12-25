@@ -1,6 +1,6 @@
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
-import { isBrowserThing, isServerThing, SERVER_THINGS, writeCreates, writeMakes,type ServerThing } from '@fx/core/src/verify/changeMark.js';
+import { isBrowserThing, isServerThing, SERVER_THINGS, hasDeleteRoute, writeCreates, writeMakes,type ServerThing } from '@fx/core/src/verify/changeMark.js';
 import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, personStepWords, SAVED_IN, unfitBy, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
 import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type HeldBy, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
 import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './rules.js';
@@ -371,9 +371,17 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
           // A write of this point's own that the app answered 2xx, of the thing its mark names, is our own record that the server saved it. The tester's word for where
           // the change is kept is then not asked for. The database's record of the run is still read after the put-back.
           const ownWrite = list?.saved === true;
-          // Where the words speak of taking away, making a new thing is no write of it: a posted comment is no proof that one was deleted.
-          const takesAway = /\b(?:delet|remov|eras|discard|dismiss)|\bgone\b|\bclear(?:s|ed|ing)? away\b/i.test(pointOf.get(journey.id)?.text ?? '');
-          const recordedSave = context.saves === true && ownWrite && isServerThing(change) && (list?.wrote ?? []).some((w) => writeMakes(change, w) && !(takesAway && writeCreates(w)));
+          // Where the words speak of taking the thing away, a write that only makes or changes one is no proof of it. A kind the app has a delete route for asks for that
+          // route (saving a new exclude rule is a PUT, and removes none); the others (a notice is dismissed, an item closed) refuse only a write that makes a new thing.
+          const words = pointOf.get(journey.id)?.text ?? '';
+          // "Excluding a file removes it from the list" saves a new rule: what goes there is not the rule, unless the words say the rule itself does. Only where excluding,
+          // hiding or ignoring is said before any word of taking away: "Remove the pattern that excludes logs" removes the rule.
+          const firstOf = /\b(?:(excluding|excludes?(?!\s+(?:rules?|list)\b)|hid(?:e|es|ing)|ignor(?:e|es|ing))\b|(?:delet|remov|eras|discard|dismiss|clear))/i.exec(words);
+          const addsExclusion = change === 'exclude-rule' && firstOf?.[1] !== undefined
+            && !/\b(?:delet|remov|eras|discard)\w*\s+(?:(?:the|a|an|this|that|its|your)\s+)?(?:[\w-]+\s+)?(?:exclude|exclusion|rule)s?\b|\b(?:exclude rule|exclusion|rule)s?\s+(?:(?:is|are|gets?)\s+)?(?:removed|deleted)\b/i.test(words);
+          const takesAway = !addsExclusion && /\b(?:delet|remov|eras|discard|dismiss)|\bclear(?:s|ed|ing)? away\b|\b(?:comment|reply|picture|wallpaper|image|rule|exclusion|notice|item|discussion|it|they)s?\s+(?:is|are|was|stays?|remains?)\s+gone\b/i.test(words);
+          const proves = (w: string): boolean => !takesAway || (hasDeleteRoute(change) ? w.startsWith('DELETE ') : !writeCreates(w));
+          const recordedSave = context.saves === true && ownWrite && isServerThing(change) && (list?.wrote ?? []).some((w) => writeMakes(change, w) && proves(w));
           const kept = recordedSave ? 'server' : journey.kept;
           // The mark says the browser keeps it, and our record says the app saved a thing of its own: the mark is wrong, and that is said as such.
           if (context.saves === true && ownWrite && isBrowserThing(change) && (list?.wrote ?? []).some((w) => Object.keys(SERVER_THINGS).some((t) => writeMakes(t as ServerThing, w)))) {

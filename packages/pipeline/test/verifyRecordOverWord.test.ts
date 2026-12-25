@@ -43,7 +43,7 @@ describe('D#6: a deletion the server itself recorded needs no phrase from the te
   const TAKEN = [
     ['Deleting a comment removes it', 'comment', 'DELETE /api/v1/comments/c1'],
     ['Dismissing a notice removes it from the list', 'notice', 'POST /api/v1/account/notices/n1/dismiss'],
-    ['Removing the exclusion brings the file back', 'exclude-rule', 'PUT /api/v1/context-rules'],
+    ['Removing the exclusion brings the file back', 'exclude-rule', 'DELETE /api/v1/context-rules/r1'],
     ['Closing removes the item from the list', 'item', 'POST /api/v1/work-items/i1/close'],
     ['Erase the comment', 'comment', 'DELETE /api/v1/comments/c1'],
   ] as const;
@@ -60,6 +60,27 @@ describe('D#6: a deletion the server itself recorded needs no phrase from the te
     const posted = judge({ ...point, text, change: 'comment' }, { undo_checked: true, kept }, list(wrote('POST /api/v1/discussions/d1/comments')), 1);
     expect(posted.input).toMatchObject({ status: 'unverified', result: [{ result: 'blocked', held_by: heldBy }] });
     expect(posted.needsRecord).toBeUndefined();
+  });
+
+  it.each([
+    ['Removing the exclude rule brings the file back', 'exclude-rule', 'PUT /api/v1/context-rules'],
+    ['Deleting a comment removes it', 'comment', 'PATCH /api/v1/comments/c1'],
+    ['Delete takes the picture away', 'picture', 'POST /api/v1/account/wallpapers'],
+  ] as const)('asks for the delete route where the app has one: %s', (text, change, write) => {
+    expect(judge({ ...point, text, change }, { undo_checked: true, kept: 'server' }, list(wrote(write)), 1).input).toMatchObject({ status: 'unverified', result: [{ result: 'blocked', held_by: 'other_thing_saved' }] });
+  });
+
+  it.each(['Excluding a file removes it from the list', 'Ignore a folder and it is removed from what the agent reads'])('counts the saved rule where excluding is the action: %s', (text) => {
+    expect(judge({ ...point, text, change: 'exclude-rule' }, { undo_checked: true, kept: 'server' }, list(wrote('PUT /api/v1/context-rules')), 1).input).toMatchObject({ status: 'verified' });
+  });
+
+  it.each(['Removing the exclude rule brings the excluded file back', 'The exclusion is deleted and the file is no longer ignored', 'Excluding can be undone: remove the rule', 'Remove the pattern that excludes logs', 'Remove a hidden file from the exclude list', 'Clicking Remove on a path in the exclude list stops hiding it'])('asks for the DELETE where the rule itself goes: %s', (text) => {
+    expect(judge({ ...point, text, change: 'exclude-rule' }, { undo_checked: true, kept: 'server' }, list(wrote('PUT /api/v1/context-rules')), 1).input).toMatchObject({ result: [{ result: 'blocked', held_by: 'other_thing_saved' }] });
+  });
+
+  it('does not take an empty line that is "gone" for a deletion', () => {
+    const made: Journey = { ...point, text: 'A posted comment shows and the empty line is gone', change: 'comment' };
+    expect(judge(made, { undo_checked: true, kept: 'server' }, list(wrote('POST /api/v1/discussions/d1/comments')), 1).input).toMatchObject({ status: 'verified' });
   });
 
   it('is held when the tester claims a save the record does not hold', () => {
@@ -116,6 +137,7 @@ describe('D#6: a point that changes nothing, whose words say something stays on 
   it.each([
     'Drag a card to Done: it stays in Done', 'The deleted comment stays gone', 'The new name stays', 'The item stays closed', 'The choice stays when you reload the page',
     'The window stays open when you come back tomorrow', 'The panel is still open the next time the app is opened', 'The menu stays open again later',
+    'The panel stays open after you sign in again', 'The window stays open on the next visit', 'The menu stays open the next day',
     'The dialog stays open across reloads','The dialog stays open when you reload the page', 'The dialog stays open and the card stays in Done','The row is still selected', 'The switch puts the list in order',
     'The button closes the issue', 'Press Close on the discussion: this closes it', 'The dialog stays open after a reload', 'The row is kept in the list and remembered',
   ])('still goes to a person when the words speak of keeping: %s', (text) => {
