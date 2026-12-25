@@ -36,6 +36,13 @@ export const MERGE_QUEUE_ENTRY_DOCUMENT =
 export const MERGE_QUEUE_REMOVAL_DOCUMENT =
   "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { createdAt reason actor { __typename } beforeCommit { oid } } } } } } }";
 
+/**
+ * Which checks on a pull request's head the base branch requires, read before an engine update is merged automatically. The same text, byte for byte, as
+ * `EngineUpdateRequiredChecks` in @fx/runner-cloud (a test in apps/web holds them together).
+ */
+export const REQUIRED_CHECKS_READ_DOCUMENT =
+  "query EngineUpdateRequiredChecks($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name isRequired(pullRequestNumber: $number) } ... on StatusContext { context isRequired(pullRequestNumber: $number) } } } } } } } } } }";
+
 /** The largest request body the allowance accepts, measured on the JSON the client would send. */
 export const MERGE_GATE_GRAPHQL_MAX_BYTES = 4096;
 
@@ -86,6 +93,14 @@ export function pinnedMergeGateBody(body: unknown, repo: { owner: string; name: 
   // The queue reads name the repository: it must be the one this client is pinned to.
   if ((query === MERGE_QUEUE_READ_DOCUMENT || query === MERGE_QUEUE_ENTRY_DOCUMENT || query === MERGE_QUEUE_REMOVAL_DOCUMENT || query === MERGE_ARM_READ_DOCUMENT) &&(variables["owner"] !== repo.owner || variables["name"] !== repo.name)) return undefined;
   return check !== undefined && check(variables) ? copy : undefined;
+}
+
+/** What the `engine_checks_read` client may send over `POST /graphql`: the required-checks read alone, pinned to the client's repository. Returns the checked copy, or undefined to refuse. Not one of the merge gate's documents. */
+export function pinnedRequiredChecksBody(body: unknown, repo: { owner: string; name: string }): Record<string, unknown> | undefined {
+  if (!isRecord(body) || !keysAre(body, "query,variables") || body["query"] !== REQUIRED_CHECKS_READ_DOCUMENT || !isRecord(body["variables"])) return undefined;
+  const v = body["variables"];
+  if (!keysAre(v, "name,number,owner") || v["owner"] !== repo.owner || v["name"] !== repo.name || typeof v["number"] !== "number" || !Number.isSafeInteger(v["number"]) || v["number"] < 1) return undefined;
+  return { query: REQUIRED_CHECKS_READ_DOCUMENT, variables: { owner: repo.owner, name: repo.name, number: v["number"] } };
 }
 
 /** D#694 B7-2: what the hosted `read` client may send over `POST /graphql`: the queue read alone, pinned to the client's repository. Returns the checked copy, or undefined to refuse. */

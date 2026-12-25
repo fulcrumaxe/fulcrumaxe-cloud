@@ -5,7 +5,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ENQUEUE_PULL_REQUEST_DOCUMENT as RUNNER_ENQUEUE_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT as RUNNER_ENQUEUE_JUMP_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT as RUNNER_QUEUE_READ_DOCUMENT } from "@fulcrumaxe/runner-protocol/planePush";
 import { InstallationTokenCache, type AccessTokenRequester } from "../src/installationToken.js";
 import { createInstallationHttp, InstallationHttpError, type InstallationHttpKind } from "../src/installationHttp.js";
-import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_ARM_READ_DOCUMENT, MERGE_GATE_GRAPHQL_MAX_BYTES, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT, pinnedMergeGateBody } from "../src/mergeGateGraphql.js";
+import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_ARM_READ_DOCUMENT, MERGE_GATE_GRAPHQL_MAX_BYTES, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT, REQUIRED_CHECKS_READ_DOCUMENT, pinnedMergeGateBody, pinnedRequiredChecksBody } from "../src/mergeGateGraphql.js";
 import { DISABLE_AUTO_MERGE_DOCUMENT } from "../src/leakDetector.js";
 
 /** D#694 B5a: the pinned-document GraphQL allowance, through the real client and a local HTTP server (the call log is the server's own). */
@@ -70,6 +70,17 @@ const without = (d: Doc, key: string): Doc => {
 };
 
 describe("the eight pinned documents (snapshot: changing one is a reviewed edit)", () => {
+  it("the required-checks read is a string of its own: its client takes it for the pinned repository only, and the merge gate's never", () => {
+    expect(REQUIRED_CHECKS_READ_DOCUMENT).toMatchInlineSnapshot(`"query EngineUpdateRequiredChecks($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name isRequired(pullRequestNumber: $number) } ... on StatusContext { context isRequired(pullRequestNumber: $number) } } } } } } } } } }"`);
+    const body = { query: REQUIRED_CHECKS_READ_DOCUMENT, variables: { owner: "acme", name: "widgets", number: 7 } };
+    const repo = { owner: "acme", name: "widgets" };
+    expect(pinnedRequiredChecksBody(body, repo)).toEqual(body);
+    expect(pinnedRequiredChecksBody(body, { owner: "acme", name: "other" })).toBeUndefined();
+    expect(pinnedRequiredChecksBody({ ...body, variables: { ...body.variables, number: "7" } }, repo)).toBeUndefined();
+    expect(pinnedRequiredChecksBody({ ...body, query: MERGE_QUEUE_ENTRY_DOCUMENT }, repo)).toBeUndefined();
+    expect(pinnedMergeGateBody(body, repo)).toBeUndefined();
+  });
+
   it("are exactly these strings", () => {
     expect([MERGE_QUEUE_READ_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, MERGE_ARM_READ_DOCUMENT, DISABLE_AUTO_MERGE_DOCUMENT,DEQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_REMOVAL_DOCUMENT, ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT]).toMatchInlineSnapshot(`
       [

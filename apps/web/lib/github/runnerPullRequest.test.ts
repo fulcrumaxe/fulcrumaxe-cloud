@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
-import { createInstallationHttp, InstallationTokenCache, type AccessTokenRequester, type InstallationHttpRequest } from "@fx/github";
+import { createInstallationHttp, InstallationTokenCache, pinnedRequiredChecksBody, REQUIRED_CHECKS_READ_DOCUMENT, type AccessTokenRequester, type InstallationHttpRequest } from "@fx/github";
+import { ENGINE_UPDATE_DOCUMENTS } from "../../../../packages/runner-cloud/src/localOnlyGithub.js";
 import { LocalOnlyGithubError, RunPullRequestError } from "@fx/runner-cloud";
 import { strictGithubFetch } from "../../../../packages/github/test/helpers/strictGithub.js";
 import { createAppRunPullRequestPort } from "./runnerPullRequest";
@@ -53,6 +54,22 @@ describe("createAppRunPullRequestPort", () => {
     expect(t.opened).toEqual([["setup_ready", { repoId: REPO.id, owner: "acme", name: "widgets" }], ["runner_pr", { repoId: REPO.id, owner: "acme", name: "widgets" }]]);
     // the setup_ready client may send only the one MarkReady document: any other call on it is refused by the port's fence before the client is asked
     expect(t.sent.map((r) => [r.method, r.path])).toEqual([["POST", "/graphql"], ["POST", "/graphql"]]);
+  });
+
+  it("the engine update's required-checks read goes through its own read-only client, which takes exactly that document; any failure is `false`", async () => {
+    expect(ENGINE_UPDATE_DOCUMENTS.EngineUpdateRequiredChecks).toBe(REQUIRED_CHECKS_READ_DOCUMENT);
+    const head = "a".repeat(40);
+    const data = { repository: { pullRequest: { headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { nodes: [{ name: "ci", isRequired: true }] } } } }] } } } };
+    const t = setup(() => ({ status: 200, body: { data } }));
+    expect(await t.port.engineUpdateOwnRequiredCheck({ repo: REPO, number: 4, head })).toBe(true);
+    expect(t.opened).toEqual([["engine_checks_read", { repoId: REPO.id, owner: "acme", name: "widgets" }]]);
+    expect(pinnedRequiredChecksBody(t.sent[0]!.body, { owner: "acme", name: "widgets" })).toEqual(t.sent[0]!.body);
+    // Another head, a partly answered read and a client that cannot be opened all answer "none".
+    expect(await t.port.engineUpdateOwnRequiredCheck({ repo: REPO, number: 4, head: "b".repeat(40) })).toBe(false);
+    const partly = setup(() => ({ status: 200, body: { data, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] } }));
+    expect(await partly.port.engineUpdateOwnRequiredCheck({ repo: REPO, number: 4, head })).toBe(false);
+    const closed = createAppRunPullRequestPort({ open: async () => Promise.reject(new Error("mint refused")) });
+    expect(await closed.engineUpdateOwnRequiredCheck({ repo: REPO, number: 4, head })).toBe(false);
   });
 
   it("a call outside the allowlist never reaches the client (the fence is applied by the port, not by this file)", async () => {

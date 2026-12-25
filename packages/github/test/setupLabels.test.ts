@@ -2,6 +2,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { InstallationTokenCache, InstallationTokenError, SETUP_LABELS_PERMISSIONS, assertIssueReadToken, getInstallationToken, type AccessTokenRequester } from "../src/installationToken.js";
 import { createInstallationHttp } from "../src/installationHttp.js";
+import { REQUIRED_CHECKS_READ_DOCUMENT } from "../src/mergeGateGraphql.js";
 import { strictGithubFetch } from "./helpers/strictGithub.js";
 
 /**
@@ -35,6 +36,7 @@ function setup(opts: { appKind?: string; answer?: (p: Parameters<AccessTokenRequ
     if (method === "DELETE" && url.pathname === "/installation/token") return new Response(null, { status: 204 });
     if (method === "POST" && url.pathname === LABELS) return json(201, { id: 1, name: ROW.name });
     if (method === "POST" && url.pathname === PR_LABELS) return json(200, [{ name: "fx-twin-sync" }]);
+    if (method === "POST" && url.pathname === "/graphql") return json(200, { data: {} });
     if (method === "GET" && url.pathname === ISSUES) return json(200, [{ number: 7, title: "t", state: "open" }]);
     if (method === "GET" && url.pathname === `${ISSUES}/7`) return json(200, { number: 7, title: "t", state: "open" });
     if (method === "POST" && url.pathname === ISSUES) return json(201, { number: 3 });
@@ -243,6 +245,31 @@ describe("twin_issue and read installation kinds: bringing one public issue into
       await expect(http.request({ method: "POST", path: ISSUES, body: copy }), kind).rejects.toThrow(/path_refused|method_refused/);
     }
     expect(labelCalls(t)).toEqual([]);
+  });
+});
+
+describe("engine_checks_read installation kind and token purpose", () => {
+  const vars = { owner: "acme", name: "widgets", number: 7 };
+  const read = { method: "POST" as const, path: "/graphql", body: { query: REQUIRED_CHECKS_READ_DOCUMENT, variables: vars } };
+
+  it("mints a read-only token with checks and statuses for the one repository, sends that document only, and revokes it on close", async () => {
+    const t = setup();
+    const http = await t.open("engine_checks_read", TARGET);
+    expect(t.minted[0]).toMatchObject({ repositories: ["widgets"] });
+    expect(t.minted[0]!.permissions).toEqual({ metadata: "read", pull_requests: "read", checks: "read", statuses: "read" });
+    expect((await http.request(read)).status).toBe(200);
+    for (const req of [{ method: "GET" as const, path: "/repos/acme/widgets" }, { ...read, body: { ...read.body, variables: { ...vars, name: "other" } } }, { ...read, body: { query: "{ viewer { login } }", variables: {} } }, { method: "PUT" as const, path: "/repos/acme/widgets/pulls/7/merge", body: {} }]) {
+      await expect(http.request(req), JSON.stringify(req)).rejects.toThrow("path_refused");
+    }
+    await http.close?.();
+    expect(t.calls.at(-1)).toMatchObject({ method: "DELETE" });
+  });
+
+  it.each([
+    ["without checks", { metadata: "read", statuses: "read" }],
+    ["with a write", { metadata: "read", checks: "read", statuses: "write" }],
+  ])("a minted token %s is refused", async (_case, answer) => {
+    await expect(setup({ answer: () => answer }).open("engine_checks_read", TARGET)).rejects.toThrow("token_scope_mismatch");
   });
 });
 

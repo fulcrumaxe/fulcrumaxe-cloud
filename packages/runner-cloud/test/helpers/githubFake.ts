@@ -64,6 +64,8 @@ export interface FakePullRequest {
   mergeState?: "BEHIND" | "BLOCKED" | "CLEAN" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNKNOWN" | "UNSTABLE";
   /** D#587: the rollup of the head commit's checks; absent is a commit with none (GraphQL answers `statusCheckRollup: null`). */
   checks?: "SUCCESS" | "PENDING" | "EXPECTED" | "FAILURE" | "ERROR";
+  /** The names of the reported checks the base branch requires; absent is a base that requires none. */
+  requiredChecks?: string[];
   /** D#587: the head commit's committer date (ISO); absent is "now" (a commit pushed a moment ago). */
   committedAt?: string;
   /** D#587: the method the merge call named, kept when it merged. */
@@ -451,6 +453,17 @@ export class FakeGithub implements GithubClient {
    * `EngineUpdateMerge` (A40): the repository's default branch and merge settings, and the pull request's state, branch names, head commit, mergeability and the rollup of the head commit's checks. A number with no pull request answers
    * `pullRequest: null` (GitHub's answer for one that does not exist is a NOT_FOUND error with a null field; this one asks for the field under a repository that exists, so it is a plain null).
    */
+  /** `EngineUpdateRequiredChecks` (A41): the head's checks and whether the base requires each. A token without `checks` and `statuses` gets GitHub's refusal beside whatever else it may read. */
+  private gqlEngineUpdateRequiredChecks(v: Record<string, unknown>, token: FakeToken): GithubResponse {
+    const repo = this.repoOf(String(v.owner), String(v.name));
+    const pr = repo?.pulls.find((p) => p.number === Number(v.number));
+    if (!repo || !pr) return ok({ data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository." }] });
+    const head = repo.branches.get(pr.head)?.oid ?? "0".repeat(40);
+    if (token.checksRead !== true) return ok({ data: { repository: { pullRequest: { headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: null } }] } } } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"], message: "Resource not accessible by integration" }] });
+    const contexts = { nodes: ["optional", ...(pr.requiredChecks ?? [])].map((name, i) => ({ name, isRequired: i > 0 })) };
+    return ok({ data: { repository: { pullRequest: { headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: pr.checks === undefined ? null : { contexts } } }] } } } } });
+  }
+
   private gqlEngineUpdateMerge(v: Record<string, unknown>): GithubResponse {
     const repo = this.repoOf(String(v.owner), String(v.name));
     if (!repo) return ok({ data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository." }] });
@@ -505,7 +518,7 @@ export class FakeGithub implements GithubClient {
       const fits = d.type === "Int" ? Number.isInteger(v) : typeof v === "string";
       if (!fits) throw new StrictFakeError(`${op}: $${k} is not a ${d.type}`);
     }
-    return { label: `A1 ${op}`, handler: (token) => (op === "MarkReady" ? this.gqlMarkReady(given, token) : this[`gql${op}`](given)) };
+    return { label: `A1 ${op}`, handler: (token) => (op === "MarkReady" ? this.gqlMarkReady(given, token) : op === "EngineUpdateRequiredChecks" ? this.gqlEngineUpdateRequiredChecks(given, token) : this[`gql${op}`](given)) };
   }
 
   private gqlSeedTarget(v: Record<string, unknown>): GithubResponse {
@@ -644,14 +657,16 @@ export class FakeGithub implements GithubClient {
  * against the real client in packages/github (setupLabels.test.ts) and apps/web (runnerPullRequest.test.ts); this keeps the port tests from passing on a path the live kind would refuse.
  */
 /** What the fake knows of the client behind a call: whether its token holds `contents: write`, and the one repository an installation token covers (absent: no limit). */
-export type FakeToken = { contentsWrite: boolean; repo?: { owner: string; name: string } };
-export type FakeInstallationKind = "runner_pr" | "setup_labels" | "setup_finish" | "merge_gate" | "setup_ready" | "issue_read" | "twin_issue";
+export type FakeToken = { contentsWrite: boolean; /** The token holds `checks: read` and `statuses`: GitHub refuses a check's fields to one that does not. */ checksRead?: boolean; repo?: { owner: string; name: string } };
+export type FakeInstallationKind = "runner_pr" | "setup_labels" | "setup_finish" | "merge_gate" | "setup_ready" | "issue_read" | "twin_issue" | "engine_checks_read";
 export function installationKindClient(fake: FakeGithub, kind: FakeInstallationKind, repo?: { owner: string; name: string }): GithubClient {
   const repoRoot = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/;
   const allowed = (req: GithubRequest): boolean => {
     const rest = repoRoot.test(req.path) ? req.path.replace(repoRoot, "") : null;
     // `merge_gate` (D#845 ON-20a, the install merge): its live path rule is any path under the repository, so here too (the strict fake then answers or refuses by its own table). Its token holds contents write.
     if (kind === "merge_gate") return rest !== null;
+    // installationHttp's rule for this kind: the one pinned document over GraphQL, and nothing else.
+    if (kind === "engine_checks_read") return req.method === "POST" && req.path === "/graphql" && (req.body as { query?: unknown } | undefined)?.query === ENGINE_UPDATE_DOCUMENTS.EngineUpdateRequiredChecks;
     // D#845 ON-27f: `issue_read` is the read-only kind (installationHttp.ts: GET alone, the open issues and one issue, a token of issues read and metadata read); `twin_issue` opens the one copy: POST /issues, a body of exactly title, body and the label `from-public`.
     if (kind === "issue_read") return req.method === "GET" && req.body === undefined && ((rest === "/issues" && req.query?.state === "open" && Object.keys(req.query).every((k) => k === "state" || k === "per_page")) || (rest !== null && /^\/issues\/[1-9]\d{0,9}$/.test(rest) && req.query === undefined));
     if (kind === "twin_issue") return req.method === "POST" && req.query === undefined && rest === "/issues" && keysAre(req.body, ["title", "body", "labels"]) && JSON.stringify((req.body as { labels: unknown }).labels) === '["from-public"]';
@@ -672,10 +687,10 @@ export function installationKindClient(fake: FakeGithub, kind: FakeInstallationK
         fake.denied++;
         return Promise.reject(new Error(`installationHttp: path_refused (${kind}: ${req.method} ${req.path})`));
       }
-      return fake.request(req, { contentsWrite: kind === "setup_ready" || kind === "merge_gate", ...(repo ? { repo } : {}) });
+      return fake.request(req, { contentsWrite: kind === "setup_ready" || kind === "merge_gate", checksRead: kind === "merge_gate" || kind === "engine_checks_read", ...(repo ? { repo } : {}) });
     },
   };
 }
 /** What `createRunPullRequestPort` is given as `open`: the pull request kind, or `setup_labels` / `setup_finish` / `setup_merge` when the port asks for it (`setup_merge` is the merge gate's installation kind). */
-export const openInstallationKinds = (fake: FakeGithub) => async (repo: { owner: string; name: string }, purpose?: "setup_labels" | "setup_finish" | "setup_merge" | "setup_ready" | "issue_read" | "twin_issue"): Promise<GithubClient> =>
-  installationKindClient(fake, purpose === "setup_merge" ? "merge_gate" : (purpose ?? "runner_pr"), repo);
+export const openInstallationKinds = (fake: FakeGithub) => async (repo: { owner: string; name: string }, purpose?: "setup_labels" | "setup_finish" | "setup_merge" | "setup_ready" | "issue_read" | "twin_issue" | "engine_checks"): Promise<GithubClient> =>
+  installationKindClient(fake, purpose === "setup_merge" ? "merge_gate" : purpose === "engine_checks" ? "engine_checks_read" : (purpose ?? "runner_pr"), repo);

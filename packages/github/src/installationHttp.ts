@@ -1,9 +1,9 @@
 import type { AppCredentialsSource } from "./appCredentials.js";
 import { ADD_DISCUSSION_COMMENT_DOCUMENT, type RetractionSurface } from "./retraction.js";
 import { GH_OWNER_LOGIN_RE, GH_REPO_NAME_RE } from "./eventMapper.js";
-import { getInstallationToken, ISSUE_READ_PERMISSIONS, PLANE_PARITY_PERMISSIONS, RECEIPT_BLOCK_PERMISSIONS, RETRACTION_PERMISSIONS, REVERT_PR_PERMISSIONS, SETUP_FINISH_PERMISSIONS, SETUP_LABELS_PERMISSIONS, SETUP_READY_PERMISSIONS, type AccessTokenRequester, type InstallationTokenCache } from "./installationToken.js";
+import { ENGINE_CHECKS_READ_PERMISSIONS, getInstallationToken, ISSUE_READ_PERMISSIONS, PLANE_PARITY_PERMISSIONS, RECEIPT_BLOCK_PERMISSIONS, RETRACTION_PERMISSIONS, REVERT_PR_PERMISSIONS, SETUP_FINISH_PERMISSIONS, SETUP_LABELS_PERMISSIONS, SETUP_READY_PERMISSIONS, type AccessTokenRequester, type InstallationTokenCache } from "./installationToken.js";
 import { REVERT_PR_DOCUMENT, revertPrVariables } from "./revertPr.js";
-import { MERGE_ARM_READ_DOCUMENT, pinnedMergeGateBody, pinnedMergeQueueReadBody } from "./mergeGateGraphql.js";
+import { MERGE_ARM_READ_DOCUMENT, pinnedMergeGateBody, pinnedMergeQueueReadBody, pinnedRequiredChecksBody } from "./mergeGateGraphql.js";
 import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetector.js";
 
 /**
@@ -78,7 +78,7 @@ import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetecto
  *     GitHub's own `message` cut short. It never hears a token, a header or a request body.
  */
 
-export type InstallationHttpKind = "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "issue_read" | "setup_finish" | "setup_ready" | "repo_signals" | "leak_response";
+export type InstallationHttpKind = "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "issue_read" | "engine_checks_read" | "setup_finish" | "setup_ready" | "repo_signals" | "leak_response";
 
 export interface InstallationHttpRequest {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -313,6 +313,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
       // D#291 PI-6b: the `preview_read` purpose for the read-only App, in its own cache role.
       ...(kind === "repo_signals" ? { purpose: "preview_read" as const, role: "repo_signals" } : {}),
       ...(kind === "issue_read" ? { purpose: "issue_read" as const, role: "issue_read", scope: { repositories: [target.name] as [string], permissions: ISSUE_READ_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
+      ...(kind === "engine_checks_read" ? { purpose: "engine_checks_read" as const, role: "engine_checks_read", scope: { repositories: [target.name] as [string], permissions: ENGINE_CHECKS_READ_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
       ...(kind === "setup_labels" || kind === "twin_issue" ? { purpose: "setup_labels" as const, role: "setup_labels", scope: { repositories: [target.name] as [string], permissions: SETUP_LABELS_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
     });
     const prefix = `/repos/${target.owner}/${target.name}/`;
@@ -327,7 +328,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
 
     return {
       async close() {
-        if (kind === "branch_delete" || kind === "branch_sync" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "issue_read" || kind === "setup_finish" || kind === "setup_ready") await revokeInstallationToken(token);
+        if (kind === "branch_delete" || kind === "branch_sync" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "issue_read" || kind === "engine_checks_read" || kind === "setup_finish" || kind === "setup_ready") await revokeInstallationToken(token);
       },
       async request(raw) {
         // Snapshot every field of the request exactly once; from here on only the snapshot is used (checks, URL, body, log), so a caller's accessor
@@ -357,7 +358,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
         const pinnedGate = pinnedBody !== undefined;
         // The one pinned document that names a pull request by node id: never one from a row, a webhook or a request, only one read here just before.
         if (pinnedBody !== undefined && pinnedBody["query"] === DISABLE_AUTO_MERGE_DOCUMENT && !readNodeIds.has((pinnedBody["variables"] as { id: string }).id)) throw new InstallationHttpError("path_refused");
-        const allowed = graphql || pinnedGate || ((kind === "revert_pr" || kind === "leak_response") && req.method === "POST" && req.path === GRAPHQL_PATH) || (req.method === "GET" && req.path === repoRoot) || (req.path.startsWith(prefix) && PATH_RE.test(req.path));
+        const allowed = graphql || pinnedGate || (kind === "engine_checks_read" && req.path === GRAPHQL_PATH) ||((kind === "revert_pr" || kind === "leak_response") && req.method === "POST" && req.path === GRAPHQL_PATH) || (req.method === "GET" && req.path === repoRoot) || (req.path.startsWith(prefix) && PATH_RE.test(req.path));
         if (!allowed || (req.path.includes("..") && !((kind === "merge_gate" && mergeGateCompareAllowed(req.method, req.path, req.query, req.body, prefix)) || (kind === "runner_pr" && runnerPrCompareAllowed(req.method, req.path, req.query, req.body, prefix)) || (kind === "repo_map" && repoMapCompareAllowed(req.method, req.path, req.query, req.body, prefix))))) throw new InstallationHttpError("path_refused");
         // `plane_parity` holds contents:read, so it gets its own EXACT list (no compare, no contents, no other ref).
         if (kind === "plane_parity" && !planeParityAllowed(req.method, req.path, req.query, prefix)) throw new InstallationHttpError("path_refused");
@@ -380,6 +381,8 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
           const label = req.method === "POST" && req.path.startsWith(`${prefix}issues/`) && req.path.endsWith("/labels") && /^[1-9][0-9]{0,9}$/.test(req.path.slice(`${prefix}issues/`.length, -"/labels".length)) && req.query === undefined && isRecord(b) && Object.keys(b).join() === "labels" && Array.isArray(b["labels"]) && b["labels"].length === 1 && b["labels"][0] === "fx-twin-sync";
           if (!create && !label) throw new InstallationHttpError("path_refused");
         }
+        // `engine_checks_read`: `POST /graphql` with the one pinned document, for this repository. Nothing else.
+        if (kind === "engine_checks_read" && !(req.method === "POST" && req.path === GRAPHQL_PATH && req.query === undefined && pinnedRequiredChecksBody(req.body, { owner: target.owner, name: target.name }) !== undefined)) throw new InstallationHttpError("path_refused");
         // `issue_read` holds issues:read, so it gets the narrowest list there is: the open issues, and one issue by number; GET only.
         if (kind === "issue_read") {
           const issues = `${prefix}issues`;

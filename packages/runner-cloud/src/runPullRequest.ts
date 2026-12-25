@@ -2,6 +2,7 @@ import { COPY, layoutOf, parsePlanFiles, type EngineLayout } from "@fulcrumaxe/r
 import { isRunnerMode } from "@fx/runner";
 import { safeChildTitle } from "@fx/core/src/work-items/childTitle.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
+import { isOwnRequiredCheck } from "@fx/core/src/requiredChecks.js";
 import type { TenantQueryable } from "./acceptanceScope.js";
 import { ENGINE_INSTALL_RECORD_MAX_BYTES, FROM_PUBLIC_LABEL, LocalOnlyGithubError, SETUP_INSTALL_LABELS, TEAM_LOG_LABEL, TWIN_SYNC_LABEL, localOnlyGithub, type GithubClient, type GithubGraphqlOperation, type GithubResponse, type InstallMergePin, type LocalOnlyGithub } from "./localOnlyGithub.js";
 
@@ -210,6 +211,11 @@ export interface SetupInstallPort extends RunPullRequestPort {
    * A failed or unreadable answer throws (never a state that says "mergeable").
    */
   engineUpdateMergeState(input: { repo: PullRequestRepo; number: number }): Promise<EngineUpdateMergeState | null>;
+  /**
+   * True only where GitHub says a check on `head` is required by the base branch (protection rule or ruleset) and is the repository's own. Never throws:
+   * a token that cannot be minted, a refused or partly answered read, another head and no such check are all false, so an automatic merge holds.
+   */
+  engineUpdateOwnRequiredCheck(input: { repo: PullRequestRepo; number: number; head: string }): Promise<boolean>;
 }
 
 /** D#587: what the update merge reads of the pull request and the repository. `checks` is the rollup of the head commit's checks and statuses; null when the commit has none (or GitHub shows none to this App). */
@@ -251,7 +257,7 @@ export interface IssueRead extends PublicIssue {
  * The clients the install flow opens besides the pull request client: the one that creates labels, and the one that merges (the merge gate's token). D#845 ON-27f adds two for bringing an issue into a twin:
  * `issue_read` is the READ-ONLY client (GET alone, no write token) for the public repository's issues, and `twin_issue` is the one that opens the one copy in the private repository (`POST /issues`, exact body, nothing else).
  */
-export type InstallPurpose = "setup_labels" | "setup_finish" | "setup_merge" | "setup_ready" | "issue_read" | "twin_issue";
+export type InstallPurpose = "setup_labels" | "setup_finish" | "setup_merge" | "setup_ready" | "issue_read" | "twin_issue" | "engine_checks";
 export interface InstallPullRequest {
   state: "OPEN" | "CLOSED" | "MERGED";
   merged: boolean;
@@ -922,6 +928,31 @@ export function createRunPullRequestPort(deps: {
         cursor = info.endCursor;
       }
       return head === null ? malformed() : { ...head, files, complete: false };
+    },
+
+    async engineUpdateOwnRequiredCheck({ repo, number, head }) {
+      let gh: LocalOnlyGithub | undefined;
+      try {
+        // Its own read-only client: the pull request client's token holds neither `checks` nor `statuses`, and is not widened for one read.
+        gh = await client(repo, { engineUpdate: true, purpose: "engine_checks" });
+        const data = await query(gh, "EngineUpdateRequiredChecks", { owner: repo.owner, name: repo.name, number });
+        const pr = isObject(data.repository) && isObject(data.repository.pullRequest) ? data.repository.pullRequest : null;
+        const nodes = pr !== null && pr.headRefOid === head && isObject(pr.commits) && Array.isArray(pr.commits.nodes) ? (pr.commits.nodes as unknown[]) : [];
+        const last = nodes[nodes.length - 1];
+        const commit = isObject(last) && isObject(last.commit) && last.commit.oid === head ? last.commit : null;
+        const rollup = commit !== null && isObject(commit.statusCheckRollup) ? commit.statusCheckRollup : null;
+        const contexts = rollup !== null && isObject(rollup.contexts) && Array.isArray(rollup.contexts.nodes) ? (rollup.contexts.nodes as unknown[]) : [];
+        return contexts.some((c) => {
+          const name = isObject(c) && c.isRequired === true ? (c.name ?? c.context) : null;
+          return typeof name === "string" && isOwnRequiredCheck(name);
+        });
+      } catch {
+        // fx-swallow-ok: "could not be read" is the answer "none": the automatic merge holds with its reason, and nothing else depends on this read
+        return false;
+      } finally {
+        // Closing is what revokes the token. A failed close changes no answer: the token is read-only and expires by itself.
+        await gh?.close?.().catch(() => undefined);
+      }
     },
 
     async engineUpdateMergeState({ repo, number }) {

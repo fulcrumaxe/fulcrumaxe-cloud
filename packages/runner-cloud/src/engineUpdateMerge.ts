@@ -29,7 +29,7 @@ const NO_STORE = { "cache-control": "no-store" };
 const refuse = (status: number, code: string, message: string): RunnerHttpError => new RunnerHttpError(status, code, message);
 
 /** Why the update's pull request cannot be merged from the card now. A closed list: the card chooses its words by it, and the POST answers 409 with it as the code. */
-export const ENGINE_MERGE_REASONS = ["not_waiting", "pr_changed", "merged", "draft", "computing", "conflicts", "behind", "checks_pending", "checks_failed", "blocked", "merge_method", "no_checks"] as const;
+export const ENGINE_MERGE_REASONS = ["not_waiting", "pr_changed", "merged", "draft", "computing", "conflicts", "behind", "checks_pending", "checks_failed", "blocked", "merge_method", "no_checks", "no_required_checks"] as const;
 export type EngineMergeReason = (typeof ENGINE_MERGE_REASONS)[number];
 
 export interface EngineUpdateMergeFacts {
@@ -43,7 +43,7 @@ export interface EngineUpdateMergeFacts {
 /** How long after the head commit a head with no checks at all is waited for before it counts as "this repository runs no checks on it". */
 export const NO_CHECKS_WAIT_MS = 10 * 60 * 1000;
 /** `confirmNoChecks` is the person's explicit second click; the automatic path never sets it. `now` is a test seam. */
-export interface AssessOptions { confirmNoChecks?: boolean; now?: number }
+export interface AssessOptions { confirmNoChecks?: boolean; now?: number; /** Set by the automatic path only: a person's click merges as before. */ requireOwnCheck?: boolean }
 
 export type EngineMergeAssessment = { ok: true; method: "squash" | "merge" | "rebase" } | { ok: false; reason: EngineMergeReason };
 
@@ -91,6 +91,8 @@ export type EngineMergeOutcome = { merged: true; already: boolean; sha: string; 
 export async function runEngineUpdateMerge(port: SetupInstallPort, f: EngineUpdateMergeFacts, beforeMerge: () => Promise<void>, opts: AssessOptions = {}): Promise<EngineMergeOutcome> {
   const seen = await github(() => port.engineUpdateMergeState({ repo: f.repo, number: f.number }));
   const verdict = assessEngineUpdateMerge(f, seen, opts);
+  // The automatic path never merges where the base branch requires no check of the repository's own, or where that cannot be read: CLEAN then says nothing about CI the project chose.
+  if (verdict.ok && opts.requireOwnCheck === true && !(await port.engineUpdateOwnRequiredCheck({ repo: f.repo, number: f.number, head: f.head }))) return { merged: false, reason: "no_required_checks" };
   if (!verdict.ok) {
     // Merged at the recorded head: whoever merged it (the webhook moves the update on), this call has nothing to add.
     if (verdict.reason === "merged") return { merged: true, already: true, sha: f.head, number: f.number };
@@ -162,9 +164,16 @@ const MERGE_WORDS: Record<EngineMergeReason, string> = {
   blocked: "GitHub will not merge the pull request yet",
   merge_method: "the repository allows no merge method the cloud may use",
   no_checks: "this repository runs no checks on the update",
+  no_required_checks: "the default branch requires no check of this repository's own",
 };
 
-export interface EngineUpdateMergeRead { pr: number | null; can_merge: boolean; reason: EngineMergeReason | null; /** Present only when this read moved the update on (its webhook never came): `merged` (restarting) or `closed` (failed `pr_closed`). The card reads the list again. */ advanced?: "merged" | "closed" }
+/** The setting of one project: `{enabled, set_by}`. No row is off. Runs on a tenant transaction. */
+export async function readAutoApply(client: Pick<PoolClient, "query">, accountId: string, repoId: string): Promise<{ enabled: boolean; setBy: string | null }> {
+  const { rows } = await client.query<{ enabled: boolean; set_by: string | null }>(`SELECT enabled, set_by FROM engine_update_auto_apply WHERE account_id = $1 AND repo_id = $2`, [accountId, repoId]);
+  return { enabled: rows[0]?.enabled === true, setBy: rows[0]?.set_by ?? null };
+}
+
+export interface EngineUpdateMergeRead { pr: number | null; can_merge: boolean; reason: EngineMergeReason | null; /** Present only when the update can be merged, "apply updates automatically" is on, and that path will not merge it: no required check of the repository's own could be read on the base branch. */ auto_held?: true;/** Present only when this read moved the update on (its webhook never came): `merged` (restarting) or `closed` (failed `pr_closed`). The card reads the list again. */ advanced?: "merged" | "closed" }
 
 /**
  * GET /api/v1/engine/repos/:id/update/merge. An owner or admin, on a session, reads whether the update's pull request can be merged from the card now.
@@ -208,6 +217,8 @@ export async function readEngineUpdateMerge(deps: RunnerCloudDeps, principal: Se
   else {
     const verdict = assessEngineUpdateMerge(f, seen);
     body = { pr: f.number, can_merge: verdict.ok, reason: verdict.ok ? null : verdict.reason };
+    // Asked only where it changes what the card says: the button could merge and "apply automatically" is on.
+    if (verdict.ok && (await tenant((client) => readAutoApply(client, principal.accountId, id))).enabled && !(await port.engineUpdateOwnRequiredCheck({ repo: f.repo, number: f.number, head: f.head }))) body.auto_held = true;
   }
   return { status: 200, body, headers: NO_STORE };
 }

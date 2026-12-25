@@ -87,7 +87,7 @@ export function writebackNotice(
     | { kind: "changed_by_other"; prNumber: number }
     | { kind: "plan_file_not_in_overlay"; path: string }
     | { kind: "waiting" }
-    | { kind: "ready_human_merges" | "writeback_content_mismatch" | "writeback_pr_mismatch" | "writeback_check_unfinished" | "writeback_merge_dial_ask" },
+    | { kind: "ready_human_merges" | "writeback_content_mismatch" | "writeback_pr_mismatch" | "writeback_check_unfinished" | "writeback_merge_dial_ask" | "no_required_checks" },
 ): string {
   if (n.kind === "writeback_merge_dial_ask") return WRITEBACK_DIAL_ASK_SENTENCE;
   // D#598 P5c-b: the three stops of the merge decision. Fixed copy; nothing from GitHub or a model.
@@ -95,6 +95,7 @@ export function writebackNotice(
   if (n.kind === "writeback_content_mismatch") return "This plan update changes something we did not compute. A person needs to look at it.";
   if (n.kind === "writeback_pr_mismatch") return "This plan update is recorded against a different pull request than the one in the queue. A person needs to look at it.";
   if (n.kind === "writeback_check_unfinished") return "We could not check this plan update, so we did not merge it. A person merges it.";
+  if (n.kind === "no_required_checks") return "Plan update ready. It was not merged: no required check of your own could be read on the base branch. Require your own CI check there for later plan updates, and merge this one yourself.";
   if (n.kind === "changed_by_other") {
     return `The plan update PR #${n.prNumber} was changed by someone else. Merge or close it to resume plan updates.`;
   }

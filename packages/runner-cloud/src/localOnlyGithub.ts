@@ -363,6 +363,12 @@ export const ENGINE_UPDATE_DOCUMENTS = Object.freeze({
     }
   }
 }`,
+  /**
+   * Which of the head commit's checks the base branch requires, asked only before an automatic merge and for the card's note about it, on its own read-only
+   * token (`checks: read`, `statuses: read`). The same text, byte for byte, is pinned there (`@fx/github` `REQUIRED_CHECKS_READ_DOCUMENT`).
+   */
+  EngineUpdateRequiredChecks:
+    "query EngineUpdateRequiredChecks($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name isRequired(pullRequestNumber: $number) } ... on StatusContext { context isRequired(pullRequestNumber: $number) } } } } } } } } } }",
 });
 /** The two pull request bodies A39 takes, and the shape of the titles (`engineUpdatePullRequestText` writes them): fixed words and two versions. */
 export const ENGINE_UPDATE_PR_BODIES: Readonly<{ update: string; migrate: string }> = Object.freeze({
@@ -452,6 +458,7 @@ export const LOCAL_ONLY_ALLOWLIST: readonly LocalOnlyAllowlistEntry[] = Object.f
     { id: "A39", method: "PATCH", paths: ["/repos/{owner}/{repo}/pulls/{n}"], query: [], body: "{ title, body }: a fixed engine update title shape and one of ENGINE_UPDATE_PR_BODIES", only: "engineUpdate" },
     // D#587: the engine update's own pull request, read before the cloud merges it (A10 on a client pinned to that one pull request and head).
     { id: "A40", method: "POST", paths: ["/graphql"], query: [], body: "{ query: EngineUpdateMerge, variables: exactly owner, name, number }", only: "engineUpdate" },
+    { id: "A41", method: "POST", paths: ["/graphql"], query: [], body: "{ query: EngineUpdateRequiredChecks, variables: exactly owner, name, number }", only: "engineUpdate" },
   ].map((entry) => Object.freeze(entry) as LocalOnlyAllowlistEntry),
 );
 
@@ -575,6 +582,7 @@ const SETUP_INSTALL_VARIABLES: Readonly<Record<keyof typeof SETUP_INSTALL_DOCUME
 const ENGINE_UPDATE_VARIABLES: Readonly<Record<keyof typeof ENGINE_UPDATE_DOCUMENTS, (v: Record<string, unknown>) => boolean>> = {
   EngineInstallRecord: (v) => hasExactKeys(v, ["owner", "name"]) && ownerOrName(v.owner) && ownerOrName(v.name),
   EngineUpdateMerge: (v) => hasExactKeys(v, ["owner", "name", "number"]) && ownerOrName(v.owner) && ownerOrName(v.name) && positiveInt(v.number),
+  EngineUpdateRequiredChecks: (v) => hasExactKeys(v, ["owner", "name", "number"]) && ownerOrName(v.owner) && ownerOrName(v.name) && positiveInt(v.number),
 };
 const SETUP_FINISH_VARIABLES: Readonly<Record<keyof typeof SETUP_FINISH_DOCUMENTS, (v: Record<string, unknown>) => boolean>> = {
   SeedTarget: (v) => hasExactKeys(v, ["owner", "name"]) && ownerOrName(v.owner) && ownerOrName(v.name),
@@ -645,6 +653,8 @@ function bodyFits(entry: LocalOnlyAllowlistEntry, body: unknown, gate1Attest: bo
       return documentBodyFits(body, ENGINE_UPDATE_DOCUMENTS, ENGINE_UPDATE_VARIABLES, "EngineInstallRecord");
     case "A40":
       return documentBodyFits(body, ENGINE_UPDATE_DOCUMENTS, ENGINE_UPDATE_VARIABLES, "EngineUpdateMerge");
+    case "A41":
+      return documentBodyFits(body, ENGINE_UPDATE_DOCUMENTS, ENGINE_UPDATE_VARIABLES, "EngineUpdateRequiredChecks");
     case "A39":
       return isPlainObject(body) && hasExactKeys(body, ["title", "body"]) && typeof body.title === "string" && ENGINE_UPDATE_PR_TITLE.test(body.title) && (body.body === ENGINE_UPDATE_PR_BODIES.update || body.body === ENGINE_UPDATE_PR_BODIES.migrate);
     case "A27":
