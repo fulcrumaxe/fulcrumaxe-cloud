@@ -31,6 +31,12 @@ describe('reviewerNoVerdictSentence', () => {
     expect(s).not.toContain('every time');
   });
 
+  it('a review whose change could not be shown says so', () => {
+    const s = reviewerNoVerdictSentence(['code_reviewer', 'review_diff_unavailable']);
+    expect(s).toContain('could not finish reviewing this pull request: the change could not be shown against its base branch, every time it was tried');
+    expect(s).toContain('press Continue the review');
+  });
+
   it.each(['succeeded', 'no_verdict', 'empty_agent_output'])('a run that finished with no verdict block (%s) reads as finished without a verdict, not as an environment problem', (end) => {
     const s = reviewerNoVerdictSentence(['security_reviewer', end]);
     expect(s).toContain('The security reviewer could not finish reviewing this pull request: it finished without giving a verdict');

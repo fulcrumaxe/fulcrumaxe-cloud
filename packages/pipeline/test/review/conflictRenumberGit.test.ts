@@ -226,7 +226,9 @@ describe("the deepening script on its own", () => {
   function stubGit(fetchBody: string): NodeJS.ProcessEnv {
     const bin = mkdtempSync(path.join(root, "bin-"));
     const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-    writeFileSync(path.join(bin, "git"), `#!/bin/sh\nif [ "$1" = fetch ]; then\n${fetchBody}\nfi\nexec "${real}" "$@"\n`);
+    // The command word is the first argument that is not a `-c key=value` pair.
+    const word = `sub=; skip=; for a in "$@"; do if [ -n "$skip" ]; then skip=; elif [ "$a" = -c ]; then skip=1; else sub=$a; break; fi; done`;
+    writeFileSync(path.join(bin, "git"), `#!/bin/sh\n${word}\nif [ "$sub" = fetch ]; then\n${fetchBody}\nfi\nexec "${real}" "$@"\n`);
     chmodSync(path.join(bin, "git"), 0o755);
     return { ...ENV, PATH: `${bin}:${process.env.PATH ?? ""}` };
   }
@@ -247,6 +249,8 @@ describe("the deepening script on its own", () => {
 
   it("the script puts the end-of-options marker before the repository, and holds no single quote", () => {
     expect(DEEPEN_SCRIPT).toContain("fetch --depth=2147483647 -- origin ");
+    // No automatic maintenance: it would go on rewriting the checkout after this fetch, under the agent's next one.
+    expect(DEEPEN_SCRIPT).toContain("git -c maintenance.auto=false -c gc.auto=0 fetch ");
     expect(DEEPEN_SCRIPT).not.toContain("'");
   });
 
