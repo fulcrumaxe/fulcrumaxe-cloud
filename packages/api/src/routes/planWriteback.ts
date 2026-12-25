@@ -8,6 +8,7 @@ import {
   listPlanWritebackMerges,
 } from "@fx/db/src/planWritebackSettings.js";
 import { readMergeDial } from "@fx/db/src/mergeDial.js";
+import { listWritebackWaiting } from "@fx/pipeline";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { assertRepoExists } from "@fx/core/src/role-settings/internal.js";
 import { assertRepoIdShape } from "@fx/core/src/repos/read.js";
@@ -34,14 +35,17 @@ const settingResponse = z.object({
   merge_dial: z.enum(["act", "announce", "ask"]),
   /** The newest plan updates merged by policy, newest first: the receipts behind them. */
   recent_merges: z.array(z.object({ id: z.string(), at: z.string(), chosen: z.enum(["act", "announce"]) })),
+  /** Plan updates of this repo that wait for a person, one fixed sentence each. Empty when none does. */
+  waiting: z.array(z.string()),
 });
 const putBody = z.object({ auto_merge: z.boolean() }).strict();
 
-async function read(client: PoolClient, repoId: string): Promise<z.infer<typeof settingResponse>> {
+async function read(client: PoolClient, accountId: string, repoId: string): Promise<z.infer<typeof settingResponse>> {
   const current = await getCurrentPlanWritebackSetting(client, repoId);
   const dial = await readMergeDial(client, repoId);
   const merges = (await listPlanWritebackMerges(client, repoId)).map((m) => ({ id: m.id, at: m.at.toISOString(), chosen: m.chosen }));
-  const base = { merge_dial: dial.disposition, recent_merges: merges };
+  const waiting = await listWritebackWaiting(client, { accountId, repoId, autoMerge: current?.autoMerge ?? PLAN_WRITEBACK_DEFAULT_AUTO_MERGE });
+  const base = { merge_dial: dial.disposition, recent_merges: merges, waiting };
   return current ? { auto_merge: current.autoMerge, default: false, ...base } : { auto_merge: PLAN_WRITEBACK_DEFAULT_AUTO_MERGE, default: true, ...base };
 }
 
@@ -64,7 +68,7 @@ export const planWritebackRoutes: RouteEntry[] = [
       const { accountId, userId } = ctx.principal;
       return withTenant(ctx.pool, accountId, userId, async (client) => {
         await assertRepoExists(client, repoId);
-        return read(client, repoId);
+        return read(client, accountId, repoId);
       });
     },
   },
@@ -93,7 +97,7 @@ export const planWritebackRoutes: RouteEntry[] = [
         return await withTenant(ctx.pool, accountId, userId, async (client) => {
           await assertRepoExists(client, repoId);
           await appendPlanWritebackVersion(client, { accountId, repoId, autoMerge: body.auto_merge, changedBy: userId });
-          return read(client, repoId);
+          return read(client, accountId, repoId);
         });
       } catch (error) {
         if (error instanceof PlanWritebackSettingError && error.code === "plan_writeback_version_conflict") {

@@ -68,7 +68,7 @@ describe('D#598 P5c-a: plan write-back setting routes', () => {
   it('the answer carries the repo\'s merge dial (ask holds the merge even with the switch on) and the newest automatic merges, newest first, for a member; another repo\'s reads none', async () => {
     const f = await fixture();
     await admin.query(`INSERT INTO decision_settings (account_id, repo_id, decision_type, disposition, preset, version, changed_by) VALUES ($1, $2, 'merge_after_reviews', 'ask', 'cautious', 1, $3)`, [f.owner.accountId, f.repoId, f.owner.userId]);
-    expect(await (await put(f.owner, f.repoId, true)).json()).toEqual({ auto_merge: true, default: false, merge_dial: 'ask', recent_merges: [] });
+    expect(await (await put(f.owner, f.repoId, true)).json()).toEqual({ auto_merge: true, default: false, merge_dial: 'ask', recent_merges: [], waiting: [] });
     // A merged write-back with its receipt, as the tick leaves them.
     const wb = randomUUID();
     const head = 'a'.repeat(40);
@@ -82,13 +82,54 @@ describe('D#598 P5c-a: plan write-back setting routes', () => {
     expect(((await (await get(other.owner, other.repoId)).json()) as { recent_merges: unknown[] }).recent_merges).toEqual([]);
   });
 
+  it('the answer says what waits for a person, one sentence each, for this repo only', async () => {
+    type Fixture = Awaited<ReturnType<typeof fixture>>;
+    const waiting = async (f: Fixture) => ((await (await get(f.member, f.repoId)).json()) as { waiting: string[] }).waiting;
+    const insert = (f: Fixture, id: string, state: string, branch: string | null, prNumber: number | null, reason: string | null) =>
+      admin.query(`INSERT INTO plan_writebacks (id, account_id, repo_id, state, plan_path, branch, pr_number, head_sha, base_sha, reason) VALUES ($1, $2, $3, $4, 'plan.json', $5, $6, $7, $8, $9)`,
+        [id, f.owner.accountId, f.repoId, state, branch, prNumber, prNumber === null ? null : 'a'.repeat(40), prNumber === null ? null : 'c'.repeat(40), reason]);
+
+    const stopped = await fixture();
+    const wb = randomUUID();
+    await insert(stopped, wb, 'open', 'fulcrumaxe/plan-update-x', 9, null);
+    await admin.query(`INSERT INTO merge_queue_entries (account_id, repo_id, entry_kind, plan_writeback_id, pr_number, head_sha, approved_at, state, reason) VALUES ($1, $2, 'plan_writeback', $3, 9, $4, now(), 'stopped', 'no_required_checks')`, [stopped.owner.accountId, stopped.repoId, wb, 'a'.repeat(40)]);
+    const setup = await fixture();
+    await insert(setup, randomUUID(), 'needs_setup', null, null, 'plan_file_not_in_overlay');
+    const changed = await fixture();
+    await insert(changed, randomUUID(), 'changed_by_other', 'fulcrumaxe/plan-update-y', 4, 'changed_by_someone_else');
+
+    expect(await waiting(stopped)).toEqual([expect.stringMatching(/^Pull request #9: Plan update ready\. It was not merged: no required check of your own/)]);
+    expect(await waiting(setup)).toEqual(['Add plan.json to the overlay paths.']);
+    expect(await waiting(changed)).toEqual(['The plan update PR #4 was changed by someone else. Merge or close it to resume plan updates.']);
+    expect(await waiting(await fixture())).toEqual([]);
+
+    // What the queue itself stops a plan update with, and a reason this screen has no words for.
+    const stoppedWith = async (reason: string) => {
+      const f = await fixture();
+      const id = randomUUID();
+      await insert(f, id, 'open', 'fulcrumaxe/plan-update-z', 9, null);
+      await admin.query(`INSERT INTO merge_queue_entries (account_id, repo_id, entry_kind, plan_writeback_id, pr_number, head_sha, approved_at, state, reason) VALUES ($1, $2, 'plan_writeback', $3, 9, $4, now(), 'stopped', $5)`, [f.owner.accountId, f.repoId, id, 'a'.repeat(40), reason]);
+      return f;
+    };
+    expect(await waiting(await stoppedWith('ci_not_green'))).toEqual(['Pull request #9: The checks on this plan update failed or did not finish in time. A person needs to look at it.']);
+    expect(await waiting(await stoppedWith('merge_call_refused'))).toEqual(['Pull request #9: GitHub refused to merge this plan update, for example because the branch also requires a review. A person merges it.']);
+    expect(await waiting(await stoppedWith('merge_conflict'))).toEqual(['Pull request #9: This plan update no longer merges cleanly. A person needs to look at it.']);
+    expect(await waiting(await stoppedWith('retarget_failed'))).toEqual(['Pull request #9: This plan update stopped. A person needs to look at it.']);
+    expect(await waiting(await stoppedWith('writeback_changed_by_other'))).toEqual([]);
+    // With the switch already on, nothing tells the person to turn it on.
+    const ready = await stoppedWith('ready_human_merges');
+    expect((await waiting(ready))[0]).toContain('turn on automatic merging');
+    expect((await put(ready.owner, ready.repoId, true)).status).toBe(200);
+    expect((await waiting(ready))[0]).not.toContain('turn on automatic merging');
+  });
+
   it('P5c-a-2: GET with no stored value answers off as the default, with no null or undefined; any member and a read token may read it', async () => {
     const f = await fixture();
     for (const who of [f.owner, f.member]) {
       const res = await get(who, f.repoId);
       expect(res.status).toBe(200);
       const text = await res.text();
-      expect(JSON.parse(text)).toEqual({ auto_merge: false, default: true, merge_dial: "act", recent_merges: [] });
+      expect(JSON.parse(text)).toEqual({ auto_merge: false, default: true, merge_dial: "act", recent_merges: [], waiting: [] });
       expect(text).not.toMatch(/null|undefined/);
     }
     const plaintext = generateToken();
@@ -104,10 +145,10 @@ describe('D#598 P5c-a: plan write-back setting routes', () => {
     const f = await fixture();
     const res = await put(f.admin, f.repoId, true);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ auto_merge: true, default: false, merge_dial: "act", recent_merges: [] });
+    expect(await res.json()).toEqual({ auto_merge: true, default: false, merge_dial: "act", recent_merges: [], waiting: [] });
     expect(await versions(f.owner.accountId)).toEqual([{ auto_merge: true, version: 1, changed_by: f.admin.userId }]);
-    expect(await (await put(f.owner, f.repoId, false)).json()).toEqual({ auto_merge: false, default: false, merge_dial: "act", recent_merges: [] });
-    expect(await (await get(f.member, f.repoId)).json()).toEqual({ auto_merge: false, default: false, merge_dial: "act", recent_merges: [] });
+    expect(await (await put(f.owner, f.repoId, false)).json()).toEqual({ auto_merge: false, default: false, merge_dial: "act", recent_merges: [], waiting: [] });
+    expect(await (await get(f.member, f.repoId)).json()).toEqual({ auto_merge: false, default: false, merge_dial: "act", recent_merges: [], waiting: [] });
     expect((await audit(f.owner.accountId)).map((r) => [r.actor, r.payload])).toEqual([
       [f.admin.userId, { actor: f.admin.userId, repo_id: f.repoId, version: 1, previous: false, new: true }],
       [f.owner.userId, { actor: f.owner.userId, repo_id: f.repoId, version: 2, previous: true, new: false }],
@@ -128,7 +169,7 @@ describe('D#598 P5c-a: plan write-back setting routes', () => {
     // A fresh key with the value in force answers the current row and adds no version and no audit row.
     const same = await put(f.owner, f.repoId, true);
     expect(same.status).toBe(200);
-    expect(await same.json()).toEqual({ auto_merge: true, default: false, merge_dial: "act", recent_merges: [] });
+    expect(await same.json()).toEqual({ auto_merge: true, default: false, merge_dial: "act", recent_merges: [], waiting: [] });
     expect(await versions(f.owner.accountId)).toHaveLength(1);
     expect(await audit(f.owner.accountId)).toHaveLength(1);
   });

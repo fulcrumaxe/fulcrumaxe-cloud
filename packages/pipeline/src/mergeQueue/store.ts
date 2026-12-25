@@ -475,6 +475,16 @@ export async function listWritebackNeedsYou(client: Queryable, input: { accountI
   return rows.map((r) => ({ planWritebackId: r.plan_writeback_id, prNumber: r.pr_number, headSha: r.head_sha, code: r.reason }));
 }
 
+/** Every stopped plan write-back of the repo, whatever stopped it, for the screen. The tick's own list is `listWritebackNeedsYou`. */
+export async function listStoppedWritebacks(client: Queryable, input: { accountId: string; repoId: string }): Promise<Array<{ prNumber: number; reason: string }>> {
+  const { rows } = await client.query<{ pr_number: number; reason: string | null }>(
+    `SELECT pr_number, reason FROM merge_queue_entries
+      WHERE account_id = $1 AND repo_id = $2 AND entry_kind = 'plan_writeback' AND state = 'stopped' ORDER BY approved_at, pr_number`,
+    [input.accountId, input.repoId],
+  );
+  return rows.map((r) => ({ prNumber: r.pr_number, reason: r.reason ?? "" }));
+}
+
 /** D#598 P5c-b: a write-back that stopped only because a person merges returns to the queue, at its place, once the toggle is on and no lock applies. */
 export async function requeueReadyWritebacks(client: Queryable, input: { accountId: string; repoId: string }): Promise<MergeQueueEntry[]> {
   return many(

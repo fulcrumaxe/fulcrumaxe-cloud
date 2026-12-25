@@ -825,7 +825,9 @@ export const PLAN_WRITEBACK_HELD = "Automatic merging is on, but \"Merging a pul
 export const readPlanWriteback = (b) => {
   if (!(b && typeof b.auto_merge === "boolean" && typeof b.default === "boolean")) return null;
   const merges = Array.isArray(b.recent_merges) ? b.recent_merges.filter((m) => m && typeof m.at === "string" && /^\d{4}-\d\d-\d\d/.test(m.at)) : [];
-  return { on: b.auto_merge, dial: b.merge_dial === "act" || b.merge_dial === "announce" || b.merge_dial === "ask" ? b.merge_dial : null, last: merges.length > 0 ? merges[0].at.slice(0, 10) : null };
+  // `waiting` is the server's fixed sentences for plan updates that wait for a person; drawn as text, and anything that is not a sentence is dropped.
+  const waiting = Array.isArray(b.waiting) ? b.waiting.filter((w) => typeof w === "string" && w !== "") : [];
+  return { on: b.auto_merge, dial: b.merge_dial === "act" || b.merge_dial === "announce" || b.merge_dial === "ask" ? b.merge_dial : null, last: merges.length > 0 ? merges[0].at.slice(0, 10) : null, waiting };
 };
 
 /** What the switch shows for a state, with no DOM. `st`: { status: loading | ready | error, on, phase: idle | saving | saved | error, error }. */
@@ -842,6 +844,7 @@ export function planWritebackModel(st, canChange) {
     // The merge dial holds the merge: the switch is on and the dial says ask. Shown whenever it is true, not only after a save.
     held: st.on === true && st.dial === "ask" ? PLAN_WRITEBACK_HELD : "",
     last: st.last ? "Last plan update merged automatically on " + st.last + "." : "",
+    waiting: st.waiting || [],
   };
 }
 
@@ -855,7 +858,7 @@ export function createPlanWritebackController({ call = api, signal, repoId, onCh
   async function load() {
     try {
       const v = readPlanWriteback(await call("GET", planWritebackUrl(repoId), undefined, signal));
-      set(v ? { status: "ready", on: v.on, dial: v.dial, last: v.last } : { status: "error" });
+      set(v ? { status: "ready", on: v.on, dial: v.dial, last: v.last, waiting: v.waiting } : { status: "error" });
     } catch (e) {
       if (!cancelled(e)) set({ status: "error" });
     }
@@ -866,7 +869,7 @@ export function createPlanWritebackController({ call = api, signal, repoId, onCh
     try {
       const v = readPlanWriteback(await call("PUT", planWritebackUrl(repoId), { auto_merge: on }, signal, { idempotencyKey: crypto.randomUUID() }));
       if (!v) return set({ phase: "error", error: PLAN_WRITEBACK_WORDS.saveFailed });
-      set({ on: v.on, dial: v.dial, last: v.last, phase: "saved" });
+      set({ on: v.on, dial: v.dial, last: v.last, waiting: v.waiting, phase: "saved" });
     } catch (e) {
       if (!cancelled(e)) set({ phase: "error", error: e && e.status === 403 ? PLAN_WRITEBACK_WORDS.adminOnly : PLAN_WRITEBACK_WORDS.saveFailed });
     }
@@ -895,10 +898,11 @@ export function createPlanWritebackControl({ call = api, signal, repoId, canChan
   const failed = h("p", { class: "repos-error", role: "alert", tabindex: "-1", id: "repos-plan-writeback-error", "data-testid": "repos-plan-writeback-error" });
   const held = h("p", { class: "repos-muted", role: "status", "data-testid": "repos-plan-writeback-held" });
   const last = h("p", { class: "repos-muted", "data-testid": "repos-plan-writeback-last" });
+  const waiting = h("ul", { class: "repos-muted", "aria-label": "Plan updates waiting for a person", "data-testid": "repos-plan-writeback-waiting" });
   const group = h("div", { "data-testid": "repos-plan-writeback-group" },
     h("label", { class: "repos-toggle", for: "repos-plan-writeback-switch" }, box, h("span", null, h("strong", null, PLAN_WRITEBACK_LABEL),
       h("span", { class: "repos-muted", id: "repos-plan-writeback-help", "data-testid": "repos-plan-writeback-help" }, PLAN_WRITEBACK_SENTENCE))),
-    held, last, adminOnly, saved, failed);
+    held, waiting, last, adminOnly, saved, failed);
   const el = h("div", { class: "repos-toggle-group", "data-testid": "repos-plan-writeback" }, note, group);
   let hadError = false;
   function paint() {
@@ -915,6 +919,8 @@ export function createPlanWritebackControl({ call = api, signal, repoId, canChan
     adminOnly.hidden = !m.adminOnly;
     held.textContent = m.held;
     held.hidden = m.held === "";
+    waiting.replaceChildren(...m.waiting.map((text) => h("li", null, text)));
+    waiting.hidden = m.waiting.length === 0;
     last.textContent = m.last;
     last.hidden = m.last === "";
     saved.textContent = m.saved;

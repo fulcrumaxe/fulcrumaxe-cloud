@@ -240,8 +240,12 @@ describe("the plan-update merge switch: the merge dial holds it", () => {
 
   it("reads the dial and the newest automatic merge from the answer; an odd word reads as no dial, never as ask", () => {
     const base = { auto_merge: true, default: false };
-    expect(readPlanWriteback({ ...base, merge_dial: "ask", recent_merges: [{ id: "r", at: "2026-11-04T09:30:00.000Z", chosen: "act" }] })).toEqual({ on: true, dial: "ask", last: "2026-11-04" });
-    expect(readPlanWriteback({ ...base, merge_dial: "maybe", recent_merges: "x" })).toEqual({ on: true, dial: null, last: null });
+    expect(readPlanWriteback({ ...base, merge_dial: "ask", recent_merges: [{ id: "r", at: "2026-11-04T09:30:00.000Z", chosen: "act" }] })).toEqual({ on: true, dial: "ask", last: "2026-11-04", waiting: [] });
+    expect(readPlanWriteback({ ...base, merge_dial: "maybe", recent_merges: "x" })).toEqual({ on: true, dial: null, last: null, waiting: [] });
+    // What waits for a person: the server's sentences, and nothing that is not one.
+    expect(readPlanWriteback({ ...base, waiting: ["Add plan.json to the overlay paths.", "", null, 4] }).waiting).toEqual(["Add plan.json to the overlay paths."]);
+    expect(planWritebackModel(ready({ waiting: ["A sentence."] }), true).waiting).toEqual(["A sentence."]);
+    expect(planWritebackModel(ready({}), true).waiting).toEqual([]);
     expect(planWritebackModel(ready({ last: "2026-11-04" }), true).last).toBe("Last plan update merged automatically on 2026-11-04.");
   });
 

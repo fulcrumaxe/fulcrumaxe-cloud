@@ -10,6 +10,7 @@ export * from "./githubMergePort.js";
 export * from "./authorTrust.js";
 export * from "./planeParity.js";
 export * from "./platformMerges.js";
+export { listWritebackWaiting } from "./planWriteback.js";
 export * from "./twinParity.js";
 // The two `...Locked` entry points are test-only and live behind `@fx/pipeline/testing/continuation`.
 export {

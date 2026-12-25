@@ -21,7 +21,7 @@ const tid = (page: Page, id: string) => page.locator(`${APP} [data-testid="${id}
 const HELD =
   "Automatic merging is on, but \"Merging a pull request once its reviews pass\" is set to ask, so a person merges plan updates for now. Change that in Roles, Autonomy.";
 
-async function setup(page: Page, answer: { auto_merge: boolean; merge_dial: string; recent_merges?: unknown[] }) {
+async function setup(page: Page, answer: { auto_merge: boolean; merge_dial: string; recent_merges?: unknown[]; waiting?: string[] }) {
   const writes: string[] = [];
   const json = (route: Route, status: number, body: unknown) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   // The signed-in person is an owner or admin, so the switch is operable.
@@ -63,6 +63,12 @@ test.describe("plan updates: the merge dial is what holds a merge", () => {
     await expect(tid(page, "repos-plan-writeback-switch")).toBeChecked();
     await expect(tid(page, "repos-plan-writeback-held")).toBeHidden();
     await expect(tid(page, "repos-plan-writeback-last")).toHaveText("Last plan update merged automatically on 2026-11-04.");
+  });
+
+  test("a plan update that waits for a person is listed with its sentence, as text; with none there is no list", async ({ page }) => {
+    const sentence = "Pull request #9: We could not check this plan update, so we did not merge it. A person merges it.";
+    await setup(page, { auto_merge: true, merge_dial: "act", waiting: [sentence, "Add <b>plan.json</b> to the overlay paths."] });
+    await expect(tid(page, "repos-plan-writeback-waiting").locator("li")).toHaveText([sentence, "Add <b>plan.json</b> to the overlay paths."]);
   });
 
   test("switch off and dial ask: nothing to explain", async ({ page }) => {
