@@ -127,6 +127,8 @@ export interface JourneyResult {
   refused_more?: true;
   /** D#6 P5: the tester reported this journey failed, but part of the check was refused, so it is held as blocked for a person to judge. Set only by the cloud. */
   reported_fail?: boolean;
+  /** D#6: the browser server's own reason why what the tester saw cannot be relied on (with `reported_fail` where the tester reported a fault). */
+  seen_unsure?: 'page_too_large' | 'text_hidden' | 'text_unseen';
   /** Set only by the cloud, on a check made in parts: the version that failure was seen on, when the app has changed since. */
   seen_commit?: string;
   /** Set only by the cloud: the check ended with no answer for this journey, so it was not checked (`result` is `unverified`, no steps). */

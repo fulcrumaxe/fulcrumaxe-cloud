@@ -6524,6 +6524,14 @@
                                       "reported_fail": {
                                         "type": "boolean"
                                       },
+                                      "seen_unsure": {
+                                        "type": "string",
+                                        "enum": [
+                                          "page_too_large",
+                                          "text_hidden",
+                                          "text_unseen"
+                                        ]
+                                      },
                                       "seen_on": {
                                         "type": "string"
                                       },
@@ -7301,6 +7309,14 @@
                           },
                           "reported_fail": {
                             "type": "boolean"
+                          },
+                          "seen_unsure": {
+                            "type": "string",
+                            "enum": [
+                              "page_too_large",
+                              "text_hidden",
+                              "text_unseen"
+                            ]
                           },
                           "seen_on": {
                             "type": "string"

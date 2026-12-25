@@ -1,4 +1,5 @@
 import { sanitize } from "../assistant/fence.js";
+import { JOINED, UNCHECKED_MARK, VEIL, VEIL_MARK } from "./veil.js";
 
 /**
  * D#749 V2c-2a: what the model is shown. Page text is data: it is stripped of control and invisible characters and of links (markdown and bare addresses), cut,
@@ -18,8 +19,14 @@ export interface RawElement {
   type: string;
   name: string;
   value: string;
+  /** The words of its text that a person sees; what may be quoted of it, in place of `name`. */
+  said?: string;
   disabled: boolean;
   download: boolean;
+  /** Another layer lies over it, or it is cut off or not painted: its words are no evidence. */
+  covered?: boolean;
+  /** With `covered`: not looked at, because the page was too large to check. */
+  unchecked?: boolean;
 }
 
 // Control, bidi and zero-width characters, line and paragraph separators, the byte-order mark.
@@ -33,6 +40,49 @@ export function cleanPageText(raw: string, max: number): string {
 
 // Characters the eye does not see; they are passed over so they cannot keep a split value from matching.
 const UNSEEN = /[\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
+// What `maskSqueezed` reads past: white space, unseen characters and the marks between the sections of a snapshot.
+const PASSED_OVER = /[\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\uE000\uE001]/;
+/** The same for the text of a whole page, whose line breaks come from its layout: what stands on two lines is joined by what is on screen (`maskSplit`), not here. */
+export const PASSED_OVER_ON_A_PAGE = /[^\S\n]|[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\uE000\uE001]/;
+
+/** `text` with every character of `hidden` taken out, each unbroken run of them shown as `[redacted]`. */
+const masked = (text: string, hidden: ReadonlySet<number>): string => {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) out += !hidden.has(i) ? text[i] : hidden.has(i - 1) ? "" : "[redacted]";
+  return out;
+};
+
+/**
+ * The second look of every page string, after the patterns have run over it as it reads: the same value shapes over the text with its white space taken out, so a
+ * value put on two lines, or joined apart, is still found. A match is tried only where a word starts in the text as it reads, and counts only when it reaches over
+ * something that was passed over. It can only mask, and what it masks too much is page text beside an address or a token.
+ */
+export function maskSqueezed(text: string, shapes: readonly RegExp[], passedOver: RegExp = PASSED_OVER): string {
+  let squeezed = "";
+  const at: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    // A value with a covered word inside it is still that value, so our own mark is read past too.
+    if (text.startsWith("[covered]", i)) {
+      i += "[covered]".length - 1;
+      continue;
+    }
+    if (passedOver.test(text[i]!)) continue;
+    squeezed += text[i];
+    at.push(i);
+  }
+  const starts = at.flatMap((i, k) => (i === 0 || !/[\p{L}\p{N}_]/u.test(text[i - 1]!) ? [k] : []));
+  const hidden = new Set<number>();
+  for (const shape of shapes) {
+    const here = new RegExp(shape.source, `${shape.flags.replace(/[gy]/g, "")}y`);
+    for (const k of starts) {
+      here.lastIndex = 0;
+      const length = squeezed.slice(k).match(here)?.[0].length ?? 0;
+      if (length === 0 || at[k + length - 1]! - at[k]! < length) continue;
+      for (let j = k; j < k + length; j += 1) hidden.add(at[j]!);
+    }
+  }
+  return masked(text, hidden);
+}
 
 /**
  * A value the page shows in separate boxes (stacked, or with a gap) is on separate lines in the text, where no pattern knows it. `glued` lists, as offsets into
@@ -42,7 +92,8 @@ const UNSEEN = /[\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
 export function maskSplit(text: string, glued: unknown, shapes: readonly RegExp[]): string {
   if (!Array.isArray(glued)) return text;
   const hidden = new Set<number>();
-  let past = 0;
+  // The groups come from a script in the page: what they may cost is bounded, whatever they say.
+  let budget = text.length * 4;
   for (const group of glued) {
     if (!Array.isArray(group)) continue;
     let joined = "";
@@ -50,8 +101,11 @@ export function maskSplit(text: string, glued: unknown, shapes: readonly RegExp[
     const parts: Array<{ start: number; end: number }> = [];
     for (const pair of group) {
       const [s, e] = Array.isArray(pair) ? (pair as unknown[]) : [];
-      if (!Number.isSafeInteger(s) || !Number.isSafeInteger(e) || (s as number) < past || (e as number) <= (s as number) || (s as number) >= text.length) continue;
-      past = Math.min(e as number, text.length);
+      if (!Number.isSafeInteger(s) || !Number.isSafeInteger(e) || (s as number) < 0 || (e as number) <= (s as number) || (s as number) >= text.length) continue;
+      const past = Math.min(e as number, text.length);
+      budget -= past - (s as number);
+      // Out of budget: what was not looked at may hold anything, so no text is given at all.
+      if (budget < 0) return "[redacted]";
       const start = joined.length;
       for (let i = s as number; i < past; i += 1) {
         if (UNSEEN.test(text[i]!)) continue;
@@ -71,9 +125,7 @@ export function maskSplit(text: string, glued: unknown, shapes: readonly RegExp[
       }
     }
   }
-  let out = "";
-  for (let i = 0; i < text.length; i += 1) out += !hidden.has(i) ? text[i] : hidden.has(i - 1) ? "" : "[redacted]";
-  return out;
+  return masked(text, hidden);
 }
 
 /** Our status line, then the page text inside the fence. */
@@ -94,15 +146,24 @@ export function snapshotBody(elements: readonly RawElement[], pageText: string, 
     const name = cleanPageText(e.name, 120);
     const value = e.type === "password" ? "" : cleanPageText(e.value, 80);
     const state = [e.disabled ? "disabled" : "", value === "" ? "" : `value=${JSON.stringify(value)}`].filter(Boolean).join(" ");
-    const line = `${e.ref} ${kind} ${JSON.stringify(name)}${state === "" ? "" : ` ${state}`}`;
+    const line = `${e.ref} ${kind} ${JSON.stringify(name)}${state === "" ? "" : ` ${state}`}${e.unchecked === true ? " not-checked" : e.covered === true ? " covered" : ""}`;
     if (size + line.length + 1 > MAX_SNAPSHOT_CHARS - PAGE_TEXT_CHARS) break;
     size += line.length + 1;
     lines.push(line);
-    observed.push(name, ...(value === "" ? [] : [value]));
+    // What may be quoted of an element is the words of it that are seen: its name can hold hidden ones.
+    if (e.covered !== true) observed.push(e.said === undefined ? name : cleanPageText(e.said, 120), ...(value === "" ? [] : [value]));
   }
-  const page = cleanPageText(pageText, PAGE_TEXT_CHARS);
+  const [checked = "", ...unlooked] = pageText.split(UNCHECKED_MARK);
+  const [shownText = "", ...under] = checked.split(VEIL_MARK);
+  const aside = (title: string, parts: string[]): string => {
+    const all = cleanPageText(parts.join(" "), PAGE_TEXT_CHARS * 4);
+    if (all === "") return "";
+    return `\n--- ${title} ---\n${cleanPageText(all, PAGE_TEXT_CHARS / 2)}${all.length > PAGE_TEXT_CHARS / 2 ? "\n(cut: more of this text is not listed)" : ""}`;
+  };
+  const page = cleanPageText(shownText, PAGE_TEXT_CHARS);
   observed.push(page);
-  return { text: `${lines.join("\n")}\n--- page text ---\n${page}`, observed, omitted: elements.length - lines.length + (Number.isSafeInteger(notTagged) && notTagged > 0 ? notTagged : 0) };
+  const kept = aside("covered or not shown: not evidence", under) + aside("not checked, page too large: not evidence; do not report a point failed for it, report it blocked", unlooked);
+  return { text: `${lines.join("\n")}\n--- page text ---\n${page}${kept}`, observed, omitted: elements.length - lines.length + (Number.isSafeInteger(notTagged) && notTagged > 0 ? notTagged : 0) };
 }
 
 /**
@@ -112,6 +173,7 @@ export function snapshotBody(elements: readonly RawElement[], pageText: string, 
  * Only `MAX_ELEMENTS` fit, so the order matters: first what a person can see (in the window and not covered, so a dialog's controls come before those behind
  * it), then the rest of the pane that holds the focus (a detail opened by the last click is focused, and part of it may need scrolling), then the rest in
  * document order. `omitted` is how many did not fit. The page text follows the same idea: the focused pane, then what is visible, then the rest.
+ * What `VEIL` finds covered, cut off or unpainted is left out of all three and listed after `VEIL_MARK`; such an element carries `covered`.
  *
  * The page text joins parts by their boxes on screen, so an address or a number split over elements that touch stays whole for the redaction that follows;
  * a gap is a space, and another line, cell or layer a new line. `glued` names the parts with no source whitespace between them (see `maskSplit`). Refs carry on from `from`, so one from an older snapshot matches nothing.
@@ -153,15 +215,41 @@ export const SNAPSHOT_SCRIPT = `((from) => {
   }
   const all = groups.flat();
   const out = [];
+  const veil = ${VEIL};
+  const joined = ${JOINED};
+  const all_seen = { of: () => false };
+  try {
   for (const el of all.slice(0, ${MAX_ELEMENTS})) {
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
     const ref = 'e' + (from + out.length + 1);
     el.setAttribute('data-fx-ref', ref);
-    const name = el.getAttribute('aria-label') || (el.labels && el.labels[0] ? el.labels[0].innerText : '') || el.getAttribute('placeholder') || el.innerText || (['button', 'submit', 'reset'].includes(type) ? el.value : '') || '';
-    out.push({ ref, tag, role: el.getAttribute('role') || '', type, name: String(name).slice(0, 200), value: (tag === 'input' && type !== 'password' && type !== 'file') || tag === 'textarea' ?String(el.value || '').slice(0, 200) : '', disabled: !!el.disabled, download: el.hasAttribute('download') });
+    const state = veil.of(el);
+    // An empty field shows its placeholder, so that too is something a person reads.
+    const hint = (tag === 'input' || tag === 'textarea') && !el.value ? el.getAttribute('placeholder') || '' : '';
+    const said = state ? '' : String((joined(veil, el) || {}).text || '') || hint;
+    // The name is what a ref is picked by, never what is quoted: where no word of it is seen, or the element has another one, it is named all the same.
+    const named = (box) => String((joined(all_seen, box) || {}).text || '');
+    const some = state ? '' : String((joined(veil, el, true) || {}).text || '');
+    const name = el.getAttribute('aria-label') || (el.labels && el.labels[0] ? named(el.labels[0]) : '') || el.getAttribute('placeholder') || (some.split('[covered]').join('').trim() ? some : named(el)) || (['button', 'submit', 'reset'].includes(type) ? el.value : '') || '';
+    out.push({ ref, tag, role: el.getAttribute('role') || '', type, name: String(name).slice(0, 200), value: (tag === 'input' && type !== 'password' && type !== 'file') || tag === 'textarea' ?String(el.value || '').slice(0, 200) : '', disabled: !!el.disabled, download: el.hasAttribute('download'), ...(state ? { covered: true, ...(state === 'unchecked' ? { unchecked: true } : {}) } : { said: said.slice(0, 200) }) });
   }
   const NL = String.fromCharCode(10);
+  const MARK = String.fromCharCode(${VEIL_MARK.charCodeAt(0)});
+  const UNLOOKED = String.fromCharCode(${UNCHECKED_MARK.charCodeAt(0)});
+  const unmarked = (words) => words.split(MARK).join(' ').split(UNLOOKED).join(' ');
+  // What the page holds but keeps from the eye, and what could not be checked: gathered apart and listed last.
+  const veiled = [], unlooked = [];
+  let veiledSize = 0, unlookedSize = 0;
+  // The text nodes of one unbroken run of source text, wherever each ended up (on screen, covered, a second read): the redactor joins them again.
+  const together = new Map();
+  const order = new Map();
+  const place = (part, offset) => {
+    if (!together.has(part.head)) together.set(part.head, new Map());
+    const nodes = together.get(part.head);
+    if (!nodes.has(part.node)) nodes.set(part.node, []);
+    nodes.get(part.node).push([offset, offset + part.length]);
+  };
   // The page text is joined by what is on screen: parts that touch are one word, whatever boxes they are in.
   let text = '';
   // Offsets into the text of parts with no source whitespace between them, for the redactor: a value stacked or spaced apart must not get past it.
@@ -173,16 +261,27 @@ export const SNAPSHOT_SCRIPT = `((from) => {
     return m.b !== 0 || m.c !== 0 || m.a < 0 || m.d < 0;
   };
   const read = (root, visibleOnly) => {
-    let run = '', parts = [], visible = false, skipped = false, last = null, space = false, broken = false, cut = false, group = 0;
-    const groups = new Map();
+    let run = '', parts = [], visible = false, hidden = false, skipped = false, last = null, space = false, broken = false, cut = false, group = 0;
+    let head = null, group_of = -1;
     const range = document.createRange();
+    let left = false;
     const flush = () => {
-      if (run && (visible || !visibleOnly)) {
-        if (text) text += NL;
-        for (const part of parts) {
-          if (!groups.has(part.group)) groups.set(part.group, []);
-          groups.get(part.group).push([text.length + part.at, text.length + part.at + part.length]);
+      if (run && hidden) {
+        left = true;
+        if (visibleOnly) skipped = true;
+        else if (hidden === 'unchecked') {
+          if (unlookedSize < limit) unlooked.push([run, parts]);
+          unlookedSize += run.length;
+        } else {
+          if (veiledSize < limit) veiled.push([run, parts]);
+          veiledSize += run.length;
         }
+      } else if (run && (visible || !visibleOnly)) {
+        // Where words were left out, a mark stands, so what is around it cannot be read as if they had not been there.
+        if (text) text += NL;
+        if (left) text += '[covered]' + NL;
+        left = false;
+        for (const part of parts) place(part, text.length + part.at);
         text += run;
       } else if (run) skipped = true;
       run = '';
@@ -193,9 +292,9 @@ export const SNAPSHOT_SCRIPT = `((from) => {
       broken = true;
       cut = true;
     };
-    const add = (words, here, first, end, onScreen) => {
+    const add = (node, words, here, first, end, onScreen, under) => {
       let apart = true, gap = '';
-      if (last && !broken && here.cell === last.cell && here.turned === last.turned) {
+      if (last && !broken && under === hidden && here.cell === last.cell && here.turned === last.turned) {
         const p = last.box, h = Math.min(p.height, first.height);
         if (Math.min(p.bottom, first.bottom) - Math.max(p.top, first.top) >= h / 3) {
           const code = words.charCodeAt(0);
@@ -205,9 +304,15 @@ export const SNAPSHOT_SCRIPT = `((from) => {
         } else apart = !(!space && here.line === last.line && first.top > p.top);
       }
       if (apart) flush();
+      hidden = under;
       if (space || cut || !last || here.cell !== last.cell || here.box !== last.holder) group += 1;
       run += apart ? '' : gap;
-      parts.push({ group, at: run.length, length: words.length });
+      if (group !== group_of) {
+        group_of = group;
+        head = node;
+      }
+      if (!order.has(node)) order.set(node, order.size);
+      parts.push({ head, node, at: run.length, length: words.length });
       run += words;
       visible = visible || onScreen;
       last = { box: end, cell: here.cell, turned: here.turned, line: here.line, holder: here.box };
@@ -231,13 +336,13 @@ export const SNAPSHOT_SCRIPT = `((from) => {
         return;
       }
       const stripped = raw.replace(/[ \\t\\r\\n]+$/, '');
-      const words = style.whiteSpace.startsWith('pre') ? stripped.slice(start) : stripped.slice(start).replace(/[ \\t\\r\\n]+/g, ' ');
+      const words = unmarked(style.whiteSpace.startsWith('pre') ? stripped.slice(start) : stripped.slice(start).replace(/[ \\t\\r\\n]+/g, ' '));
       range.selectNodeContents(node);
       const rects = Array.from(range.getClientRects());
       if (!rects.length) return;
       if (start > 0) space = true;
       const onScreen = visibleOnly && rects.some((rect) => seen(parent, rect));
-      add(words, { ...here, rtl: style.direction === 'rtl' }, boxAt(node, start, rects[0]), boxAt(node, stripped.length - 1, rects[rects.length - 1]), onScreen);
+      add(node, words, { ...here, rtl: style.direction === 'rtl' }, boxAt(node, start, rects[0]), boxAt(node, stripped.length - 1, rects[rects.length - 1]), onScreen, veil.of(parent, rects));
       space = stripped.length < raw.length;
     };
     // What an element's text inherits, worked out on the way down.
@@ -256,11 +361,13 @@ export const SNAPSHOT_SCRIPT = `((from) => {
       if (node.tagName === 'SELECT') {
         if (style.visibility !== 'visible') return;
         const onScreen = visibleOnly && seen(node, node.getClientRects()[0]);
+        const under = veil.of(node, Array.from(node.getClientRects()));
         for (const option of node.options) {
           flush();
           if (text.length >= limit) break;
-          run = option.label.trim();
+          run = unmarked(option.label.trim());
           visible = onScreen;
+          hidden = under;
         }
         flush();
         stop();
@@ -272,7 +379,8 @@ export const SNAPSHOT_SCRIPT = `((from) => {
         cell: structural ? node : here.cell,
         turned: turns(style) ? node : here.turned,
         line: inline ? here.line : node,
-        box: here.box && (flex || display.startsWith('inline') || display === 'contents' || display.startsWith('ruby')) ? here.box : node,
+        // A span is a run of words whatever it is styled as: put on two lines by the page, it still belongs to what holds it.
+        box: here.box && (flex || node.tagName === 'SPAN' || display.startsWith('inline') || display === 'contents' || display.startsWith('ruby')) ? here.box : node,
       };
       const flexes = /flex|grid/.test(display) || (display === 'contents' && flex);
       const closed = node.tagName === 'DETAILS' && !node.open;
@@ -280,7 +388,7 @@ export const SNAPSHOT_SCRIPT = `((from) => {
     };
     if (root && shown(root)) walk(root, { cell: null, turned: null, line: root, box: null }, false);
     flush();
-    for (const group of groups.values()) if (group.length > 1) glued.push(group);
+    if (left && text) text += NL + '[covered]';
     return skipped;
   };
   if (pane) read(pane, false);
@@ -291,5 +399,38 @@ export const SNAPSHOT_SCRIPT = `((from) => {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node && !unshown; node = walker.nextNode()) unshown = !!node.nodeValue.trim() && !node.parentElement.closest('script,style,noscript,template,textarea');
   }
-  return { elements: out, omitted: all.length - out.length, text: text.slice(0, ${PAGE_TEXT_CHARS * 2}), glued, unshown };
+  // Each of the three sections is cut on its own, before the next one's offsets are taken; what lay past a cut is no longer joined to anything.
+  const cutAt = (from) => {
+    text = text.slice(0, from) + text.slice(from).slice(0, ${PAGE_TEXT_CHARS * 2});
+    for (const nodes of together.values()) {
+      for (const [node, copies] of nodes) {
+        const kept = copies.filter(([start]) => start < text.length);
+        if (kept.length) nodes.set(node, kept);
+        else nodes.delete(node);
+      }
+    }
+  };
+  cutAt(0);
+  for (const [mark, list] of [[MARK, veiled], [UNLOOKED, unlooked]]) {
+    if (!list.length) continue;
+    const from = text.length;
+    text += NL + mark;
+    for (const [run, parts] of list) {
+      text += NL;
+      for (const part of parts) place(part, text.length + part.at);
+      text += run;
+    }
+    cutAt(from);
+  }
+  // Once with each node's first copy and once with its last, so a value is joined up both where it was first printed and in the full read.
+  for (const nodes of together.values()) {
+    if (nodes.size < 2) continue;
+    const list = Array.from(nodes).sort((a, b) => order.get(a[0]) - order.get(b[0]));
+    glued.push(list.map(([, copies]) => copies[0]));
+    if (list.some(([, copies]) => copies.length > 1)) glued.push(list.map(([, copies]) => copies[copies.length - 1]));
+  }
+  return { elements: out, omitted: all.length - out.length, text, glued, unshown };
+  } finally {
+    veil.done();
+  }
 })`;

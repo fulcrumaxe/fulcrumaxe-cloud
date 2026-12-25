@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildInsight } from "../apps/pipeline/pipeline-insight.js";
-import { verifySection, verifySourceView, verifyAttemptView,VERIFY_REFUSED_LEAD, VERIFY_REPORTED_FAIL_SENTENCE, VERIFY_SANDBOX_SIGN_IN_SENTENCE, VERIFY_BUG_LABEL, VERIFY_DETAIL_SENTENCES, VERIFY_HEADING, VERIFY_HOLD_SENTENCES, VERIFY_METHOD_WORDS, VERIFY_REASON_SENTENCES, VERIFY_REASON_UNKNOWN, VERIFY_STATUS_WORDS, VERIFY_STEP_WORDS } from "../apps/pipeline/pipeline-verify.js";
+import { verifySection, verifySourceView, verifyAttemptView,VERIFY_REFUSED_LEAD, VERIFY_REPORTED_FAIL_SENTENCE, VERIFY_UNSURE_SENTENCES, VERIFY_SANDBOX_SIGN_IN_SENTENCE, VERIFY_BUG_LABEL, VERIFY_DETAIL_SENTENCES, VERIFY_HEADING, VERIFY_HOLD_SENTENCES, VERIFY_METHOD_WORDS, VERIFY_REASON_SENTENCES, VERIFY_REASON_UNKNOWN, VERIFY_STATUS_WORDS, VERIFY_STEP_WORDS } from "../apps/pipeline/pipeline-verify.js";
 
 const PACKAGES = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages");
 const fx = (name) => JSON.parse(readFileSync(join(PACKAGES, "api", "fixtures", "v1", "getWorkItemActivity", name), "utf8"));
@@ -373,6 +373,14 @@ describe("D#6 P5: a check run in the sandbox", () => {
     const seen = { ...attempt, journeys: [{ ...attempt.journeys[0], reason: null, reported_fail: true }] };
     expect(verifyAttemptView(seen).journeys[0]).toMatchObject({ reason: VERIFY_REPORTED_FAIL_SENTENCE, refused: VERIFY_REFUSED_LEAD + "GET billing." });
     expect(verifyAttemptView({ ...seen, journeys: [{ ...seen.journeys[0], seen_on: "abc1234" }] }).journeys[0].reason).toBe(VERIFY_REPORTED_FAIL_SENTENCE + " Seen failing on version abc1234; staging has changed since.");
+    // D#6: a fault seen on a look that could not be relied on says that, and never the code.
+    for (const why of ["page_too_large", "text_hidden", "text_unseen"]) {
+      const said = verifyAttemptView({ ...seen, journeys: [{ ...seen.journeys[0], seen_unsure: why }] }).journeys[0].reason;
+      expect(said).toBe(VERIFY_UNSURE_SENTENCES[why]);
+      expect(said).not.toContain(why);
+    }
+    // The tester's own "blocked" on such a point says why too, not only that it was blocked.
+    expect(verifyAttemptView({ ...attempt, journeys: [{ ...attempt.journeys[0], reason: "blocked", seen_unsure: "text_unseen" }] }).journeys[0].reason).toBe(VERIFY_UNSURE_SENTENCES.text_unseen);
     const line = (patch) => verifyAttemptView({ ...attempt, journeys: [{ ...attempt.journeys[0], ...patch }] }).journeys[0].refused;
     expect(line({ refused: ["GET billing", "GET billing"], refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "GET billing and more.");
     expect(line({ refused: undefined, refused_more: true })).toBe(VERIFY_REFUSED_LEAD + "more actions than can be listed here.");

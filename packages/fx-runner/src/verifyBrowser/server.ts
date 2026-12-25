@@ -5,7 +5,7 @@ import { bypassAllowedFor } from "./bypass.js";
 import { proofLine, proofValues } from "./download.js";
 import { findChromium, launchDriver, ToolError, type DriverConfig, type PageDriver } from "./driver.js";
 import { SIGNED_IN_AS_UNAVAILABLE, groundAnswer, MAX_CONSOLE_ERRORS } from "./ground.js";
-import { MAX_HAND_BACKS, handBackText, lackingIds, missingEvidence, notPassed, stricter, withdraw, type Written } from "./handBack.js";
+import { MAX_HAND_BACKS, handBackText, lackingIds, missingEvidence, notPassed, stricter, withdraw, type SeenFailUnsure, type Written } from "./handBack.js";
 import { ANSWER_SCHEMA, REFUSAL_SETTLE_MS, type RefusalLog } from "./refusals.js";
 import { isAllowedUrl, parseBase, resolveOpenPath, type BasePin } from "./pin.js";
 import { cleanPageText, fenced, MAX_RESULT_CHARS, snapshotBody } from "./snapshot.js";
@@ -33,7 +33,7 @@ const REF = { type: "string", max: 8 } as const;
 export const TOOLS: Readonly<Record<string, ToolDef>> = {
   begin_journey: { description: "Start checking a journey, by its id, before any other browser tool; call it again to switch journeys. An answer may quote only what the page showed while that journey was being checked.", props: { id: { type: "string", max: 40 } }, required: ["id"] },
   open: { description: "Open a page of the app by path, for example /items. Takes a path that starts with one slash, never an address.", props: { path: { type: "string", max: 500 } }, required: ["path"] },
-  snapshot: { description: "List the visible buttons, links, fields, headings and status elements with refs (e1, e2, ...), and a slice of the page text.", props: {}, required: [] },
+  snapshot: { description: "List the visible buttons, links, fields, headings and status elements with refs (e1, e2, ...), and a slice of the page text. What is covered or not shown is marked and listed apart, and may not be quoted.", props: {}, required: [] },
   click: { description: "Click the element with this ref from the latest snapshot. count 2 double-clicks (a desktop-style icon opens its app with a double-click; one click only selects it). A taskbar or toolbar button opens with one click.", props: { ref: REF, count: { type: "integer", max: 2 } }, required: ["ref"] },
   type: { description: "Type text into the text field or textarea with this ref. Password and file fields are refused.", props: { ref: REF, text: TEXT }, required: ["ref", "text"] },
   select: { description: "Choose an option, by its visible label, in the select with this ref.", props: { ref: REF, option: TEXT }, required: ["ref", "option"] },
@@ -152,6 +152,18 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   const journeyWrites = new Map<string, number>();
   // Bug 177: the page reloads (and same-URL navigations) the driver performed, attributed the same way. Every begun journey has an entry, 0 when none: the cloud trusts a claimed `reloaded` only against this.
   const journeyReloads = new Map<string, number>();
+  // For each journey, why its latest looks cannot be relied on, if they cannot; a later whole look at the page clears it.
+  const poorLook = new Map<string, SeenFailUnsure>();
+  // The journeys whose reported fail rests on such a look, fixed when it was reported.
+  const unsureFail = new Map<string, SeenFailUnsure>();
+  // The journeys whose latest look at the page showed all of it, with no action since.
+  const seenWhole = new Set<string>();
+  // For each journey, what it waited for or read that is on the page and kept from the eye, and has not been seen since.
+  const unseen = new Map<string, Set<string>>();
+  // With `savesPoints`: the journeys whose fail was saved with nothing against it. Nothing seen later takes that back.
+  const cleanFails = new Set<string>();
+  // The journeys reported blocked while such a text stood.
+  const unseenBlocked = new Set<string>();
   // The browser's reload count as it stood after each journey's last reload: a fact read at that count or later was read after it.
   const lastReloadAt = new Map<string, number>();
   // The browser's reload count at each journey's last counted write, and at its last action on the page: only a page loaded past the change can show that it is still there.
@@ -231,6 +243,19 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   /** A checked answer with the server's own facts about it, as the browser has them now. */
   const compose = (journeys: Written["journeys"], extra: Record<string, unknown>, waiting: ReturnType<RefusalLog["waiting"]> | undefined): Written => {
     const answer = { journeys };
+    // A look that was cut off or had words hidden, and a text that cannot be seen, are no proof of a fault: such a point goes to a person, marked as one the tester saw fail
+    // so it is never asked into a pass. Nor does a point pass while a text waited for or read in it is still kept from the eye: another line must not stand in for it.
+    for (const j of answer.journeys) {
+      if (j.result === "pass" && (unseen.get(j.id)?.size ?? 0) > 0) {
+        j.result = "blocked";
+        j.unseen_text = true;
+      }
+      if (j.result === "blocked" && unseenBlocked.has(j.id) && j.seen_fail_unsure === undefined) j.unseen_text = true;
+      const why = unsureFail.get(j.id);
+      if (j.result !== "fail" || why === undefined) continue;
+      j.result = "blocked";
+      j.seen_fail_unsure = why;
+    }
     // The error count is the server's own, journey by journey: what the model sent is replaced.
     for (const j of answer.journeys) j.console_errors = Math.min(trace.errorsOf(j.id), MAX_CONSOLE_ERRORS);
     // Bug 175: for every journey this answer names that was begun, how many writes the browser saw while it was checked. Left out when no browser ever started (nothing was observed).
@@ -356,7 +381,23 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       // does not call it the wrong account either.
       const extra = login !== undefined ? { signed_in_as: login } : driver !== undefined ? { signed_in_as_unavailable: SIGNED_IN_AS_UNAVAILABLE } : { browser_not_started: true };
       const given = (JSON.parse(verdict.json) as Written).journeys;
+      // Judged when a fail is reported; another word leaves a saved fail as it was judged. Proof a person can see keeps a fail a fail: the server's own count of console
+      // errors, or the line the tester quotes as `visible_fault`, which it must have been shown.
       const partial = a.more === true;
+      for (const j of given) {
+        const fault = j.visible_fault;
+        delete j.visible_fault;
+        const hidden = (unseen.get(j.id)?.size ?? 0) > 0;
+        if (j.result === "blocked" && hidden) unseenBlocked.add(j.id);
+        else unseenBlocked.delete(j.id);
+        if (j.result !== "fail") continue;
+        const proof = trace.errorsOf(j.id) > 0 || (typeof fault === "string" && trace.sawFact(j.id, fault));
+        const why = proof ? undefined : hidden ? "text_unseen" : poorLook.get(j.id);
+        if (why === undefined) {
+          unsureFail.delete(j.id);
+          if (opts.savesPoints === true && !(partial && !journeyWrites.has(j.id))) cleanFails.add(j.id);
+        } else if (!cleanFails.has(j.id)) unsureFail.set(j.id, why);
+      }
       const { all: journeys, kept, early } = opts.savesPoints === true ? save(given, partial) : { all: given, kept: [], early: [] };
       const notes = `${kept.length === 0 ? "" : `; saved as fail before and still fail: ${kept.join(", ")}`}${early.length === 0 ? "" : `; not saved, call begin_journey first: ${early.join(", ")}`}`;
       let answer = compose(journeys, extra, waiting);
@@ -407,6 +448,22 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     if (!trace.takeCall()) return fail("call_budget_used", "submit_answer now");
     const d = await browser();
     const blockedBefore = d.blocked().navigations;
+    const large = d.tooLarge?.() ?? 0;
+    const hidden = d.textHidden?.() ?? 0;
+    const noteTooLarge = (): void => {
+      if ((d.tooLarge?.() ?? 0) > large && currentJourney !== undefined) {
+        poorLook.set(currentJourney, "page_too_large");
+        seenWhole.delete(currentJourney);
+      }
+    };
+    if (ACTIONS.has(name as string) && currentJourney !== undefined) seenWhole.delete(currentJourney);
+    const unseenBefore = d.unseen?.() ?? 0;
+    const noteUnseen = (): boolean => {
+      if ((d.unseen?.() ?? 0) <= unseenBefore || currentJourney === undefined) return false;
+      const set = unseen.get(currentJourney) ?? new Set<string>();
+      unseen.set(currentJourney, set.add(name === "wait_text" ? `text:${String(a.text)}` : `ref:${String(a.ref)}`));
+      return true;
+    };
     const str = (k: string): string => a[k] as string;
     let reply: Reply;
     if (ACTIONS.has(name as string)) opts.refusals?.acted();
@@ -427,6 +484,10 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           const left = snap.omitted === 0 ? "" : `\n${snap.omitted} more elements are not listed. Opening, closing or filtering something, or clicking further down, brings others in.`;
           const unshown = page.unshown === true ? "\nThe page has text, but none of it is shown right now (it may still be appearing). Wait, then take a new snapshot." : "";
           reply = ok(fenced(`blocked_requests: ${d.blocked().requests}${left}${unshown}`, snap.text));
+          if (currentJourney !== undefined && (d.tooLarge?.() ?? 0) === large && !snap.text.includes("[redacted]")) {
+            poorLook.delete(currentJourney);
+            seenWhole.add(currentJourney);
+          }
           break;
         }
         case "click":
@@ -462,17 +523,24 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           break;
         case "wait_text": {
           const found = await d.waitText(str("text"), (a.seconds === undefined ? 5 : (a.seconds as number)) * 1000);
-          reply = typeof found === "string" ? fromPage("text_visible", found, 300) : ok(found ? "text_visible" : "text_not_visible");
+          // Seen now: what was hidden before is not held against the point.
+          if (found !== false && currentJourney !== undefined) unseen.get(currentJourney)?.delete(`text:${str("text")}`);
+          reply = typeof found === "string" ? fromPage("text_visible", found, 300) : ok(found ? "text_visible" : (d.tooLarge?.() ?? 0) > large ? "text_not_checked: the page was too large to check; report the point blocked, not failed" : noteUnseen() ? 'text_unseen: the text is on the page but cannot be seen. If you can also SEE a fault (an error, a wrong value), add "visible_fault": "<the line that shows it>" to this journey when you answer; without it a person judges this point. A pass also goes to a person while this text stays unseen: uncover it and look for it again if you can.' : "text_not_visible");
           break;
         }
         default: {
           // read_number
           const text = cleanPageText(await d.textOf(str("ref")), 300);
           const numbers = numbersIn(text);
-          reply = fromPage(`numbers: ${JSON.stringify(numbers)}`, text);
+          const partly = (d.textHidden?.() ?? 0) > hidden;
+          // Where a snapshot has just shown the whole page, the tester has the words; else what is missing may only be hidden.
+          if (partly && currentJourney !== undefined && !seenWhole.has(currentJourney) && !poorLook.has(currentJourney)) poorLook.set(currentJourney, "text_hidden");
+          reply = fromPage(`numbers: ${JSON.stringify(numbers)}${partly ? " (part of this text is hidden from you: if what you look for is missing, report the point blocked, not failed)" : ""}`, text);
         }
       }
     } catch (error) {
+      noteTooLarge();
+      noteUnseen();
       settleWrites();
       lastActionAt = Date.now();
       // A refused navigation aborts the load, which the browser reports as a failure: it is the origin pin that answers, not the failure.
@@ -480,6 +548,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       if (left !== undefined) return left;
       throw error;
     }
+    noteTooLarge();
     settleWrites();
     lastActionAt = Date.now();
     return (await afterAction(d, blockedBefore)) ?? reply;

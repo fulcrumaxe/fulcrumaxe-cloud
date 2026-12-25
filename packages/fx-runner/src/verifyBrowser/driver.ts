@@ -1,6 +1,6 @@
 import { accessSync, constants as fsConstants, existsSync, promises as fs, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import type { Browser, BrowserContext, Page } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import type { LoginSession } from "../commands/verifyLogin.js";
 import { identityGetter, signedInAs } from "./identity.js";
 import { loadPlaywright } from "./loadPlaywright.js";
@@ -11,6 +11,7 @@ import type { RefusalLog, SeenRequest } from "./refusals.js";
 import { hostRulesArg, isAllowedUrl, type BasePin } from "./pin.js";
 import { startOriginProxy, type OriginProxy } from "./proxy.js";
 import { SNAPSHOT_SCRIPT, type RawElement } from "./snapshot.js";
+import { SEEN_TEXT, SHOWN_ROW, UNCHECKED_MARK } from "./veil.js";
 // The record names this job's TMPDIR so a re-claim can remove the folder of a server killed before its own `close` (settingsFile.ts `clearVerifyLeftovers`).
 import { BROWSER_TMP_PREFIX, BROWSER_TMP_RECORD } from "./tmpRecord.js";
 
@@ -84,6 +85,15 @@ export const WEBRTC_FLAG = "--force-webrtc-ip-handling-policy=disable_non_proxie
 /** Runs in every frame before the page's own script: WebRTC cannot be constructed. */
 const NO_WEBRTC_SCRIPT = "for (const n of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel']) Object.defineProperty(window, n, { value: undefined, configurable: false, writable: false });";
 
+/**
+ * Runs one of our own page scripts against a found element. An element handle does not call a script given as text, so the element is put where the script picks
+ * it up, and the text goes over the browser's control channel, which the page's content policy does not apply to.
+ */
+async function onElement(page: Page, found: Locator, script: string): Promise<unknown> {
+  await found.evaluate((el) => void ((el as unknown as { ownerDocument: { defaultView: { fxLooked?: unknown } } }).ownerDocument.defaultView.fxLooked = el));
+  return page.evaluate(`(() => { const el = window.fxLooked; delete window.fxLooked; return (${script})(el); })()`);
+}
+
 /** A refusal with a closed code. The message is the code: nothing a page said is ever in it. */
 export class ToolError extends Error {
   constructor(readonly code: string) {
@@ -110,6 +120,12 @@ export interface PageDriver {
   downloadCheck(ref: string): Promise<DownloadProof>;
   waitText(text: string, ms: number): Promise<boolean | string>;
   textOf(ref: string): Promise<string>;
+  /** How often a look so far met a page too large to check all of. */
+  tooLarge?(): number;
+  /** How many times text read from one element had words hidden from the tester (the redacting driver's own count). */
+  textHidden?(): number;
+  /** How often a waited-for or read text so far was on the page and kept from the eye. */
+  unseen?(): number;
   /** Requests the route refused: all of them, and the ones that were page navigations. */
   blocked(): { requests: number; navigations: number };
   /**
@@ -139,6 +155,8 @@ export interface PageDriver {
 }
 
 export interface DriverConfig {
+  /** The page's size; the browser's own default when absent. */
+  viewport?: { width: number; height: number };
   base: BasePin;
   executablePath: string;
   jobDir: string;
@@ -264,6 +282,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     // non-proxied UDP and the constructors are removed from each page.
     browser = await pw.chromium.launch({ executablePath: cfg.executablePath, headless: true, chromiumSandbox: true, env, args: ["--disable-shared-workers", NO_POPUPS_FLAG, `--proxy-server=http://127.0.0.1:${proxy.port}`, PROXY_BYPASS_FLAG, hostRulesArg(cfg.base), WEBRTC_FLAG, ...(cfg.trustedCaSpki === undefined ? [] : [`--ignore-certificate-errors-spki-list=${cfg.trustedCaSpki}`])], timeout: NAVIGATION_MS });
     const context: BrowserContext = await browser.newContext({
+      ...(cfg.viewport === undefined ? {} : { viewport: cfg.viewport }),
       serviceWorkers: "block",
       acceptDownloads: false,
       permissions: [],
@@ -275,6 +294,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     let blockedRequests = 0;
     let writesSeen = 0;
     let reloadsSeen = 0;
+    let tooLarge = 0;
+    let unseen = 0;
     let reloadsSinceWrite = 0;
     let lastWriteAt: number | undefined;
     // Bug 178: when each same-origin request still being counted started (an EventSource stream aside), so the server can wait for a quiet moment before it decides which journey a late request belongs to.
@@ -539,6 +560,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         guard(async () => {
           const found = (await page.evaluate(`${SNAPSHOT_SCRIPT}(${refs})`)) as { elements: RawElement[]; text: string; omitted: number; glued: number[][][]; unshown: boolean };
           refs += found.elements.length;
+          if (found.text.includes(UNCHECKED_MARK) || found.elements.some((e) => e.unchecked === true)) tooLarge += 1;
           return found;
         }),
       click: (ref, count) =>
@@ -599,26 +621,53 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         }),
       waitText: async (text, ms) => {
         try {
-          const hit = page.getByText(text).first();
-          await hit.waitFor({ state: "visible", timeout: Math.min(ms, ACTION_MS) });
-          // The text of the row the match sits in (a label with its value), so a fact such as `Runs in Local-only` can be read and quoted;
-          // a dt brings its dd, a th or td its row, anything else its parent element.
-          const row = await hit.evaluate((el) => {
-            const dt = el.closest("dt");
-            if (dt !== null) {
-              const dd = dt.nextElementSibling;
-              return `${(dt as unknown as { innerText: string }).innerText} ${dd === null ? "" : (dd as unknown as { innerText: string }).innerText}`;
+          const found = page.getByText(text);
+          let unlooked = false;
+          // A match is on the page and kept from the eye.
+          let veiled = false;
+          const until = Date.now() + Math.min(ms, ACTION_MS);
+          await found.first().waitFor({ state: "visible", timeout: Math.min(ms, ACTION_MS) });
+          // Playwright calls a covered match visible. The first of the matches that a person can see counts, and until the time is up one may still come into view.
+          for (;;) {
+            const count = Math.min(await found.count(), 100);
+            for (let i = 0; i < count; i += 1) {
+              const hit = found.nth(i);
+              if (!(await hit.isVisible())) continue;
+              // The text of the row the match sits in, so a fact such as `Runs in Local-only` can be read and quoted.
+              const row = (await onElement(page, hit, SHOWN_ROW)) as string | false | null;
+              if (row === false) unlooked = true;
+              else if (row !== null) return row === "" ? true : row;
+              else veiled = true;
+              if (Date.now() >= until) break;
             }
-            const box = el.closest("tr, li, dd") ?? el.parentElement ?? el;
-            return (box as unknown as { innerText: string }).innerText;
-          }).catch(() => "");
-          return row === "" ? true : row;
+            if (Date.now() >= until) {
+              if (unlooked) tooLarge += 1;
+              else if (veiled) unseen += 1;
+              return false;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
         } catch {
           // fx-swallow-ok: text that did not appear in time is the answer false, not a failure
           return false;
         }
       },
-      textOf: (ref) => guard(async () => (await target(ref)).innerText()),
+      textOf: (ref) =>
+        guard(async () => {
+          const loc = await target(ref);
+          const seen = (await onElement(page, loc, SEEN_TEXT)) as { text: string } | false | null;
+          if (seen === false) {
+            tooLarge += 1;
+            throw new ToolError("page_too_large");
+          }
+          if (seen === null) {
+            unseen += 1;
+            throw new ToolError("refused_element");
+          }
+          return seen.text;
+        }),
+      tooLarge: () => tooLarge,
+      unseen: () => unseen,
       writes: () => writesSeen,
       reloads: () => reloadsSeen,
       reloadsSinceWrite: () => reloadsSinceWrite,

@@ -572,3 +572,161 @@ describe("only page content is logged (fix round 2)", () => {
     await r.server.stop();
   });
 });
+
+describe("a page too large to check", () => {
+  class TooLarge extends FakeDriver {
+    large = 0;
+    tooLarge(): number {
+      return this.large;
+    }
+    override async scan() {
+      this.large += 1;
+      return super.scan();
+    }
+  }
+  it("turns a fail of that journey into blocked, and leaves another journey's fail alone", async () => {
+    const r = rig(PAGES, { openDriver: async (cfg) => new TooLarge(PAGES, cfg) }, false);
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("open", { path: "/" });
+    await r.call("snapshot");
+    await r.call("begin_journey", { id: "c2" });
+    await r.call("open", { path: "/settings" });
+    const journey = (id: string) => ({ ...ENVELOPE("Settings page").journeys[0]!, id, result: "fail", steps: [] });
+    expect((await r.call("submit_answer", { envelope: { journeys: [journey("c1"), journey("c2")] } })).isError).toBe(false);
+    const written = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { journeys: Array<{ id: string; result: string }> };
+    expect(written.journeys.map((j) => [j.id, j.result])).toEqual([["c1", "blocked"], ["c2", "fail"]]);
+    expect(written.journeys.map((j) => (j as { seen_fail_unsure?: string }).seen_fail_unsure)).toEqual(["page_too_large", undefined]);
+    await r.server.stop();
+  });
+
+  /** The first snapshot is cut off; every later one shows the whole page. */
+  class CutOnce extends TooLarge {
+    override async scan() {
+      if (this.large === 0) return super.scan();
+      return FakeDriver.prototype.scan.call(this);
+    }
+  }
+  const verdict = async (make: (cfg: ConstructorParameters<typeof FakeDriver>[1]) => FakeDriver, calls: Array<[string, Record<string, unknown>?]>) => {
+    const r = rig(PAGES, { openDriver: async (cfg) => make(cfg) }, false);
+    await r.call("begin_journey", { id: "c1" });
+    for (const [name, args] of calls) await r.call(name, args);
+    await r.call("submit_answer", { envelope: { journeys: [{ ...ENVELOPE("Settings page").journeys[0]!, id: "c1", result: "fail", steps: [] }] } });
+    const written = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { journeys: Array<{ result: string; seen_fail_unsure?: string }> };
+    await r.server.stop();
+    return written.journeys[0]!;
+  };
+
+  it("keeps a fail that rests on a later whole look at the page", async () => {
+    expect(await verdict((cfg) => new CutOnce(PAGES, cfg), [["open", { path: "/" }], ["snapshot"], ["snapshot"]])).toMatchObject({ result: "fail" });
+    expect(await verdict((cfg) => new CutOnce(PAGES, cfg), [["open", { path: "/" }], ["snapshot"]])).toMatchObject({ result: "blocked", seen_fail_unsure: "page_too_large" });
+  });
+
+  it("keeps a fail when the page logged an error, which rests on no look", async () => {
+    const noisy = (cfg: ConstructorParameters<typeof FakeDriver>[1]) =>
+      new (class extends TooLarge {
+        override async scan() {
+          cfg!.onConsole("error", "boom");
+          return super.scan();
+        }
+      })(PAGES, cfg);
+    expect(await verdict(noisy, [["open", { path: "/" }], ["snapshot"]])).toMatchObject({ result: "fail" });
+  });
+
+  it("does not let a fail stand on text the tester had hidden from it", async () => {
+    class Hidden extends FakeDriver {
+      hid = 0;
+      textHidden(): number {
+        return this.hid;
+      }
+      override async textOf() {
+        this.hid += 1;
+        return "[redacted]";
+      }
+    }
+    const make = (cfg: ConstructorParameters<typeof FakeDriver>[1]) => new Hidden(PAGES, cfg);
+    expect(await verdict(make, [["open", { path: "/" }], ["read_number", { ref: "e1" }]])).toMatchObject({ result: "blocked", seen_fail_unsure: "text_hidden" });
+    // A snapshot that has just shown the whole page gave the tester the words.
+    expect(await verdict(make, [["open", { path: "/" }], ["snapshot"], ["read_number", { ref: "e1" }]])).toMatchObject({ result: "fail" });
+  });
+});
+
+describe("a text that is on the page but cannot be seen", () => {
+  /** Waiting for `Saved` finds it only where no one can see it. */
+  class Unseen extends FakeDriver {
+    hits = 0;
+    unseen(): number {
+      return this.hits;
+    }
+    override async waitText() {
+      this.hits += 1;
+      return false;
+    }
+  }
+  const journey = (id: string, result: string, extra: Record<string, unknown> = {}) => ({ ...ENVELOPE("Settings page").journeys[0]!, id, result, steps: [], ...extra });
+  const run = async (answers: Array<Record<string, unknown>>, hidAt: readonly string[]) => {
+    const r = rig(PAGES, { openDriver: async (cfg) => new Unseen(PAGES, cfg!) }, false);
+    for (const answer of answers) {
+      await r.call("begin_journey", { id: answer.id as string });
+      await r.call("open", { path: "/settings" });
+      if (hidAt.includes(answer.id as string)) await r.call("wait_text", { text: "Saved" });
+      await r.call("snapshot");
+    }
+    await r.call("submit_answer", { envelope: { journeys: answers } });
+    const written = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { journeys: Array<Record<string, unknown>> };
+    await r.server.stop();
+    return written.journeys;
+  };
+
+  it("keeps a fail that also has visible proof, and sends one that rests only on the hidden text to a person", async () => {
+    const [proven] = await run([journey("c1", "fail", { visible_fault: "Settings page" })], ["c1"]);
+    expect(proven).toMatchObject({ result: "fail" });
+    expect(proven).not.toHaveProperty("visible_fault");
+    const [hidden] = await run([journey("c1", "fail")], ["c1"]);
+    expect(hidden).toMatchObject({ result: "blocked", seen_fail_unsure: "text_unseen" });
+    // A quote the tester was never shown is no proof.
+    expect((await run([journey("c1", "fail", { visible_fault: "Error 500" })], ["c1"]))[0]).toMatchObject({ result: "blocked" });
+    expect((await run([journey("c1", "blocked")], ["c1"]))[0]).toMatchObject({ result: "blocked", unseen_text: true });
+  });
+
+  it("sends a pass to a person while the text waited for is still unseen, whatever else was seen", async () => {
+    expect((await run([journey("c1", "pass")], ["c1"]))[0]).toMatchObject({ result: "blocked", unseen_text: true });
+    expect((await run([journey("c1", "pass")], []))[0]).toMatchObject({ result: "pass" });
+  });
+
+  it("does not take back a saved clean fail when a hidden text turns up later", async () => {
+    const r = rig(PAGES, { openDriver: async (cfg) => new Unseen(PAGES, cfg!), savesPoints: true }, false);
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("open", { path: "/settings" });
+    await r.call("snapshot");
+    await r.call("submit_answer", { envelope: { journeys: [journey("c1", "fail")] }, more: true });
+    await r.call("wait_text", { text: "Saved" });
+    await r.call("submit_answer", { envelope: { journeys: [journey("c1", "fail")] } });
+    const written = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8")) as { journeys: Array<Record<string, unknown>> };
+    await r.server.stop();
+    expect(written.journeys[0]).toMatchObject({ result: "fail" });
+    expect(written.journeys[0]).not.toHaveProperty("seen_fail_unsure");
+  });
+
+  it("does not let a hit on one point touch another with its own proof", async () => {
+    const [first, second] = await run([journey("c1", "fail"), journey("c2", "fail")], ["c1"]);
+    expect(first).toMatchObject({ result: "blocked" });
+    expect(second).toMatchObject({ result: "fail" });
+  });
+
+  it("never lets a pass quote across the place where words were left out", async () => {
+    class Gap extends FakeDriver {
+      override async scan() {
+        return { ...(await super.scan()), text: "Payment\n[covered]\nconfirmed" };
+      }
+    }
+    const r = rig(PAGES, { openDriver: async (cfg) => new Gap(PAGES, cfg!) }, false);
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("open", { path: "/settings" });
+    await r.call("snapshot");
+    for (const fact of ["Payment confirmed", "Payment [covered] confirmed"]) {
+      const reply = await r.call("submit_answer", { envelope: { journeys: [journey("c1", "pass", { steps: [{ did: "paid", dom_fact: fact }] })] } });
+      expect(reply.isError).toBe(true);
+    }
+    await r.server.stop();
+  });
+});
