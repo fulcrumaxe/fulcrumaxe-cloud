@@ -9,7 +9,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
 import { readUnfinishedRows, STAGE_TICK_MINUTES } from "@fx/core/src/verify/queue.js";
-import { saveVerifySettings } from "@fx/core/src/verify/rows.js";
+import { finishVerifyRow, openVerifyAgainRow, saveVerifySettings, startRunning } from "@fx/core/src/verify/rows.js";
 import { readItemVerify } from "@fx/core/src/work-items/itemVerify.js";
 import { plannedFixture, row as planRow, type PlannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
 import { configureErrorReporter } from "@fx/telemetry";
@@ -793,6 +793,87 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
       await sweep();
       expect(host.targets.length).toBeGreaterThan(0);
       expect(host.targets.every((t) => t.codeRepo?.name === "widgets-public")).toBe(true);
+    });
+  });
+
+  describe("Verify again of a merge the app already runs", () => {
+    /** A first check that was deployed by an order and ended `unverified`, then a person's "Verify again": the new row is pending, attempt 2. */
+    async function again(o: { orderState?: "failed" } = {}) {
+      const first = await deployed(a);
+      if (o.orderState === "failed") await forceOrder(first.orderId, `state = 'failed', failure_code = 'exit_nonzero', exit_code = 1, finished_at = now()`);
+      const item = (await admin.query(`SELECT work_item_id FROM verify_rows WHERE id = $1`, [first.row.id])).rows[0].work_item_id as string;
+      await tenant(a, (c) => finishVerifyRow(c, a.accountId, first.row.id, { status: "unverified", reason: "run_failed" }));
+      await tenant(a, (c) => openVerifyAgainRow(c, a.accountId, item));
+      const row = (await rowsOf(first.repo))[1]!;
+      expect(row.status).toBe("pending");
+      return { ...first, row, item };
+    }
+    const rowNow = async (repo: string) => (await rowsOf(repo))[1]!;
+
+    it("starts on the live commit without an order, records that commit, and the card says nothing was deployed", async () => {
+      const w = await again();
+      healthAnswer = { kind: "ok", commit: w.mergeSha };
+      expect(await sweep()).toMatchObject({ ordered: 0 });
+      expect(await rowNow(w.repo)).toMatchObject({ status: "deploying", deploy_by_order: false });
+      expect((await sweep()).ready).toBe(1);
+      expect(readyCalls.at(-1)).toEqual({ rowId: w.row.id, deployedCommit: w.mergeSha });
+      expect(await ordersOf(w.repo)).toHaveLength(1);
+      await tenant(a, (c) => startRunning(c, a.accountId, w.row.id, { method: "chrome_runner", deployedCommit: w.mergeSha }));
+      expect((await tenant(a, (c) => readItemVerify(c, w.item)))?.live_version).toBe(w.mergeSha.slice(0, 7));
+    });
+
+    it("skips for a later commit that holds the merge", async () => {
+      const w = await again();
+      healthAnswer = { kind: "ok", commit: sha("d") };
+      host.relations.set(`${w.mergeSha}:${sha("d")}`, "ahead");
+      await sweep();
+      expect((await sweep()).ready).toBe(1);
+      expect(readyCalls.at(-1)).toEqual({ rowId: w.row.id, deployedCommit: sha("d") });
+      expect(await ordersOf(w.repo)).toHaveLength(1);
+    });
+
+    it.each(["behind", "diverged", "unknown"] as const)("deploys when the live commit is %s of the merge", async (relation) => {
+      const w = await again();
+      healthAnswer = { kind: "ok", commit: sha("d") };
+      host.relations.set(`${w.mergeSha}:${sha("d")}`, relation);
+      expect(await sweep()).toMatchObject({ ordered: 1 });
+      expect(await rowNow(w.repo)).toMatchObject({ status: "deploying", deploy_by_order: true });
+    });
+
+    it.each([
+      ["the app does not answer", { kind: "unreachable" } as HealthRead],
+      ["the app names no commit", { kind: "ok", commit: null } as HealthRead],
+    ])("deploys when %s", async (_name, answer) => {
+      await again();
+      healthAnswer = answer;
+      expect(await sweep()).toMatchObject({ ordered: 1 });
+    });
+
+    it("deploys when the last deploy order did not succeed", async () => {
+      const w = await again({ orderState: "failed" });
+      healthAnswer = { kind: "ok", commit: w.mergeSha };
+      expect(await sweep()).toMatchObject({ ordered: 1 });
+    });
+
+    it("deploys when the verify settings were saved after the last deploy", async () => {
+      const w = await again();
+      await admin.query(`UPDATE verify_settings SET updated_at = now() + interval '1 minute' WHERE repo_id = $1`, [w.repo]);
+      healthAnswer = { kind: "ok", commit: w.mergeSha };
+      expect(await sweep()).toMatchObject({ ordered: 1 });
+    });
+
+    it("deploys after all when the app went back before the check started", async () => {
+      const w = await again();
+      healthAnswer = { kind: "ok", commit: w.mergeSha };
+      await sweep();
+      healthAnswer = { kind: "ok", commit: sha("0") };
+      host.relations.set(`${w.mergeSha}:${sha("0")}`, "behind");
+      expect(await sweep()).toMatchObject({ ordered: 1, ready: 0 });
+      const orders = await ordersOf(w.repo);
+      expect(orders).toHaveLength(2);
+      await succeed(orders[1]!.id);
+      healthAnswer = { kind: "ok", commit: w.mergeSha };
+      expect((await sweep()).ready).toBe(1);
     });
   });
 

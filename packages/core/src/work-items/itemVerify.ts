@@ -80,6 +80,11 @@ export interface ItemVerify {
    * `status` reads `failed` (the stored row stays `verified`). Absent on every other row.
    */
   person_check?: PersonCheck;
+  /**
+   * D#6: present only on a second try that started on what the app already ran, so nothing was deployed for it: the first 7 characters of the commit it checks.
+   * Settings changed on the host are invisible to the stage, so the card says this and a person can deploy by hand.
+   */
+  live_version?: string;
   /** The bug item a failed row filed, or null. */
   bug_item_id: string | null;
   pr_number: number;
@@ -141,6 +146,8 @@ interface Row {
   unread_criteria: number | null;
   person_points: PersonPoint[] | null;
   merge_sha: string;
+  /** Null unless this is a second try that runs on the live app with no deploy order of its own. */
+  live_commit: string | null;
   hold_reason: VerifyHoldReason | null;
   hold_since: Date | null;
 }
@@ -218,7 +225,9 @@ async function readSiblingWait(client: Pick<PoolClient, 'query'>, workItemId: st
 
 async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<ItemVerify | null> {
   const { rows } = await client.query<Row>(
-    `SELECT r.id, r.account_id, r.repo_id, r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.person_criteria, r.unread_criteria, r.person_points, r.merge_sha, r.hold_reason, r.hold_since, r.run_id,
+    `SELECT r.id, r.account_id, r.repo_id, r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.person_criteria, r.unread_criteria, r.person_points, r.merge_sha,
+            CASE WHEN r.attempt > 1 AND NOT r.deploy_by_order AND NOT EXISTS (SELECT 1 FROM verify_deploy_orders o WHERE o.account_id = r.account_id AND o.verify_row_id = r.id) THEN r.deployed_commit END AS live_commit,
+            r.hold_reason, r.hold_since, r.run_id,
             (SELECT e.reasons[1] FROM work_item_driver_events e
               WHERE e.account_id = r.account_id AND e.work_item_id = r.work_item_id AND e.kind = 'verify_unverified' AND e.dedupe_key = 'verify:' || r.id::text || ':unverified') AS detail
        FROM verify_rows r
@@ -254,6 +263,7 @@ async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: stri
     ...(wait === undefined ? {} : { hold: wait }),
     ...(refused.length === 0 ? {} : { refused: refused.slice(0, 50) }),
     ...(waitsFor === null ? {} : { waits_for: waitsFor }),
+    ...(!r.live_commit ? {} : { live_version: r.live_commit.slice(0, 7) }),
     bug_item_id: r.bug_item_id,
     pr_number: r.pr_number,
     at: (r.finished_at ?? r.created_at).toISOString(),

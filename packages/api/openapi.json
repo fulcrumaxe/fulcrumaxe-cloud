@@ -6164,6 +6164,9 @@
                             "type": "string"
                           }
                         },
+                        "live_version": {
+                          "type": "string"
+                        },
                         "put_back": {
                           "type": "object",
                           "properties": {

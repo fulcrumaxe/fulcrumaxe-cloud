@@ -509,3 +509,11 @@ describe("D#6: why a point came out as it did", () => {
     expect(person.points[0].why).toBe("A person has to look: it needs an approval.");
   });
 });
+
+describe("a second try that checks what the app already runs", () => {
+  it("says which version it checked and that nothing was deployed, and nothing otherwise", () => {
+    expect(verifySection(row({ live_version: "abc1234" })).liveVersion).toBe("Checked against the live version abc1234, not deployed again.");
+    expect(verifySection(row({})).liveVersion).toBeNull();
+    for (const bad of [null, 7, "", "ABC1234", "abc12345", "<b>abc</b>"]) expect(verifySection(row({ live_version: bad })).liveVersion, String(bad)).toBeNull();
+  });
+});
