@@ -232,8 +232,9 @@ export const activityResponseSchema = z.object({
         .optional(),
       hold: z.object({ reason: z.enum([...VERIFY_HOLD_REASONS, ...VERIFY_RUN_WAITS]), since: z.string(), sentence: z.string().optional() }).optional(),
       refused: z.array(z.string()).optional(),
-      // D#6: what the newest check saved and has not put back, read now: `pending` while it is still being tried, `left` the kinds of thing given up on.
-      put_back: z.object({ pending: z.boolean(), left: z.array(z.string()) }).optional(),
+      // D#6: what the newest check saved and has not put back, read now: `pending` while it is still being tried, `left` the kinds of thing given up on,
+      // `changed` those left because someone else changed them meanwhile, `used` those left because they have been used.
+      put_back: z.object({ pending: z.boolean(), left: z.array(z.string()), changed: z.array(z.string()).optional(), used: z.array(z.string()).optional() }).optional(),
       // Present only on a `pending` or `deploying` row that waits for another row's deploy or check of the same repository to finish. `sentence` is the fixed line to show; the numbers name that row.
       waits_for: z.object({ pr_number: z.number().int(), issue_number: z.number().int().nullable(), sentence: z.string() }).optional(),
       // Bug 174: on a merged child of a split parent. `waits_for_sibling`: a sibling is unfinished, so no check opens yet; `sentence` is the fixed line to show. `with_sibling`: this child merged before

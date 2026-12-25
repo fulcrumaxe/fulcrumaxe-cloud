@@ -15,7 +15,7 @@ export interface VerifyTargetInput {
 export type VerifyTargetCheck = (input: VerifyTargetInput) => Promise<boolean>;
 
 /** A row this run inserted: its own record says so, and keeps saying so until the run is put back. */
-async function madeByRun(client: PoolClient, runId: string, table: "work_items" | "discussions" | "discussion_comments", id: unknown): Promise<boolean> {
+async function madeByRun(client: PoolClient, runId: string, table: "work_items" | "discussions" | "discussion_comments" | "interview_sessions", id: unknown): Promise<boolean> {
   if (typeof id !== "string") return false;
   const made = await client.query("SELECT 1 FROM verify_changes WHERE run_id = $1 AND table_name = $2 AND op = 'insert' AND row_key = jsonb_build_object('id', $3::text) LIMIT 1", [runId, table, id]);
   return made.rows.length > 0;
@@ -55,6 +55,19 @@ export const VERIFY_TARGET_CHECKS: ReadonlyMap<string, VerifyTargetCheck> = new 
   ["deleteComment", ownComment],
   ["closeWorkItem", ownItem],
   ["reopenWorkItem", ownItem],
+  // A track already chosen writes nothing, so there is nothing for the check to see saved: a person looks. One the run chose itself it may choose again.
+  ["putOnboardingTrack", async ({ client, runId, body }) => {
+    if (typeof body.track !== "string") return false;
+    const chosen = await client.query("SELECT 1 FROM onboarding_tracks WHERE track = $1", [body.track]);
+    if (chosen.rows.length === 0) return true;
+    const own = await client.query("SELECT 1 FROM verify_changes WHERE run_id = $1 AND table_name = 'onboarding_tracks' AND op = 'insert' AND settled_at IS NULL AND row_key ->> 'track' = $2", [runId, body.track]);
+    return own.rows.length > 0;
+  }],
+  ["setInterviewSettings", ownAccount],
+  // Not from a setup: a setup holds one live interview, which would be the person's to start.
+  ["startInterviewSession", async ({ body }) => body.setup_id === undefined || body.setup_id === null],
+  // Only an interview this run started: a session's revision only rises and an ended one is read-only, so an older one could not be put back as it was.
+  ["answerInterviewQuestion", ({ client, runId, params }) => madeByRun(client, runId, "interview_sessions", params.id)],
 ]);
 
 /** Whether a verification run may make this write on these rows. An operation with no entry may not. */

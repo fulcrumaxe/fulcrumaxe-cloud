@@ -280,18 +280,32 @@ export async function readChosenTracks(client: PoolClient, accountId: string): P
 export async function chooseTrack(ctx: RunActionCtx, track: Track): Promise<{ track: Track; chosen_at: string; created: boolean }> {
   const { accountId, userId, tokenId } = ctx.principal;
   if (tokenId) throw new ForbiddenError('onboarding: a token cannot choose a track');
-  return withTenant(ctx.pool, accountId, userId, async (client) => {
-    const ins = await client.query<{ chosen_at: Date }>(
+  const attempt = () => withTenant(ctx.pool, accountId, userId, async (client) => {
+    const choose = () => client.query<{ chosen_at: Date }>(
       `INSERT INTO onboarding_tracks (account_id, track, chosen_by) VALUES ($1, $2, $3) ON CONFLICT (account_id, track) DO NOTHING RETURNING chosen_at`,
       [accountId, track, userId],
     );
+    let ins = await choose();
+    // D#6: a track a running check chose stays once a person chooses it too (migration 1251), and the choice is then theirs in the audit as well. Asked AFTER the
+    // write: the write waits for a check's write that is still open, so its record is there to close.
+    const kept = (await client.query<{ n: number }>(`SELECT verify_person_keeps('onboarding_tracks', $1) AS n`, [track])).rows[0]!.n;
+    // A put-back that was taking the track away as it was chosen is done by now: the person's track is written again.
+    if (!ins.rows[0]) ins = await choose();
+    if (ins.rows[0] || kept > 0) await client.query(`SELECT audit_write('onboarding.track_chosen', $1::jsonb)`, [JSON.stringify({ track })]);
     if (ins.rows[0]) {
-      await client.query(`SELECT audit_write('onboarding.track_chosen', $1::jsonb)`, [JSON.stringify({ track })]);
       return { track, chosen_at: ins.rows[0].chosen_at.toISOString(), created: true };
     }
     const cur = await client.query<{ chosen_at: Date }>(`SELECT chosen_at FROM onboarding_tracks WHERE account_id = $1 AND track = $2`, [accountId, track]);
     return { track, chosen_at: cur.rows[0]!.chosen_at.toISOString(), created: false };
   });
+  // A put-back or a check writing in the same instant takes the locks the other way round, and Postgres may end this transaction for it (40P01). It wrote
+  // nothing, so it is made once more: the person's choice is not the one that fails.
+  try {
+    return await attempt();
+  } catch (e) {
+    if ((e as { code?: string }).code !== '40P01') throw e;
+    return attempt();
+  }
 }
 
 /** Two seconds: one notice per setup in this window is enough for a screen that re-reads on it. */

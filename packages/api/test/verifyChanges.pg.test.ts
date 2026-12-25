@@ -1,4 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Pool, PoolClient } from "pg";
 import { createPool } from "@fx/db/src/pool.js";
@@ -10,6 +13,8 @@ import { withPlatformOps } from "@fx/core/src/tenancy/withPlatformOps.js";
 import { runningAsVerify } from "../src/access.js";
 import { handleApiRequest } from "../src/handler.js";
 import type { Principal } from "../src/principal.js";
+import { verifyTargetAllowed } from "../src/verifyTargets.js";
+import { synthetic } from "../../interview/test/fixtures/syntheticManifest.js";
 import { seedAccountWithMember } from "./helpers/seed.js";
 
 /**
@@ -34,6 +39,7 @@ describe("D#6: what a verification run changes", () => {
   let onePool: Pool;
   let me: Account;
   const saved = { ...process.env };
+  let bundleDir: string;
 
   const one = async (sql: string, values: unknown[] = []): Promise<string> => (await admin.query<{ id: string }>(`${sql} RETURNING id`, values)).rows[0]!.id;
 
@@ -89,6 +95,9 @@ describe("D#6: what a verification run changes", () => {
   beforeAll(async () => {
     process.env.FX_SESSION_SECRET = randomBytes(32).toString("hex");
     process.env.FX_CURSOR_KEY_V1 = randomBytes(32).toString("base64");
+    bundleDir = mkdtempSync(path.join(tmpdir(), "fx-verify-interview-"));
+    writeFileSync(path.join(bundleDir, "bundle.json"), JSON.stringify([synthetic]));
+    process.env.FX_INTERVIEW_MANIFESTS_FILE = path.join(bundleDir, "bundle.json");
     adminPool = createPool(process.env.API_DATABASE_URL!);
     admin = await adminPool.connect();
     pool = createPool(process.env.API_DATABASE_URL_APP_USER!);
@@ -99,6 +108,7 @@ describe("D#6: what a verification run changes", () => {
 
   afterAll(async () => {
     process.env = saved;
+    rmSync(bundleDir, { recursive: true, force: true });
     admin.release();
     await adminPool.end();
     await pool.end();
@@ -671,5 +681,226 @@ describe("D#6: what a verification run changes", () => {
     await expect(runningAsVerify({ pool, platformOpsPool }, principal, { method: "PUT", route: "setFollowUpSetting" }, work)).rejects.toMatchObject({ code: "verify_refused" });
     const rows = (await admin.query<{ route: string }>("SELECT payload ->> 'route' AS route FROM run_events WHERE run_id = $1 AND kind = 'verify.refused'", [run])).rows;
     expect(rows.map((r) => r.route)).toEqual(["setFollowUpSetting"]);
+  });
+
+  describe("the track, the interview setting and an interview the run starts (migration 1251)", () => {
+    beforeEach(async () => {
+      for (const table of ["onboarding_tracks", "account_interview_settings", "interview_sessions"]) await admin.query(`DELETE FROM ${table} WHERE account_id = $1`, [me.accountId]);
+    });
+    const tracks = async (): Promise<string[]> => (await admin.query<{ track: string }>("SELECT track FROM onboarding_tracks WHERE account_id = $1 ORDER BY track", [me.accountId])).rows.map((r) => r.track);
+    const membersMayStart = async (): Promise<boolean[]> => (await admin.query<{ v: boolean }>("SELECT members_may_start AS v FROM account_interview_settings WHERE account_id = $1", [me.accountId])).rows.map((r) => r.v);
+    const choose = (track: string) => ok("PUT", "/onboarding/track", { track });
+    const setting = (enabled: boolean) => ok("PUT", "/interview-settings", { members_may_start: enabled });
+    const startInterview = async (): Promise<{ id: string; rev: number }> => (await ok("POST", "/interview-sessions", { manifest_id: "prd", manifest_version: "1", repo_id: me.repoId })) as { id: string; rev: number };
+    const answer = (s: { id: string; rev: number }) => ok("POST", `/interview-sessions/${s.id}/answer`, { rev: s.rev, section_id: "alpha", question_id: "alpha_one", text: "by the check" });
+
+    it("are recorded and put back to the byte, a setting that had a value to that value", async () => {
+      await setting(true);
+      await setting(false);
+      const before = await snapshot();
+      const run = await newRun();
+      before.agent_runs = (await snapshot()).agent_runs!;
+      await runAsVerify(run, async () => {
+        await choose("engine");
+        await setting(true);
+        await answer(await startInterview());
+      });
+      expect(await tracks()).toEqual(["engine"]);
+      const counts = await restoreVerifyRun(platformOpsPool, run);
+      expect(counts.left, JSON.stringify(await outcomes(run))).toBe(0);
+      expect(await snapshot()).toEqual(before);
+      expect((await outcomes(run)).map((o) => o.split(":")[0])).toEqual(["account_interview_settings", "interview_sessions", "onboarding_tracks"]);
+    });
+
+    it("are put back by the sweep when the check is cut off before it ends", async () => {
+      const run = await newRun();
+      await runAsVerify(run, async () => {
+        await choose("engine");
+        await setting(true);
+        await answer(await startInterview());
+      });
+      await admin.query("UPDATE agent_runs SET status = 'failed' WHERE id = $1", [run]);
+      await restoreDueVerifyRuns(platformOpsPool, (err) => {
+        throw err;
+      });
+      expect([await tracks(), await membersMayStart()]).toEqual([[], []]);
+      expect((await admin.query("SELECT 1 FROM interview_sessions WHERE account_id = $1", [me.accountId])).rowCount).toBe(0);
+    });
+
+    it("a track a person chooses while the check holds it stays theirs", async () => {
+      const run = await newRun();
+      await runAsVerify(run, () => choose("pipeline"));
+      await choose("pipeline");
+      await restoreVerifyRun(platformOpsPool, run);
+      expect(await tracks()).toEqual(["pipeline"]);
+      expect(await outcomes(run)).toEqual(["onboarding_tracks:left_changed"]);
+      const chosen = await admin.query<{ actor: string }>("SELECT actor FROM audit_log WHERE account_id = $1 AND action = 'onboarding.track_chosen' ORDER BY created_at DESC LIMIT 1", [me.accountId]);
+      expect(chosen.rows[0]!.actor).not.toBe(`verify:${run}`);
+    });
+
+    it.each([
+      ["the value the check left", [true]],
+      ["off and on again", [false, true]],
+      ["another value", [false]],
+    ] as const)("a setting a person sets to %s while the check holds it keeps their value", async (_how, sets) => {
+      const run = await newRun();
+      await runAsVerify(run, () => setting(true));
+      for (const value of sets) await setting(value);
+      await restoreVerifyRun(platformOpsPool, run);
+      expect(await membersMayStart()).toEqual([sets.at(-1)]);
+    });
+
+    it("a check that sets it again after a person did puts the person's value back", async () => {
+      const run = await newRun();
+      await runAsVerify(run, () => setting(true));
+      await setting(true);
+      await runAsVerify(run, () => setting(false));
+      await restoreVerifyRun(platformOpsPool, run);
+      expect(await membersMayStart()).toEqual([true]);
+    });
+
+    /** How many of this database's backends are waiting for a lock. */
+    const waiting = async (): Promise<number> => Number((await adminPool.query<{ n: string }>("SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).rows[0]!.n);
+    const blocked = () => expect.poll(waiting, { interval: 10 }).toBe(1);
+
+    /** Another connection's transaction, held open around `held`: a person's request made inside it meets it mid-write. */
+    async function holding(held: () => Promise<void>): Promise<void> {
+      await admin.query("BEGIN");
+      try {
+        await held();
+        await admin.query("COMMIT");
+      } catch (err) {
+        await admin.query("ROLLBACK");
+        throw err;
+      }
+    }
+    const asCheck = (run: string) => admin.query("SELECT set_config('app.verify_run_id', $1, true)", [run]);
+
+    it.each([
+      ["track", "INSERT INTO onboarding_tracks (account_id, track, chosen_by) VALUES ($1, 'pipeline', $2)", "/onboarding/track", { track: "pipeline" }],
+      ["setting", "INSERT INTO account_interview_settings (account_id, members_may_start, updated_by) VALUES ($1, true, $2)", "/interview-settings", { members_may_start: true }],
+    ] as const)("a person who chooses the same %s while the check's write is still open keeps it", async (what, write, path, body) => {
+      const run = await newRun();
+      let person!: ReturnType<typeof call>;
+      await holding(async () => {
+        await asCheck(run);
+        await admin.query(write, [me.accountId, me.userId]);
+        person = call("PUT", path, body);
+        await blocked();
+      });
+      expect((await person).status).toBe(200);
+      await restoreVerifyRun(platformOpsPool, run);
+      expect(what === "track" ? await tracks() : await membersMayStart()).toEqual(what === "track" ? ["pipeline"] : [true]);
+    });
+
+    it("a person who sets the setting while the check is writing it again is answered, and keeps their value", async () => {
+      const run = await newRun();
+      await runAsVerify(run, () => setting(true));
+      let person!: ReturnType<typeof call>;
+      await holding(async () => {
+        await asCheck(run);
+        await admin.query("SELECT 1 FROM account_interview_settings WHERE account_id = $1 FOR UPDATE", [me.accountId]);
+        person = call("PUT", "/interview-settings", { members_may_start: true });
+        await blocked();
+        await admin.query("UPDATE account_interview_settings SET members_may_start = false WHERE account_id = $1", [me.accountId]);
+      });
+      expect((await person).status).toBe(200);
+      await restoreVerifyRun(platformOpsPool, run);
+      expect(await membersMayStart()).toEqual([true]);
+    });
+
+    const runLock = (run: string) => admin.query("SELECT pg_advisory_xact_lock(hashtext('fx.verify_changes'), hashtext($1))", [run]);
+
+    it("a person's setting that deadlocks with the put-back is made once more", async () => {
+      const run = await newRun();
+      await runAsVerify(run, () => setting(true));
+      let person!: ReturnType<typeof call>;
+      // The put-back's order: the run's lock, then the row. The person has the row and waits for the lock, so their first try is the one Postgres ends.
+      await holding(async () => {
+        await runLock(run);
+        person = call("PUT", "/interview-settings", { members_may_start: true });
+        await blocked();
+        await admin.query("SELECT 1 FROM account_interview_settings WHERE account_id = $1 FOR UPDATE", [me.accountId]);
+      });
+      const res = await person;
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      await restoreVerifyRun(platformOpsPool, run);
+      expect(await membersMayStart()).toEqual([true]);
+    });
+
+    it("a track a person chooses while the put-back is taking it away is there afterwards", async () => {
+      const run = await newRun();
+      await runAsVerify(run, () => choose("pipeline"));
+      let person!: ReturnType<typeof call>;
+      await holding(async () => {
+        await runLock(run);
+        person = call("PUT", "/onboarding/track", { track: "pipeline" });
+        await blocked();
+        await admin.query("SELECT verify_restore($1)", [run]);
+      });
+      const res = await person;
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(await tracks()).toEqual(["pipeline"]);
+    });
+
+    it("a setting a person sets while the put-back is removing the row is there afterwards, with one line in the audit", async () => {
+      const run = await newRun();
+      await runAsVerify(run, () => setting(true));
+      const audits = async () => (await admin.query("SELECT payload FROM audit_log WHERE account_id = $1 AND action = 'interview.members_may_start_changed' AND actor = $2", [me.accountId, me.userId])).rows.length;
+      const before = await audits();
+      let person!: ReturnType<typeof call>;
+      await holding(async () => {
+        await runLock(run);
+        await admin.query("SELECT 1 FROM account_interview_settings WHERE account_id = $1 FOR UPDATE", [me.accountId]);
+        person = call("PUT", "/interview-settings", { members_may_start: true });
+        await blocked();
+        await admin.query("SELECT verify_restore($1)", [run]);
+      });
+      const res = await person;
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(await membersMayStart()).toEqual([true]);
+      expect((await audits()) - before).toBe(1);
+    });
+
+    it("a track choice that deadlocks is made once more", async () => {
+      const run = await newRun();
+      await runAsVerify(run, () => choose("pipeline"));
+      // The check's record stands and the row does not: the person's insert then holds the row while it asks for the run's lock.
+      await admin.query("DELETE FROM onboarding_tracks WHERE account_id = $1", [me.accountId]);
+      let person!: ReturnType<typeof call>;
+      await holding(async () => {
+        await runLock(run);
+        person = call("PUT", "/onboarding/track", { track: "pipeline" });
+        await blocked();
+        await admin.query("INSERT INTO onboarding_tracks (account_id, track, chosen_by) VALUES ($1, 'pipeline', $2)", [me.accountId, me.userId]);
+      });
+      const res = await person;
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(await tracks()).toEqual(["pipeline"]);
+    });
+
+    it("an interview a model turn has been run in is left, so the record of what it cost stays", async () => {
+      const run = await newRun();
+      const mine = await runAsVerify(run, () => startInterview());
+      await admin.query("INSERT INTO interview_session_holds (account_id, session_id, held_micro_usd) VALUES ($1, $2, 0)", [me.accountId, mine.id]);
+      await restoreVerifyRun(platformOpsPool, run);
+      expect(await outcomes(run)).toEqual(["interview_sessions:left_in_use"]);
+      expect((await admin.query("SELECT 1 FROM interview_session_holds WHERE session_id = $1", [mine.id])).rowCount).toBe(1);
+    });
+
+    it("the check may answer only an interview it started, choose only a track not chosen, and start from no setup", async () => {
+      const theirs = await startInterview();
+      await choose("engine");
+      const run = await newRun();
+      const mine = await runAsVerify(run, () => startInterview());
+      await runAsVerify(run, () => choose("pipeline"));
+      const may = (operationId: string, params: Record<string, string>, body: Record<string, unknown> = {}) => verifyTargetAllowed(pool, me.accountId, operationId, { runId: run, params, body });
+      expect([await may("answerInterviewQuestion", { id: mine.id }), await may("answerInterviewQuestion", { id: theirs.id })]).toEqual([true, false]);
+      expect([await may("putOnboardingTrack", {}, { track: "engine" }), await may("putOnboardingTrack", {}, { track: "pipeline" })]).toEqual([false, true]);
+      expect([await may("startInterviewSession", {}, {}), await may("startInterviewSession", {}, { setup_id: randomUUID() })]).toEqual([true, false]);
+      await restoreVerifyRun(platformOpsPool, run);
+      expect(await tracks()).toEqual(["engine"]);
+      expect((await admin.query("SELECT id FROM interview_sessions WHERE account_id = $1", [me.accountId])).rows).toEqual([{ id: theirs.id }]);
+    });
   });
 });

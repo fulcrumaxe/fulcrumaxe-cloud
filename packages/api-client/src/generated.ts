@@ -784,6 +784,8 @@ export interface Operations {
         put_back?: {
           pending: boolean;
           left: Array<string>;
+          changed?: Array<string>;
+          used?: Array<string>;
         };
         waits_for?: {
           pr_number: number;

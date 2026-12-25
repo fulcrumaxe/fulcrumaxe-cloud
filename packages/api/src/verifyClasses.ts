@@ -153,8 +153,8 @@ const REFUSE = [
   "setFollowUpSetting makeFollowUpItem", // followUps
   "createRepoIntent resyncGithubRepos", // github
   "checkInterviewUpload fillInterviewGaps", // interview-gap
-  "startInterviewSession answerInterviewQuestion editInterviewAnswer skipInterviewQuestion markInterviewNotSure clearInterviewAnswer", // interview-sessions
-  "abandonInterviewSession finishInterviewSession setInterviewSettings", // interview-sessions
+  "editInterviewAnswer skipInterviewQuestion markInterviewNotSure clearInterviewAnswer", // interview-sessions
+  "abandonInterviewSession finishInterviewSession", // interview-sessions
   "getInterviewRepoSignals acceptInterviewSignal", // interview-signals
   "checkInterviewSection", // interview-turn
   "runVisualQaProbe", // labs-visual-qa
@@ -166,7 +166,7 @@ const REFUSE = [
   "putModelConnection deleteModelConnection testModelConnection", // model-connection
   "startNewProjectInterview", // new-project-interview
   "setEngineNotificationPreferences", // notification-preferences
-  "putOnboardingTrack requestPreview", // onboarding
+  "requestPreview", // onboarding
   "appendActionAccountRules rollbackActionAccountRules appendActionRepoRules rollbackActionRepoRules acceptCorrection rejectCorrection", // visual QA probe and engine plan
   "startPlanImport removeRepoPlan", // plan
   "setPlanWritebackSetting", // planWriteback
@@ -213,6 +213,9 @@ const REVERSIBLE = [
   "dismissAccountNotice", // account-notices: the person's own notice
   "createDiscussion reviseDiscussion postComment editComment deleteComment", // discussions: the run's own, for an item of its own
   "closeWorkItem reopenWorkItem", // work-item-actions: items the run made
+  "putOnboardingTrack", // onboarding: a track not chosen yet
+  "setInterviewSettings", // interview-sessions: the account's one switch
+  "startInterviewSession answerInterviewQuestion", // interview-sessions: from no setup, and only the run's own interview is answered
 ];
 
 // ---- Operations named by method and path instead of by operationId. A guard over the stored machine keys reads every source

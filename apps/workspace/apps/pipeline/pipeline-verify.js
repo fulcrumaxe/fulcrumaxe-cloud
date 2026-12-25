@@ -44,7 +44,7 @@ export const VERIFY_REASON_SENTENCES = {
   no_visible_journeys: "Nothing in this request's checklist was checked in a browser, so the check reached no verdict on it.",
   versions_differ: "The app was updated while the check ran in parts, so the parts did not all check the same version. A person needs to check this.",
   over_daily_amount: "This check has too many points for the repository's daily checking amount, so a person needs to check the rest.",
-  put_back_failed: "A change the check made could not be put back, so the check stopped. A person needs to look at the app and check the rest.",
+  put_back_failed: "A change the check made was not put back, so the check stopped. A person needs to look at the app and check the rest.",
   method_changed: "How this repository is checked changed while the check ran in parts, so a person needs to check the rest.",
   budget_wait_expired: "The account's budget had no room for this check for a whole day, so a person needs to check it.",
 };
@@ -58,10 +58,16 @@ export const VERIFY_NO_BUG_SENTENCE = "The bug item for this could not be filed.
 /** D#6: what a check saved that is not back yet, from the server's `verify.put_back`. */
 function putBackSentence(p) {
   if (!p || typeof p !== "object") return null;
-  const left = Array.isArray(p.left) ? p.left.filter((w) => typeof w === "string") : [];
-  const gaveUp = left.length > 0 ? "Could not be put back: " + left.join(", ") + "." : "";
-  const trying = p.pending === true ? "A change the check made is still being put back." : "";
-  return [gaveUp, trying].filter((w) => w !== "").join(" ") || null;
+  const named = (list, start) => {
+    const things = Array.isArray(list) ? list.filter((w) => typeof w === "string") : [];
+    return things.length > 0 ? start + things.join(", ") + "." : "";
+  };
+  return [
+    named(p.left, "Could not be put back: "),
+    named(p.changed, "Changed by someone else during the check, so left as they set it: "),
+    named(p.used, "Kept, because it was used: "),
+    p.pending === true ? "A change the check made is still being put back." : "",
+  ].filter((w) => w !== "").join(" ") || null;
 }
 
 export const VERIFY_DETAIL_SENTENCES = {
@@ -97,7 +103,7 @@ export const VERIFY_DETAIL_SENTENCES = {
   repo_not_reachable: "The repository lost its GitHub name before the check finished.",
   account_inactive: "The account stopped being active before the check finished.",
   run_cancelled: "The check was cancelled before it finished.",
-  change_not_put_back: "Something the check changed could not be put back, so it does not count as passed. Look at what it changed before you accept it.",
+  change_not_put_back: "Something the check changed was not put back, so it does not count as passed. Look at what it changed before you accept it.",
   change_left_standing: "The check did not undo something it changed, and the server put it back, so it does not count as passed.",
   nothing_saved: "A point says something is saved, but the check saved nothing, so it does not count as passed.",
   change_being_put_back: "A change the check made was still being put back when it ended, so nothing counts as passed yet.",
