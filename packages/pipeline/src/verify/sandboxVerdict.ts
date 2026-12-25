@@ -315,6 +315,10 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
   delete said.refusals;
   const afterReload = new Set<unknown>(Array.isArray(said.seen_after_reload) ? said.seen_after_reload : []);
   delete said.seen_after_reload;
+  const onReload = new Set<unknown>(Array.isArray(said.seen_on_reload) ? said.seen_on_reload : []);
+  delete said.seen_on_reload;
+  // For a point that changes nothing only: a tester that only reloaded and read has no last change for the read to come after.
+  const readAfterReload = (id: string): boolean => afterReload.has(id) || (pointOf.get(id)?.change === 'none' && onReload.has(id) && actedIn?.has(id) === false);
   // Which journeys the tester acted in. A server that does not say leaves it unknown, which counts as acted.
   const actedIn = Array.isArray(said.acted) ? new Set<unknown>(said.acted) : undefined;
   delete said.acted;
@@ -331,7 +335,7 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
   const pointOf = new Map(journeys.map((j) => [j.id, j]));
   /** A passed point's mark and statement against the writes the browser saw while it was checked. */
   const saved = (id: string, kept: unknown) =>
-    context.saves !== true ? ('ok' as const) : judgeSaved(pointOf.get(id)?.change, kept as SavedIn | undefined, typeof wrote[id] === 'number' ? (wrote[id] as number) : undefined, pointOf.get(id)?.text ?? '', actedIn?.has(id), afterReload.has(id));
+    context.saves !== true ? ('ok' as const) : judgeSaved(pointOf.get(id)?.change, kept as SavedIn | undefined, typeof wrote[id] === 'number' ? (wrote[id] as number) : undefined, pointOf.get(id)?.text ?? '', actedIn?.has(id), readAfterReload(id));
   /** A person has to look at these: what was said and what was recorded do not fit. */
   let unclear = false;
   const savedOnServer: string[] = [];
@@ -433,7 +437,7 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
             if (reasons.has(journey.id)) return hold('no_mark');
             if (fit !== 'person') return hold(kept === 'server' ? 'no_write_seen' : 'unexpected_write');
             const count = typeof wrote[journey.id] === 'number' ? (wrote[journey.id] as number) : undefined;
-            const seen = { text: pointOf.get(journey.id)?.text ?? '', acted: actedIn?.has(journey.id), readAfterReload: afterReload.has(journey.id) };
+            const seen = { text: pointOf.get(journey.id)?.text ?? '', acted: actedIn?.has(journey.id), readAfterReload: readAfterReload(journey.id) };
             const also = change === 'none' && count !== undefined ? noneReasons(kept as SavedIn | undefined, count, seen).slice(1) : [];
             return hold(unfitBy(change, kept as SavedIn | undefined, count, seen), also);
           }

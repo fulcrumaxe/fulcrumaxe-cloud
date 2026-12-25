@@ -75,7 +75,10 @@ const CASES: Record<Exclude<HeldBy, 'not_in_record'>, Case> = {
   save_mismatch: { change: 'filters', text: 'The items keep their order', c1: { kept: 'browser' } },
   words_ask_change: { text: 'Renaming the item works', seenAfterReload: ['c1'] },
   not_read_after_last: { text: 'Press Delete on a row, press Escape: the dialog stays open.', c1: { kept: 'nothing' }, acted: ['c1'] },
-  kept_not_said: { text: 'The dialog stays open', seenAfterReload: ['c1'] },
+  words_say_kept: { text: 'The chosen sort order is remembered', seenAfterReload: ['c1'] },
+  kept_not_said: {text: 'The dialog stays open', seenAfterReload: ['c1'] },
+  visit_not_proven: { text: 'Open the app in a second tab: the sidebar is collapsed.', c1: { kept: 'nothing' }, acted: ['c1'], seenAfterReload: ['c1'] },
+  reload_not_read: {text: 'Reload the page: the Notes window is open again.', c1: { kept: 'nothing' }, acted: ['c1'] },
   not_acted: { text: 'Press Delete on a row, press Escape: the dialog stays open.', c1: { kept: 'nothing' }, acted: [], seenAfterReload: ['c1'] },
   said_saved: { c1: { kept: 'server' } },
   write_seen: { writes: 1 },
@@ -106,7 +109,7 @@ describe('D#6: why a point is held, through the real verdict', () => {
   it('a pass that stays a pass carries no code, and a lost mark of ours leaves nothing quoted', () => {
     expect(judged({}).result.held_by).toBeUndefined();
     const { result } = judged({ lists: { c1: list([refused('rule')]) } });
-    const { held_by: _held, ...unnamed } = result;
+    const unnamed = { ...result, held_by: undefined };
     expect(viewJourney({ id: 'c1', source: 'criterion' }, unnamed, true, null, 'playwright_sandbox')!.why).toBe(UNCONFIRMED_SENTENCE);
   });
 

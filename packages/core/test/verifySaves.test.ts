@@ -80,7 +80,9 @@ describe('D#6: the rules of a check that saves', () => {
       'Nothing is saved: after a reload all four filters are empty, as today.',
     ];
     for (const text of display) {
-      for (const kept of ['nothing', undefined] as const) expect(judgeSaved('none', kept, 0, text), `${kept} ${text}`).toBe('ok');
+      // What a point says is there after a reload also needs the server's own read of it.
+      for (const kept of ['nothing', undefined] as const) expect(judgeSaved('none', kept, 0, text, undefined, true), `${kept} ${text}`).toBe('ok');
+      expect(judgeSaved('none', 'nothing', 0, text), text).toBe(/after a reload|Reload the page/.test(text) ? 'person' : 'ok');
       expect(judgeSaved('none', 'server', 1, text), text).toBe('person');
       expect(judgeSaved('none', 'nothing', 1, text), text).toBe('person');
     }

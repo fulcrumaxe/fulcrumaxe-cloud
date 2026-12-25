@@ -140,7 +140,14 @@ describe('D#6: a point that changes nothing, whose words say something stays on 
     'The panel stays open after you sign in again', 'The window stays open on the next visit', 'The menu stays open the next day',
     'The dialog stays open across reloads','The dialog stays open when you reload the page', 'The dialog stays open and the card stays in Done','The row is still selected', 'The switch puts the list in order',
     'The button closes the issue', 'Press Close on the discussion: this closes it', 'The dialog stays open after a reload', 'The row is kept in the list and remembered',
-  ])('still goes to a person when the words speak of keeping: %s', (text) => {
-    expect(judge({ ...point, text }, { kept: 'nothing', undo_checked: true }, list(), 0).input).toMatchObject({ status: 'unverified', result: [{ result: 'blocked', held_by: 'words_ask_change' }] });
+    // A broken save: the page shows the new value and nothing was ever sent. The record is as clean as for a point that changes nothing, so the words must hold it.
+    'Press Save: the new name is shown',
+    // A broken delete, and a Cancel that does something: nothing was sent, and the words must hold them.
+    'Press Delete on a row, answer the question with Delete: the list has two rows', 'Press Delete on a row and choose Delete in the question: two rows are left',
+    'Press Delete on a row, then the Delete button in the question: two rows are left', 'Press Delete on a row: a question asks whether to delete it. Press Enter: the list has two rows',
+    'Click Remove on a row, answer the question: the count goes down', 'Press Remove on a row: no question is asked and the count goes down',
+    'Press Cancel in the menu of the run: the run shows Halted', 'Press Cancel and answer the question: the plan is Free',
+  ])('still goes to a person when the words speak of keeping or changing: %s', (text) => {
+    expect(judge({ ...point, text }, { kept: 'nothing', undo_checked: true }, list(), 0).input).toMatchObject({ status: 'unverified', result: [{ result: 'blocked', held_by: expect.stringMatching(/^words_(?:ask_change|say_kept)$/) }] });
   });
 });

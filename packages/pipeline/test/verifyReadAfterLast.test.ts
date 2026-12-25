@@ -50,6 +50,20 @@ describe('D#6: the read after the last action', () => {
     expect(view.why).toBe(`${HELD_SENTENCES.not_read_after_last} It is also held because the tester did not say whether it saved anything.`);
   });
 
+  it('names the unread part where the words say something is kept, too', () => {
+    const out = judged(true, { text: 'Press Delete on a row, press Escape: the "Sea" row is still glowing and stays put.' });
+    expect(out.held).toBe('words_say_kept');
+    expect(out.why).toContain("did not read \"the 'Sea' row is still glowing\"");
+  });
+
+  it('verifies a row whose two buttons come back, named in quotes, and names the first part where one is something else', () => {
+    const point = 'With a row asking, Escape puts the row back to "Apply"/"Delete", the dialog stays open; Escape again still closes the dialog.';
+    expect(judged(true, { text: point })).toMatchObject({ status: 'verified' });
+    const other = judged(true, { text: point.replace('"Apply"', '"Halted"') });
+    expect(other.status).toBe('unverified');
+    expect(other.why).toContain('did not read "Escape puts the row back to \'Halted\'');
+  });
+
   it('where the words would hold it with the read too, the card says the words', () => {
     for (const read of [true, false]) {
       const out = judged(read, { text: 'Press Delete on a row, press Escape: the "Sea" row glows and the dialog stays open.' });

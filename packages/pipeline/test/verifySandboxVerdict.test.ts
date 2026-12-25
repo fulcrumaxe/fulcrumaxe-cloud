@@ -46,7 +46,7 @@ describe('sandboxVerdict', () => {
     // Without this function the record verifies nothing either.
     expect(outcomeFromAnswer(JOURNEYS, stored(answer()), { testAccountLabel: 'octo', method: 'playwright_sandbox' }).input.status).toBe('unverified');
     // D#6 P5: the sandbox's browser server is a source for the account and the write counts, as the runner's is.
-    const { schema: _schema, refusals: _refusals, ...plain } = answer();
+    const plain = Object.fromEntries(Object.entries(answer()).filter(([key]) => key !== 'schema' && key !== 'refusals'));
     expect(outcomeFromAnswer(JOURNEYS, plain, { testAccountLabel: 'octo', method: 'playwright_sandbox' }).input.status).toBe('verified');
   });
 

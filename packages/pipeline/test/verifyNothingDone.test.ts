@@ -25,11 +25,9 @@ const PASSES = [
 
 /** Natural phrasings the closed rule does not read: they stay with a person. */
 const NOT_READ = [
-  'After Delete is clicked, Escape cancels the question and the dialog does not close.',
   'Escape on the asking row does the same as Keep: nothing is deleted.',
   'Click Delete, then press Escape: the row is as before and the picture is still there.',
   'Escape while the row is asking keeps the picture; a second Escape closes the dialog.',
-  'The first Escape only cancels the question, the next one closes the dialog.',
   'Pressing Escape does not delete the wallpaper and does not close My wallpapers.',
   'Press Delete and then Escape; the row goes back to how it was.',
   'Cancelling with Escape leaves the row unchanged and the dialog open.',
@@ -135,6 +133,8 @@ describe('D#6: ways a Spec writer says that backing out leaves things as they we
     'Reload the page, open "My wallpapers", press Delete on the same row, then press Escape: the row shows Apply and Delete and the dialog is still open.',
     'Pressing Escape with no question open closes the dialog.',
     'The next Escape closes the dialog.',
+    'After Delete is clicked, Escape cancels the question and the dialog does not close.',
+    'The first Escape only cancels the question, the next one closes the dialog.',
     'Press Delete on a row, press Escape: the row is back; press Escape again: the dialog closes.',
     'Escape while the row asks puts it back; the next press closes the dialog.',
   ])('reads: %s', (text) => expect(onlyBacksOut(text)).toBe(true));

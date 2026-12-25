@@ -16,7 +16,8 @@ import { SPLIT_SHAPES } from "./planted.js";
 const TEXT = "Press Delete on a row, press Escape: the row is back and the dialog stays open. Press Escape again: the dialog closes.";
 const PAGES: Record<string, FakePage> = { "/": { text: "My wallpapers Sea Delete", elements: [{ name: "My wallpapers", tag: "button" }, { name: "Delete", tag: "button" }] } };
 
-async function run(more: readonly string[] = []) {
+/** Only looks: with `looked` given, no click or key at all, just these calls after the page is opened. */
+async function run(more: readonly string[] = [], text = TEXT, looked?: readonly string[]) {
   const jobDir = tempDir("vb-last-", tmpRoot());
   const input = new PassThrough();
   const output = new PassThrough();
@@ -51,21 +52,25 @@ async function run(more: readonly string[] = []) {
   };
   await call("begin_journey", { id: "c5" });
   await call("open", { path: "/" });
-  await backOut();
-  await call("reload");
-  await read();
-  await backOut();
-  await read();
+  if (looked !== undefined) {
+    for (const name of looked) await call(name);
+  } else {
+    await backOut();
+    await call("reload");
+    await read();
+    await backOut();
+    await read();
+  }
   for (const name of more) await call(name);
   const sent = await call("submit_answer", {
-    envelope: { journeys: [{ id: "c5", result: "pass", kept: "nothing", steps: [{ did: "backed out both times", dom_fact: "My wallpapers Sea Delete" }], console_errors: 0, undo_checked: true, reloaded: true }] },
+    envelope: { journeys: [{ id: "c5", result: "pass", kept: "nothing", steps: [{ did: "backed out both times", dom_fact: "My wallpapers Sea Delete" }], console_errors: 0, undo_checked: true, reloaded: true, ...(looked === undefined ? {} : { judged_without_acting: true }) }] },
   });
   expect(sent.result.isError).toBeFalsy();
   const answer = JSON.parse(readFileSync(path.join(jobDir, "answer.json"), "utf8")) as Record<string, unknown>;
   await server.stop();
   const origin = new URL(BASE).origin;
   const stored = sandboxAnswerEnvelope("run-1", { ok: true, origin, answer });
-  const out = sandboxVerdict([{ id: "c5", source: "criterion", text: TEXT, change: "none" }], stored, { runId: "run-1", origin: `${origin}/`, testAccountLabel: "octo", saves: true }).input;
+  const out = sandboxVerdict([{ id: "c5", source: "criterion", text, change: "none" }], stored, { runId: "run-1", origin: `${origin}/`, testAccountLabel: "octo", saves: true }).input;
   return { status: out.status, held: out.result![0]!.held_by };
 }
 
@@ -76,5 +81,15 @@ describe("D#6: the read after the last action, from the browser server to the ve
 
   it("the same steps with one more reload and read pass", async () => {
     expect(await run(["reload", "snapshot"])).toMatchObject({ status: "verified" });
+  });
+
+  const LISTED = "Reload the page: my wallpapers are listed.";
+
+  it("a tester that only reloads and reads passes a point about what a reload shows", async () => {
+    expect(await run([], LISTED, ["snapshot", "reload", "snapshot"])).toMatchObject({ status: "verified" });
+  });
+
+  it("is held where it read before the reload and not after it", async () => {
+    expect(await run([], LISTED, ["snapshot"])).toEqual({ status: "unverified", held: "reload_not_read" });
   });
 });
