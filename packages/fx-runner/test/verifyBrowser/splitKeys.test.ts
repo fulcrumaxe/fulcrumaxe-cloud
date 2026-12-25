@@ -51,6 +51,25 @@ describe("a key the page breaks apart", () => {
   }, 120_000);
 });
 
+describe("in the text of a whole page", () => {
+  // Line breaks come from the layout there and are joined by what stands on screen, so they are not read past.
+  it.each(KINDS)("%s is masked whole when a space or an accent breaks it", async (_kind, key) => {
+    let page = "";
+    const fake = { scan: async () => ({ elements: [], text: page }) } as unknown as PageDriver;
+    const server = maskedServer(redactShapes, { tokenSources: TOKEN_SHAPE_PATTERN_SOURCES, shapes: HIGH_CONFIDENCE_SHAPES }, async () => fake);
+    const driver = await server.openDriver({ onConsole: () => undefined } as unknown as DriverConfig);
+    const bad: string[] = [];
+    for (const [how, gap] of BREAKS.filter(([, gap]) => gap !== "\n")) {
+      for (let cut = 1; cut < key.length; cut += 1) {
+        page = `Your key: ${key.slice(0, cut)}${gap}${key.slice(cut)} (copy it now)`;
+        const seen = left((await driver.scan()).text, key);
+        if (seen !== "") bad.push(`${how}, at ${cut}: ${seen}`);
+      }
+    }
+    expect(bad.slice(0, 5)).toEqual([]);
+  }, 120_000);
+});
+
 describe("on a person's own runner, as in a sandbox", () => {
   it("masks what the browser read and what the answer file holds", async () => {
     const key = KINDS[0]![1];

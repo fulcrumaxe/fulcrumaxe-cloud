@@ -19,6 +19,8 @@ const WORDS = `(() => {
   try {
     for (const el of document.querySelectorAll('body, body *')) {
       if (!el.checkVisibility() || el.closest('select,textarea,script,style,svg') || el.querySelector('select,textarea')) continue;
+      // (Glyphs set in no size are rendered text to the browser and nothing to a person, so the check leaves them out.)
+      if ([el, ...el.querySelectorAll('*')].some((part) => part.textContent.trim() && parseFloat(getComputedStyle(part).fontSize) < 4)) continue;
       const read = joined(veil, el);
       if (!read || !read.text || read.text.includes('[covered]')) continue;
       compared += 1;

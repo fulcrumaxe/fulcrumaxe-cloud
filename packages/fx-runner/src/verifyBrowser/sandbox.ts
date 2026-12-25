@@ -123,11 +123,20 @@ function cleanAddress(address: string, redact: Redact): string {
  */
 export function pageGate(redact: Redact, lists: SplitShapes): Redact {
   const shapes = compileSplit(lists);
+  const tokens = tokensFirst(shapes);
+  return (text) => maskSqueezed(redact(tokens(text)), shapes);
+}
+
+/**
+ * The token shapes over the text as the model would read it, with `passedOver` read past: the first thing done to a string or a page's text, before any pattern has
+ * replaced a part of it.
+ */
+function tokensFirst(shapes: readonly RegExp[], passedOver?: RegExp): (text: string) => string {
   // Addresses are left to the last look: read past spaces from the start of a word, one would take the words before it along.
   const tokens = shapes.filter((shape) => shape !== EMAIL);
   // Not the ones that have to look behind them: inside a word they match ordinary words ("risk-free..." reads as a key). A JWT's opening is its own.
   const inWords = tokens.filter((shape) => !shape.source.startsWith("(?<") || shape.source.includes("eyJ"));
-  return (text) => maskSqueezed(redact(maskSqueezed(asShown(text), tokens, undefined, inWords)), shapes);
+  return (text) => maskSqueezed(asShown(text), tokens, passedOver, inWords);
 }
 
 /**
@@ -139,9 +148,10 @@ export function redactingDriver(driver: PageDriver, redact: Redact, lists: Split
   const gate = pageGate(redact, lists);
   const field = (value: unknown, limit = PAGE_CUT_NAME): string => gate(cut(value, limit));
   let textHidden = 0;
+  const pageTokens = tokensFirst(split, PASSED_OVER_ON_A_PAGE);
   // Cut at the marks before anything is masked: a match reaching over one would take it out, and covered words would count as shown. The last look is over the whole.
   const pageText = (text: string, glued: unknown): string =>
-    maskSqueezed(maskSplit(cut(text, PAGE_CUT_SNAPSHOT), glued, split).split(/([\uE000\uE001])/).map((part, i) => (i % 2 === 1 ? part : redact(cut(part, PAGE_CUT_TEXT)))).join(""), split, PASSED_OVER_ON_A_PAGE);
+    maskSqueezed(maskSplit(cut(text, PAGE_CUT_SNAPSHOT), glued, split).split(/([\uE000\uE001])/).map((part, i) => (i % 2 === 1 ? part : redact(pageTokens(cut(part, PAGE_CUT_TEXT))))).join(""), split, PASSED_OVER_ON_A_PAGE);
   // Every field is the page's to set, `ref` included, so each is rebuilt: an element whose ref is not the driver's own shape is dropped.
   const element = (e: RawElement): RawElement[] =>
     typeof e?.ref === "string" && REF.test(e.ref)
