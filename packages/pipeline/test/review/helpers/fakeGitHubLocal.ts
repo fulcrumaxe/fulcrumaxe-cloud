@@ -253,7 +253,7 @@ export function fakeGitHubLocal(s: FakeRepoState & { runBranch?: string }, opts:
         op,
         reply: () => {
           if (v.owner !== s.owner || v.name !== s.name || v.number !== s.prNumber) return json(200, { data: { repository: null }, errors: [{ type: "NOT_FOUND", message: "Could not resolve." }] });
-          const runs = (s.checks[s.headSha] ?? []).map((c) => ({ __typename: "CheckRun", name: c.name, status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase(), completedAt: fakeCompletedAt(c), checkSuite: { app: { databaseId: c.app?.id ?? 1 } } }));
+          const runs = (s.checks[s.headSha] ?? []).map((c) => ({ __typename: "CheckRun", name: c.name, status: c.status.toUpperCase(), conclusion: c.conclusion === null ? null : c.conclusion.toUpperCase(), completedAt: fakeCompletedAt(c), checkSuite: { ...(c.suite ? { status: c.suite.status.toUpperCase(), conclusion: c.suite.conclusion?.toUpperCase() ?? null } : {}), app: { databaseId: c.app?.id ?? 1 } } }));
           const sts = Object.entries(s.statuses[s.headSha] ?? {}).map(([context, state]) => ({ __typename: "StatusContext", context, state: state.toUpperCase() }));
           const all = [...runs, ...sts];
           const start = typeof v.cursor === "string" ? Number(Buffer.from(v.cursor, "base64url").toString()) : 0;

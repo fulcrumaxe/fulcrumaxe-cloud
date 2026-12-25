@@ -88,8 +88,9 @@ describe("the code reviewer's `unverifiable`, written as the prompt asks", () =>
     expect(decideRound({ requiredRoles: ["code-reviewer"], verdicts: [{ role: "code-reviewer", verdict: v.verdict, unverifiable: v.unverifiable }], fixRoundsStarted: 0 })).toBe("unverifiable");
     expect(reviewerUnverifiableSentence(["code_reviewer"], envelope.unverifiable)).toContain("The code reviewer could not verify this criterion");
     expect(readVerdict("succeeded", { ...envelope, findings: ["src/a.ts:3 - off by one"] }).verdict).toBe("needs-fix");
-    // Without a list there is nothing to show a person, and it reads as a plain fail.
-    expect(readVerdict("succeeded", { ...envelope, unverifiable: [] })).not.toHaveProperty("unverifiable");
+    // Without a list it still goes to a person, never to a fix round; the card says there is no list that can be read.
+    expect(readVerdict("succeeded", { ...envelope, unverifiable: [] })).toMatchObject({ verdict: "fail", unverifiable: true });
+    expect(reviewerUnverifiableSentence(["code_reviewer", "list_unread"], [])).toContain("gave no list of it that can be read");
   });
 });
 

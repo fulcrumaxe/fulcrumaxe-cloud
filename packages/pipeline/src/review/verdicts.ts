@@ -46,7 +46,7 @@ export interface ReadVerdict {
    */
   environmentFailure: boolean;
   /**
-   * The reviewer says it could not verify some criteria here (`"verdict":"unverifiable"` with a usable `unverifiable` list, see `UNVERIFIABLE_WORD`). `verdict` is
+   * The reviewer says it could not verify some criteria here (`"verdict":"unverifiable"`, see `UNVERIFIABLE_WORD`; its list may be missing or unreadable). `verdict` is
    * `fail` then, so a reader that knows nothing of this outcome treats it as it always treated a `fail`. The items stay in the run's stored envelope.
    */
   unverifiable?: true;
@@ -80,7 +80,8 @@ export function readVerdict(status: string, envelope: Record<string, unknown> | 
   const summaryRaw = env && Object.hasOwn(env, "summary") ? env.summary : undefined;
   const flag = env && Object.hasOwn(env, "security_review_needed") ? env.security_review_needed : undefined;
   const envFlag = env && Object.hasOwn(env, "environment_failure") ? env.environment_failure : undefined;
-  const unverifiable = raw === UNVERIFIABLE_WORD && readUnverifiable(env && Object.hasOwn(env, "unverifiable") ? env.unverifiable : undefined).length > 0;
+  // With a list, or with one that cannot be read, the reviewer says it could not check: that is for a person and never a complaint.
+  const unverifiable = raw === UNVERIFIABLE_WORD;
   // A defect it reports beside "could not verify" is not hidden by it: it reads as `needs-fix` (`namesDefect`: findings carry no severity or type).
   const defect = unverifiable && namesDefect(findingsRaw);
   const followUps = readFollowUps(status, envelope);

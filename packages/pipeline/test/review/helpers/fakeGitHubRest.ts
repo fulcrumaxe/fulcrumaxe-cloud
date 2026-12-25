@@ -43,6 +43,8 @@ export interface FakeCheckRun {
   startedAt?: string;
   /** When the run finished. Unset: GitHub's rule, a completed run has a time and any other has none. Set explicitly to model a run GitHub reports half-updated (a conclusion and a time under a status that is not `completed`). */
   completedAt?: string | null;
+  /** The run's check suite, when a test needs it (a cancelled one, or one running again). Unset: the fake says nothing about suites. */
+  suite?: { status: string; conclusion: string | null };
 }
 
 /** GitHub sets a completion time on every completed run and none on an unfinished one. */
@@ -273,8 +275,13 @@ export function fakeGitHubRest(s: FakeRepoState, opts: { gate1?: Gate1World } = 
       if (req.method === "GET" && checks) {
         const sha = checks[1]!;
         if (req.query?.filter !== undefined && req.query.filter !== "latest" && req.query.filter !== "all") return json(422, { message: "Validation Failed" });
-        const list = (s.checks[sha] ?? []).map((c, i) => ({ id: i + 1, head_sha: sha, name: c.name, status: c.status, conclusion: c.conclusion, started_at: c.startedAt ?? "2026-11-07T09:00:00Z", completed_at: fakeCompletedAt(c), app: c.app === undefined ? { id: 1 } : c.app }));
+        const list = (s.checks[sha] ?? []).map((c, i) => ({ id: i + 1, head_sha: sha, name: c.name, status: c.status, conclusion: c.conclusion, started_at: c.startedAt ?? "2026-11-07T09:00:00Z", completed_at: fakeCompletedAt(c), app: c.app === undefined ? { id: 1 } : c.app, ...(c.suite ? { check_suite: { id: i + 1 } } : {}) }));
         return json(200, { total_count: list.length, check_runs: page(list, req.query) });
+      }
+      const suites = /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{40})\/check-suites$/.exec(path);
+      if (req.method === "GET" && suites) {
+        const list = (s.checks[suites[1]!] ?? []).flatMap((c, i) => (c.suite ? [{ id: i + 1, ...c.suite }] : []));
+        return json(200, { total_count: list.length, check_suites: page(list, req.query) });
       }
       const status = /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{40})\/status$/.exec(path);
       if (req.method === "GET" && status) {

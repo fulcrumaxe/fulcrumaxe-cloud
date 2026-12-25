@@ -404,11 +404,18 @@ describe("reviews on the pull request's exact head", () => {
     expect(t.worker.advanceRecordRound.mock.calls[0]![1].verdicts.find((v) => v.role === "acceptance-tester")).toMatchObject({ unverifiable: true });
   });
 
-  it.each([["the word without a list", { verdict: "unverifiable", findings: [], summary: "" }], ["a list under another word", { verdict: "needs-fix", findings: [], summary: "", unverifiable: UNVERIFIABLE_LIST }], ["a wrong-case word", { verdict: "Unverifiable", unverifiable: UNVERIFIABLE_LIST }]])("%s is not sent as unverifiable", async (_n, envelope) => {
+  it.each([["a list under another word", { verdict: "needs-fix", findings: [], summary: "", unverifiable: UNVERIFIABLE_LIST }], ["a wrong-case word", { verdict: "Unverifiable", unverifiable: UNVERIFIABLE_LIST }]])("%s is not sent as unverifiable", async (_n, envelope) => {
     const w = fresh({ verdict: () => ({ status: "succeeded", envelope }), rounds: [{ decision: "reviewer_fail" }] });
     const t = setup(w);
     await workItemAdvanceWorkflow(ARGS);
     expect(t.worker.advanceRecordRound.mock.calls[0]![1].verdicts.every((v) => v.unverifiable === undefined)).toBe(true);
+  });
+
+  it("the word without a list is still sent as unverifiable, so it goes to a person and not to a fix round", async () => {
+    const w = fresh({ verdict: () => ({ status: "succeeded", envelope: { verdict: "unverifiable", findings: [], summary: "" } }), rounds: [{ decision: "unverifiable" }] });
+    const t = setup(w);
+    await workItemAdvanceWorkflow(ARGS);
+    expect(t.worker.advanceRecordRound.mock.calls[0]![1].verdicts.every((v) => v.unverifiable === true)).toBe(true);
   });
 
   it.each(["true", 1, "yes", { a: 1 }])("an environment_failure that is not the JSON boolean true (%j) is not sent", async (flag) => {

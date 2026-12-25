@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { createGitHubMergeGatePort, type GitHubHttp, type GitHubHttpRequest } from "../../src/build/githubMergePort.js";
+import { createGitHubMergeGatePort, type GitHubHttp, type GitHubHttpRequest, type GitHubHttpResponse } from "../../src/build/githubMergePort.js";
 import { hasRequiredCheckOfItsOwn, isCiGreen, runMergeGate } from "../../src/build/mergeGate.js";
 import { seedAccount, seedRepo } from "./helpers/seed.js";
 import { pgHarness } from "../helpers/pgHarness.js";
@@ -18,7 +18,7 @@ const PR = { repoId: "repo-1", prNumber: 7 };
 
 interface FakeState {
   headSha: string;
-  checks: { name: string; status: string; conclusion: string | null; completed_at?: string | null; head_sha?: string; id?: number; app?: { id: number } }[];
+  checks: { name: string; status: string; conclusion: string | null; completed_at?: string | null; head_sha?: string; id?: number; app?: { id: number }; check_suite?: { id: number } }[];
   statuses: { context: string; state: string }[];
   /** Classic protection response; undefined = 404 "Branch not protected". */
   protection?: { status: number; body: unknown };
@@ -223,6 +223,36 @@ describe("H14c-1 GitHub merge port: CI collection", () => {
       return res;
     };
     await expect(portOver(f).port.getCiSnapshot(PR, HEAD)).rejects.toThrow(/total_count/);
+  });
+});
+
+describe("GitHub merge port: the check suite of a red run", () => {
+  const red = { name: "check", status: "completed", conclusion: "failure", check_suite: { id: 9 } };
+
+  function withSuites(checks: FakeState["checks"], answer: GitHubHttpResponse) {
+    const f = fakeGitHub({ checks });
+    const inner = f.http.request.bind(f.http);
+    f.http.request = async (req) => {
+      if (!req.path.endsWith("/check-suites")) return inner(req);
+      f.state.requests.push(req);
+      return answer;
+    };
+    return f;
+  }
+  const suites = { status: 200, body: { total_count: 1, check_suites: [{ id: 9, status: "completed", conclusion: "cancelled" }] } };
+
+  it("is read for a red run and carried on that run only", async () => {
+    const f = withSuites([red, { ...ok("shard"), check_suite: { id: 9 } } as FakeState["checks"][number]], suites);
+    const snapshot = await portOver(f).port.getCiSnapshot(PR, HEAD);
+    expect(snapshot.checkRuns.map((c) => c.suite)).toEqual([{ status: "completed", conclusion: "cancelled" }, undefined]);
+  });
+
+  it("is not read where nothing is red, and a read that is refused leaves it unknown", async () => {
+    const green = withSuites([{ ...ok("build"), check_suite: { id: 9 } } as FakeState["checks"][number]], suites);
+    await portOver(green).port.getCiSnapshot(PR, HEAD);
+    expect(green.state.requests.filter((r) => r.path.endsWith("/check-suites"))).toEqual([]);
+    const refused = await portOver(withSuites([red], { status: 403, body: { message: "Resource not accessible by integration" } })).port.getCiSnapshot(PR, HEAD);
+    expect(refused.checkRuns[0]!.suite).toBeUndefined();
   });
 });
 

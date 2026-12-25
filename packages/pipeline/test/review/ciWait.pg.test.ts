@@ -4,6 +4,8 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { listDriverEvents } from "@fx/core/src/work-items/driverEvents.js";
 import type { GitHubHttp } from "../../src/build/githubMergePort.js";
 import { createCiGate, type CiGate } from "../../src/review/ciWait.js";
+import { rejectionWordSql, unreadUnverifiableSql } from "@fx/core/src/runActions/retryKind.js";
+import { readUnverifiable } from "@fx/core/src/work-items/unverifiable.js";
 import { readPublicPullRequest } from "../../src/review/publicPullRequest.js";
 import { recordRound } from "../../src/review/roundDecision.js";
 import { readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
@@ -435,6 +437,26 @@ describe("a paired item: the wait reads the public pull request's CI", () => {
     expect(t.pubLocal!.refused).toEqual([]);
   });
 
+  // A cancelled run's summary job ends "failure" though no test did. The attester reads that as a red CI and would post `fx-gate1` = failure, which is final.
+  it.each([
+    ["cancelled", "failure", { status: "completed", conclusion: "cancelled" }],
+    ["running again", "failure", { status: "in_progress", conclusion: null }],
+  ] as const)("a full run that is %s: the wait does not ask the attester, so no fx-gate1 failure ends it", async (_name, conclusion, suite) => {
+    for (const local of [false, true]) {
+      const g = gate1World({ now: "2026-11-07T10:00:00Z" });
+      g.labelEvents.push({ event: "labeled", label: "ci:full", createdAt: "2026-11-07T09:30:00Z" });
+      const full = GATE1_WORKFLOW_CONTEXTS.map((name) => ({ name, status: "completed", conclusion, suite, startedAt: "2026-11-07T10:05:00Z", app: { id: ACTIONS_APP_ID } }));
+      const t = await pairedWorld({ local, pub: { [PUB_HEAD]: full }, gate1World: g, gate1Repos: PUB_SLUG });
+      await h.admin.query("UPDATE plane_pushes SET source_head = $2 WHERE work_item_id = $1", [t.w.workItemId, HEAD]);
+      for (const read of [1, 2]) {
+        expect(await record(t.w, PASS_BOTH, t.gate), `runner_local ${local}, read ${read}`).toMatchObject({ decision: "ci_pending", recorded: [], ciReasons: ["check_cancelled"] });
+      }
+      expect(t.pub.posts.filter((p) => p.body.context === "fx-gate1")).toEqual([]);
+      expect(g.labelAdds).toBe(0);
+      await expectNothingRecorded(t.w);
+    }
+  });
+
   it("the private copy's CI never finishes but the public one is green: the round proceeds and the pass is recorded", async () => {
     const t = await pairedWorld({});
     const out = await record(t.w, PASS_BOTH, t.gate);
@@ -767,5 +789,27 @@ describe("a paired item: the wait reads the public pull request's CI", () => {
     const gate = createCiGate({ pool: h.runWriterPool, publicPullRequest: readPublicPullRequest(h.runWriterPool), openHttp: async () => fakeGitHubRest(t.w.gh), openPublicHttp: async () => ({ request: async () => ({ status: 500, body: { message: "Server Error" } }) }) });
     await expect(record(t.w, PASS_BOTH, gate)).rejects.toThrow();
     await expectNothingRecorded(t.w);
+  });
+});
+
+describe("the merge gate's SQL reads an `unverifiable` list as the reader does", () => {
+  const read = async (envelope: unknown) =>
+    (await h.admin.query<{ unread: boolean; word: string }>(`SELECT ${unreadUnverifiableSql("r")} AS unread, ${rejectionWordSql("r")} AS word FROM (SELECT $1::jsonb AS envelope) r`, [JSON.stringify(envelope)])).rows[0]!;
+
+  it("a criterion of white space only is unreadable in both, for every character `trim` takes off", async () => {
+    const spaces = Array.from({ length: 0x10000 }, (_, i) => String.fromCharCode(i)).filter((c) => c.trim() === "");
+    for (const space of spaces) {
+      const list = [{ criterion: space, reason: "x" }];
+      expect(readUnverifiable(list), `U+${space.charCodeAt(0).toString(16)}`).toEqual([]);
+      expect((await read({ verdict: "unverifiable", unverifiable: list })).unread, `U+${space.charCodeAt(0).toString(16)}`).toBe(true);
+    }
+    expect((await read({ verdict: "unverifiable", unverifiable: [{ criterion: "\u00a0AC1\u3000" }] })).unread).toBe(false);
+  });
+
+  // The word an earlier run on a line of runs stands for, when a later one on it says pass.
+  it("a rejecting `unverifiable` with no readable list stands for `fail`; with one it stays; with a defect it is `needs-fix`", async () => {
+    expect((await read({ verdict: "unverifiable" })).word).toBe("fail");
+    expect((await read({ verdict: "unverifiable", unverifiable: [{ criterion: "AC1" }] })).word).toBe("unverifiable");
+    expect((await read({ verdict: "unverifiable", findings: ["the footer is gone"] })).word).toBe("needs-fix");
   });
 });

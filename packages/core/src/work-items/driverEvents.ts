@@ -299,7 +299,7 @@ export function toCode(text: string): string {
 export const CI_MISSING_PREFIX = 'missing_';
 /** The prefix of a `ci_wait_timeout` stop reason that names a check that had not reported finished (`running_pr_gates`). */
 export const CI_RUNNING_PREFIX = 'running_';
-const CI_WAIT_WORDS: ReadonlySet<string> = new Set(['wrong_head', 'incomplete_snapshot', 'check_running', 'status_pending', 'required_missing', 'gate1_waiting', 'gate1_attest_off']);
+const CI_WAIT_WORDS: ReadonlySet<string> = new Set(['wrong_head', 'incomplete_snapshot', 'check_running', 'status_pending', 'required_missing', 'check_cancelled', 'gate1_waiting', 'gate1_attest_off']);
 
 /**
  * The `reasons` of a `ci_wait_timeout` stop: the wait's fixed reason words, then one `missing_<check name as a code>` per required check that never reported

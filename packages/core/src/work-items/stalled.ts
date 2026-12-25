@@ -10,6 +10,7 @@ import { CLOSE_ON_GITHUB_STAGES } from './operatorActions.js';
 import { noCoverSentence, readReviewHold } from './reviewHold.js';
 import { fixedCauseSentence } from './activity.js';
 import { cleanWorkItemTitle } from './title.js';
+import { UNVERIFIABLE_LIST_UNREAD_REASON } from './unverifiable.js';
 
 /**
  * Stalled items: an item whose stage expects the pipeline to carry on by itself, but whose workflow has ended (or is parked) with no run live, no question
@@ -167,6 +168,7 @@ const CI_WAIT_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   incomplete_snapshot: "GitHub's list of checks was incomplete",
   check_running: 'a check was still running',
   status_pending: 'a status was still pending',
+  check_cancelled: 'the only failed checks belonged to a run that was cancelled or started again',
   gate1_waiting: "the cloud's Gate 1 was still waiting for a full CI run",
   gate1_attest_off: "the cloud's Gate 1 is turned off for this repository",
 });
@@ -228,6 +230,7 @@ export function classifyStall(f: StallFacts): Stall | null {
     // A project that can never be installed: the row says what the card says.
     const fixed = fixedCauseSentence(code, reasons);
     if (fixed !== null) return fixed;
+    if (code === 'reviewer_unverifiable' && reasons.includes(UNVERIFIABLE_LIST_UNREAD_REASON)) return 'A reviewer could not check something and gave no list of it that can be read. Check the change yourself, then merge or close the pull request on GitHub, or press Request changes on its card.';
     const noCover = code === 'reviewer_unverifiable' ? noCoverSentence(reasons) : null;
     if (noCover !== null) return `${STOP_WORDS.reviewer_unverifiable} ${noCover} Press Continue the review to read the checks again (no reviewer runs again), or verify it yourself and merge or close the pull request on GitHub, or press Request changes on its card.`;
     // The sentence names the one button this stage really shows (Needs a person only gets here held for the review).

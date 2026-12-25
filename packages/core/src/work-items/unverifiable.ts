@@ -35,3 +35,6 @@ export function readUnverifiable(raw: unknown): UnverifiableItem[] {
   }
   return items;
 }
+
+/** The reason on a `reviewer_unverifiable` escalation whose list of what could not be checked was missing or unreadable. */
+export const UNVERIFIABLE_LIST_UNREAD_REASON = 'list_unread';

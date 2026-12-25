@@ -144,7 +144,7 @@ export const GITHUB_GRAPHQL_DOCUMENTS = Object.freeze({
                 pageInfo { hasNextPage endCursor }
                 nodes {
                   __typename
-                  ... on CheckRun { name status conclusion completedAt checkSuite { app { databaseId } } }
+                  ... on CheckRun { name status conclusion completedAt checkSuite { status conclusion app { databaseId } } }
                   ... on StatusContext { context state }
                 }
               }
