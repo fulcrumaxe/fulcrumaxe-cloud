@@ -12,10 +12,13 @@ export const UNCONFIRMED_SENTENCE = 'The check could not confirm this one, so a 
 const notConfirmed = (because: string): string => `Not confirmed: ${because}, so a person has to look.`;
 /** What can hold a point that changes nothing, alone or together. */
 const BECAUSE: Readonly<Record<NoneReason, string>> = {
-  words_ask_change: "the Spec marks this as no change, but the point's words ask for one or say something is kept",
+  words_ask_change: "the Spec marks this as no change, but the point's words ask for one",
+  words_say_kept: "the Spec marks this as no change, but the point's words say something is kept",
   said_saved: 'the Spec marks this as no change, but the tester said something was saved',
   write_seen: "a save was seen on this point, which does not fit the Spec's mark",
   not_read_after_last: 'the page was not read again after the last action',
+  reload_not_read: 'the point speaks of a reload or of coming back, and the check did not itself read a page reloaded after the last action',
+  visit_not_proven: 'the point is about signing in again, a closed browser, a second browser tab or another device, and reading the page after a reload does not prove that',
   kept_not_said: 'the tester did not say whether it saved anything',
   not_acted: 'the tester did nothing on the page for this point',
 };
@@ -36,6 +39,7 @@ export const HELD_SENTENCES: Readonly<Record<Exclude<HeldBy, 'tester'>, string>>
   other_thing_saved: notConfirmed('what was saved on the server is not the kind of thing this point is about'),
   save_mismatch: notConfirmed('what the point says should change and what the tester saw saved do not fit'),
   words_ask_change: notConfirmed(BECAUSE.words_ask_change),
+  words_say_kept: notConfirmed(BECAUSE.words_say_kept),
   said_saved: notConfirmed(BECAUSE.said_saved),
   write_seen: notConfirmed(BECAUSE.write_seen),
   mark_needs_change: notConfirmed('the Spec marks this as a change, and the tester did not say it saved that change'),
@@ -46,6 +50,8 @@ export const HELD_SENTENCES: Readonly<Record<Exclude<HeldBy, 'tester'>, string>>
   not_read_after_last: notConfirmed(BECAUSE.not_read_after_last),
   kept_not_said: notConfirmed(BECAUSE.kept_not_said),
   not_acted: notConfirmed(BECAUSE.not_acted),
+  reload_not_read: notConfirmed(BECAUSE.reload_not_read),
+  visit_not_proven: notConfirmed(BECAUSE.visit_not_proven),
   nothing_sent: notConfirmed('the tester said the change was saved, but nothing was sent to the app'),
   point_not_begun: notConfirmed('the check has no record of its browser starting this point'),
   fact_removed: notConfirmed('what the tester quoted from the page had been removed for safety, so it proves nothing'),
@@ -132,7 +138,7 @@ export function journeyWhy(f: JourneyFacts): string | null {
   const also = holds ? [...new Set(f.heldAlso)].filter((code): code is NoneReason => Object.hasOwn(BECAUSE, code) && code !== f.heldBy) : [];
   const why = also.length === 0 ? outcome : `${outcome} It is also held because ${also.map((code) => BECAUSE[code]).join('; and because ')}.`;
   // A point held on its words that tries to say it only backs out: name the part that was not read, so that nobody has to guess.
-  const onWords = outcome === HELD_SENTENCES.words_ask_change || also.includes('words_ask_change');
+  const onWords = (['words_ask_change', 'words_say_kept'] as const).some((code) => outcome === HELD_SENTENCES[code] || also.includes(code));
   const clause = onWords && f.point !== undefined ? unreadClause(f.point) : null;
   return clause === null ? why : `${why} The check did not read ${quoted(clause)} as only backing out.`;
 }

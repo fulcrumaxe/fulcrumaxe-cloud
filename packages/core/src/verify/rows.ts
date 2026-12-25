@@ -108,7 +108,7 @@ export const HELD_BY = [
   'tester', 'person_step', 'app_refused', 'rule_stopped', 'no_response', 'stray_request', 'too_many_refusals', 'follows_refusal', 'no_refusal_record', 'no_mark',
   'no_record_kind', 'put_back_unsaved', 'other_thing_saved', 'save_mismatch', 'no_write_seen', 'unexpected_write', 'not_seen_after_reload', 'not_in_record',
   'nothing_sent', 'point_not_begun', 'fact_removed', 'nothing_done', 'mark_unfit', 'words_ask_change', 'said_saved', 'write_seen', 'mark_needs_change',
-  'not_read_after_last', 'kept_not_said', 'not_acted',
+  'not_read_after_last', 'kept_not_said', 'not_acted', 'reload_not_read', 'visit_not_proven', 'words_say_kept',
 ] as const;
 export type HeldBy = (typeof HELD_BY)[number];
 

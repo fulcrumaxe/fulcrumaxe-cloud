@@ -69,6 +69,8 @@ export interface Written {
   reloads_seen?: Record<string, number>;
   /** Sandbox only: the journeys where a quoted page fact was read after a reload that came after the journey's first action. */
   seen_after_reload?: string[];
+  /** Sandbox only: the journeys with no change where a quoted page fact was read after the journey's own last reload. */
+  seen_on_reload?: string[];
   /** Sandbox only: the journeys where the tester acted on the page. */
   acted?: string[];
   refusals?: RefusalRecord;
@@ -105,11 +107,12 @@ export function stricter<T extends Written>(before: Written, after: T, ids?: Rea
     refusals = { ...now, journeys, outside: bothLists(before.refusals.outside, now.outside) };
   }
   // Never added for a journey the earlier answer did not have it for.
-  const kept = before.seen_after_reload;
-  const seen = kept === undefined ? after.seen_after_reload : after.seen_after_reload?.filter((id) => (ids !== undefined && !ids.has(id)) || kept.includes(id));
+  const still = (kept: string[] | undefined, now: string[] | undefined) => (kept === undefined ? now : now?.filter((id) => (ids !== undefined && !ids.has(id)) || kept.includes(id)));
+  const seen = still(before.seen_after_reload, after.seen_after_reload);
+  const onReload = still(before.seen_on_reload, after.seen_on_reload);
   // What was once done is never taken back.
   const acted = before.acted === undefined ? after.acted : [...new Set([...before.acted, ...(after.acted ?? [])])];
-  return { ...after, ...(acted === undefined ? {} : { acted }), ...(writes === undefined? {} : { writes_seen: writes }), ...(reloads === undefined ? {} : { reloads_seen: reloads }), ...(seen === undefined ? {} : { seen_after_reload: seen }), ...(refusals === undefined ? {} : { refusals }) };
+  return { ...after, ...(acted === undefined ? {} : { acted }), ...(writes === undefined? {} : { writes_seen: writes }), ...(reloads === undefined ? {} : { reloads_seen: reloads }), ...(seen === undefined ? {} : { seen_after_reload: seen }), ...(onReload === undefined ? {} : { seen_on_reload: onReload }),...(refusals === undefined ? {} : { refusals }) };
 }
 
 /**

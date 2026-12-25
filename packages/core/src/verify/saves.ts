@@ -58,18 +58,32 @@ const SURELY_KEEPS = /\bafter (?:a |an |the )?(?:page |full )?(?:reload|refresh)
 const SPEAKS_OF_LATER = /\b(?:reload|refresh)|\b(?:com(?:e|es|ing) back|next (?:time|visit|day)|tomorrow|again later|(?:open|visit|load|start|return|sign(?:s|ed|ing)? (?:back )?in)(?:s|ed|ing)? (?:[\w-]+ ){0,3}?(?:again|later))\b|\blater[.!]?\s*$/i;
 /** A view said to stay open or in sight: the one kind of "stays" that is about the screen alone. Kept to these phrasings. */
 const VIEW_STAYS = /\b(?:dialog|menu|popup|pop-up|drawer|window|panel|question|overlay|tooltip|lightbox)\s+(?:(?:stays?|stayed|remains?|remained)\s+|(?:is|are)\s+still\s+)(?:open|visible|shown)\b/gi;
+/**
+ * Changes the word list of verbs does not catch: a theme, wallpaper or language that is chosen (not a panel or button named after one), an undo, marking something
+ * as something, and Enter that brings something new.
+ */
+const OTHER_CHANGES = new RegExp([
+  '\\b(?:choos(?:e|es|ing)|pick(?:s|ing)?|select(?:s|ing)?|switch(?:es|ing)? to) (?:the|a|an|another) (?:[\\w-]+ )?(?:theme|wallpaper|language)\\b(?! (?:panel|button|menu|dialog|list|picker|page|tab|screen)\\b)',
+  '\\bundo(?:es|ing)?\\b(?! (?:button|link|menu|check|path)\\b)', '\\bgoes through\\b','\\bmark(?:s|ed|ing)? (?:(?:it|them|(?:the|a|an) [\\w-]+) )?as\\b',
+  '\\bpress(?:es|ing)? (?:the )?(?:Enter|Return)\\b.*\\bnew\\b',
+].join('|'), 'i');
+const asksForAChange = (words: string): boolean => plainlyChanges(words) || OTHER_CHANGES.test(words) || /\bfor good\b/i.test(words);
 
 /**
- * Whether a point's words say outright the opposite of its mark. Read when the Spec is written, before anything is spent: the writer is asked again, and a point
- * still at odds with its mark is shown to the approver as a person's. Narrower than the check's own rule (`judgeSaved`), which also sees what the tester did.
+ * Whether a point's words say the opposite of its mark. Read when the Spec is written, before anything is spent: the writer is asked again, and a point still at
+ * odds with its mark is shown to the approver as a person's. For "changes nothing" the words must say so outright AND the check's own rule must hold them for a
+ * tester that acted, with everything on record. A tester that only looks may still pass some of these: the words-of-keeping test is not asked of it.
  */
 export function wordsAgainstMark(change: ChangeMark | undefined, text: string): boolean {
-  if (change === 'none') return saysKept(SURELY_KEEPS, text) || (plainlyChanges(text) && !checksARefusal(text.trim()));
+  if (change === 'none') {
+    const outright = saysKept(SURELY_KEEPS, text) || (plainlyChanges(text) && !checksARefusal(text.trim()));
+    return outright && judgeSaved('none', 'nothing', 0, text, true, true) === 'person';
+  }
   return isBrowserThing(change) && namesServerThing(change, text);
 }
 
 /** Words that name an act on the page itself: a press, a click, typing, dragging, submitting, choosing, a key. Looking, scrolling and filtering name none. */
-const NAMES_AN_ACT = /\b(?:press(?:es|ing)?|click(?:s|ing)?|tap(?:s|ping)?|typ(?:e|es|ing)|drag(?:s|ging)?|submit(?:s|ting)?|choos(?:e|es|ing)|cancel(?:s|l?ing)?|escape|esc|enter|tab key|arrow keys?|backspace|space bar)\b/i;
+const NAMES_AN_ACT = /\b(?:press(?:es|ing)?|click(?:s|ing)?|tap(?:s|ping)?|typ(?:e|es|ing)|drag(?:s|ging)?|submit(?:s|ting)?|choos(?:e|es|ing)|cancel(?:s|l?ing)?|escape|esc|enter|tab key|arrow keys?|backspace|space bar|clos(?:e|es|ing) the (?:window|panel|dialog|menu))\b/i;
 
 /**
  * For the Spec writer and the approver only, on a point marked as changing nothing: how the check's own rule will likely answer its words. `probably`: the words
@@ -91,6 +105,13 @@ const namesServerThing = (change: ChangeMark | undefined, text: string): boolean
  * A server thing that is `ok` here still needs a row of that thing in the server's record of the run (`unrecordedPoints`).
  */
 export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined, text: string, acted?: boolean, readAfterReload?: boolean):'ok' | 'not_passed' | 'person' {
+  // What is there after signing in again, on a later visit or in a second browser tab is not proven by any read this check makes.
+  if (change === 'none' && saysNewVisit(text)) return 'person';
+  return judgeThisVisit(change, kept, writes, text, acted, readAfterReload);
+}
+
+/** `judgeSaved` without its rule on a new visit, so that the other reasons of a point can still be told apart. */
+function judgeThisVisit(change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined, text: string, acted?: boolean, readAfterReload?: boolean): 'ok' | 'not_passed' | 'person' {
   if (change === undefined) return 'person';
   if (isServerThing(change)) return kept !== 'server' || writes === undefined ? 'person' : writes === 0 ? 'not_passed' : 'ok';
   // Kept in the browser: no record of the server can show it, so the mark, the statement and no write. The caller also wants the page read after a reload that
@@ -98,6 +119,9 @@ export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undef
   if (isBrowserThing(change)) return kept === 'browser' && writes === 0 && !namesServerThing(change, text) ? 'ok' : 'person';
   // No change: what was seen is enough. A tester that says it saved something, on the server or in the browser, disagrees with the mark.
   if (kept === 'server' || kept === 'browser') return 'person';
+  // What a point says is there after a reload, in the wordings we know, is not taken on the tester's word: the browser server itself must have read it on a page loaded past the last action.
+  // That closes a missing read, not a wrong one: the server knows some quoted text was read there, not that it is the thing the point names.
+  if (readAfterReload !== true && saysAfterReload(text)) return 'person';
   // A point that only backs out, where our own record says nothing was done: no write of this point's, in a count that can be trusted, by a tester that acted and says
   // nothing was saved, and the page read by the browser server on a load after the last action. (The page fact is asked for by the pass rule.)
   if ((kept === undefined || kept === 'nothing') && writes === 0 && acted === true && readAfterReload === true && onlyBacksOut(text)) return 'ok';
@@ -111,11 +135,34 @@ export function judgeSaved(change: ChangeMark | undefined, kept: SavedIn | undef
   if (kept === 'nothing' && writes !== undefined && checksARefusal(text.trim())) return 'ok';
   if (writes !== undefined && writes > 0) return 'person';
   // "Delete for good" is a change asked for, though no article follows the verb.
-  return plainlyChanges(text) || /\bfor good\b/i.test(text) ? 'person' : 'ok';
+  return asksForAChange(text) ? 'person' : 'ok';
 }
 
+/**
+ * The words of a new load or of coming back that we know, broadly and with no exceptions among them. The prompt asks every "changes nothing" point for a reload and a read at the very end, so
+ * needing the server's own read costs an honest tester nothing. Only a quoted part is left out: that is what the page says.
+ */
+const NEW_LOAD = /\b(?:re-?load|refresh|re-?start|relaunch|return|F5\b|Ctrl ?\+ ?R\b|com(?:e|es|ing) back|next (?:session|visit|time)|tomorrow|(?:loads?|loaded) (?:again|a second time)|anew|away and (?:then )?(?:back|return)|(?:reopen(?:s|ed|ing)?|(?:open|visit|load)(?:s|ed|ing)?) the (?:page|app) (?:again|once more)|reopen(?:s|ed|ing)? the (?:page|app))/i;
+/** A quoted part is what the page says. An apostrophe inside a word opens none. */
+const unquoted = (text: string): string => text.replace(/"[^"]*"|“[^”]*”|‘[^’]*’|(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])/gu, ' qq ');
+export const saysAfterReload = (text: string): boolean => NEW_LOAD.test(unquoted(text));
+
+/** What no reload shows: signing in again, a closed browser, the state in a second browser tab, another browser or device. Kept narrow, because this one costs a person's time. */
+const NEW_VISIT = new RegExp([
+  '\\bclos(?:e|es|ed|ing) (?:the |your )?browser\\b', '\\bbrowser (?:is|was|has been) closed\\b',
+  '\\b(?:sign|log)(?:s|ed|ing)? (?:out|off)(?:,? and|,? then|,)? (?:then )?(?:(?:sign|log)(?:s|ed|ing)? (?:back )?in|back in)\\b(?! (?:page|screen|button|form|link)\\b)',
+  '\\b(?:sign|log)(?:s|ed|ing)? (?:back in|in again)\\b',
+  '\\b(?:in|on|from|using|with|open) (?:(?:a|an|the) )?(?:second|another|other|different) browser\\b',
+  '\\b(?:in|on|from) (?:a )?(?:second|another|other|different) (?:device|computer|phone)\\b', '\\bopen(?:s|ed|ing)? a second (?:browser )?tab\\b',
+  '\\b(?:on|at) (?:the |your |their )?next sign[- ]?in\\b', '\\bnext time (?:you|they|the user|someone) signs? in\\b',
+  '(?<!\\bopens )\\bin a second (?:browser )?tab\\b', '\\b(?:open|load|visit) (?:the )?(?:app|desktop|workspace) in another (?:browser )?tab\\b',
+  '\\b(?:open|load|visit) (?:the )?(?:app|desktop|workspace|page) on (?:your |a |another )(?:phone|device|computer)\\b',
+  '\\bin a private (?:browser )?window\\b', '\\bincognito\\b',
+].join('|'), 'i');
+export const saysNewVisit = (text: string): boolean => NEW_VISIT.test(unquoted(text));
+
 /** What can hold a point marked as changing nothing. */
-export type NoneReason = 'said_saved' | 'write_seen' | 'words_ask_change' | 'not_acted' | 'not_read_after_last' | 'kept_not_said';
+export type NoneReason = 'said_saved' | 'write_seen' | 'visit_not_proven' | 'words_say_kept' | 'words_ask_change' |'not_acted' | 'reload_not_read' | 'not_read_after_last' | 'kept_not_said';
 
 /** What the check's own record and the tester showed of a point. */
 export interface SeenOfPoint {
@@ -129,14 +176,22 @@ export interface SeenOfPoint {
  * point with everything else there. A missing read, action or "kept" counts only where the words need it.
  */
 export function noneReasons(kept: SavedIn | undefined, writes: number, seen: SeenOfPoint): NoneReason[] {
-  const passes = (said: SavedIn | undefined, acted: boolean, read: boolean): boolean => judgeSaved('none', said, 0, seen.text, acted, read) === 'ok';
+  const passes = (said: SavedIn | undefined, acted: boolean, read: boolean): boolean => judgeThisVisit('none', said, 0, seen.text, acted, read) === 'ok';
   const words = passes('nothing', true, true);
   const out: NoneReason[] = [];
   if (kept === 'server' || kept === 'browser') out.push('said_saved');
   if (writes > 0) out.push('write_seen');
-  if (!words) out.push('words_ask_change');
+  if (!words) {
+    const said = seen.text.replace(VIEW_STAYS, ' ');
+    const keeps = saysKept(KEEPS_SOMETHING, said);
+    if (keeps) out.push('words_say_kept');
+    if (!keeps || asksForAChange(said)) out.push('words_ask_change');
+  }
+  if (saysNewVisit(seen.text)) out.push('visit_not_proven');
   if (words && seen.acted === false && !passes('nothing', false, true)) out.push('not_acted');
-  if (seen.readAfterReload !== true && !passes('nothing', true, false)) out.push('not_read_after_last');
+  // What a point says is there after a reload is not taken on the tester's word: its own reason, whatever else the words need.
+  if (seen.readAfterReload !== true && saysAfterReload(seen.text)) out.push('reload_not_read');
+  else if (seen.readAfterReload !== true && !passes('nothing', true, false)) out.push('not_read_after_last');
   if (words && kept === undefined && !passes(undefined, true, true)) out.push('kept_not_said');
   return out;
 }
@@ -145,6 +200,11 @@ export function noneReasons(kept: SavedIn | undefined, writes: number, seen: See
 export function unfitBy(
   change: ChangeMark | undefined, kept: SavedIn | undefined, writes: number | undefined, seen?: SeenOfPoint,
 ): NoneReason | 'save_mismatch' | 'mark_needs_change' {
+  // With no count of writes, the rules on a reload and a new visit still name what they hold.
+  if (change === 'none' && writes === undefined && seen !== undefined) {
+    if (saysNewVisit(seen.text)) return 'visit_not_proven';
+    if (seen.readAfterReload !== true && saysAfterReload(seen.text)) return 'reload_not_read';
+  }
   if (change === undefined || writes === undefined) return 'save_mismatch';
   if (change === 'none') {
     if (seen !== undefined) return noneReasons(kept, writes, seen)[0] ?? 'words_ask_change';

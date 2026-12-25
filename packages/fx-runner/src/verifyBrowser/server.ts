@@ -270,7 +270,9 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     // A journey that wrote is measured from its last write. One that did not (what the browser keeps sends nothing) is measured from its last action, so there the page is read
     // after the reload before anything else is clicked.
     // `acted`: the journeys where the tester clicked, typed, chose or pressed. A point that only opened and read saved nothing by the tester's own hand.
-    const after = opts.savesPoints !== true ? undefined : { acted: answer.journeys.filter((j) => actedAt.has(j.id)).map((j) => j.id), seen_after_reload:answer.journeys.filter((j) => changedAt(j.id) !== undefined && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, changedAt(j.id)! + 1))).map((j) => j.id) };
+    const after = opts.savesPoints !== true ? undefined : { acted: answer.journeys.filter((j) => actedAt.has(j.id)).map((j) => j.id), seen_after_reload:answer.journeys.filter((j) => changedAt(j.id) !== undefined && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, changedAt(j.id)! + 1))).map((j) => j.id),
+      // A journey that changed nothing has no last change to be measured from: there, a quoted fact read since its own last reload. Never counted for a change.
+      seen_on_reload: answer.journeys.filter((j) => changedAt(j.id) === undefined && lastReloadAt.has(j.id) && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, lastReloadAt.get(j.id)!))).map((j) => j.id) };
     const firsts = opts.savesPoints !== true ? [] : answer.journeys.flatMap((j) => { const line = trace.firstErrorOf(j.id); return line === undefined ? [] : [[j.id, line] as const]; });
     return { ...answer, ...extra, ...writes, ...reloads, ...after, ...(firsts.length === 0 ? {} : { console_first: Object.fromEntries(firsts) }), ...record };
   };
