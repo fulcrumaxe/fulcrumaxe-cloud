@@ -56,3 +56,4 @@ export * from "./machineCommands.js";
 export * from "./projectDraft.js";
 export * from "./planPathClass.js";
 export * from "./planPathCases.js";
+export * from "./gitMaintenance.js";

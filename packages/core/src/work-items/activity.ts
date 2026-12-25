@@ -400,6 +400,7 @@ const NO_VERDICT_ENDS: Readonly<Record<string, string>> = Object.freeze({
   succeeded: 'it finished without giving a verdict',
   empty_agent_output: 'it finished without giving a verdict',
   no_verdict: 'it finished without giving a verdict',
+  review_diff_unavailable: 'the change could not be shown against its base branch',
 });
 
 /**
