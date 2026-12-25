@@ -141,13 +141,13 @@ describe("engine run", () => {
     expect(settings.permissions.blockReadsOutsideWorkingDirectories).toBe(true);
     expect(settings.disableAllHooks).toBe(false);
     expect(JSON.stringify(settings.hooks?.PreToolUse)).toMatch(/Read/);
-    // an unconfined role keeps its hooks off and gains none of these denies
+    // an unconfined role gets the build read guard only, and gains none of these denies
     const other = makeRig();
     const started = await engineFor(other).start(other.startOptions({ role: "executor" }));
     await outcomeOf(started.handle);
     const oargv = other.fake.argv();
     const osettings = JSON.parse(readFileSync(oargv[oargv.indexOf("--settings") + 1]!, "utf8")) as { disableAllHooks: boolean; permissions: { deny: string[] } };
-    expect(osettings.disableAllHooks).toBe(true);
+    expect(osettings.disableAllHooks).toBe(false);
     expect(osettings.permissions.deny).not.toContain("Read(//proc/**)");
   });
 

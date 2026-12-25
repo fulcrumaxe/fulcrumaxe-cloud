@@ -5,7 +5,7 @@ import { agentSettingsFor } from "@fx/runner";
 import { excludeDenyRules } from "@fulcrumaxe/runner-protocol";
 import { outcomeOf } from "../../../src/engines/claude/engine.js";
 import { denyRules, workspaceProtectedEditRules } from "../../../src/engines/claude/filePermissions.js";
-import { settingsFor } from "../../../src/engines/claude/settingsFile.js";
+import { settingsFor, readRootsOf } from "../../../src/engines/claude/settingsFile.js";
 import { RUN_ID, engineFor, fixtureText, makeFake, makeRig, type Rig } from "./rig.js";
 
 /**
@@ -27,7 +27,7 @@ describe("the settings file carries the job's excludes", () => {
     expect(file.permissions.deny).toEqual([...denyRules(rig.config.protectedPaths), ...workspaceProtectedEditRules(rig.workdir), ...excludeDenyRules(EXCLUDES)]);
     expect(file.permissions.deny).toEqual(expect.arrayContaining(["Read(secret/a.txt)", "Read(secret/a.txt/**)", "Read(keys)", "Read(src/**/[ab].ts)", "Read(\\(group\\)/c.txt)", "Grep", "Glob"]));
     // The same file but for the deny list: allow list, mode, sandbox block and hooks off are as without excludes.
-    const plain = settingsFor("executor", rig.config.sandboxSettings, rig.workdir, rig.config.protectedPaths) as typeof file;
+    const plain = settingsFor("executor", rig.config.sandboxSettings, rig.workdir, rig.config.protectedPaths, [], undefined, undefined, undefined, readRootsOf(rig.config.sandboxSettings)) as typeof file;
     expect({ ...file, permissions: { ...file.permissions, deny: [] } }).toEqual({ ...plain, permissions: { ...plain.permissions, deny: [] } });
   });
 
@@ -45,13 +45,13 @@ describe("the settings file carries the job's excludes", () => {
     const before = makeRig();
     await outcomeOf((await engineFor(before).start(before.startOptions())).handle);
     const golden = readFileSync(settingsFile(before), "utf8");
-    expect(golden).toBe(`${JSON.stringify(settingsFor("executor", before.config.sandboxSettings, before.workdir, before.config.protectedPaths), null, 2)}\n`);
+    expect(golden).toBe(`${JSON.stringify(settingsFor("executor", before.config.sandboxSettings, before.workdir, before.config.protectedPaths, [], undefined, undefined, undefined, readRootsOf(before.config.sandboxSettings)), null, 2)}\n`);
     expect(golden).not.toMatch(/"Grep"|"Glob"/);
     for (const excludes of [undefined, [] as string[]]) {
       const rig = makeRig();
       await outcomeOf((await engineFor(rig).start(withExcludes(rig, excludes))).handle);
       // Each rig has its own directories, so the bytes are compared with what the pre-field function gives for that rig.
-      expect(readFileSync(settingsFile(rig), "utf8")).toBe(`${JSON.stringify(settingsFor("executor", rig.config.sandboxSettings, rig.workdir, rig.config.protectedPaths), null, 2)}\n`);
+      expect(readFileSync(settingsFile(rig), "utf8")).toBe(`${JSON.stringify(settingsFor("executor", rig.config.sandboxSettings, rig.workdir, rig.config.protectedPaths, [], undefined, undefined, undefined, readRootsOf(rig.config.sandboxSettings)), null, 2)}\n`);
     }
   });
 

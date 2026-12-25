@@ -19,7 +19,7 @@ const UPLOAD_ERRORS = {
 const REFUSALS = {
   invalid_shape: "an entry has the wrong shape", access_not_allowed_for_kind: "an entry's access doesn't fit its kind", duplicate_entry: "an entry appears twice",
   timeout_without_entries: "a set with no entries takes no timeout", entries_without_timeout: "a set with entries needs a command timeout",
-  path_malformed: "a path is malformed", path_home: "a path is in a home directory", path_credential: "a path holds credentials", path_system: "a path is a system place",
+  path_malformed: "a path is malformed", path_home: "a path is in a home directory, /mnt or /media, which can't be named; move the data to /srv, /opt or /var, or into the repository", path_credential: "a path holds credentials", path_system: "a path is a system place",
   path_socket: "a path is a socket", path_write_outside_tmp: "writes are only allowed under /tmp", path_bare_tmp: "/tmp itself can't be granted",
   domain_malformed: "a domain is malformed", domain_wildcard: "a domain has a wildcard", domain_address: "a domain is an IP address", domain_private: "a domain is private",
   loopback_value: "the loopback entry has the wrong value",

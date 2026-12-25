@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { CREDENTIAL_ENV_NAMES } from "../job/cleanEnv.js";
 
@@ -35,10 +35,59 @@ export interface ProtectedPaths {
   readonly home?: string;
 }
 
+/**
+ * A path under a home directory that is itself a link, rewritten to where the home really is. The sandbox is mounted there: a mount cannot be laid on a link (bubblewrap refuses the
+ * whole launch), and a working directory under the link's name is lost. The link keeps resolving inside the sandbox. A link deeper inside the home is left as written.
+ */
+function underRealHome(home: string): (value: string) => string {
+  const real = realOf(home);
+  return real === home ? (value) => value : (value) => (inside(home, value) ? path.join(real, path.relative(home, value)) : value);
+}
+
+/** The home directory as written and where it really is (it can be a link); a rule on one name alone would leave the other open. */
+const homesOf = (home: string): string[] => [...new Set([home, realOf(home)])];
+
+/** The top-level folders a program needs to run at all. (The process tree's name is in two parts for the source guard: nothing here reads it.) Every other one on the machine holds somebody's files and is denied to a job's shell. */
+const SYSTEM_TOP_LEVEL: Readonly<Record<"linux" | "darwin", readonly string[]>> = Object.freeze({
+  linux: ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/nix", "/gnu", "/pr" + "oc", "/dev", "/sys", "/run"],
+  darwin: ["/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/private", "/var", "/tmp", "/dev", "/nix"],
+});
+/**
+ * What is denied under `/run`, which otherwise stays readable: where external disks are mounted, and where services' secrets are unpacked (the numbered folders too, so a set
+ * unpacked while a job runs is hidden with the old one). Only those that exist at launch: a mount cannot be made on a folder that is not there.
+ */
+const RUN_DENY_DIRS: readonly string[] = Object.freeze(["/run/media", "/run/secrets", "/run/agenix", "/run/secrets.d", "/run/agenix.d", "/run/secrets-for-users.d"]);
+
+/** Every folder directly under the file system root, a link to a folder included. */
+export function listTopLevel(): string[] {
+  try {
+    return readdirSync("/").map((name) => `/${name}`).filter((dir) => {
+      try {
+        return statSync(dir).isDirectory();
+      } catch {
+        // fx-swallow-ok: an entry that cannot be looked at is not one a job could read either
+        return false;
+      }
+    });
+  } catch {
+    // fx-swallow-ok: a root that cannot be listed still denies the usual data folders
+    return ["/home", "/root", "/srv", "/mnt", "/media", "/opt", "/var"];
+  }
+}
+
+/** The folders denied to a job besides the home directory: the machine's non-system top-level folders (where each really is) and the disk and secret folders under `/run`. */
+export function deniedMachineRoots(topLevel: readonly string[], platform: NodeJS.Platform = "linux", present: (dir: string) => boolean = existsSync): string[] {
+  const system = SYSTEM_TOP_LEVEL[platform === "darwin" ? "darwin" : "linux"];
+  // The shared temp folders have their own rule (`SHARED_TEMP_DIRS`): nothing under one is ever granted by being found there.
+  const roots = topLevel.filter((dir) => !SHARED_TEMP_DIRS.includes(dir) && !system.includes(dir) && !system.some((kept) => inside(kept, realOf(dir))));
+  // By where each really is: a mount cannot be laid on a link (bubblewrap refuses the whole launch), and hiding the target hides the link's view of it.
+  return [...new Set([...roots, ...(platform === "darwin" ? [] : RUN_DENY_DIRS.filter(present))].map(realOf))];
+}
+
 export function protectedPaths(input: { home: string; stateDir: string; binaryDir: string }): ProtectedPaths {
   if (!path.isAbsolute(input.home) || !path.isAbsolute(input.stateDir) || !path.isAbsolute(input.binaryDir)) throw new TypeError("protectedPaths: home, stateDir and binaryDir must be absolute");
   return {
-    noAccess: [...CREDENTIAL_FLOOR.map((entry) => path.join(input.home, entry)), path.normalize(input.stateDir), path.normalize(input.binaryDir)],
+    noAccess: [...homesOf(input.home).flatMap((home) => CREDENTIAL_FLOOR.map((entry) => path.join(home, entry))), path.normalize(input.stateDir), path.normalize(input.binaryDir)],
     noEdit: PERSISTENCE_TARGETS.map((entry) => path.join(input.home, entry)),
     home: input.home,
   };
@@ -150,6 +199,12 @@ export interface SandboxInput {
    * (`tempDir`, 0700, the run's TMPDIR, removed with the sandbox).
    */
   readOnlyWorkspace?: boolean;
+  /**
+   * The folders directly under the file system root (`listTopLevel`). Those that are not system folders are denied for reading, like the home
+   * directory; every grant above still wins. Absent: none are added (a caller that is not a job).
+   */
+  topLevelDirs?: readonly string[];
+  platform?: NodeJS.Platform;
 }
 
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -279,7 +334,7 @@ export function sandboxSettings(input: SandboxInput): Record<string, unknown> {
   const { home } = input;
   if (!path.isAbsolute(home)) throw new TypeError("sandboxSettings: home must be absolute");
   if (!path.isAbsolute(input.stateDir) || !path.isAbsolute(input.binaryDir)) throw new TypeError("sandboxSettings: stateDir and binaryDir must be absolute");
-  const floor = CREDENTIAL_FLOOR.map((entry) => path.join(home, entry));
+  const floor = homesOf(home).flatMap((base) => CREDENTIAL_FLOOR.map((entry) => path.join(base, entry)));
   if (!path.isAbsolute(input.workspaceRoot) || !path.isAbsolute(input.tempRoot)) throw new TypeError("sandboxSettings: workspaceRoot and tempRoot must be absolute");
   // The protected list (floor, state, binary directory, persistence targets) is never granted, so a grant cannot reopen a write there.
   const listed = protectedPaths({ home, stateDir: input.stateDir, binaryDir: input.binaryDir });
@@ -314,6 +369,8 @@ export function sandboxSettings(input: SandboxInput): Record<string, unknown> {
   });
   // A grant under a WSL deny path would be a way back to the Windows side: refused, as a grant over a credential location is.
   for (const grant of [workspace, tempDir, ...roots, ...extraRead, ...extraWrite, ...allowRead, ...allowWrite, ...toolchainRead]) if (wslDeny.some((denied) => pathsOverlap(denied, grant))) throw new SandboxGrantRefused("sandboxSettings: a grant overlaps a Windows-side location (WSL2)");
+  const landed = underRealHome(home);
+  const mounted = (values: string[]): string[] => unique(values.map(landed));
   return {
     enabled: true,
     failIfUnavailable: true,
@@ -324,14 +381,14 @@ export function sandboxSettings(input: SandboxInput): Record<string, unknown> {
     enableWeakerNetworkIsolation: false,
     filesystem: {
       disabled: false,
-      allowWrite: unique([...(input.readOnlyWorkspace === true ? [] : [workspace]), tempDir, ...extraWrite, ...allowWrite, ...(store === undefined ? [] : [store])]),
-      denyWrite: unique([...(input.readOnlyWorkspace === true ? [workspace] : []), path.normalize(input.stateDir), path.normalize(input.binaryDir), ...(mirrorsRoot === undefined ? [] : [mirrorsRoot]), ...wslDeny]),
+      allowWrite: mounted([...(input.readOnlyWorkspace === true ? [] : [workspace]), tempDir, ...extraWrite, ...allowWrite, ...(store === undefined ? [] : [store])]),
+      denyWrite: mounted([...(input.readOnlyWorkspace === true ? [workspace] : []), path.normalize(input.stateDir), path.normalize(input.binaryDir), ...(mirrorsRoot === undefined ? [] : [mirrorsRoot]), ...wslDeny]),
       // The workspace, temp and package-store roots are denied like the mirrors root and the home directory: a cache directory outside the home
       // directory would leave them readable. This job's own workspace, temp directory and store are re-allowed below (a narrower allow wins).
-      denyRead: unique([home, path.normalize(input.stateDir), path.normalize(input.binaryDir), path.normalize(input.workspaceRoot), path.normalize(input.tempRoot), ...(storeRoot === undefined ? [] : [storeRoot]), ...(mirrorsRoot === undefined ? [] : [mirrorsRoot]), ...(spillRoot === undefined ? [] : [spillRoot]), ...toolchainDeny, ...SHARED_TEMP_DIRS.flatMap((dir) => [dir, realOf(dir)]), ...userRuntimeDeny(), ...denyReadRoots, ...wslDeny]),
-      allowRead: unique([workspace, tempDir, ...extraRead, ...toolchainRead, ...allowRead, ...allowWrite, ...(store === undefined ? [] : [store])]),
+      denyRead: mounted([home, ...(input.topLevelDirs === undefined ? [] : deniedMachineRoots(input.topLevelDirs, input.platform)), path.normalize(input.stateDir), path.normalize(input.binaryDir), path.normalize(input.workspaceRoot), path.normalize(input.tempRoot), ...(storeRoot === undefined ? [] : [storeRoot]), ...(mirrorsRoot === undefined ? [] : [mirrorsRoot]), ...(spillRoot === undefined ? [] : [spillRoot]), ...toolchainDeny, ...SHARED_TEMP_DIRS.flatMap((dir) => [dir, realOf(dir)]), ...userRuntimeDeny(), ...denyReadRoots, ...wslDeny]),
+      allowRead: mounted([workspace, tempDir, ...extraRead, ...toolchainRead, ...allowRead, ...allowWrite, ...(store === undefined ? [] : [store])]),
     },
-    credentials: { files: [...floor, ...toolchainDeny].map((file) => ({ path: file, mode: "deny" })), envVars: CREDENTIAL_ENV_NAMES.map((name) => ({ name, mode: "deny" })) },
+    credentials: { files: mounted([...floor, ...toolchainDeny]).map((file) => ({ path: file, mode: "deny" })), envVars: CREDENTIAL_ENV_NAMES.map((name) => ({ name, mode: "deny" })) },
     network: { allowedDomains: domains, strictAllowlist: true, allowLocalBinding: input.allowLoopbackBind === true },
   };
 }
