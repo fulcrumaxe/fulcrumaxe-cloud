@@ -51,7 +51,7 @@ describe("scenario: a second blocked merge order on the same head is rerouted [p
     const body = "1. The total is right.";
     await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, $4, 'system')", [a.accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
     const runnerId = (await w.runner(a)).id;
-    const priv = freshRepo({ ghId: ghRepoId, headSha: HEAD, draft: true, checks: { [HEAD]: [green] }, protectedWithoutChecks: true, runBranch: BRANCH, files: [file("src/widget/total.ts")] });
+    const priv = freshRepo({ ghId: ghRepoId, headSha: HEAD, draft: true, checks: { [HEAD]: [green] }, requiredContexts: [green.name], runBranch: BRANCH, files: [file("src/widget/total.ts")] });
     const executor = randomUUID();
     await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, runner_id) VALUES ($1, $2, $3, 'executor', 'runner', 'succeeded', 'runner_local', $4)", [executor, a.accountId, workItemId, runnerId]);
     await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.status_changed', $3::jsonb)", [a.accountId, executor, JSON.stringify({ from: "running", to: "succeeded", viaRunnerDone: true, prNumber: priv.prNumber, branch: BRANCH })]);
@@ -67,7 +67,7 @@ describe("scenario: a second blocked merge order on the same head is rerouted [p
       [a.accountId, workItemId, a.repoId, "a".repeat(64), PUB_HEAD, PUB_PR, HEAD],
     );
     const pubBranch = String((await admin.query("SELECT branch FROM plane_pushes WHERE work_item_id = $1", [workItemId])).rows[0].branch);
-    const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: PUB_PR, isPublic: true, authorLogin: BOT_LOGIN, headSha: PUB_HEAD, checks: { [PUB_HEAD]: [green] }, protectedWithoutChecks: true, runBranch: pubBranch, files: [file("src/widget/total.ts")], ghId: 8123456 });
+    const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: PUB_PR, isPublic: true, authorLogin: BOT_LOGIN, headSha: PUB_HEAD, checks: { [PUB_HEAD]: [green] }, requiredContexts: [green.name], runBranch: pubBranch, files: [file("src/widget/total.ts")], ghId: 8123456 });
     return { a, workItemId, priv, pub, privLocal: fakeGitHubLocal(priv), pubLocal: fakeGitHubLocal(pub, { exclude: ["A10"] }) };
   }
   type Paired = Awaited<ReturnType<typeof paired>>;

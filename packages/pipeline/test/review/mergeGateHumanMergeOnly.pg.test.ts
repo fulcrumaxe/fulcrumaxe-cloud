@@ -84,7 +84,7 @@ async function world(mode: Mode): Promise<World> {
       );
     }
   }
-  const gh = freshRepo({ headSha: HEAD, checks: { [HEAD]: [greenCheck] }, protectedWithoutChecks: true, runBranch: BRANCH });
+  const gh = freshRepo({ headSha: HEAD, checks: { [HEAD]: [greenCheck] }, requiredContexts: [greenCheck.name], runBranch: BRANCH });
   return { accountId, workItemId, repoId, ghRepoId, gh, local: mode !== "cloud" };
 }
 

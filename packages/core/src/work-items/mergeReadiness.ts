@@ -17,6 +17,8 @@ export const PERSON_MERGES_REASONS: readonly string[] = Object.freeze([
   'public_repo_clamp',
   // A review did not record its dependency install: only the automatic merge is held.
   'install_unrecorded',
+  // The base branch requires no check of the repository's own, so only a person knows what green means there.
+  'no_required_checks',
   'human_merge_only',
   // Reviews passed on the person's machine, or the repository runs on it and the cloud does not merge there.
   'local_review_not_enabled',

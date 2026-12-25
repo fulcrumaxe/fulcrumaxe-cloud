@@ -19,6 +19,7 @@ import {
   type PullRequestState,
   type UpdateBranchOutcome,
   type RequiredAppCheck,
+  isOwnRequiredCheck,
 } from "./mergeGate.js";
 import { hasUnmatchablePath, MAX_PATH, type ResourceRule } from "../mergeQueue/orderedResources.js";
 import { readCleanMerge, readTreeEntries, type CleanMergeReading, type TreeReading } from "./treeMerge.js";
@@ -491,16 +492,17 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
     const rulesToo = deps.pairedQueueReads === true;
     const noClassicRule = prot.status === 404 && isObj(prot.body) && prot.body.message === "Branch not protected";
     if (noClassicRule && !rulesToo) return { contexts: [], appBound: [], protectedBase: false, unreadable: false };
-    if (!noClassicRule && (prot.status === 403 || prot.status === 404)) return { contexts: [], appBound: [], protectedBase: false, unreadable: true };
-    if (!noClassicRule && (prot.status !== 200 || !isObj(prot.body))) throw new Error(`GitHub branch protection: unexpected status ${prot.status}`);
+    const classicUnreadable = !noClassicRule && (prot.status === 403 || prot.status === 404);
+    if (classicUnreadable && !rulesToo) return { contexts: [], appBound: [], protectedBase: false, unreadable: true };
+    if (!noClassicRule && !classicUnreadable && (prot.status !== 200 || !isObj(prot.body))) throw new Error(`GitHub branch protection: unexpected status ${prot.status}`);
     const contexts = new Set<string>();
     const bound = new Map<string, RequiredAppCheck>();
     const need = (context: string, appId: number | null) => {
       contexts.add(context);
       if (appId !== null) bound.set(`${appId}:${context}`, { context, appId });
     };
-    let protectedBase = !noClassicRule;
-    const checks = !noClassicRule && isObj(prot.body) ? prot.body.required_status_checks : undefined;
+    let protectedBase = !noClassicRule && !classicUnreadable;
+    const checks = !noClassicRule && !classicUnreadable && isObj(prot.body) ? prot.body.required_status_checks : undefined;
     if (checks !== undefined && checks !== null) {
       if (!isObj(checks)) bad("protection.required_status_checks");
       for (const c of Array.isArray(checks.contexts) ? checks.contexts : []) {
@@ -514,7 +516,8 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
     }
     if (rulesToo) {
       // A rules read that fails throws, as the hosted read does (the step's retry): it must not become a lasting `no_branch_protection` for a failure that passes.
-      for (const rule of await listRules(repo, baseRef)) {
+      // Beside an unreadable classic rule a failed rules read leaves nothing readable, so that stays the answer.
+      for (const rule of await listRules(repo, baseRef).catch((e: unknown) => unreadableOr(classicUnreadable, e))) {
         if (typeof rule.enforcement === "string" && rule.enforcement !== "active") continue;
         if (typeof rule.type === "string" && PROTECTING_RULE_TYPES.has(rule.type)) protectedBase = true;
         if (rule.type !== "required_status_checks") continue;
@@ -526,8 +529,15 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
         }
       }
     }
+    if (classicUnreadable && ![...contexts].some(isOwnRequiredCheck)) return { contexts: [], appBound: [], protectedBase: false, unreadable: true };
     const appBound = [...bound.values()].sort((a, b) => a.appId - b.appId || a.context.localeCompare(b.context));
     return { contexts: [...contexts].sort(), appBound, protectedBase, unreadable: false };
+  }
+
+  /** Nothing where the classic rule was already unreadable; else the failure goes on. */
+  function unreadableOr(classicUnreadable: boolean, error: unknown): Json[] {
+    if (classicUnreadable) return [];
+    throw error;
   }
 
   /** Every rule the rulesets apply to the base branch, across all pages. */
@@ -559,9 +569,11 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
     };
 
     // Classic branch protection. 404 means "no required checks" ONLY with GitHub's own two messages. A 403 (private repository
-    // on a plan without protection, or the App cannot read it) or any other 404 means we cannot see protection: that reads
-    // as "not protected" (the gate blocks with no_branch_protection) and nothing else is consulted, because required checks
-    // we could not read must not be assumed absent. Any other status throws, and the gate fails closed as an error.
+    // on a plan without protection, or the App cannot read it) or any other 404 means we cannot see the classic rule. The
+    // rulesets are still asked: where they require a check of the repository's own, that is the answer, and any further check
+    // the classic rule requires is GitHub's to enforce at the merge call. Where they require none, this reads as "not
+    // protected" (the gate blocks with no_branch_protection). Any other status throws, and the gate fails closed as an error.
+    let classicUnreadable = false;
     const prot = await get(`${repo}/branches/${segment(baseRef)}/protection/required_status_checks`);
     if (prot.status === 200 && isObj(prot.body)) {
       protectedBase = true;
@@ -579,14 +591,13 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
       // The branch has a classic protection rule; it just requires no checks.
       protectedBase = true;
     } else if (prot.status === 403 || prot.status === 404) {
-      // The required checks are unknown, so the snapshot says so and CI never reads green from it (`isCiGreen`).
-      return { contexts: [], appBound: [], protectedBase: false, unreadable: true };
+      classicUnreadable = true;
     } else {
       throw new Error(`GitHub branch protection: unexpected status ${prot.status}`);
     }
 
     // Rulesets that apply to the base branch.
-    for (const rule of await listRules(repo, baseRef)) {
+    for (const rule of await listRules(repo, baseRef).catch((e: unknown) => unreadableOr(classicUnreadable, e))) {
       // GitHub lists only the active rulesets' rules here; a rule that says otherwise is ignored as well. Only a rule that
       // controls how commits reach the branch counts as protection: a ruleset of `deletion` or `creation` rules alone does not.
       if (typeof rule.enforcement === "string" && rule.enforcement !== "active") continue;
@@ -599,6 +610,7 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
         need(c.context, appBinding(c.integration_id, "rule.required_status_checks.integration_id"));
       }
     }
+    if (classicUnreadable && ![...contexts].some(isOwnRequiredCheck)) return { contexts: [], appBound: [], protectedBase: false, unreadable: true };
     const appBound = [...bound.values()].sort((a, b) => a.appId - b.appId || a.context.localeCompare(b.context));
     return { contexts: [...contexts].sort(), appBound, protectedBase, unreadable: false };
   }

@@ -211,7 +211,7 @@ describe("through Node's real connection path (TLS, User-Agent, API version and 
 
   it("a commit status still pending over TLS holds the verdict back too", async () => {
     const w = await world({ owner: "acme", name: "widgets" });
-    const g = await startMergeTlsGitHub({ prNumber: 7, headSha: HEAD, checkNames: [], statuses: { "ci/legacy": "pending" } });
+    const g = await startMergeTlsGitHub({ prNumber: 7, headSha: HEAD, checkNames: [], requiredChecks: [], statuses: { "ci/legacy": "pending" } });
     open.push(g);
     expect((await record(w, PASS_BOTH, gateOver(w, g.http), 7)).decision).toBe("ci_pending");
     g.world.statuses = { "ci/legacy": "success" };

@@ -190,6 +190,8 @@ describe("recorded pipeline steps", () => {
       expect(reasonWord("merge_hold_expired")).toMatch(/24 hours/);
       // D#845 ON-10e2b: a hold the repository's visibility alone causes names its cause and leaves the person to merge.
       expect(reasonWord("public_repo_clamp")).toMatch(/public/);
+      expect(reasonWord("no_required_checks")).toMatch(/a person merges.*require your CI check/);
+      expect(mergeBlockSentence({ steps: [{ kind: "continue_work_item", result: "ready_human_merges", reasons: ["no_required_checks"] }] })).toBeFalsy();
       expect(reasonWord("public_repo_clamp")).not.toMatch(/[_<>]|undefined|null/);
       expect(reasonWord("merge_hold_expired")).not.toMatch(/[_<>]|undefined|null/);
       expect(reasonWord("ordered_resource_waiting")).toBe("Waiting for a pull request ahead of it in GitHub's merge queue, so the migration numbers stay in order.");
@@ -282,6 +284,15 @@ describe("the Ready to merge banner is honest about what still blocks the merge"
       expect(b).toMatchObject({ blocked: false, title: "Ready to merge", detail: "Every required reviewer passed.", autoMerge: false, url: "https://github.com/acme/docs/pull/57" });
       expect(b.autoMergeText).toBe("Auto-merge is off for this repo: a person merges the pull request on GitHub.");
     }
+  });
+
+  it("no required check of one's own: the banner says the cloud won't merge and how to change that, never that it will", () => {
+    const b = readyBanner(withGate(["no_required_checks"], { auto_merge: true }));
+    expect(b).toMatchObject({ blocked: true, personMerges: true, title: "A person needs to merge this", autoMergeText: "", url: "https://github.com/acme/docs/pull/57" });
+    expect(b.detail).toBe("The cloud won't merge this one: no required check of your own could be read on the base branch. Require your own CI check on the base branch (in its protection rule or ruleset), then press Check the merge, or merge it yourself on GitHub.");
+    expect(JSON.stringify(b)).not.toMatch(/Auto-merge is on|it merges once/);
+    // Something else that still blocks is named first.
+    expect(readyBanner(withGate(["no_required_checks", "ci_not_green"], { auto_merge: true }))).toMatchObject({ title: "Not ready to merge yet", detail: "Checks haven't passed yet." });
   });
 
   it.each([

@@ -133,6 +133,8 @@ export interface MergeWorld {
   forceMergeableState?: MergeableStateValue;
   /** Classic protection `strict`; undefined = no classic rule ("Branch not protected"). */
   classicStrict?: boolean;
+  /** The checks the classic rule requires. The gate leaves a merge to a person when the base branch requires none of the repository's own, so the default world requires its "build". */
+  requiredChecks: string[];
   protectionStatus?: number;
   rules: FakeRule[];
   /** Forces the merge call's status (with GitHub's usual message for it). */
@@ -216,6 +218,7 @@ export function freshMergeWorld(over: Partial<MergeWorld> = {}): MergeWorld {
     neverComputes: false,
     rules: [],
     checkNames: ["build"],
+    requiredChecks: ["build"],
     updateForbidden: false,
     refreshAfterReads: 1,
     pendingRefresh: null,
@@ -469,8 +472,8 @@ export function mergeRoute(w: MergeWorld): (req: GhRequest) => GhReply | Promise
       // GitHub's own 404 messages are part of the contract the port matches exactly, so `messageOverride` leaves them alone.
       if (w.classicNotEnabled) return ghError(404, "Required status checks not enabled");
       if (w.protectionStatus !== undefined) return ghError(w.protectionStatus, w.protectionStatus === 403 ? "Resource not accessible by integration" : "Not Found");
-      if (w.classicStrict === undefined) return ghError(404, "Branch not protected");
-      return json(200, { strict: w.classicStrict, contexts: [], checks: [] });
+      if (w.classicStrict === undefined && w.requiredChecks.length === 0) return ghError(404, "Branch not protected");
+      return json(200, { strict: w.classicStrict ?? false, contexts: w.requiredChecks, checks: w.requiredChecks.map((context) => ({ context, app_id: null })) });
     }
 
     if (req.method === "GET" && req.path === `${base}/rules/branches/${w.baseRef}`) {

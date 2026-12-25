@@ -53,7 +53,8 @@ async function world(opts: { kind?: "feature" | "critical"; settings?: Record<st
     [accountId, workItemId, body, createHash("sha256").update(body).digest("hex"), JSON.stringify("list" in opts ? (opts.list === undefined ? {} : { acceptance_files: opts.list }) : { acceptance_files: ANY_PATH })],
   );
   if (opts.debaterMode) await h.admin.query("INSERT INTO role_settings (account_id, repo_id, role, mode) VALUES ($1, $2, 'debater', $3) ON CONFLICT (repo_id, role) DO UPDATE SET mode = EXCLUDED.mode", [accountId, repoId, opts.debaterMode]);
-  const gh = freshRepo({ headSha: HEAD, checks: { [HEAD]: [] }, ...opts.repo });
+  // The repository has a green check of its own and requires it: without one the gate leaves the merge to a person.
+  const gh = freshRepo({ headSha: HEAD, checks: { [HEAD]: [greenCheck] }, requiredContexts: [greenCheck.name], ...opts.repo });
   return { accountId, workItemId, repoId, gh };
 }
 
@@ -71,7 +72,19 @@ const gate = (w: World) => runMergeGateForItem({ pool: h.runWriterPool, repoVisi
 const events = (w: World) => withTenant(h.runWriterPool, w.accountId, (c) => listDriverEvents(c, w.workItemId));
 const greenCheck = { name: "ci", status: "completed", conclusion: "success" };
 
-describe("a repository with no CI of its own (the platform's status is the signal)", () => {
+describe("the platform's status, and a repository with no CI of its own", () => {
+  it.each([
+    ["no check at all", { checks: { [HEAD]: [] }, requiredContexts: [] }],
+    ["checks that are green but not required", { requiredContexts: [] }],
+    ["only the platform's own status required", { checks: { [HEAD]: [] }, requiredContexts: [REVIEW_STATUS_CONTEXT] }],
+  ])("%s: the status is posted and a person merges", async (_name, repo) => {
+    const w = await world({ repo });
+    await passBoth(w);
+    const out = await gate(w);
+    expect(out).toMatchObject({ outcome: "ready_human_merges", status: "posted", reasons: ["no_required_checks"] });
+    expect(w.gh.merges).toEqual([]);
+  });
+
   it("every required reviewer passed on the head: the status is posted on that commit, then the gate merges, bound to that sha", async () => {
     const w = await world();
     await passBoth(w);
@@ -115,7 +128,7 @@ describe("a repository with no CI of its own (the platform's status is the signa
     await gate(w);
     const after = (await events(w)).filter((e) => e.kind === "merge_gate");
     expect(after.map((e) => e.reasons)).toEqual([["merge_repo_busy"], expect.arrayContaining(["ci_not_green"])]);
-    w.gh.checks[HEAD] = [];
+    w.gh.checks[HEAD] = [greenCheck];
     await h.admin.query("INSERT INTO repo_merge_leases (account_id, repo_id, holder, kind, lease_until) VALUES ($1, $2, 'other-gate', 'direct', now() + interval '5 minutes')", [w.accountId, w.repoId]);
     const viaTick = await runMergeGateForItem({ pool: h.runWriterPool, repoVisibility: async () => "private" as const, http: fakeGitHubRest(w.gh) }, { accountId: w.accountId, workItemId: w.workItemId, prNumber: w.gh.prNumber, underQueueSlot: true });
     expect(viaTick.outcome).toBe("merged");
@@ -237,10 +250,11 @@ describe("a repository with CI of its own must pass it too", () => {
   });
 
   it("when the platform's status cannot be posted the gate still runs, and for a repository with no other CI it says so", async () => {
-    const w = await world({ repo: { statusPostFails: 500 } });
+    const w = await world({ repo: { statusPostFails: 500, checks: { [HEAD]: [] }, requiredContexts: [] } });
     await passBoth(w);
     const out = await gate(w);
-    expect(out).toMatchObject({ outcome: "ready_human_merges", status: "failed", reasons: ["ci_not_green"] });
+    expect(out).toMatchObject({ outcome: "ready_human_merges", status: "failed" });
+    expect([...(out as { reasons: string[] }).reasons].sort()).toEqual(["ci_not_green", "no_required_checks"]);
     expect((await events(w)).find((e) => e.kind === "review_status")).toMatchObject({ code: "failed" });
   });
 });
@@ -683,7 +697,7 @@ describe("D#694 B5: a base branch behind GitHub's merge queue", () => {
       await h.admin.query("UPDATE work_items SET stage = 'pr_opened', provenance = 'internal' WHERE id = $1", [second]);
       const body = "1. The footer shows the year.";
       await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', '{\"acceptance_files\":[\"*\",\"src/**\",\"docs/**\",\"sql/**\",\"app/**\",\"apps/**\",\"lib/**\",\"packages/**\",\"test/**\",\"tests/**\",\"config/**\",\"scripts/**\",\"db/**\"]}')", [w.accountId, second, body, createHash("sha256").update(body).digest("hex")]);
-      const w2: World = { ...w, workItemId: second, gh: freshRepo({ headSha: HEAD, checks: { [HEAD]: [] }, ...withQueue({ jumpAllowed: true }) }) };
+      const w2: World = { ...w, workItemId: second, gh: freshRepo({ headSha: HEAD, checks: { [HEAD]: [greenCheck] }, requiredContexts: [greenCheck.name], ...withQueue({ jumpAllowed: true }) }) };
       await passBoth(w2);
       // What the database holds the moment the lease row is freed: a probe in the same transaction as the release.
       await h.admin.query("CREATE TABLE lease_probe (jumps int)");
@@ -1143,7 +1157,7 @@ describe("D#7 DW-R4: the merge dial and the receipt behind a merge by policy", (
     w.gh.checks[HEAD] = [{ name: "ci", status: "completed", conclusion: "failure" }];
     expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: expect.arrayContaining(["ci_not_green", "auto_merge_not_allowed"]) });
     expect(await receipts(w)).toEqual([]);
-    w.gh.checks[HEAD] = [];
+    w.gh.checks[HEAD] = [greenCheck];
     expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["auto_merge_not_allowed"] });
     expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["auto_merge_not_allowed"] });
     expect(await receipts(w)).toMatchObject([{ chosen: "ask", dial_version: 1 }]);

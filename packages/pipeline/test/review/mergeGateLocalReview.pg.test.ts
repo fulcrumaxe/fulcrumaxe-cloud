@@ -67,7 +67,7 @@ async function world(opts: { executionMode?: string; repo?: Partial<FakeRepoStat
   const admin = await user(accountId, "admin");
   const adminRunner = await runner(accountId, admin);
   // The repository's own CI is green, and the base branch is protected: the fully satisfied state. Tests take one piece away.
-  const gh = freshRepo({ headSha: HEAD, checks: { [HEAD]: [greenCheck] }, protectedWithoutChecks: true, runBranch: BRANCH, ...opts.repo });
+  const gh = freshRepo({ headSha: HEAD, checks: { [HEAD]: [greenCheck] }, requiredContexts: [opts.repo?.checks?.[HEAD]?.[0]?.name ?? greenCheck.name], runBranch: BRANCH, ...opts.repo });
   const local = (opts.executionMode ?? "runner_local") === "runner_local";
   if (local) {
     // What the runner's `done` recorded for the work item: the pull request and the run branch the review must be about.
@@ -133,10 +133,10 @@ describe("runner_local: every condition met", () => {
   });
 
   it("a ruleset is not visible through the allowlist, so a runner_local base branch guarded only by one reads as unprotected: a person merges", async () => {
-    const w = await world({ repo: { protectedWithoutChecks: false, rulesetRules: [{ type: "pull_request" }] } });
+    const w = await world({ repo: { requiredContexts: [], rulesetRules: [{ type: "pull_request" }] } });
     await passBoth(w);
     const out = await gate(w);
-    expect(reasonsOf(out)).toEqual(["no_branch_protection"]);
+    expect([...reasonsOf(out)].sort()).toEqual(["no_branch_protection", "no_required_checks"]);
     expect(w.gh.merges).toEqual([]);
   });
 
@@ -387,25 +387,26 @@ describe("(c) GitHub still decides CI and protection", () => {
     expect(w.gh.merges).toEqual([]);
   });
 
-  it("no CI of the repo's own, only the platform's status: no merge, reason repo_ci_missing and nothing else", async () => {
-    const w = await world({ repo: { checks: { [HEAD]: [] } } });
+  it("no CI of the repo's own, only the platform's status: no merge, reasons no_required_checks and repo_ci_missing and nothing else", async () => {
+    const w = await world({ repo: { requiredContexts: [], protectedWithoutChecks: true, checks: { [HEAD]: [] } } });
     await passBoth(w);
     const out = await gate(w);
-    expect(reasonsOf(out)).toEqual(["repo_ci_missing"]);
+    expect([...reasonsOf(out)].sort()).toEqual(["no_required_checks", "repo_ci_missing"]);
     expect(w.gh.merges).toEqual([]);
     expect(w.gh.posts).toHaveLength(1);
   });
 
   it("no branch protection: no merge, reason no_branch_protection and nothing else", async () => {
-    const w = await world({ repo: { protectedWithoutChecks: false } });
+    const w = await world({ repo: { requiredContexts: [] } });
     await passBoth(w);
     const out = await gate(w);
-    expect(reasonsOf(out)).toEqual(["no_branch_protection"]);
+    // A branch with no rule at all requires no check either.
+    expect([...reasonsOf(out)].sort()).toEqual(["no_branch_protection", "no_required_checks"]);
     expect(w.gh.merges).toEqual([]);
   });
 
   it("each of the three is its own reason when all fail at once (a failed check is not the repo's passing CI either)", async () => {
-    const w = await world({ repo: { protectedWithoutChecks: false, checks: { [HEAD]: [{ name: "ci", status: "completed", conclusion: "failure" }] } } });
+    const w = await world({ repo: { requiredContexts: [], checks: { [HEAD]: [{ name: "ci", status: "completed", conclusion: "failure" }] } } });
     await passBoth(w);
     const reasons = reasonsOf(await gate(w));
     expect(reasons).toEqual(expect.arrayContaining(["ci_not_green", "no_branch_protection", "repo_ci_missing"]));

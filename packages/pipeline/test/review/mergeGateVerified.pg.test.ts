@@ -67,7 +67,7 @@ async function world(): Promise<World> {
   const body = "1. The footer shows the year.";
   await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', '{\"acceptance_files\":[\"*\",\"src/**\",\"docs/**\",\"sql/**\",\"app/**\",\"apps/**\",\"lib/**\",\"packages/**\",\"test/**\",\"tests/**\",\"config/**\",\"scripts/**\",\"db/**\"]}')", [accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
   const adminRunner = await runner(accountId, await user(accountId, "admin"));
-  const gh = freshRepo({ headSha: HEAD, checks: { [HEAD]: [greenCheck] }, protectedWithoutChecks: true, runBranch: BRANCH });
+  const gh = freshRepo({ headSha: HEAD, checks: { [HEAD]: [greenCheck] }, requiredContexts: [greenCheck.name], runBranch: BRANCH });
   // What the runner's `done` recorded for the work item: the pull request and the run branch the review must be about.
   const executor = randomUUID();
   await h.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, runner_id) VALUES ($1, $2, $3, 'executor', 'runner', 'succeeded', 'runner_verified', $4)", [executor, accountId, workItemId, adminRunner]);

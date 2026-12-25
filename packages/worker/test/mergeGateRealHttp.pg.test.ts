@@ -118,7 +118,7 @@ async function world(o: { local: boolean; pub?: Partial<FakeRepoState> }) {
   const body = "1. The footer shows the year.";
   await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, $3, $4, 'system', '{\"acceptance_files\": [\"src/**\"]}'::jsonb)", [accountId, workItemId, body, createHash("sha256").update(body).digest("hex")]);
   const file = (filename: string) => ({ filename, status: "modified", sha: "f".repeat(40), changes: 1, ...(o.local ? {} : { patch: "@@ -1 +1 @@\n+x" }) });
-  const priv = freshRepo({ ghId: ghRepoId, headSha: HEAD, draft: o.local, checks: { [HEAD]: [green] }, protectedWithoutChecks: true, runBranch: BRANCH, files: [file("src/ui/button.tsx")] });
+  const priv = freshRepo({ ghId: ghRepoId, headSha: HEAD, draft: o.local, checks: { [HEAD]: [green] }, requiredContexts: [green.name], runBranch: BRANCH, files: [file("src/ui/button.tsx")] });
   if (o.local) {
     const userId = randomUUID();
     await admin.query("INSERT INTO users (id, email) VALUES ($1, $2)", [userId, `${userId}@fixture.test`]);
@@ -146,7 +146,7 @@ async function world(o: { local: boolean; pub?: Partial<FakeRepoState> }) {
     [accountId, workItemId, repoId, "a".repeat(64), PUB_HEAD, PUB_PR, HEAD],
   );
   const pubBranch = String((await admin.query("SELECT branch FROM plane_pushes WHERE work_item_id = $1", [workItemId])).rows[0].branch);
-  const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: PUB_PR, isPublic: true, authorLogin: BOT_LOGIN, headSha: PUB_HEAD, checks: { [PUB_HEAD]: [green] }, protectedWithoutChecks: true, runBranch: pubBranch, files: [file("src/ui/button.tsx")], ghId: 8123456, ...o.pub });
+  const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: PUB_PR, isPublic: true, authorLogin: BOT_LOGIN, headSha: PUB_HEAD, checks: { [PUB_HEAD]: [green] }, requiredContexts: [green.name], runBranch: pubBranch, files: [file("src/ui/button.tsx")], ghId: 8123456, ...o.pub });
   return { accountId, workItemId, repoId, priv, pub };
 }
 

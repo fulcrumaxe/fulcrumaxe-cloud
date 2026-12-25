@@ -80,8 +80,9 @@ async function world(o: Opts = {}) {
     await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'production', 'succeeded', $4::jsonb, $5)", [accountId, workItemId, role, JSON.stringify({ verdict: "pass" }), HEAD]);
   }
   const pubHead = o.pubHead ?? PUB_HEAD;
-  const priv = freshRepo({ headSha: HEAD, checks: { [HEAD]: [] }, files: [file("src/ui/button.tsx")] });
-  const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: PUB_PR, isPublic: true, authorLogin: BOT_LOGIN, headSha: pubHead, checks: o.pubChecks ?? { [pubHead]: green }, files: [file("src/ui/button.tsx")] });
+  // An unpaired item merges this repository, so it then has CI of its own and requires it.
+  const priv = freshRepo({ headSha: HEAD, checks: { [HEAD]: o.paired === false ? green : [] }, requiredContexts: o.paired === false ? ["build"] : [], files: [file("src/ui/button.tsx")] });
+  const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: PUB_PR, isPublic: true, authorLogin: BOT_LOGIN, headSha: pubHead, checks: o.pubChecks ?? { [pubHead]: green }, requiredContexts: [o.pubChecks?.[pubHead]?.[0]?.name ?? "build"], files: [file("src/ui/button.tsx")] });
   // Both repositories read as direct unless a case sets a queue: the gate is wired with the queue documents, and an unreadable queue stops it.
   for (const r of [priv, pub]) {
     r.mergeQueue = { exists: false, mutations: [] };
@@ -676,7 +677,7 @@ describe("D#483 S5-j2a2: the order check of a paired item reads the code reposit
     }
     await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, 'security-reviewer', 'production', 'succeeded', $3::jsonb, $4)", [w.accountId, w.workItemId, JSON.stringify({ verdict: "pass" }), HEAD]);
     const priv = freshRepo({ headSha: HEAD2, prNumber: 42, checks: { [HEAD2]: [] }, files: [file("sql/0011_b.sql", { status: "added" })] });
-    const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: 13, isPublic: true, authorLogin: BOT_LOGIN, headSha: PUB_HEAD2, checks: { [PUB_HEAD2]: green }, files: [file("sql/0011_b.sql", { status: "added" })] });
+    const pub = freshRepo({ owner: "acme", name: "widgets-public", prNumber: 13, isPublic: true, authorLogin: BOT_LOGIN, headSha: PUB_HEAD2, checks: { [PUB_HEAD2]: green }, requiredContexts: ["build"], files: [file("sql/0011_b.sql", { status: "added" })] });
     return { workItemId, priv, pub, pubHead: PUB_HEAD2, head: HEAD2 };
   }
   type Sibling = Awaited<ReturnType<typeof sibling>>;
@@ -1043,7 +1044,7 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1e: a hosted cloud item counts fx-gate1 on
 
     it("fx-gate1 required and none on the head before: the gate's decision uses the snapshot read AFTER the post, and merges", async () => {
       const t = await inFlight({ creator: null });
-      t.w.pub.requiredContexts = ["fx-gate1"];
+      t.w.pub.requiredContexts = [...t.w.pub.requiredContexts!, "fx-gate1"];
       expect(await t.run(ATTEST)).toMatchObject({ outcome: "merged", headSha: PUB_HEAD });
       expect(gate1Posts(t.w)).toEqual([{ state: "success", context: "fx-gate1", description: GATE1_DESCRIPTIONS.success }]);
       expect(t.w.pub.merges).toEqual([{ sha: PUB_HEAD, method: "squash" }]);
@@ -1150,7 +1151,7 @@ describe("D#6 CLOUD-POSTS-FX-GATE1 PR 1e: a hosted cloud item counts fx-gate1 on
 
       it("fx-gate1 required, none on the head before: the gate's decision uses the snapshot from the second re-read, and merges", async () => {
         const t = await inFlight({ creator: null });
-        t.w.pub.requiredContexts = ["fx-gate1"];
+        t.w.pub.requiredContexts = [...t.w.pub.requiredContexts!, "fx-gate1"];
         const lagging = snapshotLaggingHttp(t.w, t.g1);
         const out = await runMergeGateForItem(
           { pool: h.runWriterPool, repoVisibility: async () => "private" as const, authorTrust: BOT_TRUST, queueDocuments: QUEUE_DOCS, http: fakeGitHubRest(t.w.priv), publicPlane: { open: async () => lagging, read: readPublicPullRequest(h.runWriterPool) }, gate1Status: ATTEST },

@@ -48,7 +48,7 @@ async function world(repo: Partial<FakeRepoState> = {}): Promise<World> {
   for (const role of ["code-reviewer", "acceptance-tester"]) {
     await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'production', 'succeeded', '{\"verdict\": \"pass\"}'::jsonb, $4)", [accountId, workItemId, role, HEAD]);
   }
-  return { accountId, userId, repoId, workItemId, gh: freshRepo({ headSha: HEAD, checks: { [HEAD]: [] }, ...repo }) };
+  return { accountId, userId, repoId, workItemId, gh: freshRepo({ headSha: HEAD, checks: { [HEAD]: [{ name: "ci", status: "completed", conclusion: "success" }] }, requiredContexts: ["ci"], ...repo }) };
 }
 
 const question = async (w: World, itemId = w.workItemId): Promise<string> =>

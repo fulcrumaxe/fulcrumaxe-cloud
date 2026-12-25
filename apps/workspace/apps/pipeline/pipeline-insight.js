@@ -195,6 +195,7 @@ const REASON_WORDS = {
   held_start_needs_person: "your settings ask first, so the cloud did not merge it",
   public_repo_clamp: "this repository is public or could not be checked, so a person merges",
   install_unrecorded: "a review did not record whether the dependencies were installed, so a person merges",
+  no_required_checks: "no required check of your own could be read on the base branch, so a person merges. To let the cloud merge, require your CI check in that branch's protection rule or ruleset",
   human_merge_only: "the operator set this repository so that a person merges",
   removed_from_merge_queue_by_you: "you removed it from GitHub's merge queue, so the cloud does not queue or merge it until you press Queue again or Check the merge",
   removed_from_merge_queue_by_person: "a person removed it from GitHub's merge queue, so the cloud does not queue or merge it until you press Queue again or Check the merge",
@@ -735,6 +736,7 @@ export const PERSON_MERGES_REASONS = [
   "auto_merge_not_allowed",
   "public_repo_clamp",
   "install_unrecorded",
+  "no_required_checks",
   "human_merge_only",
   "local_review_not_enabled",
   "local_reviews_passed_advisory",
@@ -1019,6 +1021,18 @@ export const PERSON_MUST_MERGE_REASONS = ["public_head_unrecorded", "public_head
 export function personMergeStop(data) {
   if (!data || data.stage !== "review_passed" || queuedToMerge(data)) return null;
   const blocked = mergeBlockSentence(data);
+  // With no required check the cloud never merges by itself, whatever turns green: the person changes the rule and asks again, or merges. Nothing re-asks on its own.
+  if (blocked === null && (newestGateReasons(data) ?? []).includes("no_required_checks")) {
+    const pub = publicChangeView(data);
+    const hold = isObj(data.private_hold) && typeof data.private_hold.sentence === "string" ? " " + data.private_hold.sentence : "";
+    const how = "Require your own CI check on the base branch (in its protection rule or ruleset), then press Check the merge, or merge it yourself on GitHub.";
+    return {
+      why: REASON_WORDS.no_required_checks,
+      detail: "The cloud won't merge this one: no required check of your own could be read on the base branch. " + how + hold,
+      note: "The merge check finished. The cloud won't merge this one. " + how,
+      url: pub !== null && pub.prUrl !== null ? pub.prUrl : pullUrl(data),
+    };
+  }
   if (blocked === null || !PERSON_MUST_MERGE_REASONS.some((r) => BLOCKING_SENTENCES[r] === blocked)) return null;
   const why = blocked.charAt(0).toLowerCase() + blocked.slice(1);
   const pub = publicChangeView(data);

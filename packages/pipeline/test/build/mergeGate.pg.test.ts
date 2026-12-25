@@ -5,6 +5,7 @@ import { autoMergeAllowed } from "../../../trust/src/work-gate.js";
 import { dispatchReviewers } from "../../src/build/stageMachine.js";
 import {
   gatedRoles,
+  hasRequiredCheckOfItsOwn,
   roleReasons,
   runMergeGate,
   vetoReasons,
@@ -20,6 +21,7 @@ import { createFakeExecutionTarget } from "./helpers/fakeExecutionTarget.js";
 import { seedAccount, seedRepo } from "./helpers/seed.js";
 import { pgHarness } from "../helpers/pgHarness.js";
 import { REVIEW_STATUS_CONTEXT } from "../../src/review/githubReads.js";
+import { GATE1_CONTEXT } from "../../src/review/gate1Attest.js";
 
 /**
  * D#2 H14b, H14 criterion 3 as replaced by C11: the merge-gate TABLE test.
@@ -823,13 +825,13 @@ describe("H14b merge gate: table [pg]", () => {
         return { ciBySha: { [HEAD]: snap(HEAD, [], []) } };
       // Green by our own review status alone: the repository has no check of its own that passed.
       case "all_succeeded":
-        return { ciBySha: { [HEAD]: snap(HEAD, [ok], []) } };
+        return { ciBySha: { [HEAD]: snap(HEAD, [ok], [], ["check"]) } };
       case "one_skipped":
         return { ciBySha: { [HEAD]: snap(HEAD, [ok, { name: "tests", status: "completed", conclusion: "skipped" }], []) } };
       case "one_skipped_gate1_status":
         return { ciBySha: { [HEAD]: snap(HEAD, [ok, { name: "tests", status: "completed", conclusion: "skipped" }], [{ context: "fx-gate1", state: "success" }]) } };
       case "one_skipped_gate1_ours":
-        return { ciBySha: { [HEAD]: { ...snap(HEAD, [ok, { name: "tests", status: "completed", conclusion: "skipped" }], [{ context: "fx-gate1", state: "success" }]), gate1ByOurApp: true } } };
+        return { ciBySha: { [HEAD]: { ...snap(HEAD, [ok, { name: "tests", status: "completed", conclusion: "skipped" }], [{ context: "fx-gate1", state: "success" }], ["check"]), gate1ByOurApp: true } } };
       case "statuses_only":
         return { ciBySha: { [HEAD]: snap(HEAD, [], [{ context: "ci/unit", state: "success" }]) } };
       case "own_status_only":
@@ -1478,6 +1480,17 @@ describe("H14b merge gate: table [pg]", () => {
 });
 
 describe("H14b merge gate: pure pieces", () => {
+  it.each<[string, readonly string[], boolean, boolean]>([
+    ["a check of the repository's own", ["build"], false, true],
+    ["its own beside the platform's two", [REVIEW_STATUS_CONTEXT, GATE1_CONTEXT, "ci/unit"], false, true],
+    ["none", [], false, false],
+    ["only the review status", [REVIEW_STATUS_CONTEXT.toUpperCase()], false, false],
+    ["only the Gate 1 status the platform posts", [GATE1_CONTEXT], false, false],
+    ["rules that could not be read", ["build"], true, false],
+  ])("a required check of the repository's own: %s", (_name, requiredContexts, protectionUnreadable, expected) => {
+    expect(hasRequiredCheckOfItsOwn({ ...snap("a".repeat(40), [], [], requiredContexts), protectionUnreadable })).toBe(expected);
+  });
+
   it("the required roles are exactly the roles H14a dispatches, plus the debater where enabled for Feature/Critical", () => {
     expect(gatedRoles({ tier: "small", securityDiffTriggerFired: false, debaterEnabled: true })).toEqual(["code-reviewer", "acceptance-tester"]);
     expect(gatedRoles({ tier: "critical", securityDiffTriggerFired: false, debaterEnabled: false })).toEqual([
