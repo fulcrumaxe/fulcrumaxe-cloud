@@ -208,10 +208,11 @@ const BRANCH_RE = /^(?![-/.])(?!.*(\.\.|\/\/|@\{))[^\x00-\x20~^:?*[\\\x7f]{1,200
 
 /** `buildCloneCommand`'s companion for a reviewer's checkout: the same checks on the name, directory and commit. */
 export function buildReviewCheckoutCommand(target: CloneTarget, workdir: string, maxKb: number = MAX_CLONE_KB): { cmd: string; args: string[]; env: Record<string, string> } {
-  const { args } = buildCloneCommand({ owner: target.owner, name: target.name, sha: target.reviewAt }, workdir, maxKb);
   if (target.reviewAt === undefined) throw new Error("repository clone: no commit under review");
-  // No base branch (empty), or not a branch name: the reviewer never starts.
-  if (!BRANCH_RE.test(target.reviewBase)) throw new CloneError("review_diff_unavailable");
+  // No head commit or no base branch (empty), or a base that is not a branch name: the reviewer never starts. Asked before the commit is checked as a
+  // commit, which would fail an empty one with no reason the card can say.
+  if (target.reviewAt === "" || !BRANCH_RE.test(target.reviewBase)) throw new CloneError("review_diff_unavailable");
+  const { args } = buildCloneCommand({ owner: target.owner, name: target.name, sha: target.reviewAt }, workdir, maxKb);
   // The base branch is an environment variable of this one command: it is not in the run's environment, so the reviewer's session never has it.
   return { cmd: "sh", args: ["-c", REVIEW_CHECKOUT_SCRIPT, "fx-checkout", ...args.slice(3)], env: { FX_REVIEW_BASE: target.reviewBase } };
 }
@@ -232,7 +233,8 @@ export const DEEPEN_SCRIPT = [
   // Job control gives the fetch its own process group, so an oversize kill reaches git's helpers (index-pack, the transport) too: killed alone, the parent leaves them writing into the checkout while `rm -rf` walks it, and the removal fails with "Directory not empty".
   'set -m 2>/dev/null',
   // `--` ends the options, so a refspec that starts with a dash is a refspec (git then refuses it) and never an option such as `--upload-pack`.
-  'git fetch --depth=2147483647 -- origin "$@" &',
+  // No automatic maintenance: it would rewrite `.git/shallow` and the packs under this fetch or the agent's next one, and it outlives the size watch.
+  `git ${NO_MAINTENANCE} fetch --depth=2147483647 -- origin "$@" &`,
   'pid=$!',
   // However this shell ends (a signal to it, or a normal exit), the fetch's group goes with it. `-s KILL` is the spelling dash accepts for a negative pid.
   'trap "exit 143" TERM INT HUP',

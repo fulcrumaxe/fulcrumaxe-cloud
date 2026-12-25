@@ -2974,11 +2974,13 @@ function meteringOf(meteredUsd: number, reportedUsd: number | undefined, snap: M
 /**
  * What a run's sandbox clones: a reviewer's checkout is then put on the run's head by the platform (a clone already pinned to a commit stays as it is).
  * This is the one place every sandbox review passes, however it was started. A review with no base branch is still asked for as a review: the checkout
- * refuses it (`review_diff_unavailable`), so no reviewer ever starts without its change.
+ * refuses it (`review_diff_unavailable`), so no reviewer ever starts without its change. A review with no head commit is refused the same way: it
+ * would otherwise run on the default branch.
  */
 function cloneFor(run: ExecutionRun, repo: NonNullable<ExecutionRun["cloneRepo"]>): CloneTarget {
   const { reviewBase, ...rest } = repo;
-  return REVIEWER_ROLES.includes(run.role) && run.headSha && repo.sha === undefined ? { ...rest, reviewAt: run.headSha, reviewBase: reviewBase ?? "" } : rest;
+  if (!REVIEWER_ROLES.includes(run.role) || repo.sha !== undefined) return rest;
+  return { ...rest, reviewAt: run.headSha ?? "", reviewBase: run.headSha ? (reviewBase ?? "") : "" };
 }
 
 function meteredTokenCounts(t: TokenTotals): { tokensIn?: number; tokensOut?: number } {
