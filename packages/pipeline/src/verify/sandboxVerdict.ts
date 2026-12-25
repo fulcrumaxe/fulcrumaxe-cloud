@@ -1,7 +1,7 @@
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
 import { isBrowserThing, isServerThing, SERVER_THINGS, writeCreates, writeMakes,type ServerThing } from '@fx/core/src/verify/changeMark.js';
-import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, personStepWords, SAVED_IN, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
+import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, personStepWords, SAVED_IN, unfitBy, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
 import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type HeldBy, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
 import { outcomeFromAnswer, WRITES_RECORDING_METHOD, type RowOutcome } from './rules.js';
 
@@ -393,9 +393,9 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
             unclear = true;
             return hold('other_thing_saved');
           }
-          if (fit === 'person' || (context.saves === true && (kept === 'server' ? fit === 'ok' && !ownWrite : ownWrite && (kept === 'nothing' || kept === 'browser')))) {
+          if (fit === 'person' || (context.saves === true && (kept === 'server' ? fit === 'ok' && !ownWrite : ownWrite && (kept === undefined || kept === 'nothing' || kept === 'browser')))) {
             unclear = true;
-            return hold(reasons.has(journey.id) ? 'no_mark' : fit === 'person' ? 'save_mismatch' : kept === 'server' ? 'no_write_seen' : 'unexpected_write');
+            return hold(reasons.has(journey.id) ? 'no_mark' : fit === 'person' ? unfitBy(change, kept as SavedIn | undefined, typeof wrote[journey.id] === 'number' ? (wrote[journey.id] as number) : undefined) : kept === 'server' ? 'no_write_seen' : 'unexpected_write');
           }
           // A change passes only if the browser server itself read it on a page loaded after the last change: its word, not the tester's.
           if (context.saves === true && fit === 'ok' && change !== undefined && change !== 'none' && !afterReload.has(journey.id)) {

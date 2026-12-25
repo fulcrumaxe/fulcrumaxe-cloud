@@ -7,6 +7,8 @@ import { journeyWhy } from '../verify/why.js';
 import { readPersistence } from '../verify/criteria.js';
 import { answeredIds, type VerifyPart } from '../verify/parts.js';
 import { leftForPerson } from './itemVerify.js';
+import { BROWSER_THINGS, SERVER_THINGS } from '../verify/changeMark.js';
+import { SAVED_IN, type SavedIn } from '../verify/saves.js';
 import { isEvidencedPass, NOT_CHECKED_WHY, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, type JourneyResult, type NotCheckedWhy,type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
 
 /**
@@ -39,6 +41,18 @@ export const JOURNEY_REASONS = ['defect_found', 'blocked', 'no_evidence', 'not_a
 export type JourneyReason = (typeof JOURNEY_REASONS)[number];
 const SOURCES = ['criterion', 'recheck', 'standing', 'other'] as const;
 export type JourneySource = (typeof SOURCES)[number];
+/** The marks and the most own writes a stored note may carry out to the reader. */
+export const NOTED_MARKS = ['none', ...Object.keys(SERVER_THINGS), ...BROWSER_THINGS] as [string, ...string[]];
+export const NOTED_WROTE_MAX = 1000;
+
+/** What a held point was judged on, from the row: words of our own lists and one bounded number, nothing else that was stored. */
+function notedOf(noted: unknown): { mark?: string; kept?: SavedIn; wrote: number } | undefined {
+  if (typeof noted !== 'object' || noted === null) return undefined;
+  const { mark, kept, wrote } = noted as { mark?: unknown; kept?: unknown; wrote?: unknown };
+  if (typeof wrote !== 'number' || !Number.isInteger(wrote) || wrote < 0) return undefined;
+  const word = SAVED_IN.find((w) => w === kept);
+  return { ...(typeof mark === 'string' && NOTED_MARKS.includes(mark) ? { mark } : {}), ...(word === undefined ? {} : { kept: word }), wrote: Math.min(wrote, NOTED_WROTE_MAX) };
+}
 
 export interface VerifyStepView {
   index: number;
@@ -74,6 +88,8 @@ export interface VerifyJourneyView {
   not_checked?: NotCheckedWhy;
   /** D#6: one sentence saying why the point came out as it did (verify/why.ts). Absent while the check has not finished. */
   why?: string;
+  /** D#6: on a held point, its mark, the tester's word for where it saved and the number of its accepted writes. */
+  noted?: { mark?: string; kept?: SavedIn; wrote: number };
 }
 export interface VerifyAttemptSummary {
   attempt: number;
@@ -202,7 +218,8 @@ export function viewJourney(held: { id?: unknown; source?: unknown; persistence?
     ...(needsReload && (answered.reloaded !== true || answered.reloads_seen === 0) ? ['a reload' as const] : []),
   ];
   const why = journeyWhy({ status, reason, finished, note: steps.at(-1)?.note ?? null, ...(unsure === undefined ? {} : { unsure }), reportedFail, ...(seenOn === undefined ? {} : { seenOn }), forPerson: forPerson !== '', forPersonText: forPerson, refused: refused.length > 0 || refusedMore, ...(typeof answered.held_by === 'string' ? { heldBy: answered.held_by } : {}), ownWord: method !== null && method !== 'playwright_sandbox', reloaded: answered.reloaded === true && answered.reloads_seen !== 0, undoChecked: answered.undo_checked === true, ...(putBack === undefined ? {} : { putBack }), missing });
-  return { ...base, ...(why === null ? {} : { why }), ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(forPerson === '' ? {} : { for_person: forPerson }), ...(reportedFail ? { reported_fail: true } : {}), ...(status === 'blocked' && (answered.seen_unsure === 'page_too_large' || answered.seen_unsure === 'text_hidden' || answered.seen_unsure === 'text_unseen') ? { seen_unsure: answered.seen_unsure } : {}),...(reportedFail && typeof answered.seen_commit === 'string' && /^[0-9a-f]{40}$/.test(answered.seen_commit) ? { seen_on: answered.seen_commit.slice(0, 7) } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true, ...(answered.put_back_by_server === true ? { put_back_by_server: true as const } : {}), ...(putBack === undefined ? {} : { put_back: putBack }) }, console_errors: consoleErrors, steps };
+  const noted = status === 'blocked' && typeof answered.held_by === 'string' && answered.held_by !== 'tester' ? notedOf(answered.noted) : undefined;
+  return { ...base, ...(why === null ? {} : { why }), ...(noted === undefined ? {} : { noted }), ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(forPerson === '' ? {} : { for_person: forPerson }), ...(reportedFail ? { reported_fail: true } : {}), ...(status === 'blocked' && (answered.seen_unsure === 'page_too_large' || answered.seen_unsure === 'text_hidden' || answered.seen_unsure === 'text_unseen') ? { seen_unsure: answered.seen_unsure } : {}),...(reportedFail && typeof answered.seen_commit === 'string' && /^[0-9a-f]{40}$/.test(answered.seen_commit) ? { seen_on: answered.seen_commit.slice(0, 7) } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true, ...(answered.put_back_by_server === true ? { put_back_by_server: true as const } : {}), ...(putBack === undefined ? {} : { put_back: putBack }) }, console_errors: consoleErrors, steps };
 }
 
 /**

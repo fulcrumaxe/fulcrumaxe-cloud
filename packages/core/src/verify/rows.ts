@@ -106,7 +106,7 @@ export type NotCheckedWhy = (typeof NOT_CHECKED_WHY)[number];
 export const HELD_BY = [
   'tester', 'person_step', 'app_refused', 'rule_stopped', 'no_response', 'stray_request', 'too_many_refusals', 'follows_refusal', 'no_refusal_record', 'no_mark',
   'no_record_kind', 'put_back_unsaved', 'other_thing_saved', 'save_mismatch', 'no_write_seen', 'unexpected_write', 'not_seen_after_reload', 'not_in_record',
-  'nothing_sent', 'point_not_begun', 'fact_removed', 'mark_unfit',
+  'nothing_sent', 'point_not_begun', 'fact_removed', 'mark_unfit', 'words_ask_change', 'said_saved', 'write_seen', 'mark_needs_change',
 ] as const;
 export type HeldBy = (typeof HELD_BY)[number];
 

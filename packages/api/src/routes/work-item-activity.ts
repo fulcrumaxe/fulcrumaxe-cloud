@@ -6,7 +6,8 @@ import { FILE_LIST_NOTICE_COPY_KEY, REVIEW_STOP_COPY_KEY, SPLIT_BUDGET_SHORT_COD
 import { PUBLIC_CHANGE_STATES } from "@fx/core/src/repos/publicChangeCopy.js";
 import { NOT_CHECKED_WHY, VERIFY_DETAIL_CODES,VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, VERIFY_RUN_WAITS } from "@fx/core/src/verify/rows.js";
 import { PERSON_ANSWERS } from "@fx/core/src/verify/personAnswers.js";
-import { JOURNEY_REASONS,JOURNEY_STATUSES, STEP_RESULTS, readVerifyAttempt } from "@fx/core/src/work-items/verifyDetail.js";
+import { JOURNEY_REASONS,JOURNEY_STATUSES, NOTED_MARKS, NOTED_WROTE_MAX, STEP_RESULTS, readVerifyAttempt } from "@fx/core/src/work-items/verifyDetail.js";
+import { SAVED_IN } from "@fx/core/src/verify/saves.js";
 import { APPROVE_BLOCKED_CODES, OPERATOR_ACTIONS } from "@fx/core/src/work-items/operatorActions.js";
 import { STACKED_WAIT_STATES, readConflictState, readMergeGateStop, readMergeQueueState, readQueueWait, readSiblingConflict, readStackedWait } from "@fx/core/src/work-items/mergeReadiness.js";
 import { statusSentence } from "@fx/core/src/setup-requests/copy.js";
@@ -59,6 +60,7 @@ export const verifyAttemptSchema = z.object({
       seen_on: z.string().optional(),
       not_checked: z.enum(NOT_CHECKED_WHY).optional(),
       why: z.string().optional(),
+      noted: z.object({ mark: z.enum(NOTED_MARKS).optional(), kept: z.enum(SAVED_IN).optional(), wrote: z.number().int().min(0).max(NOTED_WROTE_MAX) }).optional(),
       steps: z.array(z.object({ index: z.number().int(), label: z.string(), result: z.enum(STEP_RESULTS), reason: z.enum(JOURNEY_REASONS).nullable(), note: z.string().nullable() })),
     }),
   ),

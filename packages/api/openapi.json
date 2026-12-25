@@ -6567,6 +6567,51 @@
                                       "why": {
                                         "type": "string"
                                       },
+                                      "noted": {
+                                        "type": "object",
+                                        "properties": {
+                                          "mark": {
+                                            "type": "string",
+                                            "enum": [
+                                              "none",
+                                              "comment",
+                                              "discussion",
+                                              "item",
+                                              "correction",
+                                              "notice",
+                                              "picture",
+                                              "exclude-rule",
+                                              "track",
+                                              "interview-setting",
+                                              "interview",
+                                              "other",
+                                              "theme",
+                                              "dock",
+                                              "windows",
+                                              "wallpaper",
+                                              "filters",
+                                              "icons"
+                                            ]
+                                          },
+                                          "kept": {
+                                            "type": "string",
+                                            "enum": [
+                                              "server",
+                                              "browser",
+                                              "nothing"
+                                            ]
+                                          },
+                                          "wrote": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 1000
+                                          }
+                                        },
+                                        "required": [
+                                          "wrote"
+                                        ],
+                                        "additionalProperties": false
+                                      },
                                       "steps": {
                                         "type": "array",
                                         "items": {
@@ -7363,6 +7408,51 @@
                           },
                           "why": {
                             "type": "string"
+                          },
+                          "noted": {
+                            "type": "object",
+                            "properties": {
+                              "mark": {
+                                "type": "string",
+                                "enum": [
+                                  "none",
+                                  "comment",
+                                  "discussion",
+                                  "item",
+                                  "correction",
+                                  "notice",
+                                  "picture",
+                                  "exclude-rule",
+                                  "track",
+                                  "interview-setting",
+                                  "interview",
+                                  "other",
+                                  "theme",
+                                  "dock",
+                                  "windows",
+                                  "wallpaper",
+                                  "filters",
+                                  "icons"
+                                ]
+                              },
+                              "kept": {
+                                "type": "string",
+                                "enum": [
+                                  "server",
+                                  "browser",
+                                  "nothing"
+                                ]
+                              },
+                              "wrote": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 1000
+                              }
+                            },
+                            "required": [
+                              "wrote"
+                            ],
+                            "additionalProperties": false
                           },
                           "steps": {
                             "type": "array",

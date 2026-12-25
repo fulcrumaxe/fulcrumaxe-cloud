@@ -27,12 +27,14 @@ interface Case {
   reloads?: Record<string, number>;
   seenAfterReload?: string[];
   point?: 'c1' | 'c2';
+  /** Point c1's words, where the case turns on them. */
+  text?: string;
 }
 
 function judged(k: Case) {
   const change = k.change === null ? undefined : (k.change ?? 'none');
   const journeys: Journey[] = [
-    { id: 'c1', source: 'criterion', text: TEXT, ...(change === undefined ? {} : { change }) },
+    { id: 'c1', source: 'criterion', text: k.text ?? TEXT,...(change === undefined ? {} : { change }) },
     { id: 'c2', source: 'criterion', text: TEXT, change: 'none' },
   ];
   const journey = (id: string, patch: Record<string, unknown> = {}) => ({ id, result: 'pass', steps: [{ did: 'opened the page', dom_fact: '3 items' }], console_errors: 0, undo_checked: true, reloaded: true, ...patch });
@@ -67,7 +69,11 @@ const CASES: Record<Exclude<HeldBy, 'not_in_record'>, Case> = {
   mark_unfit: { change: 'wallpaper', lists: { c1: saved('DELETE /api/v1/account/wallpapers/w1') } },
   put_back_unsaved: { c1: { put_back_by_server: true } },
   other_thing_saved: { change: 'exclude-rule', c1: { kept: 'server' }, writes: 1, lists: { c1: saved('POST /api/v1/discussions') }, seenAfterReload: ['c1'] },
-  save_mismatch: { c1: { kept: 'server' } },
+  save_mismatch: { change: 'filters', text: 'The items keep their order', c1: { kept: 'browser' } },
+  words_ask_change: { text: 'Renaming the item works' },
+  said_saved: { c1: { kept: 'server' } },
+  write_seen: { writes: 1 },
+  mark_needs_change: { change: 'exclude-rule', c1: { kept: 'nothing' } },
   no_write_seen: { change: 'exclude-rule', c1: { kept: 'server' }, writes: 1, seenAfterReload: ['c1'] },
   unexpected_write: { c1: { kept: 'nothing' }, lists: { c1: saved('POST /api/v1/discussions') } },
   not_seen_after_reload: { change: 'exclude-rule', c1: { kept: 'server' }, writes: 1, lists: { c1: RULE_SAVED } },

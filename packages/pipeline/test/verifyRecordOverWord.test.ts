@@ -53,7 +53,7 @@ describe('D#6: a deletion the server itself recorded needs no phrase from the te
   });
 
   it.each([
-    ['Deleting a comment removes it', 'server', 'other_thing_saved'], ['Deleting a comment removes it', 'nothing', 'save_mismatch'],
+    ['Deleting a comment removes it', 'server', 'other_thing_saved'], ['Deleting a comment removes it', 'nothing', 'mark_needs_change'],
     ['Erase the comment', 'server', 'other_thing_saved'], ['The comment is gone once you discard it', 'server', 'other_thing_saved'],
     ['Clear away your comment', 'server', 'other_thing_saved'], ['Dismiss the comment', 'server', 'other_thing_saved'],
   ])('does not take a new comment for a deleted one: %s (tester said %s)', (text, kept, heldBy) => {
@@ -86,6 +86,23 @@ describe('D#6: a point that changes nothing, whose words say something stays on 
     expect(judge(point, { kept: 'nothing', undo_checked: true }, list(), 0).input).toMatchObject({ status: 'verified', result: [{ id: 'c5', result: 'pass' }] });
   });
 
+  // A point the closed rule of backing out reads clause by clause.
+  const backsOut: Journey = { ...point, text: 'Keep puts the row back as it was. Escape does the same and does not close the dialog.' };
+
+  it.each([undefined, 'nothing'])('passes a point that only backs out, with all of our own proof (tester said %s)', (kept) => {
+    const said = { undo_checked: true, ...(kept === undefined ? {} : { kept }) };
+    expect(judge(backsOut, said, list(), 0, true).input).toMatchObject({ status: 'verified', result: [{ id: 'c5', result: 'pass' }] });
+  });
+
+  it.each([
+    ['the page was not read after the reload', {}, list(), 0, false],
+    ['a write was counted', {}, list(), 1, true],
+    ['it has a write of its own that the count missed', {}, list(wrote(DELETE)), 0, true],
+    ['there is no page fact', { steps: [] }, list(), 0, true],
+  ])('does not pass it when %s', (_name, said, own, writes, seen) => {
+    expect(judge(backsOut, { undo_checked: true, ...said }, own, writes, seen).input.status).not.toBe('verified');
+  });
+
   it.each([
     ['a write was counted', { kept: 'nothing' }, list(), 1, true],
     ['it has a write of its own', { kept: 'nothing' }, list(wrote(DELETE)), 1, true],
@@ -102,6 +119,6 @@ describe('D#6: a point that changes nothing, whose words say something stays on 
     'The dialog stays open across reloads','The dialog stays open when you reload the page', 'The dialog stays open and the card stays in Done','The row is still selected', 'The switch puts the list in order',
     'The button closes the issue', 'Press Close on the discussion: this closes it', 'The dialog stays open after a reload', 'The row is kept in the list and remembered',
   ])('still goes to a person when the words speak of keeping: %s', (text) => {
-    expect(judge({ ...point, text }, { kept: 'nothing', undo_checked: true }, list(), 0).input).toMatchObject({ status: 'unverified', result: [{ result: 'blocked', held_by: 'save_mismatch' }] });
+    expect(judge({ ...point, text }, { kept: 'nothing', undo_checked: true }, list(), 0).input).toMatchObject({ status: 'unverified', result: [{ result: 'blocked', held_by: 'words_ask_change' }] });
   });
 });
