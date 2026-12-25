@@ -164,7 +164,7 @@ export const TELEMETRY_SHAPES: readonly TelemetryShape[] = [
   // OpenAI: `sk-proj-...`, and legacy `sk-` + 32+ alphanumerics after a non-token char ("task-force" never matches).
   { name: "openai_proj_key", source: "sk-proj-[A-Za-z0-9_-]{20,}", flags: "g", replacement: REDACTED },
   { name: "openai_legacy_key", source: "(?<![A-Za-z0-9_-])sk-[A-Za-z0-9]{32,}", flags: "g", replacement: REDACTED },
-  { name: "aws_access_key", source: "AKIA[0-9A-Z]{16}", flags: "g", replacement: REDACTED },
+  { name: "aws_access_key", source: "(?:AKIA|ASIA)[0-9A-Z]{16}", flags: "g", replacement: REDACTED },
   { name: "google_api_key", source: GOOGLE_API_KEY_PATTERN_SOURCE, flags: "g", replacement: REDACTED },
   { name: "gitlab_pat", source: GITLAB_PAT_PATTERN_SOURCE, flags: "g", replacement: REDACTED },
   { name: "npm_token", source: NPM_TOKEN_PATTERN_SOURCE, flags: "g", replacement: REDACTED },

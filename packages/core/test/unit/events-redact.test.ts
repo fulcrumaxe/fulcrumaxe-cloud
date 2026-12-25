@@ -87,6 +87,106 @@ describe('events/redact (D#2 H11 criterion 2)', () => {
     for (const text of kept) expect(redactEventText(`id ${text}`)).toBe(`id ${text}`);
   });
 
+  // Made-up values, put together here so that no secret scan takes this file for one.
+  const run = 'Q7m2Xk9pL4vN8rT1wZ6cY3hBd5Fj0GsA';
+  const made = (...parts: string[]): string => parts.join('');
+
+  it.each([
+    ['an old-style OpenAI key', made('sk', '-', run)],
+    ['an OpenAI project key', made('sk-', 'proj-', run)],
+    ['a runner registration code', made('fx', 'rr_', run)],
+    ['a runner session token', made('fx', 'rp_', run)],
+    ['a short API token', made('fx', 'at_', run.slice(0, 20))],
+    ['a Slack token', made('xox', 'b-', run.slice(0, 20))],
+    ['a Vercel token', made('vc', 'p_', run)],
+    ['a Postgres URL', made('postgres://app:', run.slice(0, 16), '@db.example.net/app')],
+    ['a private key block', made('-----BEGIN ', 'PRIVATE KEY-----\n', run, '\n-----END ', 'PRIVATE KEY-----')],
+  ])('strips %s', (_label, secret) => {
+    expect(redactEventText(`before ${secret} after`)).toBe('before [redacted] after');
+  });
+
+  it('masks the password in a URL and leaves the rest readable', () => {
+    const password = run.slice(0, 16);
+    expect(redactEventText(`clone ${made('https://ci:', password, '@git.example.net/a/b.git')} failed`)).toBe(
+      'clone https://ci:[redacted]@git.example.net/a/b.git failed',
+    );
+  });
+
+  it.each([
+    'HEAD is now at 4368e815d0c1b2a3948576e5f4d3c2b1a0987654 (main)',
+    `sha256:${'0123456789abcdef'.repeat(4)}`,
+    'integrity sha512-uG9dZ3k1bXhq0yQ2f5m8Vd4n7c6b3a1w9e0r2t4y6u8i0o2p4s6d8f0g2h4j6k8l0==',
+    'Authorization header missing for https://api.example.net/v1/items?cursor=abc',
+    'GET https://user@git.example.net/a/b.git',
+    'fetch http://localhost:3000/assets/logo@2x.png',
+    'git@github.com:acme/widgets.git',
+    'mail to: someone@example.org about task-force-risk-review',
+    'set sk-... or fxat_... in the settings',
+  ])('leaves an ordinary log line alone: %s', (line) => {
+    expect(redactEventText(line)).toBe(line);
+  });
+
+  // A run's output can be long and odd, and this runs on every event. The limit is many times what a linear pass takes.
+  it.each([
+    'eyJ',
+    'eyJ.',
+    'eyJaaaaa.',
+    'eyJaaaaa.aaaaa.',
+    '.eyJ',
+    '-eyJ',
+    'x_eyJ',
+    'eyJ eyJ.a.',
+  ])('takes time in step with the length of a repeated token start (%#)', (unit) => {
+    const text = unit.repeat(Math.ceil(200_000 / unit.length));
+    const started = performance.now();
+    redactEventText(text);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it('many secret keys that collapse to one text are numbered without trying every earlier number again', () => {
+    const payload = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [made('fx', 'rr_', String(i).padStart(30, '0')), i]));
+    const started = performance.now();
+    const out = redactEventPayload(payload) as Record<string, number>;
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(Object.keys(out)).toHaveLength(5_000);
+    expect(Object.keys(out).slice(0, 3)).toEqual(['[redacted]', '[redacted]#2', '[redacted]#3']);
+  });
+
+  it('masks a token glued to other text, and one after a very long run', () => {
+    const token = made('eyJ', 'hbGciOiJIUzI1NiJ9', '.', run.slice(0, 20), '.', run);
+    expect(redactEventText(`x_${token} end`)).toBe('x_[redacted] end');
+    const head = 'a'.repeat(4_000_000);
+    expect(redactEventText(head + token) === `${head}[redacted]`).toBe(true);
+  });
+
+  it('never throws on an enormous unbroken run: it is left as it is, or hidden whole where it cannot be read through', () => {
+    for (const head of ['', made('vc', 'k_'), made('eyJ'), 'x_']) {
+      const text = head + 'a'.repeat(16_000_000);
+      const out = redactEventText(text);
+      expect(out === '[redacted]' || (head !== made('vc', 'k_') && out === text)).toBe(true);
+    }
+  });
+
+  it('masks exactly what the earlier token pattern masked, over many made-up texts', () => {
+    const earlier = /eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g;
+    const pieces = ['eyJ', 'eyJaaaaa.', 'ey', 'J', 'aaaaa', 'aaaaa.', 'Bc3de.', 'Fg6', 'x', '_', '-', '.', ' ', '\n', '=', ':', '"', '/'];
+    let seed = 7;
+    const next = (n: number): number => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % n;
+    };
+    let masked = 0;
+    const different: string[] = [];
+    for (let i = 0; i < 50_000; i++) {
+      const text = Array.from({ length: 1 + next(24) }, () => pieces[next(pieces.length)]).join('');
+      const before = text.replace(earlier, '[redacted]');
+      if (before !== text) masked++;
+      if (redactEventText(text) !== before) different.push(text);
+    }
+    expect(different).toEqual([]);
+    expect(masked).toBeGreaterThan(1_000);
+  });
+
   it('a payload with no secret-shaped text is returned unchanged in content', () => {
     const payload = { from: 'pending', to: 'running' };
     expect(redactEventPayload(payload)).toEqual(payload);

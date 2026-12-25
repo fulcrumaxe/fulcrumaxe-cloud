@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { emailMatches } from "@fulcrumaxe/runner-protocol";
 import type { Finding, GateResult } from "../types.js";
 import { EMAIL_RE, FILE_EXTENSION_TLDS, SECRET_PATTERNS } from "./patterns.js";
 
@@ -45,7 +46,7 @@ export function scanText(text: string, relPath: string, options: LeakOptions = {
     for (const m of text.matchAll(new RegExp(re.source, re.flags))) add(kind, m[0]);
   }
   const allow = options.emailAllowlist ?? [];
-  for (const m of text.matchAll(new RegExp(EMAIL_RE.source, EMAIL_RE.flags))) {
+  for (const m of emailMatches(text, EMAIL_RE)) {
     const tld = m[0].slice(m[0].lastIndexOf(".") + 1).toLowerCase();
     if (FILE_EXTENSION_TLDS.has(tld) || emailAllowed(m[0], allow)) continue;
     add("email_not_allowlisted", m[0]);

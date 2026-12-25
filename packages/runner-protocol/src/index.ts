@@ -57,3 +57,5 @@ export * from "./projectDraft.js";
 export * from "./planPathClass.js";
 export * from "./planPathCases.js";
 export * from "./gitMaintenance.js";
+export * from "./pageShapes.js";
+export * from "./emailMatches.js";
