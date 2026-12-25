@@ -137,6 +137,12 @@ export const VERIFY_UNNAMED_STEP = "A step the check couldn't name.";
 const unnamed = (title) => "a step the check couldn't name, on the point \u201C" + title + "\u201D";
 export const VERIFY_PAGE_SHOWED_LEAD = "What the page showed: ";
 export const VERIFY_REPORTED_FAIL_SENTENCE = "The tester saw this journey fail, but it may follow from a step that was refused or got no answer, here or on an earlier point, or from a change an earlier part of the check made and put back, so no bug was opened. A real bug may be behind it: a person needs to judge it.";
+export const VERIFY_UNSURE_SENTENCES = {
+  page_too_large: "The tester saw a fault here, but the page was too big to be sure. A person needs to judge it.",
+  text_hidden: "The tester saw a fault here, but part of the text was hidden from it, so it cannot be sure. A person needs to judge it.",
+  // Said of a fault and of a point the tester could not check alike.
+  text_unseen: "The text is on the page but can't be seen. A person needs to judge it.",
+};
 export const VERIFY_PARTS_VERSIONS_SENTENCE = "The app was updated between parts.";
 export const VERIFY_PARTS_AGAIN_SENTENCE = "Some points were asked again because staging changed.";
 /** What the app refused as one line of text, or null: only strings, each once, bounded; "and more" when names are left out. */
@@ -301,7 +307,7 @@ export function verifyAttemptView(d) {
       title: journeyTitle(j),
       status: j.status,
       statusWord: notChecked !== null ? VERIFY_NOT_CHECKED_WORD : VERIFY_JOURNEY_WORDS[j.status],
-      reason: notChecked !== null ? VERIFY_NOT_CHECKED_SENTENCES[notChecked] : j.reported_fail === true ? VERIFY_REPORTED_FAIL_SENTENCE + (typeof j.seen_on === "string" ? ` Seen failing on version ${j.seen_on}; staging has changed since.` : "") : typeof j.reason === "string" && Object.hasOwn(VERIFY_JOURNEY_REASON_WORDS, j.reason) ? VERIFY_JOURNEY_REASON_WORDS[j.reason] : null,
+      reason: notChecked !== null ? VERIFY_NOT_CHECKED_SENTENCES[notChecked] : j.reported_fail === true || Object.hasOwn(VERIFY_UNSURE_SENTENCES, j.seen_unsure ?? "") ? (Object.hasOwn(VERIFY_UNSURE_SENTENCES, j.seen_unsure ?? "") ? VERIFY_UNSURE_SENTENCES[j.seen_unsure] : VERIFY_REPORTED_FAIL_SENTENCE) +(typeof j.seen_on === "string" ? ` Seen failing on version ${j.seen_on}; staging has changed since.` : "") : typeof j.reason === "string" && Object.hasOwn(VERIFY_JOURNEY_REASON_WORDS, j.reason) ? VERIFY_JOURNEY_REASON_WORDS[j.reason] : null,
       stepsText: (Number.isInteger(j.steps_done) ? j.steps_done : steps.length) + (steps.length === 1 ? " step recorded" : " steps recorded"),
       // A journey that was not judged has no evidence verdict: the three facts are not shown, so they cannot read as a result.
       evidence: j.status === "not_judged" || notChecked !== null ? [] : ["Page fact seen: " + yesNo(ev.page_fact), ev.put_back_by_server === true ? "Undo: put back by the server" : "Undo checked: " + yesNo(ev.undo_checked), "Reload checked: " + yesNo(ev.reloaded)],

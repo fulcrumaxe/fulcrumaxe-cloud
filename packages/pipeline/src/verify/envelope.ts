@@ -32,7 +32,9 @@ export const MAX_SIGNED_IN_AS = 100;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
 const JOURNEY_KEYS = ['id', 'result', 'steps', 'console_errors', 'undo_checked', 'reloaded'];
 /** Asked of a sandbox check that may save: where its change is kept, that the server puts it back, and which step it left to a person. */
-const JOURNEY_ALLOWED = [...JOURNEY_KEYS, 'kept', 'put_back_by_server', 'for_person'];
+const JOURNEY_ALLOWED = [...JOURNEY_KEYS, 'kept', 'put_back_by_server', 'for_person', 'seen_fail_unsure', 'unseen_text'];
+/** Written only by the verify server, on a `blocked` it made of the tester's `fail` (an older runner's answer has none). `unseen_text` it writes on a tester's own `blocked`. */
+const UNSURE: readonly string[] = ['page_too_large', 'text_hidden', 'text_unseen'];
 const STEP_REQUIRED = ['did', 'dom_fact'];
 const STEP_KEYS = ['did', 'dom_fact', 'number'];
 /** What the tester may answer. `unverified` is the pipeline's own word for a pass it refused, never the model's. */
@@ -120,7 +122,11 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
     }
     if (Object.hasOwn(entry, 'put_back_by_server') && typeof entry.put_back_by_server !== 'boolean') return { ok: false, rejection: 'bad_value' };
     if (Object.hasOwn(entry, 'for_person') && !(typeof entry.for_person === 'string' && Object.hasOwn(FOR_PERSON, entry.for_person))) return { ok: false, rejection: 'bad_value' };
-    journeys.push({ id, result: result as JourneyResultWord, steps: cleanSteps, console_errors: consoleErrors as number, undo_checked: undoChecked, reloaded, ...(entry.put_back_by_server === true ? { put_back_by_server: true } : {}) });
+    if (Object.hasOwn(entry, 'seen_fail_unsure') && !UNSURE.includes(entry.seen_fail_unsure as string)) return { ok: false, rejection: 'bad_value' };
+    if (Object.hasOwn(entry, 'unseen_text') && entry.unseen_text !== true) return { ok: false, rejection: 'bad_value' };
+    const unsure = result === 'blocked' && typeof entry.seen_fail_unsure === 'string' ? (entry.seen_fail_unsure as 'page_too_large' | 'text_hidden' | 'text_unseen') : undefined;
+    const unseen = result === 'blocked' && unsure === undefined && entry.unseen_text === true;
+    journeys.push({ ...(unsure === undefined ? {} : { reported_fail: true, seen_unsure: unsure }), ...(unseen ? { seen_unsure: 'text_unseen' as const } : {}), id, result: result as JourneyResultWord, steps: cleanSteps, console_errors: consoleErrors as number, undo_checked: undoChecked, reloaded, ...(entry.put_back_by_server === true ? { put_back_by_server: true } : {}) });
   }
   if (Object.hasOwn(value, 'writes_seen')) {
     const w = value.writes_seen;

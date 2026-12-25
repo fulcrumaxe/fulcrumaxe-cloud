@@ -63,6 +63,7 @@ export interface VerifyJourneyView {
   refused_more?: boolean;
   /** D#6 P5: present when the tester saw this journey fail while part of the check was refused; its status is then `blocked`, its last step `failed`. */
   reported_fail?: boolean;
+  seen_unsure?: 'page_too_large' | 'text_hidden' | 'text_unseen';
   /** The version (short) that failure was seen on, when the app changed after it. */
   seen_on?: string;
   /** Present when the check ended before this journey was answered: why. Its status is then `skipped`. */
@@ -175,7 +176,7 @@ function viewJourney(held: { id?: unknown; source?: unknown; persistence?: unkno
   const refused = (Array.isArray(answered.refused) ? answered.refused : []).slice(0, 20).map((n) => cleanVerifyText(n, STEP_LABEL_MAX)).filter((n) => n !== '');
   const refusedMore = answered.refused_more === true;
   const forPerson = typeof answered.for_person === 'string' ? cleanVerifyText(answered.for_person, STEP_LABEL_MAX) : '';
-  return { ...base, ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(forPerson === '' ? {} : { for_person: forPerson }), ...(reportedFail ? { reported_fail: true } : {}), ...(reportedFail && typeof answered.seen_commit === 'string' && /^[0-9a-f]{40}$/.test(answered.seen_commit) ? { seen_on: answered.seen_commit.slice(0, 7) } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true, ...(answered.put_back_by_server === true ? { put_back_by_server: true as const } : {}) }, console_errors: consoleErrors, steps };
+  return { ...base, ...(refused.length === 0 ? {} : { refused }), ...(refusedMore ? { refused_more: true } : {}), ...(forPerson === '' ? {} : { for_person: forPerson }), ...(reportedFail ? { reported_fail: true } : {}), ...(status === 'blocked' && (answered.seen_unsure === 'page_too_large' || answered.seen_unsure === 'text_hidden' || answered.seen_unsure === 'text_unseen') ? { seen_unsure: answered.seen_unsure } : {}),...(reportedFail && typeof answered.seen_commit === 'string' && /^[0-9a-f]{40}$/.test(answered.seen_commit) ? { seen_on: answered.seen_commit.slice(0, 7) } : {}), status, reason, steps_done: steps.length, evidence: { page_fact: pageFact, undo_checked: answered.undo_checked === true, reloaded: answered.reloaded === true, ...(answered.put_back_by_server === true ? { put_back_by_server: true as const } : {}) }, console_errors: consoleErrors, steps };
 }
 
 /**

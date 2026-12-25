@@ -24,6 +24,16 @@ const answer = (patch: Record<string, unknown> = {}, c1: Record<string, unknown>
 const stored = (a: Record<string, unknown>, runId = 'run-1', origin = ORIGIN) => sandboxAnswerEnvelope(runId, { ok: true, origin, answer: JSON.parse(JSON.stringify(a)) as Record<string, unknown> });
 const judge = (envelope: unknown, context: Partial<SandboxVerdictContext> = {}) => sandboxVerdict(JOURNEYS, envelope, { ...CONTEXT, ...context }).input;
 
+describe('a fail the verify server would not rely on', () => {
+  const first = (patch: Record<string, unknown>) => (judge(stored(answer({}, patch))) as unknown as { result: Array<Record<string, unknown>> }).result[0]!;
+  it('is marked as one the tester saw, with why', () => {
+    expect(first({ result: 'blocked', seen_fail_unsure: 'page_too_large' })).toMatchObject({ result: 'blocked', reported_fail: true, seen_unsure: 'page_too_large' });
+  });
+  it('an answer without the mark, as an older runner writes it, reads as before', () => {
+    expect(first({ result: 'blocked' })).not.toHaveProperty('reported_fail');
+  });
+});
+
 describe('sandboxVerdict', () => {
   it('verifies an evidenced answer from this run for this app', () => {
     expect(judge(stored(answer()))).toMatchObject({ status: 'verified', accountCheck: 'matched' });

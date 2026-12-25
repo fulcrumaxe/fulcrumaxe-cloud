@@ -222,7 +222,8 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("a real browser", () => {
     await withPage("/dialog", async (_driver, snap) => {
       const seen = await snap();
       expect(seen.text.split("\n")[0]).toBe('e1 button "In front"');
-      expect(pageText(seen.text).startsWith("In front\nFront words")).toBe(true);
+      // The mark stands where the covered buttons were left out.
+      expect(pageText(seen.text).startsWith("[covered]\nIn front\nFront words")).toBe(true);
     });
   }, 90_000);
 

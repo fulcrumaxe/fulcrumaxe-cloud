@@ -63,8 +63,11 @@ export class Trace {
    */
   observe(text: string, reloads = 0): void {
     if (this.current === undefined) return;
-    this.current.seen.push(norm(text));
-    this.current.at.push(reloads);
+    // Nothing may be quoted across a place where something was left out or masked, so each stretch between two marks is seen on its own.
+    for (const piece of text.split(/\[(?:covered|redacted)\]/)) {
+      this.current.seen.push(norm(piece));
+      this.current.at.push(reloads);
+    }
     for (const n of numbersIn(text)) this.current.nums.add(n);
   }
   sawFact(journey: string, fact: string): boolean {

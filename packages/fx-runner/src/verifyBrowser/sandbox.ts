@@ -4,7 +4,7 @@ import { firewallCaSpki, SANDBOX_FIREWALL_CA_FILE } from "./firewallCa.js";
 import { setPlaywrightLoader, type PlaywrightLoader } from "./loadPlaywright.js";
 import { RefusalLog } from "./refusals.js";
 import { startVerifyBrowserServer, type ServerOptions } from "./server.js";
-import { cleanPageText, MAX_ELEMENTS, type RawElement, maskSplit } from "./snapshot.js";
+import { cleanPageText, MAX_ELEMENTS, type RawElement, maskSplit, maskSqueezed, PASSED_OVER_ON_A_PAGE } from "./snapshot.js";
 
 /**
  * The verify browser server as a cloud sandbox runs it: the same server, tools, origin pin and answer check as on a runner, with one addition. Everything the page
@@ -33,6 +33,8 @@ function compileSplit(lists: SplitShapes): readonly RegExp[] {
 /** The lengths SNAPSHOT_SCRIPT cuts at inside the page (snapshot.ts); a test holds them together. */
 export const PAGE_CUT_NAME = 200;
 export const PAGE_CUT_TEXT = 4000;
+/** A whole snapshot's page text: the shown, the covered and the unchecked, up to `PAGE_CUT_TEXT` each, with their marks. */
+const PAGE_CUT_SNAPSHOT = PAGE_CUT_TEXT * 3 + 200;
 
 /**
  * `shapes` is the runner protocol's credential redaction. The text is first brought to the form the model would be shown (cleaned, links removed, to a fixed point),
@@ -93,32 +95,60 @@ function cleanAddress(address: string, redact: Redact): string {
   }
 }
 
+/*
+ * Two ways a value may come apart, and they are told apart on purpose. DO NOT make them one.
+ * - One string from the page (a name, a value, an element's text, a row, a console line, a file name, the answer): ALL white space is read past, line breaks too.
+ * - The text of a whole page: spaces are read past, line breaks are not. Its lines are boxes on a screen (`Owner`, `@jane`, `Repo`, `site.dev` in four cells are not
+ *   an address), so what belongs together across lines is what the layout says belongs together (`maskSplit`, from the page script).
+ * Masking too much of one element's text is accepted; it is never a fault of the app (`textHidden`, see the server).
+ */
+/**
+ * The one way page text leaves: `redact` (which cleans the text and runs the patterns over it as it reads), then the value shapes again with white space taken out.
+ * Every string the sandbox's browser hands on goes through what this returns, so a new way out has to call it (`exits.test.ts` holds the driver to that).
+ */
+export function pageGate(redact: Redact, lists: SplitShapes): Redact {
+  const shapes = compileSplit(lists);
+  return (text) => maskSqueezed(redact(text), shapes);
+}
+
 /**
  * The driver with everything that carries page content filtered. Each method is named, so a new one fails the type check until it is judged here. Console
  * messages arrive through the config, so they are filtered where the driver is opened.
  */
 export function redactingDriver(driver: PageDriver, redact: Redact, lists: SplitShapes): PageDriver {
   const split = compileSplit(lists);
-  const field = (value: unknown, limit = PAGE_CUT_NAME): string => redact(cut(value, limit));
+  const gate = pageGate(redact, lists);
+  const field = (value: unknown, limit = PAGE_CUT_NAME): string => gate(cut(value, limit));
+  let textHidden = 0;
+  // Cut at the marks before anything is masked: a match reaching over one would take it out, and covered words would count as shown. The last look is over the whole.
+  const pageText = (text: string, glued: unknown): string =>
+    maskSqueezed(maskSplit(cut(text, PAGE_CUT_SNAPSHOT), glued, split).split(/([\uE000\uE001])/).map((part, i) => (i % 2 === 1 ? part : redact(cut(part, PAGE_CUT_TEXT)))).join(""), split, PASSED_OVER_ON_A_PAGE);
   // Every field is the page's to set, `ref` included, so each is rebuilt: an element whose ref is not the driver's own shape is dropped.
   const element = (e: RawElement): RawElement[] =>
     typeof e?.ref === "string" && REF.test(e.ref)
-      ? [{ ref: e.ref, tag: field(e.tag), role: field(e.role), type: field(e.type), name: field(e.name), value: field(e.value), disabled: e.disabled === true, download: e.download === true }]
+      ? [{ ref: e.ref, tag: field(e.tag), role: field(e.role), type: field(e.type), name: field(e.name), value: field(e.value), ...(typeof e.said === "string" ? { said: field(e.said) } : {}), disabled: e.disabled === true, download: e.download === true, ...(e.covered === true ? { covered: true } : {}), ...(e.unchecked === true ? { unchecked: true } : {}) }]
       : [];
   return {
-    url: () => cleanAddress(driver.url(), redact),
+    url: () => cleanAddress(driver.url(), gate),
     scan: async () => {
       const page = await driver.scan();
-      return { elements: page.elements.slice(0, MAX_ELEMENTS).flatMap(element), text: redact(maskSplit(cut(page.text, PAGE_CUT_TEXT), page.glued, split)), ...(page.omitted === undefined ? {} : { omitted: page.omitted }), ...(page.unshown === true ? { unshown: true } : {}) };
+      return { elements: page.elements.slice(0, MAX_ELEMENTS).flatMap(element), text: pageText(page.text, page.glued), ...(page.omitted === undefined ? {} : { omitted: page.omitted }), ...(page.unshown === true ? { unshown: true } : {}) };
     },
+    tooLarge: () => driver.tooLarge?.() ?? 0,
     waitText: async (text, ms) => {
       const found = await driver.waitText(text, ms);
       return typeof found === "string" ? field(found, PAGE_CUT_TEXT) : found === true;
     },
-    textOf: async (ref) => field(await driver.textOf(ref), PAGE_CUT_TEXT),
+    textOf: async (ref) => {
+      const text = field(await driver.textOf(ref), PAGE_CUT_TEXT);
+      if (text.includes(REDACTED)) textHidden += 1;
+      return text;
+    },
+    textHidden: () => textHidden,
+    unseen: () => driver.unseen?.() ?? 0,
     downloadCheck: async (ref) => {
       const proof = await driver.downloadCheck(ref);
-      return { ...proof, contentType: redact(proof.contentType), filename: redact(proof.filename) };
+      return { ...proof, contentType: gate(proof.contentType), filename: gate(proof.filename) };
     },
     go: (url) => driver.go(url),
     click: (ref, count) => driver.click(ref, count),
@@ -176,7 +206,7 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
   };
   setPlaywrightLoader(host.playwright);
   const redact = pageRedactor(host.redactShapes);
-  compileSplit(host.splitShapes); // refused at start, not at the first snapshot
+  const gate = pageGate(redact, host.splitShapes); // a list that is wrong is refused here, at start
   const open = host.openDriver ?? launchDriver;
   // Read once, at start: a file that is missing, or is not one authority's certificate, stops the server. Without that authority the browser
   // could reach nothing.
@@ -198,15 +228,15 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
           ...cfg,
           trustedCaSpki,
           ownApp: true,
-          onConsole: (type, text, refusedLoad) => cfg.onConsole(type, redact(cut(text, PAGE_CUT_TEXT)), refusedLoad),
+          onConsole: (type, text, refusedLoad) => cfg.onConsole(type, gate(cut(text, PAGE_CUT_TEXT)), refusedLoad),
           // Before the name is cut to its safe letters: that drops the `@` an email address is known by.
-          cleanFilename: (name) => redact(cut(name, PAGE_CUT_NAME)),
+          cleanFilename: (name) => gate(cut(name, PAGE_CUT_NAME)),
         }),
         redact,
         host.splitShapes,
       ),
-    answerFilter: (json) => redactAnswer(json, redact),
-    refusals: new RefusalLog(cleanRefusedPath(redact)),
+    answerFilter: (json) => redactAnswer(json, gate),
+    refusals: new RefusalLog(cleanRefusedPath(gate)),
     savesPoints: true,
   });
 }

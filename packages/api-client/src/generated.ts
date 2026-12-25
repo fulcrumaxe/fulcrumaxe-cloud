@@ -838,6 +838,7 @@ export interface Operations {
             refused_more?: boolean;
             for_person?: string;
             reported_fail?: boolean;
+            seen_unsure?: "page_too_large" | "text_hidden" | "text_unseen";
             seen_on?: string;
             not_checked?: "time" | "steps" | "calls" | "money" | "stopped" | "not_final";
             steps: Array<{
@@ -939,6 +940,7 @@ export interface Operations {
         refused_more?: boolean;
         for_person?: string;
         reported_fail?: boolean;
+        seen_unsure?: "page_too_large" | "text_hidden" | "text_unseen";
         seen_on?: string;
         not_checked?: "time" | "steps" | "calls" | "money" | "stopped" | "not_final";
         steps: Array<{

@@ -56,8 +56,11 @@ export function missingEvidence(journeys: readonly Answered[], seen: Observed): 
 export const lackingIds = (lines: readonly string[]): ReadonlySet<string> => new Set(lines.map((line) => line.slice(0, line.indexOf(":"))));
 
 /** An answer as the server writes it: the tester's journeys with the server's own facts beside them. */
+/** Why a fault the tester reported cannot be relied on: what it looked at was cut off, or had words hidden from it. */
+export type SeenFailUnsure = "page_too_large" | "text_hidden" | "text_unseen";
+
 export interface Written {
-  journeys: Array<Answered & { console_errors: number }>;
+  journeys: Array<Answered & { console_errors: number; /** Set by the server only, on a `blocked` it made of a reported `fail`. */ seen_fail_unsure?: SeenFailUnsure; /** Set by the server only, on a `blocked` reported while a text on the page could not be seen. */ unseen_text?: true; /** The tester's own quote of a fault a person can see; read and removed before the answer is written. */ visible_fault?: string }>;
   writes_seen?: Record<string, number>;
   reloads_seen?: Record<string, number>;
   /** Sandbox only: the journeys where a quoted page fact was read after a reload that came after the journey's first action. */
