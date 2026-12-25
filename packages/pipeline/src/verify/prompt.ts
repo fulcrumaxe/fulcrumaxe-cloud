@@ -116,7 +116,7 @@ export const PRACTICE_PICTURE_LINE =
 
 /** How to reach one item's detail, for any app: a tester that never opens it reports the whole journey blocked. Pinned by a test. */
 export const DETAIL_LINE =
-  'To see one item\'s detail, click its card or row once: a detail pane or window opens, often with a "Back" or close control. Take a new snapshot after the click and read the pane there, and if a line you need (a figure, a status) is not in the snapshot, look for it with wait_text when your tools include it.';
+  'To see one item\'s detail, click its card or row once: a detail pane or window opens, often with a "Back" or close control. Take a new snapshot after the click and read the pane there, and if a line you need (a figure, a status) is not in the snapshot, look for it with wait_text when your tools include it. If wait_text answers that the text is unseen or not checked, bring it into view and use wait_text with the same text again; a snapshot does not clear that.';
 
 export function buildVerifyPrompt(input: VerifyPromptInput): string {
   assertOurJourneys(input.journeys);

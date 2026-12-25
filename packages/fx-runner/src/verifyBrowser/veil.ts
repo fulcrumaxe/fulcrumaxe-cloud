@@ -314,7 +314,8 @@ export const JOINED = `(veil, box, forName) => {
     const rects = Array.from(range.getClientRects());
     // Not laid out at all (display: none, the options of a closed list): no part of what the box shows.
     if (!rects.length) continue;
-    if (++count > 1000) return null;
+    // Too big to check is not the same as covered.
+    if (++count > 1000) return false;
     const faint = veil.ink ? veil.ink(node.parentElement) : false;
     if (faint === 'gone') continue;
     const state = faint || veil.of(node.parentElement, rects);

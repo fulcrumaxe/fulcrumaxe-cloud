@@ -531,7 +531,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           if (find !== undefined && find.length < FIND_MIN) return fail("bad_arguments", `find takes at least ${FIND_MIN} characters`);
           const page = await d.scan(find);
           const found = page.found ?? 0;
-          const part = find === undefined ? "" : found === 0 ? "\nfound: no place shows that text now; take a snapshot without find" : found === 1 ? "\nfound: 1 place with your text; only it and what is around it are listed" : `\nfound: ${found}${found >= FIND_COUNTED ? " or more" : ""} places with your text, so check which one you mean${found > FIND_PLACES ? `; the first ${FIND_PLACES} are listed` : ""}; only they and what is around them are listed`;
+          const part = find === undefined ? "" : found === 0 ? ((d.tooLarge?.() ?? 0) > large ? "\nfound: a place with your text could not be searched, so this is no sign that the text is absent; report the point blocked, not failed, if you cannot read it another way" : "\nfound: no place shows that text now; take a snapshot without find") : found === 1 ? "\nfound: 1 place with your text; only it and what is around it are listed" : `\nfound: ${found}${found >= FIND_COUNTED ? " or more" : ""} places with your text, so check which one you mean${found > FIND_PLACES ? `; the first ${FIND_PLACES} are listed` : ""}; only they and what is around them are listed`;
           const snap = snapshotBody(page.elements, page.text, page.omitted);
           for (const piece of snap.observed) observe(piece);
           const left = snap.omitted === 0 ? "" : `\n${snap.omitted} more elements are not listed. Opening, closing or filtering something, or clicking further down, brings others in.`;
@@ -593,10 +593,16 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           break;
         case "wait_text": {
           const found = await d.waitText(str("text"), (a.seconds === undefined ? 5 : (a.seconds as number)) * 1000);
-          if (found === false && currentJourney !== undefined && (d.unseen?.() ?? 0) > unseenBefore && covered.length < MAX_COVERED) covered.push([currentJourney, spent.length, str("text").slice(0, 100)]);
-          // Seen now: what was hidden before is not held against the point.
-          if (found !== false && currentJourney !== undefined) unseen.get(currentJourney)?.delete(`text:${str("text")}`);
-          reply = typeof found === "string" ? fromPage("text_visible", found, 300) : ok(found ? "text_visible" : (d.tooLarge?.() ?? 0) > large ? "text_not_checked: the page was too large to check; report the point blocked, not failed" : noteUnseen() ? 'text_unseen: the text is on the page but cannot be seen, most often because another window or a dialog covers it: bring it to the front and look again. If you can also SEE a fault (an error, a wrong value), add "visible_fault": "<the line that shows it>" to this journey when you answer; without it a person judges this point. A pass also goes to a person while this text stays unseen: uncover it and look for it again if you can.' : "text_not_visible");
+          if (found === false && currentJourney !== undefined && (d.unseen?.() ?? 0) > unseenBefore && covered.length < MAX_COVERED) covered.push([currentJourney, spent.length, str("text")]);
+          // A text that could not be checked is held like an unseen one.
+          const unchecked = found === false && (d.tooLarge?.() ?? 0) > large;
+          if (unchecked && currentJourney !== undefined) unseen.set(currentJourney, (unseen.get(currentJourney) ?? new Set<string>()).add(`text:${str("text")}`));
+          // Only a later wait that sees the same text ends the hold, and the text is no longer named. A snapshot's words never do: they can be a list's options or a field's value.
+          if (found !== false && currentJourney !== undefined) {
+            unseen.get(currentJourney)?.delete(`text:${str("text")}`);
+            for (let i = covered.length - 1; i >= 0; i -= 1) if (covered[i]![0] === currentJourney && covered[i]![2] === str("text")) covered.splice(i, 1);
+          }
+          reply = typeof found === "string" ? fromPage("text_visible", found, 300) : ok(found ? "text_visible" : unchecked ? "text_not_checked: the page was too large to check; report the point blocked, not failed. A pass goes to a person unless a later wait_text for the same text finds it." : noteUnseen() ? 'text_unseen: the text is on the page but cannot be seen, most often because another window or a dialog covers it: bring it to the front and look again. If you can also SEE a fault (an error, a wrong value), add "visible_fault": "<the line that shows it>" to this journey when you answer; without it a person judges this point. A pass also goes to a person while this text stays unseen: uncover it and use wait_text with the same text again. Only that clears it; a snapshot does not.' : "text_not_visible");
           break;
         }
         default: {
@@ -675,7 +681,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   // What the check spent its calls and time on, kept where refusals are: the tool, when it began, how long it took and how long its answer was. Nothing it said or was told.
   const born = now();
   const spent: [tool: string, atMs: number, ms: number, chars: number][] = [];
-  // A waited-for text that was on the page and could not be seen: the point, the call's place in `spent`, and the tester's own search words, cut short. Never the page's.
+  // A waited-for text that was on the page and could not be seen: the point, the call's place in `spent`, and the tester's own search words (bounded as a tool's text is; masked with the rest of the answer, so not cut here). Never the page's.
   const covered: [journey: string, call: number, sought: string][] = [];
   const call = async (name: unknown, args: unknown): Promise<Reply> => {
     const from = now();
