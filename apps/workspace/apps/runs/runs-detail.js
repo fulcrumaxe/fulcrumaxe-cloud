@@ -694,6 +694,7 @@ const FAILURE_TEXT = {
   // The run's status stays `refused_spend` whatever the cause; these are the fixed admit-refusal codes, each in its own sentence.
   ...Object.fromEntries(Object.entries(REFUSAL).map(([code, r]) => [code, r.text])),
   sandbox_busy: "Another build is still using this item's sandbox. Wait for it to finish, then build again.",
+  sandbox_rate_limited: "The sandbox provider had no room for this start, so nothing ran. It is tried again.",
   sandbox_error: "The sandbox could not be created or started, or the run could not be followed or metered to its end.",
   agent_killed: "The agent's process was killed before it finished.",
   agent_exited: "The agent stopped with an error before it finished.",

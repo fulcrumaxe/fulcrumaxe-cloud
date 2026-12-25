@@ -7,7 +7,7 @@ import { reportError } from "@fx/telemetry";
 import type { NetworkPolicy, NetworkPolicyRule as SdkNetworkPolicyRule } from "@vercel/sandbox";
 import { GITHUB_FORWARDED_HOSTS, githubForwardUrlForHost, type NetworkPolicyRule } from "./networkPolicy.js";
 import { contextWindowTokensFor, type ModelId } from "@fx/spend";
-import { CLI_MODEL_NAMES, cliRunsModel, CONTEXT_WARN_PCT, ContextLedgerCapture, endsWithEnvelopeBlock, extractAgentOutputEnvelope, contextPct, contextSpillWrites, modelIdForCliName } from "@fulcrumaxe/runner-protocol";
+import { CLI_MODEL_NAMES, cliRunsModel, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_ROLE,ContextLedgerCapture, endsWithEnvelopeBlock, extractAgentOutputEnvelope, contextPct, contextSpillWrites, modelIdForCliName } from "@fulcrumaxe/runner-protocol";
 import {
   DETECT_NONE,
   DETECT_NPM,
@@ -64,6 +64,7 @@ import { VERIFY_ANSWER_MAX_OUTPUT_CHARS, VERIFY_ANSWER_TIMEOUT_MS, parseVerifyAn
 import {
   SandboxBusyError,
   markNothingCreated,
+  markAgentNotSent,
   markOldSandboxRemoved,
   SandboxNotFoundError,
   SandboxStaleImageError,
@@ -673,6 +674,32 @@ function boundedBy<T>(operation: string, work: Promise<T>, limitMs: number): Pro
   });
 }
 
+/**
+ * Watches the one call that starts the agent's command. The SDK sends that POST again by itself after a network error, a 5xx or a 429, so the answer it throws says
+ * nothing of the earlier attempts; its `fetch` sits below that retry and sees each one. It only looks: the request and the response pass through as they are, and no
+ * header or body is read. `judged` marks an error as "not sent" (`markAgentNotSent`) when the call was never begun, or when every attempt of it was answered 429.
+ * ASSUMPTION, not something this code can prove: a provider that answers 429 has run nothing for that request.
+ * With no attempt seen (an SDK that does not use this `fetch`), a call that was begun is never marked.
+ */
+export function watchStartCall(base: typeof globalThis.fetch | undefined): { fetch: typeof globalThis.fetch; begin: () => void; judged: <T>(err: T) => T } {
+  let begun = false;
+  const answers: Array<number | "none"> = [];
+  return {
+    fetch: async (input, init) => {
+      const send = base ?? globalThis.fetch;
+      if (!begun || init?.method !== "POST" || !new URL(input instanceof Request ? input.url : input).pathname.endsWith("/cmd")) return send(input, init);
+      const at = answers.push("none") - 1;
+      const response = await send(input, init);
+      answers[at] = response.status;
+      return response;
+    },
+    begin: () => {
+      begun = true;
+    },
+    judged: (err) => (!begun || (answers.length > 0 && answers.every((status) => status === 429)) ? markAgentNotSent(err) : err),
+  };
+}
+
 /** Runs an SDK call; whatever it throws becomes a `SandboxPortError` naming the operation, the HTTP status and the provider's short error code only. */
 async function guardedCall<T>(operation: string, fn: () => Promise<T>): Promise<T> {
   try {
@@ -1184,11 +1211,11 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     }
   }
 
-  async function open(handle: SandboxHandle, operation: string, resume: boolean): Promise<SdkSandbox> {
+  async function open(handle: SandboxHandle, operation: string, resume: boolean, observer?: typeof globalThis.fetch): Promise<SdkSandbox> {
     assertName(handle.sandboxName);
     const creds = await credentials();
     const sandbox = await guarded(operation, () =>
-      sdk.get({ name: handle.sandboxName, resume, signal: signal(), ...creds, ...fetchOption }),
+      sdk.get({ name: handle.sandboxName, resume, signal: signal(), ...creds, ...(observer === undefined ? fetchOption : { fetch: observer }) }),
     );
     // Never act on a sandbox other than the one the handle names.
     if (sandbox.name !== handle.sandboxName) throw new SandboxPortError(operation);
@@ -1617,6 +1644,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       // fx-swallow-ok: the window drives an advisory warning only; with no window there is no warning
     }
     const resuming = sessionId !== undefined;
+    // D#6: a browser check is never paid for twice, so a failed start is tried again only where the tester provably did not begin.
+    const startCall = opts.role === DEPLOY_VERIFIER_ROLE && attach === undefined ? watchStartCall(options.fetch) : undefined;
     if (!Number.isFinite(opts.capUsd) || opts.capUsd <= 0) throw new Error("createVercelSandboxPort: capUsd must be a positive number");
     // The in-VM belt (C46 F5/MP-TURNS): the runner's own limits are what hold.
     // A confined role is offered its own tools and no other, on a start and on a resume alike (`cliToolSetFor`).
@@ -1642,7 +1671,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       const wake = async (): Promise<SdkSandbox> => {
         // Throws for a round stopped during the wait: waking it then would start what was just stopped.
         if (resuming && attach === undefined) await refuseOtherImage(handle, () => run.stopped);
-        return open(handle, attach ? "readSlice" : resuming ? "resume" : "startDetached", resuming);
+        return open(handle, attach ? "readSlice" : resuming ? "resume" : "startDetached", resuming, startCall?.fetch);
       };
       const sandbox = await wake().catch((err: unknown) => {
         // Resuming a sandbox the platform no longer has is the one case
@@ -1650,7 +1679,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         if (resuming && err instanceof SandboxPortError && (err.status === 404 || err.status === 410)) {
           throw new SandboxNotFoundError(handle.sandboxName);
         }
-        throw err;
+        throw startCall === undefined ? err : startCall.judged(err);
       });
       // A stop that arrived while the sandbox was being made ready does not end the launch here: the session exists and is billed, so it is named below first.
       // R-UNK: a sandbox this port instance did not create (a restart) has no recorded timeout; ask the SDK.
@@ -1796,11 +1825,14 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           }
         }
         // D#2 RLR-3b: the agent command is the recorder; no `logs()` subscriber is ever attached to it before it has exited.
+        startCall?.begin();
         return startAgentCommand(sandbox, { promptFile, runId: opts.runId, agentArgv, cwd: opts.workdir, env: opts.env, timeoutMs: callTimeoutMs });
       };
       let command: SdkCommand;
       if (attach === undefined) {
-        const started = await startFresh();
+        const started = await startFresh().catch((err: unknown) => {
+          throw startCall === undefined ? err : startCall.judged(err);
+        });
         if (started === undefined) return undefined;
         command = started;
       } else {

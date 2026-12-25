@@ -72,6 +72,7 @@ import { sandboxAnswerEnvelope, type VerifyAnswerRead } from "../sandboxAnswer.j
 import {
   SandboxBusyError,
   nothingWasCreated,
+  agentWasNotSent,
   oldSandboxWasRemoved,
   SandboxNotFoundError,
   SliceAttachError,
@@ -778,12 +779,15 @@ export class SandboxTarget implements ExecutionTarget {
     let depsCause: DepsUnsupportedError["reason"] | undefined;
     let failure: Record<string, unknown> = {};
     let busy = false;
+    /** A browser check's start refused for the rate limit, with its tester provably not begun: it may be tried again (`agentWasNotSent`). */
+    let rateLimited = false;
     const outcome = await Promise.race([
       launched.then(
         () => "started" as const,
         (err: unknown) => {
           if (isNotFound?.(err)) return "not_found" as const;
           busy = err instanceof SandboxBusyError;
+          rateLimited = run.role === DEPLOY_VERIFIER_ROLE && (err as { status?: unknown } | null)?.status === 429 && agentWasNotSent(err);
           if (err instanceof CloneError) {
             cloneReason = err.reason;
             cloneDetail = err.detail;
@@ -823,7 +827,7 @@ export class SandboxTarget implements ExecutionTarget {
         ...(cloneDetail !== undefined && { clone_exit_code: cloneDetail.exitCode, clone_output_tail: cloneDetail.tail }),
       }),
     );
-    throw new AgentStartError(run.id, outcome === "timeout" ? "agent_start_timeout" : busy ? "sandbox_busy" : (cloneReason ?? depsCause ?? "sandbox_error"));
+    throw new AgentStartError(run.id, outcome === "timeout" ? "agent_start_timeout" : busy ? "sandbox_busy" : rateLimited ? "sandbox_rate_limited" : (cloneReason ?? depsCause ?? "sandbox_error"));
   }
 
   /**

@@ -88,6 +88,7 @@ export const VERIFY_DETAIL_SENTENCES = {
   repo_visibility_unknown: "The check did not start because GitHub did not say whether this repository is public or private. Verify again in a few minutes.",
   verified_consent_stale: "The check did not start because this repository's verified-copy consent is out of date. Confirm it in the repository settings, then Verify again.",
   sandbox_stopped: "The check's sandbox stopped before it finished.",
+  sandbox_start_unconfirmed: "The check's tester may never have started, and starting it again could pay for it twice, so a person needs to check.",
   sandbox_not_started: "The check's sandbox did not start, so nothing was checked.",
   sandbox_start_timed_out: "The check's sandbox did not start after three tries, so nothing was checked. At the last try it did not start in time.",
   sandbox_start_busy: "The check's sandbox did not start after three tries, so nothing was checked. At the last try the sandbox service said it was still in use.",

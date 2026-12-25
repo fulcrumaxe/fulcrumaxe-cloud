@@ -66,6 +66,8 @@ export type FailureReason =
   | DepsCause
   /** An executor build found its persistent sandbox in use by another session, and refused to touch it. */
   | "sandbox_busy"
+  /** D#6: the provider refused a browser check's start for its rate limit before its tester began. The check is tried again. */
+  | "sandbox_rate_limited"
   /** D#6 C12 A9: the reasons R2b's criteria name. Nothing in R3a produces them; the type carries them so R2b's writers
    * (claim, done, sweeper, events) record a member of this closed set. */
   | "public_repo"
@@ -539,7 +541,7 @@ export class DispatchFailedError extends Error {
 export class AgentStartError extends Error {
   constructor(
     public readonly runId: string,
-    public readonly failureReason: Extract<FailureReason, "agent_start_timeout" | "sandbox_error" | "clone_failed" | "clone_too_large" | "sandbox_busy" | DepsCause>,
+    public readonly failureReason: Extract<FailureReason, "agent_start_timeout" | "sandbox_error" | "clone_failed" | "clone_too_large" | "sandbox_busy" | "sandbox_rate_limited" | DepsCause>,
   ) {
     super(`agent did not start for run ${runId}: ${failureReason}`);
     this.name = "AgentStartError";

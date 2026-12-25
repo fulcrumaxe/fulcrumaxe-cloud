@@ -35,7 +35,7 @@ function provider() {
   const made = new Set<string>();
   const stopped: string[] = [];
   const agents: string[] = [];
-  const state = { hang: "none" as Hang, release: () => undefined as void, held: 0, refuse: undefined as number | undefined };
+  const state = { hang: "none" as Hang, release: () => undefined as void, held: 0, refuse: undefined as number | undefined, rateLimited: undefined as "pin" | "agent" | undefined };
   const gate = () =>
     new Promise<void>((resolve) => {
       state.held++;
@@ -49,6 +49,7 @@ function provider() {
       const isAgent = params.args?.includes("fx-agent") === true;
       if (isAgent) agents.push(name);
       if (isAgent && state.hang === "at_command") await gate();
+      if (state.rateLimited === (isAgent ? "agent" : "pin") && (isAgent || params.args?.[2] === "fx-pin")) throw providerRefusal(429);
       const out = params.args?.[2] === "fx-pin" ? `${CLAUDE_CLI_VERSION}\n` : params.cmd === "sh" && String(params.args?.[1]).includes("proc") ? "12.5 3000 4096\n" : "";
       return {
         cmdId: `cmd-${agents.length}`,
@@ -312,7 +313,7 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
     expect(p.agents).toHaveLength(1);
     const [row] = await rows(repo);
     expect(row).toMatchObject({ status: "unverified", reason_code: "run_failed" });
-    expect((await detail(row.id)).map((r) => r.code)).toContain("sandbox_stopped");
+    expect((await detail(row.id)).map((r) => r.code)).toContain("sandbox_start_unconfirmed");
     expect(await revoked(stuck.id)).toBe(true);
   });
 
@@ -335,6 +336,33 @@ describe("the sandbox check whose start died [pg]", { timeout: 120_000 }, () => 
     const made = await runs();
     expect(made).toMatchObject([{ status: "failed" }]);
     expect(await revoked(made[0]!.id)).toBe(true);
+  });
+
+  it("a 429 on a step before the tester's command leaves the check in line to be tried again", async () => {
+    const { repo } = await world();
+    const p = provider();
+    p.state.rateLimited = "pin";
+    const w = await worker(p);
+    await w.sweepVerifyStage();
+    await orderSucceeds(repo);
+    await w.sweepVerifyStage();
+    expect((await rows(repo))[0]).toMatchObject({ status: "deploying" });
+    expect(await runs()).toMatchObject([{ status: "failed" }]);
+    expect(p.agents).toEqual([]);
+  });
+
+  it("a 429 on the tester's command, with no attempt seen to judge it by, ends the check and says the tester may never have started", async () => {
+    const { repo } = await world();
+    const p = provider();
+    p.state.rateLimited = "agent";
+    const w = await worker(p);
+    await w.sweepVerifyStage();
+    await orderSucceeds(repo);
+    await w.sweepVerifyStage();
+    const [row] = await rows(repo);
+    expect(row).toMatchObject({ status: "unverified", reason_code: "run_failed" });
+    expect((await detail(row.id)).map((r) => r.code)).toContain("sandbox_start_unconfirmed");
+    expect(await runs()).toHaveLength(1);
   });
 
   it("a create the provider fails with 500 is left in line to be repeated", async () => {

@@ -352,6 +352,19 @@ export function nothingWasCreated(err: unknown): boolean {
   return typeof err === "object" && err !== null && NOTHING_CREATED.has(err);
 }
 
+const AGENT_NOT_SENT = new WeakSet<object>();
+
+/** Marks a failed start in which the agent's command provably did not begin: it was never sent, or every attempt to send it was refused for the rate limit. */
+export function markAgentNotSent<T>(err: T): T {
+  if (typeof err === "object" && err !== null) AGENT_NOT_SENT.add(err);
+  return err;
+}
+
+/** Unmarked means unknown: the agent may have started. */
+export function agentWasNotSent(err: unknown): boolean {
+  return typeof err === "object" && err !== null && AGENT_NOT_SENT.has(err);
+}
+
 const OLD_REMOVED = new WeakSet<object>();
 
 /** Marks a `createSandbox` failure that came after the kept sandbox under the name had already been deleted. */
