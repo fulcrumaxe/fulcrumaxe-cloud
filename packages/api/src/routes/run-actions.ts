@@ -16,7 +16,7 @@ import { START_STALE_CODE, isStaleStart } from "@fx/core/src/runActions/staleSta
 import { SubItemApprovalError } from "@fx/core/src/decisions/approveSubItem.js";
 import { readEscalation, readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import { fixedCauseSentence } from "@fx/core/src/work-items/activity.js";
-import { DEPS_CAUSE_WORDS, isDepsCause } from "@fx/core/src/runActions/depsCause.js";
+import { DEPS_CAUSE_WORDS, afterModelCause, isDepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { runDepsCauseSql } from "@fx/core/src/runActions/retryKind.js";
 import { STOP_WORDS } from "@fx/core/src/work-items/stalled.js";
 import {
@@ -198,7 +198,7 @@ async function retry(ctx: RouteContext, id: string) {
     // A run that could never install its dependencies would end the same way on the same commit.
     const { rows: stuck } = await client.query<{ cause: string | null }>(`SELECT ${runDepsCauseSql("r.id", "r.account_id")} AS cause FROM agent_runs r WHERE r.id = $1`, [id]);
     const cause = stuck[0]?.cause;
-    if (isDepsCause(cause)) throw new RunNotRetryableError(`it would end the same way: ${DEPS_CAUSE_WORDS[cause]}`);
+    if (isDepsCause(cause)) throw new RunNotRetryableError(`${afterModelCause(cause) ? "a person looks at it first" : "it would end the same way"}: ${DEPS_CAUSE_WORDS[cause]}`);
     // RETRY-ONCE: a run that already has a live or started same-role child (a retry or a continuation) is retried on that child.
     if (await hasBlockingRetryChild(client, accountId, id)) throw new RunNotRetryableError("run already has a later run");
     const { rows: n } = await client.query<{ n: string }>(

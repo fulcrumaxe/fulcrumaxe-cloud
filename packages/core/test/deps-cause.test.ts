@@ -9,8 +9,10 @@ const capital = (s: string): string => s.replace(/^./, (c) => c.toUpperCase());
 describe('a project whose dependencies can never be installed', () => {
   it.each(Object.entries(DEPS_CAUSE_WORDS))('%s: the person is told the reason, not offered a re-run', (cause, words) => {
     const s = reviewerNoVerdictSentence(['code_reviewer', cause])!;
-    expect(s).toContain(`The code reviewer did not review this pull request: ${words}.`);
-    expect(s).toContain('No model was run for it');
+    // The one cause found after the model ran says the answer does not count, never that no model was run.
+    const after = cause === 'review_commit_unconfirmed';
+    expect(s).toContain(after ? `The code reviewer's answer does not count: ${words}.` : `The code reviewer did not review this pull request: ${words}.`);
+    expect(s.includes('No model was run for it')).toBe(!after);
     expect(s).toContain('merge or close it on GitHub');
     expect(s).not.toMatch(/Continue the review|did not install|null|undefined/);
     expect(lineFor('run.stage', { stage: cause })).toBe(capital(words));

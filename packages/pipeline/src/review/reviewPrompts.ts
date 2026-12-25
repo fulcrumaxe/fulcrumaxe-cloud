@@ -122,6 +122,10 @@ const JOBS: Record<ReviewPromptRole, string> = {
     "You are the debater. The reviewers below passed this change. Try to refute their verdict: find a defect, a missed case or an unverified claim they let through. Check their claims yourself by running the code and the tests. Pass only if you cannot refute it.",
 };
 
+/** Sandbox reviews only: the platform reads the checkout's HEAD when the review answers, so comparing with the base must not move it. */
+const STAY_ON_COMMIT_LINE =
+  "Stay on it: an answer from another HEAD does not count. To compare, use `git show` or `git worktree add --detach /tmp/base <commit>`.";
+
 /** D#598 P7d: runner reviews only (the sandbox prompt is pinned byte for byte by golden files). */
 const ENV_FAILURE_LINE =
   'If you could not run the tests at all (the test command would not start, or a tool it needs was refused), do not guess at a verdict on the code: set "environment_failure" to true in the envelope, use the verdict "fail", and say in `summary` which command did not start. Leave `findings` empty then, also when an install failed: findings are only for problems in the change. A test that ran and failed is not this: that is a code problem, so use "needs-fix".';
@@ -203,7 +207,7 @@ function deltaBoundary(i: ReviewPromptInput, d: DeltaReviewInput): string[] {
           `Confirm \`git rev-parse HEAD\` prints ${d.mergeCommitSha} before you review. If it does not, your verdict is \`fail\` and the summary says the workspace was at the wrong commit.`,
           RUNNER_TESTS_LINE,
         ]
-      : [`Check the commit out first: git fetch origin ${i.branch} && git checkout ${d.mergeCommitSha}`]),
+      : [`Check the commit out first: git fetch origin ${i.branch} && git checkout ${d.mergeCommitSha}`, STAY_ON_COMMIT_LINE]),
     plain ? `Read only this diff: git diff ${prSide}..${d.mergeCommitSha}` : `Read only these two diffs: git diff ${prSide}..${d.mergeCommitSha} and git diff ${mainSide}..${d.mergeCommitSha}`,
     `The ${plain ? "renumber" : "merge commit"} changed ${d.changedFiles.length} files; their paths are listed after the Spec, fenced as data.`,
     plain
@@ -245,6 +249,7 @@ export function assembleReviewPrompt(input: ReviewPromptInput): AssembledPrompt 
       : [
           "The repository is checked out in your working directory. Check the commit out first:",
           `  git fetch origin ${branch} && git checkout ${headSha}`,
+          STAY_ON_COMMIT_LINE,
           "Then see the change with:",
           `  git diff origin/${baseRef}...${headSha}`,
           "Do not push, comment on GitHub or change the repository: you only report.",

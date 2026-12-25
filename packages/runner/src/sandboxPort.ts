@@ -132,7 +132,7 @@ export interface StartDetachedOptions extends Omit<StartOptions, "onEvent" | "sa
    * starts, through the GitHub proxy forward rule. A failed clone fails the launch with a `CloneError`. Ignored on resume.
    * With `sha` (D#483 S4-b2a), that commit is fetched and checked out instead, and HEAD must equal it (repoClone.ts).
    */
-  clone?: { owner: string; name: string; sha?: string };
+  clone?: { owner: string; name: string; sha?: string; reviewAt?: string };
   networkPolicy: NetworkPolicyRule[];
   /**
    * D#221 R1a: which agent backend runs this start or resume, by registered name. Absent = "claude-code". A name that
@@ -477,6 +477,11 @@ export interface SandboxPort {
    * stopped sandbox and never throws: every failure is a closed reason. Optional: a port without it yields no answer.
    */
   readVerifyAnswer?(handle: SandboxHandle): Promise<VerifyAnswerRead>;
+  /**
+   * The commit a running sandbox's checkout in `workdir` stands on, read before the stop. Never wakes a stopped sandbox and never throws; undefined
+   * when it cannot be read. Optional: a port without it can confirm no review's commit.
+   */
+  readCheckoutHead?(handle: SandboxHandle, workdir: string): Promise<string | undefined>;
   /**
    * D#2 SANDBOX-REAPER: one page of the project's sandboxes whose name starts with `prefix` ("ex-" or "rn-" only; any other
    * prefix throws before a request is made), with the cursor for the next page. A read: it never starts, resumes or changes

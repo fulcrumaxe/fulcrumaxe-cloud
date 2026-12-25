@@ -8,8 +8,8 @@ import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { createAdvanceModule } from "../src/advance.js";
 import { createRunActionFacade } from "../src/runActions.js";
 import { createRunStarter } from "../src/starter.js";
-import { RUNNER_DEPS_CAUSES } from "@fulcrumaxe/runner-protocol";
-import { DEPS_CAUSE_WORDS, type DepsCause } from "@fx/core/src/runActions/depsCause.js";
+import { RUNNER_DEPS_CAUSES, RunnerStage } from "@fulcrumaxe/runner-protocol";
+import { DEPS_CAUSE_WORDS, afterModelCause, type DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { installUnrecordedSql, runDepsCauseSql } from "@fx/core/src/runActions/retryKind.js";
 import { createRetryModule, type RetrySeatConfig } from "../src/retry.js";
 import { loadRunsOnSha, reviewerReasons } from "../../pipeline/src/build/mergeGate.js";
@@ -177,8 +177,11 @@ describe("a pass from a run whose install failed [pg]", { timeout: 60_000 }, () 
     expect(await gate(t)).toEqual([]);
   });
 
-  it("the causes a runner may send are the platform's own", () => {
-    expect([...RUNNER_DEPS_CAUSES].sort()).toEqual(Object.keys(DEPS_CAUSE_WORDS).sort());
+  it("the causes a runner may send are the platform's own that are found before a model runs", () => {
+    expect([...RUNNER_DEPS_CAUSES].sort()).toEqual(Object.keys(DEPS_CAUSE_WORDS).filter((c) => !afterModelCause(c)).sort());
+    // The one cause found after the model ran is the platform's own reading of the sandbox: a runner cannot send it.
+    expect(Object.keys(DEPS_CAUSE_WORDS).filter(afterModelCause)).toEqual(["review_commit_unconfirmed"]);
+    expect(RunnerStage.safeParse("review_commit_unconfirmed").success).toBe(false);
   });
 
   it("a local runner's pass counts after nothing to install, and the merge gate has its mark", async () => {

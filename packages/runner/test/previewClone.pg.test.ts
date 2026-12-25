@@ -73,6 +73,74 @@ describe("preview clone through the target [pg]", () => {
     expect(await stagesOf(started.id)).toEqual(["sandbox_ready", "cloned"]);
   });
 
+  describe("a review is tied to the exact commit it was asked for", () => {
+    const HEAD = "a".repeat(40);
+    const OTHER = "b".repeat(40);
+
+    /** A reviewer's run through the target over a sandbox whose checkout stands on `standsOn` when the verdict is taken. */
+    async function reviewed(standsOn: string | undefined, extra: Partial<StartAgentRunInput> = {}) {
+      const input = await scenario({ headSha: HEAD, ...extra });
+      const asked: Array<[string, string]> = [];
+      const t = target((port, seen) => ({
+        ...port,
+        startDetached: (handle, opts) => (seen.push(opts), port.startDetached(handle, opts)),
+        readCheckoutHead: async (handle, workdir) => (asked.push([handle.sandboxName, workdir]), standsOn),
+      }));
+      const dispatch = vi.spyOn(t.target, "dispatch");
+      const started = await startAgentRun(db.runWriterPool, { sandbox: t.target }, input);
+      if (started.status !== "running") throw new Error("run did not start");
+      await t.target.finalize(dispatch.mock.calls[0]![0], { status: "succeeded", envelope: { verdict: "pass", findings: [] }, usd: 0 });
+      const { rows } = await db.admin.query(`SELECT status, envelope FROM agent_runs WHERE id = $1`, [started.id]);
+      const { rows: read } = await db.admin.query(`SELECT payload->>'sha' AS sha FROM run_events WHERE run_id = $1 AND kind = 'run.stage' AND payload->>'stage' = 'review_commit_read'`, [started.id]);
+      return { id: started.id, run: rows[0] as { status: string; envelope: { verdict?: string } | null }, read: read.map((r: { sha: string }) => r.sha), asked, clone: t.seen[0]!.clone };
+    }
+
+    it("the launch is told to put the checkout on the run's commit; a checkout still on it keeps the verdict, and the commit read is stored", async () => {
+      const r = await reviewed(HEAD);
+      expect(r.clone).toEqual({ owner: "acme", name: "widgets", reviewAt: HEAD });
+      expect(r.asked).toEqual([[expect.stringContaining(r.id), PREVIEW_WORKDIR]]);
+      expect(r.run).toMatchObject({ status: "succeeded", envelope: { verdict: "pass" } });
+      expect(r.read).toEqual([HEAD]);
+    });
+
+    it.each([
+      ["on another commit", OTHER],
+      ["on a head that cannot be read", undefined],
+    ])("a checkout %s: no verdict counts, the reason is recorded, and nothing is run again here", async (_l, standsOn) => {
+      const r = await reviewed(standsOn);
+      expect(r.run).toEqual({ status: "failed", envelope: null });
+      expect(await reasonOf(r.id)).toBe("review_commit_unconfirmed");
+      expect(r.read).toEqual(standsOn === undefined ? [] : [standsOn]);
+    });
+
+    it("one failed read is tried once more before a finished review is discarded", async () => {
+      const input = await scenario({ headSha: HEAD });
+      const answers = [undefined, HEAD];
+      let reads = 0;
+      const t = target((port) => ({ ...port, readCheckoutHead: async () => answers[reads++] }));
+      const dispatch = vi.spyOn(t.target, "dispatch");
+      const started = await startAgentRun(db.runWriterPool, { sandbox: t.target }, input);
+      if (started.status !== "running") throw new Error("run did not start");
+      await t.target.finalize(dispatch.mock.calls[0]![0], { status: "succeeded", envelope: { verdict: "pass", findings: [] }, usd: 0 });
+      expect(reads).toBe(2);
+      expect((await db.admin.query(`SELECT status FROM agent_runs WHERE id = $1`, [started.id])).rows[0]).toEqual({ status: "succeeded" });
+    });
+
+    it("a review with no checkout to read does not count: the check is never skipped", async () => {
+      const r = await reviewed(HEAD, { workdir: undefined, cloneRepo: undefined });
+      expect(r.run).toEqual({ status: "failed", envelope: null });
+      expect(await reasonOf(r.id)).toBe("review_commit_unconfirmed");
+      expect(r.asked).toEqual([]);
+    });
+
+    it("a run with no recorded head named no commit: it is cloned and judged as before", async () => {
+      const none = await reviewed(OTHER, { headSha: undefined });
+      expect(none.run.status).toBe("succeeded");
+      expect(none.asked).toEqual([]);
+      expect(none.clone).toEqual({ owner: "acme", name: "widgets" });
+    });
+  });
+
   it("an ordinary run carries no clone", async () => {
     const input = await scenario({ workdir: undefined, cloneRepo: undefined });
     const t = target((port, seen) => ({ ...port, startDetached: (handle, opts) => (seen.push(opts), port.startDetached(handle, opts)) }));

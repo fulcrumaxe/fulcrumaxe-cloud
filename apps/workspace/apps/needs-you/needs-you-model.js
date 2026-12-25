@@ -556,6 +556,7 @@ const FIXED_CAUSES = [
   ["this project's lockfile is too large to install from", READ_IT_YOURSELF],
   ["the lockfile is missing or empty", "Commit a pnpm-lock.yaml or package-lock.json in the root folder to the pull request, or review it yourself and merge or close it on GitHub."],
   ["the whole project could not be checked for dependencies (it is too large or deep to search, or a package.json in it is a link, over 1 MB or could not be read)", READ_IT_YOURSELF],
+  ["the reviewer's checkout could not be confirmed to be on the commit under review when it answered, so the answer does not count", READ_IT_YOURSELF],
 ];
 
 /** The sentence for a refused press of a stalled row's button: the approve route's own refusals have their own words; the rest are the common ones. */

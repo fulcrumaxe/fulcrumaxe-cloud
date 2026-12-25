@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { isItemWaitingOnAnswer } from '@fx/db/src/decisionAsks.js';
 import { clampForVisibility, type ClampVisibility } from '@fx/db/src/publicRepoClamp.js';
 import { NotFoundError } from '../tenancy/errors.js';
-import { DEPS_CAUSE_WORDS, depsCauseHelp, depsCauseOf } from '../runActions/depsCause.js';
+import { DEPS_CAUSE_WORDS, afterModelCause, depsCauseHelp, depsCauseOf } from '../runActions/depsCause.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { holdsSlotSql } from './slotRelease.js';
 import { HANDOFF_KIND, PROGRESS_EVENT_KINDS, RUNNER_EVENT_KIND, RUNNER_STATE_TYPES, RUNNER_WAITING_KIND, buildFeed } from '../onboarding/previewProgress.js';
@@ -412,6 +412,7 @@ export function reviewerNoVerdictSentence(reasons: readonly string[]): string | 
   if (name === undefined) return null;
   // A project that can never be installed: no model was run, and running the reviewer again would change nothing.
   const cause = depsCauseOf(reasons);
+  if (cause !== undefined && afterModelCause(cause)) return `The ${name}'s answer does not count: ${DEPS_CAUSE_WORDS[cause]}. No changes were requested. ${depsCauseHelp(cause)}`;
   if (cause !== undefined) return `The ${name} did not review this pull request: ${DEPS_CAUSE_WORDS[cause]}. No model was run for it and no changes were requested. ${depsCauseHelp(cause)}`;
   // A pass the platform did not count: the person is told what failed and what to do about it, not only that there is no verdict.
   if (reasons[1] === 'deps_install_failed' || reasons[1] === 'deps_install_unknown') {
