@@ -129,6 +129,11 @@ export class RefusalLog {
     for (const id of (load === undefined ? undefined : this.sentIn.get(load)) ?? [this.current]) if (id !== undefined) this.onDocument.add(id);
   }
 
+  /** The journey a request was sent in; undefined for one sent before any. */
+  senderOf(request: SeenRequest): string | undefined {
+    return this.sentBy.get(request);
+  }
+
   /** A request left for the app. `own`: it is for the app's origin. */
   sent(request: SeenRequest, own: boolean): void {
     const from = request.redirectedFrom?.() ?? null;

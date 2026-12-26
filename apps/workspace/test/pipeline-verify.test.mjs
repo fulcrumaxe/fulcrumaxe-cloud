@@ -247,6 +247,12 @@ describe("D#749 V4b: verify section states", () => {
 describe("D#749: the journeys and steps of an attempt", () => {
   const detail = fx("200-verify-failed.json").verify.attempt_detail;
 
+  it("words the undo as the tester's claim, and says nothing of it where nothing was changed", () => {
+    const line = (evidence) => verifyAttemptView({ ...detail, journeys: [{ ...detail.journeys[0], evidence: { page_fact: true, reloaded: true, ...evidence } }] }).journeys[0].evidence;
+    expect(line({ undo_checked: true })).toEqual(["Page fact seen: yes", "Undo: the tester says it checked it", "Reload checked: yes"]);
+    expect(line({ undo_checked: true, nothing_changed: true })).toEqual(["Page fact seen: yes", "Reload checked: yes"]);
+  });
+
   it("turns the server's attempt into journeys with a chip word, a title, evidence words and steps", () => {
     const v = verifyAttemptView(detail);
     expect(v.title).toBe("Attempt 2");

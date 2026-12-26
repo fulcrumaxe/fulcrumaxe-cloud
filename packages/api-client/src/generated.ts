@@ -837,6 +837,7 @@ export interface Operations {
               page_fact: boolean;
               undo_checked: boolean;
               reloaded: boolean;
+              nothing_changed?: true;
               put_back_by_server?: true;
               put_back?: "done" | "pending" | "failed";
             };
@@ -949,6 +950,7 @@ export interface Operations {
           page_fact: boolean;
           undo_checked: boolean;
           reloaded: boolean;
+          nothing_changed?: true;
           put_back_by_server?: true;
           put_back?: "done" | "pending" | "failed";
         };

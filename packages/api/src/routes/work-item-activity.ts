@@ -50,7 +50,7 @@ export const verifyAttemptSchema = z.object({
       status: z.enum(JOURNEY_STATUSES),
       reason: z.enum(JOURNEY_REASONS).nullable(),
       steps_done: z.number().int(),
-      evidence: z.object({ page_fact: z.boolean(), undo_checked: z.boolean(), reloaded: z.boolean(), put_back_by_server: z.literal(true).optional(), put_back: z.enum(["done", "pending", "failed"]).optional() }),
+      evidence: z.object({ page_fact: z.boolean(), undo_checked: z.boolean(), reloaded: z.boolean(), nothing_changed: z.literal(true).optional(), put_back_by_server: z.literal(true).optional(), put_back: z.enum(["done", "pending", "failed"]).optional() }),
       console_errors: z.number().int(),
       console_kinds: z.array(z.string()).optional(),
       refused: z.array(z.string()).optional(),
