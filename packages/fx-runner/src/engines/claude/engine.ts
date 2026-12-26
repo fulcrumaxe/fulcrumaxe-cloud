@@ -1,9 +1,9 @@
 import { NotAPlainSegment, segmentUnder } from "../../job/plainSegment.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
-import { CONTEXT_WARN_PCT, SESSION_ID_PATTERN, contextNoteLine, contextPct, type AgentHandle, type AgentRuntime, type BrowserMethod, type LocalOnlyEvent, structuredSchemaFor, type StartOptions } from "@fulcrumaxe/runner-protocol";
+import { CONTEXT_WARN_PCT, SESSION_ID_PATTERN, contextNoteLine, contextPct, type AgentHandle, type AgentRuntime, type BrowserMethod, type LocalOnlyEvent, structuredSchemaFor, reviewSchemaFor, type StartOptions } from "@fulcrumaxe/runner-protocol";
 import { assertEnabledSandbox, type ProtectedPaths } from "../../sandbox/sandboxSettings.js";
-import { SUBSCRIPTION_TOKEN_VAR, cleanEnv, type CleanEnvOptions, type CredentialMode } from "../../job/cleanEnv.js";
+import { SUBSCRIPTION_TOKEN_VAR, cleanEnv, reviewSchemaSwitch, type CleanEnvOptions, type CredentialMode } from "../../job/cleanEnv.js";
 import { UnknownRoleError, roleToolsFor, webToolsFor } from "../../job/roleTools.js";
 import { JobStartRefused, type JobLimits } from "../../sandbox/jobLimits.js";
 import { chromeFlagFor, claudeArgv } from "./argv.js";
@@ -183,7 +183,10 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
     if (browserMethod === "playwright_runner") clearVerifyLeftovers(jobDir);
     // The shell sandbox must be able to start a Bash call under this job's own rules. If bubblewrap refuses, every Bash call would fail and the agent would loop to "incomplete", so the run ends now.
     if (await (config.bashSandboxUnusable ?? bashSandboxUnusableFor)(files.settings, workdir, path.join(jobDir, "probe"), { env, spawn: spawnFn, launch: config.launch, shimDirs: config.envOptions?.frontPathDirs ?? [] })) throw new EngineRefusal("sandbox_unusable");
-    const argv = claudeArgv({ cliModel: opts.model, roleTools, allowRules: [...confineFileTools(roleTools, path.resolve(workdir)), ...((opts as EngineStartOptions).spillDir === undefined ? [] : readRulesFor((opts as EngineStartOptions).spillDir!))], ...files, web: webToolsFor(opts.role), chrome: chromeFlagFor(opts.role, (opts as EngineStartOptions).browserMethod), ...(structuredSchemaFor(opts.role) === undefined ? {} : { jsonSchema: structuredSchemaFor(opts.role)! }), ...(resumeSessionId === undefined ? {} : { resumeSessionId }) });
+    // A review also hands its verdict in as structured output, unless the switch on this machine says "off".
+    const reviewSchema = reviewSchemaFor(opts.role, reviewSchemaSwitch());
+    const schema = structuredSchemaFor(opts.role) ?? reviewSchema;
+    const argv = claudeArgv({ cliModel: opts.model, roleTools, allowRules: [...confineFileTools(roleTools, path.resolve(workdir)), ...((opts as EngineStartOptions).spillDir === undefined ? [] : readRulesFor((opts as EngineStartOptions).spillDir!))], ...files, web: webToolsFor(opts.role), chrome: chromeFlagFor(opts.role, (opts as EngineStartOptions).browserMethod), ...(schema === undefined ? {} : { jsonSchema: schema }), ...(resumeSessionId === undefined ? {} : { resumeSessionId }) });
     const secrets = [env.ANTHROPIC_API_KEY, env[SUBSCRIPTION_TOKEN_VAR]].filter((value): value is string => typeof value === "string");
     const log = createRunLog(config.logDir, opts.runId, secrets);
     if (leftOff !== null) log.write("meta", leftOff);
@@ -239,6 +242,7 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
         ...(config.onNearLimit === undefined ? {} : { onNearLimit: config.onNearLimit }),
         ...(config.limits === undefined ? {} : { resourceLimitExceeded: () => config.limits!.exceeded(opts.runId) }),
         checkVerifyServer: browserMethod === "playwright_runner",
+        ...(reviewSchema === undefined ? {} : { reviewSchema: true }),
         onSession: async (sessionId, lastContextTokens) => {
           const windowTokens = (opts as EngineStartOptions).contextWindowTokens;
           const pctNow = windowTokens === undefined ? undefined : contextPct(lastContextTokens, windowTokens);

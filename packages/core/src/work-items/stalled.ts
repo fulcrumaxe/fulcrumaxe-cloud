@@ -10,7 +10,7 @@ import { CLOSE_ON_GITHUB_STAGES } from './operatorActions.js';
 import { noCoverSentence, readReviewHold } from './reviewHold.js';
 import { fixedCauseSentence } from './activity.js';
 import { cleanWorkItemTitle } from './title.js';
-import { UNVERIFIABLE_LIST_UNREAD_REASON } from './unverifiable.js';
+import { UNVERIFIABLE_LIST_UNREAD_REASON, VERDICTS_DIFFER_REASON } from './unverifiable.js';
 
 /**
  * Stalled items: an item whose stage expects the pipeline to carry on by itself, but whose workflow has ended (or is parked) with no run live, no question
@@ -230,6 +230,7 @@ export function classifyStall(f: StallFacts): Stall | null {
     // A project that can never be installed: the row says what the card says.
     const fixed = fixedCauseSentence(code, reasons);
     if (fixed !== null) return fixed;
+    if (code === 'reviewer_unverifiable' && reasons.includes(VERDICTS_DIFFER_REASON)) return 'A reviewer gave two different verdicts in one review. A person needs to check the change, then merge or close the pull request on GitHub.';
     if (code === 'reviewer_unverifiable' && reasons.includes(UNVERIFIABLE_LIST_UNREAD_REASON)) return 'A reviewer could not check something and gave no list of it that can be read. Check the change yourself, then merge or close the pull request on GitHub, or press Request changes on its card.';
     const noCover = code === 'reviewer_unverifiable' ? noCoverSentence(reasons) : null;
     if (noCover !== null) return `${STOP_WORDS.reviewer_unverifiable} ${noCover} Press Continue the review to read the checks again (no reviewer runs again), or verify it yourself and merge or close the pull request on GitHub, or press Request changes on its card.`;

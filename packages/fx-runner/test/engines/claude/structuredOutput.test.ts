@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, structuredSchemaFor } from "@fulcrumaxe/runner-protocol";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, reviewSchemaFor, structuredSchemaFor } from "@fulcrumaxe/runner-protocol";
 import { outcomeOf } from "../../../src/engines/claude/engine.js";
 import { engineFor, fixtureText, makeRig } from "./rig.js";
 
@@ -55,5 +55,60 @@ describe("structured output through the engine", () => {
     const huge = { category: "bug", claims: [], pad: "x".repeat(300 * 1024) };
     const { outcome } = await run(PROPOSAL_VERIFIER_ROLE, [resultLine({ result: "", structured_output: huge })]);
     expect(outcome.agentOutput).toBeUndefined();
+  });
+});
+
+describe("a reviewer's structured answer through the engine", () => {
+  beforeEach(() => void vi.stubEnv("FX_RUNNER_REVIEW_SCHEMA", "on"));
+  afterEach(() => void vi.unstubAllEnvs());
+  const written = (value: unknown): string => JSON.stringify({ type: "assistant", session_id: "sess-0001", message: { id: "m1", content: [{ type: "text", text: TEXT_ENVELOPE(value) }] } });
+
+  it.each(["code-reviewer", "security-reviewer", "acceptance-tester"])("%s: the command line carries the review schema", async (role) => {
+    const { outcome, argv } = await run(role, [resultLine({ result: "", structured_output: { verdict: "pass" } })]);
+    expect(JSON.parse(argv[argv.indexOf("--json-schema") + 1]!)).toEqual(reviewSchemaFor(role, "on"));
+    expect(outcome.agentOutput).toEqual({ verdict: "pass" });
+  });
+
+  it("an earlier block is read with it, and a differing one makes it could-not-check", async () => {
+    const same = await run("code-reviewer", [written({ verdict: "needs-fix", findings: ["x"] }), resultLine({ result: "", structured_output: { verdict: "needs-fix" } })]);
+    expect(same.outcome.agentOutput).toEqual({ verdict: "needs-fix", findings: ["x"] });
+    const differs = await run("code-reviewer", [written({ verdict: "needs-fix" }), resultLine({ result: "", structured_output: { verdict: "pass" } })]);
+    expect(differs.outcome.agentOutput).toMatchObject({ verdict: "unverifiable", verdicts_differ: true });
+  });
+
+  it.each(["code-reviewer", "security-reviewer", "acceptance-tester"])("%s: prose with no structured answer is no verdict", async (role) => {
+    const said = JSON.stringify({ type: "assistant", session_id: "sess-0001", message: { id: "m1", content: [{ type: "text", text: "All good, I would pass it." }] } });
+    const { outcome } = await run(role, [said, resultLine({ result: "All good, I would pass it." })]);
+    expect(outcome.agentOutput).toBeUndefined();
+  });
+
+  it("an error result with no structured answer gives none, whatever block it holds", async () => {
+    const { outcome } = await run("code-reviewer", [resultLine({ is_error: true, subtype: "error_max_structured_output_retries", result: TEXT_ENVELOPE({ verdict: "pass" }) })]);
+    expect(outcome.status).toBe("failed");
+    expect(outcome.agentOutput).toBeUndefined();
+  });
+
+  it("switched on, a pass block alone is no verdict and a needs-fix block stands", async () => {
+    expect((await run("code-reviewer", [resultLine({ result: TEXT_ENVELOPE({ verdict: "pass" }) })])).outcome.agentOutput).toBeUndefined();
+    expect((await run("code-reviewer", [resultLine({ result: TEXT_ENVELOPE({ verdict: "needs-fix" }) })])).outcome.agentOutput).toEqual({ verdict: "needs-fix" });
+  });
+
+  it("a later result line with no structured answer leaves the earlier one, and an unusable one is no verdict", async () => {
+    const later = await run("code-reviewer", [resultLine({ result: "", structured_output: { verdict: "needs-fix" } }), written({ verdict: "pass" }), resultLine({ result: TEXT_ENVELOPE({ verdict: "pass" }) })]);
+    expect(later.outcome.agentOutput).toMatchObject({ verdict: "unverifiable", verdicts_differ: true });
+    const unusable = await run("code-reviewer", [resultLine({ result: TEXT_ENVELOPE({ verdict: "needs-fix" }), structured_output: "pass" })]);
+    expect(unusable.outcome.agentOutput).toBeUndefined();
+  });
+
+  it.each([undefined, "off", "1"])("the switch at %j is today's way: no flag, the block alone, the same arguments", async (switched) => {
+    vi.stubEnv("FX_RUNNER_REVIEW_SCHEMA", switched);
+    const { outcome, argv } = await run("code-reviewer", [resultLine({ result: TEXT_ENVELOPE({ verdict: "pass" }), structured_output: { verdict: "needs-fix" } })]);
+    expect(argv).not.toContain("--json-schema");
+    expect(outcome.status).toBe("ok");
+    expect(outcome.agentOutput).toEqual({ verdict: "needs-fix" });
+    // A role that was never asked for a structured answer gets the very same list of arguments, but for what names the job's own files.
+    const other = await run("debater", [resultLine({ result: "" })]);
+    const flags = (a: readonly string[]) => a.filter((x) => x.startsWith("--"));
+    expect(flags(argv)).toEqual(flags(other.argv));
   });
 });

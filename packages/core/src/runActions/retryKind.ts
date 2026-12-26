@@ -126,8 +126,11 @@ export const unreadUnverifiableSql = (a: string): string =>
   `NOT (CASE jsonb_typeof(${a}.envelope -> 'unverifiable') WHEN 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements(${a}.envelope -> 'unverifiable') u(v)
       WHERE jsonb_typeof(u.v) = 'object' AND jsonb_typeof(u.v -> 'criterion') = 'string' AND btrim(u.v ->> 'criterion', ${JS_TRIM_SQL}) <> '') ELSE false END)`;
 
+/** SQL, true when the run `a` gave two different verdicts (`combineReviewAnswer`): nobody knows which was meant, so green CI never covers it. */
+export const verdictsDifferSql = (a: string): string => `COALESCE(${a}.envelope -> 'verdicts_differ' = 'true'::jsonb, false)`;
+
 /** SQL, the word a rejecting run `a` stands for: its own, or `fail` where it wrote none, wrote one that reads as a pass, or wrote `unverifiable` with no list anybody can read. */
-export const rejectionWordSql = (a: string): string => `(CASE WHEN ${passWordSql(a)} OR ${wordSql(a)} = '' THEN 'fail' WHEN ${defectUnverifiableSql(a)} THEN 'needs-fix' WHEN ${wordSql(a)} = 'unverifiable' AND ${unreadUnverifiableSql(a)} THEN 'fail' ELSE ${wordSql(a)} END)`;
+export const rejectionWordSql = (a: string): string => `(CASE WHEN ${passWordSql(a)} OR ${wordSql(a)} = '' THEN 'fail' WHEN ${defectUnverifiableSql(a)} THEN 'needs-fix' WHEN ${wordSql(a)} = 'unverifiable' AND (${unreadUnverifiableSql(a)} OR ${verdictsDifferSql(a)}) THEN 'fail' ELSE ${wordSql(a)} END)`;
 
 /**
  * SQL, true when the reviewer run `x` (an `agent_runs` row) could not run the tests and a person has since asked for the item to go on, so that this reviewer is

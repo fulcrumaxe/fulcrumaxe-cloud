@@ -23,6 +23,8 @@ export interface BackendArgvInput {
   resumeSessionId?: string;
   /** The whole built-in tool set the CLI may offer this run. Absent: the CLI's own default set, limited by the permission rules alone. */
   tools?: readonly string[];
+  /** The JSON Schema the final answer is handed in by (`--json-schema`); absent: no flag. */
+  jsonSchema?: Record<string, unknown>;
 }
 
 export interface AgentBackend {

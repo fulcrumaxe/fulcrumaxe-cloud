@@ -34,7 +34,7 @@ import { publishScanHaltSentence, republishFailedReason } from '../repos/publicC
 import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
-import { readUnverifiable } from './unverifiable.js';
+import { readUnverifiable, VERDICTS_DIFFER_REASON } from './unverifiable.js';
 import { BACK_TO_DISCUSSION_REF_PREFIX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, approveBlockedFor, closeOnGithub, operatorActionsFor, operatorVerdict, readOperatorFacts, type ApproveBlockedCode, type OperatorAction } from './operatorActions.js';
 
 /**
@@ -440,6 +440,7 @@ export function reviewerUnverifiableSentence(reasons: readonly string[], stored:
   const name = Object.hasOwn(REVIEWER_NAMES, key) ? REVIEWER_NAMES[key] : undefined;
   const items = readUnverifiable(stored);
   if (name === undefined) return null;
+  if (reasons.includes(VERDICTS_DIFFER_REASON)) return `The ${name} gave two different verdicts in one review, so nothing was counted as a pass. A person needs to check the change, then merge or close the pull request on GitHub.`;
   if (items.length === 0) return `The ${name} could not check something and gave no list of it that can be read, so no changes were requested and nothing was sent back to the builder. A person needs to check the change, then merge or close the pull request on GitHub.`;
   const lines = items.map((item, i) => {
     const criterion = safeModelText(item.criterion, 300);

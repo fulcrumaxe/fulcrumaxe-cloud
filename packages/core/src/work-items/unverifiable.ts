@@ -38,3 +38,5 @@ export function readUnverifiable(raw: unknown): UnverifiableItem[] {
 
 /** The reason on a `reviewer_unverifiable` escalation whose list of what could not be checked was missing or unreadable. */
 export const UNVERIFIABLE_LIST_UNREAD_REASON = 'list_unread';
+/** The reason where the reviewer gave two different verdicts (its answer then carries no list). */
+export const VERDICTS_DIFFER_REASON = 'verdicts_differ';

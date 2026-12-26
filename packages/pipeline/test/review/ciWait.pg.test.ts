@@ -8,6 +8,9 @@ import { rejectionWordSql, unreadUnverifiableSql } from "@fx/core/src/runActions
 import { readUnverifiable } from "@fx/core/src/work-items/unverifiable.js";
 import { readPublicPullRequest } from "../../src/review/publicPullRequest.js";
 import { recordRound } from "../../src/review/roundDecision.js";
+import { readVerdict } from "../../src/review/verdicts.js";
+import { namesDefect } from "@fx/core/src/runActions/retryKind.js";
+import { combineReviewAnswer } from "@fulcrumaxe/runner-protocol";
 import { readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import { discussingItem } from "../plan/helpers/panelFixtures.js";
 import { createFakeExecutionTarget } from "../build/helpers/fakeExecutionTarget.js";
@@ -396,6 +399,37 @@ describe("a paired item: the wait reads the public pull request's CI", () => {
     expect((await recordUnverifiable(w, gateOver(w), "code-reviewer")).out.decision).toBe("unverifiable");
     expect((await stops(w))[0]!.reasons).toEqual(["code_reviewer"]);
     expect(await holds(w)).toBe(false);
+  });
+
+  it("an acceptance tester whose two verdicts differ is never covered by a green run", async () => {
+    const w = await world({ repo: { checks: { [HEAD]: green } } });
+    const out: import("../../src/review/verdicts.js").GatheredVerdict[] = [];
+    for (const r of REQUIRED) {
+      const id = randomUUID();
+      const envelope = r === "acceptance-tester" ? { verdict: "unverifiable", unverifiable: [{ criterion: "The review gave two different verdicts.", reason: "x" }], verdicts_differ: true } : { verdict: "pass" };
+      await h.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, $4, 'production', 'succeeded', $5::jsonb, $6)", [id, w.accountId, w.workItemId, r, JSON.stringify(envelope), HEAD]);
+      out.push({ role: r, verdict: r === "acceptance-tester" ? "fail" : "pass", runId: id, ...(r === "acceptance-tester" ? { unverifiable: true } : {}) });
+    }
+    const round = await recordRound(h.runWriterPool, registry, { accountId: w.accountId, workItemId: w.workItemId, headSha: HEAD, prNumber: PR, requiredRoles: REQUIRED, verdicts: out }, gateOver(w));
+    expect(round.decision).toBe("unverifiable");
+  });
+
+  it.each([
+    ["a defect only in the block beside a structured [\"none\"]", { verdict: "unverifiable", findings: ["none"], unverifiable: [{ criterion: "AC1", reason: "no browser" }] }, { verdict: "unverifiable", findings: ["the total is wrong"], unverifiable: [{ criterion: "AC1", reason: "no browser" }] }, "fix"],
+    ["two different verdicts, stored without a list", { verdict: "pass" }, { verdict: "unverifiable", unverifiable: [{ criterion: "AC1", reason: "no browser" }] }, "unverifiable"],
+  ] as const)("an acceptance tester with %s, under a green run: %s", async (_name, structured, block, decision) => {
+    const w = await world({ repo: { checks: { [HEAD]: green } } });
+    const stored = combineReviewAnswer({ ...structured }, { ...block }).answer!;
+    const out: import("../../src/review/verdicts.js").GatheredVerdict[] = [];
+    for (const r of REQUIRED) {
+      const id = randomUUID();
+      const envelope = r === "acceptance-tester" ? stored : { verdict: "pass" };
+      await h.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, $4, 'production', 'succeeded', $5::jsonb, $6)", [id, w.accountId, w.workItemId, r, JSON.stringify(envelope), HEAD]);
+      out.push({ ...readVerdict("succeeded", envelope), role: r, runId: id });
+    }
+    const round = await recordRound(h.runWriterPool, registry, { accountId: w.accountId, workItemId: w.workItemId, headSha: HEAD, prNumber: PR, requiredRoles: REQUIRED, verdicts: out }, gateOver(w));
+    expect(round.decision).toBe(decision);
+    if (decision === "unverifiable") expect((await stops(w))[0]!.reasons).toEqual(["acceptance_tester", "verdicts_differ"]);
   });
 
   const OUR_APP = { __typename: "Bot", login: "fx-cloud-app[bot]" };
@@ -811,5 +845,13 @@ describe("the merge gate's SQL reads an `unverifiable` list as the reader does",
     expect((await read({ verdict: "unverifiable" })).word).toBe("fail");
     expect((await read({ verdict: "unverifiable", unverifiable: [{ criterion: "AC1" }] })).word).toBe("unverifiable");
     expect((await read({ verdict: "unverifiable", findings: ["the footer is gone"] })).word).toBe("needs-fix");
+    expect((await read({ verdict: "unverifiable", unverifiable: [{ criterion: "AC1" }], verdicts_differ: true })).word).toBe("fail");
+  });
+});
+
+describe("the runner's list of entries that say nothing is the cloud's", () => {
+  it.each(["", " none ", "None.", "N/A", "-", "no findings", "No defects found.", "nothing wrong", "none of the tests run", "no"])("%j", (entry) => {
+    const kept = combineReviewAnswer({ verdict: "fail", findings: [entry] }, { verdict: "fail" }).answer!.findings as unknown[];
+    expect(kept.length === 1).toBe(namesDefect([entry]));
   });
 });

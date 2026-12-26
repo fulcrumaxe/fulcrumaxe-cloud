@@ -52,6 +52,7 @@ export function createClaudeCodeBackend(config: ClaudeCodeBackendConfig): AgentB
         String(input.capUsd),
         "--model",
         input.cliModel,
+        ...(input.jsonSchema === undefined ? [] : ["--json-schema", JSON.stringify(input.jsonSchema)]),
         ...(input.resumeSessionId === undefined ? [] : ["--resume", input.resumeSessionId]),
       ];
     },

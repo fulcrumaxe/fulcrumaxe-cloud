@@ -575,6 +575,13 @@ const CASES: Case[] = [
     reasons: ["verdict_not_pass_acceptance_tester"],
   },
   {
+    name: "acceptance-tester with two different verdicts is not covered, whatever CI says",
+    runs: [pass("code-reviewer"), { role: "acceptance-tester", envelope: { verdict: "unverifiable", unverifiable: [{ criterion: "two verdicts" }], verdicts_differ: true } }],
+    ci: "all_succeeded",
+    expect: "human",
+    reasons: ["verdict_not_pass_acceptance_tester"],
+  },
+  {
     name: "acceptance-tester `unverifiable` with CI entirely green on the head is covered by CI",
     runs: [pass("code-reviewer"), { role: "acceptance-tester", verdict: "unverifiable" }],
     ci: "all_succeeded",
