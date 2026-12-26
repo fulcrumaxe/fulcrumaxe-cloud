@@ -67,9 +67,9 @@ const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   // D#6 CLOUD-POSTS-FX-GATE1 PR 1c: not transient; the item waits for a person.
   gate1_status_foreign: "the public pull request's Gate 1 check was posted by someone other than the platform",
   // A clearing pass is the repository's check command as it is now, on this commit, from a runner an owner or admin registered.
-  check_failed: "a runner's check failed and the current check command has not passed on this commit on a runner an owner or admin registered: merge it yourself on GitHub, or, while this repository's work runs on your runner, press Request changes",
-  check_failed_old_runner: "a check failed on a runner too old to say which commit it checked: update the runner, then press Request changes, or merge it yourself on GitHub",
-  check_not_run: "the current check command has not passed on this commit on a runner an owner or admin registered: a green required check of your own also counts if no workflow file changed, or merge it yourself on GitHub, or, while this repository's work runs on your runner, press Request changes",
+  check_failed: "a runner's check failed and the current check command has not passed on this commit on a runner an owner or admin registered: merge it yourself on GitHub, or, while this repository's work runs on your runner, press Request changes if the card offers it; if your branch protection requires our review status, GitHub may not let you merge past it, or only as an admin",
+  check_failed_old_runner: "a check failed on a runner too old to say which commit it checked: update the runner, then press Request changes if the card offers it, or merge it yourself on GitHub; if your branch protection requires our review status, GitHub may not let you merge past it, or only as an admin",
+  check_not_run: "the current check command has not passed on this commit on a runner an owner or admin registered: a green required check of your own also counts if no workflow file changed, or merge it yourself on GitHub, or, while this repository's work runs on your runner, press Request changes if the card offers it; a runner too old to say which commit it checked cannot clear this, so update the runner; if your branch protection requires our review status, GitHub may not let you merge past it, or only as an admin",
 });
 
 /** The label of the card's top button, per stage (the Pipeline app's own words; a test pins the two lists equal). */

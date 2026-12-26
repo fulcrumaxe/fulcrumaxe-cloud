@@ -38,6 +38,7 @@ describe("judgeCheckHold", () => {
     expect(judge([onHead, row({ trusted: false })])).toBe("failed");
     expect(judge([onHead, row({ commandSha256: "e".repeat(64) })])).toBe("failed");
     expect(judge([onHead, row()], [HEAD], null)).toBe("failed");
+    expect(judge([onHead, row({ commandSha256: null })], [HEAD], null)).toBe("failed");
   });
 
   it("releases a failure of an earlier command with the next pass of the current one", () => {

@@ -93,8 +93,25 @@ async function world() {
     );
   };
   const gh = freshRepo({ headSha: HEAD, checks: { [HEAD]: [green] }, requiredContexts: [green.name] });
+  /** What happens at the next status write: GitHub refuses it, it does not answer, or something lands right after it. */
+  const statusFault: { mode?: "refused" | "lost"; after?: () => Promise<unknown> } = {};
+  const inner = fakeGitHubRest(gh);
+  const statusHttp: typeof inner = {
+    async request(req) {
+      const write = req.method === "POST" && req.path.includes("/statuses/");
+      if (write && statusFault.mode === "lost") throw new Error("lost");
+      if (write && statusFault.mode === "refused") return { status: 422, body: { message: "no" } };
+      const answer = await inner.request(req);
+      const after = statusFault.after;
+      if (write && after !== undefined) {
+        delete statusFault.after;
+        await after();
+      }
+      return answer;
+    },
+  };
   const gate = async (pool: Pool = h.runWriterPool) => {
-    const out = await runMergeGateForItem({ pool, repoVisibility: async () => "private" as const, http: fakeGitHubRest(gh), localReviewOptIn: { enabled: async () => false } }, { accountId, workItemId, prNumber: gh.prNumber });
+    const out = await runMergeGateForItem({ pool, repoVisibility: async () => "private" as const, http: statusHttp, localReviewOptIn: { enabled: async () => false } }, { accountId, workItemId, prNumber: gh.prNumber });
     return out.outcome === "ready_human_merges" ? out.reasons.join(",") : out.outcome;
   };
   const mergeOnly = (from: string) =>
@@ -105,7 +122,10 @@ async function world() {
         .finally(() => h.admin.query("SET session_replication_role = origin")));
   const pending = () => (gh.checks[HEAD] = [running]);
   const passes = () => (gh.checks[HEAD] = [green]);
-  return { gh, run, gate, approve, mergeOnly, refresh, pending, passes };
+  const status = () => gh.statuses[HEAD]?.["fulcrumaxe/review"];
+  const said = async () => (await h.admin.query("SELECT code FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'review_status' AND starts_with(dedupe_key, 'held:') ORDER BY seq", [workItemId])).rows.map((r) => r.code);
+  const asks = async () => (await h.admin.query("SELECT 1 FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'platform_check' AND starts_with(dedupe_key, 'held:status:')", [workItemId])).rows.length;
+  return { statusFault, said, asks, status, gh, run, gate, approve, mergeOnly, refresh, pending, passes };
 }
 
 describe("the check hold through the merge gate [pg]", () => {
@@ -239,4 +259,71 @@ describe("the check hold through the merge gate [pg]", () => {
     await w.run({ exit: 1, noRepo: true });
     expect(await w.gate()).toBe("check_failed");
   });
+
+  it("says the hold on the commit over an earlier success, and success again once it is lifted", async () => {
+    const w = await world();
+    w.gh.requiredContexts = [green.name, "fulcrumaxe/review"];
+    expect(await w.gate()).toBe("merged");
+    const held = await world();
+    held.gh.requiredContexts = [green.name, "fulcrumaxe/review"];
+    held.gh.statuses[HEAD] = { "fulcrumaxe/review": "success" };
+    await held.run({ exit: 1 });
+    // Our own mark is not read as the repository's checks being unfinished.
+    expect(await held.gate()).toBe("check_failed");
+    expect(held.status()).toBe("failure");
+    await held.run();
+    expect(await held.gate()).toBe("merged");
+    expect(held.status()).toBe("success");
+  });
+
+  it("a check not run reads pending, unless a required check of the repository's own stands in", async () => {
+    const w = await world();
+    w.pending();
+    await w.run({ nothing: true });
+    expect(await w.gate()).toBe("ci_not_green,check_not_run");
+    expect(w.status()).toBe("pending");
+    w.passes();
+    expect(await w.gate()).toBe("merged");
+    expect(w.status()).toBe("success");
+  });
+
+
+  it("writes the hold over a success it posted while a failed result was arriving", async () => {
+    const w = await world();
+    w.statusFault.after = () => w.run({ exit: 1 });
+    expect(await w.gate()).toBe("check_failed");
+    expect(w.status()).toBe("failure");
+  });
+
+  it.each(["refused", "lost"] as const)("records a hold's status GitHub %s, asks the gate again, and the gate goes on", async (mode) => {
+    const w = await world();
+    await w.run({ exit: 1 });
+    w.statusFault.mode = mode;
+    expect(await w.gate()).toBe("check_failed");
+    expect(await w.said()).toEqual(["held_write_failed"]);
+    expect(await w.asks()).toBe(1);
+    delete w.statusFault.mode;
+    expect(await w.gate()).toBe("check_failed");
+    expect(w.status()).toBe("failure");
+    expect(await w.said()).toEqual(["held_write_failed", "held_written"]);
+  });
+
+
+  it("does not record a hold as lifted when the success that lifts it is not taken, and asks again", async () => {
+    const w = await world();
+    await w.run({ exit: 1 });
+    expect(await w.gate()).toBe("check_failed");
+    await w.run();
+    // CI still running, so the lift itself merges nothing.
+    w.pending();
+    w.statusFault.mode = "refused";
+    await w.gate();
+    expect(await w.said()).toEqual(["held_written", "held_write_failed"]);
+    expect(await w.asks()).toBe(1);
+    delete w.statusFault.mode;
+    await w.gate();
+    expect(w.status()).toBe("success");
+    expect((await w.said()).at(-1)).toBe("held_lifted");
+  });
+
 });
