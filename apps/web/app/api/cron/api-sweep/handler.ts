@@ -13,7 +13,7 @@ import {
   type SweepSummary,
 } from "@fx/webhooks";
 import { cronAuthorized } from "../../../../lib/cronAuth";
-import { SURFACE_OFF_SKIP, cronSurfaceActive } from "../../../../lib/surfaces/cronSurface";
+import { SURFACE_OFF_SKIP, SURFACE_OFF_TICK, cronSurfaceActive, cronSurfaceOff } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#31 API-4a criterion 12: the sweep cron. Matches
@@ -98,10 +98,11 @@ function foundWork(s: SweepSummary): boolean {
  * One gated tick: the marker is read first and the sweep (the only thing that touches the database) runs only when
  * the gate opens. `force` is the signed kick. Returns null when the tick ended at the gate.
  */
-async function gatedSweep(deps: ApiSweepHandlerDeps, runSweepFn: RunSweepFn, nextDueFn: NextDueFn, force: boolean): Promise<SweepSummary | null> {
-  const ran = await runGatedTick(
+async function gatedSweep(deps: ApiSweepHandlerDeps, runSweepFn: RunSweepFn, nextDueFn: NextDueFn, force: boolean): Promise<SweepSummary | typeof SURFACE_OFF_SKIP | null> {
+  const ran = await runGatedTick<SweepSummary | typeof SURFACE_OFF_SKIP>(
     "api-sweep",
     async () => {
+      if (await cronSurfaceOff("api-sweep", deps.surfaceActive, (line) => console.info(line))) return SURFACE_OFF_TICK;
       const summary = await runSweepFn(deps.platformOpsPool, deps.sender);
       // If the next-due read fails, keep the marker alive rather than drop work.
       const nextDueAt = await nextDueFn(deps.platformOpsPool).catch((err: unknown) => {
@@ -127,10 +128,6 @@ export async function apiSweepHandler(
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   }
 
-  if (deps.surfaceActive && !(await deps.surfaceActive())) {
-    console.info("cron.surface_skip api-sweep");
-    return NextResponse.json(SURFACE_OFF_SKIP, { status: 200 });
-  }
   const summary = await gatedSweep(deps, runSweepFn, nextDueFn, false);
   if (summary === null) return NextResponse.json({ skipped: true, reason: "no_pending_work" }, { status: 200 });
   return NextResponse.json(summary, { status: 200 });
@@ -167,8 +164,7 @@ export async function apiSweepKickHandler(
   }
   const sweepDeps = deps.sweepDeps();
   // D#893: a signed kick for a surface that is off is acknowledged and starts nothing.
-  if (sweepDeps.surfaceActive && !(await sweepDeps.surfaceActive())) {
-    console.info("cron.surface_skip api-sweep");
+  if (await cronSurfaceOff("api-sweep", sweepDeps.surfaceActive, (line) => console.info(line))) {
     return new Response(null, { status: 202 });
   }
   if (!kickSweepInFlight) {

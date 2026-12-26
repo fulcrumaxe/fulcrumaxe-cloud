@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { markerDueWithin, runGatedTick } from "@fx/core/src/pendingWork";
 import type { HandoffSweepWorker } from "../../../../lib/worker";
 import { cronAuthorized } from "../../../../lib/cronAuth";
-import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
+import { SURFACE_OFF_TICK, cronSurfaceOff } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#599 HO-2b: the run handoff sweep. Vercel cannot schedule under a minute, so the cron fires every minute and one invocation makes two
@@ -40,26 +40,27 @@ export async function handoffSweepHandler(req: NextRequest, deps: HandoffSweepHa
   if (!cronAuthorized("/api/cron/handoff-sweep", req.headers.get("authorization"), deps.cronSecret)) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   }
-  if (deps.surfaceActive && !(await deps.surfaceActive())) {
-    deps.log("cron.surface_skip handoff-sweep");
-    return NextResponse.json({ passes: [SURFACE_OFF_SKIP] }, { status: 200 });
-  }
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const passes: unknown[] = [];
   // Set by the first pass when it skipped with nothing due inside the gap: a second pass after a sleep could only skip too.
   let idle = false;
+  // Set by a pass that found the surface off: there is no second pass to wait for.
+  let off = false;
   for (let i = 0; i < 2; i++) {
     if (i > 0) {
+      if (off) break;
       if (idle) {
         passes.push({ skipped: true });
         break;
       }
       await sleep(PASS_GAP_MS);
     }
-    const ran = await runGatedTick(
+    const ran = await runGatedTick<object>(
       "handoff-sweep",
       async () => {
+        off = await cronSurfaceOff("handoff-sweep", deps.surfaceActive, deps.log);
+        if (off) return SURFACE_OFF_TICK;
         const worker = await deps.getWorker();
         if (worker === null) {
           deps.log("handoff sweep: worker not configured");

@@ -5,7 +5,7 @@ import type { ParkedStageEntryInput } from "@fx/worker";
 import type { StageResumeSweepWorker } from "../../../../lib/worker";
 import { STAGE_RESUME_KICK_HEADER, stageResumeKickKey, verifyStageResumeKick } from "@fx/webhooks";
 import { cronAuthorized } from "../../../../lib/cronAuth";
-import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
+import { SURFACE_OFF_TICK, cronSurfaceOff } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#483 S5-k1b: the parked-stage sweep. A start that a spending limit denied waits inside its workflow for four hours and then the workflow ends
@@ -34,9 +34,10 @@ export interface StageResumeSweepHandlerDeps {
 
 /** One gated tick of the sweep. `force` is the signed kick: it connects whatever the marker says. Null when the tick ended at the gate. */
 async function gatedTick(deps: StageResumeSweepHandlerDeps, force: boolean) {
-  return runGatedTick(
+  return runGatedTick<object>(
     "stage-resume-sweep",
     async () => {
+      if (await cronSurfaceOff("stage-resume-sweep", deps.surfaceActive, deps.log)) return SURFACE_OFF_TICK;
       const worker = await deps.getWorker();
       if (worker === null) {
         deps.log("stage resume sweep: worker not configured");
@@ -54,10 +55,6 @@ async function gatedTick(deps: StageResumeSweepHandlerDeps, force: boolean) {
 export async function stageResumeSweepHandler(req: NextRequest, deps: StageResumeSweepHandlerDeps): Promise<NextResponse> {
   if (!cronAuthorized("/api/cron/stage-resume-sweep", req.headers.get("authorization"), deps.cronSecret)) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
-  }
-  if (deps.surfaceActive && !(await deps.surfaceActive())) {
-    deps.log("cron.surface_skip stage-resume-sweep");
-    return NextResponse.json(SURFACE_OFF_SKIP, { status: 200 });
   }
   const ran = await gatedTick(deps, false);
   if (ran === null) return NextResponse.json({ skipped: true, reason: "no_pending_work" }, { status: 200 });
@@ -84,8 +81,7 @@ export async function stageResumeSweepKickHandler(req: Request, deps: StageResum
   if (!verifyStageResumeKick(req.headers.get(STAGE_RESUME_KICK_HEADER), body, stageResumeKickKey(deps.cronSecret), nowSeconds())) {
     return new Response(null, { status: 401 });
   }
-  if (deps.surfaceActive && !(await deps.surfaceActive())) {
-    deps.log("cron.surface_skip stage-resume-sweep");
+  if (await cronSurfaceOff("stage-resume-sweep", deps.surfaceActive, deps.log)) {
     return new Response(null, { status: 202 });
   }
   if (!kickInFlight) {

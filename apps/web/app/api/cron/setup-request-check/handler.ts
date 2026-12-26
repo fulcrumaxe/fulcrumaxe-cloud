@@ -7,6 +7,7 @@ import type { RepoFileRead } from "@fx/core/src/memory/repoFileSweep.js";
 import type { LiveSecretsSource } from "@fx/core/src/memory/index.js";
 import type { SetupRequestCheckWorker } from "../../../../lib/worker";
 import { cronAuthorized } from "../../../../lib/cronAuth";
+import { cronSurfaceOff } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#598 P8b: the setup-request check sweep. A request that names an automatic check (is this environment variable set on that project) is
@@ -49,13 +50,12 @@ export async function setupRequestCheckHandler(req: NextRequest, deps: SetupRequ
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   }
   const deadlineAt = (deps.now ?? Date.now)() + TICK_BUDGET_MS;
-  const pipelineOff = deps.surfaceActive !== undefined && !(await deps.surfaceActive());
-  if (pipelineOff) deps.log("cron.surface_skip setup-request-check (plane parity, repo files)");
-  const planeParity = pipelineOff ? undefined : deps.planeParity;
-  const repoFiles = pipelineOff ? undefined : deps.repoFiles;
   const ran = await runGatedTick(
     "setup-request-check",
     async () => {
+      const pipelineOff = await cronSurfaceOff("setup-request-check", deps.surfaceActive, deps.log, " (plane parity, repo files)");
+      const planeParity = pipelineOff ? undefined : deps.planeParity;
+      const repoFiles = pipelineOff ? undefined : deps.repoFiles;
       const worker = await deps.getWorker();
       if (worker === null) {
         deps.log("setup request check: worker not configured");

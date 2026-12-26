@@ -13,27 +13,37 @@ import { handoffSweepHandler } from "../app/api/cron/handoff-sweep/handler";
 import { proposalVerifySweepHandler, proposalVerifySweepKickHandler } from "../app/api/cron/proposal-verify-sweep/handler";
 import { setupRequestCheckHandler } from "../app/api/cron/setup-request-check/handler";
 import { apiSweepHandler, apiSweepKickHandler, defaultApiSweepDeps, gatedApiSweepDeps, notYetImplementedSender } from "../app/api/cron/api-sweep/handler";
-import { CRON_SURFACE_TTL_MS, createCronSurfaceCheck } from "../lib/surfaces/cronSurface";
+import { CRON_SURFACE_TTL_MS, createCronSurfaceCheck, resetCronSurfaceSaid } from "../lib/surfaces/cronSurface";
 
 /**
  * D#893 PR-5b: the gated crons. For each one: with its surface off everywhere the tick is a counted skip (200, never an error) that builds no worker, opens no
- * connection and leaves the pending-work marker alone; with the surface on it runs as before. `createCronSurfaceCheck` is tested on its own below: engine-only in
+ * connection of its own, and moves a waiting pending-work marker to the next backstop slot, so the work is taken at that slot once the surface is on; with the surface on it runs as before. `createCronSurfaceCheck` is tested on its own below: engine-only in
  * production, any account override that is on, a failed read, and the memo.
  */
 const SECRET = "test-cron-secret";
-const clock = { value: Date.parse("2026-12-04T12:00:00Z") };
+const START = Date.parse("2026-12-04T12:00:00Z");
+const clock = { value: START };
 let region: FakeRegion;
 const SKIP = { skipped: true, reason: "surface_off" };
 
 beforeEach(() => {
+  clock.value = START;
+  // The api-sweep handler takes no clock of its own: every clock the code reads is this one.
+  vi.spyOn(Date, "now").mockImplementation(() => clock.value);
+  resetCronSurfaceSaid();
   region = makeRegion(clock);
   setPendingHooks({ store: storeOf(region) });
 });
-afterEach(() => setPendingHooks(null));
+afterEach(() => {
+  setPendingHooks(null);
+  vi.restoreAllMocks();
+});
 
 const get = (name: string) => new NextRequest(`https://example.test/api/cron/${name}`, { method: "GET", headers: { authorization: `Bearer ${SECRET}` } });
 const off = async (): Promise<boolean> => false;
 const on = async (): Promise<boolean> => true;
+/** The start of the next half-hour backstop slot: where an off tick puts a waiting marker. */
+const nextSlot = (): number => (Math.floor(clock.value / 1_800_000) + 1) * 1_800_000;
 const due = async (name: Parameters<typeof markWorkPending>[0]): Promise<void> => {
   region.entries.set(`lastrun:${name}`, { json: JSON.stringify(clock.value), expiresAt: clock.value + 3_600_000 });
   await markWorkPending(name, { since: clock.value - 120_000 });
@@ -44,7 +54,7 @@ const marker = (name: string): number | null => {
 };
 
 describe("a gated cron with its surface off everywhere", () => {
-  it("stage-resume-sweep: a counted skip, no worker, marker kept; on, it runs", async () => {
+  it("stage-resume-sweep: a counted skip, no worker; on, it runs", async () => {
     await due("stage-resume-sweep");
     const getWorker = vi.fn(async () => ({ sweepParkedStages: vi.fn(async () => ({ stages: 1, listed: 0, refreshed: 0, resumed: 0, skipped: 0, failed: 0, nextDueAt: null })) }));
     const log = vi.fn();
@@ -53,7 +63,8 @@ describe("a gated cron with its surface off everywhere", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual(SKIP);
     expect(getWorker).not.toHaveBeenCalled();
-    expect(marker("stage-resume-sweep")).not.toBeNull();
+    expect(marker("stage-resume-sweep")).toBe(nextSlot());
+    clock.value = nextSlot();
     expect(log).toHaveBeenCalledWith("cron.surface_skip stage-resume-sweep");
     await stageResumeSweepHandler(get("stage-resume-sweep"), { ...deps, surfaceActive: on });
     expect(getWorker).toHaveBeenCalledTimes(1);
@@ -66,7 +77,8 @@ describe("a gated cron with its surface off everywhere", () => {
     const res = await mergeQueueSweepHandler(get("merge-queue-sweep"), { ...deps, surfaceActive: off });
     expect(await res.json()).toEqual(SKIP);
     expect(sweep).not.toHaveBeenCalled();
-    expect(marker("merge-queue-sweep")).not.toBeNull();
+    expect(marker("merge-queue-sweep")).toBe(nextSlot());
+    clock.value = nextSlot();
     await mergeQueueSweepHandler(get("merge-queue-sweep"), { ...deps, surfaceActive: on });
     expect(sweep).toHaveBeenCalledTimes(1);
   });
@@ -78,6 +90,7 @@ describe("a gated cron with its surface off everywhere", () => {
     const res = await branchCleanupHandler(get("branch-cleanup"), { ...deps, surfaceActive: off });
     expect(await res.json()).toEqual(SKIP);
     expect(getWorker).not.toHaveBeenCalled();
+    clock.value = nextSlot();
     await branchCleanupHandler(get("branch-cleanup"), { ...deps, surfaceActive: on });
     expect(getWorker).toHaveBeenCalledTimes(1);
   });
@@ -92,6 +105,7 @@ describe("a gated cron with its surface off everywhere", () => {
     expect(await res.json()).toEqual({ passes: [SKIP] });
     expect(getWorker).not.toHaveBeenCalled();
     expect(sleep).not.toHaveBeenCalled();
+    clock.value = nextSlot();
     await handoffSweepHandler(get("handoff-sweep"), { ...deps, surfaceActive: on });
     expect(getWorker).toHaveBeenCalled();
   });
@@ -190,6 +204,137 @@ describe("a surface check that rejects is never read as on: no worker, sweep or 
     expect(schedule).not.toHaveBeenCalled();
     expect(getWorker).not.toHaveBeenCalled();
     expect(runSweepFn).not.toHaveBeenCalled();
+  });
+});
+
+describe("an idle tick asks the database nothing, and waiting work is picked up as before", () => {
+  const idle = (name: Parameters<typeof markWorkPending>[0]): void => void region.entries.set(`lastrun:${name}`, { json: JSON.stringify(clock.value), expiresAt: clock.value + 3_600_000 });
+  /** The real surface check over a pool that records every statement: production, the surface off unless `on`, no account override. */
+  const counting = (stored: boolean) => {
+    const statements: string[] = [];
+    const pool = { query: async (sql: string) => (statements.push(sql), { rows: stored ? [{}] : [] }) } as unknown as Pool;
+    const check = createCronSurfaceCheck({ pool: () => pool, deployEnv: () => "production", now: () => clock.value, read: async (p) => (await (p as Pool).query("surface_states"), snapshot("production")) });
+    return { statements, active: () => check("pipeline") };
+  };
+  const tickOf = (name: "handoff-sweep" | "merge-queue-sweep" | "setup-request-check", surfaceActive: () => Promise<boolean>, worked: () => void) => {
+    const getWorker = async () => (worked(), null);
+    const common = { cronSecret: SECRET, log: vi.fn(), now: () => clock.value, surfaceActive };
+    return name === "handoff-sweep"
+      ? handoffSweepHandler(get(name), { ...common, getWorker: getWorker as never, sleep: async () => undefined })
+      : name === "merge-queue-sweep"
+        ? mergeQueueSweepHandler(get(name), { ...common, recheckMs: 1, sweep: async () => (worked(), null) })
+        : setupRequestCheckHandler(get(name), { ...common, getWorker: getWorker as never, envSource: {} } as never);
+  };
+
+  it.each(["handoff-sweep", "merge-queue-sweep", "setup-request-check"] as const)("%s", async (name) => {
+    const c = counting(true);
+    const worked = vi.fn();
+    idle(name);
+    await tickOf(name, c.active, worked);
+    expect(c.statements).toEqual([]);
+    expect(worked).not.toHaveBeenCalled();
+    // Work marked due: this very tick connects, asks about the surface and, the surface being on for an account, runs.
+    await due(name);
+    await tickOf(name, c.active, worked);
+    expect(c.statements.length).toBeGreaterThan(0);
+    expect(worked).toHaveBeenCalledTimes(1);
+  });
+
+  const MINUTE = 60_000;
+  const GATED = ["stage-resume-sweep", "merge-queue-sweep", "branch-cleanup", "handoff-sweep", "proposal-verify-sweep", "api-sweep"] as const;
+  /** One cron call of a sweep the surface switches off whole; `worked` is called when its work is reached. */
+  const gatedCall = (name: (typeof GATED)[number], surfaceActive: () => Promise<boolean>, worked: () => void) => {
+    const getWorker = (async () => (worked(), null)) as never;
+    const common = { cronSecret: SECRET, getWorker, log: vi.fn(), now: () => clock.value, surfaceActive };
+    if (name === "stage-resume-sweep") return stageResumeSweepHandler(get(name), common);
+    if (name === "merge-queue-sweep") return mergeQueueSweepHandler(get(name), { ...common, recheckMs: 1, sweep: async () => (worked(), null) });
+    if (name === "branch-cleanup") return branchCleanupHandler(get(name), { ...common, github: (() => undefined) as never });
+    if (name === "handoff-sweep") return handoffSweepHandler(get(name), { ...common, sleep: async () => undefined });
+    if (name === "proposal-verify-sweep") return proposalVerifySweepHandler(get(name), common);
+    const run = async () => (worked(), { fanOut: { eventsProcessed: 0 }, sent: { claimed: 0 }, disabledEndpoints: [], purged: {} }) as never;
+    return apiSweepHandler(get(name), { cronSecret: SECRET, platformOpsPool: {} as Pool, sender: notYetImplementedSender, surfaceActive }, run, async () => null);
+  };
+
+  const asks = (c: ReturnType<typeof counting>): number => c.statements.filter((sql) => sql === "surface_states").length;
+
+  it.each(GATED)("%s: off, one mark and a day of calls connect at the backstop slots only; switched on, the next slot does the work", async (name) => {
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const c = counting(false);
+    const worked = vi.fn();
+    clock.value += 7 * MINUTE;
+    await due(name);
+    for (let i = 0; i < 24 * 60; i++) {
+      await gatedCall(name, c.active, worked);
+      clock.value += MINUTE;
+      // Moved, never dropped.
+      expect(marker(name)).not.toBeNull();
+    }
+    expect(worked).not.toHaveBeenCalled();
+    // One for the mark, then one for each half-hour slot of the day.
+    expect(asks(c)).toBeLessThanOrEqual(1 + 48);
+    let waited = 0;
+    while (worked.mock.calls.length === 0 && waited <= 31) {
+      await gatedCall(name, async () => true, worked);
+      clock.value += MINUTE;
+      waited++;
+    }
+    expect(worked).toHaveBeenCalled();
+    expect(waited).toBeLessThanOrEqual(30);
+  });
+
+  it.each(GATED)("%s: on a paused staging a waiting mark is put off 12 hours, and new marks do not push the backstop out", async (name) => {
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    vi.stubEnv("FX_STAGING_PAUSED", "1");
+    try {
+      const c = counting(false);
+      const worked = vi.fn();
+      const HOUR = 60 * MINUTE;
+      const start = clock.value;
+      await gatedCall(name, c.active, worked);
+      // A new mark 5 hours on opens a tick, which moves the marker and leaves "last connected" where the backstop left it.
+      clock.value = start + 5 * HOUR;
+      await markWorkPending(name, { since: clock.value });
+      await gatedCall(name, c.active, worked);
+      expect(marker(name)).toBe(clock.value + 12 * HOUR);
+      expect(JSON.parse(region.entries.get(`lastrun:${name}`)!.json)).toBe(start);
+      clock.value = start + 12 * HOUR;
+      await gatedCall(name, async () => true, worked);
+      expect(worked).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(GATED)("%s: with nothing waiting, an off tick leaves no marker behind and the ticks after it ask the database nothing", async (name) => {
+    vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const c = counting(false);
+    const worked = vi.fn();
+    // A backstop tick (no "last connected" time yet) connects, finds the surface off and marks nothing.
+    await gatedCall(name, c.active, worked);
+    expect(marker(name)).toBeNull();
+    const asked = c.statements.length;
+    for (let i = 0; i < 5; i++) {
+      clock.value += MINUTE;
+      await gatedCall(name, c.active, worked);
+    }
+    expect(c.statements.length).toBe(asked);
+    expect(worked).not.toHaveBeenCalled();
+  });
+
+  it("the surface-off line is written when the state changes, not on every tick", async () => {
+    const log = vi.fn();
+    const deps = { cronSecret: SECRET, sweep: async () => null, recheckMs: 1, log, now: () => clock.value };
+    const tick = async (surfaceActive: () => Promise<boolean>) => {
+      await due("merge-queue-sweep");
+      await mergeQueueSweepHandler(get("merge-queue-sweep"), { ...deps, surfaceActive });
+    };
+    const said = () => log.mock.calls.filter((c) => c[0] === "cron.surface_skip merge-queue-sweep").length;
+    await tick(off);
+    await tick(off);
+    expect(said()).toBe(1);
+    await tick(on);
+    await tick(off);
+    expect(said()).toBe(2);
   });
 });
 

@@ -516,15 +516,23 @@ export async function claimSlot(key: string, now: number = Date.now(), slotMs: n
  * stored a marker meanwhile is never overwritten; a marker newer than MARKER_GRACE_MS is kept even when nothing
  * remains, because its writer may not have committed yet. All store failures are swallowed.
  */
-export async function finishTick(gate: TickGate, nextDueAt: number | null, now: number = Date.now()): Promise<void> {
+export async function finishTick(gate: TickGate, nextDueAt: number | null, now: number = Date.now(), putOff = false): Promise<void> {
   const hooks = getPendingHooks();
   if (!hooks) return;
   const { store } = hooks;
   try {
-    await bounded(Promise.resolve(store.set(lastRunKey(gate.name), now, lastRunTtlSeconds(gate.paused))));
+    // Paused, the backstop counts from "last connected": a put-off tick that a mark opened must not move it, or new marks would push the backstop out for good. Unpaused slots are aligned to the clock, so there it moves nothing.
+    if (!(putOff && gate.paused && gate.reason === "marker")) await bounded(Promise.resolve(store.set(lastRunKey(gate.name), now, lastRunTtlSeconds(gate.paused))));
     const current = await read(store, markerKey(gate.name));
     if (current.value !== gate.markerValue) return; // a writer got there first
-    if (nextDueAt !== null) {
+    if (putOff) {
+      // The tick did not look at the work, so a marker that says some is waiting moves to the next backstop slot: never dropped, and none is created.
+      if (current.value !== null) {
+        const slotMs = sweepSlotMs(gate.name, BACKSTOP_MS);
+        const due = current.value > now ? current.value : gate.paused ? now + PAUSED_BACKSTOP_MS : (slotOf(now, slotMs) + 1) * slotMs;
+        await bounded(Promise.resolve(store.set(markerKey(gate.name), due, markerTtlSecondsFor(due, now, gate.paused))));
+      }
+    } else if (nextDueAt !== null) {
       await bounded(Promise.resolve(store.set(markerKey(gate.name), Math.max(nextDueAt, 1), markerTtlSecondsFor(nextDueAt, now, gate.paused))));
     } else if (current.value !== null && now - current.value >= MARKER_GRACE_MS) {
       await bounded(Promise.resolve(store.delete(markerKey(gate.name))));
@@ -685,6 +693,8 @@ export interface GatedOutcome<T> {
   workFound: boolean;
   /** When work known to remain becomes due (epoch ms), else null. */
   nextDueAt: number | null;
+  /** True when the tick connected but may not do the work (its surface is off): a waiting marker moves to the next backstop slot and `nextDueAt` is not used. */
+  putOff?: boolean;
 }
 
 /**
@@ -712,7 +722,7 @@ export async function runGatedTick<T>(
   log(gateLine(gate, outcome.workFound));
   const hooks = getPendingHooks();
   if (outcome.workFound && hooks) await recordActivity(hooks.store, now()).catch((err: unknown) => hooks.reportError?.(err, "pending_work.finish"));
-  await finishTick(gate, outcome.nextDueAt, now());
+  await finishTick(gate, outcome.nextDueAt, now(), outcome.putOff);
   await recordCronConnected(name, now());
   return { result: outcome.result };
 }

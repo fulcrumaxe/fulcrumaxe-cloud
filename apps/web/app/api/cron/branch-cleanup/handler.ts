@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { runGatedTick } from "@fx/core/src/pendingWork";
 import type { BranchCleanupWorker } from "../../../../lib/worker";
 import { cronAuthorized } from "../../../../lib/cronAuth";
-import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
+import { SURFACE_OFF_TICK, cronSurfaceOff } from "../../../../lib/surfaces/cronSurface";
 
 /** The GitHub client opener the worker's sweep takes (the worker keeps the type; this app only passes the function through). */
 type BranchCleanupGithub = Parameters<BranchCleanupWorker["sweepBranchCleanups"]>[0]["github"];
@@ -47,13 +47,10 @@ export async function branchCleanupHandler(req: NextRequest, deps: BranchCleanup
   if (!cronAuthorized("/api/cron/branch-cleanup", req.headers.get("authorization"), deps.cronSecret)) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   }
-  if (deps.surfaceActive && !(await deps.surfaceActive())) {
-    deps.log("cron.surface_skip branch-cleanup");
-    return NextResponse.json(SURFACE_OFF_SKIP, { status: 200 });
-  }
-  const ran = await runGatedTick(
+  const ran = await runGatedTick<object>(
     "branch-cleanup",
     async () => {
+      if (await cronSurfaceOff("branch-cleanup", deps.surfaceActive, deps.log)) return SURFACE_OFF_TICK;
       const worker = await deps.getWorker();
       if (worker === null) {
         deps.log("branch cleanup: worker not configured");
