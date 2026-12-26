@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { waitUntil } from "@vercel/functions";
 import { handleApiHeadRequest, handleApiRequest } from "@fx/api/src/handler.js";
 import { appUserPool, platformOpsPool } from "@fx/api/src/sse/pools.js";
 import { handleEventsRequest } from "@fx/api/src/sse/stream.js";
@@ -15,7 +16,7 @@ export const maxDuration = 800;
 
 export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }): Promise<Response> {
   const { id } = await ctx.params;
-  return handleEventsRequest(req, { kind: "run", runId: id }, { pool: appUserPool(), platformOpsPool: platformOpsPool() });
+  return handleEventsRequest(req, { kind: "run", runId: id }, { pool: appUserPool(), platformOpsPool: platformOpsPool(), keepAlive: waitUntil });
 }
 
 const dispatch = (req: NextRequest): Promise<Response> => handleApiRequest(req, appUserPool(), platformOpsPool());

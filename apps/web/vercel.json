@@ -2,6 +2,14 @@
   "functions": {
     "app/.well-known/workflow/v1/step/route.js": {
       "maxDuration": 800
+    },
+    "app/api/v1/events/route.ts": {
+      "maxDuration": 800,
+      "supportsCancellation": true
+    },
+    "app/api/v1/runs/*/events/route.ts": {
+      "maxDuration": 800,
+      "supportsCancellation": true
     }
   },
   "schedules": {
