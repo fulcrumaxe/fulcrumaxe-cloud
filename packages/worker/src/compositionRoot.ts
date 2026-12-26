@@ -465,7 +465,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
   try {
     const githubForward = loadGithubForwardConfig(env);
     const sandboxPort = createVercelSandboxPort({
-      // Reviewers hand their verdict in as structured output unless this says "off" (then the final block alone, as before).
+      // Reviewers hand their verdict in as structured output only where this says "on"; anything else, or unset, is the final block alone.
       structuredReviews: env.FX_REVIEW_STRUCTURED_OUTPUT === REVIEW_SCHEMA_ON,
       teamId: options.vercel.teamId,
       projectId: options.vercel.projectId,

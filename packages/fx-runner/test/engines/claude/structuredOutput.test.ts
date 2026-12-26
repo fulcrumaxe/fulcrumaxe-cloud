@@ -93,11 +93,16 @@ describe("a reviewer's structured answer through the engine", () => {
     expect((await run("code-reviewer", [resultLine({ result: TEXT_ENVELOPE({ verdict: "needs-fix" }) })])).outcome.agentOutput).toEqual({ verdict: "needs-fix" });
   });
 
-  it("a later result line with no structured answer leaves the earlier one, and an unusable one is no verdict", async () => {
+  it("a later result line with no structured answer leaves the earlier one; an unusable one or null is never a pass", async () => {
     const later = await run("code-reviewer", [resultLine({ result: "", structured_output: { verdict: "needs-fix" } }), written({ verdict: "pass" }), resultLine({ result: TEXT_ENVELOPE({ verdict: "pass" }) })]);
     expect(later.outcome.agentOutput).toMatchObject({ verdict: "unverifiable", verdicts_differ: true });
     const unusable = await run("code-reviewer", [resultLine({ result: TEXT_ENVELOPE({ verdict: "needs-fix" }), structured_output: "pass" })]);
-    expect(unusable.outcome.agentOutput).toBeUndefined();
+    expect(unusable.outcome.agentOutput).toEqual({ verdict: "needs-fix" });
+    for (const structured_output of ["pass", null]) {
+      expect((await run("code-reviewer", [resultLine({ result: TEXT_ENVELOPE({ verdict: "pass" }), structured_output })])).outcome.agentOutput).toBeUndefined();
+    }
+    const kept = await run("code-reviewer", [resultLine({ result: "", structured_output: { verdict: "needs-fix" } }), resultLine({ result: "", structured_output: null })]);
+    expect(kept.outcome.agentOutput).toEqual({ verdict: "needs-fix" });
   });
 
   it.each([undefined, "off", "1"])("the switch at %j is today's way: no flag, the block alone, the same arguments", async (switched) => {

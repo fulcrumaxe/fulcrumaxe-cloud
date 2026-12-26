@@ -162,6 +162,7 @@ export function runAgentStream(input: AgentStreamInput): Promise<RunOutcome> {
   // A review that was asked for a structured answer: the last block it wrote and the calls of the tool that hands the answer in.
   let block: Record<string, unknown> | undefined;
   let structuredCalls = 0;
+  let structuredNull = false;
   // The last `structured_output` any result line carried (null: unusable), and whether the first line listed the answer tool.
   let structured: Record<string, unknown> | null | undefined;
   let toolListed: boolean | undefined;
@@ -229,7 +230,9 @@ export function runAgentStream(input: AgentStreamInput): Promise<RunOutcome> {
     if (event.sessionId !== undefined && SESSION_ID_PATTERN.test(event.sessionId)) sessionId = event.sessionId;
     if (message.type === "result") {
       result = message;
-      if (message.structured_output !== undefined) structured = structuredOutputOf(message.structured_output) ?? null;
+      // `null` is no answer, not an unusable one: an earlier answer stands.
+      if (message.structured_output === null) structuredNull = true;
+      else if (message.structured_output !== undefined) structured = structuredOutputOf(message.structured_output) ?? null;
       agentOutput = event.agentOutput;
     }
     await opts.onEvent(event);
@@ -291,12 +294,12 @@ export function runAgentStream(input: AgentStreamInput): Promise<RunOutcome> {
     const denied = ledger.deniedToolCalls();
     if (input.reviewSchema === true) {
       const failed = lost || result === undefined || result.is_error === true || end.code !== 0;
-      log.write("meta", JSON.stringify({ structured_answer: { how: structuredHow(structuredCalls, structured, toolListed), tool_listed: toolListed ?? null, calls: structuredCalls, block: block !== undefined, run_ok: !failed } }));
+      log.write("meta", JSON.stringify({ structured_answer: { how: structuredHow(structuredCalls, structured, toolListed, structuredNull), tool_listed: toolListed ?? null, calls: structuredCalls, block: block !== undefined, run_ok: !failed } }));
       // A run that ended with an error and gave no structured answer has no answer: never one read from a block.
       if (failed) agentOutput = structured ?? undefined;
       else {
         // With no structured answer at all the block is judged as the run's end carries it.
-        const combined = combineReviewAnswer(structured, structured === undefined ? agentOutput : block);
+        const combined = combineReviewAnswer(structured, structured == null ? (agentOutput ?? block) : block);
         if (combined.differ !== undefined) log.write("meta", JSON.stringify({ verdicts_differ: combined.differ }));
         agentOutput = combined.answer;
       }

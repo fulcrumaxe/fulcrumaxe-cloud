@@ -34,7 +34,7 @@ import { publishScanHaltSentence, republishFailedReason } from '../repos/publicC
 import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
-import { readUnverifiable, VERDICTS_DIFFER_REASON } from './unverifiable.js';
+import { readUnverifiable } from './unverifiable.js';
 import { BACK_TO_DISCUSSION_REF_PREFIX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, approveBlockedFor, closeOnGithub, operatorActionsFor, operatorVerdict, readOperatorFacts, type ApproveBlockedCode, type OperatorAction } from './operatorActions.js';
 
 /**
@@ -440,8 +440,15 @@ export function reviewerUnverifiableSentence(reasons: readonly string[], stored:
   const name = Object.hasOwn(REVIEWER_NAMES, key) ? REVIEWER_NAMES[key] : undefined;
   const items = readUnverifiable(stored);
   if (name === undefined) return null;
-  if (reasons.includes(VERDICTS_DIFFER_REASON)) return `The ${name} gave two different verdicts in one review, so nothing was counted as a pass. A person needs to check the change, then merge or close the pull request on GitHub.`;
-  if (items.length === 0) return `The ${name} could not check something and gave no list of it that can be read, so no changes were requested and nothing was sent back to the builder. A person needs to check the change, then merge or close the pull request on GitHub.`;
+  const differs = (role: string): boolean => reasons.includes(`${role}_differs`);
+  // Every other reviewer that could not check is said too: the list shown is one run's, and nobody may merge thinking it is all. Said before the list, so a long one cannot cut it off.
+  const others = reasons.slice(1).flatMap((role) => (!Object.hasOwn(REVIEWER_NAMES, role) ? [] : [differs(role)
+    ? `The ${REVIEWER_NAMES[role]} also gave two different verdicts in this review. Nothing listed here covers that: check the change itself too.`
+    : `The ${REVIEWER_NAMES[role]} also could not check something, and it is not listed here. Check the change for that too.`]));
+  const withOthers = (first: string): string => [first, ...others].join('\n');
+  // A run whose verdicts differ carries no list.
+  if (differs(key)) return withOthers(`The ${name} gave two different verdicts in one review, so nothing was counted as a pass. A person needs to check the change, then merge or close the pull request on GitHub.`);
+  if (items.length === 0) return withOthers(`The ${name} could not check something and gave no list of it that can be read, so no changes were requested and nothing was sent back to the builder. A person needs to check the change, then merge or close the pull request on GitHub.`);
   const lines = items.map((item, i) => {
     const criterion = safeModelText(item.criterion, 300);
     const reason = safeModelText(item.reason, 300);
@@ -451,6 +458,7 @@ export function reviewerUnverifiableSentence(reasons: readonly string[], stored:
   const why = noCoverSentence(reasons);
   return capText([
     `The ${name} could not verify ${items.length === 1 ? 'this criterion' : 'these criteria'} where it ran, so no changes were requested and nothing was sent back to the builder. ${why === null ? '' : `${why} `}${why === null ? `A person needs to verify ${it}, then merge or close the pull request on GitHub:` : `Once the tests have run on the pull request, press Continue the review on the Needs you page, or verify ${it} yourself:`}`,
+    ...others,
     ...lines,
   ].join('\n'), 3500);
 }

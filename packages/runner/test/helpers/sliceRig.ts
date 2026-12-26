@@ -80,6 +80,7 @@ export interface SliceRigOptions {
   reader?: { probeMs?: number; trailerWaitMs?: number; echoTimeoutMs?: number; exitWaitMs?: number; outageMs?: number; pauseMs?: number };
   /** The test's spend rule: once the metered total passes this, the handler stops the sandbox and throws (the target's spend kill). */
   stopAbove?: number;
+  structuredReviews?: boolean;
   runId?: string;
   sandboxName?: string;
   /** Given each in-process launch as the port answered it. */
@@ -116,7 +117,7 @@ export function sliceRig(o: SliceRigOptions) {
     },
   };
   const sdk = recordingSdk(raw, vm);
-  const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, reader: { probeMs: 20, trailerWaitMs: 60, outageMs: 0, pauseMs: 1, exitWaitMs: 40, ...o.reader } });
+  const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk, ...(o.structuredReviews === true && { structuredReviews: true }), reader: { probeMs: 20, trailerWaitMs: 60, outageMs: 0, pauseMs: 1, exitWaitMs: 40, ...o.reader } });
   const flags: ReaderFlag[] = [];
   const limits = { ...SLICE_LIMITS, ...o.limits };
   let handle!: SandboxHandle;
@@ -201,6 +202,8 @@ export function sliceRig(o: SliceRigOptions) {
     const meter = createUsageMeter(sink.usage ? { restore: sink.usage } : undefined);
     const cp = sink.cp;
     const opts: ReadSliceOptions = {
+      // What the launch saved, as the target passes it on.
+      ...(o.structuredReviews === true && { structuredReview: true }),
       runId,
       role: "code-reviewer",
       model: "sonnet-5",

@@ -96,6 +96,50 @@ describe("RLR-4 a slice boundary changes nothing (B3: the cursor, the state and 
   });
 });
 
+describe("a review asked for a structured answer saves it once", () => {
+  const answer = { verdict: "needs-fix", findings: ["a.ts:1 - x"] };
+  const saved = async (last: string) => {
+    const lines = [initLine(), assistantLine("m1", 10), last];
+    const base = await sliceRig({ script: { lines }, structuredReviews: true }).inProcess();
+    const rig = sliceRig({ script: { lines }, structuredReviews: true });
+    expect(await rig.sliced(() => 1)).toEqual(base);
+    return { base, reader: rig.store.cp!.reader };
+  };
+
+  it("the structured answer is not kept a second time as the result line's output", async () => {
+    const { base, reader } = await saved(resultLine("", { structured_output: answer }));
+    expect(base.final?.agentOutput).toEqual(answer);
+    expect(reader.lastResult).toMatchObject({ structured: answer });
+    expect(reader.lastResult).not.toHaveProperty("agentOutput");
+  });
+
+  it("nor is a block alone kept beside the same block", async () => {
+    const { base, reader } = await saved(resultLine(envelopeBlock("needs-fix")));
+    expect(base.final?.agentOutput).toEqual({ verdict: "needs-fix" });
+    expect(reader.lastResult).not.toHaveProperty("agentOutput");
+    expect(reader.lastEnvelope).toEqual({ verdict: "needs-fix" });
+  });
+});
+
+describe("the form is decided at a run's start, not by each reader", () => {
+  const lines = [initLine(), resultLine(envelopeBlock("pass"), { structured_output: { verdict: "needs-fix" } })];
+  const takenOver = async (saved: boolean, script = lines) => {
+    // The reader's own switch is off (turned off in the middle of the run).
+    const rig = sliceRig({ script: { lines: script } });
+    const cmdId = await rig.startCommand();
+    const out = await rig.slice(cmdId, rig.store, { ...(saved && { structuredReview: true }) });
+    return out.kind === "ended" ? out.event?.agentOutput : out.kind;
+  };
+
+  it("on at the start and off at the takeover: a structured needs-fix beside a pass block is never a pass", async () => {
+    expect(await takenOver(true)).toMatchObject({ verdict: "unverifiable", verdicts_differ: true });
+  });
+
+  it("a run with nothing saved was started with the form off: the block alone, as today", async () => {
+    expect(await takenOver(false, [initLine(), resultLine(envelopeBlock("pass"))])).toEqual({ verdict: "pass" });
+  });
+});
+
 describe("RLR-4 checkpoints and the lease", () => {
   it("a run read in one slice saves once, at its end; with a cadence of zero it saves after every record", async () => {
     const a = sliceRig({ script: STREAM });
