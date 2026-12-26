@@ -269,6 +269,81 @@ describe("the parked-stage sweep for the reviewers and the fix round [pg]", { ti
     });
   });
 
+  describe.each(STAGES)("%s: the platform's own merge of the base branch is not a push", (stage) => {
+    const M1 = "1".repeat(40);
+    const M2 = "2".repeat(40);
+    const fact = (p: Parked, code: string, head: string, key: string) =>
+      admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, dedupe_key) VALUES ($1, $2, 'pr_head_pushed', $3, $4, $5)", [p.a.accountId, p.w, code, head, key]);
+    const merge = (p: Parked, first: string, to: string) => fact(p, "base_synced", to, `base_synced:${first}..${to}`);
+    const webhook = (p: Parked, head: string) => fact(p, "synchronize", head, `push:${randomUUID()}`);
+    const seen = (p: Parked, from: string, to: string) => fact(p, "observed", to, `observed:${from}..${to}`);
+    const sweep = async (p: Parked, l = limits(600)) => {
+      const started: AdvanceStartArgs[] = [];
+      await sweeper(l, started, { t: Date.now() }).sweepParkedStages([entryOf(stage)]);
+      return mine(started, p.w);
+    };
+
+    const follows: Array<[string, (p: Parked) => Promise<unknown>, string]> = [
+      ["the merge's fact, then the webhook's", async (p) => { await merge(p, HEAD, M1); await webhook(p, M1); }, M1],
+      ["the webhook's fact, then the merge's", async (p) => { await webhook(p, M1); await merge(p, HEAD, M1); }, M1],
+      ["two merges in a row, facts mixed", async (p) => { await webhook(p, M1); await merge(p, HEAD, M1); await merge(p, M1, M2); await webhook(p, M2); }, M2],
+      ["a merge the next round then saw on the branch", async (p) => { await merge(p, HEAD, M1); await seen(p, HEAD, M1); }, M1],
+    ];
+    it.each(follows)("%s: the wait follows to the merge commit and starts once", async (_label, facts, tip) => {
+      const p = await parked(stage);
+      await facts(p);
+      // A run of the stage already on the newest merge commit is this wait's own: it proves which head the restart reads.
+      await earlierRun(p, stage === "review" ? reviewKey(p, "code-reviewer", "", tip) : fixKey(p, "", tip), "refused_spend", stage === "review" ? "code-reviewer" : "executor");
+      const started = await sweep(p);
+      expect(started).toHaveLength(1);
+      expect(started[0]!.startAttempt).toBe(1);
+      // A parked fix round is told which head it was owed for, so the findings come from there; a review wait reviews the merge.
+      expect(started[0]!.startOwedFixHead).toBe(stage === "fix_round" ? HEAD : undefined);
+      expect(await sweep(p)).toHaveLength(0);
+    });
+
+    it("an unmoved branch names no owed head", async () => {
+      const started = await sweep(await parked(stage));
+      expect(started).toHaveLength(1);
+      expect(started[0]!.startOwedFixHead).toBeUndefined();
+    });
+
+    it("a wait already stored with the head before the merge recovers, with both facts written before it", async () => {
+      const p = await parked(stage, { beforeWait: async (a, w) => { const q = { a, w, approval: "" }; await merge(q, HEAD, M1); await webhook(q, M1); } });
+      expect(await sweep(p)).toHaveLength(1);
+    });
+
+    it("while the limit still refuses, the refreshed wait keeps its stored head, and the merge is followed again", async () => {
+      const p = await parked(stage);
+      await merge(p, HEAD, M1);
+      expect(await sweep(p, limits(1))).toHaveLength(0);
+      const last = await admin.query("SELECT head_sha FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'stage_waiting' ORDER BY seq DESC LIMIT 1", [p.w]);
+      expect(last.rows[0]).toEqual({ head_sha: HEAD });
+      await stale(p.w);
+      expect(await sweep(p)).toHaveLength(1);
+    });
+
+    const P = "c".repeat(40);
+    const moves: Array<[string, (p: Parked) => Promise<unknown>]> = [
+      ["a push after the merge", async (p) => { await merge(p, HEAD, M1); await webhook(p, M1); await webhook(p, P); }],
+      ["a push after the merge, its webhook before the merge's fact", async (p) => { await webhook(p, P); await webhook(p, M1); await merge(p, HEAD, M1); }],
+      ["a push before the merge: the merge's first parent is not the waited head", async (p) => { await webhook(p, P); await seen(p, HEAD, P); await merge(p, P, M1); await webhook(p, M1); }],
+      ["a push before the merge, the merge's facts first", async (p) => { await seen(p, HEAD, P); await merge(p, P, M1); await webhook(p, M1); await webhook(p, P); }],
+      ["a push between two merges", async (p) => { await merge(p, HEAD, M1); await webhook(p, P); await seen(p, M1, P); await merge(p, P, M2); }],
+      ["a merge of the base that is not the platform's own", async (p) => { await webhook(p, M1); }],
+    ];
+    it.each(moves)("%s still ends the parking", async (_label, facts) => {
+      const p = await parked(stage);
+      await facts(p);
+      expect(await sweep(p)).toHaveLength(0);
+    });
+
+    it("a push the next look saw before the merge ends it even when it was recorded before the wait", async () => {
+      const p = await parked(stage, { beforeWait: async (a, w) => { const q = { a, w, approval: "" }; await webhook(q, P); await seen(q, HEAD, P); await merge(q, P, M1); } });
+      expect(await sweep(p)).toHaveLength(0);
+    });
+  });
+
   describe("the review: a partial start", () => {
     it("a reviewer that started beside a reviewer that was denied does not stop the restart; the attempt is above the denied ask's, and the started one is not asked for again by the sweep", async () => {
       const p = await parked("review");

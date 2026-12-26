@@ -19,7 +19,10 @@ const STEP_ROUNDS = "All of this pull request's fix rounds are used, so the clou
 const STACKED_STEP_ANY = "; then an owner or admin can press Request changes, once no agents are working, to run another round.";
 const STACKED_STEP_PRESS = "; then press Request changes to run another round.";
 const STACKED_STEP_ROUNDS = ". All of this pull request's fix rounds are used, so the cloud can't run another round.";
+/** A review or a fix round waiting on a limit was overtaken by other commits (waitedHead.ts): nothing starts it again, so the card says what a person can press. */
+export const HEAD_MOVED_WAIT_LEAD = 'New commits were added to the pull request while this was waiting to run, so it will not start by itself.';
 const OPEN_PR_LEADS = {
+  headMoved: HEAD_MOVED_WAIT_LEAD,
   conflict: "Main has changed in the same places as this change, so the cloud couldn't bring the branch up to date. Nothing was started. Update the branch on GitHub (fix the conflict there).",
   unavailable: "Couldn't bring the branch up to date on GitHub, so the fix round was not started. Nothing was changed.",
   noChange: "The fix round made no changes to publish, so the public pull request is unchanged. Look at the round.",
@@ -36,6 +39,7 @@ export function openPrStopSentence(sentence: string, canRequestChanges: boolean,
 }
 export const BASE_SYNC_CONFLICT_SENTENCE = `${OPEN_PR_LEADS.conflict} ${STEP_ANY}`;
 export const BASE_SYNC_UNAVAILABLE_SENTENCE = `${OPEN_PR_LEADS.unavailable} ${STEP_ANY}`;
+export const HEAD_MOVED_WAIT_SENTENCE = `${HEAD_MOVED_WAIT_LEAD} ${STEP_ANY}`;
 /** A fix round that stopped on a fault of ours before a run was created (the code the driver records is `resume_failed`). */
 export const RESUME_FAILED = 'resume_failed';
 export const RESUME_FAILED_SENTENCE = `${OPEN_PR_LEADS.resumeFailed} ${STEP_ANY}`;
