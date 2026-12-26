@@ -73,6 +73,17 @@ describe("the merge gate re-ask [pg]", { timeout: 60_000 }, () => {
     expect((await ask(started, w, a.accountId)).started).toBe(true);
   });
 
+  it("a runner check that did not run is asked again when a check turns green; one that failed is not", async () => {
+    for (const reasons of [["check_not_run"], ["ci_not_green", "check_not_run"]]) {
+      const { a, w } = await atGate({ reasons });
+      expect((await ask([], w, a.accountId)).started, reasons.join()).toBe(true);
+    }
+    for (const reasons of [["check_failed"], ["ci_not_green", "check_failed"], ["check_failed_old_runner"]]) {
+      const { a, w } = await atGate({ reasons });
+      expect(await ask([], w, a.accountId), reasons.join()).toMatchObject({ started: false, reason: "not_transient" });
+    }
+  });
+
   it("D#483 S5-j2a2: an unreadable migration-order check is a transient answer: the event that follows asks the gate again; with another stop beside it, it does not", async () => {
     const { a, w } = await atGate({ reasons: ["ordered_resource_unreadable"] });
     const started: AdvanceStartArgs[] = [];

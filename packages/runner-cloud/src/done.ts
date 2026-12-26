@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { CHECK_FAILED_FILES_DROPPED, CHECK_FIX_SCOPE_EXTRA_MAX, checkFixScopeExtra, DONE_RETRY_AFTER_SECONDS, DoneMessage, DoneReply, DoneRetryReply, SURVEY_ROLE, SignedJobSchema, privateOnlyEditsNotAllowed, readSurveyOutput, readDerivedFresh, pathsOutsideScopeFresh, type DoneCheck, type Job, type StopReason } from "@fulcrumaxe/runner-protocol";
+import { CHECK_FAILED_FILES_DROPPED, CHECK_FIX_SCOPE_EXTRA_MAX, checkFixScopeExtra, DONE_RETRY_AFTER_SECONDS, DoneMessage, DoneReply, DoneRetryReply, SURVEY_ROLE, SignedJobSchema, privateOnlyEditsNotAllowed, readSurveyOutput, readDerivedFresh, pathsOutsideScopeFresh, type DoneCheck, type Job, type StopReason, checkCommandDigest } from "@fulcrumaxe/runner-protocol";
 import type { CloudClose, ScopeRefusal } from "@fx/core/src/work-items/scopeRefusal.js";
 import { DERIVED_FILE_RULES } from "@fx/core/src/specs/derivedFileRules.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -214,8 +213,6 @@ async function loadContext(client: TenantQueryable, i: { accountId: string; runI
 /** The change types that pass when the path is in scope (C23 section 3). A copy deletes nothing and a deletion reports its own path. */
 const PASSING_CHANGE_TYPES: ReadonlySet<string> = new Set(["ADDED", "MODIFIED", "CHANGED", "DELETED", "COPIED"]);
 
-const commandDigest = (check: NonNullable<Job["check"]>): string => createHash("sha256").update(JSON.stringify([check.argv, check.dev_shell])).digest("hex");
-
 /**
  * The commit the runner names is recorded only when it is the tip of this run's own branch, that branch is ahead of its base, and it is not where the run started: a
  * report can name neither another branch's commit nor the untouched base.
@@ -280,7 +277,7 @@ async function decide(deps: RunnerCloudDeps, i: { accountId: string; runnerId: s
           if (error.retryable) return { kind: "retry" };
         }
       }
-      const on = { headSha: namedTip(state, runnerReported?.commit, ctx), commandSha256: commandDigest(ctx.job.check) };
+      const on = { headSha: namedTip(state, runnerReported?.commit, ctx), commandSha256: checkCommandDigest(ctx.job.check) };
       return { ...(failed("check_failed", RUNNER_RUN_BRANCH.test(branch) ? { branch } : {}) as Extract<Decision, { kind: "verdict" }>), check: norm.check, checkedOn: on };
     }
     reported = norm.check;
@@ -298,7 +295,7 @@ async function decide(deps: RunnerCloudDeps, i: { accountId: string; runnerId: s
   // A round that added nothing and succeeded on a passing check ran it on the head already there: the runner published nothing to name, so the head read above is recorded.
   const unmoved = checkPassedOnHead && judged.verdict.outcome === "succeeded" && ctx.job.continues != null && seen.branch?.headOid === ctx.dispatchBase?.oid;
   const headSha = unmoved ? (seen.branch!.aheadBy !== null && seen.branch!.aheadBy > 0 ? seen.branch!.headOid : null) : namedTip(seen.branch, runnerReported?.commit, ctx);
-  return { ...judged, check: reported, checkedOn: { headSha, commandSha256: commandDigest(ctx.job.check) } };
+  return { ...judged, check: reported, checkedOn: { headSha, commandSha256: checkCommandDigest(ctx.job.check) } };
 }
 
 /** D#6 SCOPE-IN-JOB: the one log line (stdout, one JSON object, the run id only) left when a run ends `check_failed` on a runner's `out_of_scope` hint. */

@@ -2287,6 +2287,16 @@ describe("a merge handed to the customer's runner (merge_delegated): the workflo
     expect(world.sleeps).toBeGreaterThanOrEqual(2);
   });
 
+  it("a runner check not run beside unfinished CI is waited out too; a failed one is not", async () => {
+    const waiting = { outcome: "ready_human_merges", reasons: ["ci_not_green", "check_not_run"], status: "posted" };
+    const t = setup(fresh({ gates: [waiting, { outcome: "merged", reasons: [], status: "posted" }] }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "merged", detail: undefined });
+    expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(2);
+    const held = setup(fresh({ gates: [{ outcome: "ready_human_merges", reasons: ["ci_not_green", "check_failed"], status: "posted" }] }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toMatchObject({ status: "ready_human_merges" });
+    expect(held.worker.advanceMergeGate).toHaveBeenCalledTimes(1);
+  });
+
   it("CI is not the only reason: the gate is not asked again", async () => {
     const t = setup(fresh({ gates: [{ outcome: "ready_human_merges", reasons: ["ci_not_green", "overlap_unreviewed"], status: "posted" }] }));
     expect(await workItemAdvanceWorkflow(ARGS)).toMatchObject({ status: "ready_human_merges" });
