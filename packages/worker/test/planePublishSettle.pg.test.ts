@@ -1,3 +1,5 @@
+import { getWorkItemActivity } from "@fx/core/src/work-items/activity.js";
+import { closeWorkItem, reopenWorkItem } from "@fx/core/src/work-items/operatorMoves.js";
 import { sandboxRunBranch } from "@fx/core/src/work-items/buildIdentity.js";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
@@ -806,6 +808,30 @@ describe("settling a paired sandbox build, and opening the public pull request a
       expect(await due()).toBe(false);
       expect(await advance().advanceStartFix(who(), request())).toMatchObject({ ok: false, reason: "scan_fix_not_due" });
       expect(started).toEqual([(first as { runId: string }).runId]);
+    });
+
+    it("a round whose run is lost halts the item: no second round, the card says why, and its buttons work", async () => {
+      await refusedAndInReview();
+      await advance().advanceStartFix(who(), request());
+      await admin.query("UPDATE agent_runs SET status = 'failed', envelope = $2::jsonb WHERE id = $1", [started[0]!, JSON.stringify({ failure_reason: "runner_lost" })]);
+      // What the workflow asks after a round that ran and failed (apps/web covers that it asks).
+      expect(await advance().advanceHaltUnpublished(who())).toEqual({ halted: true });
+      // It does not hang and nothing runs again by itself.
+      expect(await due()).toBe(false);
+      expect(await advance().advanceStartFix(who(), request())).toMatchObject({ ok: false });
+      expect(started).toHaveLength(1);
+      const person = { pool: appPool, principal: { accountId: A.accountId, userId: A.userId, role: "owner", kind: "session" } } as never;
+      const card = () => getWorkItemActivity(person, A.workItemId);
+      const stopped = await card();
+      expect(stopped.stage).toBe("needs_human");
+      expect(stopped.notice).toMatchObject({ kind: "needs_human", reason: expect.stringContaining(`${PLACE} (${RULE})`) });
+      expect(stopped.notice!.reason).toContain("Build again");
+      // The buttons the card draws, pressed as drawn.
+      expect(stopped.actions).toEqual(["close"]);
+      await closeWorkItem(person, A.workItemId);
+      expect((await card()).actions).toEqual(["reopen"]);
+      await reopenWorkItem(person, A.workItemId);
+      expect((await card()).stage).toBe("triaged");
     });
 
     it("a reviewer's round after it, on the same head and approval, starts its own run and gets no closing note from the refused run", async () => {

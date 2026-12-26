@@ -352,8 +352,11 @@ describe("done route [pg]", () => {
       ["a row under the other role", report(), { role: "executor" }],
       ["a job that is not check-only", report(), { checkOnly: undefined, jobRole: "executor" }],
     ])("with %s nothing is judged: internal_error, and GitHub is not asked", async (_n, check, o) => {
-      const { s, res } = await run(check as DoneCheck | undefined, o as SceneOptions);
-      expect(parsedDone(res)).toMatchObject({ outcome: "failed", failure_reason: "internal_error" });
+      // What an agent would report beside it is not passed on either: a check-only run had none.
+      const { s, res } = await run(check as DoneCheck | undefined, o as SceneOptions, { session_id: "sess-9", agentOutput: { verdict: "pass", summary: "x", pr_number: 99 } });
+      expect(parsedDone(res)).toMatchObject({ outcome: "failed", failure_reason: "internal_error", pr_number: null });
+      expect(finished[0]).not.toHaveProperty("agentOutput");
+      expect(finished[0]).not.toHaveProperty("sessionId");
       expect(labels(s.fake)).toEqual([]);
     });
   });

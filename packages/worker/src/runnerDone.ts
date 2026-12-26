@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
-import { ITEM_PR_BRANCH, MAX_ENVELOPE_INPUT_BYTES, SURVEY_ROLE, redactText, NOT_RECORDED_MEASURE, RUNNER_LEASE_SECONDS, SESSION_ID_PATTERN, contextLedgerFromWire, redactDeep, type ContextLedgerBody, type ContextSection, type DoneCheck, type StopReason, type SurveyFailureReason, checkNotRunReason, readCheckFailedFiles, CHECK_FAILED_FILES_DROPPED } from "@fulcrumaxe/runner-protocol";
+import { ITEM_PR_BRANCH, MAX_ENVELOPE_INPUT_BYTES, SURVEY_ROLE, CHECK_RUN_ROLE, redactText, NOT_RECORDED_MEASURE, RUNNER_LEASE_SECONDS, SESSION_ID_PATTERN, contextLedgerFromWire, redactDeep, type ContextLedgerBody, type ContextSection, type DoneCheck, type StopReason, type SurveyFailureReason, checkNotRunReason, readCheckFailedFiles, CHECK_FAILED_FILES_DROPPED } from "@fulcrumaxe/runner-protocol";
+import { reportError } from "@fx/telemetry";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RUNNER_RUN_BRANCH, insertRunEvent, noteRunnerActivityCap, readBoundItemBranch, recordContextFigure, recordContextLedger, writeRunStatusOn, type FailureReason } from "@fx/runner";
 import { normaliseCheck, type RunnerLeaseOps } from "@fx/runner-cloud";
@@ -99,6 +100,8 @@ export interface RunnerDoneDeps {
   now?: () => number;
   /** The wall-clock figure per account. Defaults to `runnerLimits`. */
   limits?: RunnerLimitsSource;
+  /** D#6: a check-only run passed and its result is stored: the item's merge check is asked again. Absent: nothing is asked. */
+  checkPassed?: (input: { accountId: string; workItemId: string; checkRunId: string }) => Promise<unknown>;
 }
 
 /** What is stored in place of an `agentOutput` that is over the byte cap once redacted. */
@@ -346,7 +349,8 @@ export function createRunnerDoneFacade(runnerPool: Pool, deps: RunnerDoneDeps = 
         // A taken-over run stores no envelope (D#6 R4a-7): nothing the agent said before the owner stopped it can count as a result.
         const envelope = input.agentOutput === undefined || rec.verdict.failureReason === "taken_over" || input.survey !== undefined ? undefined : storedAgentOutput(input.agentOutput);
         const at = new Date(now());
-        return withTenant(runnerPool, input.accountId, async (client): Promise<FinishRunnerDoneResult> => {
+        let passedCheckOf: string | null = null;
+        const finished = await withTenant(runnerPool, input.accountId, async (client): Promise<FinishRunnerDoneResult> => {
           // Fenced again, in the transaction that writes: the lease may have ended while GitHub was being asked. The fence takes the run
           // row's lock, so a second `done` waits here and then finds the run finished.
           const held = await leaseVerdict(client, input, at, 0, limits(input.accountId).maxRunWallClockMs);
@@ -375,8 +379,15 @@ export function createRunnerDoneFacade(runnerPool: Pool, deps: RunnerDoneDeps = 
           await noteRunnerActivityCap(client, { accountId: input.accountId, runId: input.runId });
           await recordRunnerLedger(client, rec);
           await recordRunnerCheck(client, rec);
+          if (verdict.outcome === "succeeded" && deps.checkPassed !== undefined) {
+            passedCheckOf = (await client.query<{ work_item_id: string | null }>("SELECT work_item_id FROM agent_runs WHERE account_id = $1 AND id = $2 AND role = $3", [input.accountId, input.runId, CHECK_RUN_ROLE])).rows[0]?.work_item_id ?? null;
+          }
           return { kind: "recorded", verdict };
         });
+        // After the commit: the merge check reads the result just stored. A failure here leaves the card's Check the merge.
+        // fx-swallow-ok: the run is finished and stored whatever this ask does; the error is reported
+        if (passedCheckOf !== null) await deps.checkPassed?.({ accountId: input.accountId, workItemId: passedCheckOf, checkRunId: input.runId }).catch((err: unknown) => reportError(err, { stage: "advance.check_passed" }));
+        return finished;
       }),
   };
 }

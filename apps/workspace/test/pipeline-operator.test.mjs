@@ -79,7 +79,7 @@ describe("one rule source: the app draws what the server lists, in a fixed order
   });
 
   it("the labels are exactly the words the owner approved", () => {
-    expect(OPERATOR_LABELS).toEqual({ request_changes: "Request changes", build_again: "Build again", respec: "Re-spec", back_to_discussion: "Back to discussion", treat_as_feature: "Treat as a feature", close: "Close", reopen: "Reopen", retry_push: "Try the push again", open_pr: "Open the pull request again", remove_from_queue: "Remove from queue", queue_again: "Queue again" });
+    expect(OPERATOR_LABELS).toEqual({ check_again: "Run the check again", request_changes: "Request changes", build_again: "Build again", respec: "Re-spec", back_to_discussion: "Back to discussion", treat_as_feature: "Treat as a feature", close: "Close", reopen: "Reopen", retry_push: "Try the push again", open_pr: "Open the pull request again", remove_from_queue: "Remove from queue", queue_again: "Queue again" });
   });
 
   it("Re-spec (D#6 R4d-5b): drawn only when the server lists it, labelled exactly Re-spec, after Build again, on its own route", () => {
@@ -425,6 +425,27 @@ describe("Try the push again and Open the pull request again (D#598 P1f-6b)", ()
     expect(refused.op.state).toMatchObject({ phase: "error", text: OPEN_PR_REFUSED });
     expect(refused.op.state.text).not.toContain("pr_failed");
     expect(refused.done).toEqual([]);
+  });
+});
+
+describe("Run the check again", () => {
+  const PR_ITEM = { ...ITEM, stage: "review_passed" };
+
+  it("is drawn only when the server lists it, first, on its own route", () => {
+    expect(operatorActions({ actions: ["request_changes", "check_again"] })).toEqual(["check_again", "request_changes"]);
+    expect(OPERATOR_PATHS.check_again(ID)).toBe("/api/v1/work-items/" + ID + "/check-again");
+  });
+
+  it.each([
+    ["ordered", "started", "The check is queued on your runner. No agent runs and nothing is changed."],
+    ["refused", "error", "The runner that can run this check is offline. Start it, then press again."],
+  ])("one press is one POST with no body, nothing is followed, and an answer of %s is shown in the server's words", async (result, phase, sentence) => {
+    const call = vi.fn(async () => ({ result, sentence }));
+    const { op } = make(call);
+    await op.press(PR_ITEM, "check_again");
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call.mock.calls[0]).toEqual(["POST", "/api/v1/work-items/" + ID + "/check-again", undefined]);
+    expect(op.state).toMatchObject({ phase, action: "check_again", text: sentence });
   });
 });
 

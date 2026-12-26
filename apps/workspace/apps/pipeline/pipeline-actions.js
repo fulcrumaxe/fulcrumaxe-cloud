@@ -2539,13 +2539,14 @@ export function approveView(item, approver, liveRun = false, waiting = null, gat
 // for a few moments so a refusal that costs nothing reaches the sentence. An open pull request has no Close: the server says
 // so (`close_on_github`), and the card tells the person to close the pull request on GitHub.
 
-export const OPERATOR_LABELS = { request_changes: "Request changes", build_again: "Build again", respec: "Re-spec", back_to_discussion: "Back to discussion", treat_as_feature: "Treat as a feature", close: "Close", reopen: "Reopen", retry_push: "Try the push again", open_pr: "Open the pull request again", remove_from_queue: "Remove from queue", queue_again: "Queue again" };
+export const OPERATOR_LABELS = { check_again: "Run the check again", request_changes: "Request changes", build_again: "Build again", respec: "Re-spec", back_to_discussion: "Back to discussion", treat_as_feature: "Treat as a feature", close: "Close", reopen: "Reopen", retry_push: "Try the push again", open_pr: "Open the pull request again", remove_from_queue: "Remove from queue", queue_again: "Queue again" };
 /** The order buttons are drawn in. An action the server lists that is not here is not drawn. */
-export const OPERATOR_ORDER = ["request_changes", "build_again", "respec", "back_to_discussion", "treat_as_feature", "close", "reopen", "retry_push", "open_pr", "remove_from_queue", "queue_again"];
-const OPERATOR_TESTIDS = { request_changes: "pl-op-changes", build_again: "pl-op-build", respec: "pl-op-respec", back_to_discussion: "pl-op-back", treat_as_feature: "pl-op-feature", close: "pl-op-close", reopen: "pl-op-reopen", retry_push: "pl-op-retry-push", open_pr: "pl-op-open-pr", remove_from_queue: "pl-op-queue-remove", queue_again: "pl-op-queue-again" };
+export const OPERATOR_ORDER = ["check_again", "request_changes", "build_again", "respec", "back_to_discussion", "treat_as_feature", "close", "reopen", "retry_push", "open_pr", "remove_from_queue", "queue_again"];
+const OPERATOR_TESTIDS = { check_again: "pl-op-check", request_changes: "pl-op-changes", build_again: "pl-op-build", respec: "pl-op-respec", back_to_discussion: "pl-op-back", treat_as_feature: "pl-op-feature", close: "pl-op-close", reopen: "pl-op-reopen", retry_push: "pl-op-retry-push", open_pr: "pl-op-open-pr", remove_from_queue: "pl-op-queue-remove", queue_again: "pl-op-queue-again" };
 
 const itemPath = (id) => "/api/v1/work-items/" + encodeURIComponent(id);
 export const OPERATOR_PATHS = {
+  check_again: (id) => itemPath(id) + "/check-again",
   request_changes: (id) => itemPath(id) + "/request-changes",
   build_again: approvePath,
   respec: (id) => itemPath(id) + "/respec",
@@ -2561,6 +2562,7 @@ export const OPERATOR_PATHS = {
 
 /** Under the buttons, before the click: what each one does. */
 export const OPERATOR_NOTES = {
+  check_again: "Run the check again runs only your repository's check, on the same commit, on your runner. No agent runs and nothing is changed or pushed.",
   request_changes: "Request changes sends your note to the agent that built this. It fixes the same pull request, then the reviewers check it again. It uses one of the item's fix rounds.",
   build_again: "Build again starts a new build from the same Spec. An agent opens a fresh pull request, and the reviewers run on it.",
   respec: "Re-spec has the project manager read the repository and add the list of files this Spec allows. The Spec's text stays the same. Then Build again.",
@@ -2577,6 +2579,7 @@ export const CLOSE_ON_GITHUB_NOTE = "To close this, close its pull request on Gi
 
 /** What a person reads once the server accepted the request. */
 export const OPERATOR_STARTED = {
+  check_again: "The check is queued on your runner. No agent runs and nothing is changed.",
   request_changes: "Sent. An agent is making your changes on the same pull request, and the reviewers check it again when it is done.",
   build_again: "Started. An agent is building this again from the same Spec, and the card moves when it opens a pull request.",
   respec: "Started. The project manager is adding the file list. A new Spec version appears when it is done; then press Build again.",
@@ -2659,8 +2662,15 @@ export function createOperator({ call = api, onChange = () => {}, onDone = () =>
       const body = action === "request_changes" ? { note: extra } : action === "retry_push" ? { commit: typeof extra === "string" ? extra : null } : undefined;
       const accepted = await call("POST", OPERATOR_PATHS[action](item.id), body);
       // Close answers at once (no agent is involved); every other action is a run action that is followed.
-      const { refusal, waiting } = action in CONFIRMED ? { refusal: null, waiting: false } : await followAcceptedOutcome(call, sleep, accepted);
+      const { refusal, waiting } = action in CONFIRMED || action === "check_again" ? { refusal: null, waiting: false } : await followAcceptedOutcome(call, sleep, accepted);
       if (st.itemId !== item.id) return;
+      // Run the check again answers at once, in its own words; no run action is followed.
+      if (action === "check_again") {
+        const ordered = !!accepted && accepted.result === "ordered";
+        set({ itemId: item.id, phase: ordered ? "started" : "error", action, text: accepted && typeof accepted.sentence === "string" ? accepted.sentence : approveSentenceFor(undefined), confirm: false });
+        if (ordered) onDone(item.id, action);
+        return;
+      }
       if (action === "open_pr" && accepted && accepted.result === "refused") return set({ itemId: item.id, phase: "error", action, text: OPEN_PR_REFUSED, confirm: false });
       if (refusal !== null) return set({ itemId: item.id, phase: "error", action, text: approveSentenceFor(refusal), confirm: keepDialog && action in CONFIRMED });
       set({ itemId: item.id, phase: "started", action, text: waiting ? APPROVE_SENTENCES.waiting_for_slot : OPERATOR_STARTED[action], confirm: false });

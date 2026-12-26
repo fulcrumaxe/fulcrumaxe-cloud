@@ -6,9 +6,11 @@ import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { readCheckHold } from "@fx/pipeline";
-import { RunnerTarget, createJobIssuer, createJobSigner, insertAgentRun, DuplicateExecutorRunError, type ExecutionTargetRegistry } from "@fx/runner";
+import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
+import { operatorActionsFor, readOperatorFacts } from "@fx/core/src/work-items/operatorActions.js";
+import { RunnerTarget, SandboxTarget, createJobIssuer, createJobSigner, insertAgentRun, DuplicateExecutorRunError, RunPrecheckRefusedError, type ExecutionTargetRegistry } from "@fx/runner";
 import { createFakeRunnerLimits } from "../../runner/test/helpers/runnerTargetFakes.js";
-import { startCheckOnly, failedCheckOnlyNote } from "../src/checkOnly.js";
+import { startCheckOnly, failedCheckOnlyNote, orderCheck } from "../src/checkOnly.js";
 import { createRunStarter } from "../src/starter.js";
 import { requestFollowUp } from "../src/runnerFollowUp.js";
 
@@ -127,7 +129,7 @@ describe("check-only start [pg]", () => {
     await expect(insertAgentRun(writerPool, { id: randomUUID(), accountId: A.accountId, workItemId: A.workItemId, role: "executor", runtime: "runner", repoId: A.repoId } as never)).rejects.toBeInstanceOf(DuplicateExecutorRunError);
   });
 
-  it("orders again after a run with no result or whose check never ran, and not after one that ran", async () => {
+  it("orders again after a run with no result or whose check never ran, and not after one that failed", async () => {
     await held();
     const first = (await start()) as { runId: string };
     await finish(first.runId, null);
@@ -190,6 +192,7 @@ describe("check-only start [pg]", () => {
     await admin.query("UPDATE work_items SET halted_at = now(), halt_action_id = $2 WHERE id = $1", [A.workItemId, randomUUID()]);
     expect(await start()).toEqual({ ok: false, reason: "halted" });
     await admin.query("UPDATE work_items SET halted_at = NULL, halt_action_id = NULL WHERE id = $1", [A.workItemId]);
+    expect(await start(HEAD, 30, () => new RunPrecheckRefusedError("verified_consent_stale"))).toEqual({ ok: false, reason: "run_precheck_refused" });
     const raced = await start(HEAD, 30, () => new DuplicateExecutorRunError());
     expect(raced).toEqual({ ok: false, reason: "already_running" });
     expect((await admin.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = 'check-runner'", [A.accountId])).rowCount).toBe(0);
@@ -222,5 +225,129 @@ describe("check-only start [pg]", () => {
     await admin.query("UPDATE repo_runner_sandbox_allowances SET set_aside = true WHERE account_id = $1", [A.accountId]);
     expect(await start()).toEqual({ ok: false, reason: "no_check_command" });
     expect((await admin.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = 'check-runner'", [A.accountId])).rowCount).toBe(0);
+  });
+
+  describe("a person's press (orderCheck)", () => {
+    const deps = () => ({
+      pool: writerPool,
+      starter: createRunStarter({ pool: writerPool, registry: registry(30), queued: "accept", follow: (async () => { throw new Error("a queued run is not followed"); }) as never }),
+      resolveRunSeat: async () => ({ ok: true, seat: { repoId: A.repoId, product: "team", roleCard: "card", model: "haiku-4.5", capUsd: 5, limits: {}, timeoutMs: 60_000, maxExtensions: 0, spend: { plan: "starter", estimateComputeUsd: 0, trigger: "foreground" } } }) as never,
+    });
+    const press = () => orderCheck(deps(), { accountId: A.accountId, workItemId: A.workItemId, userId: A.userId });
+    // As the card reads it: the app login, as the signed-in owner, through the same facts every card action is judged by.
+    let appPool: Pool;
+    beforeAll(() => { appPool = createPool(process.env.WORKER_DATABASE_URL_APP_USER!); });
+    afterAll(() => appPool.end());
+    const offered = () => withTenant(appPool, A.accountId, A.userId, async (c) => operatorActionsFor((await readOperatorFacts(c, A.workItemId, "owner"))!).includes("check_again"));
+    const gate = (reasons: string[], head = HEAD) =>
+      admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, reasons, dedupe_key) VALUES ($1, $2, 'merge_gate', 'ready_human_merges', $3, $4::text[], $5)", [A.accountId, A.workItemId, head, reasons, randomUUID()]);
+    async function runner(o: { capabilities?: string[]; secondsAgo?: number } = {}) {
+      const id = await insertRunner(admin, A.accountId, A.userId, { credentialMode: "api_key", keepPlan: true });
+      await admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[], last_seen_at = now() - make_interval(secs => $3) WHERE id = $1", [id, [A.repoId], o.secondsAgo ?? 0]);
+      await admin.query("INSERT INTO runner_capabilities (runner_id, account_id, capabilities) VALUES ($1, $2, $3::text[])", [id, A.accountId, o.capabilities ?? ["check_only_v1"]]);
+      return id;
+    }
+    async function heldAtGate() {
+      await held();
+      await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [A.workItemId]);
+      await gate(["check_not_run"]);
+    }
+
+    it("orders the commit the merge check held, once for two presses together", async () => {
+      await heldAtGate();
+      await runner();
+      expect(await offered()).toBe(true);
+      const [a, b] = await Promise.all([press(), press()]);
+      const made = await admin.query("SELECT id, head_sha FROM agent_runs WHERE account_id = $1 AND role = 'check-runner'", [A.accountId]);
+      expect(made.rows).toEqual([{ id: expect.any(String), head_sha: HEAD }]);
+      for (const out of [a, b]) expect(out.ok ? out.runId : out.reason).toMatch(new RegExp(`^(${made.rows[0].id}|already_running)$`));
+      expect([a, b].some((out) => out.ok && out.headSha === HEAD)).toBe(true);
+    });
+
+    it.each([
+      ["no runner for the repository", async () => undefined, "no_runner_for_check"],
+      ["a runner that cannot run just the check", () => runner({ capabilities: [] }), "no_runner_for_check"],
+      ["a runner not heard from", () => runner({ secondsAgo: 3600 }), "runner_offline"],
+    ])("with %s nothing is queued", async (_n, arrange, reason) => {
+      await heldAtGate();
+      await arrange();
+      expect(await press()).toEqual({ ok: false, reason });
+      expect((await admin.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = 'check-runner'", [A.accountId])).rows).toEqual([]);
+    });
+
+    it.each([
+      ["the repository builds in our sandbox now", "UPDATE repos SET execution_mode = 'sandbox' WHERE id = $1", "repo"],
+      ["the item is placed in the cloud", "UPDATE work_items SET placement = 'cloud' WHERE id = $1", "item"],
+    ])("when %s, it is not offered and nothing at all is started: only a runner can run just the check", async (_n, sql, which) => {
+      await heldAtGate();
+      await runner();
+      await admin.query(sql, [which === "repo" ? A.repoId : A.workItemId]);
+      expect(await offered()).toBe(false);
+      expect(await press()).toEqual({ ok: false, reason: "not_on_runner" });
+      expect(await start()).toEqual({ ok: false, reason: "not_on_runner" });
+      expect((await admin.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = 'check-runner'", [A.accountId])).rows).toEqual([]);
+      const sandbox = new SandboxTarget({} as never);
+      expect(await sandbox.precheck({ accountId: A.accountId, repoId: A.repoId, role: "check-runner" })).toEqual({ ok: false, reason: "role_runner_only" });
+      expect(await sandbox.admit({ role: "check-runner" } as never, {} as never)).toEqual({ admitted: false, reason: "role_runner_only" });
+    });
+
+    it("a runner that takes no executor work does not count: it would never be offered the job", async () => {
+      await heldAtGate();
+      const id = await runner();
+      await admin.query("UPDATE runners SET allowed_roles = '{code-reviewer}' WHERE id = $1", [id]);
+      expect(await press()).toEqual({ ok: false, reason: "no_runner_for_check" });
+      await admin.query("UPDATE runners SET allowed_roles = '{code-reviewer,executor}' WHERE id = $1", [id]);
+      expect((await press()).ok).toBe(true);
+    });
+
+    it.each([
+      ["whose runner has since been taken away", HEAD],
+      ["that names no commit", null],
+    ])("a pass %s does not lift the hold, so it is offered and ordered again", async (_n, checkedHead) => {
+      await heldAtGate();
+      await runner();
+      const first = (await press()) as { runId: string };
+      await finish(first.runId, { exit: 0 });
+      await admin.query("UPDATE run_checks SET head_sha = $2 WHERE run_id = $1", [first.runId, checkedHead]);
+      expect(await offered()).toBe(true);
+      const again = (await press()) as { ok: boolean; runId: string };
+      expect(again.ok).toBe(true);
+      expect(again.runId).not.toBe(first.runId);
+    });
+
+    it("says it before anything is queued, and queues nothing when that fails; a refused press says nothing", async () => {
+      await heldAtGate();
+      const seen: string[] = [];
+      const note = async (head: string) => void seen.push(head, String((await admin.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = 'check-runner'", [A.accountId])).rowCount));
+      const who = { accountId: A.accountId, workItemId: A.workItemId, userId: A.userId };
+      expect(await orderCheck(deps(), who, note)).toEqual({ ok: false, reason: "no_runner_for_check" });
+      expect(seen).toEqual([]);
+      await runner();
+      await expect(orderCheck(deps(), who, async () => { throw new Error("not written"); })).rejects.toThrow("not written");
+      expect((await admin.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND role = 'check-runner'", [A.accountId])).rowCount).toBe(0);
+      expect((await orderCheck(deps(), who, note)).ok).toBe(true);
+      expect(seen).toEqual([HEAD, "0"]);
+    });
+
+    it("is neither offered nor ordered when the newest merge check held for something else, or the item moved on", async () => {
+      await heldAtGate();
+      await runner();
+      await gate(["ci_not_green"]);
+      expect(await offered()).toBe(false);
+      expect(await press()).toEqual({ ok: false, reason: "not_held" });
+      await gate(["check_not_run"]);
+      await admin.query("UPDATE work_items SET stage = 'changes_requested' WHERE id = $1", [A.workItemId]);
+      expect(await offered()).toBe(false);
+      expect(await press()).toEqual({ ok: false, reason: "not_held" });
+    });
+
+    it("is no longer offered once a check of the current command has failed on the commit", async () => {
+      await heldAtGate();
+      await runner();
+      const out = (await press()) as { runId: string };
+      await finish(out.runId, { exit: 1 });
+      expect(await offered()).toBe(false);
+      expect(await press()).toEqual({ ok: false, reason: "already_checked" });
+    });
   });
 });

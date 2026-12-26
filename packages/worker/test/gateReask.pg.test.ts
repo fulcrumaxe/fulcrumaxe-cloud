@@ -84,6 +84,19 @@ describe("the merge gate re-ask [pg]", { timeout: 60_000 }, () => {
     }
   });
 
+  it("D#6: a passed check-only run asks again for any hold of the check, and still not beside another stop", async () => {
+    const passed = (w: string, accountId: string, checkRunId = "run-1") => reaskMergeGate(writerPool, { startAdvance: async () => undefined, log: () => undefined }, { accountId, workItemId: w, checkRunId });
+    for (const reasons of [["check_failed"], ["check_failed_old_runner"], ["check_not_run"]]) {
+      const { a, w } = await atGate({ reasons });
+      expect((await passed(w, a.accountId)).started, reasons.join()).toBe(true);
+      expect((await passed(w, a.accountId)).started, "the same run twice").toBe(false);
+      // The gate answered the same again, so no new answer was recorded: a later passed run still asks.
+      expect((await passed(w, a.accountId, "run-2")).started, "a second pass").toBe(true);
+    }
+    const mixed = await atGate({ reasons: ["check_failed", "changes_requested"] });
+    expect(await passed(mixed.w, mixed.a.accountId)).toMatchObject({ started: false, reason: "not_transient" });
+  });
+
   it("asking for a commit's status write has its own claim: it starts each time it is asked, and leaves the answer's own ask for a later green check", async () => {
     const { a, w } = await atGate({ reasons: ["check_not_run"] });
     const started: AdvanceStartArgs[] = [];

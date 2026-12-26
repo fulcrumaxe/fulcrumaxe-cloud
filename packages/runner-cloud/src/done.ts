@@ -241,7 +241,7 @@ async function decide(deps: RunnerCloudDeps, i: { accountId: string; runnerId: s
   // A check-only run: the check is all it was asked for. Nothing is read from GitHub and nothing is opened or published, whatever the runner reports beside the check
   // result. The commit recorded is the one the run was ordered for, and only when the runner names exactly that one; a result with none clears nothing.
   if (ctx.role === CHECK_RUN_ROLE || ctx.job?.check_only !== undefined) {
-    if (ctx.role !== CHECK_RUN_ROLE || ctx.job?.check_only === undefined || ctx.job.check === undefined || runnerReported === undefined) return failed("internal_error");
+    if (ctx.role !== CHECK_RUN_ROLE || ctx.job?.check_only === undefined || ctx.job.check === undefined || runnerReported === undefined) return { ...(failed("internal_error") as Extract<Decision, { kind: "verdict" }>), checkOnly: true };
     const norm = normaliseCheck(runnerReported);
     if (norm.failedFilesDropped) (deps.log ?? ((line) => console.warn(line)))(JSON.stringify({ event: CHECK_FAILED_FILES_DROPPED, run_id: i.runId }));
     const passed = norm.outOfContract === null && checkPassed(norm.check);
