@@ -21,12 +21,16 @@ import { resolveSurfaces, type SurfaceKey } from "@fx/features/src/surfaces";
  *   - no platform_ops login configured answers the catalogue defaults;
  *   - an unknown or `engine` surface is decided without a read (`engine` is on, anything unknown is off).
  *
- * The override answer is memoised for 30 s per surface, the same window as the rest of the surface reads, so a once-a-minute cron costs one tiny query a minute while off.
+ * A cron asks only from inside its tick, after the tick gate has decided to connect: the question reads the database, and asking it on every call kept the database
+ * awake around the clock. The override answer is memoised for 30 s per surface, the same window as the rest of the surface reads.
  */
 export const CRON_SURFACE_TTL_MS = 30_000;
 
 /** The body of a skipped tick: a 200, never an error, with a reason a log search can count. */
 export const SURFACE_OFF_SKIP = { skipped: true, reason: "surface_off" } as const;
+
+/** What a gated tick hands back when it finds its surface off: nothing was looked at, so waiting work stays marked, due again at the next backstop slot. */
+export const SURFACE_OFF_TICK = { result: SURFACE_OFF_SKIP, workFound: false, nextDueAt: null, putOff: true } as const;
 
 export interface CronSurfaceDeps {
   /** The platform_ops pool (it can read every account's overrides); null while its login is not configured. */
@@ -67,7 +71,7 @@ export function createCronSurfaceCheck(overrides: Partial<CronSurfaceDeps> = {})
     try {
       envOn = (surfaceFlags(await deps.read(pool)) as Record<string, boolean>)[surface] === true;
     } catch {
-      // fx-swallow-ok: the reader already answers the catalogue defaults on a failed read; a throw anyway keeps those defaults, never "on"
+      // fx-swallow-ok: the reader already answers the catalogue defaults on a failed read; a throw anyway keeps those defaults (off in production; on where the catalogue default is on, as in staging, whatever the stored row says)
     }
     if (envOn) return true;
     const hit = memo.get(surface);
@@ -86,3 +90,28 @@ export function createCronSurfaceCheck(overrides: Partial<CronSurfaceDeps> = {})
 
 /** The check the cron routes use. */
 export const cronSurfaceActive = createCronSurfaceCheck();
+
+/** The crons this instance has already said are off, so the line is written when the state changes and not on every tick. */
+const saidOff = new Set<string>();
+
+/**
+ * Whether cron `name` must do nothing because its surface is off (`active` absent: no gate). Call it inside the tick. A check that rejects rejects here, so it
+ * is never read as on. `detail` is added to the one line that is logged.
+ */
+export async function cronSurfaceOff(name: string, active: (() => Promise<boolean>) | undefined, log: (line: string) => void, detail = ""): Promise<boolean> {
+  if (active === undefined) return false;
+  if (await active()) {
+    saidOff.delete(name);
+    return false;
+  }
+  if (!saidOff.has(name)) {
+    saidOff.add(name);
+    log(`cron.surface_skip ${name}${detail}`);
+  }
+  return true;
+}
+
+/** Tests only: forget what was said. */
+export function resetCronSurfaceSaid(): void {
+  saidOff.clear();
+}
