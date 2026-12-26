@@ -201,6 +201,9 @@ export function redactingDriver(driver: PageDriver, redact: Redact, lists: Split
     blocked: () => driver.blocked(),
     writes: () => driver.writes(),
     quietWrites: () => driver.quietWrites?.() ?? 0,
+    // Route words of ours and ids by their shape (acts.ts `acceptedWrite`).
+    accepted: () => driver.accepted?.() ?? [],
+    lostWrites: () => driver.lostWrites?.(),
     // Only our own words and counts pass (acts.ts `readSight`), so there is nothing of the page's to mask.
     look: async (ref) => readSight(await driver.look?.(ref)),
     reloads: () => driver.reloads(),

@@ -115,7 +115,10 @@ export interface JourneyFacts {
   /** No rule of ours can have changed the tester's word: the row's method has none that does. */
   ownWord: boolean;
   reloaded: boolean;
+  /** The tester's own claim: nothing ties an undo to the point that made the change. */
   undoChecked: boolean;
+  /** The record shows the point changed nothing, so there is no undo to speak of. */
+  nothingChanged?: boolean;
   /** For a point that left its change to the server: how the record says that stands. Absent: the point left none, or there is no record. */
   putBack?: 'done' | 'pending' | 'failed';
   /** What the pass rule asks of this journey and the answer does not show. */
@@ -149,7 +152,7 @@ function outcomeWhy(f: JourneyFacts): string | null {
   if (f.status === 'skipped') return NOT_ANSWERED_SENTENCE;
   if (f.status === 'not_judged') return Object.hasOwn(UNJUDGED_SENTENCES, f.reason ?? '') ? UNJUDGED_SENTENCES[f.reason as keyof typeof UNJUDGED_SENTENCES] : NO_REASON_SENTENCE;
   if (f.status === 'passed') {
-    const did = ['recorded what the page showed', ...(f.reloaded ? ['reloaded the page'] : []), ...(f.undoChecked ? ['checked the undo'] : [])];
+    const did = ['recorded what the page showed', ...(f.reloaded ? ['reloaded the page'] : []), ...(f.undoChecked && f.nothingChanged !== true ? ['says it checked the undo'] : [])];
     return `Passed: the tester ${list(did)}${f.putBack === undefined ? '' : PUT_BACK_WORDS[f.putBack]}.`;
   }
   if (f.unsure !== undefined || f.reportedFail) {

@@ -81,7 +81,7 @@ describe('verify attempt detail [pg]', { timeout: 120_000 }, () => {
     expect(v.journeys[1]).toMatchObject({ id: 'c2', status: 'failed', reason: 'defect_found', steps_done: 2, console_errors: 2, evidence: { undo_checked: false, reloaded: false } });
     expect(v.journeys[1]!.steps.map((s) => [s.result, s.reason, s.note])).toEqual([['passed', null, null], ['failed', 'defect_found', 'an error banner says: Could not save']]);
     // D#6: each point says why, in our words; only the failing one quotes the page fact the card already shows.
-    expect(v.journeys.map((j) => j.why)).toEqual(['Passed: the tester recorded what the page showed, reloaded the page and checked the undo.', 'Failed: the page showed "an error banner says: Could not save".']);
+    expect(v.journeys.map((j) => j.why)).toEqual(['Passed: the tester recorded what the page showed, reloaded the page and says it checked the undo.', 'Failed: the page showed "an error banner says: Could not save".']);
   });
 
   it.each<[string, (string | null)[], string | undefined, string]>([

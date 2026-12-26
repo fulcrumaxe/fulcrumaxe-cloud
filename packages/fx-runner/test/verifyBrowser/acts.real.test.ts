@@ -18,7 +18,7 @@ useSourcePlaywright();
 const PAGE = `<!doctype html><body>
   <button onclick="document.querySelector('dialog').show()">Delete</button>
   <dialog><p>Sure?</p><button onclick="this.closest('dialog').close()">Keep it</button><button>Delete for good</button></dialog>
-  <button onclick="fetch('/api/things/12345'); fetch('/api/preferences', { method: 'POST', body: '{}' }); setTimeout(() => { throw new TypeError('words of the page') })">Break</button></body>`;
+  <button onclick="fetch('/api/things/12345'); fetch('/api/v1/work-items/0b0f6b52-6c1e-4d0f-9a3e-2f6a1a0b9c11/close', { method: 'POST' }); fetch('/api/preferences', { method: 'POST', body: '{}' }); setTimeout(() => { throw new TypeError('words of the page') })">Break</button></body>`;
 
 /** Stops answering when the test lets `/release` answer, so that no act of the driver's is caught half way by the page it is stopping. */
 const HANG = `<!doctype html><body><button>Delete</button><script>fetch('/release').then(() => { for (;;) {} })</script></body>`;
@@ -48,7 +48,7 @@ beforeAll(async () => {
     if (req.url === "/hang") return void res.writeHead(200, { "content-type": "text/html" }).end(HANG);
     if (req.url === "/release") return void held.then(() => res.writeHead(200).end());
     if (req.url === "/") return void res.writeHead(200, { "content-type": "text/html" }).end(PAGE);
-    res.writeHead(req.url === "/api/preferences" ? 200 : 404).end();
+    res.writeHead(req.url === "/api/preferences" || req.url?.startsWith("/api/v1/work-items/") ? 200 : 404).end();
   });
   await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
   base = parseBase(`http://127.0.0.1:${(app.address() as AddressInfo).port}`)!;
@@ -78,7 +78,8 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("what the driver sees of an act
       await d.click(await refOf(d, "Break"));
       for (const end = Date.now() + 10_000; faults.length < 2 && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 50));
       expect([...faults].sort()).toEqual(["page error: TypeError", "request failed: GET /api/:id/:id 404"]);
-      expect([d.writes(), d.quietWrites!()]).toEqual([0, 1]);
+      expect([d.writes(), d.quietWrites!()]).toEqual([1, 1]);
+      expect(d.accepted!()).toEqual([{ route: "POST /api/v1/work-items/:id/close", on: ["0b0f6b52-6c1e-4d0f-9a3e-2f6a1a0b9c11"] }]);
     } finally {
       await d.close();
     }

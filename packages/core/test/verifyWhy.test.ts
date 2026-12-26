@@ -3,13 +3,15 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { HELD_SENTENCES, journeyWhy, NO_REASON_SENTENCE, UNCONFIRMED_SENTENCE, NOT_ANSWERED_SENTENCE, NOT_CHECKED_SENTENCES, personWhy, REPORTED_FAIL_SENTENCE, UNJUDGED_SENTENCES, UNSURE_SENTENCES, type JourneyFacts } from "../src/verify/why.js";
 import { HELD_BY } from "../src/verify/rows.js";
+import { viewJourney } from "../src/work-items/verifyDetail.js";
 import { NO_MARK_SENTENCE, NO_RECORD_SENTENCE } from "../src/verify/saves.js";
 
 const facts = (over: Partial<JourneyFacts>): JourneyFacts => ({ status: "passed", reason: null, finished: true, note: null, reportedFail: false, forPerson: false, refused: false, reloaded: false, undoChecked: false, ownWord: false, missing: [], ...over });
 
 describe("D#6: one sentence saying why a point came out as it did", () => {
   it.each<[string, Partial<JourneyFacts>, string]>([
-    ["passed", { reloaded: true, undoChecked: true }, "Passed: the tester recorded what the page showed, reloaded the page and checked the undo."],
+    ["passed", { reloaded: true, undoChecked: true }, "Passed: the tester recorded what the page showed, reloaded the page and says it checked the undo."],
+    ["passed", { reloaded: true, undoChecked: true, nothingChanged: true }, "Passed: the tester recorded what the page showed and reloaded the page."],
     ["passed, put back by the server", { reloaded: true, putBack: "done" }, "Passed: the tester recorded what the page showed and reloaded the page, and the server put the change back."],
     ["passed, still being put back", { putBack: "pending" }, "Passed: the tester recorded what the page showed, and the server is still putting a change back."],
     ["passed, not all put back", { putBack: "failed" }, "Passed: the tester recorded what the page showed, but not everything the check changed could be put back."],
@@ -68,5 +70,29 @@ describe("D#6: one sentence saying why a point came out as it did", () => {
     // Read as text: the card's imports resolve only in the browser and in its own tests.
     const card = readFileSync(path.resolve(__dirname, "../../../apps/workspace/apps/pipeline/pipeline-verify.js"), "utf8");
     for (const sentence of [...Object.values(NOT_CHECKED_SENTENCES), ...Object.values(UNSURE_SENTENCES), REPORTED_FAIL_SENTENCE, ...Object.values(UNJUDGED_SENTENCES), NOT_ANSWERED_SENTENCE]) expect(card).toContain(sentence);
+  });
+});
+
+describe("the card does not speak of an undo where nothing was changed", () => {
+  const view = (noted: { mark: string; kept: "nothing"; wrote: number } | undefined, writes: number | null = 0) =>
+    viewJourney({ id: "c1", source: "criterion" }, { id: "c1", result: "pass", steps: [{ did: "opened the page", dom_fact: "a list" }], console_errors: 0, undo_checked: true, reloaded: true, ...(writes === null ? {} : { writes_seen: writes }), ...(noted === undefined ? {} : { noted }) }, true, null, "playwright_runner")!;
+
+  it("says so for a point marked as changing nothing with no write seen, and keeps the tester's claim as its claim otherwise", () => {
+    const unchanged = view({ mark: "none", kept: "nothing", wrote: 0 });
+    expect(unchanged.why).toBe("Passed: the tester recorded what the page showed and reloaded the page.");
+    expect(unchanged.evidence.nothing_changed).toBe(true);
+    for (const noted of [undefined, { mark: "none", kept: "nothing" as const, wrote: 1 }]) {
+      expect(view(noted).why).toBe("Passed: the tester recorded what the page showed, reloaded the page and says it checked the undo.");
+      expect(view(noted).evidence.nothing_changed).toBeUndefined();
+    }
+  });
+
+  it("keeps the undo line for a point marked as changing nothing whose saves were answered with a redirect, or whose writes were not counted", () => {
+    // A 303 save is counted in `writes_seen` but is not an accepted write, so `wrote` stays 0.
+    for (const seen of [view({ mark: "none", kept: "nothing", wrote: 0 }, 2), view({ mark: "none", kept: "nothing", wrote: 0 }, null)]) {
+      expect(seen.why).toContain("says it checked the undo.");
+      expect(seen.evidence.nothing_changed).toBeUndefined();
+      expect(seen.evidence.undo_checked).toBe(true);
+    }
   });
 });
