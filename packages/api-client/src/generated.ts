@@ -840,6 +840,7 @@ export interface Operations {
               nothing_changed?: true;
               put_back_by_server?: true;
               put_back?: "done" | "pending" | "failed";
+              undone_under?: string;
             };
             console_errors: number;
             console_kinds?: Array<string>;
@@ -953,6 +954,7 @@ export interface Operations {
           nothing_changed?: true;
           put_back_by_server?: true;
           put_back?: "done" | "pending" | "failed";
+          undone_under?: string;
         };
         console_errors: number;
         console_kinds?: Array<string>;

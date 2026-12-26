@@ -119,6 +119,8 @@ export interface JourneyFacts {
   undoChecked: boolean;
   /** The record shows the point changed nothing, so there is no undo to speak of. */
   nothingChanged?: boolean;
+  /** Under which point the server's record shows this point's writes reversed, in our words. */
+  undoneUnder?: string;
   /** For a point that left its change to the server: how the record says that stands. Absent: the point left none, or there is no record. */
   putBack?: 'done' | 'pending' | 'failed';
   /** What the pass rule asks of this journey and the answer does not show. */
@@ -146,14 +148,18 @@ export function journeyWhy(f: JourneyFacts): string | null {
   return clause === null ? why : `${why} The check did not read ${quoted(clause)} as only backing out.`;
 }
 
+/** When the undo was, in words: `by` is one of the three names the card detail gives a point. */
+const undoneWhen = (by: string): string => (by === 'this point' ? 'in the same check' : by === 'another check' ? 'while running another check' : `while checking ${by}`);
+
 function outcomeWhy(f: JourneyFacts): string | null {
   if (!f.finished) return null;
   if (f.notChecked !== undefined) return NOT_CHECKED_SENTENCES[f.notChecked];
   if (f.status === 'skipped') return NOT_ANSWERED_SENTENCE;
   if (f.status === 'not_judged') return Object.hasOwn(UNJUDGED_SENTENCES, f.reason ?? '') ? UNJUDGED_SENTENCES[f.reason as keyof typeof UNJUDGED_SENTENCES] : NO_REASON_SENTENCE;
   if (f.status === 'passed') {
-    const did = ['recorded what the page showed', ...(f.reloaded ? ['reloaded the page'] : []), ...(f.undoChecked && f.nothingChanged !== true ? ['says it checked the undo'] : [])];
-    return `Passed: the tester ${list(did)}${f.putBack === undefined ? '' : PUT_BACK_WORDS[f.putBack]}.`;
+    const did = ['recorded what the page showed', ...(f.reloaded ? ['reloaded the page'] : []), ...(f.undoChecked && f.nothingChanged !== true && f.undoneUnder === undefined ? ['says it checked the undo'] : [])];
+    const seen = f.undoneUnder === undefined ? '' : `; the server saw this point's recorded change undone again ${undoneWhen(f.undoneUnder)}`;
+    return `Passed: the tester ${list(did)}${seen}${f.putBack === undefined ? '' : PUT_BACK_WORDS[f.putBack]}.`;
   }
   if (f.unsure !== undefined || f.reportedFail) {
     return (f.unsure !== undefined ? UNSURE_SENTENCES[f.unsure] : REPORTED_FAIL_SENTENCE) + (f.seenOn === undefined ? '' : ` Seen failing on version ${f.seenOn}; staging has changed since.`);

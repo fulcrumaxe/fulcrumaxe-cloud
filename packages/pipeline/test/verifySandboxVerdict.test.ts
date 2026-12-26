@@ -486,3 +486,24 @@ describe('item 427: the record of acts and the kinds of console error', () => {
     expect(result[1]).not.toHaveProperty('console_kinds');
   });
 });
+
+describe('under which point a change was undone', () => {
+  const on = ['0b0f6b52-6c1e-4d0f-9a3e-2f6a1a0b9c11'];
+  const sent = (verb: string, n: number) => ({ route: `POST /api/v1/work-items/:id/${verb}`, on, act: 0, n });
+  const acts = { journeys: { c1: { list: [], sent: [sent('close', 0)] }, c2: { list: [], sent: [sent('reopen', 1)] } } };
+  const rows = (context: Partial<SandboxVerdictContext>) =>
+    (sandboxVerdict(JOURNEYS, stored(answer({ acts, acts_v: 1, writes_seen: { c1: 1, c2: 1 } })), { ...CONTEXT, ...context }).input as unknown as { result: Array<Record<string, unknown>> }).result;
+
+  it('is noted on the point from the record of accepted writes, on a check that may save, and changes no result', () => {
+    const [c1, c2] = rows({ saves: true });
+    expect([c1!.undone_under, c2!.undone_under]).toEqual(['c2', undefined]);
+    expect(rows({ saves: true }).map((r) => r.result)).toEqual((sandboxVerdict(JOURNEYS, stored(answer({ writes_seen: { c1: 1, c2: 1 } })), { ...CONTEXT, saves: true }).input as unknown as { result: Array<{ result: string }> }).result.map((r) => r.result));
+    expect(rows({}).map((r) => r.undone_under)).toEqual([undefined, undefined]);
+  });
+
+  it('cannot be said by the tester: an answer naming it is rejected', () => {
+    const out = judge(stored(answer({}, { undone_under: 'c2' }))) as unknown as { status: string };
+    expect(out.status).toBe('unverified');
+  });
+});
+

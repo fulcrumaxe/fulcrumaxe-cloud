@@ -6541,6 +6541,9 @@
                                               "pending",
                                               "failed"
                                             ]
+                                          },
+                                          "undone_under": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -7400,6 +7403,9 @@
                                   "pending",
                                   "failed"
                                 ]
+                              },
+                              "undone_under": {
+                                "type": "string"
                               }
                             },
                             "required": [

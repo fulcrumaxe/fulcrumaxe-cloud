@@ -100,8 +100,11 @@ interface Kept {
   more: boolean;
   /** Writes of this journey's time that no act holds: past the cap, or with no act after them. */
   loose?: Counted;
-  /** The accepted writes this journey sent, each with the place in `list` of the act before it (-1 before any). For the stored record only. */
-  sent?: (AcceptedWrite & { act: number })[];
+  /**
+   * An empty or short list is never proof that an act saved nothing: a save the app starts on a timer (seen 1.5 s after a click) is listed under the next point,
+   * and the clicking point's list is empty with no mark.
+   * The accepted writes this journey sent, in the order they were accepted (`n`, across the run), each with the place in `list` of the act before it (-1 before any). For the stored record only. */
+  sent?: (AcceptedWrite & { act: number; n: number })[];
   sent_more?: true;
 }
 
@@ -346,11 +349,11 @@ export class ActLog {
     const all = driver.accepted?.() ?? [];
     const from = this.taken.get(driver) ?? 0;
     this.taken.set(driver, all.length);
-    for (const { by, ...write } of all.slice(from)) {
+    for (const [i, { by, ...write }] of all.slice(from).entries()) {
       const kept = by === undefined ? undefined : this.journeys.get(by);
       if (kept === undefined) continue;
       if ((kept.sent?.length ?? 0) >= SENT_PER_JOURNEY) kept.sent_more = true;
-      else (kept.sent ??= []).push({ ...write, act: kept.list.length - 1 });
+      else (kept.sent ??= []).push({ ...write, act: kept.list.length - 1, n: from + i });
     }
     const lost = driver.lostWrites?.();
     if (lost === undefined) return;
