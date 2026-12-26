@@ -11,6 +11,7 @@ import { recordRound } from "../../src/review/roundDecision.js";
 import { readVerdict } from "../../src/review/verdicts.js";
 import { namesDefect } from "@fx/core/src/runActions/retryKind.js";
 import { combineReviewAnswer } from "@fulcrumaxe/runner-protocol";
+import { reviewerUnverifiableSentence } from "@fx/core/src/work-items/activity.js";
 import { readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import { discussingItem } from "../plan/helpers/panelFixtures.js";
 import { createFakeExecutionTarget } from "../build/helpers/fakeExecutionTarget.js";
@@ -417,6 +418,7 @@ describe("a paired item: the wait reads the public pull request's CI", () => {
   it.each([
     ["a defect only in the block beside a structured [\"none\"]", { verdict: "unverifiable", findings: ["none"], unverifiable: [{ criterion: "AC1", reason: "no browser" }] }, { verdict: "unverifiable", findings: ["the total is wrong"], unverifiable: [{ criterion: "AC1", reason: "no browser" }] }, "fix"],
     ["two different verdicts, stored without a list", { verdict: "pass" }, { verdict: "unverifiable", unverifiable: [{ criterion: "AC1", reason: "no browser" }] }, "unverifiable"],
+    ["a defect in a block with no verdict word beside a structured pass", { verdict: "pass" }, { findings: ["the total is wrong"] }, "fix"],
   ] as const)("an acceptance tester with %s, under a green run: %s", async (_name, structured, block, decision) => {
     const w = await world({ repo: { checks: { [HEAD]: green } } });
     const stored = combineReviewAnswer({ ...structured }, { ...block }).answer!;
@@ -429,7 +431,50 @@ describe("a paired item: the wait reads the public pull request's CI", () => {
     }
     const round = await recordRound(h.runWriterPool, registry, { accountId: w.accountId, workItemId: w.workItemId, headSha: HEAD, prNumber: PR, requiredRoles: REQUIRED, verdicts: out }, gateOver(w));
     expect(round.decision).toBe(decision);
-    if (decision === "unverifiable") expect((await stops(w))[0]!.reasons).toEqual(["acceptance_tester", "verdicts_differ"]);
+    if (decision === "unverifiable") expect((await stops(w))[0]!.reasons).toEqual(["acceptance_tester", "acceptance_tester_differs", "verdicts_differ"]);
+  });
+
+  it("one reviewer's verdicts differ and another has a list: the stop names the listed run first and says both", async () => {
+    const w = await world({ repo: { checks: { [HEAD]: green } } });
+    const listed = { verdict: "unverifiable", unverifiable: [{ criterion: "AC1", reason: "no browser" }] };
+    const out: import("../../src/review/verdicts.js").GatheredVerdict[] = [];
+    const ids: Record<string, string> = {};
+    for (const r of REQUIRED) {
+      const id = (ids[r] = randomUUID());
+      const envelope = r === "code-reviewer" ? listed : combineReviewAnswer({ verdict: "pass" }, { verdict: "unverifiable" }).answer!;
+      await h.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, $4, 'production', 'succeeded', $5::jsonb, $6)", [id, w.accountId, w.workItemId, r, JSON.stringify(envelope), HEAD]);
+      out.push({ ...readVerdict("succeeded", envelope), role: r, runId: id });
+    }
+    const round = await recordRound(h.runWriterPool, registry, { accountId: w.accountId, workItemId: w.workItemId, headSha: HEAD, prNumber: PR, requiredRoles: REQUIRED, verdicts: out }, gateOver(w));
+    expect(round.decision).toBe("unverifiable");
+    const [stop] = await stops(w);
+    expect(stop).toMatchObject({ reasons: ["code_reviewer", "acceptance_tester", "acceptance_tester_differs", "verdicts_differ"] });
+    // The card reads the list from the run this fact names.
+    expect((await h.admin.query("SELECT run_id FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'reviewer_unverifiable'", [w.workItemId])).rows).toEqual([{ run_id: ids["code-reviewer"] }]);
+  });
+
+  const THREE = ["code-reviewer", "security-reviewer", "acceptance-tester"] as const;
+  const ORDERS = [["list", "nolist", "differ"], ["list", "differ", "nolist"], ["nolist", "list", "differ"], ["nolist", "differ", "list"], ["differ", "list", "nolist"], ["differ", "nolist", "list"]] as const;
+  it.each(ORDERS)("three reviewers that could not check (%s, %s, %s): the card shows the list and names the other two rightly", async (...kinds) => {
+    const w = await world({ repo: { checks: { [HEAD]: skippedToo } } });
+    const envelopes = {
+      list: { verdict: "unverifiable", unverifiable: [{ number: 1, criterion: "AC1", reason: "no browser" }] },
+      nolist: { verdict: "unverifiable" },
+      differ: combineReviewAnswer({ verdict: "pass" }, { verdict: "unverifiable" }).answer!,
+    };
+    const out: import("../../src/review/verdicts.js").GatheredVerdict[] = [];
+    for (const [i, r] of THREE.entries()) {
+      const id = randomUUID();
+      const envelope = envelopes[kinds[i]!];
+      await h.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, $4, 'production', 'succeeded', $5::jsonb, $6)", [id, w.accountId, w.workItemId, r, JSON.stringify(envelope), HEAD]);
+      out.push({ ...readVerdict("succeeded", envelope), role: r, runId: id });
+    }
+    await recordRound(h.runWriterPool, registry, { accountId: w.accountId, workItemId: w.workItemId, headSha: HEAD, prNumber: PR, requiredRoles: THREE, verdicts: out }, gateOver(w));
+    const card = reviewerUnverifiableSentence((await stops(w))[0]!.reasons!, envelopes.list.unverifiable)!;
+    const name = (kind: string) => THREE[kinds.indexOf(kind as "list")]!.replace("-", " ");
+    expect(card).toContain(`The ${name("list")} could not verify`);
+    expect(card).toContain(`The ${name("nolist")} also could not check something`);
+    expect(card).toContain(`The ${name("differ")} also gave two different verdicts`);
   });
 
   const OUR_APP = { __typename: "Bot", login: "fx-cloud-app[bot]" };

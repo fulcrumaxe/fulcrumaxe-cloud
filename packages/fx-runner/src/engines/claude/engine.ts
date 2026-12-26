@@ -183,7 +183,7 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
     if (browserMethod === "playwright_runner") clearVerifyLeftovers(jobDir);
     // The shell sandbox must be able to start a Bash call under this job's own rules. If bubblewrap refuses, every Bash call would fail and the agent would loop to "incomplete", so the run ends now.
     if (await (config.bashSandboxUnusable ?? bashSandboxUnusableFor)(files.settings, workdir, path.join(jobDir, "probe"), { env, spawn: spawnFn, launch: config.launch, shimDirs: config.envOptions?.frontPathDirs ?? [] })) throw new EngineRefusal("sandbox_unusable");
-    // A review also hands its verdict in as structured output, unless the switch on this machine says "off".
+    // A review also hands its verdict in as structured output only where the switch on this machine says "on".
     const reviewSchema = reviewSchemaFor(opts.role, reviewSchemaSwitch());
     const schema = structuredSchemaFor(opts.role) ?? reviewSchema;
     const argv = claudeArgv({ cliModel: opts.model, roleTools, allowRules: [...confineFileTools(roleTools, path.resolve(workdir)), ...((opts as EngineStartOptions).spillDir === undefined ? [] : readRulesFor((opts as EngineStartOptions).spillDir!))], ...files, web: webToolsFor(opts.role), chrome: chromeFlagFor(opts.role, (opts as EngineStartOptions).browserMethod), ...(schema === undefined ? {} : { jsonSchema: schema }), ...(resumeSessionId === undefined ? {} : { resumeSessionId }) });

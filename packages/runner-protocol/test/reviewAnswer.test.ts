@@ -56,7 +56,7 @@ describe("both places read together", () => {
   it("joins findings, unchecked criteria and follow-ups, drops what says nothing and exact repeats, in every form", () => {
     const { answer } = combineReviewAnswer(
       { ...could, findings: ["none", "a.ts:1 - x"], unverifiable: [{ criterion: "A", reason: "r" }], follow_ups: [{ title: "T" }] },
-      { ...could, findings: { file: "b.ts", message: "y" }, unverifiable: { criterion: "B", reason: "r" }, follow_ups: [{ title: "T" }, { title: "U" }] },
+      { ...could, findings: { file: "b.ts", message: "y" }, unverifiable: [{ criterion: "B", reason: "r" }], follow_ups: [{ title: "T" }, { title: "U" }] },
     );
     expect(answer).toMatchObject({ findings: ["a.ts:1 - x", { file: "b.ts", message: "y" }], unverifiable: [{ criterion: "A", reason: "r" }, { criterion: "B", reason: "r" }], follow_ups: [{ title: "T" }, { title: "U" }] });
     expect(combineReviewAnswer({ ...could, findings: ["none"] }, { ...could, findings: "the total is wrong" }).answer).toMatchObject({ findings: ["the total is wrong"] });
@@ -69,6 +69,19 @@ describe("both places read together", () => {
     expect(answer!.summary).toBe(`Structured answer (pass): ready to merge\nFinal block (needs-fix): ${"s".repeat(260)}`);
   });
 
+  it("\"could not check\" without a readable list in one place is not covered by the other place's list", () => {
+    const listed = { verdict: "unverifiable", unverifiable: [{ criterion: "AC1", reason: "r" }] };
+    for (const [structured, block] of [[{ verdict: "unverifiable" }, listed], [listed, { verdict: "unverifiable", unverifiable: ["AC2"] }]] as const) {
+      const { answer } = combineReviewAnswer(structured, block);
+      expect(answer).not.toHaveProperty("unverifiable");
+      expect(answer).toMatchObject({ verdict: "unverifiable", not_checked: expect.stringContaining("AC1") });
+    }
+  });
+
+  it("a block with no verdict word that lists unchecked points differs from a pass", () => {
+    expect(combineReviewAnswer({ verdict: "pass" }, { unverifiable: [{ criterion: "AC1", reason: "r" }] }).answer).toMatchObject({ verdict: "unverifiable", verdicts_differ: true, not_checked: "AC1" });
+  });
+
   it("a block with no verdict word is not a second verdict, and its note is kept", () => {
     const out = combineReviewAnswer({ verdict: "needs-fix" }, { done: "half", next: "the rest", paths: ["a.ts"] });
     expect(out.differ).toBeUndefined();
@@ -77,12 +90,13 @@ describe("both places read together", () => {
 
   it("with no structured answer only what is stricter than a pass stands", () => {
     const alone = (block: Record<string, unknown>) => combineReviewAnswer(undefined, block).answer;
-    for (const block of [{ verdict: "pass" }, { verdict: " PASS " }, { verdict: "unverifiable", unverifiable: [{ criterion: "c" }] }, { verdict: "unverifiable", findings: ["none"] }]) expect(alone(block), JSON.stringify(block)).toBeUndefined();
-    for (const block of [{ verdict: "needs-fix" }, { verdict: "fail" }, { verdict: "unverifiable", findings: ["x"] }, { verdict: "checkpoint" }, { done: "half" }]) expect(alone(block), JSON.stringify(block)).toEqual(block);
+    for (const block of [{ verdict: "pass" }, { verdict: " PASS " }, { verdict: "unverifiable", unverifiable: [{ criterion: "c" }] }, { verdict: "unverifiable", findings: ["none"], unverifiable: [{ criterion: "c" }] }]) expect(alone(block), JSON.stringify(block)).toBeUndefined();
+    for (const block of [{ verdict: "needs-fix" }, { verdict: "fail" }, { verdict: "unverifiable", findings: ["x"] }, { verdict: "checkpoint" }, { done: "half" }, { verdict: "unverifiable" }, { verdict: "unverifiable", unverifiable: ["AC1"] }]) expect(alone(block), JSON.stringify(block)).toEqual(block);
     expect(combineReviewAnswer(undefined, undefined).answer).toBeUndefined();
   });
 
-  it("an answer that was there and cannot be used is no verdict, whatever the block says", () => {
-    expect(combineReviewAnswer(null, { verdict: "needs-fix" }).answer).toBeUndefined();
+  it("an answer that cannot be used leaves a needs-fix or fail block standing, and nothing that could count as a pass", () => {
+    for (const verdict of ["needs-fix", "fail"]) expect(combineReviewAnswer(null, { verdict }).answer).toEqual({ verdict });
+    for (const block of [{ verdict: "pass" }, { verdict: "unverifiable", unverifiable: [{ criterion: "c" }] }, undefined]) expect(combineReviewAnswer(null, block).answer).toBeUndefined();
   });
 });

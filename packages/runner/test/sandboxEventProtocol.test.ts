@@ -378,10 +378,26 @@ describe("a review asked for a structured answer (--json-schema)", () => {
     expect(last?.agentOutput).toMatchObject({ verdict: "unverifiable", verdicts_differ: true });
   });
 
-  it.each([["not an object", "pass"], ["too large", { verdict: "pass", pad: "x".repeat(300 * 1024) }]])("a structured answer that is %s is no verdict, never read as absent", async (_name, bad) => {
-    const { last, events } = await ask([block({ verdict: "needs-fix" }), result("", { structured_output: bad })]);
-    expect(last?.agentOutput).toBeUndefined();
-    expect(events[0]).toMatchObject({ how: "unusable" });
+  it.each([["not an object", "pass"], ["too large", { verdict: "pass", pad: "x".repeat(300 * 1024) }]])("a structured answer that is %s is never a pass, and a needs-fix block beside it stands", async (_name, bad) => {
+    const stands = await ask([block({ verdict: "needs-fix" }), result("", { structured_output: bad })]);
+    expect(stands.last?.agentOutput).toEqual({ verdict: "needs-fix" });
+    expect(stands.events[0]).toMatchObject({ how: "unusable" });
+    expect((await ask([block({ verdict: "pass" }), result("", { structured_output: bad })])).last?.agentOutput).toBeUndefined();
+  });
+
+  it.each([[true, { structuredReview: true }], [false, {}]] as const)("the launch hands over what it decided: form on %s", async (on, saved) => {
+    const h = harness();
+    const handed: unknown[] = [];
+    const { hookFired } = await start(h, { handOff: async (c) => void handed.push(c) }, on);
+    await hookFired;
+    const { cmdId, startedMs, ...rest } = handed[0] as { cmdId: string; startedMs: number };
+    expect(rest).toEqual(saved);
+  });
+
+  it("a result line carrying null is not answered, with its own word, and erases nothing", async () => {
+    const none = await ask([block({ verdict: "needs-fix" }), result("", { structured_output: null })]);
+    expect(none.last?.agentOutput).toEqual({ verdict: "needs-fix" });
+    expect(none.events[0]).toMatchObject({ how: "null_answer" });
   });
 
   it("says so where the run never had the answer tool", async () => {
