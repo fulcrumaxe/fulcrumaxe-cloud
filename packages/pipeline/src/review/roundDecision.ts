@@ -178,11 +178,13 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
     });
   } else if (decision === "unverifiable") {
     const unverifiable = input.verdicts.filter((v) => v.unverifiable === true && input.requiredRoles.includes(v.role));
-    const runId = unverifiable[0]!.runId;
+    // The card reads the list from this run, so one with a readable list comes first, then one whose verdicts differ; its role is the first reason.
+    const shownRun = unverifiable.find((v) => !unread.has(v.runId) && !differ.has(v.runId)) ?? unverifiable.find((v) => differ.has(v.runId)) ?? unverifiable[0]!;
+    const runId = shownRun.runId;
     // Where only the acceptance tester could not verify, the checks could have stood in: say why they did not. A green that simply is not all green keeps no word.
     const coverable = unverifiable.every((v) => v.role === "acceptance-tester");
     const why = !coverable || wait.state !== "settled" ? [] : wait.privateCopy === true ? [UNVERIFIABLE_PRIVATE_COPY_REASON] : wait.allGreen === true ? [UNVERIFIABLE_NO_COVER_REASON] : [];
-    const reasons = [...[...new Set(unverifiable.map((v) => toCode(v.role)))].slice(0, 4), ...(unverifiable.every((v) => differ.has(v.runId)) ? [VERDICTS_DIFFER_REASON] : unverifiable.every((v) => unread.has(v.runId)) ? [UNVERIFIABLE_LIST_UNREAD_REASON] : why)];
+    const reasons = [...[...new Set([shownRun, ...unverifiable].map((v) => toCode(v.role)))].slice(0, 4), ...(unverifiable.some((v) => differ.has(v.runId)) ? [...unverifiable.filter((v) => differ.has(v.runId)).map((v) => `${toCode(v.role)}_differs`), VERDICTS_DIFFER_REASON] : unverifiable.every((v) => unread.has(v.runId)) ? [UNVERIFIABLE_LIST_UNREAD_REASON] : why)];
     await withTenant(pool, input.accountId, async (client) => {
       // The same shape as reviewer_no_verdict: the move to Needs a person and the escalation fact are one transaction, and an item already there only gets the fact
       // (Needs a person has no edge to itself). The criteria and the reasons stay in the reviewer's run; the card reads them from there by this fact's run id.

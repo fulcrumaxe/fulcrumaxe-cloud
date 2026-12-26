@@ -179,7 +179,7 @@ export interface StartDetachedOptions extends Omit<StartOptions, "onEvent" | "sa
    * D#2 RLR-5: the run is read in slices by later invocations, not by this one. Called once the agent command exists (and has not been stopped), with its id and
    * start time; the launch then ends without reading a record, `hookFired` resolving with nothing. A failure of the callback fails the launch like any other.
    */
-  handOff?(c: { cmdId: string; startedMs: number }): Promise<void>;
+  handOff?(c: { cmdId: string; startedMs: number; structuredReview?: true }): Promise<void>;
   /** D#2 H09b2 fix round 1 (S-MUST 2): may return a promise -- see
    * `@fx/runtime`'s `StartOptions.onEvent` for why every runtime awaits it
    * before producing the next event. */
@@ -236,6 +236,8 @@ export interface ReadSliceOptions
   startedMs?: number;
   /** Epoch ms at which the slice ends and hands over. */
   untilMs: number;
+  /** The command was started asking for a structured answer (saved at its launch). Absent: it was not, whatever this reader's own setting says. */
+  structuredReview?: boolean;
   /** Ends the slice after this many records (a record boundary): a seam for tests and fault injection. */
   maxRecords?: number;
   /** Checkpoint cadence while records are being processed; default 10 s. */

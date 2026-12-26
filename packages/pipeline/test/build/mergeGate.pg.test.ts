@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { combineReviewAnswer } from "@fulcrumaxe/runner-protocol";
 import { autoMergeAllowed } from "../../../trust/src/work-gate.js";
 import { dispatchReviewers } from "../../src/build/stageMachine.js";
 import {
@@ -577,6 +578,13 @@ const CASES: Case[] = [
   {
     name: "acceptance-tester with two different verdicts is not covered, whatever CI says",
     runs: [pass("code-reviewer"), { role: "acceptance-tester", envelope: { verdict: "unverifiable", unverifiable: [{ criterion: "two verdicts" }], verdicts_differ: true } }],
+    ci: "all_succeeded",
+    expect: "human",
+    reasons: ["verdict_not_pass_acceptance_tester"],
+  },
+  {
+    name: "a structured pass beside a block that names a defect and has no verdict word blocks, whatever CI says",
+    runs: [pass("code-reviewer"), { role: "acceptance-tester", envelope: combineReviewAnswer({ verdict: "pass" }, { findings: ["the total is wrong"] }).answer }],
     ci: "all_succeeded",
     expect: "human",
     reasons: ["verdict_not_pass_acceptance_tester"],

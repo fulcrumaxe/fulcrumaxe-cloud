@@ -738,13 +738,13 @@ export class SandboxTarget implements ExecutionTarget {
    * D#2 RLR-5: the hand-over of a started command to the sliced reader, or undefined when this deployment reads in the starting invocation. The port calls it
    * once the command exists and before the launch counts as done: the reader row (with the command id) is inserted, so the first slice can find the command.
    */
-  private handOffOf(run: ExecutionRun, bk: RunBookkeeping): { call: (c: { cmdId: string; startedMs: number }) => Promise<void>; startedMs?: number } | undefined {
+  private handOffOf(run: ExecutionRun, bk: RunBookkeeping): { call: (c: { cmdId: string; startedMs: number; structuredReview?: true }) => Promise<void>; startedMs?: number } | undefined {
     // Only a caller that also starts the slice follower (it sets `run.slice`) hands a run over: nothing else would ever read it.
     if (run.slice !== true || this.deps.reader === undefined || this.deps.sandboxPort.readSlice === undefined) return undefined;
-    const out: { call: (c: { cmdId: string; startedMs: number }) => Promise<void>; startedMs?: number } = {
+    const out: { call: (c: { cmdId: string; startedMs: number; structuredReview?: true }) => Promise<void>; startedMs?: number } = {
       call: async (c) => {
         // A row that already exists belongs to an earlier command of this run: its cursor says nothing about this one, so the launch fails (closed) rather than read the wrong file.
-        if (!(await insertReader(this.deps.pool, { accountId: run.accountId, runId: run.id, cmdId: c.cmdId }))) throw new Error("sandbox target: the run already has a reader row");
+        if (!(await insertReader(this.deps.pool, { accountId: run.accountId, runId: run.id, cmdId: c.cmdId, ...(c.structuredReview === true && { structuredReview: true as const }) }))) throw new Error("sandbox target: the run already has a reader row");
         // The caps and limits a slice will enforce are stored HERE, from the input this invocation resolved and reserved against; a later slice trusts this copy, never the follower's.
         await setReaderFacts(this.deps.pool, { accountId: run.accountId, runId: run.id, facts: sliceFactsOf(run) as unknown as Record<string, unknown> });
         bk.handedOff = true;
@@ -1338,6 +1338,7 @@ export class SandboxTarget implements ExecutionTarget {
         onContextFigure: this.figureOf(run, bk),
         onEvent,
         cmdId: lease.cmdId,
+        ...((lease.sideEffects as { structuredReview?: unknown }).structuredReview === true && { structuredReview: true }),
         sessionId,
         cursor: { nextSeq: cursorSeqOfRow(lease.nextSeq), byteOffset: lease.byteOffset, readFailures: lease.readFailures },
         ...(saved?.reader !== undefined && { restore: { guard: saved.guard, sideEffects, reader: saved.reader } }),

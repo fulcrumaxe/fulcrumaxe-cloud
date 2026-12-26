@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { AGENT_OUTPUT_LIMITS } from "../src/agentOutput.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { commit, insertReader, releaseLease, renewLease, takeLease, type ReaderCommit } from "../src/readerStore.js";
+import { createSideEffects, parseSideEffects } from "../src/readerState.js";
 import { insertAgentRun } from "../src/runStatusWriter.js";
 import { seedAccount } from "./helpers/seed.js";
 import { pgHarness } from "./helpers/pgHarness.js";
@@ -40,6 +41,18 @@ describe("run-log reader store [pg]", () => {
     const { accountId, runId } = await newReader();
     expect(await insertReader(db.runWriterPool, { accountId, runId, cmdId: "cmd-2" })).toBe(false);
     expect((await db.admin.query(`SELECT cmd_id FROM run_log_readers WHERE run_id = $1`, [runId])).rows[0].cmd_id).toBe("cmd-1");
+  });
+
+  it("keeps the launch's decision to ask for a structured answer across saves, and the saved counters still read", async () => {
+    const accountId = randomUUID();
+    await seedAccount(db.admin, accountId);
+    const { id: runId } = await insertAgentRun(db.runWriterPool, { id: randomUUID(), accountId, role: "executor", runtime: "production" });
+    await insertReader(db.runWriterPool, { accountId, runId, cmdId: "cmd-1", structuredReview: true });
+    const lease = (await takeLease(db.runWriterPool, { accountId, runId }))!;
+    expect(lease.sideEffects).toEqual({ structuredReview: true });
+    expect(parseSideEffects(lease.sideEffects)).toEqual(createSideEffects());
+    await save(accountId, runId, lease.epoch, { sideEffects: { ...createSideEffects() } });
+    expect((await row(runId)).side_effects).toMatchObject({ structuredReview: true });
   });
 
   it("a lease race: of two takers exactly one wins, every time", async () => {
