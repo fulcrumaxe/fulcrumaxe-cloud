@@ -169,7 +169,7 @@ describe("a job with a check", () => {
     expect(r.order).toEqual(["agent", "check", "sandbox_deleted", "publish", "hook"]);
     expect(r.checkInputs).toEqual([{ base: PIN, baseDir: expect.stringMatching(/^\/mirrors\/.*\.git$/), argv: CHECK.argv, devShell: true }]);
     expect(bodies("/done")).toHaveLength(1);
-    expect(bodies("/done")[0]!.check).toEqual(PASSED);
+    expect(bodies("/done")[0]!.check).toEqual({ ...PASSED, commit: HEAD });
     expect(runEnded()).toEqual([]);
   });
 
@@ -258,8 +258,15 @@ describe("a job with a check", () => {
     expect(r.order).toEqual(["agent", "check", "sandbox_deleted", "publish"]);
     expect(runEnded()).toEqual([expect.objectContaining({ reason: "check_failed" })]);
     expect(runEnded()[0]).not.toHaveProperty("detail");
-    expect(bodies("/done")[0]!.check).toEqual(FAILED);
+    expect(bodies("/done")[0]!.check).toEqual({ ...FAILED, commit: HEAD });
     expect(["completed", "stopped"]).toContain(result.status);
+  });
+
+  it("when nothing was published, done names no commit: the result belongs to none", async () => {
+    const r = rig({ tip: BASE });
+    await r.handle(await r.claim(withCheck()));
+    expect(r.order).toContain("check");
+    expect(bodies("/done")[0]!.check).toEqual(PASSED);
   });
 
   it("a timed-out check is a failure in the same way", async () => {
@@ -268,7 +275,7 @@ describe("a job with a check", () => {
     await r.handle(await r.claim(withCheck()));
     expect(r.order).not.toContain("hook");
     expect(runEnded().map((e) => e.reason)).toEqual(["check_failed"]);
-    expect(bodies("/done")[0]!.check).toEqual(timedOut);
+    expect(bodies("/done")[0]!.check).toEqual({ ...timedOut, commit: HEAD });
   });
 
   it("a check that needs the dev shell when none was built is not run, never passes, and says check_no_dev_shell", async () => {
@@ -276,14 +283,14 @@ describe("a job with a check", () => {
     await r.handle(await r.claim(withCheck()));
     expect(r.order).toEqual(["agent", "sandbox_deleted", "publish"]);
     expect(runEnded()).toEqual([expect.objectContaining({ reason: "check_failed", detail: "check_no_dev_shell" })]);
-    expect(bodies("/done")[0]!.check).toEqual(NO_SHELL);
+    expect(bodies("/done")[0]!.check).toEqual({ ...NO_SHELL, commit: HEAD });
   });
 
   it("a check without the dev shell runs where there is none", async () => {
     const r = rig({ shell: false });
     await r.handle(await r.claim(jobFor({ check: { ...CHECK, dev_shell: false } })));
     expect(r.order).toEqual(["agent", "check", "sandbox_deleted", "publish", "hook"]);
-    expect(bodies("/done")[0]!.check).toEqual(PASSED);
+    expect(bodies("/done")[0]!.check).toEqual({ ...PASSED, commit: HEAD });
   });
 
   it("a handler with no check step wired fails the check, it does not pass by default", async () => {
@@ -377,7 +384,7 @@ describe("a job with a check whose Spec lists a route (#751)", () => {
     await r.handle(await r.claim(scoped()));
     expect(ran).toEqual(["gen-openapi", "gen-client"]);
     expect(r.order).toContain("check");
-    expect(bodies("/done")[0]!.check).toEqual({ ...PASSED, derived_fresh: ["api/openapi.json", "client/generated.ts"] });
+    expect(bodies("/done")[0]!.check).toEqual({ ...PASSED, derived_fresh: ["api/openapi.json", "client/generated.ts"], commit: HEAD });
     expect(steps.some((l) => l.includes("out_of_scope"))).toBe(false);
     expect(steps.some((l) => l.includes("generated files checked against a fresh run (2 equal)"))).toBe(true);
   });
@@ -592,7 +599,7 @@ describe("a job with a check and the Spec's file scope (D#6 SCOPE-IN-JOB)", () =
     await r.handle(await r.claim(scoped()));
     expect(r.order).toEqual(["agent", "changed_files", "check", "sandbox_deleted", "publish", "hook"]);
     expect(c.calls).toEqual([{ workspace: expect.any(String), base: PIN }]);
-    expect(bodies("/done")[0]!.check).toEqual(PASSED);
+    expect(bodies("/done")[0]!.check).toEqual({ ...PASSED, commit: HEAD });
     expect(runEnded()).toEqual([]);
     expect(steps.some((l) => l.includes("out_of_scope"))).toBe(false);
   });
@@ -608,7 +615,7 @@ describe("a job with a check and the Spec's file scope (D#6 SCOPE-IN-JOB)", () =
     // A check that did not pass leaves the public-push hook alone, as for any failed check.
     expect(r.order).not.toContain("hook");
     expect(bodies("/done")).toHaveLength(1);
-    expect(bodies("/done")[0]!.check).toEqual({ exit_code: null, duration_ms: 0, timed_out: false, skipped_tests: null, summary: "the check was not run: 2 changed files are outside the Spec's file list\nout of scope files (2): (and 2 more)\n", reason: "out_of_scope" });
+    expect(bodies("/done")[0]!.check).toEqual({ exit_code: null, duration_ms: 0, timed_out: false, skipped_tests: null, summary: "the check was not run: 2 changed files are outside the Spec's file list\nout of scope files (2): (and 2 more)\n", reason: "out_of_scope", commit: HEAD });
     expect(runEnded().map((e) => e.reason)).toEqual(["check_failed"]);
     expect(steps.some((l) => l.includes("check not run (out_of_scope, 2 files)"))).toBe(true);
     // Nothing from the changed paths is written anywhere the cloud or the journal sees.
@@ -869,7 +876,7 @@ describe("a fix round whose branch tip is still its start commit (D#6 RUNNER-CHE
     const r = rig({ tip: HEAD });
     await r.handle(await r.claim(fixJob()));
     expect(r.order).toContain("check");
-    expect(bodies("/done")[0]!.check).toEqual(PASSED);
+    expect(bodies("/done")[0]!.check).toEqual({ ...PASSED, commit: HEAD });
   });
 
   it("a tip that cannot be read (null, a throw, or not a full commit id) runs the check", async () => {

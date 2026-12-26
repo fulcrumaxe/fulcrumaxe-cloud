@@ -60,6 +60,8 @@ export interface FinishRunnerDoneInput extends HeartbeatRunnerRunInput {
   contextLedger?: ContextLedgerBody;
   /** D#6 R-CHK-3: the check result (already schema-checked, and only for a run whose signed job carried a check). Recorded in `run_checks` in the transaction that ends the run. */
   check?: DoneCheck;
+  /** The commit (confirmed by the facade, or null) and command the check answers for; stored beside it. */
+  checkedOn?: { headSha: string | null; commandSha256: string };
   /** The Claude Code session the run ended in (already shape-checked by the protocol); stored in `cc_session_id`. */
   sessionId?: string;
   /** The runner's own output envelope: advisory, stored after redaction and capped in bytes. */
@@ -235,8 +237,8 @@ async function recordRunnerCheck(client: PoolClient, input: FinishRunnerDoneInpu
   if (check === undefined || input.verdict.failureReason === "taken_over") return;
   const summary = redactText(check.summary, []).slice(0, 4096);
   await client.query(
-    `INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, skipped_tests, summary, reason) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [input.accountId, input.runId, check.exit_code, check.duration_ms, check.timed_out, check.skipped_tests, summary, check.reason === undefined ? null : checkNotRunReason(check.reason)],
+    `INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, skipped_tests, summary, reason, head_sha, command_sha256, lease_generation) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [input.accountId, input.runId, check.exit_code, check.duration_ms, check.timed_out, check.skipped_tests, summary, check.reason === undefined ? null : checkNotRunReason(check.reason), input.checkedOn?.headSha ?? null, input.checkedOn?.commandSha256 ?? null, input.leaseGeneration],
   );
   // D#6 CHECK-FAILFILES-TO-CLOUD: the failing test files `normaliseCheck` kept (names only, bounded), for the card and the fix round to read back.
   const files = readCheckFailedFiles(check.failed_files, check.failed_files_more);

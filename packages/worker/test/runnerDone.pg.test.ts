@@ -889,6 +889,24 @@ describe("runner done [pg]", () => {
       await expect(admin.query("INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, summary) VALUES ($1, $2, 1, 1, false, $3)", [A.accountId, second, "z".repeat(4097)])).rejects.toThrow();
     });
 
+    it("records the commit, the command's digest and the lease beside the result (1252); without them they are null, and the run says which rules it was made under", async () => {
+      const columns = async (id: string) =>
+        (await admin.query("SELECT c.head_sha, c.command_sha256, c.lease_generation, r.check_rules FROM run_checks c JOIN agent_runs r ON r.account_id = c.account_id AND r.id = c.run_id WHERE c.run_id = $1", [id])).rows;
+      const id = await pending();
+      const g = await claimed(id);
+      const checkedOn = { headSha: "c".repeat(40), commandSha256: "e".repeat(64) };
+      await facade.finishRunnerDone({ ...lease(id, g), verdict: failedVerdict(`fx/${id}-g${g}`), check: result(), checkedOn });
+      expect(await columns(id)).toEqual([{ head_sha: checkedOn.headSha, command_sha256: checkedOn.commandSha256, lease_generation: g, check_rules: 1 }]);
+      const bare = await pending();
+      const bg = await claimed(bare);
+      await facade.finishRunnerDone({ ...lease(bare, bg), verdict: failedVerdict(`fx/${bare}-g${bg}`), check: result() });
+      expect(await columns(bare)).toEqual([{ head_sha: null, command_sha256: null, lease_generation: bg, check_rules: 1 }]);
+      const second = await pending();
+      for (const [column, value] of [["head_sha", "main"], ["command_sha256", "e".repeat(40)], ["lease_generation", "-1"]]) {
+        await expect(admin.query(`INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, summary, ${column}) VALUES ($1, $2, 0, 1, false, '', $3)`, [A.accountId, second, value])).rejects.toThrow();
+      }
+    });
+
     // D#6 R-CHK-3d (migration 0891): the optional reason code.
     const reasonOf = async (id: string) => (await admin.query("SELECT reason FROM run_checks WHERE account_id = $1 AND run_id = $2", [A.accountId, id])).rows[0]!.reason as string | null;
 

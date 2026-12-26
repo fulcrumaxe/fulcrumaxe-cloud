@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { CHECK_FAILED_FILES_DROPPED, CHECK_FIX_SCOPE_EXTRA_MAX, checkFixScopeExtra, DONE_RETRY_AFTER_SECONDS, DoneMessage, DoneReply, DoneRetryReply, SURVEY_ROLE, SignedJobSchema, privateOnlyEditsNotAllowed, readSurveyOutput, readDerivedFresh, pathsOutsideScopeFresh, type DoneCheck, type Job, type StopReason } from "@fulcrumaxe/runner-protocol";
 import type { CloudClose, ScopeRefusal } from "@fx/core/src/work-items/scopeRefusal.js";
 import { DERIVED_FILE_RULES } from "@fx/core/src/specs/derivedFileRules.js";
@@ -19,7 +20,7 @@ import {
 } from "./http.js";
 import { stopReply } from "./heartbeat.js";
 import { loadAcceptanceScope, loadPrivateOnlyRule, type AcceptanceScope, type PrivateOnlyRule, type TenantQueryable } from "./acceptanceScope.js";
-import { RunPullRequestError, loadRunPullRequestText, type PullRequestRef, type PullRequestRepo, type RunPullRequestPort, type RunPullRequestText } from "./runPullRequest.js";
+import { RunPullRequestError, loadRunPullRequestText, type BranchState, type PullRequestRef, type PullRequestRepo, type RunPullRequestPort, type RunPullRequestText } from "./runPullRequest.js";
 import { normaliseCheck } from "./checkResult.js";
 import { checkConflictAttestation, storeConflictAttestation } from "./conflictAttest.js";
 import { verifyRunnerRequest } from "./verifyRunnerRequest.js";
@@ -110,7 +111,7 @@ export async function doneRun(deps: RunnerCloudDeps, req: RunnerHttpRequest, run
       // D#600 CX-1b: checked by the strict schema above; absent from an older runner, which the store records as `partial`.
       ...(message.context_ledger === undefined ? {} : { contextLedger: message.context_ledger }),
       // D#6 R-CHK-3: recorded only when `decide` accepted it, that is when the run's own signed job carried a check.
-      ...(decided.check === undefined ? {} : { check: decided.check }),
+      ...(decided.check === undefined ? {} : { check: decided.check, ...(decided.checkedOn === undefined ? {} : { checkedOn: decided.checkedOn }) }),
     }),
   );
   if (finished.kind === "fenced") return stopReply(finished.reason);
@@ -128,7 +129,13 @@ const retryReply = (): RunnerHttpResponse => ({
   headers: { "retry-after": String(DONE_RETRY_AFTER_SECONDS) },
 });
 
-type Decision = { kind: "verdict"; verdict: RunnerDoneStored; check?: DoneCheck; survey?: SurveyDone } | { kind: "retry" } | { kind: "stop"; reason: StopReason };
+/** What a stored check answers for: the commit it ran on, when the cloud could confirm it, and the command the run's signed job asked for. */
+export interface CheckedOn {
+  headSha: string | null;
+  commandSha256: string;
+}
+
+type Decision = { kind: "verdict"; verdict: RunnerDoneStored; check?: DoneCheck; checkedOn?: CheckedOn; survey?: SurveyDone } | { kind: "retry" } | { kind: "stop"; reason: StopReason };
 const verdictOf = (verdict: RunnerDoneStored): Decision => ({ kind: "verdict", verdict });
 const failed = (failureReason: NonNullable<RunnerDoneStored["failureReason"]>, extra: Partial<RunnerDoneStored> = {}): Decision =>
   verdictOf({ outcome: "failed", failureReason, prNumber: null, ...extra });
@@ -207,6 +214,15 @@ async function loadContext(client: TenantQueryable, i: { accountId: string; runI
 /** The change types that pass when the path is in scope (C23 section 3). A copy deletes nothing and a deletion reports its own path. */
 const PASSING_CHANGE_TYPES: ReadonlySet<string> = new Set(["ADDED", "MODIFIED", "CHANGED", "DELETED", "COPIED"]);
 
+const commandDigest = (check: NonNullable<Job["check"]>): string => createHash("sha256").update(JSON.stringify([check.argv, check.dev_shell])).digest("hex");
+
+/**
+ * The commit the runner names is recorded only when it is the tip of this run's own branch, that branch is ahead of its base, and it is not where the run started: a
+ * report can name neither another branch's commit nor the untouched base.
+ */
+const namedTip = (state: BranchState | undefined, named: string | undefined, ctx: DoneContext): string | null =>
+  named !== undefined && state !== undefined && state.exists && state.aheadBy !== null && state.aheadBy > 0 && state.headOid === named && named !== ctx.dispatchBase?.oid ? named : null;
+
 /** D#6 R-CHK-3: a check passes only on exit 0 inside its cap. No exit status (never started) and a kill at the cap both fail, and so does a result the runner gave a reason for (R-CHK-3d: it was not run safely). */
 export const checkPassed = (check: DoneCheck): boolean => check.exit_code === 0 && !check.timed_out && check.reason === undefined;
 
@@ -254,7 +270,18 @@ async function decide(deps: RunnerCloudDeps, i: { accountId: string; runnerId: s
     if (norm.outOfContract !== null || (!checkPassed(norm.check) && !scopeHint && !noChangeHint)) {
       // The runner pushed the work to the run branch before reporting; recording it (with no pull request) is what lets the fix round continue from its tip.
       const branch = branchOf(ctx.job, i);
-      return { ...(failed("check_failed", RUNNER_RUN_BRANCH.test(branch) ? { branch } : {}) as Extract<Decision, { kind: "verdict" }>), check: norm.check };
+      // Which commit failed. GitHub not answering for a moment is asked again (the row is written once); a permanent refusal records none, and the failure holds either way.
+      let state: BranchState | undefined;
+      if (runnerReported?.commit !== undefined) {
+        try {
+          state = await port.branchState({ repo: ctx.repo, branch, base: await port.defaultBranch(ctx.repo) });
+        } catch (error) {
+          if (!(error instanceof RunPullRequestError)) throw error;
+          if (error.retryable) return { kind: "retry" };
+        }
+      }
+      const on = { headSha: namedTip(state, runnerReported?.commit, ctx), commandSha256: commandDigest(ctx.job.check) };
+      return { ...(failed("check_failed", RUNNER_RUN_BRANCH.test(branch) ? { branch } : {}) as Extract<Decision, { kind: "verdict" }>), check: norm.check, checkedOn: on };
     }
     reported = norm.check;
   }
@@ -263,9 +290,15 @@ async function decide(deps: RunnerCloudDeps, i: { accountId: string; runnerId: s
   // A check the runner did not run on a scope hint did not pass on the head, so it never lends the fix round its no-commit exception either.
   const checkPassedOnHead = ctx.job.check !== undefined && reported !== undefined && !scopeHint && !noChangeHint;
   const log = deps.log ?? ((line: string) => console.warn(line));
-  const judged = await judgeRun(port, ctx, ctx.repo, ctx.job, i, log, checkPassedOnHead, (refusal) => refuseScope(deps, i, refusal, log), (close) => holdCloudClose(deps, i, close, log), scopeHint, checkPassedOnHead && reported !== undefined ? readDerivedFresh(DERIVED_FILE_RULES, reported.derived_fresh) : [], noChangeHint);
+  // The branch as the verdict is judged on it: the commit recorded below comes from that same read.
+  const seen: { branch?: BranchState } = {};
+  const judged = await judgeRun(port, ctx, ctx.repo, ctx.job, i, log, checkPassedOnHead, (refusal) => refuseScope(deps, i, refusal, log), (close) => holdCloudClose(deps, i, close, log), scopeHint, checkPassedOnHead && reported !== undefined ? readDerivedFresh(DERIVED_FILE_RULES, reported.derived_fresh) : [], noChangeHint, seen);
   // A check that passed (or that the runner reported it did not run on its scope hint) is recorded beside whatever the commit and scope tests decided.
-  return judged.kind === "verdict" && ctx.job.check !== undefined && reported !== undefined ? { ...judged, check: reported } : judged;
+  if (judged.kind !== "verdict" || ctx.job.check === undefined || reported === undefined) return judged;
+  // A round that added nothing and succeeded on a passing check ran it on the head already there: the runner published nothing to name, so the head read above is recorded.
+  const unmoved = checkPassedOnHead && judged.verdict.outcome === "succeeded" && ctx.job.continues != null && seen.branch?.headOid === ctx.dispatchBase?.oid;
+  const headSha = unmoved ? (seen.branch!.aheadBy !== null && seen.branch!.aheadBy > 0 ? seen.branch!.headOid : null) : namedTip(seen.branch, runnerReported?.commit, ctx);
+  return { ...judged, check: reported, checkedOn: { headSha, commandSha256: commandDigest(ctx.job.check) } };
 }
 
 /** D#6 SCOPE-IN-JOB: the one log line (stdout, one JSON object, the run id only) left when a run ends `check_failed` on a runner's `out_of_scope` hint. */
@@ -337,8 +370,8 @@ export const branchOf = (job: Job, i: { runId: string; leaseGeneration: number }
 const headOf = (s: { headOid: string | null } | null): { headOid?: string } => (s !== null && s.headOid !== null && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s.headOid) ? { headOid: s.headOid } : {});
 
 /** Records the judged branch next to the pull request number, and only there: a verdict with no pull request names no branch. */
-async function judgeRun(port: RunPullRequestPort, ctx: DoneContext, repo: PullRequestRepo, job: Job, i: { runId: string; leaseGeneration: number }, write: (line: string) => void, checkPassedOnHead: boolean, refuse: RefuseScope, holdClose: HoldCloudClose, scopeHint = false, derivedFresh: readonly string[] = [], noChangeHint = false): Promise<Decision> {
-  const decision = await judgeCommit(port, ctx, repo, job, i, write, checkPassedOnHead, refuse, holdClose, scopeHint, derivedFresh, noChangeHint);
+async function judgeRun(port: RunPullRequestPort, ctx: DoneContext, repo: PullRequestRepo, job: Job, i: { runId: string; leaseGeneration: number }, write: (line: string) => void, checkPassedOnHead: boolean, refuse: RefuseScope, holdClose: HoldCloudClose, scopeHint = false, derivedFresh: readonly string[] = [], noChangeHint = false, seen: { branch?: BranchState } = {}): Promise<Decision> {
+  const decision = await judgeCommit(port, ctx, repo, job, i, write, checkPassedOnHead, refuse, holdClose, scopeHint, derivedFresh, noChangeHint, seen);
   if (decision.kind !== "verdict" || decision.verdict.prNumber === null) return decision;
   return verdictOf({ ...decision.verdict, branch: branchOf(job, i) });
 }
@@ -385,6 +418,7 @@ async function judgeCommit(
   scopeHint: boolean,
   derivedFresh: readonly string[] = [],
   noChangeHint = false,
+  seen: { branch?: BranchState } = {},
 ): Promise<Decision> {
   // A fresh run's branch is `<prefix><run>-g<generation>`: a stale generation's branch is never looked at. A continuation works on exactly
   // the branch our issuer put in its signed job (the one recorded for the pull request it fixes).
@@ -418,6 +452,7 @@ async function judgeCommit(
     const base = await port.defaultBranch(repo);
     const state = await port.branchState({ repo, branch, base });
     branchHead = state;
+    seen.branch = state;
     // The first test: no commit. A missing ref, no comparison (`aheadBy` null: the port never turns it into a number), zero commits ahead, or a
     // continuation whose head is the one recorded at its dispatch. It comes BEFORE the scope test, so a run with no commit never reports a scope
     // problem. A docs-writer that made no commit succeeded with nothing to show: no pull request, no branch (C25 section 3.1).
