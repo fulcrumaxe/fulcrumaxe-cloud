@@ -17,8 +17,8 @@ import { READ_SCRIPT } from "../../src/recordParser.js";
  *   `{ signal }` as the SDK does (it throws the signal's reason when aborted first, which for `AbortSignal.timeout` is a `TimeoutError`). The command's
  *   `exitCode` property throws if read: the SDK leaves it null until a wait completes, so reading it is always a bug.
  * - A read command (`sh -c READ_SCRIPT fx-read <offset+1> <path> <cap>`) is checked argument by argument against the one script and its output is
- *   made the way the script makes it: `tail -c +N | head -c cap`, then a 0xff byte, `@` and the size taken after. The vendor decodes log bytes as UTF-8, so a
- *   chunk reaches the port as a string and the 0xff arrives as U+FFFD. Any other command goes to the scripted fake unchanged.
+ *   made the way the script makes it: `tail -c +N | head -c cap`, as base64 behind `@<characters>@<size>@`. The vendor decodes log bytes as UTF-8, so a
+ *   chunk reaches the port as a string; the read's own output is ASCII. Any other command goes to the scripted fake unchanged.
  *
  * Not faked: the vendor's chunk timing, rate limits, and a stream that ends in an `error` entry.
  */
@@ -325,11 +325,12 @@ export function createRecordingVm(opts: RecordingVmOptions = {}) {
     opts.onRead?.(path, api);
     const file = files.get(path);
     let out: Buffer;
-    if (!file) out = Buffer.from([0xff, 0x40]); // tail and stat fail quietly: no data, an empty size
+    if (!file) out = Buffer.from("@0@@"); // tail and stat fail quietly: no data, an empty size
     else {
       let data = file.content.subarray(offset, offset + cap);
       if (opts.readFilter) data = opts.readFilter(data, { offset, path });
-      out = Buffer.concat([data, Buffer.from([0xff]), Buffer.from(`@${file.content.length}`)]);
+      const b64 = data.toString("base64");
+      out = Buffer.from(`@${b64.length}@${file.content.length}@${b64}`);
     }
     let subscribers = 0;
     return {

@@ -746,8 +746,8 @@ export { READ_OUTAGE_MS, READ_PAUSE_MAX_MS };
 export const READ_PAUSE_MS = 1_000;
 /** After the command has exited the reader asks for what is left at most this many times. */
 export const DRAIN_READS = 4;
-/** What a read's stdout may hold beyond its cap: the 0xff byte, `@` and up to 15 digits. */
-const READ_SUFFIX_ROOM = 32;
+/** What a read's stdout may hold beyond the base64 of its cap: the three `@`, the character count and up to 15 digits of size. */
+const READ_HEADER_ROOM = 32;
 
 /**
  * The recorder script and the directory its file goes in: written with the settings files before EVERY agent command (an earlier command runs
@@ -787,16 +787,14 @@ export function logBytes(text: string): Buffer {
   return out;
 }
 
-/**
- * A read's whole output as bytes. The read script ends with a 0xff byte and `@<size>`; the vendor's UTF-8 decoding turns that one invalid byte into
- * U+FFFD. Only a U+FFFD that is directly followed by `@<digits>` to the end of the text is turned back into 0xff. Any other non-ASCII character,
- * including any other U+FFFD, is damage and stays 0x80. The offsets the parser returns are counted on these bytes (one per character), never on the string.
- * A suffix that is split, altered or missing leaves no 0xff, which `evaluateRead` reports as a failed read.
- */
-export function readBytes(text: string): Buffer {
-  const m = /\ufffd(@\d{1,15})$/.exec(text);
-  if (!m) return logBytes(text);
-  return Buffer.concat([logBytes(text.slice(0, m.index)), Buffer.from([0xff]), Buffer.from(m[1]!, "latin1")]);
+/** The first places of a text that are not ASCII, as `[place, code]`: what a read that does not fit says about its delivery, without its content. */
+export function notAscii(text: string, keep = 5): [number, number][] {
+  const found: [number, number][] = [];
+  for (let i = 0; i < text.length && found.length < keep; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 0x80) found.push([i, c]);
+  }
+  return found;
 }
 
 /** A slice commits at least this often while it works (the lease lasts 60 s). */
@@ -850,13 +848,15 @@ export async function readRecords(
           previous = entry.data;
           chunkCount++;
           if (chunkLengths.length < MISFIT_CHUNKS_KEPT) chunkLengths.push(entry.data.length);
-          if (total > cap + READ_SUFFIX_ROOM) return { ...failedRead("read_exceeds_cap"), returned: total, chunkCount, chunkLengths, repeatedChunk }; // bounds memory whatever the stream sends
+          if (total > Math.ceil(cap / 3) * 4 + READ_HEADER_ROOM) return { ...failedRead("read_exceeds_cap"), returned: total, chunkCount, chunkLengths, repeatedChunk }; // bounds memory whatever the stream sends
           chunks.push(entry.data);
         }
         const done = await command.wait();
         if (done.exitCode !== 0) return failedRead("read_failed");
-        const out = evaluateRead(readBytes(chunks.join("")), { offset: p.offset, nextSeq: p.nextSeq, cap });
-        return out.returned === undefined ? out : { ...out, chunkCount, chunkLengths, repeatedChunk };
+        // Anything that is not ASCII is damage (the script prints none): `logBytes` keeps it from passing for data.
+        const text = chunks.join("");
+        const out = evaluateRead(logBytes(text), { offset: p.offset, nextSeq: p.nextSeq, cap });
+        return out.returned === undefined ? out : { ...out, chunkCount, chunkLengths, repeatedChunk, notAscii: notAscii(text) };
       })(),
       p.timeoutMs,
     );
@@ -2097,9 +2097,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       let pastSize = { ...(restored?.pastSize ?? { row: 0, total: 0 }) };
       /** The plain numbers of a read that does not fit the file, so that a delivery fault and a cut file can be told apart afterwards. */
       const logMisfit = (at: "read" | "reread", from: number, out: ReadOutcome): void => {
-        if (out.fault !== "file_truncated" && out.fault !== "read_past_size" && out.fault !== "read_exceeds_cap") return;
+        if (out.fault === null || out.returned === undefined) return;
         // The pieces tell a piece delivered twice from a file cut between the read and the size.
-        console.warn(JSON.stringify({ event: "run.record_read_misfit", run_id: opts.runId, at, fault: out.fault, offset: from, size: out.size, returned: out.returned, chunks: out.chunkCount ?? 0, chunk_lengths: out.chunkLengths ?? [], repeated_chunk: out.repeatedChunk ?? -1 }));
+        console.warn(JSON.stringify({ event: "run.record_read_misfit", run_id: opts.runId, at, fault: out.fault, offset: from, size: out.size, returned: out.returned, chunks: out.chunkCount ?? 0, chunk_lengths: out.chunkLengths ?? [], repeated_chunk: out.repeatedChunk ?? -1, not_ascii: out.notAscii ?? [], newlines: out.seen?.newlines ?? -1, first_check: out.seen?.firstCheck ?? null }));
       };
       // A streak of failed passes is carried across slices (the saved count and when it began), so many short slices that all fail still reach the limit, and an
       // outage that spans a hand-over is measured from its start.
@@ -2240,8 +2240,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         // Only the read itself races a stop or a limit; what it returned is processed to the end, so a kill thrown from `onEvent` is never lost to a stop.
         const out = await orStopped(readRecords(held.sandbox, { recordPath, offset, nextSeq, timeoutMs: callTimeoutMs, abandon: (c) => killQuietly(handle.sandboxName, c, runSessionId) }));
         if (out === "stopped") return "stopped";
-        if (out.fault === "read_failed") return { progressed: false, caughtUp: false, failed: true };
         logMisfit("read", offset, out);
+        if (out.fault === "read_failed") return { progressed: false, caughtUp: false, failed: true };
         if (out.fault === "log_oversize") fail("log_oversize", "record file oversize");
         // Nothing of such a read is taken: the same offset is read again, until it happens too often.
         if (out.fault === "read_past_size") {
@@ -2358,11 +2358,11 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
               for (let reads = 0; want < base && reads < REBUILD_MAX_READS; ) {
                 const held = await bounded("reader_live", live()).catch(() => undefined);
                 const out = held && (await readRecords(held.sandbox, { recordPath, offset: off, nextSeq: want, timeoutMs: callTimeoutMs, abandon: (c) => killQuietly(handle.sandboxName, c, runSessionId) }));
+                if (out !== undefined) logMisfit("reread", off, out);
                 if (out === undefined || out.fault === "read_failed") {
                   if (await again()) continue;
                   throw new SandboxPortError("readRecords");
                 }
-                logMisfit("reread", off, out);
                 // One damaged read says nothing about the file: as in the live loop, it takes HEAD_VIOLATION_LIMIT of them in a row. Trust still needs the saved chain.
                 if ((out.fault !== null || out.records.length === 0) && ++bad < HEAD_VIOLATION_LIMIT) continue;
                 if (out.fault !== null) {
