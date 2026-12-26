@@ -27,12 +27,14 @@ export const RECORD_FILE_MAX_BYTES = 200 * 1024 * 1024;
 export const HEAD_VIOLATION_LIMIT = 3;
 
 /**
- * The read: one fixed script, three positional arguments, no file. It prints up to `cap` bytes from `offset + 1`, then one byte
- * 0xff, `@` and the file's size taken AFTER the tail (so a growing file never looks shrunk). Records are ASCII, so 0xff cannot
- * be taken for data. A missing file leaves the size empty, which `evaluateRead` reports as a failed read (`tail | head` alone
- * exits 0 for a missing file). Cut data ends without a newline, so the cut record is a partial line, not a bad one.
+ * The read: one fixed script, three positional arguments, no file. It takes up to `cap` bytes from `offset + 1` as base64 and prints
+ * `@<base64 characters>@<file size>@<base64>`, the size taken AFTER the tail (so a growing file never looks shrunk). The output is ASCII
+ * only, whatever the file holds: the vendor's log stream decodes each network piece on its own, so a character of more than one byte
+ * can arrive as several (a lone 0xff end mark did, and reads that fitted the file then looked longer than it). A missing file leaves
+ * the size empty, which `evaluateRead` reports as a failed read (`tail | head` alone exits 0 for a missing file). Cut data ends without
+ * a newline, so the cut record is a partial line, not a bad one.
  */
-export const READ_SCRIPT = 'tail -c +"$1" -- "$2" 2>/dev/null | head -c "$3"; printf "\\377@%s" "$(stat -c %s -- "$2" 2>/dev/null)"';
+export const READ_SCRIPT = 'd=$(tail -c +"$1" -- "$2" 2>/dev/null | head -c "$3" | base64 -w0); printf "@%s@%s@%s" "${#d}" "$(stat -c %s -- "$2" 2>/dev/null)" "$d"';
 /** The argv for one read of `recordPath` from byte `offset` (0-based) of at most `cap` bytes. */
 export function readArgv(offset: number, recordPath: string, cap: number = RECORD_READ_CAP): string[] {
   return ["-c", READ_SCRIPT, "fx-read", String(offset + 1), recordPath, String(cap)];
@@ -169,23 +171,40 @@ export interface ReadOutcome extends Accepted {
   size: number | null;
   /** Set when the read itself is faulty; `records` is then empty. `file_truncated`, `log_oversize`, `read_exceeds_cap` and `record_exceeds_read_cap` fail the run at once; `read_past_size` is read again a bounded number of times. */
   fault: ReadFault | null;
-  /** How many bytes the read returned; set with `file_truncated`, `read_past_size` and `read_exceeds_cap`, for the log line. */
+  /** How many bytes the read returned; set with `file_truncated`, `read_past_size`, `read_exceeds_cap` and a `read_failed` whose output arrived but did not fit its own header, for the log line. */
   returned?: number;
+  /** Of the bytes a faulted read returned: how many newlines, and whether the first line's own check value fits it (null: no whole line). Never content. */
+  seen?: { newlines: number; firstCheck: boolean | null };
   /** How many pieces with data the command's log stream handed over, and the length of the first of them, in order; set by the port on those same faults. */
   chunkCount?: number;
   chunkLengths?: number[];
+  /** The first places of the received text that are not ASCII, as `[place, code]`; set by the port with the chunk numbers. */
+  notAscii?: [number, number][];
   /** The first piece with the same text as the piece right before it (its place among the pieces with data), or -1. */
   repeatedChunk?: number;
   /** A violation at the first record of the read. It can only come from a rewrite, a truncation or a forged duplicate; it is never "re-request". */
   headViolation: boolean;
 }
 
-function splitSize(out: Buffer): { data: Buffer; size: number } | null {
-  const at = out.lastIndexOf(0xff);
-  if (at < 0) return null;
-  const tail = out.subarray(at + 1).toString("latin1");
-  const m = /^@(\d{1,15})$/.exec(tail);
-  return m ? { data: out.subarray(0, at), size: Number(m[1]) } : null;
+const FRAME_HEAD = /^@(\d{1,9})@(\d{1,15})@/;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** The script's output taken apart. `fit` says whether the base64 that arrived is exactly what the header says was sent. */
+function splitFrame(out: Buffer): { data: Buffer; size: number; fit: "whole" | "longer" | "broken" } | null {
+  const text = out.toString("latin1");
+  const m = FRAME_HEAD.exec(text);
+  if (!m) return null;
+  const chars = Number(m[1]);
+  const body = text.slice(m[0].length);
+  const whole = body.length === chars && chars % 4 === 0 && BASE64.test(body);
+  return { data: Buffer.from(body, "base64"), size: Number(m[2]), fit: whole ? "whole" : body.length > chars ? "longer" : "broken" };
+}
+
+function seenIn(data: Buffer): NonNullable<ReadOutcome["seen"]> {
+  let newlines = 0;
+  for (let at = data.indexOf(0x0a); at >= 0; at = data.indexOf(0x0a, at + 1)) newlines++;
+  const first = data.indexOf(0x0a);
+  return { newlines, firstCheck: first < 0 ? null : checkMatches(data.subarray(0, first).toString("latin1")) };
 }
 
 const empty = (): Accepted => ({ records: [], run: null, bytes: 0, stop: null, trailer: null });
@@ -194,12 +213,15 @@ const empty = (): Accepted => ({ records: [], run: null, bytes: 0, stop: null, t
 export function evaluateRead(out: Buffer, p: { offset: number; nextSeq: number; cap?: number }): ReadOutcome {
   const cap = p.cap ?? RECORD_READ_CAP;
   const fault = (f: ReadFault, size: number | null): ReadOutcome => ({ ...empty(), size, fault: f, headViolation: false });
-  const split = splitSize(out);
+  const split = splitFrame(out);
   if (!split) return fault("read_failed", null);
-  const { data, size } = split;
-  if (data.length > cap) return { ...fault("read_exceeds_cap", size), returned: data.length }; // bounds the parser's memory whatever the caller does
-  if (size < p.offset) return { ...fault("file_truncated", size), returned: data.length };
-  if (p.offset + data.length > size) return { ...fault("read_past_size", size), returned: data.length };
+  const { data, size, fit } = split;
+  const misfit = (f: ReadFault): ReadOutcome => ({ ...fault(f, size), returned: data.length, seen: seenIn(data) });
+  if (data.length > cap) return misfit("read_exceeds_cap"); // bounds the parser's memory whatever the caller does
+  // More text than the script says it sent: something was delivered twice. Less, or not base64: the output did not arrive as sent. Nothing is taken from either.
+  if (fit !== "whole") return misfit(fit === "longer" ? "read_past_size" : "read_failed");
+  if (size < p.offset) return misfit("file_truncated");
+  if (p.offset + data.length > size) return misfit("read_past_size");
   if (size > RECORD_FILE_MAX_BYTES) return fault("log_oversize", size);
   const acc = acceptRecords(data, p.nextSeq);
   // File bigger than the offset yet nothing came back: the read did not do its job (or the file grew in the instant between tail and stat; three in a row is not that).

@@ -92,7 +92,8 @@ describe("recorder: framing and exits", () => {
     expect(rec.size).toBeGreaterThan(6 * RECORDER_MAX_LINE_BYTES);
     expect(rec.size).toBeLessThan(RECORD_READ_CAP);
     // a read of the whole file with the real cap accepts it
-    const out = Buffer.concat([r.file, Buffer.from([0xff]), Buffer.from(`@${r.file.length}`)]);
+    const b64 = r.file.toString("base64");
+    const out = Buffer.from(`@${b64.length}@${r.file.length}@${b64}`);
     expect(evaluateRead(out, { offset: 0, nextSeq: 0 }).records.length).toBe(3);
   });
 });

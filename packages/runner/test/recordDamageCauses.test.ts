@@ -72,13 +72,13 @@ describe("with no tampering: the real recorder and read script", () => {
     try {
       expect(await r.drain()).toBe(0);
       const bytes = readFileSync(r.file);
-      const suffix = (size: number) => Buffer.concat([Buffer.from([0xff]), Buffer.from(`@${size}`)]);
+      const framed = (data: Buffer, size: number) => Buffer.from(`@${data.toString("base64").length}@${size}@${data.toString("base64")}`);
       let offset = 0;
       for (const [seq, record] of acceptRecords(bytes, 0).records.entries()) {
         for (let cut = offset + 1; cut <= bytes.length; cut++) {
           // the size taken after the tail: the same, or already larger
           for (const size of [cut, bytes.length]) {
-            const out = evaluateRead(Buffer.concat([bytes.subarray(offset, cut), suffix(size)]), { offset, nextSeq: seq });
+            const out = evaluateRead(framed(bytes.subarray(offset, cut), size), { offset, nextSeq: seq });
             expect([out.fault, out.headViolation], `seq ${seq} cut ${cut}`).toEqual([null, false]);
           }
         }
@@ -91,7 +91,8 @@ describe("with no tampering: the real recorder and read script", () => {
 
   it("a chunk handed over twice by the log transport is a read longer than the file, not a shorter file: nothing of it is taken", () => {
     const data = Buffer.from("abc\n".repeat(10));
-    const out = evaluateRead(Buffer.concat([data, data.subarray(0, 8), Buffer.from([0xff]), Buffer.from(`@${data.length}`)]), { offset: 0, nextSeq: 0 });
+    const b64 = data.toString("base64");
+    const out = evaluateRead(Buffer.from(`@${b64.length}@${data.length}@${b64}${b64.slice(0, 8)}`), { offset: 0, nextSeq: 0 });
     expect([out.fault, out.records.length, out.bytes]).toEqual(["read_past_size", 0, 0]);
   });
 });
@@ -234,19 +235,19 @@ describe("the cause a changed record is named by", () => {
   });
 
   it("a file shorter than the offset carries the pieces the stream handed over", async () => {
-    const command = { async *logs() { yield { stream: "stdout", data: "abc" }; yield { stream: "stdout", data: "" }; yield { stream: "stdout", data: "de" }; yield { stream: "stdout", data: "\ufffd@4" }; }, wait: async () => ({ exitCode: 0 }), kill: async () => undefined };
+    const command = { async *logs() { yield { stream: "stdout", data: "@8@4@" }; yield { stream: "stdout", data: "" }; yield { stream: "stdout", data: "YWJj" }; yield { stream: "stdout", data: "ZGU=" }; }, wait: async () => ({ exitCode: 0 }), kill: async () => undefined };
     const out = await readRecords({ runCommand: async () => command } as never, { recordPath: "/r", offset: 100, nextSeq: 0, timeoutMs: 1000 });
     expect(out.fault).toBe("file_truncated");
-    expect(out.chunkLengths?.slice(0, 2)).toEqual([3, 2]);
+    expect(out.chunkLengths?.slice(0, 2)).toEqual([5, 4]);
     // The empty piece is not counted.
     expect([out.chunkCount, out.chunkLengths?.length, out.repeatedChunk]).toEqual([3, 3, -1]);
   });
 
   it("a piece handed over twice in a row is named by its place, also past the kept lengths", async () => {
     const pieces = [...Array.from({ length: 70 }, (_, i) => `p${i}`), "p69", "p69"];
-    const command = { async *logs() { for (const data of pieces) yield { stream: "stdout", data }; yield { stream: "stdout", data: "\ufffd@4" }; }, wait: async () => ({ exitCode: 0 }), kill: async () => undefined };
+    const command = { async *logs() { yield { stream: "stdout", data: "@4@4@" }; for (const data of pieces) yield { stream: "stdout", data }; }, wait: async () => ({ exitCode: 0 }), kill: async () => undefined };
     const out = await readRecords({ runCommand: async () => command } as never, { recordPath: "/r", offset: 0, nextSeq: 0, timeoutMs: 1000 });
-    expect([out.fault, out.chunkCount, out.chunkLengths?.length, out.repeatedChunk]).toEqual(["read_past_size", 73, 64, 70]);
+    expect([out.fault, out.chunkCount, out.chunkLengths?.length, out.repeatedChunk]).toEqual(["read_past_size", 73, 64, 71]);
   });
 
   it("the re-read damaged three times in a row is still a changed file: prefix_changed", async () => {
