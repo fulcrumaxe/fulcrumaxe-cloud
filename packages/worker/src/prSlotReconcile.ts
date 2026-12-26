@@ -3,6 +3,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { listDuePrSlotReconciles, PR_SLOT_RECONCILE_LIST_LIMIT } from "@fx/db/src/prSlotReconcileLister.js";
 import { reversalHoldsClose } from "@fx/db/src/reversalCompensation.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
+import { mergedIntoDefaultBranch, recordPublicMerge } from "@fx/core/src/repos/planePushRecord.js";
 import { scopeRefusalHoldsClose } from "@fx/core/src/work-items/scopeRefusal.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { IllegalStageTransitionError } from "@fx/core/src/work-items/stages.js";
@@ -62,7 +63,7 @@ export interface PrStateHttp {
 /** Opens that client. `executionMode` is the side that built the pull request (it decides the fence). */
 export type PrStateOpen = (executionMode: string, target: { repoId: string; owner: string; name: string }) => Promise<PrStateHttp>;
 
-export type PrState = { ok: true; state: "open" } | { ok: true; state: "merged" | "closed_unmerged"; number: number; at: Date } | { ok: false; reason: "github_unavailable" | "malformed" | "no_pull_request" };
+export type PrState = { ok: true; state: "open" } | { ok: true; state: "merged" | "closed_unmerged"; number: number; at: Date; onDefault?: true } | { ok: false; reason: "github_unavailable" | "malformed" | "no_pull_request" };
 
 /** The public branch the platform pushes for a paired item: `fx/p-<plane_pushes.id>` (the column is generated from the row id). */
 const PLANE_PUSH_BRANCH = /^fx\/p-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -82,7 +83,7 @@ export async function readPullRequestState(http: PrStateHttp, repo: { owner: str
   if (res.status !== 200) return { ok: false, reason: "github_unavailable" };
   if (!Array.isArray(res.body)) return { ok: false, reason: "malformed" };
   const here = `${repo.owner}/${repo.name}`.toLowerCase();
-  const mine: { number: number; state: string; mergedAt: string | null; closedAt: string | null }[] = [];
+  const mine: { number: number; state: string; mergedAt: string | null; closedAt: string | null; onDefault: boolean }[] = [];
   for (const p of res.body) {
     if (!isObj(p) || !isObj(p.head)) return { ok: false, reason: "malformed" };
     const headRepo = p.head.repo;
@@ -93,13 +94,15 @@ export async function readPullRequestState(http: PrStateHttp, repo: { owner: str
     if (!(p.merged_at === null || isTime(p.merged_at)) || !(p.closed_at === null || isTime(p.closed_at))) return { ok: false, reason: "malformed" };
     if (p.state === "closed" && p.closed_at === null) return { ok: false, reason: "malformed" };
     if (target.number !== null && p.number !== target.number) continue;
-    mine.push({ number: p.number, state: p.state, mergedAt: p.merged_at as string | null, closedAt: p.closed_at as string | null });
+    // The same question the delivery path asks: is the base the repository's default branch? Anything unreadable is "no".
+    const onDefault = isObj(p.base) && isObj(p.base.repo) && mergedIntoDefaultBranch(p.base.ref, p.base.repo.default_branch);
+    mine.push({ number: p.number, state: p.state, mergedAt: p.merged_at as string | null, closedAt: p.closed_at as string | null, onDefault });
   }
   if (mine.length === 0) return { ok: false, reason: res.body.length === 0 || target.number !== null ? "no_pull_request" : "malformed" };
   if (mine.some((p) => p.state === "open")) return { ok: true, state: "open" };
   const newest = mine.reduce((a, b) => (b.number > a.number ? b : a));
   return newest.mergedAt !== null
-    ? { ok: true, state: "merged", number: newest.number, at: new Date(newest.mergedAt) }
+    ? { ok: true, state: "merged", number: newest.number, at: new Date(newest.mergedAt), ...(newest.onDefault ? { onDefault: true as const } : {}) }
     : { ok: true, state: "closed_unmerged", number: newest.number, at: new Date(newest.closedAt!) };
 }
 
@@ -211,6 +214,8 @@ export async function reconcileHolder(pool: Pool, open: PrStateOpen, accountId: 
     if (toStage === "closed_unmerged" && (await reversalHoldsClose(client, workItemId, decidingNumber))) return "not_held";
     // D#6 CHECKFIX-SUCCESS-AS-FAILED: the same for a close the cloud made after its scope check refused a run (the driver records that move). `now.owner/now.name` is the repository the deciding number lives in: the item's own, or the paired public one.
     if (toStage === "closed_unmerged" && (await scopeRefusalHoldsClose(client, workItemId, `${now.owner}/${now.name}`, decidingNumber))) return "not_held";
+    // A lost delivery: the push record learns of the public merge from this read (only a row that names this repository and number moves).
+    if (state.state === "merged") await recordPublicMerge(client, { accountId, workItemId, codeRepo: `${now.owner}/${now.name}`, prNumber: decidingNumber, intoDefault: state.onDefault === true });
     try {
       await recordStage(client, { workItemId, toStage, at, source: "webhook", sourceRef });
     } catch (err) {

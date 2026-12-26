@@ -14,6 +14,8 @@ import { strictGithubFetch } from "../../github/test/helpers/strictGithub.js";
 import { createAdvanceModule, type AdvanceModuleDeps } from "../src/advance.js";
 import { PR_RECONCILE_EVERY_SECONDS, reconcileHolder, sweepPrSlotHolders, type PrStateOpen } from "../src/prSlotReconcile.js";
 import type { SeatResult } from "../src/seat.js";
+import { recordPublicMerge } from "@fx/core/src/repos/planePushRecord.js";
+import { recordQueueMerge } from "../../pipeline/src/mergeQueue/tick.js";
 
 /**
  * [pg] D#598: an item in a pull-request stage whose pull request was closed or merged on GitHub without the webhook. Real Postgres as the real roles (the
@@ -39,6 +41,7 @@ describe("stale pull-request slot reconcile [pg]", { timeout: 60_000 }, () => {
     state: "open" | "closed";
     merged_at: string | null;
     closed_at: string | null;
+    base?: string;
   }
   const gh = { pulls: [] as FakePull[], calls: [] as string[], down: false };
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8" } });
@@ -72,7 +75,7 @@ describe("stale pull-request slot reconcile [pg]", { timeout: 60_000 }, () => {
         closed_at: p.closed_at,
         merged_at: p.merged_at,
         head: { ref: p.branch, sha: "c".repeat(40), repo: { full_name: full } },
-        base: { ref: "main", sha: "d".repeat(40), repo: { full_name: full } },
+        base: { ref: p.base ?? "main", sha: "d".repeat(40), repo: { full_name: full, default_branch: "main" } },
       }));
     return json(200, rows);
   }) as unknown as typeof fetch;
@@ -424,6 +427,45 @@ describe("stale pull-request slot reconcile [pg]", { timeout: 60_000 }, () => {
       // One read-only list call, on the paired repository, by the public branch; the private repository is never asked.
       expect(gh.calls).toEqual([publicCall(branch)]);
       expect(writes()).toEqual([]);
+    });
+
+    it("a merged public pull request whose delivery was lost moves the item to merged and the push record says so; a closed one leaves the record", async () => {
+      const state = async (id: string) => (await admin.query<{ state: string }>("SELECT state FROM plane_pushes WHERE work_item_id = $1", [id])).rows[0]!.state;
+      const merged = await item(A, "review_passed");
+      const mergedBranch = await paired(A, merged.id, 415);
+      gh.pulls.push({ repo: "acme/widgets-public", number: 415, branch: mergedBranch, state: "closed", merged_at: "2026-10-24T13:23:41Z", closed_at: "2026-10-24T13:23:41Z" });
+      expect(await reconcileHolder(writerPool, open, A.accountId, merged.id)).toBe("merged");
+      expect(await state(merged.id)).toBe("pr_merged");
+      // Merged into another branch, the change is not on the default branch: the item moves as before and the record does not say merged.
+      const aside = await item(A, "review_passed");
+      const asideBranch = await paired(A, aside.id, 417);
+      gh.pulls.push({ repo: "acme/widgets-public", number: 417, branch: asideBranch, state: "closed", merged_at: "2026-10-24T13:23:41Z", closed_at: "2026-10-24T13:23:41Z", base: "release" });
+      expect(await reconcileHolder(writerPool, open, A.accountId, aside.id)).toBe("merged");
+      expect(await state(aside.id)).toBe("pr_opened");
+      const closed = await item(A, "pr_opened");
+      const closedBranch = await paired(A, closed.id, 416);
+      gh.pulls.push({ repo: "acme/widgets-public", number: 416, branch: closedBranch, state: "closed", merged_at: null, closed_at: "2026-10-24T13:23:41Z" });
+      expect(await reconcileHolder(writerPool, open, A.accountId, closed.id)).toBe("closed_unmerged");
+      expect(await state(closed.id)).toBe("pr_opened");
+    });
+
+    it("the queue's record of a merge waits for a path that holds the item, and the two never deadlock", async () => {
+      const it = await item(A, "review_passed");
+      await paired(A, it.id, 500);
+      // The other path (the stale read, or the delivery) has the item and is about to write the push record.
+      let queue!: Promise<PromiseSettledResult<unknown>[]>;
+      await withTenant(writerPool, A.accountId, async (other) => {
+        await other.query("SELECT 1 FROM work_items WHERE id = $1 FOR UPDATE", [it.id]);
+        queue = Promise.allSettled([withTenant(writerPool, A.accountId, (c) => recordQueueMerge(c, it.id, randomUUID(), new Date("2026-10-24T13:23:41Z"), 500, true))]);
+        for (let n = 0; n < 200; n += 1) {
+          if ((await admin.query("SELECT 1 FROM pg_locks WHERE NOT granted")).rows.length > 0) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        expect(await recordPublicMerge(other, { accountId: A.accountId, workItemId: it.id, codeRepo: "acme/widgets-public", prNumber: 500, intoDefault: true })).toBe(true);
+      });
+      expect((await queue).map((r) => r.status)).toEqual(["fulfilled"]);
+      expect(await stageOf(it.id)).toBe("merged");
+      expect((await admin.query("SELECT state FROM plane_pushes WHERE work_item_id = $1", [it.id])).rows).toEqual([{ state: "pr_merged" }]);
     });
 
     // D#6 CHECKFIX-SUCCESS-AS-FAILED: the cloud closes the PUBLIC copy of a refused run too. The hold matches the repository the close was found on and that repository's own number.

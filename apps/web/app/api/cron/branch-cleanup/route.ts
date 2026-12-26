@@ -1,5 +1,6 @@
 import type { NextRequest, NextResponse } from "next/server";
 import { openInstallationHttp } from "../../../../lib/github/installationHttp";
+import { createIssueCloseOpener } from "../../../../lib/github/issueClose";
 import { createPrCloseOpener } from "../../../../lib/github/prClose";
 import { createPrStateReader } from "../../../../lib/github/prState";
 import { getWorker } from "../../../../lib/worker";
@@ -17,6 +18,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     getWorker,
     github: openInstallationHttp,
     closePr: createPrCloseOpener(),
+    closeIssue: createIssueCloseOpener(),
     prState: createPrStateReader(),
     log: cronLog,
     surfaceActive: () => cronSurfaceActive("pipeline"),

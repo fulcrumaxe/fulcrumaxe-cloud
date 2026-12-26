@@ -1,4 +1,5 @@
 import { GATE_ASK_HELD, isMergeHoldReason, mergeHoldReason, readMergeStartHold, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
+import { mergedIntoDefaultBranch } from "@fx/core/src/repos/planePushRecord.js";
 import { readPersonRemovalHold } from "@fx/core/src/work-items/queueRemovalHold.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { createHash } from "node:crypto";
@@ -100,7 +101,12 @@ const ORDER_LEASE_SECONDS = PLANE_MERGE_ORDER_DEADLINE_MINUTES * 60;
 export type StatusOutcome = "posted" | "skipped" | "failed";
 
 type MergeGateRunOutcome = "merged" | "merge_delegated" | "merge_enqueued" | "ready_human_merges" | "pr_not_open" | "head_moved";
-export type MergeGateRunResult = { outcome: "refused"; reason: string } | { outcome: MergeGateRunOutcome; headSha: string; reasons: MergeBlockReason[]; status: StatusOutcome };
+/** What a two-plane merge landed: the public pull request's number, and whether it is on the default branch (read after the merge; a failed read is no). */
+export interface LandedPublicMerge {
+  prNumber: number;
+  intoDefault: boolean;
+}
+export type MergeGateRunResult = { outcome: "refused"; reason: string } | { outcome: MergeGateRunOutcome; headSha: string; reasons: MergeBlockReason[]; status: StatusOutcome; landed?: LandedPublicMerge };
 /** The go phase's answer: a `runner_local` repository is never put in GitHub's merge queue (D#694 B5 is the hosted path only), so `merge_enqueued` cannot come back. */
 export type MergeGateGoResult = { outcome: "refused"; reason: string } | { outcome: Exclude<MergeGateRunOutcome, "merge_enqueued">; headSha: string; reasons: MergeBlockReason[]; status: StatusOutcome };
 
@@ -685,7 +691,11 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   if (headForRow !== null && (out.outcome === "merged" || (policyHold && mergeDial.disposition === "ask"))) {
     await recordMergeReceipt(pool, { accountId, workItemId, eventHead: headForRow, reviewHeads: [headSha], outcome: out.outcome === "merged" ? "merged" : "ready", dial: mergeDial });
   }
-  return { outcome: out.outcome, headSha: outHead, reasons, status };
+  if (out.outcome !== "merged" || publicPr === null) return { outcome: out.outcome, headSha: outHead, reasons, status };
+  // The base the change landed on, read once after the merge: the pull request can be retargeted between the gate's check and the merge call.
+  // fx-swallow-ok: an unreadable base claims nothing; the merge delivery records it
+  const after = await mergePort.getPullRequest(mergeRef).catch(() => null);
+  return { outcome: out.outcome, headSha: outHead, reasons, status, landed: { prNumber: mergeTarget.prNumber, intoDefault: after !== null && mergedIntoDefaultBranch(after.baseRef, after.defaultBranch) } };
 }
 
 /**

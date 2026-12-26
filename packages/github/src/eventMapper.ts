@@ -11,6 +11,7 @@ import {
 } from '@fx/trust';
 import { classifyAuthor } from '@fx/trust';
 import { recordStage } from '@fx/core/src/work-items/recordStage.js';
+import { recordPublicMerge } from '@fx/core/src/repos/planePushRecord.js';
 import { cleanWorkItemTitle } from '@fx/core/src/work-items/title.js';
 import { DEQUEUE_SUCCESS_CODES, HEAD_UNKNOWN, HOLD_SEEN, PLATFORM_HOLD_CODE, dequeueReasonCode, queueRemovalActor, enqueuedHead, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
 import { removeIntentRecent } from '@fx/core/src/work-items/queueIntent.js';
@@ -1107,6 +1108,12 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
       // item to Needs a person; it must not put the item back at PR opened for a pull request that is closed. The driver moves the item itself, from wherever it is.
       if (mapped.toStage === 'pr_opened' && (await scopeRefusalHoldsClose(client, workItemId, ctx.repo.fullName, mapped.prNumber))) {
         return { applied: 'skipped', reason: 'pull_request.opened: the cloud already refused this pull request (scope check), which records the move itself' };
+      }
+
+      // The push record learns of a public merge here, whoever pressed Merge (the app, a person or a merge queue): every one of them sends this delivery. Written
+      // before the stage move, so that a read that moved the item first does not lose it.
+      if (mapped.toStage === 'merged' && !mapped.isFork && typeof mapped.headRef === 'string') {
+        await recordPublicMerge(client, { accountId: ctx.accountId, workItemId, codeRepo: ctx.repo.fullName, prNumber: mapped.prNumber, branch: mapped.headRef, intoDefault: mapped.baseIsDefault === true });
       }
 
       let result;

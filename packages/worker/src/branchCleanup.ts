@@ -1,10 +1,11 @@
 import type { Pool, PoolClient } from "pg";
 import { listDueBranchCleanups, BRANCH_CLEANUP_LIST_LIMIT } from "@fx/db/src/branchCleanupLister.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { BUILD_BRANCH_KIND, resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
+import { BUILD_BRANCH_KIND, readOwnIssueNumber, resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { PRIVATE_PR_MARKER } from "@fx/core/src/work-items/stackParentPull.js";
 import { deleteBranchWithToken, mintBranchDeleteToken, BranchDeleteTokenError, DELETABLE_BRANCH, InstallationHttpError, type BranchDeleteDeps, type BranchDeleteOutcome, type BranchDeleteGrant, type RunnerGitTicketSigner } from "@fx/github";
 import { PLANE_PUBLISH_ROLE } from "@fx/runner";
+import { closePrivateIssue, type IssueCloseOpen, type IssueCloseOutcome } from "./privateIssueClose.js";
 import { closePrivateCopy, openDependents, PrCloseError, PublicPrStillOpen, type PrCloseOpen, type PrCloseOutcome, type PublicPrState } from "./privatePrClose.js";
 
 /**
@@ -30,6 +31,10 @@ import { closePrivateCopy, openDependents, PrCloseError, PublicPrStillOpen, type
  * request has merged or closed (privatePrClose.ts): only while it is open at exactly the recorded head, never while the public one is open, never for an
  * item whose public branch a person took over. Its outcome is recorded under `pr:<number>` next to the branches, so a replay closes nothing twice. This
  * step runs only when the caller gave a pull-request client (`closePr`); without one the sweep is what it was.
+ *
+ * Once the public pull request has MERGED (not merely closed), the item's own private issue is closed too (privateIssueClose.ts), by the number on the item's
+ * row: never for an item that did not come from an issue (a planned PR child has no number of its own: the table refuses one, so a parent's issue is never reached through it), never for a `runner_local` repository (its allowlist holds no issue call). Its outcome
+ * is recorded under `issue:<n>`. This step runs only when the caller gave `closeIssue`.
  *
  * A branch that an open pull request still uses as its base is KEPT, and so is one GitHub cannot say that about (openDependents, asked right before the
  * delete). Nothing is recorded for a kept branch and it costs none of the five attempts: the item is asked for again after an hour, until that pull
@@ -62,6 +67,8 @@ export interface BranchCleanupCounts {
   left: number;
   /** Private pull requests closed. */
   prsClosed: number;
+  /** Private issues closed. */
+  issuesClosed: number;
   /** Items that got their row. */
   recorded: number;
   /** Items not finished (GitHub or the database could not answer); listed again later. */
@@ -79,6 +86,8 @@ export interface BranchCleanupDeps {
   github: BranchCleanupGithub;
   /** Opens the client that lists and closes the private copy's pull request (apps/web binds it; fenced for a `runner_local` repository). Absent: the step does not run. */
   closePr?: PrCloseOpen;
+  /** Opens the client that closes a merged item's own private issue (apps/web binds it). Absent: the step does not run. */
+  closeIssue?: IssueCloseOpen;
   /** The client the base question is asked with (only its list is used). Default: `closePr`. With neither, nothing can be asked and every branch is kept. */
   dependents?: PrCloseOpen;
   now?: () => number;
@@ -97,7 +106,7 @@ interface Candidate {
   mode: string;
 }
 
-type Outcome = { branch: string; outcome: BranchDeleteOutcome | PrCloseOutcome | "no_installation" | "gave_up" };
+type Outcome = { branch: string; outcome: BranchDeleteOutcome | PrCloseOutcome | IssueCloseOutcome | "no_installation" | "gave_up" };
 
 /** What a pass starts from: the close it covers, the branches recorded for the item, and what an earlier failed pass already reached for this close. */
 interface ItemState {
@@ -106,6 +115,8 @@ interface ItemState {
   priorAttempts: number;
   prior: Outcome[];
   publicState: PublicPrState;
+  /** The item's own private issue, when its public pull request merged and no earlier pass of this close settled it. */
+  issue: { repo: { id: string; owner: string; name: string }; number: number } | null;
   /** The cleanup of this close was first recorded more than `KEPT_SLOW_AFTER_DAYS` ago. */
   longKept: boolean;
 }
@@ -166,6 +177,20 @@ async function readState(client: PoolClient, accountId: string, workItemId: stri
     [accountId, workItemId],
   );
   const publicState: PublicPrState = pub[0]?.managed ? "person_managed" : pub[0] && (pub[0].state === "pr_merged" || pub[0].state === "pr_closed" || pub[0].state === "scope_refused") ? "done" : "open";
+  // The issue on the item's own row, in the item's own repository. Only after a merge: a public pull request closed unmerged leaves the work open.
+  let issue: ItemState["issue"] = null;
+  if (pub[0]?.state === "pr_merged" && !pub[0].managed) {
+    const { rows: own } = await client.query<{ repo_id: string; owner: string; name: string }>(
+      `SELECT rp.id AS repo_id, rp.gh_owner AS owner, rp.gh_name AS name
+         FROM work_items w JOIN repos rp ON rp.account_id = w.account_id AND rp.id = w.repo_id
+        WHERE w.account_id = $1 AND w.id = $2 AND w.stage = 'merged' AND w.kind = 'issue' AND rp.execution_mode <> 'runner_local'`,
+      [accountId, workItemId],
+    );
+    const o = own[0];
+    // The item's own number, never the build identity's: a planned PR child builds on its parent's issue, which stays open.
+    const number = o ? await readOwnIssueNumber(client, accountId, workItemId) : null;
+    if (o && number !== null && !done.has(`issue:${number}`)) issue = { repo: { id: o.repo_id, owner: o.owner, name: o.name }, number };
+  }
   const seen = new Set<string>();
   const out: Candidate[] = [];
   for (const r of rows) {
@@ -180,7 +205,7 @@ async function readState(client: PoolClient, accountId: string, workItemId: stri
     out.push({ at: r.at, branchDone, pr, prDone, mode: r.mode ?? "sandbox", grant: { accountId, workItemId, repo: { id: r.repo_id, owner: r.owner, name: r.name }, branch: r.branch, sha: r.sha } });
     if (out.length === MAX_BRANCHES) break;
   }
-  return { transitionId, candidates: out, priorAttempts: earlier[0]?.attempts ?? 0, prior, publicState, longKept: earlier[0]?.long_kept === true };
+  return { transitionId, candidates: out, priorAttempts: earlier[0]?.attempts ?? 0, prior, publicState, issue, longKept: earlier[0]?.long_kept === true };
 }
 
 /** Writes the cleanup of this close: final, or retrying with its backoff (the fifth failed attempt is final with `gave_up`). A kept branch keeps the row retrying and counts as no attempt. */
@@ -204,7 +229,7 @@ async function record(client: PoolClient, item: { accountId: string; workItemId:
 export async function sweepBranchCleanups(deps: BranchCleanupDeps): Promise<BranchCleanupCounts> {
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((line: string) => console.info(line));
-  const counts: BranchCleanupCounts = { configured: deps.signer !== null, listed: 0, deleted: 0, left: 0, prsClosed: 0, recorded: 0, failed: 0, nextDueAt: null };
+  const counts: BranchCleanupCounts = { configured: deps.signer !== null, listed: 0, deleted: 0, left: 0, prsClosed: 0, issuesClosed: 0, recorded: 0, failed: 0, nextDueAt: null };
   // A missing signing key reads no row and writes none: the items stay listed for when it is set (the backstop looks again).
   if (deps.signer === null) return counts;
   const startedAt = now();
@@ -230,6 +255,18 @@ export async function sweepBranchCleanups(deps: BranchCleanupDeps): Promise<Bran
       const outcomes: Outcome[] = [...state.prior];
       const unfinished: string[] = [];
       let kept = false;
+      if (deps.closeIssue && state.issue !== null) {
+        const key = `issue:${state.issue.number}`;
+        try {
+          const outcome = await closePrivateIssue(deps.closeIssue, state.issue);
+          outcomes.push({ branch: key, outcome });
+          if (outcome === "private_issue_closed") counts.issuesClosed += 1;
+        } catch (error) {
+          // fx-swallow-ok: logged by item id and a fixed code; the item is listed again
+          unfinished.push(key);
+          log(JSON.stringify({ event: "branch_cleanup.issue_close_failed", work_item_id: item.workItemId, code: error instanceof PrCloseError ? error.code : ((error as { reason?: string } | null)?.reason ?? "error") }));
+        }
+      }
       for (const c of state.candidates) {
         if (deps.closePr && c.pr !== null && !c.prDone) {
           const key = `pr:${c.pr}`;

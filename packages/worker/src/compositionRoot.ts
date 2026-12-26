@@ -104,6 +104,7 @@ import { sweepPlaneParity, type ParityCompute, type ParitySweepCounts } from "@f
 import { sweepTwins, type TwinParityCompute, type TwinSweepCounts, type TwinWorkPorts } from "@fx/core/src/repos/twinSweep.js";
 import { sweepBranchCleanups as runBranchCleanupSweep, type BranchCleanupCounts, type BranchCleanupGithub } from "./branchCleanup.js";
 import type { PrCloseOpen } from "./privatePrClose.js";
+import type { IssueCloseOpen } from "./privateIssueClose.js";
 import { reconcileHolder, sweepPrSlotHolders as runPrSlotSweep, type PrSlotSweepCounts, type PrStateOpen, type ReconcileOutcome } from "./prSlotReconcile.js";
 import type { VercelEnvSource } from "@fx/core/src/setup-requests/checks.js";
 import { answerAsk, type AskAnswerResult } from "@fx/core/src/decisions/answer.js";
@@ -302,7 +303,7 @@ export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurv
    * D#598 P1f-5d: one pass of the branch cleanup sweep (a cron of its own, behind its own pending-work marker): removes the private branches of closed or
    * merged paired items whose head still is the recorded one. `github` is the GitHub client opener (apps/web binds it); the signing key is read here. For the cron only.
    */
-  sweepBranchCleanups(input: { github: BranchCleanupGithub; closePr?: PrCloseOpen }): Promise<BranchCleanupCounts>;
+  sweepBranchCleanups(input: { github: BranchCleanupGithub; closePr?: PrCloseOpen; closeIssue?: IssueCloseOpen }): Promise<BranchCleanupCounts>;
   /** D#598: one pass of the stale pull-request sweep (items in a pull-request stage whose pull request was closed or merged without its webhook). */
   sweepPrSlotHolders(input: { github: PrStateOpen }): Promise<PrSlotSweepCounts>;
   /** D#6 PUBLIC-MERGE PR2b: reads ONE item's pull request from GitHub and moves the item as the webhook would when it merged or closed (the same read as the sweep, at most once per window). */
@@ -744,7 +745,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       retryReversal: (input) => retryReversalFor({ pool: pools.receiptPool, planner: createReversalPlanner(pools.receiptPool) }, input.principal, { reversalId: input.reversalId }),
       confirmReversal: (input) => confirmReversalFor({ pool: pools.receiptPool, planner: createReversalPlanner(pools.receiptPool) }, input.principal, { reversalId: input.reversalId, confirmEstimateUsd: input.confirmEstimateUsd }),
       answerDecisionAsk: (input) => answerAsk({ pool: pools.receiptPool, principal: input.principal, reversal: createReversalPlanner(pools.receiptPool), envelopeRaise: createItemEnvelopeRaiser((accountId) => operatorMode(env, accountId).active), ...(afterReceipt ? { afterReceipt } : {}), ...(input.signal ? { signal: input.signal } : {}), ...(options.autoStart?.child ? { child: options.autoStart.child } : {}) }, { askId: input.askId, choice: input.choice }),
-      sweepBranchCleanups: (input) => runBranchCleanupSweep({ pool: pools.runnerPool, signer: gitTicketSigner, github: input.github, ...(input.closePr ? { closePr: input.closePr } : {}) }),
+      sweepBranchCleanups: (input) => runBranchCleanupSweep({ pool: pools.runnerPool, signer: gitTicketSigner, github: input.github, ...(input.closePr ? { closePr: input.closePr } : {}), ...(input.closeIssue ? { closeIssue: input.closeIssue } : {}) }),
       sweepPrSlotHolders: (input) => runPrSlotSweep({ pool: pools.runnerPool, openClient: input.github }),
       reconcilePrHolder: (input) => reconcileHolder(pools.runnerPool, input.github, input.accountId, input.workItemId),
       planeMerge,

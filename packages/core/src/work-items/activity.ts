@@ -847,7 +847,7 @@ async function readBranchCleanup(client: PoolClient, workItemId: string, stage: 
   const row = rows[0];
   if (row === undefined) return null;
   if (row.state === 'retrying') return { sentence: BRANCH_CLEANUP_SENTENCE.retrying! };
-  const seen = new Set(row.outcomes.filter((o) => typeof o.branch === 'string' && !o.branch.startsWith('pr:')).map((o) => o.outcome));
+  const seen = new Set(row.outcomes.filter((o) => typeof o.branch === 'string' && !o.branch.startsWith('pr:') && !o.branch.startsWith('issue:')).map((o) => o.outcome));
   const worst = BRANCH_CLEANUP_ORDER.find((k) => seen.has(k));
   return worst === undefined ? null : { sentence: BRANCH_CLEANUP_SENTENCE[worst]! };
 }

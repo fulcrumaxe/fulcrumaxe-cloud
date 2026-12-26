@@ -85,7 +85,7 @@ describe("decision snapshot for a fix round [pg]", { timeout: 120_000 }, () => {
       load: vi.fn(async () => ({ ok: true as const, ctx: { workItemId: "x", stage: "pr_opened", repoId: "r", owner: "acme", name: "widgets", issue: 7, branch: "fx/issue-7", tier: "feature", specVersion: 1, acceptanceFiles: null, debaterEnabled: false } })),
       recordRound: vi.fn(async (_p, _r, input) => ({ decision: "all_passed", round: 0, recorded: input.verdicts.map((v: { role: string; runId: string; verdict: string }) => ({ ...v, outcome: "passed" })) })),
       resume: async () => { throw new Error("a fix round never resumes a session"); },
-      mergeGate: vi.fn(async () => ({ outcome: "merged", headSha: HEAD, reasons: [], status: "posted" })),
+      mergeGate: vi.fn(async () => ({ outcome: "merged", headSha: HEAD, reasons: [], status: "posted", landed: undefined })),
     };
     // D#600 CX-7: a fix round is a fresh session, started through the starter; the stand-in above (named `resume` for the assertions) writes the keyed run row. `review.resume` must stay unused.
     const starter: RunStarter = {

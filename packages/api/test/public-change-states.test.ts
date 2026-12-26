@@ -60,6 +60,7 @@ const SEEDS: Seed[] = [
   { name: 'refused-scan_refused-overlay-only', state: 'refused', code: 'scan_refused', attempts: { runtime: 'runner', count: 1 }, refusals: [{ kind: 'overlay_path', place: 'docs/ops/a.md', rule_key: 'overlay_path' }, { kind: 'overlay_path', place: 'docs/ops/b.md', rule_key: 'overlay_path' }], expected: "Refused: the change edits private-only paths (docs/ops/a.md, docs/ops/b.md), which the public repository never receives. Take them out of the Spec's file list and build the change without them, or make that edit in the private repository by hand. The other checks run once the private paths are gone. A person is needed: the app will not try again by itself." },
   // A mix of a private-only path and a real hit stays a scan refusal.
   { name: 'refused-scan_refused-mixed', state: 'refused', code: 'scan_refused', attempts: { runtime: 'sandbox', count: 1 }, refusals: [{ kind: 'overlay_path', place: 'docs/ops/a.md', rule_key: 'overlay_path' }, { kind: 'identifier_hit', place: 'src/a.ts:2', rule_key: 'identifier-rule#1' }], expected: 'Refused: the scan found something that must not be public. Found at: docs/ops/a.md (overlay_path), src/a.ts:2 (identifier-rule#1). A person is needed: the app will not try again by itself.', actions: [] },
+  { name: 'pr_merged', state: 'pr_merged', expected: 'PR merged' },
 ];
 
 /** D#598 P1f-6a against real Postgres: the activity read of every state of a change to a paired public repo, pinned as fixtures. */
@@ -119,8 +120,8 @@ describe('public_change through getWorkItemActivity (D#598 P1f-6a)', { timeout: 
       const n = i + 1;
       const itemId = await seedItem(n);
       const pushId = uuid('3', n);
-      const shaped = ['pushed', 'pr_opened', 'pushed_pr_not_opened'].includes(s.state);
-      const pr = s.state === 'pr_opened';
+      const shaped = ['pushed', 'pr_opened', 'pushed_pr_not_opened', 'pr_merged'].includes(s.state);
+      const pr = s.state === 'pr_opened' || s.state === 'pr_merged';
       await admin.query(
         `INSERT INTO plane_pushes (id, account_id, work_item_id, repo_id, code_repo, pairing_digest, head_sha, tip_sha, pr_number, pr_url, state, code, refusals)
          VALUES ($1, $2, $3, $4, 'acme/docs-public', $5, $6, $7, $8, $9, $10, $11, $12::jsonb)`,
