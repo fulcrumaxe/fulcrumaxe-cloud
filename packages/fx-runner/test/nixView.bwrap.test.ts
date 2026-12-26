@@ -8,6 +8,7 @@ import { applyNixView, NIX_DAEMON_SOCKET_DIR } from "../src/sandbox/nixView.js";
 import { bwrapArgs } from "../src/sandbox/probe.js";
 import { sandboxSettings } from "../src/sandbox/sandboxSettings.js";
 import { bwrapCanCreateNamespaces } from "./helpers/bwrapProbe.js";
+import { retryingSync } from "./helpers/bwrapRetry.js";
 
 /**
  * D#6 R7c with real bubblewrap: a job that was handed a Nix dev shell cannot reach the Nix daemon, and the shell's tools run from the environment `cleanEnv`
@@ -35,7 +36,7 @@ const build = (): Record<string, unknown> =>
 
 function inSandbox(settings: Record<string, unknown>, script: string, env: Record<string, string>): { code: number | null; stdout: string; stderr: string } {
   const args = [...bwrapArgs(settings, (target) => existsSync(target) && statSync(target).isDirectory(), (target) => existsSync(target) && statSync(target).isFile()), "--", "/bin/sh", "-c", script];
-  const out = spawnSync(BWRAP!, args, { env, encoding: "utf8", timeout: 20_000 });
+  const out = retryingSync(args, (a) => spawnSync(BWRAP!, a, { env, encoding: "utf8", timeout: 20_000 }));
   return { code: out.status, stdout: out.stdout, stderr: out.stderr };
 }
 

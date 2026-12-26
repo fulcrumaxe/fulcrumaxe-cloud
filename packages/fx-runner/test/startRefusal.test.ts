@@ -15,6 +15,12 @@ describe("what a person is told when the agent is not started", () => {
     expect(startRefusalLine("the agent", new Error("text from a job"))).toBeUndefined();
   });
 
+  it("shows a home path as ~", () => {
+    const line = startRefusalLine("the agent", new EngineRefusal("sandbox_unusable", "the mount at /home/someone/containers/merged went away"))!;
+    expect(line).toContain("the mount at ~/containers/merged went away");
+    expect(line).not.toContain("someone");
+  });
+
   it("a refused handoff turn is journalled", async () => {
     const lines: string[] = [];
     const sandbox = {

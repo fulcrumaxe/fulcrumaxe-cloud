@@ -9,6 +9,7 @@ import { createHostSandbox, type InterruptibleRuntime } from "../src/sandbox/hos
 import type { SandboxHandle } from "../src/sandbox/port.js";
 import { checkCanLaunch } from "./helpers/bwrapProbe.js";
 import { socketTmpRoot } from "./helpers/tmpRoot.js";
+import { retryingSync } from "./helpers/bwrapRetry.js";
 
 /**
  * D#6 R-CHK-2 with real bubblewrap: the check is started under the very settings the agent's sandbox was built with, with the dev shell's variables only when asked, and
@@ -39,9 +40,14 @@ function sh(script: string, devShell: boolean, filter = true) {
   const args = filter ? launch.args : launch.args.slice(2);
   const file = path.join(root, `filter-${Math.random().toString(36).slice(2)}`);
   if (fed !== undefined) writeFileSync(file, fed);
-  const fd = fed === undefined ? undefined : openSync(file, "r");
-  const out = spawnSync(launch.tool, args, { env: launch.env, cwd: workspace, encoding: "utf8", timeout: 20_000, stdio: fd === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", fd] });
-  if (fd !== undefined) closeSync(fd);
+  const out = retryingSync(args, (a) => {
+    const fd = fed === undefined ? undefined : openSync(file, "r");
+    try {
+      return spawnSync(launch.tool, a, { env: launch.env, cwd: workspace, encoding: "utf8", timeout: 20_000, stdio: fd === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", fd] });
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  });
   return { code: out.status, stdout: out.stdout, stderr: out.stderr, env: launch.env };
 }
 

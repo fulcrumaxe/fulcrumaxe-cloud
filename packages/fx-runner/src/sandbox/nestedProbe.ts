@@ -16,6 +16,7 @@ import { cleanEnv } from "../job/cleanEnv.js";
 import { probeSettings, sandboxLaunch, type MachineFacts, type SandboxHost, type SandboxLaunch, type SandboxProbeInput } from "./probe.js";
 import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE, APPARMOR_LOADED_PATH, loadedProfileNames, UBUNTU_PROFILE_PATH } from "./sandboxFix.js";
 import { chooseStandardBwrap, type CopyUse } from "../setup/bwrapCopyUse.js";
+import { mountSentence, runWithMountRetry } from "./mountRetry.js";
 
 /** The one closed word and its plain sentence are defined in `sandboxFix.ts` (the setup code reads them too, and this file must not be imported from there); they are re-exported here, where the tier and `doctor` have always read them. */
 export { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE };
@@ -92,16 +93,19 @@ export async function probeNestedMachine(facts: MachineFacts, host: SandboxHost)
   const settings = probeSettings(input);
   const outer = sandboxLaunch(input, settings, searchPath, ["true"], host);
   if (!outer.ok || outer.kind !== "bubblewrap") return { verdict: { kind: "unknown", detail: "no bubblewrap launch for the nested test" }, bwrapPath: undefined, copy: standard.use };
+  let gone: string | undefined;
   const verdict = await probeNestedBwrap({
     launch: (command) => sandboxLaunch(input, settings, searchPath, command, host),
     bwrap: outer.tool,
     searchPath,
     run: async (command, args, env, timeoutMs) => {
-      const out = await host.run(command, args, env, timeoutMs);
+      const { outcome: out, mount } = await runWithMountRetry(args, (same) => host.run(command, same, env, timeoutMs), true);
+      gone = mount;
       return { code: out.code, output: `${out.stdout}\n${out.stderr}`, timedOut: out.timedOut };
     },
     readText: (target) => host.readText(target),
     isFile: (target) => host.isFile(target),
   });
-  return { verdict, bwrapPath: outer.tool, copy: standard.use };
+  // A mount that went away says nothing about nested sandboxes.
+  return { verdict: gone === undefined ? verdict : { kind: "unknown", detail: mountSentence(gone) }, bwrapPath: outer.tool, copy: standard.use };
 }

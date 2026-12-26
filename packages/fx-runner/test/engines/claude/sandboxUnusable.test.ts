@@ -39,6 +39,13 @@ describe("sandbox_unusable: the probe before the agent starts", () => {
     expect(fine.fake.spawnCount()).toBeGreaterThan(refused.fake.spawnCount());
   });
 
+  it("a `true` the shell behind the mark cannot run stops the run, as bubblewrap's own refusal to start it did", async () => {
+    for (const code of [127, 126]) {
+      const missing = rigWithBwrap(`echo "fx-start: line 1: exec: true: not found" >&2; exit ${String(code)}`);
+      await expect(engineFor(missing).start(missing.startOptions())).rejects.toMatchObject({ code: "sandbox_unusable" });
+    }
+  });
+
   it("a failure that is not bubblewrap's does not stop the run", async () => {
     const other = rigWithBwrap(`echo "something else" >&2; exit 1`);
     const { handle } = await engineFor(other).start(other.startOptions());
@@ -60,6 +67,11 @@ describe("sandbox_unusable: the probe before the agent starts", () => {
     await expect(engine.start(unusable.startOptions())).rejects.toMatchObject({ code: "sandbox_unusable" });
     expect(seen).toEqual([unusable.workdir]);
     expect(readdirSync(jobDirFor(unusable.config.jobsDir, RUN_ID)).sort()).toEqual(["mcp.json", "settings.json"]);
+
+    // A sentence from the seam (a mount that went away twice) is the same refusal, carrying the sentence for this machine's log.
+    const named = makeRig({});
+    const withSentence = createClaudeEngine({ ...named.config, bashSandboxUnusable: async () => "the mount at /tmp/x went away" });
+    await expect(withSentence.start(named.startOptions())).rejects.toMatchObject({ code: "sandbox_unusable", detail: "the mount at /tmp/x went away" });
   });
 
   it("the kit hands its seam to every engine it makes, and without one the engine uses the real probe", async () => {

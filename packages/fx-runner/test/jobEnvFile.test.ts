@@ -13,6 +13,7 @@ import { bwrapCanCreateNamespaces } from "./helpers/bwrapProbe.js";
 import { findOnPath } from "./helpers/findOnPath.js";
 import { sampleJob } from "./helpers/sampleJob.js";
 import { tmpRoot } from "./helpers/tmpRoot.js";
+import { retryingSync } from "./helpers/bwrapRetry.js";
 
 /**
  * D#6 C44-1: the per-job env file (`CLAUDE_ENV_FILE`) and TMPDIR for every job.
@@ -257,11 +258,11 @@ describe.skipIf(!bwrapUsable)("C44-1 (security): from inside the real sandbox th
     const before = readFileSync(file, "utf8");
     const settings = r.blocks[0]!;
     const inSandbox = (script: string) =>
-      spawnSync(BWRAP!, [...bwrapArgs(settings, (target) => existsSync(target) && statSync(target).isDirectory(), (target) => existsSync(target) && statSync(target).isFile()), "--", "/bin/sh", "-c", script], {
+      retryingSync([...bwrapArgs(settings, (target) => existsSync(target) && statSync(target).isDirectory(), (target) => existsSync(target) && statSync(target).isFile()), "--", "/bin/sh", "-c", script], (a) => spawnSync(BWRAP!, a, {
         env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin", HOME: r.home, TMPDIR: tempDir },
         encoding: "utf8",
         timeout: 20_000,
-      });
+      }));
     // control: the sandbox runs and the job's own temp dir is writable
     expect(inSandbox(`echo ok > ${tempDir}/mine && cat ${tempDir}/mine`).stdout.trim()).toBe("ok");
     // the file and its directory are not visible, and cannot be read

@@ -392,7 +392,11 @@ export function errorDetail(error: unknown, secrets: readonly string[] = [], hom
     const failure = error instanceof AgentRunFailed ? error.startFailure : undefined;
     const first = error instanceof AgentRunFailed && error.firstLine !== undefined ? `; first=${error.firstLine}` : "";
     if (typeof code !== "string" && failure === undefined) return `; thrown=${JSON.stringify(describeThrown(error, secrets, home))}`;
-    return `${typeof code === "string" ? `: ${closedWord(code)}` : ""}${failure === undefined ? "" : `; ${describeStartFailure(failure)}`}${first}`;
+    // The runner's own sentence about why it refused to start the agent (a mount that went away, say); it stays in this log.
+    // Known by its name: nothing outside the engine's own folder imports from it.
+    const said = error instanceof Error && error.name === "EngineRefusal" ? (error as { detail?: unknown }).detail : undefined;
+    const why = typeof said === "string" ? `; why=${JSON.stringify(describeThrown(said, secrets, home))}` : "";
+    return `${typeof code === "string" ? `: ${closedWord(code)}` : ""}${why}${failure === undefined ? "" : `; ${describeStartFailure(failure)}`}${first}`;
   } catch {
     // fx-swallow-ok: an error whose `code` getter throws is logged as unprintable; the journal line must never become an unhandled rejection
     return `; thrown=${JSON.stringify("unprintable")}`;
@@ -790,6 +794,8 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
           const withGrants = grant === undefined ? granted : withAllowances(granted, grant);
           const spilled = withSpillDir(withExcludes(withGrants, job.excludes), spillHeld?.dir);
           const narrow = deps.onStep === undefined ? spilled : narrated(spilled, step, journalSecrets(deps.run.credentials), deps.checkHome ?? journalHome());
+          // A sentence about this machine from the check step: the runner's own log only, the home directory redacted.
+          const stepDetail = (detail: string): void => step(`check not run: ${JSON.stringify(describeThrown(detail, journalSecrets(deps.run.credentials), deps.checkHome ?? journalHome()))}`);
           // The network rules the agent's VM ran under: the check's fresh VM gets the same ones (TL ruling 12).
           let vmNetwork: NetworkRule[] = [];
           const allowed = vmRun ? rememberingNetwork(narrow, (rules) => void (vmNetwork = rules)) : narrow;
@@ -889,6 +895,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
               // A VM run's generators would run in a VM whose output stays there, so nothing could be set beside the host's files: such a run vouches for no generated file (closed, never lifted).
               if (vmRun || checkStep === undefined || checkLaunch === undefined) return "refused";
               const ran = await checkStep({ check: { argv: [...argv], dev_shell: check.dev_shell, timeout_s: check.timeout_s }, workspace, base: pin, baseDir: mirror, launch: (a, devShell) => checkLaunch(sandboxHandle, a, devShell), baseFile, home: deps.checkHome, signal: stopRun });
+              if (ran.localDetail !== undefined) stepDetail(ran.localDetail);
               if (ran.passed) return true;
               return ran.body.timed_out ? "timeout" : ran.body.exit_code === null ? "refused" : "nonzero";
             };
@@ -918,6 +925,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
                   checkHeld.outcome = await checkStep!({ check, workspace, base: pin, baseDir: mirror, launch: (argv, devShell) => checkLaunch!(sandboxHandle, argv, devShell), baseFile, home: deps.checkHome, signal: stopRun });
                 }
                 if (checkHeld.outcome.passed && verdict !== null && verdict.derivedFresh.length > 0) checkHeld.outcome = { ...checkHeld.outcome, body: { ...checkHeld.outcome.body, derived_fresh: verdict.derivedFresh } };
+                if (checkHeld.outcome.localDetail !== undefined) stepDetail(checkHeld.outcome.localDetail);
                 const body = checkHeld.outcome.body;
                 step(`check ended (exit ${body.exit_code === null ? "none" : String(body.exit_code)}, ${String(body.duration_ms)} ms, timed_out ${String(body.timed_out)}${stopRun.aborted ? ", stopped" : ""}${body.reason === undefined ? "" : `, ${closedWord(body.reason)}`})`);
               } catch {
