@@ -1100,12 +1100,14 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
       // D#6 RUNNER-CHECK-SKIP-NO-COMMIT: a round that added no commit, whose check was skipped for that, is not a failed check: no `check_failed` end is reported, the hook and `done` go as for any run that
       // pushed nothing, and `done` carries the closed reason so the cloud takes its no-commit path. If a commit was pushed after all, the skipped check is a check that did not pass, as before.
       const noChange = checked?.body.reason === "no_change" && !published.pushed;
+      // The check's result names the commit this run published, so that the cloud can hold or clear that commit and no other. Nothing published: none.
+      const checkBody = checked === undefined ? undefined : published.pushed ? { ...checked.body, commit: published.sha } : checked.body;
       if (checked !== undefined && !checked.passed && !noChange) {
         await lease.flush();
         const stoppedAtCheck = lease.ended();
         if (stoppedAtCheck !== undefined) return stoppedBy(stoppedAtCheck);
         await reportEnd(lease, { reason: "check_failed", ...(checked.noDevShell === true ? { detail: "check_no_dev_shell" as const } : {}) });
-        const sentFailed = await sendDone(claimed, result, lease, ledgerSections(), checked.body, conflictAttest);
+        const sentFailed = await sendDone(claimed, result, lease, ledgerSections(), checkBody, conflictAttest);
         if (sentFailed.status === "aborted") abandonSend = !(await reportShutdown(lease));
         return sentFailed;
       }
@@ -1123,7 +1125,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
       // A stop reply (to anything sent so far, the flush included) ends the run: `done` is not sent for it.
       const stoppedAfterPush = lease.ended();
       if (stoppedAfterPush !== undefined) return stoppedBy(stoppedAfterPush);
-      const sent = await sendDone(claimed, result, lease, ledgerSections(), checked?.body, conflictAttest);
+      const sent = await sendDone(claimed, result, lease, ledgerSections(), checkBody, conflictAttest);
       if (sent.status === "aborted") abandonSend = !(await reportShutdown(lease));
       return sent;
     } finally {

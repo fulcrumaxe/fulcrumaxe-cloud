@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CHECK_NOT_RUN_REASONS, DoneReply, DoneRetryReply, StopReply, sha256Text, signJob, type Check, type DoneCheck, type Job } from "@fulcrumaxe/runner-protocol";
 import { RUNNER_PUSHING_ROLES } from "@fx/gh-policy";
@@ -7,7 +7,7 @@ import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import {
   DISPATCH_BASE_KIND,
   MAX_BODY_BYTES,
-  createRunPullRequestPort,
+  createRunPullRequestPort, RunPullRequestError,
   donePath,
   doneRun,
   toResponse,
@@ -298,6 +298,50 @@ describe("done route [pg]", () => {
       const res = await s.call({ body: { run_id: s.runId, lease_generation: s.gen, check: report() } });
       expect(parsedDone(res)).toMatchObject({ outcome: "succeeded", pr_number: 1 });
       expect(finished[0]!.check).toEqual(report());
+    });
+
+    describe("the commit a result belongs to", () => {
+      const TIP = "c".repeat(40);
+      const DIGEST = createHash("sha256").update(JSON.stringify([APPROVED.argv, APPROVED.dev_shell])).digest("hex");
+      const recorded = async (o: SceneOptions, check: DoneCheck) => {
+        const s = await scene({ check: APPROVED, branchOid: TIP, ...o });
+        await s.call({ body: { run_id: s.runId, lease_generation: s.gen, check } });
+        return finished.at(-1)!.checkedOn;
+      };
+
+      it("the commit the runner names is recorded when the run's branch stands on it, for a pass and for a failure, with the command's digest", async () => {
+        expect(await recorded({}, report({ commit: TIP }))).toEqual({ headSha: TIP, commandSha256: DIGEST });
+        expect(await recorded({}, report({ commit: TIP, exit_code: 1 }))).toEqual({ headSha: TIP, commandSha256: DIGEST });
+      });
+
+      it("a fix round that added nothing and passed records the head it was judged on, though the runner published nothing", async () => {
+        const branch = `fx/${randomUUID()}-g1`;
+        expect(await recorded({ continues: { branch }, dispatchBase: TIP }, report())).toEqual({ headSha: TIP, commandSha256: DIGEST });
+        expect(finished.at(-1)!.verdict).toMatchObject({ outcome: "succeeded" });
+      });
+
+      it("GitHub not answering for a moment asks a failed check's report again, and records its commit the next time", async () => {
+        const s = await scene({ check: APPROVED, branchOid: TIP });
+        const real = createRunPullRequestPort({ open: async () => s.fake, appLogin: async () => FAKE_APP_LOGIN, sleep: async () => undefined });
+        let failures = 1;
+        const flaky: typeof real = { ...real, branchState: async (input) => { if (failures-- > 0) throw new RunPullRequestError("unavailable", 502); return real.branchState(input); } };
+        const send = () => s.call({ body: { run_id: s.runId, lease_generation: s.gen, check: report({ commit: TIP, exit_code: 1 }) }, deps: { pullRequests: flaky } });
+        const before = finished.length;
+        expect((await send()).body).toMatchObject({ retry_after: expect.any(Number) });
+        expect(finished).toHaveLength(before);
+        await send();
+        expect(finished.at(-1)!.checkedOn).toEqual({ headSha: TIP, commandSha256: DIGEST });
+      });
+
+      it.each([
+        ["no commit is named", {}, undefined],
+        ["the branch stands on another commit", {}, "d".repeat(40)],
+        ["the commit is where the run started", { dispatchBase: TIP }, TIP],
+        ["the branch was never pushed", { pushed: false }, TIP],
+        ["the branch is not ahead of its base", { aheadBy: 0 }, TIP],
+      ] as Array<[string, SceneOptions, string | undefined]>)("no commit is recorded when %s", async (_name, o, commit) => {
+        expect(await recorded(o, report(commit === undefined ? {} : { commit }))).toEqual({ headSha: null, commandSha256: DIGEST });
+      });
     });
 
     // #751: a generated file beside a route in the Spec's list is in scope only when the runner's passing check vouched that it equals a fresh generator run.

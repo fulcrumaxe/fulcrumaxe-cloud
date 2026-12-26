@@ -560,6 +560,8 @@ export interface RunnerLeaseOps {
     contextLedger?: ContextLedgerBody;
     /** D#6 R-CHK-3: the check result, passed on only when the run's own signed job carried a check; recorded with the verdict. */
     check?: DoneCheck;
+    /** D#6: the commit the check answers for (confirmed here, or null) and the digest of the command the signed job asked for. */
+    checkedOn?: { headSha: string | null; commandSha256: string };
     /**
      * D#845 ON-10a: set exactly on a survey run's `done`, from the run's own role. `draft` is the cloud-parsed answer (already redacted); `failed` is why there is none. The worker writes the draft (or the failure) in the
      * same transaction as the verdict, and stores only `{draft_id}` or `{code}` as the run's envelope, never `agentOutput`.

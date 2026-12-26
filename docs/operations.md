@@ -53,6 +53,10 @@ Forcing a full run on one pull request: add the `ci:full` label. `.github/workfl
 
 Permissions and credentials: the top-level token is `contents: read`. The jobs that read labels or the pull request body add `pull-requests: read`; nothing in the workflow can write to the repository. Checkouts pass `persist-credentials: false`, so no job leaves a token in `.git/config`. `check` fetches two commits of history (`fetch-depth: 2`) so `check-migration-order.sh` can resolve `HEAD^1`, and `MIGRATION_ORDER_BASE: HEAD^1` points that script and `test-neon-shape.sh`'s parity check at the base each run actually merges onto. `FX_FORBID_MODEL_CALLS: "1"` is set at the workflow level.
 
+## Rolling the cloud back under newer runners
+
+The cloud is deployed before runners that speak a newer protocol, and rolled back after them: put the runners back first, then the cloud. An older cloud refuses a newer runner at `hello`, and a runner already connected would have its reports refused, because the older strict schema does not know their new fields.
+
 ## Dependabot
 
 `.github/dependabot.yml` configures one `package-ecosystem: "github-actions"` update stream, on the repo root, checked weekly. It does not configure an `npm`/`pnpm` ecosystem entry, so Dependabot does not open update PRs for JavaScript/TypeScript dependencies — only for the versions pinned in `.github/workflows/*.yml`.
