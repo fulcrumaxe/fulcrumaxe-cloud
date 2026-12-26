@@ -1211,10 +1211,10 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
     } else if (item.stage === 'in_progress' || item.stage === 'pr_opened' || item.stage === 'changes_requested' || item.stage === 'review_passed') {
       // "Check the build" could not decide: its newest recorded stop names why, by a fixed code.
       const stop = (
-        await client.query<{ code: string | null }>(
+        await client.query<{ code: string | null; of_review: boolean }>(
           // Only a stop recorded after the item's latest move into this stage (In progress, PR opened or Changes requested) counts (an old failed check must not show
           // during a later build), and none while any run of the item is live (a build or a review is going on now).
-          `SELECT e.code FROM work_item_driver_events e
+          `SELECT e.code, e.dedupe_key LIKE 'stop:%:review:%' AS of_review FROM work_item_driver_events e
             WHERE e.work_item_id = $1::uuid AND e.kind = 'stopped'
               AND e.created_at > COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = $2::text), '-infinity'::timestamptz)
               AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = $1::uuid AND r.status NOT IN ('succeeded', 'failed', 'timed_out', 'killed_spend', 'refused_spend', 'cancelled'))
@@ -1260,6 +1260,12 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
         ).rows[0];
         if (round?.kind === 'fix_round_refused' && round.code !== null) notice = { kind: 'check_failed', reason: fixRoundRefusalSentence(round.code) };
         else if (round?.kind === 'fix_round_refused') notice = { kind: 'check_failed', reason: FIX_ROUND_REFUSAL_FALLBACK_SENTENCE };
+      }
+      // No review stop is silent: one with no words of its own says that the review stopped and names the button.
+      if (notice === null && !item.halted && stop?.of_review === true && (item.stage === 'pr_opened' || item.stage === 'changes_requested')) {
+        const press = item.stage === 'pr_opened' ? 'Approve and review' : 'Continue the review';
+        const what = stop.code?.startsWith('not_started_') ? "A reviewer couldn't start, so the review stopped before it could finish." : 'The review stopped before it could record its result.';
+        notice = { kind: 'check_failed', reason: `${what} Nothing is running. Press ${press} to try again.` };
       }
     }
 

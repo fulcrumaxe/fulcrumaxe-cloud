@@ -50,7 +50,7 @@ async function releaseOne(deps: Parameters<typeof releaseHeldStarts>[0], account
   const hold = await withTenant(deps.runnerPool, accountId, (c) => readRestackHold(c, accountId, workItemId));
   if (hold !== null) return hold === "spend_question_open" || hold === "start_needs_person";
   if (held.code === GATE_ASK_HELD) {
-    const out = await reaskMergeGate(deps.runnerPool, deps.reask, { accountId, workItemId, ...(held.dedupeKey.startsWith("held:dq:") ? { dequeued: true } : {}), ...(held.dedupeKey.startsWith(STATUS_ASK_KEY) ? { status: held.dedupeKey } : {}) });
+    const out = await reaskMergeGate(deps.runnerPool, deps.reask, { accountId, workItemId, ...(held.dedupeKey.startsWith("held:dq:") ? { dequeued: true } : {}), ...(held.dedupeKey.startsWith(STATUS_ASK_KEY) ? { status: held.dedupeKey } : {}), ...(held.dedupeKey.startsWith("held:check:") ? { checkRunId: held.dedupeKey.slice("held:check:".length) } : {}) });
     return !out.started && (out.reason === "run_live" || out.reason === "approval_in_flight" || out.reason === "advance_unavailable");
   }
   if (held.code === SIBLING_ASK_HELD) {

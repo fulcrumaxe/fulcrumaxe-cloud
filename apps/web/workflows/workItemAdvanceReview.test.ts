@@ -80,7 +80,7 @@ interface World {
   /** (role) -> the verdict the reviewer run ends with. A function of the head the run is for. */
   verdict: (role: string, head: string, step: string) => { status?: string; envelope?: Record<string, unknown> | null; done?: boolean; failureReason?: string };
   /** The decision the worker's round returns, per call. */
-  rounds: Array<{ decision: string; round?: number; nextRound?: number | null; ciReasons?: string[]; ciMissing?: string[]; ciRunning?: string[]; ciFailed?: string[] }>;
+  rounds: Array<{ decision: string; round?: number; nextRound?: number | null; ciReasons?: string[]; ciMissing?: string[]; ciRunning?: string[]; ciFailed?: string[]; reason?: string }>;
   /** The fix start. */
   fix: { ok: boolean; reason?: string };
   /** What the fix run does to the head when it ends. */
@@ -178,7 +178,7 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
     }),
     advanceRecordRound: vi.fn(async (_who: unknown, input: Omit<AdvanceRoundInput, "accountId" | "workItemId">) => {
       const r = w.realDecide ? { decision: decideRound({ requiredRoles: input.requiredRoles as never, verdicts: input.verdicts as never, fixRoundsStarted: 0 }) as string } : rounds.length > 1 ? rounds.shift()! : rounds[0]!;
-      return { decision: r.decision, round: r.round ?? 0, ...(r.ciReasons ? { ciReasons: r.ciReasons } : {}), ...(r.ciMissing ? { ciMissing: r.ciMissing } : {}), ...(r.ciRunning ? { ciRunning: r.ciRunning } : {}), ...(r.ciFailed ? { ciFailed: r.ciFailed } : {}), ...(r.nextRound !== null ? { nextRound: r.nextRound ?? (r.round ?? 0) + 1 } : {}), recorded: input.verdicts.map((v) => ({ role: v.role, runId: v.runId, verdict: v.verdict, outcome: "passed" })) };
+      return { decision: r.decision, round: r.round ?? 0, ...((r as { reason?: string }).reason ? { reason: (r as { reason?: string }).reason } : {}), ...(r.ciReasons ? { ciReasons: r.ciReasons } : {}), ...(r.ciMissing ? { ciMissing: r.ciMissing } : {}), ...(r.ciRunning ? { ciRunning: r.ciRunning } : {}), ...(r.ciFailed ? { ciFailed: r.ciFailed } : {}), ...(r.nextRound !== null ? { nextRound: r.nextRound ?? (r.round ?? 0) + 1 } : {}), recorded: input.verdicts.map((v) => ({ role: v.role, runId: v.runId, verdict: v.verdict, outcome: "passed" })) };
     }),
     advanceRecordMergeOnly: vi.fn(async (_who: unknown, _input: { headSha: string; prNumber: number; baseRef: string; requiredRoles: string[] }) => {
       const list = w.mergeOnly ?? [{ decision: "full_review", reason: "no_prior_review" }];
@@ -1320,7 +1320,18 @@ describe("fix rounds", () => {
         expect(t.started.filter((s) => s.step.includes(":rr")).map((s) => s.role)).toEqual(["code-reviewer"]);
         expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
         expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "fix_pushed_nothing", code: "rereview", headSha: H1 }));
+        // The reviewer that looks again is not also carried as passed: the round would ask for no role at all, and the record step refuses that.
+        const second = t.worker.advanceRecordRound.mock.calls[1]![1];
+        expect(second.requiredRoles).toEqual(["code-reviewer"]);
+        expect(second.verdicts.map((v) => v.role)).toEqual(["code-reviewer"]);
       });
+    });
+
+    it("a round the worker refuses to record stops with its word for why, in the log and on the stop", async () => {
+      const t = setup(fresh({ verdict: asksFirst, rounds: [{ decision: "refused", round: 0, reason: "invalid_input" }] }));
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "refused" });
+      expect(logs.find((l) => l.event === "advance.reviewed")).toMatchObject({ decision: "refused", why: "invalid_input" });
+      expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "stopped", code: "refused", reasons: ["invalid_input"] }));
     });
 
     it("replay safety: running the same workflow again over the same facts starts exactly the same keyed runs, so a replayed step finds the runs it already started", async () => {

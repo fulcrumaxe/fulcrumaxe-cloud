@@ -384,6 +384,8 @@ export interface RoundOut {
   ciStop?: string[];
   /** `fix` caused by finished red CI: the failed check names (public names). */
   ciFailed?: string[];
+  /** `refused` or `halted`: the worker's fixed word for why nothing was recorded. */
+  reason?: string;
 }
 
 export interface GatheredInput {
@@ -403,7 +405,7 @@ export async function recordRoundBody(worker: ReviewWorker | null, who: StepWho,
   if (!worker) return { decision: "refused", round: 0, nextRound: null, recorded: [] };
   const out = await worker.advanceRecordRound(who, input);
   // A halt is its own answer, so the workflow can record one stop and end instead of treating it as a failed round.
-  if (out.decision === "refused") return { decision: "reason" in out && (out.reason === "item_halted" || out.reason === "halted_since_approval") ? "halted" : "refused", round: 0, nextRound: null, recorded: [] };
+  if (out.decision === "refused") return { decision: "reason" in out && (out.reason === "item_halted" || out.reason === "halted_since_approval") ? "halted" : "refused", round: 0, nextRound: null, recorded: [], ...("reason" in out && typeof out.reason === "string" ? { reason: out.reason } : {}) };
   const done = out as Exclude<typeof out, { decision: "refused"; reason: string }>;
   return { decision: done.decision, round: done.round, nextRound: done.nextRound ?? null, recorded: done.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(done.ciFailed ? { ciFailed: done.ciFailed } : {}), ...(done.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(done.ciReasons, done.ciMissing, done.ciRunning) } : {}) };
 }

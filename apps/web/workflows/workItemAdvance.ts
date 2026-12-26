@@ -2362,7 +2362,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       verdicts: verdicts.map((v) => ({ role: v.role, runId: v.runId, verdict: v.verdict, ...(v.environmentFailure ? { environmentFailure: true } : {}), ...(v.unverifiable ? { unverifiable: true } : {}), ...(v.noVerdict ? { noVerdict: true, endCode: v.endCode ?? "no_verdict" } : {}) })),
     });
     again = null;
-    await advanceLogStep("advance.reviewed", { work_item_id: workItemId, round: attempt, rereview, pr: pr.number, head: pr.headSha.slice(0, 12), decision: round.decision, recorded: round.recorded.join(",") });
+    await advanceLogStep("advance.reviewed", { work_item_id: workItemId, round: attempt, rereview, pr: pr.number, head: pr.headSha.slice(0, 12), decision: round.decision, recorded: round.recorded.join(","), ...(round.reason ? { why: round.reason } : {}) });
 
     if (round.decision === "halted") return haltedEnd(args, "review");
     // D#598 P7b: the head moved while the round waited for CI (a push to the pull request): nothing was recorded; review the new head.
@@ -2402,7 +2402,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       // The code names the worker's reason when it gave one (`not_started_runner_daily_limit`), the role otherwise: the person reading the card needs the cause, not only the role.
       // In a mixed round the code is a refusal a person or nothing can clear (a parkable one would have parked the round if it stood alone).
       const decisive = refused.find((r) => !parkable(refusedWhy[r])) ?? refused[0];
-      await stopped(args, "review", decisive !== undefined ? `not_started_${refusedWhy[decisive] ?? decisive}` : round.decision, { head: pr.headSha, pr: pr.number, ...(round.decision === "ci_wait_timeout" && round.ciStop ? { reasons: round.ciStop } : {}) });
+      await stopped(args, "review", decisive !== undefined ? `not_started_${refusedWhy[decisive] ?? decisive}` : round.decision, { head: pr.headSha, pr: pr.number, ...(round.decision === "ci_wait_timeout" && round.ciStop ? { reasons: round.ciStop } : round.reason ? { reasons: [round.reason] } : {}) });
       return { status: "needs_human", detail: refused.length > 0 ? `reviewer_not_started:${refused.join(",")}` : round.decision };
     }
 
@@ -2494,7 +2494,9 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       lookedAgain.add(pr.headSha);
       await advanceLogStep("advance.fix_no_change", { work_item_id: workItemId, run_id: fix.runId, run_status: fixed.status, head: pr.headSha.slice(0, 12), roles: failing.map((f) => f.role).join(",") });
       // The CI finding is not a reviewer; re-reviewing it would be refused as invalid_input.
-      again = { head: pr.headSha, roles: failing.filter((f) => f.role !== "ci").map((f) => f.role), passes: verdicts.filter((v) => v.verdict === "pass").map((v) => ({ role: v.role, runId: v.runId })).concat(carried), n: rereview + 1 };
+      // A role that looks again is not also carried as passed: a reviewer's pass that red CI turned into the needs-fix is in both lists, and the round would then ask for no role at all.
+      const roles = failing.filter((f) => f.role !== "ci").map((f) => f.role);
+      again = { head: pr.headSha, roles, passes: verdicts.filter((v) => v.verdict === "pass").map((v) => ({ role: v.role, runId: v.runId })).concat(carried).filter((p) => !roles.includes(p.role)), n: rereview + 1 };
       continue;
     }
     // D#599 PL-2b-2 (security model 5): a cross-side sandbox round pushes without --force; GitHub must say its new head descends from the head it started on.
