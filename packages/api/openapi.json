@@ -6526,6 +6526,10 @@
                                           "reloaded": {
                                             "type": "boolean"
                                           },
+                                          "nothing_changed": {
+                                            "type": "boolean",
+                                            "const": true
+                                          },
                                           "put_back_by_server": {
                                             "type": "boolean",
                                             "const": true
@@ -7380,6 +7384,10 @@
                               },
                               "reloaded": {
                                 "type": "boolean"
+                              },
+                              "nothing_changed": {
+                                "type": "boolean",
+                                "const": true
                               },
                               "put_back_by_server": {
                                 "type": "boolean",

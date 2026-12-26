@@ -235,7 +235,10 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
   return { ...outcome, input: input as RowOutcome['input'], ...(needsRecord.length === 0 ? {} : { needsRecord }) };
 }
 
-/** A kind as the browser server writes one (fx-runner acts.ts): our words, a path with its ids taken out, a status or an error's type. Anything else is dropped. */
+/**
+ * The shape of a kind as the browser server writes one (fx-runner acts.ts); anything else is dropped. This checks the shape only: that the path holds nothing but
+ * our route words is the browser server's doing (`named` there), and is not checked again here.
+ */
 const FAULT_KIND = /^(?:request failed: [A-Z]{3,7} \/[\w.:/-]{0,120} \d{1,3}|page error: [A-Za-z]{1,40})$/;
 const FAULTS_STORED = 5;
 

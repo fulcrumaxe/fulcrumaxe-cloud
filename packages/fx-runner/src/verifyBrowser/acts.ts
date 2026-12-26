@@ -16,6 +16,50 @@ export const FAULTS_MAX = 5;
 export const LOOK_MS = 2_000;
 const LATE = Symbol("late");
 
+/** Accepted writes kept per journey; past it the list says `sent_more`, so it is never read as whole. */
+export const SENT_PER_JOURNEY = 40;
+
+/** Accepted writes the driver keeps for one run; one more marks that journey's list, the current one and every later one `sent_more`. */
+export const ACCEPTED_MAX = 2_000;
+/** The whole record, as text: past it lists are dropped from the last journey back, and marked. The answer it rides in is refused whole when too large. */
+export const RECORD_MAX_CHARS = 256 * 1024;
+
+/**
+ * A write the app answered with success (2xx): its method and route in our own words, and the ids in its path (nothing else of the address).
+ * A write answered with a redirect is counted in `writes_seen` but not listed, so a journey with more writes counted than listed is unknown, never whole.
+ */
+export interface AcceptedWrite {
+  route: string;
+  on?: string[];
+}
+
+/** An accepted write as the driver holds it: `by` is the journey that SENT it (not stored). */
+export type SentWrite = AcceptedWrite & { by?: string };
+
+/** The driver's list of accepted writes, capped. What the cap turned away is remembered by sender, so no list reads as whole. */
+export class AcceptedWrites {
+  private readonly list: SentWrite[] = [];
+  private turnedAway: Set<string> | undefined;
+
+  add(write: AcceptedWrite, by: string | undefined): void {
+    if (this.list.length >= ACCEPTED_MAX) {
+      this.turnedAway ??= new Set();
+      if (by !== undefined) this.turnedAway.add(by);
+      return;
+    }
+    this.list.push(by === undefined ? write : { ...write, by });
+  }
+
+  all(): readonly SentWrite[] {
+    return this.list;
+  }
+
+  /** The senders of the writes past the cap; undefined while nothing was turned away. */
+  lost(): ReadonlySet<string> | undefined {
+    return this.turnedAway;
+  }
+}
+
 export type ActKind = "click" | "double" | "right" | "key" | "type" | "select" | "reload" | "open" | "download";
 export type ActKey = "enter" | "space" | "escape" | "delete" | "other";
 
@@ -56,6 +100,9 @@ interface Kept {
   more: boolean;
   /** Writes of this journey's time that no act holds: past the cap, or with no act after them. */
   loose?: Counted;
+  /** The accepted writes this journey sent, each with the place in `list` of the act before it (-1 before any). For the stored record only. */
+  sent?: (AcceptedWrite & { act: number })[];
+  sent_more?: true;
 }
 
 export interface ActRecord {
@@ -135,14 +182,27 @@ const ROUTE_WORDS: ReadonlySet<string> = new Set(
   ].flatMap((line) => line.split(" ")),
 );
 
-export function failedLoadKind(method: string, url: string, status: number): string {
-  let path = "/";
+const METHOD = /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/;
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The method and the path in our route words, and the path's parts as they came. */
+function named(method: string, url: string): { line: string; parts: string[] } {
+  let parts: string[] = ["", ""];
   try {
-    path = new URL(url).pathname.split("/").slice(0, 9).map((part) => (part === "" || ROUTE_WORDS.has(part) ? part : ":id")).join("/");
+    parts = new URL(url).pathname.split("/").slice(0, 9);
   } catch {
     // fx-swallow-ok: an address that does not parse is reported without a path
   }
-  return `request failed: ${/^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(method) ? method : "OTHER"} ${path.slice(0, 120)} ${status}`;
+  const path = parts.map((part) => (part === "" || ROUTE_WORDS.has(part) ? part : ":id")).join("/");
+  return { line: `${METHOD.test(method) ? method : "OTHER"} ${path.slice(0, 120)}`, parts };
+}
+
+export const failedLoadKind = (method: string, url: string, status: number): string => `request failed: ${named(method, url).line} ${status}`;
+
+export function acceptedWrite(method: string, url: string): AcceptedWrite {
+  const { line, parts } = named(method, url);
+  const on = parts.filter((part) => ID.test(part)).map((part) => part.toLowerCase());
+  return { route: line, ...(on.length === 0 ? {} : { on }) };
 }
 
 export const pageErrorKind = (name: string): string => `page error: ${/^(?:[A-Z][A-Za-z]{0,30})?(?:Error|Exception)$/.test(name) ? name : "Error"}`;
@@ -150,6 +210,10 @@ export const pageErrorKind = (name: string): string => `page error: ${/^(?:[A-Z]
 export interface ActDriver {
   writes(): number;
   quietWrites?(): number;
+  /** Every accepted write so far, oldest first; the list only grows. */
+  accepted?(): readonly SentWrite[];
+  /** The senders of accepted writes the driver did not keep; undefined while it kept them all. */
+  lostWrites?(): ReadonlySet<string> | undefined;
   look?(ref?: string): Promise<unknown>;
 }
 
@@ -162,6 +226,24 @@ interface Open {
 
 const counted = (driver: ActDriver): { writes: number; quiet: number } => ({ writes: driver.writes(), quiet: driver.quietWrites?.() ?? 0 });
 
+/** Drops whole lists, the writes' before the acts', from the last journey back until the record fits; each dropped list says so. */
+function cutToSize(record: ActRecord): void {
+  const over = (): boolean => JSON.stringify(record).length > RECORD_MAX_CHARS;
+  const kept = Object.values(record.journeys).reverse();
+  for (const journey of kept) {
+    if (!over()) return;
+    if (journey.sent === undefined) continue;
+    delete journey.sent;
+    journey.sent_more = true;
+  }
+  for (const journey of kept) {
+    if (!over()) return;
+    if (journey.list.length === 0) continue;
+    journey.list = [];
+    journey.more = true;
+  }
+}
+
 export class ActLog {
   private readonly journeys = new Map<string, Kept>();
   private current: Kept | undefined;
@@ -170,6 +252,9 @@ export class ActLog {
   private last: Open | undefined;
   /** How far each driver's writes have been placed. */
   private readonly placed = new Map<ActDriver, Counted>();
+  private readonly taken = new Map<ActDriver, number>();
+  /** The driver turned a write away: no list from here on is whole. */
+  private full = false;
   /** A look went unanswered: the document is not asked again until a reload or an open brings another. */
   private blind = false;
 
@@ -180,6 +265,7 @@ export class ActLog {
     this.last = undefined;
     if (!this.journeys.has(id) && this.journeys.size < 100) this.journeys.set(id, { list: [], more: false });
     this.current = this.journeys.get(id);
+    if (this.full && this.current !== undefined) this.current.sent_more = true;
   }
 
   /** Before the act: what is on screen and, for a click or an Enter or Space, what is acted on. */
@@ -204,6 +290,8 @@ export class ActLog {
       const presses = act.t === "click" || act.t === "double" || act.t === "right" || act.t === "download" || act.key === "enter" || act.key === "space";
       if (presses && sight.on !== undefined) Object.assign(entry, { role: sight.on.role, words: sight.on.words, ...(sight.on.only ? { only: true as const } : {}) });
     }
+    // Before the act is in the list: what came in during the look is between acts.
+    this.take(driver);
     kept.list.push(entry);
     this.total += 1;
     const at = counted(driver);
@@ -250,12 +338,31 @@ export class ActLog {
     open.act.writes = at.writes - open.writes;
     open.act.quiet = at.quiet - open.quiet;
     this.placed.set(open.driver, at);
+    this.take(open.driver);
+  }
+
+  /** Puts the writes accepted since the last time on the journey that sent each, a late answer included; one sent before any journey is nobody's. */
+  private take(driver: ActDriver): void {
+    const all = driver.accepted?.() ?? [];
+    const from = this.taken.get(driver) ?? 0;
+    this.taken.set(driver, all.length);
+    for (const { by, ...write } of all.slice(from)) {
+      const kept = by === undefined ? undefined : this.journeys.get(by);
+      if (kept === undefined) continue;
+      if ((kept.sent?.length ?? 0) >= SENT_PER_JOURNEY) kept.sent_more = true;
+      else (kept.sent ??= []).push({ ...write, act: kept.list.length - 1 });
+    }
+    const lost = driver.lostWrites?.();
+    if (lost === undefined) return;
+    this.full = true;
+    for (const kept of [this.current, ...[...lost].map((id) => this.journeys.get(id))]) if (kept !== undefined) kept.sent_more = true;
   }
 
   /** Seals the last act and gives whatever no act holds to the current journey, or to the run when there is none. */
   private settle(): void {
     this.seal();
     for (const [driver, placed] of this.placed) {
+      this.take(driver);
       const at = counted(driver);
       const writes = at.writes - placed.writes;
       const quiet = at.quiet - placed.quiet;
@@ -270,6 +377,8 @@ export class ActLog {
   report(): { acts_v: number; acts: ActRecord } {
     this.settle();
     const rest = this.rest.writes > 0 || this.rest.quiet > 0 ? { rest: { ...this.rest } } : {};
-    return { acts_v: ACTS_VERSION, acts: { ...rest, journeys: Object.fromEntries([...this.journeys].map(([id, kept]) => [id, { ...kept, list: kept.list.map((a) => ({ ...a })) }])) } };
+    const acts: ActRecord = { ...rest, journeys: Object.fromEntries([...this.journeys].map(([id, kept]) => [id, { ...kept, list: kept.list.map((a) => ({ ...a })) }])) };
+    cutToSize(acts);
+    return { acts_v: ACTS_VERSION, acts };
   }
 }

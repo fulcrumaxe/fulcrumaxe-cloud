@@ -13,7 +13,7 @@ import { hostRulesArg, isAllowedUrl, type BasePin } from "./pin.js";
 import { startOriginProxy, type OriginProxy } from "./proxy.js";
 import { SNAPSHOT_SCRIPT, type RawElement } from "./snapshot.js";
 import { SEEN_TEXT, SHOWN_ROW, UNCHECKED_MARK } from "./veil.js";
-import { failedLoadKind, pageErrorKind, SIGHT_SCRIPT } from "./acts.js";
+import { acceptedWrite, AcceptedWrites, failedLoadKind, pageErrorKind, SIGHT_SCRIPT, type SentWrite } from "./acts.js";
 // The record names this job's TMPDIR so a re-claim can remove the folder of a server killed before its own `close` (settingsFile.ts `clearVerifyLeftovers`).
 import { BROWSER_TMP_PREFIX, BROWSER_TMP_RECORD } from "./tmpRecord.js";
 
@@ -100,9 +100,12 @@ const NO_WEBRTC_SCRIPT = "for (const n of ['RTCPeerConnection', 'webkitRTCPeerCo
  * Runs one of our own page scripts against a found element. An element handle does not call a script given as text, so the element is put where the script picks
  * it up, and the text goes over the browser's control channel, which the page's content policy does not apply to.
  */
+let handed = 0;
 async function onElement(page: Page, found: Locator, script: string): Promise<unknown> {
-  await found.evaluate((el) => void ((el as unknown as { ownerDocument: { defaultView: { fxLooked?: unknown } } }).ownerDocument.defaultView.fxLooked = el));
-  return page.evaluate(`(() => { const el = window.fxLooked; delete window.fxLooked; return (${script})(el); })()`);
+  // A name of its own for each call: a look given up on may still run later, and must not take what the next one left.
+  const key = `fxLooked${(handed += 1)}`;
+  await found.evaluate((el, name) => void ((el as unknown as { ownerDocument: { defaultView: Record<string, unknown> } }).ownerDocument.defaultView[name] = el), key);
+  return page.evaluate(`(() => { const el = window.${key}; delete window.${key}; return (${script})(el); })()`);
 }
 
 /** A refusal with a closed code. The message is the code: nothing a page said is ever in it. */
@@ -150,6 +153,10 @@ export interface PageDriver {
   writes(): number;
   /** How many writes of our own app to the two paths above were left out of `writes`. */
   quietWrites?(): number;
+  /** The writes our own app answered with success, oldest first (acts.ts `acceptedWrite`). */
+  accepted?(): readonly SentWrite[];
+  /** The senders of accepted writes not kept (acts.ts `AcceptedWrites.lost`). */
+  lostWrites?(): ReadonlySet<string> | undefined;
   /** What is on screen now and, with a ref, the element it names (else the focused one): acts.ts `SIGHT_SCRIPT`. */
   look?(ref?: string): Promise<unknown>;
   /**
@@ -329,6 +336,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     let blockedRequests = 0;
     let writesSeen = 0;
     let quietWrites = 0;
+    const accepted = new AcceptedWrites();
     let reloadsSeen = 0;
     let tooLarge = 0;
     let unseen = 0;
@@ -378,6 +386,12 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       cfg.refusals?.refused(request, "rule", false);
       if (request === mainLoad) errorPageDue = true;
       return route.abort("blockedbyclient");
+    });
+    context.on("response", (res) => {
+      const request = res.request();
+      const url = request.url();
+      // The sender is the journey the request was made in, however late the answer.
+      if (res.status() >= 200 && res.status() < 300 && isAllowedUrl(url, cfg.base) && countsAsWrite(request.method(), url)) accepted.add(acceptedWrite(request.method(), url), cfg.refusals?.senderOf(request));
     });
     // A WebSocket is not a request the route sees. Its address is judged here as the http(s) origin it would be, and nothing else is connected.
     const refusals = cfg.refusals;
@@ -701,6 +715,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         }),
       url: () => page.url(),
       quietWrites: () => quietWrites,
+      accepted: () => accepted.all(),
+      lostWrites: () => accepted.lost(),
       look: async (ref) => {
         const own = page;
         try {
