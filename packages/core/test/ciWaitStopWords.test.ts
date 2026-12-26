@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertDriverEvent, ciWaitStopReasons } from '../src/work-items/driverEvents.js';
+import { assertDriverEvent, ciWaitStopReasons, decodeCheckName, encodeCheckName } from '../src/work-items/driverEvents.js';
 import { ciWaitTimeoutWords, classifyStall, STOP_WORDS, type StallFacts } from '../src/work-items/stalled.js';
 
 const stopped = (reasons: string[]): StallFacts => ({
@@ -44,6 +44,51 @@ describe('the card words for a ci_wait_timeout stop', () => {
     expect(s.code).toBe('stopped');
     expect(s.why).toContain('the required check fx_gate1 never reported');
     expect(s.why).toContain('two hours');
+  });
+
+  it('for a cancelled run says which check, whether a newer run exists, and the one thing to press', () => {
+    const reasons = ciWaitStopReasons(['check_cancelled', 'gate1_waiting'], undefined, undefined, ['check-static', 'check'], ['check']);
+    expect(reasons).toEqual(['check_cancelled', 'gate1_waiting', 'cancelled_check_dstatic', 'cancelled_check', 'replaced_check']);
+    const why = ciWaitTimeoutWords(reasons);
+    expect(why).toContain('the checks "check-static", "check" were still red only because their runs were cancelled or started again');
+    expect(why).toContain('A newer run of "check" exists, but the cancelled one still counts.');
+    expect(why).toContain('Open the CI run on GitHub and press "Re-run all jobs"');
+    expect(why).not.toContain('Check the merge');
+    const one = ciWaitTimeoutWords(['check_cancelled', 'cancelled_check']);
+    expect(one).toContain('the check "check" was still red only because its run was cancelled');
+    expect(one).not.toContain('newer run');
+  });
+
+  it('keeps a check name as GitHub shows it, cut with dots when too long, and never more reasons than a stop holds', () => {
+    for (const name of ['check-tests (1/4)', 'workspace-e2e-shard (desktop 2/3)', 'Build & Test_v2.1: x, y', 'caf\u00e9']) expect(decodeCheckName(encodeCheckName(name, 54))).toBe(name);
+    const turned = 'a\u202Eb\u2066c\u200Bd\u2028e\u2029f\u0085g\u0007h\u{E0041}i';
+    expect(decodeCheckName(encodeCheckName(turned, 200))).toBe('abcdefghi');
+    const long = encodeCheckName('a very long check name '.repeat(5), 54);
+    expect(long.length).toBeLessThanOrEqual(54);
+    expect(long).toMatch(/^[a-z0-9_]+$/);
+    expect(decodeCheckName(long)).toMatch(/^a very long check name .*\.\.\.$/);
+    const five = ['a', 'b', 'c', 'd', 'e'];
+    const all = ciWaitStopReasons(['check_cancelled', 'check_running', 'status_pending', 'required_missing', 'gate1_waiting'], five, five, five, five);
+    expect(all).toHaveLength(20);
+    expect(all.filter((r) => r.startsWith('cancelled_'))).toHaveLength(5);
+    // Five words, five cancelled, five newer, five missing and five running: 25, so 19 are kept and 6 counted.
+    expect(all[19]).toBe('more_6');
+    expect(ciWaitTimeoutWords(all)).toContain(' 6 more checks or reasons are not named here.');
+    // Cancelled names after the fifth are counted too.
+    const six = ciWaitStopReasons(['check_cancelled'], [], [], [...five, 'f'], []);
+    expect(six.at(-1)).toBe('more_1');
+    expect(ciWaitTimeoutWords(six)).toContain(' 1 more check or reason is not named here.');
+    const red = 'If it ends red, pressing the button starts a fix round for the failed checks.';
+    expect(ciWaitTimeoutWords(six)).toContain(red);
+    expect(ciWaitTimeoutWords(['check_running'])).toContain(red);
+  });
+
+  it('says so when nothing visible is left of a check name', () => {
+    const blank = ciWaitStopReasons(['check_cancelled'], [], [], ['\u200B \u202E'], ['\u200B \u202E']);
+    const why = ciWaitTimeoutWords(blank);
+    expect(why).toContain('After two hours of waiting, a check without a readable name was still red');
+    expect(why).toContain('A newer run of a check without a readable name exists');
+    expect(why).not.toContain('""');
   });
 
   it('says several checks, and what else was still running', () => {

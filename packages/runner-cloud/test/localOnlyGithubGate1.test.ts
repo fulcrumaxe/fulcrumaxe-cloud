@@ -205,12 +205,12 @@ describe("what the attester must never reach, even on its own client", () => {
     for (const req of cases) expect(await through(req), `${req.method} ${req.path}`).toEqual({ result: NOT, reached: false });
   });
 
-  it("Gate1CheckRuns selects name, status, conclusion, startedAt and the app id on one commit by sha, and no output text and no status context", () => {
+  it("Gate1CheckRuns selects name, status, conclusion, startedAt, the app id and the suite's state on one commit by sha, and no output text and no status context", () => {
     const doc = G.Gate1CheckRuns;
     expect(doc).toMatch(/^query Gate1CheckRuns\(/);
     expect(doc).toContain("object(oid: $sha)");
     expect([...doc.matchAll(/\.\.\. on (\w+)/g)].map((m) => m[1])).toEqual(["Commit", "CheckRun"]);
-    expect(doc).toContain("... on CheckRun { name status conclusion startedAt completedAt checkSuite { app { databaseId } } }");
+    expect(doc).toContain("... on CheckRun { name status conclusion startedAt completedAt checkSuite { status conclusion app { databaseId } } }");
     for (const word of ["output", "summary", "text", "title", "annotations", "details", "detailsUrl", "url", "permalink", "description", "context", "state", "login", "author", "message", "body", "blob", "tree", "patch", "diff", "contents", "workflowRun", "StatusContext"]) {
       expect(doc, `selects ${word}`).not.toMatch(new RegExp(`\\b${word}\\b`, "i"));
     }

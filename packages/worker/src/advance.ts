@@ -352,6 +352,8 @@ export interface AdvanceMergeOnlyResult {
   ciReasons?: string[];
   ciMissing?: string[];
   ciRunning?: string[];
+  ciCancelled?: string[];
+  ciReplaced?: string[];
 }
 
 /** The review context the workflow keeps: small facts only. The Spec's text is read inside the step that needs it. */
@@ -420,6 +422,8 @@ export interface AdvanceRoundResult {
   ciReasons?: string[];
   ciMissing?: string[];
   ciRunning?: string[];
+  ciCancelled?: string[];
+  ciReplaced?: string[];
   /** `fix` caused by finished red CI: the failed check names (public names). */
   ciFailed?: string[];
 }

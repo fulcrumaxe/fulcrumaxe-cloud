@@ -52,6 +52,10 @@ export interface CiWaitReading {
   missing?: string[];
   /** Only from `readCiWaitNamed`, and only when `check_running` or `status_pending` is a reason: the names of the checks that have not finished, sorted, at most MAX_MISSING_NAMES. */
   running?: string[];
+  /** Only from `readCiWaitNamed`, and only when `check_cancelled` is a reason: the names of the checks red only because their run was cancelled or runs again, at most MAX_CANCELLED_NAMES. */
+  cancelled?: string[];
+  /** Of `cancelled`, the names with a newer run of the same name on the head. It still waits: who ran the newer one is not known. */
+  replaced?: string[];
   /** When settled, the names of the finished checks and statuses that did not succeed (public names only). */
   failed?: string[];
   /** Settled, and every check run and status on the head succeeded (success, skipped or neutral only; nothing cancelled or red). Says nothing about what was tested. */
@@ -68,6 +72,7 @@ export interface CiWaitReading {
 
 const MAX_MISSING_NAMES = 5;
 const MAX_NAME_LENGTH = 100;
+const MAX_CANCELLED_NAMES = 100;
 
 const REASON_ORDER: readonly CiWaitReason[] = ["wrong_head", "incomplete_snapshot", "check_running", "status_pending", "required_missing", "check_cancelled", "gate1_waiting", "gate1_attest_off"];
 
@@ -90,7 +95,7 @@ function missingRequiredContexts(snapshot: CiSnapshot): string[] {
  */
 export function readCiWaitNamed(snapshot: CiSnapshot, headSha: string, opts: { followsPullRequest?: boolean } = {}): CiWaitReading {
   const reading = readCiWait(snapshot, headSha, opts);
-  const names = (list: string[]): string[] => [...new Set(list.map((n) => n.slice(0, MAX_NAME_LENGTH)))].sort().slice(0, MAX_MISSING_NAMES);
+  const names = (list: string[], max = MAX_MISSING_NAMES): string[] => [...new Set(list.map((n) => n.slice(0, MAX_NAME_LENGTH)))].sort().slice(0, max);
   const out: CiWaitReading = { ...reading };
   if (reading.reasons.includes("required_missing")) out.missing = names(missingRequiredContexts(snapshot));
   if (reading.reasons.includes("check_running") || reading.reasons.includes("status_pending")) {
@@ -98,14 +103,23 @@ export function readCiWaitNamed(snapshot: CiSnapshot, headSha: string, opts: { f
     const states = (Array.isArray(snapshot.statuses) ? snapshot.statuses : []).filter((s) => s.context !== REVIEW_STATUS_CONTEXT && !FINISHED_STATUS_STATES.has(s.state)).map((s) => s.context);
     out.running = names([...checks, ...states]);
   }
+  if (reading.reasons.includes("check_cancelled")) {
+    const all = Array.isArray(snapshot.checkRuns) ? snapshot.checkRuns : [];
+    const cut = all.filter((c) => c.status === "completed" && isRedConclusion(c.conclusion) && notYetAFailure(c));
+    // Kept past the names a card shows, so that the rest are counted.
+    out.cancelled = names(cut.map((c) => c.name), MAX_CANCELLED_NAMES);
+    const newer = (c: CheckRunState): boolean => all.some((n) => n.name === c.name && /^\d+$/.test(n.id ?? "") && /^\d+$/.test(c.id ?? "") && BigInt(n.id!) > BigInt(c.id!));
+    const replaced = names(cut.filter(newer).map((c) => c.name));
+    if (replaced.length > 0) out.replaced = replaced;
+  }
   if (reading.state === "settled") {
     // Only a real failure is a fix round's work (see `isRedConclusion`); beside one, a cancelled run's red is left out of its findings.
-    const badChecks = (Array.isArray(snapshot.checkRuns) ? snapshot.checkRuns : []).filter((c) => c.status === "completed" && isRedConclusion(c.conclusion) && !notYetAFailure(c)).map((c) => c.name);
+    const runs = Array.isArray(snapshot.checkRuns) ? snapshot.checkRuns : [];
+    const badChecks = runs.filter((c) => c.status === "completed" && isRedConclusion(c.conclusion) && !notYetAFailure(c)).map((c) => c.name);
     const badStates = (Array.isArray(snapshot.statuses) ? snapshot.statuses : []).filter((s) => s.context !== REVIEW_STATUS_CONTEXT && (s.state === "failure" || s.state === "error")).map((s) => s.context);
     const failed = names([...badChecks, ...badStates]);
     if (failed.length > 0) out.failed = failed;
     const GREEN = new Set(["success", "skipped", "neutral"]);
-    const runs = Array.isArray(snapshot.checkRuns) ? snapshot.checkRuns : [];
     const sts = (Array.isArray(snapshot.statuses) ? snapshot.statuses : []).filter((st) => st.context !== REVIEW_STATUS_CONTEXT);
     if (runs.length > 0 && runs.every((c) => c.status === "completed" && c.conclusion !== null && GREEN.has(c.conclusion)) && sts.every((st) => st.state === "success")) {
       out.allGreen = true;

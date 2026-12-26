@@ -454,11 +454,19 @@ export function reviewerUnverifiableSentence(reasons: readonly string[], stored:
     const reason = safeModelText(item.reason, 300);
     return `${i + 1}. ${criterion}${reason === '' ? '' : ` (could not verify because: ${reason})`}`;
   });
-  const it = items.length === 1 ? 'it' : 'them';
+  const unread = Array.isArray(stored) ? stored.filter((entry) => readUnverifiable([entry]).length === 0).length : 0;
+  // Both counts are said before the list, so a long list cannot cut them off.
+  const cut = (Array.isArray(stored) ? stored.length - unread : 0) - items.length;
+  const notShown = [
+    ...(unread > 0 ? [unread === 1 ? 'One entry of the list could not be read.' : `${unread} entries of the list could not be read.`] : []),
+    ...(cut > 0 ? [cut === 1 ? 'One more entry is on the list and not shown here.' : `${cut} more entries are on the list and not shown here.`] : []),
+  ];
+  const it = items.length === 1 && unread === 0 && cut === 0 ? 'it' : 'them';
   const why = noCoverSentence(reasons);
   return capText([
     `The ${name} could not verify ${items.length === 1 ? 'this criterion' : 'these criteria'} where it ran, so no changes were requested and nothing was sent back to the builder. ${why === null ? '' : `${why} `}${why === null ? `A person needs to verify ${it}, then merge or close the pull request on GitHub:` : `Once the tests have run on the pull request, press Continue the review on the Needs you page, or verify ${it} yourself:`}`,
     ...others,
+    ...notShown,
     ...lines,
   ].join('\n'), 3500);
 }

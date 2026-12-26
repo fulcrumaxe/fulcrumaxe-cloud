@@ -673,7 +673,7 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
           const settled = settleCheckRun({ status: (node.status as string).toLowerCase(), conclusion: node.conclusion === null ? null : (node.conclusion as string).toLowerCase(), completedAt: typeof node.completedAt === "string" ? node.completedAt : null });
           const su = node.checkSuite;
           const suite = isRedConclusion(settled.conclusion) && isObj(su) && typeof su.status === "string" ? { status: su.status.toLowerCase(), conclusion: typeof su.conclusion === "string" ? su.conclusion.toLowerCase() : null } : null;
-          checkRuns.push({ name: node.name as string, status: settled.status, conclusion: settled.conclusion, appId: typeof app === "number" ? app : null, ...(suite ? { suite } : {}) });
+          checkRuns.push({ ...(typeof node.databaseId === "number" ? { id: String(node.databaseId) } : {}), name: node.name as string, status: settled.status, conclusion: settled.conclusion, appId: typeof app === "number" ? app : null, ...(suite ? { suite } : {}) });
         } else if (node.__typename === "StatusContext") {
           if (typeof node.context !== "string" || typeof node.state !== "string") bad("status");
           statuses.push({ context: node.context as string, state: (node.state as string).toLowerCase() });

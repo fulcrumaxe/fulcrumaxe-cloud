@@ -27,7 +27,7 @@ describe("red that comes only from a cancelled or repeated run", () => {
     ["the run is being repeated", "in_progress", null],
   ])("%s: its summary job's failure is waited out, never a finding and never green", (_name, status, conclusion) => {
     const reading = readCiWaitNamed(snap({ checkRuns: [run("shard", "completed", "cancelled"), red("check", status, conclusion)] }), HEAD);
-    expect(reading).toEqual(waiting);
+    expect(reading).toEqual({ ...waiting, cancelled: ["check"] });
   });
 
   it("a red run of a finished suite stays red", () => {
@@ -171,6 +171,21 @@ describe("readCiWait", () => {
 
   it("a commit with no check, no status and no required context has no CI to wait for", () => {
     expect(readCiWait(snap({ checkRuns: [] }), HEAD).state).toBe("settled");
+  });
+});
+
+describe("a check red only through a cancelled run", () => {
+  const summary = { ...run("check", "completed", "failure"), id: "7", suite: { status: "completed", conclusion: "cancelled" } };
+
+  it("is named, and a newer green run of the same name does not replace it: who ran that one is not known", () => {
+    const reading = readCiWaitNamed(snap({ checkRuns: [summary, { ...run("check", "completed", "success"), id: "160393820375" }] }), HEAD);
+    expect(reading).toMatchObject({ state: "pending", reasons: ["check_cancelled"], cancelled: ["check"], replaced: ["check"] });
+  });
+
+  it.each([["there is no other run", []], ["the other run is older", [{ ...run("check", "completed", "success"), id: "6" }]], ["the newer run has another name", [{ ...run("lint", "completed", "success"), id: "8" }]]])("says no newer run when %s", (_name, others) => {
+    const reading = readCiWaitNamed(snap({ checkRuns: [summary, ...others] }), HEAD);
+    expect(reading.cancelled).toEqual(["check"]);
+    expect(reading.replaced).toBeUndefined();
   });
 });
 
