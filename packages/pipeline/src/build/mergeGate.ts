@@ -739,12 +739,24 @@ export function missingExpectedSignals(snapshot: CiSnapshot, expected: readonly 
 export type CiVerdict = "green" | "red" | "pending";
 
 /**
+ * Our own `fulcrumaxe/review` is not the repository's CI: left `failure` or `pending` by a hold, it must not read as a failed or unfinished check, or nothing
+ * would ever rewrite it. It is read as passed only where the commit shows another signal, so a commit with nothing but our mark is never green by this. The hold
+ * itself is read from the rows, by the gate, right before any merge call.
+ */
+export function withoutOwnMark(snapshot: CiSnapshot): CiSnapshot {
+  if (!Array.isArray(snapshot.checkRuns) || !Array.isArray(snapshot.statuses)) return snapshot;
+  if (snapshot.checkRuns.length === 0 && !snapshot.statuses.some((s) => s.context !== REVIEW_STATUS_CONTEXT_NAME)) return snapshot;
+  return { ...snapshot, statuses: snapshot.statuses.map((s) => (s.context === REVIEW_STATUS_CONTEXT_NAME ? { ...s, state: "success" } : s)) };
+}
+
+/**
  * D#519 MQ3-b: what the queue does with the CI of one head. `green` is exactly what the gate would accept, plus the expected signals.
  * `red` is a run that COMPLETED without a green conclusion, or a failed status: waiting cannot fix that. Everything else (a run still
  * going, a signal not posted yet, a snapshot for another sha, an unreadable protection rule) is `pending`: it waits, bounded by the
  * queue's CI wait, and is never read as green.
  */
-export function classifyCi(snapshot: CiSnapshot, headSha: string, expected: readonly string[] = []): CiVerdict {
+export function classifyCi(raw: CiSnapshot, headSha: string, expected: readonly string[] = []): CiVerdict {
+  const snapshot = withoutOwnMark(raw);
   if (isCiGreen(snapshot, headSha) && missingExpectedSignals(snapshot, expected).length === 0) return "green";
   if (snapshot.headSha !== headSha || !Array.isArray(snapshot.checkRuns) || !Array.isArray(snapshot.statuses)) return "pending";
   const failedRun = snapshot.checkRuns.some((c) => c.status === "completed" && !isGreenCheck(c));
@@ -1093,7 +1105,8 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   if (mode === "runner_local_off") reasons.push("local_review_not_enabled");
 
   const ci = await deps.github.getCiSnapshot(input.pr, headSha);
-  const ciGreen = isCiGreen(ci, headSha) && missingExpectedSignals(ci, input.expectedSignals ?? []).length === 0;
+  const judgedCi = withoutOwnMark(ci);
+  const ciGreen = isCiGreen(judgedCi, headSha) && missingExpectedSignals(ci, input.expectedSignals ?? []).length === 0;
   if (!ciGreen) reasons.push("ci_not_green");
   // A runner check that failed holds whatever GitHub shows: a required check of the repository's own says nothing about what failed. One that was not run or never
   // reported is stood in for by such a check on this head, and only when the change left the workflows alone.

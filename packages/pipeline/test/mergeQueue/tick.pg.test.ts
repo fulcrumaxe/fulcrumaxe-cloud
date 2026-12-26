@@ -115,6 +115,21 @@ describe("D#519 MQ3-b queue tick [pg]", () => {
 
   describe("acceptance 16: stale green (the expected-signal rule)", () => {
     const statuses = { "fulcrumaxe/review": "success" as const };
+    it.each(["failure", "pending"] as const)("our own status left %s by a hold that ended does not stop or park the entry: the gate is asked and it merges", async (state) => {
+      const r = await start();
+      const a = await r.addItem(7, { world: { behindBy: 0, statuses: { "fulcrumaxe/review": state }, checkRunsBySha: {} } });
+      a.g.world.checkRunsBySha = { [a.head]: reviewed };
+      expect((await runQueueTick(r.deps(), r)).steps.map((x) => x.step)).toEqual(["merged", "idle"]);
+    });
+
+    it.each(["failure", "pending"] as const)("a commit whose only signal is our own status (%s) does not merge", async (state) => {
+      const r = await start();
+      const a = await r.addItem(7, { world: { behindBy: 0, statuses: { "fulcrumaxe/review": state }, checkRunsBySha: {} } });
+      a.g.world.checkRunsBySha = { [a.head]: [] };
+      await runQueueTick(r.deps(), r);
+      expect(a.g.world.merges).toEqual([]);
+    });
+
     it("only our own review status is green on the refreshed head while a check that was green on the reviewed head has not posted: no merge; it merges once that check posts green", async () => {
       const r = await start();
       const a = await r.addItem(7, { world: { behindBy: 1, statuses, checkRunsBySha: {} } });

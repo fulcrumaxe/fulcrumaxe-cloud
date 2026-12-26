@@ -156,7 +156,9 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
           input,
         );
         // A Stop saved while the gate was arming found nothing to take back: look again now that the arm is recorded. The same for an arm the gate now holds for private-only work.
-        if (out.outcome === "merge_enqueued" || ("reasons" in out && out.reasons.includes("private_paths_left"))) await disarmHeld({ pool, openGitHub: async (p, target) => (await import("./mergeQueue")).openQueueGitHub(p, open, target) }, { accountId: input.accountId, workItemId: input.workItemId });
+        // A runner check that holds is only known from the gate's own answer (the repository's own green check can lift one that was not run), so it is passed on.
+        const checkHeld = "reasons" in out && out.reasons.some((r) => r.startsWith("check_"));
+        if (out.outcome === "merge_enqueued" || checkHeld || ("reasons" in out && out.reasons.includes("private_paths_left"))) await disarmHeld({ pool, openGitHub: async (p, target) => (await import("./mergeQueue")).openQueueGitHub(p, open, target) }, { accountId: input.accountId, workItemId: input.workItemId, checkHeld });
         return out.outcome === "refused" ? { outcome: "refused", reason: out.reason } : { outcome: out.outcome, headSha: out.headSha, reasons: out.reasons, status: out.status };
       } catch (err) {
         const e = err as { name?: string; reason?: string };

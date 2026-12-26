@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { GATE_ASK_HELD, SIBLING_ASK_HELD, readHeldStarts, type HeldStart } from "@fx/core/src/work-items/heldStarts.js";
+import { GATE_ASK_HELD, STATUS_ASK_KEY, SIBLING_ASK_HELD, readHeldStarts, type HeldStart } from "@fx/core/src/work-items/heldStarts.js";
 import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
 import { releaseHeldRestart } from "@fx/core/src/setup-requests/store.js";
 import { announceRunActionPending } from "@fx/core/src/setup-requests/checkSweep.js";
@@ -50,7 +50,7 @@ async function releaseOne(deps: Parameters<typeof releaseHeldStarts>[0], account
   const hold = await withTenant(deps.runnerPool, accountId, (c) => readRestackHold(c, accountId, workItemId));
   if (hold !== null) return hold === "spend_question_open" || hold === "start_needs_person";
   if (held.code === GATE_ASK_HELD) {
-    const out = await reaskMergeGate(deps.runnerPool, deps.reask, { accountId, workItemId, ...(held.dedupeKey.startsWith("held:dq:") ? { dequeued: true } : {}) });
+    const out = await reaskMergeGate(deps.runnerPool, deps.reask, { accountId, workItemId, ...(held.dedupeKey.startsWith("held:dq:") ? { dequeued: true } : {}), ...(held.dedupeKey.startsWith(STATUS_ASK_KEY) ? { status: held.dedupeKey } : {}) });
     return !out.started && (out.reason === "run_live" || out.reason === "approval_in_flight" || out.reason === "advance_unavailable");
   }
   if (held.code === SIBLING_ASK_HELD) {

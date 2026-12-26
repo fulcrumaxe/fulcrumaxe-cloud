@@ -200,14 +200,22 @@ export const LOCAL_REVIEW_DESCRIPTION = "Local review: every required reviewer p
 
 export type PostStatusResult = { ok: true } | { ok: false; reason: "github_unavailable" };
 
-/** Posts `fulcrumaxe/review` = success on a commit. The caller has already established that every required reviewer passed on that commit. */
-export async function postReviewStatus(http: GitHubHttp, repo: { owner: string; name: string; sha: string; local?: boolean }): Promise<PostStatusResult> {
+/** What the status says while a runner's check holds the commit: a failed check as `failure`, one not run as `pending`. */
+const HELD_STATUS = {
+  failed: { state: "failure", description: "A runner's check failed, and no passing check that counts is recorded for this commit" },
+  not_run: { state: "pending", description: "No passing check that counts is recorded for this commit" },
+  // A hold that has ended, where success is not being written: the failure must not stay, and nothing may merge on this write.
+  lifted: { state: "pending", description: "Not yet cleared to merge. The item's card says why" },
+} as const;
+
+/** Posts `fulcrumaxe/review` on a commit: success, which the caller may ask for only when every required reviewer passed on it, or `held`. */
+export async function postReviewStatus(http: GitHubHttp, repo: { owner: string; name: string; sha: string; local?: boolean; held?: keyof typeof HELD_STATUS }): Promise<PostStatusResult> {
   if (!SHA_PATTERN.test(repo.sha)) throw new Error("postReviewStatus: malformed sha");
   const res = await http.request({
     method: "POST",
     path: `${repoPath(repo.owner, repo.name)}/statuses/${repo.sha}`,
     // D#6 C12 (d): the reviews of a runner_local repo ran on the customer's machine, and the status says so.
-    body: { state: "success", context: REVIEW_STATUS_CONTEXT, description: repo.local === true ? LOCAL_REVIEW_DESCRIPTION : "Every required reviewer passed on this commit" },
+    body: repo.held !== undefined ? { context: REVIEW_STATUS_CONTEXT, ...HELD_STATUS[repo.held] } : { state: "success", context: REVIEW_STATUS_CONTEXT, description: repo.local === true ? LOCAL_REVIEW_DESCRIPTION : "Every required reviewer passed on this commit" },
   });
   return res.status === 201 ? { ok: true } : { ok: false, reason: "github_unavailable" };
 }

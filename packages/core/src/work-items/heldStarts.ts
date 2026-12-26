@@ -13,6 +13,10 @@ import { personAskedSql, readRestackHold, type RestackHold } from './restackHold
 
 /** `platform_check` codes of the held starts. */
 export const GATE_ASK_HELD = 'gate_ask_held';
+/** The dedupe key prefix of an ask made because GitHub did not take a hold's status: the gate is asked again whatever it answered. */
+export const STATUS_ASK_KEY = 'held:status:';
+/** How many times one commit's status write is asked for again. */
+export const STATUS_WRITE_TRIES = 5;
 export const SETUP_RESTART_HELD = 'setup_restart_held';
 export const SIBLING_ASK_HELD = 'sibling_ask_held';
 /** A held restart that can never be filed by itself. */

@@ -42,7 +42,7 @@ export function judgeCheckHold(rows: readonly CheckResultRow[], heads: readonly 
       const r = rows[at]!;
       if (r.headSha !== head) continue;
       if (isFailed(r)) return failure();
-      if (!isPass(r) || !r.trusted || r.commandSha256 !== command) continue;
+      if (!isPass(r) || !r.trusted || command === null || r.commandSha256 !== command) continue;
       // A failure reported later without a commit may be about newer work than this pass.
       return rows.slice(at + 1).some((later) => later.headSha === null && isFailed(later)) ? failure() : null;
     }
