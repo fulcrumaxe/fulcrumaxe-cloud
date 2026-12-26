@@ -98,7 +98,7 @@ export interface BuildRunOutcome {
   /** The fixed reason a failed RUNNER run carries (`no_commit`: it ended with the agent done and nothing pushed). Absent for any other run. */
   failureReason?: string | null;
   /** The run ended `check_failed` with its check not run, the changed files being outside the Spec's list: a fix round could only change more of them. */
-  checkNotRun?: "out_of_scope";
+  checkNotRun?: "out_of_scope" | "sandbox_unavailable";
   /** The public main moved where this change is and the merge conflicts: the driver owes one fix round that merges it. */
   baseFixOwed?: true;
   /** A fix round's envelope says it changed nothing because it cannot fix the finding (`cannot_fix`). The words stay in the run. */
@@ -141,7 +141,7 @@ export async function buildOutcomeBody(worker: (AdvanceWorker & BuildSettler) | 
   }
   const summary = out.envelope?.summary;
   const gaveUp = out.envelope?.cannot_fix;
-  return { status: out.status, done: out.done, hasSummary: typeof summary === "string" && summary.trim().length > 0, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason ? { failureReason: out.failureReason } : {}), ...(out.checkNotRun === "out_of_scope" ? { checkNotRun: out.checkNotRun } : {}), ...(baseFixOwed ? { baseFixOwed: true as const } : {}), ...(isReason(gaveUp) ? { cannotFix: true } : {}) };
+  return { status: out.status, done: out.done, hasSummary: typeof summary === "string" && summary.trim().length > 0, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason ? { failureReason: out.failureReason } : {}), ...(out.checkNotRun === "out_of_scope" || out.checkNotRun === "sandbox_unavailable" ? { checkNotRun: out.checkNotRun } : {}), ...(baseFixOwed ? { baseFixOwed: true as const } : {}), ...(isReason(gaveUp) ? { cannotFix: true } : {}) };
 }
 
 /** A `cannot_fix` that says something: at least three words. A placeholder ("n/a", "none", a single word) is not a reason. */

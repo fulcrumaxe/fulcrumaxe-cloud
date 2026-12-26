@@ -12,11 +12,12 @@ import { ROUTES } from '../src/routes/index.js';
 import { runActionDeps } from '../src/routes/run-actions.js';
 import { readReviewHold } from '@fx/core/src/work-items/reviewHold.js';
 import { queueActionDeps } from '../src/routes/work-item-actions.js';
+import { CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE, checkNotRunSandboxFixSentence, CHECK_NOT_RUN_SANDBOX_SENTENCE } from '@fx/core/src/work-items/checkFailure.js';
 import { maxFixRounds } from '@fx/spend';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
 import { withTenant } from '@fx/db/src/withTenant.js';
 import { removeIntentRecent } from '@fx/core/src/work-items/queueIntent.js';
-import { mergeQueue } from '@fx/pipeline';
+import { markBuildNeedsHuman, mergeQueue } from '@fx/pipeline';
 
 interface Identity {
   accountId: string;
@@ -806,6 +807,80 @@ describe('work item actions: back to discussion, treat as a feature, close', () 
       const { item } = await seed(other.accountId, { stage: 'review_passed' });
       expect((await post(p, path(item), note('x'))).status).toBe(404);
       expect(await notesOf(item)).toEqual([]);
+    });
+  });
+
+  describe('a run lost to a sandbox the runner could not start', () => {
+    const card = async (who: Identity, item: string) => {
+      const res = await handleApiRequest(new Request(`http://localhost/api/v1/work-items/${item}/activity`, { headers: { cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}` } }), appUserPool, platformOpsPool, ROUTES);
+      expect(res.status).toBe(200);
+      return (await res.json()) as { actions: string[]; notice: { kind: string; reason: string } | null };
+    };
+    const stop = (accountId: string, item: string, code: string) => admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', $3, $4)`, [accountId, item, code, `stop-${code}`]);
+    /** One fix round the driver started, with its run; `lost` records that the runner could not start its sandbox for the check. */
+    async function round(accountId: string, item: string, key: string, lost: boolean): Promise<void> {
+      const run = randomUUID();
+      await admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'local', $4)`, [run, accountId, item, lost ? 'failed' : 'succeeded']);
+      if (lost) await admin.query(`INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, skipped_tests, summary, reason) VALUES ($1, $2, NULL, 0, false, NULL, 'x', 'sandbox_unavailable')`, [accountId, run]);
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, run_id, dedupe_key) VALUES ($1, $2, 'fix_round_started', $3, $4)`, [accountId, item, run, key]);
+    }
+
+    it('a lost build: the real write moves it to Needs a person, the card says so and offers Build again, and the press starts the work', async () => {
+      const p = await person('owner');
+      const { item } = await seed(p.accountId, { stage: 'in_progress' });
+      // What the workflow does, through the real store: the failure write, then the stop.
+      expect(await markBuildNeedsHuman(appUserPool, p.accountId, item, null, 'check_not_run_sandbox', 'lost')).toEqual({ status: 'recorded', stage: 'needs_human' });
+      await stop(p.accountId, item, 'check_not_run_sandbox');
+      const seen = await card(p, item);
+      expect(seen.notice?.reason).toBe(CHECK_NOT_RUN_SANDBOX_SENTENCE);
+      expect(seen.actions).toContain('build_again');
+      expect((await post(p, `/work-items/${item}/approve`)).status).toBe(202);
+      expect(await requests(p.accountId)).toBe(1);
+    });
+
+    it('a lost fix round: the card at changes requested says so, and Continue the review (the approve press of that stage) starts it', async () => {
+      const p = await person('owner');
+      const { item } = await seed(p.accountId, { stage: 'changes_requested' });
+      await round(p.accountId, item, 'lost', true);
+      await stop(p.accountId, item, 'check_not_run_sandbox_fix');
+      expect((await card(p, item)).notice?.reason).toBe(checkNotRunSandboxFixSentence('changes_requested'));
+      expect((await post(p, `/work-items/${item}/approve`)).status).toBe(202);
+      expect(await requests(p.accountId)).toBe(1);
+    });
+
+    it.each([['pr_opened', 'Approve and review'], ['changes_requested', 'Continue the review'], ['review_passed', 'Check the merge']])('a lost round on an item at %s names %s, and that press is accepted', async (stage, button) => {
+      const p = await person('owner');
+      const { item } = await seed(p.accountId, { stage });
+      await round(p.accountId, item, 'lost', true);
+      await stop(p.accountId, item, 'check_not_run_sandbox_fix');
+      expect((await card(p, item)).notice?.reason).toContain(`${button} takes it up again`);
+      expect((await post(p, `/work-items/${item}/approve`)).status).toBe(202);
+    });
+
+    it('after three lost rounds in a row the card names the computer; two, or one that was judged between them, do not', async () => {
+      const p = await person('owner');
+      const { item } = await seed(p.accountId, { stage: 'changes_requested' });
+      await stop(p.accountId, item, 'check_not_run_sandbox_fix');
+      const computer = 'the computer that runs the check is the likely problem';
+      await round(p.accountId, item, 'one', true);
+      await round(p.accountId, item, 'two', true);
+      expect((await card(p, item)).notice?.reason).not.toContain(computer);
+      await round(p.accountId, item, 'three', true);
+      expect((await card(p, item)).notice?.reason).toContain(computer);
+      await round(p.accountId, item, 'judged', false);
+      expect((await card(p, item)).notice?.reason).not.toContain(computer);
+    });
+
+    it("a lost round for a person's request: Request changes is offered and accepted, the lost round using up none of the plan's rounds", async () => {
+      const p = await person('owner');
+      const { item } = await seed(p.accountId, { stage: 'changes_requested' });
+      for (let i = 1; i < maxFixRounds(); i++) await round(p.accountId, item, `r${i}`, false);
+      await round(p.accountId, item, 'lost', true);
+      await stop(p.accountId, item, 'check_not_run_sandbox_changes');
+      const seen = await card(p, item);
+      expect(seen.notice?.reason).toBe(CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE);
+      expect(seen.actions).toContain('request_changes');
+      expect((await post(p, `/work-items/${item}/request-changes`, { body: JSON.stringify({ note: 'again' }) })).status).toBe(202);
     });
   });
 

@@ -8,7 +8,7 @@ import { ForeignSessionError, SharedSandboxError } from "@fx/pipeline";
 import { decisionStartFor } from "./decisionStart.js";
 import { checkFixRound, maxFixRounds } from "@fx/spend";
 import { REPUBLISH_BASE_MISSING } from "@fx/core/src/work-items/baseSync.js";
-import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, SCOPE_WIDENED_EVENT, failedOutsideChange, importLinkedFailedFiles, readOutOfScopeFiles, scopeWidenedSentence, widenablePaths } from "@fx/core/src/work-items/checkFailure.js";
+import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_SANDBOX, SCOPE_WIDENED_EVENT, failedOutsideChange, importLinkedFailedFiles, isLostCheck, readOutOfScopeFiles, scopeWidenedSentence, widenablePaths } from "@fx/core/src/work-items/checkFailure.js";
 import { BASE_SYNCED_PROMPT_LINE, FIX_BASE_EVENT, hasPublicCopy } from "./fixRoundBase.js";
 import { PRIVATE_PR_MARKER } from "./planePublish.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
@@ -35,7 +35,7 @@ export const CHECK_ROUNDS_USED = "check_rounds_used";
  */
 export const CHECK_FIX_BRANCH_UNKNOWN = "check_fix_branch_unknown";
 
-export { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE };
+export { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_SANDBOX };
 
 export interface CheckFixDeps {
   pool: Pool;
@@ -188,6 +188,8 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
   // Bug 150: the one exception. The runner named the out-of-scope paths and every one is an existing (modified) test file: the round's job (never the Spec) is widened by exactly those paths, once per item.
   // Anything else, including a runner too old to name them, is the person stop it always was.
   let widenPaths: string[] | null = null;
+  // The runner could not start its sandbox: there is nothing for a round to fix, and a person decides whether the work is run again.
+  if (isLostCheck({ reason: facts.row.check_reason, exitCode: facts.row.exit_code, timedOut: facts.row.timed_out })) return { ok: false, reason: CHECK_NOT_RUN_SANDBOX };
   if (facts.row.check_reason === "out_of_scope") {
     widenPaths = await withTenant(deps.pool, who.accountId, (client) => scopeWidening(client, who, facts.row));
     if (widenPaths === null) return { ok: false, reason: CHECK_NOT_RUN_OUT_OF_SCOPE };

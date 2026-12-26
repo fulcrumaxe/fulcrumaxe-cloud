@@ -20,7 +20,7 @@ import { createAdvanceModule } from "../src/advance.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { readRunLines } from "@fx/core/src/work-items/activity.js";
 const withSync = (beforeStart: ReturnType<typeof checkFixBeforeStart>) => ({ beforeStart, baseSync: () => beforeStart.state });
-import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_FIX_BRANCH_UNKNOWN, CHECK_ROUNDS_USED, checkFixPrompt, FAILED_FILES_PROMPT_LEAD, startCheckFixRound, type CheckFixDeps } from "../src/checkFix.js";
+import { CHECK_NOT_RUN_SANDBOX, CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_FIX_BRANCH_UNKNOWN, CHECK_ROUNDS_USED, checkFixPrompt, FAILED_FILES_PROMPT_LEAD, startCheckFixRound, type CheckFixDeps } from "../src/checkFix.js";
 
 /**
  * [pg] D#6 R-CHK-3 (C47): the fix round that follows a run whose approved check failed. The ids and names in this file are its own (`chkfix-`): the runs are made here,
@@ -276,6 +276,18 @@ describe("check fix round [pg]", () => {
       await admin.query("RESET app.account_id");
     }
     expect(await snapshotRows((out as { runId: string }).runId)).toHaveLength(1);
+  });
+
+  it("a check the runner could not start a sandbox for starts no fix round: it answers its own reason and writes no run", async () => {
+    const failed = await ended({ reason: "check_failed", checkReason: "sandbox_unavailable", exit: null });
+    expect(await startCheckFixRound(deps(), who(), failed)).toEqual({ ok: false, reason: CHECK_NOT_RUN_SANDBOX });
+    expect(resumed).toHaveLength(0);
+    expect(started).toHaveLength(0);
+  });
+
+  it.each([["an exit code", { exit: 1 }], ["a time-out", { exit: null, timedOut: true }]])("the same reason beside %s is an ordinary failed check: a round starts", async (_name, ran) => {
+    const failed = await ended({ reason: "check_failed", checkReason: "sandbox_unavailable", ...ran });
+    expect(await startCheckFixRound(deps(), who(), failed)).toMatchObject({ ok: true });
   });
 
   describe("a check that failed only in files the change did not touch", () => {

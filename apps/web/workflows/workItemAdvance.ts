@@ -1126,6 +1126,7 @@ async function buildPhase(args: AdvanceStartArgs, pinned: number | null): Promis
     // A check that was never run because the changed files lie outside the Spec's list: no round can help, so nothing is asked and nothing starts (the worker refuses it as well).
     // The outcome carries `checkNotRun` only when the check-fix step could not widen the job either (bug 153: `scopeWidening` is the one rule); a widenable one falls through to the round below.
     if (outcome.checkNotRun === "out_of_scope") return stopOutsideScope(args, runId, outcome.tailRunId, "check_fix");
+    if (outcome.checkNotRun === "sandbox_unavailable") return stopNoSandbox(args, runId, outcome.tailRunId, "check_fix");
     // D#483 S5-b2a part 3: the dial decides whether THIS check fix round (the failed run it resumes) starts. An ask ends the workflow waiting; the answer files an advance that comes back here.
     const checkGate = await fixGatePhase(args, outcome.tailRunId);
     if (checkGate !== null) return checkGate;
@@ -1152,7 +1153,7 @@ async function buildPhase(args: AdvanceStartArgs, pinned: number | null): Promis
     // FIXROUND-REFRESH-HEAD: the same for a paired public branch changed outside the cloud, or one GitHub could not read (nothing was started; the card gives
     // the fixed sentence of each). FIXROUND-BASE-SYNC: and for a branch that conflicts with its base, or could not be brought up to date with it.
     // And for a check that failed only in test files the change did not touch: a fix round cannot repair that, so the worker refuses to start one and no attempt is spent.
-    if (fix.reason === "check_fix_branch_unknown" || fix.reason === "public_branch_moved" || fix.reason === "public_head_unavailable" || fix.reason === "base_sync_conflict" || fix.reason === "base_sync_unavailable" || fix.reason === "republish_base_missing" || fix.reason === "republish_stacked_unsupported" || fix.reason === "republish_stack_parent_ended" || fix.reason === "republish_stack_parent_closed" || fix.reason === "republish_stack_parent_open" || fix.reason === "republish_stack_parent_off_main" || fix.reason === "republish_stack_parent_no_pull_request" || fix.reason === "check_failed_outside_change" || fix.reason === "check_not_run_out_of_scope" || fix.reason === "session_overwritten") {
+    if (fix.reason === "check_fix_branch_unknown" || fix.reason === "public_branch_moved" || fix.reason === "public_head_unavailable" || fix.reason === "base_sync_conflict" || fix.reason === "base_sync_unavailable" || fix.reason === "republish_base_missing" || fix.reason === "republish_stacked_unsupported" || fix.reason === "republish_stack_parent_ended" || fix.reason === "republish_stack_parent_closed" || fix.reason === "republish_stack_parent_open" || fix.reason === "republish_stack_parent_off_main" || fix.reason === "republish_stack_parent_no_pull_request" || fix.reason === "check_failed_outside_change" || fix.reason === "check_not_run_out_of_scope" || fix.reason === "check_not_run_sandbox" || fix.reason === "session_overwritten") {
       const stop = fix.reason === "check_fix_branch_unknown" ? "build_check_fix_branch_unknown" : fix.reason;
       const recorded = await advanceBuildFailedStep(accountId, workItemId, outcome.tailRunId, fix.reason);
       await buildStopped(args, outcome.tailRunId, stop);
@@ -1306,6 +1307,10 @@ async function buildStopped(args: AdvanceStartArgs, runId: string | null, code: 
 
 /** The closed code a run stops with when its check was never run because the files it changed lie outside the Spec's list (the worker's `CHECK_NOT_RUN_OUT_OF_SCOPE`). */
 const CHECK_NOT_RUN_OUT_OF_SCOPE = "check_not_run_out_of_scope";
+/** The closed codes of a check the runner could not start a sandbox for (the core's `CHECK_NOT_RUN_SANDBOX`, `..._FIX`, `..._CHANGES`). */
+const CHECK_NOT_RUN_SANDBOX = "check_not_run_sandbox";
+const CHECK_NOT_RUN_SANDBOX_FIX = "check_not_run_sandbox_fix";
+const CHECK_NOT_RUN_SANDBOX_CHANGES = "check_not_run_sandbox_changes";
 /** The closed code of a fix round that said it cannot fix the finding (the core's `FIX_CANNOT_IN_CODE`). */
 const FIX_CANNOT_IN_CODE = "fix_cannot_in_code";
 
@@ -1319,6 +1324,27 @@ async function stopOutsideScope(args: AdvanceStartArgs, runId: string, tailRunId
   await buildStopped(args, tailRunId, CHECK_NOT_RUN_OUT_OF_SCOPE);
   await advanceLogStep("advance.failed", { work_item_id: args.workItemId, run_id: runId, at, reason: CHECK_NOT_RUN_OUT_OF_SCOPE, recorded: recorded.status });
   return { status: "failed", detail: CHECK_NOT_RUN_OUT_OF_SCOPE };
+}
+
+/**
+ * A build whose check the runner could not start a sandbox for. The work was not judged, so no fix round starts and nothing is run again by itself: the item moves to
+ * Needs a person at once, where Build again is, and the failed run is the record the card reads.
+ */
+async function stopNoSandbox(args: AdvanceStartArgs, runId: string, tailRunId: string, at: string): Promise<Result> {
+  const recorded = await advanceBuildFailedStep(args.accountId, args.workItemId, tailRunId, CHECK_NOT_RUN_SANDBOX);
+  await buildStopped(args, tailRunId, CHECK_NOT_RUN_SANDBOX);
+  await advanceLogStep("advance.failed", { work_item_id: args.workItemId, run_id: runId, at, reason: CHECK_NOT_RUN_SANDBOX, recorded: recorded.status });
+  return { status: "failed", detail: CHECK_NOT_RUN_SANDBOX };
+}
+
+/**
+ * The same for a fix round on an open pull request: the item stays where it is, at changes requested, with the sentence that names the one button for this round. A
+ * `stopped` fact is also what keeps the parked-stage sweep from starting the stage again after an earlier wait.
+ */
+async function stopFixNoSandbox(args: AdvanceStartArgs, runId: string, tailRunId: string, at: string, code: string): Promise<Result> {
+  await buildStopped(args, tailRunId, code);
+  await advanceLogStep("advance.stopped", { work_item_id: args.workItemId, run_id: runId, at, reason: code });
+  return { status: "fix_failed", detail: code };
 }
 
 /** A review fix round that said it cannot fix the finding: the item moves to Needs a person, and the stop (with that run) is what the card reads the reason from. */
@@ -1870,6 +1896,7 @@ async function scanFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ c
   }
   const noCommit = fixed.status === "failed" && fixed.failureReason === "no_commit";
   if (fixed.status === "failed" && fixed.checkNotRun === "out_of_scope") return { end: await stopOutsideScope(args, runId, fixed.tailRunId, "fix") };
+  if (fixed.status === "failed" && fixed.checkNotRun === "sandbox_unavailable") return { end: await stopFixNoSandbox(args, runId, fixed.tailRunId, "scan_fix", CHECK_NOT_RUN_SANDBOX_FIX) };
   // A cancelled run (a person, or no room for it) and one a spending limit refused are left as they are; a run that failed of itself halts.
   if (fixed.status !== "succeeded" && !noCommit) return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"), fixed.status !== "cancelled" && fixed.status !== "refused_spend");
   const after = await advanceFindPrStep(next);
@@ -1922,6 +1949,7 @@ async function baseFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ c
     return failed("wait_timeout");
   }
   await advanceLogStep("advance.fixed", { work_item_id: workItemId, round, run_id: runId, run_status: fixed.status, base: true });
+  if (fixed.status === "failed" && fixed.checkNotRun === "sandbox_unavailable") return { end: await stopFixNoSandbox(args, runId, fixed.tailRunId, "base_fix", CHECK_NOT_RUN_SANDBOX_FIX) };
   // The prompt offers `cannot_fix` here too: a round that says so and left the branch where it was goes to a person, as in the review loop. A base merge that did move the head goes on.
   const noCommit = fixed.status === "failed" && fixed.failureReason === "no_commit";
   if (fixed.cannotFix === true && (fixed.status === "succeeded" || noCommit)) {
@@ -1992,6 +2020,7 @@ async function personFixRound(args: AdvanceStartArgs, ctx: ReviewCtx, answered =
   }
   const noCommit = fixed.status === "failed" && fixed.failureReason === "no_commit";
   if (fixed.status === "failed" && fixed.checkNotRun === "out_of_scope") return { end: await stopOutsideScope(args, runId, fixed.tailRunId, "person_fix") };
+  if (fixed.status === "failed" && fixed.checkNotRun === "sandbox_unavailable") return { end: await stopFixNoSandbox(args, runId, fixed.tailRunId, "person_fix", CHECK_NOT_RUN_SANDBOX_CHANGES) };
   if (fixed.status !== "succeeded" && !noCommit) return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"));
   const after = await advanceFindPrStep(next);
   if (!after.ok) {
@@ -2417,6 +2446,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     const noCommit = fixed.status === "failed" && fixed.failureReason === "no_commit";
     // The fix run's check was never run (its changed files lie outside the Spec's list): the item goes to a person and frees the slot, not left at Changes requested with no notice.
     if (fixed.status === "failed" && fixed.checkNotRun === "out_of_scope") return stopOutsideScope(args, followed.runId, fixed.tailRunId, "fix");
+    if (fixed.status === "failed" && fixed.checkNotRun === "sandbox_unavailable") return (await stopFixNoSandbox(args, followed.runId, fixed.tailRunId, "fix", CHECK_NOT_RUN_SANDBOX_FIX));
     // The round pushed nothing and says no change it may make fixes the finding: a person gets it now, with the reason, and no further round is spent. A round
     // that pushed goes on as any other, whatever it says. The platform may have merged the base into the branch before the round, which moves the head although
     // the round pushed nothing. The answer only ever sends the item to a person.

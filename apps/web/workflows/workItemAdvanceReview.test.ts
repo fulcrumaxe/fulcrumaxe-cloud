@@ -895,6 +895,15 @@ describe("what happens after the verdicts are recorded", () => {
       expect(t.worker.advanceMergeGate).not.toHaveBeenCalled();
     });
 
+    it("a scan round whose check could not get a sandbox leaves the item where it is, with the fix round's code: no halt, no review, no second round", async () => {
+      const t = setup(fresh({ scanFix: true, fixPushes: null, fixOutcome: { status: "failed", done: true, envelope: null, runtime: "runner", failureReason: "check_failed", checkNotRun: "sandbox_unavailable" } as AdvanceRunOutcome }));
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "fix_failed", detail: "check_not_run_sandbox_fix" });
+      expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "stopped", code: "check_not_run_sandbox_fix" }));
+      expect(t.worker.advanceHaltUnpublished).not.toHaveBeenCalled();
+      expect(t.worker.advanceBuildFailed).not.toHaveBeenCalled();
+      expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
+    });
+
     it("a round that cannot start leaves the review and the merge gate as they were", async () => {
       const t = setup(fresh({ scanFix: true, fix: { ok: false, reason: "no_session" }, gates: [{ outcome: "refused", reasons: ["publish_halted"] }] }));
       await workItemAdvanceWorkflow(ARGS);
@@ -1389,6 +1398,15 @@ describe("fix rounds", () => {
     const t = setup(fresh({ verdict: needsFix, rounds: [{ decision: "fix", round: 0, nextRound: 1 }], fixOutcome: { status, done: true, envelope: null } }));
     expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "fix_failed", detail: status });
     expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "fix_round_failed", code: `run_${status}` }));
+  });
+
+  it("a fix run whose check could not get a sandbox is not judged: the item stays at changes requested with its code, nothing is started again and no failed round is recorded", async () => {
+    const t = setup(fresh({ verdict: needsFix, rounds: [{ decision: "fix", round: 0, nextRound: 1 }], fixOutcome: { status: "failed", done: true, envelope: null, runtime: "runner", failureReason: "check_failed", checkNotRun: "sandbox_unavailable" } }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "fix_failed", detail: "check_not_run_sandbox_fix" });
+    expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "stopped", code: "check_not_run_sandbox_fix" }));
+    expect(t.worker.advanceRecordEvent).not.toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "fix_round_failed" }));
+    expect(t.worker.advanceBuildFailed).not.toHaveBeenCalled();
+    expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
   });
 
   it("REVIEWFIX-OUTSIDE-STOP: a fix run whose check was not run (files outside the Spec's list) moves the item to Needs a person, with the closed code, and records no failed round", async () => {

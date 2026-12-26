@@ -45,7 +45,7 @@ describe("slot release (a stopped pull request holds no build slot)", () => {
 
 describe("the releasing stop codes", () => {
   it("are exactly the codes that end in Needs a person, plus the not_started_ prefix", () => {
-    expect([...SLOT_RELEASING_STOP_CODES]).toEqual(["reviewer_environment", "review_quiet_period_unsettled", "review_key_missing"]);
+    expect([...SLOT_RELEASING_STOP_CODES]).toEqual(["reviewer_environment", "review_quiet_period_unsettled", "review_key_missing", "check_not_run_sandbox_fix", "check_not_run_sandbox_changes"]);
     expect(isPersonOnlyStop("stopped", "not_started_no_model")).toBe(true);
     expect(isPersonOnlyStop("escalated", "reviewer_fail")).toBe(true);
     for (const c of ["review", "reviewer_not_started", "merge_gate", "build_wait_timeout"]) expect(isPersonOnlyStop("stopped", c), c).toBe(false);

@@ -24,6 +24,9 @@ export const SLOT_RELEASING_STOP_CODES: readonly string[] = Object.freeze([
   'reviewer_environment',
   'review_quiet_period_unsettled',
   'review_key_missing',
+  // A fix round whose check the runner's computer could not start a sandbox for: nothing starts again without a person's press.
+  'check_not_run_sandbox_fix',
+  'check_not_run_sandbox_changes',
 ]);
 
 /** True for a driver fact that only a person can restart (the facts `slotReleasedSql` looks for). */
