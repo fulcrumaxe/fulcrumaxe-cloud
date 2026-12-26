@@ -39,3 +39,23 @@ describe('the activity notice says why the checks did not stand in', () => {
     expect(reviewerUnverifiableSentence(['acceptance_tester'], items)).not.toContain('not a pass');
   });
 });
+
+describe('the card names every reviewer that could not check', () => {
+  const items = [{ criterion: 'AC1', reason: 'no browser' }];
+  const differing = 'The code reviewer also gave two different verdicts in this review. Nothing listed here covers that: check the change itself too.';
+  const unlisted = 'The security reviewer also could not check something, and it is not listed here. Check the change for that too.';
+  it('beside the list, before it, so a long list cannot cut it', () => {
+    const reasons = ['acceptance_tester', 'code_reviewer', 'security_reviewer', 'code_reviewer_differs', 'verdicts_differ'];
+    const s = reviewerUnverifiableSentence(reasons, items)!;
+    expect(s.split('\n').slice(1)).toEqual([differing, unlisted, '1. AC1 (could not verify because: no browser)']);
+    const long = Array.from({ length: 10 }, (_, i) => ({ criterion: `c${i}${'x'.repeat(500)}`, reason: 'y'.repeat(500) }));
+    expect(reviewerUnverifiableSentence(reasons, long)).toContain(`${differing}\n${unlisted}`);
+  });
+
+  it('where the shown run has no list, or differs itself', () => {
+    expect(reviewerUnverifiableSentence(['acceptance_tester', 'security_reviewer'], undefined)).toContain(unlisted);
+    const s = reviewerUnverifiableSentence(['code_reviewer', 'security_reviewer', 'code_reviewer_differs', 'verdicts_differ'], undefined)!;
+    expect(s.startsWith('The code reviewer gave two different verdicts in one review')).toBe(true);
+    expect(s).toContain(unlisted);
+  });
+});

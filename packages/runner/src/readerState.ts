@@ -157,7 +157,8 @@ export function mergeSideEffects(a: SideEffects, b: SideEffects): SideEffects {
 export function parseSideEffects(raw: unknown): SideEffects {
   if (typeof raw !== "object" || raw === null) throw new Error("reader state: side effects are not an object");
   // The run's stored slice facts (RLR-5) share the column; they are no side effect and are read by their own parser.
-  const { facts: _facts, ...r } = raw as Record<string, unknown>;
+  // `structuredReview` is the launch's own decision (`insertReader`), read by the caller.
+  const { facts: _facts, structuredReview: _asked, ...r } = raw as Record<string, unknown>;
   // A row's default is `{}`: nothing has happened yet.
   if (Object.keys(r).length === 0) return createSideEffects();
   const count = (v: unknown, what: string): number => {
@@ -181,9 +182,9 @@ export function parseSideEffects(raw: unknown): SideEffects {
 }
 
 /** A saved `review` block, field by field; anything else in it is dropped. */
-function reviewState(raw: unknown): { saidCheckpoint: boolean; calls: number; toolListed?: boolean } {
-  const o = (raw ?? {}) as { saidCheckpoint?: unknown; calls?: unknown; toolListed?: unknown };
-  return { saidCheckpoint: o.saidCheckpoint === true, calls: Number.isSafeInteger(o.calls) && (o.calls as number) > 0 ? (o.calls as number) : 0, ...(typeof o.toolListed === "boolean" && { toolListed: o.toolListed }) };
+function reviewState(raw: unknown): { saidCheckpoint: boolean; calls: number; toolListed?: boolean; sentNull?: boolean } {
+  const o = (raw ?? {}) as { saidCheckpoint?: unknown; calls?: unknown; toolListed?: unknown; sentNull?: unknown };
+  return { saidCheckpoint: o.saidCheckpoint === true, calls: Number.isSafeInteger(o.calls) && (o.calls as number) > 0 ? (o.calls as number) : 0, ...(typeof o.toolListed === "boolean" && { toolListed: o.toolListed }), ...(o.sentNull === true && { sentNull: true }) };
 }
 
 /** The fixed fields of the last `result` line, kept so a later slice can build the run's end. No text. */
@@ -214,8 +215,8 @@ export interface PortReaderState {
   lastResult: LastResultState | null;
   lastEnvelope: Record<string, unknown> | null;
   lastResultSubtype: string | null;
-  /** A review asked for a structured answer: that the last block said "checkpoint" (the envelope fallback does not keep it), the answer tool's calls, and whether the run listed it. */
-  review?: { saidCheckpoint: boolean; calls: number; toolListed?: boolean };
+  /** A review asked for a structured answer: that the last block said "checkpoint" (the envelope fallback does not keep it), the answer tool's calls, whether the run listed it, and whether a result line carried `null`. */
+  review?: { saidCheckpoint: boolean; calls: number; toolListed?: boolean; sentNull?: boolean };
 }
 
 /** The caps that keep the `agent.output` rows of a sliced run to what the in-process writer would store; counted over committed rows only. */

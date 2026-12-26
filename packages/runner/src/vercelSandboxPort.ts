@@ -197,6 +197,16 @@ export const MAX_EVENT_LINE_CHARS = 1_048_576;
 const MAX_EVENT_TOKENS = 100_000_000;
 const MAX_EVENT_COST_USD = 10_000;
 
+/** Whether two parsed blocks are the same; false where one is nested too deep to compare. */
+function sameJson(a: unknown, b: unknown): boolean {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    // fx-swallow-ok: not comparable is kept twice, never dropped
+    return false;
+  }
+}
+
 export type InvalidEventReason = "not_json" | "oversize" | "shape" | "type" | "usage" | "cost";
 
 /** `createSandbox` with a name that already exists in the target project. */
@@ -1654,7 +1664,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     // The in-VM belt (C46 F5/MP-TURNS): the runner's own limits are what hold.
     // A confined role is offered its own tools and no other, on a start and on a resume alike (`cliToolSetFor`).
     const tools = cliToolSetFor(opts.role, opts.verify?.method);
-    const reviewSchema = options.structuredReviews === true ? reviewSchemaFor(opts.role, REVIEW_SCHEMA_ON) : undefined;
+    // A re-attach reads the command as it was started, so the switch is taken from what its launch saved, never from this instance's own setting.
+    const formOn = attach === undefined ? options.structuredReviews === true : attach.structuredReview === true;
+    const reviewSchema = formOn ? reviewSchemaFor(opts.role, REVIEW_SCHEMA_ON) : undefined;
     const agentArgv = backend.buildArgv({ cliModel, maxTurns: limits.maxTurns, capUsd: opts.capUsd, ...(sessionId !== undefined && { resumeSessionId: sessionId }), ...(tools !== undefined && { tools }), ...(reviewSchema !== undefined && { jsonSchema: reviewSchema }) });
     let signalStop!: () => void;
     const stopSignal = new Promise<void>((resolve) => {
@@ -1863,7 +1875,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       const handingOff = attach === undefined && opts.handOff !== undefined;
       if (handingOff && !run.stopped) {
         if (command.cmdId === undefined) throw new SandboxPortError("handOff");
-        await opts.handOff!({ cmdId: command.cmdId, startedMs });
+        await opts.handOff!({ cmdId: command.cmdId, startedMs, ...(reviewSchema !== undefined && { structuredReview: true as const }) });
       }
       markLaunched();
       if (run.stopped) {
@@ -1887,6 +1899,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       let structured: Record<string, unknown> | null | undefined = restored?.lastResult?.structured;
       let saidCheckpoint = restored?.review?.saidCheckpoint === true;
       let structuredCalls = restored?.review?.calls ?? 0;
+      let structuredNull = restored?.review?.sentNull === true;
       let toolListed = restored?.review?.toolListed;
       /**
        * Fallback verdict for a run whose last turn spoke after the envelope (a background task finished, the agent
@@ -2025,7 +2038,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         toolListed = answerToolListed(parsed) ?? toolListed;
         if (parsed.type === "result") {
           // A later result line with none (a background task woke the agent) leaves the earlier answer standing.
-          if (parsed.structured_output !== undefined) structured = structuredOutputOf(parsed.structured_output) ?? null;
+          // `null` is no answer, not an unusable one: an earlier answer stands.
+          if (parsed.structured_output === null) structuredNull = true;
+          else if (parsed.structured_output !== undefined) structured = structuredOutputOf(parsed.structured_output) ?? null;
           lastResult = event;
           lastResultSubtype = parsed.subtype;
         }
@@ -2173,7 +2188,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
                 ...(lastResult.sessionId !== undefined && { sessionId: lastResult.sessionId }),
                 ...(lastResult.costUsd !== undefined && { costUsd: lastResult.costUsd }),
                 ...(lastResult.usage !== undefined && { usage: { ...lastResult.usage } as Record<string, number> }),
-                ...(lastResult.agentOutput !== undefined && { agentOutput: lastResult.agentOutput }),
+                // A review's answer is saved once: not beside the structured answer (which decides then), nor beside the same block in `env`.
+                ...(lastResult.agentOutput !== undefined && !(reviewSchema !== undefined && (structured != null || sameJson(lastResult.agentOutput, lastEnvelope))) && { agentOutput: lastResult.agentOutput }),
                 ...(reviewSchema !== undefined && structured !== undefined && { structured }),
               };
         return { lr, env: lastEnvelope ?? null };
@@ -2195,7 +2211,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         const { lr, env } = tailTooLarge ? { lr: null, env: null } : tailOf();
         return {
           // Saved before there is any result line: a later slice still knows what was said and how often the answer tool was called.
-          ...(reviewSchema !== undefined && { review: { saidCheckpoint, calls: structuredCalls, ...(toolListed !== undefined && { toolListed }) } }),
+          ...(reviewSchema !== undefined && { review: { saidCheckpoint, calls: structuredCalls, ...(toolListed !== undefined && { toolListed }), ...(structuredNull && { sentNull: true }) } }),
           file: fileRecords.state(),
           trailer: fileTrailer,
           seq,
@@ -2652,10 +2668,10 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       // result reported (if any).
       const ok = finished.exitCode === 0 && lastResult?.type === "result" && !trailerMissing && !launchRefused && !echoUnreadable && !fileAltered;
       // Which way the answer came, in words from a fixed set: nothing the model wrote.
-      if (reviewSchema !== undefined) console.log(JSON.stringify({ event: "review.structured_answer", run_id: opts.runId, role: opts.role, how: structuredHow(structuredCalls, structured, toolListed), tool_listed: toolListed ?? null, calls: structuredCalls, block: lastEnvelope !== undefined || saidCheckpoint, run_ok: ok }));
+      if (reviewSchema !== undefined) console.log(JSON.stringify({ event: "review.structured_answer", run_id: opts.runId, role: opts.role, how: structuredHow(structuredCalls, structured, toolListed, structuredNull), tool_listed: toolListed ?? null, calls: structuredCalls, block: lastEnvelope !== undefined || saidCheckpoint, run_ok: ok }));
       if (ok) {
         if (reviewSchema !== undefined) {
-          const block = structured === undefined ? (lastResult!.agentOutput ?? lastEnvelope) : (lastEnvelope ?? (saidCheckpoint ? { verdict: "checkpoint" } : undefined));
+          const block = structured == null ? (lastResult!.agentOutput ?? lastEnvelope) : (lastEnvelope ?? (saidCheckpoint ? { verdict: "checkpoint" } : undefined));
           const { answer, differ } = combineReviewAnswer(structured, block);
           if (differ !== undefined) console.log(JSON.stringify({ event: "review.verdicts_differ", run_id: opts.runId, role: opts.role, ...differ }));
           return { ...lastResult!, agentOutput: answer };

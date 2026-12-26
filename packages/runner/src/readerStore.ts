@@ -59,13 +59,17 @@ interface CursorRow {
 }
 
 /** Creates the run's reader row at epoch 0 with an already-expired lease. Idempotent: false when the row exists. */
-export async function insertReader(pool: Pool, p: { accountId: string; runId: string; cmdId: string }): Promise<boolean> {
+export async function insertReader(pool: Pool, p: { accountId: string; runId: string; cmdId: string; structuredReview?: true }): Promise<boolean> {
   return withTenant(pool, p.accountId, async (client) => {
     const { rowCount } = await client.query(
       `INSERT INTO run_log_readers (run_id, account_id, cmd_id, record_path) VALUES ($1::uuid, $2, $3, '/fx/run/' || $1::text || '.rec')
        ON CONFLICT (run_id) DO NOTHING`,
       [p.runId, p.accountId, p.cmdId],
     );
+    // In `side_effects`, which a save merges into and never drops: what the launch decided stands for every later reader. In the insert's own transaction.
+    if (rowCount === 1 && p.structuredReview === true) {
+      await client.query(`UPDATE run_log_readers SET side_effects = side_effects || '{"structuredReview":true}'::jsonb WHERE run_id = $1 AND account_id = $2`, [p.runId, p.accountId]);
+    }
     return rowCount === 1;
   });
 }

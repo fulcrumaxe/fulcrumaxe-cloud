@@ -78,20 +78,39 @@ export interface CombinedAnswer {
   differ?: { structured: string; block: string };
 }
 
-/** A block with no structured answer beside it stands only where it is stricter than a pass: what could be counted or covered as one is no verdict. */
-const standsAlone = (block: Record<string, unknown>): boolean => word(block) !== "pass" && !(word(block) === "unverifiable" && !listOf(block.findings).some(says));
+/** Whether an answer says anything about the code: it has a verdict key, whatever it holds, or names a defect. A handoff note does neither. */
+const speaks = (o: Record<string, unknown>): boolean => Object.hasOwn(o, "verdict") || listOf(o.findings).some(says);
+
+/** A list of unchecked criteria a person can read: the same rule as `unreadUnverifiableSql` in @fx/core (a test keeps the two equal). */
+const readableList = (v: unknown): boolean => Array.isArray(v) && v.some((e) => e !== null && typeof e === "object" && !Array.isArray(e) && typeof (e as { criterion?: unknown }).criterion === "string" && (e as { criterion: string }).criterion.trim() !== "");
+
+/** A block with no structured answer beside it stands only where green checks cannot make a pass of it: a pass, or "could not check" with a readable list and no defect, is no verdict. */
+const standsAlone = (block: Record<string, unknown>): boolean => word(block) !== "pass" && !(word(block) === "unverifiable" && !listOf(block.findings).some(says) && readableList(block.unverifiable));
 
 /**
  * The answer of a run that was asked for a structured one. `structured` is the last `structured_output` any result line carried: undefined, none did; null, it
- * was there and could not be used (not an object, or too large), which is no verdict. `block` is the run's last block, if it wrote one.
+ * was there and could not be used (not an object, or too large). Never better than what either of the two alone would give. `block` is the run's last block, if it wrote one.
  */
 export function combineReviewAnswer(structured: Record<string, unknown> | null | undefined, block: Record<string, unknown> | undefined): CombinedAnswer {
-  if (structured === null) return { answer: undefined };
-  if (structured === undefined) return { answer: block !== undefined && standsAlone(block) ? block : undefined };
+  try {
+    return combined(structured, block);
+  } catch {
+    // fx-swallow-ok: an entry nested too deep to be compared cannot be stored either; no verdict, and the review is run again
+    return { answer: undefined };
+  }
+}
+
+function combined(structured: Record<string, unknown> | null | undefined, block: Record<string, unknown> | undefined): CombinedAnswer {
+  // An answer that cannot be used (null), none, or one that says nothing: the block is all there is, and it stands only where it is stricter than a pass.
+  if (structured === null || structured === undefined || !speaks(structured)) return { answer: block !== undefined && standsAlone(block) ? block : undefined };
   if (block === undefined) return { answer: structured };
   const lists = joinedLists(structured, block);
-  // A block with no verdict word (a handoff note) is not a second verdict: its fields are kept.
-  if (word(block) !== "" && word(structured) !== word(block)) {
+  // A block that says nothing (a handoff note) is not a second verdict: its fields are kept.
+  // One with no verdict word that lists unchecked points says it could not check them, which is not a pass either.
+  const unchecking = word(structured) === "pass" && word(block) === "" && listOf(block.unverifiable).some(says);
+  // A verdict key that holds no word is not a verdict anybody can rely on, whatever the block says.
+  const unworded = Object.hasOwn(structured, "verdict") && word(structured) === "";
+  if ((speaks(block) && word(structured) !== word(block)) || unchecking || unworded) {
     const { unverifiable, ...kept } = lists;
     const unchecked = [structured.not_checked, block.not_checked, ...(unverifiable ?? []).map(asLine)].filter((t): t is string => typeof t === "string" && t.trim() !== "");
     return {
@@ -111,6 +130,12 @@ export function combineReviewAnswer(structured: Record<string, unknown> | null |
   const answer: Record<string, unknown> = { ...block, ...structured, ...lists };
   if ((typeof structured.summary !== "string" || structured.summary.trim() === "") && block.summary !== undefined) answer.summary = block.summary;
   for (const flag of ["environment_failure", "security_review_needed"]) if (block[flag] === true || structured[flag] === true) answer[flag] = true;
+  // "Could not check" with no readable list in one place is for a person; the other place's list must not let green checks cover it.
+  if ([structured, block].some((o) => word(o) === "unverifiable" && !readableList(o.unverifiable))) {
+    const unchecked = [answer.not_checked, ...listOf(answer.unverifiable).map(asLine)].filter((t): t is string => typeof t === "string" && t.trim() !== "");
+    delete answer.unverifiable;
+    if (unchecked.length > 0) answer.not_checked = unchecked.join("; ");
+  }
   return { answer };
 }
 
@@ -127,10 +152,11 @@ export function answerToolListed(message: unknown): boolean | undefined {
 }
 
 /** How the structured answer came (see `combineReviewAnswer` for `structured`). A tool the run never had is said apart from a reviewer that did not use it. */
-export function structuredHow(calls: number, structured: object | null | undefined, listed?: boolean): "at_once" | "after_retry" | "unusable" | "not_answered" | "answer_tool_missing" {
+export function structuredHow(calls: number, structured: object | null | undefined, listed?: boolean, sentNull?: boolean): "at_once" | "after_retry" | "unusable" | "null_answer" | "not_answered" | "answer_tool_missing" {
   if (structured === null) return "unusable";
   if (structured !== undefined) return calls > 1 ? "after_retry" : "at_once";
-  return listed === false && calls === 0 ? "answer_tool_missing" : "not_answered";
+  if (listed === false && calls === 0) return "answer_tool_missing";
+  return sentNull === true ? "null_answer" : "not_answered";
 }
 
 /**
