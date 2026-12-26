@@ -80,7 +80,8 @@ async function carriedHeads(client: Pick<PoolClient, "query">, q: { accountId: s
 }
 
 /**
- * The hold for one work item's head. A repository whose newest approval is in force and names no check has none (only an owner or admin writes one); permissions set
+ * The hold for one work item's head. A check-only run (`check-runner`) is one of the item's runs here, and only here and at its own `done`.
+ *  A repository whose newest approval is in force and names no check has none (only an owner or admin writes one); permissions set
  * aside (the repository left the runner) are not a removal. Runs from before migration 1252 (`check_rules` null) are as before, and a run that ended with no commit
  * neither holds nor clears. A run whose repository is not recorded counts. Must run in a `withTenant` transaction.
  */
@@ -97,7 +98,7 @@ export async function readCheckHold(client: Pick<PoolClient, "query">, q: { acco
                                               WHERE rn.account_id = ar.account_id AND rn.id = ar.runner_id AND rn.revoked_at IS NULL)) AS trusted
        FROM agent_runs ar LEFT JOIN run_checks c ON c.account_id = ar.account_id AND c.run_id = ar.id
       WHERE ar.account_id = $1 AND ar.work_item_id = $2 AND (ar.dispatch_repo_id = $3 OR ar.dispatch_repo_id IS NULL)
-        AND ar.role = 'executor' AND ar.check_rules IS NOT NULL AND ar.status NOT IN ('pending', 'running')
+        AND ar.role IN ('executor', 'check-runner') AND ar.check_rules IS NOT NULL AND ar.status NOT IN ('pending', 'running')
         AND NOT EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = ar.account_id AND e.run_id = ar.id AND e.kind = 'run.status_changed' AND e.payload->>'failureReason' = 'no_commit')
         AND (c.run_id IS NOT NULL OR (ar.job_signed->'job' ? 'check' AND ar.lease_generation > 0))
       ORDER BY ar.created_at, ar.id`,

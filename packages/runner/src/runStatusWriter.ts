@@ -17,7 +17,7 @@ import type { Role } from "./types.js";
 import { describeRunEnd, type RunEndDetail } from "./runEndReason.js";
 import { isRunnerMode } from "./runnerModes.js";
 import { EXECUTOR_ROLE } from "./sandboxNaming.js";
-import { ITEM_PR_BRANCH, RUNNER_RUN_BRANCH, SURVEY_ROLE, type SurveyFailureReason } from "@fulcrumaxe/runner-protocol";
+import { CHECK_RUN_ROLE, ITEM_PR_BRANCH, RUNNER_RUN_BRANCH, SURVEY_ROLE, type SurveyFailureReason } from "@fulcrumaxe/runner-protocol";
 import { reportError } from "@fx/telemetry";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 
@@ -511,11 +511,13 @@ export async function insertAgentRun(pool: Pool, params: InsertAgentRunParams): 
       }
       // One live executor per piece, whatever key each run is on: the 0625 index compares keys, and a piece's run can be on its own key or, when
       // it resumes a session saved before pieces had one, on the parent's. The lock above serializes the creates of one item, so two at once cannot both pass.
-      if (params.role === EXECUTOR_ROLE && params.workItemId) {
+      // A check-only run (`check-runner`) and an executor run of one item never live side by side, and neither do two checks.
+      if ((params.role === EXECUTOR_ROLE || params.role === CHECK_RUN_ROLE) && params.workItemId) {
         const live = await client.query(
           `SELECT 1 FROM agent_runs a JOIN work_items w ON w.account_id = a.account_id AND w.id = a.work_item_id
-            WHERE a.account_id = $1 AND a.work_item_id = $2 AND a.role = 'executor' AND a.status IN ('pending', 'running') AND w.planned_pr_key IS NOT NULL LIMIT 1`,
-          [params.accountId, params.workItemId],
+            WHERE a.account_id = $1 AND a.work_item_id = $2 AND a.role IN ('executor', 'check-runner') AND a.status IN ('pending', 'running')
+              AND (w.planned_pr_key IS NOT NULL OR a.role = 'check-runner' OR $3 = 'check-runner') LIMIT 1`,
+          [params.accountId, params.workItemId, params.role],
         );
         if (live.rows.length > 0) throw new DuplicateExecutorRunError();
       }

@@ -980,7 +980,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       }>(
         `SELECT id, role, status, usd, created_at, left(envelope->>'summary', $2::int) AS summary, runtime, lease_expires_at, ${RUNNER_USAGE_COLUMN},
                 ${REFUSAL_REASON_SQL},
-                COALESCE(CASE WHEN role <> 'executor' THEN dispatch_pr_number::text END,
+                COALESCE(CASE WHEN role NOT IN ('executor', 'check-runner') THEN dispatch_pr_number::text END,
                          ${RUNNER_VERDICT_PR_SQL},
                          CASE WHEN envelope->>'pr_number' ~ '^[0-9]{1,9}$' THEN envelope->>'pr_number' END) AS pr_number
            FROM agent_runs WHERE work_item_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT $3::int`,

@@ -460,6 +460,7 @@ describe("runner done [pg]", () => {
         { outcome: "failed", failureReason: "internal_error", prNumber: 9 },
         { outcome: "failed", failureReason: "taken_over", prNumber: null },
         { outcome: "failed", failureReason: "check_failed", prNumber: null },
+        { outcome: "failed", failureReason: "check_not_run", prNumber: null },
         { outcome: "failed", failureReason: "survey_output_invalid", prNumber: null },
       ];
       expect(new Set(cases.map((c) => c.failureReason))).toEqual(new Set(DONE_FAILURE_REASONS));
