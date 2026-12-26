@@ -42,6 +42,15 @@ describe('R6: what counts as stalled', () => {
     expect(s!.why).toContain('pr draft, ci not green, public pr not open');
   });
 
+  it('a merge held on a runner check is listed with its reason and way out, also with automatic merge off', () => {
+    for (const code of ['check_failed', 'check_failed_old_runner', 'check_not_run']) {
+      const s = classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['auto_merge_not_allowed', code]) }));
+      expect(s).toMatchObject({ code: 'gate_not_ready' });
+      expect(s!.why).toContain('The app holds the merge');
+      expect(s!.why).toContain('merge it yourself on GitHub');
+    }
+  });
+
   it('D#694 B5: a pull request the merge queue of GitHub holds (the newest fact is merge_enqueued) is not silent, however long the queue takes', () => {
     expect(classifyStall(facts({ stage: 'review_passed', last: last('merge_enqueued', 'queue', [], 3 * 60 * MIN), lastActivity: ago(3 * 60 * MIN) }))).toBeNull();
   });

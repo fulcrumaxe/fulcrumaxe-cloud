@@ -20,6 +20,7 @@ import { readRecordedRunnerPullRequest } from "@fx/runner";
 import { createGitHubMergeGatePort, isLocalGitHubHttp, type GitHubHttp, type LocalGitHubHttp, type MergeQueueDocuments } from "../build/githubMergePort.js";
 import { createPullRequestAuthorTrust } from "../build/authorTrust.js";
 import { carriedRunsHead, gateReviewerReasons, loadRunsOnSha, runMergeGate, PUBLIC_REPO_CLAMP_HOLD, RUNNER_ADMIN_OK_SQL, SHA_PATTERN, type MergeBlockReason, type ReviewMode } from "../build/mergeGate.js";
+import { readCheckHold } from "./checkHold.js";
 import { listChangedFiles, listChangedFilesLocal, postReviewStatus, type ListFilesResult } from "./githubReads.js";
 import type { ChangedFile } from "./securityTrigger.js";
 import { checkPublicContent, type ContentCheck } from "./publicContentMatch.js";
@@ -158,6 +159,9 @@ export async function reviewerFlaggedSecurity(pool: Pool, accountId: string, wor
     return rows[0]?.flagged === true;
   });
 }
+
+/** A workflow, or an action of the repository's own that a workflow runs. */
+const WORKFLOW_PATH = /^\.github\/(workflows|actions)\//i;
 
 /**
  * The GitHub port the review stage reads through, for one item's pull request: the merge gate's port, over the injected transport. For a
@@ -301,6 +305,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   let mergeOpen = head.state === "open" && !head.merged;
   let mergeBaseRef = head.baseRef;
   const extraBlockReasons: MergeBlockReason[] = [];
+  let workflowsUntouched = false;
   let humanLocked = humanMergeOnly(ctx.ghRepoId);
   // The numeric GitHub id of the repository that merges (the code repository for a paired item): what a hold for GitHub's queue is keyed on, so a rename changes nothing.
   let mergeGhId: string | null = ctx.ghRepoId;
@@ -450,6 +455,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         ? await listChangedFilesLocal(localHttp, { owner: ctx.owner, name: ctx.name, pr: prNumber })
         : await listChangedFiles(http, { owner: ctx.owner, name: ctx.name, pr: prNumber });
     if (!files.ok) throw new Error(`merge gate: files ${files.reason}`);
+    // An empty list is one that was not read here (a stop made it moot, or a place that names no files), never proof.
+    workflowsUntouched = !files.truncated && files.files.length > 0 && !files.files.some((f) => [f.path, f.previousPath].some((p) => typeof p === "string" && WORKFLOW_PATH.test(p)));
     // A runner_local change is held to the list at `done`, and its unseen diff already requires the security reviewer.
     const outside = runnerLocal ? null : outsideSpecList(files.files, ctx.acceptanceFiles);
     if (outside !== null && outside.paths.some(isProtectedPath)) personStops.push("protected_file_outside_spec");
@@ -547,6 +554,9 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       pool,
       github: mergePort,
       onEnqueued: recordEnqueued,
+      // The private head the reviewers judged is what a runner checked, also where a public copy merges. A repository on the person's machine lists no commits
+      // here: its items' own runs still count.
+      checkHold: () => withTenant(pool, accountId, (client) => readCheckHold(client, { accountId, workItemId, repoId: ctx.repoId, head: headSha })),
       // Every merge and enqueue this product makes for a work item passes here: a stop, an unanswered spending question or the dial holds it (core heldStarts.ts).
       mergeHold: async () => {
         // Read again here: a person may take it out of the queue while the checks above run.
@@ -619,6 +629,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       // The go phase binds to the head the runner attested (the order's); the order phase to the head just read.
       ...(publicPr !== null ? { reviewedHeadSha: headSha, expectedHeadSha: go?.attestation.publicHead ?? mergeHead } : input.expectedHeadSha !== undefined ? { expectedHeadSha: input.expectedHeadSha } : {}),
       extraBlockReasons,
+      workflowsUntouched,
       ...(privateLeft ? { autoMergeHolds: ["private_paths_left"] as const } : {}),
       // D#598 P1d-1: a paired item's public pull request has its author checked whatever its repository reports about itself.
       ...(publicPr !== null ? { pairedPublic: true } : {}),

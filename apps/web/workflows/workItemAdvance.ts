@@ -2141,10 +2141,12 @@ async function mergeAfterPass(args: AdvanceStartArgs, pr: { number: number; head
     gate = await askGate();
   }
   if (busy()) return { status: "waiting", detail: "merge_repo_busy" };
+  // Only the checks still missing: green checks of the repository's own can also answer a runner check that did not run.
+  const ciAlone = (reasons: readonly string[]) => reasons.includes("ci_not_green") && reasons.every((r) => r === "ci_not_green" || r === "check_not_run");
   // A head a conflict round produced has had no CI yet: wait for it (same cadence and limit as a review's), and ask the gate again when it is the only thing missing.
   // Any head, not only a conflict round's: the gate can read CI a moment before GitHub settles it, and the check-finished webhook that
   // would ask again can arrive before this answer is recorded (it then skips as moved_on), leaving a green item waiting for a person. Ask again while CI alone blocks.
-  for (let waited = 0; gate.outcome === "ready_human_merges" && gate.reasons.length === 1 && gate.reasons[0] === "ci_not_green" && waited < CI_WAIT_MS; ) {
+  for (let waited = 0; gate.outcome === "ready_human_merges" && ciAlone(gate.reasons) && waited < CI_WAIT_MS; ) {
     const pause = tieredPause(waited, CI_POLL_TIERS);
     await sleep(pause);
     waited += pause;

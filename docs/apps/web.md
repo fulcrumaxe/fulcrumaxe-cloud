@@ -271,5 +271,7 @@ covers the shell-session rewrite/dispatch. Each route also has a colocated
 
 ## Known gaps
 
+The merge hold for a runner's check (`packages/pipeline/src/review/checkHold.ts`): once a check of a work item's runs failed, was not run or left no result, the app does not merge it until the repository's check command, as it is now, has passed on the commit being merged, on a runner an owner or admin registered. A check that did not run is also lifted by a green required check of the repository's own on that commit, when the change touches nothing under `.github/workflows/` or `.github/actions/`. Limits: any one green required check is enough, a linter too, so such a commit can merge with no test run; a change to the scripts a check calls is not detected. Only the item's own runs count: another item's failure is not seen, including by an item that takes over an existing branch, or when a person pushes another item's failed commit after the last pass. A pass carried over a verified branch refresh did not test the merged result. A cherry-picked or squashed copy of a failed commit is not recognised. An older runner sends no commit: its failed check holds until it is updated and passes on the new head.
+
 `apps/web/app/(team)/runs/_components/ModelBadge.tsx` is built but not wired
 into any page at this HEAD (see How it works).

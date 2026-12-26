@@ -82,6 +82,9 @@ interface Case {
     | "required_pending_status"
     | "required_all_present";
   expect: "merge" | "human" | "not_open";
+  /** What the runners' checks hold on the head (review/checkHold.ts), and whether the change left the workflows alone. */
+  held?: "failed" | "not_run";
+  workflowsUntouched?: boolean;
   /** Reason codes the human-merge marking must contain. */
   reasons?: MergeBlockReason[];
 }
@@ -693,6 +696,12 @@ const CASES: Case[] = [
   { name: "CI-2: a required check run is still in progress", runs: standard(), ci: "required_pending", expect: "human", reasons: ["ci_not_green"] },
   { name: "CI-2: a required status context is pending", runs: standard(), ci: "required_pending_status", expect: "human", reasons: ["ci_not_green"] },
   { name: "CI-2: every required context present and successful merges", runs: standard(), ci: "required_all_present", expect: "merge" },
+  // ---- a runner's check that did not pass on the head ----
+  { name: "check hold: a failed runner check holds although the repository's required check is green", runs: standard(), held: "failed", workflowsUntouched: true, expect: "human", reasons: ["check_failed"] },
+  { name: "check hold: a check that was not run is stood in for by a required check of the repository's own", runs: standard(), held: "not_run", workflowsUntouched: true, expect: "merge" },
+  { name: "check hold: not when the change touches workflows, or the file list was not read", runs: standard(), held: "not_run", expect: "human", reasons: ["check_not_run"] },
+  { name: "check hold: not when only our own status is required", runs: standard(), held: "not_run", workflowsUntouched: true, ci: "own_status_only", expect: "human", reasons: ["check_not_run"] },
+  { name: "check hold: not when there is no CI at all", runs: standard(), held: "not_run", workflowsUntouched: true, ci: "none", expect: "human", reasons: ["check_not_run"] },
   // ---- H14c-RT-1: the veto path defines a pass like the required path ----
   {
     name: "RT-1: security-reviewer not required; older production needs-fix, newer succeeded LOCAL pass",
@@ -916,7 +925,8 @@ describe("H14b merge gate: table [pg]", () => {
     };
     const github = new FakeGitHub({ pr, ...ciFor(c.ci ?? "green"), ...(withDirectQueue ? { queueMode: "direct" as const } : {}) });
     const requested: string[] = [];
-    const result = await runMergeGate(makeDeps(github, c.guard, requested), inputFor(world, c));
+    const held = c.held;
+    const result = await runMergeGate({ ...makeDeps(github, c.guard, requested), ...(held ? { checkHold: async () => held } : {}) }, { ...inputFor(world, c), ...(c.workflowsUntouched === undefined ? {} : { workflowsUntouched: c.workflowsUntouched }) });
     expect(github.enqueueCalls).toEqual([]);
     // The queue is asked only at the merge call site, once every other condition is met.
     expect(github.queueModeCalls).toEqual(withDirectQueue && c.expect === "merge" ? [pr.baseRef ?? "main"] : []);
@@ -980,6 +990,15 @@ describe("H14b merge gate: table [pg]", () => {
         const result = await runMergeGate(withRule(github, answer), inputFor(world, {}));
         expect(result).toEqual({ outcome: "merge_enqueued", headSha: HEAD, entryId: "MQE_kwDOtest1", position: 1, via: "queue" });
         expect(github.enqueueCalls).toEqual([{ expectedHeadOid: HEAD }]);
+      });
+
+      it("a check that fails between the gate's stops and the call: nothing is enqueued", async () => {
+        const { world, github } = await ready({ queueMode: "queue" });
+        let reads = 0;
+        const result = await runMergeGate({ ...withRule(github, "none"), checkHold: async () => (reads++ === 0 ? null : "failed") }, inputFor(world, {}));
+        expect(result).toEqual({ outcome: "ready_human_merges", headSha: HEAD, reasons: ["check_failed"] });
+        expect(github.enqueueCalls).toEqual([]);
+        expect(github.mergeCalls).toEqual([]);
       });
 
       it("throttled: a plain enqueue, and the outcome says why so the fact can record it", async () => {

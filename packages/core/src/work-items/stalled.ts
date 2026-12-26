@@ -46,7 +46,7 @@ export const SILENT_MS = 150 * 60_000;
  * Gate reasons that time or a later step can clear: the pull request is still a draft, its checks have not finished, or the public copy is not open yet.
  * A gate answer with one of these is not "ready": it ended before it could pass, and it is asked again by the event that clears the reason (packages/worker gateReask.ts), or by pressing the card's button.
  */
-export const TRANSIENT_GATE_REASONS: readonly string[] = Object.freeze(['pr_draft', 'ci_not_green', 'public_pr_not_open', 'public_head_unrecorded', 'merge_queue_unreadable', 'pr_author_unverified', 'merge_repo_busy', 'ordered_resource_unreadable']);
+export const TRANSIENT_GATE_REASONS: readonly string[] = Object.freeze(['pr_draft', 'ci_not_green', 'public_pr_not_open', 'public_head_unrecorded', 'merge_queue_unreadable', 'pr_author_unverified', 'merge_repo_busy', 'ordered_resource_unreadable', 'check_not_run']);
 
 /** The gate stops that only a person ends (the card's banner words them the same way). Still in TRANSIENT_GATE_REASONS, because the gate is asked again when a push moves the stamp. */
 const PERSON_HEAD_WORDS: Readonly<Record<string, string>> = Object.freeze({
@@ -66,6 +66,10 @@ const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   ordered_resource_unreadable: "the order of this repository's migrations could not be checked",
   // D#6 CLOUD-POSTS-FX-GATE1 PR 1c: not transient; the item waits for a person.
   gate1_status_foreign: "the public pull request's Gate 1 check was posted by someone other than the platform",
+  // A clearing pass is the repository's check command as it is now, on this commit, from a runner an owner or admin registered.
+  check_failed: "a runner's check failed and the current check command has not passed on this commit on a runner an owner or admin registered: merge it yourself on GitHub, or, while this repository's work runs on your runner, press Request changes",
+  check_failed_old_runner: "a check failed on a runner too old to say which commit it checked: update the runner, then press Request changes, or merge it yourself on GitHub",
+  check_not_run: "the current check command has not passed on this commit on a runner an owner or admin registered: a green required check of your own also counts if no workflow file changed, or merge it yourself on GitHub, or, while this repository's work runs on your runner, press Request changes",
 });
 
 /** The label of the card's top button, per stage (the Pipeline app's own words; a test pins the two lists equal). */
@@ -273,6 +277,9 @@ export function classifyStall(f: StallFacts): Stall | null {
     if (personHead !== undefined) {
       return { code: 'gate_not_ready', why: `The merge check stopped for a person: ${PERSON_HEAD_WORDS[personHead]}. A person has to merge${f.judgedPr !== undefined ? ' public pull request #' + String(f.judgedPr) : ' it'} on GitHub.`, since: last.at };
     }
+    // A runner check that holds the merge is named as that: nothing was early, and the item has left the merge-ready list.
+    const check = transient.find((r) => r.startsWith('check_failed') || (r === 'check_not_run' && !transient.includes('ci_not_green')));
+    if (check !== undefined) return { code: 'gate_not_ready', why: `The app holds the merge: ${GATE_REASON_WORDS[check]}.`, since: last.at };
     if (transient.length > 0) {
       return {
         code: 'gate_not_ready',
