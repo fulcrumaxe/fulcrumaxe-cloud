@@ -644,6 +644,31 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then unset FX_CHECK_AFFECTED; fi
           nix develop .#ci --command bash scripts/check.sh
 
+      # The engine session's standard-tier tests start two bubblewrap levels, one inside the other. Ubuntu's AppArmor profile for bubblewrap refuses the
+      # inner one, so in the shards above they skip. Run them once with that one profile unloaded, on GitHub's throwaway runner only; a skip fails the job.
+      - name: Engine checkout for the sandbox tests
+        if: matrix.shard == 1 && runner.environment == 'github-hosted' && env.CI_PAIRED_COPY != 'true' && env.CI_SCOPE_OVERLAY != 'true' && !(github.event_name == 'push' && github.event.repository.private) && env.CI_SAME_TREE != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The public engine repository, at one commit: a test runs the engine's own team-log poll. No token of ours goes with it.
+          repository: fulcrumaxe/fulcrumaxe
+          ref: 4da6eb2f422d7fb6a13dc59e9b090a62b865d020
+          path: .engine-src
+          persist-credentials: false
+
+      - name: Engine sandbox tests without Ubuntu's bubblewrap profile (GitHub-hosted only)
+        if: matrix.shard == 1 && runner.environment == 'github-hosted' && env.CI_PAIRED_COPY != 'true' && env.CI_SCOPE_OVERLAY != 'true' && !(github.event_name == 'push' && github.event.repository.private) && env.CI_SAME_TREE != 'true'
+        timeout-minutes: 20
+        env:
+          FX_ENGINE_SRC: ${{ github.workspace }}/.engine-src
+          FX_REQUIRE_REAL_TIER: "1"
+          # The one case that needs the profile loaded cannot run here; the shards above run it.
+          FX_REAL_TIER_ALLOW_SKIP: AppArmor profile for bubblewrap refuses
+        run: |
+          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "refusing to unload an AppArmor profile outside a GitHub-hosted runner" >&2; exit 1; }
+          sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+          nix develop .#ci --command bash -euo pipefail -c 'cd packages/fx-runner && pnpm exec vitest run test/engineSession/*.real.test.ts'
+
   # THE REQUIRED `check`. The name the rulesets and the merge tooling require; it runs nothing itself. It passes
   # only when check-static and every check-tests shard succeeded: `needs.check-tests.result` is `success` only if
   # all four shards were. always() makes a failed, cancelled or skipped part report a FAILURE here instead of
