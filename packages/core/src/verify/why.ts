@@ -78,9 +78,9 @@ export const NOT_CHECKED_SENTENCES = {
   not_final: 'Not checked: the tester ended without reaching this point.',
 } as const;
 export const UNSURE_SENTENCES = {
-  page_too_large: 'The tester saw a fault here, but the page was too big to be sure. A person needs to judge it.',
+  page_too_large: 'The tester saw a fault here, but could not check the whole page: it was too big or stopped answering. A person needs to judge it.',
   text_hidden: 'The tester saw a fault here, but part of the text was hidden from it, so it cannot be sure. A person needs to judge it.',
-  text_unseen: "A text the tester looked for could not be seen or checked, most often behind another window or a dialog, or on a page too large, and a later wait for it did not find it. A person needs to judge it.",
+  text_unseen: "A text the tester looked for could not be seen or checked, most often behind another window or a dialog, or on a page too large, and no later wait for it found it. A person needs to judge it.",
 } as const;
 export const REPORTED_FAIL_SENTENCE =
   'The tester saw this journey fail, but it may follow from a step that was refused or got no answer, here or on an earlier point, or from a change an earlier part of the check made and put back, so no bug was opened. A real bug may be behind it: a person needs to judge it.';

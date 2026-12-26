@@ -327,6 +327,22 @@ describe("saving finished journeys one by one", () => {
     await r.server.stop();
   });
 
+  it.each([
+    ["stays unsearched", false, { result: "blocked", unseen: true }],
+    ["is later seen by a wait", true, { result: "pass", unseen: false }],
+  ])("a searched-for text in a place too long to search, which %s", async (_what, seen, expected) => {
+    const drivers: FakeDriver[] = [];
+    const r = rig(true, drivers);
+    await r.look("c1");
+    let count = 0;
+    Object.assign(drivers[0]!, { tooLarge: () => count, waitText: async () => true, scan: async () => ((count += 1), { elements: [], text: "", found: 0 }) });
+    await r.call("snapshot", { find: "status ready" });
+    if (seen) await r.call("wait_text", { text: "status ready" });
+    await r.submit([entry("c1")], true);
+    expect(held(r)).toMatchObject(expected);
+    await r.server.stop();
+  });
+
   it("holds a pass while a waited-for text stays unchecked", async () => {
     const drivers: FakeDriver[] = [];
     const r = rig(true, drivers);

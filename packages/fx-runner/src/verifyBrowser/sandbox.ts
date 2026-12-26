@@ -176,6 +176,7 @@ export function redactingDriver(driver: PageDriver, redact: Redact, lists: Split
       return { elements: page.elements.slice(0, MAX_ELEMENTS).flatMap(element), text: pageText(page.text, page.glued), ...(page.omitted === undefined ? {} : { omitted: page.omitted }), ...(page.unshown === true ? { unshown: true } : {}), ...(Number.isSafeInteger(page.found) ? { found: page.found } : {}) };
     },
     tooLarge: () => driver.tooLarge?.() ?? 0,
+    stuck: () => driver.stuck(),
     waitText: async (text, ms) => {
       const found = await driver.waitText(text, ms);
       return typeof found === "string" ? field(found, PAGE_CUT_TEXT) : found === true;

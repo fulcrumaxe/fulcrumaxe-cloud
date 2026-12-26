@@ -144,7 +144,11 @@ interface Reply {
 const ok = (text: string): Reply => ({ text, error: false });
 const fail = (code: string, body = ""): Reply => ({ text: fenced(`error: ${code}`, body), error: true });
 /** The closed codes that mean the browser itself is not there (driver.ts), as opposed to one action failing on a page. */
-const BROWSER_DOWN_CODES: ReadonlySet<string> = new Set(["browser_start_failed", "browser_tmp_unavailable", "playwright_missing", "no_browser"]);
+/** After this many replaced pages for one point it is "could not check", and no more is tried. */
+export const MAX_HANGS_PER_POINT = 2;
+/** The only codes a failed action is answered with. */
+const TOOL_CODES: ReadonlySet<string> = new Set(["action_failed", "bad_base_url", "bad_job_dir", "browser_down", "browser_start_failed", "browser_tmp_unavailable", "covered_element", "download_refused", "job_stopped", "no_browser", "no_download_seen", "no_empty_spot", "page_stuck", "page_too_large", "playwright_missing", "refused_element", "refused_key", "stale_ref", "storage_state_foreign", "storage_state_unreadable", "timeout"]);
+const BROWSER_DOWN_CODES: ReadonlySet<string> = new Set(["browser_down", "browser_start_failed", "browser_tmp_unavailable", "playwright_missing", "no_browser"]);
 
 export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<void>; stop: () => Promise<void> } {
   const now = opts.now ?? (() => Date.now());
@@ -170,6 +174,12 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   const unseen = new Map<string, Set<string>>();
   // With `savesPoints`: the journeys whose fail was saved with nothing against it. Nothing seen later takes that back.
   const cleanFails = new Set<string>();
+  // Per point, how often the page stopped answering and was replaced; and the points that are "could not check" whatever is said of them.
+  const hangs = new Map<string, number>();
+  /** For a point whose page hung: how much had been read for it when it last did. */
+  const hangMark = new Map<string, number>();
+  const notCheckable = new Set<string>();
+  let browserDown = false;
   // The journeys reported blocked while such a text stood.
   const unseenBlocked = new Set<string>();
   // The browser's reload count as it stood after each journey's last reload: a fact read at that count or later was read after it.
@@ -260,6 +270,14 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     // A look that was cut off or had words hidden, and a text that cannot be seen, are no proof of a fault: such a point goes to a person, marked as one the tester saw fail
     // so it is never asked into a pass. Nor does a point pass while a text waited for or read in it is still kept from the eye: another line must not stand in for it.
     for (const j of answer.journeys) {
+      // The page hung for this point as often as is tried, or the browser was gone: the point was not checked, so it neither passes nor plainly fails.
+      if (notCheckable.has(j.id) && !cleanFails.has(j.id) && j.result !== "blocked") {
+        if (j.result === "fail") j.seen_fail_unsure = "page_too_large";
+        j.result = "blocked";
+      }
+      // After a page that hung, a pass rests on a line read on the page that took over, not on one from before.
+      const hungAt = hangMark.get(j.id);
+      if (j.result === "pass" && hungAt !== undefined && !j.steps.some((s) => trace.sawFactFrom(j.id, s.dom_fact, hungAt))) j.result = "blocked";
       if (j.result === "pass" && (unseen.get(j.id)?.size ?? 0) > 0) {
         j.result = "blocked";
         j.unseen_text = true;
@@ -436,10 +454,12 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
         else unseenBlocked.delete(j.id);
         if (j.result !== "fail") continue;
         const proof = trace.errorsOf(j.id) > 0 || (typeof fault === "string" && trace.sawFact(j.id, fault));
-        const why = proof ? undefined : hidden ? "text_unseen" : poorLook.get(j.id);
+        // A point whose page stopped answering stays unsure: a later whole look at a new page says nothing of what hung.
+        const why = proof ? undefined : hidden ? "text_unseen" : (poorLook.get(j.id) ?? (hangs.has(j.id) ? "page_too_large" : undefined));
         if (why === undefined) {
           unsureFail.delete(j.id);
-          if (opts.savesPoints === true && !(partial && !journeyWrites.has(j.id))) cleanFails.add(j.id);
+          // A point that could not be checked never gains a clean fail from what was seen before or around the loss; one saved before it stands.
+          if (opts.savesPoints === true && !notCheckable.has(j.id) && !(partial && !journeyWrites.has(j.id))) cleanFails.add(j.id);
         } else if (!cleanFails.has(j.id)) unsureFail.set(j.id, why);
       }
       const { all: journeys, kept, early } = opts.savesPoints === true ? save(given, partial) : { all: given, kept: [], early: [] };
@@ -485,6 +505,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       acts?.journey(currentJourney);
       if (!journeyWrites.has(currentJourney)) journeyWrites.set(currentJourney, 0);
       if (!journeyReloads.has(currentJourney)) journeyReloads.set(currentJourney, 0);
+      if (browserDown) notCheckable.add(currentJourney);
       return ok("journey started");
     }
     if (name === "console") {
@@ -493,14 +514,24 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     }
     if (!trace.started()) return fail("no_journey", "call begin_journey with the journey id first");
     if (!trace.takeCall()) return fail("call_budget_used", "submit_answer now");
+    // No more is tried for a point whose page has hung as often as allowed: each try costs minutes.
+    if (currentJourney !== undefined && (hangs.get(currentJourney) ?? 0) >= MAX_HANGS_PER_POINT) return fail("page_stuck", "the page stopped answering twice for this point: report it blocked and go on with the next one");
     const d = await browser();
     const blockedBefore = d.blocked().navigations;
     const large = d.tooLarge?.() ?? 0;
     const hidden = d.textHidden?.() ?? 0;
+    const stuckBefore = d.stuck();
     const noteTooLarge = (): void => {
       if ((d.tooLarge?.() ?? 0) > large && currentJourney !== undefined) {
         poorLook.set(currentJourney, "page_too_large");
         seenWhole.delete(currentJourney);
+      }
+      const more = d.stuck() - stuckBefore;
+      if (more > 0 && currentJourney !== undefined) {
+        const count = (hangs.get(currentJourney) ?? 0) + more;
+        hangs.set(currentJourney, count);
+        hangMark.set(currentJourney, trace.mark(currentJourney));
+        if (count >= MAX_HANGS_PER_POINT) notCheckable.add(currentJourney);
       }
     };
     if (ACTIONS.has(name as string) && currentJourney !== undefined) seenWhole.delete(currentJourney);
@@ -531,7 +562,10 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           if (find !== undefined && find.length < FIND_MIN) return fail("bad_arguments", `find takes at least ${FIND_MIN} characters`);
           const page = await d.scan(find);
           const found = page.found ?? 0;
-          const part = find === undefined ? "" : found === 0 ? ((d.tooLarge?.() ?? 0) > large ? "\nfound: a place with your text could not be searched, so this is no sign that the text is absent; report the point blocked, not failed, if you cannot read it another way" : "\nfound: no place shows that text now; take a snapshot without find") : found === 1 ? "\nfound: 1 place with your text; only it and what is around it are listed" : `\nfound: ${found}${found >= FIND_COUNTED ? " or more" : ""} places with your text, so check which one you mean${found > FIND_PLACES ? `; the first ${FIND_PLACES} are listed` : ""}; only they and what is around them are listed`;
+          // Words searched for in a place too long to search are held like a waited-for text that could not be checked, until a wait sees them.
+          const unsearched = find !== undefined && found === 0 && (d.tooLarge?.() ?? 0) > large;
+          if (unsearched && currentJourney !== undefined) unseen.set(currentJourney, (unseen.get(currentJourney) ?? new Set<string>()).add(`text:${find}`));
+          const part = find === undefined ? "" : found === 0 ? (unsearched ? "\nfound: a place with your text could not be searched, so this is no sign that the text is absent. The point goes to a person unless wait_text with the same text finds it; report it blocked, not failed, if you cannot read it another way" : "\nfound: no place shows that text now; take a snapshot without find") : found === 1 ? "\nfound: 1 place with your text; only it and what is around it are listed" : `\nfound: ${found}${found >= FIND_COUNTED ? " or more" : ""} places with your text, so check which one you mean${found > FIND_PLACES ? `; the first ${FIND_PLACES} are listed` : ""}; only they and what is around them are listed`;
           const snap = snapshotBody(page.elements, page.text, page.omitted);
           for (const piece of snap.observed) observe(piece);
           const left = snap.omitted === 0 ? "" : `\n${snap.omitted} more elements are not listed. Opening, closing or filtering something, or clicking further down, brings others in.`;
@@ -646,9 +680,13 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       return await run(name, checked);
     } catch (error) {
       // fx-swallow-ok: a failed action is answered with a closed error code; the browser's message can carry page text and is not forwarded
-      const code = error instanceof ToolError ? error.code : "action_failed";
+      const code = error instanceof ToolError && TOOL_CODES.has(error.code) ? error.code : "action_failed";
+      if (code === "browser_down") {
+        browserDown = true;
+        if (currentJourney !== undefined) notCheckable.add(currentJourney);
+      }
       // D#749: when the browser cannot start, no journey can be checked; the answer still has to go in through submit_answer, or the run ends with no answer at all.
-      return fail(code, BROWSER_DOWN_CODES.has(code) ? "the browser cannot start: answer every journey blocked with submit_answer now" : code === "stale_ref" ? "take a new snapshot and use a ref from it" : "");
+      return fail(code, code === "browser_down" ? "the browser is gone: answer every point not yet checked as blocked with submit_answer now" : BROWSER_DOWN_CODES.has(code) ? "the browser cannot start: answer every journey blocked with submit_answer now" : code === "stale_ref" ? "take a new snapshot and use a ref from it" : code === "page_stuck" ? "the page stopped answering, so it was closed and an empty one opened: open the address again. A fault you report on this point goes to a person, and after a second time the point is to be reported blocked." : "");
     }
   };
 
