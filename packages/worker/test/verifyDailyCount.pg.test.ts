@@ -161,10 +161,11 @@ describe("D#6: browser checks started per repository and UTC day [pg]", { timeou
     expect(await ready(repo, failed.row)).toBe("held");
     expect(starter.calls).toHaveLength(1);
     expect((await view(failed.itemId))?.hold?.reason).toBe("sandbox_restart");
-    // Once the wait has passed, the repeat meets the day's count like any start.
+    // Once the wait has passed, the repeat meets the day's count like any start. Only the end is moved: the wait reads that, and the start must stay in today's count
+    // (moved back, it lands in yesterday when the test runs just after midnight UTC).
     await admin.query("BEGIN");
     await admin.query("SET LOCAL session_replication_role = replica");
-    await admin.query("UPDATE agent_runs SET created_at = created_at - interval '10 minutes', ended_at = ended_at - interval '10 minutes' WHERE id = (SELECT run_id FROM agent_run_idempotency_keys WHERE idempotency_key = $1)", [`verify-stage:${failed.row.id}`]);
+    await admin.query("UPDATE agent_runs SET ended_at = ended_at - interval '10 minutes' WHERE id = (SELECT run_id FROM agent_run_idempotency_keys WHERE idempotency_key = $1)", [`verify-stage:${failed.row.id}`]);
     await admin.query("COMMIT");
     expect(await ready(repo, failed.row)).toBe("held");
     expect(starter.calls).toHaveLength(1);
