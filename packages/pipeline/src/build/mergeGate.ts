@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { reportError } from "@fx/telemetry";
 import { isOwnRequiredCheck } from "@fx/core/src/requiredChecks.js";
-import { defectUnverifiableSql, environmentSql, findingsSql, installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql, unreadUnverifiableSql } from "@fx/core/src/runActions/retryKind.js";
+import { defectUnverifiableSql, environmentSql, findingsSql, installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql, unreadUnverifiableSql, verdictsDifferSql } from "@fx/core/src/runActions/retryKind.js";
 import { MAX_REFRESHES } from "../mergeQueue/policy.js";
 import { effectiveRunRows, type HeadRuns } from "../mergeQueue/carryForward.js";
 import { requiredReviewers, shouldDispatchDebater } from "./requiredReviewers.js";
@@ -886,8 +886,8 @@ export async function readRunsOnSha(client: PoolClient, accountId: string, workI
                                (SELECT min(${rejectionWordSql("e")}) FROM rows_on_head e WHERE e.role = ar.role AND ${environmentSql("e")} AND ${findingsSql("e")}),
                                'pass')
                  WHEN ${defectUnverifiableSql("ar")} THEN 'needs-fix'
-                 -- With no readable list there is nothing for green CI to cover.
-                 WHEN envelope ->> 'verdict' = 'unverifiable' AND ${unreadUnverifiableSql("ar")} THEN 'fail'
+                 -- With no readable list, or two different verdicts, there is nothing for green CI to cover.
+                 WHEN envelope ->> 'verdict' = 'unverifiable' AND (${unreadUnverifiableSql("ar")} OR ${verdictsDifferSql("ar")}) THEN 'fail'
                  ELSE envelope ->> 'verdict' END AS verdict,
             COALESCE(created_at = max(created_at) OVER (PARTITION BY role), false) AS is_latest,
             COALESCE(

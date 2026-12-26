@@ -103,6 +103,11 @@ function withDirs(pathValue: string | undefined, dirs: readonly string[], front:
   return ordered.length === 0 ? undefined : ordered.join(":");
 }
 
+/** This machine's switch for a reviewer's structured answer (`reviewSchemaFor`): off unless it says "on". The runner's own setting, never the job's. */
+export function reviewSchemaSwitch(): string | undefined {
+  return process.env.FX_RUNNER_REVIEW_SCHEMA;
+}
+
 /** Builds the child environment. A name outside the allowlist, the fixed set and this mode's one credential is never copied. */
 export function cleanEnv(credentials: CredentialMode, options: CleanEnvOptions = {}): Record<string, string> {
   const env: Record<string, string> = {};

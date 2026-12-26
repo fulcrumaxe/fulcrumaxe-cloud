@@ -1,4 +1,4 @@
-import { ContextLedgerCapture, createUsageMeter, SESSION_ID_PATTERN, disabledToolsFor, normalizeMessage, type LocalOnlyEvent } from "@fulcrumaxe/runner-protocol";
+import { ContextLedgerCapture, createUsageMeter, SESSION_ID_PATTERN, disabledToolsFor, normalizeMessage, blockIn, combineReviewAnswer, answerToolListed, structuredCallsIn, structuredHow, structuredOutputOf, type LocalOnlyEvent } from "@fulcrumaxe/runner-protocol";
 import type { CredentialMode } from "../../job/cleanEnv.js";
 import { initCredentialMatches, isInitLine } from "./credentialCheck.js";
 import { verifyServerUp } from "./settingsFile.js";
@@ -107,6 +107,8 @@ export interface AgentStreamInput {
   resourceLimitExceeded?: () => Promise<boolean>;
   /** The playwright job's `fxverify` check applies when this is true. */
   checkVerifyServer?: boolean;
+  /** The run was started with a reviewer's answer schema (`reviewSchemaFor`): read the structured answer beside the block. */
+  reviewSchema?: boolean;
   /** Called when a session id was seen and the run was not stopped by a rung above, with the run's last context size in tokens. A failure is ignored. */
   onSession?: (sessionId: string, lastContextTokens: number) => Promise<void>;
 }
@@ -157,6 +159,12 @@ export function runAgentStream(input: AgentStreamInput): Promise<RunOutcome> {
   let result: Record<string, unknown> | undefined;
   let sessionId: string | undefined;
   let agentOutput: Record<string, unknown> | undefined;
+  // A review that was asked for a structured answer: the last block it wrote and the calls of the tool that hands the answer in.
+  let block: Record<string, unknown> | undefined;
+  let structuredCalls = 0;
+  // The last `structured_output` any result line carried (null: unusable), and whether the first line listed the answer tool.
+  let structured: Record<string, unknown> | null | undefined;
+  let toolListed: boolean | undefined;
   const ledger = new ContextLedgerCapture(disabledToolsFor(excludes));
   // The run total is metered from every assistant message and the result line's cumulative figures, with the same meter the sandbox path
   // uses: the result line's own `usage` alone can describe one turn. The ceilings come from the caller (the host lifts them, the guest bounds them).
@@ -208,6 +216,12 @@ export function runAgentStream(input: AgentStreamInput): Promise<RunOutcome> {
     }
     // Integers only leave the capture (no text, no path); the result line comes last, so its snapshot covers the whole command.
     ledger.observe(message);
+    if (input.reviewSchema === true) {
+      structuredCalls += structuredCallsIn(message);
+      toolListed = answerToolListed(message) ?? toolListed;
+      const wrote = blockIn(message);
+      if (wrote !== null) block = wrote.block;
+    }
     const normalized = normalizeMessage({ runId: opts.runId, role: opts.role }, message, seq++, workdir);
     // D#600 CX-9b: beside the integers, the window the job named (when it did), so the cloud can say how full the context was.
     const windowNow = opts.contextWindowTokens;
@@ -215,6 +229,7 @@ export function runAgentStream(input: AgentStreamInput): Promise<RunOutcome> {
     if (event.sessionId !== undefined && SESSION_ID_PATTERN.test(event.sessionId)) sessionId = event.sessionId;
     if (message.type === "result") {
       result = message;
+      if (message.structured_output !== undefined) structured = structuredOutputOf(message.structured_output) ?? null;
       agentOutput = event.agentOutput;
     }
     await opts.onEvent(event);
@@ -274,6 +289,18 @@ export function runAgentStream(input: AgentStreamInput): Promise<RunOutcome> {
       }
     }
     const denied = ledger.deniedToolCalls();
+    if (input.reviewSchema === true) {
+      const failed = lost || result === undefined || result.is_error === true || end.code !== 0;
+      log.write("meta", JSON.stringify({ structured_answer: { how: structuredHow(structuredCalls, structured, toolListed), tool_listed: toolListed ?? null, calls: structuredCalls, block: block !== undefined, run_ok: !failed } }));
+      // A run that ended with an error and gave no structured answer has no answer: never one read from a block.
+      if (failed) agentOutput = structured ?? undefined;
+      else {
+        // With no structured answer at all the block is judged as the run's end carries it.
+        const combined = combineReviewAnswer(structured, structured === undefined ? agentOutput : block);
+        if (combined.differ !== undefined) log.write("meta", JSON.stringify({ verdicts_differ: combined.differ }));
+        agentOutput = combined.answer;
+      }
+    }
     const base = { engineVersion, ...(denied > 0 ? { deniedToolCalls: denied } : {}), ...(sessionId === undefined ? {} : { sessionId }), ...(agentOutput === undefined ? {} : { agentOutput }) };
     if (lost) return { status: "failed", failureReason: "agent_exit", ...(mismatch || noInit || modeForced || browserDown ? { engineVersion } : base) };
     if (limited) return { status: "failed", failureReason: "resource_limit", ...base };

@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { REVIEW_SCHEMA_ON } from "@fulcrumaxe/runner-protocol";
 import { guardStartAdvance } from "./startAdvanceGuard.js";
 import { surfaceOnFor } from "@fx/features/src/surfaceGuard.js";
 import type { BranchSyncPort } from "@fx/github";
@@ -464,6 +465,8 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
   try {
     const githubForward = loadGithubForwardConfig(env);
     const sandboxPort = createVercelSandboxPort({
+      // Reviewers hand their verdict in as structured output unless this says "off" (then the final block alone, as before).
+      structuredReviews: env.FX_REVIEW_STRUCTURED_OUTPUT === REVIEW_SCHEMA_ON,
       teamId: options.vercel.teamId,
       projectId: options.vercel.projectId,
       getToken: options.vercel.getToken,

@@ -154,7 +154,7 @@ export function normalizeMessage(
 }
 
 /** The `structured_output` of a result line when it is a plain object within the envelope size cap; anything else is no structured result. */
-function structuredOutputOf(value: unknown): Record<string, unknown> | undefined {
+export function structuredOutputOf(value: unknown): Record<string, unknown> | undefined {
   if (!isRecord(value)) return undefined;
   try {
     const json = JSON.stringify(value);

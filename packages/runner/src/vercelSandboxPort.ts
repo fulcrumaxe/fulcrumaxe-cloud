@@ -7,7 +7,7 @@ import { reportError } from "@fx/telemetry";
 import type { NetworkPolicy, NetworkPolicyRule as SdkNetworkPolicyRule } from "@vercel/sandbox";
 import { GITHUB_FORWARDED_HOSTS, githubForwardUrlForHost, type NetworkPolicyRule } from "./networkPolicy.js";
 import { contextWindowTokensFor, type ModelId } from "@fx/spend";
-import { CLI_MODEL_NAMES, cliRunsModel, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_ROLE,ContextLedgerCapture, endsWithEnvelopeBlock, extractAgentOutputEnvelope, contextPct, contextSpillWrites, modelIdForCliName } from "@fulcrumaxe/runner-protocol";
+import { CLI_MODEL_NAMES, cliRunsModel, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_ROLE,ContextLedgerCapture, endsWithEnvelopeBlock, extractAgentOutputEnvelope, reviewSchemaFor, combineReviewAnswer, REVIEW_SCHEMA_ON, answerToolListed, structuredCallsIn, structuredHow, structuredOutputOf, contextPct, contextSpillWrites, modelIdForCliName } from "@fulcrumaxe/runner-protocol";
 import {
   DETECT_NONE,
   DETECT_NPM,
@@ -377,6 +377,8 @@ const realSdk: VercelSandboxSdk = {
 };
 
 export interface CreateVercelSandboxPortOptions {
+  /** Ask the reviewers for their verdict as structured output (`reviewSchemaFor`). Absent or false: today's way, the final block alone. */
+  structuredReviews?: boolean;
   /** Told what each cleanup of a sandbox's saved copies removed and left (`snapshotCleanupRecord`). Its failure is reported and changes nothing. */
   onSnapshotCleanup?: (note: SnapshotCleanupNote) => Promise<void>;
   /** D#587 B-5: the guest the sandboxes run on. Unset is the hosted sandbox; `microvm` makes every command's env be the microVM table (no CA variables), derived from the command's own network rules. */
@@ -1652,7 +1654,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     // The in-VM belt (C46 F5/MP-TURNS): the runner's own limits are what hold.
     // A confined role is offered its own tools and no other, on a start and on a resume alike (`cliToolSetFor`).
     const tools = cliToolSetFor(opts.role, opts.verify?.method);
-    const agentArgv = backend.buildArgv({ cliModel, maxTurns: limits.maxTurns, capUsd: opts.capUsd, ...(sessionId !== undefined && { resumeSessionId: sessionId }), ...(tools !== undefined && { tools }) });
+    const reviewSchema = options.structuredReviews === true ? reviewSchemaFor(opts.role, REVIEW_SCHEMA_ON) : undefined;
+    const agentArgv = backend.buildArgv({ cliModel, maxTurns: limits.maxTurns, capUsd: opts.capUsd, ...(sessionId !== undefined && { resumeSessionId: sessionId }), ...(tools !== undefined && { tools }), ...(reviewSchema !== undefined && { jsonSchema: reviewSchema }) });
     let signalStop!: () => void;
     const stopSignal = new Promise<void>((resolve) => {
       signalStop = resolve;
@@ -1879,7 +1882,12 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       let lastResult: NormalizedEvent | undefined =
         restored?.lastResult == null
           ? undefined
-          : ({ runId: opts.runId, role: opts.role, seq: 0, ts: new Date().toISOString(), ...restored.lastResult, backend: backend.name } as NormalizedEvent);
+          : ({ runId: opts.runId, role: opts.role, seq: 0, ts: new Date().toISOString(), ...restored.lastResult, structured: undefined, backend: backend.name } as NormalizedEvent);
+      /** The `result` line's structured answer, and whether the last block said "checkpoint"; both only mean something where a schema was asked for. */
+      let structured: Record<string, unknown> | null | undefined = restored?.lastResult?.structured;
+      let saidCheckpoint = restored?.review?.saidCheckpoint === true;
+      let structuredCalls = restored?.review?.calls ?? 0;
+      let toolListed = restored?.review?.toolListed;
       /**
        * Fallback verdict for a run whose last turn spoke after the envelope (a background task finished, the agent
        * woke and added a closing line, and the final `result` has no envelope though the verdict was given).
@@ -2010,9 +2018,14 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         const text = event.type === "assistant" || parsed.type === "result" ? event.text : undefined;
         if (parsed.parent_tool_use_id == null && typeof text === "string" && ENVELOPE_MARKER.test(text) && endsWithEnvelopeBlock(text)) {
           const found = extractAgentOutputEnvelope(text);
-          lastEnvelope = found?.verdict === "checkpoint" ? undefined : found;
+          saidCheckpoint = found?.verdict === "checkpoint";
+          lastEnvelope = saidCheckpoint ? undefined : found;
         }
+        structuredCalls += structuredCallsIn(parsed);
+        toolListed = answerToolListed(parsed) ?? toolListed;
         if (parsed.type === "result") {
+          // A later result line with none (a background task woke the agent) leaves the earlier answer standing.
+          if (parsed.structured_output !== undefined) structured = structuredOutputOf(parsed.structured_output) ?? null;
           lastResult = event;
           lastResultSubtype = parsed.subtype;
         }
@@ -2161,6 +2174,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
                 ...(lastResult.costUsd !== undefined && { costUsd: lastResult.costUsd }),
                 ...(lastResult.usage !== undefined && { usage: { ...lastResult.usage } as Record<string, number> }),
                 ...(lastResult.agentOutput !== undefined && { agentOutput: lastResult.agentOutput }),
+                ...(reviewSchema !== undefined && structured !== undefined && { structured }),
               };
         return { lr, env: lastEnvelope ?? null };
       };
@@ -2180,6 +2194,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       const portState = (): PortReaderState => {
         const { lr, env } = tailTooLarge ? { lr: null, env: null } : tailOf();
         return {
+          // Saved before there is any result line: a later slice still knows what was said and how often the answer tool was called.
+          ...(reviewSchema !== undefined && { review: { saidCheckpoint, calls: structuredCalls, ...(toolListed !== undefined && { toolListed }) } }),
           file: fileRecords.state(),
           trailer: fileTrailer,
           seq,
@@ -2634,8 +2650,17 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       // Succeeded = exit 0 AND the last result was not an error. Anything
       // else is a failure event built here, carrying only what that last
       // result reported (if any).
-      if (finished.exitCode === 0 && lastResult?.type === "result" && !trailerMissing && !launchRefused && !echoUnreadable && !fileAltered) {
-        return lastResult.agentOutput === undefined && lastEnvelope !== undefined ? { ...lastResult, agentOutput: lastEnvelope } : lastResult;
+      const ok = finished.exitCode === 0 && lastResult?.type === "result" && !trailerMissing && !launchRefused && !echoUnreadable && !fileAltered;
+      // Which way the answer came, in words from a fixed set: nothing the model wrote.
+      if (reviewSchema !== undefined) console.log(JSON.stringify({ event: "review.structured_answer", run_id: opts.runId, role: opts.role, how: structuredHow(structuredCalls, structured, toolListed), tool_listed: toolListed ?? null, calls: structuredCalls, block: lastEnvelope !== undefined || saidCheckpoint, run_ok: ok }));
+      if (ok) {
+        if (reviewSchema !== undefined) {
+          const block = structured === undefined ? (lastResult!.agentOutput ?? lastEnvelope) : (lastEnvelope ?? (saidCheckpoint ? { verdict: "checkpoint" } : undefined));
+          const { answer, differ } = combineReviewAnswer(structured, block);
+          if (differ !== undefined) console.log(JSON.stringify({ event: "review.verdicts_differ", run_id: opts.runId, role: opts.role, ...differ }));
+          return { ...lastResult!, agentOutput: answer };
+        }
+        return lastResult!.agentOutput === undefined && lastEnvelope !== undefined ? { ...lastResult!, agentOutput: lastEnvelope } : lastResult!;
       }
       return {
         runId: opts.runId,
@@ -2648,7 +2673,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         sessionId: lastResult?.sessionId,
         usage: lastResult?.usage,
         costUsd: lastResult?.costUsd,
-        agentOutput: lastResult?.agentOutput,
+        // A run that ended with an error, asked for a structured answer and gave none, has no answer: never one read from a block.
+        agentOutput: reviewSchema === undefined ? lastResult?.agentOutput : (structured ?? undefined),
       };
     })().finally(() => {
       if (runs.get(handle.sandboxName) === run) runs.delete(handle.sandboxName);

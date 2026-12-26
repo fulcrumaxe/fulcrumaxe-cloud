@@ -14,7 +14,8 @@
  *  - `abort()` of a stream only closes the host's socket, so the stop ladder kills the guest command first (SIGTERM, grace, SIGKILL) and aborts only after that.
  *  - Not supported in v1: API-key mode, browser jobs (playwright or Chrome), take-over (the wiring leaves it off for VM jobs).
  */
-import { MAX_LINE_INPUT_SIDE_TOKENS, MAX_LINE_OUTPUT_TOKENS, MAX_METERED_IDS, SESSION_ID_PATTERN, SURVEY_ROLE, isBrowserJobRole, structuredSchemaFor, type AgentHandle, type AgentRuntime, type LocalOnlyEvent, type StartOptions } from "@fulcrumaxe/runner-protocol";
+import { reviewSchemaSwitch } from "../../job/cleanEnv.js";
+import { MAX_LINE_INPUT_SIDE_TOKENS, MAX_LINE_OUTPUT_TOKENS, MAX_METERED_IDS, SESSION_ID_PATTERN, SURVEY_ROLE, isBrowserJobRole, structuredSchemaFor, reviewSchemaFor, type AgentHandle, type AgentRuntime, type LocalOnlyEvent, type StartOptions } from "@fulcrumaxe/runner-protocol";
 import { claudeArgv } from "../../engines/claude/argv.js";
 import { CLI_MODEL, RUN_ID, type EngineStartOptions, type RunOutcome } from "../../engines/claude/engine.js";
 import { confineFileTools } from "../../engines/claude/filePermissions.js";
@@ -262,7 +263,8 @@ export function createGuestRuntime(config: GuestRuntimeConfig): AgentRuntime & {
     const env = guestEnvOf(config.env ?? {});
     if (!microvmEnvAllowed(env)) throw new EngineRefusal("bad_start_options", "the environment is outside the microVM table");
     const files = guestJobFiles({ jobsDir, runId: opts.runId, role: opts.role, workdir, excludes: opts.excludes, checkArgv: opts.checkArgv, ...(config.sandbox === undefined ? {} : { sandbox: config.sandbox }) });
-    const schema = structuredSchemaFor(opts.role);
+    const reviewSchema = reviewSchemaFor(opts.role, reviewSchemaSwitch());
+    const schema = structuredSchemaFor(opts.role) ?? reviewSchema;
     const argv = claudeArgv({ cliModel: opts.model, roleTools, allowRules: confineFileTools(roleTools, workdir), settingsPath: files.settingsPath, mcpPath: files.mcpPath, chrome: false, ...(schema === undefined ? {} : { jsonSchema: schema }), ...(resumeSessionId === undefined ? {} : { resumeSessionId }) });
     // D#845 ON-10c: the survey's TMPDIR is its own temp directory (the guest's pinned `/tmp` stays for every other role).
     const runEnv = opts.role === SURVEY_ROLE ? { ...env, TMPDIR: files.tempDir } : env;
@@ -312,6 +314,7 @@ export function createGuestRuntime(config: GuestRuntimeConfig): AgentRuntime & {
         ...(config.onLocalEvent === undefined ? {} : { onLocalEvent: config.onLocalEvent }),
         ...(config.onNearLimit === undefined ? {} : { onNearLimit: config.onNearLimit }),
         resourceLimitExceeded: async () => !sawResult && (await oomKilled(env)),
+        ...(reviewSchema === undefined ? {} : { reviewSchema: true }),
       });
     } catch (error) {
       void stopRun(state); // the transcript could not be opened: the CLI must not run on unobserved
