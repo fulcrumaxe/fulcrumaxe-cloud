@@ -94,6 +94,14 @@ export class Trace {
     const scope = this.scopes.get(journey);
     return f !== "" && scope !== undefined && scope.seen.some((s, i) => scope.changed[i]! >= acts && s.includes(f));
   }
+  /** How much has been read in this journey; `sawFactFrom` looks only at what came after such a mark. */
+  mark(journey: string): number {
+    return this.scopes.get(journey)?.seen.length ?? 0;
+  }
+  sawFactFrom(journey: string, fact: string, mark: number): boolean {
+    const f = norm(fact);
+    return f !== "" && (this.scopes.get(journey)?.seen.slice(mark).some((s) => s.includes(f)) ?? false);
+  }
   sawNumber(journey: string, n: number): boolean {
     return this.scopes.get(journey)?.nums.has(n) ?? false;
   }

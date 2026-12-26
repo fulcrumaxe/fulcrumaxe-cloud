@@ -26,7 +26,7 @@ const EXITS: Record<string, { plant: (d: FakeDriver, raw: string) => void; read:
   url: { plant: (d, raw) => (d.current = `${BASE}/x?q=${encodeURIComponent(raw)}`), read: (d) => d.url() },
 };
 /** The methods that carry no page text: actions, counts, and the account login our own lookup read (the answer it goes into passes the same gate). */
-const NO_TEXT = ["go", "click", "fill", "choose", "press", "reload", "blocked", "writes", "reloads", "reloadsSinceWrite", "activity", "identity", "close", "tooLarge", "textHidden", "unseen", "quietWrites", "look"];
+const NO_TEXT = ["go", "click", "fill", "choose", "press", "reload", "blocked", "writes", "reloads", "reloadsSinceWrite", "activity", "identity", "close", "tooLarge", "stuck", "textHidden", "unseen", "quietWrites", "look"];
 
 const halves = (value: string, between: string): string => value.slice(0, value.indexOf(value.includes("@") ? "@" : "-") + 1) + between + value.slice(value.indexOf(value.includes("@") ? "@" : "-") + 1);
 const FORMS: [string, (value: string) => string][] = [

@@ -1,6 +1,6 @@
 import { accessSync, constants as fsConstants, existsSync, promises as fs, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import type { CDPSession, Browser, BrowserContext, Locator, Page } from "playwright-core";
 import type { LoginSession } from "../commands/verifyLogin.js";
 import { identityGetter, signedInAs } from "./identity.js";
 import { loadPlaywright } from "./loadPlaywright.js";
@@ -54,6 +54,13 @@ export function browserTmpParent(candidates: ReadonlyArray<string | undefined> =
   return undefined;
 }
 export const NAVIGATION_MS = 30_000;
+/** How long one action or read of the page may take in all, past every time limit of its own. */
+export const PAGE_MS = 45_000;
+/** How long a page has to answer a trivial question before it counts as stuck. A busy page that answers within this is slow, not stuck: replacing it would lose what it was doing. */
+export const PROBE_MS = 15_000;
+/** How long closing a stuck page is waited for. */
+const OPEN_MS = 30_000;
+const CLOSE_MS = 3_000;
 const ENV_ALLOWLIST = ["PATH", "LANG", "LC_ALL", "TZ", "FONTCONFIG_FILE", "FONTCONFIG_PATH"];
 const KEYS: ReadonlySet<string> = new Set(KEY_NAMES);
 /** The shape of an element ref, as SNAPSHOT_SCRIPT numbers them. */
@@ -128,6 +135,8 @@ export interface PageDriver {
   textOf(ref: string): Promise<string>;
   /** How often a look so far met a page too large to check all of. */
   tooLarge?(): number;
+  /** How often so far a page stopped answering and was replaced. Required, so that no wrapper can leave it out unnoticed. */
+  stuck(): number;
   /** How many times text read from one element had words hidden from the tester (the redacting driver's own count). */
   textHidden?(): number;
   /** How often a waited-for or read text so far was on the page and kept from the eye. */
@@ -173,6 +182,14 @@ export interface DriverConfig {
   /** Path of a Playwright storage-state file; read once and checked by stateScope.ts before anything starts. */
   storageStatePath?: string | undefined;
   hostEnv: Readonly<Record<string, string | undefined>>;
+  /** Tests only: the time one action or read may take in all (`PAGE_MS`). */
+  pageMs?: number;
+  /** Tests only: the time a page has to answer before it counts as stuck (`PROBE_MS`). */
+  probeMs?: number;
+  /** Tests only: run once a new page has been created, before its hooks are set, so a failure there can be provoked. */
+  onNewPage?: (nth: number, page: Page) => void | Promise<void>;
+  /** For tests only: how long a page that takes over may take to be made. */
+  openMs?: number;
   /** Tests only: accept the self-signed certificate of a local https server. Nothing in production sets it. */
   ignoreHttpsErrors?: boolean | undefined;
   /**
@@ -225,11 +242,17 @@ export function findChromium(env: Readonly<Record<string, string | undefined>>, 
 /** A navigation that failed with a network error (not an abort): Chromium then commits its own error page. Anchored at the start, since the rest of the message holds the address. */
 const NET_LOAD_FAILED = /^(?:page\.goto: )?net::ERR_(?!ABORTED\b)[A-Z0-9_]+/;
 
+/** What Playwright says when the page, the context or the browser is gone or has crashed. */
+/**
+ * What an action's error says happened. Only its first line is read, and only as a whole: the lines below are the call log, which quotes elements of the page, so nothing written
+ * there may name a class. A page can also throw its own words into the first line, so whether the browser is gone is never read from text at all: it is asked of the browser
+ * (see `gone`). The two classes left change only the wording of an ordinary failure.
+ */
 function classify(error: unknown): ToolError {
   if (error instanceof ToolError) return error;
-  const text = error instanceof Error ? error.message : "";
-  if (/Download is starting/i.test(text)) return new ToolError("download_refused");
-  if (/Timeout/i.test(text)) return new ToolError("timeout");
+  const first = (error instanceof Error ? error.message : "").split("\n", 1)[0]!;
+  if (/^page\.goto: Download is starting$/.test(first)) return new ToolError("download_refused");
+  if (/^\w+\.\w+: Timeout \d+ms exceeded\.?$/.test(first)) return new ToolError("timeout");
   return new ToolError("action_failed");
 }
 
@@ -426,51 +449,27 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       });
     };
     context.on("serviceworker", watchWorker);
-    const page: Page = await context.newPage();
-    page.on("worker", watchWorker);
-    // Bug 180: a request still pending when the page navigates away (a POST followed at once by a reload) is dropped with its document and fires neither `requestfinished` nor `requestfailed`, so it would stay in
-    // `inFlight` for good and leave every later journey unknown. Its script is gone with the document, so it can no longer start a save: when a main-frame navigation commits, the requests of the old document
-    // are dropped (the navigation's own request is kept). A same-document jump (a fragment) sends no navigation request, so it clears nothing, and a navigation that fails leaves everything as it was.
-    let navPending = false;
-    const isMainNavigation = (r: { isNavigationRequest(): boolean; frame(): unknown }): boolean => r.isNavigationRequest() && r.frame() === page.mainFrame();
-    page.on("request", (r) => {
-      if (!isMainNavigation(r)) return;
-      navPending = true;
-      mainLoad = r;
-      errorPageDue = false;
-    });
-    page.on("requestfailed", (r) => {
-      if (isMainNavigation(r)) navPending = false;
-    });
-    page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame() && page.url().startsWith("chrome-error:")) errorPageDue = false;
-      if (frame !== page.mainFrame() || !navPending) return;
-      navPending = false;
-      cfg.refusals?.newDocument(mainLoad);
-      for (const r of [...inFlight] as Array<{ isNavigationRequest(): boolean }>) if (!r.isNavigationRequest()) inFlight.delete(r);
-      // The old document's sockets are gone with it, whether or not the browser reports each close.
-      handshaken.clear();
-      wsUrls.clear();
-    });
+    // One page is driven. It is a `let` because a page that stops answering is closed and a new one takes its place (`replaceIfStuck`).
+    let page!: Page;
+    let opening = false;
+    const crashed = new WeakSet<Page>();
+    // Once the browser was said to be gone it stays so: a page that turns up late is not taken back into use.
+    let lost = false;
+    // Every piece of work belongs to the page it started on. A page closed on purpose, to be replaced, is in `dropped`: what fails on it afterwards says nothing about the
+    // browser, and work of an old page writes no shared state.
+    const dropped = new WeakSet<Page>();
+    const live = (own: Page): boolean => own === page && !dropped.has(own);
+    const owned = (own: Page): void => {
+      if (!live(own)) throw new ToolError(lost ? "browser_down" : "page_stuck");
+    };
+    // The browser, context or page is gone: from their own state and events, which a page cannot write. Closing a context closes its pages.
+    const gone = (own: Page): boolean => (lost ||= !browser!.isConnected() || (live(own) && (own.isClosed() || crashed.has(own))));
+    /** Each page's own DevTools session. */
+    const sessions = new WeakMap<Page, CDPSession>();
     // Second layer behind the flag: any other page is closed at once, and every tool acts on this first page only.
     context.on("page", (other) => {
-      if (other !== page) void other.close().catch(() => undefined);
+      if (!opening && other !== page) void other.close().catch(() => undefined);
     });
-    // The browser follows a redirect without asking the route again, and the host rules cannot tell two ports of one host apart. So every response is paused at the
-    // response stage, before any body is read, and a redirect is judged from its status and Location header alone: one to another origin fails the request, and the
-    // browser never makes it. No body passes through this process.
-    const cdp = await context.newCDPSession(page);
-    const wsUrls = new Map<string, string>();
-    cdp.on("Network.webSocketCreated", (e) => void wsUrls.set(e.requestId, e.url));
-    cdp.on("Network.webSocketHandshakeResponseReceived", (e) => {
-      const url = wsUrls.get(e.requestId);
-      if (e.response.status === 101 && url !== undefined && isAllowedUrl(url.replace(/^ws/, "http"), cfg.base)) handshaken.add(e.requestId);
-    });
-    cdp.on("Network.webSocketClosed", (e) => {
-      wsUrls.delete(e.requestId);
-      handshaken.delete(e.requestId);
-    });
-    await cdp.send("Network.enable");
     // Bug 175: while `download_check` waits, the first same-origin file response (an attachment) is recorded from its headers and then failed at once: its body is never asked for.
     // An error status on a same-origin request of the same kinds is remembered too, as the answer when no file comes.
     interface Capture {
@@ -479,51 +478,112 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
       settle(): void;
     }
     let capture: Capture | undefined;
-    const pausedRequest = (e: { resourceType: string; request: { url: string; method: string } }): SeenRequest => ({ method: () => e.request.method, url: () => e.request.url, isNavigationRequest: () => e.resourceType === "Document" });
-    cdp.on("Fetch.requestPaused", (e) => {
-      const status = e.responseStatusCode ?? 0;
-      if (capture !== undefined && ["Document", "XHR", "Fetch", "Other"].includes(e.resourceType) && isAllowedUrl(e.request.url, cfg.base) && status >= 200 && !(status >= 300 && status < 400)) {
-        const headers = e.responseHeaders ?? [];
-        if (capture.file === undefined && isDownloadResponse(headers)) {
-          capture.file = proofFromHeaders(status, headers, cfg.cleanFilename);
-          capture.settle();
-          cfg.refusals?.dropping(e.request.url);
-          cdp.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Aborted" }).catch(() => undefined);
-          // This response is dropped here, so the browser's events never show its status.
-          if (status === 401 || status === 403) cfg.refusals?.refused(pausedRequest(e), status === 401 ? "401" : "403", true);
-          return;
-        }
-        if (status >= 400 && capture.failure === undefined) {
-          capture.failure = proofFromHeaders(status, headers, cfg.cleanFilename);
-          setTimeout(capture.settle, 1500).unref();
-        }
+    const wsUrls = new Map<string, string>();
+    let opened = 0;
+    // The page takes over only once every hook is on it: a half-made page would run with no redirect check and no console or fault hooks.
+    const openPage = async (): Promise<void> => {
+      opening = true;
+      let made: Page | undefined;
+      try {
+        made = await context.newPage();
+        const next = made;
+        next.on("crash", () => void crashed.add(next));
+        await cfg.onNewPage?.((opened += 1), next);
+        next.on("worker", watchWorker);
+        // Bug 180: a request still pending when the page navigates away (a POST followed at once by a reload) is dropped with its document and fires neither `requestfinished` nor `requestfailed`, so it would stay in
+        // `inFlight` for good and leave every later journey unknown. Its script is gone with the document, so it can no longer start a save: when a main-frame navigation commits, the requests of the old document
+        // are dropped (the navigation's own request is kept). A same-document jump (a fragment) sends no navigation request, so it clears nothing, and a navigation that fails leaves everything as it was.
+        let navPending = false;
+        const isMainNavigation = (r: { isNavigationRequest(): boolean; frame(): unknown }): boolean => r.isNavigationRequest() && r.frame() === next.mainFrame();
+        next.on("request", (r) => {
+          if (!isMainNavigation(r)) return;
+          navPending = true;
+          mainLoad = r;
+          errorPageDue = false;
+        });
+        next.on("requestfailed", (r) => {
+          if (isMainNavigation(r)) navPending = false;
+        });
+        next.on("framenavigated", (frame) => {
+          if (frame === next.mainFrame() && next.url().startsWith("chrome-error:")) errorPageDue = false;
+          if (frame !== next.mainFrame() || !navPending) return;
+          navPending = false;
+          cfg.refusals?.newDocument(mainLoad);
+          for (const r of [...inFlight] as Array<{ isNavigationRequest(): boolean }>) if (!r.isNavigationRequest()) inFlight.delete(r);
+          // The old document's sockets are gone with it, whether or not the browser reports each close.
+          handshaken.clear();
+          wsUrls.clear();
+        });
+        // The browser follows a redirect without asking the route again, and the host rules cannot tell two ports of one host apart. So every response is paused at the
+        // response stage, before any body is read, and a redirect is judged from its status and Location header alone: one to another origin fails the request, and the
+        // browser never makes it. No body passes through this process.
+        const cdp = await context.newCDPSession(next);
+        sessions.set(next, cdp);
+        cdp.on("Inspector.targetCrashed", () => void crashed.add(next));
+        await cdp.send("Inspector.enable");
+        cdp.on("Network.webSocketCreated", (e) => void wsUrls.set(e.requestId, e.url));
+        cdp.on("Network.webSocketHandshakeResponseReceived", (e) => {
+          const url = wsUrls.get(e.requestId);
+          if (e.response.status === 101 && url !== undefined && isAllowedUrl(url.replace(/^ws/, "http"), cfg.base)) handshaken.add(e.requestId);
+        });
+        cdp.on("Network.webSocketClosed", (e) => {
+          wsUrls.delete(e.requestId);
+          handshaken.delete(e.requestId);
+        });
+        await cdp.send("Network.enable");
+        const pausedRequest = (e: { resourceType: string; request: { url: string; method: string } }): SeenRequest => ({ method: () => e.request.method, url: () => e.request.url, isNavigationRequest: () => e.resourceType === "Document" });
+        cdp.on("Fetch.requestPaused", (e) => {
+          const status = e.responseStatusCode ?? 0;
+          if (capture !== undefined && ["Document", "XHR", "Fetch", "Other"].includes(e.resourceType) && isAllowedUrl(e.request.url, cfg.base) && status >= 200 && !(status >= 300 && status < 400)) {
+            const headers = e.responseHeaders ?? [];
+            if (capture.file === undefined && isDownloadResponse(headers)) {
+              capture.file = proofFromHeaders(status, headers, cfg.cleanFilename);
+              capture.settle();
+              cfg.refusals?.dropping(e.request.url);
+              cdp.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Aborted" }).catch(() => undefined);
+              // This response is dropped here, so the browser's events never show its status.
+              if (status === 401 || status === 403) cfg.refusals?.refused(pausedRequest(e), status === 401 ? "401" : "403", true);
+              return;
+            }
+            if (status >= 400 && capture.failure === undefined) {
+              capture.failure = proofFromHeaders(status, headers, cfg.cleanFilename);
+              setTimeout(capture.settle, 1500).unref();
+            }
+          }
+          const location = e.responseHeaders?.find((h) => h.name.toLowerCase() === "location")?.value;
+          const redirect = (e.responseStatusCode ?? 0) >= 300 && (e.responseStatusCode ?? 0) < 400 && location !== undefined;
+          let allowed = true;
+          if (redirect) {
+            try {
+              allowed = isAllowedUrl(new URL(location, e.request.url).href, cfg.base);
+            } catch {
+              // fx-swallow-ok: a Location that does not parse leads nowhere allowed
+              allowed = false;
+            }
+          }
+          if (!allowed) {
+            recordBlocked(e.resourceType === "Document");
+            cfg.refusals?.refused(pausedRequest(e), "rule", false);
+          }
+          if (!allowed && e.resourceType === "Document" && e.request.url === mainLoad?.url()) errorPageDue = true;
+          const answer = allowed ? cdp.send("Fetch.continueResponse", { requestId: e.requestId }) : cdp.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "BlockedByClient" });
+          answer.catch(() => undefined);
+        });
+        await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Response" }] });
+        // The browser's own message about a load has no arguments; whatever a page logs itself has some, so a page's own error is never taken for a refusal.
+        next.on("console", (m) => cfg.onConsole(m.type(), m.text(), m.args().length === 0 && REFUSED_LOAD.test(m.text())));
+        next.on("pageerror", (e) => {
+          cfg.onConsole("error", e.message);
+          cfg.onFault?.(pageErrorKind(e.name));
+        });
+        page = next;
+        made = undefined;
+      } finally {
+        opening = false;
+        if (made !== undefined && made !== page) await made.close().catch(() => undefined);
       }
-      const location = e.responseHeaders?.find((h) => h.name.toLowerCase() === "location")?.value;
-      const redirect = (e.responseStatusCode ?? 0) >= 300 && (e.responseStatusCode ?? 0) < 400 && location !== undefined;
-      let allowed = true;
-      if (redirect) {
-        try {
-          allowed = isAllowedUrl(new URL(location, e.request.url).href, cfg.base);
-        } catch {
-          // fx-swallow-ok: a Location that does not parse leads nowhere allowed
-          allowed = false;
-        }
-      }
-      if (!allowed) {
-        recordBlocked(e.resourceType === "Document");
-        cfg.refusals?.refused(pausedRequest(e), "rule", false);
-      }
-      if (!allowed && e.resourceType === "Document" && e.request.url === mainLoad?.url()) errorPageDue = true;
-      const answer = allowed ? cdp.send("Fetch.continueResponse", { requestId: e.requestId }) : cdp.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "BlockedByClient" });
-      answer.catch(() => undefined);
-    });
-    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Response" }] });
-    // The browser's own message about a load has no arguments; whatever a page logs itself has some, so a page's own error is never taken for a refusal.
-    page.on("console", (m) => cfg.onConsole(m.type(), m.text(), m.args().length === 0 && REFUSED_LOAD.test(m.text())));
-    page.on("pageerror", (e) => {
-      cfg.onConsole("error", e.message);
-      cfg.onFault?.(pageErrorKind(e.name));
-    });
+    };
+    await openPage();
     context.on("response", (res) => {
       const request = res.request();
       const status = res.status();
@@ -536,31 +596,89 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     // Refs are numbered across snapshots, so one from an older snapshot never names another element.
     let refs = 0;
     // The ref comes from the model, so it is checked against a fixed shape before it is used; it is never a selector of the model's making.
-    const target = async (ref: string) => {
+    const target = async (own: Page, ref: string) => {
       if (!REF.test(ref)) throw new ToolError("stale_ref");
-      const loc = page.locator(`[data-fx-ref="${ref}"]`);
+      const loc = own.locator(`[data-fx-ref="${ref}"]`);
       if ((await loc.count()) !== 1) throw new ToolError("stale_ref");
       return loc;
     };
-    const guard = async <T>(run: () => Promise<T>): Promise<T> => {
+    const pageMs = cfg.pageMs ?? PAGE_MS;
+    const probeMs = cfg.probeMs ?? PROBE_MS;
+    const LATE = Symbol("late");
+    const within = async <T>(run: Promise<T>, ms: number): Promise<T | typeof LATE> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        return await run();
+        return await Promise.race([run, new Promise<typeof LATE>((resolve) => (timer = setTimeout(resolve, ms, LATE)))]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    // A page whose script never gives the thread back answers nothing, not even a reload. It is closed and a new one opened.
+    let stuck = 0;
+    let replacing: Promise<boolean> | undefined;
+    const replaceIfStuck = (): Promise<boolean> => (replacing ??= replace().finally(() => (replacing = undefined)));
+    const replace = async (): Promise<boolean> => {
+      // A page that fails the question at once (mid-navigation) is not stuck; only one that does not answer in time is.
+      // Asked over the DevTools session and not in the page's world, so nothing the page does shapes the answer; an error is not read, only whether an answer came.
+      const asked = sessions.get(page)!.send("Runtime.evaluate", { expression: "1", returnByValue: true }).then(() => undefined, () => undefined);
+      if ((await within(asked, probeMs)) !== LATE) return false;
+      const old = page;
+      dropped.add(old);
+      await within(old.close().catch(() => undefined), CLOSE_MS);
+      // Cleared after the close, so nothing the old page still reported stays.
+      inFlight.clear();
+      handshaken.clear();
+      wsUrls.clear();
+      capture = undefined;
+      errorPageDue = false;
+      cfg.refusals?.opening(false);
+      // fx-swallow-ok: the old page is closed and no new one could be made in time: the browser is of no more use, which is what is said
+      if ((await within(openPage().then(() => true, () => false), cfg.openMs ?? OPEN_MS)) !== true) {
+        lost = true;
+        throw new ToolError("browser_down");
+      }
+      stuck += 1;
+      return true;
+    };
+    // After an action that failed: a browser that is gone, or a page that had to be replaced, is what is said, whatever the error was. Asked again after the probe, whose
+    // round trip brings in any close or crash not yet told.
+    const goneOrStuck = async (own: Page): Promise<void> => {
+      if (gone(own)) throw new ToolError("browser_down");
+      owned(own);
+      const replaced = await replaceIfStuck();
+      if (replaced) throw new ToolError("page_stuck");
+      if (gone(own)) throw new ToolError("browser_down");
+      owned(own);
+    };
+    const guard = async <T>(run: (own: Page) => Promise<T>): Promise<T> => {
+      const own = page;
+      try {
+        const done = await within(run(own), pageMs);
+        if (done !== LATE) return done;
       } catch (error) {
+        // A refusal of our own came from a page that answered: nothing to ask it.
+        if (error instanceof ToolError) throw error;
+        await goneOrStuck(own);
         throw classify(error);
       }
+      await goneOrStuck(own);
+      throw new ToolError("action_failed");
     };
     return {
       go: (url) =>
-        guard(async () => {
+        guard(async (own) => {
           // A load the page itself started (a click, a key, a timer) was refused a moment ago: let its error page land first. Not `waitForURL`: that gives
           // up when the refused load reports its failure, which comes before the page. Once per refusal, so an error page that never lands costs a single wait.
           for (const end = Date.now() + ACTION_MS; errorPageDue && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 10));
-          errorPageDue = false;
+          if (live(own)) errorPageDue = false;
           try {
             // Bug 177: opening the address the page is already on is a reload as far as "did it persist" goes.
-            const sameUrl = sameAddress(url, page.url());
+            const sameUrl = sameAddress(url, own.url());
             cfg.refusals?.opening(true);
-            const response = await page.goto(url, { waitUntil: "domcontentloaded" }).finally(() => cfg.refusals?.opening(false));
+            const response = await own.goto(url, { waitUntil: "domcontentloaded" }).finally(() => {
+              if (live(own)) cfg.refusals?.opening(false);
+            });
+            owned(own);
             // A fragment jump on the page already open is a same-document navigation: no request, no new document, and goto answers null. Only a real document load of the same address is a reload.
             if (sameUrl && response !== null) {
               reloadsSeen += 1;
@@ -572,68 +690,80 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
             if (url !== "about:blank") {
               // A load that failed in the network layer (the pin refuses with ERR_BLOCKED_BY_CLIENT) fails before Chromium has committed its error page. If the call returned now, the page could still read as the old address (about:blank, allowed),
               // and the error page would land during the caller's next navigation and cancel it. Wait for the error page to commit, so the page is never left mid-navigation.
-              if (NET_LOAD_FAILED.test(error instanceof Error ? error.message : "") && !page.url().startsWith("chrome-error:")) {
-                await page.waitForURL(/^chrome-error:/, { timeout: ACTION_MS }).catch(() => undefined);
-                errorPageDue = false;
+              if (NET_LOAD_FAILED.test(error instanceof Error ? error.message : "") && !own.url().startsWith("chrome-error:")) {
+                await own.waitForURL(/^chrome-error:/, { timeout: ACTION_MS }).catch(() => undefined);
+                if (live(own)) errorPageDue = false;
               }
               throw error;
             }
-            await page.waitForURL("about:blank", { timeout: ACTION_MS });
+            await own.waitForURL("about:blank", { timeout: ACTION_MS });
           }
         }),
       url: () => page.url(),
       quietWrites: () => quietWrites,
-      look: (ref) => guard(async () => (ref === undefined ? page.evaluate(`${SIGHT_SCRIPT}()`) : onElement(page, await target(ref), SIGHT_SCRIPT))),
+      look: async (ref) => {
+        const own = page;
+        try {
+          return ref === undefined ? await own.evaluate(`${SIGHT_SCRIPT}()`) : await onElement(own, await target(own, ref), SIGHT_SCRIPT);
+        } catch (error) {
+          // A look still waiting when its page was replaced fails here: it says nothing about the browser.
+          if (gone(own)) throw new ToolError("browser_down");
+          throw classify(error);
+        }
+      },
       scan: (find, keep) =>
-        guard(async () => {
-          const found = (await page.evaluate(`${SNAPSHOT_SCRIPT}(${refs}, ${JSON.stringify(find)}, ${JSON.stringify(keep)})`)) as { elements: RawElement[]; text: string; omitted: number; glued: number[][][]; unshown: boolean; found?: number; matched?: string[][] };
+        guard(async (own) => {
+          const found = (await own.evaluate(`${SNAPSHOT_SCRIPT}(${refs}, ${JSON.stringify(find)}, ${JSON.stringify(keep)})`)) as { elements: RawElement[]; text: string; omitted: number; glued: number[][][]; unshown: boolean; found?: number; matched?: string[][] };
+          owned(own);
           refs += found.elements.length;
           if (found.text.includes(UNCHECKED_MARK) || found.elements.some((e) => e.unchecked === true)) tooLarge += 1;
           return found;
         }),
       click: (ref, count, button) =>
-        guard(async () => {
-          const loc = await target(ref);
+        guard(async (own) => {
+          const loc = await target(own, ref);
           const kind = await loc.evaluate((el) => ({ type: el.getAttribute("type") ?? "", download: el.hasAttribute("download"), role: el.getAttribute("role") ?? "" }));
           if (kind.download || kind.type.toLowerCase() === "file") throw new ToolError("refused_element");
           // A desktop-style icon opens on a double-click; a plain click only selects it.
           // A right-click opens the element's own menu, once; it passes the same checks as a left click.
           const how = { button: button ?? "left", clickCount: button === undefined && count === 2 ? 2 : 1 } as const;
-          const menu = button === "right" ? await watchForMenu(page) : undefined;
+          const menu = button === "right" ? await watchForMenu(own) : undefined;
           if (kind.role === "region") {
-            const problem = await clickBareRegion(page, loc, how);
+            const problem = await clickBareRegion(own, loc, how);
             if (problem !== null) throw new ToolError(problem);
           } else await loc.click(how);
           if (menu !== undefined) return { menu: await menu() };
         }),
       fill: (ref, text) =>
-        guard(async () => {
-          const loc = await target(ref);
+        guard(async (own) => {
+          const loc = await target(own, ref);
           const kind = await loc.evaluate((el) => ({ tag: el.tagName.toLowerCase(), type: (el.getAttribute("type") ?? "text").toLowerCase() }));
           const ok = kind.tag === "textarea" || (kind.tag === "input" && !["password", "file", "hidden"].includes(kind.type));
           if (!ok) throw new ToolError("refused_element");
           await loc.fill(text);
         }),
       choose: (ref, option) =>
-        guard(async () => {
-          await (await target(ref)).selectOption({ label: option });
+        guard(async (own) => {
+          await (await target(own, ref)).selectOption({ label: option });
         }),
       press: (key) =>
-        guard(async () => {
+        guard(async (own) => {
           if (!KEYS.has(key)) throw new ToolError("refused_key");
-          const problem = await keyProblem(page, key);
+          const problem = await keyProblem(own, key);
           if (problem !== null) throw new ToolError(problem);
-          await page.keyboard.press(key);
+          owned(own);
+          await own.keyboard.press(key);
         }),
       downloadCheck: (ref) =>
-        guard(async () => {
-          const loc = await target(ref);
+        guard(async (own) => {
+          const loc = await target(own, ref);
           // The one control kind refused here is a file picker; a `download` link is the point of this tool (it is never saved: see `capture`).
           if (((await loc.getAttribute("type")) ?? "").toLowerCase() === "file") throw new ToolError("refused_element");
           if (capture !== undefined) throw new ToolError("action_failed");
           let settle!: () => void;
           const settled = new Promise<void>((resolve) => (settle = resolve));
           const mine: Capture = { settle };
+          owned(own);
           capture = mine;
           try {
             const clicked = loc.click({ noWaitAfter: true }).catch((error: unknown) => {
@@ -643,22 +773,26 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
             await Promise.race([settled, new Promise<void>((resolve) => setTimeout(resolve, ACTION_MS).unref())]);
             await Promise.race([clicked, new Promise<void>((resolve) => setTimeout(resolve, 1000).unref())]);
           } finally {
-            capture = undefined;
+            if (capture === mine) capture = undefined;
           }
           const proof = mine.file ?? mine.failure;
           if (proof === undefined) throw new ToolError("no_download_seen");
           return proof;
         }),
       reload: () =>
-        guard(async () => {
+        guard(async (own) => {
           cfg.refusals?.opening(true);
-          await page.reload({ waitUntil: "domcontentloaded" }).finally(() => cfg.refusals?.opening(false));
+          await own.reload({ waitUntil: "domcontentloaded" }).finally(() => {
+            if (live(own)) cfg.refusals?.opening(false);
+          });
+          owned(own);
           reloadsSeen += 1;
           reloadsSinceWrite += 1;
         }),
-      waitText: async (text, ms) => {
+      waitText: (text, ms) =>
+        guard(async (own) => {
         try {
-          const found = page.getByText(text);
+          const found = own.getByText(text);
           let unlooked = false;
           // A match is on the page and kept from the eye.
           let veiled = false;
@@ -671,13 +805,14 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
               const hit = found.nth(i);
               if (!(await hit.isVisible())) continue;
               // The text of the row the match sits in, so a fact such as `Runs in Local-only` can be read and quoted.
-              const row = (await onElement(page, hit, SHOWN_ROW)) as string | false | null;
+              const row = (await onElement(own, hit, SHOWN_ROW)) as string | false | null;
               if (row === false) unlooked = true;
               else if (row !== null) return row === "" ? true : row;
               else veiled = true;
               if (Date.now() >= until) break;
             }
             if (Date.now() >= until) {
+              owned(own);
               if (unlooked) tooLarge += 1;
               else if (veiled) unseen += 1;
               return false;
@@ -685,14 +820,16 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
             await new Promise((resolve) => setTimeout(resolve, 200));
           }
         } catch {
-          // fx-swallow-ok: text that did not appear in time is the answer false, not a failure
+          // fx-swallow-ok: text that did not appear in time is the answer false, not a failure; a page that no longer answers is not that
+          await goneOrStuck(own);
           return false;
         }
-      },
+        }),
       textOf: (ref) =>
-        guard(async () => {
-          const loc = await target(ref);
-          const seen = (await onElement(page, loc, SEEN_TEXT)) as { text: string } | false | null;
+        guard(async (own) => {
+          const loc = await target(own, ref);
+          const seen = (await onElement(own, loc, SEEN_TEXT)) as { text: string } | false | null;
+          owned(own);
           if (seen === false) {
             tooLarge += 1;
             throw new ToolError("page_too_large");
@@ -704,6 +841,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
           return seen.text;
         }),
       tooLarge: () => tooLarge,
+      stuck: () => stuck,
       unseen: () => unseen,
       writes: () => writesSeen,
       reloads: () => reloadsSeen,

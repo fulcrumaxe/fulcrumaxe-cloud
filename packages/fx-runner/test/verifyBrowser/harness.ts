@@ -28,6 +28,9 @@ export class FakeDriver implements PageDriver {
   /** When set, a click on a `goes` element really lands there (a leak the route layer should have stopped), so the URL check after the action has to catch it. */
   leak = false;
   constructor(readonly pages: Record<string, FakePage>, readonly cfg?: DriverConfig) {}
+  stuck(): number {
+    return 0;
+  }
 
   async go(url: string): Promise<void> {
     this.calls.push(`go ${url}`);

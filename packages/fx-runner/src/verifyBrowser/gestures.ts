@@ -54,7 +54,9 @@ const FOCUS_PROBLEM = `((activating) => {
 /** The closed code that says why `key` is not pressed now, or null. */
 export async function keyProblem(page: Page, key: string): Promise<"refused_element" | "covered_element" | null> {
   if (UNCHECKED_KEYS.has(key)) return null;
-  return (await page.evaluate(`${FOCUS_PROBLEM}(${ACTIVATING.has(key)})`)) as "refused_element" | "covered_element" | null;
+  // The page can tamper with what the script runs on, so what comes back is compared, never passed on: anything but the two words and "no problem" is a refusal.
+  const found: unknown = await page.evaluate(`${FOCUS_PROBLEM}(${ACTIVATING.has(key)})`);
+  return found === null ? null : found === "covered_element" ? "covered_element" : "refused_element";
 }
 
 /**

@@ -48,6 +48,7 @@ async function driver(o: FakeOpts) {
     on: (name: string, hook: (arg: unknown) => void) => void (hooks[name] = hook),
     mainFrame: () => main,
     url: () => url,
+    isClosed: () => false,
     goto: async (u: string) => {
       // As Chromium does: the error page of the load before lands first and cancels this one.
       if (errorPage !== undefined) throw new Error(`page.goto: Navigation to "${u}" is interrupted by another navigation to "chrome-error://chromewebdata/"`);
@@ -66,7 +67,7 @@ async function driver(o: FakeOpts) {
     },
   };
   const ctx = { setDefaultTimeout: () => undefined, setDefaultNavigationTimeout: () => undefined, addInitScript: async () => undefined, route: async (_all: string, handler: typeof route) => void (route = handler), routeWebSocket: async () => undefined, newPage: async () => page, on: () => undefined, newCDPSession: async () => ({ on: () => undefined, send: async () => undefined }) };
-  const browser = { newContext: async () => ctx, close: async () => undefined };
+  const browser = { newContext: async () => ctx, close: async () => undefined, isConnected: () => true };
   setPlaywrightLoader({ load: async () => ({ chromium: { launch: async () => browser } }), available: () => true });
   const jobDir = mkdtempSync(path.join(os.tmpdir(), "refused-load-"));
   dirs.push(jobDir);
