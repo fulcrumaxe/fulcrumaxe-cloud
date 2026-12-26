@@ -29,7 +29,7 @@ import { WORKSPACE_REPLACED_EVENT } from './workspaceReplaced.js';
 import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence } from './dispatchRefusal.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
-import { FIX_CANNOT_IN_CODE, fixCannotSentence, fixCannotStep, fixRoundsUsedSentence, type Objection } from './fixStuck.js';
+import { FIX_CANNOT_IN_CODE, fixCannotSentence, fixCannotStep, fixRoundsUsedSentence, stillRedSentence, type Objection } from './fixStuck.js';
 import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
 import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
@@ -455,11 +455,19 @@ export function reviewerUnverifiableSentence(reasons: readonly string[], stored:
     const reason = safeModelText(item.reason, 300);
     return `${i + 1}. ${criterion}${reason === '' ? '' : ` (could not verify because: ${reason})`}`;
   });
-  const it = items.length === 1 ? 'it' : 'them';
+  const unread = Array.isArray(stored) ? stored.filter((entry) => readUnverifiable([entry]).length === 0).length : 0;
+  // Both counts are said before the list, so a long list cannot cut them off.
+  const cut = (Array.isArray(stored) ? stored.length - unread : 0) - items.length;
+  const notShown = [
+    ...(unread > 0 ? [unread === 1 ? 'One entry of the list could not be read.' : `${unread} entries of the list could not be read.`] : []),
+    ...(cut > 0 ? [cut === 1 ? 'One more entry is on the list and not shown here.' : `${cut} more entries are on the list and not shown here.`] : []),
+  ];
+  const it = items.length === 1 && unread === 0 && cut === 0 ? 'it' : 'them';
   const why = noCoverSentence(reasons);
   return capText([
     `The ${name} could not verify ${items.length === 1 ? 'this criterion' : 'these criteria'} where it ran, so no changes were requested and nothing was sent back to the builder. ${why === null ? '' : `${why} `}${why === null ? `A person needs to verify ${it}, then merge or close the pull request on GitHub:` : `Once the tests have run on the pull request, press Continue the review on the Needs you page, or verify ${it} yourself:`}`,
     ...others,
+    ...notShown,
     ...lines,
   ].join('\n'), 3500);
 }
@@ -989,7 +997,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       }>(
         `SELECT id, role, status, usd, created_at, left(envelope->>'summary', $2::int) AS summary, runtime, lease_expires_at, ${RUNNER_USAGE_COLUMN},
                 ${REFUSAL_REASON_SQL},
-                COALESCE(CASE WHEN role <> 'executor' THEN dispatch_pr_number::text END,
+                COALESCE(CASE WHEN role NOT IN ('executor', 'check-runner') THEN dispatch_pr_number::text END,
                          ${RUNNER_VERDICT_PR_SQL},
                          CASE WHEN envelope->>'pr_number' ~ '^[0-9]{1,9}$' THEN envelope->>'pr_number' END) AS pr_number
            FROM agent_runs WHERE work_item_id = $1::uuid ORDER BY created_at DESC, id DESC LIMIT $3::int`,
@@ -1172,6 +1180,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       // The item was halted for a public change the scan refuses: the notice names the refusal (place and rule key), never the executor's summary.
       const scanHalt = rebuildSentence || branchStop || contStopSentence !== null ? null : await readPublishScanHalt(client, accountId, workItemId);
       const lostComputer = rebuildSentence !== undefined && rebuildStop?.code === CHECK_NOT_RUN_SANDBOX && (await lostRoundsInARow(client, accountId, workItemId)) ? ` ${LOST_ROUNDS_SENTENCE}` : '';
+      const stillRed = newestEscalation?.code === 'fix_no_change_repeated' ? stillRedSentence(newestEscalation.reasons) : null;
       notice = rebuildSentence
         ? { kind: 'check_failed', reason: `${rebuildSentence}${lostComputer}` }
         : fixCannot
@@ -1186,6 +1195,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
           ? { kind: 'needs_human', reason: unverifiableSentence }
           : roundsUsed
           ? { kind: 'needs_human', reason: roundsUsed }
+          : stillRed
+          ? { kind: 'needs_human', reason: stillRed }
           : noVerdictSentence
           ? { kind: 'needs_human', reason: noVerdictSentence }
           : scopeRefusal
@@ -1220,13 +1231,16 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
     } else if (item.stage === 'in_progress' || item.stage === 'pr_opened' || item.stage === 'changes_requested' || item.stage === 'review_passed') {
       // "Check the build" could not decide: its newest recorded stop names why, by a fixed code.
       const stop = (
-        await client.query<{ code: string | null }>(
+        await client.query<{ code: string | null; of_review: boolean }>(
           // Only a stop recorded after the item's latest move into this stage (In progress, PR opened or Changes requested) counts (an old failed check must not show
-          // during a later build), and none while any run of the item is live (a build or a review is going on now).
-          `SELECT e.code FROM work_item_driver_events e
+          // during a later build), and none while any run of the item is live (a build or a review is going on now). A later review start, or a later press the server
+          // took, makes it old too: the new review may only be waiting, for CI say, with no run live.
+          `SELECT e.code, e.dedupe_key LIKE 'stop:%:review:%' AS of_review FROM work_item_driver_events e
             WHERE e.work_item_id = $1::uuid AND e.kind = 'stopped'
               AND e.created_at > COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = $2::text), '-infinity'::timestamptz)
               AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = $1::uuid AND r.status NOT IN ('succeeded', 'failed', 'timed_out', 'killed_spend', 'refused_spend', 'cancelled'))
+              AND NOT EXISTS (SELECT 1 FROM work_item_driver_events s WHERE s.work_item_id = $1::uuid AND s.kind = 'review_started' AND s.seq > e.seq)
+              AND NOT EXISTS (SELECT 1 FROM run_action_requests q WHERE q.target_id = $1::uuid AND q.kind IN ('advance_work_item', 'continue_work_item') AND q.created_at > e.created_at AND q.state NOT IN ('refused', 'failed'))
             ORDER BY e.seq DESC LIMIT 1`,
           [workItemId, item.stage],
         )
@@ -1269,6 +1283,12 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
         ).rows[0];
         if (round?.kind === 'fix_round_refused' && round.code !== null) notice = { kind: 'check_failed', reason: fixRoundRefusalSentence(round.code) };
         else if (round?.kind === 'fix_round_refused') notice = { kind: 'check_failed', reason: FIX_ROUND_REFUSAL_FALLBACK_SENTENCE };
+      }
+      // No review stop is silent: one with no words of its own says that the review stopped and names the button.
+      if (notice === null && !item.halted && stop?.of_review === true && (item.stage === 'pr_opened' || item.stage === 'changes_requested')) {
+        const press = item.stage === 'pr_opened' ? 'Approve and review' : 'Continue the review';
+        const what = stop.code?.startsWith('not_started_') ? "A reviewer couldn't start, so the review stopped before it could finish." : 'The review stopped before it could record its result.';
+        notice = { kind: 'check_failed', reason: `${what} Nothing is running. Press ${press} to try again.` };
       }
     }
 

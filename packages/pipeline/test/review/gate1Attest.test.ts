@@ -23,6 +23,13 @@ const facts = (over: Partial<Gate1Facts> = {}): Gate1Facts => ({
 describe("decideGate1 (pure)", () => {
   it("label missing: add it", () => expect(decideGate1(facts({ labelEvents: [] }))).toEqual({ verdict: "add_label" }));
   it("label never seen but the events read was cut short: wait, never guess", () => expect(decideGate1(facts({ labelEvents: [], labelEventsComplete: false }))).toEqual({ verdict: "wait", reason: "label_unknown" }));
+  it.each([["cancelled", "completed", "cancelled"], ["queued again", "queued", null]])("a red run whose suite was %s: wait, never a posted failure", (_name, status, conclusion) => {
+    const runs = green();
+    runs[0] = { ...runs[0]!, conclusion: "failure", suite: { status, conclusion } };
+    expect(decideGate1(facts({ checkRuns: runs }))).toEqual({ verdict: "wait", reason: "check_cancelled" });
+    runs[1] = { ...runs[1]!, conclusion: "failure", suite: { status: "completed", conclusion: "failure" } };
+    expect(decideGate1(facts({ checkRuns: runs }))).toEqual({ verdict: "fail", reason: "ci_red" });
+  });
   it("a job that started before the label: wait, red or green", () => {
     const runs = green();
     runs[2] = { ...runs[2]!, startedAt: BEFORE };

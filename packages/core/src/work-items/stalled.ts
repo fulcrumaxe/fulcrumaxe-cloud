@@ -5,12 +5,13 @@ import { withTenant } from '../tenancy/withTenant.js';
 import { advanceActionFor } from './advance.js';
 import { SESSION_OVERWRITTEN_SENTENCE } from './baseSync.js';
 import { CONFLICT_ROUND_UNAVAILABLE_SENTENCE } from './conflictRound.js';
-import { CI_MISSING_PREFIX, CI_RUNNING_PREFIX } from './driverEvents.js';
+import { CI_CANCELLED_PREFIX, CI_MISSING_PREFIX, CI_REPLACED_PREFIX, CI_MORE_PREFIX, decodeCheckName, CI_RUNNING_PREFIX } from './driverEvents.js';
 import { blockingReasons, isQueuedSql, removedByPerson } from './mergeReadiness.js';
 import { CLOSE_ON_GITHUB_STAGES } from './operatorActions.js';
 import { noCoverSentence, readReviewHold } from './reviewHold.js';
 import { fixedCauseSentence } from './activity.js';
 import { cleanWorkItemTitle } from './title.js';
+import { stillRedSentence } from './fixStuck.js';
 import { UNVERIFIABLE_LIST_UNREAD_REASON, VERDICTS_DIFFER_REASON } from './unverifiable.js';
 
 /**
@@ -46,7 +47,7 @@ export const SILENT_MS = 150 * 60_000;
  * Gate reasons that time or a later step can clear: the pull request is still a draft, its checks have not finished, or the public copy is not open yet.
  * A gate answer with one of these is not "ready": it ended before it could pass, and it is asked again by the event that clears the reason (packages/worker gateReask.ts), or by pressing the card's button.
  */
-export const TRANSIENT_GATE_REASONS: readonly string[] = Object.freeze(['pr_draft', 'ci_not_green', 'public_pr_not_open', 'public_head_unrecorded', 'merge_queue_unreadable', 'pr_author_unverified', 'merge_repo_busy', 'ordered_resource_unreadable']);
+export const TRANSIENT_GATE_REASONS: readonly string[] = Object.freeze(['pr_draft', 'ci_not_green', 'public_pr_not_open', 'public_head_unrecorded', 'merge_queue_unreadable', 'pr_author_unverified', 'merge_repo_busy', 'ordered_resource_unreadable', 'check_not_run']);
 
 /** The gate stops that only a person ends (the card's banner words them the same way). Still in TRANSIENT_GATE_REASONS, because the gate is asked again when a push moves the stamp. */
 const PERSON_HEAD_WORDS: Readonly<Record<string, string>> = Object.freeze({
@@ -66,6 +67,10 @@ const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   ordered_resource_unreadable: "the order of this repository's migrations could not be checked",
   // D#6 CLOUD-POSTS-FX-GATE1 PR 1c: not transient; the item waits for a person.
   gate1_status_foreign: "the public pull request's Gate 1 check was posted by someone other than the platform",
+  // A clearing pass is the repository's check command as it is now, on this commit, from a runner an owner or admin registered.
+  check_failed: "a runner's check failed, no fix was started, and the current check command has not passed on this commit on a runner an owner or admin registered: press Run the check again if the card offers it, merge it yourself on GitHub, or, while this repository's work runs on your runner, press Request changes if the card offers it; if your branch protection requires our review status, GitHub may not let you merge past it, or only as an admin",
+  check_failed_old_runner: "a check failed on a runner too old to say which commit it checked: update the runner, then press Run the check again, or Request changes if the card offers it, or merge it yourself on GitHub; if your branch protection requires our review status, GitHub may not let you merge past it, or only as an admin",
+  check_not_run: "the current check command has not passed on this commit on a runner an owner or admin registered: a green required check of your own also counts if no workflow file changed, or press Run the check again if the card offers it, merge it yourself on GitHub, or, while this repository's work runs on your runner, press Request changes if the card offers it; a runner too old to say which commit it checked cannot clear this, so update the runner; if your branch protection requires our review status, GitHub may not let you merge past it, or only as an admin",
 });
 
 /** The label of the card's top button, per stage (the Pipeline app's own words; a test pins the two lists equal). */
@@ -176,8 +181,26 @@ const CI_WAIT_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   gate1_attest_off: "the cloud's Gate 1 is turned off for this repository",
 });
 
+/** Said for a check of whose name nothing visible is left. */
+const NO_NAME = 'a check without a readable name';
+
 /** The card's words for a `ci_wait_timeout` stop: what was still missing, from the fixed reason words and the `missing_<check>` names the stop carries. Pure. */
-export function ciWaitTimeoutWords(reasons: readonly string[]): string {
+export function ciWaitTimeoutWords(reasons: readonly string[], button = 'Continue the review'): string {
+  const namedBy = (prefix: string) => reasons.filter((r) => r.startsWith(prefix)).map((r) => {
+    const name = decodeCheckName(r.slice(prefix.length));
+    return name.trim() === '' ? NO_NAME : `"${name}"`;
+  });
+  const counted = reasons.find((r) => r.startsWith(CI_MORE_PREFIX))?.slice(CI_MORE_PREFIX.length);
+  const more = counted === undefined ? '' : counted === '1' ? ' 1 more check or reason is not named here.' : ` ${counted} more checks or reasons are not named here.`;
+  const red = ' If it ends red, pressing the button starts a fix round for the failed checks.';
+  // A cancelled run is cleared by running all of CI again, so it is said alone.
+  const cancelled = namedBy(CI_CANCELLED_PREFIX);
+  if (cancelled.length > 0) {
+    const one = cancelled.length === 1;
+    const replaced = namedBy(CI_REPLACED_PREFIX);
+    const newer = replaced.length === 0 ? '' : ` A newer run of ${replaced.join(', ')} exists, but the cancelled one still counts.`;
+    return `After two hours of waiting, ${one && cancelled[0] === NO_NAME ? NO_NAME : `the ${one ? 'check' : 'checks'} ${cancelled.join(', ')}`} ${one ? 'was' : 'were'} still red only because ${one ? 'its run was' : 'their runs were'} cancelled or started again, so the pipeline stopped for a person.${newer}${more} Open the CI run on GitHub and press "Re-run all jobs" (re-running only a job that sums up the others fails again). When it is green, press ${button} here.${red}`;
+  }
   const names = reasons.filter((r) => r.startsWith(CI_MISSING_PREFIX)).map((r) => r.slice(CI_MISSING_PREFIX.length));
   const parts = reasons.filter((r) => CI_WAIT_REASON_WORDS[r] !== undefined).map((r) => CI_WAIT_REASON_WORDS[r]!);
   if (names.length > 0) parts.push(`the required ${names.length === 1 ? 'check' : 'checks'} ${names.join(', ')} never reported`);
@@ -185,7 +208,7 @@ export function ciWaitTimeoutWords(reasons: readonly string[]): string {
   const live = reasons.filter((r) => r.startsWith(CI_RUNNING_PREFIX)).map((r) => r.slice(CI_RUNNING_PREFIX.length));
   if (live.length > 0) parts.push(`the ${live.length === 1 ? 'check' : 'checks'} ${live.join(', ')} had not reported finished`);
   if (parts.length === 0) return STOP_WORDS.ci_wait_timeout!;
-  return `After two hours of waiting, ${parts.join(' and ')}, so the pipeline stopped for a person. Open the pull request on GitHub, start or run the check again, then press Check the merge.`;
+  return `After two hours of waiting, ${parts.join(' and ')}, so the pipeline stopped for a person.${more} Open the pull request on GitHub, start or run the check again, then press ${button}.${red}`;
 }
 
 export interface StallFacts {
@@ -229,7 +252,9 @@ export function classifyStall(f: StallFacts): Stall | null {
   if (f.halted || f.liveRun || f.pendingRequest || f.waitingAsk) return null;
   const last = f.last;
   const sentenceFor = (code: string | null, fallback: string, reasons: readonly string[] = []): string => {
-    if (code === 'ci_wait_timeout') return ciWaitTimeoutWords(reasons);
+    if (code === 'ci_wait_timeout') return ciWaitTimeoutWords(reasons, STALL_ACTION_LABELS[f.stage] ?? 'Continue the review');
+    const red = code === 'fix_no_change_repeated' ? stillRedSentence(reasons) : null;
+    if (red !== null) return red;
     // A project that can never be installed: the row says what the card says.
     const fixed = fixedCauseSentence(code, reasons);
     if (fixed !== null) return fixed;
@@ -274,6 +299,9 @@ export function classifyStall(f: StallFacts): Stall | null {
     if (personHead !== undefined) {
       return { code: 'gate_not_ready', why: `The merge check stopped for a person: ${PERSON_HEAD_WORDS[personHead]}. A person has to merge${f.judgedPr !== undefined ? ' public pull request #' + String(f.judgedPr) : ' it'} on GitHub.`, since: last.at };
     }
+    // A runner check that holds the merge is named as that: nothing was early, and the item has left the merge-ready list.
+    const check = transient.find((r) => r.startsWith('check_failed') || (r === 'check_not_run' && !transient.includes('ci_not_green')));
+    if (check !== undefined) return { code: 'gate_not_ready', why: `The app holds the merge: ${GATE_REASON_WORDS[check]}.`, since: last.at };
     if (transient.length > 0) {
       return {
         code: 'gate_not_ready',

@@ -57,6 +57,17 @@ describe("attestGate1Head on a hosted pair, through REST reads", () => {
     expect(t.w.labelAdds).toBe(1);
   });
 
+  it("a red run of a cancelled suite waits on both readers, and posts nothing", async () => {
+    const red = actions(AFTER).map((c, i) => (i === 0 ? { ...c, conclusion: "failure", suite: { status: "completed", conclusion: "cancelled" } } : c));
+    const t = world({ checks: { [HEAD]: red } }, LABELED);
+    expect(await t.run()).toEqual({ kind: "wait", reason: "check_cancelled" });
+    expect(t.sent()).toContain(`GET /commits/${HEAD}/check-suites`);
+    const local = fakeGitHubLocal(freshRepo({ headSha: HEAD, checks: { [HEAD]: red } }), { exclude: ["A10"], gate1: gate1World() });
+    const read = await gate1ReadsFor(local.http, { owner: "acme", name: "widgets", sha: HEAD, number: 41 }).checkRuns();
+    expect(read.runs[0]).toMatchObject({ conclusion: "failure", suite: { status: "completed", conclusion: "cancelled" } });
+    expect(t.s.posts).toEqual([]);
+  });
+
   it("a rename uses the real previous path: out of a CI path fails ci_paths with no label; a rename of an ordinary file does not", async () => {
     const out = world({ files: [{ filename: "docs/moved.yml", previous_filename: ".github/workflows/old.yml", status: "renamed" }] });
     expect(await out.run()).toEqual({ kind: "posted", state: "failure", reason: "ci_paths" });
@@ -137,6 +148,25 @@ describe("attestGate1Head on a hosted pair, through REST reads", () => {
     expect(await passedLast.run()).toEqual({ kind: "already" });
     expect(passedLast.sent()).toEqual([`GET /commits/${HEAD}/statuses`]);
     expect(passedLast.s.posts).toEqual([]);
+  });
+
+  it("a suite list that cannot be read throws (the step retries): no failure is posted on what may be a cancelled red", async () => {
+    const red = actions(AFTER).map((c, i) => (i === 0 ? { ...c, conclusion: "failure", suite: { status: "completed", conclusion: "cancelled" } } : c));
+    for (const answer of [{ status: 502, body: { message: "Bad Gateway" } }, { status: 200, body: { nope: true } }]) {
+      const t = world({ checks: { [HEAD]: red } }, LABELED);
+      const broken: GitHubHttp = { request: async (req) => (req.path.endsWith("/check-suites") ? answer : t.http.request(req)) };
+      await expect(attestGate1Head(broken, { repos: REPOS, owner: "acme", name: "widgets", number: 41, sha: HEAD, ourLogin: async () => "fx-cloud-app[bot]", readHead: async () => HEAD })).rejects.toThrow(/check.suite/);
+      expect(t.s.posts).toEqual([]);
+    }
+  });
+
+  // Throwing here would use up the step's retries and end the workflow with no stop on the item; a wait ends in one a person sees.
+  it("a finished red run whose suite is never listed is waited for, and nothing is posted", async () => {
+    const red = actions(AFTER).map((c, i) => (i === 0 ? { ...c, conclusion: "failure", suite: { status: "completed", conclusion: "failure" } } : c));
+    const t = world({ checks: { [HEAD]: red } }, LABELED);
+    const unlisted: GitHubHttp = { request: async (req) => (req.path.endsWith("/check-suites") ? { status: 200, body: { total_count: 0, check_suites: [] } } : t.http.request(req)) };
+    for (let poll = 0; poll < 3; poll++) expect(await attestGate1Head(unlisted, { repos: REPOS, owner: "acme", name: "widgets", number: 41, sha: HEAD, ourLogin: async () => "fx-cloud-app[bot]", readHead: async () => HEAD })).toEqual({ kind: "wait", reason: "check_cancelled" });
+    expect(t.s.posts).toEqual([]);
   });
 
   it("a failed or malformed read throws (the step retries); nothing is posted", async () => {

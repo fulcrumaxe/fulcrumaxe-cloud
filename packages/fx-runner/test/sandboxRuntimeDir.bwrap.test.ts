@@ -6,6 +6,7 @@ import { bwrapArgs } from "../src/sandbox/probe.js";
 import { USER_RUNTIME_DENY_ROOT, sandboxSettings } from "../src/sandbox/sandboxSettings.js";
 import { bwrapCanCreateNamespaces } from "./helpers/bwrapProbe.js";
 import { tmpRoot } from "./helpers/tmpRoot.js";
+import { retryingSync } from "./helpers/bwrapRetry.js";
 
 /**
  * PH-4.1 F2 with real bubblewrap. A standard-tier engine session keeps its repo token under the per-user runtime directory, owned by the uid a job's
@@ -26,7 +27,7 @@ let settings: Record<string, unknown>;
 
 function inSandbox(script: string): { code: number | null; stdout: string; stderr: string } {
   const args = [...bwrapArgs(settings, (target) => existsSync(target) && statSync(target).isDirectory(), (target) => existsSync(target) && statSync(target).isFile()), "--", "/bin/sh", "-c", script];
-  const out = spawnSync(BWRAP!, args, { env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin", HOME: path.join(root, "home") }, encoding: "utf8", timeout: 20_000 });
+  const out = retryingSync(args, (a) => spawnSync(BWRAP!, a, { env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin", HOME: path.join(root, "home") }, encoding: "utf8", timeout: 20_000 }));
   return { code: out.status, stdout: out.stdout, stderr: out.stderr };
 }
 

@@ -135,6 +135,20 @@ describe("a pass recorded while CI is running", () => {
     expect(out.recorded.map((r) => `${r.role}:${r.verdict}`)).toContain("code-reviewer:needs-fix");
   });
 
+  it("a check that finished red beside the code reviewer's own needs-fix: the failed check names come back too, and the verdicts stay as they were given", async () => {
+    const w = await world({ repo: { checks: { [HEAD]: [{ name: "build", status: "completed", conclusion: "failure" }] } } });
+    const out = await record(w, [["code-reviewer", "needs-fix"], ["acceptance-tester", "pass"]]);
+    expect(out).toMatchObject({ decision: "fix", nextRound: 1, ciFailed: ["build"] });
+    expect(out.recorded.map((r) => `${r.role}:${r.verdict}`).sort()).toEqual(["acceptance-tester:pass", "code-reviewer:needs-fix"]);
+  });
+
+  it("the code reviewer's needs-fix with a green check carries no failed check", async () => {
+    const w = await world({ repo: { checks: { [HEAD]: [{ name: "build", status: "completed", conclusion: "success" }] } } });
+    const out = await record(w, [["code-reviewer", "needs-fix"], ["acceptance-tester", "pass"]]);
+    expect(out.decision).toBe("fix");
+    expect(out.ciFailed).toBeUndefined();
+  });
+
   it("a check that was only cancelled is not red: the verdicts are recorded as given", async () => {
     const w = await world({ repo: { checks: { [HEAD]: [{ name: "build", status: "completed", conclusion: "cancelled" }] } } });
     const out = await record(w, PASS_BOTH);

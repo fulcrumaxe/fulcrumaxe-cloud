@@ -330,6 +330,8 @@ export const PUBLIC_REPO_CLAMP_HOLD = "public_repo_clamp" as const;
 export interface MergeGateDeps {
   /** The hold on this item right now, as a gate reason, or null. Production always wires it (`runMergeGateForItem`); absent: no check (a test double). */
   mergeHold?: () => Promise<MergeBlockReason | null>;
+  /** What the runners' checks hold on the head being merged (review/checkHold.ts). Read at the stop and again right before the merge or enqueue call. */
+  checkHold?: () => Promise<"failed" | "failed_old_runner" | "not_run" | null>;
   pool: Pool;
   github: MergeGateGitHubPort;
   /** H07's `autoMergeAllowed(workItem, repoSettings)`, resolved by the
@@ -409,6 +411,8 @@ export interface MergeGateInput {
    * not this one, stops with `head_moved` BEFORE reading CI or merging, so every decision is made for one commit. Absent: no such check.
    */
   expectedHeadSha?: string;
+  /** True only when the change's whole file list was read and holds no workflow or local action: the one case the repository's own green check can stand in for a runner check. */
+  workflowsUntouched?: boolean;
   /** Stops the caller already knows (e.g. `public_head_unrecorded`); any entry means the gate does not merge and marks the pull request for a person. */
   extraBlockReasons?: readonly MergeBlockReason[];
   /** Stops that apply only where the gate would otherwise merge: with auto-merge off the person merges anyway, and the answer (and any receipt) stays as it was. */
@@ -470,6 +474,9 @@ export type MergeBlockReason =
   /** The base branch requires no check of the repository's own, or its rules could not be read: the automatic merge is held, a merge by hand is not. */
   | "no_required_checks"
   | "human_merge_only"
+  /** A runner's check on the work failed, or was not run or never reported, and nothing independent has passed on the head (review/checkHold.ts). */
+  | "check_failed" | "check_failed_old_runner"
+  | "check_not_run"
   /** A person took it out of GitHub's merge queue (with the Remove button, or on GitHub) and has not pressed for the item since. */
   | "removed_from_merge_queue_by_you"
   | "removed_from_merge_queue_by_person"
@@ -608,6 +615,21 @@ export function hasRepoOwnCi(snapshot: CiSnapshot): boolean {
 
 export { isOwnRequiredCheck };
 
+/**
+ * A required check of the repository's OWN concluded `success` on this head: not skipped, not neutral, from the bound app where the rule names one. Our own review
+ * status never counts, and rules that could not be read prove nothing.
+ */
+export function hasOwnRequiredSuccess(snapshot: CiSnapshot, headSha: string): boolean {
+  if (snapshot.headSha !== headSha || snapshot.protectionUnreadable === true || !Array.isArray(snapshot.requiredContexts)) return false;
+  return snapshot.requiredContexts.filter(isOwnRequiredCheck).some((context) => {
+    const bound = snapshot.requiredAppChecks.filter((r) => r.context === context);
+    const runs = snapshot.checkRuns.filter((c) => c.name === context);
+    if (bound.length > 0) return bound.every((r) => runs.some((c) => c.appId === r.appId) && runs.filter((c) => c.appId === r.appId).every((c) => c.status === "completed" && c.conclusion === "success"));
+    const statuses = snapshot.statuses.filter((s) => s.context === context);
+    return runs.length + statuses.length > 0 && runs.every((c) => c.status === "completed" && c.conclusion === "success") && statuses.every((s) => s.state === "success");
+  });
+}
+
 /** The base branch requires at least one check or status of the repository's own. Rules that could not be read count as none. */
 export function hasRequiredCheckOfItsOwn(snapshot: CiSnapshot): boolean {
   return snapshot.protectionUnreadable !== true && Array.isArray(snapshot.requiredContexts) && snapshot.requiredContexts.some(isOwnRequiredCheck);
@@ -717,12 +739,24 @@ export function missingExpectedSignals(snapshot: CiSnapshot, expected: readonly 
 export type CiVerdict = "green" | "red" | "pending";
 
 /**
+ * Our own `fulcrumaxe/review` is not the repository's CI: left `failure` or `pending` by a hold, it must not read as a failed or unfinished check, or nothing
+ * would ever rewrite it. It is read as passed only where the commit shows another signal, so a commit with nothing but our mark is never green by this. The hold
+ * itself is read from the rows, by the gate, right before any merge call.
+ */
+export function withoutOwnMark(snapshot: CiSnapshot): CiSnapshot {
+  if (!Array.isArray(snapshot.checkRuns) || !Array.isArray(snapshot.statuses)) return snapshot;
+  if (snapshot.checkRuns.length === 0 && !snapshot.statuses.some((s) => s.context !== REVIEW_STATUS_CONTEXT_NAME)) return snapshot;
+  return { ...snapshot, statuses: snapshot.statuses.map((s) => (s.context === REVIEW_STATUS_CONTEXT_NAME ? { ...s, state: "success" } : s)) };
+}
+
+/**
  * D#519 MQ3-b: what the queue does with the CI of one head. `green` is exactly what the gate would accept, plus the expected signals.
  * `red` is a run that COMPLETED without a green conclusion, or a failed status: waiting cannot fix that. Everything else (a run still
  * going, a signal not posted yet, a snapshot for another sha, an unreadable protection rule) is `pending`: it waits, bounded by the
  * queue's CI wait, and is never read as green.
  */
-export function classifyCi(snapshot: CiSnapshot, headSha: string, expected: readonly string[] = []): CiVerdict {
+export function classifyCi(raw: CiSnapshot, headSha: string, expected: readonly string[] = []): CiVerdict {
+  const snapshot = withoutOwnMark(raw);
   if (isCiGreen(snapshot, headSha) && missingExpectedSignals(snapshot, expected).length === 0) return "green";
   if (snapshot.headSha !== headSha || !Array.isArray(snapshot.checkRuns) || !Array.isArray(snapshot.statuses)) return "pending";
   const failedRun = snapshot.checkRuns.some((c) => c.status === "completed" && !isGreenCheck(c));
@@ -1071,8 +1105,23 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   if (mode === "runner_local_off") reasons.push("local_review_not_enabled");
 
   const ci = await deps.github.getCiSnapshot(input.pr, headSha);
-  const ciGreen = isCiGreen(ci, headSha) && missingExpectedSignals(ci, input.expectedSignals ?? []).length === 0;
+  const judgedCi = withoutOwnMark(ci);
+  const ciGreen = isCiGreen(judgedCi, headSha) && missingExpectedSignals(ci, input.expectedSignals ?? []).length === 0;
   if (!ciGreen) reasons.push("ci_not_green");
+  // A runner check that failed holds whatever GitHub shows: a required check of the repository's own says nothing about what failed. One that was not run or never
+  // reported is stood in for by such a check on this head, and only when the change left the workflows alone.
+  const checkStop = async (): Promise<MergeBlockReason | null> => {
+    const held = (await deps.checkHold?.()) ?? null;
+    if (held === null) return null;
+    if (held === "failed") return "check_failed";
+    if (held === "failed_old_runner") return "check_failed_old_runner";
+    return input.workflowsUntouched === true && hasOwnRequiredSuccess(ci, headSha) ? null : "check_not_run";
+  };
+  const unchecked = await checkStop();
+  if (unchecked !== null) reasons.push(unchecked);
+  // Asked again with every other hold, right before the merge or enqueue call.
+  const otherHold = deps.mergeHold;
+  deps = { ...deps, mergeHold: async () => (await otherHold?.()) ?? (await checkStop()) };
   // The round decision counts the acceptance tester's `unverifiable` as covered when CI is green on this head and ran the suites
   // (`ranEverySuite`); the gate reads the tester's own run verdict, so it applies the same rule here: that green, a succeeded latest tester run whose verdict is `unverifiable`.
   // A check run or status the repository owns must be among the green signals: our own review status can never be the only one.

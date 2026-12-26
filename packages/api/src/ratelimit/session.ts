@@ -13,8 +13,8 @@ export interface SessionWindow {
  * What a route declares for signed-in (session) callers. `name` keeps the route's buckets apart
  * from every other route's (routes that reach the same outside service share one name, so
  * they share one budget). `account` is counted per account, `user` per user inside the account.
- * Windows are checked shortest first and checking stops at the first refusal, so a refused call
- * never burns the longer window's budget.
+ * Windows are checked shortest first, the user before the account where they are as long, and checking stops at the first refusal, so a refused
+ * call never burns a longer window's budget, nor the account's for what one user was refused.
  */
 export interface SessionLimit {
   name: string;
@@ -68,13 +68,10 @@ export async function enforceSessionRateLimits(
   rule: SessionLimit,
 ): Promise<void> {
   const refusedFor = await withTenant(pool, subject.accountId, subject.userId, async (client) => {
-    const checks: Array<{ key: string; window: SessionWindow }> = [
-      ...rule.account.map((window) => ({ key: `session:${subject.accountId}:${rule.name}:w${window.seconds}`, window })),
-      ...(rule.user ?? []).map((window) => ({
-        key: `session-user:${subject.accountId}:${subject.userId}:${rule.name}:w${window.seconds}`,
-        window,
-      })),
-    ].sort((a, b) => a.window.seconds - b.window.seconds);
+    const account = rule.account.map((window) => ({ key: `session:${subject.accountId}:${rule.name}:w${window.seconds}`, window }));
+    const user = (rule.user ?? []).map((window) => ({ key: `session-user:${subject.accountId}:${subject.userId}:${rule.name}:w${window.seconds}`, window }));
+    // The sort is stable, so between two windows of the same length the user is counted first: a call refused to one person never counts against everyone on the account.
+    const checks: Array<{ key: string; window: SessionWindow }> = [...user, ...account].sort((a, b) => a.window.seconds - b.window.seconds);
     for (const { key, window } of checks) {
       const decision = await store.checkAndIncrement(key, window.limit, client, window.seconds);
       if (!decision.allowed) return decision.retryAfterSeconds;
@@ -94,6 +91,12 @@ const TEN_PER_MINUTE: readonly SessionWindow[] = [{ limit: 10, seconds: 60 }];
  * `DEFAULT_SESSION_WRITE_LIMIT`.
  */
 export const SESSION_LIMITS = {
+  /**
+   * Opening an event stream (charged by the stream routes, not the dispatcher). Ten tabs loaded and reloaded twice in a minute, each with a run's output
+   * and a live team view, is about 90 opens, so 120 a minute per user never meets a person; it stops a script that opens and closes without pause.
+   * An open refused to one person counts for nobody else, so one person adds at most 120 to the account's 600.
+   */
+  eventStreamOpen: { name: "event-stream-open", account: [{ limit: 600, seconds: 60 }], user: [{ limit: 120, seconds: 60 }] },
   /** PH-3.13 H6b: disconnect-all removes every stored provider key of the account: 3 an hour per account (D#454 section 3). */
   /** PH-3.13 H6c: a deletion request starts a 14-day window and removes the keys: 5 an hour per account (D#454 section 3). */
   accountDelete: { name: "account-delete", account: [{ limit: 5, seconds: 3600 }] },

@@ -5,7 +5,7 @@ import { runActionDeps } from "@fx/api/src/routes/run-actions.js";
 import { onboardingDeps } from "@fx/api/src/routes/onboarding.js";
 import { envelopeDeps } from "@fx/api/src/routes/proposal-envelopes.js";
 import { memoryEditDeps } from "@fx/api/src/routes/memory.js";
-import { publicChangeDeps, queueActionDeps } from "@fx/api/src/routes/work-item-actions.js";
+import { checkOrderDeps, publicChangeDeps, queueActionDeps } from "@fx/api/src/routes/work-item-actions.js";
 import { setupRequestDeps } from "@fx/api/src/routes/setupRequests.js";
 import { repoPairingDeps } from "@fx/api/src/routes/repoPairing.js";
 import { interviewSignalsDeps } from "@fx/api/src/routes/interview-signals.js";
@@ -79,6 +79,8 @@ export const maxDuration = 30;
 // graph (the same instance of run-actions.ts), so the signal seam is installed here. The routes
 // answer 503 until a worker can be built AND the kick URL and secret are both set.
 runActionDeps.getRunActionSignal = () => (workerConfigured() ? httpRunActionSignalFromEnv() : null);
+// D#6: Run the check again is one call to the worker, which reads the commit from its own record.
+checkOrderDeps.order = async (who, beforeStart) => (await getWorker())?.orderCheck(who, beforeStart) ?? { ok: false, reason: "unavailable" };
 // D#31 AUTHOR-CHECK-WIRE: the retry author check, the same function the worker is handed (lib/worker.ts).
 runActionDeps.getAuthorCheck = getAuthorCheck;
 // D#598 P1f-6b: Try the push again starts a durable job; Open the pull request again is one call to the worker. Both answer 503 until a worker can be built.

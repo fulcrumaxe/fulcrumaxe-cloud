@@ -7,6 +7,7 @@ import { SURVEY_ROLE } from "@fulcrumaxe/runner-protocol";
 import { protectedPaths, sandboxSettings } from "../src/sandbox/sandboxSettings.js";
 import { settingsFor } from "../src/engines/claude/settingsFile.js";
 import { bwrapCanCreateNamespaces } from "./helpers/bwrapProbe.js";
+import { retryingSync } from "./helpers/bwrapRetry.js";
 import { findOnPath } from "./helpers/findOnPath.js";
 import { tmpRoot } from "./helpers/tmpRoot.js";
 
@@ -94,7 +95,7 @@ describe.skipIf(!usable)("the hostile fake agent under the survey's own sandbox 
     for (const p of block.filesystem.allowWrite) if (existsSync(p)) args.push("--bind", p, p);
     for (const p of block.filesystem.denyWrite) if (existsSync(p)) args.push("--ro-bind", p, p);
     args.push("--setenv", "PATH", privatePath, "--setenv", "TMPDIR", own, "--chdir", ws, "--", path.join(bin, "fake-agent"), path.join(root, "hostile.mjs"), ws, own, outside, String(port));
-    const ran = spawnSync(BWRAP as string, args, { encoding: "utf8", timeout: 60_000, env: { PATH: privatePath } });
+    const ran = retryingSync(args, (a) => spawnSync(BWRAP as string, a, { encoding: "utf8", timeout: 60_000, env: { PATH: privatePath } }));
     if (ran.status !== 0) throw new Error(`the hostile agent did not run: ${ran.stderr.slice(0, 400)}`);
     tries = JSON.parse(ran.stdout) as Record<string, string>;
   });

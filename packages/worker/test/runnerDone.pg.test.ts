@@ -82,7 +82,7 @@ describe("runner done [pg]", () => {
   }
 
   /** A pending runner run with a real signed job, ready to be claimed. */
-  async function pending(o: { role?: string; specVersion?: string | null; continues?: { branch: string; prNumber?: number; baseSha?: string }; check?: Check; newest?: boolean } = {}): Promise<string> {
+  async function pending(o: { role?: string; specVersion?: string | null; continues?: { branch: string; prNumber?: number; baseSha?: string }; check?: Check; newest?: boolean; rowRole?: string } = {}): Promise<string> {
     const id = randomUUID();
     const job: Job = {
       schema_version: 1,
@@ -108,7 +108,7 @@ describe("runner done [pg]", () => {
     await admin.query(
       `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, job_signed, initiated_by, spec_version_id, created_at)
        VALUES ($1, $2, $3, $4, 'runner', 'pending', 'runner_local', $5, $6::jsonb, $7, $8, to_timestamp($9 / 1000.0))`,
-      [id, A.accountId, A.workItemId, job.role, A.repoId, JSON.stringify(signJob(job, signing)), A.userId, o.specVersion ?? null, T0 - 5000 + (o.newest ? 3_600_000 : 0)],
+      [id, A.accountId, A.workItemId, o.rowRole ?? job.role, A.repoId, JSON.stringify(signJob(job, signing)), A.userId, o.specVersion ?? null, T0 - 5000 + (o.newest ? 3_600_000 : 0)],
     );
     return id;
   }
@@ -382,6 +382,25 @@ describe("runner done [pg]", () => {
   });
 
   describe("finish", () => {
+    it("D#6: a passed check-only run asks the item's merge check again, once; a failed one and any other run do not", async () => {
+      const asked: unknown[] = [];
+      const asking = createRunnerDoneFacade(writerPool, { now: () => clock, checkPassed: async (input) => void asked.push(input) });
+      await admin.query("UPDATE runner_capabilities SET capabilities = capabilities || 'check_only_v1'::text WHERE runner_id = $1", [runner]);
+      const finishAs = async (role: string, verdict: RunnerDoneVerdict) => {
+        // The signed job of a check-only run is an executor's; the row alone carries the check role.
+        const id = await pending({ rowRole: role });
+        const g = await claimed(id);
+        await asking.finishRunnerDone({ ...lease(id, g), verdict });
+        await asking.finishRunnerDone({ ...lease(id, g), verdict });
+        return id;
+      };
+      await finishAs("executor", ok);
+      await finishAs("check-runner", { outcome: "failed", failureReason: "check_failed", prNumber: null });
+      expect(asked).toEqual([]);
+      const passed = await finishAs("check-runner", { outcome: "succeeded", failureReason: null, prNumber: null });
+      expect(asked).toEqual([{ accountId: A.accountId, workItemId: A.workItemId, checkRunId: passed }]);
+    });
+
     it("records a success under the fence: status, the pull request number on the status event, the session id and the redacted envelope, usd still NULL", async () => {
       const id = await pending();
       const g = await claimed(id);
@@ -460,6 +479,7 @@ describe("runner done [pg]", () => {
         { outcome: "failed", failureReason: "internal_error", prNumber: 9 },
         { outcome: "failed", failureReason: "taken_over", prNumber: null },
         { outcome: "failed", failureReason: "check_failed", prNumber: null },
+        { outcome: "failed", failureReason: "check_not_run", prNumber: null },
         { outcome: "failed", failureReason: "survey_output_invalid", prNumber: null },
       ];
       expect(new Set(cases.map((c) => c.failureReason))).toEqual(new Set(DONE_FAILURE_REASONS));
@@ -887,6 +907,24 @@ describe("runner done [pg]", () => {
       const second = await pending();
       await expect(admin.query("INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, summary) VALUES ($1, $2, 1, 1, true, '')", [A.accountId, second])).rejects.toThrow();
       await expect(admin.query("INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, summary) VALUES ($1, $2, 1, 1, false, $3)", [A.accountId, second, "z".repeat(4097)])).rejects.toThrow();
+    });
+
+    it("records the commit, the command's digest and the lease beside the result (1252); without them they are null, and the run says which rules it was made under", async () => {
+      const columns = async (id: string) =>
+        (await admin.query("SELECT c.head_sha, c.command_sha256, c.lease_generation, r.check_rules FROM run_checks c JOIN agent_runs r ON r.account_id = c.account_id AND r.id = c.run_id WHERE c.run_id = $1", [id])).rows;
+      const id = await pending();
+      const g = await claimed(id);
+      const checkedOn = { headSha: "c".repeat(40), commandSha256: "e".repeat(64) };
+      await facade.finishRunnerDone({ ...lease(id, g), verdict: failedVerdict(`fx/${id}-g${g}`), check: result(), checkedOn });
+      expect(await columns(id)).toEqual([{ head_sha: checkedOn.headSha, command_sha256: checkedOn.commandSha256, lease_generation: g, check_rules: 1 }]);
+      const bare = await pending();
+      const bg = await claimed(bare);
+      await facade.finishRunnerDone({ ...lease(bare, bg), verdict: failedVerdict(`fx/${bare}-g${bg}`), check: result() });
+      expect(await columns(bare)).toEqual([{ head_sha: null, command_sha256: null, lease_generation: bg, check_rules: 1 }]);
+      const second = await pending();
+      for (const [column, value] of [["head_sha", "main"], ["command_sha256", "e".repeat(40)], ["lease_generation", "-1"]]) {
+        await expect(admin.query(`INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, summary, ${column}) VALUES ($1, $2, 0, 1, false, '', $3)`, [A.accountId, second, value])).rejects.toThrow();
+      }
     });
 
     // D#6 R-CHK-3d (migration 0891): the optional reason code.

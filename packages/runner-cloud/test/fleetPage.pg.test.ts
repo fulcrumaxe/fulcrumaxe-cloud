@@ -194,6 +194,11 @@ describe("the fleet page read [pg]", () => {
     const rows = new Map((await list(f, f.m1)).runners.map((r) => [r.id, r]));
     expect(rows.get(mine)!.current_runs).toEqual([{ id: live, label: "fulcrumaxe executor · acme/web" }]);
     expect(rows.get(other)!.current_runs).toEqual([{ id: elsewhere, label: "fulcrumaxe executor · acme/web" }]);
+    // D#6: a check with no agent is named by what it is, not by the word it is stored under.
+    await h.admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE id = $1", [elsewhere]);
+    const check = randomUUID();
+    await h.admin.query("INSERT INTO agent_runs (id, account_id, role, runtime, status, runner_id, lease_expires_at, dispatch_repo_id) VALUES ($1, $2, 'check-runner', 'runner', 'running', $3, $4, $5)", [check, f.accountId, other, new Date(NOW.getTime() + 60_000), repo]);
+    expect((await list(f, f.m1)).runners.find((r) => r.id === other)!.current_runs).toEqual([{ id: check, label: "Check run, no AI · acme/web" }]);
   });
 
   it("offers each caller only what the database would allow, with the reason for the rest (FL-8 role rules)", async () => {

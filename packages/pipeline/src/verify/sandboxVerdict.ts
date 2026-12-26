@@ -1,5 +1,6 @@
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
+import { undoneUnder } from './undone.js';
 import { isBrowserThing, isServerThing, SERVER_THINGS, hasDeleteRoute, writeCreates, writeMakes,type ServerThing } from '@fx/core/src/verify/changeMark.js';
 import { FOR_PERSON, judgeSaved, NO_MARK_SENTENCE, NO_RECORD_SENTENCE, noneReasons, personStepWords, SAVED_IN, unfitBy, type ForPerson, type SavedIn } from '@fx/core/src/verify/saves.js';
 import { fitVerifyResult, isVerifyDetailCode, type JourneyResult, type HeldBy, type NotCheckedWhy, type VerifyDetailCode, type VerifyReasonCode } from '@fx/core/src/verify/rows.js';
@@ -244,7 +245,8 @@ const FAULTS_STORED = 5;
 
 /**
  * For whoever reads a row later: on each judged point of a check that may save, its mark, where the tester said the change is kept and how many of its own writes the
- * app accepted; and the first console error the browser server kept. Stored only, never judged and never shown on the card.
+ * app accepted; and the first console error the browser server kept. Stored only, never judged. Also the point under which the record shows its change undone
+ * (undone.ts), which the card words and nothing judges.
  */
 function noteOf(journeys: readonly Journey[], envelope: unknown, context: SandboxVerdictContext): (r: JourneyResult) => JourneyResult {
   const record = isObject(envelope) ? envelope[SANDBOX_ANSWER_KEY] : undefined;
@@ -253,6 +255,7 @@ function noteOf(journeys: readonly Journey[], envelope: unknown, context: Sandbo
   const errors = isObject(answer.console_first) ? answer.console_first : {};
   const lists = isObject(answer.refusals) && isObject(answer.refusals.journeys) ? answer.refusals.journeys : {};
   const kinds = isObject(answer.console_kinds) ? answer.console_kinds : {};
+  const undone = undoneUnder(answer.acts, answer.writes_seen);
   return (plain) => {
     const listed = Object.hasOwn(kinds, plain.id) ? kinds[plain.id] : undefined;
     const found = Array.isArray(listed) ? listed.filter((k): k is string => typeof k === 'string' && FAULT_KIND.test(k)).slice(0, FAULTS_STORED).map((k) => cleanVerifyText(k, 160)) : [];
@@ -263,7 +266,8 @@ function noteOf(journeys: readonly Journey[], envelope: unknown, context: Sandbo
     const list = Object.hasOwn(lists, r.id) ? lists[r.id] : undefined;
     const wrote = isObject(list) && Array.isArray(list.wrote) ? list.wrote.length : 0;
     const error = Object.hasOwn(errors, r.id) && typeof errors[r.id] === 'string' ? cleanVerifyText(errors[r.id] as string, 160) : '';
-    return { ...r, noted: { ...(mark === undefined ? {} : { mark }), ...(kept === undefined ? {} : { kept }), wrote }, ...(error === '' ? {} : { console_first: error }) };
+    const under = undone.get(r.id);
+    return { ...r, noted: { ...(mark === undefined ? {} : { mark }), ...(kept === undefined ? {} : { kept }), wrote }, ...(under === undefined ? {} : { undone_under: under }), ...(error === '' ? {} : { console_first: error }) };
   };
 }
 

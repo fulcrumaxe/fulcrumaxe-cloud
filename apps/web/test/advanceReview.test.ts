@@ -61,14 +61,21 @@ describe("the review stage's merge gate (D#6 R2b)", () => {
     expect(mocks.disarmHeld).not.toHaveBeenCalled();
     mocks.runMergeGateForItem.mockResolvedValue({ outcome: "merge_enqueued", headSha: "a".repeat(40), reasons: [], status: "posted" });
     expect(await deps.mergeGate(pool, { accountId: ACCOUNT, workItemId: ITEM, prNumber: 7 })).toMatchObject({ outcome: "merge_enqueued" });
-    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool, openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM });
+    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool, openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM, checkHeld: false });
   });
 
   it("looks for a hold when the gate holds the merge for private-only work: an earlier arm may still stand", async () => {
     mocks.disarmHeld.mockReset();
     mocks.runMergeGateForItem.mockResolvedValue({ outcome: "ready_human_merges", headSha: "a".repeat(40), reasons: ["private_paths_left"], status: "posted" });
     await createReviewDeps(async () => ({}) as never).mergeGate(fakePool(true).pool, { accountId: ACCOUNT, workItemId: ITEM, prNumber: 7 });
-    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool: expect.anything(), openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM });
+    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool: expect.anything(), openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM, checkHeld: false });
+  });
+
+  it.each(["check_failed", "check_failed_old_runner", "check_not_run"])("tells the take-back that a runner check holds (%s)", async (reason) => {
+    mocks.disarmHeld.mockReset();
+    mocks.runMergeGateForItem.mockResolvedValue({ outcome: "ready_human_merges", headSha: "a".repeat(40), reasons: [reason], status: "skipped" });
+    await createReviewDeps(async () => ({}) as never).mergeGate(fakePool(true).pool, { accountId: ACCOUNT, workItemId: ITEM, prNumber: 7 });
+    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool: expect.anything(), openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM, checkHeld: true });
   });
 
   it("hands the gate the real per-repo opt-in port, which reads the stored setting under the account's own tenant", async () => {

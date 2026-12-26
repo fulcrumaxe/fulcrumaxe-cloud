@@ -261,6 +261,49 @@ async function fileJudgementBug(ctx: RouteContext, id: string, body: z.infer<typ
   return { work_item_id: id, bug_item_id: done.bugItemId, filed: done.filed };
 }
 
+/** D#6: "Run the check again" runs on the worker (the runner-writer login is never here). apps/web wires it; null answers 503. */
+export const checkOrderDeps: {
+  order: ((who: { accountId: string; workItemId: string; userId: string }, beforeStart: (headSha: string) => Promise<unknown>) => Promise<{ ok: true; runId: string; headSha: string } | { ok: false; reason: string }>) | null;
+} = { order: null };
+
+/** Why no check was ordered, in the words the card shows. A reason not named here reads as the last line. */
+const CHECK_NOT_ORDERED: Readonly<Record<string, string>> = {
+  not_held: "The check no longer holds this pull request, so there is nothing to run again. Press Check the merge.",
+  not_on_runner: "This item's work no longer runs on your runner, so the check cannot be run there.",
+  run_precheck_refused: "This repository cannot run work on your runner as it is set up now. Check its runner settings, then press again.",
+  runner_daily_limit: "This account has used its runner runs for today. Press again after midnight UTC.",
+  already_running: "Something is already running on this item. Wait for it to finish, then press again.",
+  already_checked: "This commit has already been checked with the current check command. Its result is on the item.",
+  halted: "This item is halted. Lift the halt first, then press again.",
+  no_runner_for_check: "None of your runners for this repository can run just the check. Update the runner, or add one, then press again.",
+  runner_offline: "The runner that can run this check is offline. Start it, then press again.",
+  no_check_command: "This repository has no approved check command, so there is nothing to run.",
+  branch_unknown: "The app has no record of the branch this change is on, so it cannot check it.",
+};
+const CHECK_NOT_ORDERED_OTHER = "The check could not be started just now. Try again in a few minutes.";
+
+const checkAgainSchema = z.object({ result: z.enum(["ordered", "refused"]), sentence: z.string(), run_id: z.string().uuid().optional(), head_sha: z.string().optional() });
+
+/** The same right as Request changes (the route entry, and the surface), for an item of the caller's own account. The press is written to the audit log with the commit. */
+async function checkAgain(ctx: RouteContext, id: string): Promise<z.infer<typeof checkAgainSchema>> {
+  if (!UUID_RE.test(id)) throw notFound();
+  const { accountId, userId, tokenId } = ctx.principal;
+  await assertSurfaceOn(ctx.pool, accountId, "pipeline", "work_item_request_changes");
+  const mine = await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => (await client.query("SELECT 1 FROM work_items WHERE id = $1::uuid AND provenance = 'internal'", [id])).rows.length > 0);
+  if (!mine) throw notFound();
+  if (checkOrderDeps.order === null) throw new RunActionsUnavailableError();
+  // The press is written before anything is queued, so there is never a run without its row. A start refused after this leaves the row of a press.
+  const audit = (headSha: string) => withTenant(ctx.pool, accountId, userId, tokenId, (client) =>
+    client.query("SELECT audit_write_work_item_action('work_item.check_ordered', $1::jsonb)", [JSON.stringify({ work_item_id: id.toLowerCase(), head_sha: headSha })]),
+  );
+  const order = await checkOrderDeps.order({ accountId, workItemId: id.toLowerCase(), userId }, audit);
+  if (!order.ok) {
+    if (order.reason === "unavailable") throw new RunActionsUnavailableError();
+    return { result: "refused", sentence: CHECK_NOT_ORDERED[order.reason] ?? CHECK_NOT_ORDERED_OTHER };
+  }
+  return { result: "ordered", sentence: "The check is queued on your runner. No agent runs and nothing is changed. When it passes, the merge is checked again.", run_id: order.runId, head_sha: order.headSha };
+}
+
 const reopenedSchema = z.object({ work_item_id: z.string().uuid(), stage: z.literal("triaged") });
 
 const common = {
@@ -296,6 +339,21 @@ export const workItemActionRoutes: RouteEntry[] = [
       "503": UNAVAILABLE_TEXT,
     },
     handler: (ctx, input) => requestChangesRoute(ctx, input.params.id!, (input.body as z.infer<typeof requestChangesBody>).note),
+  },
+  {
+    ...common,
+    path: "/api/v1/work-items/{id}/check-again",
+    operationId: "checkWorkItemAgain",
+    summary: "Run the repository's check again, without an agent",
+    description:
+      "Session only, owner or admin; a token is refused. Takes no request body. `Idempotency-Key` is optional. For a pull request the app holds because the repository's check has not passed: orders that check, and nothing else, on the commit the app's own record holds it for. No agent runs, nothing is pushed and no fix round is used. " +
+      "The answer's `result` is `ordered` (with the run and the commit) or `refused` with a `sentence` saying why: not held, something already running, already checked, halted, no runner that can run just the check, or that runner offline. An ordered check is written to the audit log with the person and the commit.",
+    responseSchema: checkAgainSchema,
+    extraResponses: {
+      "403": SHARED_ERRORS,
+      "503": UNAVAILABLE_TEXT,
+    },
+    handler: (ctx, input) => checkAgain(ctx, input.params.id!),
   },
   {
     ...common,

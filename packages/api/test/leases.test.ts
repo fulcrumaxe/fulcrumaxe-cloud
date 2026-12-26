@@ -49,12 +49,12 @@ describe('stream leases (D#31 API-5)', () => {
   const expiry = async (leaseId: string): Promise<Date> =>
     (await admin.query<{ expires_at: Date }>('SELECT expires_at FROM stream_leases WHERE id = $1', [leaseId])).rows[0]!.expires_at;
 
-  it('session caps: 6 per user, then a 7th is a StreamLimitError (429 stream_limit); a release frees a slot', async () => {
+  it('session caps: 30 per user, then a 31st is a StreamLimitError (429 stream_limit); a release frees a slot', async () => {
     const { accountId, userId } = await seedAccountWithMember(admin);
     const subject = sessionSubject(accountId, userId);
     const now = Date.now();
     const ids: string[] = [];
-    for (let i = 0; i < 6; i++) ids.push(await acquireLease(app, subject, now));
+    for (let i = 0; i < 30; i++) ids.push(await acquireLease(app, subject, now));
     const err = await acquireLease(app, subject, now).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(StreamLimitError);
     expect(err).toMatchObject({ status: 429, code: 'stream_limit' });
@@ -62,13 +62,15 @@ describe('stream leases (D#31 API-5)', () => {
     await expect(acquireLease(app, subject, now)).resolves.toEqual(expect.any(String));
   });
 
-  it('session caps: 25 per account across users', async () => {
+  it('session caps: 75 per account across users, the last 15 only for users holding fewer than 3', async () => {
     const { accountId, userId } = await seedAccountWithMember(admin);
     const now = Date.now();
-    for (let i = 0; i < 24; i++) {
-      await acquireLease(app, sessionSubject(accountId, randomUUID()), now);
-    }
-    await acquireLease(app, sessionSubject(accountId, userId), now); // the 25th
+    const busy = sessionSubject(accountId, userId);
+    for (let i = 0; i < 3; i++) await acquireLease(app, busy, now);
+    for (let i = 3; i < 60; i++) await acquireLease(app, sessionSubject(accountId, randomUUID()), now);
+    // 60 held: a user with 3 gets no more, others still do, up to 75 in all.
+    await expect(acquireLease(app, busy, now)).rejects.toBeInstanceOf(StreamLimitError);
+    for (let i = 60; i < 75; i++) await acquireLease(app, sessionSubject(accountId, randomUUID()), now);
     await expect(acquireLease(app, sessionSubject(accountId, randomUUID()), now)).rejects.toBeInstanceOf(StreamLimitError);
   });
 

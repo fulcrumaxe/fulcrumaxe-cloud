@@ -94,10 +94,11 @@ import { createRunnerQueueSweeper, type RunnerQueueSweeper } from "./runnerQueue
 import { createRunnerClaimFacade, type RunnerClaimFacade } from "./runnerClaims.js";
 import { configuredWakeKey, readWakeKey } from "@fx/runner-cloud";
 import { createRunnerDoneFacade, type RunnerDoneFacade } from "./runnerDone.js";
+import { orderCheck, type CheckOrder, type BeforeCheckStart } from "./checkOnly.js";
 import { createRunnerLeaseSweeper, type RunnerLeaseSweeper } from "./runnerLeaseSweep.js";
 import { createRunHandoffs, type RunHandoffs } from "./runHandoffs.js";
 import { createStageResume, STAGE_RESUME_PASS_SECONDS, type StageResume } from "./stageResume.js";
-import { createGateReask, type GateReask } from "./gateReask.js";
+import { createGateReask, reaskMergeGate, type GateReask } from "./gateReask.js";
 import { sweepSetupRequestChecks as runSetupRequestCheckSweep, type CheckSweepCounts } from "@fx/core/src/setup-requests/checkSweep.js";
 import type { LiveSecretsSource } from "@fx/core/src/memory/index.js";
 import { sweepRepoInstructionFiles, type RepoFileRead, type RepoFileSweepCounts } from "@fx/core/src/memory/repoFileSweep.js";
@@ -280,6 +281,8 @@ export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurv
   engineCommandSigner: Pick<JobSigner, "keyId" | "signEngineCommand" | "signSandboxCommand" | "signMachineJob" | "signAppBackendJob" | "signMachineCommand"> | null;
   /** D#2 H14c-3-2d-2: resolves one run's card, model, limits, sandbox timeout and spend facts, or refuses with a fixed reason. Starts nothing. */
   resolveRunSeat(request: SeatRequest): Promise<SeatResult>;
+  /** D#6: "Run the check again": orders only the repository's check on the commit the item is held for. */
+  orderCheck(who: { accountId: string; workItemId: string; userId: string }, beforeStart?: BeforeCheckStart): Promise<CheckOrder>;
   /**
    * D#2 COMPUTE-SETTLE CS-2b-2: one tick of the deferred compute settle. Works across tenants like `listDueRunActions`:
    * for the cron only, never callable from a user request. Takes no input and returns counts. The same tick first settles
@@ -600,7 +603,8 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     // A run whose ask cannot be raised is skipped, and named here with the database's error code (never its text); the claim goes on to the next run (D#7 DW-R7).
     const raiseMemberPlan = createRunnerPlanAsk(pools.receiptPool, { onFailure: (runId, error) => console.warn(JSON.stringify({ event: "runner.member_plan_ask_run_failed", run_id: runId, code: (error as { code?: unknown } | null)?.code ?? null })) });
     const runnerClaims = createRunnerClaimFacade(pools.runnerPool, { visibility: repoVisibility, ...(jobSigner ? { bindJob: (signed, input) => jobSigner.bindClaim(signed, input) } : {}), followUp, wakeEnabled, raiseMemberPlanAsks: (i) => raiseMemberPlan(i).catch((): number => { console.warn(JSON.stringify({ event: "runner.member_plan_ask_failed", runner_id: i.runnerId })); return 0; }), onError: (runId) => console.warn(JSON.stringify({ event: "runner.follow_up_failed", run_id: runId })), onHandedOff: (i) => runHandoffs.completeRunHandoff({ ...i, forced: false }) });
-    const runnerDone = createRunnerDoneFacade(pools.runnerPool);
+    // D#6: a passed check-only run asks the item's merge check again, as a finished check on GitHub does.
+    const runnerDone = createRunnerDoneFacade(pools.runnerPool, { checkPassed: (input) => reaskMergeGate(pools.runnerPool, { startAdvance }, input) });
     // D#6 R5a-2b (C27 section 1.6): the ticket key is read here, once. Without it (or without the forward host) the ticket route answers 503 and nothing else changes.
     const gitTicketSigner = loadGitTicketSigner(env);
     const runnerGitTickets = createRunnerGitTicketFacade(pools.runnerPool, { signer: gitTicketSigner, audience: githubProxyForwardUrl(githubForward) });
@@ -723,6 +727,9 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       ...runnerLeases,
       ...runnerClaims,
       ...runnerDone,
+      // D#6: "Run the check again". No starter (no follower) means nothing can be queued.
+      orderCheck: (who: { accountId: string; workItemId: string; userId: string }, beforeStart?: BeforeCheckStart): Promise<CheckOrder> =>
+        advanceStarter ? orderCheck({ pool: pools.runnerPool, starter: advanceStarter, resolveRunSeat, wakeEnabled: wakeEnabled() }, who, beforeStart) : Promise.resolve({ ok: false, reason: "unavailable" }),
       ...runnerGitTickets,
       ...runnerPlanePush,
       ...createRunnerMemoryProposalsFacade(pools.runnerPool),
@@ -806,6 +813,7 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
       registry,
       engineCommandSigner,
       resolveRunSeat,
+      orderCheck,
       startSurveyRun,
       endSurveyAtDeadline,
       sweepComputeSettle,
@@ -922,6 +930,7 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
         registry,
         engineCommandSigner,
         resolveRunSeat,
+        orderCheck,
         startSurveyRun,
         endSurveyAtDeadline,
         sweepComputeSettle,

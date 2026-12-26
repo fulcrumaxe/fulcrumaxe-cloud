@@ -15,6 +15,7 @@ import { bwrapArgs, probeSettings } from "../../src/sandbox/probe.js";
 import { sandboxSettings } from "../../src/sandbox/sandboxSettings.js";
 import { bwrapCanCreateNamespaces } from "../helpers/bwrapProbe.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
+import { retryingSync } from "../helpers/bwrapRetry.js";
 
 const BWRAP = ["/run/current-system/sw/bin/bwrap", "/usr/bin/bwrap", "/bin/bwrap"].find((candidate) => existsSync(candidate));
 const usable = process.platform === "linux" && BWRAP !== undefined && bwrapCanCreateNamespaces(BWRAP);
@@ -57,7 +58,7 @@ describe.skipIf(!usable)("RUNNER-CWD-1: the sandbox probe in real bubblewrap", (
     const settings = probeSettings({ platform: "linux", home, stateDir: path.join(home, ".fx-runner"), binaryDir: path.join(base, "bin") });
     const before = snapshot(base);
     for (const args of [bwrapArgs(settings, isDir), bwrapArgs(settings, isDir, isFile, true)]) {
-      const out = spawnSync(BWRAP!, [...args, "--", "/bin/sh", "-c", "printf fx-sandbox-ok"], { env: { PATH: PATH_ENV }, encoding: "utf8", timeout: 20_000 });
+      const out = retryingSync([...args, "--", "/bin/sh", "-c", "printf fx-sandbox-ok"], (a) => spawnSync(BWRAP!, a, { env: { PATH: PATH_ENV }, encoding: "utf8", timeout: 20_000 }));
       expect(out.status, out.stderr).toBe(0);
       expect(out.stdout).toBe("fx-sandbox-ok");
       expect(snapshot(base)).toEqual(before);
@@ -88,7 +89,7 @@ describe.skipIf(!usable)("RUNNER-CWD-1: a job cannot read another path under the
   afterAll(() => rmSync(base, { recursive: true, force: true }));
 
   const run = (settings: Record<string, unknown>, script: string): { code: number | null; stdout: string } => {
-    const out = spawnSync(BWRAP!, [...bwrapArgs(settings, isDir, isFile), "--", "/bin/sh", "-c", script], { env: { PATH: PATH_ENV }, encoding: "utf8", timeout: 20_000 });
+    const out = retryingSync([...bwrapArgs(settings, isDir, isFile), "--", "/bin/sh", "-c", script], (a) => spawnSync(BWRAP!, a, { env: { PATH: PATH_ENV }, encoding: "utf8", timeout: 20_000 }));
     return { code: out.status, stdout: out.stdout };
   };
 

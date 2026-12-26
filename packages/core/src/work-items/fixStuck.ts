@@ -75,3 +75,13 @@ export function fixCannotStep(sentence: string, canRequestChanges: boolean, roun
   const step = canRequestChanges ? `Press Request changes with a note saying what to do, or ${ON_GITHUB}` : roundsUsed ? `All the fix rounds are used, so ${ON_GITHUB}` : STEP_ANY;
   return sentence.slice(0, -STEP_ANY.length) + step;
 }
+
+/** The prefix of a `fix_no_change_repeated` reason that names a check still red (`red_check_static`). */
+export const CI_RED_PREFIX = 'red_';
+
+/** The words when two fix rounds changed nothing while checks stayed red. Null when the reasons name no check. */
+export function stillRedSentence(reasons: readonly string[]): string | null {
+  const names = reasons.filter((r) => r.startsWith(CI_RED_PREFIX)).map((r) => r.slice(CI_RED_PREFIX.length).replace(/_/g, ' ')).filter((n) => n.trim() !== '');
+  if (names.length === 0) return null;
+  return `Two fix rounds changed nothing, and ${names.length === 1 ? 'this check is' : 'these checks are'} still red: ${names.join(', ')}. Read the output on the pull request, then push a fix to its branch, or press Request changes if the card offers it and say what to do.`;
+}

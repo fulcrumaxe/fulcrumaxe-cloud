@@ -408,7 +408,7 @@ export async function readFleet(deps: ReadDeps, accountId: string, userId: strin
   // D#6 RUNNER-PING: the runners' checks, from the same no-database store, also after the transaction (runnerReply.ts). Ignored work comes from the rows (`ignoring_work`).
   const hints = live.length > 0 ? await readRunnerReplyHints(accountId, live) : { checks: new Map<string, number>() };
   const runsOf = new Map<string, Array<{ id: string; label: string }>>();
-  for (const run of runs) runsOf.set(run.runner_id, [...(runsOf.get(run.runner_id) ?? []), { id: run.id, label: `fulcrumaxe ${run.role} · ${run.repo_name ?? "a repository"}` }]);
+  for (const run of runs) runsOf.set(run.runner_id, [...(runsOf.get(run.runner_id) ?? []), { id: run.id, label: `${run.role === "check-runner" ? "Check run, no AI" : `fulcrumaxe ${run.role}`} · ${run.repo_name ?? "a repository"}` }]);
   const runners = rows.map((r): RunnerRow => {
     // A revoked runner takes no work, so it shows neither a load nor a capacity.
     const running = r.revoked_at === null ? { light: Number(r.running_light), heavy: Number(r.running_heavy) } : { light: 0, heavy: 0 };

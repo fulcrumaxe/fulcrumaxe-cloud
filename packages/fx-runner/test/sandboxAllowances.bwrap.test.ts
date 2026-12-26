@@ -7,6 +7,7 @@ import { grantsOf } from "../src/sandbox/allowances.js";
 import { SHARED_TEMP_DIRS, sandboxSettings } from "../src/sandbox/sandboxSettings.js";
 import { bwrapCanCreateNamespaces } from "./helpers/bwrapProbe.js";
 import { tmpRoot } from "./helpers/tmpRoot.js";
+import { retryingSync } from "./helpers/bwrapRetry.js";
 
 /**
  * D#6 R7b, with real bubblewrap. The rules come from the one builder (`sandboxSettings`) with a job's allowances applied, are translated by the
@@ -37,7 +38,7 @@ let settings: Record<string, unknown>;
 /** Runs `script` in the job's sandbox. The environment is the whole of it: the job's own cache directory, nothing from this shell. */
 function inSandbox(script: string): { code: number | null; stdout: string; stderr: string } {
   const args = [...bwrapArgs(settings, (target) => existsSync(target) && statSync(target).isDirectory(), (target) => existsSync(target) && statSync(target).isFile()), "--", "/bin/sh", "-c", script];
-  const out = spawnSync(BWRAP!, args, { env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin", HOME: home, XDG_CACHE_HOME: path.join(tempDir, "xdg-cache") }, encoding: "utf8", timeout: 20_000 });
+  const out = retryingSync(args, (a) => spawnSync(BWRAP!, a, { env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin", HOME: home, XDG_CACHE_HOME: path.join(tempDir, "xdg-cache") }, encoding: "utf8", timeout: 20_000 }));
   return { code: out.status, stdout: out.stdout, stderr: out.stderr };
 }
 
@@ -176,7 +177,7 @@ describe.skipIf(!usable)("R7b: the runner's roots with the cache directory outsi
 
   function run(block: Record<string, unknown>, script: string): { code: number | null; stdout: string; stderr: string } {
     const args = [...bwrapArgs(block, (target) => existsSync(target) && statSync(target).isDirectory(), (target) => existsSync(target) && statSync(target).isFile()), "--", "/bin/sh", "-c", script];
-    const out = spawnSync(BWRAP!, args, { env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin", HOME: path.join(base, "home") }, encoding: "utf8", timeout: 20_000 });
+    const out = retryingSync(args, (a) => spawnSync(BWRAP!, a, { env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin", HOME: path.join(base, "home") }, encoding: "utf8", timeout: 20_000 }));
     return { code: out.status, stdout: out.stdout, stderr: out.stderr };
   }
 

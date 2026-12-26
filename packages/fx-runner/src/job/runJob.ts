@@ -9,7 +9,7 @@ import type { WorkspaceStore } from "./workspace.js";
 import { startAdvice, startRefusalLine } from "./startRefusal.js";
 
 /** The job fields `runJob` reads. The daemon passes a job it has already verified (signature, expiry, repo visibility). */
-export type RunnableJob = HashCheckedJob & Pick<Job, "job_id" | "run_id" | "continues" | "model_hint"> & Partial<Pick<Job, "memory" | "excludes" | "context_window" | "check">> & { expires_at?: Job["expires_at"] };
+export type RunnableJob = HashCheckedJob & Pick<Job, "job_id" | "run_id" | "continues" | "model_hint"> & Partial<Pick<Job, "memory" | "excludes" | "context_window" | "check" | "check_only">> & { expires_at?: Job["expires_at"] };
 
 /** Resume a session this machine still holds, in its workspace, or start fresh in a new workspace on `branch`. */
 export type SessionPlan = { kind: "resume"; sessionId: string; workspace: string } | { kind: "fresh"; branch: string | null };
@@ -169,7 +169,7 @@ export async function runJob(job: RunnableJob, deps: RunJobDeps): Promise<RunJob
 
   let timer: NodeJS.Timeout | undefined;
   try {
-    const started = plan.kind === "resume" ? deps.sandbox.resume(handle, plan.sessionId, start.prompt, start) : deps.sandbox.startDetached(handle, start);
+    const started = plan.kind === "resume" ? deps.sandbox.resume(handle, plan.sessionId, start.prompt, start) : deps.sandbox.startDetached(handle, job.check_only === undefined ? start : { ...start, agentless: true });
     started.hookFired.catch(noop); // if the clock wins, a later rejection is not an unhandled one
     const clock = new Promise<"wall_clock">((resolve) => {
       timer = setTimeout(() => resolve("wall_clock"), wallClockMs);

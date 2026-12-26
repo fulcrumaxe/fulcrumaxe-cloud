@@ -72,3 +72,4 @@ export { sandboxVerdict, SANDBOX_EXCUSED_READS, type SandboxVerdictContext } fro
 export { buildSurveyPrompt, SurveyPromptInputError, SURVEY_PRD_TARGET_BYTES, SURVEY_ROADMAP_MAX_ROWS, type SurveyPromptInput } from "./onboarding/surveyPrompt.js";
 export { CANNOT_FIX_LINE, TEST_DECISION_LINE, builderFileScopeLines, reviewerFileScopeLines } from "./prompt/fileScope.js";
 export { isProtectedPath, outsideSpecList, touchesProtectedPath, withBuilderReasons, type OutsideFile, type OutsideSpecList } from "./review/specList.js";
+export { readCheckHold, type CheckHold } from "./review/checkHold.js";

@@ -384,12 +384,13 @@ describe("recordRound [pg]", () => {
     }
   });
 
-  it("red CI without a code reviewer pass does not add a ciFailed (a reviewer's own needs-fix is the round's reason)", async () => {
+  it("red CI beside a reviewer's own needs-fix carries the failed checks too, and rewrites nothing", async () => {
     const { accountId, workItemId, registry } = await seed();
     const verdicts = await gather(accountId, workItemId, [["code-reviewer", "needs-fix"], ["acceptance-tester", "pass"]]);
     const out = await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts }, { read: async () => ({ state: "settled", reasons: [], failed: ["build"] }) });
     expect(out.decision).toBe("fix");
-    expect(out.ciFailed).toBeUndefined();
+    expect(out.ciFailed).toEqual(["build"]);
+    expect(out.recorded.map((r) => `${r.role}:${r.verdict}`).sort()).toEqual(["acceptance-tester:pass", "code-reviewer:needs-fix"]);
   });
 
   it("a person's Approve at Needs a person reviews again; a reviewer that gives up again records a new escalation without moving the stage (Needs a person has no edge to itself)", async () => {

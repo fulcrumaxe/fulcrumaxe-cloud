@@ -23,6 +23,7 @@ const registryIds = ROUTES.map((r) => r.operationId);
 const ADDED_APP_OPERATIONS = [
   "approveAppVersion",
   "callAppBridge",
+  "checkWorkItemAgain",
   "cancelAccountDeletion",
   "confirmAppEngineCommand",
   "deleteApp",

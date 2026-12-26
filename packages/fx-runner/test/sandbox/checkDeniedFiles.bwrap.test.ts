@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { bwrapArgs } from "../../src/sandbox/probe.js";
 import { bwrapCanCreateNamespaces } from "../helpers/bwrapProbe.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
+import { retryingSync } from "../helpers/bwrapRetry.js";
 
 /**
  * D#6 R-CHK-2: the agent's full deny-read list is files as well as directories (a toolchain prefix's system-wide `etc/npmrc` and `etc/gitconfig`, `.npmrc`, `etc/yarnrc`,
@@ -32,7 +33,7 @@ describe.skipIf(!usable)("R-CHK-2: a denied file is unreadable in the check", ()
     // the prefix is neither re-allowed nor hidden as a directory: only the files are denied
     return { filesystem: { denyRead: files, allowRead: [], allowWrite: [] }, credentials: { files: files.map((file) => ({ path: file, mode: "deny" })), envVars: [] } };
   };
-  const cat = (file: string, every: boolean) => spawnSync(BWRAP!, [...bwrapArgs(settings(), isDir, isFile, every), "--", "/bin/sh", "-c", `cat ${file}`], { encoding: "utf8", env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin" } }).stdout;
+  const cat = (file: string, every: boolean) => retryingSync([...bwrapArgs(settings(), isDir, isFile, every), "--", "/bin/sh", "-c", `cat ${file}`], (a) => spawnSync(BWRAP!, a, { encoding: "utf8", env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin" } })).stdout;
 
   it("control: the doctor probe's translation leaves a denied file outside a re-allowed directory readable", () => {
     expect(cat(path.join(root, "prefix", "etc", "npmrc"), false)).toContain(SECRET);

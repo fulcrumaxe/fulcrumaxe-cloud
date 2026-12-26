@@ -73,6 +73,41 @@ describe("the merge gate re-ask [pg]", { timeout: 60_000 }, () => {
     expect((await ask(started, w, a.accountId)).started).toBe(true);
   });
 
+  it("a runner check that did not run is asked again when a check turns green; one that failed is not", async () => {
+    for (const reasons of [["check_not_run"], ["ci_not_green", "check_not_run"]]) {
+      const { a, w } = await atGate({ reasons });
+      expect((await ask([], w, a.accountId)).started, reasons.join()).toBe(true);
+    }
+    for (const reasons of [["check_failed"], ["ci_not_green", "check_failed"], ["check_failed_old_runner"]]) {
+      const { a, w } = await atGate({ reasons });
+      expect(await ask([], w, a.accountId), reasons.join()).toMatchObject({ started: false, reason: "not_transient" });
+    }
+  });
+
+  it("D#6: a passed check-only run asks again for any hold of the check, and still not beside another stop", async () => {
+    const passed = (w: string, accountId: string, checkRunId = "run-1") => reaskMergeGate(writerPool, { startAdvance: async () => undefined, log: () => undefined }, { accountId, workItemId: w, checkRunId });
+    for (const reasons of [["check_failed"], ["check_failed_old_runner"], ["check_not_run"]]) {
+      const { a, w } = await atGate({ reasons });
+      expect((await passed(w, a.accountId)).started, reasons.join()).toBe(true);
+      expect((await passed(w, a.accountId)).started, "the same run twice").toBe(false);
+      // The gate answered the same again, so no new answer was recorded: a later passed run still asks.
+      expect((await passed(w, a.accountId, "run-2")).started, "a second pass").toBe(true);
+    }
+    const mixed = await atGate({ reasons: ["check_failed", "changes_requested"] });
+    expect(await passed(mixed.w, mixed.a.accountId)).toMatchObject({ started: false, reason: "not_transient" });
+  });
+
+  it("asking for a commit's status write has its own claim: it starts each time it is asked, and leaves the answer's own ask for a later green check", async () => {
+    const { a, w } = await atGate({ reasons: ["check_not_run"] });
+    const started: AdvanceStartArgs[] = [];
+    const write = (key: string) => reaskMergeGate(writerPool, { startAdvance: async (args) => void started.push(args), log: () => undefined }, { accountId: a.accountId, workItemId: w, status: key });
+    expect((await write("held:status:x:0")).started).toBe(true);
+    expect((await write("held:status:x:1")).started).toBe(true);
+    expect(await write("held:status:x:1")).toEqual({ started: false, reason: "already_asked" });
+    expect((await ask(started, w, a.accountId)).started).toBe(true);
+    expect(started).toHaveLength(3);
+  });
+
   it("D#483 S5-j2a2: an unreadable migration-order check is a transient answer: the event that follows asks the gate again; with another stop beside it, it does not", async () => {
     const { a, w } = await atGate({ reasons: ["ordered_resource_unreadable"] });
     const started: AdvanceStartArgs[] = [];

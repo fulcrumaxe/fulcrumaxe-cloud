@@ -81,7 +81,10 @@ describe('RUNNER_CAPABILITIES against the database lists [pg]', () => {
     const researcherWeb = listsOf('1226_researcher_web_capability.sql');
     expect(researcherWeb).toHaveLength(2);
     for (const l of researcherWeb) expect(l).toEqual([...uxDesigner[0]!, 'researcher_web_v1']);
-    expect([...researcherWeb[0]!].sort()).toEqual([...RUNNER_CAPABILITIES].sort());
+    const checkOnly = listsOf('1253_check_only_capability.sql');
+    expect(checkOnly).toHaveLength(2);
+    for (const l of checkOnly) expect(l).toEqual([...researcherWeb[0]!, 'check_only_v1']);
+    expect([...checkOnly[0]!].sort()).toEqual([...RUNNER_CAPABILITIES].sort());
   });
 
   it('names app_publish_v1, engine_migrate_layout_v1 (1184) and engine_two_repo_v1 (1194), and still refuses a value the protocol does not have', async () => {
@@ -93,6 +96,7 @@ describe('RUNNER_CAPABILITIES against the database lists [pg]', () => {
     expect(RUNNER_CAPABILITIES).toContain('engine_token_login_v1');
     expect(RUNNER_CAPABILITIES).toContain('ux_designer_v1');
     expect(RUNNER_CAPABILITIES).toContain('researcher_web_v1');
+    expect(RUNNER_CAPABILITIES).toContain('check_only_v1');
     await expect(record(['not_a_capability'])).rejects.toMatchObject({ code: '22023' });
   });
 });

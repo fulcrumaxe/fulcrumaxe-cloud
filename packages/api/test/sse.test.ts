@@ -29,7 +29,7 @@ import {
 } from '../src/sse/stream.js';
 import {
   LEASE_TTL_MS,
-  SESSION_STREAMS_PER_ACCOUNT,
+  SESSION_STREAMS_FIRST,
   SESSION_STREAMS_PER_USER,
   tokenStreamsPerTenant,
   StreamLimitError,
@@ -38,6 +38,7 @@ import {
   releaseLease,
 } from '../src/sse/leases.js';
 import { AccountPoller } from '../src/sse/poller.js';
+import { SESSION_LIMITS } from '../src/ratelimit/session.js';
 import { JSON_POLLS_PER_TOKEN_PER_MINUTE } from '../src/sse/json.js';
 import { loadPlanData } from '@fx/plan-data';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
@@ -543,11 +544,68 @@ describe('D#31 API-5: the v1 event streams (real HTTP, real Postgres)', () => {
       expect(await eventually(async () => (await leaseCount(accountId)) === 1)).toBe(true);
       expect(await leaseOfOther()).toEqual(before);
     });
+
+    it('ten tabs, each with its streams open, reloaded twice within a minute: every open is accepted', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const runId = await seedRun(accountId);
+      const ck = await cookie({ accountId, userId });
+      // One account stream for the browser, then a run's output and a second stream (the live team view) for each of ten tabs.
+      const paths = ['/api/v1/events', ...Array.from({ length: 10 }, () => [`/api/v1/runs/${runId}/events`, '/api/v1/events']).flat()];
+      let open: SseConnection[] = [];
+      for (let load = 0; load < 3; load++) {
+        for (const tab of open) tab.abort();
+        open = [];
+        for (const path of paths) open.push(await connect(path, { cookie: ck }));
+        expect(open.map((c) => c.status)).toEqual(paths.map(() => 200));
+      }
+    });
+
+    it('opening is capped per person per minute, so open-and-close without pause stops; another member is not affected', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const other = await addMember(accountId);
+      const [{ limit }] = SESSION_LIMITS.eventStreamOpen.user;
+      const open = async (identity: { accountId: string; userId: string }) => {
+        const gone = new AbortController();
+        const kept: Promise<unknown>[] = [];
+        const req = new Request('http://x/api/v1/events', { headers: { cookie: await cookie(identity), accept: 'text/event-stream' }, signal: gone.signal });
+        const res = await handleEventsRequest(req, { kind: 'account' }, { ...deps, keepAlive: (work) => void kept.push(work) });
+        gone.abort();
+        await Promise.all(kept);
+        return res;
+      };
+      // The window is a fixed minute of the database clock: start early enough in one that the loop cannot cross into the next.
+      const second = async () => Number((await admin.query<{ s: string }>(`SELECT extract(second FROM clock_timestamp()) AS s`)).rows[0]!.s);
+      while ((await second()) > 30) await sleep(500);
+      for (let i = 0; i < limit; i++) expect((await open({ accountId, userId })).status).toBe(200);
+      const over = await open({ accountId, userId });
+      expect(over.status).toBe(429);
+      expect(((await over.json()) as { error: { code: string } }).error.code).toBe('rate_limited');
+      expect(Number(over.headers.get('retry-after'))).toBeGreaterThan(0);
+      expect(await leaseCount(accountId)).toBe(0);
+      // The same person goes on past what the whole account is allowed: only their own refusals, the other member's page opens.
+      const [{ limit: accountLimit }] = SESSION_LIMITS.eventStreamOpen.account;
+      for (let i = limit + 1; i <= accountLimit; i++) expect((await open({ accountId, userId })).status).toBe(429);
+      expect((await open({ accountId, userId: other })).status).toBe(200);
+    }, 120_000);
+
+    it('a subscription that throws while ending is reported and the slot is still given back', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const throwing = { headSeq: (id: string) => poller.headSeq(id), subscribe: () => ({ unsubscribe: () => { throw new Error('unsubscribe failed'); } }) } as unknown as AccountPoller;
+      const kept: Promise<unknown>[] = [];
+      const gone = new AbortController();
+      const req = new Request('http://x/api/v1/events', { headers: { cookie: await cookie({ accountId, userId }), accept: 'text/event-stream' }, signal: gone.signal });
+      const res = await handleEventsRequest(req, { kind: 'account' }, { ...deps, poller: throwing, keepAlive: (work) => void kept.push(work) });
+      expect(res.status).toBe(200);
+      expect(await leaseCount(accountId)).toBe(1);
+      gone.abort();
+      await kept[0];
+      expect(await leaseCount(accountId)).toBe(0);
+    });
   });
 
   // -------------------------------------------------------------------
   describe('caps (criterion 5)', () => {
-    it('a 4th session stream for one user -> 429 stream_limit with Retry-After and no retry: field; a freed slot is usable again', async () => {
+    it('one stream over the per-user cap -> 429 stream_limit with Retry-After and no retry: field; a freed slot is usable again', async () => {
       const { accountId, userId } = await seedAccountWithMember(admin);
       const ck = await cookie({ accountId, userId });
       const held: SseConnection[] = [];
@@ -575,23 +633,19 @@ describe('D#31 API-5: the v1 event streams (real HTTP, real Postgres)', () => {
       expect(again.status).toBe(200);
     });
 
-    it('sessions: 25 per account -- the 26th stream (from any member) is refused', async () => {
+    it('sessions: the last 15 of 75 per account are kept for members holding fewer than 3, so three busy members leave a fourth a page', async () => {
       const first = await seedAccountWithMember(admin);
       const users = [first.userId];
-      for (let i = 0; i < 8; i++) users.push(await addMember(first.accountId));
-      const conns: SseConnection[] = [];
-      let opened = 0;
-      for (const user of users) {
-        const ck = await cookie({ accountId: first.accountId, userId: user });
-        for (let i = 0; i < SESSION_STREAMS_PER_USER && opened < SESSION_STREAMS_PER_ACCOUNT; i++) {
-          conns.push(await connect('/api/v1/events', { cookie: ck }));
-          opened++;
-        }
+      for (let i = 0; i < 3; i++) users.push(await addMember(first.accountId));
+      const open = async (user: string) => connect('/api/v1/events', { cookie: await cookie({ accountId: first.accountId, userId: user }) });
+      // Three members take all they can: 30, 30, and then only the third's first three.
+      const took = [0, 0, 0];
+      for (let who = 0; who < 3; who++) {
+        while (took[who]! < SESSION_STREAMS_PER_USER && (await open(users[who]!)).status === 200) took[who]!++;
       }
-      expect(conns.every((c) => c.status === 200)).toBe(true);
-      expect(await leaseCount(first.accountId)).toBe(SESSION_STREAMS_PER_ACCOUNT);
-      const ninth = await cookie({ accountId: first.accountId, userId: users[8]! });
-      const res = await fetch(`${server.url}/api/v1/events`, { headers: { cookie: ninth, accept: 'text/event-stream' } });
+      expect(took).toEqual([SESSION_STREAMS_PER_USER, SESSION_STREAMS_PER_USER, SESSION_STREAMS_FIRST]);
+      expect((await open(users[3]!)).status).toBe(200);
+      const res = await fetch(`${server.url}/api/v1/events`, { headers: { cookie: await cookie({ accountId: first.accountId, userId: users[2]! }), accept: 'text/event-stream' } });
       expect(res.status).toBe(429);
       expect(((await res.json()) as { error: { code: string } }).error.code).toBe('stream_limit');
     });
@@ -643,13 +697,13 @@ describe('D#31 API-5: the v1 event streams (real HTTP, real Postgres)', () => {
       const { accountId, userId } = await seedAccountWithMember(admin);
       const ck = await cookie({ accountId, userId });
       const results = await Promise.allSettled(
-        Array.from({ length: 8 }, () => fetch(`${server.url}/api/v1/events`, { headers: { cookie: ck, accept: 'text/event-stream' } })),
+        Array.from({ length: SESSION_STREAMS_PER_USER + 4 }, () => fetch(`${server.url}/api/v1/events`, { headers: { cookie: ck, accept: 'text/event-stream' } })),
       );
       const responses = results.map((r) => (r as PromiseFulfilledResult<Response>).value);
       const ok = responses.filter((r) => r.status === 200);
       const limited = responses.filter((r) => r.status === 429);
       expect(ok).toHaveLength(SESSION_STREAMS_PER_USER);
-      expect(limited).toHaveLength(8 - SESSION_STREAMS_PER_USER);
+      expect(limited).toHaveLength(4);
       await Promise.all(responses.map((r) => r.body?.cancel().catch(() => {})));
     });
   });

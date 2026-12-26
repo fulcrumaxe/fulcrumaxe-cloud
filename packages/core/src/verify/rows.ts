@@ -142,6 +142,8 @@ export interface JourneyResult {
   held_also?: HeldBy[];
   /** D#6: for reading a row later, on a check that may save: the point's mark, the tester's word for where it saved, and how many own writes the app accepted. */
   noted?: { mark?: string; kept?: string; wrote: number };
+  /** D#6: set only by the cloud, from the browser server's record: the id of the point under which this point's listed writes were reversed. Words the card; judges nothing. */
+  undone_under?: string;
   /** D#6: the first console error of the point as the browser server kept it, masked and cut. Never shown on the card. */
   console_first?: string;
   /** D#6: the kinds of failed load and page error behind the count, a few, made of our own words (the page chooses which). Sent by the activity API, not shown; decides nothing. */

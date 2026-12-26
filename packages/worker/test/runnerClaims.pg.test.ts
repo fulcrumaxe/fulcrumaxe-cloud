@@ -115,6 +115,28 @@ describe("runner claim, heartbeat and events [pg]", () => {
   }
   const hb = (runId: string, leaseGeneration: number, runnerId = runner) => facade.heartbeatRunnerRun({ accountId: A.accountId, runnerId, runId, leaseGeneration });
 
+  describe("a check-only run (stored as check-runner, signed as an executor job)", () => {
+    const checkRun = () => pending({ columnRole: "check-runner" });
+
+    it("is offered to a runner that lists check_only_v1 and may run executor work, and takes the heavy slot", async () => {
+      await capable(runner, ["check_only_v1"]);
+      const id = await checkRun();
+      await claimed(id);
+      expect((await row(id)).runner_id).toBe(runner);
+    });
+
+    it.each([
+      ["a runner that does not list the capability", [], ["executor"]],
+      ["a runner that may not run executor work", ["check_only_v1"], ["code-reviewer"]],
+    ])("is not offered to %s", async (_n, capabilities, roles) => {
+      const other = await newRunner({ roles });
+      await capable(other, capabilities);
+      const id = await checkRun();
+      expect((await claim(other)).kind).not.toBe("claimed");
+      expect((await row(id)).status).toBe("pending");
+    });
+  });
+
   describe("the runner-work hint: the claim re-derives the next due time", () => {
     const marks = new Map<string, number>();
     const due = () => marks.get(`wake-due:acct:${A.accountId}`);

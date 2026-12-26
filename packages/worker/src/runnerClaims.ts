@@ -1,6 +1,6 @@
 import { createHash, randomInt } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import {
+import { CHECK_ONLY_CAPABILITY, CHECK_RUN_ROLE,
   CLAIM_IDLE_RETRY_AFTER_SECONDS,
   BROWSER_CAPABILITY_FOR_METHOD,
   BROWSER_JOB_ROLES,
@@ -495,7 +495,9 @@ export function createRunnerClaimFacade(runnerPool: Pool, deps: RunnerClaimDeps)
         const permitted = rolesForCapabilities(runner.allowed_roles.length === 0 ? [...eligible] : runner.allowed_roles.filter((role) => eligible.includes(role)), runner.capabilities);
         // D#893: without the pipeline surface only the engine kinds are offered (the candidate query takes this list; the parsed job is checked again below).
         const pipelineRuns = input.pipelineRuns === true;
-        const roles = pipelineRuns ? permitted : permitted.filter((role) => ENGINE_RUN_ROLES.includes(role));
+        // A check-only run is stored under its own role (`CHECK_RUN_ROLE`): it goes to a runner that may take executor work and can run a check with no model.
+        const checkRuns = pipelineRuns && permitted.includes("executor") && (runner.capabilities ?? []).includes(CHECK_ONLY_CAPABILITY);
+        const roles = pipelineRuns ? (checkRuns ? [...permitted, CHECK_RUN_ROLE] : permitted) : permitted.filter((role) => ENGINE_RUN_ROLES.includes(role));
         if (runner.allowed_repo_ids.length === 0 || roles.length === 0) return idle(accountId, pipelineRuns ? null : ENGINE_RUN_ROLES);
 
         const autoRepos = await autoApprovableRepos(accountId, runnerId, runner);

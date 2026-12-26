@@ -420,6 +420,7 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   updateWebhookEndpoint: "developer_api",
   // work-item-actions (pipeline)
   backToDiscussionWorkItem: "pipeline",
+  checkWorkItemAgain: "pipeline",
   closeWorkItem: "pipeline",
   openPrWorkItem: "pipeline",
   queueAgainWorkItem: "pipeline",

@@ -80,7 +80,7 @@ interface World {
   /** (role) -> the verdict the reviewer run ends with. A function of the head the run is for. */
   verdict: (role: string, head: string, step: string) => { status?: string; envelope?: Record<string, unknown> | null; done?: boolean; failureReason?: string };
   /** The decision the worker's round returns, per call. */
-  rounds: Array<{ decision: string; round?: number; nextRound?: number | null; ciReasons?: string[]; ciMissing?: string[]; ciRunning?: string[]; ciFailed?: string[] }>;
+  rounds: Array<{ decision: string; round?: number; nextRound?: number | null; ciReasons?: string[]; ciMissing?: string[]; ciRunning?: string[]; ciFailed?: string[]; reason?: string }>;
   /** The fix start. */
   fix: { ok: boolean; reason?: string };
   /** What the fix run does to the head when it ends. */
@@ -178,7 +178,7 @@ function setup(w: World, item: AdvanceItem = AT_PR) {
     }),
     advanceRecordRound: vi.fn(async (_who: unknown, input: Omit<AdvanceRoundInput, "accountId" | "workItemId">) => {
       const r = w.realDecide ? { decision: decideRound({ requiredRoles: input.requiredRoles as never, verdicts: input.verdicts as never, fixRoundsStarted: 0 }) as string } : rounds.length > 1 ? rounds.shift()! : rounds[0]!;
-      return { decision: r.decision, round: r.round ?? 0, ...(r.ciReasons ? { ciReasons: r.ciReasons } : {}), ...(r.ciMissing ? { ciMissing: r.ciMissing } : {}), ...(r.ciRunning ? { ciRunning: r.ciRunning } : {}), ...(r.ciFailed ? { ciFailed: r.ciFailed } : {}), ...(r.nextRound !== null ? { nextRound: r.nextRound ?? (r.round ?? 0) + 1 } : {}), recorded: input.verdicts.map((v) => ({ role: v.role, runId: v.runId, verdict: v.verdict, outcome: "passed" })) };
+      return { decision: r.decision, round: r.round ?? 0, ...((r as { reason?: string }).reason ? { reason: (r as { reason?: string }).reason } : {}), ...(r.ciReasons ? { ciReasons: r.ciReasons } : {}), ...(r.ciMissing ? { ciMissing: r.ciMissing } : {}), ...(r.ciRunning ? { ciRunning: r.ciRunning } : {}), ...(r.ciFailed ? { ciFailed: r.ciFailed } : {}), ...(r.nextRound !== null ? { nextRound: r.nextRound ?? (r.round ?? 0) + 1 } : {}), recorded: input.verdicts.map((v) => ({ role: v.role, runId: v.runId, verdict: v.verdict, outcome: "passed" })) };
     }),
     advanceRecordMergeOnly: vi.fn(async (_who: unknown, _input: { headSha: string; prNumber: number; baseRef: string; requiredRoles: string[] }) => {
       const list = w.mergeOnly ?? [{ decision: "full_review", reason: "no_prior_review" }];
@@ -1311,6 +1311,19 @@ describe("fix rounds", () => {
         expect(t.started.filter((s) => s.headSha === H2).map((s) => s.role).sort()).toEqual(["acceptance-tester", "code-reviewer"]);
       });
 
+      it("a second round on the same red checks is told the first changed nothing; when that one does too, a person is told which checks", async () => {
+        const stillRed = { decision: "fix", round: 1, nextRound: 2, ciFailed: ["check-static"] };
+        const t = setup(fresh({ verdict: allPass, rounds: [{ ...red, ciFailed: ["check-static"] }, { decision: "ci_pending", round: 1 }, stillRed], fixPushes: null, fixOutcome: noChangeSandbox }));
+        expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "fix_no_change_repeated" });
+        const prompts = t.worker.advanceStartFix.mock.calls.map((c) => c[1].prompt);
+        expect(prompts).toHaveLength(2);
+        expect(prompts[0]).not.toContain("The last fix round changed nothing");
+        expect(prompts[1]).toContain("The last fix round changed nothing, and these checks are still red");
+        expect(prompts[1]).toContain("linter and typechecker on the files this change touches");
+        expect(t.worker.advanceStartFix.mock.calls[1]![1].round).toBe(2);
+        expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "escalated", code: "fix_no_change_repeated", reasons: ["red_check_static"] }));
+      });
+
       it("a fix that changes nothing looks again with the code reviewer only: the CI finding is not a reviewer and is never started as one", async () => {
         const t = setup(fresh({ verdict: allPass, rounds: [red, { decision: "all_passed", round: 1 }], fixPushes: null, fixOutcome: noChangeSandbox }));
         expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("merged");
@@ -1320,7 +1333,18 @@ describe("fix rounds", () => {
         expect(t.started.filter((s) => s.step.includes(":rr")).map((s) => s.role)).toEqual(["code-reviewer"]);
         expect(t.worker.advanceStartFix).toHaveBeenCalledTimes(1);
         expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "fix_pushed_nothing", code: "rereview", headSha: H1 }));
+        // The reviewer that looks again is not also carried as passed: the round would ask for no role at all, and the record step refuses that.
+        const second = t.worker.advanceRecordRound.mock.calls[1]![1];
+        expect(second.requiredRoles).toEqual(["code-reviewer"]);
+        expect(second.verdicts.map((v) => v.role)).toEqual(["code-reviewer"]);
       });
+    });
+
+    it("a round the worker refuses to record stops with its word for why, in the log and on the stop", async () => {
+      const t = setup(fresh({ verdict: asksFirst, rounds: [{ decision: "refused", round: 0, reason: "invalid_input" }] }));
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "refused" });
+      expect(logs.find((l) => l.event === "advance.reviewed")).toMatchObject({ decision: "refused", why: "invalid_input" });
+      expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "stopped", code: "refused", reasons: ["invalid_input"] }));
     });
 
     it("replay safety: running the same workflow again over the same facts starts exactly the same keyed runs, so a replayed step finds the runs it already started", async () => {
@@ -2285,6 +2309,16 @@ describe("a merge handed to the customer's runner (merge_delegated): the workflo
     expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "merged", detail: undefined });
     expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(3);
     expect(world.sleeps).toBeGreaterThanOrEqual(2);
+  });
+
+  it("a runner check not run beside unfinished CI is waited out too; a failed one is not", async () => {
+    const waiting = { outcome: "ready_human_merges", reasons: ["ci_not_green", "check_not_run"], status: "posted" };
+    const t = setup(fresh({ gates: [waiting, { outcome: "merged", reasons: [], status: "posted" }] }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "merged", detail: undefined });
+    expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(2);
+    const held = setup(fresh({ gates: [{ outcome: "ready_human_merges", reasons: ["ci_not_green", "check_failed"], status: "posted" }] }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toMatchObject({ status: "ready_human_merges" });
+    expect(held.worker.advanceMergeGate).toHaveBeenCalledTimes(1);
   });
 
   it("CI is not the only reason: the gate is not asked again", async () => {

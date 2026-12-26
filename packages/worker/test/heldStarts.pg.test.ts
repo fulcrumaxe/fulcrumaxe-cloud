@@ -113,6 +113,18 @@ describe("held automatic starts [pg]", { timeout: 60_000 }, () => {
       expect(starts(i)).toBe(0);
     });
 
+    it("D#6: the ask of a passed check keeps its run while it waits, so a hold of the check is still asked about once it may start", async () => {
+      const i = await atGate();
+      await launched(i);
+      await fact(i, "merge_gate", "ready_human_merges", ["check_failed"]);
+      await dial(i, "ask", 1);
+      expect(await reaskMergeGate(writerPool, reask, { accountId: i.a.accountId, workItemId: i.w, checkRunId: randomUUID() })).toEqual({ started: false, reason: "held" });
+      expect(await sweep()).toEqual({ waiting: 1 });
+      await dial(i, "act", 2);
+      expect(await sweep()).toEqual({ waiting: 0 });
+      expect(starts(i)).toBe(1);
+    });
+
     it("waits while the dial says ask, and is asked once when it allows again", async () => {
       const i = await atGate();
       await launched(i);

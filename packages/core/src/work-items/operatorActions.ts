@@ -12,6 +12,7 @@
  *
  * Pure: facts in, a verdict out.
  */
+import { readCheckAgain } from './checkAgain.js';
 import type { PoolClient } from 'pg';
 import { readVerifyAgain } from '../verify/rows.js';
 import { loadPlanData } from '@fx/plan-data';
@@ -30,7 +31,7 @@ import { isLegalStageTransition, specOfItemSql } from './stages.js';
  */
 export const BACK_TO_DISCUSSION_REF_PREFIX = 'back_to_discussion:';
 
-export const OPERATOR_ACTIONS = ['request_changes', 'build_again', 'respec', 'back_to_discussion', 'treat_as_feature', 'close', 'reopen', 'verify_again', 'retry_push', 'open_pr', 'remove_from_queue', 'queue_again'] as const;
+export const OPERATOR_ACTIONS = ['check_again', 'request_changes', 'build_again', 'respec', 'back_to_discussion', 'treat_as_feature', 'close', 'reopen', 'verify_again', 'retry_push', 'open_pr', 'remove_from_queue', 'queue_again'] as const;
 export type OperatorAction = (typeof OPERATOR_ACTIONS)[number];
 
 /**
@@ -100,6 +101,8 @@ export interface OperatorFacts extends AdvanceFacts {
    * `unverified` or `failed` (`readVerifyAgain`, derived). Absent: unknown, and Verify again is not offered (fail closed).
    */
   verify_again?: boolean;
+  /** D#6: the item is held by its check and it may be ordered again (`readCheckAgain`, derived). Absent: not offered. */
+  check_again?: boolean;
 }
 
 export type OperatorRefusal = 'role' | 'external' | 'no_repo' | 'no_issue' | 'live' | 'stage' | 'state' | 'rounds';
@@ -125,6 +128,9 @@ export function operatorVerdict(action: OperatorAction, f: OperatorFacts): Opera
   if (f.live_run) return no('live', 'agents are already working on this work item');
   const stageFacts = { stage: f.stage, discussion_id: f.discussion_id, kind: f.kind, has_spec: f.has_spec, ...(f.follow_up === true ? { follow_up: true } : {}), ...(f.child === true ? { child: true } : {}) };
   switch (action) {
+    // D#6: only the repository's check, on the commit the app holds; no agent runs. The route reads the commit itself.
+    case 'check_again':
+      return f.check_again === true ? { ok: true } : no('state', 'there is no held check to run again');
     case 'request_changes': {
       const prStage = CLOSE_ON_GITHUB_STAGES.includes(f.stage);
       if (!(prStage || f.stage === 'needs_human') || f.pr_open !== true || !isLegalStageTransition(f.stage, 'changes_requested')) return no('stage', `work item is ${f.stage} with no open pull request`);
@@ -237,5 +243,6 @@ export async function readOperatorFacts(client: PoolClient, workItemId: string, 
   return { ...rest, role, spec_file_list_known: parseAcceptanceScope(acceptanceFiles).kind === 'known', push: await readRetryFacts(client, workItemId), merge_queue: (await readMergeQueueState(client, accountId, workItemId))?.state ?? null,
     queue_hold: QUEUE_ESCALATION_CODES.includes((await readEscalationCode(client, workItemId)) ?? ''),
     pr_open: prOpen, fix_rounds_started: Number(fixRounds),
-    verify_again: (await readVerifyAgain(client, workItemId)) !== null };
+    verify_again: (await readVerifyAgain(client, workItemId)) !== null,
+    check_again: await readCheckAgain(client, accountId, workItemId) };
 }

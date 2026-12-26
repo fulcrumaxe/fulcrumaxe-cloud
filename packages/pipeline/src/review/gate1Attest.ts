@@ -44,6 +44,8 @@ export interface Gate1CheckRun {
   status: string;
   conclusion: string | null;
   startedAt: string | null;
+  /** The run's check suite, read for a run that did not succeed. Absent: not known, and the run counts as it reads. */
+  suite?: { status: string; conclusion: string | null };
 }
 export interface Gate1Facts {
   /** The pull request's labeled and unlabeled events, oldest first. */
@@ -60,7 +62,7 @@ export interface Gate1Facts {
   oursSucceeded: boolean;
 }
 
-export type Gate1WaitReason = "head_moved" | "files_incomplete" | "label_unknown" | "label_removed" | "run_before_label" | "check_running" | "check_missing" | "checks_incomplete";
+export type Gate1WaitReason = "head_moved" | "files_incomplete" | "label_unknown" | "label_removed" | "run_before_label" | "check_running" | "check_cancelled" | "check_missing" | "checks_incomplete";
 export type Gate1FailReason = keyof typeof GATE1_DESCRIPTIONS.failure;
 export type Gate1Decision = { verdict: "already" } | { verdict: "add_label" } | { verdict: "wait"; reason: Gate1WaitReason } | { verdict: "pass" } | { verdict: "fail"; reason: Gate1FailReason };
 
@@ -76,6 +78,8 @@ export const isCiPath = (p: string): boolean => p.startsWith(".github/") || p.st
  * The decision for one head. Pure. The file rule comes before the label, so a change to CI files never gets `ci:full` added by us; a rename whose old
  * path is unknown counts as one. Only a conclusion of exactly `success` is green: skipped, neutral, cancelled and every other one fail.
  */
+export const saysNothingYet = (run: { suite?: { status: string; conclusion: string | null } }): boolean => run.suite !== undefined && (run.suite.status !== "completed" || run.suite.conclusion === "cancelled");
+
 export function decideGate1(f: Gate1Facts): Gate1Decision {
   if (f.oursSucceeded) return { verdict: "already" };
   if (f.renameUnknown || f.changedPaths.some(isCiPath)) return { verdict: "fail", reason: "ci_paths" };
@@ -105,7 +109,14 @@ export function decideGate1(f: Gate1Facts): Gate1Decision {
       wait ??= "run_before_label";
       continue;
     }
-    if (run.conclusion !== "success") return { verdict: "fail", reason: "ci_red" };
+    if (run.conclusion !== "success") {
+      // Red of a suite that was cancelled, or runs again, says nothing about the code yet, and a failure posted now would be final.
+      if (saysNothingYet(run)) {
+        wait ??= "check_cancelled";
+        continue;
+      }
+      return { verdict: "fail", reason: "ci_red" };
+    }
   }
   return wait !== null ? { verdict: "wait", reason: wait } : { verdict: "pass" };
 }
@@ -206,7 +217,9 @@ async function readCheckRuns(http: LocalGitHubHttp, repo: { owner: string; name:
       if (typeof node.name !== "string" || typeof node.status !== "string" || (node.conclusion !== null && typeof node.conclusion !== "string") || (node.startedAt !== null && typeof node.startedAt !== "string")) fail("Gate1CheckRuns run");
       const app = isObj(node.checkSuite) && isObj(node.checkSuite.app) ? node.checkSuite.app.databaseId : null;
       const settled = settleCheckRun({ status: (node.status as string).toLowerCase(), conclusion: node.conclusion === null ? null : (node.conclusion as string).toLowerCase(), completedAt: typeof node.completedAt === "string" ? node.completedAt : null });
-      runs.push({ name: node.name as string, appId: typeof app === "number" ? app : null, status: settled.status, conclusion: settled.conclusion, startedAt: node.startedAt as string | null });
+      const su = node.checkSuite;
+      const suite = settled.conclusion !== "success" && isObj(su) && typeof su.status === "string" ? { suite: { status: su.status.toLowerCase(), conclusion: typeof su.conclusion === "string" ? su.conclusion.toLowerCase() : null } } : {};
+      runs.push({ name: node.name as string, appId: typeof app === "number" ? app : null, status: settled.status, conclusion: settled.conclusion, startedAt: node.startedAt as string | null, ...suite });
     }
     const info = contexts.pageInfo as Json;
     if (info.hasNextPage !== true) return { runs, complete: true };
@@ -288,6 +301,27 @@ export function hostedGate1Reads(http: GitHubHttp, repo: Head): Gate1Reads {
     },
     async checkRuns() {
       const runs: Gate1CheckRun[] = [];
+      const suiteOf: number[] = [];
+      /** The suites of the runs that did not succeed. A list that cannot be read throws, so the step is asked again: a failure posted on a cancelled red would be final. */
+      const withSuites = async (): Promise<Gate1CheckRun[]> => {
+        if (!runs.some((r, i) => r.status === "completed" && r.conclusion !== "success" && suiteOf[i] !== undefined)) return runs;
+        const suites = new Map<number, { status: string; conclusion: string | null }>();
+        for (let page = 1; page <= MAX_PAGES; page++) {
+          const res = await http.request({ method: "GET", path: `${base}/commits/${repo.sha}/check-suites`, query: { per_page: REST_PER_PAGE, page } });
+          if (res.status !== 200 || !isObj(res.body) || !Array.isArray(res.body.check_suites)) return fail("check-suites list");
+          for (const s of res.body.check_suites as unknown[]) {
+            if (isObj(s) && typeof s.id === "number" && typeof s.status === "string") suites.set(s.id, { status: s.status, conclusion: typeof s.conclusion === "string" ? s.conclusion : null });
+          }
+          if (res.body.check_suites.length < REST_PER_PAGE) break;
+        }
+        return runs.map((r, i) => {
+          if (r.conclusion === "success" || suiteOf[i] === undefined) return r;
+          const suite = suites.get(suiteOf[i]!);
+          if (suite === undefined) // A finished red whose suite is not listed is not known to be a failure: it is waited for, so the wait ends in a stop a person sees.
+          return r.status === "completed" ? { ...r, suite: { status: "unlisted", conclusion: null } } : r;
+          return { ...r, suite };
+        });
+      };
       for (let page = 1; page <= MAX_PAGES; page++) {
         const body = await restList(http, `${base}/commits/${repo.sha}/check-runs`, page, { filter: "latest" });
         if (!isObj(body) || typeof body.total_count !== "number" || !Array.isArray(body.check_runs)) return fail("check-runs list");
@@ -295,9 +329,10 @@ export function hostedGate1Reads(http: GitHubHttp, repo: Head): Gate1Reads {
           if (!isObj(c) || c.head_sha !== repo.sha || typeof c.name !== "string" || typeof c.status !== "string" || (c.conclusion !== null && typeof c.conclusion !== "string") || (c.started_at !== null && typeof c.started_at !== "string")) return fail("check run");
           const app = isObj(c.app) ? c.app.id : null;
           const settled = settleCheckRun({ status: c.status, conclusion: c.conclusion as string | null, completedAt: typeof c.completed_at === "string" ? c.completed_at : null });
+          if (isObj(c.check_suite) && typeof c.check_suite.id === "number") suiteOf[runs.length] = c.check_suite.id;
           runs.push({ name: c.name, appId: typeof app === "number" ? app : null, status: settled.status, conclusion: settled.conclusion, startedAt: c.started_at as string | null });
         }
-        if (body.check_runs.length < REST_PER_PAGE || runs.length >= body.total_count) return { runs, complete: true };
+        if (body.check_runs.length < REST_PER_PAGE || runs.length >= body.total_count) return { runs: await withSuites(), complete: true };
       }
       return { runs, complete: false };
     },

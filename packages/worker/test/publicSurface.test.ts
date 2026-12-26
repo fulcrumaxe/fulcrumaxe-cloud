@@ -117,6 +117,7 @@ describe("C70 / CARRY-8: what createWorker hands a web route", () => {
       "noteCloudClose",
       "noteScopeRefusal",
       "openPublicPullRequest",
+      "orderCheck",
       "performAdvanceWorkItem",
       "performAmendSpec",
       "performCancelRun",

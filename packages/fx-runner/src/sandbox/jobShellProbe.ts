@@ -16,6 +16,7 @@ import { cacheRootsFor } from "../daemon/mirror.js";
 import { SUBSCRIPTION_TOKEN_VAR, cleanEnv } from "../job/cleanEnv.js";
 import { JobEnvFileRefused, jobEnvFileText } from "./jobEnvFile.js";
 import { probeSettings, sandboxLaunch, type SandboxHost, type SandboxProbeInput } from "./probe.js";
+import { mountSentence, runWithMountRetry } from "./mountRetry.js";
 
 /** The start-up files a login shell reads from the home directory. */
 export const SHELL_STARTUP_FILES: readonly string[] = Object.freeze([".bash_profile", ".bash_login", ".profile", ".bashrc", ".zshenv", ".zprofile", ".zshrc", ".zlogin"]);
@@ -70,7 +71,9 @@ async function once(input: JobShellInput, command: string, host: SandboxHost): P
   const files = SHELL_STARTUP_FILES.map((name) => path.join(input.home, name));
   const launch = sandboxLaunch(input, settings, input.env.PATH ?? "", [input.shell, "-l", "-c", command], host, files);
   if (!launch.ok) return { ran: false, detail: launch.result.ok ? "" : launch.result.detail };
-  const outcome = await host.run(launch.tool, launch.args, input.env, TIMEOUT_MS);
+  const run = (args: string[]) => host.run(launch.tool, args, input.env, TIMEOUT_MS);
+  const { outcome, mount } = launch.kind === "bubblewrap" ? await runWithMountRetry(launch.args, run) : { outcome: await run(launch.args), mount: undefined };
+  if (mount !== undefined) return { ran: false, detail: mountSentence(mount) };
   if (outcome.timedOut) return { ran: false, detail: "the login shell did not finish in 10 seconds" };
   const seen = parse(outcome.stdout);
   // A shell that printed nothing of ours and failed did not run: say that, rather than "node is missing". One that printed our lines but exited non-zero (a start-up file's

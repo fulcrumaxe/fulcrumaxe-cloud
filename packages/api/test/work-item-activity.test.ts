@@ -559,6 +559,7 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
         kind: 'needs_human',
         reason: [
           'The acceptance tester could not verify these criteria where it ran, so no changes were requested and nothing was sent back to the builder. A person needs to verify them, then merge or close the pull request on GitHub:',
+          'One entry of the list could not be read.',
           '1. AC4: the sandbox check refuses a missing binary (could not verify because: nested bwrap cannot create namespaces here, so the test is skipped)',
           '2. AC5: mounts pass through',
         ].join('\n'),

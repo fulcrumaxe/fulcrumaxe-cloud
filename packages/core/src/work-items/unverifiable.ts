@@ -2,7 +2,7 @@
  * A reviewer's fourth outcome: `unverifiable`. The reviewer is saying "I could not check this here" (a test skipped or unable to run in its environment), which is a
  * fact about the environment and not a judgment of the code. It is read apart from the three verdict words so that an agent which never emits it, and a driver that
  * never reads it, behave exactly as before: the envelope carries `"verdict":"unverifiable"` and `unverifiable: [{criterion, reason}]`, and the pipeline keeps the
- * verdict as `fail` (never a pass, and never a needs-fix, so no fix round can come of it).
+ * verdict as `fail` (never a pass, and never a needs-fix, so no fix round can come of it) and sends the item to a person, also where no usable list came with the word.
  *
  * One reader for both sides: the pipeline reads the flag from a finished run, and the activity read shows the items on the card from the same stored envelope.
  */
@@ -19,7 +19,7 @@ export interface UnverifiableItem {
 
 /**
  * The items of an `unverifiable` envelope: only objects with a non-empty string `criterion`, at most MAX_UNVERIFIABLE, each text cut to MAX_UNVERIFIABLE_CHARS.
- * A missing or malformed list, or one with no usable item, gives none (and the outcome is then not `unverifiable`: a claim with nothing to show is a plain `fail`).
+ * A missing or malformed list, or one with no usable item, gives none; the word still stands, and the person is told the list could not be read.
  */
 export function readUnverifiable(raw: unknown): UnverifiableItem[] {
   if (!Array.isArray(raw)) return [];

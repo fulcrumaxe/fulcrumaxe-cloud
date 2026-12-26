@@ -185,7 +185,7 @@ describe("each outcome", () => {
     const host = fakeSandboxHost();
     expect(await probeSandbox(INPUT, host)).toEqual({ ok: true, tool: "bubblewrap" });
     expect(host.calls[0]!.command).toBe(path.join(tools, "bwrap"));
-    expect(host.calls[0]!.args.slice(-4)).toEqual(["--", "/bin/sh", "-c", `printf %s ${PROBE_MARKER}`]);
+    expect(host.calls[0]!.args.slice(-4)).toEqual(["fx-start", "/bin/sh", "-c", `printf %s ${PROBE_MARKER}`]);
   });
 
   it("bwrap_missing and socat_missing: nothing is started", async () => {

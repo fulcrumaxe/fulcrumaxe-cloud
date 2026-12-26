@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import { CONFINED_READ_ROLES, DEPLOY_VERIFIER_ROLE, NOT_RECORDED_MEASURE, PROPOSAL_VERIFIER_ROLE, RUNNER_CAPABILITY_FOR_ROLE, RUNNER_ELIGIBLE_ROLES, REVIEW_JOB_ROLES, SURVEY_ROLE, publicRepoAllowed } from "@fulcrumaxe/runner-protocol";
+import { CHECK_RUN_ROLE, CONFINED_READ_ROLES, DEPLOY_VERIFIER_ROLE, NOT_RECORDED_MEASURE, PROPOSAL_VERIFIER_ROLE, RUNNER_CAPABILITY_FOR_ROLE, RUNNER_ELIGIBLE_ROLES, REVIEW_JOB_ROLES, SURVEY_ROLE, publicRepoAllowed } from "@fulcrumaxe/runner-protocol";
 import { DEFAULT_BACKEND } from "@fx/runtime/src/backends/types.js";
 import { markRunnerWork, markWorkPending } from "@fx/core/src/pendingWork.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
@@ -183,7 +183,7 @@ export class RunnerTarget implements ExecutionTarget {
    */
   private refusal(run: { role: string; backend?: string }): TargetPrecheckReason | null {
     if (!isRunnerBackend(run.backend)) return "backend_not_selectable";
-    if (!RUNNER_TARGET_ROLES.has(run.role)) return "role_not_runner_eligible";
+    if (run.role !== CHECK_RUN_ROLE && !RUNNER_TARGET_ROLES.has(run.role)) return "role_not_runner_eligible";
     // D#6 R5b-1 (C38): in a cloud-verified repo the four reviewers run in our sandbox. `VerifiedTarget` (R5b-2a) routes them there, so none
     // reaches this target through the registry; a caller that built this target alone still gets the closed refusal, before anything is counted or written.
     if (this.mode === "runner_verified" && VERIFIED_SANDBOX_REVIEW_ROLES.has(run.role)) return "verified_review_not_wired";
@@ -263,7 +263,8 @@ export class RunnerTarget implements ExecutionTarget {
       await this.deps.issuer.issue({
         run,
         ...this.modeInput,
-        continues: { parentRunId: run.parentRunId ?? null, sessionId: null, branch: run.continuesBranch, ...(run.continuesPrNumber === undefined ? {} : { prNumber: run.continuesPrNumber }), ...(run.continuesBaseSha === undefined ? {} : { baseSha: run.continuesBaseSha, baseBranch: run.continuesBaseBranch }) },
+        // A check-only run has no parent of its own (one child per runner run, and it must not take it): the job names it instead.
+        continues: { parentRunId: run.checkOnly?.parentRunId ?? run.parentRunId ?? null, sessionId: null, branch: run.continuesBranch, ...(run.continuesPrNumber === undefined ? {} : { prNumber: run.continuesPrNumber }), ...(run.continuesBaseSha === undefined ? {} : { baseSha: run.continuesBaseSha, baseBranch: run.continuesBaseBranch }) },
       });
     } else await this.deps.issuer.issue({ run, ...this.modeInput });
     await this.recordSections(run);

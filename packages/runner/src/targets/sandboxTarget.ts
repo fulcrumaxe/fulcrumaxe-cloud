@@ -87,7 +87,7 @@ import {
   type ReaderCause,
 } from "../sandboxPort.js";
 import { reportError } from "@fx/telemetry";
-import { DEPLOY_VERIFIER_ROLE, SURVEY_ROLE, cliRunsModel, mergeContextLedgerMeasures, type ContextLedgerMeasure, type ContextSection, type ContextSpill } from "@fulcrumaxe/runner-protocol";
+import { DEPLOY_VERIFIER_ROLE, SURVEY_ROLE, CHECK_RUN_ROLE, cliRunsModel, mergeContextLedgerMeasures, type ContextLedgerMeasure, type ContextSection, type ContextSpill } from "@fulcrumaxe/runner-protocol";
 import { recordContextFigure, recordContextLedger } from "../contextLedgerWriter.js";
 import { SandboxPortError, modelIdForCliName } from "../vercelSandboxPort.js";
 import { CLAUDE_CLI_VERSION } from "../sandboxRuntime.js";
@@ -490,14 +490,14 @@ export class SandboxTarget implements ExecutionTarget {
 
   /** D#845 ON-10b1: the survey is a run on the person's own machine, never in our sandbox: refused here before a row exists, and again in `admit`. */
   async precheck(run: PrecheckRun): Promise<{ ok: true } | { ok: false; reason: PrecheckDenyReason }> {
-    return run.role === SURVEY_ROLE ? { ok: false, reason: "role_runner_only" } : { ok: true };
+    return run.role === SURVEY_ROLE || run.role === CHECK_RUN_ROLE ? { ok: false, reason: "role_runner_only" } : { ok: true };
   }
 
   /** See file header for why `client` is accepted but unused. */
   async admit(run: ExecutionRun, client: PoolClient): Promise<AdmitResult> {
     void client;
     // Before anything is reserved: no money is held for a run our sandbox will not take.
-    if (run.role === SURVEY_ROLE) return { admitted: false, reason: "role_runner_only" };
+    if (run.role === SURVEY_ROLE || run.role === CHECK_RUN_ROLE) return { admitted: false, reason: "role_runner_only" };
     // Before the price: the reason a person can act on. No other model is used in its place.
     if (!cliRunsModel(run.model, this.deps.cliVersion ?? CLAUDE_CLI_VERSION)) return { admitted: false, reason: "model_needs_newer_sandbox" };
     // C46 MP-MODEL: a model outside `@fx/spend`'s price table has no live
