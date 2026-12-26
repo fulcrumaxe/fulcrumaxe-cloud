@@ -5065,7 +5065,8 @@
                                 "pr_opened",
                                 "refused",
                                 "pushed_pr_not_opened",
-                                "no_public_change"
+                                "no_public_change",
+                                "pr_merged"
                               ]
                             },
                             "code": {

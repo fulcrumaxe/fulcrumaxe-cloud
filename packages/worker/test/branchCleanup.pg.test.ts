@@ -5,12 +5,14 @@ import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withScopeRefusedSchema } from "@fx/db/test/helpers/scopeRefusedSchema.js";
-import { stampPlanePush } from "@fx/core/src/repos/planePushRecord.js";
+import { recordPublicMerge, stampPlanePush } from "@fx/core/src/repos/planePushRecord.js";
+import { recordQueueMerge } from "../../pipeline/src/mergeQueue/tick.js";
 import { localOnlyGithub } from "@fx/runner-cloud";
 import { InstallationTokenCache, createInstallationHttp, type AccessTokenRequester, type BranchDeleteOutcome, type RunnerGitTicketSigner } from "@fx/github";
 import { BRANCH_CLEANUP_SENTENCE } from "@fx/core/src/work-items/activity.js";
 import { strictGithubFetch } from "../../github/test/helpers/strictGithub.js";
 import { sweepBranchCleanups, type BranchCleanupCounts } from "../src/branchCleanup.js";
+import type { IssueCloseOpen } from "../src/privateIssueClose.js";
 import type { PrCloseOpen } from "../src/privatePrClose.js";
 
 /**
@@ -34,7 +36,7 @@ describe("branch cleanup sweep [pg]", () => {
   const OTHER_RUN = randomUUID();
 
   /** acme/widgets and acme/gadgets: branch -> head. `calls` is every request the client sent. */
-  const gh = { refs: new Map<string, string>(), protectedRefs: new Set<string>(), calls: [] as string[], down: false, stuck: null as RegExp | null, noInstall: false, repoGone: false, prs: new Map<number, { branch: string; sha: string; state: "open" | "closed"; fork?: string; base?: string }>(), listDown: false, fenced: [] as string[] };
+  const gh = { refs: new Map<string, string>(), protectedRefs: new Set<string>(), calls: [] as string[], down: false, stuck: null as RegExp | null, noInstall: false, repoGone: false, prs: new Map<number, { branch: string; sha: string; state: "open" | "closed"; fork?: string; base?: string }>(), issues: new Map<number, { state: "open" | "closed"; pull?: true }>(), issuesDown: false, listDown: false, fenced: [] as string[] };
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const inner = (async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -62,6 +64,15 @@ describe("branch cleanup sweep [pg]", () => {
         return json(200, view(Number(num), cur));
       }
       return json(404, { message: "Not Found" });
+    }
+    const issue = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)$/.exec(url.pathname);
+    if (issue) {
+      if (gh.issuesDown) return json(502, { message: "Server Error" });
+      const k = Number(issue[1]);
+      const cur = gh.issues.get(k);
+      if (!cur) return json(404, { message: "Not Found" });
+      if (method === "PATCH") cur.state = (JSON.parse(String(init?.body)) as { state: "closed" }).state;
+      return json(200, { number: k, state: cur.state, ...(cur.pull ? { pull_request: {} } : {}) });
     }
     const m = /^\/repos\/([^/]+)\/([^/]+)(?:\/git\/(refs?)\/heads\/(.+))?$/.exec(url.pathname);
     if (!m) return json(404, { message: "Not Found" });
@@ -163,6 +174,8 @@ describe("branch cleanup sweep [pg]", () => {
     gh.noInstall = false;
     gh.repoGone = false;
     gh.prs.clear();
+    gh.issues.clear();
+    gh.issuesDown = false;
     gh.listDown = false;
     gh.fenced.length = 0;
     logs.length = 0;
@@ -546,6 +559,126 @@ describe("branch cleanup sweep [pg]", () => {
     });
   });
 
+  describe("the item's own private issue", () => {
+    const closeIssue: IssueCloseOpen = async (target) => open()("item_issue_close", target);
+    const run = () => sweepBranchCleanups({ pool: writerPool, signer, github: open(), dependents: closePr, closePr, closeIssue, now: () => Date.parse("2026-10-22T12:00:00Z"), log: (l) => void logs.push(l) });
+    const issueCalls = () => gh.calls.filter((c) => c.includes("/issues/"));
+    /** A merged paired item with issue `number` open, whose public pull request is in `state`. */
+    async function item(number: number, state: string, mode = "runner_verified", kind = "issue", managed = false) {
+      await setItem(A, number, "merged");
+      await admin.query("UPDATE work_items SET kind = $2 WHERE id = $1", [A.workItemId, kind]);
+      await admin.query("UPDATE repos SET execution_mode = $2 WHERE id = $1", [A.repoId, mode]);
+      await admin.query("UPDATE plane_pushes SET state = $2, head_sha = repeat('c', 40), tip_sha = repeat('c', 40), pr_number = 5, pr_url = 'https://github.com/acme/widgets-public/pull/5', managed_by_person_at = CASE WHEN $3::boolean THEN now() END WHERE work_item_id = $1", [A.workItemId, state, managed]);
+      gh.issues.set(number, { state: "open" });
+    }
+
+    it("is closed as completed once the public pull request merged, by the number on the item's row, and a replay calls nothing", async () => {
+      await item(201, "pr_merged");
+      gh.issues.set(202, { state: "open" });
+      expect(await run()).toMatchObject({ listed: 1, issuesClosed: 1, recorded: 1, failed: 0 });
+      expect([gh.issues.get(201)!.state, gh.issues.get(202)!.state]).toEqual(["closed", "open"]);
+      expect(await cleanup(A)).toEqual([{ branch: "issue:201", outcome: "private_issue_closed" }]);
+      expect(issueCalls()).toEqual(["GET /repos/acme/widgets/issues/201", "PATCH /repos/acme/widgets/issues/201"]);
+      gh.calls.length = 0;
+      expect(await run()).toMatchObject({ listed: 0 });
+      expect(gh.calls).toEqual([]);
+    });
+
+    it.each([
+      ["a public pull request that is still recorded as open (every merge from before the app recorded them)", "pr_opened", "runner_verified", "issue", false],
+      ["a public pull request closed unmerged", "pr_closed", "runner_verified", "issue", false],
+      ["a branch a person took over", "pr_merged", "runner_verified", "issue", true],
+      ["a local-only repository", "pr_merged", "runner_local", "issue", false],
+      ["an item that did not come from an issue", "pr_merged", "runner_verified", "feature", false],
+    ])("is left alone for %s", async (_why, state, mode, kind, managed) => {
+      await item(203, state, mode, kind, managed);
+      expect(await run()).toMatchObject({ issuesClosed: 0 });
+      expect(issueCalls()).toEqual([]);
+      expect(gh.issues.get(203)!.state).toBe("open");
+    });
+
+    it.each([
+      ["an issue that is already closed", { state: "closed" as const }, "private_issue_already_closed"],
+      ["a number that is a pull request", { state: "open" as const, pull: true as const }, "private_issue_not_found"],
+      ["a number that is gone", undefined, "private_issue_not_found"],
+    ])("records %s and writes nothing", async (_what, there, outcome) => {
+      await item(205, "pr_merged");
+      if (there) gh.issues.set(205, there);
+      else gh.issues.delete(205);
+      expect(await run()).toMatchObject({ issuesClosed: 0, recorded: 1 });
+      expect(await cleanup(A)).toEqual([{ branch: "issue:205", outcome }]);
+      expect(issueCalls()).toEqual(["GET /repos/acme/widgets/issues/205"]);
+    });
+
+    it.each([["the app's role", () => appPool], ["the run writer's role", () => writerPool]])("is closed after the app's own queue merge with the delivery lost (%s), and the delivery's write after it changes nothing", async (_who, pool) => {
+      await item(207, "pr_opened");
+      await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [A.workItemId]);
+      await withTenant(pool(), A.accountId, (c) => recordQueueMerge(c, A.workItemId, randomUUID(), new Date("2026-10-22T11:00:00Z"), 5, true));
+      expect((await admin.query("SELECT state FROM plane_pushes WHERE work_item_id = $1", [A.workItemId])).rows).toEqual([{ state: "pr_merged" }]);
+      expect(await withTenant(appPool, A.accountId, (c) => recordPublicMerge(c, { accountId: A.accountId, workItemId: A.workItemId, codeRepo: "acme/widgets-public", prNumber: 5, intoDefault: true }))).toBe(false);
+      expect(await run()).toMatchObject({ issuesClosed: 1 });
+      expect(gh.issues.get(207)!.state).toBe("closed");
+    });
+
+    it("the app's own merge of another pull request than the record names leaves the record as it is", async () => {
+      await item(209, "pr_opened");
+      await withTenant(appPool, A.accountId, (c) => recordQueueMerge(c, A.workItemId, randomUUID(), new Date("2026-10-22T11:00:00Z"), 6, true));
+      expect((await admin.query("SELECT state FROM plane_pushes WHERE work_item_id = $1", [A.workItemId])).rows).toEqual([{ state: "pr_opened" }]);
+    });
+
+    it("the app's own merge leaves a record alone that a person took over, or that names another repository than the pairing", async () => {
+      await item(208, "pr_opened", "runner_verified", "issue", true);
+      await withTenant(appPool, A.accountId, (c) => recordQueueMerge(c, A.workItemId, randomUUID(), new Date("2026-10-22T11:00:00Z"), 5, true));
+      await admin.query("UPDATE plane_pushes SET managed_by_person_at = NULL WHERE work_item_id = $1", [A.workItemId]);
+      await admin.query("UPDATE repo_pairing SET code_repo = 'acme/another' WHERE repo_id = $1", [A.repoId]);
+      await withTenant(appPool, A.accountId, (c) => recordQueueMerge(c, A.workItemId, randomUUID(), new Date("2026-10-22T11:00:00Z"), 5, true));
+      expect((await admin.query("SELECT state FROM plane_pushes WHERE work_item_id = $1", [A.workItemId])).rows).toEqual([{ state: "pr_opened" }]);
+    });
+
+    async function parentOf(child: string, number: number): Promise<string> {
+      const parent = (await admin.query("INSERT INTO work_items (account_id, repo_id, kind, provenance, gh_number) VALUES ($1, $2, 'issue', 'internal', $3) RETURNING id", [A.accountId, A.repoId, number])).rows[0].id as string;
+      await admin.query("UPDATE work_items SET parent_id = $2 WHERE id = $1", [child, parent]);
+      gh.issues.set(number, { state: "open" });
+      return parent;
+    }
+
+    it("a planned child's merge touches no issue: it has none of its own, and the parent's stays open", async () => {
+      gh.issues.set(210, { state: "open" });
+      await admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets', execution_mode = 'runner_verified' WHERE id = $1", [A.repoId]);
+      const parent = (await admin.query("INSERT INTO work_items (account_id, repo_id, kind, provenance, gh_number) VALUES ($1, $2, 'issue', 'internal', 210) RETURNING id", [A.accountId, A.repoId])).rows[0].id as string;
+      // Only a person's approval may create a planned child; a replica session stands in for that here.
+      await admin.query("SET session_replication_role = replica");
+      const child = (await admin.query("INSERT INTO work_items (account_id, repo_id, kind, provenance, parent_id, planned_pr_key) VALUES ($1, $2, 'issue', 'internal', $3, 'api') RETURNING id", [A.accountId, A.repoId, parent])).rows[0].id as string;
+      await admin.query("SET session_replication_role = DEFAULT");
+      await admin.query("UPDATE work_items SET stage = 'merged' WHERE id = $1", [child]);
+      await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['docs/ops/']) ON CONFLICT (repo_id) DO NOTHING", [A.repoId, A.accountId]);
+      await withTenant(appPool, A.accountId, (c) => stampPlanePush(c, { accountId: A.accountId, workItemId: child, repoId: A.repoId }));
+      await admin.query("UPDATE plane_pushes SET state = 'pr_merged', head_sha = repeat('c', 40), tip_sha = repeat('c', 40), pr_number = 5, pr_url = 'https://github.com/acme/widgets-public/pull/5' WHERE work_item_id = $1", [child]);
+      expect(await run()).toMatchObject({ listed: 1, issuesClosed: 0 });
+      expect(issueCalls()).toEqual([]);
+      expect(gh.issues.get(210)!.state).toBe("open");
+    });
+
+    it("a child with an issue of its own closes only that one, and the parent's stays open", async () => {
+      await item(213, "pr_merged");
+      await parentOf(A.workItemId, 212);
+      expect(await run()).toMatchObject({ issuesClosed: 1 });
+      expect([gh.issues.get(212)!.state, gh.issues.get(213)!.state]).toEqual(["open", "closed"]);
+      expect(issueCalls()).toEqual(["GET /repos/acme/widgets/issues/213", "PATCH /repos/acme/widgets/issues/213"]);
+    });
+
+    it("is retried after a failed call, with a fixed code logged", async () => {
+      await item(206, "pr_merged");
+      gh.issuesDown = true;
+      expect(await run()).toMatchObject({ issuesClosed: 0, recorded: 0, failed: 1 });
+      expect(logs.join("\n")).toContain('"branch_cleanup.issue_close_failed"');
+      expect(logs.join("\n")).not.toContain("acme");
+      gh.issuesDown = false;
+      await dueNow();
+      expect(await run()).toMatchObject({ issuesClosed: 1, recorded: 1, failed: 0 });
+    });
+  });
+
   describe("a branch other pull requests are stacked on", () => {
     const kept = async (t: SeedRefs) => (await rowOf(t)).at(-1);
     /** A merged sandbox item whose branch is the base of an open pull request (#9, the piece stacked on it). */
@@ -631,7 +764,7 @@ describe("branch cleanup sweep [pg]", () => {
     await setItem(A, 50, "merged");
     await publishRun(A, HEAD);
     gh.refs.set("acme/widgets/fx/issue-50", HEAD);
-    expect(await sweep({ signer: null })).toEqual({ configured: false, listed: 0, deleted: 0, left: 0, prsClosed: 0, recorded: 0, failed: 0, nextDueAt: null });
+    expect(await sweep({ signer: null })).toEqual({ configured: false, listed: 0, deleted: 0, left: 0, prsClosed: 0, issuesClosed: 0, recorded: 0, failed: 0, nextDueAt: null });
     expect(gh.calls).toEqual([]);
     expect(await cleanup(A)).toBeUndefined();
     expect(await sweep()).toMatchObject({ listed: 1, deleted: 1 });

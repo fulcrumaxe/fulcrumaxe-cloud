@@ -64,7 +64,7 @@ describe('a paired public pull request: queue deliveries reach the item [pg]', (
   }
 
   /** The delivery, as GitHub sends it: the exact bytes, signed with the secret, checked, then handled. A redelivery has the same delivery id. */
-  async function deliver(item: { branch: string; number: number }, action: string, over: { merged?: boolean; reason?: string; delivery?: string; head?: string; sender?: string } = {}) {
+  async function deliver(item: { branch: string; number: number }, action: string, over: { ownBranch?: boolean; merged?: boolean; reason?: string; delivery?: string; head?: string; sender?: string } = {}) {
     const real = loadFixture<Record<string, unknown>>(over.merged ? 'pull_request.closed.merged.json' : 'pull_request.closed.unmerged.json');
     const pr = real.pull_request as Record<string, unknown>;
     const payload = {
@@ -74,7 +74,7 @@ describe('a paired public pull request: queue deliveries reach the item [pg]', (
       ...(over.sender !== undefined ? { sender: { ...(real.sender as object), type: over.sender } } : {}),
       installation: { id: refs.ghInstallationId },
       repository: { ...(real.repository as object), id: refs.ghRepoId, full_name: CODE_REPO },
-      pull_request: { ...pr, number: item.number, body: 'Mirrors a private change.', head: { ...(pr.head as Record<string, unknown>), ref: item.branch, sha: over.head ?? HEAD }, merged: over.merged === true },
+      pull_request: { ...pr, number: item.number, body: 'Mirrors a private change.', head: { ...(pr.head as Record<string, unknown>), ref: item.branch, sha: over.head ?? HEAD, ...(over.ownBranch ? { repo: { ...(real.repository as object), id: refs.ghRepoId, full_name: CODE_REPO } } : {}) }, ...(over.ownBranch ? { base: { ...(pr.base as Record<string, unknown>), ref: 'main', repo: { ...(real.repository as object), id: refs.ghRepoId, full_name: CODE_REPO, default_branch: 'main' } } } : {}), merged: over.merged === true },
     };
     const body = JSON.stringify(payload);
     const signature = `sha256=${createHmac('sha256', SECRET).update(body).digest('hex')}`;
@@ -396,5 +396,40 @@ describe('a paired public pull request: queue deliveries reach the item [pg]', (
     expect(await deliver({ branch: item.branch, number: item.number + 1 }, 'enqueued')).toMatchObject({ handled: true, result: { applied: 'skipped' } });
     expect(await deliver({ branch: 'fx/p-00000000-0000-4000-8000-000000000000', number: item.number }, 'enqueued')).toMatchObject({ handled: true, result: { applied: 'skipped' } });
     expect(await events(item.workItemId, 'merge_enqueued')).toEqual([]);
+  });
+
+  const pushState = async (workItemId: string) => (await admin.query<{ state: string }>('SELECT state FROM plane_pushes WHERE work_item_id = $1', [workItemId])).rows[0]!.state;
+
+  it.each([
+    ['the app', { sender: 'Bot' }, false],
+    ['a person', { sender: 'User' }, false],
+    ['the merge queue', { sender: 'Bot' }, true],
+  ])('the push record learns of a merge by %s, once, however often it is delivered', async (_who, over, queued) => {
+    const item = await pairedItem();
+    if (queued) await deliver(item, 'enqueued');
+    expect(await pushState(item.workItemId)).toBe('pr_opened');
+    for (let i = 0; i < 2; i++) expect(await deliver(item, 'closed', { ...over, ownBranch: true, merged: true, delivery: `merge-${item.number}` })).toMatchObject({ handled: true });
+    expect(await pushState(item.workItemId)).toBe('pr_merged');
+    expect(await stageOf(item.workItemId)).toBe('merged');
+  });
+
+  it('says so also when a read moved the item first, and says nothing for a close without a merge, a branch a person took over, or another number', async () => {
+    const late = await pairedItem();
+    await admin.query("UPDATE work_items SET stage = 'merged' WHERE id = $1", [late.workItemId]);
+    await deliver(late, 'closed', { ownBranch: true, merged: true });
+    expect(await pushState(late.workItemId)).toBe('pr_merged');
+
+    const unmerged = await pairedItem();
+    await deliver(unmerged, 'closed', { ownBranch: true });
+    expect(await pushState(unmerged.workItemId)).toBe('pr_opened');
+
+    const taken = await pairedItem();
+    await admin.query('UPDATE plane_pushes SET managed_by_person_at = now() WHERE work_item_id = $1', [taken.workItemId]);
+    await deliver(taken, 'closed', { ownBranch: true, merged: true });
+    expect(await pushState(taken.workItemId)).toBe('pr_opened');
+
+    const other = await pairedItem();
+    await deliver({ branch: other.branch, number: other.number + 1 }, 'closed', { ownBranch: true, merged: true });
+    expect(await pushState(other.workItemId)).toBe('pr_opened');
   });
 });

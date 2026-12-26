@@ -109,7 +109,7 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
     },
     async mergeGate(pool, input, extras) {
       const loaded = await loadReviewContext(pool, input.accountId, input.workItemId);
-      if (!loaded.ok) return { outcome: "refused", reason: loaded.reason };
+      if (!loaded.ok) return { outcome: "refused", reason: loaded.reason, landed: undefined };
       const c = loaded.ctx;
       try {
         // D#6 R3c: a runner_local repo's gate (find, files, CI, protection, status, merge) goes through the local-only fence.
@@ -157,12 +157,12 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
         );
         // A Stop saved while the gate was arming found nothing to take back: look again now that the arm is recorded. The same for an arm the gate now holds for private-only work.
         if (out.outcome === "merge_enqueued" || ("reasons" in out && out.reasons.includes("private_paths_left"))) await disarmHeld({ pool, openGitHub: async (p, target) => (await import("./mergeQueue")).openQueueGitHub(p, open, target) }, { accountId: input.accountId, workItemId: input.workItemId });
-        return out.outcome === "refused" ? { outcome: "refused", reason: out.reason } : { outcome: out.outcome, headSha: out.headSha, reasons: out.reasons, status: out.status };
+        return out.outcome === "refused" ? { outcome: "refused", reason: out.reason, landed: undefined } : { outcome: out.outcome, headSha: out.headSha, reasons: out.reasons, status: out.status, landed: out.landed };
       } catch (err) {
         const e = err as { name?: string; reason?: string };
         // fx-swallow-ok: a fixed code is returned and recorded; the error text can name a repository or carry GitHub's wording
         console.warn(JSON.stringify({ event: "advance.merge_gate_failed", work_item_id: input.workItemId, name: typeof e?.name === "string" ? e.name.slice(0, 60) : null, reason: typeof e?.reason === "string" ? e.reason.slice(0, 60) : null }));
-        return { outcome: "error", reason: "github_unavailable" };
+        return { outcome: "error", reason: "github_unavailable", landed: undefined };
       }
     },
   };

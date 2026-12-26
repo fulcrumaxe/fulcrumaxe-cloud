@@ -5,7 +5,7 @@
  */
 
 /** The states the item view words today. The record also allows later states; the reader shows no block for those. */
-export const PUBLIC_CHANGE_STATES = ['building', 'scanning', 'pushed', 'pr_opened', 'refused', 'pushed_pr_not_opened', 'no_public_change'] as const;
+export const PUBLIC_CHANGE_STATES = ['building', 'scanning', 'pushed', 'pr_opened', 'refused', 'pushed_pr_not_opened', 'no_public_change', 'pr_merged'] as const;
 export type PublicChangeState = (typeof PUBLIC_CHANGE_STATES)[number];
 
 export const PUBLIC_CHANGE_STATE_SENTENCE: Record<Exclude<PublicChangeState, 'refused'>, string> = {
@@ -15,6 +15,7 @@ export const PUBLIC_CHANGE_STATE_SENTENCE: Record<Exclude<PublicChangeState, 're
   pr_opened: 'PR opened',
   pushed_pr_not_opened: 'Pushed, PR not opened',
   no_public_change: 'No public change',
+  pr_merged: 'PR merged',
 };
 
 /** The reason after "Refused: ", per stored code: the push route's codes, then the worker's own (`retry_limit`, `pairing_off`, `hook_crashed`, `report_mismatch`). */

@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { readPublicPull } from "@fx/core/src/repos/planePushRecord.js";
+import { mergedIntoDefaultBranch, readPublicPull } from "@fx/core/src/repos/planePushRecord.js";
 import { removeIntentRecent } from "@fx/core/src/work-items/queueIntent.js";
 import { DEQUEUE_SUCCESS_CODES, dequeueReasonCode, enqueueDedupeKey, enqueueGeneration, enqueuedHead, personRequeueCycle, queueEscalationKey, queueRemovalActor, recordDriverEvent, removalFactReason, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
@@ -44,7 +44,7 @@ export function removalActor(removal: QueueRemovalReading | null | undefined, qu
 export interface ReconcileDeps {
   /** Opens the repository's GitHub client, only when there is something to read; null when the cloud does not read this repository. */
   /** `code`: a paired item's public repository, where its queued pull request is. Absent: the item's own repository. */
-  github(code?: { owner: string; name: string }): Promise<{ getQueueEntry(pr: PullRequestRef): Promise<QueueEntryReading>; getLastQueueRemoval?(pr: PullRequestRef): Promise<QueueRemovalReading | null> } | null>;
+  github(code?: { owner: string; name: string }): Promise<{ getQueueEntry(pr: PullRequestRef): Promise<QueueEntryReading>; getPullRequest?(pr: PullRequestRef): Promise<{ baseRef?: string; defaultBranch?: string }>; getLastQueueRemoval?(pr: PullRequestRef): Promise<QueueRemovalReading | null> } | null>;
   inTenant<T>(accountId: string, fn: (client: PoolClient) => Promise<T>): Promise<T>;
   now?(): Date;
 }
@@ -137,6 +137,8 @@ export async function reconcileHostQueued(deps: ReconcileDeps, input: { accountI
     const github = await open(row.public ?? undefined);
     const read = { repoId, prNumber: row.public?.prNumber ?? row.prNumber };
     let reading: QueueEntryReading | null = null;
+    // Whether a merged pull request's base is the default branch; the queue entry does not say, so it is read beside it.
+    let intoDefault = false;
     if (github !== null) {
       try {
         if (!(await deps.inTenant(accountId, (c) => claim(c, accountId, row.entryId, now)))) continue;
@@ -148,7 +150,12 @@ export async function reconcileHostQueued(deps: ReconcileDeps, input: { accountI
       }
       out.reads += 1;
       try {
-        reading = await github.getQueueEntry(read);
+        const entry = await github.getQueueEntry(read);
+        if (entry.merged && github.getPullRequest) {
+          const pull = await github.getPullRequest(read);
+          intoDefault = mergedIntoDefaultBranch(pull.baseRef, pull.defaultBranch);
+        }
+        reading = entry;
       } catch (err) {
         // An unreadable answer is not an answer: the entry is read again after the interval, and the no-answer limit still applies.
         reportError(err, { stage: "merge_queue.reconcile_read" });
@@ -168,7 +175,7 @@ export async function reconcileHostQueued(deps: ReconcileDeps, input: { accountI
       }
     }
     try {
-      const done = await deps.inTenant(accountId, (c) => settle(c, { accountId, repoId, row, reading, removal, pressed, now }));
+      const done = await deps.inTenant(accountId, (c) => settle(c, { accountId, repoId, row, reading, intoDefault, removal, pressed, now }));
       if (done === "settled") out.settled += 1;
       if (done === "escalated") out.escalated += 1;
     } catch (err) {
@@ -178,8 +185,8 @@ export async function reconcileHostQueued(deps: ReconcileDeps, input: { accountI
   return out;
 }
 
-async function settle(client: PoolClient, a: { accountId: string; repoId: string; row: Candidate; reading: QueueEntryReading | null; removal?: QueueRemovalReading | null; pressed?: boolean; now: Date }): Promise<"settled" | "escalated" | "none"> {
-  const { accountId, repoId, row, reading, removal, pressed = false, now } = a;
+async function settle(client: PoolClient, a: { accountId: string; repoId: string; row: Candidate; reading: QueueEntryReading | null; intoDefault: boolean; removal?: QueueRemovalReading | null; pressed?: boolean; now: Date }): Promise<"settled" | "escalated" | "none"> {
+  const { accountId, repoId, row, reading, intoDefault, removal, pressed = false, now } = a;
   const base = { workItemId: row.workItemId, prNumber: row.prNumber };
   if (reading?.merged) {
     // The queue's merge, as the webhook records it: one row per pull request and head, the entry settled as the gate's, then the item.
@@ -194,7 +201,7 @@ async function settle(client: PoolClient, a: { accountId: string; repoId: string
       if (recorded) reportError(new Error("merged head differs from the head the merge gate sent to the merge queue"), { stage: "github.merged_head_differs" });
     }
     const entry = await settlePullRequest(client, { accountId, repoId, prNumber: row.prNumber, merged: true });
-    if (entry?.entryKind === "work_item" && entry.workItemId) await recordQueueMerge(client, entry.workItemId, entry.id, new Date());
+    if (entry?.entryKind === "work_item" && entry.workItemId) await recordQueueMerge(client, entry.workItemId, entry.id, new Date(), mergedPr, intoDefault);
     return "settled";
   }
   if (reading?.state === "closed") return (await settlePullRequest(client, { accountId, repoId, prNumber: row.prNumber, merged: false })) ? "settled" : "none";

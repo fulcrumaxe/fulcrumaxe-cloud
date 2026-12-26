@@ -363,3 +363,41 @@ describe("setup_labels token purpose", () => {
     await expect(getInstallationToken({ installationId: 1, appKind: "team", purpose: "setup_labels", role: "x", scope: wide, appCredentials: creds(), requester: answer({}), cache: new InstallationTokenCache() })).rejects.toThrow(InstallationTokenError);
   });
 });
+
+/** The branch cleanup sweep closes a merged paired item's own private issue through `item_issue_close`: the same permissions, a list of two calls. */
+describe("item_issue_close installation kind", () => {
+  const one = `${ISSUES}/7`;
+  const done = { state: "closed", state_reason: "completed" };
+
+  it("mints issues write and metadata read for the one repository, reads one issue, may close it, and revokes the token on close", async () => {
+    const t = setup();
+    const http = await t.open("item_issue_close", TARGET);
+    expect(t.minted[0]).toMatchObject({ repositories: ["widgets"], permissions: { metadata: "read", issues: "write" } });
+    expect(Object.keys(t.minted[0]!.permissions as object).sort()).toEqual(["issues", "metadata"]);
+    await http.request({ method: "GET", path: one });
+    // Allowed by the client, so it is sent; this fake has no answer for it.
+    await http.request({ method: "PATCH", path: one, body: done }).catch(() => undefined);
+    expect(labelCalls(t).map((c) => [c.method, c.url.pathname, c.body])).toEqual([["GET", one, undefined], ["PATCH", one, JSON.stringify(done)]]);
+    await http.close?.();
+    expect(t.calls.at(-1)!.url.pathname).toBe("/installation/token");
+  });
+
+  it.each([
+    ["GET", ISSUES, undefined, undefined],
+    ["POST", ISSUES, { title: "t", body: "b" }, undefined],
+    ["GET", one, undefined, { state: "open" }],
+    ["PATCH", one, { state: "open", state_reason: "completed" }, undefined],
+    ["PATCH", one, { state: "closed" }, undefined],
+    ["PATCH", one, { ...done, title: "x" }, undefined],
+    ["PATCH", `${one}/labels`, done, undefined],
+    ["PATCH", "/repos/acme/other/issues/7", done, undefined],
+    ["PATCH", "/repos/acme/widgets/pulls/7", done, undefined],
+    ["DELETE", one, undefined, undefined],
+  ])("refuses %s %s before anything is sent", async (method, path, body, query) => {
+    const t = setup();
+    const http = await t.open("item_issue_close", TARGET);
+    await expect(http.request({ method: method as "GET", path: path as string, ...(body ? { body } : {}), ...(query ? { query } : {}) })).rejects.toThrow();
+    expect(labelCalls(t)).toEqual([]);
+  });
+});
+

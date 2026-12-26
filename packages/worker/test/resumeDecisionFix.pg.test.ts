@@ -110,7 +110,7 @@ describe("a parked fix round resumes through the real fix start [pg]", { timeout
       load: vi.fn(async () => ({ ok: false as const, reason: "unused" })),
       recordRound: vi.fn(async () => ({ decision: "all_passed", round: 0, recorded: [] })) as never,
       resume: async () => { throw new Error("a fix round never resumes a session"); },
-      mergeGate: vi.fn(async () => ({ outcome: "merged", headSha: HEAD, reasons: [], status: "posted" })),
+      mergeGate: vi.fn(async () => ({ outcome: "merged", headSha: HEAD, reasons: [], status: "posted", landed: undefined })),
     };
     // D#600 CX-7: the parked fix round resumes as a fresh session, started through the starter; the stand-in above (named `resume`) writes the keyed run row. `review.resume` must stay unused.
     const starter: RunStarter = {

@@ -430,6 +430,59 @@ export function cleanRefusals(list: readonly PlaneRefusalEntry[] | undefined): P
   }));
 }
 
+/** The states in which the item's public pull request can be the one a merge names. */
+const PUBLIC_PR_LIVE: readonly PlanePushState[] = ['pr_opened', 'updating', 'updated', 'waiting_person_pushed'];
+
+/** The one answer to "did this merge reach the default branch?" for every path that records a public merge. Anything unreadable is no. */
+export const mergedIntoDefaultBranch = (baseRef: unknown, defaultBranch: unknown): boolean => typeof baseRef === 'string' && baseRef !== '' && baseRef === defaultBranch;
+
+/**
+ * The only place that writes `pr_merged`; nothing else does, so a merge from before this was recorded stays as it is. A merge into any branch but the default
+ * one writes nothing: the change is not there, and the private copies must stay open. The work item is locked before the push record, the order every other
+ * writer of the two takes, so two paths that record one merge at the same moment wait for each other instead of deadlocking.
+ */
+async function writePublicMerge(client: Queryable, workItemId: string, intoDefault: boolean, sql: string, values: unknown[]): Promise<boolean> {
+  if (intoDefault !== true) return false;
+  await client.query('SELECT 1 FROM work_items WHERE id = $1 FOR UPDATE', [workItemId]);
+  const { rows } = await client.query(sql, values);
+  return rows.length > 0;
+}
+
+/**
+ * The item's public pull request merged: the push record says so, whoever merged it. Only a row of this item that names this repository, number and branch
+ * moves; a branch a person took over keeps its own state.
+ */
+export async function recordPublicMerge(client: Queryable, input: { accountId: string; workItemId: string; codeRepo: string; prNumber: number; branch?: string; intoDefault: boolean }): Promise<boolean> {
+  return writePublicMerge(
+    client,
+    input.workItemId,
+    input.intoDefault,
+    `UPDATE plane_pushes SET state = 'pr_merged', code = NULL, refusals = '[]'::jsonb
+      WHERE account_id = $1 AND work_item_id = $2 AND lower(code_repo) = lower($3) AND pr_number = $4 AND ($5::text IS NULL OR branch = $5)
+        AND managed_by_person_at IS NULL AND state = ANY ($6::text[])
+      RETURNING id`,
+    [input.accountId, input.workItemId, input.codeRepo, input.prNumber, input.branch ?? null, PUBLIC_PR_LIVE],
+  );
+}
+
+/**
+ * The same write for the app's own merge (the merge queue's tick and settle), which knows the item and the pull request it merged and not the delivery's repository:
+ * the row is the one with that number for the repository the item's repository is paired with now, so the merge is recorded even when the delivery for it is lost.
+ */
+export async function recordOwnPublicMerge(client: Queryable, workItemId: string, prNumber: number, intoDefault: boolean): Promise<boolean> {
+  return writePublicMerge(
+    client,
+    workItemId,
+    intoDefault,
+    `UPDATE plane_pushes p SET state = 'pr_merged', code = NULL, refusals = '[]'::jsonb
+       FROM repo_pairing rp
+      WHERE p.work_item_id = $1 AND rp.account_id = p.account_id AND rp.repo_id = p.repo_id AND lower(rp.code_repo) = lower(p.code_repo)
+        AND p.pr_number = $3 AND p.managed_by_person_at IS NULL AND p.state = ANY ($2::text[])
+      RETURNING p.id`,
+    [workItemId, PUBLIC_PR_LIVE, prNumber],
+  );
+}
+
 /**
  * Records an outcome the caller has ALREADY verified against GitHub (a runner's report is a hint; the hosted side reads the branch and
  * the PR first). The record is a stamp: this does not read GitHub. Returns the row, or null when nothing was recorded because the row is

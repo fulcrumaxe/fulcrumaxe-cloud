@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { LandedPublicMerge } from "../review/mergeGateRun.js";
 import type { PoolClient } from "pg";
+import { recordOwnPublicMerge } from "@fx/core/src/repos/planePushRecord.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { IllegalStageTransitionError, StageInputError } from "@fx/core/src/work-items/stages.js";
 import { reportError } from "@fx/telemetry";
@@ -40,7 +42,8 @@ import type { MergeQueueEntry, PrFacts } from "./types.js";
 
 export type QueueGateResult =
   /** A plan write-back's merge also carries the dial it was decided on and the head merged: the receipt names them. */
-  | { outcome: "merged"; dial?: MergeDial; sha?: string }
+  /** `landed`: a paired item's merge of its public pull request (absent: the entry's own). Required, so that no wrapper can drop it. */
+  | { outcome: "merged"; dial?: MergeDial; sha?: string; landed: LandedPublicMerge | undefined }
   | { outcome: "merge_delegated" }
   /** D#694 B5: the gate put the pull request in the merge queue of the host. B6-3: the entry gives the slot back and reads as "queued to merge" from its facts until the webhook records the end. */
   | { outcome: "merge_enqueued" }
@@ -288,7 +291,7 @@ async function takeAndRun(deps: QueueTickDeps, input: { accountId: string; repoI
         const merged = await markMerged(c, { accountId, entryId: held.id, mergedBy: "gate", holder });
         // MQ-WIRE-1: the merge is a fact about GitHub, so the item records it now, in the same transaction, as the pull_request webhook would (same stage
         // writer, same markers: build slot, planned-PR siblings, branch cleanup). A webhook that follows finds the item already merged and is a no-op.
-        if (merged?.entryKind === "work_item" && merged.workItemId) await recordQueueMerge(c, merged.workItemId, held.id, deps.now?.() ?? new Date());
+        if (merged?.entryKind === "work_item" && merged.workItemId) await recordQueueMerge(c, merged.workItemId, held.id, deps.now?.() ?? new Date(), gate.landed?.prNumber ?? held.prNumber, gate.landed?.intoDefault === true);
         // The plan update the gate merged by policy leaves its receipt, whatever `markMerged` answered: it keys on the gate's own fact (written straight after the merge call),
         // so an entry GitHub's webhook already settled as a person's merge still gets it. A savepoint: a miss is reported, the merge stands.
         if (held.entryKind === "plan_writeback" && held.planWritebackId !== null) {
@@ -379,7 +382,10 @@ async function queueInfoOf(deps: QueueTickDeps, pr: PullRequestRef): Promise<{ m
 }
 
 /** Moves the entry's item to `merged`. GitHub has already merged, so the entry's merged state never rolls back: an item that cannot legally move there (already merged, closed, not at a pull-request stage) or an `at` ahead of the database clock is refused by recordStage before it writes anything, and is left to the webhook and the slot sweep. */
-export async function recordQueueMerge(client: PoolClient, workItemId: string, entryId: string, at: Date): Promise<void> {
+export async function recordQueueMerge(client: PoolClient, workItemId: string, entryId: string, at: Date, prNumber: number, intoDefault: boolean): Promise<void> {
+  // A paired item's push record learns of the merge here too, in this transaction: with the delivery lost nothing else would tell it (the item is already merged, so
+  // the stale pull-request read does not look at it) and the private pull request and issue would stay open. The delivery that follows changes nothing.
+  await recordOwnPublicMerge(client, workItemId, prNumber, intoDefault);
   try {
     await recordStage(client, { workItemId, toStage: "merged", at, source: "webhook", sourceRef: `merge_queue:${entryId}` });
   } catch (err) {

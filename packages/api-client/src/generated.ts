@@ -617,7 +617,7 @@ export interface Operations {
         sentence: string;
       }) | (null);
       public_change?: ({
-        state: "building" | "scanning" | "pushed" | "pr_opened" | "refused" | "pushed_pr_not_opened" | "no_public_change";
+        state: "building" | "scanning" | "pushed" | "pr_opened" | "refused" | "pushed_pr_not_opened" | "no_public_change" | "pr_merged";
         code: string | null;
         sentence: string;
         repo: string;

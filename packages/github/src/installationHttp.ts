@@ -78,7 +78,7 @@ import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetecto
  *     GitHub's own `message` cut short. It never hears a token, a header or a request body.
  */
 
-export type InstallationHttpKind = "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "issue_read" | "engine_checks_read" | "setup_finish" | "setup_ready" | "repo_signals" | "leak_response";
+export type InstallationHttpKind = "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "item_issue_close" | "issue_read" | "engine_checks_read" | "setup_finish" | "setup_ready" | "repo_signals" | "leak_response";
 
 export interface InstallationHttpRequest {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -314,7 +314,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
       ...(kind === "repo_signals" ? { purpose: "preview_read" as const, role: "repo_signals" } : {}),
       ...(kind === "issue_read" ? { purpose: "issue_read" as const, role: "issue_read", scope: { repositories: [target.name] as [string], permissions: ISSUE_READ_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
       ...(kind === "engine_checks_read" ? { purpose: "engine_checks_read" as const, role: "engine_checks_read", scope: { repositories: [target.name] as [string], permissions: ENGINE_CHECKS_READ_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
-      ...(kind === "setup_labels" || kind === "twin_issue" ? { purpose: "setup_labels" as const, role: "setup_labels", scope: { repositories: [target.name] as [string], permissions: SETUP_LABELS_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
+      ...(kind === "setup_labels" || kind === "twin_issue" || kind === "item_issue_close" ? { purpose: "setup_labels" as const, role: "setup_labels", scope: { repositories: [target.name] as [string], permissions: SETUP_LABELS_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
     });
     const prefix = `/repos/${target.owner}/${target.name}/`;
     // The repository itself (`GET /repos/<owner>/<name>`, no trailing slash) is also allowed, for GET only: D#6 R3b reads its `private` flag.
@@ -328,7 +328,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
 
     return {
       async close() {
-        if (kind === "branch_delete" || kind === "branch_sync" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "issue_read" || kind === "engine_checks_read" || kind === "setup_finish" || kind === "setup_ready") await revokeInstallationToken(token);
+        if (kind === "branch_delete" || kind === "branch_sync" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "item_issue_close" || kind === "issue_read" || kind === "engine_checks_read" || kind === "setup_finish" || kind === "setup_ready") await revokeInstallationToken(token);
       },
       async request(raw) {
         // Snapshot every field of the request exactly once; from here on only the snapshot is used (checks, URL, body, log), so a caller's accessor
@@ -380,6 +380,14 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
           // D#845 ON-27d3: and the one label the twin's sync pull request carries, put on a pull request of this repository.
           const label = req.method === "POST" && req.path.startsWith(`${prefix}issues/`) && req.path.endsWith("/labels") && /^[1-9][0-9]{0,9}$/.test(req.path.slice(`${prefix}issues/`.length, -"/labels".length)) && req.query === undefined && isRecord(b) && Object.keys(b).join() === "labels" && Array.isArray(b["labels"]) && b["labels"].length === 1 && b["labels"][0] === "fx-twin-sync";
           if (!create && !label) throw new InstallationHttpError("path_refused");
+        }
+        // `item_issue_close` holds issues:write, so it gets the narrowest list there is: read one issue by number, and close it as completed. Nothing else.
+        if (kind === "item_issue_close") {
+          const number = req.path.startsWith(`${prefix}issues/`) ? req.path.slice(`${prefix}issues/`.length) : "";
+          const b = req.body;
+          const read = req.method === "GET" && b === undefined;
+          const close = req.method === "PATCH" && isRecord(b) && Object.keys(b).sort().join() === "state,state_reason" && b["state"] === "closed" && b["state_reason"] === "completed";
+          if (!/^[1-9][0-9]{0,9}$/.test(number) || req.query !== undefined || !(read || close)) throw new InstallationHttpError("path_refused");
         }
         // `engine_checks_read`: `POST /graphql` with the one pinned document, for this repository. Nothing else.
         if (kind === "engine_checks_read" && !(req.method === "POST" && req.path === GRAPHQL_PATH && req.query === undefined && pinnedRequiredChecksBody(req.body, { owner: target.owner, name: target.name }) !== undefined)) throw new InstallationHttpError("path_refused");
@@ -474,7 +482,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
         }
         if (kind === "read" && req.method !== "GET" && !graphql && !pinnedGate) throw new InstallationHttpError("method_refused");
         // PATCH is for `runner_pr` (closing a pull request), and a few exact ones; the other kinds never needed it and never get it.
-        if (req.method === "PATCH" && kind !== "runner_pr" && kind !== "receipt_block" && kind !== "retraction" && kind !== "merge_gate") throw new InstallationHttpError("method_refused");
+        if (req.method === "PATCH" && kind !== "runner_pr" && kind !== "receipt_block" && kind !== "retraction" && kind !== "merge_gate" && kind !== "item_issue_close") throw new InstallationHttpError("method_refused");
         // D#598 P3c: `merge_gate` (pull_requests:write) may PATCH one thing: a pull request's base, a body of exactly `{ base }`. Any other body, a query, or any other path is refused.
         if (kind === "merge_gate" && req.method === "PATCH") {
           const b = req.body as Record<string, unknown> | undefined;

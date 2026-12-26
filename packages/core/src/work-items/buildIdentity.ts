@@ -211,6 +211,15 @@ async function recordedBranch(client: Pick<PoolClient, "query">, accountId: stri
 }
 
 /**
+ * The number of the issue the item ITSELF came from, or null. Not `BuildIdentity.issueNumber`, which for a planned PR child is the parent's: a caller that closes or
+ * writes to "this item's issue" must use this one, or a child's merge would act on the parent's issue. A planned PR child has none.
+ */
+export async function readOwnIssueNumber(client: Pick<PoolClient, "query">, accountId: string, workItemId: string): Promise<number | null> {
+  const found = await client.query<{ gh_number: string | null }>(`SELECT w.gh_number::text AS gh_number FROM work_items w WHERE w.account_id = $1 AND w.id = $2`, [accountId, workItemId]);
+  return positiveInt(found.rows[0]?.gh_number ?? null);
+}
+
+/**
  * The identity of one work item. `client` must be under the item's tenant (`withTenant`). For a child with `purpose: "start"` it takes the child's launch lock (see `childBuildBlocker`),
  * so call it in a short transaction of its own, not inside a long one.
  *

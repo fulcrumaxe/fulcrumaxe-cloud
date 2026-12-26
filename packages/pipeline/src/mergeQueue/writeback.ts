@@ -114,7 +114,7 @@ export async function gatherEvidence(port: NonNullable<Awaited<ReturnType<Writeb
 }
 
 export type WritebackGateResult =
-  | { outcome: "merged"; dial: MergeDial; sha: string }
+  | { outcome: "merged"; dial: MergeDial; sha: string; landed: undefined }
   | { outcome: "head_moved" }
   | { outcome: "pr_not_open" }
   | { outcome: "ready_human_merges"; reasons: readonly string[] };
@@ -176,7 +176,7 @@ export async function runWritebackGate(
     await deps.inTenant(input.accountId, (c) => writePlanWritebackMergeFact(c, { planWritebackId: input.planWritebackId, headSha: decided.sha, chosen, dialVersion: dial.version })).catch((err) => {
       reportError(err, { stage: "merge.receipt", code: "merge_receipt_failed" });
     });
-    return { outcome: "merged", dial, sha: decided.sha };
+    return { outcome: "merged", dial, sha: decided.sha, landed: undefined };
   }
   if ("httpStatus" in out && out.httpStatus === 409) return { outcome: "head_moved" };
   return { outcome: "ready_human_merges", reasons: ["merge_call_refused"] };

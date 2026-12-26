@@ -131,6 +131,7 @@ export async function tickMergeQueueRepo(deps: MergeQueueTickerDeps, target: { a
         if (res.outcome === "refused" || res.outcome === "error") throw new Error(`merge queue: gate ${res.outcome}`);
         switch (res.outcome) {
           case "merged":
+            return { outcome: res.outcome, landed: res.landed };
           case "merge_delegated":
           // D#694 B5: in the host's queue; the tick holds the entry settled and does not ask the gate again.
           case "merge_enqueued":
@@ -231,7 +232,7 @@ export function sweepMergeQueue(deps: MergeQueueTickerDeps): Promise<mergeQueue.
         {
           github: async (code) => {
             const github = await openQueueGitHub(deps.pool, deps.open ?? openInstallationHttp, { ...target, code });
-            return github ? { getQueueEntry: (pr) => github.getQueueEntry!(pr), getLastQueueRemoval: (pr) => github.getLastQueueRemoval!(pr) } : null;
+            return github ? { getQueueEntry: (pr) => github.getQueueEntry!(pr), getPullRequest: (pr) => github.getPullRequest(pr), getLastQueueRemoval: (pr) => github.getLastQueueRemoval!(pr) } : null;
           },
           inTenant: (accountId, fn) => withTenant(deps.pool, accountId, fn),
         },

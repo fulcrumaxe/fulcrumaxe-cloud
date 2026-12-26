@@ -170,6 +170,27 @@ describe("reconcile of entries waiting in the host's queue [pg]", () => {
     expect(await facts(unknown.it, "escalated")).toEqual(["merged_head_differs"]);
   });
 
+  it.each([["main", "pr_merged"], ["release", "pr_opened"]])("a lost queue merge into %s leaves the push record %s", async (base, state) => {
+    const { r, it } = await paired();
+    await db.admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/public', ARRAY['docs/ops/']) ON CONFLICT (repo_id) DO NOTHING", [r.repoId, r.accountId]);
+    await db.admin.query(
+      `INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, state, head_sha, tip_sha, pr_number, pr_url, source_head) VALUES ($1, $2, $3, 'acme/public', $4, 'pr_opened', $5, $5, $6, 'https://github.com/acme/public/pull/1', $7)`,
+      [r.accountId, it.workItemId, r.repoId, "d".repeat(64), it.head, it.pr + 1000, PRIVATE_HEAD],
+    );
+    await reconcileHostQueued(
+      {
+        github: async () => ({
+          getQueueEntry: async () => ({ state: "closed" as const, merged: true, headSha: it.head, entry: null }),
+          getPullRequest: async () => ({ baseRef: base, defaultBranch: "main" }),
+        }),
+        inTenant: (id, fn) => withTenant(db.pureAppUserPool, id, fn),
+      },
+      { accountId: r.accountId, repoId: r.repoId, maxReads: 5 },
+    );
+    expect((await r.entry(7)).state).toBe("merged");
+    expect((await db.admin.query("SELECT state FROM plane_pushes WHERE work_item_id = $1", [it.workItemId])).rows).toEqual([{ state }]);
+  });
+
   it("a paired item's entry is read on its public pull request: the merge is recorded with the public number, a person's removal under the private pair", async () => {
     for (const merged of [true, false]) {
       const { r, it } = await paired();
