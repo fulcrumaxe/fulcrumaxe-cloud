@@ -613,7 +613,8 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
     let handoff: { deadline: Date } | undefined;
     // The first heartbeat and the first events batch are an interval away, so a run that is refused or repeated at once sends neither.
     const lease = startLease({ onHandoff: (deadline) => {
-      if (!takeoverOpen || tookOver || handoff !== undefined) return;
+      // A check-only run is never moved: a move would push and report work that is not there, and drop the check's result. It finishes its check.
+      if (!takeoverOpen || tookOver || handoff !== undefined || job.check_only !== undefined) return;
       handoff = { deadline };
       void interruptAgent();
     }, client: clientOf(claimed.runId), clock: deps.clock, runId: claimed.runId, leaseGeneration: claimed.leaseGeneration, ...(deps.heartbeatMs === undefined ? {} : { heartbeatMs: deps.heartbeatMs }), ...(deps.flushMs === undefined ? {} : { flushMs: deps.flushMs }), say: (line) => deps.onStep?.(`fx-runner: run ${claimed.runId}: ${line}`), ...(deps.activityFlushMs === undefined ? {} : { activityFlushMs: deps.activityFlushMs }) });
@@ -699,7 +700,9 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
         // An id the price table lacks is refused first, so a fix round with a bad hint starts no process, mirror fetch or ticketed session.
         // `runJob` keeps its own check for callers that do not come through here.
         if (cliModelFor(job, deps.run.defaultModel) === undefined) result = { status: "failed", reason: "model_unsupported" };
-        else if ((notReady = deps.credentialsReady?.()) !== undefined) result = { status: "failed", reason: notReady };
+        else if (job.check_only === undefined && (notReady = deps.credentialsReady?.()) !== undefined) result = { status: "failed", reason: notReady };
+        // A microVM run cannot start without its agent, so it never lists the capability and is never offered this.
+        else if (job.check_only !== undefined && deps.engine === "microvm") result = { status: "failed", reason: "model_unsupported" };
         else if (deps.engine === "microvm" && onHost && deps.hostSandbox === undefined) result = { status: "failed", reason: "browser_not_connected" };
         // Bug 135 part 2: a no-checkout role (the researcher) runs only with its owner's opt-in, never in a microVM (which carries the repository in); refused before any workspace or process exists.
         else if (NO_CHECKOUT_ROLES.has(job.role) && (deps.researcherWeb?.() !== true || deps.engine === "microvm")) result = { status: "failed", reason: "researcher_web_off" };
@@ -712,7 +715,9 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
           // workspace is left unused and the run starts fresh on the tip (C25 section 1.4). The decision is made here, before the run starts.
           const grant: JobAllowanceGrant | undefined = job.sandbox_allowances === undefined ? undefined : { entries: job.sandbox_allowances.entries, commandTimeoutS: job.sandbox_allowances.command_timeout_s, storeKey: storeKeyOf(job.repo) };
           let planSession = deps.run.planSession;
-          const wanted = job.continues === null ? undefined : deps.run.planSession(job.continues);
+          // A check-only job starts from a clean copy, whatever session and workspace are kept for the branch.
+          if (job.check_only !== undefined) { const fresh = { kind: "fresh", branch: job.continues?.branch ?? null } as const; planSession = () => fresh; }
+          const wanted = job.continues === null || job.check_only !== undefined ? undefined : deps.run.planSession(job.continues);
           if (job.continues !== null && wanted?.kind === "resume" && !vmRun && deps.run.workspaces.owns(wanted.workspace) && !holdName(wanted.workspace.split(/[\\/]/).pop() ?? "")) {
             const fresh = { kind: "fresh", branch: job.continues.branch } as const;
             planSession = () => fresh;
@@ -750,6 +755,8 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
             if (noCheckout) return;
             const prepared = await git.prepare(job, claimed, workspace);
             if (stopRun.aborted) throw new GitPathError("git_stopped");
+            // The head at the claim, not at the order: the branch was fetched just now, and a check of any other commit would answer nothing that was asked.
+            if (job.check_only !== undefined && (await git.tip?.(job, workspace)) !== job.check_only.head_sha) throw new GitPathError("head_moved");
             started.base = prepared.base;
             if (prepared.updatedTo !== undefined) started.updatedTo = prepared.updatedTo;
             // The start commit is recorded here, in the daemon's own memory, before the agent can run: the run-end hook reads this and never the checkout.
@@ -819,7 +826,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
             // The agent could not touch the lockfile; the runner does it, so the check's frozen install and the published change both see a lockfile that matches the manifests.
             // Note: `clearStubs(workspace)` above runs once BEFORE `stop()`. It is a host-side unlink of the sandbox's placeholders, not a git call; a second clear runs after the stop.
             // A confined read-only role (the claim verifier, the discovery analyst) cannot change a file, so there is no manifest edit to bring the lockfile up to date for.
-            const syncsLockfile = deps.lockfileSync !== undefined && started.base !== undefined && !CONFINED_READ_ROLES.has(job.role);
+            const syncsLockfile = deps.lockfileSync !== undefined && started.base !== undefined && job.check_only === undefined && !CONFINED_READ_ROLES.has(job.role);
             // The agent's process tree must be gone before the runner reads or writes the workspace on the host (the lockfile update, the check's reads): its hook fires on the
             // result event, and a tool call's background process may still be running (CWE-367). `stop` ends the whole group and waits; the sandbox itself stays, so the check
             // below still launches under its rules. It runs for the check whether or not a lockfile update is wired.
@@ -1074,7 +1081,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
       let published: Published = { pushed: false };
       try {
         // Bug 135 part 2: a no-checkout role has no start commit and nothing to publish.
-        if (!NO_CHECKOUT_ROLES.has(job.role)) {
+        if (!NO_CHECKOUT_ROLES.has(job.role) && job.check_only === undefined) {
           if (started.base === undefined) throw new GitPathError("push_failed");
           clearStubs(result.workspace);
           published = await git.publish(job, claimed, result.workspace, started.base, () => lease.ended() !== undefined);
@@ -1101,7 +1108,8 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
       // pushed nothing, and `done` carries the closed reason so the cloud takes its no-commit path. If a commit was pushed after all, the skipped check is a check that did not pass, as before.
       const noChange = checked?.body.reason === "no_change" && !published.pushed;
       // The check's result names the commit this run published, so that the cloud can hold or clear that commit and no other. Nothing published: none.
-      const checkBody = checked === undefined ? undefined : published.pushed ? { ...checked.body, commit: published.sha } : checked.body;
+      const ranOn = published.pushed ? published.sha : job.check_only?.head_sha;
+      const checkBody = checked === undefined ? undefined : ranOn !== undefined ? { ...checked.body, commit: ranOn } : checked.body;
       if (checked !== undefined && !checked.passed && !noChange) {
         await lease.flush();
         const stoppedAtCheck = lease.ended();
@@ -1115,7 +1123,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
       // unexpected error is the closed outcome `failed`, and a cloud that ended the run ends this one too.
       const mirrorDir = deps.planePush !== undefined && !NO_CHECKOUT_ROLES.has(job.role) && (enters(job) || republishes(job) || (firstPublishes(job) && deps.planePush.baseLedger.read(claimed.runId) !== undefined)) ? git.mirrorDir?.(job) : undefined;
       // A run the cloud has already ended, or a daemon that is shutting down, asks for nothing: the hook's first call would be a token request.
-      if (deps.planePush !== undefined && mirrorDir !== undefined && lease.ended() === undefined && !stopRun.aborted) {
+      if (deps.planePush !== undefined && mirrorDir !== undefined && job.check_only === undefined && lease.ended() === undefined && !stopRun.aborted) {
         const outcome = await deps.planePush
           .run({ runId: claimed.runId, leaseGeneration: claimed.leaseGeneration, repo: { owner: job.repo.owner, name: job.repo.name }, mirrorDir, privateHead: published.pushed ? published.sha : firstPublishes(job) ? started.base : undefined, ...(!published.pushed && republishes(job) ? { tipHead: started.base } : {}), signal: stopRun })
           .catch((): PlanePushOutcome => ({ kind: "failed" }));

@@ -19,7 +19,7 @@ import { cleanResumedWorkspace, type SandboxedPurge } from "./resumeClean.js";
 import { pushSinkOf, type PushLog } from "./pushLog.js";
 import { publishBranch, PUSH_BRANCH_PREFIX, pushPlan, workspaceHead, type PushLease, type Published } from "./push.js";
 
-export type GitJob = Pick<Job, "repo" | "continues" | "branch_prefix" | "role" | "review"> & { check?: Job["check"]; job_id?: string };
+export type GitJob = Pick<Job, "repo" | "continues" | "branch_prefix" | "role" | "review"> & { check?: Job["check"]; check_only?: Job["check_only"]; job_id?: string };
 
 /** The only roles whose commits are pushed (C25 section 3.2). Any other role's commit stays in its workspace, which is discarded. */
 export const PUSHING_ROLES: ReadonlySet<string> = new Set(["executor", "docs-writer"]);
@@ -157,7 +157,7 @@ export async function mirrorNixSource(git: Git, dir: string, sha: string): Promi
  * Only a job that pushes and carries a check, on a branch it continues, is touched; a review, a first build (cut from the default branch's tip a moment ago) and every other role are left as they are.
  */
 export async function updateWorkspaceBranch(git: Git, mirrorDir: string, job: GitJob, workspace: string): Promise<{ updatedTo?: string } | null> {
-  if (job.continues === null || job.check === undefined || (job.review ?? null) !== null || !PUSHING_ROLES.has(job.role)) return {};
+  if (job.continues === null || job.check === undefined || job.check_only !== undefined || (job.review ?? null) !== null || !PUSHING_ROLES.has(job.role)) return {};
   const target = (await git.run("mirror_failed", ["-C", mirrorDir, "rev-parse", "--verify", "HEAD^{commit}"])).trim();
   const result = await mergeDefaultInto(git, workspace, target);
   if (result.kind === "conflict") throw new GitPathError("base_conflict");
@@ -219,6 +219,6 @@ export function createGitPath(deps: GitPathDeps): GitPath {
     checkBase: (job, sha) => mirrorCheckBase(git, mirrors.dir(job.repo), sha),
     nixSource: (job, sha) => mirrorNixSource(git, mirrors.dir(job.repo), sha),
     publish: async (job, lease, workspace, base, stopped) =>
-      !PUSHING_ROLES.has(job.role) ? { pushed: false } : publishBranch(git, mirrors.dir(job.repo), mirrors.url(job.repo), workspace, base, lease, snapshotsRoot, { continues: job.continues, ...(stopped === undefined ? {} : { stopped }), ...pushSinkOf(deps.pushLog, job) }),
+      !PUSHING_ROLES.has(job.role) || job.check_only !== undefined ? { pushed: false } : publishBranch(git, mirrors.dir(job.repo), mirrors.url(job.repo), workspace, base, lease, snapshotsRoot, { continues: job.continues, ...(stopped === undefined ? {} : { stopped }), ...pushSinkOf(deps.pushLog, job) }),
   };
 }

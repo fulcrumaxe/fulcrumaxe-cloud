@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -30,6 +31,7 @@ import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/stric
  * D#6 R-CHK-2 in the job handler: where the check sits in a run, and what was and was not called on each path. The check step itself is proved on real processes
  * in checkStep.test.ts and the sandbox launch on real bubblewrap in hostSandboxCheck.bwrap.test.ts; here it is a recording stand-in.
  */
+const sha256Hex = (t: string): string => createHash("sha256").update(t).digest("hex");
 const BASE = "a".repeat(40);
 const HEAD = "b".repeat(40);
 const PIN = "c".repeat(40);
@@ -131,7 +133,7 @@ function rig(over: { kinds?: Record<string, "modified" | "added" | "other"> | "t
         // The sandbox still exists while the check runs: it is deleted after.
         checkInputs.push({ base: input.base, baseDir: input.baseDir, argv: input.check.argv, devShell: input.check.dev_shell });
         input.launch(input.check.argv, input.check.dev_shell);
-        over.onCheck?.();
+        await over.onCheck?.();
         if (over.hangUntilStopped !== undefined) {
           // A check that waits on something that never comes (as the live one waited on the network): it ends only when the run is stopped, as the real step ends its process group.
           over.hangUntilStopped.onStart();
@@ -150,7 +152,7 @@ function rig(over: { kinds?: Record<string, "modified" | "added" | "other"> | "t
     async claim(job: ReturnType<typeof jobFor>): Promise<Claimed> {
       cloud.enqueue(signRaw(job) as never);
       const claimed = await client.claim();
-      if (claimed.kind !== "claimed") throw new Error("expected a claim");
+      if (claimed.kind !== "claimed") throw new Error("expected a claim " + JSON.stringify(claimed).slice(0, 600));
       return claimed;
     },
   };
@@ -159,6 +161,44 @@ function rig(over: { kinds?: Record<string, "modified" | "added" | "other"> | "t
 const withCheck = (check: typeof CHECK | undefined = CHECK) => jobFor({ sandbox_allowances: { entries: ENTRIES, command_timeout_s: 600 }, ...(check === undefined ? {} : { check }) });
 const bodies = (suffix: string): Array<Record<string, unknown>> => cloud.seen.filter((s) => s.path.endsWith(suffix)).map((s) => s.body as Record<string, unknown>);
 const runEnded = () => bodies("/events").flatMap((b) => (b.events as Array<Record<string, unknown>>).filter((e) => e.type === "run_ended"));
+
+describe("a check-only job", () => {
+  const checkOnly = (head = HEAD) => jobFor({ sandbox_allowances: { entries: ENTRIES, command_timeout_s: 600 }, check: CHECK, check_only: { head_sha: head }, task: { kind: "fix", prompt: "p", prompt_sha256: sha256Hex("p") }, continues: { parent_run_id: "11111111-1111-4111-8111-111111111111", session_id: null, branch: BRANCH } } as never);
+
+  it.each([["passes", undefined, []], ["fails", { passed: false, body: FAILED }, ["check_failed"]]] as const)("runs the check on the ordered commit and nothing else, when it %s: no agent, no push, no publish hook, and done names the commit", async (_n, outcome, ends) => {
+    const r = rig({ tip: HEAD, ...(outcome === undefined ? {} : { outcome }) });
+    const result = await r.handle(await r.claim(checkOnly()));
+    expect(result.status).toBe("completed");
+    expect(runEnded().map((e) => e.reason)).toEqual(ends);
+    expect(r.starts.map((s) => s.agentless)).toEqual([true]);
+    expect(r.order).not.toContain("publish");
+    expect(r.order).not.toContain("hook");
+    expect(r.order).toContain("check");
+    expect(bodies("/done").map((b) => b.check)).toEqual([{ ...(outcome === undefined ? PASSED : FAILED), commit: HEAD }]);
+  });
+
+  it("is not moved when the cloud asks: it finishes its check, sends done with the result and reports no handoff", async () => {
+    const deadline = new Date(Date.now() + 300_000).toISOString();
+    const r = rig({ tip: HEAD, heartbeatMs: 15, onCheck: async () => {
+      cloud.force.heartbeat.push({ status: 200, body: { continue: true, lease_expires_at: new Date(Date.now() + 90_000).toISOString(), handoff: { requested: true, deadline } } });
+      while (cloud.force.heartbeat.length > 0) await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } });
+    expect((await r.handle(await r.claim(checkOnly()))).status).toBe("completed");
+    expect(r.order).not.toContain("publish");
+    expect(bodies("/done").map((b) => b.check)).toEqual([{ ...PASSED, commit: HEAD }]);
+    expect(runEnded()).toEqual([]);
+  });
+
+  it("a branch that moved since the order runs nothing and says so", async () => {
+    const r = rig({ tip: BASE });
+    await r.handle(await r.claim(checkOnly()));
+    expect(r.order).not.toContain("agent");
+    expect(r.order).not.toContain("check");
+    expect(bodies("/done")).toEqual([]);
+    expect(runEnded()).toMatchObject([{ reason: "runner_setup", detail: "head_moved" }]);
+  });
+});
 
 describe("a job with a check", () => {
   it("runs it after the agent and before the branch is pushed, while the sandbox still exists, then done carries the result", async () => {

@@ -55,7 +55,7 @@ Permissions and credentials: the top-level token is `contents: read`. The jobs t
 
 ## Rolling the cloud back under newer runners
 
-The cloud is deployed before runners that speak a newer protocol, and rolled back after them: put the runners back first, then the cloud. An older cloud refuses a newer runner at `hello`, and a runner already connected would have its reports refused, because the older strict schema does not know their new fields.
+The cloud is deployed before runners that speak a newer protocol, and rolled back after them: put the runners back first, then the cloud. An older cloud refuses a newer runner at `hello`, and a runner already connected would have its reports refused, because the older strict schema does not know their new fields. A check-only job (capability `check_only_v1`, refusal detail `head_moved`) is new in this way: it is offered only to a runner that lists the capability, and the runner leaves the capability out for a cloud that refuses it. A job already offered has to finish or expire before the cloud is rolled back.
 
 ## Dependabot
 

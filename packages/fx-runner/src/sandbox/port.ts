@@ -30,6 +30,8 @@ export interface NetworkRule {
 
 export interface StartDetachedOptions extends Omit<StartOptions, "onEvent" | "sandboxSpec"> {
   role: string;
+  /** A check-only job: the sandbox's rules are set up as for any start, so the check launches under them, and no agent is started. */
+  agentless?: true;
   onSession?: (sessionId: string) => void | Promise<void>;
   onStage?: (stage: "sandbox_ready" | "cloned") => void | Promise<void>;
   clone?: { owner: string; name: string };

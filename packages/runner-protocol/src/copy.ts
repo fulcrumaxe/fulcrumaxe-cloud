@@ -145,6 +145,7 @@ export type CopyKey = keyof typeof COPY;
  * none holds a path, a code or text from the agent. The last three are the rulings' exact words (`COPY`).
  */
 export const GIT_PATH_LINES = {
+  head_moved: "The branch was no longer at the commit the check was ordered for, so nothing was run.",
   push_ref_refused: "The runner would not publish the agent's work, because it was not shaped like a run's branch. Nothing was published. Build again.",
   snapshot_refused: "The runner could not safely copy the agent's work out of its folder (it may be too large), so nothing was published. Build again.",
   push_failed: "The runner could not push the agent's work to GitHub with your git credentials, so nothing was published. Check that git can push to this repository from that machine, then Build again.",

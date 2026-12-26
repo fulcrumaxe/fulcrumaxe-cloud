@@ -109,7 +109,7 @@ export const JOB_SKIP_REASON = "inside a runner job (FX_RUNNER_JOB=1): the neste
  * so the runner refuses it (`socat_untrusted`) and the suites that call `checkLaunch` failed with "no launch". They skip with the refusal's own sentence instead.
  * `io` is the trust the suite's own host answers with: the real one by default; `trustIo(ROOT_TRUST)` for a suite that builds its host with `withRootTrust`.
  */
-export function checkCanLaunch(bwrap: string | undefined, io: CloserPythonIo = trustIo({})): boolean {
+export function checkCanLaunch(bwrap: string | undefined = BWRAP_PATHS.find((candidate) => existsSync(candidate)), io: CloserPythonIo = trustIo({})): boolean {
   if (!bwrapCanCreateNamespaces(bwrap)) return false;
   try {
     resolveSandboxTools(process.env["PATH"] ?? "", {}, io);
