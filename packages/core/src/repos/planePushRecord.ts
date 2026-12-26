@@ -1,3 +1,4 @@
+import { lostCheckSql } from '../work-items/checkFailure.js';
 import { TERMINAL_WORK_ITEM_STAGES } from '../work-items/stages.js';
 import { SCOPE_REFUSAL_EVENT } from '../work-items/scopeRefusal.js';
 import { HELD_UPDATE_CODES } from '../work-items/baseSync.js';
@@ -128,7 +129,8 @@ export const BASE_FIX_OWED = 'plane.base_fix_owed';
 export async function readBaseFixDue(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<boolean> {
   const { rows } = await client.query<{ owed: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND e.kind = $3) AS owed
-       FROM agent_runs r WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.role = 'executor' AND r.status NOT IN ('refused_spend', 'cancelled') ORDER BY r.created_at DESC, r.id LIMIT 1`,
+       FROM agent_runs r WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.role = 'executor' AND r.status NOT IN ('refused_spend', 'cancelled')
+        AND NOT EXISTS (SELECT 1 FROM run_checks c WHERE c.account_id = r.account_id AND c.run_id = r.id AND ${lostCheckSql('c')}) ORDER BY r.created_at DESC, r.id LIMIT 1`,
     [accountId, workItemId, BASE_FIX_OWED],
   );
   return rows[0]?.owed === true;

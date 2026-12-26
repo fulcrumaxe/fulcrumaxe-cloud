@@ -1152,6 +1152,15 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
       expect(await moves()).toEqual([]);
     });
 
+    it("a fix round whose check could not get a sandbox is not a round: the automatic fix is still due for the next press", async () => {
+      await firstRefused();
+      await setStage("pr_opened");
+      const run = randomUUID();
+      await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'runner', 'failed')", [run, A.accountId, A.workItemId]);
+      await admin.query("INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, summary, reason) VALUES ($1, $2, NULL, 0, false, 'x', 'sandbox_unavailable')", [A.accountId, run]);
+      expect(await withTenant(adminPool, A.accountId, (c) => readScanFixDue(c, A.accountId, A.workItemId))).toEqual(refusals);
+    });
+
     it("the runner's recorded refusal makes the one automatic fix round due, until a run has had it", async () => {
       await firstRefused();
       await setStage("pr_opened");

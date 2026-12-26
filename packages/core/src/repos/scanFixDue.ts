@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { lostCheckSql } from '../work-items/checkFailure.js';
 import { automaticRestartHolds } from '../decisions/childLaunch.js';
 import { readStartBlock } from '../work-items/startBlock.js';
 import { PUBLISH_ATTEMPT_LIMIT, readPlanePush, type PlaneRefusalEntry } from './planePushRecord.js';
@@ -15,7 +16,7 @@ export const SCAN_FIXABLE: readonly string[] = ['scan_refused', 'private_path_ch
  * The refusals to fix, or null when no automatic round is due. Due: the item is in review and the product may start work on it by itself (not halted, not stopped by a
  * person, the automatic start still holds), its public change was never published and was refused by the scan, this is the first such refusal since the latest build
  * start (pushes refused for something else, such as a moved main, do not count), another push is left to try, and no executor run has run since the refused one. A run
- * the spending limit denied, or one cancelled before it could run (no capacity, placement changed), is not a round. Must run in a `withTenant` transaction.
+ * the spending limit denied, one cancelled before it could run (no capacity, placement changed), or one whose check the runner could not start a sandbox for (its work was not judged), is not a round. Must run in a `withTenant` transaction.
  */
 export async function readScanFixDue(client: PoolClient, accountId: string, workItemId: string): Promise<PlaneRefusalEntry[] | null> {
   const item = await client.query(
@@ -34,6 +35,7 @@ export async function readScanFixDue(client: PoolClient, accountId: string, work
      SELECT (SELECT count(*) FROM push)::int AS total,
             (SELECT count(*) FROM push, built, newest WHERE push.created_at > built.at AND push.id <> newest.id AND push.outcome = ANY ($4::text[]))::int AS scanned_before,
             EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.role = 'executor' AND r.status <> 'refused_spend'
+                       AND NOT EXISTS (SELECT 1 FROM run_checks c WHERE c.account_id = r.account_id AND c.run_id = r.id AND ${lostCheckSql('c')})
                        AND r.created_at > (SELECT max(created_at) FROM push)
                        AND NOT (r.status = 'cancelled' AND EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND e.kind = 'run.status_changed'
                                   AND e.payload->>'to' = 'cancelled' AND e.payload->>'failureReason' IN ('provider_capacity', 'placement_changed')))) AS ran_since`,

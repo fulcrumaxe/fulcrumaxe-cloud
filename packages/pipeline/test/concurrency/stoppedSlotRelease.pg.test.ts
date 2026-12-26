@@ -90,6 +90,8 @@ describe("a stopped pull request releases its build slot", () => {
   it("only a stop that needs a person releases: other codes, other kinds and other stages keep the slot", async () => {
     const cases: Array<[string, string, string | null, boolean]> = [
       ["pr_opened", "stopped", "reviewer_environment", true],
+      ["changes_requested", "stopped", "check_not_run_sandbox_fix", true],
+      ["changes_requested", "stopped", "check_not_run_sandbox_changes", true],
       ["changes_requested", "escalated", "reviewer_fail", true],
       ["review_passed", "stopped", "review_key_missing", true],
       ["review_passed", "stopped", "merge_gate", false],

@@ -24,7 +24,7 @@ import { readVerifyAttempt, type VerifyAttemptDetail } from './verifyDetail.js';
 import { MONTHLY_BUDGET_PARKED_STOP, RUN_LIMIT_PARKED_STOP, continuationStopSentence } from './continuationStops.js';
 import { BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, BASE_SYNC_UNAVAILABLE_SENTENCE, FIX_ROUND_REFUSAL_FALLBACK_SENTENCE, FIX_ROUND_STOP_SENTENCE, fixRoundRefusalSentence, REPUBLISH_BASE_MISSING, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_FAILED_SENTENCE, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_TIP_MOVED, SESSION_OVERWRITTEN, republishFailedSentence } from './baseSync.js';
 import { readPublishScanHalt, PUBLIC_BRANCH_MOVED, PUBLIC_BRANCH_MOVED_SENTENCE, PUBLIC_HEAD_UNAVAILABLE, PUBLIC_HEAD_UNAVAILABLE_SENTENCE } from '../repos/planePushRecord.js';
-import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE, SCOPE_WIDENED_EVENT, readOutOfScopeFiles, checkFailureFiles, CHECK_FAILURE_FILES_MAX, type CheckFailureFiles, type OutOfScopeFiles } from './checkFailure.js';
+import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE, CHECK_NOT_RUN_SANDBOX, CHECK_NOT_RUN_SANDBOX_CHANGES, CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE, LOST_ROUNDS_SENTENCE, lostRoundsInARow, CHECK_NOT_RUN_SANDBOX_FIX, checkNotRunSandboxFixSentence, CHECK_NOT_RUN_SANDBOX_SENTENCE, SCOPE_WIDENED_EVENT, readOutOfScopeFiles, checkFailureFiles, CHECK_FAILURE_FILES_MAX, type CheckFailureFiles, type OutOfScopeFiles } from './checkFailure.js';
 import { WORKSPACE_REPLACED_EVENT } from './workspaceReplaced.js';
 import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence } from './dispatchRefusal.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
@@ -359,6 +359,7 @@ async function readDisplayVisibility(read: ActivityCtx['repoVisibility'], accoun
 
 /** The fixed codes the stage driver records when "Check the build" could not decide, and the sentence the card shows for each. */
 const CHECK_FAILED_SENTENCES: Readonly<Record<string, string>> = Object.freeze({
+  [CHECK_NOT_RUN_SANDBOX]: CHECK_NOT_RUN_SANDBOX_SENTENCE,
   check_build_unavailable: "Couldn't check the build right now. Try again in a moment.",
   check_build_ambiguous: 'More than one open pull request matches this issue\'s branch, so the build could not be checked. Close the extra one and try again.',
   // Build again, at Needs a person: the same sentence family, shown on that stage instead (see below).
@@ -1062,7 +1063,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
               AND CASE WHEN e.kind = 'escalated' THEN e.created_at >= COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz)
                        ELSE e.created_at > COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz) END
             ORDER BY e.seq DESC LIMIT 1`,
-          [workItemId, ['rebuild_pr_open', 'rebuild_check_unavailable', CHECK_FIX_BRANCH_STOP_CODE, PUBLIC_BRANCH_MOVED, PUBLIC_HEAD_UNAVAILABLE, BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, REPUBLISH_BASE_MISSING, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, SESSION_OVERWRITTEN, RUN_LIMIT_PARKED_STOP, MONTHLY_BUDGET_PARKED_STOP, FIX_CANNOT_IN_CODE]],
+          [workItemId, [CHECK_NOT_RUN_SANDBOX, 'rebuild_pr_open', 'rebuild_check_unavailable', CHECK_FIX_BRANCH_STOP_CODE, PUBLIC_BRANCH_MOVED, PUBLIC_HEAD_UNAVAILABLE, BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, REPUBLISH_BASE_MISSING, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, SESSION_OVERWRITTEN, RUN_LIMIT_PARKED_STOP, MONTHLY_BUDGET_PARKED_STOP, FIX_CANNOT_IN_CODE]],
         )
       ).rows[0];
       // The update of the public pull request was refused or failed: the newest finished attempt on the item's push record stored why, as a closed code. Only a code with fixed words is shown.
@@ -1161,8 +1162,9 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       const summary = ex?.summary?.trim() ? safeModelText(ex.summary, ACTIVITY_LIMITS.maxNoticeChars) : null;
       // The item was halted for a public change the scan refuses: the notice names the refusal (place and rule key), never the executor's summary.
       const scanHalt = rebuildSentence || branchStop || contStopSentence !== null ? null : await readPublishScanHalt(client, accountId, workItemId);
+      const lostComputer = rebuildSentence !== undefined && rebuildStop?.code === CHECK_NOT_RUN_SANDBOX && (await lostRoundsInARow(client, accountId, workItemId)) ? ` ${LOST_ROUNDS_SENTENCE}` : '';
       notice = rebuildSentence
-        ? { kind: 'check_failed', reason: rebuildSentence }
+        ? { kind: 'check_failed', reason: `${rebuildSentence}${lostComputer}` }
         : fixCannot
           ? { kind: 'needs_human', reason: fixCannot }
         : contStopSentence !== null
@@ -1228,7 +1230,13 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       const publicUnreadable = stop?.code === PUBLIC_HEAD_UNAVAILABLE && item.stage !== 'in_progress';
       // FIXROUND-BASE-SYNC: the same when the branch could not be brought up to date with its base (a conflict moves the item to Needs a person instead).
       const baseUnavailable = stop?.code === BASE_SYNC_UNAVAILABLE && item.stage !== 'in_progress';
-      const sentence = baseUnavailable
+      // A fix round the runner could not check: said at any pull-request stage, with the one button that has it made again.
+      const noSandbox = item.stage === 'in_progress' ? undefined : stop?.code === CHECK_NOT_RUN_SANDBOX_FIX ? checkNotRunSandboxFixSentence(item.stage) : stop?.code === CHECK_NOT_RUN_SANDBOX_CHANGES ? CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE : undefined;
+      // Lost round after lost round: name the computer. A sentence only; the buttons are the same.
+      const computer = noSandbox !== undefined && (await lostRoundsInARow(client, accountId, workItemId)) ? ` ${LOST_ROUNDS_SENTENCE}` : '';
+      const sentence = noSandbox !== undefined
+        ? `${noSandbox}${computer}`
+        : baseUnavailable
         ? BASE_SYNC_UNAVAILABLE_SENTENCE
         : publicMoved
         ? PUBLIC_BRANCH_MOVED_SENTENCE

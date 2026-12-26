@@ -1,3 +1,4 @@
+import { CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE, checkNotRunSandboxFixSentence } from './checkFailure.js';
 import type { Pool } from 'pg';
 import { assertActiveMembership } from '../tenancy/scopedAccess.js';
 import { withTenant } from '../tenancy/withTenant.js';
@@ -127,6 +128,8 @@ export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   reviewer_unverifiable: 'A reviewer could not check some of the criteria in its environment.',
   reviewer_environment: reviewerEnvironmentWords("this item's review button (Approve and review, Continue the review or Check the merge)"),
   wait_timeout: 'A fix round ran out of time and was stopped.',
+  check_not_run_sandbox_fix: 'A fix round could not be checked: the computer could not start the closed-off area the check runs in. The review button starts it again.',
+  check_not_run_sandbox_changes: CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE,
   halted: 'The work was halted.',
   stopped_by_person: 'You stopped this: the spending question was answered with stop, so nothing more will start. To go on, start it again from this card. Raise the budget first if it still does not fit.',
   parent_halted: 'The item this pull request is part of was cancelled, so nothing more will start here. If you still want this pull request, start it from this card.',
@@ -235,6 +238,7 @@ export function classifyStall(f: StallFacts): Stall | null {
     if (noCover !== null) return `${STOP_WORDS.reviewer_unverifiable} ${noCover} Press Continue the review to read the checks again (no reviewer runs again), or verify it yourself and merge or close the pull request on GitHub, or press Request changes on its card.`;
     // The sentence names the one button this stage really shows (Needs a person only gets here held for the review).
     if (code === 'reviewer_environment') return reviewerEnvironmentWords(STALL_ACTION_LABELS[f.stage] ?? 'Continue the review');
+    if (code === 'check_not_run_sandbox_fix') return checkNotRunSandboxFixSentence(f.stage) ?? STOP_WORDS[code]!;
     if (code !== null && STOP_WORDS[code] !== undefined) return STOP_WORDS[code]!;
     // `not_started_<reason>`: a reviewer was refused at the start (older facts end in the reviewer's role instead of a reason).
     if (code !== null && code.startsWith('not_started_')) return `A reviewer couldn't start (${humanise(code.slice('not_started_'.length))}), so the review stopped before it could finish.`;

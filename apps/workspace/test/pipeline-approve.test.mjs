@@ -429,6 +429,18 @@ describe("approveView", () => {
     expect(byTest(el, "pl-approve-hint").textContent).toBe(NOTES.in_progress);
   });
 
+  it("at Changes requested the button reads Continue the review (what the sentence for a fix round lost to the sandbox names) and one press asks the server to go on", async () => {
+    const item = { ...ITEM, stage: "changes_requested", kind: "feature" };
+    const call = fakeCall({ action_id: "22222222-2222-4222-8222-222222222222", state: "accepted" });
+    const a = make({ call });
+    const el = approveView(item, a);
+    expect(byTest(el, "pl-approve-btn").textContent).toBe("Continue the review");
+    expect(byTest(el, "pl-approve-btn").getAttribute("disabled")).toBeNull();
+    await a.approve(item);
+    expect(posts(call)).toHaveLength(1);
+    expect(posts(call)[0][1]).toBe(`/api/v1/work-items/${item.id}/approve`);
+  });
+
   it("an item with a live run is not approvable, whatever its stage", async () => {
     for (const stage of ["triaged", "discussing", "spec_ready", "in_progress", "pr_opened", "changes_requested", "review_passed"]) {
       expect(canApprove({ ...ITEM, stage, kind: "feature" }, true), stage).toBe(false);

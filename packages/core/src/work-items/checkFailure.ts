@@ -37,6 +37,22 @@ export const CHECK_NOT_RUN_OUT_OF_SCOPE = 'check_not_run_out_of_scope';
 export const CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE =
   "The check was not run: the last change touched files outside the Spec's file list, so the check did not run. Nothing was started. Build again starts a new build from the same Spec and list. If the extra files are needed, Close this item and file the work again so a new Spec can list them.";
 
+/**
+ * A run whose check the runner did not run because its computer could not start the sandbox (`run_checks.reason = 'sandbox_unavailable'`, after the runner's own second try).
+ * Nothing about the work was judged, so no fix round starts, nothing is run again by itself and the run counts against no limit: the item waits for a person. Three codes, one
+ * per button that does the same thing again: a build (Build again), a fix round the reviewers asked for (Continue the review), one a person asked for (Request changes).
+ */
+export const CHECK_NOT_RUN_SANDBOX = 'check_not_run_sandbox';
+export const CHECK_NOT_RUN_SANDBOX_FIX = 'check_not_run_sandbox_fix';
+export const CHECK_NOT_RUN_SANDBOX_CHANGES = 'check_not_run_sandbox_changes';
+const NO_SANDBOX = 'The check could not run because this computer could not start the closed-off area it runs in.';
+export const CHECK_NOT_RUN_SANDBOX_SENTENCE = `${NO_SANDBOX} The work itself was not judged. Build again starts the work once more, and costs about as much as before.`;
+/** A fix round the pipeline asked for: the press that does it again is the review button of the stage the item stands at. */
+const REVIEW_BUTTONS: Readonly<Record<string, string>> = Object.freeze({ pr_opened: 'Approve and review', changes_requested: 'Continue the review', review_passed: 'Check the merge' });
+export const checkNotRunSandboxFixSentence = (stage: string): string | undefined =>
+  Object.hasOwn(REVIEW_BUTTONS, stage) ? `${NO_SANDBOX} The change itself was not judged. ${REVIEW_BUTTONS[stage]} takes it up again from where it stands, and costs about as much as before.` : undefined;
+export const CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE = `${NO_SANDBOX} The change you asked for was not judged. Request changes asks for it again, and costs about as much as before.`;
+
 export const CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE =
   "The check failed in parts of the repo this change didn't touch, so a fix round would not help: the failure comes from the environment or from code that is already on the base branch. Nothing was started. Look at the check's output in the run, then press Build again if it was a one-off, or fix the base branch.";
 
@@ -267,4 +283,26 @@ export function scopeWidenedSentence(paths: readonly string[]): string {
   const shown = paths.slice(0, 10).join(', ');
   const more = paths.length > 10 ? ` (and ${String(paths.length - 10)} more)` : '';
   return `Added ${String(paths.length)} existing test ${paths.length === 1 ? 'file' : 'files'} to this build's file list: ${shown}${more}. The check had not run because the change touched ${paths.length === 1 ? 'it' : 'them'}; a new round was started so it runs now.`;
+}
+
+/**
+ * A check counts as lost this way only when nothing of it ran: the reason, with no exit code and no time-out. A report that says both is an ordinary failed check,
+ * and its round counts. `alias` is a `run_checks` alias from the caller's own query, never input.
+ */
+export const lostCheckSql = (alias: string): string => `${alias}.reason = 'sandbox_unavailable' AND ${alias}.exit_code IS NULL AND ${alias}.timed_out IS NOT TRUE`;
+export const isLostCheck = (c: { reason: string | null; exitCode: number | null; timedOut: boolean | null }): boolean => c.reason === 'sandbox_unavailable' && c.exitCode === null && c.timedOut !== true;
+
+/** How many lost rounds in a row make the computer the likely problem. */
+export const LOST_ROUNDS_IN_A_ROW = 3;
+export const LOST_ROUNDS_SENTENCE = 'The last three rounds on this item were lost this way, so the computer that runs the check is the likely problem, not the change.';
+
+/** True when the newest `LOST_ROUNDS_IN_A_ROW` executor runs that ran on this item all lost their check. */
+export async function lostRoundsInARow(client: { query(text: string, values: unknown[]): Promise<{ rows: unknown[] }> }, accountId: string, workItemId: string): Promise<boolean> {
+  const { rows } = await client.query(
+    `SELECT EXISTS (SELECT 1 FROM run_checks c WHERE c.account_id = r.account_id AND c.run_id = r.id AND ${lostCheckSql('c')}) AS lost
+       FROM agent_runs r WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.role = 'executor' AND r.status NOT IN ('pending', 'running', 'cancelled', 'refused_spend')
+      ORDER BY r.created_at DESC, r.id LIMIT ${LOST_ROUNDS_IN_A_ROW}`,
+    [accountId, workItemId],
+  );
+  return rows.length === LOST_ROUNDS_IN_A_ROW && rows.every((r) => (r as { lost: boolean }).lost);
 }

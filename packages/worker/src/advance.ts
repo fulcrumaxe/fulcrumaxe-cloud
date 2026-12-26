@@ -47,6 +47,7 @@ import { readVerifiedReviewGate, type VerifiedReviewGate } from "./verifiedRevie
 import type { SeatRequest, SeatResult } from "./seat.js";
 import { scopeWidening, startCheckFixRound } from "./checkFix.js";
 import { CAPACITY_WAIT, CapacityWaitingError, REPO_GONE_REFUSALS, createCapacityGate, type CapacityPort } from "./capacityGate.js";
+import { isLostCheck } from "@fx/core/src/work-items/checkFailure.js";
 import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { haltUnpublishedScanRefusal } from "./publishHalt.js";
 import { readScanFixDue, scanRefusalNote } from "./scanFix.js";
@@ -633,8 +634,8 @@ export interface AdvanceRunOutcome {
    * the last of those runs'. It is the id the caller must cancel, and the one a failure is recorded against. Absent when the run is gone.
    */
   tailRunId?: string;
-  /** The tail ended `check_failed` and its check was not run because the changed files lie outside the Spec's list (the stored reason `out_of_scope`). Absent otherwise. */
-  checkNotRun?: "out_of_scope";
+  /** The tail ended `check_failed` and its check was not run: the changed files lie outside the Spec's list (`out_of_scope`), or the runner could not start its sandbox (`sandbox_unavailable`). Absent otherwise. */
+  checkNotRun?: "out_of_scope" | "sandbox_unavailable";
   /** The tail's failure reason when it is a failed runner run (`runner_lost`, `usage_limit` or another fixed word), else null. Absent when the run is gone. */
   failureReason?: string | null;
 }
@@ -1443,14 +1444,16 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         // A run that ended `check_failed` because its check was never run (the changed files lie outside the Spec's list) says so, from the stored reason (never from text), so the
         // driver can stop before it asks for a fix round that would only change more files outside the list. Absent while the check's record has not arrived yet.
         let notRun = false;
+        let noSandbox = false;
         if (row.status === "failed" && reason === "check_failed") {
           const chk = (
-            await client.query<{ reason: string | null; summary: string | null; timed_out: boolean | null; proto: number | null; work_item_id: string }>(
-              "SELECT c.reason, c.summary, c.timed_out, ar.runner_protocol_version AS proto, ar.work_item_id FROM run_checks c JOIN agent_runs ar ON ar.account_id = c.account_id AND ar.id = c.run_id WHERE c.account_id = $1 AND c.run_id = $2",
+            await client.query<{ reason: string | null; summary: string | null; timed_out: boolean | null; exit_code: number | null; proto: number | null; work_item_id: string }>(
+              "SELECT c.reason, c.summary, c.timed_out, c.exit_code, ar.runner_protocol_version AS proto, ar.work_item_id FROM run_checks c JOIN agent_runs ar ON ar.account_id = c.account_id AND ar.id = c.run_id WHERE c.account_id = $1 AND c.run_id = $2",
               [accountId, currentId],
             )
           ).rows[0];
           notRun = chk?.reason === "out_of_scope";
+          noSandbox = chk !== undefined && isLostCheck({ reason: chk.reason, exitCode: chk.exit_code, timedOut: chk.timed_out });
           // Bug 153: a check not run whose out-of-scope files the check-fix step may widen is NOT a person stop here. It is decided by the one rule the round itself uses (`scopeWidening`), on this
           // read's own transaction, so the driver falls through to the check-fix step, where `startCheckFixRound` makes the real decision (cap, crowd-out) and stops the item itself on refusal.
           if (notRun && chk && (await scopeWidening(client, { accountId, workItemId: chk.work_item_id }, { runner_protocol: chk.proto, summary: chk.summary, timed_out: chk.timed_out })) !== null) notRun = false;
@@ -1467,7 +1470,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         // Where the cause is fixed (a runner's mark) it is the reason, so the reviewer is not run again.
         if (row.not_counted) reason = isDepsCause(row.deps_cause) ? row.deps_cause : row.install_failed ? "deps_install_failed" : "deps_install_unknown";
         const envelope = !row.not_counted && row.envelope !== null && typeof row.envelope === "object" && !Array.isArray(row.envelope) ? (row.envelope as Record<string, unknown>) : null;
-        return { status: row.status, done: TERMINAL.has(row.status), envelope, ...(notRun ? { checkNotRun: "out_of_scope" as const } : {}), runtime: row.runtime, ...(row.runtime === "runner" ? { runningMs: row.running_ms === null ? null : Math.max(Number(row.running_ms), 0) } : {}), tailRunId: currentId, failureReason: reason };
+        return { status: row.status, done: TERMINAL.has(row.status), envelope, ...(notRun ? { checkNotRun: "out_of_scope" as const } : noSandbox ? { checkNotRun: "sandbox_unavailable" as const } : {}), runtime: row.runtime, ...(row.runtime === "runner" ? { runningMs: row.running_ms === null ? null : Math.max(Number(row.running_ms), 0) } : {}), tailRunId: currentId, failureReason: reason };
       }
     });
     // D#601 MEM-2: a finished run's memory proposals become pending entries, once (the intake is idempotent per run, and never reads a runner run).
