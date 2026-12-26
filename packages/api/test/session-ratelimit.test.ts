@@ -299,6 +299,20 @@ describe('session rate limits', () => {
       expect(((await over.json()) as { error: { code: string } }).error.code).toBe('rate_limited');
     });
 
+    it('writes refused to one user do not count for the account: past the account figure, another user\'s write still passes', async () => {
+      const who = await owner();
+      const other = { accountId: who.accountId, userId: randomUUID() };
+      await seedUser(admin, other.userId);
+      await admin.query(`INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, 'owner')`, [other.accountId, other.userId]);
+      const limit = DEFAULT_SESSION_WRITE_LIMIT.account[0]!.limit;
+      // Both windows are one minute of the database clock: start early enough in one.
+      while (Number((await admin.query<{ s: string }>(`SELECT extract(second FROM clock_timestamp()) AS s`)).rows[0]!.s) > 30) await new Promise((r) => setTimeout(r, 500));
+      let last = 0;
+      for (let i = 0; i < limit + 5; i++) last = (await sessionCall(who, 'DELETE', '/model-connection')).status;
+      expect(last).toBe(429);
+      expect((await sessionCall(other, 'DELETE', '/model-connection')).status).not.toBe(429);
+    }, 90_000);
+
     it('the GitHub install link is capped at 10 a minute per account even though it is a read', async () => {
       const who = await owner();
       for (let i = 0; i < 10; i++) expect((await sessionCall(who, 'GET', '/github/install-url?app_kind=team')).status, `call ${i + 1}`).not.toBe(429);

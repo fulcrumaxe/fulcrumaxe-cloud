@@ -193,9 +193,10 @@ seconds" and keep the button that made the call disabled until the time is up.
 | Webhook test event, run retry | 10 per minute each | account |
 | GitHub App install return, repo-create return (web routes, after the signed state checks out) | 10 per minute, one budget | account |
 | Invitation accept (web route) | 10 per minute | account and user |
+| Opening an event stream (the account stream, a run's output, the team live view) | 120 per minute per user, 600 per minute per account | user and account |
 | Every other session write | 120 per minute | account, and 60 per minute per user |
 
-The same limits apply to the runner and setup session routes that `apps/web/lib/runnerRoutes.ts` serves (`handleSessionRequest`): a route's own rule wins, otherwise a write takes the default write limit and a plain read none. Session reads are not capped except the ones that call GitHub on every request: the install link above, twin issues and the install summary (6 per minute per user; 20 per minute and 200 per hour per account), and work item receipts (30 per minute per user; 60 per minute and 600 per hour per account). Streams keep their own stream limits. A refused call
+The same limits apply to the runner and setup session routes that `apps/web/lib/runnerRoutes.ts` serves (`handleSessionRequest`): a route's own rule wins, otherwise a write takes the default write limit and a plain read none. Session reads are not capped except the ones that call GitHub on every request: the install link above, twin issues and the install summary (6 per minute per user; 20 per minute and 200 per hour per account), and work item receipts (30 per minute per user; 60 per minute and 600 per hour per account). A signed-in user holds at most 30 streams open at once and an account 75, of which the last 15 are kept for users holding fewer than 3. Past these, the open answers `429` `stream_limit`. Where a cap counts both the user and the account over the same window, the user is counted first, so a call refused to one user does not count for the account. A refused call
 still counts toward the short window, but a call refused by the short window does not use up the hour allowance. If the
 limiter itself cannot run, the call fails; it is never served unlimited.
 
