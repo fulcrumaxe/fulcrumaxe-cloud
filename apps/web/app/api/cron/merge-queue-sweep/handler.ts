@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { runGatedTick } from "@fx/core/src/pendingWork";
 import type { mergeQueue } from "@fx/pipeline";
 import { cronAuthorized } from "../../../../lib/cronAuth";
-import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
+import { SURFACE_OFF_TICK, cronSurfaceOff } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#519 MQ3-b: the merge queue's sweep. It frees the slot of a holder whose step crashed (an expired lease) and gives every repo with
@@ -31,14 +31,11 @@ export async function mergeQueueSweepHandler(req: NextRequest, deps: MergeQueueS
   if (!cronAuthorized("/api/cron/merge-queue-sweep", req.headers.get("authorization"), deps.cronSecret)) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   }
-  if (deps.surfaceActive && !(await deps.surfaceActive())) {
-    deps.log("cron.surface_skip merge-queue-sweep");
-    return NextResponse.json(SURFACE_OFF_SKIP, { status: 200 });
-  }
   const now = deps.now ?? Date.now;
-  const ran = await runGatedTick(
+  const ran = await runGatedTick<object>(
     "merge-queue-sweep",
     async () => {
+      if (await cronSurfaceOff("merge-queue-sweep", deps.surfaceActive, deps.log)) return SURFACE_OFF_TICK;
       const counts = await deps.sweep();
       if (counts === null) {
         deps.log("merge queue sweep: worker not configured");

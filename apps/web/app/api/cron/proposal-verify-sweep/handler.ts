@@ -3,7 +3,7 @@ import { runGatedTick } from "@fx/core/src/pendingWork";
 import type { ProposalVerifySweepWorker } from "../../../../lib/worker";
 import { VERIFY_SWEEP_KICK_HEADER, verifySweepKickKey, verifyVerifySweepKick } from "@fx/webhooks";
 import { cronAuthorized } from "../../../../lib/cronAuth";
-import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
+import { SURFACE_OFF_TICK, cronSurfaceOff } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#483 S4-b2b: the claim verifier cron (every 15 minutes). S4-c2: the same tick first drains the install and payment discovery queue (no cron of its own). One pass of the worker's verifier sweep: proposals waiting to be checked are
@@ -32,9 +32,10 @@ export interface ProposalVerifySweepHandlerDeps {
 /** One gated tick of the sweep. `force` is the signed kick: it connects whatever the marker says. Null when the tick ended at the gate. */
 async function gatedTick(deps: ProposalVerifySweepHandlerDeps, force: boolean) {
   const now = deps.now ?? Date.now;
-  return runGatedTick(
+  return runGatedTick<object>(
     "proposal-verify-sweep",
     async () => {
+      if (await cronSurfaceOff("proposal-verify-sweep", deps.surfaceActive, deps.log)) return SURFACE_OFF_TICK;
       const worker = await deps.getWorker();
       if (worker === null) {
         deps.log("proposal verify sweep: worker not configured");
@@ -86,10 +87,6 @@ export async function proposalVerifySweepHandler(req: NextRequest, deps: Proposa
   if (!cronAuthorized("/api/cron/proposal-verify-sweep", req.headers.get("authorization"), deps.cronSecret)) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   }
-  if (deps.surfaceActive && !(await deps.surfaceActive())) {
-    deps.log("cron.surface_skip proposal-verify-sweep");
-    return NextResponse.json(SURFACE_OFF_SKIP, { status: 200 });
-  }
   const ran = await gatedTick(deps, false);
   if (ran === null) return NextResponse.json({ skipped: true, reason: "no_pending_work" }, { status: 200 });
   return NextResponse.json(ran.result, { status: 200 });
@@ -117,8 +114,7 @@ export async function proposalVerifySweepKickHandler(req: Request, deps: Proposa
     return new Response(null, { status: 401 });
   }
   // D#893: a signed kick for a surface that is off is acknowledged and starts nothing.
-  if (deps.surfaceActive && !(await deps.surfaceActive())) {
-    deps.log("cron.surface_skip proposal-verify-sweep");
+  if (await cronSurfaceOff("proposal-verify-sweep", deps.surfaceActive, deps.log)) {
     return new Response(null, { status: 202 });
   }
   if (!kickInFlight) {
