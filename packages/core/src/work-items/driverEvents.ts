@@ -299,17 +299,61 @@ export function toCode(text: string): string {
 export const CI_MISSING_PREFIX = 'missing_';
 /** The prefix of a `ci_wait_timeout` stop reason that names a check that had not reported finished (`running_pr_gates`). */
 export const CI_RUNNING_PREFIX = 'running_';
+const NAME_ESCAPES: Readonly<Record<string, string>> = { ' ': 's', '-': 'd', _: 'u', '(': 'o', ')': 'c', '/': 'f', '.': 'p', ':': 'l', ',': 'k' };
+const NAME_UNESCAPES: Readonly<Record<string, string>> = Object.fromEntries(Object.entries(NAME_ESCAPES).map(([ch, key]) => [key, ch]));
+
+/**
+ * A check's name as a plain code that can be read back, so the card shows it as GitHub does (`check-tests (1/4)`), at most `max` characters. Lower case letters
+ * and digits stand for themselves; anything else is `_` and a letter (`_q` for a capital, `_x` and four hex digits for the rest). A name cut to fit ends `_z`.
+ */
+export function encodeCheckName(name: string, max: number): string {
+  const units = Array.from({ length: name.length }, (_, i) => name[i]!).map((ch) =>
+    /^[a-z0-9]$/.test(ch) ? ch : NAME_ESCAPES[ch] !== undefined ? `_${NAME_ESCAPES[ch]}` : /^[A-Z]$/.test(ch) ? `_q${ch.toLowerCase()}` : `_x${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const whole = units.join('');
+  if (whole.length <= max) return whole;
+  let out = '';
+  for (const unit of units) {
+    if (out.length + unit.length > max - 2) break;
+    out += unit;
+  }
+  return `${out}_z`;
+}
+
+/** The name `encodeCheckName` stored. Characters that draw nothing or turn the text around (Unicode Cc, Cf, Zl, Zp) are left out: a name must not reorder the card's sentence. */
+export function decodeCheckName(code: string): string {
+  const name = code.replace(/_(?:x([0-9a-f]{4})|q([a-z])|([a-z]))/g, (_, hex: string | undefined, upper: string | undefined, key: string | undefined) => {
+    if (hex !== undefined) return String.fromCharCode(parseInt(hex, 16));
+    if (upper !== undefined) return upper.toUpperCase();
+    return key === 'z' ? '...' : (NAME_UNESCAPES[key!] ?? '');
+  });
+  // After the whole name is back together: a format character outside the first plane was stored as two halves.
+  return name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '');
+}
+
+/** The last reason of a list that was cut: how many are not named. */
+export const CI_MORE_PREFIX = 'more_';
+
+/** The prefix of a reason that names a check still red only because its run was cancelled or runs again (`cancelled_check_static`). */
+export const CI_CANCELLED_PREFIX = 'cancelled_';
+/** The prefix of a reason that names such a check where a newer run of the same name is on the head. */
+export const CI_REPLACED_PREFIX = 'replaced_';
 const CI_WAIT_WORDS: ReadonlySet<string> = new Set(['wrong_head', 'incomplete_snapshot', 'check_running', 'status_pending', 'required_missing', 'check_cancelled', 'gate1_waiting', 'gate1_attest_off']);
 
 /**
  * The `reasons` of a `ci_wait_timeout` stop: the wait's fixed reason words, then one `missing_<check name as a code>` per required check that never reported
  * (names only: a public check's name, made a plain code, so a hyphen reads as an underscore). Anything else is dropped; at most 5 names.
  */
-export function ciWaitStopReasons(reasons: readonly string[] | undefined, missing: readonly string[] | undefined, running?: readonly string[]): string[] {
+export function ciWaitStopReasons(reasons: readonly string[] | undefined, missing: readonly string[] | undefined, running?: readonly string[], cancelled?: readonly string[], replaced?: readonly string[]): string[] {
   const words = (reasons ?? []).filter((r) => CI_WAIT_WORDS.has(r));
   const names = [...new Set((missing ?? []).slice(0, 5).map((n) => toCode(n).slice(0, 64 - CI_MISSING_PREFIX.length)))].map((c) => CI_MISSING_PREFIX + c);
   const live = [...new Set((running ?? []).slice(0, 5).map((n) => toCode(n).slice(0, 64 - CI_RUNNING_PREFIX.length)))].map((c) => CI_RUNNING_PREFIX + c);
-  return [...new Set(words), ...names, ...live];
+  const named = (prefix: string, list: readonly string[] | undefined) => [...new Set((list ?? []).slice(0, 5).map((n) => encodeCheckName(n, 64 - prefix.length)))].map((c) => prefix + c);
+  // A fact holds only so many reasons, and one too long is refused whole: the list is cut, the cancelled names are kept first, and the rest are counted.
+  const all = [...new Set(words), ...named(CI_CANCELLED_PREFIX, cancelled), ...named(CI_REPLACED_PREFIX, replaced), ...names, ...live];
+  const unnamed = Math.max(0, new Set(cancelled ?? []).size - 5);
+  if (unnamed === 0 && all.length <= MAX_REASONS) return all;
+  const kept = all.slice(0, MAX_REASONS - 1);
+  return [...kept, `${CI_MORE_PREFIX}${all.length - kept.length + unnamed}`];
 }
 
 export function assertDriverEvent(e: DriverEventInput): void {

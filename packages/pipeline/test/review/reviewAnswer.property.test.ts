@@ -18,7 +18,8 @@ type Rank = 0 | 1 | 2;
 const WORDS: unknown[] = [undefined, "", 5, null, "pass", " PASS ", "needs-fix", "fail", "unverifiable", "checkpoint", "banana"];
 const FINDINGS: unknown[] = [undefined, [], ["none"], ["a.ts:1 - x"], "a.ts:1 - x", { file: "a.ts" }];
 const UNCHECKED: unknown[] = [undefined, ["AC1"], [{ criterion: "AC1", reason: "no browser" }]];
-const FLAGS: Answer[] = [{}, { environment_failure: true }, { security_review_needed: true }];
+// The `false` pair is here so that a flag one place says `true` to is not taken back by the other place's `false`.
+const FLAGS: Answer[] = [{}, { environment_failure: true }, { security_review_needed: true }, { environment_failure: false, security_review_needed: false }];
 
 const ANSWERS: Answer[] = WORDS.flatMap((verdict) =>
   FINDINGS.flatMap((findings) =>

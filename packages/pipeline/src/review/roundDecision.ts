@@ -64,6 +64,8 @@ export interface RoundResult {
   ciMissing?: string[];
   /** The checks that had not finished (names), when `check_running` or `status_pending` is a reason. Set for `ci_pending` only. */
   ciRunning?: string[];
+  ciCancelled?: string[];
+  ciReplaced?: string[];
   /** The finished checks that failed on the reviewed head, when CI is the reason for this round's fix. */
   ciFailed?: string[];
 }
@@ -109,7 +111,7 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
   const round = input.round ?? (await fixRoundsStarted(pool, input.accountId, input.workItemId));
   const wait = await ci.read({ accountId: input.accountId, workItemId: input.workItemId, prNumber: input.prNumber, headSha: input.headSha });
   if (wait.state === "head_moved") return { decision: "head_moved", round, recorded: [] };
-  if (wait.state === "pending") return { decision: "ci_pending", round, recorded: [], ciReasons: wait.reasons, ...(wait.missing ? { ciMissing: wait.missing } : {}), ...(wait.running ? { ciRunning: wait.running } : {}) };
+  if (wait.state === "pending") return { decision: "ci_pending", round, recorded: [], ciReasons: wait.reasons, ...(wait.missing ? { ciMissing: wait.missing } : {}), ...(wait.running ? { ciRunning: wait.running } : {}), ...(wait.cancelled ? { ciCancelled: wait.cancelled } : {}), ...(wait.replaced ? { ciReplaced: wait.replaced } : {}) };
   // CI that FINISHED red is a needs-fix of the head, as a reviewer's would be: the code reviewer's pass is recorded as needs-fix
   // (the same changes_requested move and fix-round bound), and the failed checks go to the fix prompt. Before this, a red head reached the merge gate and stopped for a person.
   // Its `unverifiable` with no finding is read the same way here, and only here: the red check is the complaint. It is never a pass (a defect beside it already reads as needs-fix).
