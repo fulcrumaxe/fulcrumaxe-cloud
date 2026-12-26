@@ -22,14 +22,15 @@ const card = (title: string): string => `<article><h3><button>${title}</button><
 const PAGE = `<!doctype html><body><section><h2>Board</h2>${Array.from({ length: 120 }, (_, i) => card(`Item ${i} to do`)).join("")}${card("Practice item <em>ab12</em>")}<article style="display:none">Practice item gone</article><p style="visibility:hidden">Practice item unseen</p><input type="password" value="Practice item word"></section></body>`;
 
 const SECRET = `<!doctype html><body><ul><li>Owner row <button>someone.private@example.com</button></li><li>Owner row <span>other.private</span><span>@example.com</span></li><li>Owner row <button aria-label="label.private@example.com">x</button></li><li>A private note</li></ul></body>`;
-const BARE = `<!doctype html><body>Words straight in the body <button>Go</button></body>`;
+const BARE = `<!doctype html><body>Words straight in the body <button>Go</button><p>${"long ".repeat(1_500)}the far end</p></body>`;
+const HUGE = `<!doctype html><body><ul><li>${"wide ".repeat(50_000)}needle words</li></ul></body>`;
 
 let app: Server;
 let base: BasePin;
 let work = "";
 beforeAll(async () => {
   work = mkdtempSync(path.join(tmpRoot(), "pw-find-"));
-  app = createServer((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(req.url === "/secret" ? SECRET : req.url === "/bare" ? BARE : PAGE));
+  app = createServer((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(req.url === "/secret" ? SECRET : req.url === "/bare" ? BARE : req.url === "/huge" ? HUGE : PAGE));
   await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
   base = parseBase(`http://127.0.0.1:${(app.address() as AddressInfo).port}`)!;
 });
@@ -62,6 +63,15 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("a snapshot around a text", () 
       expect(await d.scan("nothing of the kind")).toMatchObject({ found: 0, elements: [], text: "" });
       await d.go(`${base.origin}/bare`);
       expect(await d.scan("straight in the body")).toMatchObject({ found: 1, elements: [{ name: "Go" }] });
+      // Past the first thousands of characters of a place, behind the masking too.
+      expect((await redactingDriver(d, pageRedactor(redactShapes), SPLIT_SHAPES).scan("the far end")).found).toBe(1);
+      // A place too long to mask is not compared: it is said to be unchecked, and the page counts as too large.
+      await d.go(`${base.origin}/huge`);
+      const before = d.tooLarge!();
+      const huge = await redactingDriver(d, pageRedactor(redactShapes), SPLIT_SHAPES).scan("needle words");
+      expect(huge.found).toBe(0);
+      expect(huge.text).toContain("A place too long to search is not listed.");
+      expect(d.tooLarge!()).toBeGreaterThan(before);
       await d.go(`${base.origin}/`);
       // The text is the model's: it is data in the script, whatever it holds.
       expect((await d.scan("\"'`</script>\\ ${x}")).found).toBe(0);

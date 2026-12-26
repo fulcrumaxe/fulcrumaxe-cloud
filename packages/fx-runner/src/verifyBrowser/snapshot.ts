@@ -13,6 +13,8 @@ export const MAX_ELEMENTS = 200;
 export const FIND_PLACES = 5;
 export const FIND_MIN = 3;
 export const FIND_COUNTED = 50;
+/** The most characters of one place that are masked and compared for a search. A longer place is not looked at, and the page counts as too large to check. */
+export const FIND_PLACE_CHARS = 200_000;
 const PAGE_TEXT_CHARS = 2_000;
 
 /** One element as the page reported it. Every string is page text and is treated as hostile. */
@@ -225,7 +227,7 @@ export const SNAPSHOT_SCRIPT = `((from, find, keep) => {
     return !!at && el.contains(at);
   };
   // With find: only the places that hold the text, each the card or row around it, so a busy page is read a part at a time.
-  let near = null, found = 0, matched = [];
+  let near = null, found = 0, matched = [], tooLong = false;
   if (find && document.body) {
     const flat = (words) => String(words || '').toLowerCase().replace(/\\s+/g, ' ').trim();
     const needle = flat(find);
@@ -266,7 +268,12 @@ export const SNAPSHOT_SCRIPT = `((from, find, keep) => {
     }
     // What each place matched by, for the server to mask before it counts the place (sandbox.ts): keep then names the places that still hold the text.
     places.length = Math.min(places.length, ${FIND_COUNTED});
-    matched = places.map((place) => [String(words.get(place)).slice(0, 4000), ...hits.filter(([hit]) => place.contains(hit)).flatMap(([, marks]) => marks).slice(0, 10)]);
+    matched = places.map((place) => {
+      const all = [String(words.get(place)), ...hits.filter(([hit]) => place.contains(hit)).flatMap(([, marks]) => marks).slice(0, 10)];
+      if (all.reduce((sum, one) => sum + String(one).length, 0) <= ${FIND_PLACE_CHARS}) return all;
+      tooLong = true;
+      return [];
+    });
     const picked = keep ? places.filter((_, i) => keep.includes(i)) : places;
     found = picked.length;
     near = picked.slice(0, ${FIND_PLACES});
@@ -506,6 +513,7 @@ export const SNAPSHOT_SCRIPT = `((from, find, keep) => {
     glued.push(list.map(([, copies]) => copies[0]));
     if (list.some(([, copies]) => copies.length > 1)) glued.push(list.map(([, copies]) => copies[copies.length - 1]));
   }
+  if (tooLong) text += NL + UNLOOKED + NL + 'A place too long to search is not listed.';
   return { elements: out, omitted: all.length - out.length, text, glued, unshown, ...(near ? { found, matched } : {}) };
   } finally {
     veil.done();

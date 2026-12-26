@@ -149,7 +149,7 @@ export const VERIFY_UNSURE_SENTENCES = {
   page_too_large: "The tester saw a fault here, but the page was too big to be sure. A person needs to judge it.",
   text_hidden: "The tester saw a fault here, but part of the text was hidden from it, so it cannot be sure. A person needs to judge it.",
   // Said of a fault and of a point the tester could not check alike.
-  text_unseen: "A text the tester looked for is on the page but can't be seen, most often behind another window or a dialog. A person needs to judge it.",
+  text_unseen: "A text the tester looked for could not be seen or checked, most often behind another window or a dialog, or on a page too large, and a later wait for it did not find it. A person needs to judge it.",
 };
 export const VERIFY_PARTS_VERSIONS_SENTENCE = "The app was updated between parts.";
 export const VERIFY_PARTS_AGAIN_SENTENCE = "Some points were asked again because staging changed.";

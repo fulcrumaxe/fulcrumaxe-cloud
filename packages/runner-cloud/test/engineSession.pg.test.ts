@@ -422,15 +422,18 @@ describe("engine session issuers and gates [pg]", () => {
       // The start's own transaction is held open after its halt read (beforeInsert hook) while a halt tries to set the marker.
       const startP = issueEngineSessionStart(depsFor(), as(r), r.who.repoId, { beforeInsert: async () => { order.push("start_inserted"); await held; } }).then(() => order.push("start_committed"));
       await vi.waitFor(() => expect(order).toContain("start_inserted"));
+      let startRows: number | undefined;
       const haltP = asTenant(r, async (c) => {
         await c.query("SELECT halt_epoch FROM engine_halt_set($1::uuid)", [r.who.repoId]);
-        order.push("halt_set");
+        // What the halt sees once it is in: a halt that got in before the start committed would find no row.
+        startRows = (await c.query("SELECT 1 FROM machine_jobs WHERE account_id = $1 AND kind = 'engine_session_start'", [r.who.accountId])).rowCount ?? 0;
       });
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(order).toEqual(["start_inserted"]);
       release();
       await Promise.all([startP, haltP]);
-      expect(order).toEqual(["start_inserted", "start_committed", "halt_set"]);
+      // Not by which reply reached us first: the two arrive together after the commit.
+      expect(startRows).toBe(1);
       expect(await refusal(start(r))).toEqual({ status: 409, code: "halted" });
     });
   });

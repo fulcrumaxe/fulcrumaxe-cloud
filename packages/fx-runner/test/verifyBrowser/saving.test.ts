@@ -293,6 +293,52 @@ describe("saving finished journeys one by one", () => {
     await r.server.stop();
   });
 
+  const held = (r: { written(): unknown }) => {
+    const w = r.written() as unknown as { journeys: Array<{ result: string; unseen_text?: true }>; covered?: [string, number, string][] };
+    return { result: w.journeys[0]!.result, unseen: w.journeys[0]!.unseen_text === true, covered: (w.covered ?? []).map((c) => c[2]) };
+  };
+
+  it("a snapshot that holds the words does not clear a covered text: they can be a closed list's option", async () => {
+    const drivers: FakeDriver[] = [];
+    const r = rig(true, drivers);
+    await r.look("c1");
+    let unseen = 0;
+    Object.assign(drivers[0]!, { unseen: () => unseen, waitText: async () => ((unseen += 1), false) });
+    await r.call("wait_text", { text: "Status Ready" });
+    Object.assign(drivers[0]!, { scan: async () => ({ elements: [{ ref: "e1", tag: "select", role: "", type: "", name: "Status Ready", value: "Status Ready", disabled: false, download: false }], text: "Board Status Ready [covered]" }) });
+    await r.call("snapshot");
+    await r.submit([entry("c1")], true);
+    expect(held(r)).toEqual({ result: "blocked", unseen: true, covered: ["Status Ready"] });
+    await r.server.stop();
+  });
+
+  it.each(["unseen", "tooLarge"] as const)("a saved text first %s, then visible to the same wait, still passes", async (counter) => {
+    const drivers: FakeDriver[] = [];
+    const r = rig(true, drivers);
+    await r.look("c1");
+    let count = 0;
+    let visible = false;
+    Object.assign(drivers[0]!, { [counter]: () => count, waitText: async () => (visible ? true : ((count += 1), false)) });
+    await r.call("wait_text", { text: "status ready" });
+    visible = true;
+    await r.call("wait_text", { text: "status ready" });
+    await r.submit([entry("c1")], true);
+    expect(held(r)).toEqual({ result: "pass", unseen: false, covered: [] });
+    await r.server.stop();
+  });
+
+  it("holds a pass while a waited-for text stays unchecked", async () => {
+    const drivers: FakeDriver[] = [];
+    const r = rig(true, drivers);
+    await r.look("c1");
+    let count = 0;
+    Object.assign(drivers[0]!, { tooLarge: () => count, waitText: async () => ((count += 1), false) });
+    await r.call("wait_text", { text: "status ready" });
+    await r.submit([entry("c1")], true);
+    expect(held(r)).toEqual({ result: "blocked", unseen: true, covered: [] });
+    await r.server.stop();
+  });
+
   it("keeps which waited-for text could not be seen, at which call, and says what to do", async () => {
     const drivers: FakeDriver[] = [];
     const r = rig(true, drivers);
@@ -305,7 +351,7 @@ describe("saving finished journeys one by one", () => {
     };
     expect(await r.call("wait_text", { text: `Closed ${"x".repeat(150)}` })).toContain("bring it to the front and look again");
     await r.submit([entry("c1")], true);
-    expect((r.written() as unknown as { covered: [string, number, string][] }).covered).toEqual([["c1", 3, `Closed ${"x".repeat(93)}`]]);
+    expect((r.written() as unknown as { covered: [string, number, string][] }).covered).toEqual([["c1", 3, `Closed ${"x".repeat(150)}`]]);
     await r.server.stop();
   });
 
