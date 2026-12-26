@@ -124,6 +124,8 @@ export const COVERED: Record<string, string> = {
   "signed_job.job.spill.code": ENVELOPE,
   "signed_job.job.spill.text": "CONTEXT_SPILL_MAX_TOTAL_BYTES term",
   "signed_job.job.context_window": ENVELOPE,
+  "signed_job.job.check_only": CONTAINER,
+  "signed_job.job.check_only.head_sha": ENVELOPE,
   "signed_job.job.conflict_round": CONTAINER,
   "signed_job.job.conflict_round.from_sha": ENVELOPE,
   "signed_job.job.conflict_round.base_sha": ENVELOPE,

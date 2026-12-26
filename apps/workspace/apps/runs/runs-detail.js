@@ -138,6 +138,7 @@ const RUN_ENDED_LINES = {
 };
 const SETUP_LINES = {
   clone_limited: "This repository has used today's download allowance through our proxy. The runner keeps a copy, so this is rare. It resets at 00:00 UTC.",
+  head_moved: "The branch was no longer at the commit the check was ordered for, so nothing was run.",
   push_ref_refused: "The runner would not publish the agent's work, because it was not shaped like a run's branch. Nothing was published. Build again.",
   snapshot_refused: "The runner could not safely copy the agent's work out of its folder (it may be too large), so nothing was published. Build again.",
   push_failed: "The runner could not push the agent's work to GitHub with your git credentials, so nothing was published. Check that git can push to this repository from that machine, then Build again.",
