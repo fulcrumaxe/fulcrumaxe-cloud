@@ -470,6 +470,82 @@ describe('D#31 API-5: the v1 event streams (real HTTP, real Postgres)', () => {
   });
 
   // -------------------------------------------------------------------
+  describe('a client that goes away (request cancellation)', () => {
+    /** The handler with a `keepAlive` that records what the host is asked to wait for. */
+    async function openCancellable(identity: { accountId: string; userId: string }, pathAndQuery: string, target: StreamTarget) {
+      const kept: Promise<unknown>[] = [];
+      const gone = new AbortController();
+      const req = new Request(`http://x${pathAndQuery}`, { headers: { cookie: await cookie(identity), accept: 'text/event-stream' }, signal: gone.signal });
+      const res = await handleEventsRequest(req, target, { ...deps, keepAlive: (work) => void kept.push(work) });
+      expect(res.status).toBe(200);
+      return { res, kept, gone };
+    }
+
+    it('frees the slot inside the work the host is asked to wait for', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const s = await openCancellable({ accountId, userId }, '/api/v1/events', { kind: 'account' });
+      expect(s.kept).toHaveLength(1);
+      expect(await leaseCount(accountId)).toBe(1);
+      s.gone.abort();
+      await s.kept[0];
+      // No polling: the row is gone by the time the host may end the function.
+      expect(await leaseCount(accountId)).toBe(0);
+    });
+
+    it('frees it also while events are being sent to a client that has stopped reading', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const runId = await seedRun(accountId);
+      for (let seq = 1; seq <= 60; seq++) await insertRunEvent(accountId, runId, seq, 'message', { text: 'x'.repeat(40_000) });
+      const s = await openCancellable({ accountId, userId }, `/api/v1/runs/${runId}/events`, { kind: 'run', runId });
+      const reader = s.res.body!.getReader();
+      await reader.read();
+      await sleep(300);
+      expect(await leaseCount(accountId)).toBe(1);
+      s.gone.abort();
+      await s.kept[0];
+      expect(await leaseCount(accountId)).toBe(0);
+    });
+
+    it('the wait is registered before the slot is taken, and ends on a refused open too', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      for (let i = 0; i < SESSION_STREAMS_PER_USER; i++) expect((await connect('/api/v1/events', { cookie: await cookie({ accountId, userId }) })).status).toBe(200);
+      const kept: Promise<unknown>[] = [];
+      const req = new Request('http://x/api/v1/events', { headers: { cookie: await cookie({ accountId, userId }), accept: 'text/event-stream' } });
+      const res = await handleEventsRequest(req, { kind: 'account' }, { ...deps, keepAlive: (work) => void kept.push(work) });
+      expect(res.status).toBe(429);
+      expect(kept).toHaveLength(1);
+      await kept[0];
+    });
+
+    it('a client gone before the stream is open leaves no slot behind', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const kept: Promise<unknown>[] = [];
+      const req = new Request('http://x/api/v1/events', { headers: { cookie: await cookie({ accountId, userId }), accept: 'text/event-stream' }, signal: AbortSignal.abort() });
+      await handleEventsRequest(req, { kind: 'account' }, { ...deps, keepAlive: (work) => void kept.push(work) });
+      expect(kept).toHaveLength(1);
+      await kept[0];
+      expect(await leaseCount(accountId)).toBe(0);
+    });
+
+    it('many reloads in a row are never refused, and another member keeps their own stream', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const other = await addMember(accountId);
+      const theirs = await connect('/api/v1/events', { cookie: await cookie({ accountId, userId: other }) });
+      expect(theirs.status).toBe(200);
+      const leaseOfOther = async () => (await admin.query<{ id: string }>(`SELECT id FROM stream_leases WHERE account_id = $1 AND principal_key = $2`, [accountId, other])).rows.map((r) => r.id);
+      const before = await leaseOfOther();
+      const ck = await cookie({ accountId, userId });
+      for (let reload = 0; reload < 2 * SESSION_STREAMS_PER_USER; reload++) {
+        const page = await connect('/api/v1/events', { cookie: ck });
+        expect(page.status).toBe(200);
+        page.abort();
+      }
+      expect(await eventually(async () => (await leaseCount(accountId)) === 1)).toBe(true);
+      expect(await leaseOfOther()).toEqual(before);
+    });
+  });
+
+  // -------------------------------------------------------------------
   describe('caps (criterion 5)', () => {
     it('a 4th session stream for one user -> 429 stream_limit with Retry-After and no retry: field; a freed slot is usable again', async () => {
       const { accountId, userId } = await seedAccountWithMember(admin);

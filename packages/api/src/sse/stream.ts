@@ -130,6 +130,11 @@ export interface StreamDeps {
   runPollIntervalMs?: number;
   /** See `STALL_TIMEOUT_MS`. */
   stallTimeoutMs?: number;
+  /**
+   * Keeps the function alive until `work` settles (Vercel's `waitUntil`), called while the request is being handled. With request cancellation on, the host may end
+   * the function as soon as the client goes, and work nobody registered is lost. A function that dies anyway leaves a lease that expires by itself (`LEASE_TTL_MS`).
+   */
+  keepAlive?: (work: Promise<unknown>) => void;
 }
 
 function wantsJson(req: Request): boolean {
@@ -241,9 +246,14 @@ async function openStream(req: Request, target: StreamTarget, deps: StreamDeps, 
     principalKey: principal.kind === "token" ? principal.tokenId! : (principal.verify?.runId ?? principal.userId),
     ...(principal.verify ? { verifyUserId: principal.userId } : {}),
   };
-  const leaseId = await acquireLease(deps.pool, subject, clock.now());
+  // The host is asked to wait before the slot is taken, so that a client that goes while the stream is opening cannot strand it. Settled on every way out.
+  let settleReleased!: () => void;
+  const released = new Promise<void>((resolve) => (settleReleased = resolve));
+  deps.keepAlive?.(released);
+  let leaseId: string | undefined;
 
   try {
+    leaseId = await acquireLease(deps.pool, subject, clock.now());
     // D#845 ON-24b: `?watch=<lease id>` ties this account stream to a watch lease the person took through the watch route. Only a session's own, live lease counts: it is renewed now
     // (a stream that reconnects after its lifetime must not wait a whole re-check for it) and by every re-check, and removed when the stream closes. A malformed id is ignored.
     const watchParam = target.kind === "account" && principal.kind === "session" ? new URL(req.url).searchParams.get("watch") : null;
@@ -267,9 +277,11 @@ async function openStream(req: Request, target: StreamTarget, deps: StreamDeps, 
       runStart,
       requestId,
       signal: req.signal,
+      settleReleased,
     });
   } catch (err) {
-    await releaseLease(deps.pool, subject, leaseId);
+    if (leaseId !== undefined) await releaseLease(deps.pool, subject, leaseId);
+    settleReleased();
     throw err;
   }
 }
@@ -287,6 +299,8 @@ interface BuildArgs {
   target: StreamTarget;
   accountStart: { afterSeq: bigint; resync: boolean } | undefined;
   runStart: { afterSeq: number; status: string } | undefined;
+  /** Ends the wait registered with `keepAlive`; the teardown calls it once its releases have ended. */
+  settleReleased: () => void;
   requestId: string;
   signal: AbortSignal;
 }
@@ -316,6 +330,9 @@ function buildStreamResponse(a: BuildArgs): Response {
   };
 
   const onAbort = (): void => finish();
+
+  /** The re-check in flight, if any: it may take a fresh lease after the stream closed, and frees it itself. */
+  let inFlightRecheck: Promise<unknown> = Promise.resolve();
 
   /** Producers waiting for the consumer to make room; `pull()` wakes them. */
   const roomWaiters: ((room: boolean) => void)[] = [];
@@ -357,14 +374,15 @@ function buildStreamResponse(a: BuildArgs): Response {
     subscription?.unsubscribe();
     subscription = undefined;
     a.signal.removeEventListener("abort", onAbort);
-    void releaseLease(deps.pool, subject, leaseId);
+    const releases: Promise<unknown>[] = [releaseLease(deps.pool, subject, leaseId), inFlightRecheck];
     // The watch lease goes with the stream, at once, unless the server ended it at its drawn lifetime or for being idle: the client reconnects within seconds and the 90 s life bridges the gap.
     if (a.watchLeaseId !== null && !serverEnd) {
-      void withTenant(deps.pool, principal.accountId, principal.userId, (client) => releaseWatchLeaseById(client, { accountId: principal.accountId, userId: principal.userId, leaseId: a.watchLeaseId! })).catch((err: unknown) => {
+      releases.push(withTenant(deps.pool, principal.accountId, principal.userId, (client) => releaseWatchLeaseById(client, { accountId: principal.accountId, userId: principal.userId, leaseId: a.watchLeaseId! })).catch((err: unknown) => {
         // The row expires on its own within 90 s; the failure is still counted.
         reportError(err, { stage: "sse.watch_release", route: "/api/v1/events" });
-      });
+      }));
     }
+    void Promise.allSettled(releases).then(() => a.settleReleased());
   }
 
   function finish(finalFrame?: string): void {
@@ -492,7 +510,9 @@ function buildStreamResponse(a: BuildArgs): Response {
     }
     rechecking = true;
     try {
-      const result = await recheck();
+      const checking = recheck();
+      inFlightRecheck = checking.catch(() => undefined); // fx-swallow-ok: the same promise is awaited below, where a failure is reported
+      const result = await checking;
       if (closed) return;
       if (result === "ok") {
         scheduleRecheck();
