@@ -10,6 +10,7 @@ import { handleApiRequest, pathOf } from "../handler.js";
 import { ApiError, CrossSiteRefusedError, mapError } from "../errors.js";
 import { principalIdOf, resolvePrincipal, type Principal } from "../principal.js";
 import { enforceTokenRateLimits } from "../ratelimit/limits.js";
+import { enforceSessionRateLimits, sessionCharge, SESSION_LIMITS } from "../ratelimit/session.js";
 import { PgRateLimitStore, type RateLimitStore } from "../ratelimit/store.js";
 import { assertRouteAccess, recordingVerifyRefusal } from "../access.js";
 import { isVerifyTokenShaped, resolveVerifySession } from "@fx/core/src/auth/verifyRunSession.js";
@@ -193,6 +194,10 @@ async function authenticate(req: Request, deps: StreamDeps, target: StreamTarget
   const path = target.kind === "run" ? "/api/v1/runs/{id}/events" : "/api/v1/events";
   const access = { ...(target.kind === "run" ? RUN_EVENT_ROUTE_ACCESS : EVENT_ROUTE_ACCESS), operationId, method: "GET" as const, path };
   await recordingVerifyRefusal(deps, principal, { method: "GET", route: operationId }, () => assertRouteAccess(principal, access));
+  // Only a stream comes through here (JSON mode goes to the dispatcher): each open is several database calls, so a signed-in caller has a cap per minute.
+  if (principal.kind === "session") {
+    await enforceSessionRateLimits(store, deps.pool, ...sessionCharge(principal, principal.verify?.runId, SESSION_LIMITS.eventStreamOpen));
+  }
   return principal;
 }
 
@@ -371,7 +376,12 @@ function buildStreamResponse(a: BuildArgs): Response {
     closed = true;
     wakeWaiters(false);
     for (const name of Object.keys(handles) as (keyof typeof handles)[]) clear(name);
-    subscription?.unsubscribe();
+    try {
+      subscription?.unsubscribe();
+    } catch (err) {
+      // Reported, not thrown: the slot below must still be given back, and whatever ended the stream stays the error that is seen.
+      reportError(err, { stage: "sse.unsubscribe", route: "/api/v1/events" });
+    }
     subscription = undefined;
     a.signal.removeEventListener("abort", onAbort);
     const releases: Promise<unknown>[] = [releaseLease(deps.pool, subject, leaseId), inFlightRecheck];

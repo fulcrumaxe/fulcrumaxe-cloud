@@ -19,9 +19,16 @@ import type { MembershipRole } from "../registry.js";
  */
 export const LEASE_TTL_MS = 90_000;
 
-/** Sessions: "6 streams per user (two per browser, three devices), 25 per account". */
-export const SESSION_STREAMS_PER_USER = 6;
-export const SESSION_STREAMS_PER_ACCOUNT = 25;
+/**
+ * Sessions: open streams at one time. A browser holds one account stream for all its tabs, and each tab may hold one run's output and one live
+ * team view, so ten tabs can reach 21; 30 per user leaves room for a second device and for old streams still closing during a reload.
+ * The account figure lets two people be that busy beside everyone else. Its last 15 are kept for people holding fewer than 3 (a tab's account stream,
+ * a run's output and a team view), so busy tabs cannot leave a colleague without live updates.
+ */
+export const SESSION_STREAMS_PER_USER = 30;
+export const SESSION_STREAMS_PER_ACCOUNT = 75;
+export const SESSION_STREAMS_KEPT_BACK = 15;
+export const SESSION_STREAMS_FIRST = 3;
 
 /**
  * D#6: a verification run's streams. Its leases are keyed by the run id, not by the user it signs in as, and are left out of the
@@ -97,7 +104,9 @@ export async function acquireLease(pool: Pool, subject: LeaseSubject, nowMs: num
         return { leaseId: null };
       }
     } else if (subject.kind === "session") {
-      if (row.mine >= SESSION_STREAMS_PER_USER || row.total >= SESSION_STREAMS_PER_ACCOUNT) {
+      if (row.mine >= SESSION_STREAMS_PER_USER ||
+        row.total >= SESSION_STREAMS_PER_ACCOUNT ||
+        (row.total >= SESSION_STREAMS_PER_ACCOUNT - SESSION_STREAMS_KEPT_BACK && row.mine >= SESSION_STREAMS_FIRST)) {
         return { leaseId: null };
       }
     } else {

@@ -240,10 +240,10 @@ describe('account stream: token and session events (API-5c)', () => {
     expect(rows).toHaveLength(0);
   });
 
-  it('per-user cap is 6: the 7th session stream is 429 stream_limit with Retry-After', async () => {
+  it('per-user cap is 30: the 31st session stream is 429 stream_limit with Retry-After', async () => {
     const a = await seedAccountWithMember(admin, { role: 'owner' });
-    expect(SESSION_STREAMS_PER_USER).toBe(6);
-    for (let i = 0; i < 6; i++) await connect(server, { cookie: await cookie(a) });
+    expect(SESSION_STREAMS_PER_USER).toBe(30);
+    for (let i = 0; i < 30; i++) await connect(server, { cookie: await cookie(a) });
     const res = await fetch(`${server.url}/api/v1/events`, { headers: { cookie: await cookie(a) } });
     expect(res.status).toBe(429);
     expect((await res.json()) as { error: { code: string } }).toMatchObject({ error: { code: 'stream_limit' } });
