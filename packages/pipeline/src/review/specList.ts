@@ -60,6 +60,7 @@ const PROTECTED_FILES: ReadonlySet<string> = new Set([
   "packages/pipeline/src/index.ts",
   "packages/pipeline/src/prompt/fileScope.ts",
   "packages/core/src/pendingWork.ts",
+  "packages/core/src/repos/planePushRecord.ts",
   "packages/core/src/requiredChecks.ts",
   "packages/core/src/runActions/depsCause.ts",
   "packages/core/src/runActions/retryKind.ts",

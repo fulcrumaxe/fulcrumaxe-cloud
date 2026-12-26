@@ -8,6 +8,7 @@ import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
 type BranchCleanupGithub = Parameters<BranchCleanupWorker["sweepBranchCleanups"]>[0]["github"];
 /** The opener for the private-copy close step. */
 type ClosePrOpen = NonNullable<Parameters<BranchCleanupWorker["sweepBranchCleanups"]>[0]["closePr"]>;
+type CloseIssueOpen = NonNullable<Parameters<BranchCleanupWorker["sweepBranchCleanups"]>[0]["closeIssue"]>;
 /** The read-only pull-request client opener the stale pull-request sweep takes. */
 type PrStateGithub = Parameters<BranchCleanupWorker["sweepPrSlotHolders"]>[0]["github"];
 
@@ -35,6 +36,8 @@ export interface BranchCleanupHandlerDeps {
   github: BranchCleanupGithub;
   /** Closes a paired item's private pull request once its public one is done (production: lib/github/prClose.ts). Absent: that step does not run. */
   closePr?: ClosePrOpen;
+  /** Closes a merged paired item's own private issue. Absent: that step does not run. */
+  closeIssue?: CloseIssueOpen;
   /** D#598: the read-only pull-request client opener (production: lib/github/prState.ts). Absent: the stale pull-request sweep does not run. */
   prState?: PrStateGithub;
   /** D#893: false while the cloud-only surface this sweep works for is off everywhere (lib/surfaces/cronSurface.ts); the tick is then a counted skip. Absent: not gated (a unit test). The route passes the real check. */
@@ -59,7 +62,7 @@ export async function branchCleanupHandler(req: NextRequest, deps: BranchCleanup
         deps.log("branch cleanup: worker not configured");
         return { result: { configured: false }, workFound: false, nextDueAt: null };
       }
-      const { nextDueAt, ...counts } = await worker.sweepBranchCleanups({ github: deps.github, ...(deps.closePr ? { closePr: deps.closePr } : {}) });
+      const { nextDueAt, ...counts } = await worker.sweepBranchCleanups({ github: deps.github, ...(deps.closePr ? { closePr: deps.closePr } : {}), ...(deps.closeIssue ? { closeIssue: deps.closeIssue } : {}) });
       let prSlots: Awaited<ReturnType<BranchCleanupWorker["sweepPrSlotHolders"]>> | { failed: true } | undefined;
       if (deps.prState) {
         try {
