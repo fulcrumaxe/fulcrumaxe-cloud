@@ -258,16 +258,64 @@ test.describe("D#37 WS-F2a: Runs app (mocked API)", () => {
     await expect(tid(page, "runs-more")).toBeHidden();
   });
 
-  // D#37 (issue #828) criterion 6: a reopened window starts at All/All (in-memory only, never remembered).
-  test("closing and reopening the Runs app starts with both pickers at All", async ({ page }) => {
-    await setup(page);
+  // Filter persistence: choosing a Role, closing and reopening the Runs app shows the chosen Role still selected (criterion 1 and 10).
+  test("closing and reopening the Runs app keeps the chosen Role filter and shows filtered list", async ({ page }) => {
+    const { mock } = await setup(page);
+    expect(mock.requests).toEqual(["GET /api/v1/runs?limit=50"]);
+
     await tid(page, "runs-filter-role").selectOption("executor");
     await expect(tid(page, "runs-filter-role")).toHaveValue("executor");
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50&role=executor");
+
     await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.close("runs"));
     await expect(page.locator(WIN)).toHaveCount(0);
+
+    mock.requests = [];
+    await openRuns(page);
+    await expect(tid(page, "runs-filter-role")).toHaveValue("executor");
+    await expect(tid(page, "runs-filter-status")).toHaveValue("");
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50&role=executor");
+  });
+
+  // Filter persistence: choosing filters, reloading the page, and reopening Runs keeps both filters (criterion 2).
+  test("reloading the page after choosing filters keeps both Role and Status", async ({ page }) => {
+    const { mock } = await setup(page);
+
+    await tid(page, "runs-filter-role").selectOption("executor");
+    await tid(page, "runs-filter-status").selectOption("failed");
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50&role=executor&status=failed");
+
+    mock.requests = [];
+    await page.reload();
+    await expect(page.locator(WIN)).toHaveCount(0);
+
+    await openRuns(page);
+    await expect(tid(page, "runs-filter-role")).toHaveValue("executor");
+    await expect(tid(page, "runs-filter-status")).toHaveValue("failed");
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50&role=executor&status=failed");
+  });
+
+  // Filter persistence: after Clear, reopening the page shows empty filters (criterion 3).
+  test("reloading after Clear shows empty filters", async ({ page }) => {
+    const { mock } = await setup(page);
+
+    await tid(page, "runs-filter-role").selectOption("executor");
+    await tid(page, "runs-filter-status").selectOption("failed");
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50&role=executor&status=failed");
+
+    await press(page, tid(page, "runs-filter-clear"));
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50");
+
+    mock.requests = [];
+    await page.reload();
+    await expect(page.locator(WIN)).toHaveCount(0);
+
     await openRuns(page);
     await expect(tid(page, "runs-filter-role")).toHaveValue("");
     await expect(tid(page, "runs-filter-status")).toHaveValue("");
+    await expect(tid(page, "runs-filter-from")).toHaveValue("");
+    await expect(tid(page, "runs-filter-to")).toHaveValue("");
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50");
   });
 
   // issue #976 criterion 12: From/To pickers beside Role/Status, labelled as UTC.
