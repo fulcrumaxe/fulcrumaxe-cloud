@@ -82,7 +82,7 @@ describe("what of a page reaches the record of acts", () => {
     await log.before(driver, "c2", { t: "click" });
     for (let i = 0; i < SENT_PER_JOURNEY; i += 1) write();
     const { c1, c2 } = log.report().acts.journeys;
-    expect(c1!.sent).toEqual([{ route: "PUT /api/v1/x", act: 0 }]);
+    expect(c1!.sent).toEqual([{ route: "PUT /api/v1/x", act: 0, n: 0 }]);
     expect([c2!.sent![0]!.act, c2!.sent![1]!.act, c2!.sent!.length, c2!.sent_more]).toEqual([-1, 0, SENT_PER_JOURNEY, true]);
   });
 
@@ -96,7 +96,7 @@ describe("what of a page reaches the record of acts", () => {
     await log.before(driver, "c2", { t: "click" });
     sent.push({ route: "PUT /api/v1/late", by: "c1" }, { route: "PUT /api/v1/nobody" });
     const { c1, c2 } = log.report().acts.journeys;
-    expect(c1!.sent).toEqual([{ route: "PUT /api/v1/late", act: 0 }]);
+    expect(c1!.sent).toEqual([{ route: "PUT /api/v1/late", act: 0, n: 0 }]);
     expect(c2!.sent).toBeUndefined();
   });
 
