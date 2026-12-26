@@ -374,6 +374,10 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     // The merge round: the agent merges main, keeps both sides, and the run carries the round's marker and its signed base.
     const main = rev(priv, "main");
     resolve(BRANCH, gen("ITEM and OTHER"));
+    // A merge round whose check could not get a sandbox judged nothing: the round stays owed.
+    const lost = await run({ base: { sha: main, branch: BRANCH }, events: [BASE_FIX_ROUND] });
+    await admin.query("INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, summary, reason) VALUES ($1, $2, NULL, 0, false, 'x', 'sandbox_unavailable')", [A.accountId, lost]);
+    expect(await due()).toBe(true);
     const second = await run({ base: { sha: main, branch: BRANCH }, events: [BASE_FIX_ROUND] });
     expect(await due()).toBe(false);
     expect((await settle(second)).publish).toEqual({ kind: "updated", attemptNo: 2 });

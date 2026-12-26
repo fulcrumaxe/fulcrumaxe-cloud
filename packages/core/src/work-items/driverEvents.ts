@@ -1,3 +1,4 @@
+import { lostCheckSql } from './checkFailure.js';
 import type { PoolClient } from 'pg';
 import { markWorkPending } from '../pendingWork.js';
 import { isPersonOnlyStop, SLOT_RELEASE_STAGES } from './slotRelease.js';
@@ -108,7 +109,8 @@ export const SPLIT_BUDGET_SHORT_CODE = 'split_envelope_short';
  */
 export function reviewFixRoundsSql(alias: string): string {
   if (!/^[a-z][a-z0-9_]{0,15}$/.test(alias)) throw new Error('reviewFixRoundsSql: bad alias');
-  return `${alias}.kind = 'fix_round_started' AND ${alias}.dedupe_key !~ '^fix:[0-9a-f]{40,64}:[0-9a-f-]{36}:c[0-9]+(:|$)'`;
+  // A round whose check could not run for want of a sandbox on the runner judged nothing, so it uses up none of the plan's rounds.
+  return `${alias}.kind = 'fix_round_started' AND ${alias}.dedupe_key !~ '^fix:[0-9a-f]{40,64}:[0-9a-f-]{36}:c[0-9]+(:|$)' AND NOT EXISTS (SELECT 1 FROM run_checks lost WHERE lost.account_id = ${alias}.account_id AND lost.run_id = ${alias}.run_id AND ${lostCheckSql('lost')})`;
 }
 
 /** D#694 B5 (migration 0938): the kinds that may carry a queue entry id. */
