@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
-import { HANDOFF_MIN_PROTOCOL_VERSION as HANDOFF_PROTOCOL_VERSION } from "@fulcrumaxe/runner-protocol";
+import { CHECK_RUN_ROLE, HANDOFF_MIN_PROTOCOL_VERSION as HANDOFF_PROTOCOL_VERSION } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { QUEUE_TTL_MS } from "@fx/runner";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
@@ -133,7 +133,7 @@ export async function requestHandoff(deps: HandoffDeps, principal: SessionPrinci
       )
     ).rows[0];
     if (!run) throw new RunnerHttpError(404, "not_found", "no such run");
-    if (run.status !== "running" || run.work_item_id === null) throw new RunnerHttpError(409, "run_not_movable", "only a running run of a work item can be moved");
+    if (run.status !== "running" || run.work_item_id === null || run.role === CHECK_RUN_ROLE) throw new RunnerHttpError(409, "run_not_movable", "only a running run of a work item can be moved");
     const from: Placement = run.execution_mode === "sandbox" ? "cloud" : "runner";
     if (target === from && !(between && from === "runner")) throw new RunnerHttpError(409, "already_on_that_side", "the run is already there");
     // R-599-HO1, up front: a runner that cannot read `handoff` would never be told, and the request and its spend hold would sit open to the deadline.

@@ -135,6 +135,10 @@ describe("done route [pg]", () => {
     /** D#6 CHECK-FIX-SCOPE: the signed job's `scope` and round kind (a check-fix round carries the Spec's patterns plus the added files). */
     jobScope?: string[];
     fixKind?: "check_fix" | "review_fix";
+    /** A check-only run: the row's role is `check-runner`, the signed job an executor fix job naming this commit. */
+    checkOnly?: string;
+    /** The signed job's role, when it differs from the row's. */
+    jobRole?: string;
   }
 
   const file = (path: string, changeType: FakeChangeType = "MODIFIED") => ({ path, changeType });
@@ -161,7 +165,7 @@ describe("done route [pg]", () => {
       job_id: randomUUID(),
       run_id: runId,
       repo: { id: A.repoId, owner: "acme", name: "widgets", private: true },
-      role: (o.role ?? "executor") as Job["role"],
+      role: (o.jobRole ?? (o.checkOnly ? "executor" : o.role ?? "executor")) as Job["role"],
       mode: "local",
       spec: null,
       task: { kind: o.taskKind ?? (o.continues ? "fix" : "implement"), prompt: "p", prompt_sha256: sha256Text("p") },
@@ -176,6 +180,7 @@ describe("done route [pg]", () => {
       ...(o.check ? { check: o.check } : {}),
       ...(o.jobScope ? { scope: o.jobScope } : {}),
       ...(o.fixKind ? { fix_round_kind: o.fixKind } : {}),
+      ...(o.checkOnly ? { check_only: { head_sha: o.checkOnly } } : {}),
     };
     await h.admin.query(
       `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, job_signed, runner_id, lease_generation, lease_expires_at, started_at, spec_version_id)
@@ -289,6 +294,68 @@ describe("done route [pg]", () => {
   });
 
   // D#6 R-CHK-3 (C47). Ids in this block are prefixed `chk3-` in the comments only: the scene makes its own random run ids.
+  describe("a check-only run (stored as check-runner, signed as an executor fix job)", () => {
+    const APPROVED: Check = { argv: ["bash", "scripts/check.sh"], dev_shell: true, timeout_s: 5400 };
+    const HEAD = "d".repeat(40);
+    const DIGEST = createHash("sha256").update(JSON.stringify([APPROVED.argv, APPROVED.dev_shell])).digest("hex");
+    const report = (over: Partial<DoneCheck> = {}): DoneCheck => ({ exit_code: 0, duration_ms: 1000, timed_out: false, skipped_tests: 0, summary: "ok", commit: HEAD, ...over });
+    const run = async (check: DoneCheck | undefined, o: SceneOptions = {}, extra: object = {}) => {
+      const s = await scene({ role: "check-runner", checkOnly: HEAD, check: APPROVED, continues: { branch: `fx/${randomUUID()}-g1` }, ...o });
+      const res = await s.call({ body: { run_id: s.runId, lease_generation: s.gen, ...(check ? { check } : {}), ...extra } });
+      return { s, res };
+    };
+
+    it.each([
+      ["passes", {}, "succeeded", null],
+      ["fails", { exit_code: 1, summary: "1 test failed" }, "failed", "check_failed"],
+    ])("a check that %s is all that is recorded: a commit, a session and a result beside it open, read and store nothing", async (_n, over, outcome, reason) => {
+      const { s, res } = await run(report(over as Partial<DoneCheck>), {}, { session_id: "sess-9", agentOutput: { verdict: "pass", summary: "built it" } });
+      expect(parsedDone(res)).toEqual({ continue: false, outcome, failure_reason: reason, pr_number: null });
+      expect(labels(s.fake)).toEqual([]);
+      expect(finished[0]).not.toHaveProperty("agentOutput");
+      expect(finished[0]).not.toHaveProperty("sessionId");
+      expect(finished[0]!.verdict).not.toHaveProperty("branch");
+      const { commit: _named, ...stored } = report(over as Partial<DoneCheck>);
+      expect(finished[0]!.check).toEqual(stored);
+      expect(finished[0]!.checkedOn).toEqual({ headSha: HEAD, commandSha256: DIGEST });
+    });
+
+    it.each([["no dev shell could be built", { reason: "not_set_up" }], ["the runner gave no reason", {}]])("a check that never started (%s) is not run, not failed", async (_n, over) => {
+      const { res } = await run(report({ exit_code: null, summary: "", ...over }));
+      expect(parsedDone(res)).toMatchObject({ outcome: "failed", failure_reason: "check_not_run", pr_number: null });
+      expect(finished[0]!.check).toMatchObject({ exit_code: null, timed_out: false });
+    });
+
+    it("a check stopped at its time limit failed", async () => {
+      const { res } = await run(report({ exit_code: null, timed_out: true }));
+      expect(parsedDone(res)).toMatchObject({ failure_reason: "check_failed" });
+    });
+
+    it("a run its owner took over sends no result and ends taken_over, with no check recorded", async () => {
+      const s = await scene({ role: "check-runner", checkOnly: HEAD, check: APPROVED, continues: { branch: `fx/${randomUUID()}-g1` } });
+      await h.admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 5, 'runner.event', $3::jsonb)", [A.accountId, s.runId, JSON.stringify({ type: "taken_over" })]);
+      const res = await s.call();
+      expect(parsedDone(res)).toMatchObject({ outcome: "failed", failure_reason: "taken_over" });
+      expect(finished[0]).not.toHaveProperty("check");
+      expect(labels(s.fake)).toEqual([]);
+    });
+
+    it.each([["another commit", { commit: "e".repeat(40) }], ["no commit", { commit: undefined }]])("a result naming %s is stored against no commit, so it clears nothing", async (_n, over) => {
+      await run(report(over));
+      expect(finished[0]!.checkedOn).toEqual({ headSha: null, commandSha256: DIGEST });
+    });
+
+    it.each([
+      ["no check result", undefined, {}],
+      ["a row under the other role", report(), { role: "executor" }],
+      ["a job that is not check-only", report(), { checkOnly: undefined, jobRole: "executor" }],
+    ])("with %s nothing is judged: internal_error, and GitHub is not asked", async (_n, check, o) => {
+      const { s, res } = await run(check as DoneCheck | undefined, o as SceneOptions);
+      expect(parsedDone(res)).toMatchObject({ outcome: "failed", failure_reason: "internal_error" });
+      expect(labels(s.fake)).toEqual([]);
+    });
+  });
+
   describe("the approved check (R-CHK-3)", () => {
     const APPROVED: Check = { argv: ["bash", "scripts/check.sh"], dev_shell: true, timeout_s: 5400 };
     const report = (over: Partial<DoneCheck> = {}): DoneCheck => ({ exit_code: 0, duration_ms: 41 * 60_000, timed_out: false, skipped_tests: 3, summary: "ok", ...over });

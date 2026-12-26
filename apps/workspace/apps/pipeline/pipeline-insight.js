@@ -32,6 +32,7 @@ export const PHASES = {
   "browser-tester": "Review",
   "deploy-verifier": "Verify",
   "proposal-verifier": "Verify",
+  "check-runner": "Check",
   "discovery-analyst": "Discovery",
 };
 
@@ -51,6 +52,7 @@ const ROLE_WORDS = {
   "browser-tester": "Browser tester",
   "deploy-verifier": "Deploy verifier",
   "proposal-verifier": "Proposal verifier",
+  "check-runner": "Check run",
   "discovery-analyst": "Discovery analyst",
 };
 

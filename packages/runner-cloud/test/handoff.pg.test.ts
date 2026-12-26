@@ -78,11 +78,11 @@ describe("run handoff request, cancel and heartbeat [pg]", () => {
     await h.admin.query("INSERT INTO model_connections (account_id, provider, key_ciphertext, key_nonce, wrapped_dek, kek_version, key_fingerprint, status) VALUES ($1, 'anthropic', $2, $3, $4, 1, $5, 'ok')", [f.accountId, Buffer.from("c"), Buffer.from("n"), Buffer.from("d"), randomUUID().slice(0, 8)]);
     return { f, repo, item };
   }
-  async function run(w: World, side: "cloud" | "runner", status = "running", runnerId: string | null = null): Promise<string> {
+  async function run(w: World, side: "cloud" | "runner", status = "running", runnerId: string | null = null, role = "executor"): Promise<string> {
     const id = randomUUID();
     await h.admin.query(
-      "INSERT INTO agent_runs (id, account_id, role, runtime, status, execution_mode, dispatch_repo_id, work_item_id, runner_id) VALUES ($1, $2, 'executor', $3, $4, $5, $6, $7, $8)",
-      [id, w.f.accountId, side === "runner" ? "runner" : "production", status, side === "runner" ? "runner_local" : "sandbox", w.repo, w.item, runnerId],
+      "INSERT INTO agent_runs (id, account_id, role, runtime, status, execution_mode, dispatch_repo_id, work_item_id, runner_id) VALUES ($1, $2, $9, $3, $4, $5, $6, $7, $8)",
+      [id, w.f.accountId, side === "runner" ? "runner" : "production", status, side === "runner" ? "runner_local" : "sandbox", w.repo, w.item, runnerId, role],
     );
     return id;
   }
@@ -293,6 +293,13 @@ describe("run handoff request, cancel and heartbeat [pg]", () => {
       const outsider = await world();
       expect((await refusal(requestHandoff(handoffDeps(), as(outsider.f, outsider.f.o1), r, "cloud"))).status).toBe(404);
       expect((await refusal(cancelHandoff(handoffDeps(), as(w.f, w.f.m1), r))).status).toBe(403);
+      await untouched(w, r);
+    });
+
+    it("a running check-only run is never moved: a continuation would start a model", async () => {
+      const w = await world();
+      const r = await run(w, "runner", "running", await runner(w), "check-runner");
+      expect((await refusal(requestHandoff(handoffDeps(), as(w.f, w.f.o1), r, "cloud"))).code).toBe("run_not_movable");
       await untouched(w, r);
     });
 

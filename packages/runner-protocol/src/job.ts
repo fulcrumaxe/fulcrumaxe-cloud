@@ -95,6 +95,11 @@ export const SURVEY_CAPABILITY = "survey_v1" as const;
  */
 export const CHECK_ONLY_CAPABILITY = "check_only_v1" as const;
 /**
+ * The role the cloud stores a check-only run under, so that nothing which treats an item's executor runs as its build ever sees one. Cloud-only: the signed job stays
+ * an executor fix job with `check_only`, and no runner is told this name.
+ */
+export const CHECK_RUN_ROLE = "check-runner" as const;
+/**
  * D#845 ON-10e1: a runner that lists `survey_public_v1` accepts a signed survey job whose repo is public (`repo.private` false) and is offered no other public job. The one predicate every gate uses:
  * true only for the survey role on a survey task. There is no allow list and no setting; an unknown visibility is never "public" here, each gate refuses it on its own.
  */

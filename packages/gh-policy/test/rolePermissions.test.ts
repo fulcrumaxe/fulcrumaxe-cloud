@@ -51,6 +51,8 @@ describe("criterion 8: ROLE_PERMISSIONS is pinned", () => {
       "performance-expert": { metadata: "read", contents: "read" },
       "security-expert": { metadata: "read", contents: "read" },
       researcher: { metadata: "read", contents: "read" },
+      // D#6: the check-only run. It runs a command on the person's runner and pushes nothing, so it reads.
+      "check-runner": { metadata: "read", contents: "read" },
       "mission-analyst": { metadata: "read", contents: "read" },
       "run-analyst": { metadata: "read", contents: "read" },
       "feedback-scanner": { metadata: "read", issues: "read", discussions: "read" },
@@ -69,8 +71,8 @@ describe("criterion 8: ROLE_PERMISSIONS is pinned", () => {
     });
   });
 
-  it("lists exactly the 28 roles", () => {
-    expect(Object.keys(ROLE_PERMISSIONS)).toHaveLength(28);
+  it("lists exactly the 29 roles", () => {
+    expect(Object.keys(ROLE_PERMISSIONS)).toHaveLength(29);
   });
 
   it("every reviewer role has an entry, and none of them grants contents:write", () => {

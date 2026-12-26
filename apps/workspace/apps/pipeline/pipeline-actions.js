@@ -127,7 +127,7 @@ export function controlsFor(run, runs, pending = false) {
   const newest = runs.find((r) => r.role === run.role);
   return {
     cancel: LIVE_STATUSES.includes(run.status),
-    retry: RETRYABLE_STATUSES.includes(run.status) && run.retry_offered !== false && !NEVER_RETRY_REASONS.includes(run.failure_reason) && !!newest && newest.id === run.id,
+    retry: RETRYABLE_STATUSES.includes(run.status) && run.retry_offered !== false && run.role !== "check-runner" && !NEVER_RETRY_REASONS.includes(run.failure_reason) && !!newest && newest.id === run.id,
   };
 }
 

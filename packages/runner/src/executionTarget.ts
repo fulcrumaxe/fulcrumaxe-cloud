@@ -109,6 +109,8 @@ export type FailureReason =
   | "taken_over"
   /** D#6 R-CHK-3 (C47): the repository's approved check failed, timed out or could not start. The run ends with no pull request and a fix round follows (a limited number). */
   | "check_failed"
+  /** A check-only run whose check never started (no dev shell, no safe sandbox). Nothing was checked: it clears nothing and the hold stays. */
+  | "check_not_run"
   /** D#599 HO-2b: the run stopped at a checkpoint (or at its deadline) so the other side can continue it. It ends `cancelled` with no result and no pull request; its work is on the run branch and the next run continues from there. */
   | "handed_off"
   /** D#845 ON-10a: a survey run's answer was missing or was not a valid project draft. The run ends `failed` with no draft stored; a survey is never retried as a run. */
@@ -331,6 +333,8 @@ export interface ExecutionRun {
    * with no session (a foreign session is never claimed). A follow-up of a lost round sets `continuesBranch` alone and goes through `resume`.
    */
   continuesFresh?: boolean;
+  /** Set only for a `CHECK_RUN_ROLE` run: run the repository's check on this commit of the continued branch, with no model. Set by the cloud alone. */
+  checkOnly?: { headSha: string; parentRunId: string };
   workdir?: string;
   /**
    * D#2 RLR-5: the caller starts a slice follower for this run (and only such a caller sets it: `worker/src/starter.ts`, which follows every run it starts). A sandbox target with

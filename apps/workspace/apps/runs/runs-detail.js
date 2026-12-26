@@ -22,6 +22,7 @@ const ROLE_WORDS = {
   "security-expert": ["Panel", "Security expert"],
   "cost-analyst": ["Panel", "Cost analyst"],
   executor: ["Build", "Executor"],
+  "check-runner": ["Check", "Check run, no AI"],
   "code-reviewer": ["Review", "Code reviewer"],
   "acceptance-tester": ["Review", "Acceptance tester"],
   "security-reviewer": ["Review", "Security reviewer"],
@@ -719,6 +720,7 @@ const FAILURE_TEXT = {
   runner_lost: "The runner running this was lost.",
   runner_revoked: "The runner running this was revoked.",
   internal_error: "The run failed because of an internal error before the agent started.",
+  check_not_run: "The check was not run, so nothing was checked. No AI ran.",
   // D#483 S5-k3b-2c: the attempt the provider had no room for. It ended `cancelled` by the platform, not by a person; the item waits and starts again.
   provider_capacity: "Ended before it started: our servers were full. The item is waiting for room.",
 };
@@ -775,7 +777,8 @@ export function activityLines(insight) {
 
 // D#6 R-CHK-3b: the repository's approved check on a run on the person's machine. Every sentence is chosen from recorded fields; the command and the output are drawn as text.
 // Mirrors SPEC_PINNED_RUNNER_ROLES in packages/runner/src/runStatusWriter.ts (the set packages/runner/src/targets/jobIssuer.ts uses to decide which job carries the approved check); copied rather than imported because this is a browser boot file.
-const CHECK_ROLES = new Set(["executor", "docs-writer"]);
+// A check-only run (`check-runner`, the cloud's name for it) always carries the check.
+const CHECK_ROLES = new Set(["executor", "docs-writer", "check-runner"]);
 const SPACE = "␣"; // the open-box mark the Repos app shows in place of each space
 /** One argument as the person must see it: quoted, each space marked, so a leading, trailing or doubled space cannot pass for tidy. */
 export const showArg = (a) => '"' + String(a).replace(/ /g, SPACE) + '"';
@@ -820,6 +823,7 @@ export const CHECK_COPY = {
   unsafe: ["Could not run safely", "The check could not run safely: your runner would not run it with weaker rules than the agent had, so it was not run. This run ended without a pull request."],
   runner_too_old: ["Runner too old", "Update your runner to run this repository's check."],
 };
+const CHECK_ONLY_NEXT = " No AI ran and no fix was started. To have it fixed, press Request changes on the item, if its card offers that.";
 const secsText = (s) => (s < 60 ? s + "s" : Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s");
 
 /** The Check block as data, or null for a run that is not on the person's machine. The state is told from recorded facts only. */
@@ -832,6 +836,8 @@ export function checkView(insight) {
   let state;
   if (!c) state = CHECK_ROLES.has(insight.run.role) ? "not_set" : "read_only";
   else if (c.no_dev_shell === true) state = "no_dev_shell";
+  // A check-only run whose check never started says "not run", with the reason: it did not fail.
+  else if (r && insight.run.role === "check-runner" && r.exit_code === null && r.timed_out !== true) state = "not_run";
   else if (r) state = hasReason ? "unsafe" : r.timed_out === true ? "timed_out" : r.exit_code === 0 ? "passed" : r.exit_code === null && LEGACY_NOT_SAFE.test(summary) ? "unsafe" : "failed";
   else if (isObj(insight.wait) && insight.wait.reason === "runner_too_old_for_check") state = "runner_too_old";
   else state = isLive(insight) ? "running" : "not_run";
@@ -849,6 +855,12 @@ export function checkView(insight) {
   }
   let text = state === "runner_too_old" && isObj(insight.wait) && typeof insight.wait.text === "string" && insight.wait.text !== "" ? insight.wait.text : copy;
   if (state === "unsafe" && hasReason) text = reasonCopy(r.reason) + " This run ended without a pull request.";
+  // A check-only run has no pull request of its own and starts no fix round, so it says that instead.
+  if (insight.run.role === "check-runner") {
+    if (state === "failed") text = "The check failed." + CHECK_ONLY_NEXT;
+    else if (state === "timed_out") text = "The check was stopped at its time limit." + CHECK_ONLY_NEXT;
+    else if (state === "not_run" && r) text = (hasReason ? reasonCopy(r.reason) : "The check did not start.") + " No AI ran and nothing was changed. Merging stays on hold.";
+  }
   const nl = summary.indexOf("\n");
   const first = nl === -1 ? summary : summary.slice(0, nl);
   const changed = first.startsWith(CHECK_CHANGED) ? first : null;
