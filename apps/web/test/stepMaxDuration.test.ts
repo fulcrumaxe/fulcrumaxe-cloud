@@ -20,8 +20,9 @@ describe("the workflow step function's time limit", () => {
     expect(entry!.maxDuration! * 1000).toBe(STEP_LIMIT_MS);
   });
 
-  it("no other function entry is an unreviewed guess: the only entry is the step route", () => {
-    expect(Object.keys(config.functions ?? {})).toEqual(["app/.well-known/workflow/v1/step/route.js"]);
+  // The two event streams are there for request cancellation (eventStreamCancellation.test.ts).
+  it("no other function entry is an unreviewed guess: the step route and the two event streams", () => {
+    expect(Object.keys(config.functions ?? {})).toEqual(["app/.well-known/workflow/v1/step/route.js", "app/api/v1/events/route.ts", "app/api/v1/runs/*/events/route.ts"]);
   });
 
   it("the steps are sized to fit it with room to spare (the same arithmetic the pipeline pins)", () => {

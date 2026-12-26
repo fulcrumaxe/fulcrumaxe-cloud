@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { waitUntil } from "@vercel/functions";
 import { handleApiHeadRequest, handleApiRequest } from "@fx/api/src/handler.js";
 import { appUserPool, platformOpsPool } from "@fx/api/src/sse/pools.js";
 import { handleEventsRequest } from "@fx/api/src/sse/stream.js";
@@ -10,13 +11,14 @@ import { handleEventsRequest } from "@fx/api/src/sse/stream.js";
  * needs its own `maxDuration`. A stream's lifetime is drawn from
  * [720, 780] s (packages/api/src/sse/stream.ts), inside the 800 s ceiling.
  * Node runtime: the principal check and the polling need Postgres.
+ * `apps/web/vercel.json` turns request cancellation on for this file, so a page that goes away ends its stream instead of holding its slot until the idle close.
  */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 800;
 
 export async function GET(req: NextRequest): Promise<Response> {
-  return handleEventsRequest(req, { kind: "account" }, { pool: appUserPool(), platformOpsPool: platformOpsPool() });
+  return handleEventsRequest(req, { kind: "account" }, { pool: appUserPool(), platformOpsPool: platformOpsPool(), keepAlive: waitUntil });
 }
 
 // Every other method goes through the ordinary dispatcher, which answers
