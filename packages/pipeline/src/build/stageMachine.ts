@@ -95,7 +95,7 @@ export async function dispatchSpecReadyExecutor(
     const live = await withTenant(pool, input.accountId, async (client) => {
       const { rows } = await client.query<{ id: string }>(
         `SELECT id FROM agent_runs
-          WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' AND status IN ('pending', 'running')
+          WHERE account_id = $1 AND work_item_id = $2 AND role IN ('executor', 'check-runner') AND status IN ('pending', 'running')
           LIMIT 1`,
         [input.accountId, input.workItemId],
       );

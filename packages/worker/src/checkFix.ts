@@ -156,7 +156,7 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
        SELECT count(*)::int AS n FROM chain c WHERE EXISTS (SELECT 1 FROM run_events e WHERE e.account_id = $1 AND e.run_id = c.id AND e.kind = 'run.status_changed' AND e.payload->>'failureReason' = 'check_failed')`,
       [who.accountId, failedRunId],
     );
-    const live = await client.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' AND status IN ('pending', 'running') LIMIT 1", [who.accountId, who.workItemId]);
+    const live = await client.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role IN ('executor', 'check-runner') AND status IN ('pending', 'running') LIMIT 1", [who.accountId, who.workItemId]);
     // The chain's FIRST failed check (the oldest run of the parent chain that ended check_failed and stored a check): what the change was before any fix round edited anything. The run itself on a first check.
     const rootRow = await client.query<{ summary: string | null; timed_out: boolean | null }>(
       `WITH RECURSIVE chain AS (

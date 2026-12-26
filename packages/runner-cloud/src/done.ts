@@ -1,4 +1,4 @@
-import { CHECK_FAILED_FILES_DROPPED, CHECK_FIX_SCOPE_EXTRA_MAX, checkFixScopeExtra, DONE_RETRY_AFTER_SECONDS, DoneMessage, DoneReply, DoneRetryReply, SURVEY_ROLE, SignedJobSchema, privateOnlyEditsNotAllowed, readSurveyOutput, readDerivedFresh, pathsOutsideScopeFresh, type DoneCheck, type Job, type StopReason, checkCommandDigest } from "@fulcrumaxe/runner-protocol";
+import { CHECK_RUN_ROLE, CHECK_FAILED_FILES_DROPPED, CHECK_FIX_SCOPE_EXTRA_MAX, checkFixScopeExtra, DONE_RETRY_AFTER_SECONDS, DoneMessage, DoneReply, DoneRetryReply, SURVEY_ROLE, SignedJobSchema, privateOnlyEditsNotAllowed, readSurveyOutput, readDerivedFresh, pathsOutsideScopeFresh, type DoneCheck, type Job, type StopReason, checkCommandDigest } from "@fulcrumaxe/runner-protocol";
 import type { CloudClose, ScopeRefusal } from "@fx/core/src/work-items/scopeRefusal.js";
 import { DERIVED_FILE_RULES } from "@fx/core/src/specs/derivedFileRules.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -103,9 +103,10 @@ export async function doneRun(deps: RunnerCloudDeps, req: RunnerHttpRequest, run
     leases.finishRunnerDone({
       ...lease,
       verdict: decided.verdict,
-      ...(message.session_id === undefined ? {} : { sessionId: message.session_id }),
+      // A check-only run keeps nothing but its check: no session to resume and no envelope.
+      ...(message.session_id === undefined || decided.checkOnly === true ? {} : { sessionId: message.session_id }),
       // A survey's answer is the draft: it is written as the draft and never stored a second time as the run's envelope (ON-10a).
-      ...(message.agentOutput === undefined || decided.survey !== undefined ? {} : { agentOutput: message.agentOutput }),
+      ...(message.agentOutput === undefined || decided.survey !== undefined || decided.checkOnly === true ? {} : { agentOutput: message.agentOutput }),
       ...(decided.survey === undefined ? {} : { survey: decided.survey }),
       // D#600 CX-1b: checked by the strict schema above; absent from an older runner, which the store records as `partial`.
       ...(message.context_ledger === undefined ? {} : { contextLedger: message.context_ledger }),
@@ -134,7 +135,7 @@ export interface CheckedOn {
   commandSha256: string;
 }
 
-type Decision = { kind: "verdict"; verdict: RunnerDoneStored; check?: DoneCheck; checkedOn?: CheckedOn; survey?: SurveyDone } | { kind: "retry" } | { kind: "stop"; reason: StopReason };
+type Decision = { kind: "verdict"; verdict: RunnerDoneStored; check?: DoneCheck; checkedOn?: CheckedOn; survey?: SurveyDone; checkOnly?: true } | { kind: "retry" } | { kind: "stop"; reason: StopReason };
 const verdictOf = (verdict: RunnerDoneStored): Decision => ({ kind: "verdict", verdict });
 const failed = (failureReason: NonNullable<RunnerDoneStored["failureReason"]>, extra: Partial<RunnerDoneStored> = {}): Decision =>
   verdictOf({ outcome: "failed", failureReason, prNumber: null, ...extra });
@@ -236,6 +237,20 @@ async function decide(deps: RunnerCloudDeps, i: { accountId: string; runnerId: s
     const read = readSurveyOutput(agentOutput);
     if (read.ok) return { kind: "verdict", verdict: { outcome: "succeeded", failureReason: null, prNumber: null }, survey: { draft: read.draft } };
     return { kind: "verdict", verdict: { outcome: "failed", failureReason: "survey_output_invalid", prNumber: null }, survey: { failed: read.reason } };
+  }
+  // A check-only run: the check is all it was asked for. Nothing is read from GitHub and nothing is opened or published, whatever the runner reports beside the check
+  // result. The commit recorded is the one the run was ordered for, and only when the runner names exactly that one; a result with none clears nothing.
+  if (ctx.role === CHECK_RUN_ROLE || ctx.job?.check_only !== undefined) {
+    if (ctx.role !== CHECK_RUN_ROLE || ctx.job?.check_only === undefined || ctx.job.check === undefined || runnerReported === undefined) return failed("internal_error");
+    const norm = normaliseCheck(runnerReported);
+    if (norm.failedFilesDropped) (deps.log ?? ((line) => console.warn(line)))(JSON.stringify({ event: CHECK_FAILED_FILES_DROPPED, run_id: i.runId }));
+    const passed = norm.outOfContract === null && checkPassed(norm.check);
+    const ordered = ctx.job.check_only.head_sha;
+    const on = { headSha: runnerReported.commit === ordered ? ordered : null, commandSha256: checkCommandDigest(ctx.job.check) };
+    // A check that never started (no exit status and no time limit) checked nothing: that is "not run", never "failed".
+    const neverRan = norm.outOfContract === null && norm.check.exit_code === null && !norm.check.timed_out;
+    const verdict = passed ? verdictOf({ outcome: "succeeded", failureReason: null, prNumber: null }) : failed(neverRan ? "check_not_run" : "check_failed");
+    return { ...(verdict as Extract<Decision, { kind: "verdict" }>), check: norm.check, checkedOn: on, checkOnly: true };
   }
   // Only the executor and the docs-writer push (C25 section 3.2). Every other role (the reviewers, the panel seats, the advisory roles) ends
   // `succeeded` on its done; its envelope is stored after redaction (C21 section 5.2).

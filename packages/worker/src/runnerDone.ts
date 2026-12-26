@@ -34,7 +34,7 @@ import { runnerLimits, type RunnerLimitsSource } from "./runnerLimits.js";
  */
 
 /** The reasons a `done` can end a run `failed` with. All are `FailureReason`s (checked at compile time). */
-export const DONE_FAILURE_REASONS = ["no_commit", "scope_unknown", "scope_violation", "pr_rejected", "internal_error", "taken_over", "check_failed", "survey_output_invalid"] as const satisfies readonly FailureReason[];
+export const DONE_FAILURE_REASONS = ["no_commit", "scope_unknown", "scope_violation", "pr_rejected", "internal_error", "taken_over", "check_failed", "check_not_run", "survey_output_invalid"] as const satisfies readonly FailureReason[];
 export type DoneFailureReason = (typeof DONE_FAILURE_REASONS)[number];
 
 /** What the cloud decided about a run that sent `done`. */

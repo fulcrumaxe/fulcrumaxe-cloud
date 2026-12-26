@@ -1,3 +1,4 @@
+import { CHECK_RUN_ROLE } from "@fulcrumaxe/runner-protocol";
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { hasBlockingRetryChild } from "@fx/core/src/runActions/retryChild.js";
@@ -219,6 +220,8 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
     if (!(RETRY_TERMINAL_STATUSES as readonly string[]).includes(run.status)) return refused("run_not_retryable");
     // K7: a null link cannot prove the run never carried an outside author's text (the link is SET NULL when the item is deleted).
     if (run.work_item_id === null) return refused("run_not_retryable");
+    // A check-only run is ordered again from the item, never retried: a retry would start an agent.
+    if (run.role === CHECK_RUN_ROLE) return refused("run_not_retryable");
     // The PR number is a bigint (a string from the driver); the run start needs a positive safe integer, so anything else is refused, never NaN.
     // Digits only (no sign, space, exponent or fraction), then a safe-integer check.
     const dispatchPr = run.dispatch_pr_number === null ? undefined : /^[1-9][0-9]*$/.test(String(run.dispatch_pr_number)) ? Number(run.dispatch_pr_number) : Number.NaN;

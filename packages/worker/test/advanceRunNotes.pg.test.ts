@@ -230,6 +230,23 @@ describe("advance: run notes at run boundaries [pg]", { timeout: 60_000 }, () =>
       expect(await started(t.w)).toBe(1);
     });
 
+    it("after a check-only run failed, the person's round gets that run's command and output, fenced; the failure itself used no round", async () => {
+      const { t, m, req } = await pressed("fix the failing check");
+      const check = randomUUID();
+      await admin.query(
+        "INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, head_sha, job_signed) VALUES ($1, $2, $3, 'check-runner', 'runner', 'failed', 'runner_local', $4, $5::jsonb)",
+        [check, t.a.accountId, t.w, HEAD, JSON.stringify({ job: { check: { argv: ["bash", "scripts/check.sh"] } } })],
+      );
+      await admin.query("INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, summary) VALUES ($1, $2, 3, 1, false, 'the lockfile test failed')", [t.a.accountId, check]);
+      expect(await started(t.w)).toBe(0);
+      expect((await m.module.advanceStartFix(t.who, req)).ok).toBe(true);
+      const prompt = m.prompts.at(-1)!;
+      expect(prompt).toContain("failed with exit status 3");
+      expect(prompt.indexOf("the lockfile test failed")).toBeGreaterThan(prompt.lastIndexOf("<<UNTRUSTED EXTERNAL CONTENT>>", prompt.indexOf("the lockfile test failed")));
+      expect(prompt).toContain('["bash","scripts/check.sh"]');
+      expect(await started(t.w)).toBe(1);
+    });
+
     it("the fix-round limit holds: a round past it starts nothing and leaves the note waiting", async () => {
       const { t, m, correctionId, req } = await pressed("rename it");
       const out = await m.module.advanceStartFix(t.who, { ...req, round: maxFixRounds() + 1 });

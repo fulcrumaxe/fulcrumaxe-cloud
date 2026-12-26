@@ -46,6 +46,7 @@ import type { ContinuationSite } from "./continuation.js";
 import { readVerifiedReviewGate, type VerifiedReviewGate } from "./verifiedReviewGate.js";
 import type { SeatRequest, SeatResult } from "./seat.js";
 import { scopeWidening, startCheckFixRound } from "./checkFix.js";
+import { failedCheckOnlyNote } from "./checkOnly.js";
 import { CAPACITY_WAIT, CapacityWaitingError, REPO_GONE_REFUSALS, createCapacityGate, type CapacityPort } from "./capacityGate.js";
 import { isLostCheck } from "@fx/core/src/work-items/checkFailure.js";
 import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
@@ -2032,7 +2033,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
 
     // A scan round asked for while a round is running is told so, before the due check (the running round would otherwise read as "not due", and the caller would go on to review under it).
     const liveExecutor = async (): Promise<boolean> =>
-      withTenant(runnerPool, who.accountId, async (client) => (await client.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' AND status IN ('pending', 'running') LIMIT 1", [who.accountId, who.workItemId])).rows.length > 0);
+      withTenant(runnerPool, who.accountId, async (client) => (await client.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role IN ('executor', 'check-runner') AND status IN ('pending', 'running') LIMIT 1", [who.accountId, who.workItemId])).rows.length > 0);
     if (req.scan === true && (await liveExecutor())) return refuse("already_running");
 
     // The automatic scan round: still due as the rows stand now (never a second one), and its list is read here, from the push record, not from the caller.
@@ -2051,7 +2052,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
 
     // One executor at a time: a second concurrent resume is refused (the database's one-live-executor-per-PR index is the backstop).
     const state = await withTenant(runnerPool, who.accountId, async (client) => {
-      const live = await client.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role = 'executor' AND status IN ('pending', 'running') LIMIT 1", [who.accountId, who.workItemId]);
+      const live = await client.query("SELECT 1 FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role IN ('executor', 'check-runner') AND status IN ('pending', 'running') LIMIT 1", [who.accountId, who.workItemId]);
       const item = await client.query<{ stage: string; repo_id: string | null }>("SELECT stage, repo_id FROM work_items WHERE id = $1 AND account_id = $2", [who.workItemId, who.accountId]);
       return { live: (live.rowCount ?? 0) > 0, stage: item.rows[0]?.stage ?? null, repoId: item.rows[0]?.repo_id ?? null };
     });
@@ -2224,7 +2225,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const notes = await withTenant(runnerPool, who.accountId, (client) => readPendingRunNotes(client, who.workItemId));
     const key = `advance:${who.workItemId}:${keyBase}${runNotesStepSuffix(notes.map((n) => n.id))}`;
     const noteText = renderRunNotes(notes);
-    const withNotes = (text: string): string => [text, ...(baseSynced ? [BASE_SYNCED_PROMPT_LINE] : []), ...(scanRefusals ? [scanRefusalNote(scanRefusals)] : []), ...(mergeNote ? [mergeNote] : []), ...(noteText ? [noteText] : [])].join("\n\n");
+    // A person's round after a check-only run failed gets that run's output: no fix round was started by the failure itself.
+    const checkNote = req.person ? await withTenant(runnerPool, who.accountId, (client) => failedCheckOnlyNote(client, who.accountId, who.workItemId)) : null;
+    const withNotes = (text: string): string => [text, ...(baseSynced ? [BASE_SYNCED_PROMPT_LINE] : []), ...(scanRefusals ? [scanRefusalNote(scanRefusals)] : []), ...(mergeNote ? [mergeNote] : []), ...(checkNote ? [checkNote] : []), ...(noteText ? [noteText] : [])].join("\n\n");
     // D#7 DP4b-3b: what THIS round may decide, from the dials and the catalogue as they stand now, and the snapshot written with the run. Every prompt that can go out
     // carries the same block, so the keys the run reads are the keys in its own row.
     const dec = await decisionStartFor(runnerPool, who.accountId, who.workItemId);

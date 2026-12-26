@@ -125,6 +125,8 @@ export interface StartAgentRunInput {
    * continuation with no session); a sandbox target ignores it (its prompt names the branch). `prNumber` goes with an item branch (`fx/issue-<n>`) only.
    */
   continues?: { branch: string; prNumber?: number; baseSha?: string };
+  /** A check-only run (`CHECK_RUN_ROLE`): see `ExecutionRun.checkOnly`. */
+  checkOnly?: { headSha: string; parentRunId: string };
   /**
    * FIXROUND-REPUBLISH (R2-c0): the diff base of a same-side fix round, which resumes a session and carries no `continues`: the base tip the cloud brought `branch` up to date with. With `continues`, its own
    * `baseSha` is the base of its `branch` and this is not used.
@@ -223,6 +225,7 @@ export function buildExecutionRun(id: string, input: StartAgentRunInput): Execut
     backend: input.backend,
     ...(input.continues ? { continuesBranch: input.continues.branch, continuesFresh: true, ...(input.continues.prNumber === undefined ? {} : { continuesPrNumber: input.continues.prNumber }), ...(input.continues.baseSha === undefined ? {} : { continuesBaseSha: input.continues.baseSha, continuesBaseBranch: input.continues.branch }) } : input.base ? { continuesBaseSha: input.base.sha, continuesBaseBranch: input.base.branch } : {}),
     ...(input.conflictRound ? { conflictRound: input.conflictRound } : {}),
+    ...(input.checkOnly ? { checkOnly: input.checkOnly } : {}),
     ...(input.browserMethod ? { browserMethod: input.browserMethod } : {}),
     ...(input.verify ? { verify: input.verify } : {}),
     ...(input.fixRoundKind ? { fixRoundKind: input.fixRoundKind } : {}),

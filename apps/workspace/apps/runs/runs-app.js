@@ -49,6 +49,7 @@ function statusChip(status, reason) {
 
 /** "fulcrumaxe <role>": the name a person sees for a run's role. */
 function roleName(role) {
+  if (role === "check-runner") return "fulcrumaxe check run";
   return "fulcrumaxe " + (typeof role === "string" && role ? short(displayText(role), 60) : "run");
 }
 

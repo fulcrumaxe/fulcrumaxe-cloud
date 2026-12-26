@@ -526,6 +526,16 @@ describe("retry_run performer [pg]", { timeout: 60_000 }, () => {
     expect([seats.calls.length, t.admitted.length, await retried(a)]).toEqual([0, 0, 1]);
   });
 
+  it("a failed check-only run is not retried here: it is ordered again for a commit", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const w = await item(a);
+    const failed = await run(a, w.id, "failed", PROMPT, "check-runner");
+    const seats = fakeSeats();
+    const t = stubTarget();
+    expect(await module(t, seats.seats).performRetryRun(await action(a, failed))).toEqual(refusedNotRetryable);
+    expect([seats.calls.length, t.admitted.length]).toEqual([0, 0]);
+  });
+
   it("C4: a started continuation of the target blocks the retry", async () => {
     const a = await seedAccount(admin, randomUUID());
     const w = await item(a);
