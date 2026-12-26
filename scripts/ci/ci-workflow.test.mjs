@@ -3198,9 +3198,30 @@ test("check-tests: four shards named check-tests (<n>/4), never skipped at job l
   assert.equal(shardCountFromWorkflow(ci), 4);
 });
 
+const ENGINE_CHECKOUT = "Engine checkout for the sandbox tests";
+const UNPROFILED = "Engine sandbox tests without Ubuntu's bubblewrap profile (GitHub-hosted only)";
+
+test("check-tests: one profile is unloaded, by one step, on a GitHub-hosted runner only, and a skip fails it", () => {
+  const s = stepNamed(checkTestsSteps, UNPROFILED);
+  assert.equal(ifOf(s), `matrix.shard == 1 && runner.environment == 'github-hosted' && ${OVERLAY_OFF}`);
+  assert.match(s.text, /\[ "\$RUNNER_ENVIRONMENT" = github-hosted \] \|\| \{[^}]*exit 1; \}\n\s+sudo apparmor_parser -R \/etc\/apparmor\.d\/bwrap-userns-restrict\n/);
+  assert.match(s.text, /FX_REQUIRE_REAL_TIER: "1"/);
+  assert.match(s.text, /vitest run test\/engineSession\/\*\.real\.test\.ts/);
+  assert.doesNotMatch(s.text, /continue-on-error/);
+  // No other step of the workflow touches a profile.
+  assert.equal(noComments(ci).split("apparmor_parser").length - 1, 1);
+  // The engine it runs is one commit of the public engine repository, checked out for this step only and without a stored token.
+  const engine = stepNamed(checkTestsSteps, ENGINE_CHECKOUT);
+  assert.equal(ifOf(engine), ifOf(s));
+  assert.match(engine.text, /repository: fulcrumaxe\/fulcrumaxe\n\s+ref: [0-9a-f]{40}\n\s+path: \.engine-src\n\s+persist-credentials: false/);
+  assert.doesNotMatch(engine.text, /token:|ssh-key:/);
+  assert.equal(noComments(ci).split("FX_ENGINE_SRC").length - 1, 1);
+  assert.match(s.text, /FX_ENGINE_SRC: \$\{\{ github\.workspace \}\}\/\.engine-src\n/);
+});
+
 test("check-tests: the shared steps are check-static's, byte for byte, in the same order", () => {
   const names = checkTestsSteps.map((x) => x.name).filter((n) => !n.startsWith("uses:"));
-  assert.deepEqual(names.slice(1), [...SHARED_WITH_SHARDS, "Run checks"]);
+  assert.deepEqual(names.slice(1), [...SHARED_WITH_SHARDS, "Run checks", ENGINE_CHECKOUT, UNPROFILED]);
   for (const n of SHARED_WITH_SHARDS) assert.equal(stepNamed(checkTestsSteps, n).text.trimEnd(), stepNamed(checkSteps, n).text.trimEnd(), n);
   // the order in check-static is the same (other steps sit between them there)
   const at = (n) => checkSteps.findIndex((x) => x.name === n);

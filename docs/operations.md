@@ -42,6 +42,7 @@ On a self-hosted CI runner the test step runs vitest with 3 workers, because the
 - `pr-gates` (public pull requests only): the PR link policy and the publish denylist.
 - `check`: `nix develop .#ci --command bash scripts/check.sh`, in the scope `scripts/ci/affected.mjs` chose for the pull request. A push to `main` and a merge-queue run are always full for this job (a queue run's scope is computed from the whole group and narrows only `workspace-e2e`, #1048), with one exception: a merge-queue run for a single pull request whose tree is byte-identical to a head that already carries the cloud's `fx-gate1` success skips the test steps (`scripts/ci/same-tree.mjs`, #923). The job's timeout is 90 minutes, because a full-scope run in the queue has passed 60 (#915); it is 175 minutes in a merge-queue run while the repository variable `ROLLUP_ENABLED` is `true` (#939).
   - Private repository only: a pull request that changes only overlay paths gets the `overlay` scope, which runs `scripts/ci/overlay-checks.sh` and not the product suites. A vitest file that only tests an overlay script counts as overlay-only (#1260).
+  - Shard 1 of the tests, on a GitHub-hosted runner only, then runs the engine session's standard-tier tests (`packages/fx-runner/test/engineSession/*.real.test.ts`) once more with Ubuntu's AppArmor profile for bubblewrap unloaded, and fails if one of them is skipped. One of them runs the engine's own team-log poll, from the public engine repository checked out at the commit named in that step. In the shards they skip, because that profile refuses the second sandbox level. This shows the tier works where the profile is out of the way, not that it works on a stock Ubuntu.
 - `workspace-e2e`: Playwright for `apps/workspace`, once per viewport project (`desktop`, `phone`, `tablet`), each split into three shards (`workspace-e2e-shard (<project> <n>/3)`, 60-minute timeout, #1226). The `workspace-e2e-required` job reports the required `workspace-e2e (<project>)` names and passes only when all shards succeeded. It is skipped on a private pull request that changes only overlay paths (#894) and, like `check`, in a queue run whose tree was already proven. In a queue run its specs are scoped by the whole group's range back to the target branch, not by one pull request (#1048).
 - `e2e-runner`: `pnpm test:e2e-runner`.
 
@@ -52,6 +53,19 @@ Runners: a public repository runs on GitHub-hosted `ubuntu-latest`; the private 
 Forcing a full run on one pull request: add the `ci:full` label. `.github/workflows/ci-full-label.yml` re-runs the latest CI run for the head, and the scope step reads the label from the API (not from the event payload, which a re-run replays stale). While the label is on, a push runs full too.
 
 Permissions and credentials: the top-level token is `contents: read`. The jobs that read labels or the pull request body add `pull-requests: read`; nothing in the workflow can write to the repository. Checkouts pass `persist-credentials: false`, so no job leaves a token in `.git/config`. `check` fetches two commits of history (`fetch-depth: 2`) so `check-migration-order.sh` can resolve `HEAD^1`, and `MIGRATION_ORDER_BASE: HEAD^1` points that script and `test-neon-shape.sh`'s parity check at the base each run actually merges onto. `FX_FORBID_MODEL_CALLS: "1"` is set at the workflow level.
+
+## Before updating a runner
+
+The engine session's microVM tests (`packages/fx-runner/test/vm/engineSession.real.test.ts`) need KVM and `fx-vmhelper`, which the pull request runners do not have. Run them on a machine that has the helper installed, from a checkout of the revision the runner is about to get, as a user in the `fx-vmhelper` group and not as root:
+
+```bash
+cd packages/fx-runner && env FX_VM_HELPER_SOCKET=/run/fx-vmhelper/helper.sock FX_VM_TEMPLATE=fx-agent \
+  FX_VM_KERNEL=/opt/fx-vmhelper/templates/fx-agent/kernel FX_VM_ROOTFS=/opt/fx-vmhelper/templates/fx-agent/rootfs \
+  FX_VM_AGENT="$PWD/../../infra/microvm-image/guest/agent.py" FX_VM_PUBLIC_NET=1 \
+  pnpm exec vitest run test/vm/engineSession.real
+```
+
+Every test must pass. A run that reports them as skipped has checked nothing: a variable is missing or the user is root.
 
 ## Dependabot
 
