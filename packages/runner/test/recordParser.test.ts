@@ -17,7 +17,10 @@ afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
 const seal = (p: string): string => p + ',"c":"' + createHash("sha256").update(p, "latin1").digest("hex").slice(0, 16) + '"}\n';
 const line = (o: { s: number; t?: number; [k: string]: unknown }): string => seal(JSON.stringify({ ...o, t: o.t ?? o.s }).slice(0, -1));
 const HDR = line({ s: 0, k: "h", run: "r", v: 1 });
-const out = (data: Buffer | string, size: number): Buffer => Buffer.concat([Buffer.from(data), Buffer.from([0xff]), Buffer.from(`@${size}`)]);
+const out = (data: Buffer | string, size: number): Buffer => {
+  const b64 = Buffer.from(data).toString("base64");
+  return Buffer.from(`@${b64.length}@${size}@${b64}`);
+};
 /** What the read script prints for a file image: bytes from `offset`, at most `cap`, then the size. */
 const readOf = (file: Buffer, offset: number, cap = RECORD_READ_CAP): Buffer => out(file.subarray(offset, offset + cap), file.length);
 

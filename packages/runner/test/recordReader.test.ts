@@ -12,7 +12,7 @@ import {
   crossCheckEcho,
   logBytes,
   probeExit,
-  readBytes,
+  notAscii,
   readRecords,
   recordPathFor,
   startAgentCommand,
@@ -199,35 +199,29 @@ describe("RLR-3b readRecords (B2): one read, one subscriber, the one parser", ()
     }
   });
 
-  it("only the U+FFFD that starts the @size suffix is read as the 0xff byte; any other one is damage that stays non-ASCII", () => {
-    const b = readBytes("abc�@123");
-    expect([...b]).toEqual([0x61, 0x62, 0x63, 0xff, 0x40, 0x31, 0x32, 0x33]);
-    expect([...readBytes("a�b�@7")]).toEqual([0x61, 0x80, 0x62, 0xff, 0x40, 0x37]);
-    expect(readBytes("abc�@12x").includes(0xff)).toBe(false); // text after the digits: not the suffix
-    expect(readBytes("�@").includes(0xff)).toBe(false); // no digits
-    expect(readBytes("�@1234567890123456").includes(0xff)).toBe(false); // more digits than a size has
-    expect(readBytes("xÿy@5").includes(0xff)).toBe(false); // a latin1 byte is not the vendor's replacement
+  it("anything that is not ASCII in a read's output is damage, and is named by place and code, never by content", () => {
     expect([...logBytes("é😀")]).toEqual([0x80, 0x80, 0x80]);
+    expect(notAscii("ab\ufffd\ufffdcd\u00e9")).toEqual([[2, 0xfffd], [3, 0xfffd], [6, 0xe9]]);
+    expect(notAscii("plain")).toEqual([]);
+    expect(notAscii("\u00e9".repeat(50))).toHaveLength(5);
   });
 
-  it("a suffix split across chunks parses as a whole; a cut or missing suffix is a failed read, like a cut read", async () => {
-    const body = acceptRecords(recordFile(RUN, ["x"]), 0);
+  it("a read split across chunks parses as a whole; a cut header or cut data is a failed read; a record cut by the read is a partial line", async () => {
     const bytes = recordFile(RUN, ["x"]);
-    expect(body.records).toHaveLength(3);
+    expect(acceptRecords(bytes, 0).records).toHaveLength(3);
     const stub = (chunks: string[]): Pick<SdkSandbox, "runCommand"> => ({
       runCommand: async () => ({ async *logs() { for (const data of chunks) yield { stream: "stdout", data }; }, wait: async () => ({ exitCode: 0 }), kill: async () => undefined }),
     });
-    const text = bytes.toString("latin1");
-    const size = `@${bytes.length}`;
+    const framed = (data: Buffer, size: number): string => `@${data.toString("base64").length}@${size}@${data.toString("base64")}`;
+    const text = framed(bytes, bytes.length);
     const read = (chunks: string[]) => readRecords(stub(chunks), { recordPath: REC, offset: 0, nextSeq: 0, timeoutMs: 1000 });
-    expect((await read([text, "�", size])).records).toHaveLength(3);
-    expect((await read([text, "�@", size.slice(1, 3), size.slice(3)])).records).toHaveLength(3);
-    for (const cut of [[text], [text, "�"], [text, "�@"], [text, "�@12x"], [text, "@" + bytes.length]]) {
+    for (const at of [1, 3, 9, text.length - 1]) expect((await read([text.slice(0, at), text.slice(at)])).records, `split ${at}`).toHaveLength(3);
+    for (const cut of [[], [text.slice(0, 3)], [text.slice(0, -4)], [text.slice(1)]]) {
       const out = await read(cut);
-      expect(out, JSON.stringify(cut.slice(1))).toMatchObject({ fault: "read_failed", records: [], size: null });
+      expect(out, JSON.stringify(cut).slice(0, 40)).toMatchObject({ fault: "read_failed", records: [] });
     }
-    // a read cut in the middle of a record, with its suffix: a partial line, not a bad one
-    const cutRecord = await read([text.slice(0, text.length - 20), "�@" + bytes.length]);
+    // a read that ends in the middle of a record: a partial line, not a bad one
+    const cutRecord = await read([framed(bytes.subarray(0, bytes.length - 20), bytes.length)]);
     expect(cutRecord.fault).toBeNull();
     expect(cutRecord.records).toHaveLength(2);
   });
