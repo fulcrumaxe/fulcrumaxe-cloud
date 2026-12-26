@@ -180,6 +180,12 @@ export function parseSideEffects(raw: unknown): SideEffects {
   };
 }
 
+/** A saved `review` block, field by field; anything else in it is dropped. */
+function reviewState(raw: unknown): { saidCheckpoint: boolean; calls: number; toolListed?: boolean } {
+  const o = (raw ?? {}) as { saidCheckpoint?: unknown; calls?: unknown; toolListed?: unknown };
+  return { saidCheckpoint: o.saidCheckpoint === true, calls: Number.isSafeInteger(o.calls) && (o.calls as number) > 0 ? (o.calls as number) : 0, ...(typeof o.toolListed === "boolean" && { toolListed: o.toolListed }) };
+}
+
 /** The fixed fields of the last `result` line, kept so a later slice can build the run's end. No text. */
 export interface LastResultState {
   type: "result" | "error";
@@ -188,6 +194,8 @@ export interface LastResultState {
   costUsd?: number;
   usage?: Record<string, number>;
   agentOutput?: Record<string, unknown>;
+  /** A review asked for a structured answer: that answer (null: one was there and could not be used). */
+  structured?: Record<string, unknown> | null;
 }
 
 /**
@@ -206,6 +214,8 @@ export interface PortReaderState {
   lastResult: LastResultState | null;
   lastEnvelope: Record<string, unknown> | null;
   lastResultSubtype: string | null;
+  /** A review asked for a structured answer: that the last block said "checkpoint" (the envelope fallback does not keep it), the answer tool's calls, and whether the run listed it. */
+  review?: { saidCheckpoint: boolean; calls: number; toolListed?: boolean };
 }
 
 /** The caps that keep the `agent.output` rows of a sliced run to what the in-process writer would store; counted over committed rows only. */
@@ -251,7 +261,7 @@ export function parsePortReaderState(raw: unknown): PortReaderState {
   if (r.failingSince !== undefined && !isCountN(r.failingSince)) throw new Error("reader state: bad failing time");
   const past = r.pastSize as { row?: unknown; total?: unknown } | undefined;
   if (past !== undefined && (typeof past !== "object" || past === null || !isCountN(past.row) || !isCountN(past.total))) throw new Error("reader state: bad long-read count");
-  return { ...(past !== undefined && { pastSize: { row: past.row as number, total: past.total as number } }), ...(r.failingSince !== undefined && { failingSince: r.failingSince as number }), file: { count: file.count, chain: file.chain }, trailer, seq: r.seq, lastResult: lr, lastEnvelope: obj(r.lastEnvelope, "lastEnvelope"), lastResultSubtype: r.lastResultSubtype as string | null };
+  return { ...(past !== undefined && { pastSize: { row: past.row as number, total: past.total as number } }), ...(r.failingSince !== undefined && { failingSince: r.failingSince as number }), file: { count: file.count, chain: file.chain }, trailer, seq: r.seq, lastResult: lr, lastEnvelope: obj(r.lastEnvelope, "lastEnvelope"), lastResultSubtype: r.lastResultSubtype as string | null, ...(r.review !== undefined && { review: reviewState(r.review) }) };
 }
 
 /**

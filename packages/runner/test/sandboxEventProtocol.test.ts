@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CLI_MODEL_NAMES as protocolCliModelNames, modelIdForCliName as protocolModelIdForCliName } from "@fulcrumaxe/runner-protocol";
+import { CLI_MODEL_NAMES as protocolCliModelNames, reviewSchemaFor, modelIdForCliName as protocolModelIdForCliName } from "@fulcrumaxe/runner-protocol";
 import {
   CLAUDE_CLI_SHA256,
   CLAUDE_CLI_VERSION,
@@ -147,7 +147,7 @@ function startOpts(overrides: Partial<StartDetachedOptions> = {}): StartDetached
   };
 }
 
-async function start(h: ReturnType<typeof harness>, overrides: Partial<StartDetachedOptions> = {}) {
+async function start(h: ReturnType<typeof harness>, overrides: Partial<StartDetachedOptions> = {}, structuredReviews = false) {
   const invalid: string[] = [];
   const delivered: NormalizedEvent[] = [];
   const port = createVercelSandboxPort({
@@ -157,6 +157,7 @@ async function start(h: ReturnType<typeof harness>, overrides: Partial<StartDeta
     sdk: h.sdk,
     reader: FAST_READER,
     onInvalidEvent: (r) => void invalid.push(r),
+    structuredReviews,
   });
   const handle = await port.createSandbox({ sandboxName: NAME, retention: retentionPolicyFor("code-reviewer"), timeoutMs: 7_200_000, networkPolicy: [] });
   const { hookFired } = port.startDetached(handle, startOpts({ onEvent: (e) => void delivered.push(e), ...overrides }));
@@ -311,6 +312,91 @@ describe("EV-MAP: the port maps like the local runtime", () => {
     expect(invalid).toEqual(["shape", "shape", "not_json", "type", "type"]);
     expect(delivered.map((e) => e.seq)).toEqual([0, 1]);
     expect(last?.type).toBe("result");
+  });
+});
+
+describe("a review asked for a structured answer (--json-schema)", () => {
+  const answer = (value: Record<string, unknown>, extra: Record<string, unknown> = {}) => result("", { structured_output: value, ...extra });
+  const call = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "StructuredOutput", input: {} }] } });
+  const block = (value: Record<string, unknown>) => asst(`done\n<!-- AGENT_OUTPUT -->\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n<!-- /AGENT_OUTPUT -->`);
+  async function ask(lines: string[], code = 0, on = true) {
+    const h = harness();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const s = await start(h, {}, on);
+    h.print(...lines);
+    h.exit(code);
+    const last = await s.hookFired;
+    const events = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"review.')).map((l) => JSON.parse(l) as Record<string, unknown>);
+    log.mockRestore();
+    const args = (h.calls.filter((c) => c.op === "runCommand")[1]!.params as { args: string[] }).args;
+    return { last, events, args };
+  }
+
+  it("starts the reviewer with its schema; with the switch off there is no flag and no log line", async () => {
+    const on = await ask([answer({ verdict: "pass" })]);
+    expect(JSON.parse(on.args[on.args.indexOf("--json-schema") + 1]!)).toEqual(reviewSchemaFor("code-reviewer", "on"));
+    const off = await ask([result(envelope("pass"))], 0, false);
+    expect(off.args).not.toContain("--json-schema");
+    expect(off.events).toEqual([]);
+    expect(off.last?.agentOutput).toEqual({ verdict: "pass" });
+  });
+
+  it("takes the structured answer, and says whether it came at once, after a retry or not at all", async () => {
+    const once = await ask([call, answer({ verdict: "needs-fix", findings: ["a.ts:1 - x"] })]);
+    expect(once.last?.agentOutput).toEqual({ verdict: "needs-fix", findings: ["a.ts:1 - x"] });
+    expect(once.events[0]).toMatchObject({ event: "review.structured_answer", how: "at_once", calls: 1, block: false });
+    const retried = await ask([call, call, answer({ verdict: "pass" })]);
+    expect(retried.events[0]).toMatchObject({ how: "after_retry", calls: 2 });
+    const none = await ask([asst("All good, I would merge it."), result("All good.")]);
+    expect(none.events[0]).toMatchObject({ how: "not_answered", tool_listed: null, calls: 0, block: false });
+    // Prose is no verdict.
+    expect(none.last?.agentOutput).toBeUndefined();
+  });
+
+  it("reads an agreeing block with it: what only the block says stands", async () => {
+    const { last } = await ask([block({ verdict: "needs-fix", findings: ["a.ts:1 - x"], security_review_needed: true }), call, answer({ verdict: "needs-fix", findings: [] })]);
+    expect(last?.agentOutput).toEqual({ verdict: "needs-fix", findings: ["a.ts:1 - x"], security_review_needed: true });
+  });
+
+  it.each([
+    ["a block that says needs-fix", { verdict: "needs-fix" }, "pass"],
+    ["a block that says checkpoint", { verdict: "checkpoint", summary: "half done" }, "pass"],
+    ["a block that says pass", { verdict: "pass" }, "fail"],
+  ])("two different verdicts (%s) are could-not-check, and the log names both words", async (_name, written, said) => {
+    const { last, events } = await ask([block(written), call, answer({ verdict: said })]);
+    expect(last?.agentOutput).toMatchObject({ verdict: "unverifiable", verdicts_differ: true });
+    expect(events[1]).toMatchObject({ event: "review.verdicts_differ", structured: said, block: written.verdict });
+  });
+
+  it("switched on, a pass needs the structured answer; a needs-fix or fail block alone still stands", async () => {
+    expect((await ask([result(envelope("pass"))])).last?.agentOutput).toBeUndefined();
+    for (const verdict of ["needs-fix", "fail"]) expect((await ask([result(envelope(verdict))])).last?.agentOutput).toEqual({ verdict });
+  });
+
+  it("a later result line with no structured answer leaves the earlier one standing", async () => {
+    const { last } = await ask([call, answer({ verdict: "needs-fix" }), block({ verdict: "pass" }), result(envelope("pass"))]);
+    expect(last?.agentOutput).toMatchObject({ verdict: "unverifiable", verdicts_differ: true });
+  });
+
+  it.each([["not an object", "pass"], ["too large", { verdict: "pass", pad: "x".repeat(300 * 1024) }]])("a structured answer that is %s is no verdict, never read as absent", async (_name, bad) => {
+    const { last, events } = await ask([block({ verdict: "needs-fix" }), result("", { structured_output: bad })]);
+    expect(last?.agentOutput).toBeUndefined();
+    expect(events[0]).toMatchObject({ how: "unusable" });
+  });
+
+  it("says so where the run never had the answer tool", async () => {
+    const { last, events } = await ask([JSON.stringify({ type: "system", subtype: "init", session_id: "s", tools: ["Read"] }), result(envelope("pass"))]);
+    expect(events[0]).toMatchObject({ how: "answer_tool_missing", tool_listed: false });
+    expect(last?.agentOutput).toBeUndefined();
+  });
+
+  it.each([
+    ["an error result", [result(envelope("pass"), { is_error: true, subtype: "error_max_structured_output_retries" })], 0],
+    ["a non-zero exit", [result(envelope("pass"))], 1],
+  ] as const)("after %s with no structured answer there is no answer, never one from the block", async (_name, lines, code) => {
+    const { last } = await ask([...lines], code);
+    expect(last).toMatchObject({ type: "error", isError: true });
+    expect(last?.agentOutput).toBeUndefined();
   });
 });
 
