@@ -13,6 +13,7 @@ import { SANDBOX_PROTECTED_FILES } from "../../../src/daemon/sandboxStubs.js";
 import { protectedPaths } from "../../../src/sandbox/sandboxSettings.js";
 import { bwrapCanCreateNamespaces } from "../../helpers/bwrapProbe.js";
 import { tmpRoot } from "../../helpers/tmpRoot.js";
+import { retryingSync } from "../../helpers/bwrapRetry.js";
 
 /**
  * Hotfix for the Bash outage after the `.git` deny rules: the CLI's shell sandbox turns each `Edit` deny rule into a read-only bind, and a read-only
@@ -56,7 +57,7 @@ const runReal = async (file: string, args: readonly string[]) => {
 };
 
 function underBwrap(settings: { permissions?: { deny?: unknown } }, ws: string, command: string): { code: number | null; out: string } {
-  const run = spawnSync(BWRAP as string, [...bashSandboxArgs(settings, ws, ws), "--chdir", ws, "--", "sh", "-c", command], { encoding: "utf8", timeout: 20_000, env: { PATH: process.env["PATH"] ?? "", HOME: root, GIT_CONFIG_NOSYSTEM: "1" } });
+  const run = retryingSync([...bashSandboxArgs(settings, ws, ws), "--chdir", ws, "--", "sh", "-c", command], (a) => spawnSync(BWRAP as string, a, { encoding: "utf8", timeout: 20_000, env: { PATH: process.env["PATH"] ?? "", HOME: root, GIT_CONFIG_NOSYSTEM: "1" } }));
   return { code: run.status, out: `${run.stdout}${run.stderr}` };
 }
 

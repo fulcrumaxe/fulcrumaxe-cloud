@@ -12,6 +12,7 @@ import { trustIo } from "../../../src/sandbox/jobLimits.js";
 import { bwrapCanCreateNamespaces } from "../../helpers/bwrapProbe.js";
 import { ROOT_TRUST } from "../../helpers/fakeSandboxHost.js";
 import { tmpRoot } from "../../helpers/tmpRoot.js";
+import { retryingSync } from "../../helpers/bwrapRetry.js";
 
 /**
  * D#749 V2b, in the style of bashSandbox.bwrap.test.ts: the deploy verifier is given no shell, and this proves it on the real settings file and the real bubblewrap.
@@ -58,7 +59,7 @@ describe("the deploy verifier has no shell", () => {
 
     it("control: even a shell run under the role's sandbox block writes nothing outside the checkout", () => {
       const outside = path.join(root, "outside.txt");
-      const under = (command: string) => spawnSync(BWRAP as string, [...bashSandboxArgs(settings(), ws, ws), "--chdir", ws, "--", "sh", "-c", command], { encoding: "utf8", timeout: 20_000 });
+      const under = (command: string) => retryingSync([...bashSandboxArgs(settings(), ws, ws), "--chdir", ws, "--", "sh", "-c", command], (a) => spawnSync(BWRAP as string, a, { encoding: "utf8", timeout: 20_000 }));
       expect(under(`echo x > ${outside}`).status).not.toBe(0);
       expect(existsSync(outside)).toBe(false);
       expect(under("echo y > inside.txt").status).toBe(0);

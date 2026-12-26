@@ -4,7 +4,8 @@ export const WORKSPACE_REFUSED = "the working copy did not pass the check made b
 /** `<turn> was not started: <why>` for an engine that refused to start it; undefined for any other failure. */
 export function startRefusalLine(turn: string, error: unknown): string | undefined {
   try {
-    return error instanceof Error && error.name === "EngineRefusal" ? `${turn} was not started: ${error.message}` : undefined;
+    // A path under anyone's home shows as `~`, as in the journal's other lines.
+    return error instanceof Error && error.name === "EngineRefusal" ? `${turn} was not started: ${error.message.replace(/(?:\/home\/|\/Users\/)[^\s/\\"'`:]+/g, "~")}` : undefined;
   } catch {
     // fx-swallow-ok: an error whose getter throws is not an engine's refusal; this read must never break the job handler
     return undefined;

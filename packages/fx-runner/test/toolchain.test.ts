@@ -9,6 +9,7 @@ import { createHostSandbox } from "../src/sandbox/hostSandbox.js";
 import { bwrapArgs } from "../src/sandbox/probe.js";
 import { sandboxSettings, TOOLCHAIN_PREFIX_CREDENTIAL_FILES } from "../src/sandbox/sandboxSettings.js";
 import { describeToolchain, resolveToolchain, toolchainPathDirs, toolchainReadPaths, toolchainReport, TOOLCHAIN_TOOLS } from "../src/sandbox/toolchain.js";
+import { retryingSync } from "./helpers/bwrapRetry.js";
 
 /** Written out here, not imported, so a change to the source list cannot quietly change what the process-level test checks. */
 const CREDENTIAL_FILES_IN_PREFIX = ["etc/npmrc", "etc/gitconfig", ".npmrc", "etc/yarnrc", ".yarnrc.yml"];
@@ -309,7 +310,7 @@ function bwrapSkipReason(): string | undefined {
   const found = spawnSync("sh", ["-c", "command -v bwrap"], { encoding: "utf8" });
   if (found.status !== 0) return "bubblewrap is not installed";
   const bwrap = found.stdout.trim();
-  const tried = spawnSync(bwrap, ["--unshare-user", "--ro-bind", "/", "/", "--", "/bin/sh", "-c", "true"], { encoding: "utf8" });
+  const tried = retryingSync(["--unshare-user", "--ro-bind", "/", "/", "--", "/bin/sh", "-c", "true"], (a) => spawnSync(bwrap, a, { encoding: "utf8" }));
   return tried.status === 0 ? undefined : `bubblewrap cannot start here: ${tried.stderr.split("\n")[0] ?? ""}`;
 }
 const skip = bwrapSkipReason();
@@ -339,7 +340,7 @@ describe.skipIf(skip !== undefined)(`D3 (process level): a real bubblewrap sandb
       }
     };
     const args = [...bwrapArgs(settings, (target) => spawnSync("test", ["-d", target]).status === 0, isFile), "--", "/bin/sh", "-c", command];
-    return spawnSync(bwrap, args, { env, encoding: "utf8", timeout: 20_000 });
+    return retryingSync(args, (a) => spawnSync(bwrap, a, { env, encoding: "utf8", timeout: 20_000 }));
   }
 
   it("a version-manager node under the home directory runs with the install prefix granted, and not without it (control)", () => {

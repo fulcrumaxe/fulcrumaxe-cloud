@@ -7,6 +7,7 @@ import { bwrapArgs } from "../src/sandbox/probe.js";
 import { SHARED_TEMP_DIRS, sandboxSettings } from "../src/sandbox/sandboxSettings.js";
 import { bwrapCanCreateNamespaces } from "./helpers/bwrapProbe.js";
 import { tmpRoot } from "./helpers/tmpRoot.js";
+import { retryingSync } from "./helpers/bwrapRetry.js";
 
 /**
  * D#587 B-6-VMTOKEN: a REAL read attempt under the OS sandbox. The token file lives in the state directory, which every OS-sandbox job is denied; the rules come
@@ -34,7 +35,7 @@ let settings: Record<string, unknown>;
 
 function inSandbox(script: string): { code: number | null; stdout: string; stderr: string } {
   const args = [...bwrapArgs(settings, (target) => existsSync(target) && statSync(target).isDirectory(), (target) => existsSync(target) && statSync(target).isFile()), "--", "/bin/sh", "-c", script];
-  const out = spawnSync(BWRAP!, args, { env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin", HOME: home }, encoding: "utf8", timeout: 20_000 });
+  const out = retryingSync(args, (a) => spawnSync(BWRAP!, a, { env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin", HOME: home }, encoding: "utf8", timeout: 20_000 }));
   return { code: out.status, stdout: out.stdout, stderr: out.stderr };
 }
 

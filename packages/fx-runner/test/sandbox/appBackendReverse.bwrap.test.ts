@@ -12,6 +12,7 @@ import { pinFixture } from "../helpers/pinFixture.js";
 import { checkCanLaunch } from "../helpers/bwrapProbe.js";
 import { testLaunch } from "../helpers/launch.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
+import { retryingSync } from "../helpers/bwrapRetry.js";
 
 /**
  * Forge FA-12b2, S-14: the other direction. An app backend's `data/` and `bundle-*` live under the runner's state directory, and the engine's agent job and its check run untrusted repository code on the same
@@ -40,7 +41,7 @@ function checkRead(file: string) {
   if (launch === undefined || "refused" in launch) throw new Error("no launch");
   return kit.installCapture!(launch.tool, launch.args, launch.env, workspace, 20_000, 4096, undefined, launch.feed);
 }
-const agentRead = (file: string, settings: Record<string, unknown>) => spawnSync(BWRAP!, [...bwrapArgs(settings, isDir), "--", "cat", file], { encoding: "utf8", env: { PATH: SEARCH } });
+const agentRead = (file: string, settings: Record<string, unknown>) => retryingSync([...bwrapArgs(settings, isDir), "--", "cat", file], (a) => spawnSync(BWRAP!, a, { encoding: "utf8", env: { PATH: SEARCH } }));
 
 describe.skipIf(!usable)("S-14: an agent job and its check cannot read an app backend's data or bundle", () => {
   beforeAll(async () => {

@@ -42,6 +42,7 @@ import { HostReadSession, hostGit, readWorkspaceGit } from "./hostRead.js";
 import { LISTING_CAP } from "./repoMap.js";
 import { dependentFailedFiles, IMPORT_SCOPE_FILE_BYTES, importScopeLine } from "./importScope.js";
 import { protectedRootNames, VCS_DIR } from "../sandbox/checkProtected.js";
+import { STARTED_MARK, mountSentence, runWithMountRetry } from "../sandbox/mountRetry.js";
 
 /** How much raw output is kept before redaction; the summary is cut to `CHECK_SUMMARY_MAX_BYTES` afterwards. */
 const RAW_TAIL_CHARS = 32 * 1024;
@@ -100,7 +101,7 @@ export interface CheckStepDeps {
   importScope?: (workspace: string, failed: readonly string[], changed: readonly string[]) => Promise<string[] | null>;
 }
 
-export type CheckOutcome = { passed: boolean; body: DoneCheck; /** Set when the check was not run because the dev shell is missing. */ noDevShell?: true };
+export type CheckOutcome = { passed: boolean; body: DoneCheck; /** Set when the check was not run because the dev shell is missing. */ noDevShell?: true; /** For the runner's own log only, never sent: it names a path on this machine. */ localDetail?: string };
 
 /** `Tests  12 passed | 3 skipped (15)` -> 3. Null when the output has no such line. */
 export function skippedTests(output: string): number | null {
@@ -743,9 +744,19 @@ export function createCheckStep(deps: CheckStepDeps): (input: CheckStepInput) =>
       return failed("protected_unreadable", `the check was not run: ${why}${lost.length === 0 ? "" : `; not given back: ${lost.join(", ")}`}`);
     }
     let out: Awaited<ReturnType<InstallCapture>>;
+    let mount: string | undefined;
     const failedFiles = createFailedFiles(input.workspace, deps.trackedFiles === undefined ? undefined : () => deps.trackedFiles!(input.workspace));
     try {
-      out = await deps.capture(launch.tool, launch.args, launch.env, input.workspace, input.check.timeout_s * 1000, RAW_TAIL_CHARS, input.signal, launch.feed, failedFiles.line);
+      // A mount that goes away while bubblewrap binds it is tried once more, with the same arguments, and only when the check's command did not start (`mountRetry.ts`).
+      // Without it the check reads as failed and the work goes back for something that is not its fault.
+      const tried = await runWithMountRetry(launch.args, async (args) => {
+        const ran = await deps.capture(launch.tool, args, launch.env, input.workspace, input.check.timeout_s * 1000, RAW_TAIL_CHARS, input.signal, launch.feed, failedFiles.line);
+        // A tail that filled its window has lost its start, and the mark with it, so it is not read: a command that printed that much did start.
+        return { ran, code: ran.timedOut || ran.aborted ? null : ran.code, stderr: ran.tail.length < RAW_TAIL_CHARS ? ran.tail : "" };
+      });
+      mount = tried.mount;
+      // After two lost mounts there is no output of the check, only bubblewrap's line naming the mount: none of it goes into the summary.
+      out = { ...tried.outcome.ran, tail: mount === undefined ? tried.outcome.ran.tail.replace(`${STARTED_MARK}\n`, "") : "" };
     } catch {
       // fx-swallow-ok: a check that could not be started did not pass; the error text could hold a path
       const lost = giveBack(held);
@@ -763,6 +774,12 @@ export function createCheckStep(deps: CheckStepDeps): (input: CheckStepInput) =>
     }
     const lost = giveBack(held);
     if (gitFolderChanged) return failed("protected_changed", `the check did not pass: ${GIT_FOLDER_CHANGED}${lost.length === 0 ? "" : `; not given back: ${lost.join(", ")}`}`);
+    // Both tries ended before the check began: it is the sandbox that did not start, not a check that failed.
+    if (mount !== undefined && guard.changed.length === 0 && guard.unrestored.length === 0) {
+      // The summary goes to the cloud, so it names no path; the mount is named in the runner's own log.
+      const said = `the check was not run: the sandbox could not start: a mount on this computer went away twice while it was being set up, and the runner's log names it${lost.length === 0 ? "" : `; not given back: ${lost.join(", ")}`}`;
+      return { ...failed("sandbox_unavailable", said), localDetail: mountSentence(mount) };
+    }
     const skipped = skippedTests(out.tail);
     let shown = redactShapes(out.tail);
     shown = shown.split(input.workspace).join("<workspace>");

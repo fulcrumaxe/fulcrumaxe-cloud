@@ -15,6 +15,7 @@ import { bwrapArgs } from "../src/sandbox/probe.js";
 import { assertEnabledSandbox, protectedPaths, sandboxSettings, MODEL_HOST } from "../src/sandbox/sandboxSettings.js";
 import { bwrapCanCreateNamespaces } from "./helpers/bwrapProbe.js";
 import { tmpRoot } from "./helpers/tmpRoot.js";
+import { retryingSync } from "./helpers/bwrapRetry.js";
 
 /**
  * C44-5 (owner ruling R-C44-1): the executor and the four review roles hold plain `Bash`. The OS sandbox is then the only boundary on what a shell command
@@ -121,7 +122,7 @@ describe.skipIf(!usable)("C44-5: plain Bash inside the real sandbox (bubblewrap,
   function inSandbox(script: string): { code: number | null; stdout: string; stderr: string } {
     const settings = sandboxSettings(input());
     const args = [...bwrapArgs(settings, (target) => existsSync(target) && statSync(target).isDirectory(), (target) => existsSync(target) && statSync(target).isFile()), "--", "/bin/sh", "-c", script];
-    const out = spawnSync(BWRAP!, args, { env: TMP_SCRIPT_ENV(), encoding: "utf8", timeout: 20_000 });
+    const out = retryingSync(args, (a) => spawnSync(BWRAP!, a, { env: TMP_SCRIPT_ENV(), encoding: "utf8", timeout: 20_000 }));
     return { code: out.status, stdout: out.stdout, stderr: out.stderr };
   }
 
