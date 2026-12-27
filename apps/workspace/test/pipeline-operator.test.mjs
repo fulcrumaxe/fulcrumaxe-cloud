@@ -176,6 +176,12 @@ describe("createOperator: the three actions that start the pipeline", () => {
     expect(done).toEqual([[ID, action]]);
   });
 
+  it("build_again names the Spec version the card was showing", async () => {
+    const call = fakeCall({ action_id: "a", state: "accepted" });
+    const { op } = make(call);
+    await op.press(ITEM, "build_again", { spec: { version: 2, body: "x" } });
+    expect(posts(call)[0][2]).toEqual({ spec_version: 2 });
+  });
   it("while the request is out the state says Sending…", async () => {
     let release;
     const call = vi.fn((m) => (m === "POST" ? new Promise((r) => (release = r)) : Promise.resolve({ state: "done" })));

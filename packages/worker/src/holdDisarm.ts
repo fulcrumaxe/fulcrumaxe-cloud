@@ -4,7 +4,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { readPublicPull } from "@fx/core/src/repos/planePushRecord.js";
 import { ARM_WINDOW_DAYS, HELD_STAGES } from "@fx/core/src/work-items/mergeHold.js";
 import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
-import { specApprovedSql } from "@fx/core/src/work-items/specApproval.js";
+import { SPEC_JUDGED_CODE, specApprovedSql } from "@fx/core/src/work-items/specApproval.js";
 import { GATE_ASK_HELD, readMergeStartHold, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { HOLD_SEEN, PLATFORM_HOLD_CODE, TAKE_BACK_ASKED_CODE, TAKE_BACK_ASKED_KEY, recordDriverEvent, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
@@ -107,16 +107,20 @@ async function checkHolds(c: Pick<PoolClient, "query">, accountId: string, workI
 }
 
 /**
- * Whether a Spec version nobody approved (specApproval.ts) was written for the item after this arm: what was armed was judged by an older one. The take-back asks
- * the gate again, which arms afresh where the new version leaves nothing to hold. A planned PR keeps its pinned version, so it never has one.
+ * Whether what was armed may stand under a Spec version nobody approved (specApproval.ts): the item's newest version is unapproved and is not the one the gate
+ * judged when it armed (an arm with no such fact, from before it was written, counts too). The take-back asks the gate again, which arms afresh where the newest
+ * version leaves nothing to hold. A take-back GitHub did not answer stays due until it is answered. A planned PR keeps its pinned version, so it never has one.
  */
 async function specArrived(c: Pick<PoolClient, "query">, accountId: string, workItemId: string, armSeq: string): Promise<boolean> {
+  const pending = await c.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'platform_check' AND code = $3 AND starts_with(dedupe_key, $4) LIMIT 1", [accountId, workItemId, HOLD_SEEN.retrying, `hold:spec:${armSeq}:`]);
+  if (pending.rows.length > 0) return true;
   const { rows } = await c.query(
-    `SELECT 1 FROM spec_versions s JOIN work_item_driver_events e ON e.account_id = s.account_id AND e.work_item_id = s.work_item_id AND e.seq = $3::bigint
-      WHERE s.account_id = $1 AND s.work_item_id = $2 AND s.erased_at IS NULL AND s.created_at > e.created_at
+    `SELECT 1 FROM spec_versions s
+      WHERE s.account_id = $1 AND s.work_item_id = $2 AND s.erased_at IS NULL
         AND s.version = (SELECT max(n.version) FROM spec_versions n WHERE n.account_id = s.account_id AND n.work_item_id = s.work_item_id AND n.erased_at IS NULL)
+        AND 'spec_v' || s.version IS DISTINCT FROM (SELECT j.reasons[1] FROM work_item_driver_events j WHERE j.account_id = $1 AND j.work_item_id = $2 AND j.kind = 'platform_check' AND j.code = $3 ORDER BY j.seq DESC LIMIT 1)
         AND NOT ${specApprovedSql("s", "s.work_item_id")}`,
-    [accountId, workItemId, armSeq],
+    [accountId, workItemId, SPEC_JUDGED_CODE],
   );
   return rows.length > 0;
 }

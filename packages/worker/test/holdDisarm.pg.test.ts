@@ -109,7 +109,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
   const armed = (over: Partial<DriverEventInput> = {}) => fact({ kind: "merge_enqueued", dedupeKey: `enqueued:${HEAD}`, code: "queue", queueEntryId: ENTRY, ...over });
   const stop = () => admin.query("UPDATE work_items SET halted_at = now(), halt_action_id = $2, halt_epoch = halt_epoch + 1 WHERE id = $1", [item, randomUUID()]);
   const stage = (s: string) => admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [item, s]);
-  const recorded = async () => (await admin.query("SELECT kind, code FROM work_item_driver_events WHERE work_item_id = $1 AND kind IN ('merge_dequeued', 'platform_check') ORDER BY seq", [item])).rows.map((r) => `${r.kind}:${r.code}`);
+  const recorded = async () => (await admin.query("SELECT kind, code FROM work_item_driver_events WHERE work_item_id = $1 AND kind IN ('merge_dequeued', 'platform_check') AND code IS DISTINCT FROM 'spec_judged' ORDER BY seq", [item])).rows.map((r) => `${r.kind}:${r.code}`);
   const TAKEN = ["platform_check:take_back_asked", "merge_dequeued:platform_hold"];
   const LEFT = ["platform_check:person_arm_left"];
 
@@ -544,6 +544,8 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     const pair = async (privateFiles: string[]) => {
       await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['.autonomous-team/**'])", [a.repoId, a.accountId]);
       await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, 'Do it.', encode(sha256(convert_to('Do it.', 'UTF8')), 'hex'), 'system', $3::jsonb)", [a.accountId, item, JSON.stringify({ private_files: privateFiles })]);
+      // What the gate records with its arm: the version it judged.
+      await fact({ kind: "platform_check", code: "spec_judged", dedupeKey: "specjudged", reasons: ["spec_v1"] });
       await admin.query("INSERT INTO plane_pushes (id, account_id, work_item_id, repo_id, code_repo, pairing_digest, state, head_sha, tip_sha, pr_number, pr_url) VALUES ($1, $2, $3, $4, 'acme/widgets-public', repeat('a', 64), 'pr_opened', $5, $5, 826, 'https://github.com/acme/widgets-public/pull/826')", [randomUUID(), a.accountId, item, a.repoId, HEAD]);
       await admin.query("UPDATE repos SET settings = jsonb_set(COALESCE(settings, '{}'), '{autoMerge}', 'true') WHERE id = $1", [a.repoId]);
     };
@@ -599,7 +601,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
   const HOLDS: Hold[] = ["stopped", "stage", "dial", "private", "start"];
   const card = () => withTenant(appPool, a.accountId, (c) => readMergeHoldSentence(c, a.accountId, item));
   const found = async () => (await withTenant(writerPool, a.accountId, (c) => heldArms(c, a.accountId))).map((r) => r.workItemId);
-  const rows = async (kind: string) => (await admin.query("SELECT code, reasons FROM work_item_driver_events WHERE work_item_id = $1 AND kind = $2 ORDER BY seq", [item, kind])).rows;
+  const rows = async (kind: string) => (await admin.query("SELECT code, reasons FROM work_item_driver_events WHERE work_item_id = $1 AND kind = $2 AND code IS DISTINCT FROM 'spec_judged' ORDER BY seq", [item, kind])).rows;
   async function hold(kind: Hold): Promise<void> {
     await admin.query("UPDATE repos SET settings = jsonb_set(COALESCE(settings, '{}'), '{autoMerge}', $2::jsonb) WHERE id = $1", [a.repoId, String(kind !== "dial")]);
     if (kind === "stopped") await stop();

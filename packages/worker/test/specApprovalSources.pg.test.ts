@@ -64,9 +64,12 @@ describe("a person's approval of the Spec, as the product records it [pg]", { ti
     for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer"]) await agentRun(w, role);
     await admin.query("UPDATE work_items SET stage = 'review_passed' WHERE id = $1", [w.workItemId]);
   };
-  async function press(w: World): Promise<void> {
-    const headers = new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(w)}` });
-    const res = await handleApiRequest(new Request(`http://localhost/api/v1/work-items/${w.workItemId}/approve`, { method: "POST", headers }), appPool, opsPool, ROUTES);
+  async function send(w: World, body?: Record<string, unknown>): Promise<Response> {
+    const headers = new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(w)}`, ...(body ? { "content-type": "application/json" } : {}) });
+    return handleApiRequest(new Request(`http://localhost/api/v1/work-items/${w.workItemId}/approve`, { method: "POST", headers, ...(body ? { body: JSON.stringify(body) } : {}) }), appPool, opsPool, ROUTES);
+  }
+  async function press(w: World, body?: Record<string, unknown>): Promise<void> {
+    const res = await send(w, body);
     expect([res.status, res.status === 202 ? null : await res.text()]).toEqual([202, null]);
   }
   const gate = (w: World) => runMergeGateForItem({ pool: writerPool, repoVisibility: async () => "private" as const, http: fakeGitHubRest(w.gh) }, { accountId: w.accountId, workItemId: w.workItemId, prNumber: w.gh.prNumber });
@@ -86,6 +89,17 @@ describe("a person's approval of the Spec, as the product records it [pg]", { ti
     await press(w);
     await built(w);
     expect((await gate(w)).outcome).toBe("merged");
+  });
+
+  it("a press for a Spec version that has been replaced is refused with nothing written; for the newest one it is the approval", async () => {
+    const w = await world("spec_ready");
+    await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) SELECT account_id, work_item_id, 2, body, body_sha256, 'system', frontmatter FROM spec_versions WHERE work_item_id = $1", [w.workItemId]);
+    const requests = async () => (await admin.query("SELECT 1 FROM run_action_requests WHERE target_id = $1", [w.workItemId])).rows.length;
+    const stale = await send(w, { spec_version: 1 });
+    expect([stale.status, ((await stale.json()) as { error: { code: string } }).error.code]).toEqual([409, "spec_changed"]);
+    expect([await approvals(w), await requests()]).toEqual([0, 0]);
+    await press(w, { spec_version: 2 });
+    expect([await approvals(w), await requests()]).toEqual([1, 1]);
   });
 
   it("the pieces the build dial makes are not approved by a person; the same Spec approved by a press first is", async () => {

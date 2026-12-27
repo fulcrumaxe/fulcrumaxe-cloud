@@ -211,6 +211,13 @@ export class NotCancellableError extends ApiError {
   }
 }
 
+/** A press that names the Spec version the person was shown, where a newer one has been published since: nothing is written. */
+export class SpecChangedError extends ApiError {
+  constructor() {
+    super(409, "spec_changed", "the Spec has a newer version than the one you were shown; read it, then approve again");
+  }
+}
+
 /** D#483 P1: approving a work item that is not at a stage the driver advances (or has no GitHub issue behind it). */
 export class NotApprovableError extends ApiError {
   constructor(message = "work item cannot be approved now") {

@@ -616,7 +616,7 @@ test.describe("D#483 live parity: the notice, Check the build, the board's polli
     await expect(tid(page, "pl-needs-human")).toHaveCount(0);
   });
 
-  test('"Check the build": an item at In progress with nothing running offers it, and one click asks the server to approve, with no body', async ({ page }) => {
+  test('"Check the build": an item at In progress with nothing running offers it, and one click asks the server to approve the Spec version on the card', async ({ page }) => {
     const { mock } = await setup(page, { status: 200, json: OK }, "in_progress");
     await openDetail(page);
     const button = tid(page, "pl-approve-btn");
@@ -624,7 +624,7 @@ test.describe("D#483 live parity: the notice, Check the build, the board's polli
     await expect(tid(page, "pl-approve-hint")).toContainText("Checks whether the build opened a pull request");
     await press(page, button);
     await expect(tid(page, "pl-approve-note")).toHaveText("Started. The pipeline is checking whether the build opened a pull request, and the card moves when it knows.");
-    expect(mock.approvals).toEqual([{ path: `/api/v1/work-items/${ITEM}/approve`, body: null }]);
+    expect(mock.approvals).toEqual([{ path: `/api/v1/work-items/${ITEM}/approve`, body: JSON.stringify({ spec_version: OK.spec.version }) }]);
     await expect(button).toBeDisabled();
   });
 

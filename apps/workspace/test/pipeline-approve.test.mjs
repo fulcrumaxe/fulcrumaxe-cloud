@@ -109,6 +109,13 @@ describe("canApprove at Spec ready (P2: approve the Spec and build)", () => {
     expect(SENTENCES.started_build).toMatch(/building/);
     expect(SENTENCES.started_build).not.toBe(SENTENCES.started);
   });
+  it("a press names the Spec version the card is showing, and says to read the new one when it has been replaced", async () => {
+    const call = fakeCall(() => { throw fail(409, "spec_changed"); });
+    const a = make({ call, shownData: (item) => ({ spec: item.id === ID ? { version: 3, body: "x" } : null }) });
+    await a.approve(SPEC);
+    expect(posts(call)).toEqual([["POST", "/api/v1/work-items/" + ID + "/approve", { spec_version: 3 }]]);
+    expect(a.state).toMatchObject({ phase: "error", text: SENTENCES.spec_changed });
+  });
   it("one click on a pull request stage asks for the review; the sentence says reviewers are checking", async () => {
     for (const stage of ["pr_opened", "changes_requested", "review_passed"]) {
       const call = fakeCall({ action_id: "a", state: "accepted" });

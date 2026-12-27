@@ -165,6 +165,28 @@ describe("a queue arm that went and came again is taken back by the next hold [p
     expect((await arms(w)).map((r) => [r.head_sha, r.queue_entry_id === "MQE_again"])).toEqual([[HEAD, false], [HEAD, true]]);
   }
 
+  it("a version stored between the gate's read and its arm is found, though it is older than the arm", async () => {
+    const w = await world(false);
+    await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter, created_at) SELECT account_id, work_item_id, 2, body, body_sha256, 'system', frontmatter, now() - interval '1 hour' FROM spec_versions WHERE work_item_id = $1 AND version = 1", [w.workItemId]);
+    expect(await swept(w)).toContain(w.workItemId);
+  });
+
+  it("an arm with no record of the version it was judged under, from before that was written, is found", async () => {
+    const w = await world(false);
+    expect(await swept(w)).not.toContain(w.workItemId);
+    await h.admin.query("DELETE FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'spec_judged'", [w.workItemId]);
+    expect(await swept(w)).toContain(w.workItemId);
+  });
+
+  it("a take-back GitHub did not answer stays due, also once the version has been approved in the meantime", async () => {
+    const w = await world(false);
+    await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) SELECT account_id, work_item_id, 2, body, body_sha256, 'system', frontmatter FROM spec_versions WHERE work_item_id = $1 AND version = 1", [w.workItemId]);
+    const [first] = await arms(w);
+    expect((await disarm(w, { entry: first!.queue_entry_id, lost: true })).out).toBe("could_not");
+    await h.admin.query("DELETE FROM spec_versions WHERE work_item_id = $1 AND version = 2", [w.workItemId]);
+    expect(await swept(w)).toContain(w.workItemId);
+  });
+
   describe.each([["one plane", false], ["two planes", true]] as const)("%s", (_l, paired) => {
     it.each(["a question", "a stop and a resume", "a person's own entry, left in place and then removed by them"] as const)("the second hold takes the gate's new arm back after %s", async (first) => {
       const w = await world(paired);
@@ -201,6 +223,11 @@ describe("a queue arm that went and came again is taken back by the next hold [p
       const [first] = await arms(w);
       expect((await swept(w)).includes(w.workItemId)).toBe(!approved);
       expect(await disarm(w, { entry: first!.queue_entry_id })).toMatchObject(approved ? { entry: first!.queue_entry_id } : { out: "taken_back", entry: null });
+      if (!approved) {
+        // The change touches nothing protected, so the gate arms again under the new version, and that arm is left alone.
+        await arm(w);
+        expect(await swept(w)).not.toContain(w.workItemId);
+      }
     }
   });
 

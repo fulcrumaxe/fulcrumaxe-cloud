@@ -1,3 +1,4 @@
+import { SPEC_JUDGED_CODE } from "@fx/core/src/work-items/specApproval.js";
 import { GATE_ASK_HELD, isMergeHoldReason, mergeHoldReason, readMergeStartHold, recordHeldStart, STATUS_ASK_KEY, STATUS_WRITE_TRIES } from "@fx/core/src/work-items/heldStarts.js";
 import { mergedIntoDefaultBranch } from "@fx/core/src/repos/planePushRecord.js";
 import { readPersonRemovalHold } from "@fx/core/src/work-items/queueRemovalHold.js";
@@ -513,8 +514,9 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       }
     };
     // With GitHub's auto-merge on, a success we posted earlier on this commit would let it complete under a Spec version no person approved: it is taken back.
-    const takeBackSuccess = specUnapproved && heldAndArmed && (await withTenant(pool, accountId, async (client) =>
-      (await client.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'review_status' AND code = 'posted' AND head_sha = $3 LIMIT 1", [accountId, workItemId, headSha])).rows.length > 0));
+    const successOnRecord = () => withTenant(pool, accountId, async (client) =>
+      (await client.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'review_status' AND code = 'posted' AND head_sha = $3 LIMIT 1", [accountId, workItemId, headSha])).rows.length > 0);
+    const takeBackSuccess = specUnapproved && heldAndArmed && (await successOnRecord());
     const live = go === undefined && stillThere;
     let standing = live ? await readStanding() : null;
     const clears = live && standing === null && reviewMode !== "runner_local_off" && extraBlockReasons.length === 0 && !heldAndArmed && gateReviewerReasons(plan.roles, rows, reviewMode).length === 0;
@@ -543,9 +545,11 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       }
     }
     if (go === undefined) {
-      await withTenant(pool, accountId, (client) =>
+      const kept = await withTenant(pool, accountId, (client) =>
         recordDriverEvent(client, accountId, { workItemId, kind: "review_status", dedupeKey: publicPr === null ? `status:${headSha}` : `status:${headSha}:${mergeHead}`, code: status, headSha, prNumber }),
       );
+      // Only the first answer for a commit is kept under that key. A success that follows another answer is recorded under its own, so the take-back above finds it.
+      if (!kept.recorded && status === "posted" && !(await successOnRecord())) await withTenant(pool, accountId, (client) => recordDriverEvent(client, accountId, { workItemId, kind: "review_status", dedupeKey: `posted:${mergeHead}`, code: "posted", headSha, prNumber }));
       // The card says why a person's own auto-merge is waiting: the status was left unset for the private work (privateNeeds.ts).
       if (privateLeft && heldAndArmed) await withTenant(pool, accountId, (client) => recordDriverEvent(client, accountId, { workItemId, kind: "review_status", dedupeKey: `armed:${mergeHead}`, code: "held_armed", headSha, prNumber }));
     }
@@ -608,6 +612,9 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         prNumber,
         ...(e.entryId !== null ? { queueEntryId: e.entryId } : {}),
       });
+      // The unapproved Spec version this arm was judged under: the take-back compares a later one with it, and never with a time (holdDisarm.ts). An approved
+      // one needs no note, as the take-back passes over approved versions.
+      if (!ctx.specApproved) await recordDriverEvent(client, accountId, { workItemId, kind: "platform_check", code: SPEC_JUDGED_CODE, dedupeKey: `specjudged:${keyHead}:${ctx.specVersion}:${e.entryId ?? "none"}`, reasons: [`spec_v${ctx.specVersion}`], prNumber });
     });
     enqueueRecorded = true;
   };

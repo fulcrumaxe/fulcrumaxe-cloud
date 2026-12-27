@@ -198,10 +198,10 @@ describe('D#483 P1: approve route', () => {
     await expectNothingWritten(p.accountId);
   });
 
-  it('a request body is refused and nothing is written (the route takes none)', async () => {
+  it('a body with anything but a Spec version is refused and nothing is written', async () => {
     const p = await person('owner');
     const item = await seedIssueItem(p.accountId);
-    for (const body of ['{}', '{"anything":1}']) {
+    for (const body of ['{"anything":1}', '{"spec_version":"1"}', '{"spec_version":0}', '{"spec_version":1,"more":true}', '[]']) {
       const res = await post(p, `/work-items/${item}/approve`, { body });
       expect(res.status, body).toBeGreaterThanOrEqual(400);
       expect(res.status, body).toBeLessThan(500);
