@@ -17,6 +17,8 @@ import { recordVerdictsInOrder, type GatheredVerdict, type RecordedVerdict, type
  *   escalated    the item has used its maxFixRounds(): it is now `needs_human` (the escalation event is emitted too).
  *   reviewer_fail  a reviewer said `fail` (wrong approach, or it could not review): no fix round is worth starting. The
  *                item stays at Changes requested and the driver stops, with the stop recorded.
+ *   fix_running  a fix round, or the review that follows one, is already running for what these verdicts found: nothing is recorded, nothing starts and nothing is
+ *                escalated. Another reader of the same verdicts (a second workflow of the item) has it; this one ends.
  *   incomplete   a required role has no verdict (it could not be started): nothing is decided, the driver stops.
  *   environment_failure  (D#598 P7d) a reviewer could not run the tests (its environment failed, not the code): NO verdict is recorded,
  *                no fix round starts, and the driver stops with the fact `reviewer_environment`. The same for every account.
@@ -37,7 +39,7 @@ import { recordVerdictsInOrder, type GatheredVerdict, type RecordedVerdict, type
  * count is therefore not used here (`recordReviewVerdict` runs in its `deferred` mode).
  */
 
-export type RoundDecision = "all_passed" | "fix" | "escalated" | "reviewer_fail" | "reviewer_no_verdict" | "incomplete" | "ci_pending" | "head_moved" | "environment_failure" | "unverifiable";
+export type RoundDecision = "all_passed" | "fix" | "escalated" | "reviewer_fail" | "reviewer_no_verdict" | "incomplete" | "ci_pending" | "head_moved" | "environment_failure" | "unverifiable" | "fix_running";
 
 export interface RoundInput {
   accountId: string;
@@ -75,6 +77,26 @@ export async function fixRoundsStarted(pool: Pool, accountId: string, workItemId
   return withTenant(pool, accountId, async (client) => {
     const { rows } = await client.query<{ n: string }>(`SELECT count(*)::text AS n FROM work_item_driver_events e WHERE e.account_id = $1 AND e.work_item_id = $2 AND ${reviewFixRoundsSql("e")}`, [accountId, workItemId]);
     return Number(rows[0]?.n ?? "0");
+  });
+}
+
+/**
+ * Whether these verdicts were already acted on by someone else: a builder run of the item is live (its fix round for them, counted already or about to be), or a
+ * reviewer of a required role started on this head after theirs is live (the look that follows a fix round which changed nothing). Without this, the second reader
+ * of the last allowed round counted that round against itself and took the item to a person while its builder was still at work.
+ * A check-runner does not count: it only repeats the repository's check, and nobody behind it has these verdicts.
+ */
+async function alreadyActedOn(pool: Pool, input: RoundInput): Promise<boolean> {
+  const ids = input.verdicts.map((v) => v.runId);
+  return withTenant(pool, input.accountId, async (client) => {
+    const { rows } = await client.query(
+      `SELECT 1 FROM agent_runs r WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.status IN ('pending', 'running')
+          AND (r.role = 'executor'
+               OR (r.head_sha = $3 AND r.role = ANY($4::text[]) AND r.created_at > (SELECT max(v.created_at) FROM agent_runs v WHERE v.account_id = $1 AND v.id = ANY($5::uuid[]))))
+        LIMIT 1`,
+      [input.accountId, input.workItemId, input.headSha, [...input.requiredRoles], ids],
+    );
+    return rows.length > 0;
   });
 }
 
@@ -132,6 +154,8 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
     input = { ...input, verdicts: input.verdicts.map((v) => (coveredRoles.includes(v) ? { ...v, unverifiable: false, verdict: "pass" as const } : v)) };
   }
   const decision = decideRound({ requiredRoles: input.requiredRoles, verdicts: input.verdicts, fixRoundsStarted: round });
+  // Before anything is written: the reader that has it records the same verdicts, and nothing of this one may move the item.
+  if ((decision === "fix" || decision === "escalated") && (await alreadyActedOn(pool, input))) return { decision: "fix_running", round, recorded: [] };
   if (decision === "environment_failure") {
     const failed = input.verdicts.filter((v) => v.environmentFailure === true);
     await withTenant(pool, input.accountId, (client) =>

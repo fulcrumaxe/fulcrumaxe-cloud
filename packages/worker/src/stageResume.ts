@@ -459,6 +459,22 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
     return out;
   }
 
+  /** Whether a workflow is still to be expected behind this item's build: its newest Spec version, its approval or its newest wait is younger than the orphan time. */
+  async function driverThere(accountId: string, workItemId: string, actionId: string): Promise<boolean> {
+    const newest = await withTenant(runnerPool, accountId, async (client) => {
+      const r = await client.query<{ at: Date | null }>(
+        `SELECT GREATEST(
+           (SELECT max(created_at) FROM spec_versions WHERE account_id = $1 AND work_item_id = $2 AND erased_at IS NULL),
+           (SELECT finished_at FROM run_action_requests WHERE account_id = $1 AND id = $3),
+           (SELECT max(created_at) FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND (kind = 'build_waiting' OR (kind = 'stage_waiting' AND stage = 'build')))
+         ) AS at`,
+        [accountId, workItemId, actionId],
+      );
+      return r.rows[0]?.at ?? null;
+    });
+    return newest !== null && newest.getTime() > now() - STAGE_RESUME_ORPHAN_AFTER_SECONDS * 1000;
+  }
+
   /**
    * D#587: the build of an item parked at Spec ready on a repository whose `approve_spec_build` dial is `act`. The workflow that published the Spec starts the build itself under
    * the dial; this pass is for the item that was parked BEFORE the dial said go (a Spec published under Balanced, then the repository chose Autonomous), and for a workflow that
@@ -504,6 +520,12 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
           continue;
         }
         const { plan } = planned;
+        // The workflow that published the Spec, or that a press just started, goes on to the build itself and may be waiting for a slot: a second one would run
+        // everything twice. It is there while the Spec, the press or its newest wait is young; a live wait writes a fact at least every five minutes.
+        if (await driverThere(c.account_id, c.work_item_id, plan.actionId)) {
+          log(JSON.stringify({ event: "spec_build.skipped", work_item_id: c.work_item_id, reason: "driver_there" }));
+          continue;
+        }
         // The claim and the readable fact in one: one per approval, Spec version, attempt and pass, so two passes at once start one workflow.
         const claimed = await withTenant(runnerPool, c.account_id, async (client) =>
           (await recordDriverEvent(client, c.account_id, { workItemId: c.work_item_id, kind: "spec_build_by_dial", code: "dial_act", dedupeKey: `specbuild:v${plan.specVersion ?? 0}:${plan.actionId}:${plan.attempt}:${bucket}` })).recorded,

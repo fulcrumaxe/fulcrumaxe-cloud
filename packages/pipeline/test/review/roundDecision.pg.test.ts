@@ -125,6 +125,74 @@ describe("recordRound [pg]", () => {
     expect(await stageOf(accountId, workItemId)).toBe("changes_requested");
   });
 
+  describe("a second reader of one head's verdicts", () => {
+    const started = async (accountId: string, workItemId: string, rounds: number) =>
+      withTenant(db.runWriterPool, accountId, async (c) => {
+        for (let i = 1; i <= rounds; i++) await recordDriverEvent(c, accountId, { workItemId, kind: "fix_round_started", dedupeKey: `r${i}`, round: i });
+      });
+    const builder = async (accountId: string, workItemId: string, status: string): Promise<string> => {
+      const id = randomUUID();
+      await db.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'production', $4)", [id, accountId, workItemId, status]);
+      return id;
+    };
+    const stops = async (accountId: string, workItemId: string) => (await events(accountId, workItemId)).filter((e) => e.kind === "escalated");
+
+    it.each([["the last allowed round", maxFixRounds() - 1], ["rounds left", 0]])("%s: while its builder runs the second reader is told it is running, and nothing is escalated or counted", async (_name, before) => {
+      const { accountId, workItemId, registry } = await seed();
+      await started(accountId, workItemId, before);
+      const verdicts = await gather(accountId, workItemId, [["code-reviewer", "needs-fix"], ["acceptance-tester", "pass"]]);
+      const input = { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts };
+      expect((await recordRound(db.runWriterPool, registry, input, SETTLED)).decision).toBe("fix");
+      // The builder's run is on record before the fact that counts its round: both moments answer the same.
+      const run = await builder(accountId, workItemId, "pending");
+      expect((await recordRound(db.runWriterPool, registry, input, SETTLED)).decision).toBe("fix_running");
+      await db.admin.query("UPDATE agent_runs SET status = 'running' WHERE id = $1", [run]);
+      await withTenant(db.runWriterPool, accountId, (c) => recordDriverEvent(c, accountId, { workItemId, kind: "fix_round_started", dedupeKey: "this-head", round: before + 1, headSha: HEAD, runId: run }));
+      expect(await recordRound(db.runWriterPool, registry, input, SETTLED)).toEqual({ decision: "fix_running", round: before + 1, recorded: [] });
+      expect(await stageOf(accountId, workItemId)).toBe("changes_requested");
+      expect(await stops(accountId, workItemId)).toEqual([]);
+      expect(await fixRoundsStarted(db.runWriterPool, accountId, workItemId)).toBe(before + 1);
+    });
+
+    it("the look that follows a fix round which changed nothing is running: a reader of the older verdicts ends too", async () => {
+      const { accountId, workItemId, registry } = await seed();
+      await started(accountId, workItemId, maxFixRounds());
+      const verdicts = await gather(accountId, workItemId, [["code-reviewer", "needs-fix"], ["acceptance-tester", "pass"]]);
+      // A later run of the same reviewer on the same head, still at work.
+      await db.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, head_sha, created_at) VALUES ($1, $2, $3, 'code-reviewer', 'production', 'running', $4, now() + interval '1 minute')", [randomUUID(), accountId, workItemId, HEAD]);
+      expect((await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts }, SETTLED)).decision).toBe("fix_running");
+      expect(await stops(accountId, workItemId)).toEqual([]);
+    });
+
+    it("a check ordered again while the only reader decides does not take the needs-fix from it", async () => {
+      const { accountId, workItemId, registry } = await seed();
+      const verdicts = await gather(accountId, workItemId, [["code-reviewer", "needs-fix"], ["acceptance-tester", "pass"]]);
+      await db.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, head_sha) VALUES ($1, $2, $3, 'check-runner', 'production', 'running', $4)", [randomUUID(), accountId, workItemId, HEAD]);
+      expect((await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts }, SETTLED)).decision).toBe("fix");
+      expect(await stageOf(accountId, workItemId)).toBe("changes_requested");
+    });
+
+    it("the limit still stops at the next head that needs one round more, once the builder has finished", async () => {
+      const { accountId, workItemId, registry } = await seed();
+      await started(accountId, workItemId, maxFixRounds());
+      await builder(accountId, workItemId, "succeeded");
+      const verdicts = await gather(accountId, workItemId, [["code-reviewer", "needs-fix"], ["acceptance-tester", "pass"]]);
+      expect((await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: "b".repeat(40), prNumber: 41, requiredRoles: REQUIRED, verdicts }, SETTLED)).decision).toBe("escalated");
+      expect(await stageOf(accountId, workItemId)).toBe("needs_human");
+    });
+
+    it("an item already taken to a person while its builder ran is not left there when the new head passes", async () => {
+      const { accountId, workItemId, registry } = await seed();
+      await started(accountId, workItemId, maxFixRounds());
+      const first = await gather(accountId, workItemId, [["code-reviewer", "needs-fix"], ["acceptance-tester", "pass"]]);
+      await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: HEAD, prNumber: 41, requiredRoles: REQUIRED, verdicts: first }, SETTLED);
+      expect(await stageOf(accountId, workItemId)).toBe("needs_human");
+      const next = await gather(accountId, workItemId, [["code-reviewer", "pass"], ["acceptance-tester", "pass"]]);
+      expect((await recordRound(db.runWriterPool, registry, { accountId, workItemId, headSha: "b".repeat(40), prNumber: 41, requiredRoles: REQUIRED, verdicts: next }, SETTLED)).decision).toBe("all_passed");
+      expect(await stageOf(accountId, workItemId)).toBe("review_passed");
+    });
+  });
+
   // D#598 P7d. Two accounts, same input, no setting anywhere: the decision cannot depend on the account or its repo.
   it.each([["first account"], ["second account"]])("a reviewer that could not run the tests (%s): an environment failure is recorded, no code verdict, no fix round", async () => {
     const { accountId, workItemId, registry } = await seed();

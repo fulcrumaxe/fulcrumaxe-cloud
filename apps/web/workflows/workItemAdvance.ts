@@ -2379,6 +2379,11 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       if (done !== null) return done;
       continue;
     }
+    // Another run of this workflow has these verdicts and its builder is at work: this one ends, with no notice, no second start and no round used.
+    if (round.decision === "fix_running") {
+      await advanceLogStep("advance.stopped", { work_item_id: workItemId, at: "review", reason: "already_running" });
+      return { status: "fix_refused", detail: "already_running" };
+    }
     if (round.decision === "escalated") {
       await advanceLogStep("advance.stopped", { work_item_id: workItemId, at: "review", reason: "max_fix_rounds" });
       return { status: "escalated", detail: "max_fix_rounds" };
