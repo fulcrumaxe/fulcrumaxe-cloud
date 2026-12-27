@@ -184,6 +184,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   const unseenBlocked = new Set<string>();
   // The browser's reload count as it stood after each journey's last reload: a fact read at that count or later was read after it.
   const lastReloadAt = new Map<string, number>();
+  // Item 427: how much had been read for each journey at its first and at its last act, for the record only.
+  const actMarks = new Map<string, { first: number; last: number; reloads: number }>();
   // The browser's reload count at each journey's last counted write, and at its last action on the page: only a page loaded past the change can show that it is still there.
   const wroteAt = new Map<string, number>();
   const actedAt = new Map<string, number>();
@@ -302,7 +304,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     // after the reload before anything else is clicked.
     // `acted`: the journeys where the tester clicked, typed, chose or pressed. A point that only opened and read saved nothing by the tester's own hand.
     const faults = acts === undefined ? [] : answer.journeys.flatMap((j) => (trace.faultsOf(j.id).length === 0 ? [] : [[j.id, trace.faultsOf(j.id)] as const]));
-    const seenActs = acts === undefined ? undefined : { ...acts.report(), ...(faults.length === 0 ? {} : { console_kinds: Object.fromEntries(faults) }) };
+    const seenActs = acts === undefined ? undefined : { ...acts.report(new Map(answer.journeys.map((j) => [j.id, j.steps.map((s) => trace.factReads(j.id, s.dom_fact, actMarks.get(j.id)))]))), ...(faults.length === 0 ? {} : { console_kinds: Object.fromEntries(faults) }) };
     const after = opts.savesPoints !== true ? undefined : { acted: answer.journeys.filter((j) => actedAt.has(j.id)).map((j) => j.id), seen_after_reload:answer.journeys.filter((j) => changedAt(j.id) !== undefined && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, changedAt(j.id)! + 1) || afterChange(j.id, s.dom_fact))).map((j) => j.id),
       // A journey that changed nothing has no last change to be measured from: there, a quoted fact read since its own last reload. Never counted for a change.
       seen_on_reload: answer.journeys.filter((j) => changedAt(j.id) === undefined && lastReloadAt.has(j.id) && j.steps.some((s) => trace.sawFactSince(j.id, s.dom_fact, lastReloadAt.get(j.id)!))).map((j) => j.id) };
@@ -357,7 +359,10 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
 
   /** Called before a tool that acts on the page. */
   const acted = (d: PageDriver): void => {
-    if (currentJourney !== undefined) actedAt.set(currentJourney, d.reloads());
+    if (currentJourney === undefined) return;
+    actedAt.set(currentJourney, d.reloads());
+    const mark = trace.mark(currentJourney);
+    actMarks.set(currentJourney, { first: actMarks.get(currentJourney)?.first ?? mark, last: mark, reloads: d.reloads() });
   };
 
   // How many of a journey's clicks, keys, typings and choices wrote. A write outside one (a page that writes as it loads, or a late one) is nobody's; after the first writing

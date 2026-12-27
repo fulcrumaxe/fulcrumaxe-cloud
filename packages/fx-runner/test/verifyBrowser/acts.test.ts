@@ -1,3 +1,4 @@
+import { Trace } from "../../src/verifyBrowser/trace.js";
 import { describe, expect, it } from "vitest";
 import { acceptedWrite, AcceptedWrites, ACCEPTED_MAX, RECORD_MAX_CHARS, ActLog, ACTS_PER_JOURNEY, actKey, SENT_PER_JOURNEY, failedLoadKind, pageErrorKind, readSight, type SentWrite } from "../../src/verifyBrowser/acts.js";
 
@@ -64,6 +65,39 @@ describe("what of a page reaches the record of acts", () => {
     const { journeys, rest } = log.report().acts;
     expect(journeys.c1!.list.map((a) => [a.between, a.writes, a.quiet])).toEqual([[3, 4, 1], [1, 2, 0]]);
     expect([rest, journeys.c1!.loose, journeys.c2!.loose, writes]).toEqual([undefined, undefined, { writes: 5, quiet: 3 }, 15]);
+  });
+
+  it("places each change of storage like a write, and leaves the field out where there was none", async () => {
+    let stored = 0;
+    const driver = { writes: () => 0, stored: () => stored, look: async () => seen };
+    const log = new ActLog();
+    log.journey("c1");
+    await log.before(driver, "c1", { t: "click" });
+    stored += 2;
+    await log.before(driver, "c1", { t: "click" });
+    await log.before(driver, "c1", { t: "key" });
+    stored += 1;
+    log.journey("c2");
+    stored += 3;
+    const { journeys } = log.report(new Map([["c1", [{ before: "seen", after: "absent", reloaded: "unread" }]]])).acts;
+    expect(journeys.c1!.list.map((a) => [a.stored, a.stored_between])).toEqual([[2, undefined], [undefined, undefined], [1, undefined]]);
+    expect([journeys.c1!.loose, journeys.c2!.loose]).toEqual([undefined, { writes: 0, quiet: 0, stored: 3 }]);
+    expect([journeys.c1!.facts, journeys.c2!.facts]).toEqual([[{ before: "seen", after: "absent", reloaded: "unread" }], undefined]);
+  });
+
+  it("says where a quoted fact was read: before the first act, after the last, and on a page loaded again", () => {
+    const trace = new Trace(0);
+    trace.begin("c1");
+    trace.observe("row Alpha", 0);
+    trace.observe("row Beta", 0);
+    const marks = { first: 2, last: 2, reloads: 0 };
+    expect(trace.factReads("c1", "row Alpha", marks)).toEqual({ before: "seen", after: "unread", reloaded: "unread" });
+    trace.observe("the list is empty", 0);
+    trace.observe("row Alpha again: row Alpha", 1);
+    expect(trace.factReads("c1", "row Alpha", marks)).toEqual({ before: "seen", after: "absent", reloaded: "seen" });
+    expect(trace.factReads("c1", "row Alpha")).toEqual({ before: "seen", after: "unread", reloaded: "unread" });
+    expect(trace.factReads("c1", "", marks)).toEqual({ before: "absent", after: "absent", reloaded: "absent" });
+    expect(trace.factReads("never", "row Alpha", marks)).toEqual({ before: "unread", after: "unread", reloaded: "unread" });
   });
 
   it("keeps of an accepted write its route in our words and the ids in its path, on the journey it came in", async () => {
