@@ -68,7 +68,7 @@ export const SURFACES: readonly SurfaceEntry[] = [
     label: "Engine workspace",
     alwaysOn: true,
     defaults: { production: true, staging: true, dev: true },
-    description: "The engine product: machines, servers, team, new project, onboarding, repos, engine plan, twins, survey runs.",
+    description: "The engine product: servers, team, new project, the engine plan, guided setup, twins, survey runs.",
   },
   { key: "pipeline", label: "Hosted pipeline", defaults: CLOUD_DEFAULTS, description: "Work items, runs, roles, needs-you, decisions and dials, hosted and runner pipeline stages, the Machines Fleet tab, the runner plan." },
   { key: "assistant", label: "Assistant", defaults: CLOUD_DEFAULTS, description: "The assistant panel and its messages." },

@@ -68,14 +68,14 @@ describe("desktop apps", () => {
 
   it("pins the engine apps and the cloud-only apps", () => {
     const by = (s: string) => Object.keys(DESKTOP_APPS).filter((id) => DESKTOP_APPS[id]!.surface === s).sort();
-    expect(by("engine")).toEqual(["budget-billing", "model-key", "onboarding", "project-interview", "repos", "runners", "team"]);
+    expect(by("engine")).toEqual(["project-interview", "team"]);
     expect(by("pipeline")).toEqual(["needs-you", "pipeline", "roles", "runs"]);
     expect(by("developer_api")).toEqual(["developer"]);
     expect(by("memory")).toEqual(["memory"]);
     expect(by("sitekit")).toEqual(["site-review"]);
     expect(by("vercel")).toEqual(["vercel"]);
     expect(by("compute")).toEqual(["compute"]);
-    expect(by("always")).toEqual(["account", "heritage", "themes"]);
+    expect(by("always")).toEqual(["account", "budget-billing", "heritage", "model-key", "onboarding", "repos", "runners", "themes"]);
   });
 });
 
@@ -140,14 +140,24 @@ describe("apps/web route files", () => {
     expect(s("branding/partner/route.ts")).toBe("partners");
     expect(s("gh-proxy/[...path]/route.ts")).toBe("pipeline");
     expect(s("cron/api-sweep/route.ts")).toBe("developer_api");
-    expect(s("runners/[id]/pause/route.ts")).toBe("engine");
+    expect(s("runners/[id]/pause/route.ts")).toBe("always");
     for (const e of ["rank", "labels", "sandbox-commands", "plan-consent"]) expect(s(`runners/[id]/${e}/route.ts`), e).toBe("pipeline");
-    for (const e of ["runners/[id]/check/route.ts", "runners/[id]/repos/route.ts", "runners/revoke-all/route.ts"]) expect(s(e), e).toBe("engine");
+    for (const e of ["runners/[id]/check/route.ts", "runners/[id]/repos/route.ts", "runners/revoke-all/route.ts"]) expect(s(e), e).toBe("always");
     expect(s("runner/engine/events/route.ts")).toBe("engine");
     expect(s("stripe/webhook/route.ts")).toBe("always");
     for (const e of ["runner/claim/route.ts", "runner/runs/[id]/done/route.ts", "github/webhook/route.ts", "v1/[...path]/route.ts"]) {
       expect(classifyWebRoute(e)!.gate, e).toBe("content");
     }
+  });
+
+  it("files nothing shared under engine: these runner routes are the engine product's alone", () => {
+    const engine = entries.filter((e) => /^(runner|runners)\//.test(e) && classifyWebRoute(e)!.surface === "engine");
+    const allowed = /^(runner\/(engine|machine-login|setup|github-identity)\/|runner\/machine-job\/\[job_id\]\/(carry|twin-create-progress)\/|runners\/\[id\]\/(claude|gh)-|runners\/repos\/(picker|\[id\]\/(move|place|remove|switch))\/)/;
+    expect(engine.filter((e) => !allowed.test(e))).toEqual([]);
+    for (const e of ["runner/register/route.ts", "runner/device/start/route.ts", "runner/hello/route.ts", "runner/heartbeat/route.ts", "runner/claim/route.ts", "runner/revoke/route.ts", "runner/wake/route.ts", "runner/git-ticket/route.ts", "runner/machine-job/claim/route.ts", "runner/machine-job/[job_id]/progress/route.ts", "runners/route.ts", "runners/registration-codes/route.ts", "runners/provisioning-tokens/route.ts"]) {
+      expect(classifyWebRoute(e)!.surface, e).toBe("always");
+    }
+    for (const p of ["app/link/", "app/install.sh/"]) expect(WEB_PAGES[p]!.surface, p).toBe("always");
   });
 
   it("every cron route file has a cron entry, and the schedule in vercel.json matches", () => {
