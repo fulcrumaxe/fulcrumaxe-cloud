@@ -54,6 +54,9 @@ import {
   disabledToolsFor,
   FX_AGENT_SETTINGS_PATH,
   FX_LIMIT_HOOK_PATH,
+  FX_OWN_CHECK_PATH,
+  FX_OWN_CHECK_SCRIPT,
+  OWN_CHECK_RESULT_PATH,
   FX_LIMIT_HOOK_SCRIPT,
   FX_RECORDER_PATH,
   FX_RECORDER_SCRIPT,
@@ -1788,6 +1791,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
                 // C66: the runner's one hook, and the deadline it warns from (W-1).
                 { path: FX_LIMIT_HOOK_PATH, content: FX_LIMIT_HOOK_SCRIPT, mode: 0o444 },
                 { path: FX_RUN_LIMITS_PATH, content: limitsFile(), mode: 0o444 },
+                // The builder's own check, and an empty result so a kept workspace never reports an earlier command's.
+                { path: FX_OWN_CHECK_PATH, content: FX_OWN_CHECK_SCRIPT, mode: 0o444 },
+                { path: OWN_CHECK_RESULT_PATH, content: "", mode: 0o666 },
                 // D#2 RLR-3b: the recorder the agent command runs under, and the directory its record file goes in.
                 ...agentRecorderFiles(),
                 // D#600 CX-4a: the text the prompt cut, from the runner's own copy, never trusted from before the install.
@@ -3064,6 +3070,30 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         );
       } catch (err) {
         reportError(err, { stage: "sandbox.checkout_head" });
+        return undefined;
+      }
+    },
+
+    async readOwnCheck(handle): Promise<string | undefined> {
+      try {
+        return await bounded(
+          "readOwnCheck",
+          (async (): Promise<string | undefined> => {
+            const sandbox = await open(handle, "readOwnCheck", false);
+            // Never wake a stopped sandbox for a line on the run.
+            if (sandbox.status !== "running") return undefined;
+            const command = await sandbox.runCommand({ cmd: "head", args: ["-c", "1000", OWN_CHECK_RESULT_PATH], detached: true, signal: signal() });
+            let out = "";
+            for await (const entry of command.logs()) {
+              if (entry.stream === "stdout" && typeof entry.data === "string" && out.length < 1000) out += entry.data;
+            }
+            return (await command.wait()).exitCode === 0 && out !== "" ? out : undefined;
+          })(),
+          // A line on the run is not worth holding a finished run for.
+          Math.min(callTimeoutMs, 10_000),
+        );
+      } catch (err) {
+        reportError(err, { stage: "sandbox.own_check" });
         return undefined;
       }
     },

@@ -141,7 +141,7 @@ function createSdkFake() {
         // D#600 CX-4a: the real service writes a path where the VM's user may, and a failed write rejects. This fake refuses any file under `writeRefusedUnder`,
         // and any path outside what the port legitimately writes: /fx/context/<code>.md (a lowercase name, no `..`, no subdirectory), the agent files and the prompt file.
         const legit = (p: string): boolean =>
-          /^\/fx\/context\/[a-z_]+\.md$/.test(p) || /^\/fx\/agent-config\/[A-Za-z0-9._-]+$/.test(p) || p === "/fx/run/.keep" || p === FX_RUN_LIMITS_PATH || /^\/tmp\/fx-prompt-[0-9a-f-]+$/.test(p);
+          /^\/fx\/context\/[a-z_]+\.md$/.test(p) || /^\/fx\/agent-config\/[A-Za-z0-9._-]+$/.test(p) || p === "/fx/run/.keep" || p === FX_RUN_LIMITS_PATH || p === "/tmp/fx-own-check.json" || /^\/tmp\/fx-prompt-[0-9a-f-]+$/.test(p);
         for (const f of files) if (!legit(f.path)) throw new Error(`write refused: ${f.path} is outside the paths the port may write`);
         if (knobs.writeRefusedUnder !== undefined && files.some((f) => f.path.startsWith(knobs.writeRefusedUnder!))) throw new Error("write refused");
         rec("writeFiles", { files, ...opts });
@@ -2028,5 +2028,36 @@ describe("a kept sandbox and the image in force", () => {
       await expect(again(settling(fake, 5_000))).rejects.toBeInstanceOf(SandboxStaleImageError);
       expect(fake.calls.some((c) => c.params.resume === true)).toBe(false);
     });
+  });
+});
+
+describe("item 485: what the builder's own check wrote is read before the stop", () => {
+  async function made() {
+    const fake = createSdkFake();
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: fake.sdk });
+    const handle = await port.createSandbox(createOpts);
+    return { fake, port, handle };
+  }
+
+  it("is a capped read of the one result file", async () => {
+    const { fake, port, handle } = await made();
+    fake.knobs.stdout = ['{"outcome":', '"passed"}'];
+    const from = fake.calls.length;
+    expect(await port.readOwnCheck!(handle)).toBe('{"outcome":"passed"}');
+    expect(fake.calls.slice(from).filter((c) => c.op === "runCommand").map((c) => [c.params.cmd, c.params.args])).toEqual([["head", ["-c", "1000", "/tmp/fx-own-check.json"]]]);
+    expect(fake.calls.slice(from).filter((c) => c.op === "get").every((c) => c.params.resume === false)).toBe(true);
+  });
+
+  it("is nothing for an empty file, a failed command or a stopped sandbox, and never wakes one", async () => {
+    const { fake, port, handle } = await made();
+    expect(await port.readOwnCheck!(handle)).toBeUndefined();
+    fake.knobs.stdout = ["x"];
+    fake.knobs.exitCode = 1;
+    expect(await port.readOwnCheck!(handle)).toBeUndefined();
+    fake.knobs.exitCode = 0;
+    [...fake.store.values()][0]!.status = "stopped";
+    const from = fake.calls.length;
+    expect(await port.readOwnCheck!(handle)).toBeUndefined();
+    expect(fake.calls.slice(from).filter((c) => c.op === "runCommand")).toEqual([]);
   });
 });

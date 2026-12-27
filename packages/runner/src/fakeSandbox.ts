@@ -419,6 +419,11 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
       return existence.get(handle.sandboxName) !== false;
     },
 
+    // No hook runs in the fake, so the builder's check never wrote anything.
+    async readOwnCheck() {
+      return undefined;
+    },
+
     // D#6 P4b: no browser server runs in the fake, so there is never an answer file.
     async readVerifyAnswer(handle) {
       calls.push(`readVerifyAnswer:${handle.sandboxName}`);
