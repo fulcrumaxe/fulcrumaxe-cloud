@@ -33,13 +33,16 @@ const clean = (raw: unknown, max: number): string => {
 };
 
 /**
- * Playwright leads its message with a ruled line repeating the title, and on a retry a second one: room better kept for the error.
+ * Playwright leads its message with a line repeating the title, and on a retry a second one: room better kept for the error. The rule that fills the title line
+ * out is left off when the title is as long as the line, so such a title is known by its separator and by what is under it: the error, indented by four, or on a
+ * retry an empty line.
  * Line by line on the text already cut to what is read, never a pattern that looks again from every place in it.
  */
 const unheaded = (raw: unknown): unknown => {
   if (typeof raw !== "string") return raw;
   const lines = raw.slice(0, RAW_READ).trimStart().split("\n");
-  if (!/^\d{1,6}\) \[/.test(lines[0]!) || !lines[0]!.includes("───")) return raw;
+  const titled = lines[0]!.includes("───") || (lines[0]!.includes(" › ") && (lines[1]?.trim() === "" || lines[1]?.startsWith("    ") === true));
+  if (!/^\d{1,6}\) \[/.test(lines[0]!) || !titled) return raw;
   let i = 1;
   const blanks = (): void => {
     while (i < lines.length && lines[i]!.trim() === "") i += 1;
