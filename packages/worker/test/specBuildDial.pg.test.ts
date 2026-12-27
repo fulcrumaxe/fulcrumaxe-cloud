@@ -74,6 +74,47 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       expect(await factsOf(w.id)).toEqual([{ kind: "spec_build_by_dial", code: "dial_act" }]);
     });
 
+    it("a Spec just published while the build slot is busy, then free: the sweep leaves the publishing workflow alone, which starts the one build", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await parked(a);
+      // Published a moment ago, under an approval from before it.
+      await admin.query("UPDATE spec_versions SET created_at = now() - interval '1 second' WHERE work_item_id = $1", [w.id]);
+      let free = false;
+      const builds: string[] = [];
+      const driver = createAdvanceModule(writerPool, {
+        starter: { start: async () => ({ runId: randomUUID() }) }, resolveRunSeat: vi.fn(async () => ({ ok: false, reason: "unused" }) as never), startAdvance: async () => undefined, triage: null, registry: {} as unknown as ExecutionTargetRegistry,
+        build: (async () => (free ? (builds.push("publisher"), { status: "started", runId: randomUUID() }) : { status: "refused", reason: "waiting_for_build_slot_account" })) as never,
+      });
+      const started: AdvanceStartArgs[] = [];
+      const pass = async (bucket: number) => {
+        await sweeper(started).sweepSpecBuildDue(entry, bucket);
+        return mine(started, a);
+      };
+      expect(await pass(1)).toEqual([]);
+      expect(await driver.advanceBuild(who(a, w.id), w.approval, 1)).toMatchObject({ status: "refused", reason: "waiting_for_build_slot_account" });
+      // Waiting for longer than the Spec is young: the wait it records says that it is there.
+      await admin.query("UPDATE spec_versions SET created_at = now() - interval '2 hours' WHERE work_item_id = $1", [w.id]);
+      expect(await pass(2)).toEqual([]);
+      free = true;
+      expect(await driver.advanceBuild(who(a, w.id), w.approval, 1)).toMatchObject({ status: "started" });
+      expect(builds).toEqual(["publisher"]);
+      expect(await factsOf(w.id)).toEqual([]);
+    });
+
+    it("a press a moment ago has its own workflow: the sweep starts none beside it, and does once that one is gone", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await parked(a);
+      await admin.query("UPDATE run_action_requests SET finished_at = now() WHERE id = $1", [w.approval]);
+      const started: AdvanceStartArgs[] = [];
+      await sweeper(started).sweepSpecBuildDue(entry, 1);
+      expect(mine(started, a)).toEqual([]);
+      await admin.query("UPDATE run_action_requests SET finished_at = now() - interval '11 minutes' WHERE id = $1", [w.approval]);
+      await sweeper(started).sweepSpecBuildDue(entry, 2);
+      expect(mine(started, a).map((s) => s.workItemId)).toEqual([w.id]);
+    });
+
     it("the pass runs inside the parked-stage sweep itself (the cron and the dial-change wake call this one)", async () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");

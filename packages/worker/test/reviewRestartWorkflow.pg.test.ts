@@ -171,7 +171,7 @@ describe("continuing a review after a reviewer could not run the tests [pg]", { 
       return { ...(await faked()), stage: now, reviewHold: now === "needs_human" && (await withTenant(writerPool, a.accountId, (c) => readReviewHold(c, itemId))) };
     });
     const useRealRound = (gate: CiGate) => t.worker.advanceRecordRound.mockImplementation(async (_who, input) => recordRound(writerPool, registry, { ...input, ...ids, prNumber: 41, headSha: H1 } as never, gate) as never);
-    return { scripts, denials, press, go, tails, stage, useRealRound };
+    return { scripts, denials, press, go, tails, stage, useRealRound, worker: t.worker };
   }
 
   it("after two runs that gave nothing, the press that follows an environment failure starts the reviewer again, each time up to 3", async () => {
@@ -195,6 +195,15 @@ describe("continuing a review after a reviewer could not run the tests [pg]", { 
     expect(await t.go()).toEqual({ status: "needs_human", detail: "reviewer_environment" });
     expect(await t.tails("code-reviewer")).toEqual(full);
     expect(await t.tails("acceptance-tester")).toEqual([" succeeded"]);
+  });
+
+  it("a round that another run of the workflow already has ends this one: no builder is started and the item does not move", async () => {
+    const t = await world();
+    t.worker.advanceRecordRound.mockResolvedValue({ decision: "fix_running", round: 2, recorded: [] } as never);
+    await t.press();
+    expect(await t.go()).toEqual({ status: "fix_refused", detail: "already_running" });
+    expect(await t.tails("executor")).toEqual([]);
+    expect(await t.stage()).toBe("pr_opened");
   });
 
   it("after runs the spend check refused, the press that follows an environment failure starts the reviewer again, and a pass then merges", async () => {
