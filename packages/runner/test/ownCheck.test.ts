@@ -107,7 +107,10 @@ describe("the builder's own lint and typecheck", () => {
       expect(stop(r).block?.reason).toContain("left one behind");
       expect(Date.now() - from).toBeLessThan(20_000);
     } finally {
-      process.kill(Number(readFileSync(`${r.result}.pid`, "utf8")), "SIGKILL");
+      // The check ends what still works in its copy; this only matters if it did not.
+      try {
+        process.kill(Number(readFileSync(`${r.result}.pid`, "utf8")), "SIGKILL");
+      } catch {}
       delete process.env.LEFT_PID;
     }
   }, 90_000);
