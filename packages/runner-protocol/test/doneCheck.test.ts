@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHECK_FAILED_FILES_MIN_PROTOCOL, readCheckFailedFiles, CHECK_JOB_MIN_PROTOCOL, CHECK_NOT_RUN_REASONS, CURRENT_PROTOCOL_VERSION, DETAILS_OF_RUN_ENDED, DoneCheck, LocalOnlyEvent, RUNNER_MESSAGES, checkNotRunReason } from "../src/messages.js";
+import { CHECK_COMMIT_PROTOCOL, CHECK_FAILED_FILES_MIN_PROTOCOL, readCheckFailedFiles, CHECK_JOB_MIN_PROTOCOL, CHECK_NOT_RUN_REASONS, CURRENT_PROTOCOL_VERSION, DETAILS_OF_RUN_ENDED, DoneCheck, LocalOnlyEvent, RUNNER_MESSAGES, checkNotRunReason } from "../src/messages.js";
 import { CHECK_NOT_RUN_LINES, checkFailedText, checkNotRunText } from "../src/copy.js";
 
 const RUN = "33333333-3333-4333-8333-333333333333";
@@ -94,6 +94,15 @@ describe("D#6 R-CHK-3d: the optional reason", () => {
     expect(checkFailedText("check_no_dev_shell", false, "pnpm run check")).toContain("needs the repository's dev shell");
     expect(checkFailedText(null, false)).toBe("The approved check failed, so this run ended without a pull request.");
     expect(checkFailedText(null, false, "")).toBe("The approved check failed, so this run ended without a pull request.");
+  });
+});
+
+describe("the commit a check's result belongs to", () => {
+  it("is a full commit id or absent: a branch name, a short id or anything else is refused", () => {
+    expect(CURRENT_PROTOCOL_VERSION).toBeGreaterThanOrEqual(CHECK_COMMIT_PROTOCOL);
+    expect(done({ check: CHECK }).success).toBe(true);
+    expect(done({ check: { ...CHECK, commit: "a".repeat(40) } }).success).toBe(true);
+    for (const commit of ["main", "a".repeat(39), "A".repeat(40), "", null]) expect(done({ check: { ...CHECK, commit } }).success, String(commit)).toBe(false);
   });
 });
 

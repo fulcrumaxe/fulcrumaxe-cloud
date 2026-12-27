@@ -1,7 +1,7 @@
 import { isLocalGitHubHttp, type GitHubHttp, type LocalGitHubHttp } from "../build/githubMergePort.js";
 import { SHA_PATTERN } from "../build/mergeGate.js";
 import { settleCheckRun } from "../build/checkRunSettle.js";
-import { ACTIONS_APP_ID, GATE1_CONTEXT, GATE1_DESCRIPTIONS, GATE1_WORKFLOW_CONTEXTS, gate1AttestEnabled, hostedGate1Reads } from "./gate1Attest.js";
+import { ACTIONS_APP_ID, GATE1_CONTEXT, GATE1_DESCRIPTIONS, GATE1_WORKFLOW_CONTEXTS, gate1AttestEnabled, hostedGate1Reads, saysNothingYet } from "./gate1Attest.js";
 import { readGate1CreatorFor } from "./gate1Creator.js";
 
 /**
@@ -39,6 +39,8 @@ export interface QueueEntryRun {
   appId: number | null;
   status: string;
   conclusion: string | null;
+  /** As `Gate1CheckRun.suite`. */
+  suite?: { status: string; conclusion: string | null };
 }
 export interface QueueEntryFacts {
   /** The commit the check suite finished on, and the pull request number and base sha its branch name gives. */
@@ -53,7 +55,7 @@ export interface QueueEntryFacts {
   groupOurs: Readonly<Record<string, boolean>>;
 }
 
-export type QueueEntryWaitReason = "entries_incomplete" | "entry_not_queued" | "checks_incomplete" | "check_missing" | "check_running" | "group_head_unattested";
+export type QueueEntryWaitReason = "entries_incomplete" | "entry_not_queued" | "checks_incomplete" | "check_missing" | "check_running" | "check_cancelled" | "group_head_unattested";
 export type QueueEntryDecision = { verdict: "wait"; reason: QueueEntryWaitReason } | { verdict: "pass" } | { verdict: "fail"; reason: "ci_red" | "foreign_app" };
 
 /** The entry for this commit, or null. Its head commit is the commit, and it names the pull request and the base the branch was built for. */
@@ -79,7 +81,9 @@ export function decideQueueEntry(f: QueueEntryFacts): QueueEntryDecision {
       wait ??= "check_running";
       continue;
     }
-    if (runs.some((c) => c.conclusion !== "success")) return { verdict: "fail", reason: "ci_red" };
+    const red = runs.filter((c) => c.conclusion !== "success");
+    if (red.some((c) => !saysNothingYet(c))) return { verdict: "fail", reason: "ci_red" };
+    if (red.length > 0) wait ??= "check_cancelled";
   }
   if (wait !== null) return { verdict: "wait", reason: wait };
   const group = f.entries.filter((e) => e.position <= entry.position);
@@ -136,7 +140,9 @@ async function readRuns(http: LocalGitHubHttp, repo: { owner: string; name: stri
       if (typeof node.name !== "string" || typeof node.status !== "string" || (node.conclusion !== null && typeof node.conclusion !== "string")) fail("run");
       const app = isObj(node.checkSuite) && isObj(node.checkSuite.app) ? node.checkSuite.app.databaseId : null;
       const settled = settleCheckRun({ status: (node.status as string).toLowerCase(), conclusion: node.conclusion === null ? null : (node.conclusion as string).toLowerCase(), completedAt: typeof node.completedAt === "string" ? node.completedAt : null });
-      runs.push({ name: node.name as string, appId: typeof app === "number" ? app : null, status: settled.status, conclusion: settled.conclusion });
+      const su = node.checkSuite;
+      const suite = settled.conclusion !== "success" && isObj(su) && typeof su.status === "string" ? { suite: { status: su.status.toLowerCase(), conclusion: typeof su.conclusion === "string" ? su.conclusion.toLowerCase() : null } } : {};
+      runs.push({ name: node.name as string, appId: typeof app === "number" ? app : null, status: settled.status, conclusion: settled.conclusion, ...suite });
     }
     const info = ctx.pageInfo as Json;
     if (info.hasNextPage !== true) return { runs, complete: true };
@@ -221,7 +227,7 @@ async function readEntriesHosted(http: GitHubHttp, repo: { owner: string; name: 
 /** The hosted pair's entry commit check runs: the attester's REST read (`commits/{sha}/check-runs?filter=latest`, app id from GitHub). */
 async function readRunsHosted(http: GitHubHttp, repo: { owner: string; name: string; sha: string; number: number }): Promise<{ runs: QueueEntryRun[]; complete: boolean }> {
   const read = await hostedGate1Reads(http, repo).checkRuns();
-  return { runs: read.runs.map((r) => ({ name: r.name, appId: r.appId, status: r.status, conclusion: r.conclusion })), complete: read.complete };
+  return { runs: read.runs.map((r) => ({ name: r.name, appId: r.appId, status: r.status, conclusion: r.conclusion, ...(r.suite ? { suite: r.suite } : {}) })), complete: read.complete };
 }
 
 /**

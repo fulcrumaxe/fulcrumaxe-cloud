@@ -87,7 +87,7 @@ const askedForChanges = (v: ShownVerdict): boolean => v === 'needs-fix' || v ===
 /**
  * A run's answer by the gate's rules (`runActions/retryKind.ts`): only a run that succeeded answers, with a verdict word or any finding; `pass` in any case with space
  * around it is a pass and no other word is, and a pass the platform marked as not counted (`notCounted`) is none; `unverifiable` with a finding that names a defect is
- * `needs-fix`; the acceptance tester's `unverifiable` is that even with no usable criterion listed, because the gate reads the word; a reviewer that could not run the tests said nothing unless it also reported findings, and then it rejects.
+ * `needs-fix`; any reviewer's `unverifiable` is that even with no usable criterion listed, because the pipeline sends it to a person; a reviewer that could not run the tests said nothing unless it also reported findings, and then it rejects.
  */
 function answer(role: string, status: string, stored: unknown, notCounted: boolean): ReviewerSaid {
   const envelope = status === 'succeeded' && isObject(stored) ? stored : {};
@@ -100,7 +100,7 @@ function answer(role: string, status: string, stored: unknown, notCounted: boole
     : word === '' && !any ? 'none'
     : isPassWord(word) ? (notCounted ? 'not-counted' : 'pass')
     : word === 'needs-fix' || (envelope.verdict === UNVERIFIABLE_WORD && namesDefect(envelope.findings)) ? 'needs-fix'
-    : criteria.length > 0 || (role === 'acceptance-tester' && envelope.verdict === UNVERIFIABLE_WORD) ? 'unverifiable'
+    : criteria.length > 0 || envelope.verdict === UNVERIFIABLE_WORD ? 'unverifiable'
     : 'fail';
   return {
     role,

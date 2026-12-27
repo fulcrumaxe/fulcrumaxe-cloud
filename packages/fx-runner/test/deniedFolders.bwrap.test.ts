@@ -9,6 +9,7 @@ import { bwrapArgs } from "../src/sandbox/probe.js";
 import { sandboxSettings } from "../src/sandbox/sandboxSettings.js";
 import { resolveToolchain, toolchainPathDirs, toolchainReadPaths } from "../src/sandbox/toolchain.js";
 import { checkCanLaunch } from "./helpers/bwrapProbe.js";
+import { retryingSync } from "./helpers/bwrapRetry.js";
 
 /**
  * Real bubblewrap: a job cannot read the home directory or a non-system top-level folder. The made-up tree stands inside the package, so nothing hides it but the rules under
@@ -43,7 +44,7 @@ describe.skipIf(!usable)("folders a job may not read", () => {
     const block = sandboxSettings({ workspace, tempDir: path.join(tempRoot, "run-1"), home, stateDir: path.join(home, ".fx-runner"), binaryDir: path.join(root, "bin"), workspaceRoot: path.dirname(workspace), tempRoot, topLevelDirs: [srv], ...extra });
     const args = bwrapArgs(block, existsSync);
     const script = files.map((file) => `cat "${file}" >/dev/null 2>&1 && echo "${file}"`).join("; ");
-    const out = spawnSync(BWRAP!, [...args, "--", "/bin/sh", "-c", `${script}; true`], { encoding: "utf8", timeout: 20_000 });
+    const out = retryingSync([...args, "--", "/bin/sh", "-c", `${script}; true`], (a) => spawnSync(BWRAP!, a, { encoding: "utf8", timeout: 20_000 }));
     expect(out.stderr).toBe("");
     return out.stdout.split("\n").filter(Boolean);
   };
@@ -67,7 +68,7 @@ describe.skipIf(!usable)("folders a job may not read", () => {
     const denied = [path.join(root, "var-home"), srv];
     const block = sandboxSettings({ workspace, tempDir: path.join(tempRoot, "run-1"), home, stateDir: path.join(home, ".fx-runner"), binaryDir: path.join(root, "bin"), workspaceRoot: path.dirname(workspace), tempRoot, topLevelDirs: denied });
     const script = `cat "${path.join(workspace, "mine")}" >/dev/null && echo ok > "${path.join(workspace, "written")}" && test -w "${path.join(tempRoot, "run-1")}" && echo works; cat "${path.join(realHome, "beside", "notes")}" 2>/dev/null; true`;
-    const out = spawnSync(BWRAP!, [...bwrapArgs(block, existsSync), "--", "/bin/sh", "-c", script], { encoding: "utf8", timeout: 20_000 });
+    const out = retryingSync([...bwrapArgs(block, existsSync), "--", "/bin/sh", "-c", script], (a) => spawnSync(BWRAP!, a, { encoding: "utf8", timeout: 20_000 }));
     expect(`${out.stderr}${out.stdout}`).toBe("works\n");
   });
 
@@ -87,9 +88,14 @@ describe.skipIf(!usable)("folders a job may not read", () => {
     if (launch === undefined || "refused" in launch) throw new Error("no launch");
     const filter = path.join(root, "filter");
     writeFileSync(filter, launch.feed!);
-    const fd = openSync(filter, "r");
-    const out = spawnSync(launch.tool, launch.args, { env: launch.env, cwd: workspace, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe", fd] });
-    closeSync(fd);
+    const out = retryingSync(launch.args, (a) => {
+      const fd = openSync(filter, "r");
+      try {
+        return spawnSync(launch.tool, a, { env: launch.env, cwd: workspace, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe", fd] });
+      } finally {
+        closeSync(fd);
+      }
+    });
     await host.deleteSandbox(handle);
     expect(`${out.status} ${out.stderr} ${out.stdout}`).toMatch(/^0 /);
     expect(out.stdout).toContain("build-ok");

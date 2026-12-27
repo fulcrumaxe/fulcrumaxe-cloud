@@ -43,7 +43,7 @@ describe('what the reviewers said, as the card is given it', () => {
       [{ verdict: ' pass\n' }, 'succeeded', 'pass'],
       [{ verdict: 'rejected' }, 'succeeded', 'fail'],
       [{ findings: ['sql injection'] }, 'succeeded', 'fail'],
-      [{ verdict: 'unverifiable' }, 'succeeded', 'fail'],
+      [{ verdict: 'unverifiable' }, 'succeeded', 'unverifiable'],
       [null, 'running', 'running'],
     ] as const) {
       const [round] = await read([row(A, 'code-reviewer', envelope, status)]);
@@ -118,12 +118,12 @@ describe('what the reviewers said, as the card is given it', () => {
     expect(fresh!.reviewers).toMatchObject([{ verdict: 'pass', earlier_asked_changes: true }]);
   });
 
-  it('the acceptance tester\'s `unverifiable` with no criterion listed reads as the gate reads it; another role\'s does not', async () => {
+  it('any reviewer\'s `unverifiable` with no criterion listed reads as unverifiable, since it goes to a person', async () => {
     const [round] = await read([
       row(A, 'acceptance-tester', { verdict: 'unverifiable', unverifiable: [] }),
       row(A, 'code-reviewer', { verdict: 'unverifiable', unverifiable: [] }),
     ]);
-    expect(Object.fromEntries(round!.reviewers.map((r) => [r.role, r.verdict]))).toEqual({ 'acceptance-tester': 'unverifiable', 'code-reviewer': 'fail' });
+    expect(Object.fromEntries(round!.reviewers.map((r) => [r.role, r.verdict]))).toEqual({ 'acceptance-tester': 'unverifiable', 'code-reviewer': 'unverifiable' });
   });
 
   it('keeps the newest rounds only', async () => {

@@ -611,6 +611,7 @@ describe("retry of a pipeline run [pg]", { timeout: 60_000 }, () => {
     ["project-manager", "light_spec:act", "retry_stage"],
     ["technical-architect", "panel:d:r1:technical-architect", "retry_stage"],
     ["deploy-verifier", null, "retry_stage"],
+    ["check-runner", null, "retry_stage"],
     ["code-reviewer", `delta:${HEAD}:code-reviewer`, "retry_delta"],
   ])("a %s run started as %s is not retried: %s", async (role, step, code) => {
     const t = await world();

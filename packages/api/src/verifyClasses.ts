@@ -196,7 +196,7 @@ const REFUSE = [
   "putRepoVerifySettings", // verify-settings
   "generateWallpaper", // wallpapers
   "createWebhookEndpoint updateWebhookEndpoint deleteWebhookEndpoint rotateWebhookEndpointSecret testWebhookEndpoint redeliverWebhookDelivery", // webhook-endpoints
-  "requestChangesWorkItem respecWorkItem backToDiscussionWorkItem treatWorkItemAsFeature retryPushWorkItem openPrWorkItem", // work-item-actions
+  "requestChangesWorkItem respecWorkItem backToDiscussionWorkItem checkWorkItemAgain treatWorkItemAsFeature retryPushWorkItem openPrWorkItem", // work-item-actions
   "removeFromQueueWorkItem queueAgainWorkItem verifyAgainWorkItem", // work-item-actions
   "judgeVerifyPointWorkItem fileVerifyJudgementBugWorkItem", // work-item-actions: a check never answers for the person
   "setWorkItemPriority", // work-item-priority

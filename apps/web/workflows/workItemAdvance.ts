@@ -237,6 +237,11 @@ const CAPACITY_POLL_MS = 60_000;
 const CAPACITY_WAIT_MS = 4 * 3_600_000;
 /** C44-7: the fixed reason when a second fix on one head also changed nothing. */
 const NO_CHANGE_REPEATED = "fix_no_change_repeated";
+/** `CI_RED_PREFIX` of @fx/core: a reason that names a check still red. */
+const CI_RED_PREFIX = "red_";
+/** The marks `startFixBody` reads the failed check names behind (lib/advanceReviewSteps.ts). */
+const CI_FAILED_MARK = "ci-failed:";
+const CI_STILL_RED_MARK = "ci-still-red:";
 /** The short-Spec PM run: one run reading a repository, like the classify run. */
 const LIGHT_SPEC_WAIT_MS = 20 * 60_000;
 /** The Spec step's answer when the PM's deadline fired before its run had done the work (same value as the pipeline's refusal code; a test pins it). */
@@ -2141,10 +2146,12 @@ async function mergeAfterPass(args: AdvanceStartArgs, pr: { number: number; head
     gate = await askGate();
   }
   if (busy()) return { status: "waiting", detail: "merge_repo_busy" };
+  // Only the checks still missing: green checks of the repository's own can also answer a runner check that did not run.
+  const ciAlone = (reasons: readonly string[]) => reasons.includes("ci_not_green") && reasons.every((r) => r === "ci_not_green" || r === "check_not_run");
   // A head a conflict round produced has had no CI yet: wait for it (same cadence and limit as a review's), and ask the gate again when it is the only thing missing.
   // Any head, not only a conflict round's: the gate can read CI a moment before GitHub settles it, and the check-finished webhook that
   // would ask again can arrive before this answer is recorded (it then skips as moved_on), leaving a green item waiting for a person. Ask again while CI alone blocks.
-  for (let waited = 0; gate.outcome === "ready_human_merges" && gate.reasons.length === 1 && gate.reasons[0] === "ci_not_green" && waited < CI_WAIT_MS; ) {
+  for (let waited = 0; gate.outcome === "ready_human_merges" && ciAlone(gate.reasons) && waited < CI_WAIT_MS; ) {
     const pause = tieredPause(waited, CI_POLL_TIERS);
     await sleep(pause);
     waited += pause;
@@ -2260,7 +2267,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
 
   // C44-7: a fix round that proved "no change needed" asks the reviewers that wanted the fix to look again at the SAME head, once per head.
   // `again` is that pending look; `lookedAgain` holds the heads already given theirs (workflow state, rebuilt by a replay from the same step results).
-  let again: { head: string; roles: string[]; passes: Array<{ role: string; runId: string }>; n: number } | null = null;
+  let again: { head: string; roles: string[]; passes: Array<{ role: string; runId: string }>; n: number; redChecks: boolean } | null = null;
   const lookedAgain = new Set<string>();
   // Asked at most once after a wait: a round that could not start then is not asked for again by this workflow.
   let askDue = true;
@@ -2281,6 +2288,8 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     // A push since the "no change" fix makes it a new head: it gets the full review, not the narrow one.
     if (again !== null && again.head !== pr.headSha) again = null;
     const carried: Array<{ role: string; runId: string }> = again?.passes ?? [];
+    // The last fix changed nothing although it was given failed checks: if they are still red, the next round is told so.
+    const emptyRed = again?.redChecks === true;
     // A restart by the sweep begins in the re-review round the parked review was in (the waiting fact carries it); every later pass of the loop has its own.
     const rereview: number = again?.n ?? (attempt === 0 ? (Number.isSafeInteger(args.startRereview) && args.startRereview! > 0 ? args.startRereview! : 0) : 0);
 
@@ -2360,7 +2369,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       verdicts: verdicts.map((v) => ({ role: v.role, runId: v.runId, verdict: v.verdict, ...(v.environmentFailure ? { environmentFailure: true } : {}), ...(v.unverifiable ? { unverifiable: true } : {}), ...(v.noVerdict ? { noVerdict: true, endCode: v.endCode ?? "no_verdict" } : {}) })),
     });
     again = null;
-    await advanceLogStep("advance.reviewed", { work_item_id: workItemId, round: attempt, rereview, pr: pr.number, head: pr.headSha.slice(0, 12), decision: round.decision, recorded: round.recorded.join(",") });
+    await advanceLogStep("advance.reviewed", { work_item_id: workItemId, round: attempt, rereview, pr: pr.number, head: pr.headSha.slice(0, 12), decision: round.decision, recorded: round.recorded.join(","), ...(round.reason ? { why: round.reason } : {}) });
 
     if (round.decision === "halted") return haltedEnd(args, "review");
     // D#598 P7b: the head moved while the round waited for CI (a push to the pull request): nothing was recorded; review the new head.
@@ -2400,18 +2409,18 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       // The code names the worker's reason when it gave one (`not_started_runner_daily_limit`), the role otherwise: the person reading the card needs the cause, not only the role.
       // In a mixed round the code is a refusal a person or nothing can clear (a parkable one would have parked the round if it stood alone).
       const decisive = refused.find((r) => !parkable(refusedWhy[r])) ?? refused[0];
-      await stopped(args, "review", decisive !== undefined ? `not_started_${refusedWhy[decisive] ?? decisive}` : round.decision, { head: pr.headSha, pr: pr.number, ...(round.decision === "ci_wait_timeout" && round.ciStop ? { reasons: round.ciStop } : {}) });
+      await stopped(args, "review", decisive !== undefined ? `not_started_${refusedWhy[decisive] ?? decisive}` : round.decision, { head: pr.headSha, pr: pr.number, ...(round.decision === "ci_wait_timeout" && round.ciStop ? { reasons: round.ciStop } : round.reason ? { reasons: [round.reason] } : {}) });
       return { status: "needs_human", detail: refused.length > 0 ? `reviewer_not_started:${refused.join(",")}` : round.decision };
     }
 
     // A fix round: the executor RESUMES the build's sandbox and session with the findings, then the head is read again.
     const failing = verdicts.filter((v) => v.verdict !== "pass" && !v.unverifiable).map((v) => ({ role: v.role, runId: v.runId }));
-    // A round caused by red CI carries the failed checks as its finding (the reviewers all passed, so none of theirs is failing).
+    // A fix round on a red head carries the failed checks as a finding, beside any reviewer's own. After a fix that changed nothing on this head, the finding says so.
     if (round.ciFailed && round.ciFailed.length > 0) {
       // The code reviewer's verdict was recorded as needs-fix for it (roundDecision.ts): its run is the round's recorded failing run, then the CI finding.
       const code = verdicts.find((v) => v.role === "code-reviewer");
       if (code && !failing.some((f) => f.runId === code.runId)) failing.unshift({ role: code.role, runId: code.runId });
-      failing.push({ role: "ci", runId: `ci-failed:${round.ciFailed.join("|")}` });
+      failing.push({ role: "ci", runId: `${emptyRed ? CI_STILL_RED_MARK : CI_FAILED_MARK}${round.ciFailed.join("|")}` });
     }
     const fixGate = await fixGatePhase(args);
     if (fixGate !== null) return fixGate;
@@ -2486,13 +2495,17 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       await advanceEventStep(accountId, userId, workItemId, { kind: "fix_pushed_nothing", dedupeKey: `nothing:${pr.headSha}:${actionId}:${rereview}`, code: repeat ? NO_CHANGE_REPEATED : "rereview", headSha: pr.headSha, prNumber: pr.number, runId: fix.runId });
       if (repeat) {
         await advanceLogStep("advance.stopped", { work_item_id: workItemId, at: "fix", reason: NO_CHANGE_REPEATED, head: pr.headSha.slice(0, 12) });
-        await advanceEventStep(accountId, userId, workItemId, { kind: "escalated", dedupeKey: `${NO_CHANGE_REPEATED}:${pr.headSha}`, code: NO_CHANGE_REPEATED, headSha: pr.headSha, prNumber: pr.number, runId: fix.runId });
+        // Two empty rounds with the same checks still red: the stop names them, as codes.
+        const red = emptyRed ? (round.ciFailed ?? []).slice(0, 5).map((n) => `${CI_RED_PREFIX}${n.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/_+$/, "")}`.slice(0, 64)) : [];
+        await advanceEventStep(accountId, userId, workItemId, { kind: "escalated", dedupeKey: `${NO_CHANGE_REPEATED}:${pr.headSha}`, code: NO_CHANGE_REPEATED, ...(red.length > 0 ? { reasons: [...new Set(red)] } : {}), headSha: pr.headSha, prNumber: pr.number, runId: fix.runId });
         return { status: "needs_human", detail: NO_CHANGE_REPEATED };
       }
       lookedAgain.add(pr.headSha);
       await advanceLogStep("advance.fix_no_change", { work_item_id: workItemId, run_id: fix.runId, run_status: fixed.status, head: pr.headSha.slice(0, 12), roles: failing.map((f) => f.role).join(",") });
       // The CI finding is not a reviewer; re-reviewing it would be refused as invalid_input.
-      again = { head: pr.headSha, roles: failing.filter((f) => f.role !== "ci").map((f) => f.role), passes: verdicts.filter((v) => v.verdict === "pass").map((v) => ({ role: v.role, runId: v.runId })).concat(carried), n: rereview + 1 };
+      // A role that looks again is not also carried as passed: a reviewer's pass that red CI turned into the needs-fix is in both lists, and the round would then ask for no role at all.
+      const roles = failing.filter((f) => f.role !== "ci").map((f) => f.role);
+      again = { head: pr.headSha, roles, passes: verdicts.filter((v) => v.verdict === "pass").map((v) => ({ role: v.role, runId: v.runId })).concat(carried).filter((p) => !roles.includes(p.role)), n: rereview + 1, redChecks: failing.some((f) => f.role === "ci") };
       continue;
     }
     // D#599 PL-2b-2 (security model 5): a cross-side sandbox round pushes without --force; GitHub must say its new head descends from the head it started on.

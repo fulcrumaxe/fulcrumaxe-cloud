@@ -289,6 +289,7 @@ export function createHostSandbox(config: HostSandboxConfig): HostSandbox {
         throw error;
       }
       entry.launched = { sandbox, plainEnv, nixEnv: allowances?.nixEnv, workdir };
+      if (opts.agentless === true) return { handle, hookFired: Promise.resolve({ type: "result" } as NormalizedEvent), launched: Promise.resolve() };
       runtime = config.makeRuntime(sandbox, protectedPaths({ home: config.home, stateDir: config.stateDir, binaryDir: config.binaryDir }), jobEnv, opts.runId);
     } catch (error) {
       try {

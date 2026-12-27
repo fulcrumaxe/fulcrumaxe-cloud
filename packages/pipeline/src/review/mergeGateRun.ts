@@ -1,4 +1,4 @@
-import { GATE_ASK_HELD, isMergeHoldReason, mergeHoldReason, readMergeStartHold, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
+import { GATE_ASK_HELD, isMergeHoldReason, mergeHoldReason, readMergeStartHold, recordHeldStart, STATUS_ASK_KEY, STATUS_WRITE_TRIES } from "@fx/core/src/work-items/heldStarts.js";
 import { mergedIntoDefaultBranch } from "@fx/core/src/repos/planePushRecord.js";
 import { readPersonRemovalHold } from "@fx/core/src/work-items/queueRemovalHold.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
@@ -20,7 +20,8 @@ import { autoMergeAllowed } from "@fx/trust";
 import { readRecordedRunnerPullRequest } from "@fx/runner";
 import { createGitHubMergeGatePort, isLocalGitHubHttp, type GitHubHttp, type LocalGitHubHttp, type MergeQueueDocuments } from "../build/githubMergePort.js";
 import { createPullRequestAuthorTrust } from "../build/authorTrust.js";
-import { carriedRunsHead, gateReviewerReasons, loadRunsOnSha, runMergeGate, PUBLIC_REPO_CLAMP_HOLD, RUNNER_ADMIN_OK_SQL, SHA_PATTERN, type MergeBlockReason, type ReviewMode } from "../build/mergeGate.js";
+import { carriedRunsHead, gateReviewerReasons, loadRunsOnSha, runMergeGate, hasOwnRequiredSuccess, PUBLIC_REPO_CLAMP_HOLD, RUNNER_ADMIN_OK_SQL, SHA_PATTERN, type MergeBlockReason, type ReviewMode } from "../build/mergeGate.js";
+import { readCheckHold } from "./checkHold.js";
 import { listChangedFiles, listChangedFilesLocal, postReviewStatus, type ListFilesResult } from "./githubReads.js";
 import type { ChangedFile } from "./securityTrigger.js";
 import { checkPublicContent, type ContentCheck } from "./publicContentMatch.js";
@@ -165,6 +166,9 @@ export async function reviewerFlaggedSecurity(pool: Pool, accountId: string, wor
   });
 }
 
+/** A workflow, or an action of the repository's own that a workflow runs. */
+const WORKFLOW_PATH = /^\.github\/(workflows|actions)\//i;
+
 /**
  * The GitHub port the review stage reads through, for one item's pull request: the merge gate's port, over the injected transport. For a
  * `runner_local` repo it is built on the local-only client and the run's recorded branch (D#6 R3c), and a transport that is not the local-only
@@ -307,6 +311,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   let mergeOpen = head.state === "open" && !head.merged;
   let mergeBaseRef = head.baseRef;
   const extraBlockReasons: MergeBlockReason[] = [];
+  let workflowsUntouched = false;
+  const readHold = () => withTenant(pool, accountId, (client) => readCheckHold(client, { accountId, workItemId, repoId: ctx.repoId, head: headSha }));
   let humanLocked = humanMergeOnly(ctx.ghRepoId);
   // The numeric GitHub id of the repository that merges (the code repository for a paired item): what a hold for GitHub's queue is keyed on, so a rename changes nothing.
   let mergeGhId: string | null = ctx.ghRepoId;
@@ -407,6 +413,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
     else if (publicPr.sourceHead !== headSha) extraBlockReasons.push("public_head_not_reviewed");
   }
   let status: StatusOutcome = "skipped";
+  let heldWriteFailed = false;
   let gateSecurityTrigger = false;
 
   // A paired item is judged on its public pull request: the private copy being closed or merged does not skip the file read below.
@@ -456,6 +463,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         ? await listChangedFilesLocal(localHttp, { owner: ctx.owner, name: ctx.name, pr: prNumber })
         : await listChangedFiles(http, { owner: ctx.owner, name: ctx.name, pr: prNumber });
     if (!files.ok) throw new Error(`merge gate: files ${files.reason}`);
+    // An empty list is one that was not read here (a stop made it moot, or a place that names no files), never proof.
+    workflowsUntouched = !files.truncated && files.files.length > 0 && !files.files.some((f) => [f.path, f.previousPath].some((p) => typeof p === "string" && WORKFLOW_PATH.test(p)));
     // A runner_local change is held to the list at `done`, and its unseen diff already requires the security reviewer.
     const outside = runnerLocal ? null : outsideSpecList(files.files, ctx.acceptanceFiles);
     if (outside !== null && outside.paths.some(isProtectedPath)) personStops.push("protected_file_outside_spec");
@@ -475,9 +484,46 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
     const stillThere = publicPr === null || (await mergePort.getPullRequest(mergeRef)).headSha === mergeHead;
     // The go phase posts nothing: the status is the order phase's signal for a repository without CI, and never merge authority (the rows above decide).
     const heldAndArmed = (personStops.length > 0 || privateLeft) &&(await mergePort.getPullRequest(mergeRef)).autoMergeArmed !== false;
-    if (go === undefined && reviewMode !== "runner_local_off" && extraBlockReasons.length === 0 && !heldAndArmed && stillThere && gateReviewerReasons(plan.roles, rows, reviewMode).length === 0) {
-      const posted = await postReviewStatus(mergeHttp, { owner: mergeTarget.owner, name: mergeTarget.name, sha: mergeHead, local: reviewMode === "runner_local_on" });
-      status = posted.ok ? "posted" : "failed";
+    // The one writer of the commit's status, from the state that is true now: a runner's check that holds it over everything, else success where the reviews clear it.
+    // A check not run that a required check of the repository's own stands in for does not hold.
+    const readStanding = async () => {
+      const held = await readHold();
+      return held === "not_run" && workflowsUntouched && hasOwnRequiredSuccess(await mergePort.getCiSnapshot(mergeRef, mergeHead), mergeHead) ? null : held;
+    };
+    const write = async (held?: "failed" | "not_run" | "lifted"): Promise<boolean> => {
+      try {
+        return (await postReviewStatus(mergeHttp, { owner: mergeTarget.owner, name: mergeTarget.name, sha: mergeHead, ...(held !== undefined ? { held } : { local: reviewMode === "runner_local_on" }) })).ok;
+      } catch {
+        // fx-swallow-ok: recorded below as a write that failed and asked again; the gate and any take-back go on, and the error text can name a repository
+        return false;
+      }
+    };
+    const live = go === undefined && stillThere;
+    let standing = live ? await readStanding() : null;
+    const clears = live && standing === null && reviewMode !== "runner_local_off" && extraBlockReasons.length === 0 && !heldAndArmed && gateReviewerReasons(plan.roles, rows, reviewMode).length === 0;
+    if (clears) {
+      status = (await write()) ? "posted" : "failed";
+      // Read again: a result, or another gate's hold, may have landed between the read and the write.
+      standing = await readStanding();
+    }
+    // Never on a public head the platform did not push, or a pull request a person has taken over: nothing they push could clear it. Another stop, or local reviews switched off, does not leave an older success standing.
+    if (live && !extraBlockReasons.some((r) => r === "public_head_unrecorded" || r === "public_head_not_reviewed" || r === "public_branch_person_managed")) {
+      const marked = await withTenant(pool, accountId, async (client) =>
+        (await client.query<{ code: string; n: string }>(
+          "SELECT code, count(*) OVER ()::text AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'review_status' AND starts_with(dedupe_key, $3) ORDER BY seq DESC LIMIT 1",
+          [accountId, workItemId, `held:${mergeHead}:`],
+        )).rows[0],
+      );
+      const wasHeld = marked !== undefined && marked.code !== "held_lifted";
+      const next = standing !== null ? (standing === "not_run" ? "not_run" : "failed") : wasHeld && !clears ? "lifted" : null;
+      // A success that did not post leaves the hold on the commit: not lifted, and asked again like any other write.
+      const written = next !== null ? await write(next) : !(clears && wasHeld && status !== "posted");
+      heldWriteFailed = !written;
+      // The record of what our status last said of a hold on this commit, so that a hold that ends is taken off it again.
+      const code = !written ? "held_write_failed" : standing !== null ? "held_written" : wasHeld ? "held_lifted" : null;
+      if (code !== null && code !== marked?.code) {
+        await withTenant(pool, accountId, (client) => recordDriverEvent(client, accountId, { workItemId, kind: "review_status", dedupeKey: `held:${mergeHead}:${marked?.n ?? "0"}`, code, headSha, prNumber }));
+      }
     }
     if (go === undefined) {
       await withTenant(pool, accountId, (client) =>
@@ -553,6 +599,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       pool,
       github: mergePort,
       onEnqueued: recordEnqueued,
+      // The private head the reviewers judged is what a runner checked, also where a public copy merges.
+      checkHold: readHold,
       // Every merge and enqueue this product makes for a work item passes here: a stop, an unanswered spending question or the dial holds it (core heldStarts.ts).
       mergeHold: async () => {
         // Read again here: a person may take it out of the queue while the checks above run.
@@ -625,6 +673,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       // The go phase binds to the head the runner attested (the order's); the order phase to the head just read.
       ...(publicPr !== null ? { reviewedHeadSha: headSha, expectedHeadSha: go?.attestation.publicHead ?? mergeHead } : input.expectedHeadSha !== undefined ? { expectedHeadSha: input.expectedHeadSha } : {}),
       extraBlockReasons,
+      workflowsUntouched,
       ...(privateLeft ? { autoMergeHolds: ["private_paths_left"] as const } : {}),
       // D#598 P1d-1: a paired item's public pull request has its author checked whatever its repository reports about itself.
       ...(publicPr !== null ? { pairedPublic: true } : {}),
@@ -671,6 +720,11 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       headSha: headForRow,
       prNumber,
     });
+    // A hold's status GitHub did not take is written by asking this gate again (the sweep over held asks), a few times for one commit.
+    if (heldWriteFailed) {
+      const tries = (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'platform_check' AND starts_with(dedupe_key, $3)", [accountId, workItemId, `${STATUS_ASK_KEY}${outHead}:`])).rows[0]!.n;
+      if (tries < STATUS_WRITE_TRIES) await recordHeldStart(client, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `${STATUS_ASK_KEY}${outHead}:${tries}` });
+    }
     if (heldReason) {
       const seq = (await client.query<{ seq: string }>("SELECT seq::text FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_gate' ORDER BY seq DESC LIMIT 1", [accountId, workItemId])).rows[0]!.seq;
       await recordHeldStart(client, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `held:${seq}` });

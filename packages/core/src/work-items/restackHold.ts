@@ -81,7 +81,7 @@ const HELD_SQL = (extra: string): string => `SELECT w.id, e.run_id, e.kind, e.pa
    JOIN LATERAL (SELECT e.run_id, e.kind, e.payload, e.created_at FROM run_events e JOIN agent_runs r ON r.account_id = e.account_id AND r.id = e.run_id
                   WHERE e.account_id = w.account_id AND r.work_item_id = w.id AND e.kind IN ($4, $5) ORDER BY r.created_at DESC, e.seq DESC LIMIT 1) e ON true
   WHERE w.account_id = $1 AND ($2::uuid IS NULL OR w.id = $2) AND w.halted_at IS NULL AND w.stage NOT IN ('merged', 'closed', 'closed_unmerged')
-    AND NOT EXISTS (SELECT 1 FROM agent_runs x WHERE x.account_id = w.account_id AND x.work_item_id = w.id AND x.created_at > e.created_at AND x.status NOT IN ('refused_spend', 'cancelled'))
+    AND NOT EXISTS (SELECT 1 FROM agent_runs x WHERE x.account_id = w.account_id AND x.work_item_id = w.id AND x.created_at > e.created_at AND x.status NOT IN ('refused_spend', 'cancelled') AND x.role <> 'check-runner')
     AND NOT EXISTS (${personAskedSql('w.account_id', 'w.id', 'e.created_at')})
     ${extra}`;
 

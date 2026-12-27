@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
-import { ITEM_PR_BRANCH, MAX_ENVELOPE_INPUT_BYTES, SURVEY_ROLE, redactText, NOT_RECORDED_MEASURE, RUNNER_LEASE_SECONDS, SESSION_ID_PATTERN, contextLedgerFromWire, redactDeep, type ContextLedgerBody, type ContextSection, type DoneCheck, type StopReason, type SurveyFailureReason, checkNotRunReason, readCheckFailedFiles, CHECK_FAILED_FILES_DROPPED } from "@fulcrumaxe/runner-protocol";
+import { ITEM_PR_BRANCH, MAX_ENVELOPE_INPUT_BYTES, SURVEY_ROLE, CHECK_RUN_ROLE, redactText, NOT_RECORDED_MEASURE, RUNNER_LEASE_SECONDS, SESSION_ID_PATTERN, contextLedgerFromWire, redactDeep, type ContextLedgerBody, type ContextSection, type DoneCheck, type StopReason, type SurveyFailureReason, checkNotRunReason, readCheckFailedFiles, CHECK_FAILED_FILES_DROPPED } from "@fulcrumaxe/runner-protocol";
+import { reportError } from "@fx/telemetry";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RUNNER_RUN_BRANCH, insertRunEvent, noteRunnerActivityCap, readBoundItemBranch, recordContextFigure, recordContextLedger, writeRunStatusOn, type FailureReason } from "@fx/runner";
 import { normaliseCheck, type RunnerLeaseOps } from "@fx/runner-cloud";
@@ -34,7 +35,7 @@ import { runnerLimits, type RunnerLimitsSource } from "./runnerLimits.js";
  */
 
 /** The reasons a `done` can end a run `failed` with. All are `FailureReason`s (checked at compile time). */
-export const DONE_FAILURE_REASONS = ["no_commit", "scope_unknown", "scope_violation", "pr_rejected", "internal_error", "taken_over", "check_failed", "survey_output_invalid"] as const satisfies readonly FailureReason[];
+export const DONE_FAILURE_REASONS = ["no_commit", "scope_unknown", "scope_violation", "pr_rejected", "internal_error", "taken_over", "check_failed", "check_not_run", "survey_output_invalid"] as const satisfies readonly FailureReason[];
 export type DoneFailureReason = (typeof DONE_FAILURE_REASONS)[number];
 
 /** What the cloud decided about a run that sent `done`. */
@@ -60,6 +61,8 @@ export interface FinishRunnerDoneInput extends HeartbeatRunnerRunInput {
   contextLedger?: ContextLedgerBody;
   /** D#6 R-CHK-3: the check result (already schema-checked, and only for a run whose signed job carried a check). Recorded in `run_checks` in the transaction that ends the run. */
   check?: DoneCheck;
+  /** The commit (confirmed by the facade, or null) and command the check answers for; stored beside it. */
+  checkedOn?: { headSha: string | null; commandSha256: string };
   /** The Claude Code session the run ended in (already shape-checked by the protocol); stored in `cc_session_id`. */
   sessionId?: string;
   /** The runner's own output envelope: advisory, stored after redaction and capped in bytes. */
@@ -97,6 +100,8 @@ export interface RunnerDoneDeps {
   now?: () => number;
   /** The wall-clock figure per account. Defaults to `runnerLimits`. */
   limits?: RunnerLimitsSource;
+  /** D#6: a check-only run passed and its result is stored: the item's merge check is asked again. Absent: nothing is asked. */
+  checkPassed?: (input: { accountId: string; workItemId: string; checkRunId: string }) => Promise<unknown>;
 }
 
 /** What is stored in place of an `agentOutput` that is over the byte cap once redacted. */
@@ -235,8 +240,8 @@ async function recordRunnerCheck(client: PoolClient, input: FinishRunnerDoneInpu
   if (check === undefined || input.verdict.failureReason === "taken_over") return;
   const summary = redactText(check.summary, []).slice(0, 4096);
   await client.query(
-    `INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, skipped_tests, summary, reason) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [input.accountId, input.runId, check.exit_code, check.duration_ms, check.timed_out, check.skipped_tests, summary, check.reason === undefined ? null : checkNotRunReason(check.reason)],
+    `INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, skipped_tests, summary, reason, head_sha, command_sha256, lease_generation) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [input.accountId, input.runId, check.exit_code, check.duration_ms, check.timed_out, check.skipped_tests, summary, check.reason === undefined ? null : checkNotRunReason(check.reason), input.checkedOn?.headSha ?? null, input.checkedOn?.commandSha256 ?? null, input.leaseGeneration],
   );
   // D#6 CHECK-FAILFILES-TO-CLOUD: the failing test files `normaliseCheck` kept (names only, bounded), for the card and the fix round to read back.
   const files = readCheckFailedFiles(check.failed_files, check.failed_files_more);
@@ -344,7 +349,8 @@ export function createRunnerDoneFacade(runnerPool: Pool, deps: RunnerDoneDeps = 
         // A taken-over run stores no envelope (D#6 R4a-7): nothing the agent said before the owner stopped it can count as a result.
         const envelope = input.agentOutput === undefined || rec.verdict.failureReason === "taken_over" || input.survey !== undefined ? undefined : storedAgentOutput(input.agentOutput);
         const at = new Date(now());
-        return withTenant(runnerPool, input.accountId, async (client): Promise<FinishRunnerDoneResult> => {
+        let passedCheckOf: string | null = null;
+        const finished = await withTenant(runnerPool, input.accountId, async (client): Promise<FinishRunnerDoneResult> => {
           // Fenced again, in the transaction that writes: the lease may have ended while GitHub was being asked. The fence takes the run
           // row's lock, so a second `done` waits here and then finds the run finished.
           const held = await leaseVerdict(client, input, at, 0, limits(input.accountId).maxRunWallClockMs);
@@ -373,8 +379,15 @@ export function createRunnerDoneFacade(runnerPool: Pool, deps: RunnerDoneDeps = 
           await noteRunnerActivityCap(client, { accountId: input.accountId, runId: input.runId });
           await recordRunnerLedger(client, rec);
           await recordRunnerCheck(client, rec);
+          if (verdict.outcome === "succeeded" && deps.checkPassed !== undefined) {
+            passedCheckOf = (await client.query<{ work_item_id: string | null }>("SELECT work_item_id FROM agent_runs WHERE account_id = $1 AND id = $2 AND role = $3", [input.accountId, input.runId, CHECK_RUN_ROLE])).rows[0]?.work_item_id ?? null;
+          }
           return { kind: "recorded", verdict };
         });
+        // After the commit: the merge check reads the result just stored. A failure here leaves the card's Check the merge.
+        // fx-swallow-ok: the run is finished and stored whatever this ask does; the error is reported
+        if (passedCheckOf !== null) await deps.checkPassed?.({ accountId: input.accountId, workItemId: passedCheckOf, checkRunId: input.runId }).catch((err: unknown) => reportError(err, { stage: "advance.check_passed" }));
+        return finished;
       }),
   };
 }

@@ -282,8 +282,8 @@ export async function getRunInsight(ctx: RunsReadCtx, id: string): Promise<RunIn
 
     const findingList = Array.isArray(r.findings) ? (r.findings as unknown[]).filter((f): f is string => typeof f === 'string' && f.trim() !== '') : [];
     // An executor's dispatch target is the ISSUE number (the build and its fix rounds record it), never a pull request:
-    // its PR number can only come from its own envelope. Every other role's dispatch target is a real PR.
-    const prText = r.role === 'executor' ? r.env_pr : (r.dispatch_pr_number ?? r.env_pr);
+    // its PR number can only come from its own envelope. A check-only run's target is the issue number too. Every other role's dispatch target is a real PR.
+    const prText = r.role === 'executor' || r.role === 'check-runner' ? r.env_pr : (r.dispatch_pr_number ?? r.env_pr);
 
     const failureCode = (
       await client.query<{ code: string | null }>(

@@ -840,6 +840,7 @@ export interface Operations {
               nothing_changed?: true;
               put_back_by_server?: true;
               put_back?: "done" | "pending" | "failed";
+              undone_under?: string;
             };
             console_errors: number;
             console_kinds?: Array<string>;
@@ -875,7 +876,7 @@ export interface Operations {
           }>;
         }) | (null);
       };
-      actions: Array<"request_changes" | "build_again" | "respec" | "back_to_discussion" | "treat_as_feature" | "close" | "reopen" | "verify_again" | "retry_push" | "open_pr" | "remove_from_queue" | "queue_again">;
+      actions: Array<"check_again" | "request_changes" | "build_again" | "respec" | "back_to_discussion" | "treat_as_feature" | "close" | "reopen" | "verify_again" | "retry_push" | "open_pr" | "remove_from_queue" | "queue_again">;
       approve_blocked?: "question" | "already_triaged";
       approval_check?: {
         total: number;
@@ -953,6 +954,7 @@ export interface Operations {
           nothing_changed?: true;
           put_back_by_server?: true;
           put_back?: "done" | "pending" | "failed";
+          undone_under?: string;
         };
         console_errors: number;
         console_kinds?: Array<string>;
@@ -999,6 +1001,19 @@ export interface Operations {
     response: {
       action_id: string;
       state: "accepted" | "claimed" | "done" | "refused" | "failed";
+    };
+  };
+  checkWorkItemAgain: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      result: "ordered" | "refused";
+      sentence: string;
+      run_id?: string;
+      head_sha?: string;
     };
   };
   respecWorkItem: {
@@ -8860,6 +8875,17 @@ export const operations = {
     pathParams: ["id"],
     queryParams: [],
     hasBody: true,
+  },
+  checkWorkItemAgain: {
+    method: "POST",
+    path: "/api/v1/work-items/{id}/check-again",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "optional",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
   },
   respecWorkItem: {
     method: "POST",

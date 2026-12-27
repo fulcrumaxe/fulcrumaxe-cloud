@@ -6,6 +6,7 @@ import { resolveSandboxTools } from "../../src/sandbox/select.js";
 import type { CloserPythonIo } from "../../src/sandbox/serviceSandbox.js";
 import { NESTED_INNER_ARGS, classifyNested } from "../../src/sandbox/nestedProbe.js";
 import { APPARMOR_LOADED_PATH, UBUNTU_PROFILE_PATH, loadedProfileNames } from "../../src/sandbox/sandboxFix.js";
+import { retryingSync } from "./bwrapRetry.js";
 
 /**
  * Whether bubblewrap can really create the namespaces the runner's own views ask for, here. Finding a `bwrap` binary is not enough: a host that has one but
@@ -57,15 +58,12 @@ export function bwrapCanCreateNamespaces(bwrap: string | undefined): boolean {
   }
   const bin = process.env["FX_TEST_BWRAP_PROBE_BIN"] ?? bwrap;
   if (bin === undefined) return unusableBwrap("no bubblewrap binary was found");
-  const out = spawnSync(
-    bin,
-    [
+  const BOUND_ARGS = [
       "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--clearenv",
       "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev",
       "--", process.execPath, "-e", `process.stdout.write(${JSON.stringify(MARKER)})`,
-    ],
-    { encoding: "utf8", timeout: 20_000 },
-  );
+    ];
+  const out = retryingSync(BOUND_ARGS, (a) => spawnSync(bin, a, { encoding: "utf8", timeout: 20_000 }));
   const ok = out.status === 0 && out.stdout === MARKER;
   if (!ok) {
     console.info(`[skip] ${BWRAP_SKIP_REASON} (exit ${String(out.status)})`);
@@ -84,7 +82,8 @@ const OUTER_LEVEL = ["--die-with-parent", "--new-session", "--unshare-user", "--
  */
 export function nestedBwrapBlocked(bwrap: string | undefined): boolean {
   if (bwrap === undefined || insideRunnerJob()) return false;
-  const out = spawnSync(bwrap, [...OUTER_LEVEL, "--", bwrap, ...NESTED_INNER_ARGS, "--", "true"], { encoding: "utf8", timeout: 20_000 });
+  // Run as it is (no mark): a shell line inside would change what the nested level measures, and `true` does nothing however often it runs.
+  const out = retryingSync([...OUTER_LEVEL, "--", bwrap, ...NESTED_INNER_ARGS, "--", "true"], (a) => spawnSync(bwrap, a, { encoding: "utf8", timeout: 20_000 }), true);
   const profiles = (): string | undefined => {
     try {
       return readFileSync(APPARMOR_LOADED_PATH, "utf8");
@@ -109,7 +108,7 @@ export const JOB_SKIP_REASON = "inside a runner job (FX_RUNNER_JOB=1): the neste
  * so the runner refuses it (`socat_untrusted`) and the suites that call `checkLaunch` failed with "no launch". They skip with the refusal's own sentence instead.
  * `io` is the trust the suite's own host answers with: the real one by default; `trustIo(ROOT_TRUST)` for a suite that builds its host with `withRootTrust`.
  */
-export function checkCanLaunch(bwrap: string | undefined, io: CloserPythonIo = trustIo({})): boolean {
+export function checkCanLaunch(bwrap: string | undefined = BWRAP_PATHS.find((candidate) => existsSync(candidate)), io: CloserPythonIo = trustIo({})): boolean {
   if (!bwrapCanCreateNamespaces(bwrap)) return false;
   try {
     resolveSandboxTools(process.env["PATH"] ?? "", {}, io);

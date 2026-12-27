@@ -110,7 +110,7 @@ describe.skipIf(!usable)("R7c fix round 2: the nix client sees only an allowlist
     expect(storePath).toMatch(/^\/nix\/store\/[0-9a-z]{32}-source$/);
     expect(existsSync(storePath)).toBe(false);
     made.push(storePath);
-    return { origin, rev, storePath };
+    return { origin, rev, storePath, markerDir };
   }
 
   const ref = (origin: string, rev: string) => `git+file://${origin}?rev=${rev}`;
@@ -134,7 +134,11 @@ describe.skipIf(!usable)("R7c fix round 2: the nix client sees only an allowlist
   const runViewedOld = (origin: string, rev: string) => {
     const view = buildNixView({ nixBin: nixBin(), mirrorDir: origin, ...(GIT === undefined ? {} : { gitBin: realpathSync(GIT) }) }, realFs);
     expect(view).toBeDefined();
-    return spawnSync(BWRAP!, viewedArgv(view!, nixBin(), [...FEATURES, "print-dev-env", "--json", ...withoutRestrictEval(), ref(origin, rev)]), { encoding: "utf8", timeout: 120_000 });
+    const ran = spawnSync(BWRAP!, viewedArgv(view!, nixBin(), [...FEATURES, "print-dev-env", "--json", ...withoutRestrictEval(), ref(origin, rev)]), { encoding: "utf8", timeout: 120_000 });
+    // Nix must have run: a view that could not start its program leaves no marker behind either, and every row below would pass for that reason alone.
+    expect(ran.stderr).not.toMatch(/^bwrap: /m);
+    expect(`${ran.stderr}${ran.stdout}`).toMatch(/^(error|warning)\b|"variables"/m);
+    return ran;
   };
   const step = (dataName: string) => createNixShell({ nixBin: nixBin(), bwrapBin: BWRAP, gitBin: GIT, capture, dataDir: path.join(base, dataName), identity: identityVia(capture) });
   const runStep = async (name: string, origin: string, rev: string, lock = LOCK) => step(name).prepare({ approved: true, sha: rev, source: { kind: "flake", mirrorDir: origin, lock } });
@@ -156,6 +160,8 @@ describe.skipIf(!usable)("R7c fix round 2: the nix client sees only an allowlist
   it("route (a) without restrict-eval: the view alone keeps the marker out (the directory does not exist for the client)", () => {
     const a = setup(base, routeA);
     const r = runViewedOld(a.origin, a.rev);
+    // Nix's own words about the marker's directory: it got as far as the fetch and found nothing there.
+    expect(r.stderr).toContain(a.markerDir);
     expect(r.stderr).toMatch(/does not exist|No such file/);
     expect(existsSync(a.storePath)).toBe(false);
   }, 120_000);
@@ -213,7 +219,7 @@ describe.skipIf(!usable)("R7c fix round 2: the nix client sees only an allowlist
     expect(existsSync(a.storePath)).toBe(false);
   }, 60_000);
 
-  it("a locked github input still evaluates under restrict-eval inside the view (network; skips when the control cannot fetch)", async () => {
+  it("a locked github input still evaluates under restrict-eval inside the view (network; skips when the control cannot fetch)", async (ctx) => {
     const lock = JSON.stringify({
       nodes: {
         root: { inputs: { fc: "fc" } },
@@ -231,7 +237,8 @@ describe.skipIf(!usable)("R7c fix round 2: the nix client sees only an allowlist
     // Evaluation that gets all the way to the shell derivation ends at nix develop's own "bash as builder" refusal (the fixture has no bash); anything earlier is another failure.
     const REACHED = /only works on derivations that use 'bash' as their builder/;
     const control = runViewedOld(d.origin, d.rev); // the view, no restrict-eval: the github input is fetched over the network or it is not
-    if (!REACHED.test(control.stderr)) return; // offline, or the host cannot fetch: nothing to compare against
+    // offline, or the host cannot fetch: nothing to compare against, and said so
+    if (!REACHED.test(control.stderr)) { console.info(`[skip] the control could not fetch the locked input: ${control.stderr.split("\n").find((line) => line.startsWith("error")) ?? "no error line"}`); return ctx.skip(); }
     expect(NIX_FIXED_ARGS.join(" ")).toContain("--option restrict-eval true");
     const result = await runStep("data-d", d.origin, d.rev, lock);
     if (!result.ok && result.skip === "nix_trusted_user") return;

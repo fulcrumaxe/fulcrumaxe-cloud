@@ -251,6 +251,10 @@ describe("D#749: the journeys and steps of an attempt", () => {
     const line = (evidence) => verifyAttemptView({ ...detail, journeys: [{ ...detail.journeys[0], evidence: { page_fact: true, reloaded: true, ...evidence } }] }).journeys[0].evidence;
     expect(line({ undo_checked: true })).toEqual(["Page fact seen: yes", "Undo: the tester says it checked it", "Reload checked: yes"]);
     expect(line({ undo_checked: true, nothing_changed: true })).toEqual(["Page fact seen: yes", "Reload checked: yes"]);
+    expect(line({ undo_checked: true, undone_under: "criterion 3" })).toEqual(["Page fact seen: yes", "Undo: the server saw this point's recorded change undone again while checking criterion 3", "Reload checked: yes"]);
+    expect(line({ undo_checked: true, undone_under: "this point" })[1]).toBe("Undo: the server saw this point's recorded change undone again in the same check");
+    expect(line({ undo_checked: true, undone_under: "another check" })[1]).toBe("Undo: the server saw this point's recorded change undone again while running another check");
+    expect(line({ undo_checked: true, undone_under: "<b>whatever</b>" })).toEqual(["Page fact seen: yes", "Undo: the tester says it checked it", "Reload checked: yes"]);
   });
 
   it("turns the server's attempt into journeys with a chip word, a title, evidence words and steps", () => {

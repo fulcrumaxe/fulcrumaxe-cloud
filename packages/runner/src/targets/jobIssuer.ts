@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import type { Pool } from "pg";
 import {
+  CHECK_RUN_ROLE,
   CONTINUES_CROSS_SIDE_MIN_PROTOCOL,
   CHILD_BRANCH_JOB_MIN_PROTOCOL,
   isChildItemBranch,
@@ -448,7 +449,11 @@ export function createJobIssuer(deps: JobIssuerDeps): JobIssuer {
   return {
     async issue(input: { run: ExecutionRun; continues?: RunContinues; jobMode?: JobMode }): Promise<void> {
       const { run } = input;
-      const role = run.role;
+      // A check-only run is stored under its own role and signed as the executor fix job it is; neither name may be used without the other.
+      if ((run.role === CHECK_RUN_ROLE) !== (run.checkOnly !== undefined)) throw new JobIssueError("job_invalid");
+      // A check-only job runs no model and reviews nothing, so it never asks for a VM engine either.
+      if (run.checkOnly !== undefined && run.requiresEngine !== undefined) throw new JobIssueError("job_invalid");
+      const role = run.role === CHECK_RUN_ROLE ? "executor" : run.role;
       if (!(RUNNER_ELIGIBLE_ROLES as readonly string[]).includes(role)) throw new JobIssueError("role_not_runner_eligible");
       if (!run.repoId) throw new JobIssueError("no_repository");
       // Only the executor continues a run (C25 section 3.2): no other role has a branch of its own to continue, and none pushes to one.
@@ -535,6 +540,8 @@ export function createJobIssuer(deps: JobIssuerDeps): JobIssuer {
         // carries none and the runner does not spend a full suite after a turn that changes no code. The pushing roles are the ones the git policy lets push (`SPEC_PINNED_RUNNER_ROLES`).
         if (SPEC_PINNED_RUNNER_ROLES.has(role)) check = set.set.check;
       }
+
+      if (run.checkOnly !== undefined && check === undefined) throw new JobIssueError("job_invalid");
 
       // D#6 SCOPE-IN-JOB: the Spec's file patterns ride next to the check, for the same roles: the ones that push (a build, a check-fix round). A review or a read-only role changes nothing, so it carries none.
       const specScope = SPEC_PINNED_RUNNER_ROLES.has(role) && context.scope && context.scope.length > 0 ? [...context.scope] : undefined;
@@ -639,6 +646,7 @@ export function createJobIssuer(deps: JobIssuerDeps): JobIssuer {
         // D#845 ON-10b1: omitted (never null) unless the start asked for a microVM, so every other job's signed bytes are unchanged.
         ...(run.requiresEngine === "microvm" ? { requires_engine: "microvm" as const } : {}),
         ...(fixRoundKind !== undefined ? { fix_round_kind: fixRoundKind } : {}),
+        ...(run.checkOnly !== undefined ? { check_only: { head_sha: run.checkOnly.headSha } } : {}),
         branch_prefix: RUNNER_BRANCH_PREFIX,
         model_hint: MODEL_HINT.test(run.model) ? run.model : null,
         issued_at: issuedAt.toISOString(),

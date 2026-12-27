@@ -59,3 +59,20 @@ describe('the card names every reviewer that could not check', () => {
     expect(s).toContain(unlisted);
   });
 });
+
+describe('entries of the list that cannot be read', () => {
+  it('are counted, not dropped in silence', () => {
+    const one = reviewerUnverifiableSentence(['acceptance_tester'], [{ criterion: 'A', reason: 'r' }, { reason: 'no criterion' }])!;
+    expect(one.split('\n').slice(1)).toEqual(['One entry of the list could not be read.', '1. A (could not verify because: r)']);
+    expect(one).toContain('verify them');
+    expect(reviewerUnverifiableSentence(['acceptance_tester'], [{ criterion: 'A', reason: '' }, 3, null])).toContain('2 entries of the list could not be read.');
+  });
+
+  it('says how many readable entries past the tenth are not shown, before the list', () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ criterion: `C${i + 1}`, reason: '' }));
+    expect(reviewerUnverifiableSentence(['acceptance_tester'], many(10))).not.toContain('not shown here');
+    expect(reviewerUnverifiableSentence(['acceptance_tester'], many(11))!.split('\n').slice(1, 3)).toEqual(['One more entry is on the list and not shown here.', '1. C1']);
+    const both = reviewerUnverifiableSentence(['acceptance_tester'], [...many(13), 7])!;
+    expect(both.split('\n').slice(1, 4)).toEqual(['One entry of the list could not be read.', '3 more entries are on the list and not shown here.', '1. C1']);
+  });
+});

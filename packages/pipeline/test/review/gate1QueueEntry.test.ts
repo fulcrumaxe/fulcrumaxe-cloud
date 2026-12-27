@@ -111,6 +111,18 @@ describe("attestQueueEntry", () => {
     }
   });
 
+  it("red of a cancelled or re-running suite waits and posts nothing; a real red beside it still posts failure", async () => {
+    for (const suite of [{ status: "completed", conclusion: "cancelled" }, { status: "in_progress", conclusion: null }]) {
+      const runs = green();
+      runs[0] = { ...runs[0]!, conclusion: "failure", suite };
+      const t = world({ runs });
+      expect(await t.run()).toEqual({ kind: "wait", reason: "check_cancelled" });
+      expect(t.s.posts).toEqual([]);
+      runs[1] = { ...runs[1]!, conclusion: "failure", suite: { status: "completed", conclusion: "failure" } };
+      expect(await world({ runs }).run()).toEqual({ kind: "posted", state: "failure", reason: "ci_red" });
+    }
+  });
+
   it("a required run from another app, or a same-named second run from another app, posts failure foreign_app", async () => {
     const runs = green();
     runs[0] = { ...runs[0]!, app: { id: 1 } };

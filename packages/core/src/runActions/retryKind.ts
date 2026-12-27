@@ -31,7 +31,7 @@ export type RetryKind =
   | { kind: 'none'; reason: RetryRefusal };
 
 /** Roles whose run needs a pinned checkout and a record of its own that a retry cannot remake. */
-const NEVER_ROLES: readonly string[] = ['deploy-verifier', 'proposal-verifier', 'discovery-analyst'];
+const NEVER_ROLES: readonly string[] = ['deploy-verifier', 'proposal-verifier', 'discovery-analyst', 'check-runner'];
 export const REVIEWER_ROLES: readonly string[] = ['code-reviewer', 'security-reviewer', 'acceptance-tester', 'debater'];
 /** A reviewer is started afresh after an environment failure only while the head has had fewer than this many such runs of its role. */
 export const ENVIRONMENT_RUNS_MAX = 3;

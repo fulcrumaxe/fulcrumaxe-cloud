@@ -67,6 +67,10 @@ cd packages/fx-runner && env FX_VM_HELPER_SOCKET=/run/fx-vmhelper/helper.sock FX
 
 Every test must pass. A run that reports them as skipped has checked nothing: a variable is missing or the user is root.
 
+## Rolling the cloud back under newer runners
+
+The cloud is deployed before runners that speak a newer protocol, and rolled back after them: put the runners back first, then the cloud. An older cloud refuses a newer runner at `hello`, and a runner already connected would have its reports refused, because the older strict schema does not know their new fields. A check-only job (capability `check_only_v1`, refusal detail `head_moved`) is new in this way: it is offered only to a runner that lists the capability, and the runner leaves the capability out for a cloud that refuses it. A job already offered has to finish or expire before the cloud is rolled back.
+
 ## Dependabot
 
 `.github/dependabot.yml` configures one `package-ecosystem: "github-actions"` update stream, on the repo root, checked weekly. It does not configure an `npm`/`pnpm` ecosystem entry, so Dependabot does not open update PRs for JavaScript/TypeScript dependencies — only for the versions pinned in `.github/workflows/*.yml`.

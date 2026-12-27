@@ -49,6 +49,8 @@ const ABSENT_ON_PURPOSE: Record<string, string> = {
   "signed_job.job.continues.session_id": "a continuation job, small and fixed",
   "signed_job.job.review": "a review job, small and fixed",
   "signed_job.job.review.head_sha": "a review job, small and fixed",
+  "signed_job.job.check_only": "a check-only job, small and fixed",
+  "signed_job.job.check_only.head_sha": "a check-only job, small and fixed",
   "signed_job.job.conflict_round": "a conflict-round job, small and fixed",
   "signed_job.job.conflict_round.from_sha": "a conflict-round job, small and fixed",
   "signed_job.job.conflict_round.base_sha": "a conflict-round job, small and fixed",

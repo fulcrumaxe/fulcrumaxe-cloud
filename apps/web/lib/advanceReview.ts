@@ -98,7 +98,7 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
       );
       if (out.decision === "full_review") return { decision: out.decision, reason: out.reason };
       // A pending wait carries the words and check names the timeout stop will say; the other answers carry nothing more.
-      return out.decision === "ci_pending" ? { decision: out.decision, ciReasons: out.ciReasons, ...(out.ciMissing ? { ciMissing: out.ciMissing } : {}), ...(out.ciRunning ? { ciRunning: out.ciRunning } : {}) } : { decision: out.decision };
+      return out.decision === "ci_pending" ? { decision: out.decision, ciReasons: out.ciReasons, ...(out.ciMissing ? { ciMissing: out.ciMissing } : {}), ...(out.ciRunning ? { ciRunning: out.ciRunning } : {}), ...(out.ciCancelled ? { ciCancelled: out.ciCancelled } : {}), ...(out.ciReplaced ? { ciReplaced: out.ciReplaced } : {}) } : { decision: out.decision };
     },
     resume: (pool, registry, input) => resumeAgentRun(pool, registry, input),
     // D#6 PUBLIC-MERGE PR2b: an authorized merge order the runner never reported on (its lease ran out, or its deadline passed) is ended from GitHub's own answer,
@@ -156,7 +156,9 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
           input,
         );
         // A Stop saved while the gate was arming found nothing to take back: look again now that the arm is recorded. The same for an arm the gate now holds for private-only work.
-        if (out.outcome === "merge_enqueued" || ("reasons" in out && out.reasons.includes("private_paths_left"))) await disarmHeld({ pool, openGitHub: async (p, target) => (await import("./mergeQueue")).openQueueGitHub(p, open, target) }, { accountId: input.accountId, workItemId: input.workItemId });
+        // A runner check that holds is only known from the gate's own answer (the repository's own green check can lift one that was not run), so it is passed on.
+        const checkHeld = "reasons" in out && out.reasons.some((r) => r.startsWith("check_"));
+        if (out.outcome === "merge_enqueued" || checkHeld || ("reasons" in out && out.reasons.includes("private_paths_left"))) await disarmHeld({ pool, openGitHub: async (p, target) => (await import("./mergeQueue")).openQueueGitHub(p, open, target) }, { accountId: input.accountId, workItemId: input.workItemId, checkHeld });
         return out.outcome === "refused" ? { outcome: "refused", reason: out.reason, landed: undefined } : { outcome: out.outcome, headSha: out.headSha, reasons: out.reasons, status: out.status, landed: out.landed };
       } catch (err) {
         const e = err as { name?: string; reason?: string };

@@ -103,7 +103,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
       },
     });
   };
-  const disarm = (over: { dialOff?: boolean } = {}) => disarmHeld({ pool: writerPool, openGitHub }, { accountId: a.accountId, workItemId: item, ...over });
+  const disarm = (over: { dialOff?: boolean; checkHeld?: boolean } = {}) => disarmHeld({ pool: writerPool, openGitHub }, { accountId: a.accountId, workItemId: item, ...over });
 
   const fact = (e: Partial<DriverEventInput> & Pick<DriverEventInput, "kind" | "dedupeKey">) => withTenant(writerPool, a.accountId, (c) => recordDriverEvent(c, a.accountId, { workItemId: item, headSha: HEAD, prNumber: PR, ...e }));
   const armed = (over: Partial<DriverEventInput> = {}) => fact({ kind: "merge_enqueued", dedupeKey: `enqueued:${HEAD}`, code: "queue", queueEntryId: ENTRY, ...over });
@@ -834,4 +834,77 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     expect(seen).toEqual([true]);
     expect(gh.entry).toBe(throws ? ENTRY : null);
   });
+
+  describe("a runner check that holds the merge", () => {
+    const sentence = () => withTenant(appPool, a.accountId, (c) => readMergeHoldSentence(c, a.accountId, item));
+    const swept = async () => (await withTenant(writerPool, a.accountId, (c) => heldArms(c, a.accountId))).map((r) => r.workItemId);
+
+    it("our arm is taken back when the gate says so", async () => {
+      await admin.query("UPDATE repos SET settings = '{\"autoMerge\": true}'::jsonb WHERE id = $1", [a.repoId]);
+      await armed();
+      expect(await disarm()).toBe("no_hold");
+      expect(await disarm({ checkHeld: true })).toBe("taken_back");
+      expect(gh.entry).toBeNull();
+      expect(await recorded()).toEqual(["platform_check:gate_ask_held", "merge_dequeued:platform_hold"]);
+      expect(await sentence()).toBe(MERGE_HOLD_SENTENCE.takenBackForCheck);
+    });
+
+    /** A runner's run of the item whose check failed on the armed head, under a command an owner approved. */
+    const failedCheck = async () => {
+      await admin.query("UPDATE repos SET settings = '{\"autoMerge\": true}'::jsonb WHERE id = $1", [a.repoId]);
+      await admin.query(
+        `INSERT INTO repo_runner_sandbox_allowances (account_id, repo_id, version, entries, set_sha256, set_aside, approved_by, check_argv, check_dev_shell, check_timeout_s)
+         VALUES ($1, $2, 1, '[]'::jsonb, $3, false, $4, ARRAY['pnpm','test'], false, 600)`,
+        [a.accountId, a.repoId, "c".repeat(64), a.userId],
+      );
+    };
+
+    const failRun = async () => {
+      const id = randomUUID();
+      // Replica role: the claim's own column is written directly here.
+      await admin.query("SET session_replication_role = replica");
+      await admin.query(
+        `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, dispatch_repo_id, runner_protocol_version, check_rules) VALUES ($1, $2, $3, 'executor', 'runner', 'failed', $4, 34, 1)`,
+        [id, a.accountId, item, a.repoId],
+      );
+      await admin.query(`INSERT INTO run_checks (account_id, run_id, exit_code, timed_out, duration_ms, summary, head_sha, lease_generation) VALUES ($1, $2, 1, false, 1, '', $3, 1)`, [a.accountId, id, HEAD]);
+      await admin.query("SET session_replication_role = DEFAULT");
+    };
+
+    it("a failed check that arrives after the hand-over is found by the sweep from the rows, and the card says so when it cannot be taken back", async () => {
+      await failedCheck();
+      await armed();
+      expect(await swept()).toEqual([]);
+      await failRun();
+      expect(await swept()).toEqual([item]);
+      gh.take = "refused";
+      expect(await disarm()).toBe("could_not");
+      expect(await sentence()).toBe(MERGE_HOLD_SENTENCE.couldNot);
+    });
+
+    it("an arm a person set is left, and the card says it could still merge", async () => {
+      await failedCheck();
+      await armed({ reasons: [SEEN_IN_QUEUE_REASON] });
+      await failRun();
+      gh.entryBy = SOMEONE;
+      expect(await disarm()).toBe("person_arm_left");
+      expect(await sentence()).toBe(MERGE_HOLD_SENTENCE.personsEntry);
+    });
+
+    it("an unanswered take-back is tried again only while the hold stands", async () => {
+      await failedCheck();
+      await armed();
+      await failRun();
+      gh.take = "lost";
+      expect(await disarm()).toBe("could_not");
+      gh.take = "ok";
+      gh.entry = ENTRY;
+      expect(await swept()).toEqual([item]);
+      await admin.query("UPDATE repo_runner_sandbox_allowances SET check_argv = NULL, check_dev_shell = NULL, check_timeout_s = NULL WHERE repo_id = $1", [a.repoId]);
+      expect(await swept()).toEqual([]);
+      expect(await disarm()).toBe("no_hold");
+      expect(gh.entry).toBe(ENTRY);
+    });
+  });
+
 });

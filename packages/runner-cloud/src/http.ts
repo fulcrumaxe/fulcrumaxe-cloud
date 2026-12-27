@@ -560,6 +560,8 @@ export interface RunnerLeaseOps {
     contextLedger?: ContextLedgerBody;
     /** D#6 R-CHK-3: the check result, passed on only when the run's own signed job carried a check; recorded with the verdict. */
     check?: DoneCheck;
+    /** D#6: the commit the check answers for (confirmed here, or null) and the digest of the command the signed job asked for. */
+    checkedOn?: { headSha: string | null; commandSha256: string };
     /**
      * D#845 ON-10a: set exactly on a survey run's `done`, from the run's own role. `draft` is the cloud-parsed answer (already redacted); `failed` is why there is none. The worker writes the draft (or the failure) in the
      * same transaction as the verdict, and stores only `{draft_id}` or `{code}` as the run's envelope, never `agentOutput`.
@@ -571,7 +573,7 @@ export interface RunnerLeaseOps {
 /** What a finished-by-`done` run stored (the shape of packages/worker `RunnerDoneVerdict`, which this package cannot import). */
 export interface RunnerDoneStored {
   outcome: "succeeded" | "failed";
-  failureReason: "no_commit" | "scope_unknown" | "scope_violation" | "pr_rejected" | "internal_error" | "taken_over" | "check_failed" | "survey_output_invalid" | null;
+  failureReason: "no_commit" | "scope_unknown" | "scope_violation" | "pr_rejected" | "internal_error" | "taken_over" | "check_failed" | "check_not_run" | "survey_output_invalid" | null;
   prNumber: number | null;
   /** The run branch the verdict was judged on (`fx/<run>-g<generation>` for a fresh run, a continuation's own branch otherwise); set exactly when `prNumber` is (C25 section 1.2). */
   branch?: string;

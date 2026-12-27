@@ -96,3 +96,23 @@ describe("the card does not speak of an undo where nothing was changed", () => {
     }
   });
 });
+
+describe("the card names the point a change was undone during only from the server's record", () => {
+  const view = (under: string | undefined, ids = new Set(["c1", "c3", "f_c2"])) =>
+    viewJourney({ id: "c1", source: "criterion" }, { id: "c1", result: "pass", steps: [{ did: "closed it", dom_fact: "Closed" }], console_errors: 0, undo_checked: true, reloaded: true, ...(under === undefined ? {} : { undone_under: under }) }, true, null, "playwright_sandbox", undefined, ids)!;
+
+  it("in our words, in place of the tester's claim", () => {
+    expect(view("c3").why).toBe("Passed: the tester recorded what the page showed and reloaded the page; the server saw this point's recorded change undone again while checking criterion 3.");
+    expect(view("c1").why).toContain("recorded change undone again in the same check.");
+    expect(view("f_c2").why).toContain("recorded change undone again while running another check.");
+    expect([view("c3"), view("c1"), view("f_c2")].map((v) => v.evidence.undone_under)).toEqual(["criterion 3", "this point", "another check"]);
+  });
+
+  it("and otherwise keeps the tester's word, also for a stored id that is no point of the row", () => {
+    for (const v of [view(undefined), view("c9")]) {
+      expect(v.why).toBe("Passed: the tester recorded what the page showed, reloaded the page and says it checked the undo.");
+      expect(v.evidence.undone_under).toBeUndefined();
+    }
+  });
+});
+

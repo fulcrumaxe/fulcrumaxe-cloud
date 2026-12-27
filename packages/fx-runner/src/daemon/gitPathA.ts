@@ -182,7 +182,8 @@ export function createGitPathA(deps: GitPathADeps): GitPath {
     // the same plain git: local reads only, no ticket, no fetch.
     nixSource: (job, sha) => mirrorNixSource(git, forObjects.dir(job.repo), sha),
     async publish(job, lease, workspace, base, stopped) {
-      if (!PUSHING_ROLES.has(job.role)) return { pushed: false };
+      // A check-only job pushes nothing, however its publish is reached.
+      if (!PUSHING_ROLES.has(job.role) || job.check_only !== undefined) return { pushed: false };
       const transport = {
         async open() {
           const session = await open(job, lease);

@@ -6542,6 +6542,9 @@
                                               "pending",
                                               "failed"
                                             ]
+                                          },
+                                          "undone_under": {
+                                            "type": "string"
                                           }
                                         },
                                         "required": [
@@ -6840,6 +6843,7 @@
                       "items": {
                         "type": "string",
                         "enum": [
+                          "check_again",
                           "request_changes",
                           "build_again",
                           "respec",
@@ -7401,6 +7405,9 @@
                                   "pending",
                                   "failed"
                                 ]
+                              },
+                              "undone_under": {
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -7847,6 +7854,146 @@
           },
           "422": {
             "description": "Error `validation_failed` or `invalid_note` (the note is empty or longer than the limit), or `idempotency_key_reused` (the key was already used with a different note).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error `run_actions_unavailable`: no worker is registered to process run actions yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/work-items/{id}/check-again": {
+      "post": {
+        "operationId": "checkWorkItemAgain",
+        "summary": "Run the repository's check again, without an agent",
+        "description": "Session only, owner or admin; a token is refused. Takes no request body. `Idempotency-Key` is optional. For a pull request the app holds because the repository's check has not passed: orders that check, and nothing else, on the commit the app's own record holds it for. No agent runs, nothing is pushed and no fix round is used. The answer's `result` is `ordered` (with the run and the commit) or `refused` with a `sentence` saying why: not held, something already running, already checked, halted, no runner that can run just the check, or that runner offline. An ordered check is written to the audit log with the person and the commit.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-fx-idempotency": "optional",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run the repository's check again, without an agent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "result": {
+                      "type": "string",
+                      "enum": [
+                        "ordered",
+                        "refused"
+                      ]
+                    },
+                    "sentence": {
+                      "type": "string"
+                    },
+                    "run_id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "head_sha": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "result",
+                    "sentence"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error `session_required` or `insufficient_role` (owner or admin only), or `external_requires_human` (only an internal work item can be moved from here; there is no override).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
             "content": {
               "application/json": {
                 "schema": {

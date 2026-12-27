@@ -244,6 +244,12 @@ describe("a paired item: the gate merges the public pull request", () => {
   it("a branch a person took over (even at the stamped head): a human merge, no status, no merge", async () => {
     for (const stamp of [OTHER, PUB_HEAD]) {
       const w = await world({ stamp, managed: true });
+      // A failed runner check on the private head holds the change; still nothing is written on the person's commit, where it could block their own merge.
+      const runId = randomUUID();
+      await h.admin.query("SET session_replication_role = replica");
+      await h.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, check_rules) VALUES ($1, $2, $3, 'executor', 'runner', 'failed', 1)", [runId, w.accountId, w.workItemId]);
+      await h.admin.query("SET session_replication_role = DEFAULT");
+      await h.admin.query("INSERT INTO run_checks (account_id, run_id, exit_code, timed_out, duration_ms, summary, head_sha, lease_generation) VALUES ($1, $2, 1, false, 1, '', $3, 1)", [w.accountId, runId, HEAD]);
       const out = await gate(w);
       expect(out).toMatchObject({ outcome: "ready_human_merges", status: "skipped" });
       expect(out.outcome === "ready_human_merges" && out.reasons).toContain("public_branch_person_managed");

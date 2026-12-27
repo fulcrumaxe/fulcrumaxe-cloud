@@ -13,12 +13,43 @@ const continuesObject = () => (JobSchema.shape.continues.unwrap() as unknown as 
 
 const RUN_BRANCH = "fx/5b0e6c1a-2f4d-4a7e-9c31-8d6f0a1b2c3d-g1";
 
+describe("check_only", () => {
+  const prompt = "p";
+  const good = {
+    task: { kind: "fix", prompt, prompt_sha256: sha256Text(prompt) },
+    continues: { parent_run_id: "0f8a4c2e-9d1b-4e7a-8c35-6a1f2b3c4d5f", session_id: null, branch: "fx/0f8a4c2e-9d1b-4e7a-8c35-6a1f2b3c4d5f-g1" },
+    check: { argv: ["bash", "check.sh"], dev_shell: true, timeout_s: 600 },
+    check_only: { head_sha: "a".repeat(40) },
+  };
+
+  // The rules that tie two fields sit on the signed job, so that is what a runner parses.
+  const accepts = (over: Record<string, unknown>) => SignedJobSchema.safeParse({ job: sampleJob(over), signature: "A".repeat(86) }).success;
+
+  it("is accepted on an executor fix job that continues a branch and has a check", () => {
+    expect(accepts(good)).toBe(true);
+  });
+
+  it.each([
+    ["no branch to continue", { continues: null }],
+    ["no check", { check: undefined }],
+    ["another task kind", { task: { kind: "implement", prompt, prompt_sha256: sha256Text(prompt) } }],
+    ["another role", { role: "docs-writer" }],
+    ["a fix round kind", { fix_round_kind: "check_fix" }],
+    ["a file list", { scope: ["src/**"] }],
+    ["a base", { continues: { ...good.continues, base_sha: "b".repeat(40) } }],
+    ["a commit that is no commit", { check_only: { head_sha: "main" } }],
+    ["an extra key", { check_only: { head_sha: "a".repeat(40), model: "x" } }],
+  ])("is refused with %s", (_name, over) => {
+    expect(accepts({ ...good, ...over })).toBe(false);
+  });
+});
+
 describe("job schema", () => {
   it("has exactly the Spec's top-level keys", () => {
     expect(Object.keys(JobSchema.shape).sort()).toEqual(
       [
         "schema_version", "job_id", "run_id", "repo", "role", "mode", "spec", "task", "role_card", "role_tools_sha256", "continues",
-        "branch_prefix", "model_hint", "issued_at", "expires_at", "key_id", "review", "sandbox_allowances", "requires_engine", "memory", "excludes", "pins", "spill", "context_window", "check", "conflict_round", "scope", "browser_method", "fix_round_kind",
+        "branch_prefix", "model_hint", "issued_at", "expires_at", "key_id", "review", "sandbox_allowances", "requires_engine", "memory", "excludes", "pins", "spill", "context_window", "check", "conflict_round", "scope", "browser_method", "fix_round_kind", "check_only",
       ].sort(),
     );
     expect(Object.keys(JobSchema.shape.repo.shape).sort()).toEqual(["id", "name", "owner", "private"]);

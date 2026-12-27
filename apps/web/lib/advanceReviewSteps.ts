@@ -384,6 +384,8 @@ export interface RoundOut {
   ciStop?: string[];
   /** `fix` caused by finished red CI: the failed check names (public names). */
   ciFailed?: string[];
+  /** `refused` or `halted`: the worker's fixed word for why nothing was recorded. */
+  reason?: string;
 }
 
 export interface GatheredInput {
@@ -403,9 +405,9 @@ export async function recordRoundBody(worker: ReviewWorker | null, who: StepWho,
   if (!worker) return { decision: "refused", round: 0, nextRound: null, recorded: [] };
   const out = await worker.advanceRecordRound(who, input);
   // A halt is its own answer, so the workflow can record one stop and end instead of treating it as a failed round.
-  if (out.decision === "refused") return { decision: "reason" in out && (out.reason === "item_halted" || out.reason === "halted_since_approval") ? "halted" : "refused", round: 0, nextRound: null, recorded: [] };
+  if (out.decision === "refused") return { decision: "reason" in out && (out.reason === "item_halted" || out.reason === "halted_since_approval") ? "halted" : "refused", round: 0, nextRound: null, recorded: [], ...("reason" in out && typeof out.reason === "string" ? { reason: out.reason } : {}) };
   const done = out as Exclude<typeof out, { decision: "refused"; reason: string }>;
-  return { decision: done.decision, round: done.round, nextRound: done.nextRound ?? null, recorded: done.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(done.ciFailed ? { ciFailed: done.ciFailed } : {}), ...(done.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(done.ciReasons, done.ciMissing, done.ciRunning) } : {}) };
+  return { decision: done.decision, round: done.round, nextRound: done.nextRound ?? null, recorded: done.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(done.ciFailed ? { ciFailed: done.ciFailed } : {}), ...(done.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(done.ciReasons, done.ciMissing, done.ciRunning, done.ciCancelled, done.ciReplaced) } : {}) };
 }
 
 /** D#598 P7c: `all_passed` (a merge-only head, carried forward and recorded), `full_review` (run the reviewers), `ci_pending`, `halted` or `refused`. */
@@ -424,7 +426,7 @@ export async function recordMergeOnlyBody(worker: ReviewWorker | null, who: Step
     const reason = "reason" in out ? out.reason : null;
     return reason === "item_halted" || reason === "halted_since_approval" ? { decision: "halted", reason } : { decision: "full_review", reason: reason ?? "refused" };
   }
-  return { decision: out.decision, reason: "reason" in out && typeof out.reason === "string" ? out.reason : null, ...(out.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(out.ciReasons, out.ciMissing, out.ciRunning) } : {}) };
+  return { decision: out.decision, reason: "reason" in out && typeof out.reason === "string" ? out.reason : null, ...(out.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(out.ciReasons, out.ciMissing, out.ciRunning, out.ciCancelled, out.ciReplaced) } : {}) };
 }
 
 export interface FixOut {
@@ -439,6 +441,21 @@ const REVIEWER_OF_ROLE: Readonly<Record<string, "code" | "security" | "acceptanc
  * The executor's fix round: its prompt is built HERE from the reviewers' findings (read from their runs) and the approved
  * Spec, and the run is a FRESH session on the pull request's branch (D#600 CX-7), never a resume of the build's session.
  */
+/** The marks under which the failed check names travel to a fix round as a finding with no run of its own. The workflow writes the same words (it may call nothing imported). */
+export const CI_FAILED_MARK = "ci-failed:";
+export const CI_STILL_RED_MARK = "ci-still-red:";
+
+/** How to see each failed check's own failure. Public check names only, never log text. */
+function ciFinding(names: readonly string[], stillRed: boolean): string {
+  const how = [
+    ...(names.some((n) => /static|lint|type|tsc/i.test(n)) ? ["For a lint or type check (check-static for example): run the repository's linter and typechecker on the files this change touches and fix what they report."] : []),
+    ...(names.some((n) => n.startsWith("workspace-e2e")) ? ["For workspace-e2e (desktop|phone|tablet): pnpm --filter @fulcrumaxe/workspace exec playwright test --project=<desktop|phone|tablet> on the spec files this change touches."] : []),
+    "For any other check, run what it runs: the repository's workflow files name the command.",
+  ].join(" ");
+  const again = stillRed ? "The last fix round changed nothing, and these checks are still red on this same commit, so what it concluded was not enough. " : "";
+  return `${again}The pull request's CI finished red on this head. Failed checks: ${names.join(", ")}. Run the failing suites yourself. ${how} Find why each failing test or check fails, and decide whether the test or the change is wrong; say which and why. Fix the code when the test is right, and change an existing test only where the Spec asks for the new behaviour. Every listed check must pass. Never delete, skip or weaken a test to make it pass.`;
+}
+
 export async function startFixBody(
   worker: ReviewWorker | null,
   who: StepWho,
@@ -459,11 +476,13 @@ export async function startFixBody(
   const spec = await worker.advanceLoadSpecText(who, ctx.specVersion);
   if (spec === null) return { ok: false, runId: null, reason: "spec_changed" };
   const findings: FixFinding[] = [];
-  for (const f of failing.slice(0, 4)) {
+  // At most four reviewers' findings; the failed checks are not one of them and are never cut off.
+  for (const f of [...failing.filter((x) => x.role !== "ci").slice(0, 4), ...failing.filter((x) => x.role === "ci")]) {
     // The pull request's CI finished red. Its failed checks (public names only, no log text) are the finding.
-    if (f.role === "ci" && f.runId.startsWith("ci-failed:")) {
-      const names = f.runId.slice("ci-failed:".length).split("|").filter(Boolean).slice(0, 5);
-      findings.push({ role: "ci", verdict: "needs-fix", findings: [`The pull request's CI finished red on this head. Failed checks: ${names.join(", ")}. Run the failing suites yourself (for workspace-e2e (desktop|phone|tablet): pnpm --filter @fulcrumaxe/workspace exec playwright test --project=<desktop|phone|tablet> on the spec files this change touches), find why each failing test fails, and decide whether the test or the change is wrong; say which and why. Fix the code when the test is right, and change an existing test only where the Spec asks for the new behaviour. Every listed check must pass. Never delete, skip or weaken a test to make it pass.`], summary: "CI failed" });
+    if (f.role === "ci" && (f.runId.startsWith(CI_FAILED_MARK) || f.runId.startsWith(CI_STILL_RED_MARK))) {
+      const stillRed = f.runId.startsWith(CI_STILL_RED_MARK);
+      const names = f.runId.slice((stillRed ? CI_STILL_RED_MARK : CI_FAILED_MARK).length).split("|").filter(Boolean).slice(0, 5);
+      findings.push({ role: "ci", verdict: "needs-fix", findings: [ciFinding(names, stillRed)], summary: "CI failed" });
       continue;
     }
     const o = await worker.advanceRunOutcome(who.accountId, f.runId);

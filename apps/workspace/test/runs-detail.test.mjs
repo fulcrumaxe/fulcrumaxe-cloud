@@ -46,7 +46,7 @@ describe("ROLE_OPTIONS", () => {
   it("is every role titleOf knows, in its own order, each named by titleOf", () => {
     expect(ROLE_OPTIONS).toEqual([
       "project-manager", "technical-architect", "product-owner", "performance-expert", "security-expert", "cost-analyst",
-      "executor", "code-reviewer", "acceptance-tester", "security-reviewer", "debater", "accessibility-reviewer",
+      "executor", "check-runner", "code-reviewer", "acceptance-tester", "security-reviewer", "debater", "accessibility-reviewer",
       "browser-tester", "deploy-verifier", "proposal-verifier", "discovery-analyst",
     ]);
     for (const role of ROLE_OPTIONS) expect(titleOf(role)).not.toBe(role);

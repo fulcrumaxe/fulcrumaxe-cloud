@@ -279,6 +279,10 @@ export function verifySourceView(data) {
   return { itemId: s.item_id.toLowerCase(), lead: sourceLead(s.pr_number), points };
 }
 
+/** The only words the server names a point by. */
+const UNDONE_UNDER = /^(?:this point|another check|criterion [1-9][0-9]?)$/;
+const undoneWhen = (by) => (by === "this point" ? "in the same check" : by === "another check" ? "while running another check" : "while checking " + by);
+
 const STEP_LABEL_CAP = 120;
 const WHY_CAP = 400;
 const STEP_NOTE_CAP = 200;
@@ -321,7 +325,7 @@ export function verifyAttemptView(d) {
       reason: shortText(j.why, WHY_CAP) || (notChecked !== null ? VERIFY_NOT_CHECKED_SENTENCES[notChecked] : j.reported_fail === true || Object.hasOwn(VERIFY_UNSURE_SENTENCES, j.seen_unsure ?? "") ? (Object.hasOwn(VERIFY_UNSURE_SENTENCES, j.seen_unsure ?? "") ? VERIFY_UNSURE_SENTENCES[j.seen_unsure] : VERIFY_REPORTED_FAIL_SENTENCE) +(typeof j.seen_on === "string" ? ` Seen failing on version ${j.seen_on}; staging has changed since.` : "") : typeof j.reason === "string" && Object.hasOwn(VERIFY_JOURNEY_REASON_WORDS, j.reason) ? VERIFY_JOURNEY_REASON_WORDS[j.reason] : null),
       stepsText: (Number.isInteger(j.steps_done) ? j.steps_done : steps.length) + (steps.length === 1 ? " step recorded" : " steps recorded"),
       // A journey that was not judged has no evidence verdict: the three facts are not shown, so they cannot read as a result.
-      evidence: j.status === "not_judged" || notChecked !== null ? [] : ["Page fact seen: " + yesNo(ev.page_fact), ev.put_back_by_server === true ? (Object.hasOwn(VERIFY_PUT_BACK_WORDS, ev.put_back ?? "") ? VERIFY_PUT_BACK_WORDS[ev.put_back] : "Undo: left to the server") : ev.nothing_changed === true ? null : ev.undo_checked === true ? "Undo: the tester says it checked it" : "Undo checked: no", "Reload checked: " + yesNo(ev.reloaded)].filter((part) => part !== null),
+      evidence: j.status === "not_judged" || notChecked !== null ? [] : ["Page fact seen: " + yesNo(ev.page_fact), ev.put_back_by_server === true ? (Object.hasOwn(VERIFY_PUT_BACK_WORDS, ev.put_back ?? "") ? VERIFY_PUT_BACK_WORDS[ev.put_back] : "Undo: left to the server") : ev.nothing_changed === true ? null : UNDONE_UNDER.test(ev.undone_under ?? "") ? "Undo: the server saw this point's recorded change undone again " + undoneWhen(ev.undone_under) : ev.undo_checked === true ? "Undo: the tester says it checked it" : "Undo checked: no", "Reload checked: " + yesNo(ev.reloaded)].filter((part) => part !== null),
       steps,
       refused: refusedLine(j.refused, j.refused_more, journeyTitle(j)),
       lookedOnly: j.judged_without_acting === true ? "Judged by looking, nothing was clicked." : null,

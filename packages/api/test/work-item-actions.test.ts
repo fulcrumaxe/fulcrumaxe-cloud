@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
@@ -11,7 +11,7 @@ import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { runActionDeps } from '../src/routes/run-actions.js';
 import { readReviewHold } from '@fx/core/src/work-items/reviewHold.js';
-import { queueActionDeps } from '../src/routes/work-item-actions.js';
+import { checkOrderDeps, queueActionDeps } from '../src/routes/work-item-actions.js';
 import { CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE, checkNotRunSandboxFixSentence, CHECK_NOT_RUN_SANDBOX_SENTENCE } from '@fx/core/src/work-items/checkFailure.js';
 import { maxFixRounds } from '@fx/spend';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
@@ -1251,6 +1251,107 @@ describe('work item actions: back to discussion, treat as a feature, close', () 
       expect((await answer(o, mine.item, { ...good, note: 'x'.repeat(501) })).status).toBe(422);
       expect((await answer(o, mine.item, { ...good, answered_by: member.userId })).status).toBe(422);
       for (const row of [mine.row, theirs.row]) expect(await answersOf(row)).toEqual([]);
+    });
+  });
+
+  describe('Run the check again (D#6)', () => {
+    const HEAD = 'a'.repeat(40);
+    const ordered: unknown[] = [];
+    let answer: { ok: true; runId: string; headSha: string } | { ok: false; reason: string };
+    beforeEach(() => {
+      ordered.length = 0;
+      answer = { ok: true, runId: randomUUID(), headSha: HEAD };
+      checkOrderDeps.order = async (who, beforeStart) => {
+        // As the worker does it: the callback runs only when a start is about to be made, and before it.
+        if (answer.ok) await beforeStart(answer.headSha);
+        ordered.push(who);
+        return answer;
+      };
+    });
+    afterEach(() => {
+      checkOrderDeps.order = null;
+    });
+    const audit = async (accountId: string) =>
+      (await admin.query("SELECT actor, payload FROM audit_log WHERE account_id = $1 AND action = 'work_item.check_ordered'", [accountId])).rows;
+    const press = (who: Identity | string, item: string) => post(who, `/work-items/${item}/check-again`);
+
+    it.each(['owner', 'admin'] as const)('an %s orders it for their own item, and the audit row names who and which commit', async (role) => {
+      const who = await person(role);
+      const { item } = await seed(who.accountId, { stage: 'review_passed' });
+      const res = await press(who, item);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ result: 'ordered', head_sha: HEAD });
+      expect(ordered).toEqual([{ accountId: who.accountId, workItemId: item, userId: who.userId }]);
+      expect(await audit(who.accountId)).toEqual([{ actor: who.userId, payload: expect.objectContaining({ work_item_id: item, head_sha: HEAD }) }]);
+    });
+
+    it('a member, a token, a stranger and the owner of another account order nothing', async () => {
+      const owner = await person('owner');
+      const { item } = await seed(owner.accountId, { stage: 'review_passed' });
+      const member = await person('member');
+      const mine = await seed(member.accountId, { stage: 'review_passed' });
+      expect((await press(member, mine.item)).status).toBe(403);
+      expect((await press(await tokenFor(owner, ['work_items:write']), item)).status).toBe(403);
+      // A signed-in user who is no member of the account, with a session that names it.
+      const stranger = randomUUID();
+      await seedUser(admin, stranger);
+      expect([401, 403, 404]).toContain((await press({ accountId: owner.accountId, userId: stranger }, item)).status);
+      expect((await press(await person('owner'), item)).status).toBe(404);
+      expect(ordered).toEqual([]);
+      expect(await audit(owner.accountId)).toEqual([]);
+    });
+
+    it.each([
+      ['not_held', /no longer holds/],
+      ['not_on_runner', /no longer runs on your runner/],
+      ['runner_daily_limit', /runner runs for today/],
+      ['run_precheck_refused', /as it is set up now/],
+      ['already_running', /already running/],
+      ['already_checked', /already been checked/],
+      ['halted', /halted/],
+      ['no_runner_for_check', /can run just the check/],
+      ['runner_offline', /offline/],
+      ['no_check_command', /no approved check command/],
+      ['spend_cap', /could not be started just now/],
+    ])('when nothing is ordered (%s) the answer says why in words, and nothing is logged', async (reason, words) => {
+      const who = await person('owner');
+      const { item } = await seed(who.accountId, { stage: 'review_passed' });
+      answer = { ok: false, reason };
+      const body = (await (await press(who, item)).json()) as { result: string; sentence: string };
+      expect(body.result).toBe('refused');
+      expect(body.sentence).toMatch(words);
+      expect(body.sentence).not.toContain('_');
+      expect(await audit(who.accountId)).toEqual([]);
+    });
+
+    it('the audit row is there before anything is queued, and a press whose row cannot be written queues nothing', async () => {
+      const who = await person('owner');
+      const { item } = await seed(who.accountId, { stage: 'review_passed' });
+      let rowsAtStart = -1;
+      let started = 0;
+      checkOrderDeps.order = async (_who, beforeStart) => {
+        await beforeStart(HEAD);
+        rowsAtStart = (await audit(who.accountId)).length;
+        started += 1;
+        return answer;
+      };
+      expect((await press(who, item)).status).toBe(200);
+      expect([rowsAtStart, started]).toEqual([1, 1]);
+      // Over the audit function's byte limit: the write is refused.
+      checkOrderDeps.order = async (_who, beforeStart) => {
+        await beforeStart(randomBytes(100_000).toString('base64'));
+        started += 1;
+        return answer;
+      };
+      expect((await press(who, item)).status).toBeGreaterThanOrEqual(400);
+      expect(started).toBe(1);
+    });
+
+    it('with no worker to order it, the route answers 503', async () => {
+      const who = await person('owner');
+      const { item } = await seed(who.accountId, { stage: 'review_passed' });
+      checkOrderDeps.order = null;
+      expect((await press(who, item)).status).toBe(503);
     });
   });
 });

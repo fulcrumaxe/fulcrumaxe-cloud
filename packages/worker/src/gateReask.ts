@@ -85,7 +85,7 @@ async function readTakeBack(client: PoolClient, accountId: string, workItemId: s
  * Where the platform took the arm back itself (`readTakeBack`), that record is what is asked from, whether or not GitHub's removal arrives and whatever it says, and
  * the sweep and the delivery share one claim.
  */
-export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean }): Promise<GateReaskOutcome> {
+export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; status?: string; checkRunId?: string }): Promise<GateReaskOutcome> {
   const log = deps.log ?? ((line: string) => console.info(line));
   const { accountId, workItemId } = input;
   const skip = (reason: string): GateReaskOutcome => {
@@ -106,16 +106,21 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
       // Ours: nothing about a delivery is asked of it.
     } else if (input.dequeued === true) {
       if (!gate || removedByPerson(gate.reasons ?? []) || DEQUEUE_SUCCESS_CODES.includes(gate.code ?? "")) return { skip: "not_a_conflict_removal" };
+    } else if (input.status !== undefined) {
+      // Asked only so that the gate writes the commit's status again: any answer of its own will do.
+      if (!gate) return { skip: "not_at_gate" };
     } else {
       if (!gate || gate.code !== "ready_human_merges") return { skip: "not_at_gate" };
       // Only a stop that time clears. A gate answer with any other reason still blocks (fail closed: a code this list has never heard of is not transient).
       const blocking = blockingReasons(gate.reasons ?? []);
       // The acceptance tester's `unverifiable` clears once CI is green with every suite run (the gate covers it), so a check finishing asks again.
-      if (blocking.length === 0 || !blocking.every((r) => TRANSIENT_GATE_REASONS.includes(r) || isMergeHoldReason(r) || r === "verdict_not_pass_acceptance_tester")) return { skip: "not_transient" };
+      if (blocking.length === 0 || !blocking.every((r) => TRANSIENT_GATE_REASONS.includes(r) || isMergeHoldReason(r) || r === "verdict_not_pass_acceptance_tester" || (input.checkRunId !== undefined && r.startsWith("check_")))) return { skip: "not_transient" };
     }
     const moved = await client.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = ANY($3::text[]) AND seq > $4 LIMIT 1", [accountId, workItemId, [...MOVED_ON_KINDS, ...(input.dequeued === true ? ["merge_enqueued"] : []), ...(takeBack !== null ? ["merge_gate"] : [])], gate!.seq]);
     if (moved.rows.length > 0) return { skip: "moved_on" };
-    const answerKey = takeBack !== null ? `arm:${takeBack.arm_seq}` : `${input.dequeued === true ? "dq:" : ""}${gate!.seq}`;
+    // A status write asks under its own key and number: it may be asked a few times for one answer, and never uses up the ask a later green check needs.
+    // A passed check-only run has its own claim: an identical gate answer is not recorded again, and a second pass must still be asked about.
+    const answerKey = input.status ?? (input.checkRunId !== undefined ? `check:${input.checkRunId}` : takeBack !== null ? `arm:${takeBack.arm_seq}` : `${input.dequeued === true ? "dq:" : ""}${gate!.seq}`);
     const approved = await stageApprovalGate(client, accountId, workItemId, GATE_ENTRY);
     if ("skip" in approved) return approved;
     // A stop, an open spending question or the dial holds this like any automatic start. The sweep asks once when it is gone (heldStarts.ts).

@@ -291,6 +291,8 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#842 EB-3c: engine_bridge_v1 is the first build capability a cloud that does not know it refuses, so each older-cloud case starts with one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
+    // check_only_v1 is the newest of all, so it goes first: one more refusal.
+    cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#845 watch mode: watch_mode_v1 is the newest capability, so it goes first: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#845 MC-8b: machine_login_v1 is the newest, so it goes before watch_mode_v1: one more refusal.
@@ -328,7 +330,7 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     // Every capability but the base role (`proposal_verifier`, which the ladder never drops) is droppable, so the count follows the list and a new capability does not break this test.
     const droppable = RUNNER_BUILD_CAPABILITIES.filter((c) => c !== "proposal_verifier" && c !== "engine_session_v1" && c !== "repo_token_refresh_v1").length; // engine_session_v1 is listed only by a host with the microVM session stack, which this one is not
     // sandbox_commands_v1 (D#587 B-7b) and platform_fact_v1 (D#587 B-7c) are advertised beside the build list and are droppable too.
-    const perAttempt = droppable + 7; // FE-07a: app_publish_v1 too, D#601 mem_sync_v1 and bug 135 ux_designer_v1
+    const perAttempt = droppable + 8; // check_only_v1 is advertised beside the build list; FE-07a: app_publish_v1 too, D#601 mem_sync_v1 and bug 135 ux_designer_v1
     expect(droppable).toBeGreaterThan(0);
     const refusal = { status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } };
     for (let i = 0; i < 400; i++) cloud.force.hello.push(refusal);
@@ -360,6 +362,8 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#842 EB-3c: engine_bridge_v1 is the first build capability a cloud that does not know it refuses, so each older-cloud case starts with one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
+    // check_only_v1 is the newest of all, so it goes first: one more refusal.
+    cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#845 watch mode: watch_mode_v1 is the newest capability, so it goes first: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#845 MC-8b: machine_login_v1 is the newest, so it goes before watch_mode_v1: one more refusal.
@@ -387,7 +391,7 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     const dropped = start({ hooks });
     await until(() => answers.length >= 1);
     expect(hellos()[0]!.body).toMatchObject({ capabilities: expect.arrayContaining(["conflict_facts_v1"]) });
-    expect(HelloMessage.parse(hellos()[19]!.body).capabilities).not.toContain("conflict_facts_v1");
+    expect(HelloMessage.parse(hellos()[20]!.body).capabilities).not.toContain("conflict_facts_v1");
     expect(answers).toEqual([false]);
     expect(await stop(dropped)).toMatchObject({ code: 0 });
     // A hello that failed outright leaves it unsent too.
@@ -417,6 +421,8 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#842 EB-3c: engine_bridge_v1 is the first build capability a cloud that does not know it refuses, so each older-cloud case starts with one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
+    // check_only_v1 is the newest of all, so it goes first: one more refusal.
+    cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#845 watch mode: watch_mode_v1 is the newest capability, so it goes first: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#845 MC-8b: machine_login_v1 is the newest, so it goes before watch_mode_v1: one more refusal.
@@ -444,8 +450,8 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     const dropped = start({ hooks });
     await until(() => ordered.length >= 1);
     expect(HelloMessage.parse(hellos()[0]!.body).capabilities).toContain("ordered_facts_v1");
-    expect(HelloMessage.parse(hellos()[18]!.body).capabilities).not.toContain("ordered_facts_v1");
-    expect(HelloMessage.parse(hellos()[18]!.body).capabilities).toContain("conflict_facts_v1");
+    expect(HelloMessage.parse(hellos()[19]!.body).capabilities).not.toContain("ordered_facts_v1");
+    expect(HelloMessage.parse(hellos()[19]!.body).capabilities).toContain("conflict_facts_v1");
     expect([ordered, conflict]).toEqual([[false], [true]]);
     expect(await stop(dropped)).toMatchObject({ code: 0 });
     cloud.force.hello.push({ status: 404, body: { error: { code: "not_found", message: "not_found" } } });
@@ -470,6 +476,8 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     // D#587 B-7b: sandbox_commands_v1 is advertised after the build capabilities and goes before all of them: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#842 EB-3c: engine_bridge_v1 is the first build capability a cloud that does not know it refuses, so each older-cloud case starts with one more refusal.
+    cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
+    // check_only_v1 is the newest of all, so it goes first: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#845 watch mode: watch_mode_v1 is the newest capability, so it goes first: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
@@ -498,7 +506,7 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     const dropped = start({ hooks });
     await until(() => tip.length >= 1);
     expect(HelloMessage.parse(hellos()[0]!.body).capabilities).toContain("tip_publish_v1");
-    expect(HelloMessage.parse(hellos()[17]!.body).capabilities).not.toContain("tip_publish_v1");
+    expect(HelloMessage.parse(hellos()[18]!.body).capabilities).not.toContain("tip_publish_v1");
     expect(tip).toEqual([false]);
     expect(await stop(dropped)).toMatchObject({ code: 0 });
     cloud.force.hello.push({ status: 404, body: { error: { code: "not_found", message: "not_found" } } });
@@ -525,6 +533,8 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     // D#587 B-7b: sandbox_commands_v1 is advertised after the build capabilities and goes before all of them: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#842 EB-3c: engine_bridge_v1 is the first build capability a cloud that does not know it refuses, so each older-cloud case starts with one more refusal.
+    cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
+    // check_only_v1 is the newest of all, so it goes first: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#845 watch mode: watch_mode_v1 is the newest capability, so it goes first: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
@@ -553,8 +563,8 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     const dropped = start({ hooks });
     await until(() => offered.length >= 1);
     expect(HelloMessage.parse(hellos()[0]!.body).capabilities).toContain("mem_proposal_v1");
-    expect(HelloMessage.parse(hellos()[16]!.body).capabilities).not.toContain("mem_proposal_v1");
-    expect(HelloMessage.parse(hellos()[16]!.body).capabilities).toContain("tip_publish_v1");
+    expect(HelloMessage.parse(hellos()[17]!.body).capabilities).not.toContain("mem_proposal_v1");
+    expect(HelloMessage.parse(hellos()[17]!.body).capabilities).toContain("tip_publish_v1");
     expect(offered).toEqual([false]);
     wired.push(built!.enabled());
     expect(built!.interactive).toBe(false);
@@ -597,7 +607,7 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
       let built: Parameters<NonNullable<RunHooks["onPlanePushBuilt"]>>[0] | undefined;
       const tip: boolean[] = [];
       // mem_proposal_v1 is newer than tip_publish_v1, so it goes first: two refusals take the hello down past the tip capability.
-      if (dropCapability) for (let i = 0; i < 17; i++) cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
+      if (dropCapability) for (let i = 0; i < 18; i++) cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
       const run = start({ ctx: { fetchFn }, hooks: { onPlanePushBuilt: (p) => void (built = p), onTipPublishAccepted: (a) => void tip.push(a) } });
       await until(() => tip.length >= 1 && built !== undefined);
       expect(tip).toEqual([!dropCapability]);
@@ -624,18 +634,21 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     // D#587 B-7c: platform_fact_v1 is the newest capability of all, so the first hello carries it and the first retry drops it alone.
     // D#845 ON-19c: gh_login_v1 goes right after platform_fact_v1: the second retry drops it alone, and the hellos from there are the ones every older cloud saw.
     expect(sent[0]).toContain("gh_login_v1");
+    // check_only_v1 is the newest of all: the first retry drops it alone.
+    expect(sent[0]).toContain("check_only_v1");
+    expect(sent[1]).toEqual(sent[0]!.filter((c) => c !== "check_only_v1"));
     // Bug 135: ux_designer_v1 is the newest capability of all, so the first retry drops it alone.
     expect(sent[0]).toContain("ux_designer_v1");
-    expect(sent[1]).toEqual(sent[0]!.filter((c) => c !== "ux_designer_v1"));
+    expect(sent[2]).toEqual(sent[1]!.filter((c) => c !== "ux_designer_v1"));
     // D#601 memory sync: mem_sync_v1 is the newest capability a build advertises, so the second retry drops it alone.
-    expect(sent[2]).toEqual(sent[1]!.filter((c) => c !== "mem_sync_v1"));
+    expect(sent[3]).toEqual(sent[2]!.filter((c) => c !== "mem_sync_v1"));
     // FE-07a: app_publish_v1 comes next, so the third retry drops it alone.
-    expect(sent[3]).toEqual(sent[2]!.filter((c) => c !== "app_publish_v1"));
+    expect(sent[4]).toEqual(sent[3]!.filter((c) => c !== "app_publish_v1"));
     // D#893 NS-C-B3: engine_migrate_layout_v1 comes next, so the third retry drops it alone.
-    expect(sent[4]).toEqual(sent[3]!.filter((c) => c !== "engine_migrate_layout_v1"));
-    expect(sent[5]).toEqual(sent[4]!.filter((c) => c !== "platform_fact_v1"));
-    expect(sent[6]).toEqual(sent[5]!.filter((c) => c !== "gh_login_v1"));
-    const older = [sent[4]!.filter((c) => c !== "gh_login_v1"), ...sent.slice(6)];
+    expect(sent[5]).toEqual(sent[4]!.filter((c) => c !== "engine_migrate_layout_v1"));
+    expect(sent[6]).toEqual(sent[5]!.filter((c) => c !== "platform_fact_v1"));
+    expect(sent[7]).toEqual(sent[6]!.filter((c) => c !== "gh_login_v1"));
+    const older = [sent[5]!.filter((c) => c !== "gh_login_v1"), ...sent.slice(7)];
     expect(older).toEqual([["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", "overlap_facts_v1", "engine_bridge_v1", "watch_mode_v1", "machine_login_v1", "survey_v1", "survey_public_v1", "project_setup_v1", "twin_v1", "sandbox_commands_v1", "platform_fact_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", "overlap_facts_v1", "engine_bridge_v1", "watch_mode_v1", "machine_login_v1", "survey_v1", "survey_public_v1", "project_setup_v1", "twin_v1", "sandbox_commands_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", "overlap_facts_v1", "engine_bridge_v1", "watch_mode_v1", "machine_login_v1", "survey_v1", "survey_public_v1", "project_setup_v1", "sandbox_commands_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", "overlap_facts_v1", "engine_bridge_v1", "watch_mode_v1", "machine_login_v1", "survey_v1", "survey_public_v1", "sandbox_commands_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", "overlap_facts_v1", "engine_bridge_v1", "watch_mode_v1", "machine_login_v1", "survey_v1", "sandbox_commands_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", "overlap_facts_v1", "engine_bridge_v1", "watch_mode_v1", "machine_login_v1", "survey_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", "overlap_facts_v1", "engine_bridge_v1", "watch_mode_v1", "machine_login_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", "overlap_facts_v1", "engine_bridge_v1", "watch_mode_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", "overlap_facts_v1", "engine_bridge_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", "overlap_facts_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1"], ["proposal_verifier", "wake_v1", "plane_merge_v1"], ["proposal_verifier", "wake_v1"], ["proposal_verifier"]]);
     expect(cloud.seen.some((s) => s.path === "/api/runner/wake")).toBe(false);
     expect(await stop(run)).toMatchObject({ code: 0 });
@@ -694,13 +707,13 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
       // Exactly one retry (kvm_fact_v1 alone dropped): the accepted list is the one a runner with no KVM reading sends, sandbox_commands_v1 included.
       // D#845 ON-10e1 and ON-8f2c: project_setup_v1 and survey_public_v1 are refused first, so the strict old cloud costs two more hellos.
       // D#587 B-7c: platform_fact_v1 is refused before them all (the strict old cloud refuses any hello that carries a capability it does not know), so one more hello.
-      expect(sent).toHaveLength(11); // D#601 mem_sync_v1 is refused first, one more hello; D#845 ON-19c: gh_login_v1 is refused right after platform_fact_v1, one more hello; D#893 NS-C-B3: engine_migrate_layout_v1 is refused first, one more
+      expect(sent).toHaveLength(12); // check_only_v1 goes first, one more hello; D#601 mem_sync_v1 is refused first, one more hello; D#845 ON-19c: gh_login_v1 is refused right after platform_fact_v1, one more hello; D#893 NS-C-B3: engine_migrate_layout_v1 is refused first, one more
       expect(await stop(run)).toMatchObject({ code: 0 });
       cloud.seen.length = 0;
       cloud.kvmCloud = "unlisted";
       const plain = start({ host: { vmFacts: vmFacts("unreadable") } });
       await until(() => claims() >= 1);
-      const baseline = (hellos()[0]!.body as { capabilities: string[] }).capabilities.filter((c) => c !== "ux_designer_v1" && c !== "mem_sync_v1" && c !== "survey_public_v1" && c !== "project_setup_v1" && c !== "twin_v1" && c !== "platform_fact_v1" && c !== "gh_login_v1" && c !== "engine_migrate_layout_v1" && c !== "app_publish_v1");
+      const baseline = (hellos()[0]!.body as { capabilities: string[] }).capabilities.filter((c) => c !== "check_only_v1" && c !== "ux_designer_v1" && c !== "mem_sync_v1" && c !== "survey_public_v1" && c !== "project_setup_v1" && c !== "twin_v1" && c !== "platform_fact_v1" && c !== "gh_login_v1" && c !== "engine_migrate_layout_v1" && c !== "app_publish_v1");
       expect(await stop(plain)).toMatchObject({ code: 0 });
       expect(baseline).toContain("sandbox_commands_v1");
       expect(accepted.capabilities).toEqual(baseline);
@@ -862,10 +875,10 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
       const sent = hellos();
       expect(declaresPreflight(0)).toBe(true);
       // D#587 B-7c, D#845 ON-10e1 and ON-8f2c: platform_fact_v1, project_setup_v1 and survey_public_v1 are refused first, so three more hellos.
-      expect(sent).toHaveLength(11); // D#601 mem_sync_v1 is refused first, one more hello; D#845 ON-19c: gh_login_v1 is refused right after platform_fact_v1, one more hello; D#893 NS-C-B3: engine_migrate_layout_v1 is refused first, one more
+      expect(sent).toHaveLength(12); // check_only_v1 goes first, one more hello; D#601 mem_sync_v1 is refused first, one more hello; D#845 ON-19c: gh_login_v1 is refused right after platform_fact_v1, one more hello; D#893 NS-C-B3: engine_migrate_layout_v1 is refused first, one more
       expect(anyPreflight()).toBe(false);
-      const accepted = { ...(baseline as { capabilities: string[] }), capabilities: (baseline as { capabilities: string[] }).capabilities.filter((c) => c !== "ux_designer_v1" && c !== "mem_sync_v1" && c !== "survey_public_v1" && c !== "project_setup_v1" && c !== "twin_v1" && c !== "platform_fact_v1" && c !== "gh_login_v1" && c !== "engine_migrate_layout_v1" && c !== "app_publish_v1") };
-      expect(JSON.stringify(sent[10]!.body)).toBe(JSON.stringify(accepted));
+      const accepted = { ...(baseline as { capabilities: string[] }), capabilities: (baseline as { capabilities: string[] }).capabilities.filter((c) => c !== "check_only_v1" && c !== "ux_designer_v1" && c !== "mem_sync_v1" && c !== "survey_public_v1" && c !== "project_setup_v1" && c !== "twin_v1" && c !== "platform_fact_v1" && c !== "gh_login_v1" && c !== "engine_migrate_layout_v1" && c !== "app_publish_v1") };
+      expect(JSON.stringify(sent[11]!.body)).toBe(JSON.stringify(accepted));
       expect(await stop(run)).toMatchObject({ code: 0 });
     });
 
@@ -878,34 +891,36 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
       const caps = hellos().map((h) => (h.body as { capabilities: string[] }).capabilities);
       // D#587 B-7c, D#845 ON-27d4c, ON-8f2c and ON-10e1: platform_fact_v1 is refused first, then twin_v1, then project_setup_v1, then survey_public_v1 (caps[2] lacks only the first, caps[3] the first two, caps[5] all four), then preflight_v1, then kvm_fact_v1.
       // D#845 ON-19c: gh_login_v1 is refused right after platform_fact_v1 (one more hello), so every later hello is one place later.
-      expect(caps).toHaveLength(12);
+      expect(caps).toHaveLength(13);
       // Bug 135: ux_designer_v1 is refused first (caps[1] lacks only it), then mem_sync_v1.
-      expect(caps[0]).toContain("ux_designer_v1");
-      expect(caps[1]).not.toContain("ux_designer_v1");
-      expect(caps[1]).toContain("mem_sync_v1");
+      expect(caps[0]).toContain("check_only_v1");
+      expect(caps[1]).not.toContain("check_only_v1");
+      expect(caps[1]).toContain("ux_designer_v1");
+      expect(caps[2]).not.toContain("ux_designer_v1");
+      expect(caps[2]).toContain("mem_sync_v1");
       expect(caps[0]).toEqual(expect.arrayContaining(["preflight_v1", "kvm_fact_v1", "survey_public_v1", "project_setup_v1", "twin_v1", "platform_fact_v1", "gh_login_v1", "engine_migrate_layout_v1", "app_publish_v1", "mem_sync_v1"]));
-      // D#601 memory sync: mem_sync_v1 is refused first (caps[2] lacks only it), then app_publish_v1.
-      expect(caps[2]).not.toContain("mem_sync_v1");
-      expect(caps[2]).toContain("app_publish_v1");
-      // FE-07a: app_publish_v1 is refused first (caps[3] lacks only it), then engine_migrate_layout_v1.
-      expect(caps[3]).not.toContain("app_publish_v1");
-      expect(caps[3]).toContain("engine_migrate_layout_v1");
-      expect(caps[4]).not.toContain("engine_migrate_layout_v1");
-      expect(caps[4]).toContain("platform_fact_v1");
-      expect(caps[5]).not.toContain("platform_fact_v1");
-      expect(caps[5]).toContain("gh_login_v1");
-      expect(caps[6]).not.toContain("gh_login_v1");
-      expect(caps[6]).toContain("twin_v1");
-      expect(caps[7]).not.toContain("twin_v1");
-      expect(caps[7]).toContain("project_setup_v1");
-      expect(caps[8]).not.toContain("project_setup_v1");
-      expect(caps[8]).toContain("survey_public_v1");
-      expect(caps[9]).not.toContain("survey_public_v1");
-      expect(caps[10]).toEqual(expect.arrayContaining(["kvm_fact_v1"]));
-      expect(caps[10]).not.toContain("preflight_v1");
-      expect(caps[11]).not.toContain("kvm_fact_v1");
+      // D#601 memory sync: mem_sync_v1 is refused first (caps[3] lacks only it), then app_publish_v1.
+      expect(caps[3]).not.toContain("mem_sync_v1");
+      expect(caps[3]).toContain("app_publish_v1");
+      // FE-07a: app_publish_v1 is refused first (caps[4] lacks only it), then engine_migrate_layout_v1.
+      expect(caps[4]).not.toContain("app_publish_v1");
+      expect(caps[4]).toContain("engine_migrate_layout_v1");
+      expect(caps[5]).not.toContain("engine_migrate_layout_v1");
+      expect(caps[5]).toContain("platform_fact_v1");
+      expect(caps[6]).not.toContain("platform_fact_v1");
+      expect(caps[6]).toContain("gh_login_v1");
+      expect(caps[7]).not.toContain("gh_login_v1");
+      expect(caps[7]).toContain("twin_v1");
+      expect(caps[8]).not.toContain("twin_v1");
+      expect(caps[8]).toContain("project_setup_v1");
+      expect(caps[9]).not.toContain("project_setup_v1");
+      expect(caps[9]).toContain("survey_public_v1");
+      expect(caps[10]).not.toContain("survey_public_v1");
+      expect(caps[11]).toEqual(expect.arrayContaining(["kvm_fact_v1"]));
       expect(caps[11]).not.toContain("preflight_v1");
-      expect(caps[11]).toEqual(caps[0]!.filter((c) => c !== "ux_designer_v1" && c !== "mem_sync_v1" && c !== "app_publish_v1" && c !== "engine_migrate_layout_v1" && c !== "platform_fact_v1" && c !== "gh_login_v1" && c !== "twin_v1" && c !== "project_setup_v1" && c !== "survey_public_v1" && c !== "preflight_v1" && c !== "kvm_fact_v1"));
+      expect(caps[12]).not.toContain("kvm_fact_v1");
+      expect(caps[12]).not.toContain("preflight_v1");
+      expect(caps[12]).toEqual(caps[0]!.filter((c) => c !== "check_only_v1" && c !== "ux_designer_v1" && c !== "mem_sync_v1" && c !== "app_publish_v1" && c !== "engine_migrate_layout_v1" && c !== "platform_fact_v1" && c !== "gh_login_v1" && c !== "twin_v1" && c !== "project_setup_v1" && c !== "survey_public_v1" && c !== "preflight_v1" && c !== "kvm_fact_v1"));
       expect(anyPreflight()).toBe(false);
       expect(await stop(run)).toMatchObject({ code: 0 });
     });
@@ -2201,7 +2216,7 @@ describe("7. the memory cap on a resource_limit end follows the hello (D#6 CARD-
   it.skipIf(process.platform !== "linux")("a cloud that refused memory_limit_v1 on the hello (but took the rest) gets no cap", async () => {
     // The overlap capability (D#483 S5-j2e-RUNNER) goes first, then the memory-proposal capability (D#601 MEM-6), then the tip-publish capability (D#598 P1g-3a-3), then the ordering capability (D#483 S5-j2c2), then the conflict capability (D#519 MQ4-e2-a), then the analyst capability (D#483 S4-f4), then the queue capability (D#694 B7-1), so eight refusals take the hello down to the memory capability being dropped too.
     const ended = await endOfKilledJob(() => {
-      for (let i = 0; i < 22; i++) cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
+      for (let i = 0; i < 23; i++) cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     });
     expect(ended).toMatchObject({ type: "run_ended", reason: "resource_limit" });
     expect(ended).not.toHaveProperty("memory_limit_bytes");

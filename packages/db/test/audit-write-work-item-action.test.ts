@@ -44,11 +44,13 @@ describe('audit_write_work_item_action (D#483)', () => {
     await call(a.accountId, aAdmin, 'work_item.closed');
     await call(a.accountId, a.userId, 'work_item.sent_back');
     await call(a.accountId, a.userId, 'work_item.verify_judged');
+    await call(a.accountId, aAdmin, 'work_item.check_ordered');
     expect((await rows(a.accountId)).map((r) => [r.actor, r.action])).toEqual([
       [a.userId, 'work_item.kind_changed'],
       [aAdmin, 'work_item.closed'],
       [a.userId, 'work_item.sent_back'],
       [a.userId, 'work_item.verify_judged'],
+      [aAdmin, 'work_item.check_ordered'],
     ]);
   });
 

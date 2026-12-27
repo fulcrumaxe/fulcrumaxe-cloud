@@ -18,6 +18,7 @@ import { sandboxSettings } from "./sandboxSettings.js";
 import { resolveSandboxTools, type TrustSeam } from "./select.js";
 import { trustIo } from "./jobLimits.js";
 import type { CopyIo } from "../setup/bwrapCopy.js";
+import { mountSentence, runWithMountRetry } from "./mountRetry.js";
 
 /** Why the sandbox cannot start. Closed set; the reason code is the only detail that may leave the machine. */
 export const SANDBOX_REASONS = ["bwrap_missing", "socat_missing", "userns_disabled", "apparmor_userns_restricted", "probe_failed_other"] as const;
@@ -205,7 +206,9 @@ export async function probeSandbox(input: SandboxProbeInput, host: SandboxHost):
   const env: Record<string, string> = { ...(searchPath === undefined || searchPath === "" ? {} : { PATH: searchPath }), LC_ALL: "C" }; // no PATH key when there is none, never an empty one
   const launch = sandboxLaunch(input, settings, env.PATH ?? "", ["/bin/sh", "-c", `printf %s ${PROBE_MARKER}`], host);
   if (!launch.ok) return launch.result;
-  const outcome = await host.run(launch.tool, launch.args, env, PROBE_TIMEOUT_MS);
+  const run = (args: string[]) => host.run(launch.tool, args, env, PROBE_TIMEOUT_MS);
+  const { outcome, mount } = launch.kind === "bubblewrap" ? await runWithMountRetry(launch.args, run) : { outcome: await run(launch.args), mount: undefined };
+  if (mount !== undefined) return failure("probe_failed_other", mountSentence(mount));
   if (outcome.timedOut) return failure("probe_failed_other", "the test command did not finish in 10 seconds");
   if (outcome.code === 0 && outcome.stdout.trim() === PROBE_MARKER) return { ok: true, tool: launch.kind };
   if (input.platform === "darwin") return failure("probe_failed_other", firstLine(outcome.stderr) || "Seatbelt could not run the test command");

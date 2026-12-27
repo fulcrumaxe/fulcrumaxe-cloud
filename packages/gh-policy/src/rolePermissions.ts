@@ -69,6 +69,8 @@ export const ROLE_PERMISSIONS: Readonly<
   "proposal-verifier": { metadata: "read", contents: "read" },
   // D#483 S4-f1: the platform's discovery analyst. It reads a repository's docs and code and only proposes; nothing in its token can write.
   "discovery-analyst": { metadata: "read", contents: "read" },
+  // A check-only run: it only fetches the commit to run the repository's check on. Nothing in its token can write.
+  "check-runner": { metadata: "read", contents: "read" },
 });
 
 /**

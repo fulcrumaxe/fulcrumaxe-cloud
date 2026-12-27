@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ActLog, readSight } from "../../src/verifyBrowser/acts.js";
+import { RefusalLog } from "../../src/verifyBrowser/refusals.js";
 import { findChromium, launchDriver, type PageDriver } from "../../src/verifyBrowser/driver.js";
 import { parseBase, type BasePin } from "../../src/verifyBrowser/pin.js";
 import { chromiumSandboxRefused } from "../helpers/chromiumSandbox.js";
@@ -101,6 +102,21 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("what the driver sees of an act
       await log.after();
       expect(Date.now() - start).toBeLessThan(8_000);
       expect(log.report().acts.journeys.c1!.list.map((a) => a.unseen)).toEqual([true, true]);
+    } finally {
+      await d.close();
+    }
+  });
+
+  it("names on each accepted write the point its request was sent in, from the refusal record", { timeout: 60_000 }, async () => {
+    const refusals = new RefusalLog();
+    const d = await launchDriver({ base, executablePath: EXE!, jobDir: mkdtempSync(path.join(work, "job-")), hostEnv: { PATH: process.env.PATH }, ownApp: true, onConsole: () => undefined, refusals });
+    try {
+      refusals.journey("c1");
+      await d.go(`${base.origin}/`);
+      await d.click(await refOf(d, "Break"));
+      for (const end = Date.now() + 10_000; d.accepted!().length < 1 && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(d.accepted!().map((w) => [w.route, w.by])).toEqual([["POST /api/v1/work-items/:id/close", "c1"]]);
+      expect(d.lostWrites!()).toBeUndefined();
     } finally {
       await d.close();
     }

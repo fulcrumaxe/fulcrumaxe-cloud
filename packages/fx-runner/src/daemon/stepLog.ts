@@ -3,7 +3,7 @@
  * output: the agent's turn starting and ending, the check starting and ending, and what the cloud answered to the run's end (`done`, or the `run_ended` event of a failure).
  *
  * Every line is built from fixed words, the run id (already printed when the run is claimed), numbers, and closed codes (a stop reason, a run-end reason, an HTTP
- * status). No path, no output text and no value from the repository or the agent goes into one, so there is nothing to redact: the check's own summary (the only free text
+ * status). No output text and no value from the repository or the agent goes into one, and no path except where a line names a mount that went away under the sandbox (home redacted), so there is nothing else to redact: the check's own summary (the only free text
  * the runner reports) is redacted where it is built (`checkStep.ts`).
  */
 import type { LocalOnlyEvent } from "@fulcrumaxe/runner-protocol";
