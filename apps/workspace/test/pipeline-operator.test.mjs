@@ -182,6 +182,12 @@ describe("createOperator: the three actions that start the pipeline", () => {
     await op.press(ITEM, "build_again", { spec: { version: 2, body: "x" } });
     expect(posts(call)[0][2]).toEqual({ spec_version: 2 });
   });
+  it("a build_again refused because the Spec moved asks for the card to be read again", async () => {
+    const stale = [];
+    const { op } = make(fakeCall(() => { throw fail(409, "spec_changed"); }), { onSpecChanged: (id) => stale.push(id) });
+    await op.press(ITEM, "build_again", { spec: { version: 2, body: "x" } });
+    expect(stale).toEqual([ID]);
+  });
   it("while the request is out the state says Sending…", async () => {
     let release;
     const call = vi.fn((m) => (m === "POST" ? new Promise((r) => (release = r)) : Promise.resolve({ state: "done" })));

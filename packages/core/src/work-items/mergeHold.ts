@@ -17,7 +17,7 @@ export const MERGE_HOLD_SENTENCE = {
   queuedAgain: "This pull request was put in GitHub's merge queue again. It may still merge.",
   takenBackForPrivate: "Taken back from GitHub's merge: a person merges this one.",
   takenBackForCheck: "Taken back from GitHub's merge: a runner's check holds this change.",
-  takenBackForSpec: "Taken back from GitHub's merge: no person approved the version of the Spec it would merge under before the build started. The merge check decides it again.",
+  takenBackForSpec: "Taken back from GitHub's merge: no approval from before the build was given on the screen that shows the version of the Spec it would merge under. The merge check decides it again.",
   takenBackForStart: "Taken back from GitHub's merge. The merge check runs again once nothing holds this item.",
   couldNot: 'We could not take this back. Open the pull request and remove it from the queue or turn off auto-merge.',
   couldNotCheck: 'We could not check GitHub. Open the pull request and make sure it is not in the queue and auto-merge is off.',

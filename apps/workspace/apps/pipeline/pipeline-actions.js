@@ -2219,7 +2219,7 @@ approveSay("A spending limit stopped this. Nothing was started.", "refused_spend
 approveSay("This can't be done from here any more. The item has moved on, or it isn't the kind of item this applies to. Open the card again to see where it is.", "action_not_available");
 // D#694 B6-5: Remove from queue on a pull request that is not in the merge queue.
 approveSay("That pull request is not in the merge queue. Nothing was changed.", "not_in_queue");
-approveSay("The Spec changed since this page loaded. Open the card again to see the current one.", "spec_changed");
+approveSay("The Spec changed since this page loaded. Check the current one on this card, then press again.", "spec_changed");
 approveSay("Only an owner or an admin can start this.", "insufficient_role", "principal_not_authorised");
 approveSay("Sign in again to do this.", "session_required");
 approveSay("Your account isn't active, so nothing can be started.", "account_not_active");
@@ -2399,7 +2399,7 @@ export async function followAccepted(call, sleep, accepted) {
 }
 
 /** The logic (no DOM): one state per open card, `phase` idle | sending | started | error. */
-export function createApprove({ call = api, onChange = () => {}, sleep = pause, now = Date.now, schedule = setTimeout, shownData = () => null } = {}) {
+export function createApprove({ call = api, onChange = () => {}, sleep = pause, now = Date.now, schedule = setTimeout, shownData = () => null, onSpecChanged = () => {} } = {}) {
   let st = { itemId: null, phase: "idle", text: "" };
   // Bug 136: when this card's "Started" was shown, and whether a run of the item has been live since. Kept beside `st`, not in it.
   let startedAt = 0;
@@ -2481,6 +2481,7 @@ export function createApprove({ call = api, onChange = () => {}, sleep = pause, 
       } catch (e) {
         if (e && e.name === "AbortError") return;
         if (st.itemId === item.id) set({ itemId: item.id, phase: "error", text: approveSentenceFor(e && e.status === 429 ? "rate_limited" : e && e.code) });
+        if (e && e.code === "spec_changed") onSpecChanged(item.id); // read the newer Spec now, not at the next tick
       }
     },
   };
@@ -2648,7 +2649,7 @@ export const retryCommitLine = (commit) =>
 export const closeOnHost = (data) => !!data && data.close_on_github === true;
 
 /** The logic (no DOM): one state per open card. `phase`: idle | sending | started | done | error (`done`: the card has moved on since a press, so its buttons may be pressed again). `confirm` is the Close dialog being open. */
-export function createOperator({ call = api, onChange = () => {}, onDone = () => {}, sleep = pause } = {}) {
+export function createOperator({ call = api, onChange = () => {}, onDone = () => {}, sleep = pause, onSpecChanged = () => {} } = {}) {
   let st = { itemId: null, phase: "idle", action: null, text: "", confirm: false };
   const set = (next) => {
     st = next;
@@ -2680,6 +2681,7 @@ export function createOperator({ call = api, onChange = () => {}, onDone = () =>
     } catch (e) {
       if (e && e.name === "AbortError") return;
       if (st.itemId === item.id) set({ itemId: item.id, phase: "error", action, text: approveSentenceFor(e && e.status === 429 ? "rate_limited" : e && e.code), confirm: keepDialog });
+      if (e && e.code === "spec_changed") onSpecChanged(item.id);
     }
   }
 
@@ -2723,7 +2725,7 @@ export function createOperator({ call = api, onChange = () => {}, onDone = () =>
  * The buttons, their notes, the sentence after a press, and the Close dialog, for the open card. `show(item, data)` redraws
  * from the latest activity read (it keeps focus on the same button, and does nothing when nothing changed).
  */
-export function createOperatorPanel({ call, onDone, sleep } = {}) {
+export function createOperatorPanel({ call, onDone, sleep, onSpecChanged } = {}) {
   let item = null;
   let data = null;
   let signature = "";
@@ -2734,7 +2736,7 @@ export function createOperatorPanel({ call, onDone, sleep } = {}) {
   // Close move it at once; a build's run started or ended) and the new buttons may be pressed without reopening the card.
   let lockedOn = null;
   const viewOf = (d) => JSON.stringify([d && d.stage, operatorActions(d), closeOnHost(d), retryCommit(d)]);
-  const op = createOperator({ call, sleep, onDone, onChange: () => draw() });
+  const op = createOperator({ call, sleep, onDone, onSpecChanged, onChange: () => draw() });
   const el = h("div", { class: "pl-operator", "data-testid": "pl-operator", hidden: true });
 
   function paintDialog() {

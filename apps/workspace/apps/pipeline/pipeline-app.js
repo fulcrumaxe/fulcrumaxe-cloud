@@ -259,9 +259,11 @@ function mountApp(contentEl, launchArg) {
       board.applyItem(id);
       if (id === openId) insight.refresh();
     },
+    onSpecChanged: (id) => readAgain(id),
   });
 
-  const approver = createApprove({ onChange: () => paintDetail(), shownData: (item) => (item.id === openId ? activity : null) }); // "Approve and start" for the open card
+  const readAgain = (id) => id === openId && insight.refresh(); // a press refused because the Spec moved
+  const approver = createApprove({ onChange: () => paintDetail(), shownData: (item) => (item.id === openId ? activity : null), onSpecChanged: readAgain }); // "Approve and start" for the open card
   const board = createBoard({ onChange: () => keepScroll(paint) });
   const status = h("p", { class: "pl-status", role: "status", "data-testid": "pl-status" });
   const columns = h("div", { class: "pl-columns", "data-testid": "pl-columns" });

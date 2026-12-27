@@ -59,6 +59,7 @@ const PROTECTED_FILES: ReadonlySet<string> = new Set([
   "apps/web/lib/advanceReviewSteps.ts",
   "apps/web/lib/advanceSteps.ts",
   "apps/web/lib/planeMerge.ts",
+  "packages/api/src/routes/run-actions.ts",
   "packages/pipeline/src/index.ts",
   "packages/pipeline/src/prompt/fileScope.ts",
   "packages/core/src/pendingWork.ts",

@@ -67,8 +67,8 @@ async function run(w: World, role: string, verdict: string | null, over: { head?
 }
 /** The builder's run for the item, as the cloud records it. */
 const build = (w: World) => run(w, "executor", null);
-/** A person's approval of the item as it is now, the way the definers write it, followed by the build it starts; `version: null` is one given before any Spec (a proposal's). */
-async function approve(w: World, over: { version?: number | null; build?: boolean } = {}): Promise<void> {
+/** A person's approval of the item as it is now, the way the definers and the approve route write it (`named: false`: the press named no Spec version), followed by the build it starts; `version: null` is one given before any Spec (a proposal's). */
+async function approve(w: World, over: { version?: number | null; build?: boolean; named?: boolean } = {}): Promise<void> {
   const user = randomUUID();
   await h.admin.query("INSERT INTO users (id, email) VALUES ($1, $2)", [user, `${user}@example.test`]);
   await h.admin.query(
@@ -76,6 +76,8 @@ async function approve(w: World, over: { version?: number | null; build?: boolea
      VALUES ($1::uuid, $2::uuid, $3::uuid, (SELECT id FROM spec_versions WHERE work_item_id = $2::uuid AND version = $4::int), 'work_item_approve')`,
     [w.accountId, w.workItemId, user, over.version === undefined ? 1 : over.version],
   );
+  const version = over.version === undefined ? 1 : over.version;
+  if (version !== null && over.named !== false) await h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'platform_check', 'spec_named', $3) ON CONFLICT DO NOTHING", [w.accountId, w.workItemId, `specnamed:v${version}`]);
   if (over.build !== false) await build(w);
 }
 const passBoth = async (w: World) => {
@@ -1417,6 +1419,7 @@ describe("a cloud sandbox change that leaves the Spec's file list (the gate, on 
       await approve(w);
     }] as [string, (w: World) => Promise<void>]),
     ["a press with no build on record at all", (w: World) => approve(w, { build: false })],
+    ["a press before the build that named no Spec version", (w: World) => approve(w, { named: false })],
     ["the row the build dial wrote when it made the pieces of a split item", async (w: World) => {
       await approve(w);
       await h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'spec_build_by_dial', 'dial_act', 'specsplit:v1')", [w.accountId, w.workItemId]);

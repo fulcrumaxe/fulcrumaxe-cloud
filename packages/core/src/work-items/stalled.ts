@@ -1,3 +1,4 @@
+import { SPEC_JUDGED_CODE, SPEC_NAMED_CODE } from './specApproval.js';
 import { CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE, checkNotRunSandboxFixSentence } from './checkFailure.js';
 import type { Pool } from 'pg';
 import { assertActiveMembership } from '../tenancy/scopedAccess.js';
@@ -64,9 +65,9 @@ const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   merge_repo_busy: 'another merge on this repository was still finishing',
   protected_file_outside_spec: "the change touches a protected file that the Spec's file list does not name (CI settings, the platform's own safety code, or a file agents take instructions from: CLAUDE.md, AGENTS.md, .claude), so a person has to merge it",
   file_list_incomplete: 'the list of changed files could not be read in full, so a person has to merge it',
-  protected_spec_unapproved: 'the change touches protected files and no person approved this version of the Spec before the build started, so a person has to merge it',
-  spec_unapproved_files_unread: 'the list of changed files could not be read in full and no person approved this version of the Spec before the build started, so a person has to merge it',
-  protected_spec_unapproved_armed: "GitHub's auto-merge is on for this pull request, and no person approved this version of the Spec before the build started (protected files, or a file list not read in full): switch auto-merge off, press Check the merge, then merge it yourself",
+  protected_spec_unapproved: 'the change touches protected files and no approval from before the build was given on the screen that shows this version of the Spec, so a person has to merge it',
+  spec_unapproved_files_unread: 'the list of changed files could not be read in full and no approval from before the build was given on the screen that shows this version of the Spec, so a person has to merge it',
+  protected_spec_unapproved_armed: "GitHub's auto-merge is on for this pull request, and no approval from before the build was given on the screen that shows this version of the Spec (protected files, or a file list not read in full): switch auto-merge off, press Check the merge, then merge it yourself",
   ordered_resource_unreadable: "the order of this repository's migrations could not be checked",
   // D#6 CLOUD-POSTS-FX-GATE1 PR 1c: not transient; the item waits for a person.
   gate1_status_foreign: "the public pull request's Gate 1 check was posted by someone other than the platform",
@@ -416,7 +417,9 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
          LEFT JOIN LATERAL (SELECT v.kind, v.code, v.reasons, v.created_at FROM work_item_driver_events v
                              WHERE v.account_id = w.account_id AND v.work_item_id = w.id
                                -- That an automatic start was held (heldStarts.ts) says nothing new about where the item stands.
-                               AND v.code IS DISTINCT FROM 'gate_ask_held' AND v.code IS DISTINCT FROM 'setup_restart_held' AND v.code IS DISTINCT FROM 'sibling_ask_held' AND v.code IS DISTINCT FROM 'take_back_asked' ORDER BY v.seq DESC LIMIT 1) e ON true
+                               AND v.code IS DISTINCT FROM 'gate_ask_held' AND v.code IS DISTINCT FROM 'setup_restart_held' AND v.code IS DISTINCT FROM 'sibling_ask_held' AND v.code IS DISTINCT FROM 'take_back_asked'
+                               -- Neither do the notes of which Spec version a press named or the merge check judged (specApproval.ts).
+                               AND v.code IS DISTINCT FROM '${SPEC_NAMED_CODE}' AND v.code IS DISTINCT FROM '${SPEC_JUDGED_CODE}' ORDER BY v.seq DESC LIMIT 1) e ON true
         WHERE w.account_id = $1::uuid AND w.provenance = 'internal' AND w.repo_id IS NOT NULL AND w.gh_number IS NOT NULL AND w.stage = ANY($2::text[])`,
       [accountId, [...STALL_STAGES]],
     );

@@ -218,6 +218,7 @@ describe("a queue arm that went and came again is taken back by the next hold [p
         const user = randomUUID();
         await h.admin.query("INSERT INTO users (id, email) VALUES ($1, $2)", [user, `${user}@example.test`]);
         await h.admin.query("INSERT INTO work_item_approvals (account_id, work_item_id, approved_by, spec_version_id, source) SELECT account_id, work_item_id, $2, id, 'work_item_approve' FROM spec_versions WHERE work_item_id = $1 AND version = 2", [w.workItemId, user]);
+        await h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'platform_check', 'spec_named', 'specnamed:v2')", [w.accountId, w.workItemId]);
         await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status) VALUES ($1, $2, 'executor', 'production', 'succeeded')", [w.accountId, w.workItemId]);
       }
       const [first] = await arms(w);
