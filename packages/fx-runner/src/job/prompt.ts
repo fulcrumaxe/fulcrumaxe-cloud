@@ -185,6 +185,14 @@ export const CHECK_NOT_YOURS =
   "Do not run that command yourself, in any form (not piped through tail or grep, not in a subshell): the runner refuses it inside your job, and it can need more memory than your job is allowed, which ends your run. Run only the tests that cover the files this change touches, and say in your summary which tests you ran.";
 
 /**
+ * The builder's own lint and typecheck before it finishes (its fix rounds too). A line in the instructions only: it runs in the job's own sandbox like any
+ * command of the agent's, so nothing new is executed and nothing about it is recorded.
+ */
+export function ownLookNote(approved: boolean): string {
+  return `Before you finish, run the lint and typecheck commands this project itself has (as its package or build files and instructions name them), only as narrow checks of what you changed: lint the files you changed and type-check only the package or folder they are in, and fix what fails. Do not run a command over the whole project, which can need more memory than this job has. Skip a check that cannot be narrowed that way, that the project does not have or that cannot start, and never install anything for it. This is your own look, not an approved check: do not report it as one.${approved ? " Where such a command is the approved check's command, leave it to the runner." : ""}`;
+}
+
+/**
  * D#6 R-CHK-2: the one fixed line a job with an approved check gets. The command is the signed one, shown as the Repos app shows it; nothing comes from the agent.
  * A review role is told the check runs on the commit under review after it; the job carries no result of an earlier run of the check, so none is claimed here.
  */

@@ -16,7 +16,7 @@ import { createPlaneBaseLedger } from "../../src/daemon/planePush.js";
 import { pollLoop } from "../../src/daemon/pollLoop.js";
 import { recordSession } from "../../src/engines/claude/session.js";
 import { generateRunnerKey } from "../../src/keys.js";
-import { checkNote } from "../../src/job/prompt.js";
+import { checkNote, ownLookNote } from "../../src/job/prompt.js";
 import { runJob, type RunJobDeps } from "../../src/job/runJob.js";
 import { createWorkspaceStore } from "../../src/job/workspace.js";
 import { AgentRunFailed } from "../../src/sandbox/agentOutcome.js";
@@ -283,6 +283,8 @@ describe("a job with a check", () => {
     expect(checkNote(CHECK)).toContain("`bash scripts/check.sh`");
     expect(checkNote(CHECK)).not.toContain("nix develop");
     expect(r.starts[0]!.prompt).toContain(checkNote(CHECK, "executor"));
+    // The builder is also asked to look with the project's own lint and typecheck, leaving the approved command to the runner.
+    expect(r.starts[0]!.prompt).toContain(ownLookNote(true));
   });
 
   it("hands the signed vector to the agent's start, so the engine denies it to the agent's shell (the runner runs it, the agent does not)", async () => {
@@ -364,6 +366,10 @@ describe("a job with a check", () => {
     await r.handle(await r.claim(jobFor()));
     expect(r.order).toEqual(["agent", "sandbox_deleted", "publish", "hook"]);
     expect(bodies("/done")[0]).not.toHaveProperty("check");
+    // With no approved check the builder is still asked for its own narrow look, and told of no command to leave alone.
+    expect(r.starts[0]!.prompt).toContain(ownLookNote(false));
+    expect(ownLookNote(false)).toContain("Do not run a command over the whole project");
+    expect(ownLookNote(false)).not.toContain("leave it to the runner");
     expect(r.starts[0]!.prompt).not.toContain("the runner runs this repository's approved check");
     expect(r.starts[0]!.prompt).not.toContain("Do not run that command yourself");
     expect(r.starts[0]!).not.toHaveProperty("checkArgv");

@@ -26,7 +26,7 @@ import { depsDetail, registryHostOf, TEST_ROLES, type DepsDetail } from "../job/
 import { repoMapDigest } from "../job/repoMap.js";
 import { pinLedgerSections, readJobPins, type JobPinsRead } from "../job/pinFiles.js";
 import { SpillRefused, prepareSpill, removeSpill, type SpillHandle } from "../job/spillFiles.js";
-import { checkNote, DEPS_FAILED_NOTE, DEPS_INSTALLED_NOTE, DEPS_REGISTRY_NOTE, NIX_FLAKE_CHANGED_NOTE } from "../job/prompt.js";
+import { checkNote, ownLookNote, DEPS_FAILED_NOTE, DEPS_INSTALLED_NOTE, DEPS_REGISTRY_NOTE, NIX_FLAKE_CHANGED_NOTE } from "../job/prompt.js";
 import type { DepsInstaller } from "./depsInstall.js";
 import type { LockfileSync } from "./lockfileSync.js";
 import { scopeVerdict, type ChangedFiles } from "./scopeStep.js";
@@ -690,6 +690,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
       const started: { base?: string; updatedTo?: string } = {};
       const promptNotes: string[] = [];
       if (job.check !== undefined) promptNotes.push(checkNote(job.check, job.role));
+      if (job.role === "executor" && job.check_only === undefined) promptNotes.push(ownLookNote(job.check !== undefined));
       const checkHeld: { outcome?: CheckOutcome } = {};
       const repoMapHeld: { map?: { version: string; text: string } } = {};
       const pinsHeld: { read?: JobPinsRead } = {};
