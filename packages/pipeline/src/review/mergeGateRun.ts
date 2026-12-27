@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { PLANE_MERGE_ORDER_DEADLINE_MINUTES } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
-import { enqueueDedupeKey, enqueueGeneration, recordDriverEvent, toCode } from "@fx/core/src/work-items/driverEvents.js";
+import { enqueueDedupeKey, enqueueGeneration, recordDriverEvent, toCode, protectedFileReason } from "@fx/core/src/work-items/driverEvents.js";
 import { PERSON_REQUEUE_REASON, queueAgainPending } from "@fx/core/src/work-items/queueIntent.js";
 import { readStackParentPull } from "@fx/core/src/work-items/stackParentPull.js";
 import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
@@ -424,6 +424,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   // not be read in full. Decided before the review status is posted: on a held head the status is withheld when auto-merge is switched on,
   // so it cannot complete on this head. Otherwise the status is posted as ever, so the person can merge where it is a required check.
   const personStops: Array<"protected_file_outside_spec" | "file_list_incomplete"> = [];
+  let protectedFile: string | undefined;
   // A paired change never makes the Spec's private-only edits, so it is not the whole item: a person merges (privateNeeds.ts). Read from the Spec and the pairing each time, in every execution mode.
   const privateLeft = publicPr !== null && (await withTenant(pool, accountId, (client) => readPrivateOnlyNeeds(client, accountId, workItemId))) !== null;
   if (readable) {
@@ -467,7 +468,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
     workflowsUntouched = !files.truncated && files.files.length > 0 && !files.files.some((f) => [f.path, f.previousPath].some((p) => typeof p === "string" && WORKFLOW_PATH.test(p)));
     // A runner_local change is held to the list at `done`, and its unseen diff already requires the security reviewer.
     const outside = runnerLocal ? null : outsideSpecList(files.files, ctx.acceptanceFiles);
-    if (outside !== null && outside.paths.some(isProtectedPath)) personStops.push("protected_file_outside_spec");
+    protectedFile = outside?.paths.find(isProtectedPath);
+    if (protectedFile !== undefined) personStops.push("protected_file_outside_spec");
     if (outside !== null && files.truncated) personStops.push("file_list_incomplete");
     const plan = reviewPlanFor({
       tier: ctx.tier,
@@ -716,7 +718,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       kind: "merge_gate",
       dedupeKey: `${keyHead}:${goKey}${out.outcome}${policyHold ? ":policy_hold" : ""}${reasonKey}${holdKey}${busy ? (out.outcome === "ready_human_merges" && out.reasons.includes("ordered_resource_unreadable") ? ":merge_repo_busy_unreadable" : ":merge_repo_busy") : ""}`,
       code: toCode(out.outcome),
-      reasons: reasons.map((r) => toCode(r)),
+      // The note that names the protected file is stored beside the reasons for the card's sentence; nothing decides on it.
+      reasons: [...reasons.map((r) => toCode(r)), ...(protectedFile !== undefined && reasons.includes("protected_file_outside_spec") ? [protectedFileReason(protectedFile)] : [])],
       headSha: headForRow,
       prNumber,
     });

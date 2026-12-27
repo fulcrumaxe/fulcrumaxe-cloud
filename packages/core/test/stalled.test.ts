@@ -1,3 +1,5 @@
+import { protectedFileReason } from '../src/work-items/driverEvents.js';
+import { blockingReasons } from '../src/work-items/mergeReadiness.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { SILENT_MS, STALE_WAIT_MS, STALL_ACTION_LABELS, STALL_STAGES, TRANSIENT_GATE_REASONS, DEQUEUED_SENTENCE, classifyStall, stallActionLabel, type StallFacts } from '../src/work-items/stalled.js';
@@ -144,6 +146,26 @@ describe('R6: what counts as stalled', () => {
     const base = { stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['ci_not_green'], aged), lastActivity: ago(aged) };
     expect(classifyStall(facts({ ...base, judgedPr: 826 }))!.why).toContain('The merge check ran on public pull request #826 before it was ready (');
     expect(classifyStall(facts(base))!.why).toContain('The merge check ran before the pull request was ready (');
+  });
+
+  it('names the protected file of a stop, a long path by the file name, and never reads the note as a reason of its own', () => {
+    const why = (path: string) => classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['protected_file_outside_spec', protectedFileReason(path)], 600), lastActivity: ago(600) }))!.why;
+    expect(why('docs/CLAUDE.md')).toContain("CLAUDE.md, AGENTS.md, .claude), so a person has to merge it: docs/CLAUDE.md");
+    expect(why(`packages/${'very-long-folder-name/'.repeat(4)}AGENTS.md`)).toContain('so a person has to merge it: AGENTS.md');
+    expect(why('docs/CLAUDE.md')).not.toContain('file_');
+    // A reason that starts like the note but is one of the gate's own: it keeps its words and names no file.
+    const incomplete = classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['file_list_incomplete'], 600), lastActivity: ago(600) }))!.why;
+    expect(incomplete).toContain('list of changed files');
+    expect(incomplete).not.toContain('listncomplete');
+    // Both stops on one change: two reasons block, two sentences, and the file is named once.
+    const both = ['protected_file_outside_spec', 'file_list_incomplete', protectedFileReason('.claude/a.md')];
+    expect(blockingReasons(both)).toEqual(['protected_file_outside_spec', 'file_list_incomplete']);
+    const two = classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', both, 600), lastActivity: ago(600) }))!.why;
+    expect(two).toContain('a person has to merge it: .claude/a.md');
+    expect(two).toContain('list of changed files');
+    expect(two).not.toContain('listncomplete');
+    expect(protectedFileReason(`a/${'x'.repeat(200)}`)).toMatch(/^file__[a-z0-9_]{1,58}$/);
+    expect(blockingReasons(['protected_file_outside_spec', protectedFileReason('.claude/a.md')])).toEqual(['protected_file_outside_spec']);
   });
 
   it('live bug 138: an unrecorded or unreviewed public head is a stop for a person, worded like the card, never "not asked again"', () => {

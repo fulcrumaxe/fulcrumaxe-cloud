@@ -1,3 +1,4 @@
+import { protectedFileReason } from "@fx/core/src/work-items/driverEvents.js";
 import { createHash, randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { reportError } from "@fx/telemetry";
@@ -1326,6 +1327,9 @@ describe("a cloud sandbox change that leaves the Spec's file list (the gate, on 
     await run(w, "security-reviewer", "pass");
     const out = await gate(w);
     expect(reasons(out)).toEqual(["protected_file_outside_spec"]);
+    // The stored fact also names the file, for the card; the gate's own answer does not carry the note.
+    const stored = await h.admin.query<{ reasons: string[] }>("SELECT reasons FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_gate' ORDER BY seq DESC LIMIT 1", [w.workItemId]);
+    expect(stored.rows[0]!.reasons).toEqual(["protected_file_outside_spec", protectedFileReason(filename)]);
     expect(w.gh.merges).toEqual([]);
     // Auto-merge is off: the status is posted, so the person can merge where it is a required check.
     expect(out).toMatchObject({ status: "posted" });

@@ -32,11 +32,20 @@ describe("outsideSpecList: what a change touches that the Spec's list does not a
   });
 });
 
+describe("an instruction file is listed only by its own name", () => {
+  it("is outside a directory or `*` entry that covers it, and inside one that names it", () => {
+    const files = [f("src/CLAUDE.md"), f("src/a.ts"), f("src/.claude/rules/x.md"), f("src/AGENTS.md")];
+    expect(outsideSpecList(files, ["src/**"]).paths).toEqual(["src/CLAUDE.md", "src/.claude/rules/x.md", "src/AGENTS.md"]);
+    expect(outsideSpecList([f("src/CLAUDE.md")], ["src/*.md"]).paths).toEqual(["src/CLAUDE.md"]);
+    expect(outsideSpecList(files, ["src/**", "src/CLAUDE.md", "src/.claude/rules/x.md", "src/AGENTS.md"]).paths).toEqual([]);
+  });
+});
+
 describe("isProtectedPath: where a builder's reason is not enough", () => {
-  it.each([".github/workflows/ci.yml", "a/.GitHub/x", "packages/pipeline/src/review/securityTrigger.ts", "packages/pipeline/src/build/mergeGate.ts", "packages/runner-protocol/src/acceptanceScope.ts", "packages/spend/src/reserve.ts", "packages/billing/src/webhook.ts", "packages/core/src/run-limits/set.ts", "packages/core/src/autonomy/index.ts", "packages/trust/src/index.ts", "packages/db/src/mergeDial.ts"])("%s", (p) => {
+  it.each([".github/workflows/ci.yml", "a/.GitHub/x", "packages/pipeline/src/review/securityTrigger.ts", "packages/pipeline/src/build/mergeGate.ts", "packages/runner-protocol/src/acceptanceScope.ts", "packages/spend/src/reserve.ts", "packages/billing/src/webhook.ts", "packages/core/src/run-limits/set.ts", "packages/core/src/autonomy/index.ts", "packages/trust/src/index.ts", "packages/db/src/mergeDial.ts", ".claude/rules/x.md", "packages/a/.claude/settings.json", "CLAUDE.md", "docs/Claude.md", "CLAUDE.local.md", "AGENTS.md", "packages/a/Agents.md"])("%s", (p) => {
     expect(isProtectedPath(p)).toBe(true);
   });
-  it.each(["src/ui/a.ts", "docs/github.md", "packages/spend/test/reserve.test.ts", "packages/pipeline/test/review/securityTrigger.test.ts"])("not %s", (p) => {
+  it.each(["src/ui/a.ts", "docs/github.md", "docs/claude.md.txt", "src/claude/index.ts", "packages/spend/test/reserve.test.ts", "packages/pipeline/test/review/securityTrigger.test.ts"])("not %s", (p) => {
     expect(isProtectedPath(p)).toBe(false);
   });
 });

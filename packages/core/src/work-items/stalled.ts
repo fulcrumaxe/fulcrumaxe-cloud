@@ -5,7 +5,7 @@ import { withTenant } from '../tenancy/withTenant.js';
 import { advanceActionFor } from './advance.js';
 import { SESSION_OVERWRITTEN_SENTENCE } from './baseSync.js';
 import { CONFLICT_ROUND_UNAVAILABLE_SENTENCE } from './conflictRound.js';
-import { CI_CANCELLED_PREFIX, CI_MISSING_PREFIX, CI_REPLACED_PREFIX, CI_MORE_PREFIX, decodeCheckName, CI_RUNNING_PREFIX } from './driverEvents.js';
+import { CI_CANCELLED_PREFIX, CI_MISSING_PREFIX, CI_REPLACED_PREFIX, CI_MORE_PREFIX, decodeCheckName, CI_RUNNING_PREFIX, protectedFileNote } from './driverEvents.js';
 import { blockingReasons, isQueuedSql, removedByPerson } from './mergeReadiness.js';
 import { CLOSE_ON_GITHUB_STAGES } from './operatorActions.js';
 import { noCoverSentence, readReviewHold } from './reviewHold.js';
@@ -62,7 +62,7 @@ const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   removed_from_merge_queue_unknown: 'it left the merge queue and who removed it is not known: press Queue again or Check the merge to put it back',
   merge_queue_unreadable: "GitHub's merge queue state could not be read; try again or merge by hand",
   merge_repo_busy: 'another merge on this repository was still finishing',
-  protected_file_outside_spec: "the change touches a protected file that the Spec's file list does not name, so a person has to merge it",
+  protected_file_outside_spec: "the change touches a protected file that the Spec's file list does not name (CI settings, the platform's own safety code, or a file agents take instructions from: CLAUDE.md, AGENTS.md, .claude), so a person has to merge it",
   file_list_incomplete: 'the list of changed files could not be read in full, so a person has to merge it',
   ordered_resource_unreadable: "the order of this repository's migrations could not be checked",
   // D#6 CLOUD-POSTS-FX-GATE1 PR 1c: not transient; the item waits for a person.
@@ -246,6 +246,13 @@ function minutes(ms: number): string {
   return `${Math.round(m / 60)} hours`;
 }
 
+/** A gate reason's words; a protected-file stop names the file where the gate noted it. */
+function gateWords(reason: string, all: readonly string[]): string {
+  const words = GATE_REASON_WORDS[reason] ?? humanise(reason);
+  const file = reason === 'protected_file_outside_spec' ? all.map(protectedFileNote).find((note) => note !== null) : undefined;
+  return file === undefined || file === null ? words : `${words}: ${decodeCheckName(file)}`;
+}
+
 /** Pure: whether the facts describe a stalled item, and what to say about it. */
 export function classifyStall(f: StallFacts): Stall | null {
   if (!STALL_STAGES.includes(f.stage)) return null;
@@ -305,7 +312,7 @@ export function classifyStall(f: StallFacts): Stall | null {
     if (transient.length > 0) {
       return {
         code: 'gate_not_ready',
-        why: `The merge check ran ${f.judgedPr !== undefined ? 'on public pull request #' + String(f.judgedPr) + ' before it was ready' : 'before the pull request was ready'} (${transient.map((r) => GATE_REASON_WORDS[r] ?? humanise(r)).join(', ')}) and it was not asked again.`,
+        why: `The merge check ran ${f.judgedPr !== undefined ? 'on public pull request #' + String(f.judgedPr) + ' before it was ready' : 'before the pull request was ready'} (${transient.map((r) => gateWords(r, last.reasons)).join(', ')}) and it was not asked again.`,
         since: last.at,
       };
     }

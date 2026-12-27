@@ -22,8 +22,10 @@ export interface OutsideSpecList {
 export function outsideSpecList(files: readonly ChangedFile[], acceptanceFiles: unknown): OutsideSpecList {
   const scope = parseAcceptanceScope(acceptanceFiles);
   const out = new Set<string>();
+  // An instruction file is in the list only when an entry names it: a directory or a `*` entry does not reach it.
+  const listed = (path: string): boolean => (isInstructionFile(path) ? scope.kind === "known" && scope.entries.includes(path) : pathInScope(scope, path));
   for (const f of files) {
-    for (const path of [f.path, f.previousPath]) if (typeof path === "string" && !pathInScope(scope, path)) out.add(path);
+    for (const path of [f.path, f.previousPath]) if (typeof path === "string" && !listed(path)) out.add(path);
   }
   return { listed: scope.kind === "known", paths: [...out] };
 }
@@ -88,7 +90,14 @@ const PROTECTED_FILES: ReadonlySet<string> = new Set([
 ]);
 
 export const isProtectedPath = (path: string): boolean =>
-  path.toLowerCase().split("/").includes(".github") || PROTECTED_FILES.has(path) || PROTECTED_PREFIXES.some((p) => path.startsWith(p));
+  // `.github` runs CI.
+  path.toLowerCase().split("/").includes(".github") || isInstructionFile(path) || PROTECTED_FILES.has(path) || PROTECTED_PREFIXES.some((p) => path.startsWith(p));
+
+/** What an agent may read as its own instructions: anything under `.claude`, and `CLAUDE.md` or `AGENTS.md`, in any folder. */
+function isInstructionFile(path: string): boolean {
+  const parts = path.toLowerCase().split("/");
+  return parts.includes(".claude") || ["claude.md", "claude.local.md", "agents.md"].includes(parts.at(-1)!);
+}
 
 /** Whether the change touches a protected place at all, listed or not; a rename counts under both names. */
 export const touchesProtectedPath = (files: readonly ChangedFile[]): boolean =>

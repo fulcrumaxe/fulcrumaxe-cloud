@@ -35,11 +35,19 @@ export const FX_OWN_CHECK_PATH = `${FX_AGENT_CONFIG_DIR}/own-check.mjs`;
 export const FX_LIMIT_HOOK_COMMAND = `/bin/sh ${FX_LIMIT_HOOK_PATH}`;
 
 /**
+ * The instruction files a checkout can carry, asked never to be loaded as memory, wherever the checkout is (the patterns are matched
+ * against absolute paths). `--setting-sources ""` is meant to leave them out already; this is the second lock. Whether the pinned build
+ * honours it is what `scripts/check-instruction-files.mjs` measures; its list is held equal to this one by a test.
+ */
+export const INSTRUCTION_FILE_EXCLUDES: readonly string[] = Object.freeze(["**/CLAUDE.md", "**/.claude/CLAUDE.md", "**/CLAUDE.local.md", "**/.claude/rules/**", "**/AGENTS.md", "**/.claude/AGENTS.md"]);
+
+/**
  * C66 (amends C59 SS-CONTENT): the BASE every role's settings start from. The single hook is the runner's own script;
  * no env, apiKeyHelper, plugins, model or statusLine. No `matcher`: it fires on every tool. The permissions are empty
  * here; `agentSettingsFor` adds the role's allow list and `defaultMode` (owner ruling, see the header).
  */
 export const FX_AGENT_SETTINGS = {
+  claudeMdExcludes: INSTRUCTION_FILE_EXCLUDES,
   disableAllHooks: false,
   hooks: { PostToolUse: [{ hooks: [{ type: "command", command: FX_LIMIT_HOOK_COMMAND, timeout: 5 }] }] },
   permissions: { allow: [] as string[], deny: [] as string[] },
