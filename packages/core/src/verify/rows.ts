@@ -142,6 +142,11 @@ export interface JourneyResult {
   held_also?: HeldBy[];
   /** D#6: for reading a row later, on a check that may save: the point's mark, the tester's word for where it saved, and how many own writes the app accepted. */
   noted?: { mark?: string; kept?: string; wrote: number };
+  /**
+   * Item 427, in shadow: on a point marked as changing nothing that the tester passed, why the record of acts would hold it (empty: it would pass it). Set only
+   * by the cloud. Compared with `result` to count false stops; decides nothing and is not sent by the activity API.
+   */
+  shadow?: { v: 1; why: ShadowWhy[]; noted?: ShadowNoted[] };
   /** D#6: set only by the cloud, from the browser server's record: the id of the point under which this point's listed writes were reversed. Words the card; judges nothing. */
   undone_under?: string;
   /** D#6: the first console error of the point as the browser server kept it, masked and cut. Never shown on the card. */
@@ -161,6 +166,24 @@ export interface JourneyResult {
   /** Set only by the cloud: the check ended with no answer for this journey, so it was not checked (`result` is `unverified`, no steps). */
   not_checked?: NotCheckedWhy;
 }
+
+/** The closed reasons of the shadow judge (item 427). */
+export type ShadowWhy =
+  | 'no_record'
+  | 'writes_unknown'
+  | 'wrote'
+  | 'uncounted_write'
+  | 'storage_changed'
+  | 'act_failed'
+  | 'act_unseen'
+  | 'confirmed'
+  | 'delete_outside_question'
+  | 'unknown_button'
+  | 'save_unsent'
+  | 'fact_unread';
+
+/** Cases that are only counted, to decide from the runs which rule must change: they neither hold a point nor release one. */
+export type ShadowNoted = 'pressed_other' | 'pressed_back' | 'opened_by_page' | 'fact_between' | 'retried_click' | 'menu_or_close' | 'download_only' | 'moved_by_key';
 
 /** The table's limit on a stored result, in bytes of the database's own text of it (1003's check). */
 export const RESULT_MAX_BYTES = 262_144;
@@ -186,7 +209,8 @@ export function fitVerifyResult(result: readonly JourneyResult[]): readonly Jour
   };
   const cutTo = (from: readonly JourneyResult[], keep: number): JourneyResult[] => from.map((r) => ({ ...r, steps: r.steps.map((s) => ({ ...s, did: cut(s.did, keep), dom_fact: cut(s.dom_fact, keep) })) }));
   const fits = (from: readonly JourneyResult[], keep: number): boolean => storedBytes(cutTo(from, keep)) <= RESULT_MAX_BYTES;
-  let base = [...result];
+  // The shadow entry is read by nothing: it goes before any real text of a step is cut.
+  let base: JourneyResult[] = result.map(({ shadow: _shadow, ...r }) => r);
   if (!fits(base, SHORT_TEXT)) base = base.map(({ console_kinds: _kinds, ...r }) => r);
   if (!fits(base, SHORT_TEXT)) base = base.map((r) => (r.steps.length > 2 ? { ...r, steps: [r.steps[0]!, r.steps.at(-1)!] } : r));
   while (!fits(base, SHORT_TEXT)) {

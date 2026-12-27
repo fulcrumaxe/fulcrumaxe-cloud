@@ -5,7 +5,9 @@
  */
 export const BACK_WORDS = ["keep", "cancel", "no"] as const;
 export const CONFIRM_WORDS = ["delete", "remove", "apply", "save", "yes", "ok"] as const;
-const WORDS: readonly string[] = [...BACK_WORDS, ...CONFIRM_WORDS];
+/** Words that decide nothing: they are kept so that the runs can count the controls that carry them. */
+const COUNTED_WORDS = ["close", "menu"] as const;
+const WORDS: readonly string[] = [...BACK_WORDS, ...CONFIRM_WORDS, ...COUNTED_WORDS];
 export const ACT_ROLES = ["button", "link", "menuitem", "checkbox", "radio", "tab", "option", "select", "field", "region", "other"] as const;
 export const ACTS_VERSION = 2;
 /** Per journey, and for the whole answer: past either, the journey's list says `more`, so a record that was cut off is known to be. */
@@ -61,13 +63,14 @@ export class AcceptedWrites {
 }
 
 export type ActKind = "click" | "double" | "right" | "key" | "type" | "select" | "reload" | "open" | "download";
-export type ActKey = "enter" | "space" | "escape" | "delete" | "other";
+/** `move` is Tab or an arrow key. */
+export type ActKey = "enter" | "space" | "escape" | "delete" | "move" | "other";
 
 /** What is on screen: how many dialogs, how many buttons that back out of something, and the element acted on. */
 export interface ActSight {
   dialogs: number;
   backs: number;
-  on?: { role: (typeof ACT_ROLES)[number]; words: string[]; only: boolean };
+  on?: { role: (typeof ACT_ROLES)[number]; words: string[]; only: boolean; popup?: true };
 }
 
 export interface Act {
@@ -77,12 +80,17 @@ export interface Act {
   words?: string[];
   /** The element's whole name is that one word. */
   only?: true;
+  /** The element says that pressing it opens a menu or another popup. */
+  popup?: true;
   before?: { dialogs: number; backs: number };
   after?: { dialogs: number; backs: number };
   /** Writes the browser sent from this act until the next one, and the app's own that are not counted as a save (preferences, the shell session). */
   writes: number;
   quiet: number;
-  /** Changes of local or session storage from this act until the next one, and between the act before and this one. Left out when none. */
+  /**
+   * Changes of local or session storage from this act until the next one, and between the act before and this one. Left out when none. Cookies and IndexedDB are
+   * not counted, so a missing count never means nothing was stored.
+   */
   stored?: number;
   stored_between?: number;
   /** Writes sent between the act before and this one, the look at the page included: no act's own. */
@@ -104,8 +112,13 @@ export interface FactReads {
   before: FactRead;
   after: FactRead;
   reloaded: FactRead;
+  /** From the first act to the last one: what appeared and went again, such as a question that was backed out of. */
+  between?: FactRead;
 }
-/** `unread`: nothing at all was read for the point then, so nothing is known. */
+/**
+ * `seen`: it was in what was read then. `absent`: it was not in what was read then, and that included a look with nothing left out. `unread`: anything else, so
+ * nothing is known. `absent` is weak: no point may pass on it alone, a deletion least of all.
+ */
 export type FactRead = "seen" | "absent" | "unread";
 
 interface Kept {
@@ -161,6 +174,7 @@ export const SIGHT_SCRIPT = `((el) => {
   // The name of a thing that holds other things is their names too: only a control's is read.
   const all = ['other', 'region', 'field', 'select'].includes(role) ? [] : said(target);
   sight.on = { role, words: words.filter((w) => all.includes(w)), only: all.length === 1 && words.includes(all[0]) };
+  if (!['false', null].includes(target.getAttribute('aria-haspopup'))) sight.on.popup = true;
   return sight;
 })`;
 
@@ -173,11 +187,12 @@ export function readSight(value: unknown): ActSight | undefined {
   const on = value.on;
   if (on === undefined) return sight;
   if (!isObject(on) || !ACT_ROLES.includes(on.role as never) || !Array.isArray(on.words) || typeof on.only !== "boolean") return undefined;
-  return { ...sight, on: { role: on.role as never, words: WORDS.filter((w) => (on.words as unknown[]).includes(w)), only: on.only } };
+  return { ...sight, on: { role: on.role as never, words: WORDS.filter((w) => (on.words as unknown[]).includes(w)), only: on.only, ...(on.popup === true ? { popup: true as const } : {}) } };
 }
 
 export const actKey = (key: string): ActKey => {
   const word = key.toLowerCase();
+  if (word === "tab" || /^arrow(up|down|left|right)$/.test(word)) return "move";
   return word === "enter" || word === "space" || word === "escape" || word === "delete" ? word : "other";
 };
 
@@ -315,7 +330,7 @@ export class ActLog {
       entry.before = { dialogs: sight.dialogs, backs: sight.backs };
       // A key other than Enter or Space is not a press of what has the focus.
       const presses = act.t === "click" || act.t === "double" || act.t === "right" || act.t === "download" || act.key === "enter" || act.key === "space";
-      if (presses && sight.on !== undefined) Object.assign(entry, { role: sight.on.role, words: sight.on.words, ...(sight.on.only ? { only: true as const } : {}) });
+      if (presses && sight.on !== undefined) Object.assign(entry, { role: sight.on.role, words: sight.on.words, ...(sight.on.only ? { only: true as const } : {}), ...(sight.on.popup ? { popup: true as const } : {}) });
     }
     // Before the act is in the list: what came in during the look is between acts.
     this.take(driver);

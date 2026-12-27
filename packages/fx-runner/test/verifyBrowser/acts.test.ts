@@ -1,3 +1,5 @@
+import { snapshotBody } from "../../src/verifyBrowser/snapshot.js";
+import { VEIL_MARK } from "../../src/verifyBrowser/veil.js";
 import { Trace } from "../../src/verifyBrowser/trace.js";
 import { describe, expect, it } from "vitest";
 import { acceptedWrite, AcceptedWrites, ACCEPTED_MAX, RECORD_MAX_CHARS, ActLog, ACTS_PER_JOURNEY, actKey, SENT_PER_JOURNEY, failedLoadKind, pageErrorKind, readSight, type SentWrite } from "../../src/verifyBrowser/acts.js";
@@ -15,7 +17,7 @@ describe("what of a page reaches the record of acts", () => {
     expect(failedLoadKind("GET", "https://a.test/api/v1/repos/john-smith/reset", 404)).toBe("request failed: GET /api/v1/repos/:id/reset 404");
     expect(pageErrorKind("TypeError")).toBe("page error: TypeError");
     expect(pageErrorKind("the page's own words")).toBe("page error: Error");
-    expect([actKey("Enter"), actKey("Space"), actKey("ArrowDown")]).toEqual(["enter", "space", "other"]);
+    expect([actKey("Enter"), actKey("Space"), actKey("ArrowDown"), actKey("Tab"), actKey("Home")]).toEqual(["enter", "space", "move", "move", "other"]);
   });
 
   it("says when a journey's list was cut", async () => {
@@ -91,13 +93,28 @@ describe("what of a page reaches the record of acts", () => {
     trace.observe("row Alpha", 0);
     trace.observe("row Beta", 0);
     const marks = { first: 2, last: 2, reloads: 0 };
-    expect(trace.factReads("c1", "row Alpha", marks)).toEqual({ before: "seen", after: "unread", reloaded: "unread" });
-    trace.observe("the list is empty", 0);
-    trace.observe("row Alpha again: row Alpha", 1);
-    expect(trace.factReads("c1", "row Alpha", marks)).toEqual({ before: "seen", after: "absent", reloaded: "seen" });
+    expect(trace.factReads("c1", "row Alpha", marks)).toEqual({ before: "seen", between: "unread", after: "unread", reloaded: "unread" });
+    trace.observe("the list is empty", 0, 0, true);
+    trace.observe("row Alpha again: row Alpha", 1, 0, true);
+    expect(trace.factReads("c1", "row Alpha", marks)).toEqual({ before: "seen", between: "unread", after: "absent", reloaded: "seen" });
     expect(trace.factReads("c1", "row Alpha")).toEqual({ before: "seen", after: "unread", reloaded: "unread" });
-    expect(trace.factReads("c1", "", marks)).toEqual({ before: "absent", after: "absent", reloaded: "absent" });
-    expect(trace.factReads("never", "row Alpha", marks)).toEqual({ before: "unread", after: "unread", reloaded: "unread" });
+    expect(trace.factReads("c1", "", marks)).toEqual({ before: "unread", between: "unread", after: "absent", reloaded: "absent" });
+    // A line that was there between the first act and the last, and nowhere else.
+    expect(trace.factReads("c1", "row Beta", { first: 1, last: 2, reloads: 0 }).between).toBe("seen");
+    expect(trace.factReads("never", "row Alpha", marks)).toEqual({ before: "unread", between: "unread", after: "unread", reloaded: "unread" });
+  });
+
+  it("never says absent of a read that could not show it: empty, covered, cut or one line", () => {
+    const trace = new Trace(0);
+    trace.begin("c1");
+    for (const [text, whole] of [["", true], ["Ready", false]] as const) trace.observe(text, 0, 0, whole);
+    expect(trace.factReads("c1", "row Alpha").before).toBe("unread");
+    const marks = { first: trace.mark("c1"), last: trace.mark("c1"), reloads: 0 };
+    trace.observe("", 0, 0, true);
+    expect(trace.factReads("c1", "row Alpha", marks).after).toBe("unread");
+    expect(snapshotBody([], "row Beta").whole).toBe(true);
+    const element = { ref: "e1", tag: "button", role: "button", name: "Go", value: "", type: "", disabled: false, download: false };
+    for (const cut of [snapshotBody([], "row Beta", 2), snapshotBody([{ ...element, covered: true }], "x"), snapshotBody([], `x${VEIL_MARK}row Alpha`), snapshotBody([], "a [redacted] b"), snapshotBody([], "w ".repeat(20_000))]) expect(cut.whole).toBe(false);
   });
 
   it("keeps of an accepted write its route in our words and the ids in its path, on the journey it came in", async () => {
