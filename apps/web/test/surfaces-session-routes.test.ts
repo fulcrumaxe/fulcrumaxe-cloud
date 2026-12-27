@@ -92,8 +92,8 @@ describe("D#893 PR-7 criterion 1: /api/entitlements/me returns the surfaces and 
 
   it("an engine-only account keeps its engine apps and the always-on apps: no entry for them", async () => {
     const body = (await (await get("/api/entitlements/me", async () => snapshot("production"))).json()) as EntBody;
-    for (const id of [...appsOf("engine"), "app.themes", "app.heritage"]) expect(body.entitlements).not.toHaveProperty(id);
-    expect(appsOf("engine")).toContain("app.onboarding");
+    for (const id of [...appsOf("engine"), ...appsOf("always")]) expect(body.entitlements).not.toHaveProperty(id);
+    expect(appsOf("always")).toContain("app.onboarding");
   });
 
   it("an all-on account: every flag true and no denials, the same empty map as before", async () => {

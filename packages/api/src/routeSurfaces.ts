@@ -9,11 +9,11 @@ import type { SurfaceKey } from "@fx/features/src/surfaces.js";
  * Reading the values (the same classes `surfaceClassification.ts` uses):
  *   - a surface key: refused with 404 `surface_off` while that surface is off
  *     for the caller's account;
- *   - `engine`: the engine product; its surface cannot be turned off, so
- *     these are always reachable;
- *   - `always`: platform plumbing every product needs (the account, the
- *     audit log, the model key, repos, billing portal, event reads). Always
- *     reachable. A few of them also have cloud-only behaviour that depends
+ *   - `engine`: the engine product alone; its surface cannot be turned off,
+ *     so these are always reachable;
+ *   - `always`: what every product shares (the account, the audit log, the
+ *     model key, repos, billing portal, event reads, connecting a runner).
+ *     Always reachable. A few of them also have cloud-only behaviour that depends
  *     on the request body; those are decided by `bodySurface` below.
  *
  * Fail closed: an operation that is not in this map is refused, never
@@ -151,9 +151,9 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   resumeRepoTwin: "engine",
   setRepoTwinPaths: "engine",
   // runnerDevice (engine)
-  approveRunnerDeviceCode: "engine",
-  denyRunnerDeviceCode: "engine",
-  lookupRunnerDeviceCode: "engine",
+  approveRunnerDeviceCode: "always",
+  denyRunnerDeviceCode: "always",
+  lookupRunnerDeviceCode: "always",
   // account (always)
   cancelAccountDeletion: "always",
   disconnectAllAccount: "always",

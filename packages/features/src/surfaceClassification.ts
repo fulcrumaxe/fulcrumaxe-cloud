@@ -8,11 +8,13 @@ import type { SurfaceKey } from "./surfaces.js";
  *
  * Reading the classes:
  *   - a surface key: hidden when that surface is off;
- *   - `always`: platform plumbing every product needs (sign-in, health,
- *     the Stripe webhook, invoices, the theme app);
- *   - shared engine plumbing (onboarding, repos, model key, billing) takes
- *     the `engine` key, which is always on, and hides only its cloud
- *     parts by tab, step, plan or request value (see `gate`).
+ *   - `always`: what every product needs and no key guards: sign-in, health,
+ *     the Stripe webhook, invoices, the theme app, and the things the engine
+ *     product and the hosted product share (onboarding, repos, the model
+ *     key, billing, the runner itself and the screens that connect one).
+ *     Their cloud parts are hidden by tab, step, plan or request value
+ *     (see `gate`);
+ *   - `engine`: only what belongs to the engine product alone.
  *
  * `gate: "content"` marks an entry that is shared at route level but has
  * cloud-only behaviour inside it. It is gated by a body value, a run
@@ -39,13 +41,13 @@ const pipe: Classified = { surface: "pipeline" };
 // Desktop apps (apps/workspace/profiles/cloud.json: app_modules + dock_order)
 // ---------------------------------------------------------------------------
 export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
-  runners: { surface: "engine", note: "Machines and Servers tabs. The Fleet tab (routing, runner jobs) is hidden under pipeline." },
+  runners: { surface: "always", note: "Holds connect-this-computer. The Fleet tab's routing and runner jobs are hidden under pipeline." },
   team: eng,
   "project-interview": { surface: "engine", note: "Follow-up and gap-check turns use the model key when the account has one." },
-  onboarding: { surface: "engine", note: "Engine track only; the pipeline track, the track choice and the preview are hidden under pipeline." },
-  repos: { surface: "engine", note: "The auto-merge settings rows are hidden under pipeline." },
-  "model-key": { surface: "engine", note: "Shared and optional for an engine account." },
-  "budget-billing": { surface: "engine", note: "Engine plan and machine billing stay; hosted plans, budgets and the share-figures switch are hidden under hosted_plans." },
+  onboarding: { surface: "always", note: "The pipeline track, the track choice and the preview are hidden under pipeline." },
+  repos: { surface: "always", note: "The auto-merge settings rows are hidden under pipeline." },
+  "model-key": { surface: "always", note: "Optional for an engine account." },
+  "budget-billing": { surface: "always", note: "Hosted plans, budgets and the share-figures switch are hidden under hosted_plans." },
   themes: always,
   account: always,
   heritage: { surface: "always", note: "Shell build module, not an app of its own." },
@@ -128,8 +130,8 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   "interview-turn": eng,
   "interview-signals": eng,
   "repo-github-identity": eng,
-  runnerDevice: eng,
   // shared (route-level always on; cloud-only behaviour inside is gated by content)
+  runnerDevice: always,
   account: always,
   "account-notices": always,
   accountExport: always,
@@ -273,8 +275,8 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "runners/approvals/", surface: "pipeline" },
   // Fleet tab (routing settings, sandbox allowance commands): pipeline, per the design, which hides the Fleet tab under pipeline.
   // plan-consent belongs to the repos app's plan-consent panel, a pipeline plan feature.
-  // Decided as engine, left under the `runners/` rule: `check` (a runner action next to pause and drain), `repos` (runner repo
-  // placement, the design's "repos place"), and `revoke-all` (credential revoke, a safety path that must never be hidden).
+  // Left under the shared `runners/` rule: `check` (a runner action next to pause and drain), `repos` (which repos a runner
+  // serves), and `revoke-all` (credential revoke, a safety path that must never be hidden).
   { match: "runners/[id]/rank/", surface: "pipeline", note: "Fleet tab routing setting." },
   { match: "runners/[id]/labels/", surface: "pipeline", note: "Fleet tab routing setting." },
   { match: "runners/[id]/sandbox-commands/", surface: "pipeline", note: "Fleet tab sandbox allowance commands." },
@@ -315,18 +317,30 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "machine-boot/", surface: "engine" },
   { match: "github/create-repo/", surface: "engine" },
   { match: "runner/engine/", surface: "engine" },
+  // The machine job is the transport app backends use too: claim and progress are shared, the rest of it is the engine's.
+  { match: "runner/machine-job/claim/", surface: "always" },
+  { match: "runner/machine-job/[job_id]/progress/", surface: "always" },
   { match: "runner/machine-job/", surface: "engine" },
   { match: "runner/machine-login/", surface: "engine" },
   { match: "runner/setup/", surface: "engine" },
-  { match: "runner/device/", surface: "engine" },
-  { match: "runner/register/", surface: "engine" },
-  { match: "runner/hello/", surface: "engine" },
-  { match: "runner/heartbeat/", surface: "engine" },
-  { match: "runner/revoke/", surface: "engine" },
-  { match: "runner/wake/", surface: "engine" },
-  { match: "runner/git-ticket/", surface: "engine" },
   { match: "runner/github-identity/", surface: "engine" },
-  { match: "runners/", surface: "engine" },
+  // Signing in on a managed server, and moving a project between machines, are the engine's.
+  { match: "runners/[id]/claude-", surface: "engine" },
+  { match: "runners/[id]/gh-", surface: "engine" },
+  { match: "runners/repos/[id]/move/", surface: "engine" },
+  { match: "runners/repos/[id]/place/", surface: "engine" },
+  { match: "runners/repos/[id]/remove/", surface: "engine" },
+  { match: "runners/repos/[id]/switch/", surface: "engine" },
+  { match: "runners/repos/picker/", surface: "engine" },
+  // A runner and the machines that have one: shared, whatever the product.
+  { match: "runner/device/", surface: "always" },
+  { match: "runner/register/", surface: "always" },
+  { match: "runner/hello/", surface: "always" },
+  { match: "runner/heartbeat/", surface: "always" },
+  { match: "runner/revoke/", surface: "always" },
+  { match: "runner/wake/", surface: "always" },
+  { match: "runner/git-ticket/", surface: "always" },
+  { match: "runners/", surface: "always" },
   { match: "v1/engine/", surface: "engine" },
   { match: "v1/setups/", surface: "engine" },
   // platform plumbing
@@ -356,10 +370,10 @@ export function classifyWebRoute(entry: string): WebRouteRule | undefined {
   return WEB_ROUTE_RULES.find((rule) => (rule.match.endsWith("route.ts") ? entry === rule.match : entry.startsWith(rule.match)));
 }
 
-/** Pages outside the API tree that carry a surface. Root, `/link` and `install.sh` are engine plumbing. */
+/** Pages outside the API tree that carry a surface. Root, `/link` and `install.sh` are shared. */
 export const WEB_PAGES: Readonly<Record<string, Classified>> = {
   "app/route.ts": { surface: "always", note: "The root." },
-  "app/link/": { surface: "engine", note: "Machine code page (ON-2)." },
-  "app/install.sh/": { surface: "engine" },
+  "app/link/": { surface: "always", note: "Machine code page (ON-2)." },
+  "app/install.sh/": { surface: "always" },
   "app/(sitekit)/": { surface: "sitekit", note: "Site kit landing page." },
 };
