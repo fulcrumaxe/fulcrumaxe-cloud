@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { INSTRUCTION_FILE_EXCLUDES } from "../src/agentConfig.js";
 
 /**
  * D#2 H14c-SS (C59) SS-CONTRACT: the conformance test for "the agent loads
@@ -60,7 +61,8 @@ export async function hostileConfigViolations(backend: HostileConfigBackend, pro
   const strings = [
     ...withHostile.argv.flat(),
     ...withHostile.envs.flatMap((e) => Object.values(e)),
-    ...withHostile.writes.flatMap((w) => [w.path, w.content]),
+    // The runner's own settings name the instruction files it shuts out: exactly that list, a constant, is not the workspace's text.
+    ...withHostile.writes.flatMap((w) => [w.path, w.content.replace(JSON.stringify(INSTRUCTION_FILE_EXCLUDES), "[]")]),
   ];
   for (const needle of [...Object.keys(hostile), ...sentinelsOf(hostile)]) {
     if (strings.some((s) => s.includes(needle))) bad.push(`leak: "${needle}" reached argv, env or a written file`);

@@ -332,6 +332,24 @@ export function decodeCheckName(code: string): string {
   return name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '');
 }
 
+/**
+ * What starts a `merge_gate` note that names the protected file of a `protected_file_outside_spec` stop: a note beside that reason, never a reason of its own.
+ * Two underscores, because no gate reason holds two in a row (`file_list_incomplete` is a reason) and an encoded path never does; a test goes through every reason.
+ */
+const PROTECTED_FILE_PREFIX = 'file__';
+
+/** The path a note names, as stored; null when the text is a reason and not a note. The one place that tells them apart. */
+export function protectedFileNote(reason: string): string | null {
+  return reason.startsWith(PROTECTED_FILE_PREFIX) ? reason.slice(PROTECTED_FILE_PREFIX.length) : null;
+}
+
+/** The note for `path`, within a code's length: the whole path where it fits, else the file's own name. */
+export function protectedFileReason(path: string): string {
+  const max = 64 - PROTECTED_FILE_PREFIX.length;
+  const whole = encodeCheckName(path, path.length * 7);
+  return PROTECTED_FILE_PREFIX + (whole.length <= max ? whole : encodeCheckName(path.slice(path.lastIndexOf('/') + 1), max));
+}
+
 /** The last reason of a list that was cut: how many are not named. */
 export const CI_MORE_PREFIX = 'more_';
 

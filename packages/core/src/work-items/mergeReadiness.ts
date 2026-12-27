@@ -1,3 +1,4 @@
+import { protectedFileNote } from './driverEvents.js';
 import type { PoolClient } from 'pg';
 import { DEQUEUE_SUCCESS_CODES, DEQUEUE_UNSPECIFIED, PLATFORM_HOLD_CODE, answersPlatformHoldSql } from './driverEvents.js';
 import { ACTOR_YOU } from './queueIntent.js';
@@ -41,9 +42,9 @@ export function onlyPersonMerges(reasons: readonly string[]): boolean {
   return reasons.every((r) => PERSON_MERGES_REASONS.includes(r));
 }
 
-/** The reasons that still block the merge, in the order the gate recorded them. */
+/** The reasons that still block the merge, in the order the gate recorded them. The note naming a protected file is not one. */
 export function blockingReasons(reasons: readonly string[]): string[] {
-  return reasons.filter((r) => !PERSON_MERGES_REASONS.includes(r));
+  return reasons.filter((r) => !PERSON_MERGES_REASONS.includes(r) && protectedFileNote(r) === null);
 }
 
 // ---- D#694 B6-3: "Queued to merge", derived (never stored) ----------------------------------------------------------------------------------------------

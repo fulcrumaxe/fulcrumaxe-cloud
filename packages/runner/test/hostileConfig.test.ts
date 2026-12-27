@@ -276,6 +276,7 @@ describe("SS-ARGV, SS-FILES, SS-CONTENT: claude-code start and resume", () => {
   it("the base settings and MCP constants are exactly the specified objects (C66: one runner-owned PostToolUse hook; permissions come per role)", () => {
     // Written out literally, not from the constants, so a drift in either is caught.
     expect(FX_AGENT_SETTINGS).toEqual({
+      claudeMdExcludes: ["**/CLAUDE.md", "**/.claude/CLAUDE.md", "**/CLAUDE.local.md", "**/.claude/rules/**", "**/AGENTS.md", "**/.claude/AGENTS.md"],
       disableAllHooks: false,
       hooks: { PostToolUse: [{ hooks: [{ type: "command", command: `/bin/sh ${FX_AGENT_CONFIG_DIR}/limit-hook.sh`, timeout: 5 }] }] },
       permissions: { allow: [], deny: [] },

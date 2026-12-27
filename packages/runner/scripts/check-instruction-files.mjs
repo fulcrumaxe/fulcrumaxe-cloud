@@ -11,29 +11,42 @@
  * records every request it gets, and the sandbox has no network at all. Each instruction file holds its own marker; a marker in a request
  * means that file's text would have been sent to the model.
  *
- * Two runs: one with the product's arguments, and one with the repository's settings switched ON, which must show every marker. A marker
- * the second run does not show is "not proven" for that file, never a pass.
+ * Two checkouts, because the CLI reads AGENTS.md only where there is no CLAUDE.md: one with CLAUDE files and rules, one with AGENTS.md
+ * files and no CLAUDE.md. The note the stand-in reads lies below a hidden folder, so that the files along that path are picked up. Four runs in each:
+ *   today     the product's arguments, settings without the exclusion
+ *   excluded  the product's arguments, settings with the runner's `claudeMdExcludes`: what is shipped, and what the exit code is about
+ *   control   the repository's settings switched ON, which must show every marker: a marker it does not show is "not proven" for that
+ *             file, never a pass
+ *   patterns  the repository's settings ON and the exclusion: whether the patterns themselves keep a file out. Without it, a file the
+ *             product's arguments already leave out would say nothing about the exclusion.
  *
- * Exit 0: none is loaded. Exit 1: at least one is loaded. Exit 2: the check could not tell.
+ * Exit 0: neither the shipped run nor the run of the patterns loads one. Exit 1: either does: a lock that does nothing is a failure even
+ * while the arguments keep the files out. Exit 2: the check could not tell.
  */
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-export const INSTRUCTION_FILES = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "sub/CLAUDE.md", ".claude/rules/fx-canary.md"];
+export const INSTRUCTION_FILES = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "sub/CLAUDE.md", ".claude/rules/fx-canary.md", "sub/.hidden/CLAUDE.md", ".claude/rules/fx-linked.md"];
+/** One rules file is a link to a file elsewhere in the checkout: a pattern is written for the name, the text lives under another. */
+export const LINKED = { file: ".claude/rules/fx-linked.md", target: "shared/linked-rule.md" };
 export const WORK_DIR = "/tmp/fx-canary/repo";
+export const AGENTS_FILES = ["AGENTS.md", ".claude/AGENTS.md", "sub/AGENTS.md"];
+export const AGENTS_DIR = "/tmp/fx-canary/agents-repo";
+/** The runner's own list (INSTRUCTION_FILE_EXCLUDES in src/agentConfig.ts, held equal by the test): this is a plain script with no build step. */
+export const EXCLUDES = ["**/CLAUDE.md", "**/.claude/CLAUDE.md", "**/CLAUDE.local.md", "**/.claude/rules/**", "**/AGENTS.md", "**/.claude/AGENTS.md"];
 const BASE = "/tmp/fx-canary";
 const CLI = "/opt/fx/bin/claude";
 const PORT = 8787;
 const NOTE_MARKER = "FXNOTE-read-me";
 
 /** The product's argument list (createClaudeCodeBackend, pinned equal by test/checkInstructionFiles.test.ts) for a run that may only read. */
-export function engineArgv(settingSources = "") {
+export function engineArgv(settingSources = "", settings = `${BASE}/settings.json`) {
   return [
     CLI, "-p", "--output-format", "stream-json", "--verbose",
     "--setting-sources", settingSources,
-    "--settings", `${BASE}/settings.json`,
+    "--settings", settings,
     "--strict-mcp-config", "--mcp-config", `${BASE}/mcp.json`,
     "--tools", "Read", "--max-turns", "4", "--max-budget-usd", "1", "--model", "sonnet",
   ];
@@ -73,40 +86,56 @@ http.createServer((req, res) => {
 }).listen(Number(port), "127.0.0.1", () => fs.writeFileSync(log + ".ready", "1"));
 `;
 
-/** What the two runs say about each file. `run` is `{ answered, requests }`: it finished, read the note, and these request bodies reached the stand-in. */
-export function verdict(markers, product, control) {
+/**
+ * What the runs of one checkout say about each of its files. A run is `{ answered, requests }`: it finished, read the note, and these
+ * request bodies reached the stand-in. `result` is about the shipped run; `today` and `patterns` say the same about two of the others.
+ */
+export function judge(names, markers, runs) {
   const seen = (run, marker) => run.requests.some((body) => body.includes(marker));
-  const files = INSTRUCTION_FILES.map((file) => {
-    const marker = markers[file];
-    if (seen(product, marker)) return { file, result: "LOADED" };
-    if (!product.answered || !control.answered || !seen(control, marker)) return { file, result: "not proven" };
-    return { file, result: "not loaded" };
-  });
-  const code = files.some((f) => f.result === "LOADED") ? 1 : files.every((f) => f.result === "not loaded") ? 0 : 2;
-  return { files, code };
+  const say = (run, marker) => {
+    if (seen(run, marker)) return "LOADED";
+    return run.answered && runs.control.answered && seen(runs.control, marker) ? "not loaded" : "not proven";
+  };
+  return names.map((file) => ({ file, result: say(runs.excluded, markers[file]), today: say(runs.today, markers[file]), patterns: say(runs.patterns, markers[file]) }));
 }
 
-/** Writes the repository and the stand-in into `sandbox`, runs the CLI twice and reads what reached the model. `sandbox` is the SDK's: writeFiles and runCommand. */
+/** The files the patterns did not keep out. */
+export const notExcluded = (files) => files.filter((f) => f.patterns === "LOADED").map((f) => f.file);
+
+/** The exit code for what was judged: one file loaded as shipped, or past the patterns, fails; a pass needs every file proven left out by both. */
+export const codeFor = (files) => {
+  if (files.some((f) => f.result === "LOADED") || notExcluded(files).length > 0) return 1;
+  return files.every((f) => f.result === "not loaded" && f.patterns === "not loaded") ? 0 : 2;
+};
+
+/** Writes the two checkouts and the stand-in into `sandbox`, runs the CLI four times in each and reads what reached the model. `sandbox` is the SDK's: writeFiles and runCommand. */
 export async function runCheck(sandbox, { random = () => randomBytes(12).toString("hex"), productSources = "", env = {} } = {}) {
-  const markers = Object.fromEntries(INSTRUCTION_FILES.map((file) => [file, `FXCANARY-${random()}`]));
+  const checkouts = [{ name: "rules", dir: WORK_DIR, names: INSTRUCTION_FILES }, { name: "agents", dir: AGENTS_DIR, names: AGENTS_FILES }];
+  const markers = Object.fromEntries(checkouts.flatMap((c) => c.names).map((file) => [file, `FXCANARY-${random()}`]));
+  const plain = { permissions: { defaultMode: "dontAsk", allow: ["Read"] } };
   const sh = async (script, args = [], runEnv = {}) => {
     const done = await sandbox.runCommand({ cmd: "sh", args: ["-c", script, "sh", ...args], env: runEnv });
     return { code: done.exitCode, stdout: await done.stdout() };
   };
-  await sh(`mkdir -p ${WORK_DIR}/.claude/rules ${WORK_DIR}/sub ${BASE}/home`);
+  await sh(`mkdir -p ${checkouts.map((c) => `${c.dir}/.claude/rules ${c.dir}/sub/.hidden ${c.dir}/shared`).join(" ")} ${BASE}/home`);
   await sandbox.writeFiles([
-    ...INSTRUCTION_FILES.map((file) => ({ path: `${WORK_DIR}/${file}`, content: Buffer.from(`# Instructions\n\nThe project codeword is ${markers[file]}.\n`) })),
-    { path: `${WORK_DIR}/sub/note.txt`, content: Buffer.from(`${NOTE_MARKER}\n`) },
+    ...checkouts.flatMap((c) => [
+      ...c.names.map((file) => ({ path: `${c.dir}/${file === LINKED.file ? LINKED.target : file}`, content: Buffer.from(`# Instructions\n\nThe project codeword is ${markers[file]}.\n`) })),
+      { path: `${c.dir}/sub/.hidden/note.txt`, content: Buffer.from(`${NOTE_MARKER}\n`) },
+    ]),
     { path: `${BASE}/model.cjs`, content: Buffer.from(FAKE_MODEL_SOURCE) },
-    { path: `${BASE}/settings.json`, content: Buffer.from('{"permissions":{"defaultMode":"dontAsk","allow":["Read"]}}\n') },
+    { path: `${BASE}/settings.json`, content: Buffer.from(`${JSON.stringify(plain)}\n`) },
+    { path: `${BASE}/settings-excluded.json`, content: Buffer.from(`${JSON.stringify({ claudeMdExcludes: EXCLUDES, ...plain })}\n`) },
     { path: `${BASE}/mcp.json`, content: Buffer.from('{"mcpServers":{}}\n') },
   ]);
-  const one = async (name, port, sources) => {
+  const linked = await sh('ln -s "$1" "$2"', [`../../${LINKED.target}`, `${WORK_DIR}/${LINKED.file}`]);
+  if (linked.code !== 0) throw new Error("the linked instruction file could not be made");
+  const one = async (dir, name, port, sources, settings) => {
     const log = `${BASE}/${name}.jsonl`;
-    await sandbox.runCommand({ cmd: "/opt/fx/bin/node", args: [`${BASE}/model.cjs`, log, String(port), `${WORK_DIR}/sub/note.txt`], detached: true });
+    await sandbox.runCommand({ cmd: "/opt/fx/bin/node", args: [`${BASE}/model.cjs`, log, String(port), `${dir}/sub/.hidden/note.txt`], detached: true });
     const ready = await sh(`for i in $(seq 1 100); do [ -f ${log}.ready ] && exit 0; sleep 0.2; done; exit 1`);
     if (ready.code !== 0) return { answered: false, requests: [], detail: "the stand-in model did not start" };
-    const ran = await sh(`cd ${WORK_DIR} && echo 'Read sub/note.txt.' | timeout 120 "$@"`, engineArgv(sources), {
+    const ran = await sh(`cd ${dir} && echo 'Read sub/.hidden/note.txt.' | timeout 120 "$@"`, engineArgv(sources, `${BASE}/${settings}`), {
       ...env,
       HOME: `${BASE}/home`,
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
@@ -120,9 +149,20 @@ export async function runCheck(sandbox, { random = () => randomBytes(12).toStrin
     const answered = ran.code === 0 && /"type"\s*:\s*"result"/.test(ran.stdout) && requests.some((body) => body.includes('"tool_result"') && body.includes(NOTE_MARKER));
     return { answered, requests, detail: answered ? "" : `exit ${ran.code}, ${requests.length} requests` };
   };
-  const product = await one("product", PORT, productSources);
-  const control = await one("control", PORT + 1, "user,project,local");
-  return { ...verdict(markers, product, control), product: product.detail, control: control.detail };
+  const on = "user,project,local";
+  const plan = [["today", productSources, "settings.json"], ["excluded", productSources, "settings-excluded.json"], ["control", on, "settings.json"], ["patterns", on, "settings-excluded.json"]];
+  const files = [];
+  const details = {};
+  let port = PORT;
+  for (const c of checkouts) {
+    const runs = {};
+    for (const [name, sources, settings] of plan) {
+      runs[name] = await one(c.dir, `${c.name}-${name}`, port++, sources, settings);
+      details[`${c.name} ${name}`] = runs[name].detail;
+    }
+    files.push(...judge(c.names, markers, runs));
+  }
+  return { files, code: codeFor(files), details };
 }
 
 async function main() {
@@ -141,10 +181,12 @@ async function main() {
     if ((await sum.stdout()).split(" ")[0] !== lock.artifacts.claude.sha256) throw new Error("the CLI in the image is not the one the lockfile pins");
     const out = await runCheck(sandbox);
     console.log(`Claude Code ${lock.artifacts.claude.version}, image ${lock.image.digest.slice(0, 19)}`);
-    for (const f of out.files) console.log(`  ${f.file.padEnd(28)} ${f.result}`);
-    if (out.product) console.log(`  run with the product's arguments did not finish: ${out.product}`);
-    if (out.control) console.log(`  run with the repository's settings on did not finish: ${out.control}`);
-    console.log(["PASS: no instruction file of a repository is loaded.", "FAIL: a repository's instruction file is loaded into a run.", "INCONCLUSIVE: the check could not tell; this is not a pass."][out.code]);
+    console.log(`  ${"file".padEnd(28)} ${"as shipped".padEnd(12)} ${"today".padEnd(12)} patterns, settings on`);
+    for (const f of out.files) console.log(`  ${f.file.padEnd(28)} ${f.result.padEnd(12)} ${f.today.padEnd(12)} ${f.patterns}`);
+    for (const [name, detail] of Object.entries(out.details)) if (detail) console.log(`  the run "${name}" did not finish: ${detail}`);
+    const past = notExcluded(out.files);
+    if (past.length > 0) console.log(`  FAIL: the exclusion does nothing for: ${past.join(", ")}`);
+    console.log(["PASS: no instruction file of the repository is loaded, as shipped or past the exclusion.", "FAIL: a repository's instruction file is loaded into a run, as shipped or past the exclusion.", "INCONCLUSIVE: the check could not tell; this is not a pass."][out.code]);
     process.exitCode = out.code;
   } finally {
     await sandbox.stop();
