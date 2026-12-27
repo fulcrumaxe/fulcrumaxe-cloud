@@ -174,7 +174,9 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
         // A Stop saved while the gate was arming found nothing to take back: look again now that the arm is recorded. The same for an arm the gate now holds for private-only work.
         // A runner check that holds is only known from the gate's own answer (the repository's own green check can lift one that was not run), so it is passed on.
         const checkHeld = "reasons" in out && out.reasons.some((r) => r.startsWith("check_"));
-        if (out.outcome === "merge_enqueued" || checkHeld || ("reasons" in out && out.reasons.includes("private_paths_left"))) await disarmHeld({ pool, openGitHub: async (p, target) => (await import("./mergeQueue")).openQueueGitHub(p, open, target) }, { accountId: input.accountId, workItemId: input.workItemId, checkHeld });
+        // An arm of ours stands under a Spec version no person approved: taken back.
+        const specHeld = "reasons" in out && out.reasons.some((r) => r === "protected_spec_unapproved" || r === "spec_unapproved_files_unread" || r === "protected_spec_unapproved_armed");
+        if (out.outcome === "merge_enqueued" || checkHeld || ("reasons" in out && out.reasons.includes("private_paths_left")) || specHeld) await disarmHeld({ pool, openGitHub: async (p, target) => (await import("./mergeQueue")).openQueueGitHub(p, open, target) }, { accountId: input.accountId, workItemId: input.workItemId, checkHeld, ...(specHeld ? { specHeld } : {}) });
         return out.outcome === "refused" ? { outcome: "refused", reason: out.reason, landed: undefined } : { outcome: out.outcome, headSha: out.headSha, reasons: out.reasons, status: out.status, landed: out.landed };
       } catch (err) {
         const e = err as { name?: string; reason?: string };

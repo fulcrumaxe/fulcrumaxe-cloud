@@ -423,8 +423,13 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   // Why a person has to merge whatever the reviewers say (specList.ts): a protected file outside the Spec's list, or a file list that could
   // not be read in full. Decided before the review status is posted: on a held head the status is withheld when auto-merge is switched on,
   // so it cannot complete on this head. Otherwise the status is posted as ever, so the person can merge where it is a required check.
-  const personStops: Array<"protected_file_outside_spec" | "file_list_incomplete"> = [];
+  const personStops: Array<"protected_file_outside_spec" | "file_list_incomplete" | "protected_spec_unapproved_armed"> = [];
   let protectedFile: string | undefined;
+  // A protected place listed in the Spec is let through because a person approved the Spec with that list. Where no person approved this very version, the cloud
+  // does not merge by itself, whichever protected place it is; a list not read, or not read whole, cannot rule one out.
+  let specUnapproved = !ctx.specApproved;
+  // Whether that hold is only for a list that could not rule a protected file out: the person is told which.
+  let listUnread = false;
   // A paired change never makes the Spec's private-only edits, so it is not the whole item: a person merges (privateNeeds.ts). Read from the Spec and the pairing each time, in every execution mode.
   const privateLeft = publicPr !== null && (await withTenant(pool, accountId, (client) => readPrivateOnlyNeeds(client, accountId, workItemId))) !== null;
   if (readable) {
@@ -465,12 +470,17 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         : await listChangedFiles(http, { owner: ctx.owner, name: ctx.name, pr: prNumber });
     if (!files.ok) throw new Error(`merge gate: files ${files.reason}`);
     // An empty list is one that was not read here (a stop made it moot, or a place that names no files), never proof.
-    workflowsUntouched = !files.truncated && files.files.length > 0 && !files.files.some((f) => [f.path, f.previousPath].some((p) => typeof p === "string" && WORKFLOW_PATH.test(p)));
+    workflowsUntouched = !files.truncated && files.files.length > 0 && !files.files.some((f) => f.previousPathUnknown === true) && !files.files.some((f) => [f.path, f.previousPath].some((p) => typeof p === "string" && WORKFLOW_PATH.test(p)));
     // A runner_local change is held to the list at `done`, and its unseen diff already requires the security reviewer.
     const outside = runnerLocal ? null : outsideSpecList(files.files, ctx.acceptanceFiles);
     protectedFile = outside?.paths.find(isProtectedPath);
     if (protectedFile !== undefined) personStops.push("protected_file_outside_spec");
     if (outside !== null && files.truncated) personStops.push("file_list_incomplete");
+    const touchesProtected = touchesProtectedPath(files.files);
+    // A rename whose old name was not given (the paths-only read of a `runner_local` repository) may have left a protected place: the list is then not whole.
+    const listPartial = files.truncated || files.files.some((f) => f.previousPathUnknown === true);
+    specUnapproved &&= listPartial || files.files.length === 0 || touchesProtected;
+    listUnread = !touchesProtected;
     const plan = reviewPlanFor({
       tier: ctx.tier,
       securityDiffTriggerFired: securityTriggers({ files: files.files, truncated: files.truncated, outsideSpecList: outside !== null && outside.paths.length > 0, protectedPath: outside !== null && touchesProtectedPath(files.files) }).length > 0,
@@ -485,7 +495,9 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
     // A paired item's public head is read once more right before the post: a status never goes on a head that moved after the checks above.
     const stillThere = publicPr === null || (await mergePort.getPullRequest(mergeRef)).headSha === mergeHead;
     // The go phase posts nothing: the status is the order phase's signal for a repository without CI, and never merge authority (the rows above decide).
-    const heldAndArmed = (personStops.length > 0 || privateLeft) &&(await mergePort.getPullRequest(mergeRef)).autoMergeArmed !== false;
+    const heldAndArmed = (personStops.length > 0 || privateLeft || specUnapproved) && (await mergePort.getPullRequest(mergeRef)).autoMergeArmed !== false;
+    // With GitHub's auto-merge switched on, our unposted status is what keeps it from completing; the stop then says so, so that a person can switch it off.
+    if (specUnapproved && heldAndArmed && extraBlockReasons.length === 0) personStops.push("protected_spec_unapproved_armed");
     // The one writer of the commit's status, from the state that is true now: a runner's check that holds it over everything, else success where the reviews clear it.
     // A check not run that a required check of the repository's own stands in for does not hold.
     const readStanding = async () => {
@@ -500,6 +512,9 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         return false;
       }
     };
+    // With GitHub's auto-merge on, a success we posted earlier on this commit would let it complete under a Spec version no person approved: it is taken back.
+    const takeBackSuccess = specUnapproved && heldAndArmed && (await withTenant(pool, accountId, async (client) =>
+      (await client.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'review_status' AND code = 'posted' AND head_sha = $3 LIMIT 1", [accountId, workItemId, headSha])).rows.length > 0));
     const live = go === undefined && stillThere;
     let standing = live ? await readStanding() : null;
     const clears = live && standing === null && reviewMode !== "runner_local_off" && extraBlockReasons.length === 0 && !heldAndArmed && gateReviewerReasons(plan.roles, rows, reviewMode).length === 0;
@@ -517,7 +532,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         )).rows[0],
       );
       const wasHeld = marked !== undefined && marked.code !== "held_lifted";
-      const next = standing !== null ? (standing === "not_run" ? "not_run" : "failed") : wasHeld && !clears ? "lifted" : null;
+      const next = standing !== null ? (standing === "not_run" ? "not_run" : "failed") : (wasHeld && !clears) || takeBackSuccess ? "lifted" : null;
       // A success that did not post leaves the hold on the commit: not lifted, and asked again like any other write.
       const written = next !== null ? await write(next) : !(clears && wasHeld && status !== "posted");
       heldWriteFailed = !written;
@@ -673,10 +688,12 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       workItemId,
       pr: mergeRef,
       // The go phase binds to the head the runner attested (the order's); the order phase to the head just read.
-      ...(publicPr !== null ? { reviewedHeadSha: headSha, expectedHeadSha: go?.attestation.publicHead ?? mergeHead } : input.expectedHeadSha !== undefined ? { expectedHeadSha: input.expectedHeadSha } : {}),
+      // The head read here, or the one the caller names: the file list above and the merge are of one commit, and a head that moved answers `head_moved`.
+      ...(publicPr !== null ? { reviewedHeadSha: headSha, expectedHeadSha: go?.attestation.publicHead ?? mergeHead } : { expectedHeadSha: input.expectedHeadSha ?? headSha }),
       extraBlockReasons,
       workflowsUntouched,
-      ...(privateLeft ? { autoMergeHolds: ["private_paths_left"] as const } : {}),
+      // Only the automatic merge is held: a person merges as before. Beside another stop it is not added: nothing merges anyway, and that stop may have left the files unread.
+      autoMergeHolds: [...(privateLeft ? ["private_paths_left" as const] : []), ...(specUnapproved && extraBlockReasons.length === 0 ? [listUnread ? ("spec_unapproved_files_unread" as const) : ("protected_spec_unapproved" as const)] : [])],
       // D#598 P1d-1: a paired item's public pull request has its author checked whatever its repository reports about itself.
       ...(publicPr !== null ? { pairedPublic: true } : {}),
       ...(input.expectedSignals !== undefined ? { expectedSignals: input.expectedSignals } : {}),
@@ -790,5 +807,6 @@ async function provisionalLocalFiles(priv: LocalGitHubHttp, pub: LocalGitHubHttp
   const second = await listChangedFilesLocal(pub, b);
   if (!second.ok) return second;
   const seen = new Set(first.files.map((f) => f.path));
-  return { ok: true, files: [...first.files, ...second.files.filter((f) => !seen.has(f.path))], truncated: first.truncated || second.truncated };
+  // An entry with an unknown old name is kept beside a same-named one, so that the combined list still says so.
+  return { ok: true, files: [...first.files, ...second.files.filter((f) => !seen.has(f.path) || f.previousPathUnknown === true)], truncated: first.truncated || second.truncated };
 }

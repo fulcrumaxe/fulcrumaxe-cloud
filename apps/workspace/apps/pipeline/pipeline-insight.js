@@ -193,6 +193,9 @@ const REASON_WORDS = {
   check_not_run: "the current check command has not passed on this commit",
   auto_merge_not_allowed: "auto-merge is not allowed",
   private_paths_left: "the Spec also asks for private-only files, so a person merges",
+  protected_spec_unapproved: "the change touches protected files and no person approved this version of the Spec before the build started, so a person has to merge it",
+  spec_unapproved_files_unread: "the list of changed files could not be read in full and no person approved this version of the Spec before the build started, so a person has to merge it",
+  protected_spec_unapproved_armed: "GitHub's auto-merge is on for this pull request, and no person approved this version of the Spec before the build started (protected files, or a file list not read in full): switch auto-merge off, press Check the merge, then merge it yourself",
   held_stopped_by_person: "you stopped this item at its spending question, so the cloud did not merge it",
   held_parent_halted: "the item this is part of was cancelled, so the cloud did not merge it",
   held_parent_ended: "the item this is part of is closed or already merged, so the cloud did not merge it",
@@ -753,6 +756,8 @@ export const PERSON_MERGES_REASONS = [
   "review_round_cap",
   "review_compute_cap",
   "private_paths_left",
+  "protected_spec_unapproved",
+  "spec_unapproved_files_unread",
 ];
 
 /** One fixed sentence per blocking gate reason. Only the cloud's own words: never model text, GitHub text or a raw code. */
@@ -1052,6 +1057,15 @@ export function personMergeStop(data) {
   };
 }
 
+/**
+ * Why a change that is ready did not merge by itself, for the gate's holds of the automatic merge under a Spec version no person approved. A notice inside the
+ * ready banner, never a block: the person may merge. Fixed words.
+ */
+export const AUTO_MERGE_HELD_SENTENCES = Object.freeze({
+  protected_spec_unapproved: "The cloud did not merge this by itself: the change touches protected files and no person approved this version of the Spec before the build started. You can still merge it on GitHub.",
+  spec_unapproved_files_unread: "The cloud did not merge this by itself: the list of changed files could not be read in full, and no person approved this version of the Spec before the build started. Look over the files on GitHub; you can still merge it there.",
+});
+
 /** The "Ready to merge" banner, only at review_passed, with the repo's real auto-merge setting. When something still blocks the merge it says what, in fixed words, and offers no link. */
 export function readyBanner(data) {
   if (!data || data.stage !== "review_passed") return null;
@@ -1067,13 +1081,17 @@ export function readyBanner(data) {
     const pub = publicChangeView(data);
     return { blocked: true, personMerges: true, title: "A person needs to finish this", detail: hold, autoMerge: false, autoMergeText: "", url: pub !== null && pub.prUrl !== null ? pub.prUrl : pullUrl(data) };
   }
+  const held = (newestGateReasons(data) ?? []).find((r) => Object.hasOwn(AUTO_MERGE_HELD_SENTENCES, r));
   return {
     blocked: false,
     title: "Ready to merge",
     detail: "Every required reviewer passed.",
     autoMerge: data.auto_merge === true,
-    autoMergeText: data.auto_merge === true ? "Auto-merge is on for this repo: it merges once the merge gate and CI are green." : "Auto-merge is off for this repo: a person merges the pull request on GitHub.",
-    url: pullUrl(data),
+    // A held change is not about to merge by itself, so the setting's own sentence gives way to why.
+    autoMergeText: held !== undefined ? AUTO_MERGE_HELD_SENTENCES[held] : data.auto_merge === true ? "Auto-merge is on for this repo: it merges once the merge gate and CI are green." : "Auto-merge is off for this repo: a person merges the pull request on GitHub.",
+    ...(held !== undefined ? { held: true } : {}),
+    // Where the person is told to merge it, a paired change's link is its public pull request.
+    url: (held !== undefined && publicChangeView(data)?.prUrl) || pullUrl(data),
   };
 }
 
@@ -1461,7 +1479,7 @@ export function createInsightPanel(deps) {
       { class: "pl-ins-ready", "data-testid": "pl-ready", role: "status" },
       h("strong", null, b.title + ". "),
       b.detail + " ",
-      h("span", { "data-testid": "pl-ready-merge", "data-auto-merge": b.autoMerge ? "on" : "off" }, b.autoMergeText + " "),
+      h("span", { class: b.held ? "pl-ins-notice" : null, "data-testid": "pl-ready-merge", "data-auto-merge": b.autoMerge ? "on" : "off" }, b.autoMergeText + " "),
       b.url ? h("a", { href: b.url, target: "_blank", rel: "noopener noreferrer", "data-testid": "pl-ready-link" }, "Open the pull request on GitHub") : null
     );
   }

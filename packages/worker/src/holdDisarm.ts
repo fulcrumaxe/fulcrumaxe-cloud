@@ -4,6 +4,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { readPublicPull } from "@fx/core/src/repos/planePushRecord.js";
 import { ARM_WINDOW_DAYS, HELD_STAGES } from "@fx/core/src/work-items/mergeHold.js";
 import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
+import { specApprovedSql } from "@fx/core/src/work-items/specApproval.js";
 import { GATE_ASK_HELD, readMergeStartHold, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { HOLD_SEEN, PLATFORM_HOLD_CODE, TAKE_BACK_ASKED_CODE, TAKE_BACK_ASKED_KEY, recordDriverEvent, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
@@ -31,7 +32,7 @@ export type DisarmPort = ArmPort &
 /** The merge gate's client for one repository; `code` is a paired item's public repository, whose pull request holds the arm. Null where the cloud does not reach GitHub (a repository on the person's machine). */
 export type OpenDisarmGitHub = (pool: Pool, target: { accountId: string; repoId: string; code: { owner: string; name: string } | null }) => Promise<DisarmPort | null>;
 
-export type HoldKind = "stopped" | "stage" | "dial" | "private" | "start" | "check";
+export type HoldKind = "stopped" | "stage" | "dial" | "private" | "start" | "check" | "spec";
 
 export type DisarmOutcome = "no_hold" | "nothing_armed" | "taken_back" | "person_arm_left" | "owner_unknown" | "merge_won" | "could_not";
 
@@ -70,7 +71,7 @@ export async function heldArms(c: Pick<PoolClient, "query">, accountId: string, 
   // The private-work hold and the gate's own holds are not columns: the armed items nothing else holds are asked one by one, so a healthy one takes no slot.
   for (let after = "0"; ; ) {
     const others = await read("w.halted_at IS NULL AND w.stage = 'review_passed' AND r.settings->'autoMerge' = 'true'::jsonb AND arm.seq > $7::bigint", HELD_ARMS_PAGE, [after]);
-    for (const row of others) if ((await readPrivateOnlyNeeds(c, accountId, row.id)) !== null || (await readMergeStartHold(c as PoolClient, accountId, row.id)) !== null || (await checkHolds(c, accountId, row.id, row.repo_id, { seq: row.arm_seq, head_sha: row.arm_head }))) rows.push(row);
+    for (const row of others) if ((await readPrivateOnlyNeeds(c, accountId, row.id)) !== null || (await readMergeStartHold(c as PoolClient, accountId, row.id)) !== null || (await checkHolds(c, accountId, row.id, row.repo_id, { seq: row.arm_seq, head_sha: row.arm_head })) || (await specArrived(c, accountId, row.id, row.arm_seq))) rows.push(row);
     if (others.length < HELD_ARMS_PAGE) break;
     after = others[others.length - 1]!.arm_seq;
   }
@@ -105,7 +106,22 @@ async function checkHolds(c: Pick<PoolClient, "query">, accountId: string, workI
   return standing !== "not_run" || (await checkTakeBackPending(c, accountId, workItemId, arm.seq));
 }
 
-async function readHeld(c: PoolClient, accountId: string, workItemId: string, dialOff: boolean, checkHeld: boolean): Promise<Held | "no_hold" | "nothing_armed" | "merge_won"> {
+/**
+ * Whether a Spec version nobody approved (specApproval.ts) was written for the item after this arm: what was armed was judged by an older one. The take-back asks
+ * the gate again, which arms afresh where the new version leaves nothing to hold. A planned PR keeps its pinned version, so it never has one.
+ */
+async function specArrived(c: Pick<PoolClient, "query">, accountId: string, workItemId: string, armSeq: string): Promise<boolean> {
+  const { rows } = await c.query(
+    `SELECT 1 FROM spec_versions s JOIN work_item_driver_events e ON e.account_id = s.account_id AND e.work_item_id = s.work_item_id AND e.seq = $3::bigint
+      WHERE s.account_id = $1 AND s.work_item_id = $2 AND s.erased_at IS NULL AND s.created_at > e.created_at
+        AND s.version = (SELECT max(n.version) FROM spec_versions n WHERE n.account_id = s.account_id AND n.work_item_id = s.work_item_id AND n.erased_at IS NULL)
+        AND NOT ${specApprovedSql("s", "s.work_item_id")}`,
+    [accountId, workItemId, armSeq],
+  );
+  return rows.length > 0;
+}
+
+async function readHeld(c: PoolClient, accountId: string, workItemId: string, dialOff: boolean, checkHeld: boolean, specHeld: boolean): Promise<Held | "no_hold" | "nothing_armed" | "merge_won"> {
   const item = (
     await c.query<{ repo_id: string | null; stage: string; halted: boolean; halt_epoch: string }>(
       "SELECT repo_id, stage, halted_at IS NOT NULL AS halted, halt_epoch::text AS halt_epoch FROM work_items WHERE account_id = $1 AND id = $2",
@@ -135,7 +151,9 @@ async function readHeld(c: PoolClient, accountId: string, workItemId: string, di
             ? { kind: "start", key: `start:${arm.seq}`, takesPersons: false }
             : item.stage === "review_passed" && arm !== null && (checkHeld || (await checkHolds(c, accountId, workItemId, item.repo_id, arm)))
               ? { kind: "check", key: `check:${arm.seq}`, takesPersons: false }
-              : null;
+              : item.stage === "review_passed" && arm !== null && (specHeld || (await specArrived(c, accountId, workItemId, arm.seq)))
+                ? { kind: "spec", key: `spec:${arm.seq}`, takesPersons: false }
+                : null;
   if (hold === null) return "no_hold";
   if (arm !== null) {
     const { rows } = await c.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merged_via_queue' AND seq > $3 LIMIT 1", [accountId, workItemId, arm.seq]);
@@ -216,7 +234,7 @@ async function askLater(c: PoolClient, accountId: string, workItemId: string, he
   if (held.arm === null) return;
   // Every take-back is recorded before it is sent, so a removal older than it is not read as its answer. A start or check hold's record also asks the gate again: it
   // is the one writer of the commit's status, and for a check hold found from the rows nothing else would ask it.
-  if (held.hold.kind !== "start" && held.hold.kind !== "check") {
+  if (held.hold.kind !== "start" && held.hold.kind !== "check" && held.hold.kind !== "spec") {
     await recordDriverEvent(c, accountId, { workItemId, kind: "platform_check", code: TAKE_BACK_ASKED_CODE, dedupeKey: `${TAKE_BACK_ASKED_KEY}${held.arm.seq}` });
     return;
   }
@@ -240,13 +258,13 @@ async function unanswered(c: PoolClient, accountId: string, workItemId: string, 
 /**
  * Takes back what can still merge a held item's pull request, and records what it found. `dialOff`: the repository's auto-merge was just turned off.
  */
-export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHub }, input: { accountId: string; workItemId: string; dialOff?: boolean; checkHeld?: boolean }): Promise<DisarmOutcome> {
+export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHub }, input: { accountId: string; workItemId: string; dialOff?: boolean; checkHeld?: boolean; specHeld?: boolean }): Promise<DisarmOutcome> {
   const { accountId, workItemId } = input;
   const failedLine = (): void => console.warn(JSON.stringify({ event: "hold.disarm_failed", account_id: accountId, work_item_id: workItemId }));
   let held: Held | null = null;
   const write = (work: (c: PoolClient) => Promise<void>) => withTenant(deps.pool, accountId, work);
   try {
-    const read = await withTenant(deps.pool, accountId, (c) => readHeld(c, accountId, workItemId, input.dialOff === true, input.checkHeld === true));
+    const read = await withTenant(deps.pool, accountId, (c) => readHeld(c, accountId, workItemId, input.dialOff === true, input.checkHeld === true, input.specHeld === true));
     if (typeof read === "string") return read;
     held = read;
     const { hold, arm } = read;
@@ -309,7 +327,7 @@ export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHu
       if (refused) await record(c, accountId, workItemId, read, { code: HOLD_SEEN.couldNot }, extra);
       else if (lost) await record(c, accountId, workItemId, read, await unanswered(c, accountId, workItemId, read), extra);
     });
-    if ((hold.kind === "start" || hold.kind === "check") && (takeAuto || takeEntry)) await markWorkPending("stage-resume-sweep");
+    if ((hold.kind === "start" || hold.kind === "check" || hold.kind === "spec") && (takeAuto || takeEntry)) await markWorkPending("stage-resume-sweep");
     if (refused || lost) {
       failedLine();
       return "could_not";

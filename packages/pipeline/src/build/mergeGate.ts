@@ -498,6 +498,12 @@ export type MergeBlockReason =
   | "file_list_incomplete"
   /** Two planes: the approved Spec asks for changes to private-only paths, which a paired change never makes: a person does them, and merges. */
   | "private_paths_left"
+  /** The change touches protected places and no person approved this very version of the Spec: the automatic merge is held, a merge by hand is not. */
+  | "protected_spec_unapproved"
+  /** The same hold where the file list was not read in full, so that no protected file could be ruled out. */
+  | "spec_unapproved_files_unread"
+  /** The same while GitHub's own auto-merge is switched on for the pull request: the platform's status is left unset, so a person switches it off first. */
+  | "protected_spec_unapproved_armed"
   /** D#6 CLOUD-POSTS-FX-GATE1 PR 1c: a cloud item's public head carries an `fx-gate1` that our App's bot did not post (a person, a token or another app); it is not counted. */
   | "gate1_status_foreign"
   /** Two planes: the item's repository is paired and its public pull request is not open (not opened yet, closed or merged). The private copy never merges in its place. */
@@ -1210,7 +1216,7 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
  * fix does not make worse. `public_head_unrecorded` is NOT here: the round's start answers review-again for a public head that is not the stamped one, so it would start nothing and loop the review. Every other stop (a reviewer, CI, the author, a draft, a stacked item, a person-managed branch, an unreviewed public head, order, a busy repository) keeps the gate's own
  * answer: no paid round runs for an item held for those. The stop itself stays in the reasons; the gate runs all its checks again once the round has put a new head up.
  */
-const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left", "install_unrecorded", "no_required_checks"];
+const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left", "protected_spec_unapproved", "spec_unapproved_files_unread", "install_unrecorded", "no_required_checks"];
 
 /** Bug 147: whether GitHub now calls the pull request conflicting at the gated head. Only a clear `dirty` with `mergeable: false` counts; a read that fails or is not settled is "no" (the stop stands as it was). */
 async function isConflicting(github: MergeGateGitHubPort, pr: PullRequestRef, headSha: string): Promise<boolean> {

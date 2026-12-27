@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { BLOCKING_SENTENCES, PERSON_MUST_MERGE_REASONS, personMergeStop, readyBanner } from "../apps/pipeline/pipeline-insight.js";
+import { AUTO_MERGE_HELD_SENTENCES, BLOCKING_SENTENCES, PERSON_MERGES_REASONS, PERSON_MUST_MERGE_REASONS, personMergeStop, readyBanner } from "../apps/pipeline/pipeline-insight.js";
 import { APPROVE_SENTENCES, STARTED_GRACE_MS, createApprove } from "../apps/pipeline/pipeline-actions.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -147,5 +147,28 @@ describe("the note under Check the merge reflects the outcome, and pressing agai
     expect(app).toMatch(/personMergeStop\(activity\)/);
     expect(app).toMatch(/approver\.effective\(openItem, live, gateNote, split\)/);
     expect(app).toMatch(/approveView\(openItem, approver, live, waiting \? runs : null, gateNote, split\)/);
+  });
+});
+
+describe("a ready change the cloud did not merge by itself, under a Spec version nobody approved", () => {
+  it.each(Object.entries(AUTO_MERGE_HELD_SENTENCES))("says why for %s, and does not block the merge", (code, sentence) => {
+    const b = readyBanner(stop([code]));
+    expect(b).toMatchObject({ blocked: false, title: "Ready to merge", held: true, autoMerge: true, autoMergeText: sentence, url: PUBLIC_PR });
+    expect(personMergeStop(stop([code]))).toBeNull();
+  });
+
+  it("has a sentence for both holds, each naming its own cause", () => {
+    expect(Object.keys(AUTO_MERGE_HELD_SENTENCES)).toEqual(["protected_spec_unapproved", "spec_unapproved_files_unread"]);
+    expect(AUTO_MERGE_HELD_SENTENCES.protected_spec_unapproved).toContain("touches protected files");
+    expect(AUTO_MERGE_HELD_SENTENCES.spec_unapproved_files_unread).toContain("could not be read in full");
+    for (const code of Object.keys(AUTO_MERGE_HELD_SENTENCES)) expect(PERSON_MERGES_REASONS).toContain(code);
+  });
+
+  it("says nothing of it for an item without the hold", () => {
+    for (const [reasons, auto, text] of [[[], true, "Auto-merge is on for this repo: it merges once the merge gate and CI are green."], [["auto_merge_not_allowed"], false, "Auto-merge is off for this repo: a person merges the pull request on GitHub."]]) {
+      const b = readyBanner({ ...stop(reasons), auto_merge: auto });
+      expect(b).toMatchObject({ blocked: false, autoMergeText: text });
+      expect(b).not.toHaveProperty("held");
+    }
   });
 });

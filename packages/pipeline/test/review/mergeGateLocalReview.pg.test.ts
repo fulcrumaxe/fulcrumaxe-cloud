@@ -126,6 +126,18 @@ describe("runner_local: every condition met", () => {
     expect(LOCAL_REVIEW_DESCRIPTION.length).toBeLessThanOrEqual(140);
   });
 
+  it.each([
+    ["a protected path", [{ filename: "scripts/deploy.sh", patch: "@@\n+x", changes: 1 }], "protected_spec_unapproved"],
+    ["a list too long to read whole", Array.from({ length: 3001 }, (_v, i) => ({ filename: `docs/page-${i}.md`, patch: "@@\n+x", changes: 1 })), "spec_unapproved_files_unread"],
+    ["a rename whose old name is not given (here, out of a protected place)", [{ filename: "docs/deploy.md", previous_filename: "scripts/deploy.sh", status: "renamed", patch: "@@\n+x", changes: 1 }], "spec_unapproved_files_unread"],
+  ])("%s under a Spec version no person approved: the cloud does not merge by itself", async (_name, files, code) => {
+    const w = await world({ repo: { files } });
+    await passBoth(w);
+    const out = await gate(w);
+    expect(reasonsOf(out)).toContain(code);
+    expect(w.gh.merges).toEqual([]);
+  });
+
   it("a ruleset that applies to the base branch is protection too, for a repo that is not behind the fence", async () => {
     const w = await world({ executionMode: "sandbox", repo: { protectedWithoutChecks: false, rulesetRules: [{ type: "pull_request" }] } });
     await passBoth(w, { runtime: "production" });

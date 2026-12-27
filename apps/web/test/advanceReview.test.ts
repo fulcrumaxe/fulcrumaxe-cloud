@@ -78,6 +78,13 @@ describe("the review stage's merge gate (D#6 R2b)", () => {
     expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool: expect.anything(), openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM, checkHeld: true });
   });
 
+  it.each(["protected_spec_unapproved", "spec_unapproved_files_unread", "protected_spec_unapproved_armed"])("tells the take-back that the Spec version is not approved (%s)", async (reason) => {
+    mocks.disarmHeld.mockReset();
+    mocks.runMergeGateForItem.mockResolvedValue({ outcome: "ready_human_merges", headSha: "a".repeat(40), reasons: [reason], status: "posted" });
+    await createReviewDeps(async () => ({}) as never).mergeGate(fakePool(true).pool, { accountId: ACCOUNT, workItemId: ITEM, prNumber: 7 });
+    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool: expect.anything(), openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM, checkHeld: false, specHeld: true });
+  });
+
   it("hands the gate the real per-repo opt-in port, which reads the stored setting under the account's own tenant", async () => {
     const deps = createReviewDeps(async () => ({}) as never);
     const { pool, statements } = fakePool(true);
