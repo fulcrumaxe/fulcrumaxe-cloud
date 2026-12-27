@@ -1,7 +1,7 @@
 import type { AppCredentialsSource } from "./appCredentials.js";
 import { ADD_DISCUSSION_COMMENT_DOCUMENT, type RetractionSurface } from "./retraction.js";
 import { GH_OWNER_LOGIN_RE, GH_REPO_NAME_RE } from "./eventMapper.js";
-import { ENGINE_CHECKS_READ_PERMISSIONS, getInstallationToken, ISSUE_READ_PERMISSIONS, PLANE_PARITY_PERMISSIONS, RECEIPT_BLOCK_PERMISSIONS, RETRACTION_PERMISSIONS, REVERT_PR_PERMISSIONS, SETUP_FINISH_PERMISSIONS, SETUP_LABELS_PERMISSIONS, SETUP_READY_PERMISSIONS, type AccessTokenRequester, type InstallationTokenCache } from "./installationToken.js";
+import { CHECK_ANNOTATIONS_PERMISSIONS, ENGINE_CHECKS_READ_PERMISSIONS, getInstallationToken, ISSUE_READ_PERMISSIONS, PLANE_PARITY_PERMISSIONS, RECEIPT_BLOCK_PERMISSIONS, RETRACTION_PERMISSIONS, REVERT_PR_PERMISSIONS, SETUP_FINISH_PERMISSIONS, SETUP_LABELS_PERMISSIONS, SETUP_READY_PERMISSIONS, type AccessTokenRequester, type InstallationTokenCache } from "./installationToken.js";
 import { REVERT_PR_DOCUMENT, revertPrVariables } from "./revertPr.js";
 import { MERGE_ARM_READ_DOCUMENT, pinnedMergeGateBody, pinnedMergeQueueReadBody, pinnedRequiredChecksBody } from "./mergeGateGraphql.js";
 import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetector.js";
@@ -59,6 +59,8 @@ import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetecto
  *   - `repo_signals` D#291 PI-6b: the project interview's read of the shape of ONE repository, on the read-only (`team_readonly`) App ONLY: a client for any other App kind is refused before a token is minted. Token: the
  *                  `preview_read` purpose (cached like any `preview_read` one; the path list below is the boundary, since that token holds contents:read). GET alone, no query, no body, and
  *                  exactly: `languages`, the root `contents` listing, `contents/<one of package.json, pyproject.toml, go.mod, Cargo.toml>` and `contents/<a README name>`. Everything else is `path_refused`, and its log line never carries GitHub's message.
+ *   - `check_annotations` what a failed check said, for a fix round. Token: the `check_annotations` purpose (`checks: read`, `pull_requests: read`, one repository, fresh, revoked by `close()`). GET alone, three routes:
+ *                  `commits/<40 hex>/check-runs`, `check-runs/<digits>/annotations` and `pulls/<digits>/files`. Everything else is `path_refused`.
  *   - `retraction` D#7 DP7b-w: a correction on the ONE surface a deprecation notice was recorded on. Token: the `retraction` purpose (one key, by surface: `contents: write` for a
  *                  release, `issues: write` for a comment, `discussions: write` for a Discussion; one repository, minted fresh and revoked by `close()`). The client is pinned to
  *                  the surface it was opened for and allows exactly: a release, `GET` it and `PATCH` it once with a body whose only key is `body`; a comment, `POST /issues/<n>/comments`
@@ -78,7 +80,7 @@ import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetecto
  *     GitHub's own `message` cut short. It never hears a token, a header or a request body.
  */
 
-export type InstallationHttpKind = "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "item_issue_close" | "issue_read" | "engine_checks_read" | "setup_finish" | "setup_ready" | "repo_signals" | "leak_response";
+export type InstallationHttpKind = "check_annotations" | "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "item_issue_close" | "issue_read" | "engine_checks_read" | "setup_finish" | "setup_ready" | "repo_signals" | "leak_response";
 
 export interface InstallationHttpRequest {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -313,6 +315,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
       // D#291 PI-6b: the `preview_read` purpose for the read-only App, in its own cache role.
       ...(kind === "repo_signals" ? { purpose: "preview_read" as const, role: "repo_signals" } : {}),
       ...(kind === "issue_read" ? { purpose: "issue_read" as const, role: "issue_read", scope: { repositories: [target.name] as [string], permissions: ISSUE_READ_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
+      ...(kind === "check_annotations" ? { purpose: "check_annotations" as const, role: "check_annotations", scope: { repositories: [target.name] as [string], permissions: CHECK_ANNOTATIONS_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
       ...(kind === "engine_checks_read" ? { purpose: "engine_checks_read" as const, role: "engine_checks_read", scope: { repositories: [target.name] as [string], permissions: ENGINE_CHECKS_READ_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
       ...(kind === "setup_labels" || kind === "twin_issue" || kind === "item_issue_close" ? { purpose: "setup_labels" as const, role: "setup_labels", scope: { repositories: [target.name] as [string], permissions: SETUP_LABELS_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
     });
@@ -328,7 +331,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
 
     return {
       async close() {
-        if (kind === "branch_delete" || kind === "branch_sync" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "item_issue_close" || kind === "issue_read" || kind === "engine_checks_read" || kind === "setup_finish" || kind === "setup_ready") await revokeInstallationToken(token);
+        if (kind === "branch_delete" || kind === "branch_sync" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "item_issue_close" || kind === "issue_read" || kind === "engine_checks_read" || kind === "check_annotations" || kind === "setup_finish" || kind === "setup_ready") await revokeInstallationToken(token);
       },
       async request(raw) {
         // Snapshot every field of the request exactly once; from here on only the snapshot is used (checks, URL, body, log), so a caller's accessor
@@ -389,6 +392,8 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
           const close = req.method === "PATCH" && isRecord(b) && Object.keys(b).sort().join() === "state,state_reason" && b["state"] === "closed" && b["state_reason"] === "completed";
           if (!/^[1-9][0-9]{0,9}$/.test(number) || req.query !== undefined || !(read || close)) throw new InstallationHttpError("path_refused");
         }
+        // `check_annotations`: three reads of this repository and nothing else.
+        if (kind === "check_annotations" && !(req.method === "GET" && req.body === undefined && req.path.startsWith(prefix) && /^(commits\/[0-9a-f]{40}\/check-runs|check-runs\/[1-9][0-9]{0,18}\/annotations|pulls\/[1-9][0-9]{0,9}\/files)$/.test(req.path.slice(prefix.length)))) throw new InstallationHttpError("path_refused");
         // `engine_checks_read`: `POST /graphql` with the one pinned document, for this repository. Nothing else.
         if (kind === "engine_checks_read" && !(req.method === "POST" && req.path === GRAPHQL_PATH && req.query === undefined && pinnedRequiredChecksBody(req.body, { owner: target.owner, name: target.name }) !== undefined)) throw new InstallationHttpError("path_refused");
         // `issue_read` holds issues:read, so it gets the narrowest list there is: the open issues, and one issue by number; GET only.

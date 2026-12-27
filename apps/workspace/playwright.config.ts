@@ -39,7 +39,8 @@ export default defineConfig({
   fullyParallel: !process.env.E2E_PERF,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
-  reporter: [["list"]],
+  // In CI a failure is also written as an annotation on the check (test, file, line, message): a fix round is told what failed from those.
+  reporter: process.env.CI ? [["list"], ["github"]] : [["list"]],
   // idle-network.spec.ts fast-forwards page.clock through a 10-minute
   // (virtual) idle window in one page.clock.runFor() call -- that's real
   // synchronous work (every timer callback scheduled in that window

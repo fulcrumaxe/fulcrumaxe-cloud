@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import { disarmHeld, reverifyRefusedPush, type AdvanceReviewDeps } from "@fx/worker";
 import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { settleAuthorizedOrder } from "@fx/runner-cloud";
-import { createCiGate, parseGate1AttestRepos, parseQueueJumpSettings, readPublicPullRequest, type PublicPullRequestLookup, createPgLocalReviewOptIn, debaterEnabledFor, loadReviewContext, recordMergeOnlyRecheck, recordRound, resumeAgentRun, runMergeGateForItem, type GatheredVerdict, type GitHubHttp, type VerdictRole } from "@fx/pipeline";
+import { createCiGate, parseGate1AttestRepos, parseQueueJumpSettings, readPublicPullRequest, type PublicPullRequestLookup, createPgLocalReviewOptIn, debaterEnabledFor, loadReviewContext, recordMergeOnlyRecheck, recordRound, readFailedAnnotations, resumeAgentRun, runMergeGateForItem, type GatheredVerdict, type GitHubHttp, type VerdictRole } from "@fx/pipeline";
 import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT,ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
 import { mergeGateAuthorTrust } from "./github/authorTrust";
 import { openInstallationHttp, readRepoAppLogin } from "./github/installationHttp";
@@ -85,6 +85,22 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
         // Two planes: a paired item's CI is read on the public pull request that merges (`openPublicHttp` gets the code repository's coordinates).
         createCiGate({ pool, openHttp: openReviewHttp, openPublicHttp, publicPullRequest: readPublicPullRequestWithReverify(pool), gate1 }),
       ),
+    // Item 525: what the failed checks of the head said, for the fix round's prompt. A Local only repository is never asked (its client refuses check output, and that
+    // promise stands). A paired item's checks are read on its public pull request only: text from the private repository never travels towards the public one.
+    async failedChecks(pool, input) {
+      const loaded = await loadReviewContext(pool, input.accountId, input.workItemId);
+      if (!loaded.ok || loaded.ctx.executionMode === "runner_local" || input.prExecutionMode === "runner_local") return [];
+      const c = loaded.ctx;
+      const paired = await readPublicPullRequest(pool)(input.accountId, input.workItemId);
+      if (paired !== null && (paired.pr === null || paired.pr.stampedHead === null)) return [];
+      const at = paired?.pr ? { owner: paired.pr.owner, name: paired.pr.name, headSha: paired.pr.stampedHead!, prNumber: paired.pr.number } : { owner: c.owner, name: c.name, headSha: input.headSha, prNumber: input.prNumber };
+      const http = await open("check_annotations", { repoId: c.repoId, owner: at.owner, name: at.name });
+      try {
+        return await readFailedAnnotations(http, at);
+      } finally {
+        await http.close?.();
+      }
+    },
     // D#598 P7c: a head that is only a merge of the base branch is re-checked from facts (GitHub's commit and compare reads, our own records), with no reviewer run.
     // The reads use the merge gate's token purpose, like the CI wait; the head's CI is waited for before anything is recorded.
     async recordMergeOnly(pool, input) {
