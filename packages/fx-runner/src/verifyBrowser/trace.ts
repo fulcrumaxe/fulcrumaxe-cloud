@@ -33,6 +33,8 @@ interface Scope {
   seen: string[];
   /** For each entry of `seen`, how many reloads the browser had performed when it was read. */
   at: number[]; changed: number[];
+  /** The piece came from a look at the page that left nothing out. */
+  whole: boolean[];
   nums: Set<number>;
   /** The page's console errors while this journey was current, without those the browser logs for a request that was refused; `refused` counts those. */
   errors: number;
@@ -53,7 +55,7 @@ export class Trace {
   begin(id: string): void {
     let scope = this.scopes.get(id);
     if (scope === undefined) {
-      scope = { seen: [], at: [], changed: [], nums: new Set(), errors: 0, refused: 0, lines: [], faults: [] };
+      scope = { seen: [], at: [], changed: [], whole: [], nums: new Set(), errors: 0, refused: 0, lines: [], faults: [] };
       this.scopes.set(id, scope);
     }
     this.current = scope;
@@ -65,13 +67,14 @@ export class Trace {
    * Records page content the model was shown, in the current journey's log. Only what the page held goes here: never a tool's input (a path, a wait text), never our
    * own status words or labels, or the model could write its own evidence by asking for it.
    */
-  observe(text: string, reloads = 0, changed = 0): void {
+  observe(text: string, reloads = 0, changed = 0, whole = false): void {
     if (this.current === undefined) return;
     // Nothing may be quoted across a place where something was left out or masked, so each stretch between two marks is seen on its own.
     for (const piece of text.split(/\[(?:covered|redacted)\]/)) {
       this.current.seen.push(norm(piece));
       this.current.at.push(reloads);
       this.current.changed.push(changed);
+      this.current.whole.push(whole);
     }
     for (const n of numbersIn(text)) this.current.nums.add(n);
   }
@@ -103,12 +106,16 @@ export class Trace {
     const f = norm(fact);
     const scope = this.scopes.get(journey);
     const read = (take: (i: number) => boolean): FactRead => {
-      const had = scope?.seen.filter((_, i) => take(i)) ?? [];
-      return had.length === 0 ? "unread" : f !== "" && had.some((s) => s.includes(f)) ? "seen" : "absent";
+      // An empty piece is no read: a page wholly covered or blank says nothing about what is not there.
+      const had = scope?.seen.flatMap((s, i) => (s !== "" && take(i) ? [i] : [])) ?? [];
+      if (f !== "" && had.some((i) => scope!.seen[i]!.includes(f))) return "seen";
+      // Only a look that left nothing out can say "not there": a waited-for line, one element's text, a cut list or a masked page cannot.
+      return had.some((i) => scope!.whole[i]) ? "absent" : "unread";
     };
     if (acted === undefined) return { before: read(() => true), after: "unread", reloaded: "unread" };
     return {
       before: read((i) => i < acted.first),
+      between: read((i) => i >= acted.first && i < acted.last),
       after: read((i) => i >= acted.last && scope!.at[i]! <= acted.reloads),
       reloaded: read((i) => i >= acted.last && scope!.at[i]! > acted.reloads),
     };

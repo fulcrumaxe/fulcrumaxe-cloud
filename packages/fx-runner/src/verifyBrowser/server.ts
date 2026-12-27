@@ -388,9 +388,9 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
   // The browser's load count when something was last typed, chosen or keyed: until the next load the screen may hold what the tester put there, so a read then is no proof of what was saved.
   let typedAt: number | undefined;
   /** Records page content the model was shown, with how many reloads came before it and, on a page loaded after the latest write, how many writing acts it can show. */
-  const observe = (text: string): void => {
-    if (typedAt !== undefined && typedAt === driver?.reloads()) trace.observe(text);
-    else trace.observe(text, driver?.reloads() ?? 0, currentJourney !== undefined && (driver?.reloadsSinceWrite() ?? 0) > 0 ? writingOf(currentJourney).acts : 0);
+  const observe = (text: string, whole = false): void => {
+    if (typedAt !== undefined && typedAt === driver?.reloads()) trace.observe(text, 0, 0, whole);
+    else trace.observe(text, driver?.reloads() ?? 0, currentJourney !== undefined && (driver?.reloadsSinceWrite() ?? 0) > 0 ? writingOf(currentJourney).acts : 0, whole);
   };
 
   /** Text the model is shown: cleaned, cut and fenced. Not logged for grounding: use `fromPage` for what the page itself held. */
@@ -549,6 +549,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     };
     const str = (k: string): string => a[k] as string;
     let reply: Reply;
+    const marked = currentJourney;
+    const markBefore = marked === undefined ? undefined : actMarks.get(marked);
     if (ACTIONS.has(name as string)) opts.refusals?.acted();
     try {
       switch (name) {
@@ -572,7 +574,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
           if (unsearched && currentJourney !== undefined) unseen.set(currentJourney, (unseen.get(currentJourney) ?? new Set<string>()).add(`text:${find}`));
           const part = find === undefined ? "" : found === 0 ? (unsearched ? "\nfound: a place with your text could not be searched, so this is no sign that the text is absent. The point goes to a person unless wait_text with the same text finds it; report it blocked, not failed, if you cannot read it another way" : "\nfound: no place shows that text now; take a snapshot without find") : found === 1 ? "\nfound: 1 place with your text; only it and what is around it are listed" : `\nfound: ${found}${found >= FIND_COUNTED ? " or more" : ""} places with your text, so check which one you mean${found > FIND_PLACES ? `; the first ${FIND_PLACES} are listed` : ""}; only they and what is around them are listed`;
           const snap = snapshotBody(page.elements, page.text, page.omitted);
-          for (const piece of snap.observed) observe(piece);
+          const whole = snap.whole && find === undefined && page.unshown !== true && (d.tooLarge?.() ?? 0) === large && (d.textHidden?.() ?? 0) === hidden;
+          for (const piece of snap.observed) observe(piece, whole);
           const left = snap.omitted === 0 ? "" : `\n${snap.omitted} more elements are not listed. Opening, closing or filtering something, or clicking further down, brings others in.`;
           const unshown = page.unshown === true ? "\nThe page has text, but none of it is shown right now (it may still be appearing). Wait, then take a new snapshot." : "";
           reply = ok(fenced(`blocked_requests: ${d.blocked().requests}${part}${left}${unshown}`, snap.text));
@@ -656,6 +659,11 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       }
       if (ACTIONS.has(name as string)) await acts?.after();
     } catch (error) {
+      // An act that failed is not the point's last act: what was read before it keeps its place in the record.
+      if (ACTIONS.has(name as string) && marked !== undefined) {
+        if (markBefore === undefined) actMarks.delete(marked);
+        else actMarks.set(marked, markBefore);
+      }
       if (ACTIONS.has(name as string)) await acts?.after(true);
       noteTooLarge();
       noteUnseen();

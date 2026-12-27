@@ -1,3 +1,4 @@
+import { shadowOf } from './actsJudge.js';
 import { SANDBOX_ANSWER_KEY, SANDBOX_ANSWER_SCHEMA, SANDBOX_ANSWER_VERSION, type VerifyAnswerProblem } from '@fx/runner';
 import { cleanVerifyText, type Journey } from '@fx/core/src/verify/journeys.js';
 import { undoneUnder } from './undone.js';
@@ -226,7 +227,8 @@ export function sandboxVerdict(journeys: readonly Journey[], envelope: unknown, 
   const result = outcome.input.result;
   const said = testerSaid(envelope);
   const note = noteOf(journeys, envelope, context);
-  const input = result == null ? outcome.input : { ...outcome.input, result: [...fitVerifyResult(result.map(note).map((plain) => {
+  const shadow = shadowed(journeys, envelope, context);
+  const input = result == null ? outcome.input : { ...outcome.input, result: [...fitVerifyResult(result.map(note).map(shadow).map((plain) => {
     const r = reasons.has(plain.id) && plain.result === 'blocked' && plain.for_person === undefined ? { ...plain, for_person: reasons.get(plain.id)! } : plain;
     if (r.not_checked !== undefined || (r.result !== 'blocked' && r.result !== 'unverified')) return r;
     // The tester's own word is kept only where no rule of ours changed it. A rule that names no code here leaves none, and the card then quotes nothing.
@@ -268,6 +270,21 @@ function noteOf(journeys: readonly Journey[], envelope: unknown, context: Sandbo
     const error = Object.hasOwn(errors, r.id) && typeof errors[r.id] === 'string' ? cleanVerifyText(errors[r.id] as string, 160) : '';
     const under = undone.get(r.id);
     return { ...r, noted: { ...(mark === undefined ? {} : { mark }), ...(kept === undefined ? {} : { kept }), wrote }, ...(under === undefined ? {} : { undone_under: under }), ...(error === '' ? {} : { console_first: error }) };
+  };
+}
+
+/**
+ * Item 427, in shadow (actsJudge.ts): beside each point marked as changing nothing that the tester passed, what the record of acts would say. It is added to
+ * the stored result after the point is judged and touches nothing of it.
+ */
+function shadowed(journeys: readonly Journey[], envelope: unknown, context: SandboxVerdictContext): (r: JourneyResult) => JourneyResult {
+  const record = isObject(envelope) ? envelope[SANDBOX_ANSWER_KEY] : undefined;
+  const answer = isObject(record) && isObject(record.answer) ? record.answer : {};
+  const said = testerSaid(envelope);
+  return (r) => {
+    if (context.saves !== true || r.not_checked !== undefined || said.get(r.id) !== 'pass' || journeys.find((j) => j.id === r.id)?.change !== 'none') return r;
+    const shadow = shadowOf(answer, r.id);
+    return shadow === undefined ? r : { ...r, shadow };
   };
 }
 

@@ -298,10 +298,29 @@ describe("item 427: the record of acts in a sandbox's answer", () => {
         { t: "key", key: "enter", unseen: true, writes: 0, quiet: 0 },
       ],
       // Read before the click and again after the press; the page was never loaded again. The line itself is not stored in the record.
-      facts: [{ before: "seen", after: "seen", reloaded: "unread" }],
+      facts: [{ before: "seen", between: "unread", after: "seen", reloaded: "unread" }],
     });
     expect(answer.console_kinds).toEqual({ c1: ["request failed: GET /api/v1/:id/:id 404"] });
     expect(JSON.stringify(answer)).not.toContain("Sentence from the page");
+    await r.server.stop();
+  });
+});
+
+describe("item 427: where a quoted line was read, through the server", () => {
+  it("tells a reload's read from the act's, and a click that failed moves no mark", async () => {
+    const r = sandboxRig({ "/items": { text: "Status Ready", elements: [{ name: "Delete" }] } });
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("open", { path: "/items" });
+    await r.call("snapshot");
+    await r.call("click", { ref: "e1" });
+    await r.call("snapshot");
+    await r.call("reload");
+    await r.call("snapshot");
+    await r.call("click", { ref: "e999" });
+    await r.call("submit_answer", { envelope: { journeys: [{ id: "c1", result: "pass", steps: [{ did: "looked", dom_fact: "Status Ready" }, { did: "looked", dom_fact: "Status Ready" }], console_errors: 0, undo_checked: true, reloaded: true }] } });
+    const answer = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8"));
+    expect(answer.acts.journeys.c1.facts).toEqual(Array(2).fill({ before: "seen", between: "unread", after: "seen", reloaded: "seen" }));
+    expect(answer.acts.journeys.c1.list.at(-1)).toMatchObject({ t: "click", failed: true });
     await r.server.stop();
   });
 });

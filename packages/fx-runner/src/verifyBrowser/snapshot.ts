@@ -158,7 +158,7 @@ export function fenced(status: string, text: string): string {
  * The snapshot result: one line per element, `eN role "name"` plus its state, then a slice of the page's own text, cut at `MAX_SNAPSHOT_CHARS`. `observed` is the page
  * content that made it into `text` (names, values, page text), without our refs, roles and labels: that is all an answer may quote.
  */
-export function snapshotBody(elements: readonly RawElement[], pageText: string, notTagged = 0): { text: string; observed: string[]; omitted: number } {
+export function snapshotBody(elements: readonly RawElement[], pageText: string, notTagged = 0): { text: string; observed: string[]; omitted: number; whole: boolean } {
   const lines: string[] = [];
   const observed: string[] = [];
   let size = 0;
@@ -184,7 +184,11 @@ export function snapshotBody(elements: readonly RawElement[], pageText: string, 
   const page = cleanPageText(shownText, PAGE_TEXT_CHARS);
   observed.push(page);
   const kept = aside("covered or not shown: not evidence", under) + aside("not checked, page too large: not evidence; do not report a point failed for it, report it blocked", unlooked);
-  return { text: `${lines.join("\n")}\n--- page text ---\n${page}${kept}`, observed, omitted: elements.length - lines.length + (Number.isSafeInteger(notTagged) && notTagged > 0 ? notTagged : 0) };
+  const text = `${lines.join("\n")}\n--- page text ---\n${page}${kept}`;
+  const omitted = elements.length - lines.length + (Number.isSafeInteger(notTagged) && notTagged > 0 ? notTagged : 0);
+  // Nothing left out, covered, masked or cut: only then does a line that is missing here mean it was not on the page's text.
+  const whole = omitted === 0 && kept === "" && !/\[(?:covered|redacted)\]/.test(text) && elements.every((e) => e.covered !== true && e.unchecked !== true && e.value.length <= 80) && cleanPageText(shownText, PAGE_TEXT_CHARS + 1).length <= PAGE_TEXT_CHARS;
+  return { text, observed, omitted, whole };
 }
 
 /**
