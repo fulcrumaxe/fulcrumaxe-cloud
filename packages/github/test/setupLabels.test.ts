@@ -401,3 +401,41 @@ describe("item_issue_close installation kind", () => {
   });
 });
 
+
+describe("check_annotations installation kind and token purpose (item 525)", () => {
+  const repo = "/repos/acme/widgets";
+  const sha = "a".repeat(40);
+
+  it("mints a read-only token for the one repository and refuses everything but its three reads before a call is made", async () => {
+    const t = setup();
+    const http = await t.open("check_annotations", TARGET);
+    expect(t.minted[0]).toMatchObject({ repositories: ["widgets"] });
+    expect(t.minted[0]!.permissions).toEqual({ metadata: "read", pull_requests: "read", checks: "read" });
+    const refused = [
+      { method: "GET" as const, path: repo },
+      { method: "GET" as const, path: `${repo}/pulls/7` },
+      { method: "GET" as const, path: `${repo}/contents/README.md` },
+      { method: "GET" as const, path: `${repo}/check-runs/7` },
+      { method: "GET" as const, path: `${repo}/commits/main/check-runs` },
+      { method: "GET" as const, path: "/repos/acme/other/check-runs/7/annotations" },
+      { method: "POST" as const, path: `${repo}/check-runs/7/annotations`, body: {} },
+      { method: "POST" as const, path: "/graphql", body: { query: "{ viewer { login } }" } },
+    ];
+    for (const req of refused) await expect(http.request(req), JSON.stringify(req)).rejects.toThrow();
+    expect(labelCalls(t)).toEqual([]);
+    for (const path of [`${repo}/commits/${sha}/check-runs`, `${repo}/check-runs/7/annotations`, `${repo}/pulls/7/files`]) {
+      // The fake answers no read, so the call fails after it left: that it leaves at all is what is asked here.
+      await expect(http.request({ method: "GET", path })).rejects.toThrow("request_failed");
+    }
+    expect(labelCalls(t).map((c) => c.method)).toEqual(["GET", "GET", "GET"]);
+    await http.close?.();
+    expect(t.calls.at(-1)).toMatchObject({ method: "DELETE" });
+  });
+
+  it.each([
+    ["without checks", { metadata: "read", pull_requests: "read" }],
+    ["with a write", { metadata: "read", checks: "read", pull_requests: "write" }],
+  ])("a minted token %s is refused", async (_case, answer) => {
+    await expect(setup({ answer: () => answer }).open("check_annotations", TARGET)).rejects.toThrow("token_scope_mismatch");
+  });
+});

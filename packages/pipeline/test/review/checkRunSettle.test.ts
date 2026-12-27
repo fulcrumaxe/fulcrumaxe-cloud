@@ -72,7 +72,7 @@ describe("the readers", () => {
         expect(text, rel).toMatch(/\bsettleCheckRun\(/);
       }
     }
-    expect(readers.sort()).toEqual(["pipeline/src/build/githubMergePort.ts", "pipeline/src/review/gate1Attest.ts", "pipeline/src/review/gate1QueueEntry.ts"]);
+    expect(readers.sort()).toEqual(["pipeline/src/build/githubMergePort.ts", "pipeline/src/review/checkAnnotations.ts", "pipeline/src/review/gate1Attest.ts", "pipeline/src/review/gate1QueueEntry.ts"]);
   });
 });
 

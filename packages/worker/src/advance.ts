@@ -318,6 +318,13 @@ export interface AdvanceModuleDeps {
 }
 
 /** What the review stage needs from @fx/pipeline and the web app (this package can import neither). */
+export interface AdvanceFailedChecksInput {
+  headSha: string;
+  prNumber: number;
+  /** The mode of the run that opened the pull request. */
+  prExecutionMode?: string;
+}
+
 export interface AdvanceReviewDeps {
   /** The pipeline's `loadReviewContext`, flattened to plain data. The facade adds where the pull request comes from (`AdvancePrSource`). */
   load: (pool: Pool, accountId: string, workItemId: string) => Promise<{ ok: true; ctx: Omit<AdvanceReviewContext, keyof AdvancePrSource> } | { ok: false; reason: string }>;
@@ -333,6 +340,8 @@ export interface AdvanceReviewDeps {
    * only ended by its deadline.
    */
   reconcileMergeOrder?: (pool: Pool, store: RunnerPlaneMergeStore, order: PlaneMergeOrder, extras: { reconcile: (input: { accountId: string; workItemId: string; github: PrStateOpen }) => Promise<unknown> }) => Promise<void>;
+  /** Item 525: what the failed checks of a head said, for a fix round's prompt: untrusted text, one entry per failure. Absent: the round gets check names only. */
+  failedChecks?: (pool: Pool, input: AdvanceFailedChecksInput & { accountId: string; workItemId: string }) => Promise<string[]>;
   /** D#598 P7c: the pipeline's `recordMergeOnlyRecheck`. Absent, every new head gets a full review. */
   recordMergeOnly?: (pool: Pool, input: AdvanceMergeOnlyInput) => Promise<AdvanceMergeOnlyResult>;
 }
@@ -839,6 +848,8 @@ export interface AdvanceFacade {
   /** D#483 P3: every verdict of one head recorded (passes first, non-passes last) and the decision that follows. */
   advanceRecordRound(who: AdvanceStepWho, input: Omit<AdvanceRoundInput, "accountId" | "workItemId">): Promise<AdvanceRoundResult | { decision: "refused"; reason: string }>;
   /** D#598 P7c: a new head that is only a merge of the base branch is recorded as re-checked (no reviewer runs), or answers `full_review` / `ci_pending`; nothing is written in those two. */
+  /** Item 525: empty when nothing is read, whatever the reason; it never refuses a round. */
+  advanceFailedChecks(who: AdvanceStepWho, input: AdvanceFailedChecksInput): Promise<string[]>;
   advanceRecordMergeOnly(who: AdvanceStepWho, input: Omit<AdvanceMergeOnlyInput, "accountId" | "workItemId">): Promise<AdvanceMergeOnlyResult | { decision: "refused"; reason: string }>;
   /**
    * D#483 P3: an executor fix round, continuing the build's persistent sandbox and session. Never a fresh start; refuses a
@@ -1880,6 +1891,17 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     return out;
   }
 
+  async function advanceFailedChecks(who: AdvanceStepWho, input: AdvanceFailedChecksInput): Promise<string[]> {
+    if (!deps.review?.failedChecks) return [];
+    try {
+      return await deps.review.failedChecks(runnerPool, { ...input, accountId: who.accountId, workItemId: who.workItemId });
+    } catch (error) {
+      // fx-swallow-ok: the round goes on with the check names alone; the line below says why
+      console.warn(`advance: the failed checks' messages could not be read: ${error instanceof Error ? error.message : "unknown"}`);
+      return [];
+    }
+  }
+
   async function advanceRecordMergeOnly(who: AdvanceStepWho, input: Omit<AdvanceMergeOnlyInput, "accountId" | "workItemId">): Promise<AdvanceMergeOnlyResult | { decision: "refused"; reason: string }> {
     if (!deps.review) return { decision: "refused", reason: "review_unavailable" };
     const sane =
@@ -2715,6 +2737,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     advancePrivatePaths,
     advanceRecordRound,
     advanceRecordMergeOnly,
+    advanceFailedChecks,
     advanceStartFix,
     capacityClaimPass,
     advanceStartCheckFix,
