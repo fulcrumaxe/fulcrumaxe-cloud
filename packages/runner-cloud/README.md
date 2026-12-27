@@ -264,6 +264,8 @@ Bounded work per attempt: a `pushed`, `pr_failed` or `pr_opened` report on an at
 
 ## Engine events (engine bridge EB-4)
 
+This belongs to a stopped product line; the route is still served.
+
 `POST /api/runner/engine/events` (`ingestEngineEvents.ts`) takes in what a person's own engine reports about itself: closed facts only (ids, enums, counts, timestamps), never prose or a dollar figure. It is signed like every runner route (RFC 9421, single-use nonce, 256 KiB body cap) and the message is parsed by the runner-protocol schema (`parseEngineEventsMessage`) and nothing else: the strict envelope, each event's own strict kind, the free-text and money key scan at any depth, the same instance id on every line, strictly increasing `seq`, 1 to 100 events. A bad message is one fixed 400 (`invalid_message`, or `seq_order` when only the order is wrong); nothing of it is echoed.
 
 The account and runner come from the verified key. The definer `engine_events_ingest` (migration 1027) does the rest in one transaction and refuses, in this order, with nothing written: a runner that is revoked or whose account is not active (401); 403 `engine_bridge_off` (the account's watch switch); 403 `engine_repo_not_enabled` (the repo is not ticked, is not `runner_local`, or is not one of this runner's repos); 409 `engine_instance_other_runner`; 400 (a body outside the closed shape, which the database re-checks as a backstop that is never stricter than the schema); 409 `seq_not_increasing` with `last_accepted_seq` (a first seq at or below the last stored one); 429 `engine_event_quota` with `retry_after_s` to the next UTC midnight.

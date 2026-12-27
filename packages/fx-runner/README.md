@@ -99,6 +99,8 @@ writes the token to the job's files, its command lines, its logs or its events.
 
 ## Command line
 
+The `engine-bridge` and `engine-host` commands belong to a stopped product line (running the engine on your own machine). The local runner does not need them.
+
 `bin/fx-runner.mjs` is the entry point; it looks up `HOME`, `FX_RUNNER_HOME`, `FX_RUNNER_PROTECTION_BYPASS_FILE`, `FX_RUNNER_SEARCH_ROOTS` (extra colon-separated, absolute roots that `engine-bridge enable` searches for the engine's checkout; the current directory is looked up too) and `XDG_CACHE_HOME` by name and hands everything else to
 `runCli` in `src/cli.ts`. It runs from a build of `src/`, not from the TypeScript directly: see "Build from source".
 
