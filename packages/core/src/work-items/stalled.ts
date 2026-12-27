@@ -64,6 +64,9 @@ const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   merge_repo_busy: 'another merge on this repository was still finishing',
   protected_file_outside_spec: "the change touches a protected file that the Spec's file list does not name (CI settings, the platform's own safety code, or a file agents take instructions from: CLAUDE.md, AGENTS.md, .claude), so a person has to merge it",
   file_list_incomplete: 'the list of changed files could not be read in full, so a person has to merge it',
+  protected_spec_unapproved: 'the change touches protected files and no person approved this version of the Spec before the build started, so a person has to merge it',
+  spec_unapproved_files_unread: 'the list of changed files could not be read in full and no person approved this version of the Spec before the build started, so a person has to merge it',
+  protected_spec_unapproved_armed: "GitHub's auto-merge is on for this pull request, and no person approved this version of the Spec before the build started (protected files, or a file list not read in full): switch auto-merge off, press Check the merge, then merge it yourself",
   ordered_resource_unreadable: "the order of this repository's migrations could not be checked",
   // D#6 CLOUD-POSTS-FX-GATE1 PR 1c: not transient; the item waits for a person.
   gate1_status_foreign: "the public pull request's Gate 1 check was posted by someone other than the platform",

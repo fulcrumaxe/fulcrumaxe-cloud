@@ -35,6 +35,10 @@ export const PERSON_MERGES_REASONS: readonly string[] = Object.freeze([
   'review_compute_cap',
   // A paired change whose Spec also asks for private-only files: the person does those, and merges (privateNeeds.ts).
   'private_paths_left',
+  // Protected files under a Spec version no person approved: only the automatic merge is held.
+  'protected_spec_unapproved',
+  // The same hold where the file list was not read in full, so that no protected file could be ruled out.
+  'spec_unapproved_files_unread',
 ]);
 
 /** Pure: whether a gate answer's reasons leave only the person's press on Merge. No reasons counts as ready. */

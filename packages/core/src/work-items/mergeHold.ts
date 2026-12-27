@@ -17,6 +17,7 @@ export const MERGE_HOLD_SENTENCE = {
   queuedAgain: "This pull request was put in GitHub's merge queue again. It may still merge.",
   takenBackForPrivate: "Taken back from GitHub's merge: a person merges this one.",
   takenBackForCheck: "Taken back from GitHub's merge: a runner's check holds this change.",
+  takenBackForSpec: "Taken back from GitHub's merge: no person approved the version of the Spec it would merge under before the build started. The merge check decides it again.",
   takenBackForStart: "Taken back from GitHub's merge. The merge check runs again once nothing holds this item.",
   couldNot: 'We could not take this back. Open the pull request and remove it from the queue or turn off auto-merge.',
   couldNotCheck: 'We could not check GitHub. Open the pull request and make sure it is not in the queue and auto-merge is off.',
@@ -90,7 +91,7 @@ export async function readMergeHoldSentence(client: Pick<PoolClient, 'query'>, a
     (arm !== null && item.stage === 'review_passed' && (await checkHoldStands(client, accountId, workItemId)));
   const taken = since.filter((f) => f.code === PLATFORM_HOLD_CODE).pop();
   const takenSentence =
-    taken === undefined ? null : taken.reasons?.includes('hold_private') ? MERGE_HOLD_SENTENCE.takenBackForPrivate : taken.reasons?.includes('hold_check') ? MERGE_HOLD_SENTENCE.takenBackForCheck : taken.reasons?.includes('hold_start') ? MERGE_HOLD_SENTENCE.takenBackForStart : MERGE_HOLD_SENTENCE.takenBack;
+    taken === undefined ? null : taken.reasons?.includes('hold_private') ? MERGE_HOLD_SENTENCE.takenBackForPrivate : taken.reasons?.includes('hold_check') ? MERGE_HOLD_SENTENCE.takenBackForCheck : taken.reasons?.includes('hold_start') ? MERGE_HOLD_SENTENCE.takenBackForStart : taken.reasons?.includes('hold_spec') ? MERGE_HOLD_SENTENCE.takenBackForSpec : MERGE_HOLD_SENTENCE.takenBack;
   // Shown after the hold is lifted too, until something is armed again.
   if (!held) return since.some((f) => f.code === HOLD_SEEN.queuedAgain) ? null : takenSentence;
   // The newest word on the arm. A removal after our own take-back is GitHub reporting it; one found before a Stop says nothing about what Stop found.

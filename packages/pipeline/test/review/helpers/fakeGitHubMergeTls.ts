@@ -305,6 +305,8 @@ export function mergeRoute(w: MergeWorld): (req: GhRequest) => GhReply | Promise
         draft: w.draft,
         mergeable,
         mergeable_state: state,
+        // GitHub sends it on every read of one pull request; null while auto-merge is off.
+        auto_merge: null,
         merged_by: w.merged ? { login: "fulcrumaxe-app[bot]", type: w.mergedByType ?? "Bot" } : null,
         head: { sha: w.headSha, ref: "fx/item-7", repo: { full_name: `${w.owner}/${w.name}` } },
         base: { ref: w.baseRef, repo: { full_name: `${w.owner}/${w.name}`, default_branch: w.defaultBranch ?? "main", private: w.isPublic !== true } },

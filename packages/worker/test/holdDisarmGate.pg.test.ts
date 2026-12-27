@@ -188,6 +188,22 @@ describe("a queue arm that went and came again is taken back by the next hold [p
     });
   });
 
+  it("a Spec version written after the arm, which nobody approved, takes the arm back; approved before its build, it does not", async () => {
+    for (const approved of [false, true]) {
+      const w = await world(false);
+      await h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) SELECT account_id, work_item_id, 2, body, body_sha256, 'system', frontmatter FROM spec_versions WHERE work_item_id = $1 AND version = 1", [w.workItemId]);
+      if (approved) {
+        const user = randomUUID();
+        await h.admin.query("INSERT INTO users (id, email) VALUES ($1, $2)", [user, `${user}@example.test`]);
+        await h.admin.query("INSERT INTO work_item_approvals (account_id, work_item_id, approved_by, spec_version_id, source) SELECT account_id, work_item_id, $2, id, 'work_item_approve' FROM spec_versions WHERE work_item_id = $1 AND version = 2", [w.workItemId, user]);
+        await h.admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status) VALUES ($1, $2, 'executor', 'production', 'succeeded')", [w.accountId, w.workItemId]);
+      }
+      const [first] = await arms(w);
+      expect((await swept(w)).includes(w.workItemId)).toBe(!approved);
+      expect(await disarm(w, { entry: first!.queue_entry_id })).toMatchObject(approved ? { entry: first!.queue_entry_id } : { out: "taken_back", entry: null });
+    }
+  });
+
   // Before the reconcile wrote the item's own head, a paired item's "queued again" fact carried the public one, and so did whatever a hold recorded on it.
   it("a paired item holding such an older fact with the public head still arms afresh after a take-back", async () => {
     const w = await world(true);

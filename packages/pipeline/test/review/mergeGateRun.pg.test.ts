@@ -65,6 +65,19 @@ async function run(w: World, role: string, verdict: string | null, over: { head?
     [w.accountId, w.workItemId, role, over.runtime ?? "production", over.status ?? "succeeded", verdict === null ? null : JSON.stringify({ verdict, ...(over.extra ?? {}) }), over.head ?? HEAD],
   );
 }
+/** The builder's run for the item, as the cloud records it. */
+const build = (w: World) => run(w, "executor", null);
+/** A person's approval of the item as it is now, the way the definers write it, followed by the build it starts; `version: null` is one given before any Spec (a proposal's). */
+async function approve(w: World, over: { version?: number | null; build?: boolean } = {}): Promise<void> {
+  const user = randomUUID();
+  await h.admin.query("INSERT INTO users (id, email) VALUES ($1, $2)", [user, `${user}@example.test`]);
+  await h.admin.query(
+    `INSERT INTO work_item_approvals (account_id, work_item_id, approved_by, spec_version_id, source)
+     VALUES ($1::uuid, $2::uuid, $3::uuid, (SELECT id FROM spec_versions WHERE work_item_id = $2::uuid AND version = $4::int), 'work_item_approve')`,
+    [w.accountId, w.workItemId, user, over.version === undefined ? 1 : over.version],
+  );
+  if (over.build !== false) await build(w);
+}
 const passBoth = async (w: World) => {
   await run(w, "code-reviewer", "pass");
   await run(w, "acceptance-tester", "pass");
@@ -1357,7 +1370,92 @@ describe("a cloud sandbox change that leaves the Spec's file list (the gate, on 
     const w = await world({ list: [...LIST, "packages/billing/src/plans.ts"], repo: { files: [{ filename: "packages/billing/src/plans.ts", patch: "@@\n+x", changes: 1 }] } });
     await passBoth(w);
     await run(w, "security-reviewer", "pass");
+    await approve(w);
     expect((await gate(w)).outcome).toBe("merged");
+  });
+
+  const BILLING = "packages/billing/src/plans.ts";
+  const listed = async (over: Partial<FakeRepoState> = {}, settings?: Record<string, unknown>): Promise<World> => {
+    const w = await world({ list: [...LIST, BILLING], ...(settings ? { settings } : {}), repo: { files: [{ filename: BILLING, patch: "@@\n+x", changes: 1 }], ...over } });
+    await passBoth(w);
+    await run(w, "security-reviewer", "pass");
+    return w;
+  };
+  const newVersion = (w: World) =>
+    h.admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) SELECT account_id, work_item_id, 2, body, body_sha256, 'system', frontmatter FROM spec_versions WHERE work_item_id = $1 AND version = 1", [w.workItemId]);
+
+  it.each([
+    ["nobody approved it", async (_w: World) => {}],
+    ["it was approved before it had a Spec", (w: World) => approve(w, { version: null })],
+    ["the version was replaced after the approval", async (w: World) => {
+      await approve(w);
+      await newVersion(w);
+    }],
+  ])("a listed protected file is not merged by the cloud where %s: the status is posted and a person merges", async (_name, arrange) => {
+    const w = await listed();
+    await arrange(w);
+    const out = await gate(w);
+    expect(out).toMatchObject({ outcome: "ready_human_merges", status: "posted", reasons: ["protected_spec_unapproved"] });
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("Build again under the approved version still merges", async () => {
+    const w = await listed();
+    await approve(w);
+    await build(w);
+    expect((await gate(w)).outcome).toBe("merged");
+  });
+
+  it.each([
+    ["a press after the build (\"Check the merge\" records one)", async (w: World) => {
+      await build(w);
+      await approve(w, { build: false });
+    }],
+    // A first builder run counts from the moment it is on record, also one that wrote nothing: an approval after it is after the build started.
+    ...["failed", "cancelled"].map((status) => [`a press after a first builder run that ${status === "failed" ? "failed" : "was cancelled"}`, async (w: World) => {
+      await run(w, "executor", null, { status });
+      await approve(w);
+    }] as [string, (w: World) => Promise<void>]),
+    ["a press with no build on record at all", (w: World) => approve(w, { build: false })],
+    ["the row the build dial wrote when it made the pieces of a split item", async (w: World) => {
+      await approve(w);
+      await h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'spec_build_by_dial', 'dial_act', 'specsplit:v1')", [w.accountId, w.workItemId]);
+    }],
+  ])("%s is not an approval of the Spec", async (_name, arrange) => {
+    const w = await listed();
+    await arrange(w);
+    expect(reasons(await gate(w))).toEqual(["protected_spec_unapproved"]);
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("holds for a rename out of a protected place too", async () => {
+    const w = await world({ repo: { files: [{ filename: "src/plans.ts", previous_filename: BILLING, status: "renamed", patch: "@@\n+x", changes: 1 }] } });
+    await passBoth(w);
+    await run(w, "security-reviewer", "pass");
+    expect(reasons(await gate(w))).toEqual(["protected_spec_unapproved"]);
+  });
+
+  it("with GitHub's own auto-merge on, posts no status for it to complete on and says to switch it off", async () => {
+    const w = await listed({ autoMergeArmed: true });
+    const out = await gate(w);
+    expect(reasons(out)).toEqual(["protected_spec_unapproved_armed"]);
+    expect(out).toMatchObject({ status: "skipped" });
+    expect(w.gh.posts).toEqual([]);
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("takes back a success it posted on the commit once GitHub's auto-merge is on under an unapproved version", async () => {
+    const w = await listed();
+    await gate(w);
+    expect(w.gh.posts.at(-1)).toMatchObject({ body: { state: "success" } });
+    w.gh.autoMergeArmed = true;
+    await gate(w);
+    expect(w.gh.posts.at(-1)).toMatchObject({ sha: HEAD, body: { state: "pending", context: REVIEW_STATUS_CONTEXT } });
+  });
+
+  it("adds nothing to the answer while auto-merge is off", async () => {
+    const w = await listed({}, {});
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", status: "posted", reasons: ["auto_merge_not_allowed"] });
   });
 });
 

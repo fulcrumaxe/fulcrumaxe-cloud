@@ -87,7 +87,8 @@ async function addItem(r: Repo, pr: number, adds: string[], over: { changed?: st
     prNumber: pr,
     headSha: head,
     ...tipWorld(r),
-    pullFiles: adds.map((filename) => ({ filename, status: "added" })),
+    // As on GitHub, the pull request's own list names every file it changes, not only the ones it adds.
+    pullFiles: [...adds.map((filename) => ({ filename, status: "added" })), ...(over.changed ?? []).filter((filename) => !adds.includes(filename)).map((filename) => ({ filename, status: "modified" }))],
     files: (over.changed ?? adds).map((filename) => ({ filename })),
     ...over.world,
   });

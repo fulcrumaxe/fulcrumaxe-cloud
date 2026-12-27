@@ -137,6 +137,8 @@ export function fakeGitHubLocal(s: FakeRepoState & { runBranch?: string }, opts:
         head: { sha: s.headSha, ref: branch, repo: { full_name: full } },
         base: { ref: s.baseRef, repo: { full_name: full, default_branch: s.defaultBranch ?? "main", private: s.isPublic !== true } },
         user: s.authorLogin === null ? null : { login: s.authorLogin ?? "fixture-author" },
+        // GitHub sends it on every row of the list too: null, or an object while auto-merge is switched on.
+        auto_merge: s.autoMergeArmed === true ? { merge_method: "squash" } : null,
       },
     ]);
   }
