@@ -31,11 +31,6 @@ Sources:
 - `packages/core/src/stats/read.ts`
 - `packages/core/src/runs/read.ts`
 - `packages/core/src/runs/refusal.ts`
-- `packages/core/src/engine/read.ts`
-- `packages/core/src/engine/panels.ts`
-- `packages/core/src/engine/sessionFacts.ts`
-- `packages/core/src/engine/stopFailed.ts`
-- `packages/core/src/engine/plan.ts`
 - `packages/core/src/memory/syncIntake.ts`
 - `packages/core/src/pendingWork.ts`
 - `packages/core/src/work-items/read.ts`
@@ -66,51 +61,7 @@ Under `src/`:
   reads backing the public API's stats/timeline and runs/work-items list
   and detail routes — each running inside `withTenant` so RLS does the
   tenant scoping, with no write surface of their own.
-- **`engine/`** (#1003, #1004): the read side of the engine bridge, the
-  facts a person's own engine reports about one repo. `panels.ts` reads a
-  repo's agents, merge lanes, gate receipts, asks, event log and stats, with
-  base64url cursors and a per-repo freshness envelope; liveness (`live`,
-  `stale`, `runner_removed`, `never`) and agent state (`running`, `unknown`,
-  `stopped`) are derived on read, never stored, and a runner counts as live
-  when it was heard within `LIVE_WITHIN_S` (180 seconds). Each repo row
-  carries its halt state, read from `engine_repo_controls`: `halted`,
-  `halted_at`, `halted_by`, `halt_epoch`, and `halt_pending`, which is true while halted
-  and the runner has not yet reported a `halt_applied` event at or above the
-  current epoch (#1027). The row also carries `github_identity` (`app`, or `personal` when an owner or admin switched the project to act as them), read from `repo_github_identity` and `app` when there is no row (#1332), and `restart_pending`, true from a switch back to the app until the engine session that switch restarts has been started again (migration 1137). `halted_by` is `{ id, display_name }` for the member of the repo's own account who set the halt (the member's name, else their GitHub login, else the fixed label "A team member"), or null when not halted, for a halt from before migration 1038, or when that person has left the account (#1046). Each repo row also carries facts derived on read from the rows and never stored: `stop_failed` (the reason, the closed failure code and the time of a stop that did not finish while the engine's sandbox is still up; `null` otherwise, #1293), and `start_failed` (the closed failure code, the closed word that refines it and the time of the repo's newest session job when that job is an `engine_session_start` that failed or expired, `job_expired` for one the machine never took; a later start, stop or delete clears it, `startFailedOf` in `stopFailed.ts`), and `machine_name`, `setup`, `session` and `quota` (the placed machine's name, the setup's phase and state, the session's state and how it last started or stopped, and the day's event quota against the session and repo limits, #1307) (`packages/core/src/engine/sessionFacts.ts`, `packages/core/src/engine/stopFailed.ts`). A runner's liveness and the freshness envelope take
-  the newer of its last upload and its last wake check, which the app injects
-  through `engineSeen.reader`; the wake check counts only while the last upload
-  is at most 420 seconds old (`WAKE_STAMP_MAX_DB_AGE_S`), and it can only make
-  a runner look more recently heard, never less (#1036). `readAsks` returns two kinds of ask in one newest-first
-  order: the team-log asks the engine reported, and decisions the cloud's
-  dial answered `ask`, which carry a `decision_id` and a `decision_type` and
-  count as cleared once an answer row exists (#1028). `read.ts` reads
-  the engine's recorded usage and its API-equivalent dollar total. `plan.ts`
-  returns a repo's newest complete plan snapshot (see below). These are
-  information, never spend: no cap or envelope reads them. Each read runs on
-  the caller's tenant client and answers `NotFoundError` for a repo that is
-  not the account's or not ticked for the bridge.
-
-Two more facts on each repo row come from the runner's own words, not from the engine
-(`sessionFacts.ts`). `bridge` is the runner's newest word on bridging the repo (D#587 bug 78,
-migration 1212): `{state: 'refused', reason, at, runner_name}` for a `bridge_refused` event, whose
-reason is one of `no_manifest`, `unsafe_manifest`, `bad_version` or `unexpected` (anything else reads
-as `unexpected`, never as text), or `{state: 'recovered', ...}`; it is null when the runner said
-neither, and a refusal reads as null once any session of the repo has heartbeat after it, so no
-state is stored. `runner_name` is the runner that said it, so the Team page can name the machine even
-when the repo is not placed. A bridge session that has never heartbeat holds only such words, so
-`panels.ts` leaves it out of liveness, the newest session and the runner's name: a refusal never makes
-a repo look live. Second, a machine host's own words decide whether it runs when no sandbox is listed
-(D#587 live bug 65, migration 1211): the newest of `host_started`, `host_stopped` and `host_resumed`
-across the repo's sessions says stopped when it is `host_stopped` or `host_resumed` (a local resume
-starts nothing; only `host_started` clears it), whatever the bridge's heartbeats say. Its stop reason
-is shown in the Team page's words, except `operate_off` while operate is on again, which would be false
-beside a switch that is on. `timeline.ts` knows both new bridge kinds (`reason` on the refusal).
-
-The plan snapshot (`engine_plan_snapshots`, `engine_plan_chunks`, migration 1032, #1004)
-holds one snapshot per repo. The engine sends it in chunks; `readEnginePlan`
-shows only a snapshot whose chunks all arrived, newest by receipt time, and
-reports a newer one that is still arriving as `newer_partial` instead of
-hiding the older whole one. `age_s` is computed on read.
+- **`engine/`**: the read side of the engine bridge, part of a stopped product line (running the engine on a customer's machine). The code and its tables are still here; reads are tenant-scoped like every other (`packages/core/src/engine/`).
 
 ## Public surface
 
@@ -144,11 +95,7 @@ package deep-imports the specific file it needs, for example
 - `tokens/service.ts`: `Scope`, `MembershipRole`, `ROLE_RANK`, `assertScopesAllowedForRole(scopes, role)`, `expiresAtFromDays(days?)`, `InsertApiTokenParams`, `InsertedApiToken`, `insertApiToken(pool, params)`, `ApiTokenListRow`, `ListApiTokensInput`, `ListApiTokensResult`, `listApiTokens(pool, input)`, `RevokeReason`, `revokeToken(...)`, `revokeTokensForCreatorChange(client, accountId, targetUserId, reason)`, `revokeAllMine(pool, accountId, userId)`. `InsertApiTokenParams` also takes an optional `delegation: { repoId, clientId }` for the assistant's delegation token: `insertApiToken` checks the repo is visible to the account (another account's repo is not found), stores `delegated`, `repo_id` and `client_id`, clips the expiry to one hour from the database's clock, and returns the stored `expiresAt` (#687)
 - `stats/read.ts`: `StatsReadCtx`, `GetStatsInput`, `GetStatsResult`, `getStats(ctx, input)`, `TimelineTransition`, `GetWorkItemTimelineResult`, `getWorkItemTimeline(ctx, workItemId)`
 - `runs/read.ts`: `RunsReadCtx`, `RunDTO`, `getRun(ctx, id)`, `ListRunsInput`, `ListRunsResult`, `listRuns(ctx, input)`
-- `engine/stopFailed.ts`: `startFailedOf(job, { heardAt })` derives the repo's `start_failed` from its newest start job. A start that failed before the engine was last heard from (a session heartbeat; a host started by hand writes no job) is stale news and is hidden, while one newer than the last word still shows (#1709). `engine/panels.ts` passes the repo's last heartbeat as `heardAt`.
-- `engine/panels.ts`: `readEngineRepos`, `readAgents`, `readLanes`, `readGates`, `readAsks`, `readLog`, `readRepoStats`, `livenessOf`, `agentStateOf`, `LIVE_WITHIN_S`, `UNKNOWN_AFTER_S`
 - `memory/syncIntake.ts` (D#601 memory sync): `ingestMemorySync(input)` turns the memory files a runner found on its machine (name, sha256, kind, body, why) into `proposed` cards through the same `ingestOne` the run intake uses, so the secret scan, the 1 KiB body, the duplicate check and the 20-pending cap are the intake's own. The scope is always `repo`, resolved from the cloud's own placement rows and never from the files; the author kind is `runner_agent`; provenance holds the file name and sha256, never text or a directory (and, from #1757, the id of the runner that sent it, taken from the verified signature as the `runnerId` the caller passes in, so the Memory queue can name the server); words a person rejected in the last 90 days (`MEMORY_SYNC_REJECTED_WINDOW_DAYS`) come back as `previously_rejected`. It returns one fixed word per file, never a byte of its text.
-- `engine/read.ts`: `readEngineUsage`, `readEngineAgentStats`, `engineApiEquivalentUsd`
-- `engine/plan.ts`: `readEnginePlan(client, repoId, accountId)`, `getEnginePlan(ctx, repoId)`, `EnginePlanView`
 - `work-items/read.ts`: `WorkItemsReadCtx`, `WorkItemDTO`, `getWorkItem(ctx, id)`, `ListWorkItemsInput`, `ListWorkItemsResult`, `listWorkItems(ctx, input)`
 
 ## How it works
