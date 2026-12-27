@@ -493,6 +493,8 @@ export interface SandboxPort {
    * stopped sandbox and never throws: every failure is a closed reason. Optional: a port without it yields no answer.
    */
   readVerifyAnswer?(handle: SandboxHandle): Promise<VerifyAnswerRead>;
+  /** What the builder's own check wrote in a running sandbox, read before the stop. Never wakes a stopped one and never throws. */
+  readOwnCheck?(handle: SandboxHandle): Promise<string | undefined>;
   /**
    * The commit a running sandbox's checkout in `workdir` stands on, read before the stop. Never wakes a stopped sandbox and never throws; undefined
    * when it cannot be read. Optional: a port without it can confirm no review's commit.

@@ -85,7 +85,8 @@ describe("per-role tool permissions", () => {
       expect(settings.permissions.defaultMode).toBe("dontAsk");
       expect(settings.permissions.allow).toEqual([...toolsForRole(role)]);
       expect(settings.permissions.deny).toEqual([]);
-      expect(settings.hooks).toEqual(FX_AGENT_SETTINGS.hooks);
+      // The builder alone has a second hook: its own lint and typecheck before it finishes.
+      expect(settings.hooks).toEqual(role === "executor" ? { ...FX_AGENT_SETTINGS.hooks, Stop: [expect.anything()] } : FX_AGENT_SETTINGS.hooks);
       expect(settings.disableAllHooks).toBe(false);
       expect(JSON.stringify(agentSettingsFor(role))).toBe(JSON.stringify(agentSettingsFor(role)));
       // Nothing but these four keys: no env, apiKeyHelper, plugins, model or statusLine.

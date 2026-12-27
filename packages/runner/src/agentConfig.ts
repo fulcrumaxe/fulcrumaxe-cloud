@@ -18,6 +18,7 @@
  * nor use a tool its role was not given. The boundary that matters is still the sandbox VM, the egress firewall and the
  * gh-proxy's push and PR rules; these lists are least privilege on top of them, not a replacement.
  */
+import { OWN_CHECK_HOOK_TIMEOUT_S, OWN_CHECK_RESULT_PATH } from "./ownCheckScript.js";
 import { CONFINED_READ_ROLES, CONTEXT_WARNING_CODE, CONTEXT_WARNING_TEXT, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS, DEPLOY_VERIFIER_ROLE, DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, PROPOSAL_VERIFIER_RUNNER_TOOLS, RESEARCHER_ROLE, RESEARCHER_RUNNER_TOOLS, SURVEY_ROLE, deployVerifierToolsFor, excludeDenyRules, verifierReadGuardHook, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
 // D#600 CX-5c: the exclude helpers live in the protocol package, so the local runner writes the very same rules. Re-exported here under the names this package always had.
 export { EXCLUDE_PROMPT_LINE, MAX_EXCLUDE_RULES, disabledToolsFor, escapeRulePath, excludeDenyRules } from "@fulcrumaxe/runner-protocol";
@@ -28,6 +29,8 @@ export const FX_AGENT_MCP_PATH = `${FX_AGENT_CONFIG_DIR}/mcp.json`;
 /** C66: the runner's ONE hook script, and the file it reads (both rewritten before every command). */
 export const FX_LIMIT_HOOK_PATH = `${FX_AGENT_CONFIG_DIR}/limit-hook.sh`;
 export const FX_RUN_LIMITS_PATH = "/fx/run-limits.json";
+/** The builder's own lint and typecheck before it finishes (`ownCheckScript.ts`); written with the other files before every command. */
+export const FX_OWN_CHECK_PATH = `${FX_AGENT_CONFIG_DIR}/own-check.mjs`;
 /** Mode 0444 is not executable, so the interpreter is named by absolute path. */
 export const FX_LIMIT_HOOK_COMMAND = `/bin/sh ${FX_LIMIT_HOOK_PATH}`;
 
@@ -249,7 +252,9 @@ export function agentSettingsFor(role: string, excludes: readonly string[] = [],
       permissions: { defaultMode: "dontAsk", allow: [...VERIFIER_ALLOW], deny: [...VERIFIER_DENY, ...excludeDenyRules(excludes)], blockReadsOutsideWorkingDirectories: true },
     };
   }
-  return { ...FX_AGENT_SETTINGS, permissions: { defaultMode: "dontAsk", allow: [...toolsForRole(role)], deny: excludeDenyRules(excludes) } };
+  // The builder (and its fix rounds) is held back once, when it wants to finish, if lint or typecheck fail on what it changed. The repository's own settings are not loaded (`--setting-sources ""`), so none of its hooks is touched.
+  const hooks = role === "executor" ? { ...FX_AGENT_SETTINGS.hooks, Stop: [{ hooks: [{ type: "command", command: `node ${FX_OWN_CHECK_PATH} ${FX_RUN_LIMITS_PATH} ${OWN_CHECK_RESULT_PATH}`, timeout: OWN_CHECK_HOOK_TIMEOUT_S }] }] } : FX_AGENT_SETTINGS.hooks;
+  return { ...FX_AGENT_SETTINGS, hooks, permissions: { defaultMode: "dontAsk", allow: [...toolsForRole(role)], deny: excludeDenyRules(excludes) } };
 }
 
 /**
@@ -305,6 +310,7 @@ exit 0
 /** Where the recorder script is written (mode 0444, rewritten before every agent command, like the hook). */
 export const FX_RECORDER_PATH = `${FX_AGENT_CONFIG_DIR}/recorder.mjs`;
 
+export { FX_OWN_CHECK_SCRIPT, OWN_CHECK_RESULT_PATH } from "./ownCheckScript.js";
 export { FX_RECORDER_SCRIPT, RECORDER_KILL_GRACE_MS, RECORDER_MAX_LINE_BYTES, RECORDER_PIPE_WAIT_MS } from "./recorderScript.js";
 
 /** The `/fx/run-limits.json` body (one line): numbers only, no secret or token. `timeWarningMinutes` appears once the runner's clock passes 80% of the window, `modelCallsRemaining` from 80% of the call limit. */

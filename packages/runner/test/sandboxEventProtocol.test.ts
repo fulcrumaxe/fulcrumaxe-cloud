@@ -205,7 +205,7 @@ describe("EV-CMD: claude print mode, prompt on stdin, pinned version", () => {
     expect(JSON.stringify(runs)).not.toContain("PROMPT-SECRET");
     expect(JSON.stringify(runs)).not.toContain("ROLE-CARD-TEXT");
     const write = h.calls.find((c) => c.op === "writeFiles")!.params.files as Array<{ path: string; content: string; mode: number }>;
-    expect(write.map((f) => f.path).slice(1)).toEqual(["/fx/agent-config/settings.json", "/fx/agent-config/mcp.json", "/fx/agent-config/limit-hook.sh", "/fx/run-limits.json", "/fx/agent-config/recorder.mjs", "/fx/run/.keep"]);
+    expect(write.map((f) => f.path).slice(1)).toEqual(["/fx/agent-config/settings.json", "/fx/agent-config/mcp.json", "/fx/agent-config/limit-hook.sh", "/fx/run-limits.json", "/fx/agent-config/own-check.mjs", "/tmp/fx-own-check.json", "/fx/agent-config/recorder.mjs", "/fx/run/.keep"]);
     expect(write[0]!.mode).toBe(0o600);
     expect(write[0]!.content).toBe(`${ROLE_CARD}\n\n${PROMPT}`);
     // The wrapper is handed the file path and nothing else that is data.
@@ -600,7 +600,7 @@ describe("MP-SRC: usage and completion come only from the agent command's stdout
       const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
       expect(code).not.toMatch(/readFile|downloadFile|readFileToBuffer/);
     }
-    // Exactly ten command sites exist. The tenth is the platform's reading of the commit a reviewer's checkout ended on: a fixed `git rev-parse` whose
+    // Exactly eleven command sites exist. The eleventh reads what the builder's own lint and typecheck wrote: a capped `head` of one file, turned into one of a few fixed sentences on the run and nothing else. The tenth is the platform's reading of the commit a reviewer's checkout ended on: a fixed `git rev-parse` whose
     // output counts only if it is one 40-hex line, never a usage or completion source. The ninth (D#6 P4b) is the deploy verifier's answer read (`sandboxAnswer.ts`): one constant script whose bounded output is the browser
     // server's answer file, never a usage source, run only for that role's run; a missing answer can only fail that run. The other eight are: the version check, (preview runs only) the repository
     // clone, whose output is drained and never read, (D#6 C44-6b) the fixed detect and install scripts, whose
@@ -611,7 +611,8 @@ describe("MP-SRC: usage and completion come only from the agent command's stdout
     const port = readFileSync(path.join(here, "..", "src", "vercelSandboxPort.ts"), "utf8");
     // RLR-3b: and the record file's read (`readRecords`), a fixed script whose output is parsed by the one parser; the agent command is started by `startAgentCommand`.
     // RLR-5: and the staging fault's one command (`FX_RECORDER_TAMPER`, which the worker refuses outside staging), which empties the record file and returns nothing that is read.
-    expect(port.match(/\.runCommand\(/g)).toHaveLength(10);
+    expect(port.match(/\.runCommand\(/g)).toHaveLength(11);
+    expect(port.split('.runCommand({ cmd: "head", args: ["-c", "1000", OWN_CHECK_RESULT_PATH], detached: true, signal: signal() });')).toHaveLength(2);
     expect(port.split('.runCommand({ cmd: "git", args: ["-C", workdir, "rev-parse", "--verify", "HEAD"], detached: true, signal: signal() });')).toHaveLength(2);
     // The whole call, so no later key can replace the script's command or arguments.
     expect(port.split(".runCommand({ ...verifyAnswerCommand(), detached: true, signal: AbortSignal.timeout(VERIFY_ANSWER_TIMEOUT_MS) });")).toHaveLength(2);

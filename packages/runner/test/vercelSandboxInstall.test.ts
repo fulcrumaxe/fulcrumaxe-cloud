@@ -399,7 +399,7 @@ describe("a review's checkout is put on its commit", () => {
 });
 
 describe("the agent is started from what the runner wrote, not from what the install left", () => {
-  const CONFIG_PATHS = [FX_AGENT_SETTINGS_PATH, FX_AGENT_MCP_PATH, FX_LIMIT_HOOK_PATH, FX_RUN_LIMITS_PATH];
+  const CONFIG_PATHS = [FX_AGENT_SETTINGS_PATH, FX_AGENT_MCP_PATH, FX_LIMIT_HOOK_PATH, FX_RUN_LIMITS_PATH, "/fx/agent-config/own-check.mjs", "/tmp/fx-own-check.json"];
 
   it("after the install, and before the agent: the CLI pin is checked again and the whole config batch is written again", async () => {
     const f = fakeSdk({ lock: "pnpm" });

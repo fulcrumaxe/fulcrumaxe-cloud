@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { readItemRules } from "@fx/core/src/context/contextRules.js";
 import { RUN_LIMIT_BOUNDS } from "@fx/core/src/run-limits/limits.js";
+import { OWN_CHECK_EVENT, ownCheckSentence } from "@fx/core/src/work-items/ownCheck.js";
 import { WORKSPACE_REMOVED_SENTENCE, WORKSPACE_REPLACED_EVENT, WORKSPACE_REPLACED_SENTENCE } from "@fx/core/src/work-items/workspaceReplaced.js";
 import { sandboxTimeFor } from "../runTime.js";
 import type { HostLookup } from "@fx/net-guard";
@@ -1995,6 +1996,16 @@ export class SandboxTarget implements ExecutionTarget {
     return { ...report, status: "failed", failureReason: "review_commit_unconfirmed", envelope: null };
   }
 
+  private async recordOwnCheck(run: ExecutionRun, handle: SandboxHandle): Promise<void> {
+    try {
+      const raw = await this.deps.sandboxPort.readOwnCheck?.(handle);
+      const text = raw === undefined ? null : ownCheckSentence(raw);
+      if (text !== null) await this.withAccount(run.accountId, (client) => insertRunEvent(client, run.accountId, run.id, OWN_CHECK_EVENT, { text }));
+    } catch (err) {
+      reportError(err, { stage: "run.own_check" });
+    }
+  }
+
   /** D#6 P5: ends a deploy verifier's session once its run is over. A failure is reported and changes nothing: the session ends by itself in 45 minutes. */
   private async revokeVerify(run: ExecutionRun): Promise<void> {
     if (run.role !== DEPLOY_VERIFIER_ROLE) return;
@@ -2750,7 +2761,11 @@ export class SandboxTarget implements ExecutionTarget {
       // replayed after a newer run took the name over: apply `cancel`'s ownership test before stopping.
       // If the check itself throws, stop anyway (fail safe, as `cancel` does).
       const owns = isPersistentRole(run.role) ? await this.stillOwnsSandbox(run).catch(() => true) : true;
-      if (owns) await this.stopAndMeasure(run, bk, handle);
+      if (owns) {
+        // The builder's own lint and typecheck: a line on the run, read before the stop, and only from a sandbox that is still this run's. Nothing decides by it.
+        if (run.role === "executor") await this.recordOwnCheck(run, handle);
+        await this.stopAndMeasure(run, bk, handle);
+      }
     }
     return bk.measurement;
   }

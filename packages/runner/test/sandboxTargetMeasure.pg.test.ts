@@ -125,6 +125,33 @@ describe("D#2 COMPUTE-SETTLE CS-1: stop, measure, then delete [pg]", () => {
     ]);
   });
 
+  it.each([
+    ["executor", [{ text: "The builder's own lint passed on what it changed. Submodules and caches were not copied for it." }]],
+    ["code-reviewer", []],
+  ] as const)("item 485: finalize puts the builder's own check on the run, read before the stop (%s)", async (role, lines) => {
+    const s = await scenario(role);
+    const h = createSandboxTargetHarness(db.runWriterPool);
+    /** How many of the port's calls came before the read: the stop must not be among them. */
+    let readAfter: readonly string[] | undefined;
+    const port: SandboxPort = {
+      ...h.deps.sandboxPort,
+      async readOwnCheck() {
+        readAfter = [...h.fakeSandbox.state.calls];
+        return '{"outcome":"passed","steps":["lint"]}';
+      },
+    };
+    const target = new SandboxTarget({ ...h.deps, sandboxPort: port });
+    const result = await startAgentRun(db.runWriterPool, { sandbox: target }, s.input);
+    if (result.status !== "running") throw new Error("run did not start");
+
+    await target.finalize(runOf(result.id, s.accountId, s.input, role), { status: "succeeded", usd: 0.1 });
+
+    expect(readAfter !== undefined).toBe(role === "executor");
+    expect(readAfter?.filter((c) => c.startsWith("stop:")) ?? []).toEqual([]);
+    const events = await db.admin.query(`SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.own_check'`, [result.id]);
+    expect(events.rows.map((r) => r.payload)).toEqual(lines);
+  });
+
   it("finalize of a persistent role stops and measures but does not delete (the snapshot is what resume expects)", async () => {
     const s = await scenario("executor");
     const h = createSandboxTargetHarness(db.runWriterPool);
