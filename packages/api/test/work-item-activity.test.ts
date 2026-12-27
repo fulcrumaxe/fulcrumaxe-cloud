@@ -605,6 +605,10 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       expect(await noticeOf(accountId, userId, itemId)).toBeNull();
       await fact('stage_waiting', 'sandbox_reaping');
       expect((await noticeOf(accountId, userId, itemId))!.kind).toBe('review_limit_wait');
+      // The notes of which Spec version a press named or the merge check judged are not a later fact.
+      await fact('platform_check', 'spec_named', null);
+      await fact('platform_check', 'spec_judged', null);
+      expect((await noticeOf(accountId, userId, itemId))!.kind).toBe('review_limit_wait');
       await fact('review_started', null, null);
       expect(await noticeOf(accountId, userId, itemId)).toBeNull();
       await fact('stage_waiting', 'worker_unavailable');

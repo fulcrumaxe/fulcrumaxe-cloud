@@ -193,9 +193,9 @@ const REASON_WORDS = {
   check_not_run: "the current check command has not passed on this commit",
   auto_merge_not_allowed: "auto-merge is not allowed",
   private_paths_left: "the Spec also asks for private-only files, so a person merges",
-  protected_spec_unapproved: "the change touches protected files and no person approved this version of the Spec before the build started, so a person has to merge it",
-  spec_unapproved_files_unread: "the list of changed files could not be read in full and no person approved this version of the Spec before the build started, so a person has to merge it",
-  protected_spec_unapproved_armed: "GitHub's auto-merge is on for this pull request, and no person approved this version of the Spec before the build started (protected files, or a file list not read in full): switch auto-merge off, press Check the merge, then merge it yourself",
+  protected_spec_unapproved: "the change touches protected files and no approval from before the build was given on the screen that shows this version of the Spec, so a person has to merge it",
+  spec_unapproved_files_unread: "the list of changed files could not be read in full and no approval from before the build was given on the screen that shows this version of the Spec, so a person has to merge it",
+  protected_spec_unapproved_armed: "GitHub's auto-merge is on for this pull request, and no approval from before the build was given on the screen that shows this version of the Spec (protected files, or a file list not read in full): switch auto-merge off, press Check the merge, then merge it yourself",
   held_stopped_by_person: "you stopped this item at its spending question, so the cloud did not merge it",
   held_parent_halted: "the item this is part of was cancelled, so the cloud did not merge it",
   held_parent_ended: "the item this is part of is closed or already merged, so the cloud did not merge it",
@@ -1062,8 +1062,8 @@ export function personMergeStop(data) {
  * ready banner, never a block: the person may merge. Fixed words.
  */
 export const AUTO_MERGE_HELD_SENTENCES = Object.freeze({
-  protected_spec_unapproved: "The cloud did not merge this by itself: the change touches protected files and no person approved this version of the Spec before the build started. You can still merge it on GitHub.",
-  spec_unapproved_files_unread: "The cloud did not merge this by itself: the list of changed files could not be read in full, and no person approved this version of the Spec before the build started. Look over the files on GitHub; you can still merge it there.",
+  protected_spec_unapproved: "The cloud did not merge this by itself: the change touches protected files and no approval from before the build was given on the screen that shows this version of the Spec. You can still merge it on GitHub.",
+  spec_unapproved_files_unread: "The cloud did not merge this by itself: the list of changed files could not be read in full, and no approval from before the build was given on the screen that shows this version of the Spec. Look over the files on GitHub; you can still merge it there.",
 });
 
 /** The "Ready to merge" banner, only at review_passed, with the repo's real auto-merge setting. When something still blocks the merge it says what, in fixed words, and offers no link. */

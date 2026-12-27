@@ -1,3 +1,4 @@
+import { SPEC_JUDGED_CODE, SPEC_NAMED_CODE } from './specApproval.js';
 import { REFUSAL_REASON_SQL, refusalField } from '../runs/refusal.js';
 import type { Pool, PoolClient } from 'pg';
 import { isItemWaitingOnAnswer } from '@fx/db/src/decisionAsks.js';
@@ -734,7 +735,7 @@ async function readSupersededRoot(client: PoolClient, workItemId: string): Promi
 }
 
 /**
- * The item's review is parked for the runner's daily run limit (or a self-clearing refusal, below): its newest driver fact of any kind is the review's waiting fact with that code, and it is current.
+ * The item's review is parked for the runner's daily run limit (or a self-clearing refusal, below): its newest driver fact of any kind (the Spec notes of specApproval.ts aside) is the review's waiting fact with that code, and it is current.
  * Anything written after it (the reviewers started, a stop) ends the notice. `resetsAt` is the next UTC midnight after the fact, the boundary the runner counts days by.
  */
 async function readReviewLimitWait(client: PoolClient, workItemId: string, stage: string, halted: boolean): Promise<ActivityNotice | null> {
@@ -743,7 +744,7 @@ async function readReviewLimitWait(client: PoolClient, workItemId: string, stage
     await client.query<{ kind: string; stage: string | null; code: string | null; fresh: boolean; resets_at: Date }>(
       `SELECT e.kind, e.stage, e.code, (e.created_at > now() - make_interval(secs => $2::int)) AS fresh,
               ((date_trunc('day', e.created_at AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC') AS resets_at
-         FROM work_item_driver_events e WHERE e.work_item_id = $1::uuid ORDER BY e.seq DESC LIMIT 1`,
+         FROM work_item_driver_events e WHERE e.work_item_id = $1::uuid AND e.code IS DISTINCT FROM '${SPEC_NAMED_CODE}' AND e.code IS DISTINCT FROM '${SPEC_JUDGED_CODE}' ORDER BY e.seq DESC LIMIT 1`,
       [workItemId, REVIEW_LIMIT_WAIT_FRESH_SECONDS],
     )
   ).rows[0];

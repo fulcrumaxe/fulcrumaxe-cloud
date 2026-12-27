@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
 import { SESSION_COOKIE_NAME, signSession } from "@fx/core/src/auth/session.js";
 import { createRecordingRunActionSignal } from "@fx/core/src/runActions/index.js";
+import { listStalledItems } from "@fx/core/src/work-items/stalled.js";
 import { handleApiRequest } from "@fx/api/src/handler.js";
 import { ROUTES } from "@fx/api/src/routes/index.js";
 import { runActionDeps } from "@fx/api/src/routes/run-actions.js";
@@ -84,11 +85,52 @@ describe("a person's approval of the Spec, as the product records it [pg]", { ti
     expect(w.gh.merges).toEqual([]);
   });
 
-  it("Approve before the build is the approval of the Spec: the same file merges", async () => {
+  it("Approve before the build that names the Spec version is the approval of the Spec: the same file merges", async () => {
     const w = await world("spec_ready");
-    await press(w);
+    await press(w, { spec_version: 1 });
     await built(w);
     expect((await gate(w)).outcome).toBe("merged");
+  });
+
+  it("a press that names no version starts the work and does not count: the protected file waits for a person", async () => {
+    const w = await world("spec_ready");
+    await press(w);
+    expect(await approvals(w)).toBe(1);
+    await built(w);
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["protected_spec_unapproved"] });
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("\"Check the merge\" on a change that only waits for a person does not turn it into a stalled item", async () => {
+    const w = await world("review_passed");
+    await built(w);
+    await press(w);
+    const settle = () => admin.query("UPDATE run_action_requests SET state = 'done', finished_at = now(), outcome = '{}'::jsonb WHERE target_id = $1 AND state <> 'done'", [w.workItemId]);
+    await settle();
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges" });
+    const later = new Date(Date.now() + 7 * 86_400_000);
+    const stalled = async () => (await listStalledItems({ pool: appPool, principal: { accountId: w.accountId, userId: w.userId } }, { now: later, limit: 50 })).items.filter((i) => i.workItemId === w.workItemId);
+    const before = await stalled();
+    await press(w, { spec_version: 1 });
+    await settle();
+    await gate(w); // the same answer again writes no new fact
+    expect(await stalled()).toEqual(before); // the newest fact is now the note of the press
+    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'platform_check', 'spec_judged', 'specjudged:test')", [w.accountId, w.workItemId]);
+    expect(await stalled()).toEqual(before);
+    expect(before).toEqual([]); // waiting for a person at the merge is not a stall
+  });
+
+  it("a later press that names the version counts although it writes no second approval, but only before the build", async () => {
+    for (const beforeBuild of [true, false]) {
+      const w = await world("spec_ready");
+      await press(w);
+      if (!beforeBuild) await built(w);
+      await press(w, { spec_version: 1 });
+      expect(await approvals(w)).toBe(1);
+      if (beforeBuild) await built(w);
+      const loaded = await loadReviewContext(writerPool, w.accountId, w.workItemId);
+      expect([beforeBuild, loaded.ok ? loaded.ctx.specApproved : loaded.reason]).toEqual([beforeBuild, beforeBuild]);
+    }
   });
 
   it("a press for a Spec version that has been replaced is refused with nothing written; for the newest one it is the approval", async () => {
@@ -116,7 +158,7 @@ describe("a person's approval of the Spec, as the product records it [pg]", { ti
       const planned = JSON.stringify({ acceptance_files: ["scripts/**"], planned_prs: [{ key: "a", title: "First" }, { key: "b", title: "Second" }] });
       await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 2, 'spec 2', encode(sha256(convert_to('spec 2', 'UTF8')), 'hex'), 'system', $3::jsonb)", [w.accountId, w.workItemId, planned]);
       // Either way the approval record makes the pieces; the dial writes its own fact beside the record it files in the person's name.
-      if (byPerson) await press(w);
+      if (byPerson) await press(w, { spec_version: 2 });
       else expect(await makeSplitChildrenByDial(writerPool, { accountId: w.accountId, userId: w.userId, workItemId: w.workItemId })).toHaveProperty("made");
       const kids = (await admin.query<{ id: string }>("SELECT id FROM work_items WHERE parent_id = $1", [w.workItemId])).rows;
       expect(kids).toHaveLength(2);
