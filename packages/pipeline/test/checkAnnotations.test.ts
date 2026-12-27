@@ -47,6 +47,26 @@ describe("item 525: what the failed checks said", () => {
     expect(out).toEqual(["check: shard 1\nat: e2e/memory.spec.ts:618\ntest: t\nError: locator.click: Test timeout of 4000ms exceeded.\n    waiting for Retry"]);
   });
 
+  it("takes a title line too long to be ruled out, and keeps a numbered line that is no title", async () => {
+    // As Playwright's github reporter (1.63.0) wrote them for a test with this title: the first attempt has no empty line under it, the retry has one.
+    const title = "  1) [desktop] › memory.spec.mjs:3:1 › a title that is long enough to fill the whole line, so that Playwright draws no rule after it at all ";
+    const first = `${title}\n    Test timeout of 500ms exceeded.`;
+    const retry = `${title}\n\n    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────\n    Test timeout of 500ms exceeded.`;
+    const own = "1) [step one] failed\n\nbecause of this";
+    for (const message of [first, retry]) {
+      const out = await readFailedAnnotations(reads([run(1)], { 1: [note(message, { title: "t" })] }), AT);
+      expect(out).toEqual(["check: shard 1\nat: e2e/memory.spec.ts:618\ntest: t\nTest timeout of 500ms exceeded."]);
+    }
+    // Both are the bare time limit, so the entry that says what the test was doing replaces them.
+    const out = await readFailedAnnotations(
+      reads([run(1)], { 1: [note(first, { start_line: undefined, title: "t" }), note(retry, { start_line: undefined, title: "t" }), note(`${title}\n    Error: locator.click: Test timeout of 500ms exceeded.`, { title: "t" }), note(own, { start_line: 2 })] }),
+      AT,
+    );
+    expect(out).toHaveLength(2);
+    expect(out[0]).toContain("\ntest: t\nError: locator.click: Test timeout of 500ms exceeded.");
+    expect(out[1]).toContain(own);
+  });
+
   it("strips control characters and masks a key, also one shown in pieces, before anything is cut", async () => {
     const key = `ghp_${"A1b2C3d4".repeat(5)}`;
     const http = reads([run(1)], { 1: [note(`\u001b[31mred\u001b[0m \u0007bell\u202e ${"x".repeat(MAX_ANNOTATION_MESSAGE - 30)} ${key}`), note(`token ${key.slice(0, 20)}\n${key.slice(20)}`, { start_line: 2 })] });
