@@ -39,6 +39,8 @@ async function untilStuck(d: PageDriver): Promise<void> {
   throw new Error("the page went on answering");
 }
 
+const STORE = `<button onclick="localStorage.setItem('k','secret-value'); localStorage.setItem('k','other'); sessionStorage.setItem('s','1')">Keep choice</button><button onclick="localStorage.getItem('k'); localStorage.setItem('k','other'); localStorage.removeItem('nothing')">Look only</button><button onclick="localStorage.clear()">Wipe</button>`;
+
 let app: Server;
 let base: BasePin;
 let work = "";
@@ -46,6 +48,7 @@ beforeAll(async () => {
   work = mkdtempSync(path.join(tmpRoot(), "pw-acts-"));
   app = createServer((req, res) => {
     req.resume();
+    if (req.url === "/store") return void res.writeHead(200, { "content-type": "text/html" }).end(STORE);
     if (req.url === "/hang") return void res.writeHead(200, { "content-type": "text/html" }).end(HANG);
     if (req.url === "/release") return void held.then(() => res.writeHead(200).end());
     if (req.url === "/") return void res.writeHead(200, { "content-type": "text/html" }).end(PAGE);
@@ -81,6 +84,23 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("what the driver sees of an act
       expect([...faults].sort()).toEqual(["page error: TypeError", "request failed: GET /api/:id/:id 404"]);
       expect([d.writes(), d.quietWrites!()]).toEqual([1, 1]);
       expect(d.accepted!()).toEqual([{ route: "POST /api/v1/work-items/:id/close", on: ["0b0f6b52-6c1e-4d0f-9a3e-2f6a1a0b9c11"] }]);
+    } finally {
+      await d.close();
+    }
+  });
+
+  it("counts from the browser's own events how often storage changed, and nothing for a look or a same value", { timeout: 60_000 }, async () => {
+    const d = await launchDriver({ base, executablePath: EXE!, jobDir: mkdtempSync(path.join(work, "job-")), hostEnv: { PATH: process.env.PATH }, ownApp: true, onConsole: () => undefined });
+    try {
+      await d.go(`${base.origin}/store`);
+      const after = async (name: string): Promise<number> => {
+        await d.click(await refOf(d, name));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return d.stored!();
+      };
+      expect(await after("Keep choice")).toBe(3);
+      expect(await after("Look only")).toBe(3);
+      expect(await after("Wipe")).toBe(4);
     } finally {
       await d.close();
     }

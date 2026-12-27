@@ -289,7 +289,7 @@ describe("item 427: the record of acts in a sandbox's answer", () => {
     await r.call("snapshot");
     await r.call("submit_answer", { envelope: { journeys: [{ id: "c1", result: "pass", steps: [{ did: "looked", dom_fact: "Status Ready" }], console_errors: 0, undo_checked: true, reloaded: false }] } });
     const answer = JSON.parse(readFileSync(path.join(r.jobDir, "answer.json"), "utf8"));
-    expect(answer.acts_v).toBe(1);
+    expect(answer.acts_v).toBe(2);
     expect(answer.acts.journeys.c1).toEqual({
       more: false,
       list: [
@@ -297,6 +297,8 @@ describe("item 427: the record of acts in a sandbox's answer", () => {
         { t: "click", before: { dialogs: 0, backs: 0 }, after: { dialogs: 1, backs: 0 }, role: "button", words: ["delete"], only: true, writes: 1, quiet: 0 },
         { t: "key", key: "enter", unseen: true, writes: 0, quiet: 0 },
       ],
+      // Read before the click and again after the press; the page was never loaded again. The line itself is not stored in the record.
+      facts: [{ before: "seen", after: "seen", reloaded: "unread" }],
     });
     expect(answer.console_kinds).toEqual({ c1: ["request failed: GET /api/v1/:id/:id 404"] });
     expect(JSON.stringify(answer)).not.toContain("Sentence from the page");

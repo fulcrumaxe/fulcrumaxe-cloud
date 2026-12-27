@@ -1,3 +1,4 @@
+import type { FactRead, FactReads } from "./acts.js";
 import { FAULTS_MAX } from "./acts.js";
 /**
  * D#749 V2c-2a: what the page actually showed the model, kept as the server returned it (cleaned and cut, before the fence), one log per journey. The answer is
@@ -93,6 +94,24 @@ export class Trace {
     const f = norm(fact);
     const scope = this.scopes.get(journey);
     return f !== "" && scope !== undefined && scope.seen.some((s, i) => scope.changed[i]! >= acts && s.includes(f));
+  }
+  /**
+   * The fact in what was read before the journey's first act (`first`, a mark), after its last act on the same page, and on a page loaded again after that
+   * (`last`: the mark and the reload count when it acted). Without an act everything read is before.
+   */
+  factReads(journey: string, fact: string, acted?: { first: number; last: number; reloads: number }): FactReads {
+    const f = norm(fact);
+    const scope = this.scopes.get(journey);
+    const read = (take: (i: number) => boolean): FactRead => {
+      const had = scope?.seen.filter((_, i) => take(i)) ?? [];
+      return had.length === 0 ? "unread" : f !== "" && had.some((s) => s.includes(f)) ? "seen" : "absent";
+    };
+    if (acted === undefined) return { before: read(() => true), after: "unread", reloaded: "unread" };
+    return {
+      before: read((i) => i < acted.first),
+      after: read((i) => i >= acted.last && scope!.at[i]! <= acted.reloads),
+      reloaded: read((i) => i >= acted.last && scope!.at[i]! > acted.reloads),
+    };
   }
   /** How much has been read in this journey; `sawFactFrom` looks only at what came after such a mark. */
   mark(journey: string): number {

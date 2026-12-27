@@ -7,7 +7,7 @@ export const BACK_WORDS = ["keep", "cancel", "no"] as const;
 export const CONFIRM_WORDS = ["delete", "remove", "apply", "save", "yes", "ok"] as const;
 const WORDS: readonly string[] = [...BACK_WORDS, ...CONFIRM_WORDS];
 export const ACT_ROLES = ["button", "link", "menuitem", "checkbox", "radio", "tab", "option", "select", "field", "region", "other"] as const;
-export const ACTS_VERSION = 1;
+export const ACTS_VERSION = 2;
 /** Per journey, and for the whole answer: past either, the journey's list says `more`, so a record that was cut off is known to be. */
 export const ACTS_PER_JOURNEY = 60;
 export const ACTS_MAX = 600;
@@ -82,6 +82,9 @@ export interface Act {
   /** Writes the browser sent from this act until the next one, and the app's own that are not counted as a save (preferences, the shell session). */
   writes: number;
   quiet: number;
+  /** Changes of local or session storage from this act until the next one, and between the act before and this one. Left out when none. */
+  stored?: number;
+  stored_between?: number;
   /** Writes sent between the act before and this one, the look at the page included: no act's own. */
   between?: number;
   quiet_between?: number;
@@ -93,9 +96,21 @@ export interface Act {
 interface Counted {
   writes: number;
   quiet: number;
+  stored?: number;
 }
 
+/** Where a quoted fact was in what the server had handed the tester for that point: before its first act, after its last one, and on a page loaded again after that. */
+export interface FactReads {
+  before: FactRead;
+  after: FactRead;
+  reloaded: FactRead;
+}
+/** `unread`: nothing at all was read for the point then, so nothing is known. */
+export type FactRead = "seen" | "absent" | "unread";
+
 interface Kept {
+  /** One per dom_fact of the point's steps, in their order; the fact itself is not kept. */
+  facts?: FactReads[];
   list: Act[];
   more: boolean;
   /** Writes of this journey's time that no act holds: past the cap, or with no act after them. */
@@ -213,6 +228,7 @@ export const pageErrorKind = (name: string): string => `page error: ${/^(?:[A-Z]
 export interface ActDriver {
   writes(): number;
   quietWrites?(): number;
+  stored?(): number;
   /** Every accepted write so far, oldest first; the list only grows. */
   accepted?(): readonly SentWrite[];
   /** The senders of accepted writes the driver did not keep; undefined while it kept them all. */
@@ -225,9 +241,10 @@ interface Open {
   driver: ActDriver;
   writes: number;
   quiet: number;
+  stored: number;
 }
 
-const counted = (driver: ActDriver): { writes: number; quiet: number } => ({ writes: driver.writes(), quiet: driver.quietWrites?.() ?? 0 });
+const counted = (driver: ActDriver): Required<Counted> => ({ writes: driver.writes(), quiet: driver.quietWrites?.() ?? 0, stored: driver.stored?.() ?? 0 });
 
 /** Drops whole lists, the writes' before the acts', from the last journey back until the record fits; each dropped list says so. */
 function cutToSize(record: ActRecord): void {
@@ -238,6 +255,13 @@ function cutToSize(record: ActRecord): void {
     if (journey.sent === undefined) continue;
     delete journey.sent;
     journey.sent_more = true;
+  }
+  for (const journey of kept) {
+    if (!over()) return;
+    // A missing list of facts is read as unknown, like a cut list of acts.
+    if (journey.facts === undefined) continue;
+    delete journey.facts;
+    journey.more = true;
   }
   for (const journey of kept) {
     if (!over()) return;
@@ -254,7 +278,7 @@ export class ActLog {
   private total = 0;
   private last: Open | undefined;
   /** How far each driver's writes have been placed. */
-  private readonly placed = new Map<ActDriver, Counted>();
+  private readonly placed = new Map<ActDriver, Required<Counted>>();
   private readonly taken = new Map<ActDriver, number>();
   /** The driver turned a write away: no list from here on is whole. */
   private full = false;
@@ -276,7 +300,7 @@ export class ActLog {
     // Sealed before the look: a write sent while we look is between acts, not the earlier act's.
     this.seal();
     this.last = undefined;
-    if (!this.placed.has(driver)) this.placed.set(driver, { writes: 0, quiet: 0 });
+    if (!this.placed.has(driver)) this.placed.set(driver, { writes: 0, quiet: 0, stored: 0 });
     const kept = journey === undefined ? undefined : this.journeys.get(journey);
     if (kept === undefined) return;
     if (kept.list.length >= ACTS_PER_JOURNEY || this.total >= ACTS_MAX) {
@@ -301,6 +325,7 @@ export class ActLog {
     const placed = this.placed.get(driver)!;
     if (at.writes > placed.writes) entry.between = at.writes - placed.writes;
     if (at.quiet > placed.quiet) entry.quiet_between = at.quiet - placed.quiet;
+    if (at.stored > placed.stored) entry.stored_between = at.stored - placed.stored;
     this.placed.set(driver, at);
     this.last = { act: entry, driver, ...at };
   }
@@ -340,6 +365,7 @@ export class ActLog {
     const at = counted(open.driver);
     open.act.writes = at.writes - open.writes;
     open.act.quiet = at.quiet - open.quiet;
+    if (at.stored > open.stored) open.act.stored = at.stored - open.stored;
     this.placed.set(open.driver, at);
     this.take(open.driver);
   }
@@ -369,18 +395,20 @@ export class ActLog {
       const at = counted(driver);
       const writes = at.writes - placed.writes;
       const quiet = at.quiet - placed.quiet;
-      if (writes <= 0 && quiet <= 0) continue;
+      const stored = at.stored - placed.stored;
+      if (writes <= 0 && quiet <= 0 && stored <= 0) continue;
       const into = this.current === undefined ? this.rest : (this.current.loose ??= { writes: 0, quiet: 0 });
       into.writes += writes;
       into.quiet += quiet;
+      if (stored > 0) into.stored = (into.stored ?? 0) + stored;
       this.placed.set(driver, at);
     }
   }
 
-  report(): { acts_v: number; acts: ActRecord } {
+  report(facts: ReadonlyMap<string, FactReads[]> = new Map()): { acts_v: number; acts: ActRecord } {
     this.settle();
-    const rest = this.rest.writes > 0 || this.rest.quiet > 0 ? { rest: { ...this.rest } } : {};
-    const acts: ActRecord = { ...rest, journeys: Object.fromEntries([...this.journeys].map(([id, kept]) => [id, { ...kept, list: kept.list.map((a) => ({ ...a })) }])) };
+    const rest = this.rest.writes > 0 || this.rest.quiet > 0 || (this.rest.stored ?? 0) > 0 ? { rest: { ...this.rest } } : {};
+    const acts: ActRecord = { ...rest, journeys: Object.fromEntries([...this.journeys].map(([id, kept]) => [id, { ...kept, list: kept.list.map((a) => ({ ...a })), ...(facts.has(id) ? { facts: facts.get(id)! } : {}) }])) };
     cutToSize(acts);
     return { acts_v: ACTS_VERSION, acts };
   }

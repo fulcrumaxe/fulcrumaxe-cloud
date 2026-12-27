@@ -153,6 +153,8 @@ export interface PageDriver {
   writes(): number;
   /** How many writes of our own app to the two paths above were left out of `writes`. */
   quietWrites?(): number;
+  /** How many times the browser reported a change to the page's local or session storage. Counted from the browser's own events; no key or value is read. */
+  stored?(): number;
   /** The writes our own app answered with success, oldest first (acts.ts `acceptedWrite`). */
   accepted?(): readonly SentWrite[];
   /** The senders of accepted writes not kept (acts.ts `AcceptedWrites.lost`). */
@@ -336,6 +338,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     let blockedRequests = 0;
     let writesSeen = 0;
     let quietWrites = 0;
+    let storageChanges = 0;
     const accepted = new AcceptedWrites();
     let reloadsSeen = 0;
     let tooLarge = 0;
@@ -535,6 +538,13 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         sessions.set(next, cdp);
         cdp.on("Inspector.targetCrashed", () => void crashed.add(next));
         await cdp.send("Inspector.enable");
+        // Item 427: that storage changed, from the browser itself, which a page cannot forge away. The events carry keys and values: neither is looked at.
+        const storageChanged = (): void => void (storageChanges += 1);
+        cdp.on("DOMStorage.domStorageItemAdded", storageChanged);
+        cdp.on("DOMStorage.domStorageItemUpdated", storageChanged);
+        cdp.on("DOMStorage.domStorageItemRemoved", storageChanged);
+        cdp.on("DOMStorage.domStorageItemsCleared", storageChanged);
+        await cdp.send("DOMStorage.enable");
         cdp.on("Network.webSocketCreated", (e) => void wsUrls.set(e.requestId, e.url));
         cdp.on("Network.webSocketHandshakeResponseReceived", (e) => {
           const url = wsUrls.get(e.requestId);
@@ -715,6 +725,7 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         }),
       url: () => page.url(),
       quietWrites: () => quietWrites,
+      stored: () => storageChanges,
       accepted: () => accepted.all(),
       lostWrites: () => accepted.lost(),
       look: async (ref) => {
