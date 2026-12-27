@@ -61,6 +61,12 @@ Under `src/`:
   reads backing the public API's stats/timeline and runs/work-items list
   and detail routes — each running inside `withTenant` so RLS does the
   tenant scoping, with no write surface of their own.
+- **The rest**, one folder each for the pipeline's own records: `assistant/`,
+  `audit/`, `autonomy/`, `context/`, `corrections/`, `decisions/`,
+  `discovery/`, `domain-events/`, `events/`, `github/`, `memory/`,
+  `onboarding/`, `plan/`, `repos/`, `retention/`, `run-limits/`,
+  `runActions/`, `setup-requests/`, `specs/`, `verify/`. The sections below
+  describe only part of them.
 - **`engine/`**: the read side of the engine bridge, part of a stopped product line (running the engine on a customer's machine). The code and its tables are still here; reads are tenant-scoped like every other (`packages/core/src/engine/`).
 
 ## Public surface
@@ -126,9 +132,10 @@ nothing), and `removeMember` revokes before its own `DELETE` so the
 audit write's actor lookup still finds the acting user's own membership
 row even on a self-removal. After the transaction commits, both also call `revokeRunnerWake` (`packages/core/src/pendingWork.ts`) with the runners the database trigger revoked, so their wake allow records are dropped; it never throws (#425). `scopedAccess.ts`'s
 `getTenantRowOrNotFound` additionally re-checks that the caller is still
-an active member of the account before returning a row, since a 30-day
-session cookie cannot itself be revoked server-side if the caller was
-removed from the account after it was issued.
+an active member of the account before returning a row: signing out revokes a
+session, but removing a member from an account does not, so a cookie issued
+before the removal (idle limit 24 hours, absolute limit 30 days) is not enough
+on its own.
 
 `auth/sessionCookie.ts` is the only code that reads the session cookie from a request: the Next middleware, the session guard, the sign-out and RUM handlers and the `/api/v1` principal all pass it the raw Cookie header. It counts every piece of the header whose name (trimmed) is the session cookie's name. None is `absent`; one is `one` with its percent-decoded value (or `undecodable` for a malformed `%` escape); more than one is `ambiguous`, which every caller refuses with a 401 rather than choosing a copy. `hasSessionCookie` is true for anything but `absent`, which is what the CSRF rules mean by "a cookie was sent".
 
@@ -156,8 +163,8 @@ transaction as every `onAccountCreated` hook. `createAccountForNewOwner`'s
 database's own `accounts_derive_status` trigger computes `unsubscribed`
 for the new row regardless of the column's default, rather than this
 package asserting a status value itself. `auth/onAccountCreated.ts`
-exports that hook array as an empty array at HEAD -- `test/pg/identity.test.ts`
-is the only thing that currently pushes a hook onto it, for its own test.
+declares that hook array empty; the web app adds the partner sign-up hook to it
+(`apps/web/lib/partners/registerHooks.ts`).
 
 `auth/invitations.ts` stores only a hash of a single-use invitation token
 (the raw token is generated and returned once, at creation); accepting one
@@ -217,14 +224,15 @@ The same folder carries the check (D#598 P8b). What resumes an item, and when:
   transaction; the run action does the restarting and refuses to start a second run. The restart's idempotency key is built from the
   request id and the time that open generation was closed, so a second press, a retry or a restarted worker never starts a second run,
   and a request that was put back and closed again files a new one. A request with an automatic check is then checked at once, while a
-  credential source is bound: if the check says "not yet" the request is open again (or folds into a newer open request for the same
+  connection can be read: if the check says "not yet" the request is open again (or folds into a newer open request for the same
   step), the item is held again, and the request reads "We checked and it isn't done yet: ..." with the check's reason. A provider that
   cannot be reached never puts a request back; the person's word stands.
 - **The check sweep** (`checkSweep.ts`, the once-a-minute cron behind the pending-work marker; the cross-account list is migration 0874's
   `setup_request_list_due`) looks at open requests that name an automatic check and, when the check passes, closes the request as
   `check_passed` and files the same restart. It lists open requests only, which is why Mark done runs its own check.
-- **No credential source is bound yet** (the customer's Vercel connection is a later row), so today nothing is checked and nothing
-  resumes by itself: a request says "We can't check this one for you" and a person's Mark done is the way on.
+- **The credential is the account's own connected Vercel token** (`apps/web/lib/setupRequestEnvSource.ts`). An account with no
+  connection, a rejected one, or a token that cannot be opened has nothing checked: the request says "We can't check this one for
+  you" and a person's Mark done is the way on. Only the names of the project's environment variables are read, never a value.
 - **The interval is a normal-case figure, not a guarantee.** The sweep runs only when the marker says there is work; if the marker is
   lost, the worst case is the platform's standard backstop interval.
 
@@ -270,8 +278,6 @@ alone (#1770).
 
 ## Known gaps
 
-- `auth/onAccountCreated.ts` is an empty hook array at HEAD; nothing
-  registers a real hook against it outside its own test.
 - `auth/session.ts`'s own comment says nothing calls `refreshSession` yet;
   `apps/web/lib/shell/session-guard.ts` does call it at HEAD (see "How it
   works" above) -- the comment is stale relative to the code.

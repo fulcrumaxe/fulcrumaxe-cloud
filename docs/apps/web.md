@@ -66,12 +66,13 @@ Pages under `apps/web/app/`:
 
 | Route | File | Purpose |
 |---|---|---|
-| `/` | `app/(team)/page.tsx` | Team product skeleton — placeholder heading and paragraph only. |
-| `/site-kit` | `app/(sitekit)/site-kit/page.tsx` | Site-kit product skeleton — placeholder heading and paragraph only. |
+| `/` | `app/route.ts` | The built workspace (`apps/workspace` with the cloud profile), returned as static HTML with `Cache-Control: no-cache`. |
+| `/install.sh` | `app/install.sh/route.ts` | The runner's install script (see the API table below). |
+| `/privacy`, `/terms`, `/publisher-terms` | `app/privacy/page.tsx`, `app/terms/page.tsx`, `app/publisher-terms/page.tsx` | The legal pages. |
+| `/site-kit` | `app/(sitekit)/site-kit/page.tsx` | A placeholder heading and paragraph, answered only while the `sitekit` surface is on. |
 | `/link` | `app/link/page.tsx`, `app/link/LinkForm.tsx` | Where a signed-in owner or admin types the code a machine shows (#1035). It reads nothing from its address, so a link cannot fill the code in. The form looks the code up, shows the machine's facts and a fixed warning, then approves or cancels it through `/api/v1/runners/device/*`. |
 
-API routes under `apps/web/app/api/` (also enumerated in
-`apps/web/app/api/ROUTES.allowlist`):
+API routes under `apps/web/app/api/`. The table below describes the main ones, not every route (runner, runner-management and most cron routes are described on the pages for their packages, if at all). `apps/web/app/api/ROUTES.allowlist` is the complete list:
 
 | Route | Method | Purpose |
 |---|---|---|
@@ -198,7 +199,9 @@ seconds" and keep the button that made the call disabled until the time is up.
 | Opening an event stream (the account stream, a run's output, the team live view) | 120 per minute per user, 600 per minute per account | user and account |
 | Every other session write | 120 per minute | account, and 60 per minute per user |
 
-The same limits apply to the runner and setup session routes that `apps/web/lib/runnerRoutes.ts` serves (`handleSessionRequest`): a route's own rule wins, otherwise a write takes the default write limit and a plain read none. Session reads are not capped except the ones that call GitHub on every request: the install link above, twin issues and the install summary (6 per minute per user; 20 per minute and 200 per hour per account), and work item receipts (30 per minute per user; 60 per minute and 600 per hour per account). A signed-in user holds at most 30 streams open at once and an account 75, of which the last 15 are kept for users holding fewer than 3. Past these, the open answers `429` `stream_limit`. Where a cap counts both the user and the account over the same window, the user is counted first, so a call refused to one user does not count for the account. A refused call
+The table is not every rule: some operations carry their own tighter one (account deletion, disconnect-all, plan import and wallpaper generation are capped per hour, for example). `packages/api/src/ratelimit/session.ts` is the full list.
+
+The same limits apply to the runner and setup session routes that `apps/web/lib/runnerRoutes.ts` serves (`handleSessionRequest`): a route's own rule wins, otherwise a write takes the default write limit and a plain read none. Session reads are not capped except some that call GitHub on every request, among them the install link above, twin issues and the install summary (6 per minute per user; 20 per minute and 200 per hour per account), and work item receipts (30 per minute per user; 60 per minute and 600 per hour per account). A signed-in user holds at most 30 streams open at once and an account 75, of which the last 15 are kept for users holding fewer than 3. Past these, the open answers `429` `stream_limit`. Where a cap counts both the user and the account over the same window, the user is counted first, so a call refused to one user does not count for the account. A refused call
 still counts toward the short window, but a call refused by the short window does not use up the hour allowance. If the
 limiter itself cannot run, the call fails; it is never served unlimited.
 
@@ -222,14 +225,14 @@ Each account sees only the product areas ("surfaces") it has: `engine`, `pipelin
 (matched by its `config.matcher`, excluding `_next/static`, `_next/image`, and
 `favicon.ico`): it first strips any client-sent `x-fx-user-id`,
 `x-fx-account-id`, `x-fx-token-id`, `x-fx-scopes`, and `x-fx-principal-*`
-headers so a caller cannot forge them, then runs `csrfStep`
+headers so a caller cannot forge them, then `verifyStep` (`apps/web/lib/shell/verify-step.ts`, which refuses a verification session every request outside its read list), then `csrfStep`
 (`apps/web/lib/shell/csrf.ts`), then `usercontentHostStep` (`apps/web/lib/usercontent/step.ts`, a request whose host is `<install id>.<FX_USERCONTENT_DOMAIN>` is answered from that install's approved files by `apps/web/app/usercontent/[[...path]]/route.ts`; the matcher also lists that host shape so the shell's assets and its not-found page are never served there), then `renderPathCaseStep`, which answers any other-case spelling of a site's preview render path (`/api/v1/sites/<id>/preview/render`) with a 404 carrying the shell security headers, because `apps/web/next.config.mjs` leaves the shell policy off that one path and Next matches header sources case-insensitively (#929), then `hostBrandStep` (`@fx/partners/host`), then `sessionStep` (reads the session cookie with the shared strict parser, verifies it and, if valid, sets `x-fx-user-id`/`x-fx-account-id` for downstream
 handlers — advisory only, since middleware runs on the Edge runtime with no
 Postgres access to re-check a session's epoch), then
 `shellSessionRewriteStep` (`apps/web/lib/shell/shell-paths.ts`), which rewrites
 five request paths onto four resources — `/api/cloud/auth/me` and
 `/api/profile` both map to the same `me` resource, while `/api/entitlements/me`,
-`/api/license/status`, and `/api/preferences` each map to their own resource —
+`/api/preferences` and `/api/plans` each map to their own resource —
 onto the single `/api/shell/session` route module,
 carrying the original path in a request header rather than a query string (the
 file's own comment records that a query string added by a rewrite did not
@@ -239,7 +242,7 @@ start`, confirmed while building this).
 For CSRF classification and the exact security headers this app sends, see
 [security model](../security.md) rather than this page — `apps/web/lib/shell/csrf.ts`,
 `apps/web/lib/shell/headers.ts`, and `apps/web/next.config.mjs` are the source
-files that implement them. Every page outside `/`, `/s/*` and `/api/*` (the machine-link page `/link` and `/site-kit`) is sent with a framing-only policy (`frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'`) plus `X-Frame-Options: DENY`, because those pages need Next's own inline runtime and so cannot take the shell's script policy (`PAGE_CSP` in `apps/web/next.config.mjs`). The shell CSP's `frame-src` is `'self'`, and the preview render path is the one `/api` path served without the shell CSP (`apps/web/next.config.mjs`).
+files that implement them. Every page outside `/`, `/s/*` and `/api/*` (the machine-link page `/link`, `/site-kit` and the legal pages `/privacy`, `/terms` and `/publisher-terms`) is sent with a framing-only policy (`frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'`) plus `X-Frame-Options: DENY`, because those pages need Next's own inline runtime and so cannot take the shell's script policy (`PAGE_CSP` in `apps/web/next.config.mjs`). The shell CSP's `frame-src` is `'self'`, plus the usercontent domain's install hosts when `FX_USERCONTENT_DOMAIN` is set, and the preview render path is the one `/api` path served without the shell CSP (`apps/web/next.config.mjs`).
 
 `apps/web/app/(team)/runs/_components/ModelBadge.tsx` exists at this HEAD but
 is not imported by any page — there is no `runs/page.tsx` under
@@ -265,7 +268,7 @@ security-header set, and session/principal-header handling.
 classification, and the security-header values respectively.
 The `/api/v1` catch-all route file also gives the engine panels a reader for the runner's wake-check stamps in the platform's runtime cache (`engineSeen.reader`, `apps/web/lib/runnerSeenCache.ts`), so a runner that uploads only every 5 minutes still reads live (#1036). It also gives the engine settings route a live GitHub privacy check (`createAppRepoVisibility`), so ticking a repository for the engine bridge asks GitHub whether it is private at that moment (#1003). `apps/web/test/route-inventory.test.ts` checks the route set against
 `apps/web/app/api/ROUTES.allowlist`. `apps/web/test/shell-routes.test.ts`
-covers the shell-session rewrite/dispatch. Each route also has a colocated
+covers the shell-session rewrite/dispatch. Many routes have a colocated
 `handler.test.ts` — including `app/api/gh-proxy/[...path]/handler.test.ts`
 (OIDC verification, installation tokens, `decide()` enforcement) and
 `app/api/cron/api-sweep/handler.test.ts` (the sweep cron's own
