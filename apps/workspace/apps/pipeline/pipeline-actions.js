@@ -2359,6 +2359,8 @@ export function approveFacts(item, data) {
 
 /** The route's path. The id is encoded; no body goes with it. */
 export const approvePath = (id) => "/api/v1/work-items/" + encodeURIComponent(id) + "/approve";
+/** The body of an approval: the Spec version the card is showing, so the cloud refuses a press for one that has been replaced unseen. Nothing where none is shown. */
+export const shownSpec = (data) => (Number.isSafeInteger(data?.spec?.version) && data.spec.version > 0 ? { spec_version: data.spec.version } : undefined);
 /** Where the request's outcome is read. */
 export const actionPath = (id) => "/api/v1/run-actions/" + encodeURIComponent(id);
 
@@ -2397,7 +2399,7 @@ export async function followAccepted(call, sleep, accepted) {
 }
 
 /** The logic (no DOM): one state per open card, `phase` idle | sending | started | error. */
-export function createApprove({ call = api, onChange = () => {}, sleep = pause, now = Date.now, schedule = setTimeout } = {}) {
+export function createApprove({ call = api, onChange = () => {}, sleep = pause, now = Date.now, schedule = setTimeout, shownData = () => null } = {}) {
   let st = { itemId: null, phase: "idle", text: "" };
   // Bug 136: when this card's "Started" was shown, and whether a run of the item has been live since. Kept beside `st`, not in it.
   let startedAt = 0;
@@ -2467,8 +2469,8 @@ export function createApprove({ call = api, onChange = () => {}, sleep = pause, 
       if (st.itemId === item.id && (st.phase === "sending" || st.phase === "started")) return;
       set({ itemId: item.id, phase: "sending", text: SENDING });
       try {
-        // No body: the third argument is undefined, so the request carries no JSON at all.
-        const accepted = await call("POST", approvePath(item.id), undefined);
+        // With no Spec shown the third argument is undefined, so the request carries no JSON at all.
+        const accepted = await call("POST", approvePath(item.id), shownSpec(shownData(item)));
         const { refusal, waiting } = await follow(accepted);
         if (st.itemId === item.id) {
           if (refusal !== null) set({ itemId: item.id, phase: "error", text: approveSentenceFor(refusal) });
@@ -2658,8 +2660,8 @@ export function createOperator({ call = api, onChange = () => {}, onDone = () =>
     const keepDialog = action in DIALOGS;
     set({ itemId: item.id, phase: "sending", action, text: SENDING, confirm: keepDialog });
     try {
-      // No body (the third argument is undefined, so the request carries no JSON at all), except the note of Request changes and the commit of Try the push again.
-      const body = action === "request_changes" ? { note: extra } : action === "retry_push" ? { commit: typeof extra === "string" ? extra : null } : undefined;
+      // No body (the third argument is undefined, so the request carries no JSON at all), except the note of Request changes, the commit of Try the push again and the Spec version Build again was shown with.
+      const body = action === "request_changes" ? { note: extra } : action === "retry_push" ? { commit: typeof extra === "string" ? extra : null } : action === "build_again" ? shownSpec(extra) : undefined;
       const accepted = await call("POST", OPERATOR_PATHS[action](item.id), body);
       // Close answers at once (no agent is involved); every other action is a run action that is followed.
       const { refusal, waiting } = action in CONFIRMED || action === "check_again" ? { refusal: null, waiting: false } : await followAcceptedOutcome(call, sleep, accepted);
@@ -2694,11 +2696,11 @@ export function createOperator({ call = api, onChange = () => {}, onDone = () =>
     settle(itemId) {
       if (st.itemId === itemId && st.phase === "started") set({ ...st, phase: "done" });
     },
-    /** A button was pressed. Close only opens the dialog; the rest send at once. `commit` is the one the card showed, sent by Try the push again only. */
-    press(item, action, commit) {
+    /** A button was pressed. Close only opens the dialog; the rest send at once. `shown` is what the card showed: the commit (Try the push again) or the card's data (Build again). */
+    press(item, action, shown) {
       if (!item || !OPERATOR_ORDER.includes(action) || busy(item.id)) return;
       if (action in DIALOGS) return set({ itemId: item.id, phase: "idle", action, text: "", confirm: true });
-      return send(item, action, commit);
+      return send(item, action, shown);
     },
     /** "Yes, close it" / "Yes, reopen it" / "Send" (with the note box's text, checked here first: nothing is sent for an empty or long note). */
     confirmClose(item, note) {
@@ -2807,7 +2809,7 @@ export function createOperatorPanel({ call, onDone, sleep } = {}) {
                     h(
                       "div",
                       { class: "pl-op-buttons", role: "group", "aria-labelledby": "pl-op-h" },
-                      actions.map((a) => h("button", { type: "button", class: "pl-act", "data-testid": OPERATOR_TESTIDS[a], "data-action": a, "aria-disabled": disabled ? "true" : "false", onClick: () => !disabled && op.press(item, a, commit) }, OPERATOR_LABELS[a]))
+                      actions.map((a) => h("button", { type: "button", class: "pl-act", "data-testid": OPERATOR_TESTIDS[a], "data-action": a, "aria-disabled": disabled ? "true" : "false", onClick: () => !disabled && op.press(item, a, a === "build_again" ? data : commit) }, OPERATOR_LABELS[a]))
                     ),
                     h("div", { class: "pl-op-notes", "data-testid": "pl-op-notes" }, actions.map((a) => h("p", { class: "pl-muted" }, a === "retry_push" ? OPERATOR_NOTES[a] + " " + retryCommitLine(commit) : OPERATOR_NOTES[a]))),
                   ]

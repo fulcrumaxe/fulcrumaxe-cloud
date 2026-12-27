@@ -5110,7 +5110,9 @@ export interface Operations {
       id: string;
     };
     query: undefined;
-    body: undefined;
+    body: {
+      spec_version?: number;
+    };
     response: {
       action_id: string;
       state: "accepted" | "claimed" | "done" | "refused" | "failed";
@@ -10909,7 +10911,7 @@ export const operations = {
     idempotency: "optional",
     pathParams: ["id"],
     queryParams: [],
-    hasBody: false,
+    hasBody: true,
   },
   getRunAction: {
     method: "GET",

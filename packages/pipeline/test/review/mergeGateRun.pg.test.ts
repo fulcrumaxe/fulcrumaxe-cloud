@@ -592,7 +592,7 @@ describe("D#694 B5: a base branch behind GitHub's merge queue", () => {
     expect(w.gh.mergeQueue!.mutations).toEqual([{ kind: "enqueue", variables: { pullRequestId: "PR_kwDOfake41", expectedHeadOid: HEAD } }]);
     expect(w.gh.merges).toEqual([]);
     const ev = await events(w);
-    expect(ev.map((e) => e.kind)).toEqual(["review_status", "merge_gate", "merge_enqueued"]);
+    expect(ev.map((e) => e.kind)).toEqual(["review_status", "merge_gate", "merge_enqueued", "platform_check"]);
     expect(ev[1]).toMatchObject({ code: "merge_enqueued", reasons: [] });
     const { rows } = await h.admin.query<{ code: string; head_sha: string; pr_number: number; queue_entry_id: string }>(
       "SELECT code, head_sha, pr_number, queue_entry_id FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_enqueued'",
@@ -738,7 +738,7 @@ describe("D#694 B5: a base branch behind GitHub's merge queue", () => {
       const w = await world({ repo: withQueue({ jumpAllowed: true }) });
       await passBoth(w);
       await queuedJump(w, jumpOf(w));
-      expect((await events(w)).map((e) => e.kind)).toEqual(["review_status", "merge_gate", "merge_enqueued"]);
+      expect((await events(w)).map((e) => e.kind)).toEqual(["review_status", "merge_gate", "merge_enqueued", "platform_check"]);
     });
 
   });
@@ -1446,6 +1446,17 @@ describe("a cloud sandbox change that leaves the Spec's file list (the gate, on 
 
   it("takes back a success it posted on the commit once GitHub's auto-merge is on under an unapproved version", async () => {
     const w = await listed();
+    await gate(w);
+    expect(w.gh.posts.at(-1)).toMatchObject({ body: { state: "success" } });
+    w.gh.autoMergeArmed = true;
+    await gate(w);
+    expect(w.gh.posts.at(-1)).toMatchObject({ sha: HEAD, body: { state: "pending", context: REVIEW_STATUS_CONTEXT } });
+  });
+
+  it("takes back a success that was posted after a first answer that was not one", async () => {
+    const w = await listed({ autoMergeArmed: true });
+    await gate(w);
+    w.gh.autoMergeArmed = false;
     await gate(w);
     expect(w.gh.posts.at(-1)).toMatchObject({ body: { state: "success" } });
     w.gh.autoMergeArmed = true;

@@ -261,7 +261,7 @@ function mountApp(contentEl, launchArg) {
     },
   });
 
-  const approver = createApprove({ onChange: () => paintDetail() }); // "Approve and start" for the open card
+  const approver = createApprove({ onChange: () => paintDetail(), shownData: (item) => (item.id === openId ? activity : null) }); // "Approve and start" for the open card
   const board = createBoard({ onChange: () => keepScroll(paint) });
   const status = h("p", { class: "pl-status", role: "status", "data-testid": "pl-status" });
   const columns = h("div", { class: "pl-columns", "data-testid": "pl-columns" });

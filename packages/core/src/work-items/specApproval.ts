@@ -1,3 +1,6 @@
+/** The fact the merge gate writes beside an arm: the Spec version it judged (`reasons: ["spec_v<n>"]`). */
+export const SPEC_JUDGED_CODE = 'spec_judged';
+
 /**
  * Whether a person approved one Spec version at the step where the Spec is what is being approved: before the build of the work that is to merge. It is what
  * lets the merge gate merge a protected file by itself, so it is read narrowly; where a row cannot be told apart, it does not count and a person merges.

@@ -351,11 +351,11 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
       counts.listed += due.listed;
       counts.resumed += due.started;
       counts.failed += due.failed;
-      const slots = await sweepSlotWaiters(entry);
+      const slots = await sweepSlotWaiters(entry, due.startedItems);
       counts.slotListed = slots.listed;
       counts.slotStarted = slots.started;
       counts.failed += slots.failed;
-      if (slots.recheckAt !== null) slotRecheckAt = slotRecheckAt === null ? slots.recheckAt : Math.min(slotRecheckAt, slots.recheckAt);
+      for (const at of [slots.recheckAt, due.recheckAt]) if (at !== null) slotRecheckAt = slotRecheckAt === null ? at : Math.min(slotRecheckAt, at);
     }
     // Something is parked (or was just refreshed): look again in a pass. Otherwise the marker is cleared and the next writer sets it.
     const parkedDue = counts.listed > 0 ? now() + STAGE_RESUME_PASS_SECONDS * 1000 : null;
@@ -370,7 +370,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
    * holds (a performed approval by an owner or admin, the Spec as approved, no live run, no refusal since): an item that needs a person's approval is left as it is.
    * It schedules no pass of its own: a pass that finds the slot still held leaves the waiters for the next slot that frees.
    */
-  async function sweepSlotWaiters(entry: ParkedStageEntryInput): Promise<SlotWakeCounts> {
+  async function sweepSlotWaiters(entry: ParkedStageEntryInput, justStarted: ReadonlySet<string> = new Set()): Promise<SlotWakeCounts> {
     const out: SlotWakeCounts = { listed: 0, started: 0, failed: 0, recheckAt: null };
     if (entry.stage !== "build" || !deps.buildWaitReason || deps.startAdvance === null) return out;
     const wait = deps.buildWaitReason;
@@ -423,6 +423,8 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
     const freeFor = new Map<string, number>();
     for (const { c, repoId } of keyed) {
       try {
+        // The dial's pass of this same tick has just started it: it has no run yet, and would be started a second time.
+        if (justStarted.has(c.work_item_id)) continue;
         const repoKey = repoId === null ? null : `${c.account_id}:${repoId}`;
         // Every free slot of a repository gets its waiter this pass, best-ordered first; the claim still decides each start.
         if (repoKey !== null && freeFor.get(repoKey) === undefined) freeFor.set(repoKey, deps.buildFreeSlots ? await deps.buildFreeSlots(c.account_id, c.work_item_id) : 1);
@@ -459,8 +461,11 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
     return out;
   }
 
-  /** Whether a workflow is still to be expected behind this item's build: its newest Spec version, its approval or its newest wait is younger than the orphan time. */
-  async function driverThere(accountId: string, workItemId: string, actionId: string): Promise<boolean> {
+  /**
+   * Until when a workflow is still to be expected behind this item's build, or null when none is: its newest Spec version, its approval or its newest wait is
+   * younger than the orphan time.
+   */
+  async function driverThereUntil(accountId: string, workItemId: string, actionId: string): Promise<number | null> {
     const newest = await withTenant(runnerPool, accountId, async (client) => {
       const r = await client.query<{ at: Date | null }>(
         `SELECT GREATEST(
@@ -472,7 +477,8 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
       );
       return r.rows[0]?.at ?? null;
     });
-    return newest !== null && newest.getTime() > now() - STAGE_RESUME_ORPHAN_AFTER_SECONDS * 1000;
+    const until = newest === null ? 0 : newest.getTime() + STAGE_RESUME_ORPHAN_AFTER_SECONDS * 1000;
+    return until > now() ? until : null;
   }
 
   /**
@@ -483,8 +489,8 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
    * owner or admin who still is one, no halt, no live run, no earlier started build and no refusal since. The outside-item, owner and split rules are read again here.
    * It schedules no pass of its own: the dial being set to `act` marks the sweep pending (the decision-settings routes), and a publish under `act` needs no pass.
    */
-  async function sweepSpecBuildDue(entry: ParkedStageEntryInput, bucket: number): Promise<{ listed: number; started: number; failed: number }> {
-    const out = { listed: 0, started: 0, failed: 0 };
+  async function sweepSpecBuildDue(entry: ParkedStageEntryInput, bucket: number): Promise<{ listed: number; started: number; failed: number; startedItems: Set<string>; recheckAt: number | null }> {
+    const out = { listed: 0, started: 0, failed: 0, startedItems: new Set<string>(), recheckAt: null as number | null };
     if (entry.stage !== "build" || deps.startAdvance === null) return out;
     let listed: { account_id: string; work_item_id: string }[];
     try {
@@ -522,7 +528,10 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
         const { plan } = planned;
         // The workflow that published the Spec, or that a press just started, goes on to the build itself and may be waiting for a slot: a second one would run
         // everything twice. It is there while the Spec, the press or its newest wait is young; a live wait writes a fact at least every five minutes.
-        if (await driverThere(c.account_id, c.work_item_id, plan.actionId)) {
+        const there = await driverThereUntil(c.account_id, c.work_item_id, plan.actionId);
+        if (there !== null) {
+          // Looked at once more when it would count as gone, so an item whose workflow did end does not wait for something else to wake the sweep.
+          out.recheckAt = Math.min(out.recheckAt ?? Infinity, there + 30_000);
           log(JSON.stringify({ event: "spec_build.skipped", work_item_id: c.work_item_id, reason: "driver_there" }));
           continue;
         }
@@ -542,6 +551,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
           ...(plan.attempt > 0 ? { startAttempt: plan.attempt } : {}),
         });
         out.started += 1;
+        out.startedItems.add(c.work_item_id);
         log(JSON.stringify({ event: "spec_build.started", work_item_id: c.work_item_id, attempt: plan.attempt }));
       } catch (err) {
         out.failed += 1;

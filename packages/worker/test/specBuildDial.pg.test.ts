@@ -108,11 +108,24 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       const w = await parked(a);
       await admin.query("UPDATE run_action_requests SET finished_at = now() WHERE id = $1", [w.approval]);
       const started: AdvanceStartArgs[] = [];
-      await sweeper(started).sweepSpecBuildDue(entry, 1);
+      // Skipped, with the time it would count as gone, so that it is looked at again.
+      expect((await sweeper(started).sweepSpecBuildDue(entry, 1)).recheckAt).toBeLessThanOrEqual(Date.now() + 11 * 60_000);
       expect(mine(started, a)).toEqual([]);
       await admin.query("UPDATE run_action_requests SET finished_at = now() - interval '11 minutes' WHERE id = $1", [w.approval]);
       await sweeper(started).sweepSpecBuildDue(entry, 2);
       expect(mine(started, a).map((s) => s.workItemId)).toEqual([w.id]);
+    });
+
+    it("an orphaned slot waiter the dial's pass starts is not started again by the slot wake of the same tick", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await parked(a, { specAfter: false });
+      await admin.query("UPDATE spec_versions SET created_at = now() - interval '4 hours' WHERE work_item_id = $1", [w.id]);
+      await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, stage, code, attempt, dedupe_key) VALUES ($1, $2, 'stage_waiting', 'build', 'waiting_for_build_slot_account', 0, 'wait:dead')", [a.accountId, w.id]);
+      const started: AdvanceStartArgs[] = [];
+      const out = await createStageResume(writerPool, { resolveRunSeat: async () => { throw new Error("no seat is asked"); }, startAdvance: async (args) => void started.push(args), buildWaitReason: async () => null, log: () => undefined, now: () => Date.now() + 20 * 60_000 }).sweepParkedStages([entry]);
+      expect(mine(started, a).map((s) => s.workItemId)).toEqual([w.id]);
+      expect(out.nextDueAt).not.toBeNull();
     });
 
     it("the pass runs inside the parked-stage sweep itself (the cron and the dial-change wake call this one)", async () => {

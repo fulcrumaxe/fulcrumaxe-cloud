@@ -28,6 +28,7 @@ import {
   IdempotencyKeyReusedError,
   NoRepoError,
   NotApprovableError,
+  SpecChangedError,
   NotCancellableError,
   RunActionsUnavailableError,
   RunNotRetryableError, RetryHasVerdictError, RetryEnvironmentError,
@@ -249,10 +250,12 @@ async function retry(ctx: RouteContext, id: string) {
 /** D#483 S5-b2d-2b: tests inject the follow-up flag here (the constant is true). */
 export const approveFollowUpDeps: { startSupported: boolean } = { startSupported: FOLLOW_UP_CHILD_START_SUPPORTED };
 
+const approveWorkItemBody = z.object({ spec_version: z.number().int().positive().optional() }).strict().optional();
+
 /** An accepted approval, with the sentence a person needs when the press will start no reviewer again. */
 const approvedSchema = acceptedSchema.extend({ notice: z.string().optional() });
 
-async function approve(ctx: RouteContext, id: string) {
+async function approve(ctx: RouteContext, id: string, shown?: number) {
   if (!UUID_RE.test(id)) throw notFound();
   const signal = runActionDeps.getRunActionSignal();
   if (!signal) throw new RunActionsUnavailableError();
@@ -307,7 +310,13 @@ async function approve(ctx: RouteContext, id: string) {
     }
     // D#483 S5-b2a: the person's click is a record (migration 0906). Written after every refusal above and before the request, so an item whose
     // run starts always has the row; a repeat of an unchanged approval writes nothing.
-    const { rows: recorded } = await client.query<{ o_replayed: boolean }>("SELECT o_replayed FROM work_item_approval_record($1::uuid, 'work_item_approve')", [id]);
+    const { rows: recorded } = await client.query<{ o_replayed: boolean; o_spec_version_id: string | null }>("SELECT o_replayed, o_spec_version_id FROM work_item_approval_record($1::uuid, 'work_item_approve')", [id]);
+    // A press is an approval of what the person was shown. Checked on the version the row names, so a Spec published while the press was on its way is caught too;
+    // the throw takes the row back with the rest of this transaction.
+    if (shown !== undefined) {
+      const named = await client.query<{ version: number }>("SELECT version FROM spec_versions WHERE id = $1", [recorded[0]?.o_spec_version_id ?? null]);
+      if (named.rows[0]?.version !== shown) throw new SpecChangedError();
+    }
     // A split parent with no spend limit gets one in this same transaction, or its children stay held. A repeat of the click writes nothing. Loaded here, not at
     // the top: the envelope routes import this file's UNAVAILABLE_TEXT.
     if (recorded[0]?.o_replayed === false) {
@@ -431,21 +440,22 @@ export const runActionRoutes: RouteEntry[] = [
     operationId: "approveWorkItem",
     summary: "Approve a work item into the pipeline",
     description:
-      "Session only, owner or admin; a token is refused. Takes no request body. `Idempotency-Key` is optional. Answers 202 `{ action_id, state }`, with a `notice` sentence when the review stopped because a reviewer could not run the tests and this press cannot start it again (it reported findings, or has used its runs): the pipeline starts working on the work item (at `triaged`: it is triaged, then a critical or feature item is discussed by the panel and given a Spec, and a small, bug or doc item gets a short Spec from the project manager and is built; a small, bug or doc item that was triaged earlier and has no Spec gets the short Spec again; at `discussing`: the panel and the Spec run again (a Spec that already exists is superseded by the new version); at `spec_ready`: the executor builds it and opens a pull request; at `needs_human` with a published Spec (\"Build again\"): a fresh build from the same Spec, unless a pull request is still open for the issue's branch, which stops it with nothing started; at `needs_human` because a reviewer kept ending without a verdict (\"Approve\", the pull request is still open): the reviewers check the pull request's latest commit again, with a fresh set of tries for the reviewer that gave up (an Approve is a person's choice to try again), and an item with no open pull request is built again instead; at `in_progress` with nothing running: the pipeline checks whether the build opened a pull request (found: the reviewers run on it; none: the item goes to `needs_human`); at `pr_opened`, `changes_requested` or `review_passed`: the reviewers check the pull request's latest commit, the executor fixes what they ask for, and the merge is checked), and the outcome of the request arrives through `GET /api/v1/run-actions/{id}`. " +
+      "Session only, owner or admin; a token is refused. The body is optional: `spec_version` names the Spec version the person was shown, and a press for a version that is no longer the newest is refused 409 `spec_changed` with nothing written. `Idempotency-Key` is optional. Answers 202 `{ action_id, state }`, with a `notice` sentence when the review stopped because a reviewer could not run the tests and this press cannot start it again (it reported findings, or has used its runs): the pipeline starts working on the work item (at `triaged`: it is triaged, then a critical or feature item is discussed by the panel and given a Spec, and a small, bug or doc item gets a short Spec from the project manager and is built; a small, bug or doc item that was triaged earlier and has no Spec gets the short Spec again; at `discussing`: the panel and the Spec run again (a Spec that already exists is superseded by the new version); at `spec_ready`: the executor builds it and opens a pull request; at `needs_human` with a published Spec (\"Build again\"): a fresh build from the same Spec, unless a pull request is still open for the issue's branch, which stops it with nothing started; at `needs_human` because a reviewer kept ending without a verdict (\"Approve\", the pull request is still open): the reviewers check the pull request's latest commit again, with a fresh set of tries for the reviewer that gave up (an Approve is a person's choice to try again), and an item with no open pull request is built again instead; at `in_progress` with nothing running: the pipeline checks whether the build opened a pull request (found: the reviewers run on it; none: the item goes to `needs_human`); at `pr_opened`, `changes_requested` or `review_passed`: the reviewers check the pull request's latest commit, the executor fixes what they ask for, and the merge is checked), and the outcome of the request arrives through `GET /api/v1/run-actions/{id}`. " +
       "Only an internal work item that has a repository and a GitHub issue behind it, has no live run (pending, running or paused) and either sits at `triaged` and has not been triaged by the pipeline yet (or was, is small, bug or doc and has no Spec), or sits at `discussing` with a panel kind (critical or feature), or sits at `needs_human` with a published Spec of a kind that is built, or sits at `spec_ready` with a published Spec of a kind that is built (not a question or a project), or sits at `in_progress` (with a published Spec), or sits at one of the three pull-request stages with a published Spec, can be approved. A second approval of the same work item while the first is still being processed returns the same `action_id`, and so does a repeat of a keyed request (with `Idempotent-Replayed: true`).",
     principals: ["session"],
     minRole: "admin",
     idempotency: "optional",
     rateClass: "write",
     paramsSchema: idParamsSchema,
+    bodySchema: approveWorkItemBody,
     responseSchema: approvedSchema,
     successStatus: 202,
     extraResponses: {
       "403": "Error `session_required`, `insufficient_role` or `external_requires_human`: the work item came from an outside author, and only a person moving it starts it. There is no override.",
-      "409": "Error `not_approvable` (not at a stage the pipeline advances from, already triaged, a Spec that is not built, no published Spec, or no GitHub issue behind it), `no_repo` (no repository) or `already_running` (agents are already working on it).",
+      "409": "Error `not_approvable` (not at a stage the pipeline advances from, already triaged, a Spec that is not built, no published Spec, or no GitHub issue behind it), `no_repo` (no repository), `already_running` (agents are already working on it) or `spec_changed` (the named Spec version is not the newest).",
       "503": UNAVAILABLE_TEXT,
     },
-    handler: (ctx, input) => approve(ctx, input.params.id!),
+    handler: (ctx, input) => approve(ctx, input.params.id!, (input.body as z.infer<typeof approveWorkItemBody>)?.spec_version),
   },
   {
     method: "GET",

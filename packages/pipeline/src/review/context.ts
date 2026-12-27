@@ -37,7 +37,7 @@ export interface ReviewContext {
   specVersion: number;
   /** That version's stored `acceptance_files`, as the database holds it (specList.ts reads it; anything unreadable is no list). */
   acceptanceFiles: unknown;
-  /** Whether a person approved that very version (a `work_item_approvals` row names it; the dial and a token write none). Read in the same row as the list. */
+  /** Whether a person approved that very version before the build started (`specApprovedSql`: the dial writes a row of its own, which does not count). Read in the same row as the list. */
   specApproved: boolean;
   /** Fix rounds already started for the item (the driver events): review round N is the one after N-1 fix rounds. */
   fixRoundsStarted: number;

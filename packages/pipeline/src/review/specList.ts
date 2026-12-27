@@ -71,6 +71,7 @@ const PROTECTED_FILES: ReadonlySet<string> = new Set([
   "packages/core/src/work-items/driverEvents.ts",
   "packages/core/src/work-items/heldStarts.ts",
   "packages/core/src/work-items/restackHold.ts",
+  "packages/core/src/work-items/specApproval.ts",
   "packages/core/src/work-items/startBlock.ts",
   "packages/core/src/work-items/queueIntent.ts",
   "packages/core/src/work-items/queueRemovalHold.ts",
