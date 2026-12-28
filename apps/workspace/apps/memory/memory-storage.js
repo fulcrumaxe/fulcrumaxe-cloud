@@ -40,6 +40,8 @@ export const COPY = Object.freeze({
   retry: "Try again",
   emptyAll: "No memory yet. Approve proposals as they arrive.",
   emptyScope: "No memory here yet.",
+  emptyFiltered: "No memory matches these filters.",
+  clearFilters: "Clear filters",
   emptyQueue: "Nothing is waiting for review.",
   queueTitle: "Waiting for review",
   listTitle: "All memory",

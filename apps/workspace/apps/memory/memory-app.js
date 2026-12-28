@@ -185,7 +185,7 @@ function mountApp(contentEl) {
       const n = (place.kind === "repo" ? counts.repos : counts.items)[place.id];
       return Number.isInteger(n) ? n : null;
     },
-    reload: (focusId, quiet) => load(true, focusId, quiet),
+    reload: (focusId) => load(true, focusId),
     onDecided: ({ ids, to }) => {
       const back = to === "approved" ? "undo_approve" : "reconsider";
       toasts.show({ message: decidedWords(to, ids.length), onUndo: () => undo(() => revertEntries(ids, back), "Put back in the review queue.", ids[0]) });
@@ -202,7 +202,7 @@ function mountApp(contentEl) {
     } catch (e) {
       r = { ok: false, message: e && e.code === "conflict" ? COPY.changedSince : failureWords(e) };
     }
-    await load(true, r.ok ? focusId : undefined, true);
+    await load(true, r.ok ? focusId : undefined);
     return r;
   }
 
@@ -212,7 +212,7 @@ function mountApp(contentEl) {
     for (const g of list.groups) if (g.targetId && (g.scope === "repo" || g.scope === "item")) places.set(g.scope + "|" + g.label, { kind: g.scope, id: g.targetId });
   }
 
-  async function load(silent, focusId, quietQueue) {
+  async function load(silent, focusId) {
     const my = ++seq;
     if (!silent && phase !== "ready") {
       phase = "loading";
@@ -234,8 +234,8 @@ function mountApp(contentEl) {
     } catch (e) {
       if (e && e.name === "AbortError") return;
       if (my !== seq) return;
-      if (phase !== "ready") phase = "error";
-      else if (!quietQueue) status.textContent = COPY.unavailable;
+      // A failed re-read wins over what is on screen: the old list may not match the filters now chosen.
+      phase = "error";
     }
     paint();
     if (focusId !== undefined) q.focus(focusId);
@@ -285,7 +285,7 @@ function mountApp(contentEl) {
     }
     rowBusy.delete(id);
     histPanels.delete(id);
-    await load(true, undefined, true);
+    await load(true);
   }
 
   async function toggleHistory(row) {
@@ -400,7 +400,7 @@ function mountApp(contentEl) {
       { class: "mem-scope", "aria-label": g.label, "data-testid": "mem-group", "data-scope": g.scope },
       h("h3", { class: "mem-h3", "data-testid": "mem-group-head" }, h("bdi", null, g.label), " ", badgeFor(place)),
       ...(g.scope === "repo" ? queue.fileNotices.filter((n) => n.repo === g.label).map((n) => h("p", { class: "mem-muted", "data-testid": "mem-file-notice" }, h("bdi", null, n.path), ": ", n.text)) : []),
-      g.entries.length === 0 ? h("p", { class: "mem-muted", "data-testid": "mem-group-empty" }, COPY.emptyScope) : h("ul", { class: "mem-rows" }, g.entries.map(entryRow))
+      g.entries.length === 0 && filters.kinds.length === 0 && filters.statuses.length === 0 ? h("p", { class: "mem-muted", "data-testid": "mem-group-empty" }, COPY.emptyScope) : g.entries.length === 0 ? null : h("ul", { class: "mem-rows" }, g.entries.map(entryRow))
     );
   }
 
@@ -417,12 +417,20 @@ function mountApp(contentEl) {
       const extra = repos.filter((r) => !named.has(r.name)).map((r) => group({ scope: "repo", label: r.name, targetId: r.id, entries: [] }, { kind: "repo", id: r.id }));
       const groups = list.groups.map((g) => group(g));
       const any = list.groups.some((g) => g.entries.length > 0);
-      listBody.replaceChildren(
-        ...(any || extra.length > 0 || queue.cards.length > 0 ? [] : [h("p", { class: "mem-muted", "data-testid": "mem-empty" }, COPY.emptyAll)]),
-        ...groups,
-        ...extra,
-        ...(list.truncated ? [h("p", { class: "mem-muted" }, "More memory matches than this shows. Narrow it with a kind or a status.")] : [])
-      );
+      const filtered = filters.kinds.length > 0 || filters.statuses.length > 0;
+      if (filtered && !any) {
+        listBody.replaceChildren(
+          h("p", { class: "mem-muted", "data-testid": "mem-empty-filtered" }, COPY.emptyFiltered),
+          h("button", { type: "button", class: "mem-btn", "data-testid": "mem-clear-filters", onClick: clearFilters }, COPY.clearFilters)
+        );
+      } else {
+        listBody.replaceChildren(
+          ...(any || extra.length > 0 || queue.cards.length > 0 ? [] : [h("p", { class: "mem-muted", "data-testid": "mem-empty" }, COPY.emptyAll)]),
+          ...groups,
+          ...extra,
+          ...(list.truncated ? [h("p", { class: "mem-muted" }, "More memory matches than this shows. Narrow it with a kind or a status.")] : [])
+        );
+      }
     }
   }
 
@@ -452,7 +460,7 @@ function mountApp(contentEl) {
       rowErr.set(id, e && e.code === "conflict" ? COPY.changedSince : failureWords(e));
     }
     rowBusy.delete(id);
-    await load(true, undefined, true);
+    await load(true);
   }
   function paintAuto() {
     const cards = phase === "ready" ? queue.autoApproved : [];
@@ -465,6 +473,15 @@ function mountApp(contentEl) {
         ...(queue.autoTruncated ? [h("p", { class: "mem-muted" }, "Showing the newest " + cards.length + ".")] : []),
       ])
     );
+  }
+
+  function clearFilters() {
+    filters.kinds = [];
+    filters.statuses = [];
+    kindSel.value = "";
+    statusSel.value = "";
+    load(false);
+    kindSel.focus();
   }
 
   paint();
