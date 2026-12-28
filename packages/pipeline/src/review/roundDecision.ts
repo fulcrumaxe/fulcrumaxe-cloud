@@ -104,10 +104,11 @@ async function alreadyActedOn(pool: Pool, input: RoundInput): Promise<boolean> {
 
 /** The decision for gathered verdicts, with no database. Pure. */
 export function decideRound(input: { requiredRoles: readonly VerdictRole[]; verdicts: readonly { role: VerdictRole; verdict: string; environmentFailure?: boolean; noVerdict?: boolean; unverifiable?: boolean; incomplete?: boolean }[]; fixRoundsStarted: number }): RoundDecision {
+  // A continued review that left a point open, whoever's it is: a person, before anything the others say, and also where it could not run the tests: the commit stays
+  // refused for that role, so starting reviewers again would lead nowhere and the open points must be shown.
+  if (input.verdicts.some((v) => v.incomplete === true)) return "unverifiable";
   // A reviewer that could not run the tests has said nothing about the code: it is never a needs-fix (so never a fix round) and never a pass.
   if (input.verdicts.some((v) => v.environmentFailure === true)) return "environment_failure";
-  // A continued review that left a point open, whoever's it is: a person, before anything the others say.
-  if (input.verdicts.some((v) => v.incomplete === true)) return "unverifiable";
   // Nor has a reviewer whose run ended without a verdict: its `fail` is not a judgment, so it is never a reviewer_fail and never a fix round.
   if (input.verdicts.some((v) => v.noVerdict === true && input.requiredRoles.includes(v.role))) return "reviewer_no_verdict";
   const byRole = new Map(input.verdicts.map((v) => [v.role, v.verdict]));
@@ -226,7 +227,7 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
     const why = !coverable || wait.state !== "settled" ? [] : wait.privateCopy === true ? [UNVERIFIABLE_PRIVATE_COPY_REASON] : wait.allGreen === true ? [UNVERIFIABLE_NO_COVER_REASON] : [];
     const reasons = [...[...new Set([shownRun, ...unverifiable].map((v) => toCode(v.role)))].slice(0, 4), ...(unverifiable.some((v) => differ.has(v.runId)) ? [...unverifiable.filter((v) => differ.has(v.runId)).map((v) => `${toCode(v.role)}_differs`), VERDICTS_DIFFER_REASON] : unverifiable.every((v) => unread.has(v.runId)) ? [UNVERIFIABLE_LIST_UNREAD_REASON] : why)];
     // Its own word: no sentence about checks standing in, and no button that would read the checks again.
-    if (unfinished !== undefined) reasons.splice(0, reasons.length, toCode(unfinished.role), REVIEW_INCOMPLETE);
+    if (unfinished !== undefined) reasons.splice(0, reasons.length, toCode(unfinished.role), REVIEW_INCOMPLETE, ...(input.verdicts.some((v) => v.environmentFailure === true) ? ["environment_failure"] : []));
     await withTenant(pool, input.accountId, async (client) => {
       // The same shape as reviewer_no_verdict: the move to Needs a person and the escalation fact are one transaction, and an item already there only gets the fact
       // (Needs a person has no edge to itself). The criteria and the reasons stay in the reviewer's run; the card reads them from there by this fact's run id.

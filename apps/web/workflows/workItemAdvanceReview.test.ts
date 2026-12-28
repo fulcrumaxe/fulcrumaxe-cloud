@@ -2287,6 +2287,24 @@ describe("Request changes: a person's fix round comes first", () => {
     expect(req.prompt).toContain("src/a.ts:3 - wrong word");
   });
 
+  it("the findings of a review that did not finish go with the person's request: nothing else would hand them on", async () => {
+    const asks = (role: string, head: string) => (role === "code-reviewer" && head === H1 ? { status: "succeeded", envelope: { verdict: "review_incomplete", said_verdict: "pass", findings: ["(found by the first run) src/a.ts:3 - wrong word"], unverifiable: [{ criterion: "O1: not run", reason: "left open" }], summary: "one" } } : PASS);
+    const w = fresh({ listRuns: true, verdict: asks, fixPushes: H2, personRequest: true });
+    const t = setup(w, AT_CHANGES);
+    // The runs of H1 are there from before the person asked.
+    w.personRequest = false;
+    w.fix = { ok: false, reason: "resume_failed" };
+    await workItemAdvanceWorkflow(ARGS);
+    w.fix = { ok: true };
+    w.personRequest = true;
+    t.worker.advanceStartFix.mockClear();
+    await workItemAdvanceWorkflow({ ...ARGS, actionId: "66666666-6666-4666-8666-666666666666" });
+    const req = t.worker.advanceStartFix.mock.calls[0]![1];
+    expect(req.person).toBe(true);
+    expect(req.prompt).toContain("REVIEWER FINDINGS:");
+    expect(req.prompt).toContain("src/a.ts:3 - wrong word");
+  });
+
   it("a fix that pushes nothing stops for a person: nothing is reviewed or merged", async () => {
     const t = setup(fresh({ personRequest: true, fixPushes: null }), AT_CHANGES);
     expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "person_fix_pushed_nothing" });

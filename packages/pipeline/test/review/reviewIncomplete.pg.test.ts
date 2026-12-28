@@ -4,6 +4,7 @@ import { REVIEW_INCOMPLETE, mergeReviewNote, type ReviewNote } from "@fx/core/sr
 import { reviewerUnverifiableSentence } from "@fx/core/src/work-items/activity.js";
 import { readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import { listDriverEvents } from "@fx/core/src/work-items/driverEvents.js";
+import { readUnverifiableStop } from "@fx/core/src/work-items/criteriaVerification.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { gateReviewerReasons, loadRunsOnSha, type GatedRole } from "../../src/build/mergeGate.js";
 import { createCiGate } from "../../src/review/ciWait.js";
@@ -53,7 +54,7 @@ async function run(w: { accountId: string; workItemId: string }, role: Role, env
   const id = randomUUID();
   await h.admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, $4, 'production', 'succeeded', $5::jsonb, $6)", [id, w.accountId, w.workItemId, role, JSON.stringify(envelope), HEAD]);
   const v = readVerdict("succeeded", envelope);
-  return { role, runId: id, verdict: v.verdict, ...(v.unverifiable ? { unverifiable: true } : {}), ...(role === "debater" ? { debatedRole: "code-reviewer" as const } : {}) };
+  return { role, runId: id, verdict: v.verdict, ...(v.unverifiable ? { unverifiable: true } : {}), ...(v.environmentFailure ? { environmentFailure: true } : {}), ...(role === "debater" ? { debatedRole: "code-reviewer" as const } : {}) };
 }
 
 /** A round in which every required reviewer but `role` passes, and `role` answered with `envelope`. */
@@ -103,6 +104,22 @@ describe("an open point nobody said they checked", () => {
       expect(await got.reasons()).toContain(`verdict_not_pass_${role.replace("-", "_")}`);
     });
   }
+
+  it("beside another role's plain `unverifiable` there is nothing to confirm", async () => {
+    const got = await round("acceptance-tester", mergeReviewNote({ verdict: "pass" }, NOTE, SHOWN), "success");
+    await run(got.w, "code-reviewer", { verdict: "unverifiable", unverifiable: [{ criterion: "c", reason: "r" }] });
+    expect(await withTenant(h.runWriterPool, got.w.accountId, (c) => readUnverifiableStop(c, got.w.workItemId))).toBeNull();
+  });
+
+  it("a review that did not finish and could not run the tests either shows its open points", async () => {
+    const got = await round("code-reviewer", mergeReviewNote({ verdict: "fail", environment_failure: true }, NOTE, SHOWN), "success");
+    expect([got.out.decision, got.stage]).toEqual(["unverifiable", "needs_human"]);
+    const event = (await withTenant(h.runWriterPool, got.w.accountId, (c) => listDriverEvents(c, got.w.workItemId))).find((e) => e.code === "reviewer_unverifiable")!;
+    expect(event.reasons).toEqual(["code_reviewer", REVIEW_INCOMPLETE, "environment_failure"]);
+    const sentence = reviewerUnverifiableSentence(event.reasons, [{ criterion: "O1: tenant isolation", reason: "left open" }]);
+    expect(sentence).toContain("could not run the tests");
+    expect(sentence).toContain("1. O1: tenant isolation");
+  });
 
   it("the person is told the points, and is offered no button that would stand in for the check", async () => {
     const got = await round("acceptance-tester", mergeReviewNote({ verdict: "pass" }, NOTE, SHOWN), "success");

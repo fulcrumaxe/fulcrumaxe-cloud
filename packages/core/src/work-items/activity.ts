@@ -475,6 +475,7 @@ export function reviewerUnverifiableSentence(reasons: readonly string[], stored:
   if (reasons.includes(REVIEW_INCOMPLETE)) {
     return capText([
       `The ${name} did not finish this review: it was continued, and these points were not checked. Nothing passes and no fix was started. A person needs to check ${items.length === 1 ? 'it' : 'them'}, then merge or close the pull request on GitHub, or press Request changes on its card.`,
+      ...(reasons.includes('environment_failure') ? ['A reviewer also could not run the tests where it ran.'] : []),
       ...items.map((item, i) => `${i + 1}. ${safeModelText(item.criterion, 300)}`),
     ].join('\n'), 3500);
   }

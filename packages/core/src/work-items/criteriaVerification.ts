@@ -11,6 +11,7 @@
 import type { PoolClient } from 'pg';
 import { MAX_UNVERIFIABLE_CHARS, readUnverifiable } from './unverifiable.js';
 import { UNVERIFIABLE_ESCALATION_CODE } from './reviewHold.js';
+import { REVIEW_INCOMPLETE } from './reviewNote.js';
 import { VERDICT_ROLES } from './verdictRoles.js';
 
 /** One criterion a reviewer could not verify, identified by its index into that run's own stored, ordered list. */
@@ -80,6 +81,9 @@ export async function readUnverifiableStop(client: Pick<PoolClient, 'query'>, wo
       ORDER BY role, created_at DESC, id DESC`,
     [workItemId, headSha, [...VERDICT_ROLES]],
   );
+
+  // A review of this commit that did not finish keeps it from passing whatever is confirmed, so there is nothing to confirm (and no button).
+  if (rows.some((row) => row.status === 'succeeded' && row.verdict === REVIEW_INCOMPLETE)) return null;
 
   const roles: UnverifiableStopRole[] = [];
   const latestSeen = new Set<string>();
