@@ -68,6 +68,9 @@ beforeEach(() => {
   vi.stubEnv("XDG_CONFIG_HOME", "");
   remote = path.join(root, "remote.git");
   sh("init", "--bare", "-b", "main", remote);
+  // A push starts `git maintenance run --auto --detach` on the receiving repository. It outlives the push and can create a file there while `afterEach` removes
+  // the folder (ENOTEMPTY). Nothing can wait for a detached process, and a fixture wants no gc. SETUP_ENV cannot say this: git drops it on the receiving side.
+  sh("-C", remote, "config", "receive.autogc", "false");
   const seed = path.join(root, "seed");
   sh("init", "-b", "main", seed);
   writeFileSync(path.join(seed, "README.md"), "hello\n");
