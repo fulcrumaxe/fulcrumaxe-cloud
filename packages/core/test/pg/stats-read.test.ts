@@ -400,7 +400,7 @@ describe('getStats / getWorkItemTimeline (D#45 S3)', () => {
   });
 
   describe('getWorkItemTimeline (criterion 5)', () => {
-    it('returns transitions ordered by at, then created_at, then id, excluding source_ref/account_id/id', async () => {
+    it('returns transitions ordered by at, then created_at, then id, excluding source_ref/account_id/id/reason', async () => {
       const workItemId = await freshWorkItem(refsA);
       const base = new Date('2026-01-01T00:00:00Z');
       await mergeWorkItem(refsA, workItemId, (h) => new Date(base.getTime() + h * 60 * 60 * 1000));
@@ -421,6 +421,7 @@ describe('getStats / getWorkItemTimeline (D#45 S3)', () => {
         expect(transition).not.toHaveProperty('source_ref');
         expect(transition).not.toHaveProperty('account_id');
         expect(transition).not.toHaveProperty('id');
+        expect(transition).not.toHaveProperty('reason');
       }
     });
 

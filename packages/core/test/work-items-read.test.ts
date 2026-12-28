@@ -311,6 +311,14 @@ describe('work-items/read (D#31 API-3a, corrected by C10)', () => {
   });
 
   describe('listWorkItems', () => {
+    it('the returned work items do not carry a reason property (regression test against accidental close_reason leakage)', async () => {
+      const id = await insertWorkItem(refsA, { createdAt: new Date('2026-01-01T00:00:00.000Z') });
+      const listed = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200 });
+      const item = listed.data.find((w) => w.id === id);
+      expect(item).toBeDefined();
+      expect(item).not.toHaveProperty('reason');
+    });
+
     it('filters by repo_id and by stage', async () => {
       const otherRepoId = randomUUID();
       await admin.query(
