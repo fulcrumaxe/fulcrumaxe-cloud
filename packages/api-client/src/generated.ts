@@ -916,6 +916,12 @@ export interface Operations {
         state: "waiting" | "sent" | "dropped";
         run_id: (string) | (null);
       }>;
+      closings?: Array<{
+        mine: boolean;
+        name: string | null;
+        reason: string | null;
+        at: string;
+      }>;
     };
   };
   getWorkItemVerifyAttempt: {
@@ -1054,7 +1060,9 @@ export interface Operations {
       id: string;
     };
     query: undefined;
-    body: undefined;
+    body: {
+      reason?: string | null;
+    };
     response: {
       work_item_id: string;
       stage: "closed";
@@ -8932,7 +8940,7 @@ export const operations = {
     idempotency: "optional",
     pathParams: ["id"],
     queryParams: [],
-    hasBody: false,
+    hasBody: true,
   },
   reopenWorkItem: {
     method: "POST",

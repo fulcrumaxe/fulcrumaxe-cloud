@@ -23,7 +23,7 @@ import { readRetryCommit } from '../repos/planePushRecord.js';
 import { openVerifyAgainRow } from '../verify/rows.js';
 import { recordStage } from './recordStage.js';
 import { IllegalStageTransitionError } from './stages.js';
-import { BACK_TO_DISCUSSION_REF_PREFIX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, operatorVerdict, readOperatorFacts, type OperatorAction, type OperatorVerdict } from './operatorActions.js';
+import { BACK_TO_DISCUSSION_REF_PREFIX, CLOSE_REASON_MAX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, operatorVerdict, readOperatorFacts, type OperatorAction, type OperatorVerdict } from './operatorActions.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -58,7 +58,7 @@ async function audit(client: PoolClient, action: 'work_item.kind_changed' | 'wor
 
 const refOf = (key: string | null | undefined): string => (key ? createHash('sha256').update(key).digest('hex').slice(0, 32) : randomUUID());
 
-async function move(client: PoolClient, workItemId: string, toStage: 'discussing' | 'closed' | 'triaged', sourceRef: string): Promise<void> {
+async function move(client: PoolClient, workItemId: string, toStage: 'discussing' | 'triaged', sourceRef: string): Promise<void> {
   try {
     await recordStage(client, { workItemId, toStage, at: new Date(), source: 'control_plane', sourceRef, actor: 'person' });
   } catch (err) {
@@ -73,6 +73,27 @@ export class RequestChangesNoteError extends Error {
     super(message);
     this.name = 'RequestChangesNoteError';
   }
+}
+
+/** A Close reason was too long, or held a character that cannot be stored. Nothing was written. */
+export class CloseReasonError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CloseReasonError';
+  }
+}
+
+/**
+ * The person's own words, trimmed; empty or whitespace-only is no reason (null). Checked before anything is written: more than
+ * `CLOSE_REASON_MAX` code points, or a character that cannot be stored, throws and nothing at all is written -- no transition,
+ * no closing row, no audit row.
+ */
+function closeReasonOf(reason: string | null | undefined): string | null {
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  if (text === '') return null;
+  if (Array.from(text).length > CLOSE_REASON_MAX) throw new CloseReasonError(`a reason is at most ${CLOSE_REASON_MAX} characters`);
+  if (text.includes('\u0000')) throw new CloseReasonError('the reason holds a character that cannot be stored');
+  return text;
 }
 
 /** Reads the item locked and refuses, or hands back its facts. Not found (an unknown id, another account's) is `NotFoundError`. */
@@ -97,13 +118,28 @@ export async function checkRespec(ctx: OperatorMoveCtx, workItemId: string): Pro
   });
 }
 
-/** Close: the item moves to `closed` and the audit row names who closed it and from which stage. */
-export async function closeWorkItem(ctx: OperatorMoveCtx, workItemId: string): Promise<{ workItemId: string; stage: 'closed' }> {
+/**
+ * Close: the item moves to `closed`, with an optional reason -- the person's own words -- kept with that closing together with who
+ * closed it, and the audit row names who closed it and from which stage. `recordStage` is called directly, not through `move()`
+ * (as `requestChanges` already does), so the closing row can be keyed on the transition it recorded. When the move is a keyed
+ * repeat (`recordStage` answers `{ recorded: false }`), nothing new is inserted and the existing closing and its reason stand.
+ */
+export async function closeWorkItem(ctx: OperatorMoveCtx, workItemId: string, reason?: string | null): Promise<{ workItemId: string; stage: 'closed' }> {
   if (!UUID_RE.test(workItemId)) throw new NotFoundError('not found');
+  const text = closeReasonOf(reason);
   const { accountId, userId } = ctx.principal;
   await withTenant(ctx.pool, accountId, userId, async (client) => {
     const facts = await allowed(client, ctx, workItemId, 'close');
-    await move(client, workItemId, 'closed', `close:${refOf(ctx.idempotencyKey)}`);
+    let move_;
+    try {
+      move_ = await recordStage(client, { workItemId, toStage: 'closed', at: new Date(), source: 'control_plane', sourceRef: `close:${refOf(ctx.idempotencyKey)}`, actor: 'person' });
+    } catch (err) {
+      if (err instanceof IllegalStageTransitionError) throw new OperatorMovedOnError();
+      throw err;
+    }
+    if (move_.recorded) {
+      await client.query('INSERT INTO work_item_closings (transition_id, account_id, work_item_id, reason, closed_by) VALUES ($1, $2, $3, $4, $5)', [move_.transitionId, accountId, workItemId, text, userId]);
+    }
     await audit(client, 'work_item.closed', { work_item_id: workItemId, from_stage: facts.stage });
   });
   return { workItemId, stage: 'closed' };

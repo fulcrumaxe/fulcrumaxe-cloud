@@ -78,6 +78,7 @@ const USER_FK_ACTIONS: string[] = [
   'vercel_oauth_states.user_id CASCADE',
   'verify_person_answers.answered_by SET NULL',
   'verify_settings.updated_by SET NULL',
+  'work_item_closings.closed_by SET NULL',
   'work_item_corrections.created_by SET NULL',
   'work_item_corrections.decided_by SET NULL',
 ];

@@ -913,6 +913,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "signal_read_refused",
   // Receipt review (D#7): a press on a receipt that is not class 2.
   "not_reviewable",
+  // Close (D#1013): the reason is longer than the limit, or holds a character that cannot be stored; nothing is written.
+  "invalid_reason",
   // Envelope edits and the weekly auto-start envelope (D#483 S5-e2): the one new code the routes throw.
   "confirmation_required",
 ];
