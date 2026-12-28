@@ -192,7 +192,7 @@ describe("EV-CMD: claude print mode, prompt on stdin, pinned version", () => {
     const resumed = port.resume(handle, "sess-9", "next", startOpts());
     h2.exit(0);
     await resumed.hookFired;
-    const args2 = (h2.calls.filter((c) => c.op === "runCommand")[1]!.params as { args: string[] }).args;
+    const args2 = h2.calls.filter((c) => c.op === "runCommand").map((c) => c.params as { args: string[] }).find((p) => p.args[2] === "fx-agent")!.args;
     expect(args2.slice(-4)).toEqual(["--model", "claude-sonnet-5", "--resume", "sess-9"]);
   });
 

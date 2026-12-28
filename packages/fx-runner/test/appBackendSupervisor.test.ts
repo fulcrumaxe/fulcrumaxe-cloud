@@ -264,6 +264,18 @@ describe("the supervisor under a virtual clock", () => {
     expect(sim.reports.at(-1)).toEqual({ state: "failed", code: "start_failed" });
     expect(sim.spawns).toHaveLength(6);
   });
+  it("a scan that cannot be made while a failed start is being ended is not read as disk_full: the start is counted and tried again", async () => {
+    // A loaded machine: the service takes its time to end, the disk poll comes round meanwhile, and the scope coming apart cannot be frozen.
+    const sim = simulate([{ healthy: false, obeysTerm: false }, { healthy: true }], [], { timing: { diskPollMs: 500 } });
+    for (let i = 0; i < 4_000 && !sim.signals.includes("TERM"); i++) await sim.advance(100);
+    sim.freeze = "blind";
+    for (let i = 0; i < 200 && sim.alive(); i++) await sim.advance(100);
+    sim.freeze = "scan";
+    await sim.advance(60_000);
+    expect(sim.reports.filter((r) => r.state === "resource_abuse")).toEqual([]);
+    expect(sim.spawns).toHaveLength(2);
+    expect(sim.reports.at(-1)).toEqual({ state: "running", code: "none" });
+  });
   it("keeps a secret out of argv, the log and every report, and drops it when the service ends", async () => {
     const canary = `FXCANARY-${Math.random().toString(36).slice(2)}`;
     const sim = simulate([{ afterMs: 100, code: 1 }], [{ name: "DB_PASSWORD", value: canary }]);

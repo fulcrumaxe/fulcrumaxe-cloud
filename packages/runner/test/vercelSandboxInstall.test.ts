@@ -252,7 +252,8 @@ describe("order of the install phase", () => {
     const stages: string[] = [];
     const run = port.resume(made as SandboxHandle, "cc-session-1", "again", startOpts({ onStage: (s) => void stages.push(s) }));
     await run.launched;
-    expect(sequence(f.log)).toEqual(["firewall:run", "cmd:fx-deps-detect", "cmd:agent"]);
+    // The clean of the kept disk comes after the detect, which reads the workspace, and right before the agent.
+    expect(sequence(f.log)).toEqual(["firewall:run", "cmd:fx-deps-detect", "cmd:fx-resume-clean", "cmd:agent"]);
     expect(stages).toEqual(["sandbox_ready", "deps_installed"]);
     expect(lastPrompt(f)).toContain(DEPS_INSTALLED_LINE);
   });

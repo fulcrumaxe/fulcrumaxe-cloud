@@ -48,6 +48,7 @@ function recordingSdk(workspace: Readonly<Record<string, string>> = {}) {
       if (params.args?.[2] === "fx-pin") {
         return { async *logs() { yield { stream: "stdout", data: `${CLAUDE_CLI_VERSION}\n` }; }, wait: async () => ({ exitCode: 0 }), kill: async () => undefined };
       }
+      if (params.args?.[2] === "fx-resume-clean") return done();
       log.push({ op: "agent", params: params as unknown as Record<string, unknown> });
       return done();
     },
