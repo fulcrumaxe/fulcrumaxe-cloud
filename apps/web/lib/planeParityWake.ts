@@ -26,6 +26,10 @@ export async function wakePlaneParity(pool: Pool, event: { accountId: string; re
   const fullName = readDefaultBranchPush(event.eventName, event.payload);
   if (fullName === null) return 0;
   const marked = await withTenant(pool, event.accountId, (client) => markPlaneParityDue(client, { accountId: event.accountId, repoId: event.repoId || null, fullName }));
-  if (marked > 0) void markWorkPending("setup-request-check");
+  if (marked > 0) {
+    void markWorkPending("setup-request-check");
+    // A planned part that waits for a merged one to reach the private repository starts on this push: the sweep that launches parts reads whether it has arrived.
+    void markWorkPending("proposal-verify-sweep", { kick: true });
+  }
   return marked;
 }

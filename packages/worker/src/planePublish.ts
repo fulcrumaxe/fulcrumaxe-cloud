@@ -94,6 +94,11 @@ export interface PlanePublishDeps {
    */
   mainHoldsChange?: (input: { repo: { id: string; owner: string; name: string }; publicRepoId: string; codeRepo: string; overlayGlobs: readonly string[]; base: string; head: string }) => Promise<boolean>;
   /**
+   * Whether the private default branch holds what the public change `tip`..`head` did (both public commits), read from GitHub only. A part that waits for a merged one starts only then
+   * (autoStartSweep.ts). Absent: no arrival is ever recorded.
+   */
+  mainCarries?: (input: { repo: { id: string; owner: string; name: string }; publicRepoId: string; codeRepo: string; overlayGlobs: readonly string[]; tip: string; head: string; accountId: string; prNumber: number }) => Promise<boolean>;
+  /**
    * Whether the private branch moved from `from` to `head` only by the platform's own merges of the default branch (platformMerges.ts). It lets the wake go on
    * after a crash between such a merge and its push. `made` is the ids of the merges our base sync recorded for the item. Absent: a branch that moved at all is left to a person.
    */

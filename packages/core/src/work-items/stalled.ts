@@ -235,6 +235,8 @@ export interface StallFacts {
   queued?: boolean;
   /** The item's open PUBLIC pull request (a paired item), which the merge gate judges instead of the private copy. Absent for an item that is not paired. */
   judgedPr?: number;
+  /** A planned part at Triaged that a person should hear about: `part_closed` or `part_not_arrived` (`planned_pr_child_hold`). */
+  partHold?: string | null;
 }
 
 export interface Stall {
@@ -260,8 +262,21 @@ function gateWords(reason: string, all: readonly string[]): string {
   return file === undefined || file === null ? words : `${words}: ${decodeCheckName(file)}`;
 }
 
+/** How long a merged part may stay out of the private repository before a person is shown the part that waits for it. It goes on waiting either way. */
+export const PART_ARRIVAL_NOTICE = '2 hours';
+
+/** What is said about a planned part that is not moving (`planned_pr_child_hold`, migration 1261). Its card names the other part. */
+export const PART_HOLD_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  part_closed: 'A part this one needs was closed without being merged, so it does not start by itself. Open its card: start it if it can be built without that part, or close it.',
+  part_not_arrived: 'A part this one needs merged more than two hours ago and has not arrived in the private repository, so this one still waits. Bring the private repository up to date with the public one; it then goes on by itself. If it has arrived and this one still waits (the repository may be too large to check, or the public one not connected here), start it from its card.',
+});
+
 /** Pure: whether the facts describe a stalled item, and what to say about it. */
 export function classifyStall(f: StallFacts): Stall | null {
+  if (f.partHold !== undefined && f.partHold !== null) {
+    if (f.halted || f.liveRun || f.pendingRequest || f.waitingAsk) return null;
+    return { code: 'stopped', why: PART_HOLD_WORDS[f.partHold]!, since: f.lastActivity };
+  }
   if (!STALL_STAGES.includes(f.stage)) return null;
   if (f.halted || f.liveRun || f.pendingRequest || f.waitingAsk) return null;
   const last = f.last;
@@ -367,6 +382,7 @@ interface Row {
   has_spec: boolean;
   halted: boolean;
   start_block: string | null;
+  part_hold: string | null;
   live_run: boolean;
   pending_request: boolean;
   waiting_ask: boolean;
@@ -408,6 +424,7 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
               EXISTS (SELECT 1 FROM spec_versions s WHERE s.work_item_id = w.id AND s.erased_at IS NULL) AS has_spec,
               w.halted_at IS NOT NULL AS halted,
               work_item_start_block(w.id) AS start_block,
+              CASE WHEN w.stage = 'triaged' THEN planned_pr_child_hold(w.id, $3::interval) END AS part_hold,
               EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = w.id AND r.status NOT IN ('succeeded', 'failed', 'timed_out', 'killed_spend', 'refused_spend', 'cancelled')) AS live_run,
               EXISTS (SELECT 1 FROM run_action_requests q WHERE q.target_id = w.id AND q.state IN ('accepted', 'claimed')) AS pending_request,
               EXISTS (SELECT 1 FROM decision_asks a WHERE a.work_item_id = w.id AND a.state IN ('open', 'overdue')) AS waiting_ask,
@@ -426,8 +443,11 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
                                AND v.code IS DISTINCT FROM 'gate_ask_held' AND v.code IS DISTINCT FROM 'setup_restart_held' AND v.code IS DISTINCT FROM 'sibling_ask_held' AND v.code IS DISTINCT FROM 'take_back_asked'
                                -- Neither do the notes of which Spec version a press named or the merge check judged (specApproval.ts).
                                AND v.code IS DISTINCT FROM '${SPEC_NAMED_CODE}' AND v.code IS DISTINCT FROM '${SPEC_JUDGED_CODE}' ORDER BY v.seq DESC LIMIT 1) e ON true
-        WHERE w.account_id = $1::uuid AND w.provenance = 'internal' AND w.repo_id IS NOT NULL AND w.gh_number IS NOT NULL AND w.stage = ANY($2::text[])`,
-      [accountId, [...STALL_STAGES]],
+        WHERE w.account_id = $1::uuid AND w.provenance = 'internal' AND w.repo_id IS NOT NULL
+          -- A planned part has no issue number of its own; it is listed only while the database says a person should hear about its wait.
+          AND ((w.gh_number IS NOT NULL AND w.stage = ANY($2::text[]))
+               OR (w.stage = 'triaged' AND w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL AND planned_pr_child_hold(w.id, $3::interval) IS NOT NULL))`,
+      [accountId, [...STALL_STAGES], PART_ARRIVAL_NOTICE],
     );
     // Needs a person holds for a missing verdict (Approve re-enters the review) or is a build to run again: the one definition the approve route uses.
     const holds = new Set<string>();
@@ -440,6 +460,7 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
       stage: r.stage,
       halted: r.halted,
       startBlock: r.start_block,
+      partHold: r.part_hold,
       liveRun: r.live_run,
       pendingRequest: r.pending_request,
       waitingAsk: r.waiting_ask,

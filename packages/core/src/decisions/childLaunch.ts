@@ -72,7 +72,7 @@ const NOT_YET = "Planned PRs can't start yet.";
  * it opens one (the child then builds on it); two or more open dependencies are waited for until one is left. `waiting_on_planned_pr` keeps its own sentence for a
  * dependency that cannot be built on (its pull request is halted, in a person's hands, or cannot be linked): that one waits for the merge.
  */
-export type WaitingSentence = 'waiting_for_pull_request' | 'waiting_for_merge_then_build';
+export type WaitingSentence = 'waiting_for_pull_request' | 'waiting_for_merge_then_build' | 'waiting_for_arrival' | 'needed_part_closed';
 /** D#587 bug 163: the sentence for a child nothing holds back that a person may start by hand (an automatic start may be off, or not yet run). */
 export type ReadySentence = 'ready_to_start';
 /** Two refusals a person's Approve of a child can meet that are about its parent, not the child. The sub-item route words them for the parent, so they are not child codes. */
@@ -90,6 +90,8 @@ export const CHILD_LAUNCH_SENTENCES: Readonly<Record<ChildLaunchCode | (typeof D
   waiting_on_planned_pr: 'Waits for <sibling title> to merge.',
   waiting_for_pull_request: 'Waiting for <sibling title> to open its pull request.',
   waiting_for_merge_then_build: 'Waiting for <sibling title> to merge before it can build on <other title>.',
+  waiting_for_arrival: 'Waits until <sibling title> has arrived in the private repository.',
+  needed_part_closed: '<sibling title> was closed without being merged, so this part does not start by itself. Start it yourself if it can be built without it, or close it.',
   planned_parts_open: 'This follow-up waits until every planned part is merged or closed, including a part a person is holding.',
   external_needs_approval: 'This planned PR came from outside your team, so a person has to approve it before it starts.',
   needs_person_approval: 'A person made this follow-up an item, so a person has to start it.',
@@ -237,10 +239,22 @@ async function titlesFor(client: PoolClient, accountId: string, child: ChildRow)
   const parent = child.parent_id
     ? (await client.query<{ title: string | null }>('SELECT title FROM work_items WHERE account_id = $1::uuid AND id = $2::uuid', [accountId, child.parent_id])).rows[0]?.title ?? null
     : null;
-  // A runner child never builds on a sibling (the database says so: `planned_pr_child_runs_on_runner`), so whatever it waits on it waits for the merge: the plain sentence.
-  const runner = deps.length > 0 && (await client.query<{ r: boolean | null }>('SELECT planned_pr_child_runs_on_runner($1::uuid) AS r', [child.id])).rows[0]?.r === true;
-  const sentence = runner ? 'waiting_on_planned_pr' : deps.length >= 2 ? 'waiting_for_merge_then_build' : first !== undefined && BEFORE_PULL_REQUEST.has(first.stage) ? 'waiting_for_pull_request' : 'waiting_on_planned_pr';
-  return { siblingTitle: first?.title ?? null, otherTitle: second?.title ?? null, parentTitle: parent, sentence };
+  const titles = (sib: { title: string | null } | undefined, sentence: WaitingTitles['sentence']): WaitingTitles => ({ siblingTitle: sib?.title ?? null, otherTitle: second?.title ?? null, parentTitle: parent, sentence });
+  const closed = deps.map((d) => byKey.get(d)).find((s) => s !== undefined && (s.stage === 'closed' || s.stage === 'closed_unmerged'));
+  if (closed !== undefined) return titles(closed, 'needed_part_closed');
+  // A runner child never builds on a sibling (`planned_pr_child_runs_on_runner`), nor does a child of a paired repository (migration 1261), so whatever it waits on it waits
+  // for the merge, and in a paired repository then for the merged work to arrive in the private one. A merged dependency that is still open is one that has not arrived.
+  const how = deps.length > 0
+    ? (await client.query<{ runner: boolean | null; paired: boolean }>(
+        `SELECT planned_pr_child_runs_on_runner($1::uuid) AS runner,
+                EXISTS (SELECT 1 FROM repo_pairing g WHERE g.account_id = $2::uuid AND g.repo_id = $3::uuid) AS paired`, [child.id, accountId, child.repo_id])).rows[0]
+    : undefined;
+  if (how?.paired === true) {
+    const unmerged = deps.map((d) => byKey.get(d)).find((s) => s !== undefined && s.stage !== 'merged');
+    return unmerged === undefined ? titles(first, 'waiting_for_arrival') : titles(unmerged, 'waiting_on_planned_pr');
+  }
+  const sentence = how?.runner === true ? 'waiting_on_planned_pr' : deps.length >= 2 ? 'waiting_for_merge_then_build' : first !== undefined && BEFORE_PULL_REQUEST.has(first.stage) ? 'waiting_for_pull_request' : 'waiting_on_planned_pr';
+  return titles(first, sentence);
 }
 
 /** The sentence key for a code: the waiting code has three sentences, every other code has one. */

@@ -52,6 +52,10 @@ export const AUTOSTART_LIST_PAGE = 50;
 /** A pass stops starting proposals after this long, leaving the rest to the next tick. */
 export const AUTOSTART_PASS_BUDGET_MS = 40_000;
 
+/** What one pass remembers about its reads of GitHub for arrivals: which pushes it has asked about, and when its time is up. */
+interface ArrivalPass { read: Set<string>; until: number }
+const arrivalPass = (startedAt: number): ArrivalPass => ({ read: new Set<string>(), until: startedAt + AUTOSTART_PASS_BUDGET_MS });
+
 const SMALL = ["small", "bug", "doc"] as const;
 type SmallKind = (typeof SMALL)[number];
 const PRESET_OF_DISPOSITION: Readonly<Record<string, PresetName>> = { ask: "cautious", announce: "balanced", act: "autonomous" };
@@ -129,6 +133,11 @@ export interface AutoStartDeps {
   /** D#587 bug 169: where in a lister's list a pass starts (0 up to just under 1). Absent: random, so held children at the front of the list cannot keep the later ones out of every pass's time budget. */
   random?(): number;
   /** D#587 bug 164: raises the parent's "raise the limit or stop it" ask (default: the real one, on the receipt pool). */
+  /**
+   * Whether the private default branch of a paired repository now holds what a merged public change did (the pipeline's `mainCarries`). Absent, or anything it cannot read, is "not yet": a part that
+   * waits for that change stays held.
+   */
+  mainCarries?(input: { repo: { id: string; owner: string; name: string }; publicRepoId: string; codeRepo: string; overlayGlobs: readonly string[]; tip: string; head: string; accountId: string; prNumber: number }): Promise<boolean>;
   /** D#587 bug 164: records the anchor run of a Spec version that has none (an amendment published before it recorded one). Absent, such a child is held and logged. */
   ensureAnchor?(input: { accountId: string; workItemId: string; specVersionId: string }): Promise<void>;
   raiseEnvelopeAsk?(input: { accountId: string; workItemId: string; runUsd: number; childId?: string; room?: ChildLaunchDeps["room"] }): Promise<string>;
@@ -272,8 +281,42 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     }
   }
 
+  /**
+   * In a paired repository a merged part counts only once the private default branch holds its work (migration 1261). Before a part is gated, each merged part it needs that has no
+   * arrival recorded is looked up once and stamped when it has arrived. Every pass asks again, so a lost webhook or kick costs only time. A read that fails is "not yet".
+   */
+  async function noteArrivals(accountId: string, childId: string, pass: ArrivalPass): Promise<void> {
+    if (!deps.mainCarries) return;
+    const { rows } = await withTenant(deps.receiptPool, accountId, (client) =>
+      client.query<{ push_id: string; repo_id: string; owner: string; name: string; code_repo: string; overlay_globs: string[]; tip_sha: string; head_sha: string; pr_number: number; public_repo_id: string }>(
+        `SELECT p.id AS push_id, r.id AS repo_id, r.gh_owner AS owner, r.gh_name AS name, p.code_repo, g.overlay_globs, p.tip_sha, p.head_sha, p.pr_number,
+                (SELECT x.id FROM repos x WHERE x.account_id = c.account_id AND x.id <> c.repo_id AND lower(x.gh_owner || '/' || x.gh_name) = lower(p.code_repo) ORDER BY x.id LIMIT 1) AS public_repo_id
+           FROM work_items c
+           CROSS JOIN LATERAL (SELECT planned_pr_child_open_deps(c.id) AS deps) d
+           JOIN work_items s ON s.account_id = c.account_id AND s.parent_id = c.parent_id AND s.planned_pr_key = ANY (d.deps) AND s.stage = 'merged'
+           JOIN plane_pushes p ON p.account_id = s.account_id AND p.work_item_id = s.id AND p.private_arrived_at IS NULL AND p.pr_number IS NOT NULL AND p.head_sha IS NOT NULL AND p.tip_sha IS NOT NULL
+                AND p.state NOT IN ('pr_closed', 'scope_refused')
+           JOIN repo_pairing g ON g.account_id = p.account_id AND g.repo_id = p.repo_id AND lower(g.code_repo) = lower(p.code_repo)
+           JOIN repos r ON r.account_id = c.account_id AND r.id = c.repo_id
+          WHERE c.account_id = $1::uuid AND c.id = $2::uuid`, [accountId, childId]));
+    for (const row of rows) {
+      try {
+        // Several parts may wait for one: it is read once in a pass. And a read takes the pass's time like any other work, so none is begun once it is used up.
+        if (row.public_repo_id === null || pass.read.has(row.push_id) || now().getTime() > pass.until) continue;
+        pass.read.add(row.push_id);
+        const carried = await deps.mainCarries({ repo: { id: row.repo_id, owner: row.owner, name: row.name }, publicRepoId: row.public_repo_id, codeRepo: row.code_repo, overlayGlobs: row.overlay_globs, tip: row.tip_sha, head: row.head_sha, accountId, prNumber: row.pr_number });
+        if (carried) await withTenant(deps.receiptPool, accountId, (client) => client.query("UPDATE plane_pushes SET private_arrived_at = now() WHERE account_id = $1 AND id = $2 AND private_arrived_at IS NULL", [accountId, row.push_id]));
+      } catch (err) {
+        // fx-swallow-ok: GitHub could not be asked, so the work is not shown to have arrived and the part stays held; the next pass asks again
+        reportError(err, { stage: "auto_start.arrival" });
+        warn(JSON.stringify({ event: "auto_start.arrival_unread" }));
+      }
+    }
+  }
+
   /** One planned PR child through the dial, in one transaction. Tests call it for children the lister would not name. */
-  async function gateChild(accountId: string, childId: string, followUp = false): Promise<{ outcome: ChildGateOutcome; code?: ChildLaunchCode }> {
+  async function gateChild(accountId: string, childId: string, followUp = false, pass: ArrivalPass = arrivalPass(now().getTime())): Promise<{ outcome: ChildGateOutcome; code?: ChildLaunchCode }> {
+    if (!followUp) await noteArrivals(accountId, childId, pass);
     const attempt = async (): Promise<ChildGateResult> => {
       try {
         return await withTenant(deps.receiptPool, accountId, (client) => gateChildLaunch(client, { accountId, childId, deps: deps.child, followUp, withReasons: true }));
@@ -333,6 +376,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     const rows = await listChildren<{ account_id: string; child_id: string }>(`SELECT account_id, child_id, created_at FROM ${list}($1::integer, $2::timestamptz, $3::uuid)`);
     c.listed = rows.length;
     const passStart = now().getTime();
+    const pass = arrivalPass(passStart);
     for (const [i, r] of rows.entries()) {
       if (now().getTime() - passStart > AUTOSTART_PASS_BUDGET_MS) {
         c.cut_short = rows.length - i;
@@ -340,7 +384,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
         return;
       }
       try {
-        const res = await gateChild(r.account_id, r.child_id, followUp);
+        const res = await gateChild(r.account_id, r.child_id, followUp, pass);
         c[res.outcome] += 1;
         if (res.code !== undefined) c.held[res.code] = (c.held[res.code] ?? 0) + 1;
       } catch (err) {
@@ -364,6 +408,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     const rows = await listChildren<{ account_id: string; child_id: string }>("SELECT account_id, child_id, created_at FROM planned_pr_child_list_released($1::integer, $2::timestamptz, $3::uuid)");
     c.listed = rows.length;
     const passStart = now().getTime();
+    const pass = arrivalPass(passStart);
     for (const [i, r] of rows.entries()) {
       if (now().getTime() - passStart > AUTOSTART_PASS_BUDGET_MS) {
         c.cut_short = rows.length - i;
@@ -371,7 +416,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
         return;
       }
       try {
-        c[await releaseChild(r.account_id, r.child_id)] += 1;
+        c[await releaseChild(r.account_id, r.child_id, pass)] += 1;
       } catch (err) {
         reportError(err, { stage: "auto_start.released" });
         warn(JSON.stringify({ event: "auto_start.released_failed" }));
@@ -385,11 +430,12 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
    * a setting that asks raises the Needs-you ask and starts nothing, a refusal does nothing, and only act or announce goes on. Then, in ONE transaction in the approver's
    * session, the person's own approval path starts it and the audit row says an automated pass did it on their behalf. Tests call it for children the lister would not name.
    */
-  async function releaseChild(accountId: string, childId: string): Promise<keyof Omit<ReleasedPassCounts, "listed" | "failed">> {
+  async function releaseChild(accountId: string, childId: string, pass: ArrivalPass = arrivalPass(now().getTime())): Promise<keyof Omit<ReleasedPassCounts, "listed" | "failed">> {
     if (deps.child?.buildSupported !== true) {
       warn(JSON.stringify({ event: "auto_start.released_held", outcome: "not_ready", reason: "build_unsupported" }));
       return "not_ready";
     }
+    await noteArrivals(accountId, childId, pass);
     const decide = async (): Promise<ChildGateResult> => {
       try {
         return await withTenant(deps.receiptPool, accountId, (client) => gateChildLaunch(client, { accountId, childId, deps: deps.child, decideOnly: true }));
