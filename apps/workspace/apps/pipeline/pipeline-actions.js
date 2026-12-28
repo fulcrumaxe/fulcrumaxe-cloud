@@ -2498,7 +2498,7 @@ export function approveView(item, approver, liveRun = false, waiting = null, gat
       "div",
       { class: "pl-approve", "data-testid": "pl-approve" },
       left > 0
-        ? h("button", { type: "button", class: "pl-approve-btn", "data-testid": "pl-approve-btn", "aria-disabled": mine.phase === "sending" ? "true" : "false", onClick: () => approver.approveRuns(item, waiting) }, item.stage === "triaged" ? APPROVE_RUN_LABEL : labelFor(item))
+        ? h("button", { type: "button", class: "pl-act pl-approve-btn", "data-testid": "pl-approve-btn", "aria-disabled": mine.phase === "sending" ? "true" : "false", onClick: () => approver.approveRuns(item, waiting) }, item.stage === "triaged" ? APPROVE_RUN_LABEL : labelFor(item))
         : null,
       left > 0 && waiting.waitingLine() ? h("p", { class: "pl-muted", "data-testid": "pl-approve-hint" }, waiting.waitingLine()) : null,
       mine.text ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-approve-note" }, mine.text) : null
@@ -2511,7 +2511,7 @@ export function approveView(item, approver, liveRun = false, waiting = null, gat
       "button",
       {
         type: "button",
-        class: "pl-approve-btn",
+        class: "pl-act pl-approve-btn",
         "data-testid": "pl-approve-btn",
         disabled: mine.phase === "sending" || mine.phase === "started",
         onClick: () => approver.approve(item, liveRun),

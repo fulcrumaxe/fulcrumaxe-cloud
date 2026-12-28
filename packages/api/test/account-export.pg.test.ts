@@ -60,6 +60,10 @@ describe('PH-3.13 H6a: account export', () => {
     await admin.query(`INSERT INTO invitations (account_id, email, role, token_hash, invited_by, expires_at) VALUES ($1, $2, 'member', $3, $4, now() + interval '1 day')`, [who.accountId, `invitee-${tag}@example.test`, `HASH-${tag}`, who.userId]);
     await admin.query(`INSERT INTO memory_entries (account_id, scope, kind, body, why, author_kind, created_by, content_sha256) VALUES ($1, 'account', 'fact', $2, 'because', 'person', $3, encode(sha256(convert_to($2, 'UTF8')), 'hex'))`, [who.accountId, `memory-${tag}`, who.userId]);
     await admin.query(`INSERT INTO project_drafts (account_id, repo_id, source, prd_md, roadmap, status) VALUES ($1, (SELECT id FROM repos WHERE account_id = $1), 'interview', $2, '[]'::jsonb, 'draft')`, [who.accountId, `prd-${tag}`]);
+    // A closed item with the reason the person gave.
+    const item = (await admin.query(`INSERT INTO work_items (account_id, repo_id, kind, provenance) VALUES ($1, (SELECT id FROM repos WHERE account_id = $1), 'feature', 'internal') RETURNING id`, [who.accountId])).rows[0].id;
+    const closed = (await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'triaged', 'closed', now(), 'control_plane', 'close') RETURNING id`, [who.accountId, item])).rows[0].id;
+    await admin.query(`INSERT INTO work_item_closings (transition_id, account_id, work_item_id, reason, closed_by) VALUES ($1, $2, $3, $4, $5)`, [closed, who.accountId, item, `closing-reason-${tag}`, who.userId]);
     const app = (await admin.query(`INSERT INTO apps (account_id, name, created_by) VALUES ($1, $2, $3) RETURNING id`, [who.accountId, `app-${tag}`, who.userId])).rows[0].id;
     const ver = (await admin.query(
       `INSERT INTO app_versions (id, account_id, app_id, version, manifest, bundle_sha256, files, status, decided_by, decided_at) VALUES ($1, $2, $3, '1.0.0', $4::jsonb, $5, $6::jsonb, 'approved', $7, now()) RETURNING id`,
@@ -136,6 +140,9 @@ describe('PH-3.13 H6a: account export', () => {
     expect(file.tables.accounts).toHaveLength(1);
     expect(file.tables.memory_entries).toMatchObject([{ body: 'memory-alpha', why: 'because' }]);
     expect(file.tables.project_drafts).toMatchObject([{ prd_md: 'prd-alpha' }]);
+    // The person's own words about why they closed an item are theirs to take along.
+    expect(file.tables.work_item_closings).toMatchObject([{ reason: 'closing-reason-alpha', closed_by: a.userId }]);
+    expect(Object.keys(file.tables.work_item_closings![0]!).sort()).toEqual(['closed_at', 'closed_by', 'reason', 'transition_id', 'work_item_id']);
     for (const needle of ['CIPHER', 'NONCE', 'WRAPPED', 'FINGERPRINT', 'invitee-', 'HASH-', 'example.test', 'bravo', b.accountId, b.userId]) expect(text, needle).not.toContain(needle);
     for (const [tableKey, tableRows] of Object.entries(file.tables)) for (const row of tableRows) for (const k of Object.keys(row)) expect(isForbiddenColumn(tableKey, k), `${tableKey}.${k}`).toBe(false);
     // A's own app records are there, B's are not, and no sealed secret or file hash of either leaks.

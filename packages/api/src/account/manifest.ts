@@ -72,6 +72,7 @@ export const EXPORT_MANIFEST: readonly ExportEntry[] = [
   own("discussions", ["id", "number", "repo_id", "kind", "title", "visibility", "root_work_item_id", "created_at", "closed_at", "deleted_at"]),
   own("discussion_comments", ["id", "discussion_id", "reply_to_id", "author_kind", "author_user_id", "author_gh_login", "role", "body", "created_at", "edited_at", "deleted_at"]),
   own("work_items", ["id", "repo_id", "kind", "gh_number", "state", "stage", "title", "priority", "discussion_id", "parent_id", "created_at", "updated_at"]),
+  { ...own("work_item_closings", ["transition_id", "work_item_id", "reason", "closed_by", "closed_at"]), orderBy: "transition_id" },
   own("agent_runs", ["id", "work_item_id", "role", "runtime", "status", "model", "tokens_in", "tokens_out", "usd", "head_sha", "execution_mode", "created_at", "started_at", "ended_at"]),
   own("run_events", ["id", "run_id", "seq", "kind", "payload", "created_at"]),
   own("ledger", ["id", "kind", "source", "usd", "run_id", "budget", "reason", "created_at"]),

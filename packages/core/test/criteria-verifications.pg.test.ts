@@ -6,6 +6,7 @@ import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
 import { withTenant } from '../src/tenancy/withTenant.js';
 import { recordDriverEvent } from '../src/work-items/driverEvents.js';
 import { UNVERIFIABLE_ESCALATION_CODE } from '../src/work-items/reviewHold.js';
+import { REVIEW_INCOMPLETE } from '../src/work-items/reviewNote.js';
 import { readUnverifiableStop, readVerifiedRoles, writeCriteriaVerifications } from '../src/work-items/criteriaVerification.js';
 
 /** [pg] The record half of the person sign-off: the table, the write and the two reads, against real Postgres (RLS is part of what is tested). */
@@ -149,6 +150,20 @@ describe('criteria verification [pg]', { timeout: 120_000 }, () => {
       await withTenant(appPool, a.accountId, (c) => writeCriteriaVerifications(c, { workItemId: item, headSha: s.headSha, roles: s.roles, verifiedBy: a.userId }));
       expect(await withTenant(appPool, a.accountId, (c) => readVerifiedRoles(c, a.accountId, item, HEAD))).toEqual(['acceptance-tester']);
       expect(await withTenant(appPool, a.accountId, (c) => readVerifiedRoles(c, a.accountId, item, OTHER_HEAD))).toEqual([]);
+    });
+
+    it('writes nothing once any review of that commit has ended unfinished, also one that ended after the stop was read', async () => {
+      const item = await newItem(a);
+      const r = await run(a, item, 'acceptance-tester', HEAD, unverifiableEnvelope([{ criterion: 'AC1' }]));
+      await escalate(a, item, HEAD, ['acceptance-tester'], r);
+      const s = (await stop(item))!;
+      const write = () => withTenant(appPool, a.accountId, (c) => writeCriteriaVerifications(c, { workItemId: item, headSha: s.headSha, roles: s.roles, verifiedBy: a.userId }));
+      // An unfinished review of another commit says nothing about this one.
+      await run(a, item, 'code-reviewer', OTHER_HEAD, { verdict: REVIEW_INCOMPLETE });
+      const unfinished = await run(a, item, 'code-reviewer', HEAD, { verdict: REVIEW_INCOMPLETE });
+      expect(await write()).toEqual([]);
+      await admin.query('DELETE FROM agent_runs WHERE id = $1', [unfinished]);
+      expect(await write()).toHaveLength(1);
     });
 
     it('a second write for the same item, head and role writes nothing more: the unique index makes a concurrent double press land one set of rows', async () => {

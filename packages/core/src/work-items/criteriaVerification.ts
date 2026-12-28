@@ -113,6 +113,9 @@ export async function readUnverifiableStop(client: Pick<PoolClient, 'query'>, wo
  * id, role or head that do not actually hold those facts together (a stale caller, a bug in a later caller) writes
  * nothing for that role rather than a row whose `head_sha`/`role` is not actually backed by the run it names: the
  * binding this table's shape promises does not rest on caller discipline alone.
+ *
+ * The INSERT also re-checks that no review of this head ended unfinished, for any verdict role: one that did keeps the commit from passing whatever is confirmed, and it
+ * may have finished after the caller read the stop.
  */
 export async function writeCriteriaVerifications(
   client: Pick<PoolClient, 'query'>,
@@ -134,9 +137,12 @@ export async function writeCriteriaVerifications(
           AND r.status = 'succeeded'
           AND r.envelope ->> 'verdict' = 'unverifiable'
         WHERE w.id = $1::uuid
+          AND NOT EXISTS (SELECT 1 FROM agent_runs u
+                           WHERE u.account_id = w.account_id AND u.work_item_id = w.id AND u.head_sha = $2
+                             AND u.role = ANY($7::text[]) AND u.status = 'succeeded' AND u.envelope ->> 'verdict' = $8)
        ON CONFLICT (account_id, work_item_id, head_sha, role) DO NOTHING
        RETURNING id`,
-      [input.workItemId, input.headSha, role.role, role.runId, JSON.stringify(criteria), input.verifiedBy],
+      [input.workItemId, input.headSha, role.role, role.runId, JSON.stringify(criteria), input.verifiedBy, [...VERDICT_ROLES], REVIEW_INCOMPLETE],
     );
     const id = rows[0]?.id;
     if (id !== undefined) written.push({ id, role: role.role });
