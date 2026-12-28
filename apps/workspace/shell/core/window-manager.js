@@ -441,9 +441,18 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
   function _setHidden(ws, hidden) {
     if (!ws || ws.hidden === hidden) return;
     ws.hidden = hidden;
+    _syncFullscreen();
     const hook = hidden ? ws.app.onHide : ws.app.onShow;
     if (!hook) return;
     try { hook(); } catch (e) { console.error('window hook threw:', e); }
+  }
+
+  // The bars are away only while a full screen window is on the screen: not once it is minimized, closed or left on another
+  // workspace. Signals the CSS and the heritage styles (window-manager.css).
+  function _syncFullscreen() {
+    const on = Object.values(windows).some(function (w) { return w.fullscreen && !w.hidden; });
+    if (on) document.body.dataset.fullscreen = 'true';
+    else delete document.body.dataset.fullscreen;
   }
 
   // A launch argument handed to an app that is ALREADY open (open() only goes to its window). The app's optional
@@ -747,6 +756,7 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
     } catch (e) {}
     ws.el.remove();
     delete windows[appId];
+    _syncFullscreen();
   }
 
   function _enforcePhoneLiveCap(justOpenedId) {
@@ -790,6 +800,7 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
     // The timer below only removes this element; it must never touch `windows`,
     // because a relaunch may already have put a new entry under the same id.
     delete windows[appId];
+    _syncFullscreen();
     saveState();
 
     if (!reduceMotion()) {
@@ -1834,8 +1845,7 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
       // Exit fullscreen
       ws.fullscreen = false;
       ws.el.classList.remove('fullscreen');
-      document.getElementById('taskbar').style.display = '';
-      delete document.body.dataset.fullscreen;
+      _syncFullscreen();
 
       // Restore previous state
       if (ws._preFullscreenState === 'maximized') {
@@ -1883,10 +1893,7 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
       ws.el.style.top = '0px';
       ws.el.style.width = '100vw';
       ws.el.style.height = '100vh';
-      document.getElementById('taskbar').style.display = 'none';
-      // Signal fullscreen to heritage adapters and CSS so their !important
-      // menubar / dock / titlebar styles can bow out (see window-manager.css).
-      document.body.dataset.fullscreen = 'true';
+      _syncFullscreen();
     }
 
     if (ws.app.onResize) ws.app.onResize();

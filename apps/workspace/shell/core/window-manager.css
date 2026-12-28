@@ -422,9 +422,12 @@ body[data-taskbar-style="hidden"] #windows-container {
     display: none;
 }
 
-/* Hide heritage chrome (crystal taskbar, orchard menubar+dock) during
-   fullscreen so the focused window truly covers the viewport.
-   Selectors use !important because the heritage CSS itself uses !important. */
+/* Hide the taskbar and the heritage chrome (crystal taskbar, orchard menubar+dock)
+   during fullscreen so the focused window truly covers the viewport.
+   Selectors use !important because the heritage CSS itself uses !important.
+   The taskbar is hidden here and never through its style: an inline display:none on it
+   belongs to the heritage adapters, and writing it would bring a second bar back. */
+body[data-fullscreen] #taskbar,
 body[data-fullscreen] #crystal-taskbar,
 body[data-fullscreen] #crystal-start-panel,
 body[data-fullscreen] #orchard-menubar,
