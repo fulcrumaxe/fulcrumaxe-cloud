@@ -50,8 +50,11 @@ beforeEach(async () => {
   symlinkSync(fake.binary, path.join(toolbin, "claude"));
   const key = generateRunnerKey();
   saveRunnerKey(w.stateDir, key);
-  saveRegistration(w.stateDir, { version: 1, cloud_origin: cloud.origin, runner_id: randomUUID(), account_id: randomUUID(), credential_mode: "subscription", jkt: key.jkt, registered_at: new Date().toISOString() });
+  const identity = { runnerId: randomUUID(), accountId: randomUUID() };
+  saveRegistration(w.stateDir, { version: 1, cloud_origin: cloud.origin, runner_id: identity.runnerId, account_id: identity.accountId, credential_mode: "subscription", jkt: key.jkt, registered_at: new Date().toISOString() });
   cloud.trust(key.publicJwk);
+  // The cloud binds each claimed job to this runner and account. Without it every claimed job is refused at once (`job_binding_invalid`) and none is ever in hand.
+  cloud.bindClaimsTo = identity;
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -175,9 +178,21 @@ describe("several jobs in hand in the composed daemon (D#6 C43-4)", () => {
     cloud.enqueue(one);
     cloud.enqueue(two);
 
-    const run = start({}, { probe: roomy, remoteUrl: () => pathToFileURL(remote).href });
+    // Every sleep is cut to 300 ms, so the heartbeat that carries a stop and the claim loop's next pass both happen inside the window below.
+    const fast = {
+      now: () => new Date(),
+      sleep: (ms: number, signal?: AbortSignal) =>
+        new Promise<void>((done) => {
+          const t = setTimeout(done, Math.min(ms, 300));
+          signal?.addEventListener("abort", () => { clearTimeout(t); done(); }, { once: true });
+        }),
+    };
+    const run = start({}, { probe: roomy, clock: fast, remoteUrl: () => pathToFileURL(remote).href });
     // Both runs are claimed back to back and held at once. The loop's first pass found no update and recorded the check.
-    await until(() => cloud.runs.size === 2, UNTIL_MS);
+    // Two claims at the cloud do not yet show two jobs in hand: wait for each job's own events, which only a started job sends.
+    const run1 = () => cloud.runs.get(one.job.run_id);
+    const run2 = () => cloud.runs.get(two.job.run_id);
+    await until(() => (run1()?.events.length ?? 0) > 0 && (run2()?.events.length ?? 0) > 0, UNTIL_MS);
     expect(loadUpdateState(w.stateDir).lastCheck).toBeDefined();
     // An update appears, and the check is due again.
     w.tuf.add(T("1.1.0"), program("1.1.0"));
@@ -185,7 +200,12 @@ describe("several jobs in hand in the composed daemon (D#6 C43-4)", () => {
 
     // One job ends; the other is still in hand, so nothing is checked or applied however often the loop passes.
     cloud.stopRun(one.job.run_id, "run_terminal");
-    await new Promise((resolve) => setTimeout(resolve, 9000));
+    // Wait for that end to happen in the runner, then give the loop a few passes: without one job ending and a pass after it, this would prove nothing.
+    const turnEnded = (runId: string): boolean => run.out.some((line) => line.includes(`run ${runId}: agent turn ended`));
+    await until(() => turnEnded(one.job.run_id), UNTIL_MS);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    // The other job must still be in hand, or a check here would be right: one that ended by itself fails here, not at the count.
+    expect(turnEnded(two.job.run_id)).toBe(false);
     expect(w.tuf.listCalls).toBe(1);
     expect(linkedVersion(w.stateDir)).toBe("1.0.0");
 
