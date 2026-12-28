@@ -1,4 +1,4 @@
-import { forgeIntake } from "../src/forgeIntake.js";
+import { ACCOUNT_HAS_ENGINE_SQL, forgeIntake } from "../src/forgeIntake.js";
 import { randomInt, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -363,6 +363,26 @@ describe('engine operate queue [pg]', () => {
     });
   });
 
+  it('an account has had an engine by any one of the things it leaves, or a paid one, and never by another account\'s', async () => {
+    await rig(1); // another account with a ticked repository
+    const fresh = await rig(1, { tick: false });
+    const { accountId, userId } = fresh.who;
+    const repo = fresh.repos[0]!;
+    const had = async () => (await withTenant(appPool, accountId, userId, (cl) => cl.query<{ had: boolean }>(ACCOUNT_HAS_ENGINE_SQL, [accountId]))).rows[0]!.had;
+    expect(await had()).toBe(false);
+    const runner = await insertRunner(admin, accountId, userId);
+    const each: Array<[string, unknown[], string]> = [
+      ["INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, 'existing', 'removed', $3)", [accountId, repo, userId], 'DELETE FROM project_setups WHERE account_id = $1'],
+      ['INSERT INTO engine_runner_bridges (account_id, runner_id, repo_id, root, reported_at) VALUES ($1, $2, $3, NULL, now())', [accountId, runner, repo], 'DELETE FROM engine_runner_bridges WHERE account_id = $1'],
+      ['INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2)', [accountId, repo], 'DELETE FROM engine_bridge_repos WHERE account_id = $1'],
+      ['UPDATE accounts SET engine_quantity = 1 WHERE id = $1', [accountId], 'UPDATE accounts SET engine_quantity = 0 WHERE id = $1'],
+    ];
+    for (const [put, values, undo] of each) {
+      await admin.query(put, values);
+      expect(await had(), put).toBe(true);
+      await admin.query(undo, [accountId]);
+    }
+  });
   it('with nothing new taken, a repo known only from a bridge report is neither listed nor newly tickable, and one already ticked keeps working', async () => {
     const r = await rig(1, { tick: false });
     const view = () => withTenant(appPool, r.who.accountId, r.who.userId, (cl) => readEngineSettingsView(cl, true));

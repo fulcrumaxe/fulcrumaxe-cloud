@@ -1,4 +1,4 @@
-import { forgeIntake } from "@fx/db/src/forgeIntake";
+import { ACCOUNT_HAS_ENGINE_SQL, forgeIntake } from "@fx/db/src/forgeIntake";
 import type { Pool } from "pg";
 import { NextRequest, NextResponse } from "next/server";
 import type { VerifiedSession } from "@fx/core/src/auth/session";
@@ -28,6 +28,17 @@ export interface SessionRouteDeps {
 /** The session's own account's surfaces, through the fallback-safe reader (never "all on"). */
 function readAccountSurfaces(session: VerifiedSession, deps: SessionRouteDeps): Promise<SurfaceSnapshot> {
   return (deps.readSurfaces ?? getSurfaces)(deps.appUserPool, session.accountId);
+}
+
+/** Whether the engine's screens are offered to this account: the engine takes new things, or has had something here. In doubt, yes: they hold its stop button. */
+async function readEngineApp(session: VerifiedSession, deps: SessionRouteDeps): Promise<boolean> {
+  if (forgeIntake.open) return true;
+  try {
+    return await withTenant(deps.appUserPool, session.accountId, session.userId, async (client) => (await client.query<{ had: boolean }>(ACCOUNT_HAS_ENGINE_SQL, [session.accountId])).rows[0]?.had !== false);
+  } catch {
+    // fx-swallow-ok: the answer only decides whether a screen is offered; unread, it is offered, and every call it makes is checked by the server
+    return true;
+  }
 }
 
 /** criterion 3 (`auth/me`/`profile`) and criterion 4 (`entitlements`, `license`, `preferences`): "without a session -> 401, empty body." A `Response`/`NextResponse` body of `null` sends no body at all -- not even `{}` or `""` -- which is what "empty body" means literally. */
@@ -138,11 +149,12 @@ async function meResponse(session: VerifiedSession, deps: SessionRouteDeps, forV
  * every `/v1` handler and `reserve()` re-check the account.
  */
 async function entitlementsResponse(session: VerifiedSession, deps: SessionRouteDeps): Promise<NextResponse> {
-  const [access, snapshot] = await Promise.all([workspaceAccessForSession(session, deps), readAccountSurfaces(session, deps)]);
+  const [access, snapshot, engineApp] = await Promise.all([workspaceAccessForSession(session, deps), readAccountSurfaces(session, deps), readEngineApp(session, deps)]);
   // D#893: `surfaces` is the flag map the shell reads; the `app.<id>` Deny decisions are one per app
   // of an off surface, so the shell's existing app scoping hides it everywhere. An all-on account
-  // gets no denials, the same empty map it got before. `engine_new` is beside the surfaces: it says whether the engine takes anything new (forgeIntake.ts).
-  const body = { entitlements: surfaceAppDenials(snapshot), default: access === "open" ? "allow" : "deny", surfaces: surfaceFlags(snapshot), engine_new: forgeIntake.open };
+  // gets no denials, the same empty map it got before. `engine_new` is beside the surfaces: it says whether the engine takes anything new (forgeIntake.ts), and
+  // `engine_app` whether its screens are offered to this account.
+  const body = { entitlements: surfaceAppDenials(snapshot), default: access === "open" ? "allow" : "deny", surfaces: surfaceFlags(snapshot), engine_new: forgeIntake.open, engine_app: engineApp };
   return applySecurityHeaders(applyNoStore(NextResponse.json(body)));
 }
 

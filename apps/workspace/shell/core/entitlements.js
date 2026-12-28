@@ -23,6 +23,7 @@ import { getFeatures } from './features.js';
   window.FULCSurfaces = {
     _flags: null,
     _engineNew: true,
+    _engineApp: true,
     // Surface keys are lower-case words (engine, pipeline, hosted_plans, ...); `engine` is always on.
     on(key) {
       if (key === 'engine') return true;
@@ -32,6 +33,10 @@ import { getFeatures } from './features.js';
     // those either way (packages/db/src/forgeIntake.ts, the same sentence); only an answer that says `engine_new: false` hides them.
     engineClosed() {
       return this._engineNew === false ? 'New engine projects, engine plans and servers are not offered. What you already have keeps working.' : '';
+    },
+    // True only when the server said the engine has had nothing for this account (`engine_app: false`): the Team app is then not offered. No answer is not that.
+    noEngine() {
+      return this._engineApp === false;
     },
     _apply(map) {
       // A later answer with no usable map must not keep the earlier one: fail closed to unknown (null).
@@ -78,6 +83,8 @@ import { getFeatures } from './features.js';
       const known = this._decisions.get(cap);
       if (known) return known;
       if (this._defaultType) return { type: this._defaultType, reason: 'default' };
+      // A read that failed must not take away the engine's stop button: the Team app opens, and the server checks every call it makes.
+      if (cap === 'app.team') return { type: 'Allow', reason: 'unknown' };
       return { type: 'Deny', reason: 'unknown' };
     },
 
@@ -187,6 +194,7 @@ import { getFeatures } from './features.js';
       this._applyDefault(d.default);
       window.FULCSurfaces._apply(d.surfaces);
       window.FULCSurfaces._engineNew = d.engine_new !== false;
+      window.FULCSurfaces._engineApp = d.engine_app !== false;
       this._applyDecisions(d.entitlements || d.decisions || {});
       // One notification per answer; the answer replaced the decisions, so it always counts as a change.
       this._notify();

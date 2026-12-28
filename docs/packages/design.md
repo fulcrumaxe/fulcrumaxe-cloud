@@ -36,7 +36,7 @@ this is what both `apps/web/app/layout.tsx` and
 Exported from `packages/design/src/index.ts`: `TOKEN_SETS`, `renderTokens`,
 `BASE_CSS`, `getBaseCss`, `TokenSet`, `ColorTokens`, `SpacingTokens`,
 `TypeTokens`, `ContainerTokens`, `PartnerOverride`, `applyPartnerOverride`,
-`renderStylesheet`, the product-name constants and `DEFAULT_PRODUCT_NAME`, `BrandBody` and `brandBody` (the one place the product's name lives, `packages/design/src/brand.ts`: one name while any product surface is off, "fulcrumaxe cloud" once all are on; `brandBody(name)` builds the six branding fields the shell reads, #1474), plus the `components` and `html` namespaces
+`renderStylesheet`, the product-name constants and `DEFAULT_PRODUCT_NAME`, `BrandBody` and `brandBody` (the one place the product's name lives, `packages/design/src/brand.ts`: one name, "fulcrumaxe cloud", whichever product surfaces are on; `brandBody(name)` builds the six branding fields the shell reads, #1474), plus the `components` and `html` namespaces
 (`packages/design/src/components/index.ts`, `packages/design/src/html/index.ts`).
 React wrappers are exported separately from `@fx/design/react`
 (`packages/design/src/react/index.tsx`) — the plain `index.ts` barrel

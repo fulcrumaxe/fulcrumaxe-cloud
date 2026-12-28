@@ -66,7 +66,7 @@ async function wireWatchers(page: Page): Promise<Watchers> {
 
 // style.css applies `text-transform: uppercase` to the whole boot screen
 // (a pre-existing jpos terminal-aesthetic rule, unrelated to this task) --
-// confirmed live: #boot-log's rendered `innerText` is "FULCRUMAXE FORGE...",
+// confirmed live: #boot-log's rendered `innerText` is "FULCRUMAXE CLOUD...",
 // while the underlying DOM text (and window.brandingData) keep the ruled
 // mixed-case name "fulcrumaxe cloud". The text is lower-cased below, so the
 // expected name is compared in lowercase ("fulcrumaxe cloud"); that checks the
