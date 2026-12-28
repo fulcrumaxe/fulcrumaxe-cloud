@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_FOLLOW_UPS_READ, readFollowUps } from "../../src/review/followUps.js";
+import { MAX_FOLLOW_UPS_READ, NOTE_ONLY_PREFIX, readFollowUps } from "../../src/review/followUps.js";
 import { readVerdict } from "../../src/review/verdicts.js";
 
 /** [unit] D#483 S5-b2d-1, C27-b2d1-4: the follow-ups reader. Every envelope is a fixture; the model is never called. */
@@ -20,14 +20,33 @@ describe("readFollowUps", () => {
   it("reads title and why; a missing why is empty; an item that is not an object or has a non-string field is skipped", () => {
     const env = { follow_ups: [{ title: "Add a retry", why: "flaky network" }, { title: "Log it" }, "plain", null, [1], { title: 7, why: "" }, { title: "t", why: 5 }] };
     expect(readFollowUps("succeeded", env)).toEqual([
-      { title: "Add a retry", why: "flaky network" },
-      { title: "Log it", why: "" },
+      { title: "Add a retry", why: `${NOTE_ONLY_PREFIX}flaky network`, confirm_only: true },
+      { title: "Log it", why: NOTE_ONLY_PREFIX.trim(), confirm_only: true },
     ]);
+  });
+
+  it("an entry that names the file it would change is read as before, with the path in its why; a missing, empty or broken path makes it a note", () => {
+    const read = (file: unknown) => readFollowUps("succeeded", { follow_ups: [{ title: "t", why: "w", ...(file === undefined ? {} : { file }) }] })[0]!;
+    for (const file of ["src/a.ts", "./src/new-file.ts", "docs/read me.md", ".github/workflows/ci.yml"]) expect(read(file), file).toEqual({ title: "t", why: `w (file: ${file.replace(/^\.\//, "")})` });
+    const written: Array<[unknown, string]> = [["/src/a.ts", "src/a.ts"], ["docs/", "docs"], [["src/a.ts"], "src/a.ts"], ["/vercel/sandbox/repo/src/a.ts", "src/a.ts"]];
+    for (const [file, path] of written) expect(read(file), JSON.stringify(file)).toEqual({ title: "t", why: `w (file: ${path})` });
+    for (const file of [undefined, "", "  ", null, 3, [], ["a", "b"], [3], "/", "/vercel/sandbox/repo", "~/x", "../x", "/../x", "a/../b", "a//b", "C:/x", "https://x.example/a", "a\\b", "a\nb", "x".repeat(201)]) {
+      expect(read(file), JSON.stringify(file)).toEqual({ title: "t", why: `${NOTE_ONLY_PREFIX}w`, confirm_only: true });
+    }
+  });
+
+  it("a value longer than a path can be is refused before any work on it, however it would read once stripped", () => {
+    const read = (file: unknown) => readFollowUps("succeeded", { follow_ups: [{ title: "t", why: "w", file }] })[0]!;
+    // Stripped, each of these would be `src/a.ts`: what is refused is the length as given.
+    for (const file of [`${"/".repeat(80_000)}src/a.ts`, `src/a.ts${"/".repeat(80_000)}`, [`src/a.ts${"/".repeat(80_000)}`], `${" ".repeat(400)}src/a.ts`]) {
+      expect(read(file)).toEqual({ title: "t", why: `${NOTE_ONLY_PREFIX}w`, confirm_only: true });
+    }
+    expect(read(`/vercel/sandbox/repo//${"d".repeat(195)}.ts/`).why).toBe(`w (file: ${"d".repeat(195)}.ts)`);
   });
 
   it("strips control characters and folds white space; keeps one character past each bound so the definer, not the reader, refuses an over-long item", () => {
     const [one] = readFollowUps("succeeded", { follow_ups: [{ title: "Add\u0000 a\u0007\n retry\u001b", why: " line one\r\nline\ttwo " }] });
-    expect(one).toEqual({ title: "Add a retry", why: "line one line two" });
+    expect(one).toEqual({ title: "Add a retry", why: `${NOTE_ONLY_PREFIX}line one line two`, confirm_only: true });
     const [long] = readFollowUps("succeeded", { follow_ups: [{ title: "x".repeat(500), why: "y".repeat(5000) }] });
     expect([long!.title.length, long!.why.length]).toEqual([121, 601]);
   });
@@ -37,7 +56,7 @@ describe("readFollowUps", () => {
     const exact = "😀".repeat(120);
     const [atBound] = readFollowUps("succeeded", { follow_ups: [{ title: exact, why: "🧪".repeat(600) }] });
     // Exactly at the bound in characters (240 and 1200 UTF-16 units) is kept whole.
-    expect(atBound).toEqual({ title: exact, why: "🧪".repeat(600) });
+    expect(atBound).toEqual({ title: exact, why: "🧪".repeat(600), confirm_only: true });
     for (const title of ["😀".repeat(500), "a" + "😀".repeat(500), "ab" + "👩‍💻".repeat(300)]) {
       const [cut] = readFollowUps("succeeded", { follow_ups: [{ title, why: "x" + "😀".repeat(900) }] });
       expect(Array.from(cut!.title).length, title.slice(0, 4)).toBe(121);
@@ -49,7 +68,7 @@ describe("readFollowUps", () => {
   });
 
   it("drops a surrogate with no partner from the model's own text", () => {
-    expect(readFollowUps("succeeded", { follow_ups: [{ title: "a\uD800b\uDC00c", why: "\uDBFFend" }] })).toEqual([{ title: "abc", why: "end" }]);
+    expect(readFollowUps("succeeded", { follow_ups: [{ title: "a\uD800b\uDC00c", why: "\uDBFFend" }] })).toEqual([{ title: "abc", why: `${NOTE_ONLY_PREFIX}end`, confirm_only: true }]);
   });
 
   it("hands on at most MAX_FOLLOW_UPS_READ items (the definer keeps 3 and counts the rest)", () => {
@@ -64,7 +83,7 @@ describe("readVerdict with follow-ups", () => {
     const without = readVerdict("succeeded", base);
     const withFu = readVerdict("succeeded", { ...base, follow_ups: [{ title: "Add a retry", why: "w" }] });
     expect(without.followUps).toBeUndefined();
-    expect(withFu.followUps).toEqual([{ title: "Add a retry", why: "w" }]);
+    expect(withFu.followUps).toEqual([{ title: "Add a retry", why: `${NOTE_ONLY_PREFIX}w`, confirm_only: true }]);
     const rest: Partial<typeof withFu> = { ...withFu };
     delete rest.followUps;
     expect(rest).toEqual(without);
