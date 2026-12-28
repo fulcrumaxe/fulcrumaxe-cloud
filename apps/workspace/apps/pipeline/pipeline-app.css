@@ -130,6 +130,7 @@
   font: inherit;
   cursor: pointer;
 }
+.pl-act:disabled,
 .pl-act[aria-disabled="true"] { opacity: 0.5; cursor: default; }
 .pl-run-pending { padding: 0 6px; border: 1px dashed var(--accent, #1aff80); color: var(--accent, #1aff80); }
 .pl-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

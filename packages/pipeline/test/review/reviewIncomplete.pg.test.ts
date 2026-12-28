@@ -111,6 +111,18 @@ describe("an open point nobody said they checked", () => {
     expect(await withTenant(h.runWriterPool, got.w.accountId, (c) => readUnverifiableStop(c, got.w.workItemId))).toBeNull();
   });
 
+  it.each(["success", "failure"] as const)("beside it, a reviewer that could not run the tests has no verdict recorded either, checks %s", async (ci) => {
+    const w = await world(ci);
+    const open = await run(w, "acceptance-tester", mergeReviewNote({ verdict: "pass" }, NOTE, SHOWN));
+    const broken = await run(w, "code-reviewer", { verdict: "fail", environment_failure: true });
+    const out = await recordRound(h.runWriterPool, registry, { accountId: w.accountId, workItemId: w.workItemId, headSha: HEAD, prNumber: PR, requiredRoles: ["code-reviewer", "acceptance-tester"], verdicts: [open, broken] }, createCiGate({ pool: h.runWriterPool, openHttp: async () => fakeGitHubRest(w.gh) }));
+    expect([out.decision, out.recorded]).toEqual(["unverifiable", []]);
+    expect((await h.admin.query("SELECT 1 FROM work_item_transitions WHERE work_item_id = $1 AND reviewer IS NOT NULL", [w.workItemId])).rows).toEqual([]);
+    const event = (await withTenant(h.runWriterPool, w.accountId, (c) => listDriverEvents(c, w.workItemId))).find((e) => e.code === "reviewer_unverifiable")!;
+    expect(event.reasons).toEqual(["acceptance_tester", REVIEW_INCOMPLETE, "environment_failure"]);
+    expect(event.run_id).toBe(open.runId);
+  });
+
   it("a review that did not finish and could not run the tests either shows its open points", async () => {
     const got = await round("code-reviewer", mergeReviewNote({ verdict: "fail", environment_failure: true }, NOTE, SHOWN), "success");
     expect([got.out.decision, got.stage]).toEqual(["unverifiable", "needs_human"]);

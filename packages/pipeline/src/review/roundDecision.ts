@@ -151,8 +151,10 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
   // Its `unverifiable` with no finding is read the same way here, and only here: the red check is the complaint. It is never a pass (a defect beside it already reads as needs-fix).
   const ciFailed = wait.state === "settled" && (wait.failed?.length ?? 0) > 0 ? wait.failed! : null;
   const open = await incompleteRuns(pool, input.accountId, input.verdicts);
-  if (open.size > 0) input = { ...input, verdicts: input.verdicts.map((v) => (open.has(v.runId) ? { ...v, verdict: "fail" as const, unverifiable: true, incomplete: true } : v)) };
-  const saysNoDefect = (v: GatheredVerdict): boolean => v.role === "code-reviewer" && v.incomplete !== true && (v.verdict === "pass" || v.unverifiable === true);
+  // Beside one, a reviewer that could not run the tests has not finished either: its `fail` says nothing about the code, and this round goes to a person, so it is not
+  // recorded as a verdict.
+  if (open.size > 0) input = { ...input, verdicts: input.verdicts.map((v) => (open.has(v.runId) ? { ...v, verdict: "fail" as const, unverifiable: true, incomplete: true } : v.environmentFailure === true ? { ...v, unverifiable: true } : v)) };
+  const saysNoDefect = (v: GatheredVerdict): boolean => v.role === "code-reviewer" && v.incomplete !== true && v.environmentFailure !== true && (v.verdict === "pass" || v.unverifiable === true);
   const ciRed = ciFailed !== null && input.verdicts.some(saysNoDefect);
   if (ciRed) input = { ...input, verdicts: input.verdicts.map((v) => (saysNoDefect(v) ? { ...v, unverifiable: false, verdict: "needs-fix" as const } : v)) };
   // The acceptance tester's `unverifiable` (a criterion's test could not run in ITS
@@ -161,7 +163,7 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
   // With no readable list, nobody knows what was not checked: neither a green run nor a sentence built from the list can stand in for it.
   const { unread, differ } = await unreadListRuns(pool, input.accountId, input.verdicts);
   const ciCovers = wait.state === "settled" && wait.suitesRan === true;
-  const coveredRoles = ciCovers ? input.verdicts.filter((v) => v.unverifiable === true && v.incomplete !== true && v.role === "acceptance-tester" && !unread.has(v.runId) && !differ.has(v.runId)) : [];
+  const coveredRoles = ciCovers ? input.verdicts.filter((v) => v.unverifiable === true && v.incomplete !== true && v.environmentFailure !== true && v.role === "acceptance-tester" && !unread.has(v.runId) && !differ.has(v.runId)) : [];
   if (coveredRoles.length > 0) {
     console.log(JSON.stringify({ event: "review.unverifiable_covered_by_ci", work_item_id: input.workItemId, head: input.headSha.slice(0, 12), roles: coveredRoles.map((v) => v.role) }));
     input = { ...input, verdicts: input.verdicts.map((v) => (coveredRoles.includes(v) ? { ...v, unverifiable: false, verdict: "pass" as const } : v)) };
