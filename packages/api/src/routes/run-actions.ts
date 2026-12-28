@@ -295,7 +295,7 @@ async function approve(ctx: RouteContext, id: string, shown?: number) {
     // A project that can never be installed: another review would end the same way, so the press is refused with the sentence the card and row show.
     if (item.stage === "needs_human") {
       const stop = await readEscalation(client, id);
-      const fixed = stop.headMoved ? null : fixedCauseSentence(stop.code, stop.reasons);
+      const fixed = stop.headMoved ? null : fixedCauseSentence(stop.code, stop.reasons, { host: stop.installHost });
       if (fixed !== null) throw new NotApprovableError(fixed);
     }
     const verdict = advanceActionFor({ ...item, follow_up_start_supported: approveFollowUpDeps.startSupported, no_verdict_hold: item.stage === "needs_human" && (await readReviewHold(client, id)) });

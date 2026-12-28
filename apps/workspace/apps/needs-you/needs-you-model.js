@@ -556,12 +556,18 @@ const FIXED_CAUSES = [
   ["this project's lockfile is too large to install from", READ_IT_YOURSELF],
   ["the lockfile is missing or empty", "Commit a pnpm-lock.yaml or package-lock.json in the root folder to the pull request, or review it yourself and merge or close it on GitHub."],
   ["the whole project could not be checked for dependencies (it is too large or deep to search, or a package.json in it is a link, over 1 MB or could not be read)", READ_IT_YOURSELF],
+  ["this project's packages come from a server the run cannot reach", "Make them installable from registry.npmjs.org, or review the change yourself and merge or close it on GitHub."],
   ["the reviewer's checkout could not be confirmed to be on the commit under review when it answered, so the answer does not count", READ_IT_YOURSELF],
 ];
+/** The other-server cause where the server is named: only a plain host name of at most 100 characters is taken from the sentence, and shown as text. */
+const NAMED_SERVER = /: this project's packages come from ([a-z0-9.-]{1,100}), a server the run cannot reach\. /;
+const OTHER_SERVER_HELP = "Make them installable from registry.npmjs.org, or review the change yourself and merge or close it on GitHub.";
 
 /** The sentence for a refused press of a stalled row's button: the approve route's own refusals have their own words; the rest are the common ones. */
 export function stalledFailureSentence(e) {
   if (e && e.status === 409 && e.code === "already_running") return WORDS.stalledBusy;
+  const named = e && e.status === 409 && e.code === "not_approvable" ? NAMED_SERVER.exec(String(e.message)) : null;
+  if (named) return "The cloud can't review this pull request: this project's packages come from " + named[1] + ", a server the run cannot reach. " + OTHER_SERVER_HELP;
   const fixed = e && e.status === 409 && e.code === "not_approvable" ? FIXED_CAUSES.find(([words]) => String(e.message).includes(": " + words + ". ")) : undefined;
   if (fixed) return "The cloud can't review this pull request: " + fixed[0] + ". " + fixed[1];
   if (e && (e.status === 404 || (e.status === 409 && e.code === "not_approvable"))) return WORDS.stalledGone;

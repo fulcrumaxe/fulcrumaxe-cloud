@@ -6,7 +6,7 @@ import type { Pool, PoolClient } from 'pg';
 import { isItemWaitingOnAnswer } from '@fx/db/src/decisionAsks.js';
 import { clampForVisibility, type ClampVisibility } from '@fx/db/src/publicRepoClamp.js';
 import { NotFoundError } from '../tenancy/errors.js';
-import { DEPS_CAUSE_WORDS, afterModelCause, depsCauseHelp, depsCauseOf } from '../runActions/depsCause.js';
+import { DEPS_CAUSE_WORDS, DEPS_SERVER_DOWN_WORDS, afterModelCause, depsCauseHelp, depsCauseOf, depsCauseWords, depsHostSql, depsServerDownSql, type InstallNote } from '../runActions/depsCause.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { holdsSlotSql } from './slotRelease.js';
 import { HANDOFF_KIND, PROGRESS_EVENT_KINDS, RUNNER_EVENT_KIND, RUNNER_STATE_TYPES, RUNNER_WAITING_KIND, buildFeed } from '../onboarding/previewProgress.js';
@@ -426,15 +426,18 @@ const NO_VERDICT_ENDS: Readonly<Record<string, string>> = Object.freeze({
  * The notice for an item a reviewer could not finish (`escalated` with code `reviewer_no_verdict`; reasons: role, end, per reviewer). It never says changes were
  * requested: none were. Null when the reasons name no reviewer this sentence knows.
  */
-export function reviewerNoVerdictSentence(reasons: readonly string[], storedNote?: unknown): string | null {
+export function reviewerNoVerdictSentence(reasons: readonly string[], storedNote?: unknown, install?: InstallNote): string | null {
   const key = reasons[0] ?? '';
   const name = Object.hasOwn(REVIEWER_NAMES, key) ? REVIEWER_NAMES[key] : undefined;
   if (name === undefined) return null;
   // A project that can never be installed: no model was run, and running the reviewer again would change nothing.
   const cause = depsCauseOf(reasons);
   if (cause !== undefined && afterModelCause(cause)) return `The ${name}'s answer does not count: ${DEPS_CAUSE_WORDS[cause]}. No changes were requested. ${depsCauseHelp(cause)}`;
-  if (cause !== undefined) return `The ${name} did not review this pull request: ${DEPS_CAUSE_WORDS[cause]}. No model was run for it and no changes were requested. ${depsCauseHelp(cause)}`;
+  if (cause !== undefined) return `The ${name} did not review this pull request: ${depsCauseWords(cause, install?.host)}. No model was run for it and no changes were requested. ${depsCauseHelp(cause)}`;
   // A pass the platform did not count: the person is told what failed and what to do about it, not only that there is no verdict.
+  if (reasons[1] === 'deps_install_failed' && install?.serverDown === true) {
+    return `The ${name}'s pass did not count: the project's dependencies did not install where it ran, so it may not have run the project. ${DEPS_SERVER_DOWN_WORDS} No changes were requested. An owner or admin can press Continue the review for this item on the Needs you page. Or review it yourself and merge or close it on GitHub.`;
+  }
   if (reasons[1] === 'deps_install_failed' || reasons[1] === 'deps_install_unknown') {
     const what = reasons[1] === 'deps_install_failed' ? "the project's dependencies did not install where it ran" : 'we could not tell whether the project was installed where it ran';
     return `The ${name}'s pass did not count: ${what}, so it may not have run the project. It was tried again and still gave no verdict that counts. No changes were requested. The platform did not record why: check that a clean install from the committed lockfile works with only the public package registry. On a local runner, its terminal names the cause; if the registry is not allowed there, add registry.npmjs.org to .fulcrumaxe/runner-sandbox.json and have an owner or admin approve it under Sandbox allowances in the Repos app. Then an owner or admin can press Continue the review for this item on the Needs you page. Or review it yourself and merge or close it on GitHub.`;
@@ -458,8 +461,8 @@ export function reviewerNoVerdictSentence(reasons: readonly string[], storedNote
 }
 
 /** The card's sentence when this stop is for a fixed install cause, else null. Such an item gets no button and no new review: it would end the same way. */
-export const fixedCauseSentence = (code: string | null, reasons: readonly string[]): string | null =>
-  code === 'reviewer_no_verdict' && depsCauseOf(reasons) !== undefined ? reviewerNoVerdictSentence(reasons) : null;
+export const fixedCauseSentence = (code: string | null, reasons: readonly string[], install?: InstallNote): string | null =>
+  code === 'reviewer_no_verdict' && depsCauseOf(reasons) !== undefined ? reviewerNoVerdictSentence(reasons, undefined, install) : null;
 
 /**
  * The notice for an item a reviewer could not verify here (`escalated` with code `reviewer_unverifiable`; reasons: the roles). It lists each criterion the reviewer
@@ -1180,8 +1183,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       const noVerdict = rebuildSentence || branchStop
         ? undefined
         : (
-            await client.query<{ reasons: string[]; run_id: string | null }>(
-              `SELECT e.reasons, r.id AS run_id FROM work_item_driver_events e
+            await client.query<{ reasons: string[]; run_id: string | null; install_host: string | null; server_down: boolean }>(
+              `SELECT e.reasons, r.id AS run_id, ${depsHostSql('r.account_id', 'r.id')} AS install_host, ${depsServerDownSql('r.account_id', 'r.id')} AS server_down FROM work_item_driver_events e
                  LEFT JOIN agent_runs r ON r.id = e.run_id AND r.work_item_id = e.work_item_id
                 WHERE e.work_item_id = $1::uuid AND e.kind = 'escalated' AND e.code = 'reviewer_no_verdict'
                   AND e.created_at >= COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz)
@@ -1189,7 +1192,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
               [workItemId],
             )
           ).rows[0];
-      const noVerdictSentence = noVerdict ? reviewerNoVerdictSentence(noVerdict.reasons, noVerdict.run_id === null ? null : await readChainNote(client, noVerdict.run_id, true)) : null;
+      const noVerdictSentence = noVerdict ? reviewerNoVerdictSentence(noVerdict.reasons, noVerdict.run_id === null ? null : await readChainNote(client, noVerdict.run_id, true), { host: noVerdict.install_host, serverDown: noVerdict.server_down }) : null;
       // A reviewer that could not verify some criteria where it ran handed the item over: the NEWEST escalation since it reached Needs a person decides, and the
       // notice lists the criteria and why from that reviewer's own stored run, never the executor's summary.
       const newestEscalation = rebuildSentence || branchStop

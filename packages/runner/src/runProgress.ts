@@ -38,9 +38,9 @@ export const RUN_PROGRESS_LIMITS = {
   flushTimeoutMs: 2000,
 } as const;
 
-import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
+import { shownPackageHost, type DepsCause } from "@fx/core/src/runActions/depsCause.js";
 
-export type RunStage = "sandbox_ready" | "cloned" | "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | DepsCause | "writing_result";
+export type RunStage = "sandbox_ready" | "cloned" | "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | "deps_server_down" | DepsCause | "writing_result";
 
 const STAGE_WRITE_ATTEMPTS = 3;
 
@@ -156,10 +156,12 @@ export class RunProgressRecorder {
   }
 
   /** Marks a stage once per run. */
-  stage(stage: RunStage): void {
+  stage(stage: RunStage, host?: string): void {
     if (this.done || this.requestedStages.has(stage)) return;
     this.requestedStages.add(stage);
-    this.enqueue(() => this.writeStage(stage));
+    // The one extra a stage takes: the package server's name, kept only when it is a plain host name.
+    const named = shownPackageHost(host) ?? undefined;
+    this.enqueue(() => this.writeStage(stage, named));
   }
 
   private activity(activity: Activity): void {
@@ -239,12 +241,12 @@ export class RunProgressRecorder {
   }
 
   /** A stage is written up to three times: a review whose install mark is lost does not count, and is paid for again. */
-  private async writeStage(stage: RunStage): Promise<void> {
+  private async writeStage(stage: RunStage, host?: string): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       try {
         if (!this.seeded) await this.seed();
         if (this.storedStages.has(stage)) return;
-        await recordRunStage(this.pool, { accountId: this.accountId, runId: this.runId, stage });
+        await recordRunStage(this.pool, { accountId: this.accountId, runId: this.runId, stage, ...(host !== undefined && { host }) });
         this.storedStages.add(stage);
         return;
       } catch (err) {

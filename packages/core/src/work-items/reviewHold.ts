@@ -6,6 +6,7 @@
  */
 import type { PoolClient } from 'pg';
 import { HELD_UPDATE_CODES, REPLACE_ROUND_CODES, REPUBLISH_BRANCH_MOVED } from './baseSync.js';
+import { depsHostSql } from '../runActions/depsCause.js';
 
 /** The stops that raise the "someone pushed" question (D#598 P1g-3a): a lease that failed at the push, and a Replace round that ended without a landed update (no change, tip moved, any other refusal). Any of them re-enters the review. */
 const BRANCH_QUESTION_CODES: readonly string[] = [REPUBLISH_BRANCH_MOVED, ...REPLACE_ROUND_CODES];
@@ -64,9 +65,9 @@ export async function readEscalationCode(client: Pick<PoolClient, 'query'>, work
 }
 
 /** `headMoved`: a push recorded after the stop left the pull request on another commit than the one the stop is about. */
-export async function readEscalation(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<{ code: string | null; reasons: readonly string[]; headMoved: boolean }> {
-  const { rows } = await client.query<{ code: string | null; reasons: string[] | null; head_moved: boolean }>(
-    `SELECT e.code, e.reasons,
+export async function readEscalation(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<{ code: string | null; reasons: readonly string[]; headMoved: boolean; installHost: string | null }> {
+  const { rows } = await client.query<{ code: string | null; reasons: string[] | null; head_moved: boolean; install_host: string | null }>(
+    `SELECT e.code, e.reasons, ${depsHostSql('e.account_id', 'e.run_id')} AS install_host,
             COALESCE((SELECT p.head_sha <> e.head_sha FROM work_item_driver_events p WHERE p.work_item_id = e.work_item_id AND p.kind = 'pr_head_pushed' AND p.seq > e.seq ORDER BY p.seq DESC LIMIT 1), false) AS head_moved
        FROM work_item_driver_events e
       WHERE e.work_item_id = $1::uuid AND e.kind = 'escalated'
@@ -74,7 +75,7 @@ export async function readEscalation(client: Pick<PoolClient, 'query'>, workItem
       ORDER BY e.seq DESC LIMIT 1`,
     [workItemId],
   );
-  return { code: rows[0]?.code ?? null, reasons: rows[0]?.reasons ?? [], headMoved: rows[0]?.head_moved ?? false };
+  return { code: rows[0]?.code ?? null, reasons: rows[0]?.reasons ?? [], headMoved: rows[0]?.head_moved ?? false, installHost: rows[0]?.install_host ?? null };
 }
 
 /**

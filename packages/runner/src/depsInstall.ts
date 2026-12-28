@@ -1,4 +1,4 @@
-import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
+import { shownPackageHost, type DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { SANDBOX_CA_ENV } from "./sandboxEnv.js";
 import type { NetworkPolicyRule } from "./networkPolicy.js";
 
@@ -139,6 +139,80 @@ export const DEPS_INSTALLED_LINE = "Dependencies were installed from the lockfil
 export const DEPS_INSTALLED_REVIEW_LINE = "Dependencies were installed from the default branch's lockfile before this commit was checked out: what this commit adds or changes in them is not installed.";
 export const DEPS_FAILED_LINE =
   "Dependencies were not installed (deps_install_failed). Report what you could not verify because of it, with the error; do not try to get around the network rules.";
+
+/** The most of a settings file or lockfile line that is looked at, and the longest address read from one. */
+const MAX_NPMRC_BYTES = 256 * 1024;
+const MAX_LINE_CHARS = 4096;
+const MAX_ADDRESS_CHARS = 2048;
+/** The most servers the settings lines can put forward, and the most of the install's output a name is looked for in. */
+const MAX_SETTINGS_HOSTS = 10;
+const MAX_MATCHED_OUTPUT = 64 * 1024;
+
+/**
+ * Asked only after an install has failed: the first package server the project's own files name that is not one of the open ones (given as arguments).
+ * The files are a customer's and may be hostile. Only a regular file within its size bound is read; a line's length is checked before anything looks at it;
+ * only an http(s) address of bounded length is parsed, and only its host name is ever printed, never a user, password, token, port or path. Of an `.npmrc`
+ * only the registry lines are looked at. Nothing else read here is printed.
+ *
+ * A server the lockfile records a package's address on is printed as `lock <host>`. Failing that, the ones the settings lines name are printed as `conf <host>`:
+ * a settings line may be unused (and `npm ci` swaps the public addresses of a lockfile for the configured registry), so the files alone do not settle it.
+ */
+const OTHER_SERVER = [
+  'const fs=require("fs");const open=new Set(process.argv.slice(1));',
+  'const read=(f,max)=>{try{const s=fs.lstatSync(f);return s.isFile()&&s.size<=max?fs.readFileSync(f,"utf8"):""}catch{return ""}};',
+  `const say=(v,setting)=>{if(typeof v!=="string"||v.length>${MAX_ADDRESS_CHARS})return;const a=v.slice(0,8).toLowerCase();if(!a.startsWith("https://")&&!a.startsWith("http://"))return;`,
+  // A raw slash in a password moves the rest of it, and the real server, into the path: the user's name would be read as the host.
+  'const r=v.slice(v.indexOf("//")+2);const c=r.search(/[\\/?#\\\\]/);const t=c<0?"":r.slice(c);if(setting?t.includes("@"):t.split(/[\\/\\\\]/).some((s)=>s.indexOf("@")>0))return;',
+  'let h;try{h=new URL(v).hostname}catch{return}if(h.length<=100&&/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(h)&&!open.has(h))return h};',
+  // One from the lockfile settles it; one from the settings is only a candidate, printed for the runner to hold against what the install said.
+  'const lock=(v)=>{const h=say(v);if(h){process.stdout.write("lock "+h);process.exit(0)}};',
+  `const lines=(f,max)=>read(f,max).split("\\n").filter((l)=>l.length<=${MAX_LINE_CHARS});`,
+  // The lockfile first: it says what is fetched.
+  `if(fs.existsSync("pnpm-lock.yaml")){for(const l of lines("pnpm-lock.yaml",${MAX_LOCKFILE_BYTES})){const i=l.indexOf("tarball:");if(i<0)continue;`,
+  'let v=l.slice(i+8).trim();if(v[0]==="\\x22"||v[0]==="\\x27")v=v.slice(1);const e=v.search(/[\\s,}\\x22\\x27]/);lock(e<0?v:v.slice(0,e))}}',
+  `else{let j;try{j=JSON.parse(read("package-lock.json",${MAX_LOCKFILE_BYTES}))}catch{}`,
+  'for(const p of Object.values((j&&j.packages)||{}))lock(p&&p.resolved);',
+  'const stack=[(j&&j.dependencies)||{}];while(stack.length){for(const d of Object.values(stack.pop())){if(!d)continue;lock(d.resolved);if(d.dependencies)stack.push(d.dependencies)}}}',
+  `const conf=new Set();for(const l of lines(".npmrc",${MAX_NPMRC_BYTES})){const i=l.indexOf("=");if(i<0)continue;const k=l.slice(0,i).trim();if(k!=="registry"&&!(k.startsWith("@")&&k.endsWith(":registry")))continue;`,
+  `let v=l.slice(i+1).trim();if(v[0]==="\\x22"||v[0]==="\\x27")v=v.slice(1,-1);const h=say(v,true);if(h)conf.add(h);if(conf.size>=${MAX_SETTINGS_HOSTS})break}`,
+  'for(const h of conf)process.stdout.write("conf "+h+"\\n");',
+].join("");
+
+/** `$1` is the workspace, the rest are the open hosts. Prints one host name or nothing. */
+export const OTHER_SERVER_SCRIPT = ['cd "$1" || exit 1', "shift", `node -e '${OTHER_SERVER}' "$@" 2>/dev/null`].join("\n");
+
+/** Whether the output names exactly this host, and not a longer name that holds it. The output is only compared with the name; nothing is taken from it. */
+function namesHost(output: string, host: string): boolean {
+  const text = output.slice(-MAX_MATCHED_OUTPUT).toLowerCase();
+  const label = /[a-z0-9-]/;
+  for (let i = text.indexOf(host); i >= 0; i = text.indexOf(host, i + 1)) {
+    const before = text.charAt(i - 1);
+    const end = i + host.length;
+    if (!label.test(before) && before !== "." && !label.test(text.charAt(end)) && !(text.charAt(end) === "." && label.test(text.charAt(end + 1)))) return true;
+  }
+  return false;
+}
+
+/**
+ * The server to name, from what `OTHER_SERVER_SCRIPT` answered (checked again here: only a plain host name that is not an open one): the lockfile's, or else the
+ * first one of the settings that the failed install's output names. Null for none.
+ */
+export function otherServerFrom(answer: string, output: string, open: readonly string[]): string | null {
+  for (const line of answer.slice(0, 4096).split("\n", MAX_SETTINGS_HOSTS + 1)) {
+    const at = line.indexOf(" ");
+    const kind = line.slice(0, at);
+    const host = shownPackageHost(line.slice(at + 1));
+    if (host === null || open.includes(host)) continue;
+    if (kind === "lock" || (kind === "conf" && namesHost(output, host))) return host;
+  }
+  return null;
+}
+
+/** What npm and pnpm print when a server does not answer or answers 5xx. */
+const SERVER_DOWN_RE = /\b(ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ERR_SOCKET_TIMEOUT|E50[0234]|ERR_PNPM_META_FETCH_FAIL|ERR_PNPM_FETCH_50[0234])\b/;
+
+/** Whether a failed install's output says an open package server did not answer. The output must name that server: a package's own script downloading from elsewhere is not it. */
+export const openServerDown = (output: string, open: readonly string[]): boolean => open.some((host) => output.includes(host)) && SERVER_DOWN_RE.test(output);
 
 export type DepsOutcome = "none" | "skipped" | "installed" | "failed";
 

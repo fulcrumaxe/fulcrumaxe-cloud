@@ -484,6 +484,14 @@ describe('D#483 P1: approve route', () => {
         const ordinary = await seedSpecReady(p.accountId, { stage: 'needs_human', kind: 'feature' });
         await held(ordinary, ['code_reviewer', 'resource_limit'], 'f2');
         expect((await post(p, `/work-items/${ordinary}/approve`)).status).toBe(202);
+        // The server the reviewer's run recorded is named in the refusal.
+        const named = await seedSpecReady(p.accountId, { stage: 'needs_human', kind: 'feature' });
+        const reviewer = await seedRun(p.accountId, named, 'failed');
+        await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.stage', '{"stage":"deps_other_server","host":"npm.corp.example"}')`, [p.accountId, reviewer]);
+        await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, head_sha, dedupe_key, run_id) VALUES ($1, $2, 'escalated', 'reviewer_no_verdict', $3::text[], $4, 'f3', $5)", [p.accountId, named, ['code_reviewer', 'deps_other_server'], A, reviewer]);
+        const refused = await post(p, `/work-items/${named}/approve`);
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ error: { message: reviewerNoVerdictSentence(['code_reviewer', 'deps_other_server'], undefined, { host: 'npm.corp.example' }) } });
       });
 
       it('another cause keeps today\'s rules: a later reviewer_fail escalation, an escalation from before the item last reached Needs a person, and no Spec', async () => {
