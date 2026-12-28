@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { envelopeDeps } from '../src/routes/proposal-envelopes.js';
+import { delegationToken } from './helpers/delegationFixture.js';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { withTenant } from '@fx/db/src/withTenant.js';
@@ -351,6 +353,29 @@ describe('GET /api/v1/work-items/{id}: envelope', { timeout: 60_000 }, () => {
       const short = await envelopeOf(f.t, f.parent);
       expect(short.to_come_usd!).toBeGreaterThan(short.amount_usd);
       expect(short.account_left_usd).toBe(0);
+
+      // A delegation token is not told the account's budget; the rest of the read is the same.
+      const bearer = await delegationToken(appUserPool, f.t, f.t.repoId);
+      const delegated = ((await (await getAsToken(bearer, f.parent)).json()) as { envelope: Env }).envelope;
+      expect(delegated).toMatchObject({ to_come_usd: short.to_come_usd, account_left_usd: null });
+
+      // A budget that cannot be read leaves only this figure out. The last look-up of the account is the one that reading makes.
+      const real = envelopeDeps.isOperatorAccount;
+      let looks = 0;
+      const spy = vi.spyOn(envelopeDeps, 'isOperatorAccount').mockImplementation((id) => (looks++, real(id)));
+      await envelopeOf(f.t, f.parent);
+      const total = looks;
+      expect(total).toBeGreaterThan(0);
+      looks = 0;
+      spy.mockImplementation((id) => {
+        if (++looks === total) throw new Error('the budget cannot be read');
+        return real(id);
+      });
+      try {
+        expect(await envelopeOf(f.t, f.parent)).toMatchObject({ to_come_usd: short.to_come_usd, account_left_usd: null });
+      } finally {
+        spy.mockRestore();
+      }
     });
 
     it('says nothing about the account once the limit covers the figure', async () => {

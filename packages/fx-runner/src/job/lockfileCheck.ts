@@ -336,6 +336,67 @@ export function checkNpmLock(text: string, host: string): LockCheck {
   return { ok: true, projects };
 }
 
+const PLAIN_HOST = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Whether a raw slash in a password may have pushed the rest of it, and the real server, into the path, so that the user's name stands where the host is read.
+ * On a settings line any `@` after the authority says so. In a package's address a scope (`/@name/`) is ordinary; a `@` further inside a segment is not, and
+ * neither is a segment like `@host.example` after an authority with a `:` and no `@`.
+ */
+function userAsHost(value: string, setting: boolean): boolean {
+  const rest = value.slice(value.indexOf("//") + 2);
+  const cut = rest.search(/[/?#\\]/);
+  const authority = cut < 0 ? rest : rest.slice(0, cut);
+  const tail = cut < 0 ? "" : rest.slice(cut);
+  if (setting) return tail.includes("@");
+  return tail.split(/[/\\]/).some((s) => s.indexOf("@") > 0 || (s.startsWith("@") && s.includes(".") && authority.includes(":") && !authority.includes("@")));
+}
+
+/** The host of an http(s) address that is not the pinned one: a plain name of at most 100 characters, never the user, password, port or path. */
+function otherHost(value: unknown, pinned: string, setting = false): string | undefined {
+  if (typeof value !== "string" || value.length > 2048 || !/^https?:\/\//i.test(value) || userAsHost(value, setting)) return undefined;
+  let host: string;
+  try {
+    host = new URL(value).hostname;
+  } catch {
+    // fx-swallow-ok: a value that is not a URL names no server
+    return undefined;
+  }
+  return host !== pinned && host.length <= 100 && PLAIN_HOST.test(host) ? host : undefined;
+}
+
+/**
+ * After a refusal: the first package server the repo names that is not the pinned one, to be shown on the runner's own terminal and never sent. Looked for only
+ * where a package's address stands (`resolution.tarball`, `resolved`) and on the `.npmrc` registry lines; nothing else of those files is returned.
+ */
+export function otherServerNamed(manager: "pnpm" | "npm", lockText: string, npmrc: string, pinned: string): string | undefined {
+  let lock: unknown;
+  if (manager === "pnpm") {
+    const parsed = parseYaml(lockText);
+    lock = parsed.ok ? parsed.value : undefined;
+  } else {
+    try {
+      lock = JSON.parse(lockText);
+    } catch {
+      // fx-swallow-ok: an unreadable lockfile names no server; the settings are still looked at
+    }
+  }
+  const packages = isObj(lock) && isObj(lock.packages) ? Object.values(lock.packages) : [];
+  for (const entry of packages) {
+    if (!isObj(entry)) continue;
+    const found = otherHost(manager === "npm" ? entry.resolved : isObj(entry.resolution) ? entry.resolution.tarball : undefined, pinned);
+    if (found !== undefined) return found;
+  }
+  for (const line of npmrc.split("\n")) {
+    const at = line.indexOf("=");
+    const key = line.slice(0, Math.max(at, 0)).trim();
+    if (key !== "registry" && !(key.startsWith("@") && key.endsWith(":registry"))) continue;
+    const found = otherHost(unquote(line.slice(at + 1)), pinned, true);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 /** The only `.npmrc` keys the host install accepts from a repo; `registry` only when it names the pinned registry. */
 const NPMRC_KEYS: ReadonlySet<string> = new Set([
   "engine-strict", "auto-install-peers", "strict-peer-dependencies", "shamefully-hoist", "public-hoist-pattern[]", "hoist-pattern[]", "node-linker",

@@ -793,7 +793,7 @@ describe("the look for another package server, run for real in sh", () => {
   });
 
   it("a password with a raw slash in it is never read as a server: no host at all", () => {
-    for (const address of ["https://first.last:123/x@host.example/a.tgz", "https://first.last:/x@host.example/a.tgz", "https://first.last/x@host.example/a.tgz", "https://first.last:1?x@host.example", "https://first.last:123\\x@host.example"]) {
+    for (const address of ["https://first.last:123/x@host.example/a.tgz", "https://first.last:/x@host.example/a.tgz", "https://first.last/x@host.example/a.tgz", "https://first.last:1?x@host.example", "https://first.last:123\\x@host.example", "https://first.last:123/@host.example/a.tgz", "https://first.last:/@host.example/a.tgz"]) {
       expect(named({ "package-lock.json": npmLock(address) }), address).toBe("");
       expect(named({ ".npmrc": `registry=${address}\n` }), address).toBe("");
     }

@@ -51,7 +51,7 @@ export const workItemEnvelopeSchema = z
     waiting_items: z.number().int().min(0).describe("How many of the items waiting to start on this limit it has no room for. The items waiting are those already admitted onto it that have not started (this item excluded), and the planned PR and follow-up children, of every split parent sharing this limit, that only the money or a person's Approve of a follow-up holds back. 0 when the limit has room for all of their first runs."),
     needed_usd: z.number().nullable().describe("The limit that has room for the first run of every waiting item at once, rounded up to the cent: spent_usd plus, for each, what its first run holds against the limit when it starts (not less than next_run_need_usd). It covers this limit only, not the account's monthly budgets. Null when waiting_items is 0 or a first run cannot be priced."),
     to_come_usd: z.number().nullable().describe("On a split's limit, an estimate of everything still to come, rounded up to the cent: what its items have spent or hold, plus every unfinished planned PR and follow-up at its estimated price less what it has used. A limit raised to this is meant to be raised once; needed_usd is only what the next starts could take. Null when the limit is not a split's alone, or something on it cannot be priced."),
-    account_left_usd: z.number().nullable().describe("Set only when to_come_usd is above the limit and the account cannot spend that much more this month, so a raise alone will not reach it: what the account can still spend. Null otherwise."),
+    account_left_usd: z.number().nullable().describe("Set only when to_come_usd is above the limit and the account cannot spend that much more this month, so a raise alone will not reach it: what the account can still spend. Null otherwise, for a delegation token, and when the budget cannot be read."),
   })
   .nullable()
   .describe("The spend limit this item draws on, or null when it has none.");
@@ -193,7 +193,9 @@ export const workItemRoutes: RouteEntry[] = [
         const { waitingItems, neededUsd } = await roomForWaiting(client, { accountId, fallbackRepoId: item.repo_id, amountUsd: read.amountUsd, spentUsd: read.spentUsd, waiting });
         // fx-swallow-ok: as above, a price that cannot be read leaves the figure unknown
         const toComeUsd = await stillToComeUsd(client, { accountId, envelopeId: read.id }).catch(() => null);
-        const accountLeftUsd = toComeUsd !== null && toComeUsd > read.amountUsd && item.repo_id !== null ? await accountShortOf(client, { accountId, repoId: item.repo_id, moreUsd: toComeUsd - read.spentUsd }) : null;
+        // A delegation token is refused the account's budget by /usage and /budgets, so it is not told it here either.
+        // fx-swallow-ok: a budget that cannot be read leaves this one line out; nothing is queried after it in this read-only transaction
+        const accountLeftUsd = !ctx.principal.delegation && toComeUsd !== null && toComeUsd > read.amountUsd && item.repo_id !== null ? await accountShortOf(client, { accountId, repoId: item.repo_id, moreUsd: toComeUsd - read.spentUsd }).catch(() => null) : null;
         return { id: read.id, scope: read.scope, version: read.version, amount_usd: read.amountUsd, spent_usd: read.spentUsd, next_run_need_usd: need, may_raise: isOwnerOrAdmin && read.scope !== "weekly_autostart", waiting_items: waitingItems, needed_usd: neededUsd, to_come_usd: toComeUsd, account_left_usd: accountLeftUsd };
       });
       return { ...item, envelope };

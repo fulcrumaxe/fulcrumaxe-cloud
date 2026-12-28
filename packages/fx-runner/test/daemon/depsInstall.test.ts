@@ -156,7 +156,7 @@ describe("the install that runs", () => {
 });
 
 describe("a hostile repo is refused before any package manager starts", () => {
-  async function refused(setup: () => void, reason: string): Promise<void> {
+  async function refused(setup: () => void, reason: string, server?: string): Promise<void> {
     fakeManager("pnpm");
     fakeManager("npm");
     setup();
@@ -164,14 +164,33 @@ describe("a hostile repo is refused before any package manager starts", () => {
     expect(await r.run()).toEqual({ kind: "refused", reason });
     expect(r.calls, "no package manager started").toEqual([]);
     expect(existsSync(record), "no program ran").toBe(false);
-    expect(r.said).toEqual([`fx-runner: dependency install refused (deps_lockfile_refused: ${reason})`]);
+    const why = server === undefined ? "" : `; this project names ${server} as a package server, which this runner does not install from`;
+    expect(r.said).toEqual([`fx-runner: dependency install refused (deps_lockfile_refused: ${reason})${why}`]);
   }
 
   it("a tarball on another host", async () => {
-    await refused(() => put("pnpm-lock.yaml", PNPM_LOCK.replace(`{integrity: ${SHA}}`, `{integrity: ${SHA}, tarball: https://evil.example/left-pad.tgz}`)), "other_host_tarball");
+    await refused(() => put("pnpm-lock.yaml", PNPM_LOCK.replace(`{integrity: ${SHA}}`, `{integrity: ${SHA}, tarball: https://evil.example/left-pad.tgz}`)), "other_host_tarball", "evil.example");
   });
   it("an npm lock with a tarball on another host", async () => {
-    await refused(() => put("package-lock.json", NPM_LOCK.replace("registry.npmjs.org", "evil.example")), "other_host_tarball");
+    await refused(() => put("package-lock.json", NPM_LOCK.replace("registry.npmjs.org", "evil.example")), "other_host_tarball", "evil.example");
+  });
+  it("a mirror with a password and a port is named by its host alone", async () => {
+    await refused(() => put("package-lock.json", NPM_LOCK.replace("https://registry.npmjs.org", "https://bot:s3cret@Mirror.Corp.example:8443")), "unsafe_dependency", "mirror.corp.example");
+  });
+  it("another registry in the settings file is named; a token line in it is not looked at", async () => {
+    await refused(() => {
+      put("pnpm-lock.yaml", PNPM_LOCK);
+      put(".npmrc", "//npm.corp.example/:_authToken=npm_SECRET\n@acme:registry=https://acme.corp.example/api/\n");
+    }, "npmrc_unsafe", "acme.corp.example");
+  });
+  it("a password with a raw slash in it never has the user name said as a server", async () => {
+    for (const address of ["https://first.last:123/x@mirror.example", "https://first.last:123/@mirror.example"]) {
+      await refused(() => put("package-lock.json", NPM_LOCK.replace("https://registry.npmjs.org", address)), "unsafe_dependency");
+      rmSync(record, { force: true });
+    }
+  });
+  it("an address that is not a plain host name is not said", async () => {
+    await refused(() => put("package-lock.json", NPM_LOCK.replace("registry.npmjs.org", "10.0.0.1")), "other_host_tarball");
   });
   it("a git dependency", async () => {
     await refused(() => put("pnpm-lock.yaml", PNPM_LOCK.replace("version: 1.3.0\n\npackages", "version: git+https://github.com/a/b.git#abc\n\npackages")), "unsafe_dependency");
@@ -203,7 +222,7 @@ describe("a hostile repo is refused before any package manager starts", () => {
       await refused(() => {
         put("pnpm-lock.yaml", PNPM_LOCK);
         put(".npmrc", rc);
-      }, "npmrc_unsafe");
+      }, "npmrc_unsafe", rc.includes("evil.example") ? "evil.example" : undefined);
       rmSync(record, { force: true });
     }
   });
