@@ -2599,12 +2599,15 @@ export const OPERATOR_STARTED = {
 export const OPEN_PR_REFUSED = "The pull request could not be opened. The pushed branch is unchanged; the Public change line says what is known. You can try again.";
 
 export const REMOVE_DIALOG = { title: "Remove from the merge queue?", lines: ["The pull request leaves GitHub's merge queue and is not queued again by itself. Queue again puts it back."], confirm: "Yes, remove it", dismiss: "Keep it queued" };
-export const CLOSE_DIALOG = { title: "Close this work item?", lines: ["The card moves to Closed and no agent will work on it any more."], confirm: "Yes, close it", dismiss: "Keep it open" };
+/** D#1013: the close dialog's note box gives the reason its own row in the detail and History; "Why? (optional)" carries no maxlength (unlike Request changes' box), so the counter and the over-limit refusal are both reachable by typing. */
+export const CLOSE_DIALOG = { title: "Close this work item?", lines: ["The card moves to Closed and no agent will work on it any more."], label: "Why? (optional)", confirm: "Yes, close it", dismiss: "Keep it open" };
 export const REOPEN_DIALOG = { title: "Reopen this work item?", lines: ["The card moves back to Triaged. Nothing starts until someone approves it."], confirm: "Yes, reopen it", dismiss: "Keep it closed" };
 /** The actions that ask first, in the app's own dialog, and answer at once (no agent is involved). */
 const CONFIRMED = { close: CLOSE_DIALOG, reopen: REOPEN_DIALOG, remove_from_queue: REMOVE_DIALOG };
 /** Request changes asks for a note first, in the same dialog with a note box; the stage driver then runs, so it is followed like the other run actions. */
 export const NOTE_MAX = 2000;
+/** D#1013: the close reason's own limit (CLOSE_REASON_MAX in @fx/core's operatorActions.ts) -- a sentence, not a brief, so it is well under Request changes' NOTE_MAX. */
+export const CLOSE_REASON_MAX = 500;
 export const CHANGES_DIALOG = {
   title: "Request changes",
   lines: ["Say what to change. The agent that built this reads your note, fixes the same pull request, and the reviewers check it again."],
@@ -2613,6 +2616,36 @@ export const CHANGES_DIALOG = {
   dismiss: "Cancel",
 };
 const DIALOGS = { ...CONFIRMED, request_changes: CHANGES_DIALOG };
+/** The close dialog's counter line, from the code points of the trimmed text (Array.from, so it agrees with confirmClose and the server, which both trim before counting). */
+export const closeCounterText = (n) => {
+  if (n <= CLOSE_REASON_MAX) {
+    const left = CLOSE_REASON_MAX - n;
+    return left + (left === 1 ? " character left" : " characters left");
+  }
+  const over = n - CLOSE_REASON_MAX;
+  return over + (over === 1 ? " character too many" : " characters too many");
+};
+/** The item's newest closing, from the activity read's `closings` (newest last), or null for an item with none. */
+export const latestClosing = (data) => {
+  const list = data && Array.isArray(data.closings) ? data.closings : [];
+  return list.length ? list[list.length - 1] : null;
+};
+/** The closing whose transition `at` matches (they are read from the same `work_item_transitions` row), or null: not every move to closed writes one (a superseded request, a withdrawn approval), so the newest closing is not always the one for the item's current closed time. */
+export function closingAt(data, at) {
+  const list = data && Array.isArray(data.closings) ? data.closings : [];
+  return list.find((x) => x && x.at === at) || null;
+}
+/** "Closed by you" / "Closed by <name>" / "Closed by a former member", for the detail's newest closing. Null when there is no closing to show. */
+export function closedByText(closing) {
+  if (!closing) return null;
+  if (closing.mine) return "Closed by you";
+  return "Closed by " + (typeof closing.name === "string" && closing.name !== "" ? closing.name : "a former member");
+}
+/** The reason of the closing whose transition `at` matches a History row's `at`, or null: no reason, or no closing at that instant. */
+export function closingReasonAt(data, at) {
+  const c = closingAt(data, at);
+  return c && typeof c.reason === "string" && c.reason !== "" ? c.reason : null;
+}
 /** Why Request changes is not offered on an open pull request, as the server says it (`request_changes_blocked`). */
 export const CHANGES_BLOCKED = {
   live: "Request changes is not available while agents are working on this item. Try again when they are done.",
@@ -2661,8 +2694,8 @@ export function createOperator({ call = api, onChange = () => {}, onDone = () =>
     const keepDialog = action in DIALOGS;
     set({ itemId: item.id, phase: "sending", action, text: SENDING, confirm: keepDialog });
     try {
-      // No body (the third argument is undefined, so the request carries no JSON at all), except the note of Request changes, the commit of Try the push again and the Spec version Build again was shown with.
-      const body = action === "request_changes" ? { note: extra } : action === "retry_push" ? { commit: typeof extra === "string" ? extra : null } : action === "build_again" ? shownSpec(extra) : undefined;
+      // No body (the third argument is undefined, so the request carries no JSON at all), except the note of Request changes, the reason of Close (when the box held one), the commit of Try the push again and the Spec version Build again was shown with.
+      const body = action === "request_changes" ? { note: extra } : action === "close" ? (extra ? { reason: extra } : undefined) : action === "retry_push" ? { commit: typeof extra === "string" ? extra : null } : action === "build_again" ? shownSpec(extra) : undefined;
       const accepted = await call("POST", OPERATOR_PATHS[action](item.id), body);
       // Close answers at once (no agent is involved); every other action is a run action that is followed.
       const { refusal, waiting } = action in CONFIRMED || action === "check_again" ? { refusal: null, waiting: false } : await followAcceptedOutcome(call, sleep, accepted);
@@ -2712,6 +2745,12 @@ export function createOperator({ call = api, onChange = () => {}, onDone = () =>
         if (text === "" || Array.from(text).length > NOTE_MAX) return set({ ...st, phase: "error", text: approveSentenceFor("invalid_note") });
         return send(item, st.action, text);
       }
+      if (st.action === "close") {
+        const text = typeof note === "string" ? note.trim() : "";
+        // The dialog's own counter keeps the confirm button aria-disabled past the limit; called anyway, it does nothing, same as the button.
+        if (text !== "" && Array.from(text).length > CLOSE_REASON_MAX) return;
+        return send(item, st.action, text === "" ? undefined : text);
+      }
       return send(item, st.action);
     },
     /** "Keep it open", Escape, or a click outside. Refused while the request is out. */
@@ -2751,12 +2790,29 @@ export function createOperatorPanel({ call, onDone, sleep, onSpecChanged } = {})
       if (back) back.focus();
       return;
     }
+    const isClose = st.action === "close";
     if (!dlg) {
       const words = DIALOGS[st.action] || CLOSE_DIALOG;
-      const withNote = st.action === "request_changes";
+      const withNote = st.action === "request_changes" || isClose;
+      // The close box carries no maxlength (unlike Request changes' box): typing past the limit must stay possible, so the counter and the refusal are both reachable.
+      const gate = () => {
+        if (!isClose) return;
+        const n = Array.from(parts.note.value.trim()).length;
+        parts.counter.textContent = closeCounterText(n);
+        parts.confirm.setAttribute("aria-disabled", st.phase === "sending" || n > CLOSE_REASON_MAX ? "true" : "false");
+      };
       parts = {
         err: h("p", { class: "pl-dialog-error", role: "alert", tabindex: "-1", "data-testid": "pl-op-dialog-error" }),
-        note: withNote ? h("textarea", { id: "pl-op-note-box", class: "pl-note-box", rows: "5", maxlength: String(NOTE_MAX), "data-testid": "pl-op-note-box" }) : null,
+        note: withNote
+          ? h("textarea", {
+              id: "pl-op-note-box",
+              class: "pl-note-box",
+              rows: "5",
+              ...(isClose ? { "aria-describedby": "pl-op-note-count", onInput: gate } : { maxlength: String(NOTE_MAX) }),
+              "data-testid": "pl-op-note-box",
+            })
+          : null,
+        counter: isClose ? h("p", { class: "pl-muted", id: "pl-op-note-count", "data-testid": "pl-op-note-count" }, closeCounterText(0)) : null,
         confirm: h("button", { type: "button", class: "pl-act", "data-testid": "pl-op-confirm", onClick: () => parts.confirm.getAttribute("aria-disabled") !== "true" && op.confirmClose(item, parts.note ? parts.note.value : undefined) }, words.confirm),
         dismiss: h("button", { type: "button", class: "pl-act", "data-testid": "pl-op-keep", onClick: () => op.dismiss() }, words.dismiss),
       };
@@ -2769,6 +2825,7 @@ export function createOperatorPanel({ call, onDone, sleep, onSpecChanged } = {})
           h("h2", { class: "pl-dialog-title", id: "pl-op-dlg-h" }, words.title),
           h("div", { id: "pl-op-dlg-d" }, words.lines.map((t) => h("p", null, t))),
           ...(parts.note ? [h("label", { for: "pl-op-note-box", class: "pl-muted" }, words.label), parts.note] : []),
+          parts.counter,
           parts.err,
           h("div", { class: "pl-dialog-actions" }, parts.dismiss, parts.confirm)
         )
@@ -2780,7 +2837,13 @@ export function createOperatorPanel({ call, onDone, sleep, onSpecChanged } = {})
     }
     parts.err.textContent = st.phase === "error" ? st.text : "";
     // aria-disabled, not disabled: a disabled button drops keyboard focus while the request is out.
-    parts.confirm.setAttribute("aria-disabled", st.phase === "sending" ? "true" : "false");
+    if (isClose) {
+      const n = Array.from(parts.note.value.trim()).length;
+      parts.counter.textContent = closeCounterText(n);
+      parts.confirm.setAttribute("aria-disabled", st.phase === "sending" || n > CLOSE_REASON_MAX ? "true" : "false");
+    } else {
+      parts.confirm.setAttribute("aria-disabled", st.phase === "sending" ? "true" : "false");
+    }
     parts.dismiss.setAttribute("aria-disabled", st.phase === "sending" ? "true" : "false");
     if (parts.note) parts.note.readOnly = st.phase === "sending";
   }

@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { test, expect, type Page, type Route } from "@playwright/test";
-import { bootToDesktop } from "./helpers/boot";
+import { bootToDesktop, stepToDesktop } from "./helpers/boot";
 
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -58,8 +58,10 @@ interface Mock {
   posts: { path: string; body: string | null }[];
   stage: string;
   kind: string;
-  /** The server's own `closed_at`: set to CLOSE_INSTANT by the close route, cleared by reopen, as the real server does. */
+  /** The server's own `closed_at`: set to `closeInstant` by the close route, cleared by reopen, as the real server does. */
   closedAt: string | null;
+  /** D#1013: the `closed_at` the close route writes on its next press; CLOSE_INSTANT unless a test needs a second, later closing. */
+  closeInstant: string;
   activity: Reply;
   /** What each action route answers (the path's last segment). */
   replies: Record<string, Reply>;
@@ -73,6 +75,8 @@ interface Mock {
   itemRuns: unknown[];
   /** Fields laid over the board's first item (a planned PR child has no issue number and carries its parent's). */
   item: Record<string, unknown>;
+  /** D#1013: the item's History (GET .../timeline); TIMELINE unless a test needs its own closed-stage row. */
+  timeline: unknown;
 }
 
 const activityFor = (base: Record<string, unknown>, stage: string, actions: string[], closeOnGithub = false) => ({ ...base, stage, actions, close_on_github: closeOnGithub });
@@ -84,6 +88,7 @@ async function mockApi(page: Page, init: { stage: string; kind: string; activity
     stage: init.stage,
     kind: init.kind,
     closedAt: init.item && "closed_at" in init.item ? (init.item.closed_at as string | null) : init.stage === "closed" ? CLOSE_INSTANT : null,
+    closeInstant: CLOSE_INSTANT,
     activity: init.activity,
     replies: {},
     extra: 0,
@@ -91,6 +96,7 @@ async function mockApi(page: Page, init: { stage: string; kind: string; activity
     gone: new Set(),
     itemRuns: [],
     item: init.item ?? {},
+    timeline: TIMELINE,
   };
   const send = (route: Route, status: number, json: unknown) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(json) }).catch(() => undefined);
   const items = () => [
@@ -107,7 +113,7 @@ async function mockApi(page: Page, init: { stage: string; kind: string; activity
       const last = p.split("/").pop()!;
       const r = mock.replies[last];
       if (r) return send(route, r.status, r.json);
-      if (last === "close") { mock.stage = "closed"; mock.closedAt = CLOSE_INSTANT; }
+      if (last === "close") { mock.stage = "closed"; mock.closedAt = mock.closeInstant; }
       if (last === "reopen") { mock.stage = "triaged"; mock.closedAt = null; }
       if (last === "reopen") return send(route, 200, { work_item_id: ITEM, stage: "triaged" });
       return last === "close" ? send(route, 200, { work_item_id: ITEM, stage: "closed" }) : send(route, 202, ACCEPTED);
@@ -120,7 +126,7 @@ async function mockApi(page: Page, init: { stage: string; kind: string; activity
       return found && !mock.gone.has(id) ? send(route, 200, found) : send(route, 404, { error: { code: "not_found", message: SERVER_TEXT, request_id: "req_1" } });
     }
     if (p === "/api/v1/repos") return send(route, 200, REPOS);
-    if (p.endsWith("/timeline")) return send(route, 200, TIMELINE);
+    if (p.endsWith("/timeline")) return send(route, 200, mock.timeline);
     if (p.endsWith("/activity")) return send(route, mock.activity.status, mock.activity.json);
     if (p === "/api/v1/runs") return send(route, 200, url.searchParams.has("work_item_id") ? { data: mock.itemRuns, next_cursor: null } : { data: [{ ...RUN, id: RUN_LIST.data[0].id, status: "succeeded" }], next_cursor: null });
     if (p.endsWith("/insight")) return send(route, 200, { ...REVIEW_INSIGHT, work_item: { ...REVIEW_INSIGHT.work_item, id: mock.insightItem } });
@@ -254,8 +260,8 @@ test.describe("D#483: the buttons for a stuck item (mocked API)", () => {
     await expect(dlg(page)).toBeVisible();
     await expect(dlg(page).locator("h2")).toHaveText("Close this work item?");
     await expect(dlg(page).locator("button")).toHaveText(["Keep it open", "Yes, close it"]);
-    // the safe choice has the focus
-    await expect(dlg(page).locator('[data-testid="pl-op-keep"]')).toBeFocused();
+    // D#1013: the dialog now has a note box (as Request changes' does); the box has the focus, not "Keep it open".
+    await expect(dlg(page).locator('[data-testid="pl-op-note-box"]')).toBeFocused();
     expect(mock.posts).toEqual([]);
     await press(page, dlg(page).locator('[data-testid="pl-op-confirm"]'));
     await expect(dlg(page)).toHaveCount(0);
@@ -331,6 +337,94 @@ test.describe("D#483: the buttons for a stuck item (mocked API)", () => {
 
     await press(page, tid(page, "pl-back"));
     await expect(tid(page, "pl-closed")).toHaveCount(0);
+  });
+
+  test("D#1013: the Close dialog's reason box has a counter and no maxlength; past 500 code points the counter says so and the confirm button does nothing", async ({ page }) => {
+    const { mock } = await setup(page, { stage: "needs_human", kind: "feature", activity: { status: 200, json: STUCK } });
+    await openDetail(page);
+    await press(page, tid(page, "pl-op-close"));
+    const box = dlg(page).locator('[data-testid="pl-op-note-box"]');
+    await expect(dlg(page).locator("label")).toHaveText("Why? (optional)");
+    await expect(box).toHaveAttribute("aria-describedby", "pl-op-note-count");
+    await expect(box).not.toHaveAttribute("maxlength");
+    await expect(dlg(page).locator('[data-testid="pl-op-note-count"]')).toHaveText("500 characters left");
+
+    await box.fill("a".repeat(501));
+    await expect(dlg(page).locator('[data-testid="pl-op-note-count"]')).toHaveText("1 character too many");
+    const confirm = dlg(page).locator('[data-testid="pl-op-confirm"]');
+    await expect(confirm).toHaveAttribute("aria-disabled", "true");
+    await confirm.dispatchEvent("click"); // Playwright itself will not click an aria-disabled button
+    expect(mock.posts).toEqual([]);
+    await expect(tid(page, "pl-card")).toHaveCount(1); // still in its column: nothing was sent
+
+    await box.fill("a".repeat(500));
+    await expect(dlg(page).locator('[data-testid="pl-op-note-count"]')).toHaveText("0 characters left");
+    await expect(confirm).toHaveAttribute("aria-disabled", "false");
+
+    // The counter and the confirm button count the trimmed text, like confirmClose and the server: 500 characters plus a
+    // trailing newline is still exactly the limit, not one over.
+    await box.fill("a".repeat(500) + "\n");
+    await expect(dlg(page).locator('[data-testid="pl-op-note-count"]')).toHaveText("0 characters left");
+    await expect(confirm).toHaveAttribute("aria-disabled", "false");
+  });
+
+  test("D#1013: Close with a reason shows it on the detail as you; Reopen keeps it in History; closing again with nothing leaves no reason line", async ({ page }) => {
+    const { mock } = await setup(page, { stage: "needs_human", kind: "feature", activity: { status: 200, json: STUCK } });
+    const REASON = "<b>bold</b> https://example.com";
+    mock.timeline = { ...TIMELINE, stage: "closed", transitions: [...TIMELINE.transitions, { from_stage: "needs_human", to_stage: "closed", reviewer: null, at: CLOSE_INSTANT, source: "control_plane", run_id: null }] };
+    await openDetail(page);
+    await press(page, tid(page, "pl-op-close"));
+    await dlg(page).locator('[data-testid="pl-op-note-box"]').fill(REASON);
+    await press(page, dlg(page).locator('[data-testid="pl-op-confirm"]'));
+    await expect(tid(page, "pl-detail")).toBeHidden();
+    expect(mock.posts).toEqual([{ path: `/api/v1/work-items/${ITEM}/close`, body: JSON.stringify({ reason: REASON }) }]);
+
+    // What the server would now say: the newest (and only) closing, with that reason, as the caller's own.
+    mock.activity = { status: 200, json: { ...activityFor(NEEDS_HUMAN, "closed", ["reopen"]), closings: [{ mine: true, name: null, reason: REASON, at: CLOSE_INSTANT }] } };
+    await openDetail(page);
+    await expect(tid(page, "pl-detail-closed-by")).toHaveText("Closed by you");
+    // Text only: never bold, never a link, exactly as typed.
+    await expect(tid(page, "pl-detail-close-reason")).toHaveText(REASON);
+    await expect(tid(page, "pl-detail-close-reason").locator("a, b")).toHaveCount(0);
+    await expect(tid(page, "pl-history-reason")).toHaveText(REASON);
+
+    await page.reload();
+    await stepToDesktop(page);
+    await openPipeline(page);
+    await openDetail(page);
+    await expect(tid(page, "pl-detail-closed-by")).toHaveText("Closed by you");
+    await expect(tid(page, "pl-detail-close-reason")).toHaveText(REASON);
+
+    // Reopen: the History row and its reason are still there.
+    mock.activity = { status: 200, json: activityFor(NEEDS_HUMAN, "triaged", ["close"]) };
+    await press(page, tid(page, "pl-op-reopen"));
+    await press(page, dlg(page).locator('[data-testid="pl-op-confirm"]'));
+    await expect(tid(page, "pl-op-note")).toHaveText("Reopened. The card is back in Triaged.");
+    await expect(tid(page, "pl-history-reason")).toHaveText(REASON);
+
+    // Close again with the box left empty: a closing is written with no reason, at its own (later) closed time -- not
+    // the first closing's `at`, so the detail must pick the new one, not the stale one with a reason.
+    const SECOND_CLOSE_INSTANT = "2026-10-03T11:00:00.000Z";
+    mock.closeInstant = SECOND_CLOSE_INSTANT;
+    mock.activity = { status: 200, json: { ...activityFor(NEEDS_HUMAN, "closed", ["reopen"]), closings: [{ mine: true, name: null, reason: REASON, at: CLOSE_INSTANT }, { mine: true, name: null, reason: null, at: SECOND_CLOSE_INSTANT }] } };
+    await press(page, tid(page, "pl-op-close"));
+    await press(page, dlg(page).locator('[data-testid="pl-op-confirm"]'));
+    expect(mock.posts[mock.posts.length - 1]).toEqual({ path: `/api/v1/work-items/${ITEM}/close`, body: null });
+    await openDetail(page);
+    await expect(tid(page, "pl-detail-closed-by")).toHaveText("Closed by you");
+    // No empty line and no "none": no element at all for the newest closing's missing reason.
+    await expect(tid(page, "pl-detail-close-reason")).toHaveCount(0);
+    // History still shows the earlier closing with its reason.
+    await expect(tid(page, "pl-history-reason")).toHaveText(REASON);
+  });
+
+  test("D#1013: a closing shows only when its `at` matches the item's own closed time -- not every move to closed writes one, so a stale closing from before a superseded request or a withdrawn approval is never shown", async ({ page }) => {
+    const NEWER_INSTANT = "2026-10-03T12:00:00.000Z";
+    const closed = { ...activityFor(NEEDS_HUMAN, "closed", ["reopen"]), closings: [{ mine: true, name: null, reason: "Old reason", at: CLOSE_INSTANT }] };
+    await setup(page, { stage: "closed", kind: "feature", activity: { status: 200, json: closed }, item: { closed_at: NEWER_INSTANT } });
+    await openDetail(page);
+    await expect(tid(page, "pl-detail-closed-by")).toHaveCount(0);
+    await expect(tid(page, "pl-detail-close-reason")).toHaveCount(0);
   });
 
   test("a closed item with no recorded closed_at shows the bare Closed chip with no time and no dangling separator", async ({ page }) => {

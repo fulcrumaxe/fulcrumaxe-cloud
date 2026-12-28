@@ -22,7 +22,7 @@ import {
   kindLabel,
   verdictFor,
 } from "./pipeline-storage.js";
-import { createAssistantPanel, createEnvelopePanel, createFollowUpsPanel, createOperatorPanel, createRunsPanel, sayLive } from "./pipeline-actions.js";
+import { closedByText, closingAt, closingReasonAt, createAssistantPanel, createEnvelopePanel, createFollowUpsPanel, createOperatorPanel, createRunsPanel, sayLive } from "./pipeline-actions.js";
 import { api, isBillingRedirect, isRateLimited } from "../_lib/api.js";
 import { NEEDS_YOU_APP, createInsightPanel, createPlan, personMergeStop } from "./pipeline-insight.js";
 // One source for the count: the Needs you app's own reads and row rules (D#37 C47). Nothing of them is copied here.
@@ -457,19 +457,27 @@ function mountApp(contentEl, launchArg) {
       body = h(
         "ol",
         { class: "pl-history", "data-testid": "pl-history" },
-        rows.map((t) =>
-          h(
+        rows.map((t) => {
+          // D#1013: a closed transition's reason, read from the activity's `closings` by the shared `at` (same work_item_transitions row); a reopen leaves the row and its reason as they are.
+          const reason = t.to_stage === "closed" ? closingReasonAt(activity, t.at) : null;
+          return h(
             "li",
             { "data-testid": "pl-history-row" },
             h("span", { class: "pl-history-stage" }, STAGE_LABELS[t.to_stage] || "Another stage"),
             " ",
             timeNode(t.at, true),
-            REVIEWER_LABELS[t.reviewer] ? h("span", { class: "pl-reviewer" }, REVIEWER_LABELS[t.reviewer]) : null
-          )
-        ),
+            REVIEWER_LABELS[t.reviewer] ? h("span", { class: "pl-reviewer" }, REVIEWER_LABELS[t.reviewer]) : null,
+            // Text only: the reason is a person's own words, never markup and never a link.
+            reason ? h("p", { class: "pl-history-reason", "data-testid": "pl-history-reason" }, reason) : null
+          );
+        }),
         history.data.truncated ? h("li", { class: "pl-muted" }, "Older history isn't shown.") : null
       );
     }
+    // D#1013: the closing whose transition `at` is the item's own closed time, next to "Closed <time>" -- not every move to
+    // closed writes one (a superseded request, a withdrawn approval), so the newest closing in the list is not always the
+    // right one once the item has been reopened and closed again a different way. Absent for merged and closed_unmerged too.
+    const closing = stamp ? closingAt(activity, stamp) : null;
     syncApprove();
     const ctxHeld = ctxSlot.contains(document.activeElement) ? document.activeElement : null; // a repaint must not lose a focus held in the rules
     const restoreAssistant = assistant ? assistant.hold() : null; // the panel is moved by this redraw: keep its focus, caret and scroll
@@ -488,6 +496,13 @@ function mountApp(contentEl, launchArg) {
         kindLabel(openItem.kind),
         openItem.provenance === "external" ? " · External" : ""
       ),
+      // D#1013: no element at all with no reason -- not an empty line, not "none" -- and no line at all for an item with no closing (merged, closed_unmerged).
+      ...(closing
+        ? [
+            h("p", { class: "pl-closed-by", "data-testid": "pl-detail-closed-by" }, closedByText(closing)),
+            ...(closing.reason ? [h("p", { class: "pl-close-reason", "data-testid": "pl-detail-close-reason" }, closing.reason)] : []),
+          ]
+        : []),
       ...(verdictFor(openItem.stage) ? [h("p", { class: "pl-verdict" }, verdictFor(openItem.stage))] : []),
       // dom-insert-ok: createEnvelopePanel (pipeline-actions.js) always returns a panel with its el set
       ...(envelopePanel ? [envelopePanel.el] : []),
