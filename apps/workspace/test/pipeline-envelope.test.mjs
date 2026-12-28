@@ -261,6 +261,32 @@ describe("the Pipeline card's spend-limit line and raise field", () => {
     expect(byId(panel.el, "pl-envelope-waiting")).toHaveLength(0);
   });
 
+  const toCome = () => byId(panelUnder.el, "pl-envelope-to-come").map((e) => e.textContent);
+  let panelUnder;
+  async function shown(envelope) {
+    panelUnder = make(envelope).panel;
+    await flush();
+    return toCome();
+  }
+
+  it("says everything still to come while it is above the limit, and leaves the raise field at what the waiting items need", async () => {
+    expect(await shown({ ...ENVELOPE, needed_usd: 19, to_come_usd: 41.5, account_left_usd: null })).toEqual([
+      "Everything still to come, every unfinished part and follow-up included, is estimated at $41.50 in all, with what is already used. That is more than this limit: raising it to $41.50 means raising it once. It is an estimate, not money set aside.",
+    ]);
+    byId(panelUnder.el, "pl-envelope-raise")[0].on.click();
+    expect(byId(panelUnder.el, "pl-envelope-input")[0].attrs.value).toBe("19.00");
+  });
+
+  it("says a raise alone will not get there when the account cannot spend that much, and what will", async () => {
+    const lines = await shown({ ...ENVELOPE, to_come_usd: 41.5, account_left_usd: 3 });
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe("A raise alone will not get there: this account can spend $3.00 more this month. Raise the monthly budget first, or wait for the next month, then raise this limit.");
+  });
+
+  it("says nothing of it once the limit covers the figure, or when there is none", async () => {
+    for (const to_come_usd of [17.82, 10, null, undefined]) expect(await shown({ ...ENVELOPE, to_come_usd, account_left_usd: null }), String(to_come_usd)).toEqual([]);
+  });
+
   it("shows the weekly limit's own words and no raise button for a weekly_autostart envelope", async () => {
     const { panel } = make({ ...ENVELOPE, scope: "weekly_autostart", may_raise: false });
     await flush();

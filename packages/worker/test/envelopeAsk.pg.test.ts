@@ -3,6 +3,9 @@ import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
+import { plannedFixture, row } from "@fx/db/test/helpers/plannedChildren.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
+import { stillToComeUsd } from "@fx/pipeline";
 import { createAdvanceModule } from "../src/advance.js";
 import { createEnvelopeAsk } from "../src/envelopeAsk.js";
 import type { RunStarter } from "../src/preview.js";
@@ -58,6 +61,23 @@ describe("the spend_past_envelope ask [pg]", { timeout: 60_000 }, () => {
     expect(rows[0].options).toEqual([{ id: "raise_limit", label: "Raise the limit to $0.70" }, { id: "stop_item", label: "Stop this item" }]);
     expect(rows[0].rationale).toBe("When this was asked, this item had used $0.30 of its $0.50 limit, and its next step needed about $0.40 more. Nothing more starts until you raise the limit or stop the item.");
     expect(rows[0].rationale + JSON.stringify(rows[0].options)).not.toMatch(/NaN|undefined|null/);
+  });
+
+  it("a split's question also names everything still to come, and the button stays what the next step needs", async () => {
+    const appPool = createPool(process.env.WORKER_DATABASE_URL_APP_USER!);
+    try {
+      const f = await plannedFixture(admin, appPool, { table: [row("a"), row("b")], envelopeUsd: 0.5 });
+      await admin.query(`UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1`, [f.t.repoId]);
+      await admin.query(`INSERT INTO ledger (account_id, kind, source, usd, run_id, budget) VALUES ($1, 'model', 'customer_gateway', 0.3, $2, 'model')`, [f.t.accountId, f.pmRun]);
+      expect(await createEnvelopeAsk(receiptPool)({ accountId: f.t.accountId, workItemId: f.parent, runUsd: 0.4 })).toBe("raised");
+      const [ask] = await asks(f.t, f.parent);
+      expect(ask.options[0].label).toBe("Raise the limit to $0.70");
+      const inAll = await withTenant(receiptPool, f.t.accountId, (c) => stillToComeUsd(c, { accountId: f.t.accountId, envelopeId: f.envelope! }));
+      expect(inAll!).toBeGreaterThan(0.7);
+      expect(ask.rationale).toContain(` Everything still to come, every unfinished part and follow-up included, is estimated at $${inAll!.toFixed(2)} in all, with what is used. The button raises only to $0.70, for the next step; the item's page takes the larger figure, to raise once. Nothing more starts`);
+    } finally {
+      await appPool.end();
+    }
   });
 
   it("S5d-3: a second denial under the same envelope version raises no second ask; a new version asks again", async () => {

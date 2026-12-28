@@ -2676,6 +2676,20 @@
                                 "number",
                                 "null"
                               ]
+                            },
+                            "to_come_usd": {
+                              "description": "On a split's limit, an estimate of everything still to come, rounded up to the cent: what its items have spent or hold, plus every unfinished planned PR and follow-up at its estimated price less what it has used. A limit raised to this is meant to be raised once; needed_usd is only what the next starts could take. Null when the limit is not a split's alone, or something on it cannot be priced.",
+                              "type": [
+                                "number",
+                                "null"
+                              ]
+                            },
+                            "account_left_usd": {
+                              "description": "Set only when to_come_usd is above the limit and the account cannot spend that much more this month, so a raise alone will not reach it: what the account can still spend. Null otherwise.",
+                              "type": [
+                                "number",
+                                "null"
+                              ]
                             }
                           },
                           "required": [
@@ -2687,7 +2701,9 @@
                             "next_run_need_usd",
                             "may_raise",
                             "waiting_items",
-                            "needed_usd"
+                            "needed_usd",
+                            "to_come_usd",
+                            "account_left_usd"
                           ],
                           "additionalProperties": false
                         },
