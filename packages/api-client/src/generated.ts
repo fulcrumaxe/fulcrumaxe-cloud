@@ -302,6 +302,8 @@ export interface Operations {
         may_raise: boolean;
         waiting_items: number;
         needed_usd: number | null;
+        to_come_usd: number | null;
+        account_left_usd: number | null;
       }) | (null);
     };
   };

@@ -9,7 +9,8 @@ import { getCurrentDialSetting } from "@fx/db/src/decisions.js";
 import { DIAL_VERSION_CATALOGUE_DEFAULT, writeReceipt } from "@fx/db/src/receiptWriter.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { reportError } from "@fx/telemetry";
-import { childEnvelopeRoom, currentEnvelope, envelopeSpentUsd, itemEnvelopeId, recordEnvelopePauseAsk, recordEnvelopePauseReceipt } from "@fx/spend";
+import { stillToComeUsd } from "@fx/pipeline";
+import { childEnvelopeRoom, currentEnvelope,envelopeSpentUsd, itemEnvelopeId, recordEnvelopePauseAsk, recordEnvelopePauseReceipt } from "@fx/spend";
 import { readStartBlock } from "@fx/core/src/work-items/startBlock.js";
 
 /**
@@ -131,6 +132,13 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         return "fits";
       }
 
+      // A split also shows everything still to come, so that a person can raise once; the button stays what the next starts need. The same figure the item's page shows.
+      // fx-swallow-ok: a price that cannot be read leaves the figure out of the question, which is asked all the same
+      const toCome = await stillToComeUsd(client, { accountId, envelopeId }).catch(() => null);
+      const inAll = toCome !== null && toCome > proposed
+        ? ` Everything still to come, every unfinished part and follow-up included, is estimated at ${cents(toCome)} in all, with what is used. The button raises only to ${cents(proposed)}, for the next step${waitingUsd > 0 ? "s" : ""}; the item's page takes the larger figure, to raise once.`
+        : "";
+
       // AAP-a4: the customer's rules may only make this stricter. The repo is read here, from the item's own row, never from the caller.
       const item = (
         await client.query<{ repo_id: string | null; owner: string | null; name: string | null; kind: string | null }>(
@@ -185,7 +193,7 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         proposed: "raise_limit",
         // Past tense and dated to the asking: the figures are read once. A split item's figure covers only the parts already launched, and says so, because the item
         // itself shows what every waiting part needs.
-        rationale: `When this was asked, this item had used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already launched and waiting to start," : ""} needed about ${cents(need)} more.${childId !== undefined ? " Parts not launched yet are not counted in that." : ""} Nothing more starts until you raise the limit or stop the item.`,
+        rationale: `When this was asked, this item had used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already launched and waiting to start," : ""} needed about ${cents(need)} more.${childId !== undefined ? " Parts not launched yet are not counted in that." : ""}${inAll} Nothing more starts until you raise the limit or stop the item.`,
         quotedInputs: [],
         ruleSetVersion: rules.version,
       });

@@ -900,7 +900,19 @@ export function waitingItemsLine(n) {
   return n + (n === 1 ? " planned PR is" : " planned PRs are") + " waiting on this limit.";
 }
 
-const ENVELOPE_GENERIC = "That didn't work. The limit wasn't changed.";
+/**
+ * A split's estimate of everything still to come, shown only while it is above the limit. It is not `needed_usd` (what the next starts could take, which the raise field
+ * starts at). When the account cannot spend that much more this month, it says that a raise alone will not do it, and what will.
+ */
+export function toComeLines(env) {
+  if (!env || !isNum(env.to_come_usd) || !(env.to_come_usd > env.amount_usd)) return [];
+  const total = money(env.to_come_usd);
+  const lines = ["Everything still to come, every unfinished part and follow-up included, is estimated at " + total + " in all, with what is already used. That is more than this limit: raising it to " + total + " means raising it once. It is an estimate, not money set aside."];
+  if (isNum(env.account_left_usd)) lines.push("A raise alone will not get there: this account can spend " + money(env.account_left_usd) + " more this month. Raise the monthly budget first, or wait for the next month, then raise this limit.");
+  return lines;
+}
+
+const ENVELOPE_GENERIC ="That didn't work. The limit wasn't changed.";
 /** Criterion 16: every refusal `PUT /api/v1/envelopes/{id}` can answer, worded for a limit (not REFUSALS' proposal wording). */
 export const ENVELOPE_REFUSALS = {
   over_account_budget: "That limit is more than this account can still spend this month.",
@@ -3208,6 +3220,7 @@ export function createEnvelopePanel({ itemId, call = api } = {}) {
         ? h("p", { class: "pl-muted", "data-testid": "pl-envelope-weekly" }, WEEKLY_SPEND_NOTE)
         : h("p", { class: "pl-muted", "data-testid": "pl-envelope-scope" }, SPEND_SCOPE_WORDS[env.scope] || ""),
       ...(waiting ? [h("p", { class: "pl-muted", "data-testid": "pl-envelope-waiting" }, waiting)] : []),
+      ...toComeLines(env).map((line) => h("p", { class: "pl-muted", "data-testid": "pl-envelope-to-come" }, line)),
       ...(env.may_raise
         ? [
             h(

@@ -7,7 +7,7 @@ import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { insertApiToken } from '@fx/core/src/tokens/service.js';
 import { addSpec, plannedFixture, row } from '@fx/db/test/helpers/plannedChildren.js';
 import { seedAccount } from '@fx/db/test/helpers/seed.js';
-import { childFirstRunUsd } from '@fx/pipeline';
+import { childFirstRunUsd, estimateItem } from '@fx/pipeline';
 import { envelopeLockKey } from '@fx/spend';
 import { generateToken } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
@@ -275,6 +275,90 @@ describe('GET /api/v1/work-items/{id}: envelope', { timeout: 60_000 }, () => {
       // a's own x and y plus second's own p and q: four children on one shared limit, none of them admitted.
       expect(body.waiting_items).toBe(4);
       expect(body.needed_usd).toBeCloseTo(Math.ceil((body.spent_usd + 4 * a.price) * 100) / 100, 6);
+    });
+  });
+
+  describe("to_come_usd: everything still to come on a split's limit", () => {
+    type Env = { amount_usd: number; spent_usd: number; needed_usd: number | null; to_come_usd: number | null; account_left_usd: number | null };
+    const envelopeOf = async (who: { accountId: string; userId: string }, itemId: string): Promise<Env> => ((await (await get(who, itemId)).json()) as { envelope: Env }).envelope;
+    const cents = (usd: number): number => Math.ceil(Math.round(usd * 10_000) / 100) / 100;
+    /** A part's price: its build and reviews, as the split sized the limit. */
+    const priceOf = async (t: { accountId: string; userId: string; repoId: string }, childId: string, slotPhaseOnly = true): Promise<number> => {
+      const c = (await admin.query<{ kind: string; title: string }>('SELECT kind, title FROM work_items WHERE id = $1', [childId])).rows[0]!;
+      const e = await withTenant(appUserPool, t.accountId, t.userId, (client) => estimateItem(client, { accountId: t.accountId, repoId: t.repoId, category: c.kind, title: c.title, ...(slotPhaseOnly && { slotPhaseOnly: true }) }));
+      expect(e.basis).not.toBe('none');
+      return e.total_usd;
+    };
+    /** Sets columns a test cannot reach through the product's own steps. */
+    const force = async (sql: string, args: unknown[]) => {
+      await admin.query('SET session_replication_role = replica');
+      try {
+        await admin.query(sql, args);
+      } finally {
+        await admin.query('SET session_replication_role = DEFAULT');
+      }
+    };
+
+    it('is what is used plus each unfinished part at its price less what it has used; a finished part drops out and a follow-up is added', async () => {
+      const f = await splitFixture([row('a'), row('b')], shortOfOne);
+      const [a, b] = [await priceOf(f.t, f.kids.a!), await priceOf(f.t, f.kids.b!)];
+      const first = await envelopeOf(f.t, f.parent);
+      expect(first.to_come_usd).toBeCloseTo(cents(first.spent_usd + a + b), 6);
+      expect(first.to_come_usd!).toBeGreaterThan(first.needed_usd!); // the next starts are only part of it
+
+      // What a part has used moves from "to come" to "used": the total stays.
+      await pin(f.kids.a!, f.envelope);
+      const run = (await admin.query<{ id: string }>(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status) VALUES ($1, $2, 'executor', 'local', 'succeeded') RETURNING id`, [f.t.accountId, f.kids.a])).rows[0]!.id;
+      await admin.query(`INSERT INTO ledger (account_id, kind, source, usd, run_id, budget) VALUES ($1, 'model', 'customer_gateway', 0.01, $2, 'model')`, [f.t.accountId, run]);
+      const used = await envelopeOf(f.t, f.parent);
+      expect(used.spent_usd).toBeCloseTo(first.spent_usd + 0.01, 6);
+      expect(used.to_come_usd).toBeCloseTo(cents(used.spent_usd + a - 0.01 + b), 6);
+
+      await force(`UPDATE work_items SET stage = 'merged' WHERE id = $1`, [f.kids.a]);
+      const merged = await envelopeOf(f.t, f.parent);
+      expect(merged.to_come_usd).toBeCloseTo(cents(merged.spent_usd + b), 6);
+
+      // A follow-up made into an item is priced with its own Spec.
+      const made = randomUUID();
+      const followUp = randomUUID();
+      await force(
+        `INSERT INTO work_items (id, account_id, repo_id, kind, provenance, title, parent_id, planned_pr_key, follow_up_id) VALUES ($1, $2, $3, 'small', 'internal', 'Follow-up: one more test', $4, $5, $6)`,
+        [made, f.t.accountId, f.t.repoId, f.parent, `fu-${followUp.replace(/-/g, '').slice(0, 12)}`, followUp],
+      );
+      const c = await priceOf(f.t, made, false);
+      const followed = await envelopeOf(f.t, f.parent);
+      expect(followed.to_come_usd).toBeCloseTo(cents(followed.spent_usd + b + c), 6);
+      // A part's own page shows the same figure.
+      await pin(f.kids.b!, f.envelope);
+      expect((await envelopeOf(f.t, f.kids.b!)).to_come_usd).toBeCloseTo(followed.to_come_usd!, 6);
+    });
+
+    it('is null when the limit is not a split’s alone', async () => {
+      const f = await splitFixture([row('a'), row('b')], shortOfOne);
+      expect((await envelopeOf(f.t, f.parent)).to_come_usd).not.toBeNull();
+      await admin.query(`INSERT INTO work_items (account_id, repo_id, kind, provenance, stage, envelope_id) VALUES ($1, $2, 'feature', 'internal', 'spec_ready', $3)`, [f.t.accountId, f.t.repoId, f.envelope]);
+      expect((await envelopeOf(f.t, f.parent)).to_come_usd).toBeNull();
+    });
+
+    it('says what the account can still spend only when a raise alone would not reach the figure', async () => {
+      const f = await splitFixture([row('a'), row('b')], shortOfOne);
+      // Runner mode: the account pays no model, so no monthly model budget cuts the limit.
+      expect((await envelopeOf(f.t, f.parent)).account_left_usd).toBeNull();
+      await admin.query(`UPDATE repos SET execution_mode = 'sandbox' WHERE id = $1`, [f.t.repoId]);
+      await admin.query('UPDATE accounts SET model_budget_usd_month = 100000 WHERE id = $1', [f.t.accountId]);
+      expect((await envelopeOf(f.t, f.parent)).account_left_usd).toBeNull();
+      await admin.query('UPDATE accounts SET model_budget_usd_month = 0, hosted_plan_paid = false WHERE id = $1', [f.t.accountId]);
+      const short = await envelopeOf(f.t, f.parent);
+      expect(short.to_come_usd!).toBeGreaterThan(short.amount_usd);
+      expect(short.account_left_usd).toBe(0);
+    });
+
+    it('says nothing about the account once the limit covers the figure', async () => {
+      const f = await splitFixture([row('a'), row('b')], () => 100_000);
+      await admin.query(`UPDATE repos SET execution_mode = 'sandbox' WHERE id = $1`, [f.t.repoId]);
+      const env = await envelopeOf(f.t, f.parent);
+      expect(env.to_come_usd!).toBeLessThan(env.amount_usd);
+      expect(env.account_left_usd).toBeNull();
     });
   });
 

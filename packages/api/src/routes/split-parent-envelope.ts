@@ -2,9 +2,7 @@ import type { PoolClient } from "pg";
 import { AmountRequiredError } from "../errors.js";
 import { itemSpentUsd } from "@fx/spend";
 import { planEnvelope } from "./proposal-envelopes.js";
-
-/** The kinds `estimateItem` can price; a work item's own `kind` is one of them once triage has run, else its discussion's kind is. */
-const PRICED_KINDS: ReadonlySet<string> = new Set(["critical", "feature", "small", "bug", "doc"]);
+import { plannedCategory } from "@fx/pipeline";
 
 /**
  * The spend limit a person's approval gives a split parent: a parent whose approved Spec version planned two or more pull requests.
@@ -36,7 +34,7 @@ export async function attachSplitParentEnvelope(client: PoolClient, input: { acc
   );
   if (children.length < 2) return null;
   const repoId = item.repo_id;
-  const planned = children.map((c) => ({ id: c.id, repo_id: repoId, title: c.title, summary: null, category_hint: PRICED_KINDS.has(c.kind) ? c.kind : item.discussion_kind }));
+  const planned = children.map((c) => ({ id: c.id, repo_id: repoId, title: c.title, summary: null, category_hint: plannedCategory(c.kind, item.discussion_kind) }));
   try {
     const attach = await planSplitParentEnvelope(client, { accountId: input.accountId, workItemId: input.workItemId, operator: input.operator, planned });
     return (await attach(client, input.workItemId)).envelope_id;

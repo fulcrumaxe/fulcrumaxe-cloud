@@ -3,12 +3,13 @@ import { getWorkItem, listWorkItems, OWN_PLAN_USAGE_STATES, WORK_ITEM_PRIORITIES
 import { WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import type { PoolClient } from "pg";
-import { childFirstRunNeedUsd, childFirstRunUsd, firstRunRoleOf } from "@fx/pipeline";
-import { envelopeWaitingList, readItemEnvelope, type EnvelopeWaitingItem } from "@fx/spend";
+import { childFirstRunNeedUsd, childFirstRunUsd, firstRunRoleOf, stillToComeUsd } from "@fx/pipeline";
+import { envelopeWaitingList, readItemEnvelope, remainingAccountBudgetUsd, type EnvelopeWaitingItem } from "@fx/spend";
 import { usdCeilCents } from "@fx/decisions";
 import type { RouteEntry } from "../registry.js";
 import { assertBoundRepo, boundListRepo } from "../boundRepo.js";
 import { envelopeDeps } from "./proposal-envelopes.js";
+import { firstRunTerms } from "@fx/pipeline/estimate";
 import { decodeCursor, decodeQueueCursor, encodeCursor, encodeQueueCursor, parseLimit } from "../pagination.js";
 
 /** "The v1 contract" > work item DTO (API-3a criterion 3), corrected by C10: `stage` is `WORK_ITEM_STAGES`, not derived from `work_items.state`. */
@@ -49,11 +50,23 @@ export const workItemEnvelopeSchema = z
     may_raise: z.boolean().describe("True only for a session principal whose role is owner or admin AND whose scope is not weekly_autostart: PUT /api/v1/envelopes/{id} is session-only and refuses that scope with 409 envelope_scope, so a member, every token principal and the weekly auto-start envelope all see false."),
     waiting_items: z.number().int().min(0).describe("How many of the items waiting to start on this limit it has no room for. The items waiting are those already admitted onto it that have not started (this item excluded), and the planned PR and follow-up children, of every split parent sharing this limit, that only the money or a person's Approve of a follow-up holds back. 0 when the limit has room for all of their first runs."),
     needed_usd: z.number().nullable().describe("The limit that has room for the first run of every waiting item at once, rounded up to the cent: spent_usd plus, for each, what its first run holds against the limit when it starts (not less than next_run_need_usd). It covers this limit only, not the account's monthly budgets. Null when waiting_items is 0 or a first run cannot be priced."),
+    to_come_usd: z.number().nullable().describe("On a split's limit, an estimate of everything still to come, rounded up to the cent: what its items have spent or hold, plus every unfinished planned PR and follow-up at its estimated price less what it has used. A limit raised to this is meant to be raised once; needed_usd is only what the next starts could take. Null when the limit is not a split's alone, or something on it cannot be priced."),
+    account_left_usd: z.number().nullable().describe("Set only when to_come_usd is above the limit and the account cannot spend that much more this month, so a raise alone will not reach it: what the account can still spend. Null otherwise."),
   })
   .nullable()
   .describe("The spend limit this item draws on, or null when it has none.");
 
 const getWorkItemResponseSchema = workItemResponseSchema.extend({ envelope: workItemEnvelopeSchema });
+
+/** What the account can still spend this month, when that is less than `moreUsd`; else null. The same room a split's limit is cut to when it is sized. */
+async function accountShortOf(client: PoolClient, input: { accountId: string; repoId: string; moreUsd: number }): Promise<number | null> {
+  const { accountId, repoId, moreUsd } = input;
+  const terms = await firstRunTerms(client, { accountId, repoId, operator: envelopeDeps.isOperatorAccount(accountId) });
+  // An account that pays no model is not cut to the model budget, here as there.
+  if (!terms.modelPaidByAccount) return null;
+  const left = await remainingAccountBudgetUsd(client, accountId, new Date(), { modelPaidByAccount: true });
+  return moreUsd > left ? Math.floor(left * 100 + 1e-9) / 100 : null;
+}
 
 /**
  * How many waiting items the limit has no room for, and the limit that has room for all of them. The first runs hold their room at the same time, so their
@@ -178,7 +191,10 @@ export const workItemRoutes: RouteEntry[] = [
         const need = item.repo_id === null ? null : await childFirstRunUsd(client, { accountId, repoId: item.repo_id }).catch(() => null);
         const waiting = await envelopeWaitingList(client, { accountId, envelopeId: read.id, excludeItemId: item.id });
         const { waitingItems, neededUsd } = await roomForWaiting(client, { accountId, fallbackRepoId: item.repo_id, amountUsd: read.amountUsd, spentUsd: read.spentUsd, waiting });
-        return { id: read.id, scope: read.scope, version: read.version, amount_usd: read.amountUsd, spent_usd: read.spentUsd, next_run_need_usd: need, may_raise: isOwnerOrAdmin && read.scope !== "weekly_autostart", waiting_items: waitingItems, needed_usd: neededUsd };
+        // fx-swallow-ok: as above, a price that cannot be read leaves the figure unknown
+        const toComeUsd = await stillToComeUsd(client, { accountId, envelopeId: read.id }).catch(() => null);
+        const accountLeftUsd = toComeUsd !== null && toComeUsd > read.amountUsd && item.repo_id !== null ? await accountShortOf(client, { accountId, repoId: item.repo_id, moreUsd: toComeUsd - read.spentUsd }) : null;
+        return { id: read.id, scope: read.scope, version: read.version, amount_usd: read.amountUsd, spent_usd: read.spentUsd, next_run_need_usd: need, may_raise: isOwnerOrAdmin && read.scope !== "weekly_autostart", waiting_items: waitingItems, needed_usd: neededUsd, to_come_usd: toComeUsd, account_left_usd: accountLeftUsd };
       });
       return { ...item, envelope };
     },
