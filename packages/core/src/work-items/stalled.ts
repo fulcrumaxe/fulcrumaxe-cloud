@@ -11,6 +11,7 @@ import { blockingReasons, isQueuedSql, removedByPerson } from './mergeReadiness.
 import { CLOSE_ON_GITHUB_STAGES } from './operatorActions.js';
 import { noCoverSentence, readReviewHold } from './reviewHold.js';
 import { fixedCauseSentence } from './activity.js';
+import { depsHostSql } from '../runActions/depsCause.js';
 import { cleanWorkItemTitle } from './title.js';
 import { stillRedSentence } from './fixStuck.js';
 import { UNVERIFIABLE_LIST_UNREAD_REASON, VERDICTS_DIFFER_REASON } from './unverifiable.js';
@@ -226,7 +227,7 @@ export interface StallFacts {
   pendingRequest: boolean;
   waitingAsk: boolean;
   /** The newest driver fact, or null when the item has none. */
-  last: { kind: string; code: string | null; reasons: readonly string[]; at: Date } | null;
+  last: { kind: string; code: string | null; reasons: readonly string[]; at: Date; installHost?: string | null } | null;
   /** The newest sign of life: a driver fact, a run, or the item itself. */
   lastActivity: Date;
   now: Date;
@@ -269,7 +270,7 @@ export function classifyStall(f: StallFacts): Stall | null {
     const red = code === 'fix_no_change_repeated' ? stillRedSentence(reasons) : null;
     if (red !== null) return red;
     // A project that can never be installed: the row says what the card says.
-    const fixed = fixedCauseSentence(code, reasons);
+    const fixed = fixedCauseSentence(code, reasons, { host: last?.installHost });
     if (fixed !== null) return fixed;
     if (code === 'reviewer_unverifiable' && reasons.includes(REVIEW_INCOMPLETE)) return 'A review was continued and left points unchecked, so it did not finish. A person needs to check them, then merge or close the pull request on GitHub, or press Request changes on its card.';
     if (code === 'reviewer_unverifiable' && reasons.includes(VERDICTS_DIFFER_REASON)) return 'A reviewer gave two different verdicts in one review. A person needs to check the change, then merge or close the pull request on GitHub.';
@@ -373,6 +374,7 @@ interface Row {
   last_code: string | null;
   last_reasons: string[] | null;
   last_at: Date | null;
+  install_host: string | null;
   last_activity: Date;
   queued: boolean;
   /** The open public pull request of a paired item, or null. */
@@ -410,6 +412,7 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
               EXISTS (SELECT 1 FROM run_action_requests q WHERE q.target_id = w.id AND q.state IN ('accepted', 'claimed')) AS pending_request,
               EXISTS (SELECT 1 FROM decision_asks a WHERE a.work_item_id = w.id AND a.state IN ('open', 'overdue')) AS waiting_ask,
               e.kind AS last_kind, e.code AS last_code, e.reasons AS last_reasons, e.created_at AS last_at,
+              ${depsHostSql('w.account_id', 'e.run_id')} AS install_host,
               ${isQueuedSql('w.account_id', 'w.id')} AS queued,
               (SELECT p.pr_number FROM plane_pushes p WHERE p.account_id = w.account_id AND p.work_item_id = w.id AND p.pr_number IS NOT NULL
                   AND p.state NOT IN ('pr_closed', 'pr_merged', 'scope_refused') ORDER BY p.created_at DESC, p.id DESC LIMIT 1) AS public_pr,
@@ -417,7 +420,7 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
               GREATEST(w.updated_at, e.created_at, (SELECT max(r.updated_at) FROM agent_runs r WHERE r.work_item_id = w.id)) AS last_activity
          FROM work_items w
          LEFT JOIN discussions d ON d.id = w.discussion_id
-         LEFT JOIN LATERAL (SELECT v.kind, v.code, v.reasons, v.created_at FROM work_item_driver_events v
+         LEFT JOIN LATERAL (SELECT v.kind, v.code, v.reasons, v.created_at, v.run_id FROM work_item_driver_events v
                              WHERE v.account_id = w.account_id AND v.work_item_id = w.id
                                -- That an automatic start was held (heldStarts.ts) says nothing new about where the item stands.
                                AND v.code IS DISTINCT FROM 'gate_ask_held' AND v.code IS DISTINCT FROM 'setup_restart_held' AND v.code IS DISTINCT FROM 'sibling_ask_held' AND v.code IS DISTINCT FROM 'take_back_asked'
@@ -440,7 +443,7 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
       liveRun: r.live_run,
       pendingRequest: r.pending_request,
       waitingAsk: r.waiting_ask,
-      last: r.last_kind === null || r.last_at === null ? null : { kind: r.last_kind, code: r.last_code, reasons: r.last_reasons ?? [], at: r.last_at },
+      last: r.last_kind === null || r.last_at === null ? null : { kind: r.last_kind, code: r.last_code, reasons: r.last_reasons ?? [], at: r.last_at, installHost: r.install_host },
       lastActivity: r.last_activity,
       now,
       queued: r.queued,

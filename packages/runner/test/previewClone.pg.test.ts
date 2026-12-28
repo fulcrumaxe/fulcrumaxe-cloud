@@ -190,6 +190,24 @@ describe("preview clone through the target [pg]", () => {
     expect(await reasonOf(runId)).toBe(reason);
   });
 
+  it.each([["npm.corp.example", "npm.corp.example"], ["https://u:p@npm.corp.example/", undefined]])("the package server %s the launch reported is stored with the mark by the time the start fails", async (host, stored) => {
+    const input = await scenario();
+    const t = target((port) => ({
+      ...port,
+      startDetached(handle, opts) {
+        const failing = (async () => {
+          await opts.onStage?.("deps_other_server", host);
+          throw new DepsUnsupportedError("deps_other_server");
+        })();
+        failing.catch(() => undefined);
+        return { handle, hookFired: failing, launched: failing };
+      },
+    }));
+    const failure = await startAgentRun(db.runWriterPool, { sandbox: t.target }, input).catch((e: unknown) => e);
+    const { rows } = await db.admin.query(`SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.stage' AND payload->>'stage' = 'deps_other_server'`, [(failure as DispatchFailedError).runId]);
+    expect(rows.map((r: { payload: unknown }) => r.payload)).toEqual([{ stage: "deps_other_server", ...(stored !== undefined && { host: stored }) }]);
+  });
+
   it.each(Object.keys(DEPS_CAUSE_WORDS) as DepsCause[])("a launch refused for %s fails the run with that reason", async (reason) => {
     const input = await scenario();
     const t = target((port) => ({

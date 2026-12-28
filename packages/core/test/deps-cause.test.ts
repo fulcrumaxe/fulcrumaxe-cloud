@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { lineFor } from '../src/onboarding/previewProgress.js';
 import { DEPS_CAUSE_WORDS, depsCauseHelp, type DepsCause } from '../src/runActions/depsCause.js';
-import { reviewerNoVerdictSentence } from '../src/work-items/activity.js';
+import { fixedCauseSentence, reviewerNoVerdictSentence } from '../src/work-items/activity.js';
 
 const capital = (s: string): string => s.replace(/^./, (c) => c.toUpperCase());
 
@@ -20,6 +20,23 @@ describe('a project whose dependencies can never be installed', () => {
 
   it('the missing lockfile says what to commit', () => {
     expect(reviewerNoVerdictSentence(['code_reviewer', 'deps_lockfile_missing'])).toContain('Commit a pnpm-lock.yaml or package-lock.json');
+  });
+
+  it('an unreachable package server is named where its name is a plain host name, and only there', () => {
+    const s = reviewerNoVerdictSentence(['code_reviewer', 'deps_other_server'], undefined, { host: 'npm.corp.example' })!;
+    expect(s).toContain("this project's packages come from npm.corp.example, a server the run cannot reach. No model was run for it");
+    expect(lineFor('run.stage', { stage: 'deps_other_server', host: 'npm.corp.example' })).toBe("This project's packages come from npm.corp.example, a server the run cannot reach");
+    for (const host of ['https://npm.corp.example', 'u:p@npm.corp.example', 'npm.corp.example:8443', '*.corp.example', '10.0.0.1', 'UPPER.example', `${'a'.repeat(60)}.${'b'.repeat(60)}.example`, 7, null]) {
+      expect(reviewerNoVerdictSentence(['code_reviewer', 'deps_other_server'], undefined, { host: host as string })).toContain("come from a server the run cannot reach.");
+    }
+  });
+
+  it('a public server that did not answer is told apart, and is not a fixed cause', () => {
+    const s = reviewerNoVerdictSentence(['code_reviewer', 'deps_install_failed'], undefined, { serverDown: true })!;
+    expect(s).toContain('The public package server did not answer. Try again later.');
+    expect(s).toContain('Continue the review');
+    expect(lineFor('run.stage', { stage: 'deps_server_down' })).toBe('The public package server did not answer. Try again later.');
+    expect(fixedCauseSentence('reviewer_no_verdict', ['code_reviewer', 'deps_install_failed'], { serverDown: true })).toBeNull();
   });
 
   it("the Needs you app knows every cause by the same words and help", () => {

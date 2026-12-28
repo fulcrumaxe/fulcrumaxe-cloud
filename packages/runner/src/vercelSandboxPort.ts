@@ -6,7 +6,7 @@ import { removeLeftoverSnapshots, removeSandboxSnapshots, SnapshotCleanupError, 
 import type { SnapshotCleanupNote } from "./sandboxSnapshotNotes.js";
 import { reportError } from "@fx/telemetry";
 import type { NetworkPolicy, NetworkPolicyRule as SdkNetworkPolicyRule } from "@vercel/sandbox";
-import { GITHUB_FORWARDED_HOSTS, githubForwardUrlForHost, type NetworkPolicyRule } from "./networkPolicy.js";
+import { GITHUB_FORWARDED_HOSTS, INSTALL_PHASE_REGISTRY_ALLOWLIST, githubForwardUrlForHost, type NetworkPolicyRule } from "./networkPolicy.js";
 import { contextWindowTokensFor, type ModelId } from "@fx/spend";
 import { CLI_MODEL_NAMES, cliRunsModel, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_ROLE,ContextLedgerCapture, endsWithEnvelopeBlock, extractAgentOutputEnvelope, reviewSchemaFor, combineReviewAnswer, REVIEW_SCHEMA_ON, answerToolListed, structuredCallsIn, structuredHow, structuredOutputOf, contextPct, contextSpillWrites, modelIdForCliName } from "@fulcrumaxe/runner-protocol";
 import {
@@ -22,6 +22,9 @@ import {
   INSTALL_TIMEOUT_MS,
   depsPromptLine,
   DEPS_INSTALLED_LINE,
+  OTHER_SERVER_SCRIPT,
+  otherServerFrom,
+  openServerDown,
   DEPS_INSTALLED_REVIEW_LINE,
   installEnv,
   type DepsOutcome,
@@ -1577,7 +1580,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     opts: StartDetachedOptions,
     workdir: string,
     resuming: boolean,
-  ): Promise<{ outcome: DepsOutcome; exitCode?: number | null; tail?: string; unknown?: boolean; cause?: DepsCause }> {
+  ): Promise<{ outcome: DepsOutcome; exitCode?: number | null; tail?: string; unknown?: boolean; cause?: DepsCause; host?: string; serverDown?: boolean }> {
     const where = { env: installEnv(workdir) };
     const detect = async (): Promise<number | undefined> => {
       try {
@@ -1611,9 +1614,12 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       await applyPolicy(sandbox, sdkNetworkPolicy(opts.networkPolicy));
     };
     let result: { outcome: DepsOutcome; exitCode?: number | null; tail?: string };
+    /** The output of an install command that ran and did not succeed; stays unset where the install never got as far as running. */
+    let failedOutput: string | undefined;
     try {
       await applyPolicy(sandbox, sdkNetworkPolicy(installRules));
       const ran = await runScript(sandbox, { name: "fx-deps-install", text: INSTALL_SCRIPT, args: [workdir, detected === DETECT_PNPM ? "pnpm" : "npm"] }, where, installTimeoutMs);
+      if (ran.exitCode !== 0) failedOutput = ran.held;
       result =
         ran.exitCode === 0
           ? { outcome: "installed" }
@@ -1633,7 +1639,22 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         await applyRun(); // one more try; a second failure propagates and the launch fails before any agent command
       }
     }
-    return result;
+    if (failedOutput === undefined) return result;
+    // A closed server the project names is told first: a try later cannot reach it either. Under the run firewall; it reads files and nothing else.
+    const host = await otherPackageServer(sandbox, workdir, where, failedOutput);
+    if (host !== null) return { ...result, cause: "deps_other_server", host };
+    return openServerDown(failedOutput, INSTALL_PHASE_REGISTRY_ALLOWLIST) ? { ...result, serverDown: true } : result;
+  }
+
+  /** The first package server the project's files name that the install could not reach, or null (also when the look itself fails). */
+  async function otherPackageServer(sandbox: SdkSandbox, workdir: string, where: { env: Record<string, string> }, output: string): Promise<string | null> {
+    try {
+      const ran = await runScript(sandbox, { name: "fx-deps-hosts", text: OTHER_SERVER_SCRIPT, args: [workdir, ...INSTALL_PHASE_REGISTRY_ALLOWLIST] }, where, callTimeoutMs);
+      return ran.exitCode === 0 ? otherServerFrom(ran.held, output, INSTALL_PHASE_REGISTRY_ALLOWLIST) : null;
+    } catch {
+      // fx-swallow-ok: without an answer the failed install is told as any other
+      return null;
+    }
   }
 
   function launch(
@@ -1824,9 +1845,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         await writeAgentFiles();
         // D#2 PREVIEW-RUNNER-EVENTS: the sandbox is up, locked down and loaded; the agent command is next. Best effort:
         // a progress mark that fails to record never fails the launch.
-        const mark = async (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | DepsCause): Promise<void> => {
+        const mark = async (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | "deps_server_down" | DepsCause, host?: string): Promise<void> => {
           try {
-            await opts.onStage?.(stage);
+            await (host === undefined ? opts.onStage?.(stage) : opts.onStage?.(stage, host));
           } catch {
             // fx-swallow-ok: a progress mark is best effort; the launch never depends on it
           }
@@ -1845,7 +1866,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           if (run.stopped) return undefined;
           if (deps.cause !== undefined) {
             await mark("deps_install_failed");
-            await mark(deps.cause);
+            await mark(deps.cause, deps.host);
             // A review of a project that can never be installed could not count: it ends here, before any model is called.
             if (REVIEWER_ROLES.includes(opts.role)) throw new DepsUnsupportedError(deps.cause);
           }
@@ -1862,6 +1883,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
             promptBody = `${promptBody}\n\n${line}`;
             await writeAgentFiles();
             if (deps.cause === undefined) await mark(deps.unknown ? "deps_install_unknown" : deps.outcome === "failed" ? "deps_install_failed" : "deps_installed");
+            if (deps.serverDown) await mark("deps_server_down");
             try {
               opts.onInstall?.({ outcome: deps.outcome === "failed" ? "failed" : deps.outcome === "skipped" ? "skipped" : "installed", ...(deps.exitCode !== undefined && { exitCode: deps.exitCode }), ...(deps.tail !== undefined && { tail: deps.tail }) });
             } catch {

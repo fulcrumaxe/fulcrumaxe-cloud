@@ -830,6 +830,8 @@ export class SandboxTarget implements ExecutionTarget {
         ...(cloneDetail !== undefined && { clone_exit_code: cloneDetail.exitCode, clone_output_tail: cloneDetail.tail }),
       }),
     );
+    // The install's marks are written before the caller is told: a refused review's sentence reads the package server's name from them.
+    if (depsCause !== undefined) await bk.progress?.finish();
     throw new AgentStartError(run.id, outcome === "timeout" ? "agent_start_timeout" : busy ? "sandbox_busy" : rateLimited ? "sandbox_rate_limited" : (cloneReason ?? depsCause ?? "sandbox_error"));
   }
 
@@ -1504,7 +1506,7 @@ export class SandboxTarget implements ExecutionTarget {
     slice?: { restoreUsage?: unknown; collect: (text: string, sourceLine: number | undefined) => void },
   ): Promise<{
     onEvent: (event: NormalizedEvent, meta?: EventMeta) => Promise<void>;
-    onStage: (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | DepsCause) => void;
+    onStage: (stage: "sandbox_ready" | "cloned" | "deps_installed" | "deps_none" | "deps_install_failed" | "deps_install_unknown" | "deps_server_down" | DepsCause, host?: string) => void;
     getSessionId: () => string | undefined;
     usageSnapshot: () => UsageMeterSnapshot;
   }> {
@@ -1603,7 +1605,7 @@ export class SandboxTarget implements ExecutionTarget {
       await this.stampAlive(run, bk);
     };
 
-    return { onEvent, onStage: (stage) => progress.stage(stage), getSessionId: () => sessionId, usageSnapshot: () => usageMeter.snapshot() };
+    return { onEvent, onStage: (stage, host) => progress.stage(stage, host), getSessionId: () => sessionId, usageSnapshot: () => usageMeter.snapshot() };
   }
 
   /**

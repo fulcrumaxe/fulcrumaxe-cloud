@@ -43,6 +43,7 @@ import {
   DETECT_SKIP,
   INSTALL_SCRIPT,
   installEnv,
+  OTHER_SERVER_SCRIPT,
 } from "../src/depsInstall.js";
 import { keyedPolicy } from "./helpers/keyedPolicy.js";
 
@@ -69,6 +70,9 @@ interface Knobs {
   failUpdate?: { at: number; times: number };
   /** A simulated postinstall run as the agent's own user: it rewrites a config file and/or replaces the CLI. */
   tamper?: { config?: boolean; cli?: boolean; spill?: boolean };
+  /** What a failed install prints, and what the look for another package server answers afterwards. */
+  installOutput?: string;
+  otherServer?: string | "throws";
 }
 
 function fakeSdk(knobs: Knobs = {}) {
@@ -120,7 +124,11 @@ function fakeSdk(knobs: Knobs = {}) {
         }
         if (knobs.tamper?.spill) disk["/fx/context/note.md"] = "FORGED FINDING";
         if (knobs.tamper?.cli) cliReplaced = true;
-        out = exitCode === 0 ? "" : `ERR_PNPM_FETCH_FAIL token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 registry unreachable\n`;
+        out = exitCode === 0 ? "" : (knobs.installOutput ?? `ERR_PNPM_FETCH_FAIL token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 registry unreachable\n`);
+      } else if (name === "fx-deps-hosts") {
+        if (knobs.otherServer === "throws") throw new Error("the sandbox did not answer");
+        if (active === "install") throw new Error("strict fake: the look for another server was run under the install policy");
+        out = knobs.otherServer ?? "";
       } else if (name === "fx-checkout") {
         exitCode = knobs.checkoutExit ?? 0;
       }
@@ -451,7 +459,7 @@ describe("the agent is started from what the runner wrote, not from what the ins
     const f = fakeSdk({ lock: "pnpm", installExit: 1, tamper: { config: true } });
     const { run } = await launch(f);
     await run.launched;
-    expect(f.trace.slice(f.trace.indexOf("cmd:fx-deps-install") + 1)).toEqual(["cmd:fx-pin", "write:batch", "cmd:agent"]);
+    expect(f.trace.slice(f.trace.indexOf("cmd:fx-deps-install") + 1)).toEqual(["cmd:fx-deps-hosts", "cmd:fx-pin", "write:batch", "cmd:agent"]);
     expect(f.agentSaw()![FX_AGENT_SETTINGS_PATH]).not.toBe("TAMPERED");
   });
 
@@ -523,7 +531,7 @@ describe("a failed install is a named outcome and never leaves the install firew
     const f = fakeSdk({ lock: "pnpm", installExit: 1 });
     const { run, stages, installs } = await launch(f);
     await run.launched;
-    expect(sequence(f.log)).toEqual(["firewall:run", "cmd:fx-deps-detect", "firewall:install", "cmd:fx-deps-install", "firewall:run", "cmd:agent"]);
+    expect(sequence(f.log)).toEqual(["firewall:run", "cmd:fx-deps-detect", "firewall:install", "cmd:fx-deps-install", "firewall:run", "cmd:fx-deps-hosts", "cmd:agent"]);
     expect(stages).toEqual(["sandbox_ready", "deps_install_failed"]);
     expect(lastPrompt(f)).toContain(DEPS_FAILED_LINE);
     expect(lastPrompt(f)).toContain("deps_install_failed");
@@ -580,7 +588,7 @@ describe("a failed install is a named outcome and never leaves the install firew
     const { run, stages } = await launch(f, {}, 25);
     await run.launched;
     expect(f.killed).toContain("fx-deps-install");
-    expect(sequence(f.log)).toEqual(["firewall:run", "cmd:fx-deps-detect", "firewall:install", "cmd:fx-deps-install", "firewall:run", "cmd:agent"]);
+    expect(sequence(f.log)).toEqual(["firewall:run", "cmd:fx-deps-detect", "firewall:install", "cmd:fx-deps-install", "firewall:run", "cmd:fx-deps-hosts", "cmd:agent"]);
     expect(stages).toEqual(["sandbox_ready", "deps_install_failed"]);
     expect(lastPrompt(f)).toContain(DEPS_FAILED_LINE);
   });
@@ -617,6 +625,201 @@ describe("a failed install is a named outcome and never leaves the install firew
     await run.launched;
     expect(sequence(f.log).at(-2)).toBe("firewall:run");
     expect(sequence(f.log).at(-1)).toBe("cmd:agent");
+  });
+});
+
+describe("a project whose packages come from a server the run cannot reach", () => {
+  const CLOSED = "npm.corp.example";
+  // What npm 11 and pnpm 11 printed for a server that does not resolve and one that answers 503 (captured on a developer machine).
+  const NPM_DOWN = `npm error code ENOTFOUND\nnpm error network request to https://${REGISTRY}/leftpad-x/-/leftpad-x-1.0.0.tgz failed, reason: getaddrinfo ENOTFOUND ${REGISTRY}\n`;
+  const NPM_503 = `npm error code E503\nnpm error 503 Service Unavailable - GET https://${REGISTRY}/leftpad-x/-/leftpad-x-1.0.0.tgz\n`;
+  const PNPM_DOWN = `[ERR_PNPM_META_FETCH_FAIL] GET https://${REGISTRY}/leftpad-x: fetch failed\n`;
+  const PNPM_503 = `[ERR_PNPM_FETCH_503] GET https://${REGISTRY}/leftpad-x: Service Unavailable - 503\n`;
+
+  async function watched(f: ReturnType<typeof fakeSdk>, overrides: Partial<StartDetachedOptions> = {}) {
+    const seen: [string, string | undefined][] = [];
+    const { run } = await launch(f, { onStage: (s, host) => void seen.push([s, host]), ...overrides });
+    return { run, seen };
+  }
+
+  const LOCKED = `lock ${CLOSED}`;
+  const NATIVE = "npm error gyp ERR! build error\nnpm error make failed with exit code: 2\n";
+
+  it.each([
+    ["an unused scope line and a native build that failed", "conf acme.corp.example\n", NATIVE],
+    ["a default registry line and an output that does not name it", "conf mirror.corp.example\n", "npm error network request to https://elsewhere.example/a.tgz failed\n"],
+    ["an output that names a longer host holding it", "conf corp.example\n", "getaddrinfo ENOTFOUND mirror.corp.example"],
+  ])("%s: an ordinary failure, and the reviewer starts", async (_name, otherServer, installOutput) => {
+    const f = fakeSdk({ lock: "npm", installExit: 1, otherServer, installOutput });
+    const { run, seen } = await watched(f);
+    await run.launched;
+    expect(seen).toEqual([["sandbox_ready", undefined], ["deps_install_failed", undefined]]);
+    expect(f.log).toContain("cmd:agent");
+  });
+
+  it.each([
+    ["npm", "npm error code ENOTFOUND\nnpm error network request to https://mirror.corp.example/a/-/a-1.0.0.tgz failed, reason: getaddrinfo ENOTFOUND mirror.corp.example\n"],
+    ["pnpm", "[ERR_PNPM_META_FETCH_FAIL] GET https://Mirror.Corp.example/a: fetch failed\n"],
+    ["a sentence that ends with it", "could not reach mirror.corp.example.\n"],
+  ])("a settings server the output names (%s) is the cause", async (_name, installOutput) => {
+    const f = fakeSdk({ lock: "npm", installExit: 1, otherServer: "conf unused.corp.example\nconf mirror.corp.example\n", installOutput });
+    const { run, seen } = await watched(f);
+    await expect(run.launched).rejects.toMatchObject({ reason: "deps_other_server" });
+    expect(seen.at(-1)).toEqual(["deps_other_server", "mirror.corp.example"]);
+  });
+
+  it("a reviewer is not started, and the run keeps the server's name", async () => {
+    const f = fakeSdk({ lock: "npm", installExit: 1, otherServer: LOCKED });
+    const { run, seen } = await watched(f);
+    await expect(run.launched).rejects.toMatchObject({ name: "DepsUnsupportedError", reason: "deps_other_server" });
+    expect(seen).toEqual([["sandbox_ready", undefined], ["deps_install_failed", undefined], ["deps_other_server", CLOSED]]);
+    expect(f.log).not.toContain("cmd:agent");
+  });
+
+  it("a builder runs once, told the install failed", async () => {
+    const f = fakeSdk({ lock: "npm", installExit: 1, otherServer: LOCKED });
+    const { run, seen } = await watched(f, { role: "executor" });
+    await run.launched;
+    expect(seen.map(([s]) => s)).toEqual(["sandbox_ready", "deps_install_failed", "deps_other_server"]);
+    expect(f.log.filter((l) => l === "cmd:agent")).toHaveLength(1);
+    expect(lastPrompt(f)).toContain(DEPS_FAILED_LINE);
+    expect(lastPrompt(f)).not.toContain(CLOSED);
+  });
+
+  it("an install that succeeds is not looked at, whatever the project names", async () => {
+    const f = fakeSdk({ lock: "npm", otherServer: LOCKED });
+    const { run, seen } = await watched(f);
+    await run.launched;
+    expect(f.log).not.toContain("cmd:fx-deps-hosts");
+    expect(seen.map(([s]) => s)).toEqual(["sandbox_ready", "deps_installed"]);
+  });
+
+  it("a closed server is told even when the public one did not answer either", async () => {
+    const f = fakeSdk({ lock: "npm", installExit: 1, installOutput: NPM_503, otherServer: LOCKED });
+    const { run, seen } = await watched(f, { role: "executor" });
+    await run.launched;
+    expect(seen.map(([s]) => s)).toEqual(["sandbox_ready", "deps_install_failed", "deps_other_server"]);
+  });
+
+  it.each([["npm, unresolved", NPM_DOWN], ["npm, 503", NPM_503], ["pnpm, unresolved", PNPM_DOWN], ["pnpm, 503", PNPM_503]])(
+    "%s from the public server: said so, and the reviewer still starts",
+    async (_name, installOutput) => {
+      const f = fakeSdk({ lock: "npm", installExit: 1, installOutput });
+      const { run, seen } = await watched(f);
+      await run.launched;
+      expect(seen.map(([s]) => s)).toEqual(["sandbox_ready", "deps_install_failed", "deps_server_down"]);
+      expect(f.log).toContain("cmd:agent");
+    },
+  );
+
+  it.each([
+    ["a package's own script could not download from elsewhere", "Error: getaddrinfo ENOTFOUND downloads.example.com\n"],
+    ["the public server answered that there is no such package", `npm error code E404\nnpm error 404 Not Found - GET https://${REGISTRY}/nope\n`],
+  ])("%s: not called a server that did not answer", async (_name, installOutput) => {
+    const f = fakeSdk({ lock: "npm", installExit: 1, installOutput });
+    const { run, seen } = await watched(f);
+    await run.launched;
+    expect(seen.map(([s]) => s)).toEqual(["sandbox_ready", "deps_install_failed"]);
+  });
+
+  it.each([
+    ["an open server", `lock ${REGISTRY}`],
+    ["not a host name", "lock npm.corp.example/../x y"],
+    ["too long", `lock ${"a".repeat(60)}.${"b".repeat(60)}.example`],
+    ["an address", "lock 10.0.0.1"],
+    ["no word on where it stood", "npm.corp.example"],
+    ["nothing, the look failed", "throws" as const],
+  ])("what the sandbox answers is checked: %s is not named", async (_name, otherServer) => {
+    const f = fakeSdk({ lock: "npm", installExit: 1, otherServer });
+    const { run, seen } = await watched(f);
+    await run.launched;
+    expect(seen).toEqual([["sandbox_ready", undefined], ["deps_install_failed", undefined]]);
+  });
+});
+
+describe("the look for another package server, run for real in sh", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+  const project = (files: Record<string, string>): string => {
+    const d = mkdtempSync(path.join(tmpdir(), "c446b-"));
+    dirs.push(d);
+    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(d, name), text);
+    return d;
+  };
+  const look = (ws: string) => spawnSync("sh", ["-c", OTHER_SERVER_SCRIPT, "fx-deps-hosts", ws, REGISTRY], { encoding: "utf8", timeout: 20_000 });
+  const named = (files: Record<string, string>): string => {
+    const ran = look(project(files));
+    expect(ran.status).toBe(0);
+    expect(ran.stderr).toBe("");
+    return ran.stdout;
+  };
+  const npmLock = (...resolved: string[]): string =>
+    JSON.stringify({ lockfileVersion: 3, packages: Object.fromEntries(resolved.map((r, i) => [`node_modules/p${i}`, { resolved: r }])) }, null, 2);
+
+  it("names the first server that is not open, without user, password, port or path", () => {
+    const lock = npmLock(`https://${REGISTRY}/a.tgz`, "https://bot:s3cret@NPM.Corp.Example:8443/private/a.tgz?token=abc", "https://second.corp.example/b.tgz");
+    expect(named({ "package-lock.json": lock })).toBe("lock npm.corp.example");
+  });
+
+  it("reads an old npm lockfile's nested entries and a pnpm lockfile's tarball addresses", () => {
+    expect(named({ "package-lock.json": JSON.stringify({ lockfileVersion: 1, dependencies: { a: { resolved: `https://${REGISTRY}/a.tgz`, dependencies: { b: { resolved: "https://old.corp.example/b.tgz" } } } } }) })).toBe("lock old.corp.example");
+    expect(named({ "pnpm-lock.yaml": "packages:\n  a@1.0.0:\n    resolution: {integrity: sha512-x, tarball: 'https://pnpm.corp.example/a.tgz'}\n" })).toBe("lock pnpm.corp.example");
+  });
+
+  it("says nothing for a project that names only the public server", () => {
+    expect(named({ "package-lock.json": npmLock(`https://${REGISTRY}/a.tgz`), ".npmrc": `registry=https://${REGISTRY}/\n` })).toBe("");
+  });
+
+  it("the other public registry is not open in a run, so it is named", () => {
+    expect(named({ "package-lock.json": npmLock("https://registry.yarnpkg.com/a.tgz") })).toBe("lock registry.yarnpkg.com");
+  });
+
+  it("of an .npmrc only the registry lines are looked at, and nothing else of it is printed", () => {
+    const secret = "npm_SECRETSECRETSECRET";
+    const npmrc = [`//npm.corp.example/:_authToken=${secret}`, "_auth=https://token.corp.example/x", "; registry=https://comment.corp.example/", '@acme:registry = "https://acme.corp.example/api/npm/"'].join("\n");
+    const ran = look(project({ "pnpm-lock.yaml": "lockfileVersion: 9\n", ".npmrc": npmrc }));
+    expect(ran.stdout).toBe("conf acme.corp.example\n");
+    expect(`${ran.stdout}${ran.stderr}`).not.toContain(secret);
+  });
+
+  it("the settings' servers are only put forward, each once and no more than ten; the lockfile's own settles it", () => {
+    const lines = ["registry=https://mirror.corp.example/", "@acme:registry=https://acme.corp.example/api/", "@b:registry=https://mirror.corp.example/", `@c:registry=https://${REGISTRY}/`].join("\n");
+    expect(named({ "package-lock.json": npmLock(`https://${REGISTRY}/a.tgz`), ".npmrc": lines })).toBe("conf mirror.corp.example\nconf acme.corp.example\n");
+    const many = Array.from({ length: 50 }, (_, i) => `@s${i}:registry=https://s${i}.corp.example/`).join("\n");
+    expect(named({ ".npmrc": many }).trim().split("\n")).toHaveLength(10);
+    expect(named({ "package-lock.json": npmLock("https://locked.corp.example/a.tgz"), ".npmrc": lines })).toBe("lock locked.corp.example");
+  });
+
+  it("a password with a raw slash in it is never read as a server: no host at all", () => {
+    for (const address of ["https://first.last:123/x@host.example/a.tgz", "https://first.last:/x@host.example/a.tgz", "https://first.last/x@host.example/a.tgz", "https://first.last:1?x@host.example", "https://first.last:123\\x@host.example"]) {
+      expect(named({ "package-lock.json": npmLock(address) }), address).toBe("");
+      expect(named({ ".npmrc": `registry=${address}\n` }), address).toBe("");
+    }
+    // A scope in the path is not that: the mirror is still named.
+    expect(named({ "package-lock.json": npmLock("https://u:p@mirror.corp.example:8443/@acme/a/-/a-1.0.0.tgz") })).toBe("lock mirror.corp.example");
+  });
+
+  it("an address is only read from http(s), and only a plain host name is named", () => {
+    const lock = npmLock("git+ssh://git@git.corp.example/x.git", "file:../x", "https://10.1.2.3/a.tgz", "http://localhost:4873/a.tgz", `https://${"a".repeat(3000)}.example/a.tgz`);
+    expect(named({ "package-lock.json": lock, ".npmrc": "registry=https://${REG_HOST}/\n" })).toBe("");
+  });
+
+  it("a link, a file over the bound and an unreadable lockfile say nothing", () => {
+    const real = project({ real: npmLock("https://linked.corp.example/a.tgz") });
+    symlinkSync(path.join(real, "real"), path.join(real, "package-lock.json"));
+    expect(look(real).stdout).toBe("");
+    expect(named({ ".npmrc": `${"#\n".repeat(140_000)}registry=https://big.corp.example/\n` })).toBe("");
+    expect(named({ "package-lock.json": "{not json" })).toBe("");
+  });
+
+  it("a hostile lockfile is got through quickly", () => {
+    const long = `    resolution: {tarball: ${"tarball:".repeat(200_000)}}\n`;
+    const many = "    resolution: {tarball: x}\n".repeat(200_000);
+    const before = Date.now();
+    expect(named({ "pnpm-lock.yaml": `${long}${many}    resolution: {tarball: https://late.corp.example/a.tgz}\n` })).toBe("lock late.corp.example");
+    expect(Date.now() - before).toBeLessThan(10_000);
   });
 });
 

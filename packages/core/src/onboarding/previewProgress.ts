@@ -17,7 +17,7 @@
  * and, already written today: `run.status_changed` (from/to/failureReason) and `agent.output` (counted only; its text is never read).
  */
 
-import { DEPS_CAUSE_WORDS, isDepsCause } from '../runActions/depsCause.js';
+import { DEPS_SERVER_DOWN_STAGE, DEPS_SERVER_DOWN_WORDS, depsCauseWords, isDepsCause } from '../runActions/depsCause.js';
 
 export const PROGRESS_LIMITS = {
   /** Newest feed lines returned. */
@@ -68,7 +68,7 @@ export type RunEndCode = keyof typeof RUN_END_SENTENCES;
 
 /** The kinds whose payload is read at all, and the only payload fields that leave the database for them. */
 export const PROGRESS_EVENT_KINDS = [ACTIVITY_KIND, STAGE_KIND, STATUS_KIND] as const;
-export const PROGRESS_EVENT_FIELDS = ['tool', 'path', 'pattern', 'stage', 'to', 'failureReason', 'sha'] as const;
+export const PROGRESS_EVENT_FIELDS = ['tool', 'path', 'pattern', 'stage', 'to', 'failureReason', 'sha', 'host'] as const;
 
 /**
  * D#6 C42-3: the runner's own states, read by `readRunLines` for a run on a person's machine. `runner.waiting` is a row of its own; the other
@@ -162,7 +162,8 @@ export function lineFor(kind: string, f: EventFields): string | null {
     if (f.stage === 'deps_none') return 'No dependencies to install';
     if (f.stage === 'deps_install_failed') return 'Dependencies did not install';
     // Written beside `deps_install_failed` when no later try can do better.
-    if (isDepsCause(f.stage)) return DEPS_CAUSE_WORDS[f.stage].replace(/^./, (c) => c.toUpperCase());
+    if (isDepsCause(f.stage)) return depsCauseWords(f.stage, f.host).replace(/^./, (c) => c.toUpperCase());
+    if (f.stage === DEPS_SERVER_DOWN_STAGE) return DEPS_SERVER_DOWN_WORDS;
     if (f.stage === 'deps_install_unknown') return 'Whether dependencies installed could not be checked';
     if (f.stage === 'pass_not_counted') return 'This pass does not count: nothing shows the dependencies were installed';
     // The runner merged the default branch into the branch a fix round continues, before the agent started.

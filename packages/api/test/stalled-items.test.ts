@@ -186,6 +186,19 @@ describe('R6: stalled items list', () => {
     expect(row.why).not.toMatch(/kept ending|Continue the review/);
   });
 
+  it("the row names the package server the reviewer's run recorded, and a press is refused with the same sentence", async () => {
+    const f = await fixture();
+    const id = await item(f.refs, 'needs_human');
+    const reasons = ['code_reviewer', 'deps_other_server'];
+    const reviewer = await run(f.refs, id, 'failed');
+    await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.stage', '{"stage":"deps_other_server","host":"npm.corp.example"}')`, [f.refs.accountId, reviewer]);
+    await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'pr_opened', 'needs_human', now() - interval '10 minutes', 'control_plane', 'x')`, [f.refs.accountId, id]);
+    await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, dedupe_key, run_id) VALUES ($1, $2, 'escalated', 'reviewer_no_verdict', $3::text[], 'host', $4)`, [f.refs.accountId, id, reasons, reviewer]);
+    const row = (await read(f.who)).items[0]!;
+    expect(row).toMatchObject({ work_item_id: id, why: reviewerNoVerdictSentence(reasons, undefined, { host: 'npm.corp.example' }), action_label: null });
+    expect(row.why).toContain('come from npm.corp.example, a server');
+  });
+
   it('after a new commit the row for a fixed cause offers Continue the review again', async () => {
     const f = await fixture();
     const id = await item(f.refs, 'needs_human');

@@ -533,6 +533,20 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       const card = (await (await get(itemId, { accountId, userId })).json()) as Activity;
       expect(card.notice!.reason).toBe(reviewerNoVerdictSentence(['code_reviewer', 'deps_yarn']));
       expect(JSON.stringify(card)).not.toMatch(/deps_yarn|deps yarn/);
+      // What the reviewer's own run recorded: the server its install could not reach, or that the public one did not answer.
+      const ofRun = async (reasons: string[], key: string, ...stages: Record<string, unknown>[]) => {
+        const run = await seedRun(accountId, itemId, { role: 'code-reviewer', status: 'failed' });
+        for (const [i, payload] of stages.entries()) await seedEvent(accountId, run, i + 1, 'run.stage', payload);
+        await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, dedupe_key, run_id) VALUES ($1, $2, 'escalated', 'reviewer_no_verdict', $3::text[], $4, $5)`, [accountId, itemId, reasons, key, run]);
+        return (await noticeOf(accountId, userId, itemId))!.reason;
+      };
+      expect(await ofRun(['code_reviewer', 'deps_other_server'], 'k-host', { stage: 'deps_install_failed' }, { stage: 'deps_other_server', host: 'npm.corp.example' })).toBe(
+        "The code reviewer did not review this pull request: this project's packages come from npm.corp.example, a server the run cannot reach. No model was run for it and no changes were requested. Make them installable from registry.npmjs.org, or review the change yourself and merge or close it on GitHub.",
+      );
+      expect(await ofRun(['code_reviewer', 'deps_other_server'], 'k-bad-host', { stage: 'deps_other_server', host: '<a href=x>not a host</a>' })).toContain("this project's packages come from a server the run cannot reach.");
+      expect(await ofRun(['code_reviewer', 'deps_install_failed'], 'k-down', { stage: 'deps_install_failed' }, { stage: 'deps_server_down' })).toBe(
+        "The code reviewer's pass did not count: the project's dependencies did not install where it ran, so it may not have run the project. The public package server did not answer. Try again later. No changes were requested. An owner or admin can press Continue the review for this item on the Needs you page. Or review it yourself and merge or close it on GitHub.",
+      );
       await escalated(['acceptance_tester', 'some_new_code'], 'k2');
       expect((await noticeOf(accountId, userId, itemId))!.reason).toMatch(/^The acceptance tester could not finish reviewing this pull request: its run ended without a verdict,/);
       // A reviewer code that is a property of every object is not a reviewer: the notice falls back to the executor's summary, never an inherited value.
