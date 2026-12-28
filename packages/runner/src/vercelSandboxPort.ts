@@ -1,3 +1,4 @@
+import { RESUME_CLEAN_SCRIPT, RESUME_SESSION_RE, resumeCleanArgs } from "./resumeClean.js";
 import { createHash, randomUUID } from "node:crypto";
 import { READ_OUTAGE_MS, READ_PAUSE_MAX_MS } from "./readerConfig.js";
 import { Sandbox, Snapshot } from "@vercel/sandbox";
@@ -63,6 +64,7 @@ import {
   FX_RUN_LIMITS_PATH,
   runLimitsFileContent,
   overlapsAgentConfigDir,
+  SANDBOX_HOME,
 } from "./agentConfig.js";
 import { assertSandboxVerifyLaunch, sandboxVerifyFiles, sandboxVerifyMcpConfig } from "./sandboxVerify.js";
 import { VERIFY_ANSWER_MAX_OUTPUT_CHARS, VERIFY_ANSWER_TIMEOUT_MS, parseVerifyAnswerOutput, verifyAnswerCommand, type VerifyAnswerRead } from "./sandboxAnswer.js";
@@ -1235,6 +1237,16 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
     }
   }
 
+  /** `resumeClean.ts`. A clean that cannot be done starts no agent; the sandbox and its checkout stay as they are. */
+  async function cleanResumed(sandbox: SdkSandbox, workdir: string, sessionId: string): Promise<void> {
+    if (!RESUME_SESSION_RE.test(sessionId)) throw new SandboxPortError("resume");
+    const done = await runScript(sandbox, { name: "fx-resume-clean", text: RESUME_CLEAN_SCRIPT, args: resumeCleanArgs(workdir, sessionId, SANDBOX_HOME) }, { env: {} }, callTimeoutMs);
+    if (done.exitCode !== 0) {
+      console.warn(JSON.stringify({ event: "run.resume_clean_failed", sandbox: sandbox.name, exit: done.exitCode }));
+      throw new SandboxPortError("resume");
+    }
+  }
+
   async function open(handle: SandboxHandle, operation: string, resume: boolean, observer?: typeof globalThis.fetch): Promise<SdkSandbox> {
     assertName(handle.sandboxName);
     const creds = await credentials();
@@ -1863,6 +1875,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           await cloneRepository(sandbox, opts.clone, opts.workdir, opts.env, buildReviewCheckoutCommand(opts.clone, opts.workdir));
           if (run.stopped) return undefined;
         }
+        // A resumed round runs on the disk the earlier one left: what that disk could steer the agent with is removed last, after anything that ran the repository's code.
+        if (resuming && opts.workdir !== undefined) await cleanResumed(sandbox, opts.workdir, sessionId);
+        if (run.stopped) return undefined;
         // D#2 RLR-3b: the agent command is the recorder; no `logs()` subscriber is ever attached to it before it has exited.
         startCall?.begin();
         return startAgentCommand(sandbox, { promptFile, runId: opts.runId, agentArgv, cwd: opts.workdir, env: opts.env, timeoutMs: callTimeoutMs });

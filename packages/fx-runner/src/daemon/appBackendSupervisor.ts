@@ -240,6 +240,9 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
           // The scope is frozen for the whole scan: no process forks, exits, hands a file on or renames a directory while the tables and the walk are read. A scope that cannot be frozen in time, a process
           // list that cannot be read and a scan that outlasts the deadline are all `blind`, which is over the limit.
           const scanned = await ports.scope.scanFrozen(name, SCAN_FREEZE_MS, async (pids) => ({ seen: await disk(dataDir), hidden: await unlinked(pids, dataDir, limitBytes) }));
+          // A service that is already being ended (a start that failed, say) or has exited is coming apart under the scan, which then says nothing about its disk. The
+          // directory is read again after a nonzero exit and before every start.
+          if (ending.has(name) || ended.signal.aborted) return;
           if (scanned.blind || scanned.value.seen.capped || scanned.value.hidden.blind || scanned.value.seen.bytes + scanned.value.hidden.bytes >= limitBytes) return void (await stopFor({ state: "resource_abuse", code: "disk_full" }));
         }
       }

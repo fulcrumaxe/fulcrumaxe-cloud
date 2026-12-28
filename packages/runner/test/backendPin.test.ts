@@ -21,7 +21,7 @@ import { recordingSdk } from "./helpers/recorderSdk.js";
 const NAME = "rn-8-reviewer-run-1";
 type Call = { op: "runCommand" | "writeFiles"; params: Record<string, unknown> };
 
-function harness(pin: { out?: string; exit?: number } = {}) {
+function harness(pin: { out?: string; exit?: number; cleanExit?: number } = {}) {
   const calls: Call[] = [];
   const out = pin.out ?? `${CLAUDE_CLI_VERSION} (Claude Code)\n`;
   const sandbox: SdkSandbox = {
@@ -31,7 +31,7 @@ function harness(pin: { out?: string; exit?: number } = {}) {
       const command: SdkCommand =
         params.args?.[2] === "fx-pin"
           ? { async *logs() { for (const data of out.split("\u0000")) yield { stream: "stdout", data }; }, wait: async () => ({ exitCode: pin.exit ?? 0 }), kill: async () => undefined }
-          : { async *logs() {}, wait: async () => ({ exitCode: 0 }), kill: async () => undefined };
+          : { async *logs() {}, wait: async () => ({ exitCode: params.args?.[2] === "fx-resume-clean" ? (pin.cleanExit ?? 0) : 0 }), kill: async () => undefined };
       return command;
     },
     async writeFiles(files) {
@@ -89,7 +89,18 @@ describe("the pin check runs before EVERY agent command", () => {
     expect(pinCalls(calls)).toHaveLength(2);
     expect(agentCalls(calls)).toHaveLength(2);
     const order = calls.map((c) => (c.op === "writeFiles" ? "write" : (c.params.args as string[])[2]));
-    expect(order).toEqual(["fx-pin", "write", "fx-agent", "fx-pin", "write", "fx-agent"]);
+    // Only the resume cleans the kept disk, and it does so last, before the agent (resumeClean.ts).
+    expect(order).toEqual(["fx-pin", "write", "fx-agent", "fx-pin", "write", "fx-resume-clean", "fx-agent"]);
+    const clean = calls.find((c) => c.op === "runCommand" && (c.params.args as string[])[2] === "fx-resume-clean")!;
+    // Argument text only: the fake runs nothing.
+    expect((clean.params.args as string[]).slice(3)).toStrictEqual(["/vercel/sandbox/repo", "sess-9", "/vercel", "/etc/claude-code", "/etc/gitconfig", "sudo -n"]);
+  });
+
+  it("a clean before a resume that fails starts no agent", async () => {
+    const { port, handle, calls } = await setup({ cleanExit: 3 });
+    await expect(port.resume(handle, "sess-9", "next", startOpts()).hookFired).rejects.toBeInstanceOf(SandboxPortError);
+    expect(calls.filter((c) => c.op === "runCommand").map((c) => (c.params.args as string[])[2])).toContain("fx-resume-clean");
+    expect(agentCalls(calls)).toHaveLength(0);
   });
 });
 
