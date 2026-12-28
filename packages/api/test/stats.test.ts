@@ -9,6 +9,7 @@ import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { statsRoutes, statsResponseSchema, timelineResponseSchema } from '../src/routes/stats.js';
+import { workItemResponseSchema } from '../src/routes/work-items.js';
 import { seedAccountWithMember } from './helpers/seed.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -113,6 +114,22 @@ describe('stats: response schema shape (D#45 S3 criteria 3, 9)', () => {
     }
     walk(statsResponseSchema);
     walk(timelineResponseSchema);
+  });
+
+  it('no schema key in timeline or work-item response matches /reason/i', () => {
+    const FORBIDDEN = /reason/i;
+    function walk(node: unknown): void {
+      if (node === null || typeof node !== 'object') return;
+      if ('shape' in (node as Record<string, unknown>)) {
+        const shape = (node as { shape: Record<string, unknown> }).shape;
+        for (const [key, value] of Object.entries(shape)) {
+          expect(key).not.toMatch(FORBIDDEN);
+          walk(value);
+        }
+      }
+    }
+    walk(timelineResponseSchema);
+    walk(workItemResponseSchema);
   });
 });
 
