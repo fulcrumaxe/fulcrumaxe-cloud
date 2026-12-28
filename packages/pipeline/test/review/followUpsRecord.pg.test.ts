@@ -51,7 +51,7 @@ describe("follow-ups recorded with a review round [pg]", () => {
   const stageOf = async (workItemId: string) => (await db.admin.query<{ stage: string }>("SELECT stage FROM work_items WHERE id = $1", [workItemId])).rows[0]!.stage;
   const passes = (accountId: string, workItemId: string): Promise<GatheredVerdict[]> =>
     Promise.all([
-      reviewerRun(accountId, workItemId, "code-reviewer", { verdict: "pass", follow_ups: [{ title: "Add a retry", why: "flaky" }, { title: "Log the timeout", why: "" }] }),
+      reviewerRun(accountId, workItemId, "code-reviewer", { verdict: "pass", follow_ups: [{ title: "Add a retry", why: "flaky", file: "src/a.ts" }, { title: "Log the timeout", why: "", file: "src/b.ts" }] }),
       reviewerRun(accountId, workItemId, "security-reviewer", { verdict: "pass", follow_ups: [{ title: " add  a RETRY ", why: "same one" }] }),
       reviewerRun(accountId, workItemId, "debater", { verdict: "pass", follow_ups: [{ title: "Never stored", why: "" }] }),
     ]).then(([c, s, d]) => [
@@ -74,6 +74,20 @@ describe("follow-ups recorded with a review round [pg]", () => {
     expect(await followUps(workItemId)).toHaveLength(2);
   });
 
+  it("an entry with no file to change is a note that never becomes an item, and counts against the run's cap like any other", async () => {
+    const { accountId, workItemId } = await seed();
+    const runId = await reviewerRun(accountId, workItemId, "code-reviewer", {
+      verdict: "pass",
+      follow_ups: [{ title: "Run the suite", why: "", file: "" }, { title: "Confirm on staging", why: "" }, { title: "Fix the retry", why: "", file: "src/a.ts" }, { title: "One too many", why: "" }],
+    });
+    await recordRunFollowUps(db.runWriterPool, accountId, runId);
+    expect(await followUps(workItemId)).toEqual([
+      { title: "Confirm on staging", disposition: "note", source_role: "code-reviewer" },
+      { title: "Fix the retry", disposition: "child", source_role: "code-reviewer" },
+      { title: "Run the suite", disposition: "note", source_role: "code-reviewer" },
+    ]);
+  });
+
   it("emoji text: a good item beside an over-long emoji item is recorded, the over-long one is dropped, and nothing fails (no 22P02)", async () => {
     const { accountId, workItemId, registry } = await seed();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -86,7 +100,7 @@ describe("follow-ups recorded with a review round [pg]", () => {
     expect(warn).not.toHaveBeenCalled();
     const rows = (await db.admin.query<{ title: string; why: string; n: number }>("SELECT title, why, char_length(title)::int AS n FROM work_item_follow_ups WHERE work_item_id = $1 ORDER BY n", [workItemId])).rows;
     expect(rows).toEqual([
-      { title: "Add a retry 🔁", why: "flaky 📶", n: 13 },
+      { title: "Add a retry 🔁", why: "No file was named. flaky 📶", n: 13 },
       { title: exact, why: "🧪".repeat(600), n: 120 },
     ]);
   });

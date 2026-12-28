@@ -2,13 +2,14 @@ import type { Pool } from "pg";
 import { cleanText } from "@fx/core/src/plan/roadmapFile.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
+import { PREVIEW_WORKDIR } from "@fx/runner";
 
 /**
  * D#483 S5-b2d-1: the follow-ups a reviewer or an executor raised in its envelope (`follow_ups`), read and handed to the database's one writer.
  *
  * A follow-up is non-blocking by definition: a blocking problem is a finding with `needs-fix`. It is model text, so it is read only from a run that
  * SUCCEEDED, as plain strings, with control characters stripped and white space folded (the shared `cleanText`). The bounds (a title of 1 to 120
- * characters, a why of at most 600, 3 per run, 10 per parent) and the run's role are decided by `follow_ups_record` (migration 0960) alone, so the
+ * characters, a why of at most 600, 3 per run, 10 per parent) and the run's role are decided by `follow_ups_record` (migration 0960, restated by 1257) alone, so the
  * reader keeps one character past each bound: an over-long item reaches the definer over-long and is dropped and counted there, never cut and kept.
  * The text is stored and shown as text; nothing in this PR puts it back into a prompt.
  */
@@ -18,16 +19,54 @@ export const MAX_FOLLOW_UP_WHY = 600;
 /** How many the reader hands on; the definer keeps at most 3 of them and counts the rest as dropped. */
 export const MAX_FOLLOW_UPS_READ = 10;
 
+/** How an entry says what it would change. An entry that changes no file is kept as a note on the item and never becomes an item of its own. */
+// Short on purpose: the reviewers' fixed text has a ceiling (test/prompt/contextTrimming.test.ts).
+const FILE_RULE = '`file`: the one path it would change, "" to only run or confirm.';
+const FOLLOW_UP_SHAPE = '{"title":"<at most 120 characters>","why":"<at most 600 characters>","file":"<path>"}';
+
 /** The one sentence the code reviewer, security reviewer and acceptance tester prompts gain. */
 export const REVIEWER_FOLLOW_UPS_LINE =
-  'If you see something worth doing later that does not block this change, you may add it to an optional `follow_ups` array next to the verdict, at most 3 items of {"title":"<at most 120 characters>","why":"<at most 600 characters>"}; a problem that blocks the change is never a follow-up, it stays a finding and the verdict is "needs-fix".';
+  `If you see something worth doing later that does not block this change, you may add it to an optional \`follow_ups\` array next to the verdict, at most 3 items of ${FOLLOW_UP_SHAPE}; a problem that blocks the change is never a follow-up but a finding with "needs-fix". ${FILE_RULE}`;
 /** The one sentence the executor prompt gains. */
 export const EXECUTOR_FOLLOW_UPS_LINE =
-  'If you noticed work worth doing later that this change does not need, you may add it to an optional `follow_ups` array in your final block, at most 3 items of {"title":"<at most 120 characters>","why":"<at most 600 characters>"}; anything that blocks this change is not a follow-up, it belongs in the change itself (a reviewer would report it as a finding with "needs-fix").';
+  `If you noticed work worth doing later that this change does not need, you may add it to an optional \`follow_ups\` array in your final block, at most 3 items of ${FOLLOW_UP_SHAPE}; anything that blocks this change is not a follow-up, it belongs in the change itself (a reviewer would report it as a finding with "needs-fix"). ${FILE_RULE}`;
+
+export const MAX_FOLLOW_UP_FILE = 200;
+/** Leads the why of an entry that gave no usable path: it may change no file, or it may not have said which. */
+export const NOTE_ONLY_PREFIX = "No file was named. ";
 
 export interface FollowUp {
   title: string;
   why: string;
+  /** No file would change: the definer records it as a note, never as an item of its own. */
+  confirm_only?: true;
+}
+
+/** The longest value looked at as a path: the bound on the path itself, the checkout directory in front, and a little room for spaces and slashes. */
+const MAX_GIVEN_PATH = MAX_FOLLOW_UP_FILE + PREVIEW_WORKDIR.length + 16;
+
+/** The text without the slashes at its two ends. A loop, not a pattern: an end-anchored `/+$` takes quadratic time on a long run of slashes. */
+function withoutEndSlashes(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text[start] === "/") start += 1;
+  while (end > start && text[end - 1] === "/") end -= 1;
+  return text.slice(start, end);
+}
+
+/**
+ * A path inside the repository as an agent gave it, or null: no `..`, no control characters, bounded. It is only ever shown as text. An agent may hand it as a
+ * one-element array, with a slash at either end, or with the sandbox's own checkout directory in front; all of those are read as the path inside.
+ */
+function repositoryPath(v: unknown): string | null {
+  const given: unknown = Array.isArray(v) && v.length === 1 ? v[0] : v;
+  // The bound comes before any work on the text: an answer may be very long, and this process serves every account.
+  if (typeof given !== "string" || given.length > MAX_GIVEN_PATH) return null;
+  const trimmed = given.trim();
+  if (withoutEndSlashes(trimmed) === withoutEndSlashes(PREVIEW_WORKDIR)) return null;
+  const path = withoutEndSlashes(trimmed.startsWith(`${PREVIEW_WORKDIR}/`) ? trimmed.slice(PREVIEW_WORKDIR.length) : trimmed).replace(/^\.\//, "");
+  if (path.length < 1 || path.length > MAX_FOLLOW_UP_FILE || /[\p{Cc}\p{Cf}\\]|^~|:\/\/|^[A-Za-z]:/u.test(path)) return null;
+  return path.split("/").some((part) => part === "" || part === "." || part === "..") ? null : path;
 }
 
 const plain = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -51,7 +90,12 @@ export function readFollowUps(status: string, envelope: unknown): FollowUp[] {
   const out: FollowUp[] = [];
   for (const item of raw.slice(0, MAX_FOLLOW_UPS_READ)) {
     if (!plain(item) || typeof item.title !== "string" || (item.why !== undefined && typeof item.why !== "string")) continue;
-    out.push({ title: boundedText(item.title, MAX_FOLLOW_UP_TITLE + 1), why: boundedText(item.why ?? "", MAX_FOLLOW_UP_WHY + 1) });
+    // A missing, empty or broken path makes the entry a note; it never refuses the review.
+    const file = repositoryPath(item.file);
+    const why = boundedText(item.why ?? "", MAX_FOLLOW_UP_WHY + 1);
+    const said = file === null ? `${NOTE_ONLY_PREFIX}${why}`.trimEnd() : `${why} (file: ${boundedText(file, MAX_FOLLOW_UP_FILE)})`.trimStart();
+    // The added words never cost the entry: where they would pass the bound, the why is kept as it was.
+    out.push({ title: boundedText(item.title, MAX_FOLLOW_UP_TITLE + 1), why: Array.from(said).length <= MAX_FOLLOW_UP_WHY ? said : why, ...(file === null ? { confirm_only: true as const } : {}) });
   }
   return out;
 }
