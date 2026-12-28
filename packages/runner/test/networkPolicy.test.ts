@@ -125,7 +125,7 @@ describe("networkPolicy (D#2 H09 pass/fail 2)", () => {
       }
     });
 
-    it("rejects npm.pkg.github.com (the second registry allowlist entry) as a forward host", () => {
+    it("rejects npm.pkg.github.com as a forward host", () => {
       const badConnection: Connection = { provider: "ai_gateway", githubForwardHost: "npm.pkg.github.com" };
       expect(() => networkPolicy("executor", "team", badConnection)).toThrow();
     });

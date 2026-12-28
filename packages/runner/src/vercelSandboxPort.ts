@@ -532,6 +532,13 @@ export function sdkNetworkPolicy(rules: readonly NetworkPolicyRule[]): NetworkPo
       ];
       continue;
     }
+    // A package registry also takes publishes, and the install window runs the project's own lifecycle scripts: only reads reach it. An install
+    // from a lockfile needs nothing else (`npm ci` runs with audit off). The firewall ends the TLS connection to see the method, so the install
+    // trusts its certificate through the system bundle (`installEnv`).
+    if (rule.purpose === "package_registry") {
+      allow[rule.host] = [{ match: { method: ["GET", "HEAD"] }, transform: [{ headers: { host: rule.host } }] }, { response: { statusCode: 403 } }];
+      continue;
+    }
     if (rule.purpose !== "model") {
       allow[rule.host] = [];
       continue;
