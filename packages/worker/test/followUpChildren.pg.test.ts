@@ -5,6 +5,8 @@ import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { FOLLOW_UP_CHILD_START_SUPPORTED } from "@fx/pipeline";
 import { createAutoStartSweep } from "../src/autoStartSweep.js";
+import { recordNoChange } from "../src/noChange.js";
+import { reopenWorkItem } from "@fx/core/src/work-items/operatorMoves.js";
 import { createAdvanceModule, type AdvanceTriageInput } from "../src/advance.js";
 import { createRunActionFacade } from "../src/runActions.js";
 import { plannedFixture, type PlannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
@@ -89,6 +91,22 @@ describe("follow-up children: the producer and the advance fact [pg]", { timeout
     expect(await kids(unapproved.parent)).toHaveLength(1);
     // A call that slips past the list is refused at the data, with the pass counting it as not ready.
     expect(await sweepWith(true).makeFollowUpChild(a.accountId, note.followUp)).toBe("not_ready");
+  });
+
+  it("a follow-up child whose build changed nothing closes by itself without asking a person, a replay says the same, and it can be reopened", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const p = await setup(a);
+    await sweepWith(true).sweepAutoStart();
+    const child = (await kids(p.parent))[0]!.id;
+    await admin.query("UPDATE work_items SET stage = 'in_progress' WHERE id = $1", [child]);
+    const run = (await admin.query<{ id: string }>("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status) VALUES ($1, $2, 'executor', 'production', 'succeeded') RETURNING id", [a.accountId, child])).rows[0]!.id;
+    const toPerson = vi.fn(async () => ({ status: "recorded", stage: "needs_human" }));
+    expect(await recordNoChange(appPool, a.accountId, { workItemId: child, runId: run }, toPerson)).toBe("closed");
+    expect(await recordNoChange(appPool, a.accountId, { workItemId: child, runId: run }, toPerson)).toBe("closed");
+    expect(toPerson).not.toHaveBeenCalled();
+    expect((await kids(p.parent))[0]!.stage).toBe("closed");
+    await reopenWorkItem({ pool: appPool, principal: { accountId: a.accountId, userId: a.userId, role: "owner" } }, child);
+    expect((await kids(p.parent))[0]!.stage).toBe("triaged");
   });
 
   it("C28-2a-5: with the flag false or absent the producer lists nothing and creates nothing (the shipped constant is true since the launch, D#483 S5-b2d-2b)", async () => {

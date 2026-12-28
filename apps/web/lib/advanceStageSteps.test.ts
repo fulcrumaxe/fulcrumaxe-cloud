@@ -232,6 +232,24 @@ describe("buildOutcomeBody: the platform settles a paired sandbox build (D#598 P
   it("a worker without the settle (or a test double) behaves exactly as before", async () => {
     expect(await buildOutcomeBody(done(), ACCOUNT, "r")).toMatchObject({ status: "succeeded", done: true });
   });
+
+  it("a build that changed no file is asked about first, gets no pull request, and says so", async () => {
+    const settlePairedBuild = settle();
+    const advanceBuildChangedNothing = vi.fn(async () => true);
+    const out = await buildOutcomeBody({ ...done(), settlePairedBuild, advanceBuildChangedNothing }, ACCOUNT, "r");
+    expect(advanceBuildChangedNothing.mock.calls).toEqual([[ACCOUNT, "tail"]]);
+    expect(settlePairedBuild).not.toHaveBeenCalled();
+    expect(out).toMatchObject({ status: "succeeded", done: true, changedNothing: true });
+  });
+
+  it("only a finished build is asked about: a success, or a runner run that ended with no commit", async () => {
+    const advanceBuildChangedNothing = vi.fn(async () => true);
+    for (const over of [{ status: "running", done: false }, { status: "failed" }, { runtime: "runner", status: "failed", failureReason: "check_failed" }]) {
+      expect(await buildOutcomeBody({ ...done(over), advanceBuildChangedNothing }, ACCOUNT, "r")).not.toHaveProperty("changedNothing");
+    }
+    expect(advanceBuildChangedNothing).not.toHaveBeenCalled();
+    expect(await buildOutcomeBody({ ...done({ runtime: "runner", status: "failed", failureReason: "no_commit" }), advanceBuildChangedNothing }, ACCOUNT, "r")).toMatchObject({ changedNothing: true });
+  });
 });
 
 // D#6 R-CHK-3: the fix round after a failed check hands the workflow a status word, a run id and a reason code, never anything the worker read.

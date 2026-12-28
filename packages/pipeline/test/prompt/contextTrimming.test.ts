@@ -270,7 +270,8 @@ describe("ROLE_CONTEXT_DEFAULTS (acceptance 6; provisional until CX-10 measures 
   };
 
   it("each default is the fixture's fixed text rounded up to a KiB, plus a 16 KiB Spec, the memory slot, notes and the role's large part", () => {
-    expect(ROLE_CONTEXT_DEFAULTS.executor).toBe(fixed(fixture.executor.prompt, specOf(fixture.executor)) + SPEC_ALLOWANCE + MEMORY + NOTES + 8 * KIB);
+    // The line about a build with nothing to change is paid for out of the Spec's share (15 KiB, not 16), so the default is what it was.
+    expect(ROLE_CONTEXT_DEFAULTS.executor).toBe(fixed(fixture.executor.prompt, specOf(fixture.executor)) + (SPEC_ALLOWANCE - KIB) + MEMORY + NOTES + 8 * KIB);
     // The fix round's line about made-up amounts is paid for out of the Spec's share (15 KiB, not 16), so the default is what it was.
     expect(ROLE_CONTEXT_DEFAULTS.fix).toBe(fixed(fixture.fix.prompt, specOf(fixture.fix)) + (SPEC_ALLOWANCE - KIB) + MEMORY + NOTES + 16 * KIB);
     // The probing reviewers' longer text is paid for out of the Spec's share (13 KiB, not 16), so their default is what it was.

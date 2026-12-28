@@ -478,10 +478,21 @@ async function judgeCommit(
     // Success needs the update to have landed: a finished attempt of this run that ended `updated` (the runner's report comes before `done`, in sequence). Without it the round stays `no_commit`, as before.
     const unchangedReplace = headUnmoved && ctx.replaceRound && ctx.updateLanded && ctx.role === "executor" && job.task.kind === "fix";
     const noCommit = !state.exists || state.aheadBy === null || state.aheadBy === 0 || (headUnmoved && !unchangedButChecked && !unchangedReplace);
+    // An ordinary build (never a fix round or a continuation) that changed nothing says what the branch showed, so the driver can end the item without a pull request. A comparison that could not be read says nothing.
+    const freshBuild = !continuation && ctx.role === "executor" && job.task.kind !== "fix";
     if (noCommit) {
-      if (ctx.role !== "docs-writer") return failed("no_commit");
+      if (ctx.role !== "docs-writer") return failed("no_commit", freshBuild && !state.exists ? { detail: "no_branch" } : freshBuild && state.aheadBy === 0 ? { detail: "no_file_change" } : {});
       // A docs-writer that cannot be shown to have made no commit (the comparison could not be read) is not told it succeeded.
       return state.exists && state.aheadBy === null ? failed("internal_error") : verdictOf({ outcome: "succeeded", failureReason: null, prNumber: null });
+    }
+    // Empty commits are no change: no pull request is opened for them. A read that keeps failing is asked again; one that is refused decides nothing.
+    if (freshBuild && port.onlyEmptyCommits) {
+      try {
+        if (await port.onlyEmptyCommits({ repo, branch, base })) return failed("no_commit", { detail: "no_file_change" });
+      } catch (error) {
+        // fx-swallow-ok: only a failure that may pass is thrown on (the runner sends `done` again); any other leaves the run judged as before
+        if (!(error instanceof RunPullRequestError) || error.retryable) throw error;
+      }
     }
 
     // D#6 RUNNER-CHECK-SKIP-NO-COMMIT: the runner said the round added no commit and skipped the check, but this branch shows one (the cloud's own read is the judge). The check never ran on this head,

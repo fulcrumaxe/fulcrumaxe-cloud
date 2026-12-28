@@ -615,6 +615,19 @@ export class FakeGithub implements GithubClient {
     return ok({ data });
   }
 
+  /** The commits a branch adds with the number of files each changes: a branch that names no file is one of empty commits. */
+  private gqlRunBranchCommits(v: Record<string, unknown>): GithubResponse {
+    const repo = this.repoOf(String(v.owner), String(v.name));
+    if (!repo) return ok({ data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository." }] });
+    const head = repo.branches.get(String(v.head));
+    const base = repo.branches.get(String(v.base));
+    const count = head?.aheadBy ?? 0;
+    const nodes = head ? Array.from({ length: Math.min(count, 100) }, () => ({ changedFilesIfAvailable: head.files.length })) : [];
+    const data = { repository: { baseRef: base ? { compare: head ? { commits: { totalCount: count, nodes } } : null } : null } };
+    if (base && !head) return ok({ data, errors: [{ type: "NOT_FOUND", path: ["repository", "baseRef", "compare"], message: `Could not resolve head ref '${String(v.head)}'.` }] });
+    return ok({ data });
+  }
+
   private gqlPullRequestFiles(v: Record<string, unknown>): GithubResponse {
     const repo = this.repoOf(String(v.owner), String(v.name));
     const pr = repo?.pulls.find((p) => p.number === v.number);

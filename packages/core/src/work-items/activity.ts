@@ -31,6 +31,7 @@ import { OWN_CHECK_EVENT } from './ownCheck.js';
 import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence } from './dispatchRefusal.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
+import { NO_CHANGE_CLOSE_REF_PREFIX, NO_CHANGE_FAILURE_CODE, noChangeReason, noChangeSentence } from './noChange.js';
 import { FIX_CANNOT_IN_CODE, fixCannotSentence, fixCannotStep, fixRoundsUsedSentence, stillRedSentence, type Objection } from './fixStuck.js';
 import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
 import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
@@ -154,7 +155,7 @@ export interface ActivityNotice {
   outOfScopeFiles?: { files: OutOfScopeFiles['files']; more: number };
   /** `needs_human` only, and only for an executor run the runner ended `resource_limit`: how it ended. The API route puts the memory-limit sentence in `reason` and drops this; it never leaves the API. */
   ended?: RunEndedWhy;
-  kind: 'not_feasible' | 'needs_human' | 'check_failed' | 'no_file_list' | 'respec_failed' | 'build_slot_wait' | 'resume_refused' | 'spec_refused' | 'superseded' | 'review_limit_wait' | 'public_update_stopped';
+  kind: 'not_feasible' | 'needs_human' | 'check_failed' | 'no_file_list' | 'respec_failed' | 'build_slot_wait' | 'resume_refused' | 'spec_refused' | 'superseded' | 'review_limit_wait' | 'public_update_stopped' | 'no_change';
   /** `review_limit_wait` only: when the runner's daily run limit starts again, an ISO instant (the next UTC midnight after the wait fact). The API route puts the sentence in `reason`; the card shows this instant in the viewer's zone. */
   resetsAt?: string;
   /** `superseded` only: the id of the tracked item this request moved to, or '' when that item is not one of this account's (the card then shows the sentence with no link). */
@@ -710,6 +711,25 @@ async function readSpecListStop(client: PoolClient, workItemId: string, stage: s
   return found.rowCount === 1 ? SPEC_LIST_UNREADABLE_CODE : null;
 }
 
+/** The card's sentence for an item whose newest move into Closed or Needs a person was a build that changed nothing; null for every other item. The reason is the agent's own, shown as text. */
+async function readNoChangeStop(client: PoolClient, workItemId: string, stage: string): Promise<string | null> {
+  if (stage !== 'closed' && stage !== 'needs_human') return null;
+  const ref = (
+    await client.query<{ source_ref: string | null }>(
+      'SELECT source_ref FROM work_item_transitions WHERE work_item_id = $1::uuid AND to_stage = $2::text ORDER BY created_at DESC, id DESC LIMIT 1',
+      [workItemId, stage],
+    )
+  ).rows[0]?.source_ref;
+  const prefix = stage === 'closed' ? NO_CHANGE_CLOSE_REF_PREFIX : `build_failed:${NO_CHANGE_FAILURE_CODE}:`;
+  if (!ref?.startsWith(prefix)) return null;
+  const run = ref.slice(prefix.length);
+  const envelope = UUID_RE.test(run)
+    ? (await client.query<{ envelope: unknown }>('SELECT envelope FROM agent_runs WHERE id = $1::uuid AND work_item_id = $2::uuid', [run, workItemId])).rows[0]?.envelope
+    : null;
+  const said = noChangeReason(envelope);
+  return noChangeSentence(stage, said === null ? null : safeModelText(said, ACTIVITY_LIMITS.maxNoticeChars));
+}
+
 /**
  * A request the pipeline retired in favour of its tracked item (a closed move sourced `superseded:<root>`). Returns the root's id when it is a work item of the
  * SAME account as this one, '' when the record names none that is (a malformed id, or one of another account: never linked), and null when the item was not retired so.
@@ -1047,8 +1067,11 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
     const splitBudgetWait = pm || fileListNotice || waitNotice ? false : await readSplitBudgetWait(client, workItemId, item.stage, item.halted);
     const reviewWait = pm || fileListNotice || waitNotice || splitBudgetWait ? null : await readReviewLimitWait(client, workItemId, item.stage, item.halted);
     const supersededRoot = item.stage === 'closed' ? await readSupersededRoot(client, workItemId) : null;
+    const noChange = supersededRoot === null ? await readNoChangeStop(client, workItemId, item.stage) : null;
     if (supersededRoot !== null) {
       notice = { kind: 'superseded', reason: supersededRoot };
+    } else if (noChange !== null) {
+      notice = { kind: 'no_change', reason: noChange };
     } else if (pm) {
       // A follow-up child has no issue to edit, and its card shows a fixed sentence in place of the model's reason (D#483 S5-b2d-2b).
       notice = item.follow_up ? { kind: 'spec_refused', reason: 'follow_up_not_feasible' } : { kind: 'not_feasible', reason: safeModelText(pm.reason, ACTIVITY_LIMITS.maxNoticeChars) };

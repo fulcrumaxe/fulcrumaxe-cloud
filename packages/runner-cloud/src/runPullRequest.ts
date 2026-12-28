@@ -298,6 +298,11 @@ export interface SetupFinishPort extends SetupInstallPort {
 export interface RunPullRequestPort {
   defaultBranch(repo: PullRequestRepo): Promise<string>;
   branchState(input: { repo: PullRequestRepo; branch: string; base: string }): Promise<BranchState>;
+  /**
+   * True only when the branch adds commits and every one of them is empty (no file, mode or name changed). False when it cannot be told. Optional: a port without it can
+   * tell nothing, and every branch with a commit counts as a change.
+   */
+  onlyEmptyCommits?(input: { repo: PullRequestRepo; branch: string; base: string }): Promise<boolean>;
   /** `run` fills the run pull request's fixed title and body; `text` (D#845 ON-8f2a, the install pull request) gives them directly. One of the two is required. */
   openDraft(input: { repo: PullRequestRepo; branch: string; base: string; run?: RunPullRequestText; text?: PullRequestText }): Promise<PullRequestRef>;
   changedFiles(input: { repo: PullRequestRepo; number: number }): Promise<ChangedFiles>;
@@ -632,6 +637,17 @@ export function createRunPullRequestPort(deps: {
       const compare = isObject(baseRef) ? baseRef.compare : null;
       const aheadBy = isObject(compare) && isCount(compare.aheadBy) ? compare.aheadBy : null;
       return { exists: true, headOid: ref.target.oid, aheadBy, defaultBranch };
+    },
+
+    async onlyEmptyCommits({ repo, branch, base }) {
+      const gh = await client(repo);
+      const data = await query(gh, "RunBranchCommits", { owner: repo.owner, name: repo.name, head: branch, base });
+      const repository = isObject(data.repository) ? data.repository : null;
+      const baseRef = repository?.baseRef;
+      const commits = isObject(baseRef) && isObject(baseRef.compare) ? baseRef.compare.commits : null;
+      // Every commit the branch adds must be there and say it changes no file (a rename or a mode change is a changed file). A count GitHub could not give proves nothing.
+      if (!isObject(commits) || !Array.isArray(commits.nodes) || commits.nodes.length === 0 || commits.totalCount !== commits.nodes.length) return false;
+      return (commits.nodes as unknown[]).every((node) => isObject(node) && node.changedFilesIfAvailable === 0);
     },
 
     async openDraft({ repo, branch, base, run, text }) {

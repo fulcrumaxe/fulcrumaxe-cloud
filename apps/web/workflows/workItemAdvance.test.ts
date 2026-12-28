@@ -244,6 +244,35 @@ describe("workItemAdvanceWorkflow: classify then triage", () => {
   });
 });
 
+describe("workItemAdvanceWorkflow: a build that changed nothing", () => {
+  const nothing = (recorded: "closed" | "needs_person" | "unchanged", buildOutcomes?: AdvanceRunOutcome[]) => {
+    const w = setup({ stages: ["spec_ready"], ...(buildOutcomes ? { buildOutcomes } : {}), item: { ...ITEM_OK, stage: "spec_ready", hasDiscussion: true, kind: "feature", hasSpec: true, specVersion: 1 } });
+    const asked = {
+      advanceStartGate: vi.fn(async () => ({ proceed: true as const, how: "person_receipt" })),
+      advanceDecision: vi.fn(async () => "none" as const),
+      advanceRecordEvent: vi.fn(async () => undefined),
+      advanceBuildChangedNothing: vi.fn(async () => true),
+      advanceRecordNoChange: vi.fn(async () => recorded),
+    };
+    Object.assign(w, asked);
+    return { ...w, ...asked };
+  };
+
+  it("a follow-up closes: no pull request is waited for and nothing is recorded as failed", async () => {
+    const w = nothing("closed");
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "closed", detail: "build_no_change" });
+    expect(w.advanceRecordNoChange).toHaveBeenCalledWith(ACCOUNT, ITEM, "run-b");
+    expect(w.advanceBuildFailed).not.toHaveBeenCalled();
+    expect(events()).toContain("advance.build_changed_nothing");
+  });
+
+  it("anything else stops for a person, also from a runner's no_commit", async () => {
+    const w = nothing("needs_person", [{ status: "failed", done: true, envelope: null, runtime: "runner", failureReason: "no_commit" }]);
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "failed", detail: "build_no_change" });
+    expect(w.advanceBuildFailed).not.toHaveBeenCalled();
+  });
+});
+
 describe("the workflow body obeys the Workflow builder's rule", () => {
   it("calls no imported function itself: every I/O helper and every prompt builder is used inside a 'use step' function only", () => {
     // A value import used in the workflow body is bundled into the workflow bundle with its whole graph (node:crypto,

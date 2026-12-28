@@ -52,7 +52,8 @@ export interface RunnerDoneVerdict {
   headOid?: string;
   prHttpStatus?: number;
   /** Why a `scope_unknown` ended the run, where that matters to the words shown: a renamed file, or a change type GitHub reported that the port does not know. */
-  detail?: "renamed" | "unknown_change_type" | "no_file_list";
+  /** For `no_commit` on an ordinary build, what the cloud's own read of the branch showed: `no_file_change` (the branch is there and not one file differs from the base) or `no_branch` (nothing was pushed). */
+  detail?: "renamed" | "unknown_change_type" | "no_file_list" | "no_file_change" | "no_branch";
 }
 
 export interface FinishRunnerDoneInput extends HeartbeatRunnerRunInput {
@@ -118,7 +119,7 @@ function requireVerdict(verdict: RunnerDoneVerdict): void {
   if (verdict.branch !== undefined && !((verdict.prNumber !== null || (verdict.failureReason === "check_failed" && RUNNER_RUN_BRANCH.test(verdict.branch))) && typeof verdict.branch === "string" && (RUNNER_RUN_BRANCH.test(verdict.branch) || ITEM_PR_BRANCH.test(verdict.branch)))) throw new RunActionInputError();
   if (verdict.headOid !== undefined && !(verdict.prNumber !== null && typeof verdict.headOid === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(verdict.headOid))) throw new RunActionInputError();
   if (verdict.prHttpStatus !== undefined && !(Number.isInteger(verdict.prHttpStatus) && verdict.prHttpStatus >= 100 && verdict.prHttpStatus <= 599)) throw new RunActionInputError();
-  if (verdict.detail !== undefined && !((verdict.detail === "renamed" || verdict.detail === "unknown_change_type" || verdict.detail === "no_file_list") && verdict.failureReason === "scope_unknown")) throw new RunActionInputError();
+  if (verdict.detail !== undefined && !((verdict.detail === "renamed" || verdict.detail === "unknown_change_type" || verdict.detail === "no_file_list") && verdict.failureReason === "scope_unknown") && !((verdict.detail === "no_file_change" || verdict.detail === "no_branch") && verdict.failureReason === "no_commit")) throw new RunActionInputError();
 }
 
 /**
@@ -173,7 +174,7 @@ async function storedVerdict(client: PoolClient, i: HeartbeatRunnerRunInput): Pr
     ...((prNumber !== null || failureReason === "check_failed") && typeof p.branch === "string" && (RUNNER_RUN_BRANCH.test(p.branch) || (ITEM_PR_BRANCH.test(p.branch) && bound?.branch === p.branch && bound.prNumber === prNumber)) ? { branch: p.branch } : {}),
     ...(prNumber !== null && typeof p.headOid === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(p.headOid) ? { headOid: p.headOid } : {}),
     ...(typeof p.prHttpStatus === "number" ? { prHttpStatus: p.prHttpStatus } : {}),
-    ...(p.detail === "renamed" || p.detail === "unknown_change_type" || p.detail === "no_file_list" ? { detail: p.detail } : {}),
+    ...(p.detail === "renamed" || p.detail === "unknown_change_type" || p.detail === "no_file_list" || p.detail === "no_file_change" || p.detail === "no_branch" ? { detail: p.detail } : {}),
   };
 }
 

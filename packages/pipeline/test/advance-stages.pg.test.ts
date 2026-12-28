@@ -1438,6 +1438,14 @@ describe("buildExecutorPrompt", () => {
     expect(PROMPT).toContain(sanitize("1. Add a footer.\n2. Test it."));
   });
 
+  it("says what to do when there is nothing to change, on the sandbox and on a runner: no commit, no pull request, the reason", () => {
+    const runner = buildExecutorPrompt({ owner: "a", name: "b", number: 1, branch: "fx/issue-1", version: 1, spec: "1. x", runtime: "runner" });
+    for (const prompt of [PROMPT, runner]) {
+      expect(prompt).toContain("never an empty one");
+      expect(prompt).toContain('"no_change"');
+    }
+  });
+
   it("carries no token and asks for none", () => {
     expect(PROMPT).not.toMatch(/ghp_|github_pat_|sk-ant|Bearer/);
     expect(PROMPT).toContain("do not set or print any token");

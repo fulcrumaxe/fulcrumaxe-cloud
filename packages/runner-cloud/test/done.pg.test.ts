@@ -231,7 +231,7 @@ describe("done route [pg]", () => {
       const res = await s.call();
       expect(res.status).toBe(200);
       expect(parsedDone(res)).toEqual({ continue: false, outcome: "succeeded", failure_reason: null, pr_number: 1 });
-      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A3", "A4", "A1 PullRequestFiles", "A1 MarkReady"]);
+      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A1 RunBranchCommits", "A3", "A4", "A1 PullRequestFiles", "A1 MarkReady"]);
       expect(s.fake.denied).toBe(0);
       expect(s.repo.pulls).toHaveLength(1);
       expect(s.repo.pulls[0]).toMatchObject({ draft: false, state: "open", head: s.branch, title: "Add the footer" });
@@ -273,7 +273,7 @@ describe("done route [pg]", () => {
       finished.length = 0;
       const none = await scene({ aheadBy: 0 });
       await none.call();
-      expect(verdictOf()).toEqual({ outcome: "failed", failureReason: "no_commit", prNumber: null });
+      expect(verdictOf()).toEqual({ outcome: "failed", failureReason: "no_commit", prNumber: null, detail: "no_file_change" });
     });
 
     it("passes the runner's session id and agentOutput on to be recorded, and nothing else of its body", async () => {
@@ -573,7 +573,7 @@ describe("done route [pg]", () => {
         const res = await callWith(s, hint(), lines);
         expect(parsedDone(res)).toEqual({ continue: false, outcome: "failed", failure_reason: "check_failed", pr_number: null });
         expect(s.repo.pulls).toHaveLength(0);
-        expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState"]);
+        expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A1 RunBranchCommits"]);
         expect(verdictOf()).toEqual({ outcome: "failed", failureReason: "check_failed", prNumber: null, branch: s.branch });
         expect(finished[0]!.check).toEqual(hint());
         expect(lines.map((l) => JSON.parse(l)).filter((l) => l.event === "runner.done.scope_hint")).toEqual([{ event: "runner.done.scope_hint", run_id: s.runId }]);
@@ -691,6 +691,21 @@ describe("done route [pg]", () => {
       const s = await scene({ aheadBy: 0 });
       expect(parsedDone(await s.call()).failure_reason).toBe("no_commit");
       expect(labels(s.fake)).not.toContain("A4");
+      expect(verdictOf()).toMatchObject({ failureReason: "no_commit", detail: "no_file_change" });
+    });
+
+    it("a branch of empty commits gets no pull request: no_commit, and the run's record says no file changed", async () => {
+      const s = await scene({ files: [], aheadBy: 1 });
+      expect(parsedDone(await s.call()).failure_reason).toBe("no_commit");
+      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A1 RunBranchCommits"]);
+      expect(s.repo.pulls).toHaveLength(0);
+      expect(verdictOf()).toEqual({ outcome: "failed", failureReason: "no_commit", prNumber: null, detail: "no_file_change" });
+    });
+
+    it("nothing pushed is recorded as no_branch, which is not yet proof that nothing needed changing", async () => {
+      const s = await scene({ pushed: false });
+      await s.call();
+      expect(verdictOf()).toMatchObject({ failureReason: "no_commit", detail: "no_branch" });
     });
 
     it("an aheadBy of null (the base cannot be compared) is no_commit, and no pull request call is made", async () => {
@@ -919,7 +934,7 @@ describe("done route [pg]", () => {
       expect(parsedDone(res)).toEqual({ continue: false, outcome: "failed", failure_reason: "scope_violation", pr_number: 1 });
       expect(s.repo.pulls[0]!.state).toBe("closed");
       expect(s.repo.branches.has(s.branch)).toBe(true);
-      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A3", "A4", "A1 PullRequestFiles", "A5"]);
+      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A1 RunBranchCommits", "A3", "A4", "A1 PullRequestFiles", "A5"]);
       expect(labels(s.fake)).not.toContain("A1 MarkReady");
     });
 
@@ -1410,7 +1425,7 @@ describe("done route [pg]", () => {
       const s = await scene({ drafts: false });
       const res = await s.call();
       expect(parsedDone(res)).toEqual({ continue: false, outcome: "succeeded", failure_reason: null, pr_number: 1 });
-      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A3", "A4", "A3", "A4", "A1 PullRequestFiles"]);
+      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A1 RunBranchCommits", "A3", "A4", "A3", "A4", "A1 PullRequestFiles"]);
       expect(labels(s.fake)).not.toContain("A1 MarkReady");
       expect(s.repo.pulls[0]!.draft).toBe(false);
       expect(s.repo.pulls[0]!.body).toContain("Opened as ready because this repository does not support draft pull requests.");
@@ -1448,7 +1463,8 @@ describe("done route [pg]", () => {
       const s = await scene({ drafts: false });
       let creates = 0;
       s.fake.before = (req) => {
-        if (req.method === "POST") creates++;
+        // The pull request creations only: the reads are POSTs to /graphql.
+        if (req.method === "POST" && req.path.endsWith("/pulls")) creates++;
         if (req.method === "POST" && creates === 2) s.fake.inject = { label: /^A4$/, reply: { status: 422, body: { message: "Validation Failed", errors: [{ message: "No commits between main and x" }] } } };
       };
       const res = await s.call();
@@ -1465,7 +1481,7 @@ describe("done route [pg]", () => {
       expect(verdictOf().prHttpStatus).toBeUndefined();
       expect(s.repo.pulls).toHaveLength(1);
       expect(s.repo.pulls[0]!.state).toBe("open");
-      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A3"]);
+      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A1 RunBranchCommits", "A3"]);
     });
 
     it("an open pull request our App opened is reused: no second one, same number", async () => {
@@ -1639,7 +1655,7 @@ describe("done route [pg]", () => {
       const res = await s.call();
       expect(parsedDone(res)).toMatchObject({ outcome: "succeeded", pr_number: 1 });
       expect(s.fake.denied).toBe(0);
-      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A3", "A4", "A1 PullRequestFiles", "A1 MarkReady"]);
+      expect(labels(s.fake)).toEqual(["A2", "A1 RunBranchState", "A1 RunBranchCommits", "A3", "A4", "A1 PullRequestFiles", "A1 MarkReady"]);
     });
 
     // D#6 R5b-1 (C38): `done` takes both runner modes. The run keeps its own mode through the verdict (C24 section 2).

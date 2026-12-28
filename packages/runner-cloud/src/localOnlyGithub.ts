@@ -19,7 +19,7 @@
  *     diff or patch media type is refused whatever the path. A call that supplies none is sent with the first, so no call this
  *     wrapper forwards ever leaves it to GitHub's default media type.
  *
- * `POST /graphql` (A1) is allowed only for four documents fixed in this module, byte for byte, with variables of their own
+ * `POST /graphql` (A1) is allowed only for five documents fixed in this module, byte for byte, with variables of their own
  * schema. A caller never supplies a query (`graphql(op, variables)` takes the operation's name and looks the text up here); the documents select refs, counts, oids and changed paths with their change type, and
  * none selects a patch, a diff, text, a blob, contents or a body (a test holds that).
  *
@@ -106,13 +106,19 @@ export class LocalOnlyGithubError extends Error {
   }
 }
 
-/** The four GraphQL documents A1 allows, fixed here. They select refs, counts, oids, changed paths and their change type, and check names and states; nothing that carries source. */
+/** The GraphQL documents A1 allows, fixed here. They select refs, counts, oids, changed paths and their change type, and check names and states; nothing that carries source. */
 export const GITHUB_GRAPHQL_DOCUMENTS = Object.freeze({
   RunBranchState: `query RunBranchState($owner: String!, $name: String!, $head: String!, $base: String!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name target { oid } }
     ref(qualifiedName: $head) { name target { oid } }
     baseRef: ref(qualifiedName: $base) { compare(headRef: $head) { aheadBy } }
+  }
+}`,
+  // A count per commit only: whether every commit a branch adds is empty, with no path and no content read.
+  RunBranchCommits: `query RunBranchCommits($owner: String!, $name: String!, $head: String!, $base: String!) {
+  repository(owner: $owner, name: $name) {
+    baseRef: ref(qualifiedName: $base) { compare(headRef: $head) { commits(first: 100) { totalCount nodes { changedFilesIfAvailable } } } }
   }
 }`,
   PullRequestFiles: `query PullRequestFiles($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -558,6 +564,7 @@ const positiveInt = (value: unknown): boolean => typeof value === "number" && Nu
 /** The variables each fixed document takes. */
 const VARIABLES: Readonly<Record<keyof typeof GITHUB_GRAPHQL_DOCUMENTS, (v: Record<string, unknown>) => boolean>> = {
   RunBranchState: (v) => hasExactKeys(v, ["owner", "name", "head", "base"]) && ownerOrName(v.owner) && ownerOrName(v.name) && str(v.head, REF_NAME) && str(v.base, REF_NAME),
+  RunBranchCommits: (v) => hasExactKeys(v, ["owner", "name", "head", "base"]) && ownerOrName(v.owner) && ownerOrName(v.name) && str(v.head, REF_NAME) && str(v.base, REF_NAME),
   PullRequestFiles: (v) =>
     hasExactKeys(v, ["owner", "name", "number"], ["cursor"]) && ownerOrName(v.owner) && ownerOrName(v.name) && positiveInt(v.number) && (v.cursor === undefined || v.cursor === null || str(v.cursor, CURSOR)),
   MarkReady: (v) => hasExactKeys(v, ["id"]) && str(v.id, NODE_ID),
