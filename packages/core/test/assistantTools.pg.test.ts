@@ -177,4 +177,18 @@ describe('assistant tools (D#597 CC-5d)', () => {
     expect((await runAssistantTool(ctxOf(), newTurnState(), 'draft_correction', { item_id: target, kind: 'question', body: 'y'.repeat(4000) }))?.isError).toBe(false);
     expect(await rows(target)).toHaveLength(1);
   });
+
+  it('D#1013: a Close reason never reaches any tool, including get_run_activity (the one that reads getWorkItemActivity in full)', async () => {
+    const target = await newItem(a, 'closed with a reason');
+    const WORDS = 'PEACHSHELL-UNIQUE-REASON-WORDS';
+    const { rows: tr } = await admin.query<{ id: string }>(
+      `INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, source, source_ref, at) VALUES ($1, $2, 'triaged', 'closed', 'control_plane', $3, now()) RETURNING id`,
+      [a.accountId, target, `close:${randomUUID()}`],
+    );
+    await admin.query(`INSERT INTO work_item_closings (transition_id, account_id, work_item_id, reason, closed_by) VALUES ($1, $2, $3, $4, $5)`, [tr[0]!.id, a.accountId, target, WORDS, user]);
+    for (const name of ['get_item', 'get_spec', 'get_run_activity', 'get_verdicts', 'list_corrections']) {
+      const r = (await runAssistantTool(ctxOf(), newTurnState(), name, { item_id: target }))!;
+      expect(r.text, name).not.toContain(WORDS);
+    }
+  });
 });

@@ -60,14 +60,17 @@ describe('operator moves (D#483)', () => {
   const stageOf = async (id: string) => (await admin.query<{ stage: string }>(`SELECT stage FROM work_items WHERE id = $1`, [id])).rows[0]!.stage;
   const audits = async (t: SeedRefs) => (await admin.query<{ actor: string; action: string; payload: Record<string, unknown> }>(`SELECT actor, action, payload FROM audit_log WHERE account_id = $1 AND action LIKE 'work_item.%' ORDER BY created_at`, [t.accountId])).rows;
   const moves = async (id: string) => (await admin.query<{ from_stage: string; to_stage: string; source: string; source_ref: string }>(`SELECT from_stage, to_stage, source, source_ref FROM work_item_transitions WHERE work_item_id = $1 ORDER BY created_at`, [id])).rows;
+  const closings = async (id: string) => (await admin.query<{ transition_id: string; reason: string | null; closed_by: string | null }>(`SELECT transition_id, reason, closed_by FROM work_item_closings WHERE work_item_id = $1 ORDER BY closed_at`, [id])).rows;
 
-  it('Close: the stage, one control_plane transition and one audit row naming the person and the old stage, together', async () => {
+  it('Close: the stage, one control_plane transition, one closing row with no reason, and one audit row naming the person and the old stage, together', async () => {
     const t = await tenant();
     const { id } = await item(t, { stage: 'in_progress' });
     expect(await closeWorkItem(ctx(t, 'owner'), id)).toEqual({ workItemId: id, stage: 'closed' });
     expect(await stageOf(id)).toBe('closed');
-    expect(await moves(id)).toEqual([expect.objectContaining({ from_stage: 'in_progress', to_stage: 'closed', source: 'control_plane' })]);
+    const [move] = await moves(id);
+    expect(move).toMatchObject({ from_stage: 'in_progress', to_stage: 'closed', source: 'control_plane' });
     expect(await audits(t)).toEqual([{ actor: t.userId, action: 'work_item.closed', payload: expect.objectContaining({ work_item_id: id, from_stage: 'in_progress' }) }]);
+    expect(await closings(id)).toEqual([{ transition_id: expect.any(String), reason: null, closed_by: t.userId }]);
   });
 
   it('Reopen: closed -> triaged, one control_plane transition and one sent_back audit row carrying action reopen, together', async () => {
@@ -105,6 +108,7 @@ describe('operator moves (D#483)', () => {
     expect(await stageOf(id)).toBe('needs_human');
     expect(await moves(id)).toEqual([]);
     expect(await audits(t)).toEqual([]);
+    expect(await closings(id)).toEqual([]);
   });
 
   it.each(['pr_opened', 'changes_requested', 'review_passed', 'merged', 'closed_unmerged', 'closed'])('Close at %s is refused by the table and writes nothing', async (stage) => {
@@ -188,6 +192,7 @@ describe('operator moves (D#483)', () => {
     expect(lost.reason).toBeInstanceOf(OperatorRefusedError);
     expect(await moves(id)).toHaveLength(1);
     expect(await audits(t)).toHaveLength(1);
+    expect(await closings(id)).toHaveLength(1);
   });
 
   it('a live run refuses all three, under the lock', async () => {

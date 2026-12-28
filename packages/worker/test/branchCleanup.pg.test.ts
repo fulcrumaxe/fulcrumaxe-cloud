@@ -36,12 +36,14 @@ describe("branch cleanup sweep [pg]", () => {
   const OTHER_RUN = randomUUID();
 
   /** acme/widgets and acme/gadgets: branch -> head. `calls` is every request the client sent. */
-  const gh = { refs: new Map<string, string>(), protectedRefs: new Set<string>(), calls: [] as string[], down: false, stuck: null as RegExp | null, noInstall: false, repoGone: false, prs: new Map<number, { branch: string; sha: string; state: "open" | "closed"; fork?: string; base?: string }>(), issues: new Map<number, { state: "open" | "closed"; pull?: true }>(), issuesDown: false, listDown: false, fenced: [] as string[] };
+  const gh = { refs: new Map<string, string>(), protectedRefs: new Set<string>(), calls: [] as string[], bodies: [] as string[], down: false, stuck: null as RegExp | null, noInstall: false, repoGone: false, prs: new Map<number, { branch: string; sha: string; state: "open" | "closed"; fork?: string; base?: string }>(), issues: new Map<number, { state: "open" | "closed"; pull?: true }>(), issuesDown: false, listDown: false, fenced: [] as string[] };
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const inner = (async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
     gh.calls.push(`${method} ${url.pathname}${url.searchParams.has("base") ? "?base" : ""}`);
+    // D#1013: every PATCH/POST body sent to GitHub, so a test can pin that a close reason never reaches one (the issue and PR close calls send only `{ state }`).
+    if (init?.body !== undefined) gh.bodies.push(String(init.body));
     if (gh.down) return json(503, { message: "Service Unavailable", documentation_url: "https://docs.github.com/rest", status: "503" });
     if (method === "DELETE" && url.pathname === "/installation/token") return new Response(null, { status: 204 });
     const pr = /^\/repos\/([^/]+)\/([^/]+)\/pulls(?:\/(\d+))?$/.exec(url.pathname);
@@ -169,6 +171,7 @@ describe("branch cleanup sweep [pg]", () => {
     gh.refs.clear();
     gh.protectedRefs.clear();
     gh.calls.length = 0;
+    gh.bodies.length = 0;
     gh.down = false;
     gh.stuck = null;
     gh.noInstall = false;
@@ -457,6 +460,15 @@ describe("branch cleanup sweep [pg]", () => {
       }
     });
 
+    it("D#1013: a Close reason recorded for the item never reaches a word of the PATCH body that closes its private copy", async () => {
+      const SECRET_WORDS = "PEACHSHELL-CLOSE-REASON-WORDS";
+      await paired(A, 76, "runner_local", "pr_merged");
+      const transitionId = (await admin.query<{ id: string }>("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, source, source_ref, at) VALUES ($1, $2, 'needs_human', 'closed', 'control_plane', $3, now()) RETURNING id", [A.accountId, A.workItemId, `close:${randomUUID()}`])).rows[0]!.id;
+      await admin.query("INSERT INTO work_item_closings (transition_id, account_id, work_item_id, reason, closed_by) VALUES ($1, $2, $3, $4, NULL)", [transitionId, A.accountId, A.workItemId, SECRET_WORDS]);
+      expect(await sweep({ withPr: true })).toMatchObject({ prsClosed: 1 });
+      expect(gh.bodies.some((b) => b.includes(SECRET_WORDS))).toBe(false);
+    });
+
     it("an already closed copy is recorded as such and nothing is sent to close it (the branch is still removed)", async () => {
       const run = await paired(A, 72, "runner_local", "pr_merged", "closed");
       expect(await sweep({ withPr: true })).toMatchObject({ prsClosed: 0, deleted: 1, recorded: 1 });
@@ -595,6 +607,15 @@ describe("branch cleanup sweep [pg]", () => {
       expect(await run()).toMatchObject({ issuesClosed: 0 });
       expect(issueCalls()).toEqual([]);
       expect(gh.issues.get(203)!.state).toBe("open");
+    });
+
+    it("D#1013: a Close reason recorded for the item never reaches a word of the PATCH body that closes its private issue", async () => {
+      const SECRET_WORDS = "PEACHSHELL-ISSUE-REASON-WORDS";
+      await item(211, "pr_merged");
+      const transitionId = (await admin.query<{ id: string }>("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, source, source_ref, at) VALUES ($1, $2, 'needs_human', 'closed', 'control_plane', $3, now()) RETURNING id", [A.accountId, A.workItemId, `close:${randomUUID()}`])).rows[0]!.id;
+      await admin.query("INSERT INTO work_item_closings (transition_id, account_id, work_item_id, reason, closed_by) VALUES ($1, $2, $3, $4, NULL)", [transitionId, A.accountId, A.workItemId, SECRET_WORDS]);
+      expect(await run()).toMatchObject({ issuesClosed: 1 });
+      expect(gh.bodies.some((b) => b.includes(SECRET_WORDS))).toBe(false);
     });
 
     it.each([

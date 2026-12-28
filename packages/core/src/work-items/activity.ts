@@ -38,7 +38,7 @@ import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
 import { readUnverifiable } from './unverifiable.js';
-import { BACK_TO_DISCUSSION_REF_PREFIX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, approveBlockedFor, closeOnGithub, operatorActionsFor, operatorVerdict, readOperatorFacts, type ApproveBlockedCode, type OperatorAction } from './operatorActions.js';
+import { BACK_TO_DISCUSSION_REF_PREFIX, CLOSE_REASON_MAX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, approveBlockedFor, closeOnGithub, operatorActionsFor, operatorVerdict, readOperatorFacts, type ApproveBlockedCode, type OperatorAction } from './operatorActions.js';
 
 /**
  * What the pipeline is doing for one work item, read for the Pipeline app's detail panel. Read only: every value here
@@ -309,6 +309,8 @@ export interface WorkItemActivity {
   request_changes_blocked: 'live' | 'rounds' | null;
   /** The item's Request changes notes, newest last: who asked (`mine` when it was the caller), the note as written, and whether its fix round has taken it. */
   change_requests: ActivityChangeRequest[];
+  /** D#1013: the item's closings, newest last, at most `MAX_CLOSINGS`; present only while the item has at least one. */
+  closings?: ActivityClosing[];
 }
 
 /** One Request changes press. `state`: `waiting` (no fix run has taken the note yet), `sent` (the fix run `run_id` carried it), `dropped` (it was withdrawn). */
@@ -324,6 +326,17 @@ export interface ActivityChangeRequest {
 
 /** At most this many Request changes notes are listed (the newest). */
 export const MAX_CHANGE_REQUESTS = 10;
+
+/** D#1013: one Close. `name` is the closer's display name, null when it was the caller (`mine`) or that member left. `reason` as written, or null. */
+export interface ActivityClosing {
+  mine: boolean;
+  name: string | null;
+  reason: string | null;
+  at: string;
+}
+
+/** At most this many closings are listed (the newest). */
+export const MAX_CLOSINGS = 10;
 
 export interface ActivityCtx {
   pool: Pool;
@@ -530,6 +543,21 @@ export function safeModelText(text: string | null | undefined, max: number): str
 export function capText(text: string | null | undefined, max: number): string {
   const t = typeof text === 'string' ? text : '';
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+/**
+ * Like {@link capText}, but cuts by code points (`Array.from`), not UTF-16 units: a close reason is validated against
+ * `CLOSE_REASON_MAX` in code points (packages/core/src/work-items/operatorMoves.ts), so cutting it back by `.length`
+ * can split a surrogate pair (an emoji) in half.
+ */
+export function capTextCodePoints(text: string | null | undefined, max: number): string {
+  const t = typeof text === 'string' ? text : '';
+  const chars = Array.from(t);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : t;
+}
+
+function safeModelTextCodePoints(text: string | null | undefined, max: number): string {
+  return capTextCodePoints(redactText(typeof text === 'string' ? text : '', []), max);
 }
 
 function codeOrNull(value: unknown): string | null {
@@ -1345,6 +1373,19 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
 
     const approveBlocked = facts ? approveBlockedFor(facts) : null;
 
+    // D#1013: the item's closings, one capped query joining to the transition it is about, inside this same read.
+    const closingRows = (
+      await client.query<{ reason: string | null; closed_by: string | null; name: string | null; at: Date }>(
+        `SELECT left(c.reason, $3::int) AS reason, c.closed_by, COALESCE(NULLIF(u.name, ''), NULLIF(u.github_login, '')) AS name, t.at
+           FROM work_item_closings c
+           JOIN work_item_transitions t ON t.id = c.transition_id
+           LEFT JOIN users u ON u.id = c.closed_by
+          WHERE c.work_item_id = $1::uuid
+          ORDER BY t.at DESC, c.transition_id DESC LIMIT $2::int`,
+        [workItemId, MAX_CLOSINGS, CLOSE_REASON_MAX],
+      )
+    ).rows;
+
     return {
       stage: item.stage,
       halted: item.halted,
@@ -1407,6 +1448,16 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
         state: c.status === 'applied' ? ('sent' as const) : c.status === 'accepted' ? ('waiting' as const) : ('dropped' as const),
         run_id: c.applied_run_id,
       })),
+      ...(closingRows.length === 0
+        ? {}
+        : {
+            closings: closingRows.reverse().map((c) => ({
+              mine: c.closed_by === userId,
+              name: c.closed_by === userId ? null : c.name,
+              reason: c.reason === null ? null : safeModelTextCodePoints(c.reason, CLOSE_REASON_MAX),
+              at: c.at.toISOString(),
+            })),
+          }),
     };
   });
   // The merge gate's public-repo clamp (D#845 ON-10e2b): a repository that is not clearly private never auto-merges, whatever the settings say.

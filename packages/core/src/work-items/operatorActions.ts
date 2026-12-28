@@ -61,6 +61,8 @@ export const CLOSE_ON_GITHUB_STAGES: readonly string[] = Object.freeze(['pr_open
 export const REQUEST_CHANGES_REF_PREFIX = 'request_changes:';
 /** The most characters a Request changes note may hold (the corrections table's own limit is higher). */
 export const REQUEST_CHANGES_NOTE_MAX = 2000;
+/** The most characters a Close reason may hold (D#1013): a reason is a sentence, not a brief, so this is well under a Request changes note. */
+export const CLOSE_REASON_MAX = 500;
 
 /** What the table needs to know about an item and the person asking. */
 export interface OperatorFacts extends AdvanceFacts {

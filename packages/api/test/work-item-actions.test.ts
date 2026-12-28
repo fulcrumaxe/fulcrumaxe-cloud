@@ -576,15 +576,94 @@ describe('work item actions: back to discussion, treat as a feature, close', () 
       expect((await post(p, path(item))).status).toBe(200);
     });
 
-    it('a request body is refused and the item stays open', async () => {
+    it('no body, and an empty body, both still parse and close with no reason', async () => {
+      const p = await person('owner');
+      for (const body of [undefined, '{}']) {
+        const { item } = await seed(p.accountId, { stage: 'triaged' });
+        const res = await post(p, path(item), body === undefined ? {} : { body });
+        expect(res.status, String(body)).toBe(200);
+        const closing = await one<{ reason: string | null; closed_by: string }>('SELECT reason, closed_by FROM work_item_closings WHERE work_item_id = $1', [item]);
+        expect(closing, String(body)).toEqual({ reason: null, closed_by: p.userId });
+      }
+    });
+
+    it('an unknown field in the body is refused and the item stays open', async () => {
       const p = await person('owner');
       const { item } = await seed(p.accountId);
-      for (const body of ['{}', '{"anything":1}']) {
-        const res = await post(p, path(item), { body });
-        expect(res.status, body).toBeGreaterThanOrEqual(400);
-        expect(res.status, body).toBeLessThan(500);
-      }
+      const res = await post(p, path(item), { body: '{"anything":1}' });
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(res.status).toBeLessThan(500);
       await expectUntouched(p.accountId, item, 'needs_human');
+    });
+
+    it('a reason is trimmed, kept with the closing, and attributed to the caller', async () => {
+      const p = await person('owner');
+      const { item } = await seed(p.accountId, { stage: 'triaged' });
+      const res = await post(p, path(item), { body: JSON.stringify({ reason: '  Duplicate of an older item  ' }) });
+      expect(res.status).toBe(200);
+      const t = await one<{ id: string }>(`SELECT id FROM work_item_transitions WHERE work_item_id = $1 AND to_stage = 'closed'`, [item]);
+      const closing = await one<{ transition_id: string; reason: string; closed_by: string }>('SELECT transition_id, reason, closed_by FROM work_item_closings WHERE work_item_id = $1', [item]);
+      expect(closing).toEqual({ transition_id: t!.id, reason: 'Duplicate of an older item', closed_by: p.userId });
+    });
+
+    it('a reason of null, or whitespace-only, closes with no reason', async () => {
+      const p = await person('owner');
+      for (const reason of [null, '   ']) {
+        const { item } = await seed(p.accountId, { stage: 'triaged' });
+        const res = await post(p, path(item), { body: JSON.stringify({ reason }) });
+        expect(res.status, String(reason)).toBe(200);
+        const closing = await one<{ reason: string | null }>('SELECT reason FROM work_item_closings WHERE work_item_id = $1', [item]);
+        expect(closing!.reason, String(reason)).toBeNull();
+      }
+    });
+
+    it('a reason of 501 code points is 422 invalid_reason and nothing is written; exactly 500 is accepted', async () => {
+      const p = await person('owner');
+      const { item: tooLong } = await seed(p.accountId, { stage: 'triaged' });
+      const over = await post(p, path(tooLong), { body: JSON.stringify({ reason: 'x'.repeat(501) }) });
+      expect(over.status).toBe(422);
+      expect(await code(over)).toBe('invalid_reason');
+      await expectUntouched(p.accountId, tooLong, 'triaged');
+      expect(await one('SELECT 1 FROM work_item_closings WHERE work_item_id = $1', [tooLong])).toBeUndefined();
+
+      const { item: exact } = await seed(p.accountId, { stage: 'triaged' });
+      const ok = await post(p, path(exact), { body: JSON.stringify({ reason: 'x'.repeat(500) }) });
+      expect(ok.status).toBe(200);
+    });
+
+    it('a reason holding a NUL character is 422 invalid_reason and nothing is written', async () => {
+      const p = await person('owner');
+      const { item } = await seed(p.accountId, { stage: 'triaged' });
+      const res = await post(p, path(item), { body: JSON.stringify({ reason: 'bad\u0000reason' }) });
+      expect(res.status).toBe(422);
+      expect(await code(res)).toBe('invalid_reason');
+      await expectUntouched(p.accountId, item, 'triaged');
+    });
+
+    it('two presses with the same key and the same reason leave exactly one closed transition and one closing row; the same key with a different reason is 422 idempotency_key_reused and the first reason still stands; a second press with no key is 409 action_not_available, the one closing row unchanged', async () => {
+      const p = await person('owner');
+      const { item } = await seed(p.accountId, { stage: 'triaged' });
+      const body = JSON.stringify({ reason: 'first reason' });
+      const first = await post(p, path(item), { headers: { 'idempotency-key': 'close1' }, body });
+      expect(first.status).toBe(200);
+      const again = await post(p, path(item), { headers: { 'idempotency-key': 'close1' }, body });
+      expect(again.status).toBe(200);
+      expect(await stageOf(item)).toBe('closed');
+      expect(await one('SELECT 1 FROM work_item_transitions WHERE work_item_id = $1 AND to_stage = $2', [item, 'closed'])).toBeTruthy();
+      const transitionCount = (await admin.query('SELECT count(*)::int AS n FROM work_item_transitions WHERE work_item_id = $1', [item])).rows[0].n;
+      expect(transitionCount).toBe(1);
+      const closingRowsBefore = (await admin.query('SELECT reason FROM work_item_closings WHERE work_item_id = $1', [item])).rows;
+      expect(closingRowsBefore).toEqual([{ reason: 'first reason' }]);
+
+      const reused = await post(p, path(item), { headers: { 'idempotency-key': 'close1' }, body: JSON.stringify({ reason: 'a different reason' }) });
+      expect(reused.status).toBe(422);
+      expect(await code(reused)).toBe('idempotency_key_reused');
+      expect((await admin.query('SELECT reason FROM work_item_closings WHERE work_item_id = $1', [item])).rows).toEqual([{ reason: 'first reason' }]);
+
+      const noKey = await post(p, path(item), { body });
+      expect(noKey.status).toBe(409);
+      expect(await code(noKey)).toBe('action_not_available');
+      expect((await admin.query('SELECT reason FROM work_item_closings WHERE work_item_id = $1', [item])).rows).toEqual([{ reason: 'first reason' }]);
     });
 
     it("a malformed, an unknown and another account's id all get the same 404 body, and the other account's item stays open", async () => {

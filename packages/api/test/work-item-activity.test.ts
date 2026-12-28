@@ -5,7 +5,7 @@ import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { ACTIVITY_LIMITS, REVIEW_LIMIT_WAIT_CODE, REVIEW_SELF_CLEARING_WAIT_CODES, readOutcomeCodes, resetDisplayVisibilityCache, reviewerNoVerdictSentence } from '@fx/core/src/work-items/activity.js';
-import { requestChanges } from '@fx/core/src/work-items/operatorMoves.js';
+import { closeWorkItem, requestChanges } from '@fx/core/src/work-items/operatorMoves.js';
 import { maxFixRounds } from '@fx/spend';
 import { RUNNER_DAILY_LIMIT_PAUSE, RUNNER_DAILY_LIMIT_SENTENCE, SELF_CLEARING_REVIEW_WAITS, SELF_CLEARING_WAIT_SENTENCES, markBuildNeedsHuman } from '@fx/pipeline';
 import { handleApiRequest } from '../src/handler.js';
@@ -37,6 +37,7 @@ interface Activity {
   close_on_github: boolean;
   request_changes_blocked: 'live' | 'rounds' | null;
   change_requests: Array<{ mine: boolean; name: string | null; note: string; at: string; state: string; run_id: string | null }>;
+  closings?: Array<{ mine: boolean; name: string | null; reason: string | null; at: string }>;
 }
 
 /** D#483 P4: GET /api/v1/work-items/{id}/activity against real Postgres: what it reads, what it bounds, who may call it. */
@@ -1505,6 +1506,48 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       const body = (await (await get(itemId, owner)).json()) as Activity;
       expect(body.actions).toEqual([]);
       expect(body.request_changes_blocked).toBe('rounds');
+    });
+
+    it("D#1013: closings is present only for an item with at least one closing, newest last, each with mine, name, reason and at; another member reads the closer's name, not \"You\"", async () => {
+      const owner = await seedAccountWithMember(admin, { role: 'owner' });
+      const { itemId } = await seedItem(owner.accountId, { stage: 'triaged' });
+      const read = async (who: { accountId: string; userId: string }) => {
+        const body = (await (await get(itemId, who)).json()) as Activity;
+        expect(activityResponseSchema.parse(body)).toEqual(body);
+        return body;
+      };
+      expect((await read(owner)).closings).toBeUndefined();
+
+      await closeWorkItem({ pool: appUserPool, principal: { accountId: owner.accountId, userId: owner.userId, role: 'owner' } }, itemId, 'Duplicate of an older item');
+      let a = await read(owner);
+      expect(a.closings).toEqual([{ mine: true, name: null, reason: 'Duplicate of an older item', at: expect.any(String) }]);
+
+      // Another admin of the account reads the closer's name, not "You".
+      const other = randomUUID();
+      await admin.query(`INSERT INTO users (id, email, name) VALUES ($1, $2, 'Second Admin')`, [other, `${other}@example.test`]);
+      await admin.query(`INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, 'admin')`, [owner.accountId, other]);
+      const ownerName = (await admin.query<{ n: string | null }>(`SELECT COALESCE(NULLIF(name, ''), NULLIF(github_login, '')) AS n FROM users WHERE id = $1`, [owner.userId])).rows[0]!.n;
+      expect((await read({ accountId: owner.accountId, userId: other })).closings).toEqual([{ mine: false, name: ownerName, reason: 'Duplicate of an older item', at: expect.any(String) }]);
+
+      // Reopen, then close again with no reason: both closings are listed, oldest first (newest last).
+      await admin.query(`UPDATE work_items SET stage = 'triaged' WHERE id = $1`, [itemId]);
+      await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, source, source_ref, at) VALUES ($1, $2, 'closed', 'triaged', 'control_plane', $3, now())`, [owner.accountId, itemId, `reopen:${randomUUID()}`]);
+      await closeWorkItem({ pool: appUserPool, principal: { accountId: owner.accountId, userId: owner.userId, role: 'owner' } }, itemId, null);
+      a = await read(owner);
+      expect(a.closings).toEqual([
+        { mine: true, name: null, reason: 'Duplicate of an older item', at: expect.any(String) },
+        { mine: true, name: null, reason: null, at: expect.any(String) },
+      ]);
+    });
+
+    it('D#1013: a reason of 500 emoji is cut by code points, not UTF-16 units, so it comes back unchanged', async () => {
+      const owner = await seedAccountWithMember(admin, { role: 'owner' });
+      const { itemId } = await seedItem(owner.accountId, { stage: 'triaged' });
+      const reason = '\u{1F600}'.repeat(500);
+      await closeWorkItem({ pool: appUserPool, principal: { accountId: owner.accountId, userId: owner.userId, role: 'owner' } }, itemId, reason);
+      const body = (await (await get(itemId, owner)).json()) as Activity;
+      expect(activityResponseSchema.parse(body)).toEqual(body);
+      expect(body.closings).toEqual([{ mine: true, name: null, reason, at: expect.any(String) }]);
     });
 
     it('a live run hides every action; a finished one does not', async () => {

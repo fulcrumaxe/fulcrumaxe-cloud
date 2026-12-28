@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { requestRunAction } from "@fx/core/src/runActions/index.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { OperatorMovedOnError, OperatorRefusedError, RequestChangesNoteError, checkRespec, closeWorkItem, reopenWorkItem, requestChanges, requestPublicChangeAction, sendBackToDiscussion, treatAsFeature, verifyAgainWorkItem } from "@fx/core/src/work-items/operatorMoves.js";
-import { REQUEST_CHANGES_NOTE_MAX } from "@fx/core/src/work-items/operatorActions.js";
+import { CloseReasonError, OperatorMovedOnError, OperatorRefusedError, RequestChangesNoteError, checkRespec, closeWorkItem, reopenWorkItem, requestChanges, requestPublicChangeAction, sendBackToDiscussion, treatAsFeature, verifyAgainWorkItem } from "@fx/core/src/work-items/operatorMoves.js";
+import { CLOSE_REASON_MAX, REQUEST_CHANGES_NOTE_MAX } from "@fx/core/src/work-items/operatorActions.js";
 import type { OperatorVerdict } from "@fx/core/src/work-items/operatorActions.js";
 import { PERSON_ANSWERS, PERSON_NOTE_MAX } from "@fx/core/src/verify/personAnswers.js";
 import { PersonJudgeRefusedError, filePersonBugItem, judgePersonPoint } from "@fx/core/src/verify/personJudge.js";
@@ -89,10 +89,18 @@ async function driven(ctx: RouteContext, id: string, write: (move: Parameters<ty
   return { action_id: result.actionId, state: result.state as (typeof STATES)[number] };
 }
 
+/** The body of Close: the person's own words, optional, at most CLOSE_REASON_MAX characters (code points, checked in @fx/core); no maxlength here, so a client that sends nothing still parses. */
+const closeBody = z.object({ reason: z.string().nullable().optional() }).strict().optional();
+
 /** Close: no agent is involved, so it writes and answers. The pull-request stages are not closable from here (see CLOSE_ON_GITHUB_STAGES). */
-async function close(ctx: RouteContext, id: string) {
+async function close(ctx: RouteContext, id: string, reason: string | null | undefined) {
   if (!UUID_RE.test(id)) throw notFound();
-  const done = await guarded(() => closeWorkItem({ pool: ctx.pool, principal: ctx.principal, idempotencyKey: ctx.idempotencyKey || null }, id));
+  const done = await guarded(() =>
+    closeWorkItem({ pool: ctx.pool, principal: ctx.principal, idempotencyKey: ctx.idempotencyKey || null }, id, reason).catch((err: unknown) => {
+      if (err instanceof CloseReasonError) throw new ApiError(422, "invalid_reason", err.message);
+      throw err;
+    }),
+  );
   return { work_item_id: done.workItemId, stage: done.stage };
 }
 
@@ -412,14 +420,18 @@ export const workItemActionRoutes: RouteEntry[] = [
     operationId: "closeWorkItem",
     summary: "Close an open work item",
     description:
-      "Session only, owner or admin; a token is refused. Takes no request body. `Idempotency-Key` is optional. Moves an internal work item to `closed` and records an audit row with who closed it. Answers 200 `{ work_item_id, stage }` at once; no agent is involved. " +
-      "Allowed at `triaged`, `discussing`, `spec_ready`, `in_progress` and `needs_human` when no run is live (pending, running or paused: cancel it first). An item with an open pull request (`pr_opened`, `changes_requested`, `review_passed`) is not closed here: closing the pull request on GitHub moves it to `closed_unmerged` through the webhook. A merged or already closed item is refused.",
+      "Session only, owner or admin; a token is refused. Body `{ reason }`: the person's own words, optional, at most " +
+      `${CLOSE_REASON_MAX} characters (code points); a client that sends nothing still parses. ` +
+      "`Idempotency-Key` is optional. Moves an internal work item to `closed`, keeps the reason with that closing together with who closed it (empty or whitespace-only is no reason), and records an audit row with who closed it. Answers 200 `{ work_item_id, stage }` at once; no agent is involved. " +
+      "Allowed at `triaged`, `discussing`, `spec_ready`, `in_progress` and `needs_human` when no run is live (pending, running or paused: cancel it first). An item with an open pull request (`pr_opened`, `changes_requested`, `review_passed`) is not closed here: closing the pull request on GitHub moves it to `closed_unmerged` through the webhook (never with a reason). A merged or already closed item is refused.",
+    bodySchema: closeBody,
     responseSchema: closedSchema,
     extraResponses: {
       "403": SHARED_ERRORS,
       "409": "Error `action_not_available` (the work item is at a stage that cannot be closed from here, including an open pull request) or `already_running` (agents are working on it; cancel the run first).",
+      "422": `Error \`validation_failed\` or \`invalid_reason\` (the reason is longer than ${CLOSE_REASON_MAX} characters, or holds a character that cannot be stored); nothing is written.`,
     },
-    handler: (ctx, input) => close(ctx, input.params.id!),
+    handler: (ctx, input) => close(ctx, input.params.id!, (input.body as z.infer<typeof closeBody>)?.reason),
   },
   {
     ...common,
