@@ -4953,7 +4953,8 @@
                                 "spec_refused",
                                 "superseded",
                                 "review_limit_wait",
-                                "public_update_stopped"
+                                "public_update_stopped",
+                                "no_change"
                               ]
                             },
                             "reason": {

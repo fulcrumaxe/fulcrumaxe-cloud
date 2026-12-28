@@ -122,6 +122,17 @@ describe("branchState (A1 RunBranchState)", () => {
     expect(await port.branchState({ repo: REPO, branch: BRANCH, base: "main" })).toMatchObject({ exists: true, aheadBy: 0 });
   });
 
+  it("onlyEmptyCommits: true only when every added commit says it changes no file; a rename or a mode change is a changed file, and an unknown count proves nothing", async () => {
+    const at = { repo: REPO, branch: BRANCH, base: "main" };
+    expect(await setup({ branchFiles: [], aheadBy: 2 }).port.onlyEmptyCommits!(at)).toBe(true);
+    expect(await setup({ branchFiles: files(1, "RENAMED") }).port.onlyEmptyCommits!(at)).toBe(false);
+    for (const nodes of [[{ changedFilesIfAvailable: null }], []]) {
+      const { fake, port } = setup();
+      fake.inject = { label: /^A1 RunBranchCommits$/, reply: { status: 200, body: { data: { repository: { baseRef: { compare: { commits: { totalCount: nodes.length, nodes } } } } } } } };
+      expect(await port.onlyEmptyCommits!(at)).toBe(false);
+    }
+  });
+
   it("a base that is missing leaves aheadBy null (the caller reads null as no commit)", async () => {
     const { port } = setup();
     expect(await port.branchState({ repo: REPO, branch: BRANCH, base: "gone" })).toMatchObject({ exists: true, aheadBy: null });

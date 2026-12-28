@@ -798,7 +798,7 @@ export interface WriteRunStatusParams {
    * transaction as the status write, so a repeat `done` for the same run and generation can replay it (no column, no migration). `prNumber` is
    * the pull request the verdict is about (null when none exists); `prHttpStatus` is the status GitHub refused the pull request with (a number
    * only: never a GitHub message). */
-  runnerDone?: { prNumber: number | null; branch?: string; headOid?: string; prHttpStatus?: number; detail?: "renamed" | "unknown_change_type" | "no_file_list" };
+  runnerDone?: { prNumber: number | null; branch?: string; headOid?: string; prHttpStatus?: number; detail?: "renamed" | "unknown_change_type" | "no_file_list" | "no_file_change" | "no_branch" };
   /** D#2 H14c-5b-2a (C48 LIMIT-END): a limit ended this run resumably. Only
    * `running -> timed_out` with `run_time`/`model_calls`/`turns`/`silence`, or
    * `running -> killed_spend` with `per_run_usd`; anything else throws before

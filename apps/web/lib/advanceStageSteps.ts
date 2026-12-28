@@ -103,6 +103,8 @@ export interface BuildRunOutcome {
   baseFixOwed?: true;
   /** A fix round's envelope says it changed nothing because it cannot fix the finding (`cannot_fix`). The words stay in the run. */
   cannotFix?: true;
+  /** The build finished and changed no file (the cloud's own read of the branch): no pull request is opened for it and no review starts. */
+  changedNothing?: true;
 }
 
 /** D#6 R-CHK-3: what the driver keeps of a check fix round: fixed words and a run id. `escalated` is the plan's fix-round limit (the item goes to Needs human). */
@@ -122,7 +124,13 @@ export async function checkFixBody(worker: Pick<AdvanceFacade, "advanceStartChec
 }
 
 /** D#598 P1f-5c: the worker's settle for a paired sandbox build. Optional, so a worker built without it (or a test double) leaves the outcome as it always was. */
-export type BuildSettler = Partial<Pick<PlanePublish, "settlePairedBuild">>;
+export type BuildSettler = Partial<Pick<PlanePublish, "settlePairedBuild">> & Partial<Pick<AdvanceFacade, "advanceBuildChangedNothing">>;
+
+/** Ends an item whose build changed nothing. `unchanged` (a worker without the port included) leaves the driver on its ordinary way. */
+export async function noChangeBody(worker: Partial<Pick<AdvanceFacade, "advanceRecordNoChange">> | null, accountId: string, workItemId: string, runId: string): Promise<"closed" | "needs_person" | "unchanged"> {
+  if (!worker?.advanceRecordNoChange) return "unchanged";
+  return worker.advanceRecordNoChange(accountId, workItemId, runId);
+}
 
 export async function buildOutcomeBody(worker: (AdvanceWorker & BuildSettler) | null, accountId: string, runId: string): Promise<BuildRunOutcome> {
   if (!worker) return { status: "missing", done: true, hasSummary: false, queuedOnRunner: false, tailRunId: runId };
@@ -131,7 +139,10 @@ export async function buildOutcomeBody(worker: (AdvanceWorker & BuildSettler) | 
   // pull request and publishes the public change, before the driver looks for the pull request. The worker does nothing for any run it does not recognise, and a replay of this
   // step is harmless (the pull request is reused, the attempt exists). Nothing here changes the outcome that is returned.
   let baseFixOwed = false;
-  if (out.done && out.status === "succeeded" && out.runtime !== "runner" && worker.settlePairedBuild) {
+  // A build that changed no file gets no pull request, so it is asked before anything is opened.
+  const ended = out.done && (out.runtime === "runner" ? out.failureReason === "no_commit" : out.status === "succeeded");
+  const changedNothing = ended && (await worker.advanceBuildChangedNothing?.(accountId, out.tailRunId ?? runId)) === true;
+  if (out.done && !changedNothing && out.status === "succeeded" && out.runtime !== "runner" && worker.settlePairedBuild) {
     try {
       baseFixOwed = (await worker.settlePairedBuild({ accountId, executorRunId: out.tailRunId ?? runId }))?.baseFixOwed === true;
     } catch (err) {
@@ -141,7 +152,7 @@ export async function buildOutcomeBody(worker: (AdvanceWorker & BuildSettler) | 
   }
   const summary = out.envelope?.summary;
   const gaveUp = out.envelope?.cannot_fix;
-  return { status: out.status, done: out.done, hasSummary: typeof summary === "string" && summary.trim().length > 0, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason ? { failureReason: out.failureReason } : {}), ...(out.checkNotRun === "out_of_scope" || out.checkNotRun === "sandbox_unavailable" ? { checkNotRun: out.checkNotRun } : {}), ...(baseFixOwed ? { baseFixOwed: true as const } : {}), ...(isReason(gaveUp) ? { cannotFix: true } : {}) };
+  return { status: out.status, done: out.done, hasSummary: typeof summary === "string" && summary.trim().length > 0, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason ? { failureReason: out.failureReason } : {}), ...(out.checkNotRun === "out_of_scope" || out.checkNotRun === "sandbox_unavailable" ? { checkNotRun: out.checkNotRun } : {}), ...(baseFixOwed ? { baseFixOwed: true as const } : {}), ...(isReason(gaveUp) ? { cannotFix: true } : {}), ...(changedNothing ? { changedNothing: true as const } : {}) };
 }
 
 /** A `cannot_fix` that says something: at least three words. A placeholder ("n/a", "none", a single word) is not a reason. */

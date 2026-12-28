@@ -7,7 +7,7 @@ import { openInstallationHttp } from "../lib/github/installationHttp";
 import { publishLightSpecBody, startLightSpecBody, type LightPublished } from "../lib/advanceLightSteps";
 import { publishRespecBody, startRespecBody, type RespecPublished } from "../lib/advanceRespecSteps";
 import { loadBody, runOutcomeBody, startClassifyBody, triageBody, type ClassifyOutcome, type LoadedAdvance, type TriageLoaded } from "../lib/advanceSteps";
-import { buildBody, buildFailedBody, buildOutcomeBody, cancelRunBody, cancelStepRunsBody, checkFixBody, continueBody, type CheckFixOut, decisionBody, fixGateBody, followUpsBody, panelBody, specBody, stageBody, startGateBody, type BuildRunOutcome, type StepOutcome } from "../lib/advanceStageSteps";
+import { buildBody, buildFailedBody, buildOutcomeBody, cancelRunBody, cancelStepRunsBody, checkFixBody, continueBody, type CheckFixOut, decisionBody, fixGateBody, followUpsBody, noChangeBody, panelBody, specBody, stageBody, startGateBody, type BuildRunOutcome, type StepOutcome } from "../lib/advanceStageSteps";
 import {
   cancelBody,
   eventBody,
@@ -290,6 +290,11 @@ export async function advanceBuildStep(accountId: string, userId: string, workIt
 export async function advanceBuildOutcomeStep(accountId: string, runId: string): Promise<BuildRunOutcome> {
   "use step";
   return buildOutcomeBody(await getWorker(), accountId, runId);
+}
+
+export async function advanceNoChangeStep(accountId: string, workItemId: string, runId: string): Promise<"closed" | "needs_person" | "unchanged"> {
+  "use step";
+  return noChangeBody(await getWorker(), accountId, workItemId, runId);
 }
 
 /** D#6 R-CHK-3: the fix round after a build run whose approved check failed. */
@@ -1196,6 +1201,9 @@ async function buildPhase(args: AdvanceStartArgs, pinned: number | null): Promis
   }
   await advanceLogStep("advance.build_ended", { work_item_id: workItemId, run_id: runId, run_status: outcome.status, has_summary: outcome.hasSummary });
   if (outcome.status !== "succeeded") {
+    // A runner build that changed nothing ends with no commit: that is not a failed run.
+    const unchanged = outcome.changedNothing ? await endUnchanged(args, runId, outcome.tailRunId) : null;
+    if (unchanged !== null) return unchanged;
     // The run recorded is the end of the chain: the one whose summary and failure say why (a lost or limited run's child, or the last run when no child could be made).
     const recorded = await advanceBuildFailedStep(accountId, workItemId, outcome.tailRunId, outcome.status);
     // D#6 CHECKFIX-SUCCESS-AS-FAILED: the cloud's scope check refused the run's pull request (a file outside the Spec's list): the stop names that result, not a generic failed run.
@@ -1209,6 +1217,10 @@ async function buildPhase(args: AdvanceStartArgs, pinned: number | null): Promis
   const decision = await advanceDecisionStep(accountId, userId, workItemId, args.haltEpoch, outcome.tailRunId);
   if (isHaltReason(decision)) return haltedEnd(args, "decision");
   if (decision === "parked") return waitingOnAnswer(args, outcome.tailRunId);
+
+  // A build that changed no file has no pull request to wait for, and nothing to review.
+  const unchanged = outcome.changedNothing ? await endUnchanged(args, runId, outcome.tailRunId) : null;
+  if (unchanged !== null) return unchanged;
 
   // The run says it finished. The pull request it opened reaches the item through the webhook; give it a moment.
   let stage = await advanceStageStep(accountId, workItemId);
@@ -1303,6 +1315,16 @@ async function checkBuildPhase(args: AdvanceStartArgs, pinned: number | null, ex
   await buildStopped(args, executorRunId, "build_no_pull_request");
   await advanceLogStep("advance.build_checked", { work_item_id: workItemId, found: false, run_id: executorRunId, recorded: recorded.status });
   return { status: "failed", detail: "build_no_pull_request" };
+}
+
+/** Ends an item whose build changed nothing (a follow-up closes; anything else goes to a person). Null: nothing was decided, and the build is handled the ordinary way. */
+async function endUnchanged(args: AdvanceStartArgs, runId: string, tailRunId: string): Promise<Result | null> {
+  const how = await advanceNoChangeStep(args.accountId, args.workItemId, tailRunId);
+  if (how === "unchanged") return null;
+  await advanceLogStep("advance.build_changed_nothing", { work_item_id: args.workItemId, run_id: runId, ended: how });
+  if (how === "closed") return { status: "closed", detail: "build_no_change" };
+  await buildStopped(args, tailRunId, "build_no_change");
+  return { status: "failed", detail: "build_no_change" };
 }
 
 /** A build that ended without a pull request, as a fact of the item: a fixed code and the executor's run, whose summary says why. */

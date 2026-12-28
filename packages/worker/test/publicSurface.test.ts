@@ -58,6 +58,8 @@ describe("C70 / CARRY-8: what createWorker hands a web route", () => {
     const worker = await createWorker(OPTIONS);
     expect(Object.keys(worker).sort()).toEqual([
       "advanceBuild",
+      // A build that changed no file: the read of its branch, and the end of its item. Ids in, a yes/no or a fixed word out.
+      "advanceBuildChangedNothing",
       "advanceBuildFailed",
       "advanceCancel",
       "advanceCancelStepRuns",
@@ -79,6 +81,7 @@ describe("C70 / CARRY-8: what createWorker hands a web route", () => {
       "advanceRecordEvent",
       "advanceRecordFollowUps",
       "advanceRecordMergeOnly",
+      "advanceRecordNoChange",
       "advanceRecordRound",
       "advanceRespec",
       "advanceReviewRuns",

@@ -1818,6 +1818,17 @@ describe("D#598 P1g-1: a public pull request update that stopped is drawn as wha
       expect(noticeBanner({ notice: { kind: "public_update_stopped", reason } })).toEqual({ kind: "public_update_stopped", title: "", lead: "", tail: "", reason });
     }
   });
+  it("a build that changed nothing shows the server's sentence under its own test id, without the failed-build words", async () => {
+    for (const stage of ["closed", "needs_human"]) {
+      const reason = "Nothing needed changing. No pull request was opened.";
+      const panel = createInsightPanel({ call: vi.fn(async () => ({ ...structuredClone(OK), stage, notice: { kind: "no_change", reason } })), setInterval: () => 1, clearInterval: () => {} });
+      panel.start("item-1");
+      await flush();
+      expect(byId(panel.el, "pl-no-change"), stage).toHaveLength(1);
+      expect(byId(panel.el, "pl-needs-human"), stage).toHaveLength(0);
+      expect(byId(panel.el, "pl-notice-reason")[0].textContent, stage).toBe(reason);
+    }
+  });
   it("the card for a merged item and for a closed-unmerged item shows the sentence under its own test id, not 'Needs a person'", async () => {
     for (const [stage, reason] of SENTENCES_BY_STAGE) {
       const data = { ...structuredClone(OK), stage, notice: { kind: "public_update_stopped", reason } };

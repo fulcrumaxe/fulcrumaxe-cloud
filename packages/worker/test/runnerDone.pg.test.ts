@@ -1106,7 +1106,7 @@ describe("runner done [pg]", () => {
       expect(repo.pulls[0]).toMatchObject({ draft: false, state: "open", head: BRANCH(id, g), title: "Add the footer" });
       expect(fake.denied).toBe(0);
       expect([...new Set(fake.calls.map((c) => c.label.split(" ")[0]))].sort()).toEqual(["A1", "A2", "A3", "A4"]);
-      expect(fake.calls.map((c) => c.label)).toEqual(["A2", "A1 RunBranchState", "A3", "A4", "A1 PullRequestFiles", "A1 MarkReady"]);
+      expect(fake.calls.map((c) => c.label)).toEqual(["A2", "A1 RunBranchState", "A1 RunBranchCommits", "A3", "A4", "A1 PullRequestFiles", "A1 MarkReady"]);
       expect(runnerKeyed).toBeTruthy();
 
       // The idempotent repeat: the same reply, no GitHub call, no second write.

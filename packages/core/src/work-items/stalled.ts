@@ -123,6 +123,7 @@ export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   merge_queue_retry_used: "GitHub's merge queue removed this pull request again after the one automatic retry, so the pipeline stopped for a person.",
   review_key_missing: 'The review needs a model key and there is none, so it did not start.',
   build_no_pull_request: 'The build finished without opening a pull request.',
+  build_no_change: 'Nothing needed changing.',
   build_wait_timeout: 'The build ran out of time and was stopped.',
   build_check_rounds_used: "The build's checks kept failing and the automatic fixes are used up.",
   build_scope_violation: "The build changed files outside the Spec's file list, so the pull request was closed and its branch kept. Open the card for the files.",

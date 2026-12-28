@@ -646,8 +646,12 @@ describe("the local-only GitHub allowlist (D#6 R2b-3, body criterion 9, C22 sect
   });
 
   describe("the GraphQL documents", () => {
-    it("are the four named in the Specs, and nothing else", () => {
-      expect(Object.keys(GITHUB_GRAPHQL_DOCUMENTS)).toEqual(["RunBranchState", "PullRequestFiles", "MarkReady", "CommitChecks"]);
+    it("RunBranchCommits reads one number per added commit and nothing else", () => {
+      expect(GITHUB_GRAPHQL_DOCUMENTS.RunBranchCommits).toContain("commits(first: 100) { totalCount nodes { changedFilesIfAvailable } }");
+    });
+
+    it("are the five fixed documents, and nothing else", () => {
+      expect(Object.keys(GITHUB_GRAPHQL_DOCUMENTS)).toEqual(["RunBranchState", "RunBranchCommits", "PullRequestFiles", "MarkReady", "CommitChecks"]);
       expect(Object.isFrozen(GITHUB_GRAPHQL_DOCUMENTS)).toBe(true);
       for (const [op, document] of Object.entries(GITHUB_GRAPHQL_DOCUMENTS)) expect(document).toMatch(new RegExp(`^(?:query|mutation) ${op}\\(`));
     });

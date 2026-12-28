@@ -32,6 +32,8 @@ import { askForRoom, type RaiseEnvelopeAsk } from "./envelopeAsk.js";
 import { ingestRunMemoryProposals } from "./memoryIntake.js";
 import { isItemWaitingOnAnswer } from "@fx/db/src/decisionAsks.js";
 import { reconcileHolder, reconcileSlotHolders, type PrStateOpen } from "./prSlotReconcile.js";
+import { buildChangedNothing, recordNoChange, type NoChangeReads, type NoChangeRecorded } from "./noChange.js";
+import { NO_CHANGE_FAILURE_CODE } from "@fx/core/src/work-items/noChange.js";
 import type { DecisionIntake, DecisionStepCode } from "./decisionIntake.js";
 import { parseDecisionSnapshot, writeDecisionSnapshot, type DecisionOffer, type DecisionSnapshot } from "./decisionSnapshot.js";
 import { decisionOfferForItem, decisionStartFor } from "./decisionStart.js";
@@ -298,6 +300,8 @@ export interface AdvanceModuleDeps {
    * Absent, starts behave exactly as they always did and nothing is queued.
    */
   capacity?: (CapacityPort & { claimPass(): Promise<number> }) | null;
+  /** What `advanceBuildChangedNothing` reads a sandbox build's branch with. Absent, no sandbox build is ever read as having changed nothing. */
+  noChange?: NoChangeReads | null;
   /** D#7 DP4b-2: reads a succeeded executor run's decision fields (receipts, asks, refusals) on the receipt login. Absent, `advanceDecision` answers `none`. */
   decisionIntake?: DecisionIntake | null;
   /** D#7 start gate (b): the stage driver's call into `decideStart` on the receipt login. Absent, `advanceStartGate` lets the advance go on (nothing is recorded). */
@@ -815,6 +819,10 @@ export interface AdvanceFacade {
    * text crosses into the workflow). Never throws; a repeat records nothing new.
    */
   advanceRecordFollowUps(accountId: string, runId: string): Promise<void>;
+  /** True only when this run was a build that finished and changed no file, by the cloud's own read of its branch (noChange.ts). Reads only. */
+  advanceBuildChangedNothing(accountId: string, runId: string): Promise<boolean>;
+  /** Ends an item whose build changed nothing: a follow-up closes, anything else goes to a person. */
+  advanceRecordNoChange(accountId: string, workItemId: string, runId: string): Promise<NoChangeRecorded>;
   /** D#483 P2: records a build that ended without a pull request as `in_progress -> needs_human`. `code` is a fixed word. */
   advanceBuildFailed(accountId: string, workItemId: string, runId: string | null, code: string, attempt?: string): Promise<AdvanceStepResult>;
   /**
@@ -1798,6 +1806,16 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     await recordRunFollowUps(runnerPool, accountId, runId);
   }
 
+  async function advanceBuildChangedNothing(accountId: string, runId: string): Promise<boolean> {
+    if (!UUID_RE.test(accountId) || !UUID_RE.test(runId)) return false;
+    return buildChangedNothing(runnerPool, deps.noChange ?? {}, accountId, runId);
+  }
+
+  async function advanceRecordNoChange(accountId: string, workItemId: string, runId: string): Promise<NoChangeRecorded> {
+    if (!UUID_RE.test(accountId) || !UUID_RE.test(workItemId) || !UUID_RE.test(runId)) return "unchanged";
+    return recordNoChange(runnerPool, accountId, { workItemId, runId }, () => advanceBuildFailed(accountId, workItemId, runId, NO_CHANGE_FAILURE_CODE));
+  }
+
   async function advancePrFound(who: AdvanceStepWho, prNumber: number): Promise<AdvanceStepResult> {
     if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId) || !Number.isSafeInteger(prNumber) || prNumber <= 0) return { status: "refused", reason: "invalid_input" };
     const bad = await guardStep(who);
@@ -2729,6 +2747,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     advanceBuildFailed,
     advanceDecision,
     advanceRecordFollowUps,
+    advanceBuildChangedNothing,
+    advanceRecordNoChange,
     advancePrFound,
     advanceLightSpec,
     advanceRespec,
