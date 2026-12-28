@@ -514,8 +514,10 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
             redirect: "error",
             signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
           });
-        } catch {
+        } catch (err) {
           // fx-swallow-ok: rethrown as a fixed-message error; the original's text can carry the request URL and headers
+          // A moved issue answers 301, which is refused (`redirect: "error"`): for this kind that is not passing trouble, so it is named apart.
+          if (kind === "item_issue_close" && (err as { cause?: { message?: unknown } } | null)?.cause?.message === "unexpected redirect") throw new InstallationHttpError("redirect_refused");
           throw new InstallationHttpError("request_failed");
         }
         const text = await res.text();

@@ -387,7 +387,7 @@ export async function recordQueueMerge(client: PoolClient, workItemId: string, e
   // the stale pull-request read does not look at it) and the private pull request and issue would stay open. The delivery that follows changes nothing.
   await recordOwnPublicMerge(client, workItemId, prNumber, intoDefault);
   try {
-    await recordStage(client, { workItemId, toStage: "merged", at, source: "webhook", sourceRef: `merge_queue:${entryId}` });
+    await recordStage(client, { workItemId, toStage: "merged", at, source: "webhook", sourceRef: `merge_queue:${entryId}`, intoDefault });
   } catch (err) {
     // fx-swallow-ok: the queue entry's own merge stands; the webhook and the slot sweep still look at an item that could not move here
     if (!(err instanceof IllegalStageTransitionError || err instanceof StageInputError)) throw err;

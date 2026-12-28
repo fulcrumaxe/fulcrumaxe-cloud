@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import { assertActiveMembership } from '../tenancy/scopedAccess.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { advanceActionFor } from './advance.js';
+import { readSplitState, type SplitHoldKind } from './splitComplete.js';
 import { SESSION_OVERWRITTEN_SENTENCE } from './baseSync.js';
 import { CONFLICT_ROUND_UNAVAILABLE_SENTENCE } from './conflictRound.js';
 import { CI_CANCELLED_PREFIX, CI_MISSING_PREFIX, CI_REPLACED_PREFIX, CI_MORE_PREFIX, decodeCheckName, CI_RUNNING_PREFIX, protectedFileNote } from './driverEvents.js';
@@ -237,6 +238,8 @@ export interface StallFacts {
   judgedPr?: number;
   /** A planned part at Triaged that a person should hear about: `part_closed` or `part_not_arrived` (`planned_pr_child_hold`). */
   partHold?: string | null;
+  /** A split item whose parts have all stopped moving, one of which does not count (`readSplitState`). */
+  splitHold?: { kind: SplitHoldKind; part: string; since: Date } | null;
 }
 
 export interface Stall {
@@ -271,6 +274,14 @@ export const PART_HOLD_WORDS: Readonly<Record<string, string>> = Object.freeze({
   part_not_arrived: 'A part this one needs merged more than two hours ago and has not arrived in the private repository, so this one still waits. Bring the private repository up to date with the public one; it then goes on by itself. If it has arrived and this one still waits (the repository may be too large to check, or the public one not connected here), start it from its card.',
 });
 
+/** What is said about a split item that does not close by itself because of one part (splitComplete.ts). */
+export const SPLIT_HOLD_WORDS: Readonly<Record<SplitHoldKind, (part: string) => string>> = Object.freeze({
+  closed_unmerged: (part: string) => `The part “${part}” was closed without being merged, so this item does not close by itself. If the work is not needed, or has been done another way, close this item; otherwise plan that part again as a new item.`,
+  closed: (part: string) => `The part “${part}” was closed without being merged, so this item does not close by itself. Reopen that part, or close this item.`,
+  off_main: (part: string) => `The part “${part}” was merged into a branch other than main, so this item does not close by itself. Once you see that change in main, close this item.`,
+  unknown: (part: string) => `It is not on record whether “${part}” reached main, so this item does not close by itself. Check main, then close this item.`,
+});
+
 /** Pure: whether the facts describe a stalled item, and what to say about it. */
 export function classifyStall(f: StallFacts): Stall | null {
   if (f.partHold !== undefined && f.partHold !== null) {
@@ -279,6 +290,7 @@ export function classifyStall(f: StallFacts): Stall | null {
   }
   if (!STALL_STAGES.includes(f.stage)) return null;
   if (f.halted || f.liveRun || f.pendingRequest || f.waitingAsk) return null;
+  if (f.splitHold !== undefined && f.splitHold !== null) return { code: 'stopped', why: SPLIT_HOLD_WORDS[f.splitHold.kind](f.splitHold.part), since: f.splitHold.since };
   const last = f.last;
   const sentenceFor = (code: string | null, fallback: string, reasons: readonly string[] = []): string => {
     if (code === 'ci_wait_timeout') return ciWaitTimeoutWords(reasons, STALL_ACTION_LABELS[f.stage] ?? 'Continue the review');
@@ -446,13 +458,21 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
         WHERE w.account_id = $1::uuid AND w.provenance = 'internal' AND w.repo_id IS NOT NULL
           -- A planned part has no issue number of its own; it is listed only while the database says a person should hear about its wait.
           AND ((w.gh_number IS NOT NULL AND w.stage = ANY($2::text[]))
-               OR (w.stage = 'triaged' AND w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL AND planned_pr_child_hold(w.id, $3::interval) IS NOT NULL))`,
+               OR (w.stage = 'triaged' AND w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL AND planned_pr_child_hold(w.id, $3::interval) IS NOT NULL)
+               -- A split item need not have an issue number.
+               OR (w.stage = 'spec_ready' AND EXISTS (SELECT 1 FROM work_items c WHERE c.account_id = w.account_id AND c.parent_id = w.id AND c.planned_pr_key IS NOT NULL)))`,
       [accountId, [...STALL_STAGES], PART_ARRIVAL_NOTICE],
     );
+    const splitHolds = new Map<string, NonNullable<StallFacts['splitHold']>>();
+    for (const r of res.rows) {
+      if (r.stage !== 'spec_ready') continue;
+      const split = await readSplitState(client, accountId, r.id, now.getTime());
+      if (split.state === 'held') splitHolds.set(r.id, { kind: split.kind, part: split.part, since: split.since });
+    }
     // Needs a person holds for a missing verdict (Approve re-enters the review) or is a build to run again: the one definition the approve route uses.
     const holds = new Set<string>();
     for (const r of res.rows) if (r.stage === 'needs_human' && (await readReviewHold(client, r.id))) holds.add(r.id);
-    return res.rows.map((r) => ({ ...r, hold: holds.has(r.id) }));
+    return res.rows.map((r) => ({ ...r, hold: holds.has(r.id), split_hold: splitHolds.get(r.id) ?? null }));
   });
   const found: StalledItem[] = [];
   for (const r of rows) {
@@ -461,6 +481,7 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
       halted: r.halted,
       startBlock: r.start_block,
       partHold: r.part_hold,
+      splitHold: r.split_hold,
       liveRun: r.live_run,
       pendingRequest: r.pending_request,
       waitingAsk: r.waiting_ask,
@@ -477,8 +498,8 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
       stage: r.stage,
       code: stall.code,
       why: stall.why,
-      // For a fixed install cause the reviewers would end the same way again, so the row offers no button.
-      actionLabel: fixedCauseSentence(r.last_code, r.last_reasons ?? []) !== null ? null : stallActionLabel(r.stage, { discussionId: r.discussion_id, kind: r.kind, hasSpec: r.has_spec, noVerdictHold: r.hold, followUp: r.follow_up, prOpen: r.stage === 'needs_human' && r.needs_human_from !== null && CLOSE_ON_GITHUB_STAGES.includes(r.needs_human_from) }),
+      // For a fixed install cause the reviewers would end the same way again, so the row offers no button. A held split item is never built itself.
+      actionLabel: r.split_hold !== null ? null : fixedCauseSentence(r.last_code, r.last_reasons ?? []) !== null ? null : stallActionLabel(r.stage, { discussionId: r.discussion_id, kind: r.kind, hasSpec: r.has_spec, noVerdictHold: r.hold, followUp: r.follow_up, prOpen: r.stage === 'needs_human' && r.needs_human_from !== null && CLOSE_ON_GITHUB_STAGES.includes(r.needs_human_from) }),
       since: stall.since,
     });
   }

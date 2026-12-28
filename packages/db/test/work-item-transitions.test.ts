@@ -102,6 +102,8 @@ describe('work_item_transitions (D#45 S1)', () => {
           'source_ref',
           'run_id',
           'created_at',
+          // D#598 (1262): whether a move to `merged` reached the default branch.
+          'merged_into_default',
         ]),
       );
       expect(byName.get('id')!.data_type).toBe('uuid');

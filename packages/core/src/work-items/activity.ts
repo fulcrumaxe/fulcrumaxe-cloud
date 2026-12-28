@@ -40,6 +40,7 @@ import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
 import { readUnverifiable } from './unverifiable.js';
+import { SPLIT_COMPLETE_REASON, SPLIT_COMPLETE_REF_PREFIX, SPLIT_ISSUE_LEFT_REASON, SPLIT_ISSUE_LEFT_REF_PREFIX } from './splitComplete.js';
 import { BACK_TO_DISCUSSION_REF_PREFIX, CLOSE_REASON_MAX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, approveBlockedFor, closeOnGithub, operatorActionsFor, operatorVerdict, readOperatorFacts, type ApproveBlockedCode, type OperatorAction } from './operatorActions.js';
 
 /**
@@ -1402,13 +1403,19 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
     // D#1013: the item's closings, one capped query joining to the transition it is about, inside this same read.
     const closingRows = (
       await client.query<{ reason: string | null; closed_by: string | null; name: string | null; at: Date }>(
-        `SELECT left(c.reason, $3::int) AS reason, c.closed_by, COALESCE(NULLIF(u.name, ''), NULLIF(u.github_login, '')) AS name, t.at
-           FROM work_item_closings c
-           JOIN work_item_transitions t ON t.id = c.transition_id
-           LEFT JOIN users u ON u.id = c.closed_by
-          WHERE c.work_item_id = $1::uuid
-          ORDER BY t.at DESC, c.transition_id DESC LIMIT $2::int`,
-        [workItemId, MAX_CLOSINGS, CLOSE_REASON_MAX],
+        `SELECT reason, closed_by, name, at FROM (
+           SELECT left(c.reason, $3::int) AS reason, c.closed_by, COALESCE(NULLIF(u.name, ''), NULLIF(u.github_login, '')) AS name, t.at, c.transition_id
+             FROM work_item_closings c
+             JOIN work_item_transitions t ON t.id = c.transition_id
+             LEFT JOIN users u ON u.id = c.closed_by
+            WHERE c.work_item_id = $1::uuid
+           UNION ALL
+           -- A split item the app closed because it was done: no person and no stored row; the transition's ref says why (splitComplete.ts).
+           SELECT CASE WHEN starts_with(t.source_ref, $6::text) THEN $7::text ELSE $5::text END, NULL, 'the app', t.at, t.id FROM work_item_transitions t
+            WHERE t.work_item_id = $1::uuid AND t.to_stage = 'closed' AND starts_with(t.source_ref, $4::text)
+         ) x
+         ORDER BY at DESC, transition_id DESC LIMIT $2::int`,
+        [workItemId, MAX_CLOSINGS, CLOSE_REASON_MAX, SPLIT_COMPLETE_REF_PREFIX, SPLIT_COMPLETE_REASON, SPLIT_ISSUE_LEFT_REF_PREFIX, SPLIT_ISSUE_LEFT_REASON],
       )
     ).rows;
 

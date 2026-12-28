@@ -203,7 +203,7 @@ export const followUpRoutes: RouteEntry[] = [
         const e = error as { code?: string; message?: string } | null;
         if (e?.code === "42501") throw new ForbiddenError("only an owner or admin can do this");
         if (e?.code === "P0002") throw notFound();
-        if (e?.code === "55000" && e.message === "parent_closed") throw new ApiError(409, "parent_closed", "the work item closed, so this follow-up cannot become an item");
+        if (e?.code === "55000" && e.message === "parent_closed") throw new ApiError(409, "parent_closed", "the work item is closed, so this follow-up cannot become an item; reopen the work item first");
         throw error;
       }
     },

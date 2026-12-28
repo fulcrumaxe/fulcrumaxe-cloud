@@ -12,6 +12,8 @@ import { approveSubItemIn, SubItemApprovalError } from "@fx/core/src/decisions/a
 import { autostartRoom, weekStartUtc } from "@fx/spend";
 import { reportError } from "@fx/telemetry";
 import { createEnvelopeAsk } from "./envelopeAsk.js";
+import { closePrivateIssue, issueCloseIsFinal, type IssueCloseOpen } from "./privateIssueClose.js";
+import { closeSplitParent, readSplitState } from "@fx/core/src/work-items/splitComplete.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 
 /**
@@ -90,6 +92,8 @@ export interface AutoStartCounts {
   follow_ups?: FollowUpPassCounts;
   /** D#483 S5-b2d-2b: the launch pass for follow-up children, counted like the child pass (absent while the flag is off or the time budget is used up). */
   follow_up_launches?: ChildPassCounts;
+  /** Split items closed because they are done (absent when no item was worth looking at). */
+  split_done?: SplitDonePassCounts;
   /** When some proposal waits only for room: the Monday 00:00 UTC the weekly limit renews. */
   renews_at?: string;
 }
@@ -109,6 +113,9 @@ export interface ChildPassCounts {
   /** D#587 bug 169: children the pass had listed but did not get to because its time budget ran out (0 when it finished the list). */
   cut_short?: number;
 }
+/** The split-parent pass's counts. `not_done` is a listed item that is not done yet; `failed` includes one left open for another try at its issue; `issue_left` is one closed although GitHub will not close its issue. */
+export interface SplitDonePassCounts { listed: number; closed: number; not_done: number; issue_left: number; failed: number; cut_short?: number }
+
 export const AUTOSTART_CHILD_LIST_PAGE = 50;
 /** The most children one pass reads from a lister (names only). More than this and the rest wait for a pass that starts elsewhere in the list. */
 export const AUTOSTART_CHILD_LIST_CAP = 2000;
@@ -128,6 +135,8 @@ export interface AutoStartDeps {
   child?: ChildLaunchDeps;
   /** D#483 S5-b2d-2a: pipeline's `FOLLOW_UP_CHILD_START_SUPPORTED`. False or absent: the follow-up pass lists and makes nothing. */
   followUp?: { childStartSupported: boolean };
+  /** Opens the client that closes a done split item's own issue (apps/web binds it). Absent: the item closes and its issue is left as it is. */
+  closeIssue?: IssueCloseOpen;
   now?(): Date;
   warn?(line: string): void;
   /** D#587 bug 169: where in a lister's list a pass starts (0 up to just under 1). Absent: random, so held children at the front of the list cannot keep the later ones out of every pass's time budget. */
@@ -574,7 +583,60 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     await sweepReleased(counts);
     await sweepFollowUps(counts);
     await sweepChildren(counts, true);
+    await sweepSplitDone(counts);
     return finish(counts);
+  }
+
+  /**
+   * Closes the split items that are done (splitComplete.ts says what that is). The item's issue is closed first: while GitHub is in trouble the item stays open, so a later
+   * pass tries again. When GitHub will never close it (gone, moved, refused, app removed) the item closes and History says the issue was left.
+   */
+  async function sweepSplitDone(counts: AutoStartCounts): Promise<void> {
+    const rows = await listChildren<{ account_id: string; child_id: string }>("SELECT account_id, parent_id AS child_id, created_at FROM split_parent_done_list_due($1::integer, $2::timestamptz, $3::uuid)");
+    if (rows.length === 0) return;
+    const c: SplitDonePassCounts = { listed: rows.length, closed: 0, not_done: 0, issue_left: 0, failed: 0, cut_short: 0 };
+    counts.split_done = c;
+    const passStart = now().getTime();
+    for (const [i, r] of rows.entries()) {
+      if (now().getTime() - passStart > AUTOSTART_PASS_BUDGET_MS) {
+        c.cut_short = rows.length - i;
+        reportCutShort("split_done", c.cut_short);
+        return;
+      }
+      try {
+        const first = await withTenant(deps.receiptPool, r.account_id, (client) => readSplitState(client, r.account_id, r.child_id, now().getTime(), true));
+        if (first.state !== "done") {
+          c.not_done += 1;
+          continue;
+        }
+        let left = false;
+        if (first.issue !== null && deps.closeIssue) {
+          try {
+            left = (await closePrivateIssue(deps.closeIssue, first.issue)) === "private_issue_not_found";
+          } catch (err) {
+            // fx-swallow-ok: counted and reported. A refusal that will not pass closes the item and History says the issue was left; anything else leaves it open for a later pass.
+            reportError(err, { stage: "auto_start.split_issue" });
+            warn(JSON.stringify({ event: "auto_start.split_issue_unclosed" }));
+            if (!issueCloseIsFinal(err)) {
+              c.failed += 1;
+              continue;
+            }
+            left = true;
+          }
+        }
+        // Read again in the closing transaction: a part or a follow-up may have appeared while GitHub was asked.
+        const closed = await withTenant(deps.receiptPool, r.account_id, async (client) => {
+          const again = await readSplitState(client, r.account_id, r.child_id, now().getTime(), true);
+          return again.state === "done" && (await closeSplitParent(client, r.child_id, again.specVersionId, left));
+        });
+        c[closed ? "closed" : "not_done"] += 1;
+        if (closed && left) c.issue_left += 1;
+      } catch (err) {
+        reportError(err, { stage: "auto_start.split_done" });
+        warn(JSON.stringify({ event: "auto_start.split_done_failed" }));
+        c.failed += 1;
+      }
+    }
   }
 
   function finish(counts: AutoStartCounts): AutoStartCounts {
@@ -583,7 +645,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     warn(JSON.stringify({
       event: "auto_start.pass",
       proposals: { cut_short: counts.cut_short ?? 0, listed: counts.listed, started: counts.started, asked: counts.asked, held_by_rule: counts.held_by_rule, no_room: counts.no_room, not_ready: counts.not_ready, replayed: counts.replayed, failed: counts.failed },
-      children: part(counts.children), released: counts.released ?? null, follow_ups: counts.follow_ups ?? null, follow_up_launches: part(counts.follow_up_launches),
+      children: part(counts.children), released: counts.released ?? null, follow_ups: counts.follow_ups ?? null, follow_up_launches: part(counts.follow_up_launches), ...(counts.split_done ? { split_done: counts.split_done } : {}),
     }));
     // A start the dial filed is an advance request row written by a definer, which sends no kick: without the marker the gated run-action cron would leave it
     // for its half-hour backstop.

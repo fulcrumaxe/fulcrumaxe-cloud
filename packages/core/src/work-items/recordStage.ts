@@ -36,6 +36,8 @@ export interface RecordStageInput {
    * Spec published by a signed-in person).
    */
   actor?: 'automatic' | 'person';
+  /** `merged` only: whether the merge went into the repository's default branch. Kept on the transition; left out, it is not known, and nothing assumes it did. */
+  intoDefault?: boolean;
 }
 
 export type RecordStageResult =
@@ -126,10 +128,10 @@ export async function recordStage(
 
   const inserted = await client.query<{ id: string }>(
     `INSERT INTO work_item_transitions
-       (account_id, work_item_id, from_stage, to_stage, reviewer, at, source, source_ref, run_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       (account_id, work_item_id, from_stage, to_stage, reviewer, at, source, source_ref, run_id, merged_into_default)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      RETURNING id`,
-    [accountId, workItemId, fromStage, toStage, reviewer, at, source, sourceRef, runId],
+    [accountId, workItemId, fromStage, toStage, reviewer, at, source, sourceRef, runId, toStage === 'merged' ? (input.intoDefault ?? null) : null],
   );
   const transitionId = inserted.rows[0]!.id;
 
