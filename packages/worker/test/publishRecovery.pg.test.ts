@@ -21,6 +21,8 @@ import { startPublishProxy, type PublishProxyFake } from "../../runner/test/help
 import { FIX_BASE_EVENT } from "../src/fixRoundBase.js";
 import { BASE_FIX_ROUND, baseMovedNote, readBaseFixDue } from "../src/publishRecovery.js";
 import { createPlanePublish, type PlanePublishDeps } from "../src/planePublish.js";
+import { reaskMergeGate } from "../src/gateReask.js";
+import { resumeAfterRefusedUpdate } from "@fx/core/src/repos/refusedUpdate.js";
 import { pressAsShown } from "./pressAsShown.js";
 import { readRetryCommit } from "@fx/core/src/repos/planePushRecord.js";
 import { createRunPullRequestPort } from "@fx/runner-cloud";
@@ -1471,6 +1473,158 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     const card = () => withTenant(appPool, A.accountId, async (c) => (await readPublicChange(c, A.accountId, A.workItemId, await readOperatorFacts(c, A.workItemId, "owner")))!);
     const PROMISE = /tries once more by itself/;
 
+    /** A published item whose fix round's update was refused because the public main moved, the private main not having the change yet. */
+    async function refusedUpdate(): Promise<void> {
+      await publicRepoRow();
+      const round = await fixRoundReady();
+      land(change, true);
+      expect((await settle(round)).publish).toMatchObject({ kind: "refused" });
+      expect(await attempts()).toEqual(["push:pr_opened", "fix_round:base_diverged"]);
+      publishes = [];
+    }
+    const asked: string[] = [];
+    const askGate: PlanePublishDeps["askGate"] = async (i) => void asked.push(i.publicHead);
+    const wakes = async () => (await admin.query("SELECT count(*)::int AS n FROM run_events WHERE account_id = $1 AND kind = 'plane.update_wake'", [A.accountId])).rows[0].n as number;
+    beforeEach(() => void (asked.length = 0));
+
+    it("a refused update of an open pull request: nothing until the private main has the change, then the wake sends it and asks the merge check once", async () => {
+      await refusedUpdate();
+      const branch = await publicBranch();
+      const before = rev(pub, branch);
+      const reviewed = rev(priv, BRANCH);
+      expect((await card()).sentence).toContain("has not reached the public pull request");
+      expect((await card()).actions).toContain("retry_push");
+      expect(await items()).toEqual([A.workItemId]);
+      expect(await wake(A.workItemId, { askGate })).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect({ attempts: (await attempts()).length, wakes: await wakes(), asked, branch: rev(priv, BRANCH) }).toEqual({ attempts: 2, wakes: 0, asked: [], branch: reviewed });
+      caughtUp();
+      expect(await wake(A.workItemId, { askGate })).toMatchObject({ kind: "updated" });
+      expect(fileAt(pub, branch, GEN)).toBe(gen("ITEM", "OTHER"));
+      expect(fileAt(pub, branch, "src/feature.txt")).toBe("feature, fixed\n");
+      expect(rev(pub, branch)).not.toBe(before);
+      expect(asked).toEqual([rev(pub, branch)]);
+      // The private head is the platform's own merge of the main branch on the reviewed commit, which is what the merge-only rule reads.
+      expect(git(priv, "log", "-1", "--format=%P", BRANCH).split(" ")).toEqual([reviewed, rev(priv, "main")]);
+      expect(await wakes()).toBe(1);
+      expect(await items()).toEqual([]);
+      expect((await card()).actions).not.toContain("retry_push");
+    });
+
+    const stageOf = async () => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [A.workItemId])).rows[0].stage as string;
+
+    it("on a real item: refused, parked, woken, sent, back at PR open, and the real gate ask starts the review of the moved head", async () => {
+      await publicRepoRow();
+      const round = await fixRoundReady();
+      await admin.query("UPDATE work_items SET stage = 'changes_requested' WHERE id = $1", [A.workItemId]);
+      await admin.query(
+        `INSERT INTO run_action_requests (id, account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome)
+         VALUES ($1, $2, 'advance_work_item', $3, $4, 'session', $5, 'done', now() - interval '1 hour', $6::jsonb)`,
+        [randomUUID(), A.accountId, A.workItemId, `session:${A.userId}`, "h".repeat(64), JSON.stringify({ work_item_id: A.workItemId, advance: "started" })],
+      );
+      land(change, true);
+      expect((await settle(round)).publish).toMatchObject({ kind: "refused" });
+      expect(await stageOf()).toBe("needs_human");
+      publishes = [];
+      caughtUp();
+      const started: string[] = [];
+      const realAsk: PlanePublishDeps["askGate"] = async (i) => void (await reaskMergeGate(writerPool, { startAdvance: async (args) => void started.push(args.workItemId), log: () => undefined }, { accountId: i.accountId, workItemId: i.workItemId, publishedHead: i.publicHead }));
+      expect(await wake(A.workItemId, { askGate: realAsk })).toMatchObject({ kind: "updated" });
+      expect(await stageOf()).toBe("pr_opened");
+      expect(started).toEqual([A.workItemId]);
+    });
+
+    it("an item that something else stopped since stays where it is when the refused update is sent", async () => {
+      await publicRepoRow();
+      const round = await fixRoundReady();
+      await admin.query("UPDATE work_items SET stage = 'changes_requested' WHERE id = $1", [A.workItemId]);
+      land(change, true);
+      await settle(round);
+      // Another stop, and then a publish stop again on top of it: the newest one does not cover the one between.
+      for (const code of ["ci_wait_timeout", "republish_failed"]) {
+        await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'escalated', $3, $4)", [A.accountId, A.workItemId, code, randomUUID()]);
+      }
+      caughtUp();
+      expect(await wake(A.workItemId)).toMatchObject({ kind: "updated" });
+      expect(await stageOf()).toBe("needs_human");
+    });
+
+    it("a stop committed while the move waits for the item's lock is seen", async () => {
+      await publicRepoRow();
+      const round = await fixRoundReady();
+      await admin.query("UPDATE work_items SET stage = 'changes_requested' WHERE id = $1", [A.workItemId]);
+      land(change, true);
+      await settle(round);
+      expect(await stageOf()).toBe("needs_human");
+      let moved: Promise<boolean> | undefined;
+      await withTenant(writerPool, A.accountId, async (holder) => {
+        await holder.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 FOR UPDATE", [A.accountId, A.workItemId]);
+        moved = withTenant(writerPool, A.accountId, (c) => resumeAfterRefusedUpdate(c, A.accountId, A.workItemId, randomUUID()));
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        await holder.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'escalated', 'ci_wait_timeout', $3)", [A.accountId, A.workItemId, randomUUID()]);
+      });
+      expect(await moved).toBe(false);
+      expect(await stageOf()).toBe("needs_human");
+    });
+
+    it("an automatic try that is cut off, or that cannot read GitHub, keeps the sentence and the button", async () => {
+      await refusedUpdate();
+      caughtUp();
+      const unreadable = { hosted: { ...deps().hosted, pullRequestState: async (): Promise<never> => { throw new Error("502"); } } };
+      expect(await wake(A.workItemId, unreadable)).toEqual({ kind: "skipped", why: "busy" });
+      expect({ attempts: (await attempts()).length, wakes: await wakes() }).toEqual({ attempts: 2, wakes: 0 });
+      beforePublish = () => { throw new Error("sandbox lost"); };
+      expect(await wake(A.workItemId)).toMatchObject({ kind: "refused" });
+      beforePublish = () => undefined;
+      expect(await wakes()).toBe(1);
+      expect((await card()).sentence).toContain("has not reached the public pull request");
+      expect((await card()).actions).toContain("retry_push");
+      expect(await items()).toEqual([A.workItemId]);
+      expect(await wake(A.workItemId)).toMatchObject({ kind: "updated" });
+    });
+
+    it("a press with nothing new on the default branch says so on the card", async () => {
+      await refusedUpdate();
+      caughtUp();
+      // The public main moves again while the sandbox works: that send is refused, and nothing newer than it is on the default branch.
+      beforePublish = () => void land({ [GEN]: gen("one", "AGAIN") }, true);
+      expect(await wake(A.workItemId)).toMatchObject({ kind: "refused" });
+      beforePublish = () => undefined;
+      publishes = [];
+      expect(await wake(A.workItemId)).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect({ published: publishes.length, wakes: await wakes() }).toEqual({ published: 0, wakes: 1 });
+      expect((await card()).sentence).not.toContain("nothing new");
+      expect(await worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect((await card()).sentence).toContain("has nothing new since the cloud last tried, so nothing was sent");
+    });
+
+    it("\"Try the push again\" sends a refused update and asks the merge check", async () => {
+      await refusedUpdate();
+      caughtUp();
+      expect(await worker({ askGate }).retryPublish({ accountId: A.accountId, workItemId: A.workItemId })).toMatchObject({ kind: "updated" });
+      expect(asked).toEqual([rev(pub, await publicBranch())]);
+      expect(await wakes()).toBe(0);
+    });
+
+    it("a wake that is refused again asks nothing and counts; after the third the item waits for a person", async () => {
+      await refusedUpdate();
+      caughtUp();
+      // The public main moves again while the sandbox works.
+      beforePublish = () => void land({ [GEN]: gen("one", "AGAIN") }, true);
+      expect(await wake(A.workItemId, { askGate })).toMatchObject({ kind: "refused" });
+      expect({ asked, wakes: await wakes() }).toEqual({ asked: [], wakes: 1 });
+      expect(await items()).toEqual([A.workItemId]);
+      const run = (await admin.query("SELECT run_id FROM run_events WHERE account_id = $1 AND kind = 'plane.update_wake'", [A.accountId])).rows[0].run_id as string;
+      for (let n = 0; n < 2; n++) await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) SELECT $1, $2, coalesce(max(seq), 0) + 1, 'plane.update_wake', '{}'::jsonb FROM run_events WHERE run_id = $2", [A.accountId, run]);
+      commit(priv, "main", { [GEN]: gen("one", "AGAIN") });
+      beforePublish = () => undefined;
+      publishes = [];
+      expect(await wake(A.workItemId, { askGate })).toEqual({ kind: "skipped", why: "not_retryable" });
+      expect({ published: publishes.length, asked }).toEqual({ published: 0, asked: [] });
+      expect(await items()).toEqual([]);
+      expect((await card()).actions).toContain("retry_push");
+      expect((await card()).sentence).toContain("The cloud tried three times by itself. Press Try the push again.");
+    });
+
     it("a private push that does not carry the public change costs reads only; the one that does publishes the item", async () => {
       await refused();
       commit(priv, "main", { "docs/ops/notes.md": "unrelated\n" });
@@ -1961,7 +2115,7 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     });
 
     /** `commit` given: the arguments of an earlier press again, as a replay of its workflow step carries them. */
-    const press = (commit?: string) => worker().retryPublish({ accountId: A.accountId, workItemId: A.workItemId, ...(commit === undefined ? {} : { commit }) });
+    const press = (commit?: string, over: Partial<PlanePublishDeps> = {}) => worker(over).retryPublish({ accountId: A.accountId, workItemId: A.workItemId, ...(commit === undefined ? {} : { commit }) });
     /** A held update or publish: the card names the commit and offers the button. */
     async function shownHeld(): Promise<void> {
       const card = await view();
@@ -2028,10 +2182,13 @@ describe("a public main that moved under an item [pg]", { timeout: 120_000 }, ()
     it("a press on a held update after the public main moved merges main and updates in one press", async () => {
       await heldRound();
       land({ [GEN]: gen("one", "OTHER") });
-      expect(await press()).toEqual({ kind: "updated", attemptNo: 2 });
+      const asked: string[] = [];
+      expect(await press(undefined, { askGate: async (i) => void asked.push(i.publicHead) })).toEqual({ kind: "updated", attemptNo: 2 });
       const branch = await publicBranch();
       expect(fileAt(pub, branch, GEN)).toBe(gen("ITEM", "OTHER"));
       expect(fileAt(pub, branch, "src/added.txt")).toBe("by someone\n");
+      // The item left Needs a person for PR open, so the press must also start what reviews the new head.
+      expect(asked).toEqual([rev(pub, branch)]);
     });
 
     it("a commit added after the hold is not sent by the press: it holds again, naming the new commit, and the next press sends it", async () => {

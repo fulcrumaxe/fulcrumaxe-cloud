@@ -2,12 +2,12 @@ import { raisedPastAskSql } from '../decisions/spendAskState.js';
 import type { PoolClient } from 'pg';
 import { loadPlanData } from '@fx/plan-data';
 import { operatorVerdict, type OperatorFacts } from '../work-items/operatorActions.js';
-import { RESTACK_CURES, readBaseFixDue, readHeldHead, readPlanePush, readRestackFailed, readRetryCommit,restackBlock, type PlanePushRow } from './planePushRecord.js';
+import { RESTACK_CURES, mayPushRefusedUpdate, readBaseFixDue, readHeldHead, readPlanePush, readRestackFailed, readRetryCommit, readRetryFacts, restackBlock, type PlanePushRow } from './planePushRecord.js';
 import { SCAN_FIXABLE, readScanFixDue } from './scanFixDue.js';
 import { readHeldRestackSentence } from '../work-items/restackHold.js';
-import { readWakeCheck } from './publishWakeCheck.js';
+import { readUpdateWakeCheck, readWakeCheck } from './publishWakeCheck.js';
 import { REPUBLISH_BRANCH_CHANGED, REPUBLISH_BRANCH_CHANGED_SENTENCE, REPUBLISH_NO_RECORD_SENTENCE } from '../work-items/baseSync.js';
-import { NEWER_MAIN_REFUSALS, OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, SCAN_FIX_NEXT, isPublicChangeState, scanRefusalPlaces, publicChangeNextStep, publicChangeSentence, type PublicChangeState } from './publicChangeCopy.js';
+import { NEWER_MAIN_REFUSALS, OVERLAY_PATH_REFUSAL_KIND, PRIVATE_READ_CLASS_SENTENCE, PRIVATE_READ_REFUSAL_KIND, SCAN_FIX_NEXT, isPublicChangeState, scanRefusalPlaces, publicChangeNextStep, publicChangeSentence, refusedUpdateSentence, type PublicChangeState } from './publicChangeCopy.js';
 
 /** What the caller may do to a public change. `build_again` is reserved for the runner-run refusal: the item's top-level `actions` already lists it. */
 export type PublicChangeAction = 'retry_push' | 'open_pr' | 'build_again';
@@ -178,12 +178,23 @@ export async function readPublicChange(client: Pick<PoolClient, 'query'>, accoun
   }
   const actions = publicChangeActions(facts);
   const restackFailed = push.state === 'refused' && RESTACK_CURES.includes(code ?? '') && (await readRestackFailed(client, accountId, workItemId));
+  // An open pull request whose newest update a moved main refused: said in place of "the pull request is open", which would hide that the fix is not on it.
+  let notThere: string | null = null;
+  if (push.state === 'pr_opened' && latest?.live !== true) {
+    const retry = await readRetryFacts(client, workItemId);
+    if (retry !== null && mayPushRefusedUpdate(retry)) {
+      const wake = await readUpdateWakeCheck(client, accountId, workItemId, push.id);
+      // What a person's last press found is said, unless nothing can be pushed at all.
+      const final = !wake.ok && ['closed', 'stopped', 'taken_over'].includes(wake.why);
+      notThere = refusedUpdateSentence(!wake.ok && (final || !wake.note) ? wake.why : (wake.note ?? null)) + (actions.includes('retry_push') ? ` The commit to push is ${retry.refusedHead!.slice(0, 7)}.` : '');
+    }
+  }
   // A first publish held for a person names the commit the press will send, also after a press that was refused for something else.
   const heldCommit = push.state === 'refused' ? heldCommitSentence(await readHeldHead(client, accountId, workItemId)) : '';
   return {
     state: push.state,
     code: push.state === 'refused' ? code : null,
-    sentence: heldUpdateSentence(facts) ?? (push.state === 'refused' ? await readHeldRestackSentence(client as PoolClient, accountId, workItemId, facts) : null) ?? (restackFailed
+    sentence: heldUpdateSentence(facts) ?? notThere ?? (push.state === 'refused' ? await readHeldRestackSentence(client as PoolClient, accountId, workItemId, facts) : null) ?? (restackFailed
       ? await restackFailedSentence(client, accountId, workItemId, push, latest?.live === true, actions.includes('retry_push'))
       : [scan, nextStepSentence(push.state, code, latest, owed, blocked), mergeRoundSentence(owed, facts)].reduce(joinSentence, publicChangeSentence(push.state, code, scan === '' ? (latest?.runtime ?? null) : null, [...new Set(paths)])) + failureClassSentence(push, facts) + heldCommit),
     repo: push.codeRepo,

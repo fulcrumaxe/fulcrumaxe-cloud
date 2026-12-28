@@ -148,6 +148,56 @@ describe("the merge gate re-ask [pg]", { timeout: 60_000 }, () => {
     }
   });
 
+  describe("a refused update of the public pull request has just been sent", () => {
+    const NEW_HEAD = "e".repeat(40);
+    /** The three reasons the gate gave when the public pull request did not hold the reviewed change. */
+    const SEEN = ["auto_merge_not_allowed", "public_head_not_reviewed", "overlap_unreviewed"];
+    const published = (started: AdvanceStartArgs[], w: string, accountId: string) =>
+      reaskMergeGate(writerPool, { startAdvance: async (args) => void started.push(args), log: () => undefined }, { accountId, workItemId: w, publishedHead: NEW_HEAD });
+    const fact = (accountId: string, w: string, kind: string, code: string | null) =>
+      admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, $3, $4, $5, 674, $6)", [accountId, w, kind, code, HEAD, randomUUID()]);
+
+    it("the gate is asked once for the pushed head; a check finishing on that head asks again by itself", async () => {
+      const { a, w } = await atGate({ reasons: SEEN });
+      const started: AdvanceStartArgs[] = [];
+      // What the send itself writes after the gate answered: the refusal, then the platform's merge of the main branch.
+      await fact(a.accountId, w, "escalated", "republish_failed");
+      await fact(a.accountId, w, "pr_head_pushed", "observed");
+      expect(await published(started, w, a.accountId)).toEqual({ started: true });
+      expect(await published(started, w, a.accountId)).toEqual({ started: false, reason: "already_asked" });
+      expect(started).toHaveLength(1);
+      // GitHub's checks on the new head are still running, so that ask ends ci_not_green; their delivery asks again with nobody pressing.
+      await admin.query("UPDATE plane_pushes SET head_sha = $2 WHERE work_item_id = $1", [w, NEW_HEAD]);
+      await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merge_gate', 'ready_human_merges', ARRAY['ci_not_green', 'auto_merge_not_allowed'], $3, 674, $4)", [a.accountId, w, "f".repeat(40), randomUUID()]);
+      const facade = createGateReask(writerPool, { startAdvance: async (args) => void started.push(args), log: () => undefined });
+      expect(await facade.wakeMergeGate({ accountId: a.accountId, repoId: a.repoId, wake: { repoFullName: CODE_REPO, prNumbers: [], headSha: NEW_HEAD } })).toBe(1);
+      expect(started.map((s) => s.workItemId)).toEqual([w, w]);
+    });
+
+    it("at PR open, where the push brought the item back, it is asked without an answer of the gate; another stop after the gate's answer still holds it", async () => {
+      const back = await atGate({ reasons: ["merge_conflict"], stage: "pr_opened" });
+      const started: AdvanceStartArgs[] = [];
+      expect(await published(started, back.w, back.a.accountId)).toEqual({ started: true });
+      const other = await atGate({ reasons: SEEN });
+      await fact(other.a.accountId, other.w, "escalated", "ci_wait_timeout");
+      expect(await published(started, other.w, other.a.accountId)).toEqual({ started: false, reason: "moved_on" });
+      expect(started).toHaveLength(1);
+    });
+
+    it("a stop the push cannot clear asks nothing", async () => {
+      for (const reasons of [[...SEEN, "changes_requested"], [...SEEN, "verdict_not_pass_code_reviewer"], ["merge_conflict"], ["auto_merge_not_allowed"]]) {
+        const { a, w } = await atGate({ reasons });
+        const started: AdvanceStartArgs[] = [];
+        expect((await published(started, w, a.accountId)).started, reasons.join()).toBe(false);
+        expect(started).toEqual([]);
+      }
+      for (const over of [{ stage: "needs_human" }, { halted: true }]) {
+        const { a, w } = await atGate({ reasons: SEEN, ...over });
+        expect((await published([], w, a.accountId)).started, JSON.stringify(over)).toBe(false);
+      }
+    });
+  });
+
   it("a stop that is not transient is never re-asked: only a person's merge setting is left, or something that still blocks", async () => {
     for (const reasons of [["auto_merge_not_allowed"], ["human_merge_only"], ["head_sha_malformed"], ["ci_not_green", "merge_conflict"], ["ci_not_green", "no_branch_protection"], ["a_code_nobody_has_heard_of"]]) {
       const { a, w } = await atGate({ reasons });

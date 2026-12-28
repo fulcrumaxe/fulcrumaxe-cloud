@@ -1,6 +1,7 @@
 import { withTenant } from "@fx/db/src/withTenant.js";
 import type { Pool, PoolClient } from "pg";
 import { PUBLISH_ATTEMPT_LIMIT } from "@fx/core/src/repos/planePushRecord.js";
+import { REFUSED_UPDATE_SQL, UPDATE_WAKE_EVENT, UPDATE_WAKE_LIMIT } from "@fx/core/src/repos/refusedUpdate.js";
 import { WAKE_WINDOW_DAYS } from "@fx/core/src/repos/publishWakeCheck.js";
 import { TERMINAL_WORK_ITEM_STAGES } from "@fx/core/src/work-items/stages.js";
 import { PLANE_PUBLISH_ROLE } from "@fx/runner";
@@ -24,12 +25,20 @@ const CANDIDATE_SQL = `FROM plane_pushes p JOIN work_items w ON w.account_id = p
     AND (SELECT count(*) FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'push') < $5`;
 const candidateArgs = (accountId: string): unknown[] => [accountId, WAKE_RETRY_CODES, WAKE_WINDOW_DAYS, TERMINAL_WORK_ITEM_STAGES, PUBLISH_ATTEMPT_LIMIT - 1];
 
-/** The refused items of one repository, oldest refusal first. */
+/** The same for an open public pull request whose newest update was refused (refusedUpdate.ts): the row stays `pr_opened`, so it is found by the attempt. */
+const UPDATE_CANDIDATE_SQL = `FROM plane_pushes p JOIN work_items w ON w.account_id = p.account_id AND w.id = p.work_item_id CROSS JOIN ${REFUSED_UPDATE_SQL} ru
+  WHERE p.account_id = $1 AND p.managed_by_person_at IS NULL AND ru.finished_at > now() - make_interval(days => $2::integer)
+    AND w.halted_at IS NULL AND w.stack_parent_id IS NULL AND w.stage <> ALL($3::text[])
+    AND (SELECT count(*) FROM run_events e WHERE e.account_id = p.account_id AND e.run_id = ru.build_run AND e.kind = $4) < $5`;
+const updateArgs = (accountId: string): unknown[] => [accountId, WAKE_WINDOW_DAYS, TERMINAL_WORK_ITEM_STAGES, UPDATE_WAKE_EVENT, UPDATE_WAKE_LIMIT];
+
+/** The refused items of one repository, oldest refusal first; then those with a refused update. */
 export async function refusedPublishItems(pool: Pool, input: { accountId: string; repoId: string }): Promise<string[]> {
-  const { rows } = await withTenant(pool, input.accountId, (c) =>
-    c.query<{ id: string }>(`SELECT w.id ${CANDIDATE_SQL} AND w.repo_id = $6 ORDER BY p.updated_at, w.id LIMIT $7`, [...candidateArgs(input.accountId), input.repoId, WAKE_LIST_LIMIT]),
-  );
-  return rows.map((r) => r.id);
+  const rows = await withTenant(pool, input.accountId, async (c) => [
+    ...(await c.query<{ id: string }>(`SELECT w.id ${CANDIDATE_SQL} AND w.repo_id = $6 ORDER BY p.updated_at, w.id LIMIT $7`, [...candidateArgs(input.accountId), input.repoId, WAKE_LIST_LIMIT])).rows,
+    ...(await c.query<{ id: string }>(`SELECT w.id ${UPDATE_CANDIDATE_SQL} AND w.repo_id = $6 ORDER BY ru.finished_at, w.id LIMIT $7`, [...updateArgs(input.accountId), input.repoId, WAKE_LIST_LIMIT])).rows,
+  ]);
+  return [...new Set(rows.map((r) => r.id))].slice(0, WAKE_LIST_LIMIT);
 }
 
 /**
@@ -57,9 +66,11 @@ function accountWalk<T>(pools: { platformOpsPool: Pool; runnerPool: Pool }, even
 
 /** The backstop for a lost push event: the repositories that hold a refused item. */
 export function createRefusedPublishScan(pools: { platformOpsPool: Pool; runnerPool: Pool }): () => Promise<Array<{ accountId: string; repoId: string }>> {
-  return accountWalk(pools, "plane.refused_publish_scan_failed", async (c, accountId) =>
-    (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${CANDIDATE_SQL}`, candidateArgs(accountId))).rows.map((r) => ({ accountId, repoId: r.repo_id })),
-  );
+  return accountWalk(pools, "plane.refused_publish_scan_failed", async (c, accountId) => {
+    const first = (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${CANDIDATE_SQL}`, candidateArgs(accountId))).rows;
+    const updates = (await c.query<{ repo_id: string }>(`SELECT DISTINCT w.repo_id ${UPDATE_CANDIDATE_SQL}`, updateArgs(accountId))).rows;
+    return [...new Set([...first, ...updates].map((r) => r.repo_id))].map((repoId) => ({ accountId, repoId }));
+  });
 }
 
 /** The held items with an arm that may still stand (holdDisarm.ts `heldArms`), over every account. */

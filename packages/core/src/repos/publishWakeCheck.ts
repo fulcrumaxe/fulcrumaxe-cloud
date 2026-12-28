@@ -4,6 +4,7 @@ import { specOfItemSql, TERMINAL_WORK_ITEM_STAGES } from '../work-items/stages.j
 import { NEWER_MAIN_REFUSALS } from './publicChangeCopy.js';
 import { PUBLISH_ATTEMPT_LIMIT } from './planePushRecord.js';
 import { RUNNER_MODES_SQL } from './runnerModes.js';
+import { REFUSED_UPDATE_SQL, UPDATE_WAKE_EVENT, UPDATE_WAKE_LIMIT } from './refusedUpdate.js';
 
 /**
  * THE one answer to "can the cloud still push this refused public change by itself". The worker's wake asks it before and while preparing a push, and the card
@@ -16,7 +17,7 @@ export const WAKE_WINDOW_DAYS = 7;
 
 /** On the build's executor run: what the last look found on GitHub, `{ why }`. */
 export const WAKE_NOTE_EVENT = 'plane.wake_note';
-export type WakeNote = 'branch_changed' | 'conflict';
+export type WakeNote = 'branch_changed' | 'conflict' | 'nothing_new';
 
 export type WakeBlock =
   | 'not_refused'
@@ -96,4 +97,45 @@ export async function readWakeCheck(client: Pick<PoolClient, 'query'>, accountId
   if (r.runtime !== 'sandbox' || r.executor_run === null || r.refused_head === null) return no('not_refused');
   if (!(await (pipelineOn ? pipelineOn(accountId) : surfaceOnWith(client as PoolClient, accountId, 'pipeline')))) return no('pipeline_off');
   return { ok: true, executorRunId: r.executor_run, refusedHead: r.refused_head, publicRepoId: r.public_repo_id, note: r.note === 'branch_changed' || r.note === 'conflict' ? r.note : null };
+}
+
+export type UpdateWakeCheck =
+  | { ok: true; executorRunId: string; refusedHead: string; refusedBase: string; refusedCode: string; publicRepoId: string; note: WakeNote | null }
+  | { ok: false; why: WakeBlock; refusedCode?: string; refusedBase?: string; note?: WakeNote | null };
+
+/**
+ * `readWakeCheck`'s counterpart for a refused UPDATE of an open public pull request (refusedUpdate.ts): the same stops, with up to `UPDATE_WAKE_LIMIT` automatic
+ * attempts per build instead of one.
+ */
+export async function readUpdateWakeCheck(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string, pushId: string, pipelineOn?: (accountId: string) => Promise<boolean>): Promise<UpdateWakeCheck> {
+  const { rows } = await client.query<{ code: string; head: string; base: string; executor_run: string; recent: boolean; wakes: number; managed: boolean; stage: string; halted: boolean; stacked: boolean; machine: boolean; paired: boolean; public_repo_id: string | null; note: string | null }>(
+    `SELECT ru.code, ru.head, ru.base, ru.build_run AS executor_run, ru.finished_at > now() - make_interval(days => $4::integer) AS recent,
+            (SELECT count(*)::int FROM run_events e WHERE e.account_id = p.account_id AND e.run_id = ru.build_run AND e.kind = $6) AS wakes,
+            p.managed_by_person_at IS NOT NULL AS managed, w.stage, w.halted_at IS NOT NULL AS halted, w.stack_parent_id IS NOT NULL AS stacked, rp.execution_mode IN (${RUNNER_MODES_SQL}) AS machine,
+            EXISTS (SELECT 1 FROM repo_pairing g WHERE g.account_id = w.account_id AND g.repo_id = w.repo_id AND lower(g.code_repo) = lower(p.code_repo)) AS paired,
+            (SELECT x.id FROM repos x WHERE x.account_id = w.account_id AND x.id <> w.repo_id AND lower(x.gh_owner || '/' || x.gh_name) = lower(p.code_repo) ORDER BY x.id LIMIT 1) AS public_repo_id,
+            (SELECT e.payload->>'why' FROM run_events e WHERE e.account_id = p.account_id AND e.run_id = ru.build_run AND e.kind = $5
+                AND (e.payload->>'why' IS DISTINCT FROM 'nothing_new' OR e.created_at > ru.finished_at) ORDER BY e.seq DESC LIMIT 1) AS note
+       FROM plane_pushes p
+       JOIN work_items w ON w.account_id = p.account_id AND w.id = p.work_item_id
+       JOIN repos rp ON rp.account_id = w.account_id AND rp.id = w.repo_id
+       CROSS JOIN ${REFUSED_UPDATE_SQL} ru
+      WHERE p.account_id = $1 AND p.work_item_id = $2 AND p.id = $3`,
+    [accountId, workItemId, pushId, WAKE_WINDOW_DAYS, WAKE_NOTE_EVENT, UPDATE_WAKE_EVENT],
+  );
+  const r = rows[0];
+  const note: WakeNote | null = r?.note === 'conflict' || r?.note === 'nothing_new' ? r.note : null;
+  const no = (why: WakeBlock): UpdateWakeCheck => ({ ok: false, why, ...(r ? { refusedCode: r.code, refusedBase: r.base, note } : {}) });
+  if (!r) return no('not_refused');
+  if ((TERMINAL_WORK_ITEM_STAGES as readonly string[]).includes(r.stage)) return no('closed');
+  if (r.halted) return no('stopped');
+  if (r.managed) return no('taken_over');
+  if (r.wakes >= UPDATE_WAKE_LIMIT) return no('attempts');
+  if (r.note === 'branch_changed') return no('branch_changed');
+  if (!r.recent) return no('too_old');
+  if (r.stacked) return no('stacked');
+  if (r.machine) return no('machine');
+  if (!r.paired || r.public_repo_id === null) return no('not_connected');
+  if (!(await (pipelineOn ? pipelineOn(accountId) : surfaceOnWith(client as PoolClient, accountId, 'pipeline')))) return no('pipeline_off');
+  return { ok: true, executorRunId: r.executor_run, refusedHead: r.head, refusedBase: r.base, refusedCode: r.code, publicRepoId: r.public_repo_id, note };
 }
