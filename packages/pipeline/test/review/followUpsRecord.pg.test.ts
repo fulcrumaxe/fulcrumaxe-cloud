@@ -153,4 +153,126 @@ describe("follow-ups recorded with a review round [pg]", () => {
     await expect(recordRunFollowUps(db.runWriterPool, accountId, two)).resolves.toBeUndefined();
     expect(await count()).toBe(2);
   });
+
+  describe("sibling parts are compared (migration 1258)", () => {
+    /** A split parent and two planned parts of it. */
+    async function split(): Promise<{ accountId: string; parentId: string; a: string; b: string }> {
+      const { accountId, workItemId: parentId } = await seed();
+      const repoId = (await db.admin.query<{ repo_id: string }>("SELECT repo_id FROM work_items WHERE id = $1", [parentId])).rows[0]!.repo_id;
+      const part = async (key: string): Promise<string> => {
+        const id = randomUUID();
+        await seedWorkItem(db.admin, accountId, id, repoId);
+        // Only the approval definer may set a planned key; the triggers are set aside to seed one.
+        await db.admin.query("SET session_replication_role = replica");
+        try {
+          await db.admin.query("UPDATE work_items SET planned_pr_key = $3, parent_id = $2, gh_number = NULL WHERE id = $1", [id, parentId, key]);
+        } finally {
+          await db.admin.query("SET session_replication_role = DEFAULT");
+        }
+        return id;
+      };
+      return { accountId, parentId, a: await part("a"), b: await part("b") };
+    }
+    type Entry = { title: string; why?: string; file?: string };
+    const raise = async (accountId: string, workItemId: string, ...entries: Entry[]): Promise<void> => {
+      const runId = await reviewerRun(accountId, workItemId, "code-reviewer", { verdict: "pass", follow_ups: entries.map((e) => ({ why: "w", ...e })) });
+      await recordRunFollowUps(db.runWriterPool, accountId, runId);
+    };
+    const rowsOf = async (workItemId: string) =>
+      (await db.admin.query<{ title: string; disposition: string; why: string }>("SELECT title, disposition, why FROM work_item_follow_ups WHERE work_item_id = $1 ORDER BY title", [workItemId])).rows;
+
+    it("the same title in another part is a duplicate, whatever its case and spaces", async () => {
+      const { accountId, parentId, a, b } = await split();
+      await raise(accountId, a, { title: "Pin the close path", file: "test/close.test.ts" });
+      await raise(accountId, b, { title: "  pin   the CLOSE path ", file: "test/other.test.ts" }, { title: "Something else", file: "test/x.test.ts" });
+      await raise(accountId, parentId, { title: "Pin the close path" });
+      expect((await rowsOf(b)).map((r) => r.title)).toEqual(["Something else"]);
+      expect(await rowsOf(parentId)).toEqual([]);
+    });
+
+    it("the same file in another part is kept as a note that names the other follow-up; another file, or the same item, is an item as usual", async () => {
+      const { accountId, a, b } = await split();
+      await raise(accountId, a, { title: "Test the 500 path", file: "test/close.test.ts" }, { title: "Test the 404 path", file: "test/close.test.ts" });
+      // The two of one call share their time. The one the note names must not hang on their random ids: give the other one the lowest id there is.
+      await db.admin.query("SET session_replication_role = replica");
+      try {
+        await db.admin.query("UPDATE work_item_follow_ups SET id = ('00000000-0000-4000-8000-' || lpad(floor(random() * 1e9)::bigint::text, 12, '0'))::uuid WHERE title = 'Test the 500 path' AND work_item_id = $1", [a]);
+      } finally {
+        await db.admin.query("SET session_replication_role = DEFAULT");
+      }
+      await raise(accountId, b, { title: "Pin criterion 15", file: "test/close.test.ts" }, { title: "Pin the list read", file: "test/list.test.ts" });
+      expect((await rowsOf(a)).map((r) => r.disposition)).toEqual(["child", "child"]);
+      expect(await rowsOf(b)).toEqual([
+        { title: "Pin criterion 15", disposition: "note", why: 'Kept as a note: the follow-up "Test the 404 path" of another part already changes this file. w (file: test/close.test.ts)' },
+        { title: "Pin the list read", disposition: "child", why: "w (file: test/list.test.ts)" },
+      ]);
+    });
+
+    it.each([
+      ["closed_unmerged", "child"],
+      ["merged", "note"],
+      ["pr_opened", "note"],
+    ] as const)("the other follow-up's item at %s: the new one is a %s", async (stage, disposition) => {
+      const { accountId, a, b } = await split();
+      await raise(accountId, a, { title: "First", file: "test/close.test.ts" });
+      // The item made of it, at the stage under test.
+      const repoId = (await db.admin.query<{ repo_id: string }>("SELECT repo_id FROM work_items WHERE id = $1", [a])).rows[0]!.repo_id;
+      const made = randomUUID();
+      await seedWorkItem(db.admin, accountId, made, repoId, { ghNumber: 77 });
+      for (const toStage of ["spec_ready", "in_progress", "pr_opened", ...(stage === "pr_opened" ? [] : [stage])] as const) {
+        await withTenant(db.runWriterPool, accountId, (c) => recordStage(c, { workItemId: made, toStage, at: new Date(), source: "control_plane", sourceRef: `made-${toStage}` }));
+      }
+      await db.admin.query("UPDATE work_item_follow_ups SET child_id = $2 WHERE work_item_id = $1", [a, made]);
+      await raise(accountId, b, { title: "Second", file: "test/close.test.ts" });
+      expect((await rowsOf(b)).map((r) => r.disposition)).toEqual([disposition]);
+    });
+
+    it.each([
+      ["closed_unmerged", ["Pin the close path"]],
+      ["merged", []],
+      ["pr_opened", []],
+    ] as const)("the same title, the other follow-up's item at %s: recorded in the new part only where that item was closed without a merge", async (stage, expected) => {
+      const { accountId, a, b } = await split();
+      await raise(accountId, a, { title: "Pin the close path", file: "test/close.test.ts" });
+      const repoId = (await db.admin.query<{ repo_id: string }>("SELECT repo_id FROM work_items WHERE id = $1", [a])).rows[0]!.repo_id;
+      const made = randomUUID();
+      await seedWorkItem(db.admin, accountId, made, repoId, { ghNumber: 78 });
+      for (const toStage of ["spec_ready", "in_progress", "pr_opened", ...(stage === "pr_opened" ? [] : [stage])] as const) {
+        await withTenant(db.runWriterPool, accountId, (c) => recordStage(c, { workItemId: made, toStage, at: new Date(), source: "control_plane", sourceRef: `made-${toStage}` }));
+      }
+      await db.admin.query("UPDATE work_item_follow_ups SET child_id = $2 WHERE work_item_id = $1", [a, made]);
+      await raise(accountId, b, { title: "Pin the close path", file: "test/close.test.ts" });
+      expect((await rowsOf(b)).map((r) => [r.title, r.disposition])).toEqual(expected.map((title) => [title, "child"]));
+      // The part that has it already does not take it a second time, whatever became of the item.
+      await raise(accountId, a, { title: "Pin the close path", file: "test/close.test.ts" });
+      expect(await rowsOf(a)).toHaveLength(1);
+    });
+
+    it("a row from before the file was kept is compared by title only", async () => {
+      const { accountId, a, b } = await split();
+      await raise(accountId, a, { title: "First", file: "test/close.test.ts" });
+      await db.admin.query("UPDATE work_item_follow_ups SET file = NULL WHERE work_item_id = $1", [a]);
+      await raise(accountId, b, { title: "Second", file: "test/close.test.ts" });
+      expect((await rowsOf(b)).map((r) => r.disposition)).toEqual(["child"]);
+    });
+
+    it("two parts finishing together: the second waits for the first and sees it, so one item is made", async () => {
+      const { accountId, a, b } = await split();
+      const items = (title: string) => JSON.stringify([{ title, why: "w", file: "test/close.test.ts" }]);
+      const firstRun = await reviewerRun(accountId, a, "code-reviewer", { verdict: "pass" });
+      const secondRun = await reviewerRun(accountId, b, "code-reviewer", { verdict: "pass" });
+      let second: Promise<unknown> = Promise.resolve();
+      await withTenant(db.runWriterPool, accountId, async (holder) => {
+        await holder.query("SELECT follow_ups_record($1, $2::jsonb)", [firstRun, items("First")]);
+        // The first part's transaction is still open here. The second part's call must wait on the parent's lock.
+        second = withTenant(db.runWriterPool, accountId, (c) => c.query("SELECT follow_ups_record($1, $2::jsonb)", [secondRun, items("Second")]));
+        await vi.waitFor(async () => {
+          expect((await db.admin.query("SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")).rows.length).toBeGreaterThan(0);
+        });
+      });
+      await second;
+      expect((await rowsOf(a)).map((r) => r.disposition)).toEqual(["child"]);
+      expect((await rowsOf(b)).map((r) => r.disposition)).toEqual(["note"]);
+    });
+  });
 });

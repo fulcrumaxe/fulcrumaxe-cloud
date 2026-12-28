@@ -637,6 +637,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1255_work_item_closings.sql',
         // 1257 (D#6) restates 0960's follow_ups_record, so it goes with it.
         '1257_follow_up_confirm_only.sql',
+        // 1258 (D#6) restates it again.
+        '1258_follow_ups_across_parts.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

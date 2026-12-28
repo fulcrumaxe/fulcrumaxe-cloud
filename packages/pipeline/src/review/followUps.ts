@@ -9,7 +9,7 @@ import { PREVIEW_WORKDIR } from "@fx/runner";
  *
  * A follow-up is non-blocking by definition: a blocking problem is a finding with `needs-fix`. It is model text, so it is read only from a run that
  * SUCCEEDED, as plain strings, with control characters stripped and white space folded (the shared `cleanText`). The bounds (a title of 1 to 120
- * characters, a why of at most 600, 3 per run, 10 per parent) and the run's role are decided by `follow_ups_record` (migration 0960, restated by 1257) alone, so the
+ * characters, a why of at most 600, 3 per run, 10 per parent) and the run's role are decided by `follow_ups_record` (migration 0960, restated by 1257 and 1258) alone, so the
  * reader keeps one character past each bound: an over-long item reaches the definer over-long and is dropped and counted there, never cut and kept.
  * The text is stored and shown as text; nothing in this PR puts it back into a prompt.
  */
@@ -40,6 +40,8 @@ export interface FollowUp {
   why: string;
   /** No file would change: the definer records it as a note, never as an item of its own. */
   confirm_only?: true;
+  /** The one path it names. The definer compares it with the follow-ups of the other parts of the same work. */
+  file?: string;
 }
 
 /** The longest value looked at as a path: the bound on the path itself, the checkout directory in front, and a little room for spaces and slashes. */
@@ -95,7 +97,7 @@ export function readFollowUps(status: string, envelope: unknown): FollowUp[] {
     const why = boundedText(item.why ?? "", MAX_FOLLOW_UP_WHY + 1);
     const said = file === null ? `${NOTE_ONLY_PREFIX}${why}`.trimEnd() : `${why} (file: ${boundedText(file, MAX_FOLLOW_UP_FILE)})`.trimStart();
     // The added words never cost the entry: where they would pass the bound, the why is kept as it was.
-    out.push({ title: boundedText(item.title, MAX_FOLLOW_UP_TITLE + 1), why: Array.from(said).length <= MAX_FOLLOW_UP_WHY ? said : why, ...(file === null ? { confirm_only: true as const } : {}) });
+    out.push({ title: boundedText(item.title, MAX_FOLLOW_UP_TITLE + 1), why: Array.from(said).length <= MAX_FOLLOW_UP_WHY ? said : why, ...(file === null ? { confirm_only: true as const } : { file }) });
   }
   return out;
 }
