@@ -647,7 +647,7 @@ describe("the local-only GitHub allowlist (D#6 R2b-3, body criterion 9, C22 sect
 
   describe("the GraphQL documents", () => {
     it("RunBranchCommits reads one number per added commit and nothing else", () => {
-      expect(GITHUB_GRAPHQL_DOCUMENTS.RunBranchCommits).toContain("commits(first: 100) { totalCount nodes { changedFilesIfAvailable } }");
+      expect(GITHUB_GRAPHQL_DOCUMENTS.RunBranchCommits).toContain("commits(first: 100) { totalCount nodes { changedFilesIfAvailable parents { totalCount } } }");
     });
 
     it("are the five fixed documents, and nothing else", () => {

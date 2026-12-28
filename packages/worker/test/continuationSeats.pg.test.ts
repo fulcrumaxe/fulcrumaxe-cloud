@@ -5,9 +5,10 @@ import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { listRunEvents } from "@fx/core/src/events/read.js";
+import { readChainNote } from "@fx/core/src/work-items/reviewNoteChain.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { NEW_WORKSPACE_LINE, PREVIEW_WORKDIR, SandboxTarget, sandboxNameFor, startAgentRun, writeRunStatus, type ExecutionRun, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
-import { PANEL_ROLES, assembleSeatPrompt, continueAfterLimit } from "@fx/pipeline";
+import { PANEL_ROLES, assembleSeatPrompt, continueAfterLimit, lastRunTimeLines, withReviewTime } from "@fx/pipeline";
 import { createSandboxTargetHarness, type SandboxTargetTestHarness } from "../../runner/test/helpers/sandboxTargetFakes.js";
 import { advanceContinue, type AdvanceContinueDeps } from "../src/advanceContinue.js";
 import { CONTINUE_PROMPT, CONTINUATION_SITES, SITE_RULES, continuationStartInput, type ContinuationSite } from "../src/continuation.js";
@@ -119,6 +120,67 @@ describe("continued seats [pg]", () => {
   const counts = async (a: SeedRefs) => Number((await admin.query("SELECT (SELECT count(*) FROM agent_runs WHERE account_id = $1) + (SELECT count(*) FROM spend_reservations WHERE account_id = $1) AS n", [a.accountId])).rows[0].n);
   const noteCount = (p: string) => p.split(`${LABEL}\n<<UNTRUSTED EXTERNAL CONTENT>>`).length - 1;
 
+  describe("a review's second run", () => {
+    const NOTE = { findings: ["the total is wrong when the list is empty"], open: ["criterion 4"], checked: ["criteria 1 to 3"] };
+    const finish = (a: SeedRefs, runId: string, envelope: Record<string, unknown>) => writeRunStatus(writerPool, { accountId: a.accountId, runId, from: "running", to: "succeeded", result: { envelope } });
+    const stored = async (runId: string) => (await admin.query<{ envelope: { verdict: string; findings?: string[]; summary: string } }>("SELECT envelope FROM agent_runs WHERE id = $1", [runId])).rows[0]!.envelope;
+    async function continued() {
+      const { a, registry } = await item("reviewer");
+      const first = await endedSeat(a, registry, "code-reviewer", { head: "abc", pr: 41 });
+      await admin.query("UPDATE agent_runs SET envelope = $2::jsonb WHERE id = $1", [first, JSON.stringify({ verdict: "checkpoint", note: NOTE })]);
+      const child = (await go(a, first, "reviewer")).runId!;
+      return { a, child };
+    }
+
+    it("gets the first run's findings and open points, is told to end with a verdict, and a finding it does not mention still counts", async () => {
+      const { a, child } = await continued();
+      const prompt = (await inputOf(child)).prompt!;
+      expect(prompt).toContain("F1: the total is wrong when the list is empty");
+      expect(prompt).toContain("O1: criterion 4");
+      expect((await inputOf(child)).meta).toMatchObject({ note_shown: ["O1", "F1"] });
+      expect(prompt).toContain("this is the last run of this review");
+      expect(prompt.indexOf("Found wrong")).toBeLessThan(prompt.indexOf("Already checked"));
+      await finish(a, child, { verdict: "pass", findings: [], summary: "criterion 4 holds", answered: [{ id: "O1", checked: true, result: "holds" }] });
+      const out = await stored(child);
+      expect(out.verdict).toBe("needs-fix");
+      expect(out.findings).toEqual(["(found by the first run) the total is wrong when the list is empty"]);
+      expect(out.summary).toContain("From the first run's note: 1 finding(s) still count (F1)");
+      expect(out.summary).toContain("This run: criterion 4 holds");
+    });
+
+    it("a finding refuted by name with a reason no longer counts; with open points the review is incomplete", async () => {
+      const { a, child } = await continued();
+      await finish(a, child, { verdict: "unverifiable", refuted: [{ id: "f1", reason: "the empty list is rejected earlier" }], unverifiable: [{ criterion: "criterion 4", reason: "not checked: no time" }], findings: [], summary: "" });
+      const out = await stored(child);
+      expect(out.verdict).toBe("review_incomplete");
+      expect(out.summary).toContain("F1: the empty list is rejected earlier");
+    });
+
+    it("a pass that answers no open point is stored as incomplete, whatever it refutes", async () => {
+      const { a, child } = await continued();
+      await finish(a, child, { verdict: "pass", refuted: [{ id: "F1", reason: "the empty list is rejected earlier" }], findings: [], summary: "fine" });
+      const out = await stored(child);
+      expect(out.verdict).toBe("review_incomplete");
+      expect(out.summary).toContain("O1: criterion 4");
+    });
+
+    it("the note reaches every later run of the chain: a run after a second run that died without one still has to answer it", async () => {
+      const { a, child } = await continued();
+      await writeRunStatus(writerPool, { accountId: a.accountId, runId: child, from: "running", to: "failed", failureReason: "runner_lost" });
+      const chain = await withTenant(writerPool, a.accountId, (c) => readChainNote(c, child, true));
+      expect(chain).toMatchObject({ findings: NOTE.findings, open: NOTE.open });
+      // A second note on the way down is joined with the first, oldest first.
+      await admin.query("UPDATE agent_runs SET status = 'timed_out', envelope = $2::jsonb WHERE id = $1", [child, JSON.stringify({ verdict: "checkpoint", note: { findings: ["a later one"], open: [], checked: [] } })]);
+      expect((await withTenant(writerPool, a.accountId, (c) => readChainNote(c, child, true)))?.findings).toEqual([...NOTE.findings, "a later one"]);
+    });
+
+    it("a finding with a point still open is incomplete too, and the finding is kept", async () => {
+      const { a, child } = await continued();
+      await finish(a, child, { verdict: "needs-fix", findings: [], summary: "" });
+      expect(await stored(child)).toMatchObject({ verdict: "review_incomplete", findings: ["(found by the first run) the total is wrong when the list is empty"] });
+    });
+  });
+
   describe("the snapshot is the task (C89 items 2, 5, 6, 8)", () => {
     it.each(SEAT_SITES)("%s: the child's prompt is the stored prompt plus one fenced note, the facts are the ended run's, and the clone is the site's", async (site) => {
       const { a, registry } = await item(site);
@@ -127,8 +189,11 @@ describe("continued seats [pg]", () => {
       const out = await go(a, ended, site);
       expect(out).toMatchObject({ code: "continued", parkedAs: null });
       const child = out.runId!;
-      const prompt = (await inputOf(child)).prompt!;
-      expect(prompt).toBe(assembleSeatPrompt(BASE, SUMMARY.replace(/[\p{Cc}\p{Cf}]/gu, "")).prompt);
+      const stored = (await inputOf(child)).prompt!;
+      const noted = assembleSeatPrompt(BASE, SUMMARY.replace(/[\p{Cc}\p{Cf}]/gu, "")).prompt;
+      // A reviewer's continuation is also told it is the review's last run.
+      expect(stored).toBe(site === "reviewer" ? withReviewTime(noted, lastRunTimeLines(ROLE_OF[site], 60, false)) : noted);
+      const prompt = noted;
       // the base's own fenced block is unchanged, there is exactly one genuine note, and the genuine output block is last
       expect(prompt.startsWith(BASE_HEAD)).toBe(true);
       expect(noteCount(prompt)).toBe(1);
@@ -191,7 +256,7 @@ describe("continued seats [pg]", () => {
       await end(a, second, "SECOND-NOTE");
       const third = (await go(a, second, "reviewer")).runId!;
       const prompt = (await inputOf(third)).prompt!;
-      expect(prompt).toBe(assembleSeatPrompt(BASE, "SECOND-NOTE").prompt);
+      expect(prompt).toBe(withReviewTime(assembleSeatPrompt(BASE, "SECOND-NOTE").prompt, lastRunTimeLines("code-reviewer", 60, false)));
       expect(prompt).not.toContain("FIRST-NOTE");
       expect(noteCount(prompt)).toBe(1);
       expect((await inputOf(third)).meta).toMatchObject({ continuation_base_run_id: first });

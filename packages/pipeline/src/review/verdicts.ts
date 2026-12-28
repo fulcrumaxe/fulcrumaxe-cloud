@@ -1,4 +1,5 @@
 import { isPassWord } from "@fx/core/src/runActions/retryKind.js";
+import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
 import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordDriverEvent, toCode } from "@fx/core/src/work-items/driverEvents.js";
@@ -80,10 +81,11 @@ export function readVerdict(status: string, envelope: Record<string, unknown> | 
   const summaryRaw = env && Object.hasOwn(env, "summary") ? env.summary : undefined;
   const flag = env && Object.hasOwn(env, "security_review_needed") ? env.security_review_needed : undefined;
   const envFlag = env && Object.hasOwn(env, "environment_failure") ? env.environment_failure : undefined;
-  // With a list, or with one that cannot be read, the reviewer says it could not check: that is for a person and never a complaint.
-  const unverifiable = raw === UNVERIFIABLE_WORD;
+  // With a list, or with one that cannot be read, the reviewer says it could not check: that is for a person and never a complaint. So is a continued review that
+  // left a point open (`REVIEW_INCOMPLETE`, written by us): it reads the same way, and `recordRound` reads the word itself from the run to keep anything from covering it.
+  const unverifiable = raw === UNVERIFIABLE_WORD || raw === REVIEW_INCOMPLETE;
   // A defect it reports beside "could not verify" is not hidden by it: it reads as `needs-fix` (`namesDefect`: findings carry no severity or type).
-  const defect = unverifiable && namesDefect(findingsRaw);
+  const defect = raw === UNVERIFIABLE_WORD && namesDefect(findingsRaw);
   const followUps = readFollowUps(status, envelope);
   const fullFindings = Array.isArray(findingsRaw) ? findingsRaw.filter((f): f is string => typeof f === "string").slice(0, MAX_FINDINGS) : [];
   return {
@@ -113,6 +115,8 @@ export interface GatheredVerdict {
   environmentFailure?: boolean;
   /** The reviewer could not verify some criteria here (see `ReadVerdict.unverifiable`). Never recorded as a verdict; the round goes to a person. Absent is false. */
   unverifiable?: boolean;
+  /** The run is stored as a review that did not finish (`REVIEW_INCOMPLETE`). `recordRound` sets this from the run itself; a caller's value is not needed. */
+  incomplete?: boolean;
   /**
    * The reviewer's run ended without a verdict (see `ReadVerdict.hasVerdict`), and the driver's bounded re-runs of it on this head are used up. Such an entry is
    * never recorded as a verdict; the round goes to a person (`reviewer_no_verdict`). Absent is false.

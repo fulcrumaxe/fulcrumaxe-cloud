@@ -118,7 +118,7 @@ export const GITHUB_GRAPHQL_DOCUMENTS = Object.freeze({
   // A count per commit only: whether every commit a branch adds is empty, with no path and no content read.
   RunBranchCommits: `query RunBranchCommits($owner: String!, $name: String!, $head: String!, $base: String!) {
   repository(owner: $owner, name: $name) {
-    baseRef: ref(qualifiedName: $base) { compare(headRef: $head) { commits(first: 100) { totalCount nodes { changedFilesIfAvailable } } } }
+    baseRef: ref(qualifiedName: $base) { compare(headRef: $head) { commits(first: 100) { totalCount nodes { changedFilesIfAvailable parents { totalCount } } } } }
   }
 }`,
   PullRequestFiles: `query PullRequestFiles($owner: String!, $name: String!, $number: Int!, $cursor: String) {

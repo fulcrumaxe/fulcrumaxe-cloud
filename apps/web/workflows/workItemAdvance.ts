@@ -166,6 +166,9 @@ const PR_GRACE_POLLS = 9;
 /** Reviewer runs: how often they are read, and how long a review may take before the driver cancels it and counts it as a fail. */
 const REVIEW_POLL_TIERS: ReadonlyArray<readonly [number, number]> = [[0, 30_000], [5 * 60_000, 60_000], [20 * 60_000, 120_000]];
 const REVIEW_WAIT_MS = 45 * 60_000;
+/** Past `REVIEW_WAIT_MS` a review is waited for only while its run records events, and at most this long past its own run limit (the run's limit ends it first). */
+const REVIEW_LIMIT_MARGIN_MS = 10 * 60_000;
+const REVIEW_IDLE_DEAD_MS = 15 * 60_000;
 /** D#598 P7b: how often a round that met unfinished CI or repo-wide guards asks again, and how long it waits before the driver stops (`ci_wait_timeout`). */
 const CI_POLL_MS = 60_000;
 /**
@@ -1505,15 +1508,20 @@ interface Verdict {
 }
 
 /** Waits for one reviewer run. A run still going when the wait ends is cancelled: it has no verdict (a review that could not finish is never a pass, and never a fail either). */
-async function waitForReviewer(args: AdvanceStartArgs, role: string, firstRunId: string, restart: () => Promise<string | null>): Promise<Verdict | { end: Result }> {
+async function waitForReviewer(args: AdvanceStartArgs, role: string, firstRunId: string, restart: () => Promise<string | null>, mayContinue: boolean, oneShot: boolean, headStands: () => Promise<"same" | "moved" | "unknown">): Promise<(Verdict & { secondRun: boolean }) | { end: Result }> {
   const { accountId, userId, workItemId } = args;
   let runId = firstRunId;
   let waited = 0;
   let out = await advanceReviewerOutcomeStep(accountId, runId);
   let pendingWaited = 0;
   let continued = 0;
+  // A first run left a note and could not be continued (a setting or a limit refuses it): a fresh run would not see what it found, so it goes to a person.
+  let stranded = false;
   for (let restarts = 0; ; restarts++) {
-    while (!out.done && waited < REVIEW_WAIT_MS && pendingWaited < RUNNER_PENDING_CEILING_MS) {
+    // A run that is at work is waited for until its own limit has passed, however long this driver has watched it (seats are watched one after another, and a run's age is
+    // its own). A run that has said nothing for a while is given up on as early as ever.
+    const atWork = (o: typeof out): boolean => o.alive !== undefined && o.alive.idleMs < REVIEW_IDLE_DEAD_MS && o.alive.ageMs < o.alive.limitMs + REVIEW_LIMIT_MARGIN_MS;
+    while (!out.done && (waited < REVIEW_WAIT_MS || atWork(out)) && pendingWaited < RUNNER_PENDING_CEILING_MS) {
       const queued = out.queuedOnRunner;
       const pause = tieredPause(waited + pendingWaited, REVIEW_POLL_TIERS);
       await sleep(pause);
@@ -1533,26 +1541,35 @@ async function waitForReviewer(args: AdvanceStartArgs, role: string, firstRunId:
     }
     // D#2 H14c-3-3b-3 (C89): the reviewer ended at a limit. It is run again from its stored prompt and the child's verdict is the one recorded. A stop (halted, parked, waiting on an answer, item closed)
     // ends the workflow here, like every other seat: no re-run follows a stop that was already recorded. Today's path (null) reads the run as a review with no verdict.
-    if (out.done && LIMIT_END_STATUSES.includes(out.status) && continued < MAX_CONTINUATIONS_PER_WORK_ITEM) {
-      const next = await continueSeat(args, workItemId, "reviewer", out.tailRunId);
-      if (next !== null && "end" in next) return next;
-      if (next !== null) {
-        continued++;
-        runId = next.runId;
-        waited = 0;
-        pendingWaited = 0;
-        out = await advanceReviewerOutcomeStep(accountId, runId);
-        continue;
+    // A cloud review has at most two runs: one continuation, and only while the pull request is still on the head the first run's note was written for. A runner's review is
+    // continued as any seat is.
+    const mayGoOn = oneShot ? mayContinue && continued < 1 && out.lastRun !== true : continued < MAX_CONTINUATIONS_PER_WORK_ITEM;
+    if (out.done && LIMIT_END_STATUSES.includes(out.status) && mayGoOn) {
+      const head = oneShot ? await headStands() : "same";
+      if (head === "same") {
+        const next = await continueSeat(args, workItemId, "reviewer", out.tailRunId);
+        if (next !== null && "end" in next) return next;
+        if (next !== null) {
+          continued++;
+          runId = next.runId;
+          waited = 0;
+          pendingWaited = 0;
+          out = await advanceReviewerOutcomeStep(accountId, runId);
+          continue;
+        }
       }
+      // A head that could not be read is not a moved head: the note still stands, and no run may start without it.
+      stranded = oneShot && head !== "moved" && out.noted === true;
     }
     break;
   }
+  const secondRun = oneShot && (continued > 0 || !mayContinue || stranded || out.lastRun === true);
   if (!out.done) {
     await advanceCancelStep(accountId, userId, workItemId, out.tailRunId);
     await advanceLogStep("advance.review_wait_timeout", { work_item_id: workItemId, run_id: runId, role });
-    return { role, runId, verdict: "fail", securityNeeded: false, environmentFailure: false, unverifiable: false, noVerdict: true, endCode: "wait_timeout" };
+    return { role, runId, verdict: "fail", securityNeeded: false, environmentFailure: false, unverifiable: false, noVerdict: true, endCode: secondRun ? "time_limit" : "wait_timeout", secondRun };
   }
-  return { role, runId, verdict: out.verdict, securityNeeded: out.securityNeeded, environmentFailure: out.environmentFailure, unverifiable: out.unverifiable === true, noVerdict: out.noVerdict === true, endCode: out.endCode ?? null };
+  return { role, runId, verdict: out.verdict, securityNeeded: out.securityNeeded, environmentFailure: out.environmentFailure, unverifiable: out.unverifiable === true, noVerdict: out.noVerdict === true, endCode: secondRun && out.noVerdict === true && out.status === "timed_out" ? "time_limit" : (out.endCode ?? null), secondRun };
 }
 
 /**
@@ -1565,10 +1582,20 @@ async function reviewUntilVerdict(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { 
   const { accountId, userId, workItemId } = args;
   let runId = firstRunId;
   for (let ends = 1; ; ends++) {
-    const v = await waitForReviewer(args, role, runId, async () => (await advanceStartReviewerStep(accountId, userId, workItemId, args.haltEpoch, ctx, pr, role, prior, rereview, (attemptOf.get(role) ?? 0) > 0 ? attemptOf.get(role) : undefined)).runId);
+    const v = await waitForReviewer(args, role, runId, async () => (await advanceStartReviewerStep(accountId, userId, workItemId, args.haltEpoch, ctx, pr, role, prior, rereview, (attemptOf.get(role) ?? 0) > 0 ? attemptOf.get(role) : undefined)).runId, ends === 1, ctx.executionMode !== "runner_local",
+      // The head is asked of GitHub again: a note is void on a head that moved, and the round then reviews the new one. Only an answer naming another head says it moved.
+      async () => {
+        for (let tries = 0; ; tries++) {
+          const now = await advanceFindPrStep(ctx);
+          if (now.ok) return now.headSha === pr.headSha ? "same" : "moved";
+          if (tries >= CONTINUE_BUSY_RETRIES) return "unknown";
+          await sleep(CONTINUE_BUSY_SLEEP_MS);
+        }
+      });
     if ("end" in v) return v;
     if (!v.noVerdict) return { verdict: v, pause: null };
-    const next = await advanceReviewRerunStep(accountId, userId, workItemId, args.haltEpoch, pr.headSha, rereview, role, ends, v.endCode);
+    // A run that replaced a lost one, or a continuation, was the second: there is no third.
+    const next = v.secondRun ? { rerun: false, attempt: 0 } : await advanceReviewRerunStep(accountId, userId, workItemId, args.haltEpoch, pr.headSha, rereview, role, ends, v.endCode);
     if (!next.rerun) {
       await advanceLogStep("advance.review_no_verdict", { work_item_id: workItemId, role, run_id: v.runId, reason: v.endCode, ends });
       return { verdict: v, pause: null };

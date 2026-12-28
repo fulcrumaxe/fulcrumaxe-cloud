@@ -359,6 +359,142 @@ describe("reviews on the pull request's exact head", () => {
     expect(t.worker.advanceMergeGate).not.toHaveBeenCalled();
   });
 
+  describe("a review that runs long: its own run limit, one continuation, no third run", () => {
+    const PASS = { status: "succeeded", envelope: { verdict: "pass", findings: [], summary: "" } };
+    const MIN = 60_000;
+    const running = (alive: { ageMs: number; idleMs: number; limitMs: number }) => ({ status: "running", done: false, envelope: null, alive });
+    /** The code reviewer's answers, one per look (the last repeats), by run id; every other run passes. */
+    function reviews(t: ReturnType<typeof setup>, byRun: (runId: string, look: number) => Record<string, unknown> | undefined): void {
+      const looks = new Map<string, number>();
+      t.worker.advanceRunOutcome.mockImplementation(async (_a: string, runId: string) => {
+        const look = looks.get(runId) ?? 0;
+        looks.set(runId, look + 1);
+        return (byRun(runId, look) ?? { ...PASS, done: true }) as never;
+      });
+    }
+    const code = (t: ReturnType<typeof setup>) => t.worker.advanceRecordRound.mock.calls[0]![1].verdicts.find((v) => v.role === "code-reviewer");
+    const CUT = { status: "timed_out", done: true, envelope: { verdict: "checkpoint", note: { findings: [], open: ["x"], checked: ["y"] } } };
+    const CHILD = "99999999-9999-4999-8999-999999999999";
+    function withContinuation(t: ReturnType<typeof setup>, out: Record<string, unknown> = { code: "continued", runId: CHILD, parkedAs: null }) {
+      const advanceContinue = vi.fn(async (..._args: unknown[]) => out);
+      (t.worker as Record<string, unknown>).advanceContinue = advanceContinue;
+      return advanceContinue;
+    }
+
+    it("is waited for past the driver's 45 minutes while it is at work and inside its own limit", async () => {
+      const t = setup(fresh());
+      const late = pollsFor(REVIEW_TIERS, 45 * MIN) + 5;
+      reviews(t, (id, look) => (id.includes("code-reviewer") && look < late ? running({ ageMs: 50 * MIN, idleMs: MIN, limitMs: 90 * MIN }) : undefined));
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "merged", detail: undefined });
+      expect(t.worker.advanceCancel).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["has said nothing for a while", { ageMs: 50 * MIN, idleMs: 20 * MIN, limitMs: 90 * MIN }],
+      ["is past its own limit and the margin", { ageMs: 101 * MIN, idleMs: MIN, limitMs: 90 * MIN }],
+    ])("is given up on as early as before when it %s", async (_name, alive) => {
+      const t = setup(fresh({ realDecide: true }));
+      reviews(t, (id) => (id.includes("code-reviewer") ? running(alive) : undefined));
+      await workItemAdvanceWorkflow(ARGS);
+      expect(world.sleeps).toBe(pollsFor(REVIEW_TIERS, 45 * MIN));
+      expect(t.worker.advanceCancel).toHaveBeenCalledTimes(1);
+    });
+
+    it("that ends at its warning with open checks is continued once, and the second run's verdict is the one recorded", async () => {
+      const t = setup(fresh());
+      const cont = withContinuation(t);
+      reviews(t, (id) => (id.includes("code-reviewer") ? CUT : undefined));
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "merged", detail: undefined });
+      expect(cont).toHaveBeenCalledTimes(1);
+      expect(code(t)).toMatchObject({ runId: CHILD, verdict: "pass" });
+    });
+
+    it("whose second run runs out too gets no third: a person, by time_limit", async () => {
+      const t = setup(fresh({ realDecide: true, listRuns: true }));
+      const cont = withContinuation(t);
+      reviews(t, (id) => (id.includes("code-reviewer") || id === CHILD ? CUT : undefined));
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "needs_human", detail: "reviewer_no_verdict" });
+      expect(cont).toHaveBeenCalledTimes(1);
+      expect(t.started.filter((s) => s.role === "code-reviewer")).toHaveLength(1);
+      expect(code(t)).toMatchObject({ noVerdict: true, endCode: "time_limit" });
+    });
+
+    it("whose note cannot be continued goes to a person and is not replaced by a run that would not see it", async () => {
+      const t = setup(fresh({ realDecide: true, listRuns: true }));
+      withContinuation(t, { code: "today", runId: null, parkedAs: null });
+      reviews(t, (id) => (id.includes("code-reviewer") ? CUT : undefined));
+      await workItemAdvanceWorkflow(ARGS);
+      expect(t.started.filter((s) => s.role === "code-reviewer")).toHaveLength(1);
+      expect(code(t)).toMatchObject({ noVerdict: true, endCode: "time_limit" });
+    });
+
+    /** The code reviewer's first run leaves a note; the next `failures` reads of the pull request then fail. */
+    function noteThenFailedReads(failures: number) {
+      const w = fresh({ realDecide: true, listRuns: true });
+      const t = setup(w);
+      const cont = withContinuation(t);
+      const head = w.head;
+      let left = 0;
+      Object.defineProperty(w, "head", { configurable: true, get: () => { if (left > 0) { left--; throw new Error("github blip"); } return head; }, set: () => {} });
+      reviews(t, (id) => {
+        if (!id.includes("code-reviewer") || t.started.filter((s) => s.role === "code-reviewer").length !== 1 || id === CHILD) return undefined;
+        left = failures;
+        return CUT;
+      });
+      return { t, cont };
+    }
+
+    it("whose head read fails once is read again and continued from the note, never restarted without it", async () => {
+      const { t, cont } = noteThenFailedReads(1);
+      await workItemAdvanceWorkflow(ARGS);
+      expect(cont).toHaveBeenCalledTimes(1);
+      expect(t.started.filter((s) => s.role === "code-reviewer")).toHaveLength(1);
+    });
+
+    it("whose head cannot be read goes to a person with its note: no run starts without it", async () => {
+      const { t, cont } = noteThenFailedReads(50);
+      await workItemAdvanceWorkflow(ARGS);
+      expect(cont).not.toHaveBeenCalled();
+      expect(t.started.filter((s) => s.role === "code-reviewer")).toHaveLength(1);
+      expect(code(t)).toMatchObject({ noVerdict: true, endCode: "time_limit" });
+    });
+
+    it("that the run itself says is the last one is not continued, also by a driver that did not start it", async () => {
+      const t = setup(fresh({ realDecide: true, listRuns: true }));
+      const cont = withContinuation(t);
+      reviews(t, (id) => (id.includes("code-reviewer") ? { ...CUT, lastRun: true } : undefined));
+      await workItemAdvanceWorkflow(ARGS);
+      expect(cont).not.toHaveBeenCalled();
+      expect(t.started.filter((s) => s.role === "code-reviewer")).toHaveLength(1);
+    });
+
+    it("on a runner is continued as any seat is, more than once", async () => {
+      const t = setup(fresh({ realDecide: true, mode: "runner_local", recorded: { number: 41, branch: "fx/5b0e6c1a-2f4d-4a7e-9c31-8d6f0a1b2c3d-g1" } }), { ...AT_PR, executionMode: "runner_local" });
+      const chain: string[] = [];
+      const cont = vi.fn(async () => {
+        chain.push(`99999999-9999-4999-8999-99999999999${chain.length + 1}`);
+        return { code: "continued", runId: chain.at(-1)!, parkedAs: null };
+      });
+      (t.worker as unknown as { advanceContinue: unknown }).advanceContinue = cont;
+      reviews(t, (id) => (id.includes("code-reviewer") || id.endsWith("1") && id.startsWith("9999") ? { status: "timed_out", done: true, envelope: null } : undefined));
+      await workItemAdvanceWorkflow(ARGS);
+      expect(cont.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it("whose pull request moved on is not continued from the old note", async () => {
+      const w = fresh({ realDecide: true });
+      const t = setup(w);
+      const cont = withContinuation(t);
+      reviews(t, (id) => {
+        if (!id.includes("code-reviewer")) return undefined;
+        w.head = H2;
+        return CUT;
+      });
+      await workItemAdvanceWorkflow(ARGS);
+      expect(cont).not.toHaveBeenCalled();
+    });
+  });
+
   // D#598 P7d: a reviewer that could not run the tests says so with the JSON boolean true; the item stops for a person, no fix round starts.
   it("a reviewer that could not run the tests is sent as an environment failure, and the item stops with no fix round and no merge", async () => {
     const w = fresh({

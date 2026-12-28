@@ -3,6 +3,8 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordDriverEvent, reviewFixRoundsSql, toCode } from "@fx/core/src/work-items/driverEvents.js";
 import { UNVERIFIABLE_ESCALATION_CODE, UNVERIFIABLE_NO_COVER_REASON, UNVERIFIABLE_PRIVATE_COPY_REASON } from "@fx/core/src/work-items/reviewHold.js";
 import { readUnverifiable, UNVERIFIABLE_LIST_UNREAD_REASON, VERDICTS_DIFFER_REASON } from "@fx/core/src/work-items/unverifiable.js";
+import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
+import { incompleteSql } from "@fx/core/src/runActions/retryKind.js";
 import { checkFixRound, maxFixRounds } from "@fx/spend";
 import type { ExecutionTargetRegistry } from "@fx/runner";
 import { escalate } from "../build/fixLoop.js";
@@ -101,9 +103,11 @@ async function alreadyActedOn(pool: Pool, input: RoundInput): Promise<boolean> {
 }
 
 /** The decision for gathered verdicts, with no database. Pure. */
-export function decideRound(input: { requiredRoles: readonly VerdictRole[]; verdicts: readonly { role: VerdictRole; verdict: string; environmentFailure?: boolean; noVerdict?: boolean; unverifiable?: boolean }[]; fixRoundsStarted: number }): RoundDecision {
+export function decideRound(input: { requiredRoles: readonly VerdictRole[]; verdicts: readonly { role: VerdictRole; verdict: string; environmentFailure?: boolean; noVerdict?: boolean; unverifiable?: boolean; incomplete?: boolean }[]; fixRoundsStarted: number }): RoundDecision {
   // A reviewer that could not run the tests has said nothing about the code: it is never a needs-fix (so never a fix round) and never a pass.
   if (input.verdicts.some((v) => v.environmentFailure === true)) return "environment_failure";
+  // A continued review that left a point open, whoever's it is: a person, before anything the others say.
+  if (input.verdicts.some((v) => v.incomplete === true)) return "unverifiable";
   // Nor has a reviewer whose run ended without a verdict: its `fail` is not a judgment, so it is never a reviewer_fail and never a fix round.
   if (input.verdicts.some((v) => v.noVerdict === true && input.requiredRoles.includes(v.role))) return "reviewer_no_verdict";
   const byRole = new Map(input.verdicts.map((v) => [v.role, v.verdict]));
@@ -125,6 +129,12 @@ async function unreadListRuns(pool: Pool, accountId: string, verdicts: RoundInpu
   return { unread: new Set(rows.filter((r) => readUnverifiable(r.list).length === 0).map((r) => r.id)), differ: new Set(rows.filter((r) => r.differ === true).map((r) => r.id)) };
 }
 
+/** The runs of this round stored as `REVIEW_INCOMPLETE`, read from the runs themselves. */
+async function incompleteRuns(pool: Pool, accountId: string, verdicts: RoundInput["verdicts"]): Promise<Set<string>> {
+  const { rows } = await withTenant(pool, accountId, (client) => client.query<{ id: string }>(`SELECT r.id FROM agent_runs r WHERE r.account_id = $1 AND r.id = ANY($2::uuid[]) AND ${incompleteSql("r")}`, [accountId, verdicts.map((v) => v.runId)]));
+  return new Set(rows.map((r) => r.id));
+}
+
 /**
  * `ci` is required, not optional: a caller that does not pass one cannot record a verdict, so the wait cannot be skipped by omission.
  * The gate is read BEFORE any write; if it throws, nothing is recorded and the caller's step retries.
@@ -139,7 +149,9 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
   // A round that is a fix round for another reason (a reviewer's own needs-fix) carries the failed check names too: nothing is rewritten for it.
   // Its `unverifiable` with no finding is read the same way here, and only here: the red check is the complaint. It is never a pass (a defect beside it already reads as needs-fix).
   const ciFailed = wait.state === "settled" && (wait.failed?.length ?? 0) > 0 ? wait.failed! : null;
-  const saysNoDefect = (v: GatheredVerdict): boolean => v.role === "code-reviewer" && (v.verdict === "pass" || v.unverifiable === true);
+  const open = await incompleteRuns(pool, input.accountId, input.verdicts);
+  if (open.size > 0) input = { ...input, verdicts: input.verdicts.map((v) => (open.has(v.runId) ? { ...v, verdict: "fail" as const, unverifiable: true, incomplete: true } : v)) };
+  const saysNoDefect = (v: GatheredVerdict): boolean => v.role === "code-reviewer" && v.incomplete !== true && (v.verdict === "pass" || v.unverifiable === true);
   const ciRed = ciFailed !== null && input.verdicts.some(saysNoDefect);
   if (ciRed) input = { ...input, verdicts: input.verdicts.map((v) => (saysNoDefect(v) ? { ...v, unverifiable: false, verdict: "needs-fix" as const } : v)) };
   // The acceptance tester's `unverifiable` (a criterion's test could not run in ITS
@@ -148,7 +160,7 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
   // With no readable list, nobody knows what was not checked: neither a green run nor a sentence built from the list can stand in for it.
   const { unread, differ } = await unreadListRuns(pool, input.accountId, input.verdicts);
   const ciCovers = wait.state === "settled" && wait.suitesRan === true;
-  const coveredRoles = ciCovers ? input.verdicts.filter((v) => v.unverifiable === true && v.role === "acceptance-tester" && !unread.has(v.runId) && !differ.has(v.runId)) : [];
+  const coveredRoles = ciCovers ? input.verdicts.filter((v) => v.unverifiable === true && v.incomplete !== true && v.role === "acceptance-tester" && !unread.has(v.runId) && !differ.has(v.runId)) : [];
   if (coveredRoles.length > 0) {
     console.log(JSON.stringify({ event: "review.unverifiable_covered_by_ci", work_item_id: input.workItemId, head: input.headSha.slice(0, 12), roles: coveredRoles.map((v) => v.role) }));
     input = { ...input, verdicts: input.verdicts.map((v) => (coveredRoles.includes(v) ? { ...v, unverifiable: false, verdict: "pass" as const } : v)) };
@@ -204,14 +216,17 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
       await recordDriverEvent(client, input.accountId, { workItemId: input.workItemId, kind: "escalated", dedupeKey: `reviewer_no_verdict:${input.headSha}:${runId}`, code: "reviewer_no_verdict", reasons, headSha: input.headSha, prNumber: input.prNumber, round: Math.min(round, 20), runId });
     });
   } else if (decision === "unverifiable") {
-    const unverifiable = input.verdicts.filter((v) => v.unverifiable === true && input.requiredRoles.includes(v.role));
+    const unfinished = input.verdicts.find((v) => v.incomplete === true);
+    const unverifiable = input.verdicts.filter((v) => v.unverifiable === true && (v.incomplete === true || input.requiredRoles.includes(v.role)));
     // The card reads the list from this run, so one with a readable list comes first, then one whose verdicts differ; its role is the first reason.
-    const shownRun = unverifiable.find((v) => !unread.has(v.runId) && !differ.has(v.runId)) ?? unverifiable.find((v) => differ.has(v.runId)) ?? unverifiable[0]!;
+    const shownRun = unfinished ?? unverifiable.find((v) => !unread.has(v.runId) && !differ.has(v.runId)) ?? unverifiable.find((v) => differ.has(v.runId)) ?? unverifiable[0]!;
     const runId = shownRun.runId;
     // Where only the acceptance tester could not verify, the checks could have stood in: say why they did not. A green that simply is not all green keeps no word.
     const coverable = unverifiable.every((v) => v.role === "acceptance-tester");
     const why = !coverable || wait.state !== "settled" ? [] : wait.privateCopy === true ? [UNVERIFIABLE_PRIVATE_COPY_REASON] : wait.allGreen === true ? [UNVERIFIABLE_NO_COVER_REASON] : [];
     const reasons = [...[...new Set([shownRun, ...unverifiable].map((v) => toCode(v.role)))].slice(0, 4), ...(unverifiable.some((v) => differ.has(v.runId)) ? [...unverifiable.filter((v) => differ.has(v.runId)).map((v) => `${toCode(v.role)}_differs`), VERDICTS_DIFFER_REASON] : unverifiable.every((v) => unread.has(v.runId)) ? [UNVERIFIABLE_LIST_UNREAD_REASON] : why)];
+    // Its own word: no sentence about checks standing in, and no button that would read the checks again.
+    if (unfinished !== undefined) reasons.splice(0, reasons.length, toCode(unfinished.role), REVIEW_INCOMPLETE);
     await withTenant(pool, input.accountId, async (client) => {
       // The same shape as reviewer_no_verdict: the move to Needs a person and the escalation fact are one transaction, and an item already there only gets the fact
       // (Needs a person has no edge to itself). The criteria and the reasons stay in the reviewer's run; the card reads them from there by this fact's run id.

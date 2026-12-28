@@ -647,7 +647,8 @@ export function createRunPullRequestPort(deps: {
       const commits = isObject(baseRef) && isObject(baseRef.compare) ? baseRef.compare.commits : null;
       // Every commit the branch adds must be there and say it changes no file (a rename or a mode change is a changed file). A count GitHub could not give proves nothing.
       if (!isObject(commits) || !Array.isArray(commits.nodes) || commits.nodes.length === 0 || commits.totalCount !== commits.nodes.length) return false;
-      return (commits.nodes as unknown[]).every((node) => isObject(node) && node.changedFilesIfAvailable === 0);
+      // A merge commit is a change whatever its file count says.
+      return (commits.nodes as unknown[]).every((node) => isObject(node) && node.changedFilesIfAvailable === 0 && isObject(node.parents) && node.parents.totalCount === 1);
     },
 
     async openDraft({ repo, branch, base, run, text }) {

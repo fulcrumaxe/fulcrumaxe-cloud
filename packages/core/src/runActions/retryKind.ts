@@ -10,6 +10,7 @@
  */
 
 import { DEPS_CAUSE_WORDS } from './depsCause.js';
+import { REVIEW_INCOMPLETE } from '../work-items/reviewNote.js';
 
 /** The key of the pipeline run this run is a retry (or continuation) of, or its own; null when the pipeline started none of them. `runId` is a SQL expression. */
 export const originKeySql = (runId: string): string => `(WITH RECURSIVE up(id, account_id, role, parent_run_id, depth) AS (
@@ -53,6 +54,9 @@ export const passWordSql = (a: string): string => `(lower(${wordSql(a)}) = 'pass
 
 /** SQL, true when the run `a` answered: it SUCCEEDED with a non-empty verdict word, known or not, or with any finding. Such a review is never retried. */
 export const answeredSql = (a: string): string => `(${a}.status = 'succeeded' AND (${wordSql(a)} <> '' OR ${findingsSql(a)}))`;
+
+/** SQL, true when the run `a`'s stored verdict is `REVIEW_INCOMPLETE` (work-items/reviewNote.ts): a person, whatever ran after it. */
+export const incompleteSql = (a: string): string => `(${a}.status = 'succeeded' AND COALESCE(${a}.envelope ->> 'verdict' = '${REVIEW_INCOMPLETE}', false))`;
 
 /** SQL, true when the run `a` said it could not run the tests (the exact JSON `true`). */
 export const environmentSql = (a: string): string => `(${a}.status = 'succeeded' AND COALESCE(${a}.envelope -> 'environment_failure' = 'true'::jsonb, false))`;

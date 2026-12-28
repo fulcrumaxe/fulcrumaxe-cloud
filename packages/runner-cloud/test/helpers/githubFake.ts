@@ -622,7 +622,7 @@ export class FakeGithub implements GithubClient {
     const head = repo.branches.get(String(v.head));
     const base = repo.branches.get(String(v.base));
     const count = head?.aheadBy ?? 0;
-    const nodes = head ? Array.from({ length: Math.min(count, 100) }, () => ({ changedFilesIfAvailable: head.files.length })) : [];
+    const nodes = head ? Array.from({ length: Math.min(count, 100) }, () => ({ changedFilesIfAvailable: head.files.length, parents: { totalCount: 1 } })) : [];
     const data = { repository: { baseRef: base ? { compare: head ? { commits: { totalCount: count, nodes } } : null } : null } };
     if (base && !head) return ok({ data, errors: [{ type: "NOT_FOUND", path: ["repository", "baseRef", "compare"], message: `Could not resolve head ref '${String(v.head)}'.` }] });
     return ok({ data });

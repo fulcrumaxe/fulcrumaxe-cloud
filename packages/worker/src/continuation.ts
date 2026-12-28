@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { PREVIEW_WORKDIR, EXECUTOR_ROLE } from "@fx/runner";
-import { assembleSeatPrompt, reviewBaseOf, type ContinueAfterLimitInput } from "@fx/pipeline";
+import { assembleReviewNotePrompt, assembleSeatPrompt, lastRunTimeLines, reviewBaseOf, withReviewTime, type ContinueAfterLimitInput } from "@fx/pipeline";
+import { resolveRunLimits } from "@fx/core/src/run-limits/resolve.js";
+import { reviewNoteParts, type ReviewNote } from "@fx/core/src/work-items/reviewNote.js";
+import { readChainNote } from "@fx/core/src/work-items/reviewNoteChain.js";
 import { resolveBuildIdentity, type BuildIdentityRefusal } from "@fx/core/src/work-items/buildIdentity.js";
 import type { SeatRefusal, SeatRequest, SeatResult } from "./seat.js";
 
@@ -47,6 +50,8 @@ export interface ContinuationDeps {
 interface EndedRow {
   role: string; work_item_id: string | null; repo_id: string | null; spec_version_id: string | null; run_mode: string | null;
   dispatch_repo_id: string | null; dispatch_pr_number: string | null; head_sha: string | null; gh_owner: string | null; gh_name: string | null;
+  /** A reviewer's checkpoint note as stored, unread. */
+  note: unknown;
 }
 interface StoredInput { prompt?: unknown; prompt_sha256?: unknown; meta?: { continuation_base_run_id?: unknown } | null }
 
@@ -97,6 +102,16 @@ export async function basePrompt(client: PoolClient, accountId: string, ended: {
 }
 
 /**
+ * A seat's stored start prompt with what the ended run left: a reviewer's note, numbered, or the run's own summary. `shown` is the note's points the prompt carries in full
+ * (absent without a note); `minutes` adds the lines of a review's last run.
+ */
+export function notedSeatPrompt(base: string, role: string, minutes: number | null, note: ReviewNote | null, summary: string | undefined): { prompt: string; shown?: string[] } {
+  const noted = note === null ? { prompt: assembleSeatPrompt(base, summary).prompt, shown: undefined } : assembleReviewNotePrompt(base, reviewNoteParts(note, summary));
+  if (minutes === null) return noted;
+  return { ...noted, prompt: withReviewTime(noted.prompt, lastRunTimeLines(role, minutes, note !== null && note.findings.length + note.open.length > 0)) };
+}
+
+/**
  * `resumeInput` for `continueAfterLimit` and `continueWorkItem`, or `{ refused }` with nothing started (a seat refusal keeps its own word).
  * `site` is the fixed word of the wait that asked (the executor by default). The executor resumes its own session and also carries a fresh-session fallback prompt;
  * every other seat starts a new run from its base run's stored prompt plus the checkpoint note, with the run facts taken from the ended run's row.
@@ -127,7 +142,9 @@ export async function continuationStartInput(deps: ContinuationDeps, accountId: 
     // D#483 S5-b2c-3 (R7): the executor's issue number is the build identity's (a planned PR child's is its parent's, and its launch checks are run again now).
     const identity = row.role === EXECUTOR_ROLE ? await resolveBuildIdentity(client, accountId, workItemId, "start") : null;
     const meta = (await storedInput(client, accountId, endedRunId))?.meta;
-    return { ...row, workItemId, identity, meta, summary: note.rows[0]?.summary ?? undefined, base, specMoved: row.role !== EXECUTOR_ROLE && row.spec_version_id !== null && newest !== row.spec_version_id };
+    const reviewMinutes = SITE_RULES.reviewer.roles.includes(row.role) && (row.run_mode === null || row.run_mode === "sandbox") ? (await resolveRunLimits(client, { accountId, role: row.role })).max_run_minutes : null;
+    const chainNote = SITE_RULES.reviewer.roles.includes(row.role) ? await readChainNote(client, endedRunId, true) : null;
+    return { ...row, note: chainNote, workItemId, identity, meta, reviewMinutes, summary: note.rows[0]?.summary ?? undefined, base,specMoved: row.role !== EXECUTOR_ROLE && row.spec_version_id !== null && newest !== row.spec_version_id };
   });
   if (!ended) return REFUSE("run_not_found");
   const isExecutor = ended.role === EXECUTOR_ROLE;
@@ -143,7 +160,8 @@ export async function continuationStartInput(deps: ContinuationDeps, accountId: 
   const seat = await deps.resolveRunSeat({ accountId, role: ended.role, workItemId: ended.workItemId, ...(ended.run_mode === null ? {} : { expectedExecutionMode: ended.run_mode }) });
   if (!seat.ok) return REFUSE(seat.reason);
   // The note is the agent's own text: it goes through the one assembler (capped, fenced as data, before the output block). The stored bytes go in unchanged.
-  const assembled = assembleSeatPrompt(ended.base.prompt, ended.summary).prompt;
+  // A reviewer's continuation is the review's second and last run: it is told to end with a verdict.
+  const { prompt: assembled, shown } = notedSeatPrompt(ended.base.prompt, ended.role, ended.reviewMinutes, ended.note, ended.summary);
   return {
     ...seat.seat,
     repoId,
@@ -151,7 +169,7 @@ export async function continuationStartInput(deps: ContinuationDeps, accountId: 
     ...(pr === undefined ? {} : { pr }),
     // The executor resumes its own session and never sees the note; a fresh session (its sandbox is gone) is told the build task with the note.
     prompt: isExecutor ? CONTINUE_PROMPT : assembled,
-    ...(isExecutor ? { fallbackPrompt: assembled } : { startMeta: { continuation_base_run_id: ended.base.id, model: seat.seat.model } }),
+    ...(isExecutor ? { fallbackPrompt: assembled } : { startMeta: { continuation_base_run_id: ended.base.id, model: seat.seat.model, ...(shown === undefined ? {} : { note_shown: shown }) } }),
     ...(!isExecutor && ended.head_sha !== null ? { headSha: ended.head_sha } : {}),
     ...(ended.spec_version_id === null ? {} : { specVersionId: ended.spec_version_id }),
     ...(ended.run_mode === null ? {} : { expectedExecutionMode: ended.run_mode }),

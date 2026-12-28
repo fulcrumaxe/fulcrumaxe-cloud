@@ -23,6 +23,7 @@ export {
   readEnded,
   seatPrompt,
   assembleSeatPrompt,
+  assembleReviewNotePrompt,
   assembleFixNotePrompt,
   FIX_NOTE_LABEL,
   classifySpendKill,

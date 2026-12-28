@@ -13,6 +13,7 @@ import { createRunStarter } from "../src/starter.js";
 import { createRetryModule, type RetrySeatConfig } from "../src/retry.js";
 import { environmentRestartSpent } from "@fx/core/src/runActions/retryKind.js";
 import { loadRunsOnSha, reviewerReasons } from "../../pipeline/src/build/mergeGate.js";
+import { AUTO_CONTINUE_HASH, continuationKey } from "../../pipeline/src/build/continuation.js";
 
 /**
  * [pg] A person's Retry of a pipeline run: the start it makes is the pipeline's own (checkout, head, placement), its result counts for the same head and
@@ -187,6 +188,78 @@ describe("retry of a pipeline run [pg]", { timeout: 60_000 }, () => {
     expect(differing.sort()).toEqual(["id", "model", "parentRunId"]);
     expect((await admin.query("SELECT execution_mode, head_sha FROM agent_runs WHERE id = $1", [second])).rows[0]).toEqual({ execution_mode: "runner_local", head_sha: HEAD });
     expect((await t.listed()).map((r) => r.runId)).toEqual([second]);
+  });
+
+  it("a retried review that had left a note gets it again, numbered, and cannot pass without answering it; the run is read as the review's last", async () => {
+    const t = await world();
+    const started = await t.advance.advanceStartRun({ accountId: t.a.accountId, workItemId: t.w, haltEpoch: 0, step: `review:${HEAD}:code-reviewer`, role: "code-reviewer", prompt: "review it", clone: true, headSha: HEAD, expectedExecutionMode: t.mode });
+    if (!started.ok) throw new Error(started.reason);
+    expect((await t.advance.advanceRunOutcome(t.a.accountId, started.runId)).lastRun).toBeUndefined();
+    const note = { findings: ["the total is wrong"], open: ["migration not run"], checked: [] };
+    await writeRunStatus(writerPool, { accountId: t.a.accountId, runId: started.runId, from: "running", to: "timed_out", result: { envelope: { verdict: "checkpoint", note } } });
+
+    const second = idOf(await retryOf(t, started.runId));
+    const input = (await admin.query<{ payload: { prompt: string; meta: Record<string, unknown> } }>("SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.input'", [second])).rows[0]!.payload;
+    expect(input.prompt).toContain("O1: migration not run");
+    expect(input.prompt).toContain("F1: the total is wrong");
+    expect(input.prompt).toContain("this is the last run of this review");
+    expect(input.meta).toMatchObject({ continuation_base_run_id: started.runId, note_shown: ["O1", "F1"] });
+    expect((await t.advance.advanceRunOutcome(t.a.accountId, second)).lastRun).toBe(true);
+
+    await writeRunStatus(writerPool, { accountId: t.a.accountId, runId: second, from: "running", to: "succeeded", result: { envelope: { verdict: "pass", findings: [], summary: "fine", refuted: [{ id: "F1", reason: "it is right" }] } } });
+    expect((await admin.query<{ v: string }>("SELECT envelope->>'verdict' AS v FROM agent_runs WHERE id = $1", [second])).rows[0]!.v).toBe("review_incomplete");
+  });
+
+  it("after the second run timed out too, Continue the review finds that run and starts nothing; after a Retry of it, the same press finds the retry, which counts", async () => {
+    const t = await world();
+    const role = "code-reviewer";
+    const started = await t.advance.advanceStartRun({ accountId: t.a.accountId, workItemId: t.w, haltEpoch: 0, step: `review:${HEAD}:${role}`, role, prompt: "review it", clone: true, headSha: HEAD, expectedExecutionMode: t.mode });
+    if (!started.ok) throw new Error(started.reason);
+    const note = { findings: [], open: ["migration not run"], checked: [] };
+    await writeRunStatus(writerPool, { accountId: t.a.accountId, runId: started.runId, from: "running", to: "timed_out", result: { envelope: { verdict: "checkpoint", note } } });
+    // The pipeline's one continuation, under the key `continueAfterLimit` gives it.
+    const resolveRunSeat = async () => ({ ok: true as const, seat: seatFor(t.a.repoId) });
+    const input = await continuationStartInput({ pool: writerPool, resolveRunSeat: resolveRunSeat as never }, t.a.accountId, started.runId, "reviewer");
+    if ("refused" in input) throw new Error(input.refused);
+    const second = (await startAgentRun(writerPool, t.registry, { ...input, accountId: t.a.accountId, workItemId: t.w, role, parentRunId: started.runId, idempotency: { key: continuationKey(started.runId), requestHash: AUTO_CONTINUE_HASH } })).id;
+    await writeRunStatus(writerPool, { accountId: t.a.accountId, runId: second, from: "running", to: "timed_out" });
+
+    const before = t.admitted.length;
+    await goOn(t);
+    expect(await reviewStepFor(t, [role])).toEqual({ [role]: second });
+    expect(t.admitted.length).toBe(before);
+
+    const third = idOf(await retryOf(t, second));
+    await goOn(t);
+    expect(await reviewStepFor(t, [role])).toEqual({ [role]: third });
+    expect(t.admitted.length).toBe(before + 1);
+    await writeRunStatus(writerPool, { accountId: t.a.accountId, runId: third, from: "running", to: "succeeded", result: { envelope: { verdict: "pass", findings: [], summary: "ran it", answered: [{ id: "O1", checked: true, result: "ran" }] } } });
+    expect(await reviewStepFor(t, [role])).toEqual({ [role]: third });
+    // Stored by the writer with the note's answer read into it, and it is a pass. (The gate's own rules about a test run's install record are not this test's.)
+    expect((await admin.query<{ v: string }>("SELECT envelope->>'verdict' AS v FROM agent_runs WHERE id = $1", [third])).rows[0]!.v).toBe("pass");
+    await admin.query("DELETE FROM run_events WHERE run_id = $1 AND kind = 'run.stage' AND payload ->> 'stage' = 'pass_not_counted'", [third]);
+    expect(await gate(t)).toEqual([]);
+  });
+
+  it("a run that replaced a lost one and was told it is the last is read so from the run itself", async () => {
+    const t = await world();
+    const out = await t.advance.advanceStartRun({ accountId: t.a.accountId, workItemId: t.w, haltEpoch: 0, step: `review:${HEAD}:code-reviewer:s1`, role: "code-reviewer", prompt: "review it", clone: true, headSha: HEAD, lastReviewRun: true, expectedExecutionMode: t.mode });
+    if (!out.ok) throw new Error(out.reason);
+    expect((await t.advance.advanceRunOutcome(t.a.accountId, out.runId)).lastRun).toBe(true);
+    // Lost, and the person told: their press may start a new review. Out of time, or with something noted before it, it stays the last.
+    const lastRun = async () => (await t.advance.advanceRunOutcome(t.a.accountId, out.runId)).lastRun;
+    await admin.query("UPDATE agent_runs SET status = 'failed' WHERE id = $1", [out.runId]);
+    expect(await lastRun()).toBe(true);
+    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'escalated', 'reviewer_no_verdict', $3, 41, $4)", [t.a.accountId, t.w, HEAD, randomUUID()]);
+    expect(await lastRun()).toBeUndefined();
+    await admin.query("UPDATE agent_runs SET status = 'timed_out' WHERE id = $1", [out.runId]);
+    expect(await lastRun()).toBe(true);
+    await admin.query("UPDATE agent_runs SET status = 'failed', envelope = $2::jsonb WHERE id = $1", [out.runId, JSON.stringify({ note: { findings: [], open: ["not run"], checked: [] } })]);
+    expect(await lastRun()).toBeUndefined();
+    const parent = randomUUID();
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope, head_sha) VALUES ($1, $2, $3, 'code-reviewer', 'production', 'timed_out', $4::jsonb, $5)", [parent, t.a.accountId, t.w, JSON.stringify({ note: { findings: [], open: ["not run"], checked: [] } }), HEAD]);
+    await admin.query("UPDATE agent_runs SET parent_run_id = $2 WHERE id = $1", [out.runId, parent]);
+    expect(await lastRun()).toBe(true);
   });
 
   it("the review listing counts the retry under the run it retried: that head and round only", async () => {

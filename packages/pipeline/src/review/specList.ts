@@ -78,6 +78,12 @@ const PROTECTED_FILES: ReadonlySet<string> = new Set([
   "packages/core/src/work-items/queueRemovalHold.ts",
   "packages/core/src/work-items/stackParentPull.ts",
   "packages/core/src/work-items/privateNeeds.ts",
+  // Where a continued review is decided to be unfinished, and where its note is read and handed on.
+  "packages/core/src/work-items/reviewNote.ts",
+  "packages/core/src/work-items/reviewNoteChain.ts",
+  "packages/runner/src/runStatusWriter.ts",
+  "packages/worker/src/continuation.ts",
+  "packages/pipeline/src/build/continuation.ts",
   // These two decide what the list is: one validates it as the Spec is written, one stores it.
   "packages/discussions/src/specs.ts",
   "packages/pipeline/src/plan/spec.ts",

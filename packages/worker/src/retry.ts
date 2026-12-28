@@ -6,7 +6,9 @@ import { BUILD_BRANCH_KIND } from "@fx/core/src/work-items/buildIdentity.js";
 import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { IdempotencyKeyTakenError, NoSpecVersionError, RunPrecheckRefusedError, StartBlockedError, WorkItemHaltedError, ExecutionModeChangedError, recordBuildBranch, RUNNER_RUN_BRANCH, isRunnerMode, cancelRun, acceptQueuedRunnerRun, checkRetryAuthor, EXECUTOR_ROLE, startAgentRun, type AuthorCheckProvider, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
-import { restartReviewBase } from "./continuation.js";
+import { basePrompt, notedSeatPrompt, restartReviewBase } from "./continuation.js";
+import { resolveRunLimits } from "@fx/core/src/run-limits/resolve.js";
+import { readChainNote } from "@fx/core/src/work-items/reviewNoteChain.js";
 import { createRunLaunch, type RunFollower } from "./starter.js";
 import { advanceRunInput, PUBLISH_HALTED, type AdvanceRunRequest } from "./advance.js";
 // A relative import: @fx/model-router is not a dependency of this package and this change may not touch the lockfile.
@@ -37,7 +39,7 @@ export const RETRY_OF_START_REQUEST: Record<keyof AdvanceRunRequest, "restored" 
   accountId: "restored", workItemId: "restored", role: "restored", prompt: "restored", clone: "restored", pr: "restored", headSha: "restored",
   expectedExecutionMode: "restored", reviewBase: "restored", specVersionId: "restored", parentRunId: "restored", buildBranch: "restored", fixedBranch: "restored",
   contextSections: "not_kept", contextAssembly: "not_kept", contextSpill: "not_kept", memoryTokens: "not_kept", jobMemory: "not_kept",
-  step: "fresh", runId: "fresh", decisionSnapshot: "fresh",
+  step: "fresh", runId: "fresh", decisionSnapshot: "fresh", lastReviewRun: "fresh",
   haltEpoch: "checked", exclusive: "checked",
 };
 
@@ -311,7 +313,17 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
 
     // The id of a run this attempt's own create transaction made (set before it commits; compared with the claim in cleanUp).
     let createdId: string | undefined;
-    const prompt = dec ? dec.prompt(found.prompt) : found.prompt;
+    // A review whose runs noted something gets that note again: without it the new run could answer none of it, and nothing it says could pass.
+    const noted = kind.kind === "review" && !isRunnerMode(run.execution_mode ?? "sandbox")
+      ? await withTenant(runnerPool, accountId, userId, async (client) => {
+          const note = await readChainNote(client, run.id, true);
+          const first = note === null ? undefined : await basePrompt(client, accountId, { id: run.id, workItemId: run.work_item_id!, role: run.role });
+          if (note === null || first === undefined) return null;
+          const minutes = (await resolveRunLimits(client, { accountId, role: run.role })).max_run_minutes;
+          return { base: first.id, ...notedSeatPrompt(first.prompt, run.role, minutes, note, undefined) };
+        })
+      : null;
+    const prompt = dec ? dec.prompt(found.prompt) : (noted?.prompt ?? found.prompt);
     // A review or a build starts with the input the pipeline's own start builds (checkout, head, mode, Spec version); any other run as it always did.
     const base: Omit<StartAgentRunInput, "idempotency"> = pipeline
       ? advanceRunInput(seat, { repoId: pipeline.repoId, cloneFrom: { owner: pipeline.owner, name: pipeline.name } }, {
@@ -333,7 +345,7 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
     const input: StartAgentRunInput = {
       ...base,
       model,
-      startMeta: { model, escalated_from_model: up ? seat.model : null },
+      startMeta: { model, escalated_from_model: up ? seat.model : null, ...(noted ? { continuation_base_run_id: noted.base, note_shown: noted.shown } : {}) },
       // Under the work item's exposure lock: a racing performer's child, committed since the pre-check, is seen here and this attempt rolls back.
       inCreateTransaction: async (client, id) => {
         if (await hasBlockingRetryChild(client, accountId, run.id, id)) throw new RetryBlockedError();
