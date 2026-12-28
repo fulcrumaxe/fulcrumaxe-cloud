@@ -122,11 +122,11 @@ describe("D#37 WS-C criterion 2: static anonymous contract routes", () => {
       const body = await (await brandingGET()).json();
       expect(body).toEqual({
         page_title: "fulcrumaxe",
-        product_name: "fulcrumaxe Forge",
-        os_name: "fulcrumaxe Forge",
-        system_tag: "fulcrumaxe Forge",
+        product_name: "fulcrumaxe cloud",
+        os_name: "fulcrumaxe cloud",
+        system_tag: "fulcrumaxe cloud",
         copyright: "© fulcrumaxe",
-        welcome_message: "Welcome to fulcrumaxe Forge.",
+        welcome_message: "Welcome to fulcrumaxe cloud.",
         support_url: "https://help.formalhosting.com",
       });
     } finally {

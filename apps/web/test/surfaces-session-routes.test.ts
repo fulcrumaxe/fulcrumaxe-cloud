@@ -10,7 +10,7 @@ import type { Pool } from "pg";
 import { NextRequest } from "next/server";
 import { SESSION_COOKIE_NAME, signSession } from "@fx/core/src/auth/session";
 import { listPlans } from "@fx/billing";
-import { brandBody, PRODUCT_NAME_CLOUD, PRODUCT_NAME_FORGE } from "@fx/design";
+import { brandBody, PRODUCT_NAME_CLOUD } from "@fx/design";
 import { createSurfaceReader, type SurfaceSnapshot } from "@fx/features/src/surfaceRead";
 import { DESKTOP_APPS } from "@fx/features/src/surfaceClassification";
 import { resolveSurfaces, SURFACE_KEYS, type SurfaceRow } from "@fx/features/src/surfaces";
@@ -203,41 +203,26 @@ describe("D#893 PR-7 criterion 2: /api/plans hides the hosted plans while hosted
   });
 });
 
-describe("D#893 PR-7 criterion 3: /api/branding is dynamic from the product profile", () => {
-  const flags = (off: string[] = []): Record<string, boolean> => Object.fromEntries(SURFACE_KEYS.map((k) => [k, !off.includes(k)]));
-  const read = (f: Record<string, boolean>) => async () => f as Record<(typeof SURFACE_KEYS)[number], boolean>;
-
+describe("D#893 PR-7 criterion 3: /api/branding is dynamic and names the product once", () => {
   it("is no longer static", () => {
     expect(brandingDynamic).toBe("force-dynamic");
   });
 
-  it("every surface on: the umbrella name, all six keys built from it", async () => {
-    const body = await (await brandingResponse(read(flags()))).json();
+  it("one name, all six keys built from it", async () => {
+    const body = await brandingResponse().json();
     expect(body).toEqual({ ...brandBody(PRODUCT_NAME_CLOUD), support_url: "https://help.formalhosting.com" });
     expect(body).toMatchObject({ product_name: "fulcrumaxe cloud", welcome_message: "Welcome to fulcrumaxe cloud." });
   });
 
-  it("any surface off: the Forge name", async () => {
-    for (const off of [["pipeline"], ["compute"], SURFACE_KEYS.filter((k) => k !== "engine")]) {
-      expect(await (await brandingResponse(read(flags(off)))).json()).toEqual({ ...brandBody(PRODUCT_NAME_FORGE), support_url: "https://help.formalhosting.com" });
-    }
-  });
-
-  it("a failed read never claims the umbrella name", async () => {
-    const res = await brandingResponse(async () => {
-      throw new Error("boom");
-    });
-    expect(await res.json()).toEqual({ ...brandBody(PRODUCT_NAME_FORGE), support_url: "https://help.formalhosting.com" });
-  });
-
-  it("the route with no database login configured answers the catalogue default for production: Forge", async () => {
+  it("the route answers the same name with no database login and in another environment", async () => {
     const saved = { url: process.env.DATABASE_URL_PLATFORM_OPS, env: process.env.FX_DEPLOY_ENV };
     try {
       delete process.env.DATABASE_URL_PLATFORM_OPS;
-      delete process.env.FX_DEPLOY_ENV;
-      expect(await (await brandingGET()).json()).toEqual({ ...brandBody(PRODUCT_NAME_FORGE), support_url: "https://help.formalhosting.com" });
-      process.env.FX_DEPLOY_ENV = "staging";
-      expect(await (await brandingGET()).json()).toEqual({ ...brandBody(PRODUCT_NAME_CLOUD), support_url: "https://help.formalhosting.com" });
+      for (const deployEnv of [undefined, "staging"]) {
+        if (deployEnv === undefined) delete process.env.FX_DEPLOY_ENV;
+        else process.env.FX_DEPLOY_ENV = deployEnv;
+        expect(await brandingGET().json()).toEqual({ ...brandBody(PRODUCT_NAME_CLOUD), support_url: "https://help.formalhosting.com" });
+      }
     } finally {
       if (saved.url !== undefined) process.env.DATABASE_URL_PLATFORM_OPS = saved.url;
       if (saved.env === undefined) delete process.env.FX_DEPLOY_ENV;

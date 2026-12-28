@@ -22,7 +22,7 @@ export type {
   ColorTokens as ColorTokensType,
   PartnerOverride as PartnerOverrideType,
 } from "./schema/tokenSet.js";
-export { PRODUCT_NAME_FORGE, PRODUCT_NAME_CLOUD, DEFAULT_PRODUCT_NAME, brandBody } from "./brand.js";
+export { PRODUCT_NAME_CLOUD, DEFAULT_PRODUCT_NAME, brandBody } from "./brand.js";
 export type { BrandBody } from "./brand.js";
 export * as components from "./components/index.js";
 export * as html from "./html/index.js";

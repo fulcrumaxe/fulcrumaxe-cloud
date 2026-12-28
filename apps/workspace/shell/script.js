@@ -41,7 +41,7 @@ window.inputIsEditing = false;
 // window.brandingData. A static page cannot import the server's value
 // (packages/design/src/brand.ts), so branding-defaults.test.mjs pins this
 // constant to it.
-const DEFAULT_PRODUCT_NAME = 'fulcrumaxe Forge';
+const DEFAULT_PRODUCT_NAME = 'fulcrumaxe cloud';
 window.brandingData = {
   page_title: 'fulcrumaxe',
   product_name: DEFAULT_PRODUCT_NAME,

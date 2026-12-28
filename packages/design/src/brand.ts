@@ -4,19 +4,14 @@
  * build their body here, and the workspace shell's pre-fetch default is pinned to it by a test
  * (apps/workspace/test/branding-defaults.test.mjs), so a rename is one edit plus that test.
  *
- * Owner ruling 12-02: while any cloud surface is off the product is "fulcrumaxe Forge"; once every
- * surface is on, "fulcrumaxe cloud" stays as the umbrella name. The surface catalogue
- * (packages/features/src/surfaces.ts) picks between the two; its test reads this file so the two
- * lists cannot drift. No origin or host is named here: those come from the environment.
+ * The product has one name, "fulcrumaxe cloud", whichever surfaces are on: the engine takes nothing new (packages/db/src/forgeIntake.ts), so
+ * nothing a person sees names it as a product of its own. The surface catalogue (packages/features/src/surfaces.ts) carries the same name;
+ * its test reads this file so the two cannot drift. No origin or host is named here: those come from the environment.
  */
-export const PRODUCT_NAME_FORGE = "fulcrumaxe Forge";
 export const PRODUCT_NAME_CLOUD = "fulcrumaxe cloud";
 
-/**
- * The name served when nothing has chosen one. `GET /api/branding` reads the product profile and
- * passes `PRODUCT_NAME_CLOUD` once every surface is on.
- */
-export const DEFAULT_PRODUCT_NAME = PRODUCT_NAME_FORGE;
+/** The name served when nothing has chosen one. */
+export const DEFAULT_PRODUCT_NAME = PRODUCT_NAME_CLOUD;
 
 export interface BrandBody {
   readonly page_title: string;
