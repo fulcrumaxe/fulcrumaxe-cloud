@@ -180,6 +180,35 @@ export async function computePlaneParity(input: PlaneParityInput): Promise<Plane
 }
 
 /**
+ * Whether the private main now holds what a MERGED public change did. First the change must be in public main: the public pull request merged into the default branch (`publicPull`; somebody may have retargeted it).
+ * Then, on every path the change touched (`tip`..`head`, both commits of the public repository, overlay paths left out), private main has exactly what public main has, and public main no longer has the content
+ * from before the change (GitHub can answer with the older tip for a moment), so agreement is only reached once private main was brought up to date with it; `mainHoldsChange` cannot say this, because it counts
+ * a path where public already has the change. False also when it cannot be told. Not seen: a change reverted on public main whose files then differ from what they were before it.
+ */
+export async function mainCarries(input: Pick<PlaneParityInput, "privateHttp" | "publicHttp" | "pairing" | "deadline" | "now" | "limits"> & { tip: string; head: string; publicPull(): Promise<{ state: "open" | "closed"; merged: boolean; baseRef: string; defaultBranch: string } | null> }): Promise<boolean> {
+  const overlay = compileOverlay(input.pairing.overlayGlobs);
+  if ("error" in overlay || !SHA40.test(input.tip) || !SHA40.test(input.head)) return false;
+  const { tipOf, readTree } = parityReads(input);
+  const { privateRepo, publicRepo } = input.pairing;
+  try {
+    const pr = await input.publicPull();
+    if (pr === null || !pr.merged || pr.defaultBranch === "" || pr.baseRef !== pr.defaultBranch) return false;
+    const publicTip = await tipOf(input.publicHttp, publicRepo, "public");
+    const privateTip = await tipOf(input.privateHttp, privateRepo, "private");
+    const before = await readTree(input.publicHttp, publicRepo, input.tip, "public");
+    const after = await readTree(input.publicHttp, publicRepo, input.head, "public");
+    const ours = await readTree(input.privateHttp, privateRepo, privateTip, "private");
+    const theirs = await readTree(input.publicHttp, publicRepo, publicTip, "public");
+    const show = (e: TreeEntry | undefined): string => (e === undefined ? "" : `${e.mode}:${e.type}:${e.sha}`);
+    // Public main must have moved off the old content as well: an answer with the tip from before the merge agrees with a private main that has nothing of it.
+    return diffTreeEntries(before, after, (path) => !overlay.match(path)).paths.every((path) => show(theirs.get(path)) !== show(before.get(path)) && show(ours.get(path)) === show(theirs.get(path)));
+  } catch {
+    // fx-swallow-ok: "could not know" is answered as not arrived, so nothing is started; the next pass asks again
+    return false;
+  }
+}
+
+/**
  * Whether the two main branches now agree on every path a change touches, so publishing it would not meet the difference it was refused for. The paths are
  * those that differ between `base` and `head` (both commits of the private repository), overlay paths left out. A path agrees when public main has what private
  * main has, or already has what the change wants. This is what the publish step's own base-gap check finds once private main is merged into the branch.

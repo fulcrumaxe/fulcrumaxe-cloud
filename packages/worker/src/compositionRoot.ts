@@ -190,7 +190,7 @@ export interface WorkerPorts {
   /** D#598 P1f-5b: what the paired-publish step needs from outside the worker (the built hook, the commit identity, the GitHub reads). Absent, the step answers `not_configured` and starts nothing. */
   /** D#473 FA-10b2: a `repo_map` tree reader for one repository (apps/web supplies the live one). Absent, a runner-signed app publish is refused `not_configured` (503). */
   appPublishTree?: RunnerAppPublishDeps["openTree"];
-  planePublish?: Pick<PlanePublishDeps, "hook" | "identity" | "privateHead" | "privateDefaultHead" | "hosted" | "pullRequests" | "stackBase" | "mainHoldsChange" | "onlyBaseMerges" | "proofMode" | "sleep">;
+  planePublish?: Pick<PlanePublishDeps, "hook" | "identity" | "privateHead" | "privateDefaultHead" | "hosted" | "pullRequests" | "stackBase" | "mainHoldsChange" | "mainCarries" | "onlyBaseMerges" | "proofMode" | "sleep">;
   /** Restack (restack.ts): sets a stacked piece's private pull request base to the default branch. Absent: no restack is planned. */
   retargetToDefault?: FixRoundHeadPorts["retargetToDefault"];
   /** Restack: whether the private default branch holds a merged parent's work. Absent: no restack is planned. */
@@ -583,7 +583,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       return verifyStage();
     };
     const autoStart = options.autoStart
-      ? createAutoStartSweep({ receiptPool: pools.receiptPool, ensureAnchor: (input) => ensureSpecAnchorRun(pools.runnerPool, input), firstRunUsd: options.autoStart.firstRunUsd, ...(options.autoStart.child ? { child: options.autoStart.child } : {}), ...(options.autoStart.followUp ? { followUp: options.autoStart.followUp } : {}) }).sweepAutoStart
+      ? createAutoStartSweep({ receiptPool: pools.receiptPool, ...(options.ports.planePublish?.mainCarries ? { mainCarries: options.ports.planePublish.mainCarries } : {}), ensureAnchor: (input) => ensureSpecAnchorRun(pools.runnerPool, input), firstRunUsd: options.autoStart.firstRunUsd, ...(options.autoStart.child ? { child: options.autoStart.child } : {}), ...(options.autoStart.followUp ? { followUp: options.autoStart.followUp } : {}) }).sweepAutoStart
       : async (): Promise<AutoStartCounts> => ({ idle: "not_configured", listed: 0, started: 0, asked: 0, held_by_rule: 0, no_room: 0, not_ready: 0, replayed: 0, failed: 0 });
     // D#483 S5-k1b: the parked-stage sweep restarts a stage whose workflow gave up waiting for a spending limit, once the limit allows it.
     const stageResume = createStageResume(pools.runnerPool, { resolveRunSeat, raiseEnvelopeAsk: createEnvelopeAsk(pools.receiptPool), isOperatorAccount: (accountId) => operatorMode(env, accountId).active, startAdvance, buildWaitReason: options.advance?.buildWaitReason ? (accountId, workItemId) => options.advance!.buildWaitReason!(pools.runnerPool, accountId, workItemId) : null, buildFreeSlots: options.advance?.buildFreeSlots ? (accountId, workItemId) => options.advance!.buildFreeSlots!(pools.runnerPool, accountId, workItemId) : null });

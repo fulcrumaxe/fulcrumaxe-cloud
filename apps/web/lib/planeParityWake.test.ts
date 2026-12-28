@@ -59,6 +59,8 @@ describe("wakePlaneParity", () => {
     expect(mark).toHaveLength(1);
     expect(mark[0]!.params.slice(0, 3)).toEqual([ACCOUNT, REPO, "acme/widgets"]);
     expect(region.entries.has("pending:setup-request-check")).toBe(true);
+    // The sweep that starts planned parts is woken too: one may be waiting for this push to bring a merged part's work.
+    expect(region.entries.has("pending:proposal-verify-sweep")).toBe(true);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

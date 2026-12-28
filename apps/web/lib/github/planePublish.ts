@@ -3,7 +3,7 @@ import type { WorkerPorts } from "@fx/worker";
 import { readPlanePushIdentity } from "@fulcrumaxe/runner-protocol/planePushIdentity";
 import { PLANE_PUBLISH_HOOK_SHA256, PLANE_PUBLISH_HOOK_SOURCE } from "../../app/_generated/plane-publish-hook";
 import { createLivePlanePushPort } from "./planePushHosted";
-import { createStackBasePort, mainHoldsChange, onlyBaseMerges } from "@fx/pipeline";
+import { createStackBasePort, mainCarries, mainHoldsChange, onlyBaseMerges } from "@fx/pipeline";
 import { createRepoTreeSource } from "@fx/github";
 import { createAppContinuationBase, createAppRunPullRequestPort } from "./runnerPullRequest";
 import { openInstallationHttp, readRepoAppLogin } from "./installationHttp";
@@ -57,6 +57,19 @@ export function createPlanePublishPorts(env: NodeJS.ProcessEnv = process.env): N
         const publicHttp = await openInstallationHttp("plane_parity", { repoId: publicRepoId, owner, name });
         opened.push(publicHttp);
         return await mainHoldsChange({ privateHttp, publicHttp, pairing: { privateRepo: { owner: repo.owner, name: repo.name }, publicRepo: { owner, name }, overlayGlobs }, base: from, head });
+      } finally {
+        await Promise.allSettled(opened.map((h) => h.close?.()));
+      }
+    },
+    mainCarries: async ({ repo, publicRepoId, codeRepo, overlayGlobs, tip, head, accountId, prNumber }) => {
+      const [owner, name] = codeRepo.split("/") as [string, string];
+      const opened: Array<{ close?: () => Promise<void> }> = [];
+      try {
+        const privateHttp = await openInstallationHttp("plane_parity", { repoId: repo.id, owner: repo.owner, name: repo.name });
+        opened.push(privateHttp);
+        const publicHttp = await openInstallationHttp("plane_parity", { repoId: publicRepoId, owner, name });
+        opened.push(publicHttp);
+        return await mainCarries({ privateHttp, publicHttp, pairing: { privateRepo: { owner: repo.owner, name: repo.name }, publicRepo: { owner, name }, overlayGlobs }, tip, head, publicPull: () => hosted.pullRequestBase({ accountId, codeRepo, number: prNumber }) });
       } finally {
         await Promise.allSettled(opened.map((h) => h.close?.()));
       }
