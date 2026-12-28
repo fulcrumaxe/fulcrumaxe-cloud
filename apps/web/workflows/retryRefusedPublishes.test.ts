@@ -49,6 +49,11 @@ describe("retryRefusedPublishesWorkflow", () => {
     expect(await run()).toEqual({ pushed: 2 });
   });
 
+  it("a sent update of an open pull request counts as pushed", async () => {
+    faked(items(2), () => ({ kind: "updated", attemptNo: 3 }));
+    expect(await run()).toEqual({ pushed: 2 });
+  });
+
   it("waits while another publish of the repository runs, then goes on with the same item", async () => {
     const f = faked(items(2), (id, call) => (id === "item-1" && call < 3 ? { kind: "skipped", why: "busy" } : pushed));
     expect(await run()).toEqual({ pushed: 2 });

@@ -154,6 +154,24 @@ export function publicChangeNextStep(f: { code: string; pushes: number; autoAt: 
 }
 
 /**
+ * The card of an OPEN public pull request whose update a moved main refused (refusedUpdate.ts): the fix is not on it, and what happens next. `blocked` is what the
+ * wake's own check says against an automatic attempt (null: one can still come; `conflict`: the last one found the branch and main conflicting).
+ */
+export function refusedUpdateSentence(blocked: string | null): string {
+  const said = 'The fix has not reached the public pull request: the main branch had moved on.';
+  const press = 'Press Try the push again.';
+  if (blocked === null) return `${said} The cloud pushes it by itself once the default branch of this repository holds the public changes and no run is going on this item. You can also press Try the push again.`;
+  if (blocked === 'closed') return said;
+  if (blocked === 'stopped') return `${said} This item is stopped, so the cloud does not push it by itself. ${press}`;
+  if (blocked === 'taken_over') return `${said} A person has taken the branch over, so the cloud does not push it.`;
+  if (blocked === 'attempts') return `${said} The cloud tried three times by itself. ${press}`;
+  if (blocked === 'nothing_new') return `${said} The default branch of this repository has nothing new since the cloud last tried, so nothing was sent. Bring the public changes into it, then press Try the push again.`;
+  if (blocked === 'conflict') return `${said} The branch and main now conflict, so the cloud does not push by itself. ${press}`;
+  if (blocked === 'branch_changed') return `${said} The branch has changed since the build, so the cloud does not push by itself. ${press}`;
+  return `${said} The cloud does not push it by itself. ${press}`;
+}
+
+/**
  * Codes whose reason says retrying will not help (close the item and start the change again). A card that adds "press Request changes" after one of these would contradict itself,
  * so the republish-failed sentence ends on the reason alone for them.
  */

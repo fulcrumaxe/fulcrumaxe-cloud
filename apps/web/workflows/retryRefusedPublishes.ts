@@ -36,7 +36,7 @@ export async function autoRetryPublishStep(accountId: string, workItemId: string
   if (worker === null) return { busy: false, pushed: false };
   try {
     const result = await worker.autoRetryPublish({ accountId, workItemId });
-    const pushed = result.kind === "published" || (result.kind === "refused" && result.attemptNo !== null);
+    const pushed = result.kind === "published" || result.kind === "updated" || (result.kind === "refused" && result.attemptNo !== null);
     if (pushed) console.info(JSON.stringify({ event: "plane.auto_retry_push", account_id: accountId, work_item_id: workItemId, kind: result.kind, code: result.kind === "refused" ? result.code : null }));
     return { busy: result.kind === "skipped" && result.why === "busy", pushed };
   } catch {

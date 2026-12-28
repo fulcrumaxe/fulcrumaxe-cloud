@@ -2,6 +2,7 @@ import { lostCheckSql } from '../work-items/checkFailure.js';
 import { TERMINAL_WORK_ITEM_STAGES } from '../work-items/stages.js';
 import { SCOPE_REFUSAL_EVENT } from '../work-items/scopeRefusal.js';
 import { HELD_UPDATE_CODES } from '../work-items/baseSync.js';
+import { REFUSED_UPDATE_SQL } from './refusedUpdate.js';
 import type { PoolClient } from 'pg';
 import { pairingDigest } from '@fulcrumaxe/runner-protocol/pairingDigest';
 
@@ -64,6 +65,13 @@ export interface RetryFacts {
   heldUpdate?: string | null;
   /** The private commit that hold was about: the one the card names, and the only one a press sends (with nothing but the platform's merges on top). */
   heldHead?: string | null;
+  /** The private commit of an update of the open public pull request that a moved main refused and nothing has replaced (refusedUpdate.ts); else null. */
+  refusedHead?: string | null;
+}
+
+/** Whether "Try the push again" applies to an open public pull request whose update was refused because a main branch had moved on. */
+export function mayPushRefusedUpdate(f: RetryFacts): boolean {
+  return f.state === 'pr_opened' && f.refusedHead != null && f.heldUpdate == null && !f.managedByPerson;
 }
 
 /** On the executor run whose first publish was held for a person: `{ head }`, the private commit the press is for. */
@@ -92,6 +100,7 @@ export async function readRetryCommit(client: Pick<PoolClient, 'query'>, account
   const facts = await readRetryFacts(client, workItemId);
   if (facts === null) return null;
   if (mayPushHeldUpdate(facts)) return facts.heldHead ?? null;
+  if (mayPushRefusedUpdate(facts)) return facts.refusedHead ?? null;
   const held = await readHeldHead(client, accountId, workItemId);
   if (held !== null) return held;
   const { rows } = await client.query<{ head: string | null }>(
@@ -644,7 +653,7 @@ export const SCOPE_REFUSED_BRANCH_SQL = `COALESCE((SELECT EXISTS (SELECT 1 FROM 
  * has no attempt yet; its executor ran in the sandbox, so the retry is a sandbox retry (the worker's reader makes the same reading). Null for an item with no row.
  */
 export async function readRetryFacts(client: Queryable, workItemId: string): Promise<RetryFacts | null> {
-  const { rows } = await client.query<{ state: PlanePushState; code: string | null; managed: boolean; publishing: boolean; n: number; last: RetryFacts['lastPushRuntime']; sandbox_side: boolean | null; scope_refused: boolean; held: [string, string | null] | null }>(
+  const { rows } = await client.query<{ state: PlanePushState; code: string | null; managed: boolean; publishing: boolean; n: number; last: RetryFacts['lastPushRuntime']; sandbox_side: boolean | null; scope_refused: boolean; held: [string, string | null] | null; refused_update: string | null }>(
     `SELECT p.state, p.code, p.managed_by_person_at IS NOT NULL AS managed,
             (SELECT json_build_array(e.code, e.head_sha) FROM work_item_driver_events e WHERE e.account_id = p.account_id AND e.work_item_id = p.work_item_id AND e.kind = 'escalated' AND e.code = ANY($2::text[])
                 AND NOT EXISTS (SELECT 1 FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'fix_round' AND a.created_at > e.created_at)
@@ -655,11 +664,12 @@ export async function readRetryFacts(client: Queryable, workItemId: string): Pro
             (SELECT (array_agg(a.runtime ORDER BY a.attempt_no DESC))[1] FROM plane_push_attempts a WHERE a.account_id = p.account_id AND a.plane_push_id = p.id AND a.kind = 'push') AS last,
             (SELECT r.job_signed IS NULL AND r.runtime = 'production' FROM agent_runs r WHERE r.account_id = p.account_id AND r.work_item_id = p.work_item_id AND r.role = 'executor'
               ORDER BY r.created_at DESC, r.id LIMIT 1) AS sandbox_side,
-            ${SCOPE_REFUSED_BRANCH_SQL} AS scope_refused
+            ${SCOPE_REFUSED_BRANCH_SQL} AS scope_refused,
+            (SELECT ru.head FROM ${REFUSED_UPDATE_SQL} ru) AS refused_update
        FROM plane_pushes p WHERE p.work_item_id = $1 ORDER BY p.created_at DESC, p.id DESC LIMIT 1`,
     [workItemId, HELD_UPDATE_CODES],
   );
   const r = rows[0];
   if (!r) return null;
-  return { heldUpdate: r.held?.[0] ?? null, heldHead: r.held?.[1] ?? null, state: r.state, code: r.code, managedByPerson: r.managed === true, publishing: r.publishing === true, pushAttempts: r.n, lastPushRuntime: r.last ?? (r.sandbox_side === true ? 'sandbox' : null), scopeRefused: r.scope_refused === true };
+  return { heldUpdate: r.held?.[0] ?? null, heldHead: r.held?.[1] ?? null, state: r.state, code: r.code, managedByPerson: r.managed === true, publishing: r.publishing === true, pushAttempts: r.n, lastPushRuntime: r.last ?? (r.sandbox_side === true ? 'sandbox' : null), scopeRefused: r.scope_refused === true, refusedHead: r.refused_update ?? null };
 }

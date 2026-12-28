@@ -9,6 +9,8 @@ import { applyQueueEvent } from "../../src/mergeQueue/index.js";
 import { parseQueueJumpSettings } from "../../src/review/queueJump.js";
 import { readPublicPullRequest } from "../../src/review/publicPullRequest.js";
 import { runMergeGateForItem, type Gate1StatusCheck } from "../../src/review/mergeGateRun.js";
+import { recordMergeOnlyRecheck } from "../../src/review/mergeOnly.js";
+import { commit, withGitGraph, type FakeGraph } from "./helpers/fakeGitGraph.js";
 import { ACTIONS_APP_ID, GATE1_DESCRIPTIONS, GATE1_WORKFLOW_CONTEXTS } from "../../src/review/gate1Attest.js";
 import { gate1World } from "./helpers/fakeGitHubLocal.js";
 import { REVIEW_STATUS_CONTEXT } from "../../src/review/githubReads.js";
@@ -389,6 +391,55 @@ describe("a paired item: the gate merges the public pull request", () => {
     w.pub.state = "closed";
     expect((await gate(w)).outcome).toBe("pr_not_open");
     expect(w.pub.merges).toEqual([]);
+  });
+});
+
+describe("an update refused for the public pull request, sent after the planes were in step again", () => {
+  it("the reviews of the private head carry over the platform's merge of main, and the gate is ready with no second review", async () => {
+    // Reviewers passed on HEAD; the public pull request still holds what was pushed before it, because the update was refused.
+    const w = await world({ settings: {}, source: OTHER });
+    await h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'review_verdicts', $3, $4, $5)", [w.accountId, w.workItemId, HEAD, w.priv.prNumber, `verdicts:${HEAD}`]);
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: expect.arrayContaining(["public_head_not_reviewed"]) });
+    // The main branch moved in another file; the wake merged it into the private branch and sent the change.
+    const g: FakeGraph = { commits: new Map(), branches: {} };
+    const B0 = commit(g, "B0", [], { README: "r1" });
+    g.commits.set(HEAD, { parents: [B0], tree: { README: "r1", "src/ui/button.tsx": "b1" } });
+    const M1 = commit(g, "M1", [B0], { README: "r2" });
+    const M = commit(g, "M", [HEAD, M1], { README: "r2", "src/ui/button.tsx": "b1" });
+    g.branches.main = M1;
+    const NEW_PUB = "e".repeat(40);
+    Object.assign(w.priv, { headSha: M, checks: { [M]: [] } });
+    Object.assign(w.pub, { headSha: NEW_PUB, checks: { [NEW_PUB]: [{ name: "build", status: "in_progress", conclusion: null }] } });
+    await h.admin.query("UPDATE plane_pushes SET head_sha = $2, tip_sha = $2, source_head = $3 WHERE work_item_id = $1", [w.workItemId, NEW_PUB, M]);
+    const recheck = await recordMergeOnlyRecheck(
+      h.runWriterPool,
+      { accountId: w.accountId, workItemId: w.workItemId, headSha: M, prNumber: w.priv.prNumber, baseRef: "main", requiredRoles: ["code-reviewer", "acceptance-tester"] },
+      { http: withGitGraph(fakeGitHubRest(w.priv), { owner: w.priv.owner, name: w.priv.name }, g), ci: { read: async () => ({ state: "settled", reasons: [], allGreen: true }) } },
+    );
+    expect(recheck).toMatchObject({ decision: "all_passed" });
+    // The checks on the new public head are still running; when they finish, the same gate is ready.
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: expect.arrayContaining(["ci_not_green"]) });
+    w.pub.checks[NEW_PUB] = green;
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["auto_merge_not_allowed"] });
+    const reviewers = await h.admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE work_item_id = $1 AND role IN ('code-reviewer', 'acceptance-tester')", [w.workItemId]);
+    expect(reviewers.rows[0].n).toBe(2);
+  });
+
+  it("where both sides changed the same file, nothing carries over: the reviewers look again", async () => {
+    const w = await world({ settings: {}, source: OTHER });
+    const g: FakeGraph = { commits: new Map(), branches: {} };
+    const B0 = commit(g, "B0", [], { "src/ui/button.tsx": "b0" });
+    g.commits.set(HEAD, { parents: [B0], tree: { "src/ui/button.tsx": "b1" } });
+    const M1 = commit(g, "M1", [B0], { "src/ui/button.tsx": "b2" });
+    const M = commit(g, "M", [HEAD, M1], { "src/ui/button.tsx": "b3" });
+    g.branches.main = M1;
+    Object.assign(w.priv, { headSha: M, checks: { [M]: [] } });
+    const recheck = await recordMergeOnlyRecheck(
+      h.runWriterPool,
+      { accountId: w.accountId, workItemId: w.workItemId, headSha: M, prNumber: w.priv.prNumber, baseRef: "main", requiredRoles: ["code-reviewer", "acceptance-tester"] },
+      { http: withGitGraph(fakeGitHubRest(w.priv), { owner: w.priv.owner, name: w.priv.name }, g), ci: { read: async () => ({ state: "settled", reasons: [], allGreen: true }) } },
+    );
+    expect(recheck?.decision).not.toBe("all_passed");
   });
 });
 

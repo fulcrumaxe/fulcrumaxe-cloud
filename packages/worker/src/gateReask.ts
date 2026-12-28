@@ -10,6 +10,7 @@ import { GATE_ASK_HELD, isMergeHoldReason, MOVED_ON_KINDS, recordHeldStart, TAKE
 import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { reportError } from "@fx/telemetry";
+import { PUBLISH_STOP_CODES } from "@fx/core/src/repos/refusedUpdate.js";
 import type { AdvanceStartArgs } from "./advance.js";
 import { createSiblingConflictWake } from "./siblingConflictWake.js";
 
@@ -28,6 +29,9 @@ import { createSiblingConflictWake } from "./siblingConflictWake.js";
 
 export const GATE_REASK_CODE = "gate_reask";
 
+/** The gate stops that a new commit on the public pull request can clear: the head it named, and the overlap with a main it was behind. */
+const AFTER_PUBLISH_REASONS: readonly string[] = ["public_head_not_reviewed", "public_head_unrecorded", "overlap_unreviewed"];
+
 /**
  * The review stage's entry, as far as the approval decision reads it: an item at "Review passed", approved by the person who pressed Build or Check the merge.
  * The approval is read from `origin`: an approved proposal first makes one card, that card is retired (`superseded:<new item>`) and the real item replaces it, and the
@@ -42,6 +46,9 @@ const GATE_ENTRY: StageGateEntry = Object.freeze({
   startedRunsOk: true,
   progressKinds: Object.freeze([]) as readonly string[],
 });
+
+/** After a publish the item may also stand at PR open, where the started advance reviews the new head first. */
+const AFTER_PUBLISH_ENTRY: StageGateEntry = Object.freeze({ ...GATE_ENTRY, itemStages: Object.freeze(["pr_opened", "review_passed"]) as readonly string[] });
 
 export { MOVED_ON_KINDS };
 
@@ -85,7 +92,7 @@ async function readTakeBack(client: PoolClient, accountId: string, workItemId: s
  * Where the platform took the arm back itself (`readTakeBack`), that record is what is asked from, whether or not GitHub's removal arrives and whatever it says, and
  * the sweep and the delivery share one claim.
  */
-export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; status?: string; checkRunId?: string }): Promise<GateReaskOutcome> {
+export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; status?: string; checkRunId?: string; publishedHead?: string }): Promise<GateReaskOutcome> {
   const log = deps.log ?? ((line: string) => console.info(line));
   const { accountId, workItemId } = input;
   const skip = (reason: string): GateReaskOutcome => {
@@ -102,10 +109,19 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
         [accountId, workItemId, input.dequeued === true ? "merge_dequeued" : "merge_gate"],
       )
     ).rows[0];
-    if (takeBack !== null) {
-      // Ours: nothing about a delivery is asked of it.
+    const published = input.publishedHead !== undefined;
+    // After a publish there may be no answer of the gate to go by: the item was just brought back to PR open (resumeAfterRefusedUpdate), or the gate never judged it.
+    // The stage check below still decides, and the review driver and the gate judge everything.
+    const unjudged = published && (!gate || (await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND stage = 'pr_opened'", [accountId, workItemId])).rows.length > 0);
+    if (takeBack !== null || unjudged) {
+      // Nothing about a delivery, or about an earlier answer, is asked.
     } else if (input.dequeued === true) {
       if (!gate || removedByPerson(gate.reasons ?? []) || DEQUEUE_SUCCESS_CODES.includes(gate.code ?? "")) return { skip: "not_a_conflict_removal" };
+    } else if (input.publishedHead !== undefined) {
+      // The platform has just put a new commit on the public pull request. Only a stop that this commit, or time, can clear is asked about again; the gate then judges everything itself.
+      const blocking = blockingReasons(gate?.reasons ?? []);
+      if (!gate || gate.code !== "ready_human_merges" || blocking.length === 0) return { skip: "not_at_gate" };
+      if (!blocking.every((r) => AFTER_PUBLISH_REASONS.includes(r) || TRANSIENT_GATE_REASONS.includes(r) || isMergeHoldReason(r))) return { skip: "not_cleared_by_publish" };
     } else if (input.status !== undefined) {
       // Asked only so that the gate writes the commit's status again: any answer of its own will do.
       if (!gate) return { skip: "not_at_gate" };
@@ -116,12 +132,19 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
       // The acceptance tester's `unverifiable` clears once CI is green with every suite run (the gate covers it), so a check finishing asks again.
       if (blocking.length === 0 || !blocking.every((r) => TRANSIENT_GATE_REASONS.includes(r) || isMergeHoldReason(r) || r === "verdict_not_pass_acceptance_tester" || (input.checkRunId !== undefined && r.startsWith("check_")))) return { skip: "not_transient" };
     }
-    const moved = await client.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = ANY($3::text[]) AND seq > $4 LIMIT 1", [accountId, workItemId, [...MOVED_ON_KINDS, ...(input.dequeued === true ? ["merge_enqueued"] : []), ...(takeBack !== null ? ["merge_gate"] : [])], gate!.seq]);
-    if (moved.rows.length > 0) return { skip: "moved_on" };
+    if (!unjudged) {
+      // Sending a refused update records the merge of the default branch and, before that, the refusal itself: neither means the item moved on. Any other stop does.
+      const movedKinds = published ? MOVED_ON_KINDS.filter((k) => k !== "pr_head_pushed") : MOVED_ON_KINDS;
+      const moved = await client.query(
+        "SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = ANY($3::text[]) AND seq > $4 AND NOT (kind = 'escalated' AND code IS NOT NULL AND code = ANY($5::text[])) LIMIT 1",
+        [accountId, workItemId, [...movedKinds, ...(input.dequeued === true ? ["merge_enqueued"] : []), ...(takeBack !== null ? ["merge_gate"] : [])], gate!.seq, published ? PUBLISH_STOP_CODES : []],
+      );
+      if (moved.rows.length > 0) return { skip: "moved_on" };
+    }
     // A status write asks under its own key and number: it may be asked a few times for one answer, and never uses up the ask a later green check needs.
     // A passed check-only run has its own claim: an identical gate answer is not recorded again, and a second pass must still be asked about.
-    const answerKey = input.status ?? (input.checkRunId !== undefined ? `check:${input.checkRunId}` : takeBack !== null ? `arm:${takeBack.arm_seq}` : `${input.dequeued === true ? "dq:" : ""}${gate!.seq}`);
-    const approved = await stageApprovalGate(client, accountId, workItemId, GATE_ENTRY);
+    const answerKey = (input.publishedHead !== undefined ? `publish:${input.publishedHead}` : undefined) ?? input.status ?? (input.checkRunId !== undefined ? `check:${input.checkRunId}` : takeBack !== null ? `arm:${takeBack.arm_seq}` : `${input.dequeued === true ? "dq:" : ""}${gate!.seq}`);
+    const approved = await stageApprovalGate(client, accountId, workItemId, published ? AFTER_PUBLISH_ENTRY : GATE_ENTRY);
     if ("skip" in approved) return approved;
     // A stop, an open spending question or the dial holds this like any automatic start. The sweep asks once when it is gone (heldStarts.ts).
     if ((await readRestackHold(client, accountId, workItemId)) !== null) {
@@ -137,8 +160,8 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
       code: GATE_REASK_CODE,
       attempt: 0,
       dedupeKey: `reask:${answerKey}`,
-      ...(gate!.head_sha !== null ? { headSha: gate!.head_sha } : {}),
-      ...(gate!.pr_number !== null ? { prNumber: gate!.pr_number } : {}),
+      ...(unjudged ? { headSha: input.publishedHead! } : gate!.head_sha !== null ? { headSha: gate!.head_sha } : {}),
+      ...(!unjudged && gate!.pr_number !== null ? { prNumber: gate!.pr_number } : {}),
     });
     if (!claimed.recorded) return { skip: "already_asked" };
     return { approval: approved.approval, haltEpoch: approved.haltEpoch };
