@@ -2,7 +2,7 @@ import { assertSurfaceOn } from "@fx/features/src/surfaceGuard.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { z } from "zod";
 import { childLaunchSentence } from "@fx/core/src/decisions/childLaunch.js";
-import { SubItemApprovalError, type SubItemApprovalResult } from "@fx/core/src/decisions/approveSubItem.js";
+import { SubItemApprovalError, type SubItemApprovalErrorCode, type SubItemApprovalResult } from "@fx/core/src/decisions/approveSubItem.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { ApiError } from "../errors.js";
 import type { RouteEntry } from "../registry.js";
@@ -48,7 +48,10 @@ const approveResponse = z.object({
 });
 const reapproveResponse = z.object({ work_item_id: z.string(), approval_id: z.string(), spec_version_id: z.string() });
 
-export const MESSAGES: Record<string, string> = {
+export const MESSAGES: Record<SubItemApprovalErrorCode | "start_stale", string> = {
+  waiting_on_planned_pr: childLaunchSentence("waiting_on_planned_pr"),
+  external_needs_approval: childLaunchSentence("external_needs_approval"),
+  needs_person_approval: childLaunchSentence("needs_person_approval"),
   session_required: "this route accepts a session principal only",
   forbidden: "only an owner or admin can approve",
   not_found: "work item not found",
@@ -67,6 +70,7 @@ export const MESSAGES: Record<string, string> = {
   parent_no_envelope: childLaunchSentence("parent_no_envelope"),
   parent_envelope_reached: childLaunchSentence("parent_envelope_reached"),
   child_closed: childLaunchSentence("child_closed"),
+  planned_parts_open: childLaunchSentence("planned_parts_open"),
 };
 const REAPPROVE_MESSAGES: Record<string, string> = {
   parent_not_approved: MESSAGES.parent_not_approved!,
@@ -86,7 +90,7 @@ export const subItemApprovalRoutes: RouteEntry[] = [
       "The same key under the same Spec version answers the same receipt; a new Spec version makes an earlier approval stop counting. " +
       "For the key of a planned PR child it also starts that child, in the person's own name, once the parent's envelope has room for its first run; the sibling a planned PR waits for is a warning on its card, not a block. " +
       "404 for an unknown work item; 409 `parent_not_approved` (no person has approved the work item), `respec_needs_approval` (the Spec changed since: use reapprove), `no_spec`, `no_anchor_run` or `wrong_round` (a fix round other than the next one), " +
-      "and for a planned PR `child_build_unsupported`, `child_orphaned`, `parent_closed`, `key_not_in_approved_spec`, `parent_no_envelope`, `parent_envelope_reached` or `child_closed`, `start_stale` (an earlier start of the planned PR was never taken up and nothing is running); 422 `invalid_key`; 503 `sub_item_approval_unavailable` while no worker is available.",
+      "and for a planned PR `child_build_unsupported`, `child_orphaned`, `parent_closed`, `key_not_in_approved_spec`, `parent_no_envelope`, `parent_envelope_reached` or `child_closed`, `planned_parts_open` (a follow-up, while a planned part is not merged or closed), `start_stale` (an earlier start of the planned PR was never taken up and nothing is running); 422 `invalid_key`; 503 `sub_item_approval_unavailable` while no worker is available.",
     principals: ["session"],
     minRole: "admin",
     idempotency: "required",
@@ -96,7 +100,7 @@ export const subItemApprovalRoutes: RouteEntry[] = [
     extraResponses: {
       "403": "Error `session_required` or `insufficient_role` (owner or admin only).",
       "404": "No such work item in this account.",
-      "409": "Error `parent_not_approved`, `respec_needs_approval`, `no_spec`, `no_anchor_run`, `wrong_round`, or for a planned PR `child_build_unsupported`, `child_orphaned`, `parent_closed`, `key_not_in_approved_spec`, `parent_no_envelope`, `parent_envelope_reached`, `child_closed` or `start_stale`.",
+      "409": "Error `parent_not_approved`, `respec_needs_approval`, `no_spec`, `no_anchor_run`, `wrong_round`, or for a planned PR `child_build_unsupported`, `child_orphaned`, `parent_closed`, `key_not_in_approved_spec`, `parent_no_envelope`, `parent_envelope_reached`, `child_closed`, `planned_parts_open` or `start_stale`.",
       "422": "Error `invalid_key`.",
       "503": "Approvals are not available yet (`sub_item_approval_unavailable`).",
     },

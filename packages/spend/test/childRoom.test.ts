@@ -238,7 +238,18 @@ describe('envelopeHeldBackChildren', () => {
     // Admit 'b' so only 'a' (a planned PR child) is held back; a follow-up child, held back the same way, should still be counted beside it.
     await admin.query('UPDATE work_items SET envelope_id = $2 WHERE id = $1', [f.kids.b, f.envelope]);
     await followUpChild(f.t.accountId, f.parent);
-    expect(await heldBack(f.t.accountId, f.envelope!)).toBe(2);
+    // While a planned part is open the follow-up waits for it, not for money, so only 'a' counts.
+    expect(await heldBack(f.t.accountId, f.envelope!)).toBe(1);
+    await admin.query(`UPDATE work_items SET stage = 'merged' WHERE parent_id = $1 AND follow_up_id IS NULL`, [f.parent]);
+    expect(await heldBack(f.t.accountId, f.envelope!)).toBe(1); // now the follow-up alone
+  });
+
+  it('a follow-up that arrives while one part is in changes_requested and another in review takes nothing from the limit', async () => {
+    const f = await plannedFixture(admin, appUserPool, { table: [row('a'), row('b')] });
+    await admin.query(`UPDATE work_items SET envelope_id = $2, stage = 'changes_requested' WHERE id = $1`, [f.kids.a, f.envelope]);
+    await admin.query(`UPDATE work_items SET envelope_id = $2, stage = 'pr_opened' WHERE id = $1`, [f.kids.b, f.envelope]);
+    await followUpChild(f.t.accountId, f.parent);
+    expect(await heldBack(f.t.accountId, f.envelope!)).toBe(0);
   });
 
   it('a child waiting on a sibling to merge is not counted: money is not what holds it back', async () => {

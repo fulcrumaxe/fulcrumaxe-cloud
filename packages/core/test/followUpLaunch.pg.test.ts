@@ -3,8 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { addSpec, plannedFixture, type PlannedFixture } from '@fx/db/test/helpers/plannedChildren.js';
-import { approveSubItem } from '../src/decisions/approveSubItem.js';
-import { gateChildLaunch, type ChildLaunchDeps } from '../src/decisions/childLaunch.js';
+import { approveSubItem, SubItemApprovalError } from '../src/decisions/approveSubItem.js';
+import { CHILD_LAUNCH_CODES, gateChildLaunch, type ChildLaunchDeps } from '../src/decisions/childLaunch.js';
 import { DIAL_VERSION_CATALOGUE_DEFAULT, writeSubItemPolicyReceipt } from '@fx/db/src/receiptWriter.js';
 import { stageApprovalGate, BUILD_STAGE_GATE } from '../src/work-items/stageApprovalGate.js';
 import { withTenant } from '../src/tenancy/withTenant.js';
@@ -114,6 +114,9 @@ describe('launching a follow-up child [pg]', { timeout: 90_000 }, () => {
       await admin.query(`UPDATE work_items SET gh_number = 41 WHERE id = $1`, [planned.parent]);
       const onKid = await another(planned, planned.kids.api!);
       const kidFu: Fu = { p: planned, ...onKid };
+      // Linked, and waiting only for the planned parts.
+      expect(await blocker(kidFu)).toBe('planned_parts_open');
+      await admin.query(`UPDATE work_items SET stage = 'merged' WHERE parent_id = $1 AND follow_up_id IS NULL`, [planned.parent]);
       expect(await blocker(kidFu)).toBeNull();
       const stranger = (await admin.query<{ id: string }>(`INSERT INTO work_items (account_id, repo_id, kind, provenance, title) VALUES ($1, $2, 'issue', 'internal', 'other') RETURNING id`, [planned.t.accountId, planned.t.repoId])).rows[0]!.id;
       await admin.query(`UPDATE work_item_follow_ups SET work_item_id = $2 WHERE id = $1`, [onKid.followUp, stranger]);
@@ -137,6 +140,52 @@ describe('launching a follow-up child [pg]', { timeout: 90_000 }, () => {
       expect(await withTenant(appPool, f.p.t.accountId, f.p.t.userId, async (c) => (await c.query(`SELECT planned_pr_child_blocker($1) AS b`, [f.child])).rows[0].b)).not.toBeNull();
       await expect(withTenant(receiptPool, f.p.t.accountId, async (c) => c.query(`SELECT * FROM dial_launch_child($1, $2)`, [f.child, randomUUID()]))).rejects.toThrow();
       expect(await requests(f)).toEqual([]);
+    });
+  });
+
+  describe('planned parts first', () => {
+    /** An approved parent with planned parts, their items made, and one follow-up recorded on it. */
+    async function split(): Promise<{ f: Fu; parts: string[] }> {
+      const p = await plannedFixture(admin, appPool, { dial: 'act' });
+      await admin.query(`UPDATE work_items SET gh_number = 41 WHERE id = $1`, [p.parent]);
+      const parts = Object.values(p.kids);
+      expect(parts.length).toBeGreaterThan(1);
+      return { f: { p, ...(await another(p, p.parent)) }, parts };
+    }
+    const stage = (id: string, to: string) => admin.query(`UPDATE work_items SET stage = $2 WHERE id = $1`, [id, to]);
+    const person = (f: Fu) => approveSubItem({ pool: receiptPool, principal: { accountId: f.p.t.accountId, userId: f.p.t.userId }, child: deps }, { workItemId: f.p.parent, key: f.key });
+
+    it('a follow-up waits while one part is in changes_requested and another in review: nothing starts it, and it takes nothing from the limit', async () => {
+      const { f, parts } = await split();
+      await stage(parts[0]!, 'changes_requested');
+      await stage(parts[1]!, 'pr_opened');
+      for (const id of parts.slice(2)) await stage(id, 'merged');
+      expect(await blocker(f)).toBe('planned_parts_open');
+      expect(await blocker(f, true)).toBe('planned_parts_open');
+      expect(await gate(f)).toEqual({ outcome: 'held_by_rule', code: 'planned_parts_open' });
+      await expect(person(f)).rejects.toMatchObject({ code: 'planned_parts_open' });
+      expect(await requests(f)).toEqual([]);
+      expect(await receipts(f)).toEqual([]);
+      expect((await admin.query(`SELECT envelope_id FROM work_items WHERE id = $1`, [f.child])).rows[0].envelope_id).toBeNull();
+    });
+
+    it('every launch refusal answers a person\'s Approve with an HTTP status', () => {
+      for (const code of CHILD_LAUNCH_CODES) expect(new SubItemApprovalError(code).status, code).toBe(409);
+    });
+
+    it('it starts once every part is merged or closed', async () => {
+      const { f, parts } = await split();
+      await stage(parts[0]!, 'merged');
+      for (const id of parts.slice(1)) await stage(id, 'closed_unmerged');
+      expect(await blocker(f)).toBeNull();
+      expect((await gate(f)).outcome).toBe('started');
+    });
+
+    it('a part of the approved Spec that has no item yet is not finished', async () => {
+      const { f, parts } = await split();
+      for (const id of parts) await stage(id, 'merged');
+      await admin.query(`UPDATE work_items SET parent_id = NULL WHERE id = $1`, [parts[0]]);
+      expect(await blocker(f)).toBe('planned_parts_open');
     });
   });
 

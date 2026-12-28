@@ -62,8 +62,8 @@ describe('POST /work-items/{id}/approve on a follow-up child [pg]', { timeout: 9
 
   interface Fu { f: PlannedFixture; child: string; key: string }
   /** An approved parent (issue 41, Spec v1, item envelope, dial Cautious so only a person starts) and a follow-up child made by the real definer, with its own Spec. */
-  async function fu(o: { spec?: boolean; stage?: string } = {}): Promise<Fu> {
-    const f = await plannedFixture(admin, appUserPool, { table: [], dial: 'ask', weeklyUsd: null });
+  async function fu(o: { spec?: boolean; stage?: string; parts?: boolean } = {}): Promise<Fu> {
+    const f = await plannedFixture(admin, appUserPool, { ...(o.parts ? {} : { table: [] }), dial: 'ask', weeklyUsd: null });
     await admin.query('UPDATE work_items SET gh_number = 41 WHERE id = $1', [f.parent]);
     const followUp = (await admin.query<{ id: string }>(
       `INSERT INTO work_item_follow_ups (account_id, work_item_id, source_role, title, why, title_key, disposition) VALUES ($1, $2, 'code-reviewer', 'Add a retry', 'why', $3, 'child') RETURNING id`,
@@ -139,6 +139,23 @@ describe('POST /work-items/{id}/approve on a follow-up child [pg]', { timeout: 9
     const again = await approve(k);
     expect(again.status).toBe(409);
     expect((await requests(k))).toHaveLength(1);
+  });
+
+  it('while planned parts are open, an Approve on either route answers 409 and writes nothing', async () => {
+    const k = await fu({ parts: true });
+    const parts = Object.values(k.f.kids);
+    expect(parts.length).toBeGreaterThan(1);
+    await admin.query(`UPDATE work_items SET stage = 'changes_requested' WHERE id = $1`, [parts[0]]);
+    await admin.query(`UPDATE work_items SET stage = 'pr_opened' WHERE id = ANY($1::uuid[])`, [parts.slice(1)]);
+    const h = new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession({ accountId: k.f.t.accountId, userId: k.f.t.userId })}`, 'idempotency-key': randomUUID() });
+    const onParent = await handleApiRequest(new Request(`http://localhost/api/v1/work-items/${k.f.parent}/sub-items/${k.key}/approve`, { method: 'POST', headers: h }), appUserPool, platformOpsPool, ROUTES);
+    for (const res of [await approve(k), onParent]) {
+      expect(res.status).toBe(409);
+      expect(await code(res)).toBe('planned_parts_open');
+    }
+    expect(await requests(k)).toEqual([]);
+    await admin.query(`UPDATE work_items SET stage = 'merged' WHERE id = ANY($1::uuid[])`, [parts]);
+    expect((await approve(k)).status).toBe(202);
   });
 
   it('at triaged a parent that was closed or re-specced refuses the launch with its code and writes nothing', async () => {
