@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { reportError } from "@fx/telemetry";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { headChecksSentence, judgeHeadChecks, type HeadChecksRefusal } from "./engineUpdateMerge.js";
 import type { RunnerCloudDeps } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
 import { RunPullRequestError } from "./runPullRequest.js";
@@ -21,7 +22,9 @@ import { RunPullRequestError } from "./runPullRequest.js";
 export type TwinMerge =
   | { result: "merged" | "already"; pr: number }
   | { result: "not_found" | "no_open_pr" | "pr_changed" | "pr_blocked" | "github_unavailable" }
-  | { result: "twin_state"; state: string };
+  | { result: "twin_state"; state: string }
+  /** The checks of the public head hold the merge: `sentence` says why, naming `check` where there is one. */
+  | { result: HeadChecksRefusal["reason"]; check: string | null; sentence: string };
 
 const MERGEABLE = new Set(["ready", "paused", "conflict"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -45,7 +48,7 @@ async function load(client: PoolClient, accountId: string, twinId: string): Prom
   return rows[0] ?? null;
 }
 
-export async function mergeTwinPr(deps: Pick<RunnerCloudDeps, "appUserPool" | "setupInstall">, principal: { accountId: string; userId: string }, twinId: string): Promise<TwinMerge> {
+export async function mergeTwinPr(deps: Pick<RunnerCloudDeps, "appUserPool" | "setupInstall">, principal: { accountId: string; userId: string }, twinId: string, opts: { confirmNoChecks?: boolean } = {}): Promise<TwinMerge> {
   if (!UUID.test(twinId)) return { result: "not_found" };
   const id = twinId.toLowerCase();
   const found = await withTenant(deps.appUserPool, principal.accountId, principal.userId, async (client) => {
@@ -67,6 +70,9 @@ export async function mergeTwinPr(deps: Pick<RunnerCloudDeps, "appUserPool" | "s
     if (pr === null || pr.state === "CLOSED") return { result: "pr_changed" };
     if (pr.merged) return { result: "already", pr: number };
     if (found.head === null || pr.headSha !== found.head) return { result: "pr_changed" };
+    // This merge publishes code, so the checks of exactly this head are read first, by the rule of the engine update's merge.
+    const refused = judgeHeadChecks(await port.headChecks({ repo, number, head: pr.headSha }), opts);
+    if (refused !== null) return { result: refused.reason, check: refused.check, sentence: headChecksSentence(refused) };
     out = await port.mergeInstall({ repo, number, sha: pr.headSha });
   } catch (error) {
     // fx-swallow-ok: a GitHub failure carries a name or a body at most; the person is told only that GitHub could not be asked

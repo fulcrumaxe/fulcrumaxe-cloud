@@ -3,7 +3,8 @@ import { writeEngineAudit } from "@fx/db/src/engineAudit.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
-import type { EngineUpdateMergeState, PullRequestRepo, SetupInstallPort } from "./runPullRequest.js";
+import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
+import type { EngineUpdateMergeState, HeadChecks, PullRequestRepo, SetupInstallPort } from "./runPullRequest.js";
 import { engineUpdateBranch } from "./engineUpdatePr.js";
 import { githubFailure } from "./setupJobs.js";
 
@@ -29,7 +30,7 @@ const NO_STORE = { "cache-control": "no-store" };
 const refuse = (status: number, code: string, message: string): RunnerHttpError => new RunnerHttpError(status, code, message);
 
 /** Why the update's pull request cannot be merged from the card now. A closed list: the card chooses its words by it, and the POST answers 409 with it as the code. */
-export const ENGINE_MERGE_REASONS = ["not_waiting", "pr_changed", "merged", "draft", "computing", "conflicts", "behind", "checks_pending", "checks_failed", "blocked", "merge_method", "no_checks", "no_required_checks"] as const;
+export const ENGINE_MERGE_REASONS = ["not_waiting", "pr_changed", "merged", "draft", "computing", "conflicts", "behind", "checks_pending", "checks_failed", "checks_unread", "blocked", "merge_method", "no_checks", "no_required_checks"] as const;
 export type EngineMergeReason = (typeof ENGINE_MERGE_REASONS)[number];
 
 export interface EngineUpdateMergeFacts {
@@ -47,22 +48,42 @@ export interface AssessOptions { confirmNoChecks?: boolean; now?: number; /** Se
 
 export type EngineMergeAssessment = { ok: true; method: "squash" | "merge" | "rebase" } | { ok: false; reason: EngineMergeReason };
 
-/** The decision, from GitHub's answer and our row: no I/O. The order puts what makes the pull request a different one before what is only not ready yet. */
-export function assessEngineUpdateMerge(f: Pick<EngineUpdateMergeFacts, "head" | "to">, s: EngineUpdateMergeState | null, opts: AssessOptions = {}): EngineMergeAssessment {
+/** Why a head's checks hold a merge. `check` is the name of one red or still running check, cleaned (it is GitHub's text), or null. */
+export interface HeadChecksRefusal { reason: "checks_unread" | "checks_failed" | "checks_pending" | "no_checks"; check: string | null; tooMany?: true }
+
+/**
+ * The one rule about checks for every merge the cloud makes (engine update, engine install, private twin publish): no I/O, null lets the merge go on.
+ * A list that was not read in full is never "no checks". An empty list waits while the commit is young, since CI may not have registered yet, and after that
+ * only a person's explicit confirmation lets it through.
+ */
+export function judgeHeadChecks(c: HeadChecks, opts: AssessOptions = {}): HeadChecksRefusal | null {
+  if (!c.read) return { reason: "checks_unread", check: null, ...(c.tooMany === true ? { tooMany: true as const } : {}) };
+  if (c.red.length > 0) return { reason: "checks_failed", check: cleanWorkItemTitle(c.red[0]) };
+  if (c.running.length > 0) return { reason: "checks_pending", check: cleanWorkItemTitle(c.running[0]) };
+  if (c.total > 0) return null;
+  const at = c.youngSince === null ? Number.NaN : Date.parse(c.youngSince);
+  if (!Number.isFinite(at) || (opts.now ?? Date.now()) - at < NO_CHECKS_WAIT_MS) return { reason: "checks_pending", check: null };
+  return opts.confirmNoChecks === true ? null : { reason: "no_checks", check: null };
+}
+
+/** The refusal in one sentence, for the two buttons that show the server's words or have none of their own. */
+export function headChecksSentence({ reason, check, tooMany }: HeadChecksRefusal): string {
+  if (tooMany === true) return "The pull request has more than 100 checks, more than the cloud reads. Merge it on GitHub.";
+  if (reason === "checks_unread") return "The cloud could not read the checks on the pull request. Try again.";
+  if (reason === "no_checks") return "This repository ran no checks on the pull request.";
+  if (reason === "checks_failed") return `${check === null ? "A check" : `The check "${check}"`} is failing on the pull request. Fix it on GitHub, then try again.`;
+  return check === null ? "No check has reported on the pull request yet. Try again in a few minutes." : `The check "${check}" is still running. Try again when it has finished.`;
+}
+
+/** The decision, from GitHub's answers and our row: no I/O. The order puts what makes the pull request a different one before what is only not ready yet. */
+export function assessEngineUpdateMerge(f: Pick<EngineUpdateMergeFacts, "head" | "to">, s: EngineUpdateMergeState | null, checks: HeadChecks, opts: AssessOptions = {}): EngineMergeAssessment {
   if (s === null) return { ok: false, reason: "pr_changed" };
   if (s.merged || s.state === "MERGED") return { ok: false, reason: s.headSha === f.head ? "merged" : "pr_changed" };
   if (s.state !== "OPEN" || !s.sameRepository || s.headRef !== engineUpdateBranch(f.to) || s.headSha !== f.head || s.defaultBranch === null || s.baseRef !== s.defaultBranch) return { ok: false, reason: "pr_changed" };
   if (s.draft || s.mergeState === "DRAFT") return { ok: false, reason: "draft" };
   if (s.mergeable === "CONFLICTING" || s.mergeState === "DIRTY") return { ok: false, reason: "conflicts" };
-  if (s.checks === "FAILURE" || s.checks === "ERROR") return { ok: false, reason: "checks_failed" };
-  if (s.checks === "PENDING" || s.checks === "EXPECTED") return { ok: false, reason: "checks_pending" };
-  if (s.checks === null) {
-    // No checks on the head commit. Young: CI may not have registered yet, so wait. Old and still none: the repository runs no checks on it, which only a person's explicit confirmation lets through (never the automatic path, which passes no confirmation).
-    const at = s.headCommittedAt === null ? Number.NaN : Date.parse(s.headCommittedAt);
-    const now = opts.now ?? Date.now();
-    if (!Number.isFinite(at) || now - at < NO_CHECKS_WAIT_MS) return { ok: false, reason: "checks_pending" };
-    if (opts.confirmNoChecks !== true) return { ok: false, reason: "no_checks" };
-  }
+  const refused = judgeHeadChecks(checks, opts);
+  if (refused !== null) return { ok: false, reason: refused.reason };
   if (s.mergeable !== "MERGEABLE" || s.mergeState === "UNKNOWN") return { ok: false, reason: "computing" };
   if (s.mergeState === "BEHIND") return { ok: false, reason: "behind" };
   // UNSTABLE is a failing check that is not required: still not a pass of every check, so it is not merged from here.
@@ -82,7 +103,11 @@ async function github<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
-export type EngineMergeOutcome = { merged: true; already: boolean; sha: string; number: number } | { merged: false; reason: EngineMergeReason };
+/** The recorded head's checks, asked only of an open pull request: every other state is refused or settled before the checks matter. */
+const checksOf = async (port: SetupInstallPort, f: EngineUpdateMergeFacts, s: EngineUpdateMergeState | null): Promise<HeadChecks> =>
+  s !== null && s.state === "OPEN" && !s.merged ? port.headChecks({ repo: f.repo, number: f.number, head: f.head }) : { read: false };
+
+export type EngineMergeOutcome ={ merged: true; already: boolean; sha: string; number: number } | { merged: false; reason: EngineMergeReason };
 
 /**
  * The one code path of every merge of an engine update's pull request (the card's button, and the automatic merge of D#587 B): read, assess, then merge exactly that number at exactly that head with the
@@ -90,7 +115,7 @@ export type EngineMergeOutcome = { merged: true; already: boolean; sha: string; 
  */
 export async function runEngineUpdateMerge(port: SetupInstallPort, f: EngineUpdateMergeFacts, beforeMerge: () => Promise<void>, opts: AssessOptions = {}): Promise<EngineMergeOutcome> {
   const seen = await github(() => port.engineUpdateMergeState({ repo: f.repo, number: f.number }));
-  const verdict = assessEngineUpdateMerge(f, seen, opts);
+  const verdict = assessEngineUpdateMerge(f, seen, await checksOf(port, f, seen), opts);
   // The automatic path never merges where the base branch requires no check of the repository's own, or where that cannot be read: CLEAN then says nothing about CI the project chose.
   if (verdict.ok && opts.requireOwnCheck === true && !(await port.engineUpdateOwnRequiredCheck({ repo: f.repo, number: f.number, head: f.head }))) return { merged: false, reason: "no_required_checks" };
   if (!verdict.ok) {
@@ -161,6 +186,7 @@ const MERGE_WORDS: Record<EngineMergeReason, string> = {
   behind: "the update's branch is behind the default branch",
   checks_pending: "the checks on the pull request have not finished",
   checks_failed: "a check on the pull request is failing",
+  checks_unread: "the cloud could not read the checks on the pull request",
   blocked: "GitHub will not merge the pull request yet",
   merge_method: "the repository allows no merge method the cloud may use",
   no_checks: "this repository runs no checks on the update",
@@ -215,7 +241,7 @@ export async function readEngineUpdateMerge(deps: RunnerCloudDeps, principal: Se
   let body: EngineUpdateMergeRead;
   if (advanced !== null) body = { pr: f.number, can_merge: false, reason: advanced === "merged" ? "merged" : "pr_changed", advanced };
   else {
-    const verdict = assessEngineUpdateMerge(f, seen);
+    const verdict = assessEngineUpdateMerge(f, seen, await checksOf(port, f, seen));
     body = { pr: f.number, can_merge: verdict.ok, reason: verdict.ok ? null : verdict.reason };
     // Asked only where it changes what the card says: the button could merge and "apply automatically" is on.
     if (verdict.ok && (await tenant((client) => readAutoApply(client, principal.accountId, id))).enabled && !(await port.engineUpdateOwnRequiredCheck({ repo: f.repo, number: f.number, head: f.head }))) body.auto_held = true;

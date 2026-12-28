@@ -256,7 +256,7 @@ describe("engine_checks_read installation kind and token purpose", () => {
     const t = setup();
     const http = await t.open("engine_checks_read", TARGET);
     expect(t.minted[0]).toMatchObject({ repositories: ["widgets"] });
-    expect(t.minted[0]!.permissions).toEqual({ metadata: "read", pull_requests: "read", checks: "read", statuses: "read" });
+    expect(t.minted[0]!.permissions).toEqual({ metadata: "read", contents: "read", pull_requests: "read", checks: "read", statuses: "read" });
     expect((await http.request(read)).status).toBe(200);
     for (const req of [{ method: "GET" as const, path: "/repos/acme/widgets" }, { ...read, body: { ...read.body, variables: { ...vars, name: "other" } } }, { ...read, body: { query: "{ viewer { login } }", variables: {} } }, { method: "PUT" as const, path: "/repos/acme/widgets/pulls/7/merge", body: {} }]) {
       await expect(http.request(req), JSON.stringify(req)).rejects.toThrow("path_refused");
@@ -266,8 +266,10 @@ describe("engine_checks_read installation kind and token purpose", () => {
   });
 
   it.each([
-    ["without checks", { metadata: "read", statuses: "read" }],
-    ["with a write", { metadata: "read", checks: "read", statuses: "write" }],
+    ["without checks", { metadata: "read", contents: "read", statuses: "read" }],
+    ["without contents, which GitHub needs to show the commit", { metadata: "read", pull_requests: "read", checks: "read", statuses: "read" }],
+    ["with a write", { metadata: "read", contents: "read", checks: "read", statuses: "write" }],
+    ["with contents write", { metadata: "read", contents: "write", checks: "read", statuses: "read" }],
   ])("a minted token %s is refused", async (_case, answer) => {
     await expect(setup({ answer: () => answer }).open("engine_checks_read", TARGET)).rejects.toThrow("token_scope_mismatch");
   });

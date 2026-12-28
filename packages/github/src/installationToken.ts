@@ -594,16 +594,18 @@ export function assertIssueReadToken(minted: Pick<MintedAccessToken, "permission
 }
 
 /**
- * The one read of which checks a base branch requires for an engine update's pull request: `checks: read`, `statuses: read` and `pull_requests: read` of ONE repository. Read-only, fresh for every client and revoked by its
- * `close()`. Its own purpose so that the shared pull request token is not widened for every caller.
+ * The one read of the checks on a pull request's head, and which of them the base branch requires: `checks: read`, `statuses: read`, `pull_requests: read` and
+ * `contents: read` of ONE repository. Read-only, fresh for every client and revoked by its `close()`. Its own purpose so that the shared pull request token is not widened for every caller.
+ * `contents` is needed for the commit itself: tried against a private repository on 2026-12-27, GitHub answered the same query on a token without it with
+ * `FORBIDDEN` at `pullRequest.commits.nodes[0]` ("Resource not accessible by integration") and a null commit, so nothing about the checks could be read.
  */
-export const ENGINE_CHECKS_READ_PERMISSIONS: Readonly<Record<string, "read">> = Object.freeze({ metadata: "read", pull_requests: "read", checks: "read", statuses: "read" });
+export const ENGINE_CHECKS_READ_PERMISSIONS: Readonly<Record<string, "read">> = Object.freeze({ metadata: "read", contents: "read", pull_requests: "read", checks: "read", statuses: "read" });
 
-/** GitHub's answer to an `engine_checks_read` mint must say the token covers exactly the one repository, holds `checks` and `statuses` read, and nothing but reads from the fixed set. */
+/** GitHub's answer to an `engine_checks_read` mint must say the token covers exactly the one repository, holds `contents`, `checks` and `statuses` read, and nothing but reads from the fixed set. */
 export function assertEngineChecksReadToken(minted: Pick<MintedAccessToken, "permissions" | "repositories">, repo: string): void {
   const perms = minted.permissions;
   if (perms === undefined || perms === null || typeof perms !== "object" || Array.isArray(perms)) throw new InstallationTokenError("token_scope_mismatch");
-  const readOnly = Object.entries(perms).every(([k, v]) => v === "read" && k in ENGINE_CHECKS_READ_PERMISSIONS) && perms.checks === "read" && perms.statuses === "read";
+  const readOnly = Object.entries(perms).every(([k, v]) => v === "read" && k in ENGINE_CHECKS_READ_PERMISSIONS) && perms.contents === "read" && perms.checks === "read" && perms.statuses === "read";
   const repos = minted.repositories;
   const coversOnly = Array.isArray(repos) && repos.length === 1 && repos[0]!.toLowerCase() === repo.toLowerCase();
   if (!readOnly || !coversOnly) throw new InstallationTokenError("token_scope_mismatch");

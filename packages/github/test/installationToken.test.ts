@@ -331,7 +331,7 @@ describe("no purpose ever requests repository administration (D#2 RC-1a, C64 sec
           : purpose === "check_annotations"
             ? { permissions: { metadata: "read", pull_requests: "read", checks: "read" }, repositories: ["r"] }
           : purpose === "engine_checks_read"
-            ? { permissions: { metadata: "read", pull_requests: "read", checks: "read", statuses: "read" }, repositories: ["r"] }
+            ? { permissions: { metadata: "read", contents: "read", pull_requests: "read", checks: "read", statuses: "read" }, repositories: ["r"] }
           : purpose === "plane_publish_read" || purpose === "plane_parity"
             ? { permissions: { metadata: "read", contents: "read" }, repositories: ["r"] }
             : purpose === "plane_merge" || purpose === "branch_delete" || purpose === "setup_push"
@@ -409,8 +409,8 @@ describe("no purpose ever requests repository administration (D#2 RC-1a, C64 sec
       } else if (purpose === "check_annotations") {
         expect(granted).toEqual({ metadata: "read", pull_requests: "read", checks: "read" });
       } else if (purpose === "engine_checks_read") {
-        // Whatever the caller asked for, exactly the four read levels: nothing can be written with it.
-        expect(granted).toEqual({ metadata: "read", pull_requests: "read", checks: "read", statuses: "read" });
+        // Whatever the caller asked for, exactly the five read levels: nothing can be written with it.
+        expect(granted).toEqual({ metadata: "read", contents: "read", pull_requests: "read", checks: "read", statuses: "read" });
       } else if (purpose === "merge_gate") {
         // D#483 P3: the one purpose that reads branch protection; read-only, and nothing else outside its own list.
         for (const k of keys) expect(Object.keys(MERGE_GATE_PERMISSIONS)).toContain(k);

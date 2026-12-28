@@ -351,7 +351,8 @@ export const ENGINE_UPDATE_DOCUMENTS = Object.freeze({
 }`,
   /**
    * D#587 (A40): what the update merge needs to decide whether the update's own pull request may be merged now: the repository's default branch and which merge methods it allows, and of the pull request only its state,
-   * draft flag, branch names, head commit, base, head repository, GitHub's own mergeable answer and merge state, and the rollup state of the last commit's checks. No file, patch, comment, review text or author.
+   * draft flag, branch names, head commit, base, head repository, GitHub's own mergeable answer and merge state. No check, file, patch, comment, review text or author.
+   * The checks are read by `EngineUpdateRequiredChecks`, on the one token that may read them.
    */
   EngineUpdateMerge: `query EngineUpdateMerge($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -359,16 +360,17 @@ export const ENGINE_UPDATE_DOCUMENTS = Object.freeze({
     pullRequest(number: $number) {
       number state merged isDraft headRefName headRefOid baseRefName mergeable mergeStateStatus
       headRepository { nameWithOwner }
-      commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { oid } } }
     }
   }
 }`,
   /**
-   * Which of the head commit's checks the base branch requires, asked only before an automatic merge and for the card's note about it, on its own read-only
-   * token (`checks: read`, `statuses: read`). The same text, byte for byte, is pinned there (`@fx/github` `REQUIRED_CHECKS_READ_DOCUMENT`).
+   * The head commit's checks: each one's name, state and whether the base branch requires it, never its output or annotations. Asked before a merge the cloud
+   * makes (engine update, engine install, private twin publish) and for the update card, on its own read-only token (`checks: read`, `statuses: read`). The
+   * same text, byte for byte, is pinned there (`@fx/github` `REQUIRED_CHECKS_READ_DOCUMENT`).
    */
   EngineUpdateRequiredChecks:
-    "query EngineUpdateRequiredChecks($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name isRequired(pullRequestNumber: $number) } ... on StatusContext { context isRequired(pullRequestNumber: $number) } } } } } } } } } }",
+    "query EngineUpdateRequiredChecks($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid createdAt commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes { ... on CheckRun { name status conclusion isRequired(pullRequestNumber: $number) } ... on StatusContext { context state isRequired(pullRequestNumber: $number) } } } } } } } } } }",
 });
 /** The two pull request bodies A39 takes, and the shape of the titles (`engineUpdatePullRequestText` writes them): fixed words and two versions. */
 export const ENGINE_UPDATE_PR_BODIES: Readonly<{ update: string; migrate: string }> = Object.freeze({

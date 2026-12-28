@@ -73,7 +73,7 @@ describe("merging the engine update's pull request from the card [pg]", () => {
       expect(await read(r)).toEqual({ pr: r.number, can_merge: true, reason: null });
       const res = await mergeEngineUpdate(r.deps, as(r), r.who.repoId);
       expect(res).toMatchObject({ status: 200, body: { pr: r.number, merged: true, already: false } });
-      expect(r.fake.calls.map((c) => c.label).slice(-2)).toEqual(["A1 EngineUpdateMerge", "A10"]);
+      expect(r.fake.calls.map((c) => c.label).slice(-3)).toEqual(["A1 EngineUpdateMerge", "A1 EngineUpdateRequiredChecks", "A10"]);
       expect(mergeCalls(r)).toBe(1);
       expect(r.pr).toMatchObject({ merged: true, state: "closed", mergedWith: "squash" });
       expect(r.fake.denied).toBe(0);
@@ -238,6 +238,16 @@ describe("merging the engine update's pull request from the card [pg]", () => {
       expect(await mergeEngineUpdate(r.deps, as(r), r.who.repoId, { confirm_no_checks: true })).toMatchObject({ status: 200, body: { merged: true, already: false } });
       expect(mergeCalls(r)).toBe(1);
       expect((await audits(r.who.accountId)).map((a) => a.payload.outcome)).toEqual(["attempted", "merged"]);
+    });
+
+    it("an old commit whose pull request was just opened is still young: it waits, confirmed or not", async () => {
+      const r = await rig();
+      noChecks(r, "2026-01-01T00:00:00Z");
+      r.pr.createdAt = young();
+      expect(await refusal(mergeEngineUpdate(r.deps, as(r), r.who.repoId, { confirm_no_checks: true }))).toEqual({ status: 409, code: "checks_pending" });
+      expect(mergeCalls(r)).toBe(0);
+      r.pr.createdAt = old();
+      expect(await refusal(mergeEngineUpdate(r.deps, as(r), r.who.repoId))).toEqual({ status: 409, code: "no_checks" });
     });
 
     it("the confirmation does not override a failing or pending check, a conflict or a rule, and only a known body is accepted", async () => {
@@ -475,7 +485,8 @@ describe("merging the engine update's pull request from the card [pg]", () => {
         if (how === "merged") merge(r); else r.pr.state = "closed";
         const answer = (r.fake as unknown as { gqlEngineUpdateMerge(v: Record<string, unknown>): { body: unknown } }).gqlEngineUpdateMerge({ owner: "acme", name: "widgets", number: r.number }).body as { data: { repository: { pullRequest: Record<string, unknown> } } };
         const real = recorded[key]!;
-        expect(shape(answer).sort()).toEqual(shape(real).sort());
+        // The recording was made when this document also asked for the head's check state and date; it asks for neither now (the checks are A41's).
+        expect(shape(answer).sort()).toEqual(shape(real).filter((k) => !/statusCheckRollup|committedDate/.test(k)).sort());
         const [fp, rp] = [answer.data.repository.pullRequest, real.data.repository.pullRequest as Record<string, unknown>];
         for (const k of ["state", "merged", "isDraft"]) expect(fp[k], k).toEqual(rp[k]);
         if (key === "merged") for (const k of ["mergeable", "mergeStateStatus"]) expect(fp[k], k).toEqual(rp[k]);

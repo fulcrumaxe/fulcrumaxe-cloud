@@ -216,6 +216,8 @@ export interface SetupInstallPort extends RunPullRequestPort {
    * a token that cannot be minted, a refused or partly answered read, another head and no such check are all false, so an automatic merge holds.
    */
   engineUpdateOwnRequiredCheck(input: { repo: PullRequestRepo; number: number; head: string }): Promise<boolean>;
+  /** The checks of `head`, the head of pull request `number`, on the read-only `checks` token. Never throws: whatever cannot be read in full is `read: false`. */
+  headChecks(input: { repo: PullRequestRepo; number: number; head: string }): Promise<HeadChecks>;
 }
 
 /** D#587: what the update merge reads of the pull request and the repository. `checks` is the rollup of the head commit's checks and statuses; null when the commit has none (or GitHub shows none to this App). */
@@ -234,11 +236,16 @@ export interface EngineUpdateMergeState {
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   /** GitHub's `mergeStateStatus`, verbatim, for the values this build knows; anything else reads as `UNKNOWN`. */
   mergeState: "BEHIND" | "BLOCKED" | "CLEAN" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNKNOWN" | "UNSTABLE";
-  checks: "SUCCESS" | "PENDING" | "EXPECTED" | "FAILURE" | "ERROR" | null;
-  /** The head commit's committer date as GitHub reports it (ISO 8601), or null when GitHub gave none or a value that is not a date. */
-  headCommittedAt: string | null;
   allowed: { squash: boolean; merge: boolean; rebase: boolean };
 }
+
+/**
+ * The checks and statuses of one head commit. `read: false` is every answer that is not the whole list of that very head: a refusal, another head, more than one
+ * page, an unknown shape. `red` and `running` hold names (GitHub's, untrusted); `total` counts all, so 0 is GitHub saying there are none.
+ * `youngSince` is the later of the head commit's date and the pull request's opening: an old commit just opened as a pull request has had no time for its checks.
+ * `tooMany` marks the one unread answer that trying again cannot change.
+ */
+export type HeadChecks = { read: false; tooMany?: true } | { read: true; youngSince: string | null; red: string[]; running: string[]; total: number };
 
 /** D#845 ON-27f: an open issue as the twin card lists it: the number, the title and the author's login, and nothing else. */
 export interface PublicIssue {
@@ -955,6 +962,47 @@ export function createRunPullRequestPort(deps: {
       }
     },
 
+    async headChecks({ repo, number, head }) {
+      const unread = { read: false } as const;
+      let gh: LocalOnlyGithub | undefined;
+      try {
+        gh = await client(repo, { engineUpdate: true, purpose: "engine_checks" });
+        const data = await query(gh, "EngineUpdateRequiredChecks", { owner: repo.owner, name: repo.name, number });
+        const pr = isObject(data.repository) && isObject(data.repository.pullRequest) ? data.repository.pullRequest : null;
+        const nodes = pr !== null && pr.headRefOid === head && isObject(pr.commits) && Array.isArray(pr.commits.nodes) ? (pr.commits.nodes as unknown[]) : [];
+        const last = nodes[nodes.length - 1];
+        const commit = isObject(last) && isObject(last.commit) && last.commit.oid === head ? last.commit : null;
+        if (commit === null) return unread;
+        // Both dates or neither: a date that cannot be read leaves the head counted as young.
+        const dates = [commit.committedDate, pr?.createdAt].map((d) => (typeof d === "string" ? Date.parse(d) : Number.NaN));
+        const youngSince = dates.every(Number.isFinite) ? new Date(Math.max(...dates)).toISOString() : null;
+        const found = { read: true as const, youngSince, red: [] as string[], running: [] as string[], total: 0 };
+        // null is GitHub saying this commit has no check and no status; a missing key is not.
+        if (commit.statusCheckRollup === null) return found;
+        const contexts = isObject(commit.statusCheckRollup) && isObject(commit.statusCheckRollup.contexts) ? commit.statusCheckRollup.contexts : null;
+        if (contexts === null || !Array.isArray(contexts.nodes) || !isObject(contexts.pageInfo)) return unread;
+        if (contexts.pageInfo.hasNextPage === true) return { read: false as const, tooMany: true as const };
+        if (contexts.pageInfo.hasNextPage !== false) return unread;
+        for (const c of contexts.nodes as unknown[]) {
+          if (!isObject(c)) return unread;
+          if (typeof c.name === "string" && typeof c.status === "string") {
+            if (c.status !== "COMPLETED") found.running.push(c.name);
+            else if (c.conclusion !== "SUCCESS" && c.conclusion !== "NEUTRAL" && c.conclusion !== "SKIPPED") found.red.push(c.name);
+          } else if (typeof c.context === "string" && typeof c.state === "string") {
+            if (c.state === "PENDING" || c.state === "EXPECTED") found.running.push(c.context);
+            else if (c.state !== "SUCCESS") found.red.push(c.context);
+          } else return unread;
+          found.total += 1;
+        }
+        return found;
+      } catch {
+        // fx-swallow-ok: "could not be read" is the answer: the merge is refused with its reason and can be tried again
+        return unread;
+      } finally {
+        await gh?.close?.().catch(() => undefined);
+      }
+    },
+
     async engineUpdateMergeState({ repo, number }) {
       if (!isCount(number) || number < 1) return malformed();
       const gh = await client(repo, { engineUpdate: true });
@@ -970,23 +1018,14 @@ export function createRunPullRequestPort(deps: {
       const owned = `${repo.owner}/${repo.name}`.toLowerCase();
       const head = pr.headRepository;
       const sameRepository = isObject(head) && typeof head.nameWithOwner === "string" && head.nameWithOwner.toLowerCase() === owned && typeof repository.nameWithOwner === "string" && repository.nameWithOwner.toLowerCase() === owned;
-      // The rollup is read from the commit that is the head: a different last commit is a pull request that moved under the read.
+      // A last commit that is not the head is a pull request that moved under the read.
       const nodes: unknown[] = isObject(pr.commits) && Array.isArray(pr.commits.nodes) ? (pr.commits.nodes as unknown[]) : malformed();
       const entry = nodes.length === 0 ? null : nodes[nodes.length - 1];
       const commit = entry === null ? null : isObject(entry) && isObject(entry.commit) ? entry.commit : malformed();
       if (commit !== null && commit.oid !== pr.headRefOid) return malformed();
-      const rollup = commit === null ? null : commit.statusCheckRollup;
-      const kinds = ["SUCCESS", "PENDING", "EXPECTED", "FAILURE", "ERROR"] as const;
-      let checks: EngineUpdateMergeState["checks"] = null;
-      if (rollup !== null && rollup !== undefined) {
-        const found = isObject(rollup) ? kinds.find((v) => v === rollup.state) : undefined;
-        if (found === undefined) return malformed();
-        checks = found;
-      }
-      const headCommittedAt = commit !== null && typeof commit.committedDate === "string" && Number.isFinite(Date.parse(commit.committedDate)) ? commit.committedDate : null;
       const dflt = isObject(repository.defaultBranchRef) && typeof repository.defaultBranchRef.name === "string" ? repository.defaultBranchRef.name : null;
       return {
-        state: pr.state, merged: pr.merged, draft: pr.isDraft, headRef: pr.headRefName, headSha: pr.headRefOid, baseRef: pr.baseRefName, defaultBranch: dflt, sameRepository, mergeable, mergeState, checks, headCommittedAt,
+        state: pr.state, merged: pr.merged, draft: pr.isDraft, headRef: pr.headRefName, headSha: pr.headRefOid, baseRef: pr.baseRefName, defaultBranch: dflt, sameRepository, mergeable, mergeState,
         allowed: { squash: repository.squashMergeAllowed === true, merge: repository.mergeCommitAllowed === true, rebase: repository.rebaseMergeAllowed === true },
       };
     },

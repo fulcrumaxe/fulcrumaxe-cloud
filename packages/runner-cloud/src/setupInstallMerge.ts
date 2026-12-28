@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import { summarizeInstall } from "@fx/core/src/onboarding/installSummary.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { headChecksSentence, judgeHeadChecks } from "./engineUpdateMerge.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
 import type { InstallPullRequest, PullRequestRepo, SetupInstallPort } from "./runPullRequest.js";
@@ -121,6 +122,9 @@ export async function installMergeRun(deps: RunnerCloudDeps, principal: SessionP
         if (pr.mergedByApp) await record(client, principal, f);
         return done(true);
       }
+      // The one rule about checks. This button has no second click, so where the repository runs no check on the head the person's click is the confirmation.
+      const refused = judgeHeadChecks(await port.headChecks({ repo: f.repo, number: f.number, head: f.head }), { confirmNoChecks: true });
+      if (refused !== null) throw refuse(409, "install_pr_blocked", headChecksSentence(refused));
       await record(client, principal, f);
       const out = await github(() => port.mergeInstall({ repo: f.repo, number: f.number, sha: f.head }));
       if (out === "changed") throw refuse(409, "install_pr_changed", "the install pull request was changed on GitHub; look at it again");

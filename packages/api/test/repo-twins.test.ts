@@ -230,7 +230,7 @@ describe('repo twins API', () => {
     const sha = 'd'.repeat(40);
     let pr: { state: string; merged: boolean; headSha: string } = { state: 'OPEN', merged: false, headSha: sha };
     let merge: 'merged' | 'blocked' = 'merged';
-    const setupInstall = { installPullRequest: async () => ({ ...pr, mergedByApp: false, files: [], totalCount: 0, complete: true }), mergeInstall: async () => merge } as never;
+    const setupInstall = { installPullRequest: async () => ({ ...pr, mergedByApp: false, files: [], totalCount: 0, complete: true }), mergeInstall: async () => merge, headChecks: async () => ({ read: true, youngSince: null, red: [], running: [], total: 1 }) } as never;
     twinRouteDeps.mergePr = (input) => mergeTwinPr({ appUserPool, setupInstall }, { accountId: input.accountId, userId: input.userId }, input.twinId);
     const rows = async () => (await admin.query<{ actor: string; payload: unknown }>("SELECT actor, payload FROM audit_log WHERE account_id = $1 AND action = 'twin.merged'", [owner.accountId])).rows;
     merge = 'blocked';
@@ -262,13 +262,25 @@ describe('repo twins API', () => {
       [{ result: 'pr_changed' }, 409, 'twin_pr_changed'],
       [{ result: 'pr_blocked' }, 409, 'twin_pr_blocked'],
       [{ result: 'github_unavailable' }, 503, 'github_unavailable'],
+      [{ result: 'checks_unread', check: null, sentence: 's' }, 409, 'twin_checks_unread'],
+      [{ result: 'checks_failed', check: 'lint', sentence: 's' }, 409, 'twin_checks_failed'],
+      [{ result: 'checks_pending', check: null, sentence: 's' }, 409, 'twin_checks_pending'],
+      [{ result: 'no_checks', check: null, sentence: 's' }, 409, 'twin_no_checks'],
     ];
     for (const [a, status, code] of refusals) {
       answer = a;
       const res = await merge(owner);
       expect(res.status).toBe(status);
-      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(code);
+      const answered = (await res.json()) as { error: { code: string }; data?: unknown };
+      expect(answered.error.code).toBe(code);
+      if (code === 'twin_checks_failed') expect(answered.data).toEqual({ check: 'lint' });
     }
+    // the confirmation reaches the app only when it is true
+    answer = { result: 'merged', pr: 7 };
+    await merge(owner, { pr: 'publish', confirm_no_checks: false });
+    expect(calls.at(-1)).not.toHaveProperty('confirmNoChecks');
+    await merge(owner, { pr: 'publish', confirm_no_checks: true });
+    expect(calls.at(-1)).toMatchObject({ confirmNoChecks: true });
     // a member, a body that names a pull request number or nothing, and another account never reach the app
     const before = calls.length;
     expect((await merge(await addMember(owner.accountId, 'member'))).status).toBe(403);

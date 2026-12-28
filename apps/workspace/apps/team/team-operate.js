@@ -229,7 +229,7 @@ export const UPDATE_WORDS = {
     unknown: "We couldn't check the pull request just now. This tries again by itself.", not_waiting: "No update is waiting to be merged.", pr_changed: "The pull request was closed or changed on GitHub. Look at it there.",
     merged: "The pull request is already merged. This card moves on when GitHub confirms it.", draft: "The pull request is a draft. Mark it ready for review on GitHub.", computing: "GitHub is still working out whether it can be merged. This checks again by itself.",
     conflicts: "The pull request has conflicts. Resolve them on GitHub.", behind: "The update's branch is behind the default branch. Update it on GitHub.", checks_pending: "The checks on the pull request haven't finished. This checks again by itself.",
-    checks_failed: "A check on the pull request is failing. Look at it on GitHub.", blocked: "GitHub won't merge it yet; it may need a review or a passing required check.", merge_method: "This repository allows no merge method we can use. Merge it on GitHub.",
+    checks_failed: "A check on the pull request is failing. Look at it on GitHub.", checks_unread: "The checks on the pull request couldn't be read. This tries again by itself.", blocked: "GitHub won't merge it yet; it may need a review or a passing required check.", merge_method: "This repository allows no merge method we can use. Merge it on GitHub.",
   },
   errors: {
     forbidden: "Only an owner or admin can update the engine.", notFound: "That project isn't installed any more.", signedOut: "Your session has ended. Sign in again.", other: "That didn't send. Try again.",

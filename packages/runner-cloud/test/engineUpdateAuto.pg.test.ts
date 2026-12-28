@@ -94,15 +94,17 @@ describe("applying engine updates automatically [pg]", () => {
       ["refused outright", { data: null, errors: [refused] }],
       // GitHub answers what it may and names what it may not beside it: a required check in the filled part is still not taken.
       ["refused with partly filled data", { data: { repository: { pullRequest: { headRefOid: HEAD, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: { nodes: [{ name: "ci", isRequired: true }, null] } } } }] } } } }, errors: [refused] }],
-    ])("the required-checks read is %s: the automatic merge holds with its reason, and the card and the button work as before", async (_case, body) => {
+    ])("the checks read is %s: nothing merges, the card says the checks could not be read, and the next read can merge", async (_case, body) => {
       const r = await rig();
       await set(r, true);
       const inject = () => (r.fake.inject = { label: /A1 EngineUpdateRequiredChecks/, reply: { status: 200, body } });
       inject();
-      expect(await wake(r)).toEqual({ done: "refused", reason: "no_required_checks" });
-      expect(mergeCalls(r)).toBe(0);
+      expect(await wake(r)).toEqual({ done: "refused", reason: "checks_unread" });
       inject();
-      expect((await readEngineUpdateMerge(r.deps, as(r), r.who.repoId)).body).toEqual({ pr: r.number, can_merge: true, reason: null, auto_held: true });
+      expect((await readEngineUpdateMerge(r.deps, as(r), r.who.repoId)).body).toEqual({ pr: r.number, can_merge: false, reason: "checks_unread" });
+      inject();
+      await expect(mergeEngineUpdate(r.deps, as(r), r.who.repoId)).rejects.toMatchObject({ status: 409, code: "checks_unread" });
+      expect(mergeCalls(r)).toBe(0);
       expect((await mergeEngineUpdate(r.deps, as(r), r.who.repoId)).status).toBe(200);
       expect(mergeCalls(r)).toBe(1);
     });
@@ -196,7 +198,7 @@ describe("applying engine updates automatically [pg]", () => {
       const r = await rig();
       await set(r, true);
       expect(await wake(r)).toEqual({ done: "merged", number: r.number });
-      expect(r.fake.calls.map((c) => c.label).slice(-3)).toEqual(["A1 EngineUpdateMerge", "A1 EngineUpdateRequiredChecks", "A10"]);
+      expect(r.fake.calls.map((c) => c.label).slice(-4)).toEqual(["A1 EngineUpdateMerge", "A1 EngineUpdateRequiredChecks", "A1 EngineUpdateRequiredChecks", "A10"]);
       expect(mergeCalls(r)).toBe(1);
       expect(r.pr).toMatchObject({ merged: true, state: "closed", mergedWith: "squash" });
       expect(r.fake.denied).toBe(0);
