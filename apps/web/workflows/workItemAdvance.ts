@@ -2041,7 +2041,8 @@ async function personFixRound(args: AdvanceStartArgs, ctx: ReviewCtx, answered =
   // The Replace round (D#598 P1g-3a-2) carries no finding: its prompt is fixed words only.
   for (const r of answered ? [] : await advanceReviewRunsStep(accountId, userId, workItemId, args.haltEpoch, pr.headSha, 0)) {
     const o = await advanceReviewerOutcomeStep(accountId, r.runId);
-    if (o.done && !o.noVerdict && !o.environmentFailure && o.unverifiable !== true && o.verdict === "needs-fix") failing.push({ role: r.role, runId: r.runId });
+    // So do the findings of a review that did not finish: nothing else would hand them on, and no fix round starts for them by itself.
+    if (o.done && (o.unfinishedFindings === true || (!o.noVerdict && !o.environmentFailure && o.unverifiable !== true && o.verdict === "needs-fix"))) failing.push({ role: r.role, runId: r.runId });
   }
   const round = (ctx.fixRoundsStarted ?? 0) + 1;
   // D#598 P1g-3a-2: the Replace round's context carries the flag that gives its prompt the fixed words; the context the review goes on with never does.

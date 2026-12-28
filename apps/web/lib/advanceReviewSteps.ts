@@ -2,6 +2,7 @@ import type { AdvanceFacade, AdvancePrSource, AdvanceRunStart } from "@fx/worker
 import type { InstallationHttp, InstallationHttpKind, InstallationHttpTarget } from "@fx/github";
 import { ciWaitStopReasons, toCode } from "@fx/core/src/work-items/driverEvents.js";
 import { isDepsCause } from "@fx/core/src/runActions/depsCause.js";
+import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
 import {
   ReviewPromptInputError,
   assembleFixPrompt,
@@ -367,6 +368,8 @@ export interface ReviewerOutcome {
   alive?: { ageMs: number; idleMs: number; limitMs: number };
   /** The run ended at its time warning with a note of what it found, what is open and what it checked. */
   noted?: boolean;
+  /** A continued review that did not finish but reported findings: a person's Request changes hands them to the builder. */
+  unfinishedFindings?: boolean;
   /** The run is the last of its review (read from the run, so a restarted driver knows it). Absent is false. */
   lastRun?: boolean;
 }
@@ -378,7 +381,7 @@ export async function reviewerOutcomeBody(worker: ReviewWorker | null, accountId
   const v = readVerdict(out.status, out.envelope);
   const noVerdict = out.done && !v.hasVerdict;
   const endCode = noVerdict ? toCode(typeof out.failureReason === "string" && /^[a-z][a-z0-9_]{0,39}$/.test(out.failureReason) ? out.failureReason : out.status).slice(0, 40) : null;
-  return { status: out.status, done: out.done, verdict: v.verdict, securityNeeded: v.securityNeeded, environmentFailure: v.environmentFailure, ...(v.unverifiable ? { unverifiable: true } : {}), noVerdict, endCode, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason === "placement_changed" ? { failureReason: out.failureReason } : {}), ...(out.alive ? { alive: out.alive } : {}), ...(out.status === "timed_out" && out.envelope?.note ? { noted: true } : {}), ...(out.lastRun ? { lastRun: true } : {}) };
+  return { status: out.status, done: out.done, verdict: v.verdict, securityNeeded: v.securityNeeded, environmentFailure: v.environmentFailure, ...(v.unverifiable ? { unverifiable: true } : {}), ...(out.status === "succeeded" && out.envelope?.verdict === REVIEW_INCOMPLETE && v.findings.length > 0 ? { unfinishedFindings: true } : {}), noVerdict, endCode, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason === "placement_changed" ? { failureReason: out.failureReason } : {}), ...(out.alive ? { alive: out.alive } : {}), ...(out.status === "timed_out" && out.envelope?.note ? { noted: true } : {}), ...(out.lastRun ? { lastRun: true } : {}) };
 }
 
 export interface RoundOut {
