@@ -204,7 +204,7 @@ export function mountQueue({ host, countFor, reload, get, onDecided, announce })
         yes.setAttribute("aria-disabled", "false");
         err.textContent = failureWords(e);
         err.focus();
-        if (e && (e.code === "must_open_first" || e.code === "conflict" || e.status === 404)) reload(null, true);
+        if (e && (e.code === "must_open_first" || e.code === "conflict" || e.status === 404)) reload(null);
         return;
       }
       closeDialog();

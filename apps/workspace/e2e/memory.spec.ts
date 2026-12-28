@@ -130,8 +130,8 @@ async function mockApi(page: Page, mock: Mock) {
   const rowDto = (r: Row) => ({
     id: r.id,
     scope: r.scope,
-    kind: "command",
-    kind_label: "Command",
+    kind: "fact",
+    kind_label: "Fact",
     status: r.status ?? "approved",
     status_label: "Approved",
     status_icon: "check",
@@ -155,13 +155,18 @@ async function mockApi(page: Page, mock: Mock) {
     const respond = (status: number, b: unknown) => json(route, status, b).catch(() => undefined);
     if (path === "" && req.method() === "GET") {
       if (mock.listStatus !== 200) return respond(mock.listStatus, err("internal_error"));
+      const kinds = url.searchParams.get("kind")?.split(",") || [];
+      const statuses = url.searchParams.get("status")?.split(",") || [];
+      const matchesKind = (k: string) => kinds.length === 0 || kinds.includes(k);
+      const matchesStatus = (s: string) => statuses.length === 0 || statuses.includes(s);
       const groups: unknown[] = [];
-      const repoRows = mock.rows.filter((r) => r.scope === "repo").map(rowDto);
-      const proposedRepo = repoCards(mock).map((c) => ({ ...rowDto({ id: c.id, scope: "repo", title: c.body, runs: [] }), status: "proposed", status_label: "Proposed", status_icon: "inbox" }));
+      const repoRows = mock.rows.filter((r) => r.scope === "repo" && matchesKind("fact") && matchesStatus(r.status ?? "approved")).map(rowDto);
+      const proposedRepo = repoCards(mock).filter((c) => matchesKind(c.kind ?? "fact") && matchesStatus("proposed")).map((c) => ({ ...rowDto({ id: c.id, scope: "repo", title: c.body, runs: [] }), status: "proposed", status_label: "Proposed", status_icon: "inbox" }));
       if (repoRows.length + proposedRepo.length > 0) groups.push({ scope: "repo", label: REPO_NAME, target_id: REPO_ID, entries: [...repoRows, ...proposedRepo] });
-      if (itemCards(mock).length > 0) groups.push({ scope: "item", label: ITEM_LABEL, target_id: ITEM_ID, entries: itemCards(mock).map((c) => ({ ...rowDto({ id: c.id, scope: "repo", title: c.body, runs: [] }), scope: "item", status: "proposed", status_label: "Proposed", status_icon: "inbox" })) });
-      const acct = mock.rows.filter((r) => r.scope === "account").map(rowDto);
-      groups.push({ scope: "account", label: "Account", target_id: null, entries: acct });
+      const filteredItemCards = itemCards(mock).filter((c) => matchesKind(c.kind ?? "fact") && matchesStatus("proposed"));
+      if (filteredItemCards.length > 0) groups.push({ scope: "item", label: ITEM_LABEL, target_id: ITEM_ID, entries: filteredItemCards.map((c) => ({ ...rowDto({ id: c.id, scope: "repo", title: c.body, runs: [] }), scope: "item", status: "proposed", status_label: "Proposed", status_icon: "inbox" })) });
+      const acct = mock.rows.filter((r) => r.scope === "account" && matchesKind("fact") && matchesStatus(r.status ?? "approved")).map(rowDto);
+      if (acct.length > 0) groups.push({ scope: "account", label: "Account", target_id: null, entries: acct });
       return respond(200, { groups, truncated: false });
     }
     if (path === "/queue") {
@@ -598,5 +603,88 @@ test.describe("D#601 MEM-4a3: Memory app (mocked routes)", () => {
     await expect.poll(() => mock.requests.some((r) => r === "GET /api/v1/memory?kind=command")).toBe(true);
     await tid(page, "mem-filter-status").selectOption("approved");
     await expect.poll(() => mock.requests.some((r) => r === "GET /api/v1/memory?kind=command&status=approved")).toBe(true);
+  });
+
+  test("when a filter matches nothing, shows 'No memory matches these filters.' and a clear button", async ({ page }) => {
+    const { mock } = await setup(page);
+    // Select a kind and status combination that matches nothing (all cards are facts or proposed)
+    await tid(page, "mem-filter-kind").selectOption("command");
+    await tid(page, "mem-filter-status").selectOption("approved");
+    await expect.poll(() => mock.requests.some((r) => r === "GET /api/v1/memory?kind=command&status=approved")).toBe(true);
+    // Assert the empty filtered message appears
+    await expect(tid(page, "mem-empty-filtered")).toHaveText("No memory matches these filters.");
+    await expect(tid(page, "mem-clear-filters")).toHaveText("Clear filters");
+    // Assert neither the unfiltered nor per-group empty messages appear
+    expect(await page.locator(`${WIN}`).innerText()).not.toContain("No memory yet. Approve proposals as they arrive.");
+    await expect(tid(page, "mem-group-empty")).toHaveCount(0);
+  });
+
+  test("clear filters button resets filters and refocuses the kind filter", async ({ page }) => {
+    const { mock } = await setup(page);
+    // Select filters that match nothing
+    await tid(page, "mem-filter-kind").selectOption("command");
+    await tid(page, "mem-filter-status").selectOption("approved");
+    await expect(tid(page, "mem-empty-filtered")).toBeVisible();
+    // Clear the filters
+    await press(page, tid(page, "mem-clear-filters"));
+    // Assert the filters are reset
+    await expect(tid(page, "mem-filter-kind")).toHaveValue("");
+    await expect(tid(page, "mem-filter-status")).toHaveValue("");
+    // Assert the list shows the pre-filter state again (with entries)
+    await expect(tid(page, "mem-card")).toHaveCount(5);
+    // Assert the kind filter has focus
+    await expect(tid(page, "mem-filter-kind")).toBeFocused();
+  });
+
+  test("empty filtered state is not shown while loading or on error, even with filters selected", async ({ page }) => {
+    const { mock } = await setup(page, (m) => (m.delayMs = 400));
+    // Select a filter first (before or during loading)
+    await tid(page, "mem-filter-kind").selectOption("command");
+    // During loading, neither the empty filtered message nor clear button should show
+    await expect(tid(page, "mem-status")).toHaveText("Loading memory…");
+    await expect(tid(page, "mem-empty-filtered")).toHaveCount(0);
+    await expect(tid(page, "mem-clear-filters")).toHaveCount(0);
+    // Wait for loading to finish
+    await expect(tid(page, "mem-status")).toBeHidden();
+    // After the filter matches nothing, the empty filtered state appears
+    await expect(tid(page, "mem-empty-filtered")).toBeVisible();
+    // Clear filters to exit filtered state, then trigger error state
+    await press(page, tid(page, "mem-clear-filters"));
+    mock.listStatus = 500;
+    await page.reload();
+    await expect(tid(page, "mem-status")).toHaveText("Memory isn't available right now.");
+    // Select a filter while in error state: empty filtered state should still not appear
+    await tid(page, "mem-filter-kind").selectOption("command");
+    // The filter change shows "Loading" at once; wait for that request to fail before looking for what must be absent.
+    await expect(tid(page, "mem-status")).toHaveText("Memory isn't available right now.");
+    await expect(tid(page, "mem-empty-filtered")).toHaveCount(0);
+    await expect(tid(page, "mem-clear-filters")).toHaveCount(0);
+  });
+
+  test("a failed re-read after a filter change shows the error, not the old list or an empty sentence", async ({ page }) => {
+    const { mock } = await setup(page);
+    await expect(tid(page, "mem-card")).toHaveCount(5);
+    mock.listStatus = 500;
+    await tid(page, "mem-filter-kind").selectOption("command");
+    await expect(tid(page, "mem-status")).toHaveText("Memory isn't available right now.");
+    await expect(tid(page, "mem-retry")).toBeVisible();
+    await expect(tid(page, "mem-group")).toHaveCount(0);
+    await expect(tid(page, "mem-empty")).toHaveCount(0);
+    await expect(tid(page, "mem-empty-filtered")).toHaveCount(0);
+  });
+
+  test("a failed re-read after Clear filters shows the error, never 'No memory yet', and Try again recovers", async ({ page }) => {
+    const { mock } = await setup(page);
+    await tid(page, "mem-filter-kind").selectOption("command");
+    await tid(page, "mem-filter-status").selectOption("approved");
+    await expect(tid(page, "mem-empty-filtered")).toBeVisible();
+    mock.listStatus = 500;
+    await press(page, tid(page, "mem-clear-filters"));
+    await expect(tid(page, "mem-status")).toHaveText("Memory isn't available right now.");
+    await expect(tid(page, "mem-empty")).toHaveCount(0);
+    await expect(tid(page, "mem-empty-filtered")).toHaveCount(0);
+    mock.listStatus = 200;
+    await press(page, tid(page, "mem-retry"));
+    await expect(tid(page, "mem-card")).toHaveCount(5);
   });
 });
