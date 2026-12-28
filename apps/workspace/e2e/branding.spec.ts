@@ -3,8 +3,8 @@
 // D#37 Correction C19d, task WS-B1 criterion 6: "branding.spec.ts
 // (Playwright, `next start`) checks both the signed-out sign-in screen
 // and the signed-in desktop: document.title is `fulcrumaxe`; the boot
-// log contains `fulcrumaxe Forge` and `© fulcrumaxe`, and none of the
-// removed strings; the system tag display reads `fulcrumaxe Forge`."
+// log contains `fulcrumaxe cloud` and `© fulcrumaxe`, and none of the
+// removed strings; the system tag display reads `fulcrumaxe cloud`."
 //
 // Reuses the exact harness milestone-local.spec.ts and tt-walk.spec.ts
 // use: a real apps/web server (Next.js + Postgres), `next build` then
@@ -68,13 +68,13 @@ async function wireWatchers(page: Page): Promise<Watchers> {
 // (a pre-existing jpos terminal-aesthetic rule, unrelated to this task) --
 // confirmed live: #boot-log's rendered `innerText` is "FULCRUMAXE FORGE...",
 // while the underlying DOM text (and window.brandingData) keep the ruled
-// mixed-case name "fulcrumaxe Forge". The text is lower-cased below, so the
-// expected name is compared in lowercase ("fulcrumaxe forge"); that checks the
+// mixed-case name "fulcrumaxe cloud". The text is lower-cased below, so the
+// expected name is compared in lowercase ("fulcrumaxe cloud"); that checks the
 // content that actually reaches the screen without being tripped up by the
 // display-only transform.
 function assertBootLogRuled(bootLogText: string) {
   const lower = bootLogText.toLowerCase();
-  expect(lower, "boot log missing the ruled os_name/product line").toContain("fulcrumaxe forge");
+  expect(lower, "boot log missing the ruled os_name/product line").toContain("fulcrumaxe cloud");
   expect(lower, "boot log missing the ruled copyright line").toContain("© fulcrumaxe");
   for (const removed of REMOVED_JPOS_STRINGS) {
     expect(lower, `boot log still contains the removed jpos string "${removed}"`).not.toContain(removed.toLowerCase());
@@ -98,7 +98,7 @@ test.describe("D#37 C19d WS-B1 criterion 6: boot text and tab title, real server
       expect(await page.title(), "document.title is not the ruled page_title").toBe("fulcrumaxe");
       const bootLogText = (await page.locator("#boot-log").innerText()).trim();
       assertBootLogRuled(bootLogText);
-      await expect(page.locator("#dynamic-system-tag")).toHaveText("fulcrumaxe Forge");
+      await expect(page.locator("#dynamic-system-tag")).toHaveText("fulcrumaxe cloud");
 
       expect(consoleErrors, `console errors: ${JSON.stringify(consoleErrors)}`).toEqual([]);
       expect(cspReports, `CSP violations: ${JSON.stringify(cspReports)}`).toEqual([]);
@@ -127,7 +127,7 @@ test.describe("D#37 C19d WS-B1 criterion 6: boot text and tab title, real server
       });
 
       expect(await page.title(), "document.title is not the ruled page_title after sign-in").toBe("fulcrumaxe");
-      await expect(page.locator("#dynamic-system-tag")).toHaveText("fulcrumaxe Forge");
+      await expect(page.locator("#dynamic-system-tag")).toHaveText("fulcrumaxe cloud");
 
       expect(consoleErrors, `console errors: ${JSON.stringify(consoleErrors)}`).toEqual([]);
       expect(cspReports, `CSP violations: ${JSON.stringify(cspReports)}`).toEqual([]);

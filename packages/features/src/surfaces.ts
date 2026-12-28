@@ -16,8 +16,8 @@
  *   - the Developer app (`developer_api`) is off at first;
  *   - the Machines Fleet tab and the runner plan are off at first (they
  *     sit under `pipeline`; the Machines and Servers tabs stay engine);
- *   - the product name is "fulcrumaxe Forge" while any cloud
- *     surface is off, and "fulcrumaxe cloud" once all are on.
+ *   - the product name is "fulcrumaxe cloud", whichever surfaces
+ *     are on.
  *
  * This file is pure: no database, no environment reads, no clock. A later
  * step adds the stored state and feeds it to `resolveSurfaces()` as plain
@@ -157,7 +157,7 @@ export function isSurfaceOn(key: string, input: SurfaceInputs = {}): boolean {
 }
 
 export const PRODUCT_NAMES = {
-  engine_workspace: "fulcrumaxe Forge",
+  engine_workspace: "fulcrumaxe cloud",
   cloud: "fulcrumaxe cloud",
 } as const;
 

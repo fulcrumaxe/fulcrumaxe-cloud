@@ -151,7 +151,7 @@ describe("resolveSurfaces: layering", () => {
 describe("product profile and name", () => {
   it("is the engine workspace while any cloud surface is off", () => {
     expect(productProfile()).toBe("engine_workspace");
-    expect(productName()).toBe("fulcrumaxe Forge");
+    expect(productName()).toBe("fulcrumaxe cloud");
     const allButOne = CLOUD_ONLY.slice(1).map((k) => ({ surfaceKey: k, state: "on" }));
     expect(productProfile({ environmentRows: allButOne })).toBe("engine_workspace");
   });
@@ -167,14 +167,14 @@ describe("product profile and name", () => {
   });
 
   it("pins both names", () => {
-    expect(PRODUCT_NAMES).toEqual({ engine_workspace: "fulcrumaxe Forge", cloud: "fulcrumaxe cloud" });
+    expect(PRODUCT_NAMES).toEqual({ engine_workspace: "fulcrumaxe cloud", cloud: "fulcrumaxe cloud" });
   });
 });
 
 describe("the product names stay in step with the branding value", () => {
   it("both names are the ones packages/design/src/brand.ts serves", () => {
     const brand = readFileSync(new URL("../../design/src/brand.ts", import.meta.url), "utf8");
-    expect(brand).toContain(`PRODUCT_NAME_FORGE = "${PRODUCT_NAMES.engine_workspace}"`);
+    expect(PRODUCT_NAMES.engine_workspace).toBe(PRODUCT_NAMES.cloud);
     expect(brand).toContain(`PRODUCT_NAME_CLOUD = "${PRODUCT_NAMES.cloud}"`);
   });
 });

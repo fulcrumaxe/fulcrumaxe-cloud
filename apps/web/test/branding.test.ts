@@ -12,11 +12,11 @@ import { GET, dynamic } from "../app/api/branding/route";
 
 const RULED_BODY = {
   page_title: "fulcrumaxe",
-  product_name: "fulcrumaxe Forge",
-  os_name: "fulcrumaxe Forge",
-  system_tag: "fulcrumaxe Forge",
+  product_name: "fulcrumaxe cloud",
+  os_name: "fulcrumaxe cloud",
+  system_tag: "fulcrumaxe cloud",
   copyright: "© fulcrumaxe",
-  welcome_message: "Welcome to fulcrumaxe Forge.",
+  welcome_message: "Welcome to fulcrumaxe cloud.",
   // G3: the support page, served so every "contact support" screen and the Help entry read one value.
   support_url: "https://help.formalhosting.com",
 };

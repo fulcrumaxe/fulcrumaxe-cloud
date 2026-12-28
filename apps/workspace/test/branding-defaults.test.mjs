@@ -81,7 +81,7 @@ describe("D#37 C19d WS-B1 criterion 2: script.js defaults match /api/branding's 
     const routeText = readFileSync(ROUTE_PATH, "utf8");
     const responseText = readFileSync(join(dirname(ROUTE_PATH), "..", "..", "..", "lib", "brandingResponse.ts"), "utf8");
     expect(routeText).toContain("brandingResponse(");
-    expect(responseText).toContain("brandBody(name)");
+    expect(responseText).toContain("brandBody()");
     for (const text of [routeText, responseText]) expect(text).not.toContain("product_name:");
   });
 });
@@ -93,16 +93,14 @@ describe("the product name switches with the surface profile", () => {
     expect(body.os_name).toBe(PRODUCT_NAME_CLOUD);
     expect(body.system_tag).toBe(PRODUCT_NAME_CLOUD);
     expect(body.welcome_message).toBe(`Welcome to ${PRODUCT_NAME_CLOUD}.`);
-    expect(brandBody().product_name).toBe("fulcrumaxe Forge");
+    expect(brandBody().product_name).toBe("fulcrumaxe cloud");
   });
 });
 
-// The shell and server files read the one value; none keeps its own "fulcrumaxe cloud".
+// The server files read the one value; none keeps its own "fulcrumaxe cloud". The shell's pre-fetch default is the value itself, pinned above.
 describe("no hard-coded 'fulcrumaxe cloud' product string remains in the branding files", () => {
   const ROOT = join(TEST_DIR, "..", "..", "..");
   const FILES = [
-    "apps/workspace/shell/script.js",
-    "apps/workspace/shell/index.html",
     "apps/workspace/shell/apps/themes/heritage/orchard-dom.js",
     "apps/workspace/shell/core/subscription-gate.js",
     "apps/web/app/api/branding/route.ts",
