@@ -34,6 +34,7 @@ export const CHILD_LAUNCH_CODES = [
   'respec_needs_approval',
   'key_not_in_approved_spec',
   'waiting_on_planned_pr',
+  'planned_parts_open',
   'external_needs_approval',
   'needs_person_approval',
   'parent_no_envelope',
@@ -52,6 +53,7 @@ export const DIAL_LAUNCH_CHILD_ERROR_CODES = [
   'parent_closed',
   'respec_needs_approval',
   'key_not_in_approved_spec',
+  'planned_parts_open',
   'external_needs_approval',
   'needs_person_approval',
   'parent_no_envelope',
@@ -88,6 +90,7 @@ export const CHILD_LAUNCH_SENTENCES: Readonly<Record<ChildLaunchCode | (typeof D
   waiting_on_planned_pr: 'Waits for <sibling title> to merge.',
   waiting_for_pull_request: 'Waiting for <sibling title> to open its pull request.',
   waiting_for_merge_then_build: 'Waiting for <sibling title> to merge before it can build on <other title>.',
+  planned_parts_open: 'This follow-up waits until every planned part is merged or closed, including a part a person is holding.',
   external_needs_approval: 'This planned PR came from outside your team, so a person has to approve it before it starts.',
   needs_person_approval: 'A person made this follow-up an item, so a person has to start it.',
   parent_no_envelope: 'This planned PR has no spending limit to draw on. Set one on <parent title>.',
@@ -457,7 +460,7 @@ export const CHILD_ASK_START_LABEL = 'Start it';
 export const CHILD_ASK_HOLD_LABEL = 'Hold it for now';
 
 /** The definer refusals that mean "this one, not now" (the transaction rolled back, nothing is left behind). */
-const DEFINER_HELD: ReadonlySet<string> = new Set(['child_orphaned', 'parent_closed', 'respec_needs_approval', 'key_not_in_approved_spec', 'external_needs_approval', 'needs_person_approval', 'parent_no_envelope', 'child_closed']);
+const DEFINER_HELD: ReadonlySet<string> = new Set(['child_orphaned', 'parent_closed', 'respec_needs_approval', 'key_not_in_approved_spec', 'external_needs_approval', 'needs_person_approval', 'parent_no_envelope', 'child_closed', 'planned_parts_open']);
 const DEFINER_REPLAY: ReadonlySet<string> = new Set(['work_started', 'receipt_not_in_transaction']);
 
 /** Maps what `dial_launch_child` raised to an outcome, or rethrows what is not one of its fixed refusals. */

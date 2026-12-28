@@ -27,16 +27,15 @@ import { isStaleStart } from '../runActions/staleStart.js';
  */
 export type SubItemApprovalErrorCode =
   | 'session_required' | 'forbidden' | 'not_found' | 'invalid_key'
-  | 'parent_not_approved' | 'respec_needs_approval' | 'no_spec' | 'no_anchor_run' | 'wrong_round'
-  // A planned PR key (D#483 S5-b2c-1): why the child does not start. `child_build_unsupported` is the pairing guard: nothing starts until the build can build a child.
-  | 'child_build_unsupported' | 'child_orphaned' | 'parent_closed' | 'key_not_in_approved_spec' | 'parent_no_envelope' | 'parent_envelope_reached' | 'child_closed'
-  // D#598 P3d: only a parent's approval can meet this one (the sibling it was to build on changed before the link was written); the child stays where it is.
-  | 'waiting_on_planned_pr';
+  | 'parent_not_approved' | 'no_spec' | 'no_anchor_run' | 'wrong_round'
+  // A planned PR or follow-up key (D#483 S5-b2c-1): why the child does not start. Every launch refusal, so a new one does not compile without a status here.
+  | ChildLaunchCode;
 
 const STATUS: Record<SubItemApprovalErrorCode, 403 | 404 | 409 | 422> = {
   session_required: 403, forbidden: 403, not_found: 404, invalid_key: 422,
   parent_not_approved: 409, respec_needs_approval: 409, no_spec: 409, no_anchor_run: 409, wrong_round: 409,
   child_build_unsupported: 409, child_orphaned: 409, parent_closed: 409, key_not_in_approved_spec: 409, parent_no_envelope: 409, parent_envelope_reached: 409, child_closed: 409, waiting_on_planned_pr: 409,
+  planned_parts_open: 409, external_needs_approval: 409, needs_person_approval: 409,
 };
 
 /** `status` is the HTTP status a route answers with. Branch on `code`, never on the message. */
@@ -163,7 +162,7 @@ export async function approveSubItemIn(client: PoolClient, who: { accountId: str
     try {
       childPlan = await prepareChildLaunch(client, { accountId, childId, deps: childDeps, followUp: followUpKey });
     } catch (err) {
-      if (err instanceof ChildLaunchRefusal) throw new SubItemApprovalError(err.code as ChildLaunchCode & SubItemApprovalErrorCode);
+      if (err instanceof ChildLaunchRefusal) throw new SubItemApprovalError(err.code);
       throw err;
     }
   }
@@ -230,7 +229,7 @@ export async function approveSubItemIn(client: PoolClient, who: { accountId: str
     try {
       advanceActionId = await fileChildLaunch(client, { accountId, childId, holdSiblings: input.viaParentApproval === true, pressed: input.pressed === true, ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) });
     } catch (err) {
-      if (err instanceof ChildLaunchRefusal) throw new SubItemApprovalError(err.code as ChildLaunchCode & SubItemApprovalErrorCode);
+      if (err instanceof ChildLaunchRefusal) throw new SubItemApprovalError(err.code);
       throw err;
     }
     childLaunchedId = childId;

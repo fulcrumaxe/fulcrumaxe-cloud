@@ -132,7 +132,7 @@ describe("needed_usd is what the waiting first runs are admitted with [pg]", { t
   it("a follow-up a person made into an item is counted, at what its first run (the project manager's short Spec) is admitted with", async () => {
     const followUp = async (): Promise<[PlannedFixture, string]> => {
       const f = await world({ waiting: 1, spentUsd: 0 });
-      // The planned child has started, so only the follow-up waits.
+      // The first planned part has started and the second waits for it.
       await runRow(f, f.kids.a!, "executor", "succeeded");
       const followUpId = (
         await admin.query<{ id: string }>(
@@ -144,6 +144,10 @@ describe("needed_usd is what the waiting first runs are admitted with [pg]", { t
       // The project manager's run costs its own cap, so a figure priced as the executor's build does not admit it.
       await admin.query("INSERT INTO run_limits (account_id, role, per_run_usd) VALUES ($1, 'project-manager', 45)", [f.t.accountId]);
       const made = await withTenant(appPool, f.t.accountId, f.t.userId, (c) => c.query<{ o_child_id: string }>("SELECT * FROM follow_up_child_create($1)", [followUpId]));
+      // While a planned part is unfinished the follow-up waits for order, not for money: the figure is what the next starts could take.
+      expect(await read(f)).toMatchObject({ waiting_items: 0, needed_usd: null });
+      await admin.query("UPDATE work_items SET stage = 'merged' WHERE id = ANY($1::uuid[])", [Object.values(f.kids)]);
+      // With the parts finished only the money and a person's Approve hold it: it is counted.
       return [f, made.rows[0]!.o_child_id];
     };
     for (const shortBy of [0, 0.01]) {

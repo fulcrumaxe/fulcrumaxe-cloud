@@ -73,6 +73,8 @@ describe('activity read: approve_blocked and split_children [pg]', { timeout: 12
     await addSpec(admin, f.t, child, 1);
     return child;
   }
+  /** Every planned part is merged: a follow-up no longer waits for order. */
+  const partsFinished = (f: PlannedFixture) => admin.query(`UPDATE work_items SET stage = 'merged' WHERE parent_id = $1 AND planned_pr_key IS NOT NULL AND follow_up_id IS NULL`, [f.parent]);
   const running = (f: PlannedFixture, id: string) => admin.query(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status) VALUES ($1, $2, 'executor', 'production', 'running')`, [f.t.accountId, id]);
   const stage = (id: string, to: string) => admin.query('UPDATE work_items SET stage = $2 WHERE id = $1', [id, to]);
   const call = async (who: Who, path: string, method = 'GET') =>
@@ -202,6 +204,7 @@ describe('activity read: approve_blocked and split_children [pg]', { timeout: 12
   ] as const)('a follow-up at Triaged the route answers %s for carries that reason before the click, and offers no start of its own', async (code, o) => {
     const { f, who } = await splitParent(o);
     const child = await followUp(f);
+    await partsFinished(f);
     if (code === 'parent_closed') await stage(f.parent, 'closed');
     const launch = (await read(who, child)).child_launch;
     expect(launch).toMatchObject({ code, sentence: expect.stringContaining('planned PR') });
@@ -213,6 +216,10 @@ describe('activity read: approve_blocked and split_children [pg]', { timeout: 12
   it('a follow-up nothing holds back carries no launch line: its own Approve button starts it', async () => {
     const { f, who } = await splitParent();
     const child = await followUp(f);
+    // While a planned part is unfinished the card says so, and Approve answers the same code.
+    expect((await read(who, child)).child_launch).toMatchObject({ code: 'planned_parts_open', sentence: expect.stringContaining('planned part') });
+    expect(await refusal(who, child)).toBe('planned_parts_open');
+    await partsFinished(f);
     expect(Object.keys(await read(who, child))).not.toContain('child_launch');
     expect((await call(who, `${child}/approve`, 'POST')).status).toBe(202);
   });
