@@ -41,6 +41,7 @@ interface Mock {
   acceptHeaders: string[];
   list: { data: unknown[]; next_cursor: string };
   page2: { data: unknown[]; next_cursor: string };
+  listStatus: number;
   moreStatus: number;
   eventsDelayMs: number;
   runStatus: number;
@@ -55,6 +56,7 @@ async function mockApi(page: Page): Promise<Mock> {
     requests: [],
     acceptHeaders: [],
     list: LIST,
+    listStatus: 200,
     moreStatus: 200,
     eventsDelayMs: 0,
     page2: { data: [{ ...LIST.data[0], id: ID2, role: "review", usd: null, status: "running" }], next_cursor: "" },
@@ -74,7 +76,7 @@ async function mockApi(page: Page): Promise<Mock> {
     const url = new URL(route.request().url());
     mock.requests.push(`${route.request().method()} ${url.pathname}${url.search}`);
     if (url.pathname === "/api/v1/runs") {
-      if (!url.searchParams.get("cursor")) return json(route, 200, mock.list);
+      if (!url.searchParams.get("cursor")) return mock.listStatus !== 200 ? json(route, mock.listStatus, err("internal_error")) : json(route, 200, mock.list);
       return mock.moreStatus !== 200 ? json(route, mock.moreStatus, err("internal_error")) : json(route, 200, mock.page2);
     }
     if (url.pathname.endsWith("/events")) {
@@ -187,6 +189,25 @@ test.describe("D#37 WS-F2a: Runs app (mocked API)", () => {
     expect(mock.requests[1]).toContain("cursor=");
     expect(w.errors).toEqual([]);
     expect(await w.tt()).toEqual([]);
+  });
+
+  test("a list that cannot load says so and offers Try again, which asks once more with the same filters", async ({ page }) => {
+    const { mock } = await setup(page, (m) => {
+      m.listStatus = 500;
+    });
+    const retry = tid(page, "runs-retry");
+    await expect(tid(page, "runs-status")).toHaveText("Runs aren't available right now.");
+    await expect(retry).toHaveText("Try again");
+    // Still failing: the same words and the button again.
+    await press(page, retry);
+    await expect.poll(() => mock.requests.length).toBe(2);
+    await expect(retry).toBeVisible();
+    mock.listStatus = 200;
+    await press(page, retry);
+    await expect(tid(page, "runs-row")).toHaveCount(1);
+    await expect(retry).toBeHidden();
+    await expect(tid(page, "runs-status")).toHaveText("");
+    expect(mock.requests).toEqual(Array(3).fill("GET /api/v1/runs?limit=50"));
   });
 
   // D#37 (issue #828) criterion 1.

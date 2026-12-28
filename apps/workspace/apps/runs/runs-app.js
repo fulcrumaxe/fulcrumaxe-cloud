@@ -188,6 +188,7 @@ function mountApp(contentEl, launchArg) {
   const moreBtn = h("button", { type: "button", class: "runs-more", "data-testid": "runs-more", hidden: true, onClick: showMore }, "Show more");
   const moreErr = h("p", { class: "runs-muted", role: "status", "data-testid": "runs-more-error", hidden: true }, "Couldn't load more runs. Try again.");
   const pane = h("aside", { class: "runs-detail", "aria-label": "Run detail", "data-testid": "runs-detail", hidden: true });
+  const retryBtn = h("button", { type: "button", class: "runs-more", "data-testid": "runs-retry", hidden: true, onClick: retryList }, "Try again");
   const root = h(
     "div",
     { class: "runs-app", "data-testid": "runs-app" },
@@ -207,6 +208,7 @@ function mountApp(contentEl, launchArg) {
       ),
       windowErr,
       status,
+      retryBtn,
       list,
       moreBtn,
       moreErr
@@ -245,6 +247,7 @@ function mountApp(contentEl, launchArg) {
       : rows.length === 0 ? (filtered ? "No runs match these filters." : "No runs yet.")
       : "";
     status.dataset.state = listState;
+    retryBtn.hidden = listState !== "error";
     list.replaceChildren(...rows.map(row));
     moreBtn.hidden = listState !== "ready" || next === "";
     moreBtn.disabled = more !== null;
@@ -314,6 +317,14 @@ function mountApp(contentEl, launchArg) {
         paintList();
       }
     );
+  }
+
+  // The list that could not load is asked for again, with the filters as they stand.
+  function retryList() {
+    if (listAc) listAc.abort();
+    listState = "loading";
+    paintList();
+    loadFirst();
   }
 
   function showMore() {
