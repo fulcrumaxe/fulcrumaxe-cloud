@@ -80,7 +80,8 @@ async function branchChangedNothing(pool: Pool, deps: NoChangeReads, accountId: 
   const branch = identity.identity.branch;
   const state = await read(deps, () => port.branchState({ repo, branch, base }));
   if (!state.exists) return row.said_no_change;
-  if (state.aheadBy === 0) return true;
+  // With nothing pushed the agent must have said nothing needed changing: a commit that failed looks the same.
+  if (state.aheadBy === 0) return row.said_no_change;
   if (state.aheadBy === null || !port.onlyEmptyCommits) return false;
   return read(deps, () => port.onlyEmptyCommits!({ repo, branch, base }));
 }

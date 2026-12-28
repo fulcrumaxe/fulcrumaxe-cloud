@@ -52,6 +52,22 @@ describe('reviewerNoVerdictSentence', () => {
     expect(reviewerNoVerdictSentence(['code_reviewer', key])).toContain('its run ended without a verdict');
   });
 
+  it('a second run that was lost still shows what the first one noted', () => {
+    const s = reviewerNoVerdictSentence(['code_reviewer', 'runner_lost'], { findings: ['the total is wrong'], open: ['migration not run'], checked: [] });
+    expect(s).toContain('Found wrong so far: the total is wrong.');
+    expect(s).toContain('Not checked: migration not run.');
+    // Continue alone starts nothing then, so it is not offered alone.
+    expect(s).toContain("press Retry on the reviewer's run");
+    expect(s).toContain('Continue the review by itself starts no other run');
+    expect(s).not.toContain('ran out of time');
+  });
+
+  it('a lost run with nothing noted is continued by the person', () => {
+    const s = reviewerNoVerdictSentence(['code_reviewer', 'runner_lost'], { findings: [], open: [], checked: ['read'] });
+    expect(s).toContain('can press Continue the review');
+    expect(s).not.toContain('press Retry');
+  });
+
   it('no reasons: null', () => {
     expect(reviewerNoVerdictSentence([])).toBeNull();
   });

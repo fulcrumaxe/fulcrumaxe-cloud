@@ -52,7 +52,9 @@ describe("a build that changed nothing [pg]", { timeout: 90_000 }, () => {
 
   it("a branch with no commit, or only empty ones, changed nothing; one with files did", async () => {
     const a = await build();
-    expect(await judge(a, port(at(0)).port)).toBe(true);
+    // No commit at all is nothing to do only when the agent said so (a commit that failed looks the same).
+    expect(await judge(a, port(at(0)).port)).toBe(false);
+    expect(await judge(await build({ envelope: { verdict: "done", no_change: "Already true." } }), port(at(0)).port)).toBe(true);
     expect(await judge(a, port(at(1), true).port)).toBe(true);
     expect(await judge(a, port(at(1), false).port)).toBe(false);
     expect(await judge(a, port(at(null), true).port)).toBe(false);

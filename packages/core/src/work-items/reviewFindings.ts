@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import { redactText } from '@fx/runtime/src/redact.js';
 import { REVIEWER_ROLES, isPassWord, namesDefect, passNotCountedSql } from '../runActions/retryKind.js';
 import { UNVERIFIABLE_WORD, readUnverifiable } from './unverifiable.js';
+import { REVIEW_INCOMPLETE } from './reviewNote.js';
 
 /**
  * What the reviewers of an item said, commit by commit, for the card: who asked for changes, their findings and what they say they did not check. The runs are read
@@ -94,8 +95,10 @@ function answer(role: string, status: string, stored: unknown, notCounted: boole
   const { any, ...findings } = findingsOf(envelope.findings);
   const word = typeof envelope.verdict === 'string' ? envelope.verdict.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '') : String(envelope.verdict ?? '');
   const environment = envelope.environment_failure === true;
-  const criteria = word === UNVERIFIABLE_WORD ? readUnverifiable(envelope.unverifiable) : [];
+  const unfinished = word === REVIEW_INCOMPLETE;
+  const criteria = word === UNVERIFIABLE_WORD || unfinished ? readUnverifiable(envelope.unverifiable) : [];
   const verdict: ShownVerdict = LIVE.includes(status) ? 'running'
+    : unfinished ? 'unverifiable'
     : environment ? (any ? (word === 'needs-fix' ? 'needs-fix' : 'fail') : 'none')
     : word === '' && !any ? 'none'
     : isPassWord(word) ? (notCounted ? 'not-counted' : 'pass')
@@ -132,7 +135,7 @@ function showHeldPasses(rows: Row[], newest: Map<ReviewerSaid, Row>): void {
   for (const [said, row] of newest) {
     if (said.verdict !== 'pass') continue;
     const held = rows
-      .filter((r) => r.role === row.role && r.head_sha === row.head_sha && (root(r) === root(row) || (isObject(r.envelope) && r.envelope.environment_failure === true)))
+      .filter((r) => r.role === row.role && r.head_sha === row.head_sha && (root(r) === root(row) || (isObject(r.envelope) && (r.envelope.environment_failure === true || r.envelope.verdict === REVIEW_INCOMPLETE))))
       .map((r) => answer(r.role, r.status, r.envelope, false).verdict)
       .filter((v) => askedForChanges(v) || v === 'unverifiable');
     if (held.length > 0) said.verdict = held.includes('needs-fix') ? 'needs-fix' : held[0]!;

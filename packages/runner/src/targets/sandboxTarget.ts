@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { readItemRules } from "@fx/core/src/context/contextRules.js";
 import { RUN_LIMIT_BOUNDS } from "@fx/core/src/run-limits/limits.js";
+import { readReviewNote } from "@fx/core/src/work-items/reviewNote.js";
 import { OWN_CHECK_EVENT, ownCheckSentence } from "@fx/core/src/work-items/ownCheck.js";
 import { WORKSPACE_REMOVED_SENTENCE, WORKSPACE_REPLACED_EVENT, WORKSPACE_REPLACED_SENTENCE } from "@fx/core/src/work-items/workspaceReplaced.js";
 import { sandboxTimeFor } from "../runTime.js";
@@ -3016,10 +3017,11 @@ export function buildTerminalReport(
   }
   // W-3: a final envelope `{ verdict: "checkpoint", summary: <string> }` ends the
   // run as `timed_out`. It can only end a run: nothing here reads it as an
-  // instruction, and the stored envelope carries the verdict alone.
+  // instruction. The stored envelope carries the verdict, and a reviewer's note of what it found, what is open and what it checked (bounded text, data for its second run).
   const out = lastEvent.agentOutput;
   if (out?.verdict === "checkpoint" && typeof out.summary === "string") {
-    return { status: "timed_out", envelope: { verdict: "checkpoint" }, agentCheckpoint: { summary: out.summary }, ...common };
+    const note = readReviewNote(out);
+    return { status: "timed_out", envelope: { verdict: "checkpoint", ...(note ? { note } : {}) }, agentCheckpoint: { summary: out.summary }, ...common };
   }
   // A run that ends cleanly with no AGENT_OUTPUT produced nothing a step can read. It is a failure with a fixed code (the item stays retryable), never a success on an empty result.
   if (out === undefined || out === null || typeof out !== "object") {

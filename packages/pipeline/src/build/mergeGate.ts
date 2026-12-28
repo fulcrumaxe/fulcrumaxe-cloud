@@ -2,7 +2,8 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { reportError } from "@fx/telemetry";
 import { isOwnRequiredCheck } from "@fx/core/src/requiredChecks.js";
-import { defectUnverifiableSql, environmentSql, findingsSql, installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql, unreadUnverifiableSql, verdictsDifferSql } from "@fx/core/src/runActions/retryKind.js";
+import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
+import { defectUnverifiableSql, environmentSql, findingsSql, incompleteSql,installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql, unreadUnverifiableSql, verdictsDifferSql } from "@fx/core/src/runActions/retryKind.js";
 import { MAX_REFRESHES } from "../mergeQueue/policy.js";
 import { effectiveRunRows, type HeadRuns } from "../mergeQueue/carryForward.js";
 import { requiredReviewers, shouldDispatchDebater } from "./requiredReviewers.js";
@@ -920,7 +921,8 @@ export async function readRunsOnSha(client: PoolClient, accountId: string, workI
         GROUP BY l.root
      )
      SELECT role, status, runtime,
-            CASE WHEN ${passWordSql("ar")} AND (${environmentSql("ar")} OR ${passNotCountedSql("ar.id", "ar.account_id")}) THEN 'fail'
+            CASE WHEN EXISTS (SELECT 1 FROM rows_on_head e WHERE e.role = ar.role AND ${incompleteSql("e")}) THEN '${REVIEW_INCOMPLETE}'
+                 WHEN ${passWordSql("ar")} AND (${environmentSql("ar")} OR ${passNotCountedSql("ar.id", "ar.account_id")}) THEN 'fail'
                  WHEN status = 'succeeded' AND ${passWordSql("ar")}
                  THEN COALESCE((SELECT x.verdict FROM line l JOIN rejected x ON x.root = l.root WHERE l.id = ar.id),
                                (SELECT min(${rejectionWordSql("e")}) FROM rows_on_head e WHERE e.role = ar.role AND ${environmentSql("e")} AND ${findingsSql("e")}),

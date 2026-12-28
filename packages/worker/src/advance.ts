@@ -22,7 +22,10 @@ import { ITEM_PR_BRANCH, JobMemorySchema, type JobMemory } from "@fulcrumaxe/run
 import { attachRunNotes, correctionReasonCode, listRunNoteIds, readPendingRunNotes, renderRunNotes, runNotesStepSuffix } from "@fx/core/src/corrections/driver.js";
 import { cancelRun, ensureSpecAnchorRun, DuplicateExecutorRunError, ExecutionModeChangedError, IdempotencyKeyTakenError, RunPrecheckRefusedError, NoSpecVersionError, SandboxReapingError, StartBlockedError, WorkItemHaltedError, PREVIEW_WORKDIR, readRecordedRunnerPullRequest, readSandboxBoundPullRequest, recordSandboxContinuesBound, recordRunStage, insertRunEvent, recordChildPullRequestForItem, readChildBoundPullRequest, recordBuildBranch, DispatchFailedError, JobIssueError, RUNNER_RUN_BRANCH, RUNNER_REPLACE_ROUND_KIND, readExecutionMode, effectiveModeSql, sideOfMode, isRunnerMode, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { reportError } from "@fx/telemetry";
-import { assembleFixNotePrompt, recordRunFollowUps } from "@fx/pipeline";
+import { assembleFixNotePrompt, firstRunTimeLines, lastRunTimeLines, recordRunFollowUps, withReviewTime } from "@fx/pipeline";
+import { resolveRunLimits } from "@fx/core/src/run-limits/resolve.js";
+import { noteLeftOpen } from "@fx/core/src/work-items/reviewNote.js";
+import { readChainNote } from "@fx/core/src/work-items/reviewNoteChain.js";
 import { isDepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { LIVE_REVIEWER_INDEX, environmentRestartSql, environmentSql, findingsSql, originKeySql, installFailedSql, passNotCountedSql, passWordSql, rejectsSql, retryKind, runDepsCauseSql } from "@fx/core/src/runActions/retryKind.js";
 import { nearestExecutorNote, withNoteSection } from "./fixRoundNote.js";
@@ -566,6 +569,8 @@ export interface AdvanceRunRequest {
   headSha?: string;
   /** Reviewer runs that clone: the pull request's base branch, which the sandbox's checkout is given enough history to be compared with. */
   reviewBase?: string;
+  /** Reviewer runs: this one replaces a run that was lost, so it is the last of the review and must end with a verdict. Absent: the first run. */
+  lastReviewRun?: boolean;
   /** The halt epoch the caller's workflow was started under. A start under an older epoch is refused (`halted_since_approval`). */
   haltEpoch: number;
   /** D#6 R4d-1 (C32): the repository's execution mode the prompt was built for. Another mode at start refuses `execution_mode_changed`, and the role card is the one for this mode. */
@@ -648,6 +653,10 @@ export interface AdvanceRunOutcome {
   runtime?: string;
   /** D#6 C29: for a `runner` run, how long ago (milliseconds, on the database's clock) the tail run left `pending`, from its own `started_at`; null while pending or when none was recorded. Absent for any other runtime and when the run is gone. */
   runningMs?: number | null;
+  /** A reviewer run that is the last of its review: it continued another run, or it replaced a lost one. Absent otherwise. */
+  lastRun?: true;
+  /** A cloud run still going: its age, the time since its last sign of life (an event or the runner's stamp), and its own run limit, in milliseconds. Absent otherwise. */
+  alive?: { ageMs: number; idleMs: number; limitMs: number };
   /**
    * D#6 R2b-3 (C22 section 7): the run this outcome is about, which is the end of the follow-up chain that starts at the run asked
    * about. A runner run that ended `runner_lost` or `usage_limit` has a follow-up run, and the status, envelope and runtime above are
@@ -1351,7 +1360,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       }
       // A reviewer of an item halted for a refused public change would only feed the cycle the halt ended.
       const publishHalted = REVIEWER_ROLES.includes(req.role) && (await readPublishScanHalt(client, req.accountId, req.workItemId)) !== null;
-      return { row: r.rows[0], busy, publishHalted };
+      // A sandbox reviewer is told its run limit from the start (a runner's run has its own limits, and no checkpoint there).
+      const reviewMinutes = REVIEWER_ROLES.includes(req.role) && req.expectedExecutionMode === "sandbox" ? (await resolveRunLimits(client, { accountId: req.accountId, role: req.role })).max_run_minutes : null;
+      return { row: r.rows[0], busy, publishHalted, reviewMinutes };
     });
     const repo = found.row;
     // Advisory, and read before the seat and the environment so a halted item pays for neither: the authority is the
@@ -1366,9 +1377,10 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const cloneFrom = req.clone === true ? (repo.gh_owner && repo.gh_name ? { owner: repo.gh_owner, name: repo.gh_name } : null) : undefined;
     if (cloneFrom === null) return { ok: false, reason: "no_repo" };
     const input: StartAgentRunInput = {
-      ...advanceRunInput(seat.seat, { repoId: repo.repo_id, cloneFrom }, req),
+      ...advanceRunInput(seat.seat, { repoId: repo.repo_id, cloneFrom }, found.reviewMinutes === null ? req : { ...req, prompt: withReviewTime(req.prompt, req.lastReviewRun === true ? lastRunTimeLines(req.role, found.reviewMinutes, false) : firstRunTimeLines(found.reviewMinutes)) }),
       // D#7 DP4b-3: the snapshot is written in the run's create transaction, on its client; a write that fails rolls the run back (no run, no key, no sandbox call).
       ...(req.runId !== undefined ? { runId: req.runId } : {}),
+      ...(req.lastReviewRun === true ? { startMeta: { last_review_run: true } } : {}),
       ...(snapshotOf || req.buildBranch !== undefined
         ? {
             inCreateTransaction: async (client: PoolClient, runId: string) => {
@@ -1496,7 +1508,30 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         // Where the cause is fixed (a runner's mark) it is the reason, so the reviewer is not run again.
         if (row.not_counted) reason = isDepsCause(row.deps_cause) ? row.deps_cause : row.install_failed ? "deps_install_failed" : "deps_install_unknown";
         const envelope = !row.not_counted && row.envelope !== null && typeof row.envelope === "object" && !Array.isArray(row.envelope) ? (row.envelope as Record<string, unknown>) : null;
-        return { status: row.status, done: TERMINAL.has(row.status), envelope, ...(notRun ? { checkNotRun: "out_of_scope" as const } : noSandbox ? { checkNotRun: "sandbox_unavailable" as const } : {}), runtime: row.runtime, ...(row.runtime === "runner" ? { runningMs: row.running_ms === null ? null : Math.max(Number(row.running_ms), 0) } : {}), tailRunId: currentId, failureReason: reason };
+        // A cloud run still going: its age and how long it has said nothing, with its own run limit, so the driver does not give up before the run's limit does.
+        let alive: { ageMs: number; idleMs: number; limitMs: number } | undefined;
+        if (!TERMINAL.has(row.status) && row.runtime !== "runner" && row.running_ms !== null) {
+          const a = await client.query<{ role: string; idle_ms: string }>(
+            // The newer of the last event and the runner's own stamp: events are capped per run, so a long run that is at work can stop writing them.
+            `SELECT r.role, (EXTRACT(EPOCH FROM (now() - GREATEST((SELECT max(e.created_at) FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id), r.last_alive_at, r.started_at))) * 1000)::bigint AS idle_ms
+               FROM agent_runs r WHERE r.account_id = $1 AND r.id = $2`,
+            [accountId, currentId],
+          );
+          if (a.rows[0]) alive = { ageMs: Math.max(Number(row.running_ms), 0), idleMs: Math.max(Number(a.rows[0].idle_ms), 0), limitMs: (await resolveRunLimits(client, { accountId, role: a.rows[0].role })).max_run_minutes * 60_000 };
+        }
+        // Whether this reviewer run is the last of its review: it continued another run, or it replaced a lost one and was told so. Read from the run itself, so a restarted driver knows it.
+        // Once the person has been told the review gave no verdict, their press starts a new review, unless the run ran out of time or a run before it left findings or open
+        // points (a new review would not see them: a Retry hands them on).
+        const second = (
+          await client.query<{ second: boolean; stands: boolean }>(
+            `SELECT r.parent_run_id IS NOT NULL OR COALESCE((SELECT e.payload->'meta'->>'last_review_run' FROM run_events e WHERE e.account_id = r.account_id AND e.run_id = r.id AND e.kind = 'run.input' ORDER BY e.seq LIMIT 1), '') = 'true' AS second,
+                    r.status = 'timed_out' OR r.created_at > COALESCE((SELECT max(e.created_at) FROM work_item_driver_events e WHERE e.account_id = r.account_id AND e.work_item_id = r.work_item_id AND e.kind = 'escalated' AND e.code = $4), '-infinity'::timestamptz) AS stands
+               FROM agent_runs r WHERE r.account_id = $1 AND r.id = $2 AND r.role = ANY($3::text[])`,
+            [accountId, currentId, REVIEWER_ROLES, NO_VERDICT_ESCALATION_CODE],
+          )
+        ).rows[0];
+        const last = second?.second === true && (second.stands || noteLeftOpen(await readChainNote(client, currentId, true)));
+        return { status: row.status, done: TERMINAL.has(row.status), envelope, ...(last === true ? { lastRun: true as const } : {}), ...(notRun ? { checkNotRun: "out_of_scope" as const } : noSandbox ? { checkNotRun: "sandbox_unavailable" as const } : {}), runtime: row.runtime, ...(row.runtime === "runner" ? { runningMs: row.running_ms === null ? null : Math.max(Number(row.running_ms), 0) } : {}), ...(alive ? { alive } : {}), tailRunId: currentId, failureReason: reason };
       }
     });
     // D#601 MEM-2: a finished run's memory proposals become pending entries, once (the intake is idempotent per run, and never reads a runner run).
@@ -2617,7 +2652,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
            UNION
            SELECT l.idempotency_key, c.id, ck.created_at, c.role, c.status, c.envelope
              FROM line l JOIN agent_runs c ON c.account_id = $1 AND c.parent_run_id = l.run_id AND c.work_item_id = $2 AND c.role = l.role AND c.head_sha = $6
-             JOIN agent_run_idempotency_keys ck ON ck.account_id = c.account_id AND ck.run_id = c.id AND starts_with(ck.idempotency_key, 'run-action:')
+             JOIN agent_run_idempotency_keys ck ON ck.account_id = c.account_id AND ck.run_id = c.id
+              AND (starts_with(ck.idempotency_key, 'run-action:') OR ck.idempotency_key = l.run_id::text || ':continue')
          )
          SELECT a.idempotency_key, a.run_id, (a.status = 'refused_spend') AS refused,
                 (a.status = ANY($4::text[]) AND a.status <> 'refused_spend'

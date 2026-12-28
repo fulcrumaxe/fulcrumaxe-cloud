@@ -387,7 +387,14 @@ describe("advance_work_item [pg]", { timeout: 60_000 }, () => {
     const w = await world(a);
     const m = build().module;
     const running = await run(a, w, "running");
-    expect(await m.advanceRunOutcome(a.accountId, running)).toEqual({ status: "running", done: false, envelope: null, runtime: "production", tailRunId: running, failureReason: null });
+    // A live cloud run also says how old it is, how long it has said nothing and what its own limit is.
+    const live = await m.advanceRunOutcome(a.accountId, running);
+    expect(live).toEqual({ status: "running", done: false, envelope: null, runtime: "production", tailRunId: running, failureReason: null, alive: { ageMs: expect.any(Number), idleMs: expect.any(Number), limitMs: 3_600_000 } });
+    // The runner's own stamp counts as a sign of life: a run whose events stopped long ago (they are capped per run) is still at work.
+    await new Promise((r) => setTimeout(r, 1500));
+    expect((await m.advanceRunOutcome(a.accountId, running)).alive!.idleMs).toBeGreaterThanOrEqual(1400);
+    await admin.query(`UPDATE agent_runs SET last_alive_at = now() WHERE id = $1`, [running]);
+    expect((await m.advanceRunOutcome(a.accountId, running)).alive!.idleMs).toBeLessThan(1000);
     const finished = await run(a, w, "succeeded");
     await admin.query(`UPDATE agent_runs SET envelope = '{"category":"bug"}'::jsonb WHERE id = $1`, [finished]);
     expect(await m.advanceRunOutcome(a.accountId, finished)).toEqual({ status: "succeeded", done: true, envelope: { category: "bug" }, runtime: "production", tailRunId: finished, failureReason: null });

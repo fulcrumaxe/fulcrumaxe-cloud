@@ -702,6 +702,17 @@ describe("done route [pg]", () => {
       expect(verdictOf()).toEqual({ outcome: "failed", failureReason: "no_commit", prNumber: null, detail: "no_file_change" });
     });
 
+    it("when only the extra read of the commits keeps failing, the branch counts as changed and the build goes on", async () => {
+      const s = await scene({ aheadBy: 1 });
+      // An injected answer is used once, so it is set again before every request.
+      s.fake.before = () => {
+        s.fake.inject = { label: /^A1 RunBranchCommits$/, reply: { status: 503, body: {} } };
+      };
+      await s.call();
+      expect(labels(s.fake).filter((l) => l === "A1 RunBranchCommits").length).toBeGreaterThanOrEqual(3);
+      expect(s.repo.pulls).toHaveLength(1);
+    });
+
     it("nothing pushed is recorded as no_branch, which is not yet proof that nothing needed changing", async () => {
       const s = await scene({ pushed: false });
       await s.call();

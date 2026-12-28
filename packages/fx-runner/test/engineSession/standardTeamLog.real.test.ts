@@ -234,7 +234,11 @@ describeReal("what the engine's scripts and the history fetch reach in a standar
       await w.parts.putToken(w.name, Buffer.from(TOKEN));
       await w.client().tick("loop");
       const file = path.join(w.engineDir, "team", "engine-events.jsonl");
-      await until("the ask_raised event the poll writes", () => (eventsOf(file).some((e) => e["kind"] === "ask_raised") ? true : undefined), 90_000);
+      // The poll writes line 1, its ask, then line 2: wait for all that is asserted, not only for the ask in the middle.
+      await until("the ask_raised event and both team_log_line events the poll writes", () => {
+        const kinds = eventsOf(file).map((e) => e["kind"]);
+        return kinds.includes("ask_raised") && kinds.filter((k) => k === "team_log_line").length >= 2 ? true : undefined;
+      }, 90_000);
       const events = eventsOf(file);
       expect(events.filter((e) => e["kind"] === "ask_raised")).toHaveLength(1);
       expect(events.find((e) => e["kind"] === "ask_raised")).toMatchObject({ source: "team_log", discussion: 7, pr: 12 });

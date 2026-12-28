@@ -31,6 +31,7 @@ export { agentOutputBlock } from "./plan/envelope.js";
 export * from "./review/securityTrigger.js";
 export * from "./review/reviewPlan.js";
 export * from "./review/reviewPrompts.js";
+export * from "./review/reviewTime.js";
 export * from "./review/verdicts.js";
 export { recordRunFollowUps } from "./review/followUps.js";
 export * from "./review/githubReads.js";

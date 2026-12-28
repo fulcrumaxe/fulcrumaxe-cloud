@@ -14,6 +14,7 @@ import { fixedCauseSentence } from './activity.js';
 import { cleanWorkItemTitle } from './title.js';
 import { stillRedSentence } from './fixStuck.js';
 import { UNVERIFIABLE_LIST_UNREAD_REASON, VERDICTS_DIFFER_REASON } from './unverifiable.js';
+import { REVIEW_INCOMPLETE } from './reviewNote.js';
 
 /**
  * Stalled items: an item whose stage expects the pipeline to carry on by itself, but whose workflow has ended (or is parked) with no run live, no question
@@ -270,6 +271,7 @@ export function classifyStall(f: StallFacts): Stall | null {
     // A project that can never be installed: the row says what the card says.
     const fixed = fixedCauseSentence(code, reasons);
     if (fixed !== null) return fixed;
+    if (code === 'reviewer_unverifiable' && reasons.includes(REVIEW_INCOMPLETE)) return 'A review was continued and left points unchecked, so it did not finish. A person needs to check them, then merge or close the pull request on GitHub, or press Request changes on its card.';
     if (code === 'reviewer_unverifiable' && reasons.includes(VERDICTS_DIFFER_REASON)) return 'A reviewer gave two different verdicts in one review. A person needs to check the change, then merge or close the pull request on GitHub.';
     if (code === 'reviewer_unverifiable' && reasons.includes(UNVERIFIABLE_LIST_UNREAD_REASON)) return 'A reviewer could not check something and gave no list of it that can be read. Check the change yourself, then merge or close the pull request on GitHub, or press Request changes on its card.';
     const noCover = code === 'reviewer_unverifiable' ? noCoverSentence(reasons) : null;

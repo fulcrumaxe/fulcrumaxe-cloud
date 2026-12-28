@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { emitDomainEvent } from "@fx/core/src/domain-events/emit.js";
-import { PASS_NOT_COUNTED_STAGE, uncountedPassSql } from "@fx/core/src/runActions/retryKind.js";
+import { PASS_NOT_COUNTED_STAGE, REVIEWER_ROLES, uncountedPassSql } from "@fx/core/src/runActions/retryKind.js";
+import { mergeReviewNote } from "@fx/core/src/work-items/reviewNote.js";
+import { readChainNote } from "@fx/core/src/work-items/reviewNoteChain.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { DISCOVERY_ANALYST_RUN_ROLE, PROPOSAL_VERIFIER_RUN_ROLE, VERIFY_TESTER_ROLE, isTerminalRunStatus, wakeVerifyStage } from "@fx/core/src/verify/wake.js";
 import { setDeferredRoleEventWriter } from "@fx/core/src/memory/deferredRole.js";
@@ -1012,6 +1014,22 @@ async function onRunEnded(client: PoolClient, params: Pick<WriteRunStatusParams,
 }
 
 /**
+ * A note counts for every later run of the chain that wrote it (`parent_run_id`, all the way up), in the same seat and on the exact head it was written for; a head that moved
+ * leaves the answer as the run gave it. `note_shown` is what this run's own prompt carried in full.
+ */
+async function withFirstRunNote(client: PoolClient, accountId: string, runId: string, envelope: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const own = await client.query<{ shown: unknown }>(
+    `SELECT (SELECT e.payload->'meta'->'note_shown' FROM run_events e WHERE e.account_id = a.account_id AND e.run_id = a.id AND e.kind = 'run.input' ORDER BY e.seq LIMIT 1) AS shown
+       FROM agent_runs a WHERE a.account_id = $1 AND a.id = $2 AND a.role = ANY($3::text[])`,
+    [accountId, runId, REVIEWER_ROLES],
+  );
+  if (!own.rows[0]) return envelope;
+  const note = await readChainNote(client, runId, false);
+  const shown = own.rows[0].shown;
+  return note ? mergeReviewNote(envelope, note, new Set(Array.isArray(shown) ? shown.filter((s): s is string => typeof s === "string") : [])) : envelope;
+}
+
+/**
  * The same write on a client the caller already holds, inside the caller's tenant transaction (D#6 R2b-3): a runner's claim,
  * its events and the sweeper move a run's status in the SAME transaction as the lease columns they check, so the two commit or
  * roll back together. Everything `writeRunStatus` says holds; the caller owns the transaction and its tenant context.
@@ -1019,7 +1037,8 @@ async function onRunEnded(client: PoolClient, params: Pick<WriteRunStatusParams,
 export async function writeRunStatusOn(client: PoolClient, params: WriteRunStatusParams): Promise<WriteRunStatusResult> {
   checkRunStatusParams(params);
   const checkpoint = params.checkpoint;
-  const result = params.result;
+  // A second review run's answer is stored with what the first run's note found and this answer did not refute, so every reader sees the same verdict.
+  const result = params.to === "succeeded" && params.result?.envelope ? { ...params.result, envelope: await withFirstRunNote(client, params.accountId, params.runId, params.result.envelope) } : params.result;
   const { rows: written } = await client.query<{ updated: boolean }>(
     `SELECT agent_run_set_status($1::uuid, $2::uuid, $3::text, $4::text, $5::jsonb,
                                  $6::bigint, $7::bigint, $8::numeric, $9::text, $10::integer) AS updated`,

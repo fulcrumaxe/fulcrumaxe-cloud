@@ -30,6 +30,7 @@ export const donePath = (runId: string): string => `/api/runner/runs/${runId}/do
 
 /** The `run_events` kind a continuation's dispatch records its branch head under (packages/runner `RUNNER_DISPATCH_BASE_KIND`; a test pins that the two match). */
 export const DISPATCH_BASE_KIND = "runner.dispatch_base";
+const EMPTY_COMMIT_TRIES = 3;
 
 /**
  * POST /api/runner/runs/:id/done (D#6 R2b-3f; body R2b.8 as amended by C12 section 5, C14 section 4, C21 sections 1 and 5, C23 and
@@ -485,13 +486,18 @@ async function judgeCommit(
       // A docs-writer that cannot be shown to have made no commit (the comparison could not be read) is not told it succeeded.
       return state.exists && state.aheadBy === null ? failed("internal_error") : verdictOf({ outcome: "succeeded", failureReason: null, prNumber: null });
     }
-    // Empty commits are no change: no pull request is opened for them. A read that keeps failing is asked again; one that is refused decides nothing.
+    // Empty commits are no change: no pull request is opened for them. This is an extra read: a build is never left unconfirmed by it. A failure that may pass is asked twice
+    // more; after that, or on a refusal, the branch counts as changed and the run is judged as any other.
     if (freshBuild && port.onlyEmptyCommits) {
-      try {
-        if (await port.onlyEmptyCommits({ repo, branch, base })) return failed("no_commit", { detail: "no_file_change" });
-      } catch (error) {
-        // fx-swallow-ok: only a failure that may pass is thrown on (the runner sends `done` again); any other leaves the run judged as before
-        if (!(error instanceof RunPullRequestError) || error.retryable) throw error;
+      for (let attempt = 1; ; attempt++) {
+        try {
+          if (await port.onlyEmptyCommits({ repo, branch, base })) return failed("no_commit", { detail: "no_file_change" });
+          break;
+        } catch (error) {
+          if (!(error instanceof RunPullRequestError)) throw error;
+          if (!error.retryable || attempt === EMPTY_COMMIT_TRIES) break;
+          await new Promise<void>((done) => setTimeout(done, 300 * attempt));
+        }
       }
     }
 

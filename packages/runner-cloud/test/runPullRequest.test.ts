@@ -126,7 +126,8 @@ describe("branchState (A1 RunBranchState)", () => {
     const at = { repo: REPO, branch: BRANCH, base: "main" };
     expect(await setup({ branchFiles: [], aheadBy: 2 }).port.onlyEmptyCommits!(at)).toBe(true);
     expect(await setup({ branchFiles: files(1, "RENAMED") }).port.onlyEmptyCommits!(at)).toBe(false);
-    for (const nodes of [[{ changedFilesIfAvailable: null }], []]) {
+    // A commit with two parents is a change even when it reports no file.
+    for (const nodes of [[{ changedFilesIfAvailable: null, parents: { totalCount: 1 } }], [{ changedFilesIfAvailable: 0, parents: { totalCount: 2 } }], []]) {
       const { fake, port } = setup();
       fake.inject = { label: /^A1 RunBranchCommits$/, reply: { status: 200, body: { data: { repository: { baseRef: { compare: { commits: { totalCount: nodes.length, nodes } } } } } } } };
       expect(await port.onlyEmptyCommits!(at)).toBe(false);

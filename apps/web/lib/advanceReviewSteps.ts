@@ -252,8 +252,9 @@ export interface RerunOut {
  */
 export async function reviewRerunBody(worker: ReviewWorker | null, who: StepWho, headSha: string, rereview: number, role: string, ends: number, endCode?: string | null): Promise<RerunOut> {
   const bound = noVerdictEndsBound();
-  // A project that can never be installed ends every run of the reviewer the same way: it is not started again. Nor is a run the turn limit stopped.
-  if (!worker || typeof worker.advanceReviewRuns !== "function" || !REVIEW_ROLES.includes(role) || ends >= bound || isDepsCause(endCode) || endCode === "turn_limit") return { rerun: false, attempt: 0, bound };
+  // A project that can never be installed ends every run of the reviewer the same way: it is not started again. Nor is a run the turn limit stopped, nor one that was
+  // out of time on its second run (`time_limit`): there is no third.
+  if (!worker || typeof worker.advanceReviewRuns !== "function" || !REVIEW_ROLES.includes(role) || ends >= bound || isDepsCause(endCode) || endCode === "turn_limit" || endCode === "time_limit") return { rerun: false, attempt: 0, bound };
   const mine = (await worker.advanceReviewRuns(who, { headSha, rereview })).find((r) => r.role === role);
   if ((mine?.noVerdictEnds ?? 0) >= bound) return { rerun: false, attempt: 0, bound };
   return { rerun: true, attempt: (mine?.attempt ?? 0) + 1, bound };
@@ -332,6 +333,7 @@ export async function startReviewerBody(
     clone: true,
     headSha: pr.headSha,
     reviewBase: pr.baseRef,
+    ...(retryReason !== undefined ? { lastReviewRun: true } : {}),
     expectedExecutionMode: ctx.executionMode,
   }));
   if (!started.ok) return { role, runId: null, reason: started.reason };
@@ -361,6 +363,12 @@ export interface ReviewerOutcome {
   endCode: string | null;
   /** D#599 PL-2: `placement_changed` when the run was cancelled because its item moved to the other side; the driver then starts the step again. Absent otherwise. */
   failureReason?: string | null;
+  /** A cloud run still going: its age, how long it has said nothing, and its own run limit (milliseconds). Absent otherwise. */
+  alive?: { ageMs: number; idleMs: number; limitMs: number };
+  /** The run ended at its time warning with a note of what it found, what is open and what it checked. */
+  noted?: boolean;
+  /** The run is the last of its review (read from the run, so a restarted driver knows it). Absent is false. */
+  lastRun?: boolean;
 }
 
 /** How a reviewer run stands. The findings and the summary stay in the run: only the verdict word and the flag leave. */
@@ -370,7 +378,7 @@ export async function reviewerOutcomeBody(worker: ReviewWorker | null, accountId
   const v = readVerdict(out.status, out.envelope);
   const noVerdict = out.done && !v.hasVerdict;
   const endCode = noVerdict ? toCode(typeof out.failureReason === "string" && /^[a-z][a-z0-9_]{0,39}$/.test(out.failureReason) ? out.failureReason : out.status).slice(0, 40) : null;
-  return { status: out.status, done: out.done, verdict: v.verdict, securityNeeded: v.securityNeeded, environmentFailure: v.environmentFailure, ...(v.unverifiable ? { unverifiable: true } : {}), noVerdict, endCode, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason === "placement_changed" ? { failureReason: out.failureReason } : {}) };
+  return { status: out.status, done: out.done, verdict: v.verdict, securityNeeded: v.securityNeeded, environmentFailure: v.environmentFailure, ...(v.unverifiable ? { unverifiable: true } : {}), noVerdict, endCode, queuedOnRunner: isQueuedOnRunner(out), tailRunId: out.tailRunId ?? runId, ...(out.failureReason === "placement_changed" ? { failureReason: out.failureReason } : {}), ...(out.alive ? { alive: out.alive } : {}), ...(out.status === "timed_out" && out.envelope?.note ? { noted: true } : {}), ...(out.lastRun ? { lastRun: true } : {}) };
 }
 
 export interface RoundOut {

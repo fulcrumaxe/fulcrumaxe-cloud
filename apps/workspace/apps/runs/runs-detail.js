@@ -57,6 +57,7 @@ const VERDICTS = {
   pass: { label: "Pass", tone: "ok" },
   "needs-fix": { label: "Needs fix", tone: "warn" },
   fail: { label: "Fail", tone: "bad" },
+  review_incomplete: { label: "Not finished", tone: "warn" },
 };
 /** The verdict as a chip: the three review verdicts by name; any other recorded word as that word. */
 export function verdictView(verdict) {

@@ -1,3 +1,5 @@
+import { noteLeftOpen, readReviewNote, REVIEW_INCOMPLETE } from './reviewNote.js';
+import { readChainNote } from './reviewNoteChain.js';
 import { SPEC_JUDGED_CODE, SPEC_NAMED_CODE } from './specApproval.js';
 import { REFUSAL_REASON_SQL, refusalField } from '../runs/refusal.js';
 import type { Pool, PoolClient } from 'pg';
@@ -424,7 +426,7 @@ const NO_VERDICT_ENDS: Readonly<Record<string, string>> = Object.freeze({
  * The notice for an item a reviewer could not finish (`escalated` with code `reviewer_no_verdict`; reasons: role, end, per reviewer). It never says changes were
  * requested: none were. Null when the reasons name no reviewer this sentence knows.
  */
-export function reviewerNoVerdictSentence(reasons: readonly string[]): string | null {
+export function reviewerNoVerdictSentence(reasons: readonly string[], storedNote?: unknown): string | null {
   const key = reasons[0] ?? '';
   const name = Object.hasOwn(REVIEWER_NAMES, key) ? REVIEWER_NAMES[key] : undefined;
   if (name === undefined) return null;
@@ -437,10 +439,22 @@ export function reviewerNoVerdictSentence(reasons: readonly string[]): string | 
     const what = reasons[1] === 'deps_install_failed' ? "the project's dependencies did not install where it ran" : 'we could not tell whether the project was installed where it ran';
     return `The ${name}'s pass did not count: ${what}, so it may not have run the project. It was tried again and still gave no verdict that counts. No changes were requested. The platform did not record why: check that a clean install from the committed lockfile works with only the public package registry. On a local runner, its terminal names the cause; if the registry is not allowed there, add registry.npmjs.org to .fulcrumaxe/runner-sandbox.json and have an owner or admin approve it under Sandbox allowances in the Repos app. Then an owner or admin can press Continue the review for this item on the Needs you page. Or review it yourself and merge or close it on GitHub.`;
   }
+  // What the review's runs noted, shown however the last of them ended: a finding the first run made is not lost because the second one was.
+  const note = readReviewNote(storedNote);
+  const list = (label: string, entries: readonly string[]): string =>
+    entries.length > 0 ? ` ${label}: ${entries.slice(0, 10).map((e) => safeModelText(e, 200)).join('; ')}${entries.length > 10 ? `; and ${entries.length - 10} more` : ''}.` : '';
+  const noted = note ? `${list('Found wrong so far', note.findings)}${list('Not checked', note.open)}${list('Checked', note.checked)}` : '';
+  // Out of time on the review's last run: there is no third, so the person is told what was and was not looked at.
+  // The same where the second run was lost for another reason and the first had left findings or open points: a new review would not see them, so none starts by itself.
+  const timedOut = reasons[1] === 'time_limit';
+  if (timedOut || noteLeftOpen(note)) {
+    const how = timedOut ? 'ran out of time and was not run again' : 'did not finish: it was continued, the second run ended without a verdict, and it was not run again';
+    return `The ${name} ${how}. Nothing passed and no verdict was recorded.${note ? noted : ' What it had checked was not recorded.'} An owner or admin can press Retry on the reviewer's run (the new run is given what was noted), then Continue the review for this item on the Needs you page, which counts its verdict. Continue the review by itself starts no other run after a review that was already continued. Or review it yourself and merge or close it on GitHub.`;
+  }
   const end = reasons[1] !== undefined && Object.hasOwn(NO_VERDICT_ENDS, reasons[1]) ? NO_VERDICT_ENDS[reasons[1]] : 'its run ended without a verdict';
   // A run stopped at the turn limit is not started again, so the sentence does not speak of repeated tries.
   const tries = reasons[1] === 'turn_limit' ? ', so it was not run again' : ', every time it was tried';
-  return `The ${name} could not finish reviewing this pull request: ${end}${tries}. No verdict was recorded and no changes were requested. An owner or admin can press Continue the review for this item on the Needs you page; a reviewer you retried is counted then if it gave a verdict. Or review it yourself and merge or close it on GitHub.`;
+  return `The ${name} could not finish reviewing this pull request: ${end}${tries}. No verdict was recorded and no changes were requested.${noted} An owner or admin can press Continue the review for this item on the Needs you page; a reviewer you retried is counted then if it gave a verdict. Or review it yourself and merge or close it on GitHub.`;
 }
 
 /** The card's sentence when this stop is for a fixed install cause, else null. Such an item gets no button and no new review: it would end the same way. */
@@ -457,7 +471,14 @@ export function reviewerUnverifiableSentence(reasons: readonly string[], stored:
   const name = Object.hasOwn(REVIEWER_NAMES, key) ? REVIEWER_NAMES[key] : undefined;
   const items = readUnverifiable(stored);
   if (name === undefined) return null;
-  const differs = (role: string): boolean => reasons.includes(`${role}_differs`);
+  // A continued review that left points open. Said as what it is: not a verdict, and no button stands in for the check.
+  if (reasons.includes(REVIEW_INCOMPLETE)) {
+    return capText([
+      `The ${name} did not finish this review: it was continued, and these points were not checked. Nothing passes and no fix was started. A person needs to check ${items.length === 1 ? 'it' : 'them'}, then merge or close the pull request on GitHub, or press Request changes on its card.`,
+      ...items.map((item, i) => `${i + 1}. ${safeModelText(item.criterion, 300)}`),
+    ].join('\n'), 3500);
+  }
+  const differs =(role: string): boolean => reasons.includes(`${role}_differs`);
   // Every other reviewer that could not check is said too: the list shown is one run's, and nobody may merge thinking it is all. Said before the list, so a long one cannot cut it off.
   const others = reasons.slice(1).flatMap((role) => (!Object.hasOwn(REVIEWER_NAMES, role) ? [] : [differs(role)
     ? `The ${REVIEWER_NAMES[role]} also gave two different verdicts in this review. Nothing listed here covers that: check the change itself too.`
@@ -1158,15 +1179,16 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       const noVerdict = rebuildSentence || branchStop
         ? undefined
         : (
-            await client.query<{ reasons: string[] }>(
-              `SELECT e.reasons FROM work_item_driver_events e
+            await client.query<{ reasons: string[]; run_id: string | null }>(
+              `SELECT e.reasons, r.id AS run_id FROM work_item_driver_events e
+                 LEFT JOIN agent_runs r ON r.id = e.run_id AND r.work_item_id = e.work_item_id
                 WHERE e.work_item_id = $1::uuid AND e.kind = 'escalated' AND e.code = 'reviewer_no_verdict'
                   AND e.created_at >= COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz)
                 ORDER BY e.seq DESC LIMIT 1`,
               [workItemId],
             )
           ).rows[0];
-      const noVerdictSentence = noVerdict ? reviewerNoVerdictSentence(noVerdict.reasons) : null;
+      const noVerdictSentence = noVerdict ? reviewerNoVerdictSentence(noVerdict.reasons, noVerdict.run_id === null ? null : await readChainNote(client, noVerdict.run_id, true)) : null;
       // A reviewer that could not verify some criteria where it ran handed the item over: the NEWEST escalation since it reached Needs a person decides, and the
       // notice lists the criteria and why from that reviewer's own stored run, never the executor's summary.
       const newestEscalation = rebuildSentence || branchStop
