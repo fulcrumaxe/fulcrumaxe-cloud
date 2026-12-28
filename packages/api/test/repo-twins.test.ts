@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
@@ -13,6 +14,9 @@ import { RunnerHttpError, bringTwinIssue, mergeTwinPr } from '@fx/runner-cloud';
 import { evaluateTwoRepo, type TwoRepoDeps } from '@fx/core/src/repos/twinTwoRepo.js';
 import { twinRouteDeps, type TwinBringAnswer, type TwinIssuesAnswer, type TwinMergeAnswer } from '../src/routes/repoTwins.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 interface Identity {
   accountId: string;
@@ -397,6 +401,22 @@ describe('repo twins API', () => {
       expect(await res.json()).toEqual(answer);
       expect(created.at(-1)).toEqual({ accountId: owner.accountId, userId: owner.userId, repoId: repo, runnerId: RUNNER, owner: 'acme', name: 'widgets-private' });
       expect((await call(await addMember(owner.accountId, 'admin'), 'POST', `/repos/${repo}/twin-create`, body)).status).toBe(200);
+    });
+
+    it('with nothing new taken in the engine, no private twin is created: the app is never asked', async () => {
+      forgeIntake.open = false;
+      try {
+        const owner = await account();
+        const repo = await seedRepo(owner.accountId);
+        const asked: unknown[] = [];
+        twinRouteDeps.createOnMachine = async (input) => { asked.push(input); return answer; };
+        const res = await call(owner, 'POST', `/repos/${repo}/twin-create`, body);
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe('forge_closed');
+        expect(asked).toEqual([]);
+      } finally {
+        forgeIntake.open = true;
+      }
     });
 
     it('a member is 403 before the app is asked (the issuer owns the 404, tested with the real one); a body outside the schema is 422; with no app hook it is 503 not_configured', async () => {
@@ -829,4 +849,5 @@ describe('repo twins API', () => {
       expect(out.result).toEqual({ ok: true });
     });
   });
+
 });

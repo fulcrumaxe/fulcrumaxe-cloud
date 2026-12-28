@@ -1,10 +1,15 @@
+import { forgeIntake } from "../src/forgeIntake.js";
 import { randomInt, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { setEngineBridgeSettings } from '../src/engineBridge.js';
+import { readEngineSettingsView, setEngineBridgeSettings } from '../src/engineBridge.js';
+import { insertRunner } from './helpers/runnerFixtures.js';
 import { createPool } from '../src/pool.js';
 import { withTenant } from '../src/withTenant.js';
 import { seedAccount, type SeedRefs } from './helpers/seed.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 /**
  * D#845 ON-13c2 (migration 1105): the operate queue. The triggers that fill it, the claim that holds an account to 4 running rows, the finish, the role gates and the tenant walls. Real Postgres, row security forced; the claim and
@@ -356,5 +361,29 @@ describe('engine operate queue [pg]', () => {
       expect((await claim(a.who.accountId)).every((c) => c.o_account === a.who.accountId)).toBe(true);
       expect((await rows(b.who.accountId)).every((x) => x.state === 'pending')).toBe(true);
     });
+  });
+
+  it('with nothing new taken, a repo known only from a bridge report is neither listed nor newly tickable, and one already ticked keeps working', async () => {
+    const r = await rig(1, { tick: false });
+    const view = () => withTenant(appPool, r.who.accountId, r.who.userId, (cl) => readEngineSettingsView(cl, true));
+    const set = (patch: Parameters<typeof setEngineBridgeSettings>[2]) => withTenant(appPool, r.who.accountId, r.who.userId, (cl) => setEngineBridgeSettings(cl, r.who.userId, patch, new Map([[r.repos[0]!, 'private']])));
+    const runner = await insertRunner(admin, r.who.accountId, r.who.userId);
+    await admin.query('INSERT INTO engine_runner_bridges (account_id, runner_id, repo_id, root, reported_at) VALUES ($1, $2, $3, NULL, now())', [r.who.accountId, runner, r.repos[0]]);
+    forgeIntake.open = false;
+    try {
+      expect((await view()).repos).toEqual([]);
+      await expect(set({ repo_ids: [r.repos[0]!] })).rejects.toMatchObject({ code: 'forge_closed' });
+      // Ticked before: it stays ticked, is listed, and can be written again and unticked.
+      await admin.query('INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2)', [r.who.accountId, r.repos[0]]);
+      expect((await view()).repos.map((x) => [x.repo_id, x.enabled])).toEqual([[r.repos[0], true]]);
+      expect((await set({ repo_ids: [r.repos[0]!] })).repo_ids).toEqual([r.repos[0]]);
+      await expect(set({ operate_enabled: true })).rejects.toMatchObject({ code: 'forge_closed' });
+      expect((await set({ repo_ids: [] })).repo_ids).toEqual([]);
+      // With a set-up it can be ticked again.
+      await admin.query("INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, 'existing', 'done', $3)", [r.who.accountId, r.repos[0], r.who.userId]);
+      expect((await set({ repo_ids: [r.repos[0]!] })).repo_ids).toEqual([r.repos[0]]);
+    } finally {
+      forgeIntake.open = true;
+    }
   });
 });

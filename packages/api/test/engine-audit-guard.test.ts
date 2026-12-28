@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -13,6 +14,9 @@ import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { engineSettingsDeps } from '../src/routes/engine.js';
+
+// This walks what the engine does; with nothing new taken (forgeIntake.ts) some of it could not begin.
+forgeIntake.open = true;
 
 /**
  * [pg] Engine bridge EB-14: every engine operate route and every runner decide path writes exactly one audit row of its action, in the same

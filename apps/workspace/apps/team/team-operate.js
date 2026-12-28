@@ -488,7 +488,11 @@ export function describeNext(st, repo, nowMs) {
     else if (s.state === "halted") { parts = [W.halted]; if (!can) ask = W.ask.clearHalt; }
     else if (s.state === "stopped") {
       if (s.reason === "operate_off") { parts = [W.operateOff(clock(s.at))]; act("operate", "Turn on operate", "turnOn"); }
-      else if (s.reason === "plan") { parts = ["Plan ended: the engine is stopped"]; act("renew", "Renew", "renew"); }
+      else if (s.reason === "plan") {
+        const closed = (typeof window !== "undefined" && window.FULCSurfaces?.engineClosed?.()) || "";
+        parts = ["Plan ended: the engine is stopped" + (closed ? ". " + closed : "")];
+        if (!closed) act("renew", "Renew", "renew");
+      }
       else { parts = [W.stopped(clock(s.at))]; if (s.reason !== "remove") act("start", "Start engine", "start"); }
     } else if (s.state === "starting") parts = named(W.starting) || ["Starting the engine…"];
     else if (s.state === "never" && f.setup.status === "open") { parts = ["Setting up: " + (Object.hasOwn(W.phases, f.setup.phase) ? W.phases[f.setup.phase] : "the install") + (f.setup.failed ? " (it stopped; open Onboarding to try again)" : "")]; action = { id: "onboarding", label: "Open Onboarding" }; }

@@ -179,4 +179,9 @@ describe("bodySurface: the two body-dependent routes", () => {
       expect(bodySurface(id, { plan: "starter", track: "pipeline" }), id).toBeUndefined();
     }
   });
+
+  it("files connecting a runner with a device code as shared, never as the engine's alone", () => {
+    expect(API_MODULES.runnerDevice).toMatchObject({ surface: "always" });
+    for (const op of ["approveRunnerDeviceCode", "denyRunnerDeviceCode", "lookupRunnerDeviceCode"]) expect(OPERATION_SURFACES[op], op).toBe("always");
+  });
 });

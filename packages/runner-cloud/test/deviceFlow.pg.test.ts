@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -60,6 +61,7 @@ describe("device flow, cloud side [pg]", () => {
 
   describe("start", () => {
     it("answers 201 in the protocol's shape, stores only hashes and no plaintext, and shows the code the way a person types it", async () => {
+    expect(forgeIntake.open).toBe(false); // the engine takes nothing new, and the cloud pipeline is untouched by that
       const { res, body, key } = await start(newKey(), { headers: { "x-vercel-ip-country": "DE" } });
       expect(res.status).toBe(201);
       DeviceStartResponse.parse(body);

@@ -1,3 +1,4 @@
+import { FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE, forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { ACCOUNT_LABEL, HetznerError, MachineProviderError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerClient, type HetznerClient, type HetznerCode, type HetznerOptions } from "@fx/hetzner";
@@ -550,6 +551,8 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
     if (existing.status === "failed" && existing.failure_code === "cleanup_failed") throw outcomeUnknown();
     return { server: (await present(ctx, [existing]))[0]!, reused: true };
   }
+  // A repeat of a create that has begun is answered above; a new server is not offered.
+  if (!forgeIntake.open) throw new ApiError(409, FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE);
   // One create per account at a time, whatever the key: a reload or a second tab has lost the first key. The per-key lock above is already held, so a retry with the same key
   // has been answered by the lookup above and never gets here. This one does not wait, and it is held (on the same transaction) for as long as the per-key lock.
   const got = await lock.query<{ got: boolean }>("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS got", [`machine-server-create-account:${accountId}`]);

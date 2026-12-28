@@ -1,3 +1,4 @@
+import { FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE, forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { z } from "zod";
 import { reportError } from "@fx/telemetry";
 import type { Pool } from "pg";
@@ -217,6 +218,7 @@ export const repoTwinRoutes: RouteEntry[] = [
     async handler(ctx, input) {
       enabled();
       assertRepoIdShape(input.params.id!);
+      if (!forgeIntake.open) throw new ApiError(409, FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE);
       if (twinRouteDeps.createOnMachine === null) throw new ApiError(503, "not_configured", "private twins are not available yet");
       const body = input.body as z.infer<typeof createBody>;
       return fromRunnerRefusal(() => twinRouteDeps.createOnMachine!({ accountId: ctx.principal.accountId, userId: ctx.principal.userId, repoId: input.params.id!, runnerId: body.runner_id, owner: body.owner, name: body.name }));

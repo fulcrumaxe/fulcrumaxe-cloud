@@ -267,8 +267,11 @@ function mountInterview(host, launchArg) {
     showHint();
     const sel = (key, items, label, testid) => h("label", { class: "pi-field" }, label, h("select", { class: "pi-select", "data-testid": testid, onChange: (ev) => { st.pick[key] = ev.target.value; showHint(); } }, h("option", { value: "" }, "Choose…"), items.map(([v, t]) => h("option", { value: String(v), selected: String(st.pick[key]) === String(v) }, t))));
     const repoName = fixed && (st.repos.find((r) => r.id === st.setup.repo_id) || {}).full_name;
+    // With nothing new taken in the engine, only an interview handed over by a set-up that has begun can start; earlier interviews can still be resumed.
+    const closed = fixed ? "" : (window.FULCSurfaces?.engineClosed?.() || "");
     return h("div", { class: "pi-start" },
       st.live.length ? h("div", { class: "pi-card", "data-testid": "pi-resume" }, h("h3", { class: "pi-sub" }, "Pick up where you left off"), st.live.map((s) => h("div", { class: "pi-row" }, h("span", {}, "Started " + new Date(s.started_at).toLocaleDateString()), h("button", { type: "button", class: "pi-btn", "data-testid": "pi-resume-btn", onClick: () => resume(s) }, "Continue"), h("button", { type: "button", class: "pi-btn", onClick: () => abandon(s) }, "Abandon")))) : null,
+      closed ? h("p", { class: "pi-note", "data-testid": "pi-closed" }, closed) : [
       st.setupMissing ? h("p", { class: "pi-note", "data-testid": "pi-setup-missing" }, "That setup isn't available, so choose a repository here instead.") : null,
       st.manifests.length ? (one ? h("p", { class: "pi-muted", "data-testid": "pi-manifest-one" }, "Interview: " + st.manifests[0].title) : sel("manifest", st.manifests.map((m, i) => [i, m.title]), "Interview", "pi-manifest")) : null,
       fixed ? h("p", { class: "pi-muted", "data-testid": "pi-repo-fixed" }, "For the repository " + (repoName || "of your setup")) : [sel("repo", st.repos.map((r) => [r.id, r.full_name]), "Repository", "pi-repo"), hint],
@@ -276,7 +279,8 @@ function mountInterview(host, launchArg) {
         h("button", { type: "button", class: "pi-btn pi-primary", disabled: st.busy || !st.manifests.length, "data-testid": "pi-start", onClick: start }, "Start the interview"),
         // The same refusal as the alert above the form, beside the button the person just pressed (the alert can sit out of sight).
         st.error ? h("span", { class: "pi-start-refusal", "data-testid": "pi-start-refusal" }, st.error) : null,
-        st.error && st.fix ? h("button", { type: "button", class: "pi-btn", "data-testid": "pi-start-fix", onClick: () => { if (window.FULCWM) window.FULCWM.open(st.fix.app, st.fix.app === "onboarding" ? { repo_id: st.fix.repo } : undefined); } }, st.fix.label) : null));
+        st.error && st.fix ? h("button", { type: "button", class: "pi-btn", "data-testid": "pi-start-fix", onClick: () => { if (window.FULCWM) window.FULCWM.open(st.fix.app, st.fix.app === "onboarding" ? { repo_id: st.fix.repo } : undefined); } }, st.fix.label) : null),
+      ]);
   }
 
   function questionScreen() {

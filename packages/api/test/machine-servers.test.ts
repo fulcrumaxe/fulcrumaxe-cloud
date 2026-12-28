@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
@@ -17,6 +18,9 @@ import { hashToken } from '../src/tokens/resolve.js';
 import { serverQuoteSchema, serverSchema } from '../src/routes/machine-servers.js';
 import { STANDARD_TIER_NOTICE, createServer, getServer, machineServerDeps, outcomeUnknown, protectionBypassFromEnv, sameMoney, type CreateStep, type PriceTriple } from '../src/machines/servers.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 const BASE = 'http://localhost/api/v1/machine-servers';
 const ORIGIN = 'https://cloud.example.test';
@@ -991,5 +995,20 @@ describe('machine servers: quote and create', () => {
       const seen = await withTenant(appUserPool, a.accountId, a.userId, async (c) => (await c.query(`SELECT id FROM managed_servers`)).rows);
       expect(seen).toHaveLength(1);
     });
+  });
+
+  it('with nothing new taken in the engine, no server is created and nothing is left at the provider', async () => {
+    forgeIntake.open = false;
+    try {
+      const who = await owner();
+      const res = await create(who, randomUUID());
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('forge_closed');
+      expect(await serversOf(who.accountId)).toEqual([]);
+      expect(await tokenRows(who.accountId)).toEqual([]);
+      await expectNothingLeft(who.accountId);
+    } finally {
+      forgeIntake.open = true;
+    }
   });
 });

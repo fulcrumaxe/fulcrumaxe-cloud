@@ -1,3 +1,4 @@
+import { FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE, engineHasHadSql, forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { z } from "zod";
 import { RepoRoot, bridgeRootTail } from "@fulcrumaxe/runner-protocol";
 import { writeEngineAudit } from "@fx/db/src/engineAudit.js";
@@ -122,6 +123,8 @@ export const engineBridgeConnectRoutes: RouteEntry[] = [
         const issued = await withTenant(ctx.pool, accountId, userId, async (client) => {
           const runners = await listBridgeRunners(client, accountId, repoId);
           if (runners === null) throw new ApiError(404, "not_found", "no such repo");
+          // A repository the engine has never had is something new (forgeIntake.ts); one it has had is connected again as before.
+          if (!forgeIntake.open && !(await client.query<{ had: boolean }>(engineHasHadSql({ bridged: true }), [accountId, repoId])).rows[0]!.had) throw new ApiError(409, FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE);
           await lockBridgeIssue(client, accountId);
           const target = await pickRunner(runners, body.runner_id);
           if (await countRecentBridgeCommands(client, accountId) >= BRIDGE_RATE_MAX) throw new RateLimitedError(await recentBridgeRetryAfterS(client, accountId));

@@ -150,7 +150,7 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   removeRepoTwin: "engine",
   resumeRepoTwin: "engine",
   setRepoTwinPaths: "engine",
-  // runnerDevice (engine)
+  // runnerDevice (shared: connecting a runner with a device code serves the pipeline as much as the engine)
   approveRunnerDeviceCode: "always",
   denyRunnerDeviceCode: "always",
   lookupRunnerDeviceCode: "always",

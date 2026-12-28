@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createGithubRepoVisibility, type RepoReadHttp } from "@fx/runner";
@@ -11,6 +12,9 @@ import { firstLiveSetup } from "../src/projectConfirm.js";
 import { lockRunners } from "../src/placement.js";
 import { ENGINE_EVENTS_PATH, RunnerHttpError, ingestEngineEvents, moveProject, moveProjectRoute, placeProjectRoute, toResponse, type RunnerCloudDeps, type RunPullRequestPort } from "../src/index.js";
 import { harness, newKey, signed, type Harness, type TestKey } from "./helpers.js";
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 /**
  * [pg] D#845 ON-7a: confirming a project is one transaction. Every write is made to raise in turn (a trigger that fails that one write), and nothing may be left behind.
@@ -529,5 +533,44 @@ describe("confirming a project [pg]", () => {
       expect(await code(confirm(w, w.r1, { runner_id: w.m1 }, { user: w.a.m1, deps: s.deps }))).toBe("403 forbidden");
       expect(s.starts).toEqual([]);
     });
+  });
+
+  it('with nothing new taken in the engine, a first set-up is refused and nothing is written', async () => {
+    forgeIntake.open = false;
+    try {
+      const w = await world();
+      const before = await snapshot(w);
+      await expect(confirm(w, w.r1, { runner_id: w.m1 })).rejects.toMatchObject({ status: 409, code: "forge_closed" });
+      expect(await snapshot(w)).toEqual(before);
+    } finally {
+      forgeIntake.open = true;
+    }
+  });
+
+  it("with nothing new taken, a repo with a finished or a removed set-up can be set up again", async () => {
+    forgeIntake.open = false;
+    try {
+      for (const phase of ["done", "removed"]) {
+        const w = await world();
+        await h.admin.query("INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, 'existing', $3, $4)", [w.a.accountId, w.r1, phase, w.a.o1]);
+        expect((await confirm(w, w.r1, { runner_id: w.m1 })).status, phase).toBe(201);
+      }
+    } finally {
+      forgeIntake.open = true;
+    }
+  });
+  it("with nothing new taken, an engine that is paid and unused may be set up on a repo it never had, and no more than that", async () => {
+    forgeIntake.open = false;
+    try {
+      const w = await world();
+      await h.admin.query("UPDATE accounts SET engine_quantity = 1, stripe_subscription_status = 'active' WHERE id = $1", [w.a.accountId]);
+      expect((await confirm(w, w.r1, { runner_id: w.m1 })).status).toBe(201);
+      const second = await w.machine();
+      const before = await snapshot(w);
+      await expect(confirm(w, w.r2, { runner_id: second })).rejects.toMatchObject({ status: 409, code: "forge_closed" });
+      expect(await snapshot(w)).toEqual(before);
+    } finally {
+      forgeIntake.open = true;
+    }
   });
 });

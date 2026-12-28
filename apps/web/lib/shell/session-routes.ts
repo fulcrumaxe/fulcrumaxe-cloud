@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake";
 import type { Pool } from "pg";
 import { NextRequest, NextResponse } from "next/server";
 import type { VerifiedSession } from "@fx/core/src/auth/session";
@@ -140,8 +141,8 @@ async function entitlementsResponse(session: VerifiedSession, deps: SessionRoute
   const [access, snapshot] = await Promise.all([workspaceAccessForSession(session, deps), readAccountSurfaces(session, deps)]);
   // D#893: `surfaces` is the flag map the shell reads; the `app.<id>` Deny decisions are one per app
   // of an off surface, so the shell's existing app scoping hides it everywhere. An all-on account
-  // gets no denials, the same empty map it got before.
-  const body = { entitlements: surfaceAppDenials(snapshot), default: access === "open" ? "allow" : "deny", surfaces: surfaceFlags(snapshot) };
+  // gets no denials, the same empty map it got before. `engine_new` is beside the surfaces: it says whether the engine takes anything new (forgeIntake.ts).
+  const body = { entitlements: surfaceAppDenials(snapshot), default: access === "open" ? "allow" : "deny", surfaces: surfaceFlags(snapshot), engine_new: forgeIntake.open };
   return applySecurityHeaders(applyNoStore(NextResponse.json(body)));
 }
 

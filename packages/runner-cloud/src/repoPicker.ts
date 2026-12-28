@@ -1,3 +1,5 @@
+import { engineHadSql, forgeIntake } from "@fx/db/src/forgeIntake.js";
+import { hasSpareEngine } from "./projectConfirm.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { activePresetsFor } from "@fx/db/src/dialPreset.js";
 import type { RunnerCloudDeps, RunnerHttpResponse, SessionPrincipal } from "./http.js";
@@ -104,8 +106,10 @@ export async function listPickerRepos(deps: RunnerCloudDeps, principal: SessionP
   const { accountId, userId } = principal;
   const picked = await withTenant(deps.appUserPool, accountId, userId, async (client) => {
     if ((await requireMemberRole(client)) === "member") throw new RunnerHttpError(403, "forbidden", "only an owner or admin can pick a project");
+    // While the engine takes nothing new: only the repos it has had, unless a paid engine is unused and so may take any of them.
+    const every = forgeIntake.open || (await hasSpareEngine(client, accountId));
     const { rows } = await client.query<{ id: string; name: string }>(
-      `SELECT id, COALESCE(NULLIF(gh_owner || '/' || gh_name, ''), 'a repository') AS name FROM repos WHERE account_id = $1 ORDER BY 2, id LIMIT ${PICKER_MAX_REPOS}`,
+      `SELECT id, COALESCE(NULLIF(gh_owner || '/' || gh_name, ''), 'a repository') AS name FROM repos WHERE account_id = $1${every ? "" : ` AND ${engineHadSql("repos.account_id", "repos.id", { bridged: false })}`} ORDER BY 2, id LIMIT ${PICKER_MAX_REPOS}`,
       [accountId],
     );
     const presets = await activePresetsFor(client, accountId, rows.map((r) => r.id));

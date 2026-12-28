@@ -91,7 +91,9 @@
     // Returns apps the current user can see (Allow + UpgradeRequired).
     // Falls back to all() if entitlements aren't loaded yet.
     visible() {
-      const all = Object.values(apps).filter((a) => inScope(a.id));
+      // The project interview starts something new in the engine: left out while the engine takes nothing new. It is still opened by id (a set-up that has begun).
+      const closed = !!(window.FULCSurfaces && window.FULCSurfaces.engineClosed && window.FULCSurfaces.engineClosed());
+      const all = Object.values(apps).filter((a) => inScope(a.id) && !(closed && a.id === 'project-interview'));
       if (!window.FULCEntitlements || !window.FULCEntitlements._ready) return all;
       return all.filter(function (app) {
         const d = window.FULCEntitlements.decision(app.capability);

@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
@@ -11,6 +12,9 @@ import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { machineServerDeps, withHetznerClient, type PriceTriple } from '../src/machines/servers.js';
 import { seedAccountWithMember } from './helpers/seed.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 /** One open token scope: a Hetzner client made inside it may be used until it closes, and never after. */
 interface Scope { open: boolean }

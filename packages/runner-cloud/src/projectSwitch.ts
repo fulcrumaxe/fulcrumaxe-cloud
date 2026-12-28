@@ -12,7 +12,7 @@ import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse,
 import { cleanupOpen } from "./machineCleanups.js";
 import { requireMemberRole } from "./memberRole.js";
 import { lockRunners } from "./placement.js";
-import { placementCoverage, publicPending, startSurveyAfterConfirm } from "./projectConfirm.js";
+import { placementCoverage, publicPending, requireSetupAllowed, startSurveyAfterConfirm } from "./projectConfirm.js";
 import { readRepoVisibility } from "./repoPrivacy.js";
 
 /**
@@ -85,6 +85,9 @@ export async function switchMachineProject(deps: RunnerCloudDeps, principal: Ses
     if (running.rows.length > 0) throw refuse(409, "project_job_running", `A job for ${name(oldRepo)} is running. Try again when it finishes.`);
     // The machine still has to finish removing the new repo (a stop it was asked for): its delete would wipe the new session.
     if (await cleanupOpen(client, accountId, toRepoId, runnerId)) throw refuse(409, "removal_pending", "This machine still has to finish removing that project; it will when it comes back");
+
+    // Switching to a repository can start its first set-up: asked here, before anything is written.
+    await requireSetupAllowed(client, accountId, toRepoId);
 
     // The old repo leaves the machine. Whether the machine has anything to stop is read before the placement goes.
     const ghRepoId = Number((await client.query<{ gh_repo_id: string }>("SELECT gh_repo_id FROM repos WHERE account_id = $1 AND id = $2", [accountId, fromRepoId])).rows[0]!.gh_repo_id);

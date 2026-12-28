@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
@@ -20,6 +21,9 @@ import { seedAccountWithMember } from './helpers/seed.js';
 import { lockEngineQuantity } from '@fx/core/src/onboarding/liveEngines.js';
 import { withTenant } from '@fx/db/src/withTenant.js';
 import { insertRunner } from '@fx/db/test/helpers/runnerFixtures.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 const offered = vi.hoisted(() => ({ v: true }));
 vi.mock('@fx/billing', async (orig) => ({ ...(await orig<typeof import('@fx/billing')>()), enginePlanOffered: () => offered.v }));

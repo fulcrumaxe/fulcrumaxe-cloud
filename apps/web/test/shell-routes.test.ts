@@ -275,7 +275,7 @@ describe("D#37 WS-C criterion 4: entitlements/license/preferences placeholders",
         });
         const res = await shellSessionHandler(reqTo("/api/entitlements/me", { token }), d);
         expect(res.status).toBe(200);
-        expect(await res.json()).toEqual({ entitlements: {}, default: expected, surfaces: expect.objectContaining({ engine: true, pipeline: true, hosted_plans: true }) });
+        expect(await res.json()).toEqual({ entitlements: {}, default: expected, surfaces: expect.objectContaining({ engine: true, pipeline: true, hosted_plans: true }), engine_new: false });
         expect(res.headers.get("cache-control")).toBe("private, no-store");
       });
     });

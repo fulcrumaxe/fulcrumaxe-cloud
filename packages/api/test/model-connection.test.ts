@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -187,6 +188,7 @@ describe('D#31 API-2: model-connection routes', () => {
   }
 
   it('criterion 1: PUT -> GET -> POST test -> DELETE -> GET 404, each returning the frozen DTO', async () => {
+    expect(forgeIntake.open).toBe(false); // the engine takes nothing new, and the cloud pipeline is untouched by that
     const owner = await seedAccountWithMember(admin, { role: 'owner' });
     const key = freshKey();
 

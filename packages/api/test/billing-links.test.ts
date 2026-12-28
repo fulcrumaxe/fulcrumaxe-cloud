@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
@@ -14,6 +15,9 @@ import { hashToken } from '../src/tokens/resolve.js';
 import { enginePricePerMonthUsd, planFor } from '@fx/spend';
 import { resetPlanPriceCheck } from '../../billing/src/priceCheck.js';
 import { seedAccountWithMember } from './helpers/seed.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 const PORTAL = '/api/v1/billing/portal-session';
 const CHECKOUT = '/api/v1/billing/checkout-session';
@@ -572,6 +576,21 @@ describe('D#31 API-7e: billing links', () => {
     for (const entry of seen) {
       expect(entry.text, `${entry.label} (${entry.status}) body`).not.toMatch(STRIPE_IDENTIFIER);
       expect(entry.headers, `${entry.label} (${entry.status}) headers`).not.toMatch(STRIPE_IDENTIFIER);
+    }
+  });
+
+  it('with nothing new taken in the engine, its plan cannot be bought and Stripe is not called; a cloud plan still can', async () => {
+    forgeIntake.open = false;
+    try {
+      const owner = await seedAccountWithMember(admin, { role: 'owner' });
+      const res = await post(CHECKOUT, owner, { ...checkoutBody, plan: 'engine' });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('forge_closed');
+      expect(stripe.calls).toHaveLength(0);
+      expect((await post(CHECKOUT, owner, checkoutBody)).status).toBe(200);
+      expect(stripe.calls).toHaveLength(1);
+    } finally {
+      forgeIntake.open = true;
     }
   });
 });

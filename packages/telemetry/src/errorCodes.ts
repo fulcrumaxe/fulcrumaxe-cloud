@@ -25,6 +25,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "already_answered",
   "already_running",
   "already_subscribed",
+  "forge_closed",
   "ambiguous_credentials",
   "apply_failed",
   "ask_no_run",

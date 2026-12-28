@@ -1,3 +1,4 @@
+import { FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE } from "@fx/db/src/forgeIntake.js";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { createCheckoutSession, defaultStripeClient, enginePlanOffered, getBillingPortalUrl, planPriceRefused, type PriceKey, setAccountBudgets, setEngineQuantity, type StripeLike } from "@fx/billing";
@@ -63,6 +64,8 @@ function billingLinkError(reason: string): ApiError {
     case "hosted_plan_unavailable":
       // Not a provider outage: this deployment has no price for that hosted plan, so it is not sold here.
       return new ApiError(422, "hosted_plan_unavailable", "this plan is not available on this deployment");
+    case "forge_closed":
+      return new ApiError(409, FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE);
     case "account_not_found":
       return new ApiError(404, "not_found", "not found");
     case "tax_unavailable":
