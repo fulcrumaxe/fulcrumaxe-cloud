@@ -26,7 +26,7 @@ import { findTools } from "./nixShell.js";
 import { realUserTrust, resolveGuardedToolAmong, filterPathDirs, leftOffPathLine, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { realPathOrUndefined } from "../sandbox/probeHost.js";
 import { installEnv, type CleanEnvOptions } from "../job/cleanEnv.js";
-import { checkNpmLock, checkNpmrc, checkPnpmLock, checkWorkspaceYaml, type LockRefusal } from "../job/lockfileCheck.js";
+import { checkNpmLock, checkNpmrc, checkPnpmLock, checkWorkspaceYaml, otherServerNamed, type LockRefusal } from "../job/lockfileCheck.js";
 
 /** The time one install may take before its process group is ended (same bound as the cloud's install phase is not shared: a person's machine may be slower). */
 export const INSTALL_TIMEOUT_MS = 10 * 60_000;
@@ -228,8 +228,10 @@ export const registryUrlOf = (host: string): string => `https://${host}/`;
 export function createDepsInstaller(deps: DepsInstallerDeps): DepsInstaller {
   const timeoutMs = deps.timeoutMs ?? INSTALL_TIMEOUT_MS;
 
-  function refuse(reason: DepsRefusal): DepsOutcome {
-    deps.say(`fx-runner: dependency install refused (deps_lockfile_refused: ${reason})`);
+  /** `server`: another package server the repo names. It is said here, on the person's own terminal; the outcome that leaves this function does not carry it. */
+  function refuse(reason: DepsRefusal, server?: string): DepsOutcome {
+    const why = server === undefined ? "" : `; this project names ${server} as a package server, which this runner does not install from`;
+    deps.say(`fx-runner: dependency install refused (deps_lockfile_refused: ${reason})${why}`);
     return { kind: "refused", reason };
   }
 
@@ -243,9 +245,13 @@ export function createDepsInstaller(deps: DepsInstallerDeps): DepsInstaller {
       const registry = registryUrlOf(registryHost);
 
       const lock = manager === "pnpm" ? checkPnpmLock((pnpm as { text: string }).text, registryHost) : checkNpmLock((npm as { text: string }).text, registryHost);
-      if (!lock.ok) return refuse(lock.reason);
+      const named = (): string | undefined => {
+        const npmrc = readRootFile(workspace, ".npmrc", MAX_SETTINGS_BYTES);
+        return otherServerNamed(manager, ((manager === "pnpm" ? pnpm : npm) as { text: string }).text, npmrc.kind === "text" ? npmrc.text : "", registryHost);
+      };
+      if (!lock.ok) return refuse(lock.reason, named());
       const unsafe = settingsRefusal(workspace, registry);
-      if (unsafe !== undefined) return refuse(unsafe);
+      if (unsafe !== undefined) return refuse(unsafe, named());
       const cleared = clearNodeModules(workspace);
       if (cleared !== undefined) return refuse(cleared);
       if (!lock.projects.every((project) => projectIsPlain(workspace, project))) return refuse("workspace_unsafe");

@@ -144,9 +144,8 @@ export const DEPS_FAILED_LINE =
 const MAX_NPMRC_BYTES = 256 * 1024;
 const MAX_LINE_CHARS = 4096;
 const MAX_ADDRESS_CHARS = 2048;
-/** The most servers the settings lines can put forward, and the most of the install's output a name is looked for in. */
+/** The most servers the settings lines can put forward. */
 const MAX_SETTINGS_HOSTS = 10;
-const MAX_MATCHED_OUTPUT = 64 * 1024;
 
 /**
  * Asked only after an install has failed: the first package server the project's own files name that is not one of the open ones (given as arguments).
@@ -162,7 +161,9 @@ const OTHER_SERVER = [
   'const read=(f,max)=>{try{const s=fs.lstatSync(f);return s.isFile()&&s.size<=max?fs.readFileSync(f,"utf8"):""}catch{return ""}};',
   `const say=(v,setting)=>{if(typeof v!=="string"||v.length>${MAX_ADDRESS_CHARS})return;const a=v.slice(0,8).toLowerCase();if(!a.startsWith("https://")&&!a.startsWith("http://"))return;`,
   // A raw slash in a password moves the rest of it, and the real server, into the path: the user's name would be read as the host.
-  'const r=v.slice(v.indexOf("//")+2);const c=r.search(/[\\/?#\\\\]/);const t=c<0?"":r.slice(c);if(setting?t.includes("@"):t.split(/[\\/\\\\]/).some((s)=>s.indexOf("@")>0))return;',
+  'const r=v.slice(v.indexOf("//")+2);const c=r.search(/[\\/?#\\\\]/);const u=c<0?r:r.slice(0,c);const t=c<0?"":r.slice(c);',
+  // In a package's address a scope (`/@name/`) is ordinary; `@host.example` after an authority with a `:` and no `@` is the password's end.
+  'if(setting?t.includes("@"):t.split(/[\\/\\\\]/).some((s)=>s.indexOf("@")>0||(s[0]==="@"&&s.includes(".")&&u.includes(":")&&!u.includes("@"))))return;',
   'let h;try{h=new URL(v).hostname}catch{return}if(h.length<=100&&/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(h)&&!open.has(h))return h};',
   // One from the lockfile settles it; one from the settings is only a candidate, printed for the runner to hold against what the install said.
   'const lock=(v)=>{const h=say(v);if(h){process.stdout.write("lock "+h);process.exit(0)}};',
@@ -181,9 +182,12 @@ const OTHER_SERVER = [
 /** `$1` is the workspace, the rest are the open hosts. Prints one host name or nothing. */
 export const OTHER_SERVER_SCRIPT = ['cd "$1" || exit 1', "shift", `node -e '${OTHER_SERVER}' "$@" 2>/dev/null`].join("\n");
 
-/** Whether the output names exactly this host, and not a longer name that holds it. The output is only compared with the name; nothing is taken from it. */
+/**
+ * Whether the output names exactly this host, and not a longer name that holds it. The output is only compared with the name; nothing is taken from it.
+ * Only its end is looked at, which is all the port keeps: npm and pnpm name the server that failed them within the last 500 characters.
+ */
 function namesHost(output: string, host: string): boolean {
-  const text = output.slice(-MAX_MATCHED_OUTPUT).toLowerCase();
+  const text = output.slice(-INSTALL_OUTPUT_BUFFER_CHARS).toLowerCase();
   const label = /[a-z0-9-]/;
   for (let i = text.indexOf(host); i >= 0; i = text.indexOf(host, i + 1)) {
     const before = text.charAt(i - 1);

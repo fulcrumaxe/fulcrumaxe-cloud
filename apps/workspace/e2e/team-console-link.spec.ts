@@ -22,7 +22,13 @@ const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 const ask = (over: Obj = {}) => ({ ask_id: "fedcba9876543210", ask_kind: "decision", source: "decide", decision_id: DEC, decision_type: "engine_merge", discussion: null, pr: 7, raised_at: ago(30), cleared_at: null, how: null, ...over });
 const link = (item = "") => `/#/team/console?repo=${REPO_A}${item ? "&item=" + item : ""}`;
 
-async function setup(page: Page, { halted = false, signedIn = true }: { halted?: boolean; signedIn?: boolean } = {}) {
+// A test can end while a pass-through route is still waiting for the fixture server ("route.fetch: Test ended"), which would fail the whole shard. What a handler
+// throws after the test is over is dropped here; a failure during the test still fails it.
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+async function setup(page: Page,{ halted = false, signedIn = true }: { halted?: boolean; signedIn?: boolean } = {}) {
   const F = makeFixtures(Date.now());
   const mock = { clears: 0, signIns: 0, signedIn, asks: [ask(), ask({ ask_id: "0123456789abcdef", decision_id: SETTLED, cleared_at: ago(5), how: "answered_cloud" })] as Obj[] };
   await page.route((u) => u.pathname === "/api/v1/events" && u.searchParams.has("watch"), () => new Promise<void>(() => {}));

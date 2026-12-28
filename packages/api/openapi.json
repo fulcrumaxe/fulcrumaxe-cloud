@@ -2685,7 +2685,7 @@
                               ]
                             },
                             "account_left_usd": {
-                              "description": "Set only when to_come_usd is above the limit and the account cannot spend that much more this month, so a raise alone will not reach it: what the account can still spend. Null otherwise.",
+                              "description": "Set only when to_come_usd is above the limit and the account cannot spend that much more this month, so a raise alone will not reach it: what the account can still spend. Null otherwise, for a delegation token, and when the budget cannot be read.",
                               "type": [
                                 "number",
                                 "null"
