@@ -1164,7 +1164,8 @@ describe("M3: the egress policy is sent in the SDK 3.5.1 NetworkPolicy shape", (
     const handle = await port.createSandbox(createOpts);
     await port.startDetached(
       handle,
-      startOpts({ networkPolicy: hosts.map((host) => ({ host, purpose: "package_registry" as const })) }),
+      // A purpose with no rules of its own (a package registry has its own shape).
+      startOpts({ networkPolicy: hosts.map((host) => ({ host, purpose: "customer_domain" as const })) }),
     ).hookFired;
     const sent = fake.calls.filter((c) => c.op === "updateNetworkPolicy");
     expect(sent).toHaveLength(1);
@@ -1210,9 +1211,9 @@ describe("H14c-3-1 CARRY-12: the tenant key is a header transform on the model h
     for (const [host, ruleList] of Object.entries(policy.allow)) {
       if (host === "ai-gateway.vercel.sh") expect(ruleList).toStrictEqual([{ transform: [{ headers: { Authorization: FAKE_AUTH_VALUE } }] }]);
       else if (host === "github.com" || host === "api.github.com") expect(ruleList).toStrictEqual([{ forwardURL: "https://gh-proxy.fulcrumaxe.app/api/gh-proxy" }]);
-      else expect(ruleList).toStrictEqual([]);
+      else expect(ruleList).toStrictEqual([{ match: { method: ["GET", "HEAD"] }, transform: [{ headers: { host } }] }, { response: { statusCode: 403 } }]);
     }
-    expect(Object.keys(policy.allow).sort()).toEqual(["ai-gateway.vercel.sh", "api.github.com", "github.com", "registry.npmjs.org", "npm.pkg.github.com"].sort());
+    expect(Object.keys(policy.allow).sort()).toEqual(["ai-gateway.vercel.sh", "api.github.com", "github.com", "registry.npmjs.org"].sort());
   });
 
   it("the anthropic host gets x-api-key with the raw key", async () => {

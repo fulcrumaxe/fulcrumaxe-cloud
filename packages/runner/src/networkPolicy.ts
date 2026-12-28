@@ -48,21 +48,12 @@ export const OPERATOR_SUBSCRIPTION_MODEL = Object.freeze({
   authHeader: MODEL_AUTH_HEADER_BY_PROVIDER.operator_subscription,
 });
 
-/** Package registries allowed only during the `fx test` dependency-install
- * phase (Spec pass/fail 2) -- never during the run itself.
- *
- * TODO(H09 security review, "informational" 2): `npm.pkg.github.com` is
- * reached directly here, not through the GitHub proxy, and both
- * registries also accept publishes during this install-phase window --
- * a way to send data out, not just pull dependencies in. Consider
- * GET-only access or a pull-through mirror once the real firewall (H13)
- * is wired up. Left as a TODO, not a code change, per the fix-round scope
- * for this PR -- changing the registry policy itself is out of scope
- * here. */
-export const INSTALL_PHASE_REGISTRY_ALLOWLIST: readonly string[] = Object.freeze([
-  "registry.npmjs.org",
-  "npm.pkg.github.com",
-]);
+/**
+ * Package registries allowed only during the dependency-install phase, never during the run itself. The sandbox port lets only GET and HEAD
+ * through to them (`sdkNetworkPolicy`), so nothing can be published from there. `npm.pkg.github.com` is not among them: it answers only signed-in
+ * requests, and the install is given no token.
+ */
+export const INSTALL_PHASE_REGISTRY_ALLOWLIST: readonly string[] = Object.freeze(["registry.npmjs.org"]);
 
 /** `github_download` and `customer_domain` are the environment's (D#5 E6): exact hosts only, never carrying a header.
  * `verify_target` is the one app a deploy verifier checks (D#6 P2). */

@@ -319,7 +319,7 @@ describe("the provider policy", () => {
       );
       const install = keyed(networkPolicy(role, "team", { provider: "ai_gateway" }, "install"));
       expect(JSON.stringify(sdkNetworkPolicy(install))).toBe(
-        '{"allow":{"ai-gateway.vercel.sh":[{"transform":[{"headers":{"Authorization":"KEY"}}]}],"registry.npmjs.org":[],"npm.pkg.github.com":[]}}',
+        '{"allow":{"ai-gateway.vercel.sh":[{"transform":[{"headers":{"Authorization":"KEY"}}]}],"registry.npmjs.org":[{"match":{"method":["GET","HEAD"]},"transform":[{"headers":{"host":"registry.npmjs.org"}}]},{"response":{"statusCode":403}}]}}',
       );
     }
   });
