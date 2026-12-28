@@ -322,6 +322,15 @@ describe("createOperator: Close asks first, in the app's own dialog", () => {
     expect(op.state).toMatchObject({ confirm: false, phase: "idle", text: "" });
   });
 
+  it("a 500 with an unknown code keeps the dialog open with the generic fallback sentence, and the server text is never shown", async () => {
+    const { op, done } = make(fakeCall(fail(500, "something_new")));
+    await op.press(ITEM, "close");
+    await op.confirmClose(ITEM);
+    expect(op.state).toMatchObject({ phase: "error", confirm: true, text: approveSentenceFor("something_new") });
+    expect(op.state.text).not.toContain("server text");
+    expect(done).toEqual([]);
+  });
+
   it("the dialog cannot be dismissed, or confirmed twice, while the request is out", async () => {
     let release;
     const call = vi.fn(() => new Promise((r) => (release = r)));
