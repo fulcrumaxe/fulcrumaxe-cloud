@@ -5,6 +5,8 @@ import type { ExecutionTargetRegistry } from "@fx/runner";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { setPendingHooks } from "@fx/core/src/pendingWork.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
+import { NO_CHANGE_CLOSE_REF_PREFIX } from "@fx/core/src/work-items/noChange.js";
+import { closeWorkItem, reopenWorkItem } from "@fx/core/src/work-items/operatorMoves.js";
 import type { CiGate } from "../../src/review/ciWait.js";
 import { recordRunFollowUps } from "../../src/review/followUps.js";
 import { recordRound } from "../../src/review/roundDecision.js";
@@ -246,6 +248,59 @@ describe("follow-ups recorded with a review round [pg]", () => {
       // The part that has it already does not take it a second time, whatever became of the item.
       await raise(accountId, a, { title: "Pin the close path", file: "test/close.test.ts" });
       expect(await rowsOf(a)).toHaveLength(1);
+    });
+
+    /** Part a raises one follow-up and the item made of it is open at triaged, with an owner of the account who can close and reopen it. */
+    async function madeFromA() {
+      const { accountId, a, b } = await split();
+      await raise(accountId, a, { title: "Pin the close path", file: "test/close.test.ts" });
+      const repoId = (await db.admin.query<{ repo_id: string }>("SELECT repo_id FROM work_items WHERE id = $1", [a])).rows[0]!.repo_id;
+      const made = randomUUID();
+      await seedWorkItem(db.admin, accountId, made, repoId, { ghNumber: 79 });
+      await db.admin.query("UPDATE work_item_follow_ups SET child_id = $2 WHERE work_item_id = $1", [a, made]);
+      const userId = randomUUID();
+      await db.admin.query("INSERT INTO users (id, email) VALUES ($1, $2)", [userId, `${userId}@example.test`]);
+      await db.admin.query("INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, 'owner')", [accountId, userId]);
+      const person = { pool: db.runWriterPool, principal: { accountId, userId, role: "owner" as const } };
+      const moved = (sourceRef: string) =>
+        withTenant(db.runWriterPool, accountId, (c) => recordStage(c, { workItemId: made, toStage: "closed", at: new Date(), source: "control_plane", sourceRef }));
+      return { accountId, a, b, made, person, moved };
+    }
+    const SAID = 'Kept as a note: a person closed the follow-up "Pin the close path" of another part. w (file: ';
+
+    it.each(["Close", "a withdrawn approval"] as const)("closed by a person (%s): the same title, or the same file, of another part is a note that says so", async (how) => {
+      const { accountId, a, b, made, person, moved } = await madeFromA();
+      if (how === "Close") await closeWorkItem(person, made, null);
+      else await moved("withdraw:some-proposal");
+      await raise(accountId, b, { title: "pin the CLOSE path", file: "test/other.test.ts" }, { title: "Pin criterion 15", file: "test/close.test.ts" }, { title: "Unrelated", file: "test/x.test.ts" });
+      expect(await rowsOf(b)).toEqual([
+        { title: "Pin criterion 15", disposition: "note", why: `${SAID}test/close.test.ts)` },
+        { title: "Unrelated", disposition: "child", why: "w (file: test/x.test.ts)" },
+        { title: "pin the CLOSE path", disposition: "note", why: `${SAID}test/other.test.ts)` },
+      ]);
+      // The part that has it already does not take it a second time.
+      await raise(accountId, a, { title: "Pin the close path", file: "test/close.test.ts" });
+      expect(await rowsOf(a)).toHaveLength(1);
+    });
+
+    it.each([`${NO_CHANGE_CLOSE_REF_PREFIX}run`, "superseded:other-item"])("closed by the platform (%s): the same title of another part is an item again", async (sourceRef) => {
+      const { accountId, b, moved } = await madeFromA();
+      await moved(sourceRef);
+      await raise(accountId, b, { title: "Pin the close path", file: "test/close.test.ts" });
+      expect((await rowsOf(b)).map((r) => [r.disposition, r.why])).toEqual([["child", "w (file: test/close.test.ts)"]]);
+    });
+
+    it("closed by a person and opened again, only the newest state counts: open it holds the file, and closed by the platform afterwards it comes back", async () => {
+      const { accountId, b, made, person, moved } = await madeFromA();
+      await closeWorkItem(person, made, null);
+      await reopenWorkItem(person, made);
+      await raise(accountId, b, { title: "Second", file: "test/close.test.ts" });
+      expect((await rowsOf(b)).map((r) => [r.disposition, r.why])).toEqual([
+        ["note", 'Kept as a note: the follow-up "Pin the close path" of another part already changes this file. w (file: test/close.test.ts)'],
+      ]);
+      await moved(`${NO_CHANGE_CLOSE_REF_PREFIX}run`);
+      await raise(accountId, b, { title: "Pin the close path", file: "test/close.test.ts" });
+      expect((await rowsOf(b)).map((r) => [r.title, r.disposition])).toEqual([["Pin the close path", "child"], ["Second", "note"]]);
     });
 
     it("a row from before the file was kept is compared by title only", async () => {
