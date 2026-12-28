@@ -27,9 +27,9 @@ describe("readFollowUps", () => {
 
   it("an entry that names the file it would change is read as before, with the path in its why; a missing, empty or broken path makes it a note", () => {
     const read = (file: unknown) => readFollowUps("succeeded", { follow_ups: [{ title: "t", why: "w", ...(file === undefined ? {} : { file }) }] })[0]!;
-    for (const file of ["src/a.ts", "./src/new-file.ts", "docs/read me.md", ".github/workflows/ci.yml"]) expect(read(file), file).toEqual({ title: "t", why: `w (file: ${file.replace(/^\.\//, "")})` });
+    for (const file of ["src/a.ts", "./src/new-file.ts", "docs/read me.md", ".github/workflows/ci.yml"]) expect(read(file), file).toEqual({ title: "t", why: `w (file: ${file.replace(/^\.\//, "")})`, file: file.replace(/^\.\//, "") });
     const written: Array<[unknown, string]> = [["/src/a.ts", "src/a.ts"], ["docs/", "docs"], [["src/a.ts"], "src/a.ts"], ["/vercel/sandbox/repo/src/a.ts", "src/a.ts"]];
-    for (const [file, path] of written) expect(read(file), JSON.stringify(file)).toEqual({ title: "t", why: `w (file: ${path})` });
+    for (const [file, path] of written) expect(read(file), JSON.stringify(file)).toEqual({ title: "t", why: `w (file: ${path})`, file: path });
     for (const file of [undefined, "", "  ", null, 3, [], ["a", "b"], [3], "/", "/vercel/sandbox/repo", "~/x", "../x", "/../x", "a/../b", "a//b", "C:/x", "https://x.example/a", "a\\b", "a\nb", "x".repeat(201)]) {
       expect(read(file), JSON.stringify(file)).toEqual({ title: "t", why: `${NOTE_ONLY_PREFIX}w`, confirm_only: true });
     }
