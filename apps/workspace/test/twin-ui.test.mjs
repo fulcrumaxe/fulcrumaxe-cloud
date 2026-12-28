@@ -1148,6 +1148,30 @@ describe("Merge and Check again on the Repos twin card", () => {
     }
   });
 
+  it("a check that fails or still runs is named; a head with no checks is asked about, and only the next click on the same pull request confirms", async () => {
+    const refusals = { failed: Object.assign(fail(409, "twin_checks_failed"), { check: "lint" }), running: Object.assign(fail(409, "twin_checks_pending"), { check: "build" }), none: fail(409, "twin_no_checks") };
+    let answer = refusals.failed;
+    const m = await mount(item({ publish_pr: 7 }), { [`POST /api/v1/twins/${TWIN}/merge`]: () => { if (answer) throw answer; return { merged: true, already: false, pr: 8 }; } });
+    const press = async () => { click(byId(m.el, "repos-twin-merge")); await flush(); };
+    await press();
+    expect(text(byId(m.el, "repos-twin-error"))).toBe("The check “lint” is failing on the pull request. Nothing was merged. Fix it on GitHub, then try again.");
+    answer = refusals.running;
+    await press();
+    expect(text(byId(m.el, "repos-twin-error"))).toContain("The check “build” is still running.");
+    answer = refusals.none;
+    await press();
+    expect(text(byId(m.el, "repos-twin-error"))).toBe("This repo ran no checks on the pull request. Press Merge again to merge it without checks.");
+    // Another pull request was never asked about.
+    m.cur.row = item({ publish_pr: 8 });
+    answer = refusals.failed;
+    await press();
+    answer = refusals.none;
+    await press();
+    answer = null;
+    await press();
+    expect(posts(m.call).map((p) => p[2])).toEqual([{ pr: "publish" }, { pr: "publish" }, { pr: "publish" }, { pr: "publish", confirm_no_checks: true }, { pr: "publish" }, { pr: "publish", confirm_no_checks: true }]);
+  });
+
   it("Check again is one POST with no body, answers with the twin as it reads now, and says the counts follow", async () => {
     const m = await mount(item({ merged_count: null }), { [`POST /api/v1/twins/${TWIN}/check`]: item({ merged_count: 2, new_changes_count: 0 }) });
     expect(allById(m.el, "repos-twin-line").map(text)).toContain("Waiting to publish: not checked yet");

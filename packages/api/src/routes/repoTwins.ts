@@ -21,7 +21,7 @@ export const twinRouteDeps: {
   closePublishPr: ((input: { accountId: string; userId: string; twinId: string }) => Promise<unknown>) | null;
   closeSyncPr: ((input: { accountId: string; userId: string; twinId: string }) => Promise<unknown>) | null;
   /** D#845 ON-27d4c: Merge. Merges the open publish pull request through the App (set by the app). With none, the route answers 503 `not_configured`. */
-  mergePr: ((input: { accountId: string; userId: string; twinId: string }) => Promise<TwinMergeAnswer>) | null;
+  mergePr: ((input: { accountId: string; userId: string; twinId: string; confirmNoChecks?: boolean }) => Promise<TwinMergeAnswer>) | null;
   /** D#845 ON-27f: the open issues of the twin's public repository (set by the app). With none, the route answers 503 `not_configured`. */
   listIssues: ((input: { accountId: string; userId: string; twinId: string }) => Promise<TwinIssuesAnswer>) | null;
   /** D#845 ON-27f: brings one public issue into the private twin (set by the app). With none, the route answers 503 `not_configured`. */
@@ -50,7 +50,8 @@ export type TwinBringAnswer =
 export type TwinMergeAnswer =
   | { result: "merged" | "already"; pr: number }
   | { result: "not_found" | "no_open_pr" | "pr_changed" | "pr_blocked" | "github_unavailable" }
-  | { result: "twin_state"; state: string };
+  | { result: "twin_state"; state: string }
+  | { result: "checks_unread" | "checks_failed" | "checks_pending" | "no_checks"; check: string | null; sentence: string };
 
 const enabled = (): void => {
   if (!twinRouteDeps.enabled) throw new ApiError(503, "not_configured", "private twins are not available yet");
@@ -93,7 +94,7 @@ async function fromRunnerRefusal<T>(run: () => Promise<T>): Promise<T> {
     throw error;
   }
 }
-const mergeBody = z.object({ pr: z.literal("publish") }).strict();
+const mergeBody = z.object({ pr: z.literal("publish"), confirm_no_checks: z.boolean().optional() }).strict();
 const modeBody = z
   .object({
     mode: z.enum(["publish", "two_repo"]),
@@ -418,10 +419,10 @@ export const repoTwinRoutes: RouteEntry[] = [
     operationId: "mergeRepoTwinPr",
     summary: "Merge the twin's open publish pull request through the GitHub App",
     description:
-      "Owner or admin; `{id}` is the twin. `pr` must be `publish`: the publish pull request on the public repo (the sync pull request is the engine's to merge, so a `sync` request is a validation error). The number and repository are the cloud's own records, never the request's. A publish pull request whose head the cloud has not recorded, or whose head moved, is `twin_pr_changed`. The App makes the merge as one squash at the head it just read, so a pull request that moved is refused. A pull request GitHub will not merge yet (a required check or review) is `twin_pr_blocked`: finish it on GitHub.",
+      "Owner or admin; `{id}` is the twin. `pr` must be `publish`: the publish pull request on the public repo (the sync pull request is the engine's to merge, so a `sync` request is a validation error). The number and repository are the cloud's own records, never the request's. A publish pull request whose head the cloud has not recorded, or whose head moved, is `twin_pr_changed`. The App makes the merge as one squash at the head it just read, so a pull request that moved is refused. A pull request GitHub will not merge yet (a required check or review) is `twin_pr_blocked`: finish it on GitHub. Before the call every check and status of that head is read, required or not: one that failed is `twin_checks_failed`, one still running (or none yet on a commit younger than ten minutes) is `twin_checks_pending`, a list that could not be read in full is `twin_checks_unread` (`data.check` names a failed or running check). A head with no checks at all is `twin_no_checks`; sending `confirm_no_checks: true` merges it.",
     extraResponses: {
       "404": "`not_found`: no such twin.",
-      "409": "`twin_state` (the twin is not ready, paused or in conflict; `data.state` is what it is), `twin_no_pr` (no such pull request is open), `twin_pr_changed` (it was closed or its head moved: look at it again) or `twin_pr_blocked` (GitHub will not merge it yet).",
+      "409": "`twin_state` (the twin is not ready, paused or in conflict; `data.state` is what it is), `twin_no_pr` (no such pull request is open), `twin_pr_changed` (it was closed or its head moved: look at it again) `twin_pr_blocked` (GitHub will not merge it yet), or `twin_checks_failed`, `twin_checks_pending`, `twin_checks_unread`, `twin_no_checks` (the head's checks).",
       "503": "`not_configured` (private twins are not on yet, or no GitHub App) or `github_unavailable`.",
     },
     minRole: "admin",
@@ -434,8 +435,13 @@ export const repoTwinRoutes: RouteEntry[] = [
       enabled();
       assertRepoIdShape(input.params.id!);
       if (twinRouteDeps.mergePr === null) throw new ApiError(503, "not_configured", "merging is not available now");
-      const out = await twinRouteDeps.mergePr({ accountId: ctx.principal.accountId, userId: ctx.principal.userId, twinId: input.params.id! });
+      const out = await twinRouteDeps.mergePr({ accountId: ctx.principal.accountId, userId: ctx.principal.userId, twinId: input.params.id!, ...((input.body as z.infer<typeof mergeBody>).confirm_no_checks === true ? { confirmNoChecks: true } : {}) });
       switch (out.result) {
+        case "checks_unread":
+        case "checks_failed":
+        case "checks_pending":
+        case "no_checks":
+          throw new ApiError(409, out.result === "no_checks" ? "twin_no_checks" : `twin_${out.result}`, out.sentence, undefined, out.check === null ? undefined : { check: out.check });
         case "merged":
         case "already":
           return { merged: true, already: out.result === "already", pr: out.pr };

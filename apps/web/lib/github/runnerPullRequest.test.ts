@@ -72,6 +72,45 @@ describe("createAppRunPullRequestPort", () => {
     expect(await closed.engineUpdateOwnRequiredCheck({ repo: REPO, number: 4, head })).toBe(false);
   });
 
+  it("the head's checks are read on that same read-only client, in full or not at all", async () => {
+    const head = "a".repeat(40);
+    const answer = (rollup: unknown, errors?: unknown[]) => ({ status: 200, body: { data: { repository: { pullRequest: { headRefOid: head, createdAt: "2026-12-09T10:00:00Z", commits: { nodes: [{ commit: { oid: head, committedDate: "2026-12-10T10:00:00Z", statusCheckRollup: rollup } }] } } } }, ...(errors ? { errors } : {}) } });
+    const run = (name: string, status: string, conclusion: string | null) => ({ name, status, conclusion });
+    const list = (nodes: unknown[], hasNextPage = false) => ({ contexts: { pageInfo: { hasNextPage }, nodes } });
+    const read = async (res: { status: number; body: unknown }, at = head) => {
+      const t = setup(() => res);
+      const out = await t.port.headChecks({ repo: REPO, number: 4, head: at });
+      expect(t.opened.map((o) => (o as unknown[])[0])).toEqual(["engine_checks_read"]);
+      return out;
+    };
+    const nodes = [
+      run("ok", "COMPLETED", "SUCCESS"), run("skipped", "COMPLETED", "SKIPPED"), run("neutral", "COMPLETED", "NEUTRAL"),
+      ...["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].map((c) => run(c, "COMPLETED", c)),
+      ...["QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED"].map((s) => run(s, s, null)),
+      { context: "s-ok", state: "SUCCESS" }, { context: "s-error", state: "ERROR" }, { context: "s-failure", state: "FAILURE" }, { context: "s-pending", state: "PENDING" }, { context: "s-expected", state: "EXPECTED" },
+    ];
+    expect(await read(answer(list(nodes)))).toEqual({
+      read: true, youngSince: "2026-12-10T10:00:00.000Z", total: nodes.length,
+      red: ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE", "s-error", "s-failure"],
+      running: ["QUEUED", "IN_PROGRESS", "WAITING", "PENDING", "REQUESTED", "s-pending", "s-expected"],
+    });
+    expect(await read(answer(null))).toMatchObject({ read: true, total: 0 });
+    // Refused, another head, more than a page, no list and an unknown entry are never "no checks".
+    for (const [what, res, at] of [
+      ["refused", answer(null, [{ type: "FORBIDDEN" }]), head], ["another head", answer(list([])), "b".repeat(40)],
+      // What GitHub answers a token without `contents`: no commit at all.
+      ["no commit", { status: 200, body: { data: { repository: { pullRequest: { headRefOid: head, createdAt: "2026-12-09T10:00:00Z", commits: { nodes: [null] } } } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "commits", "nodes", 0] }] } }, head],
+      ["no key", answer(undefined), head], ["no page info", answer({ contexts: { nodes: [] } }), head], ["unknown entry", answer(list([{ title: "x" }])), head], ["500", { status: 500, body: {} }, head],
+    ] as const) expect(await read(res, at), what).toEqual({ read: false });
+    expect(await read(answer(list(nodes.slice(0, 1), true)))).toEqual({ read: false, tooMany: true });
+    // A pull request opened after its commit was made is as young as the pull request.
+    const late = answer(null);
+    late.body.data.repository.pullRequest.createdAt = "2026-12-11T10:00:00Z";
+    expect(await read(late)).toMatchObject({ youngSince: "2026-12-11T10:00:00.000Z" });
+    const closed = createAppRunPullRequestPort({ open: async () => Promise.reject(new Error("mint refused")) });
+    expect(await closed.headChecks({ repo: REPO, number: 4, head })).toEqual({ read: false });
+  });
+
   it("a call outside the allowlist never reaches the client (the fence is applied by the port, not by this file)", async () => {
     const t = setup(() => ({ status: 200, body: {} }));
     // Closing is allowed, but pull request number -1 is not a number the allowlist accepts: the wrapper throws before the client is asked.

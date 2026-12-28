@@ -188,6 +188,8 @@ export async function api(method, path, body, signal, opts) {
       if (data && typeof data.setup_id === "string" && UUID.test(data.setup_id)) failure.setupId = data.setup_id.toLowerCase();
       // A 409 interview_exists names the live interview (data.data.session_id): a UUID, never text.
       if (data && data.data && typeof data.data.session_id === "string" && UUID.test(data.data.session_id)) failure.sessionId = data.data.session_id;
+      // A 409 twin_checks_failed or twin_checks_pending names the check (data.data.check): GitHub's text, drawn as text only.
+      if (data && data.data && typeof data.data.check === "string" && data.data.check !== "" && data.data.check.length <= 240) failure.check = data.data.check;
       // A 409 public_survey_consent_required names the commit and the machine the consent card speaks of (data.sha7: seven hex characters; data.machine: the machine's name, drawn as text only).
       if (data && typeof data.sha7 === "string" && /^[0-9a-f]{7}$/.test(data.sha7)) failure.sha7 = data.sha7;
       if (data && typeof data.machine === "string" && data.machine !== "" && data.machine.length <= 100) failure.machine = data.machine;

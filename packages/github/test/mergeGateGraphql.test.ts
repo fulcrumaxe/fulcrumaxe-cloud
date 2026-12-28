@@ -71,7 +71,7 @@ const without = (d: Doc, key: string): Doc => {
 
 describe("the eight pinned documents (snapshot: changing one is a reviewed edit)", () => {
   it("the required-checks read is a string of its own: its client takes it for the pinned repository only, and the merge gate's never", () => {
-    expect(REQUIRED_CHECKS_READ_DOCUMENT).toMatchInlineSnapshot(`"query EngineUpdateRequiredChecks($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name isRequired(pullRequestNumber: $number) } ... on StatusContext { context isRequired(pullRequestNumber: $number) } } } } } } } } } }"`);
+    expect(REQUIRED_CHECKS_READ_DOCUMENT).toMatchInlineSnapshot(`"query EngineUpdateRequiredChecks($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid createdAt commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes { ... on CheckRun { name status conclusion isRequired(pullRequestNumber: $number) } ... on StatusContext { context state isRequired(pullRequestNumber: $number) } } } } } } } } } }"`);
     const body = { query: REQUIRED_CHECKS_READ_DOCUMENT, variables: { owner: "acme", name: "widgets", number: 7 } };
     const repo = { owner: "acme", name: "widgets" };
     expect(pinnedRequiredChecksBody(body, repo)).toEqual(body);

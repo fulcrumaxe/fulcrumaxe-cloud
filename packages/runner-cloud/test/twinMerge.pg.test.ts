@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { configureErrorReporter, type ErrorClass } from "@fx/telemetry";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { RunPullRequestError, mergeTwinPr, type SetupInstallPort } from "../src/index.js";
+import type { HeadChecks } from "../src/runPullRequest.js";
 import { harness, type Harness } from "./helpers.js";
 
 const PUB_HEAD = "a".repeat(40);
@@ -53,9 +54,15 @@ describe("merge a twin's open publish pull request [pg]", () => {
   type Repo = { id: string; owner: string; name: string };
   interface Calls { reads: Array<{ repo: Repo; number: number }>; merges: Array<{ repo: Repo; number: number; sha: string }> }
   /** The App port: `pr` is what GitHub shows now; a merge at any other head is "changed", and `merge` can force "blocked" or a throw. `onMerge` runs just before GitHub answers (a test's seam for what happens meanwhile). */
-  function port(pr: Pr, o: { merge?: "blocked" | "throw-retryable"; onMerge?: () => Promise<void> } = {}): { port: SetupInstallPort; calls: Calls } {
+  const GREEN: HeadChecks = { read: true, youngSince: "2026-12-01T10:00:00.000Z", red: [], running: [], total: 1 };
+  function port(pr: Pr, o: { merge?: "blocked" | "throw-retryable"; onMerge?: () => Promise<void>; checks?: HeadChecks } = {}): { port: SetupInstallPort; calls: Calls } {
     const calls: Calls = { reads: [], merges: [] };
     const p = {
+      async headChecks(i: { repo: Repo; number: number; head: string }) {
+        // The checks asked for are the public pull request's, at the head that would be merged.
+        expect(i).toEqual({ repo: expect.objectContaining({ name: "widgets" }), number: 41, head: PUB_HEAD });
+        return o.checks ?? GREEN;
+      },
       async installPullRequest(i: { repo: Repo; number: number }) {
         calls.reads.push(i);
         return pr === null ? null : { ...pr, mergedByApp: false, files: [], totalCount: 0, complete: true };
@@ -146,6 +153,32 @@ describe("merge a twin's open publish pull request [pg]", () => {
     const r = await rig();
     expect(await run(r, port(OPEN(PUB_HEAD), { merge: "throw-retryable" }).port)).toEqual({ result: "github_unavailable" });
     expect(await run(r, undefined)).toEqual({ result: "github_unavailable" });
+  });
+
+  it("publishes only on checks read in full and passed: a failed or running one, an unread list and a young empty one refuse and name it; an old empty one needs the confirmation", async () => {
+    const r = await rig();
+    const cases: Array<[HeadChecks, string, string | null]> = [
+      [{ ...(GREEN as Extract<HeadChecks, { read: true }>), red: ["lint\u202e\n now"], total: 2 }, "checks_failed", "lint now"],
+      [{ ...(GREEN as Extract<HeadChecks, { read: true }>), running: ["build"] }, "checks_pending", "build"],
+      [{ read: false }, "checks_unread", null],
+      [{ read: true, youngSince: new Date().toISOString(), red: [], running: [], total: 0 }, "checks_pending", null],
+      [{ ...(GREEN as Extract<HeadChecks, { read: true }>), total: 0 }, "no_checks", null],
+    ];
+    for (const [checks, result, check] of cases) {
+      const { port: p, calls } = port(OPEN(PUB_HEAD), { checks });
+      expect(await run(r, p), result).toMatchObject({ result, check });
+      expect(calls.merges, result).toEqual([]);
+    }
+    expect(await audit(r)).toEqual([]);
+    // A confirmation lets an empty list through and nothing else.
+    for (const [checks, result] of cases.slice(0, 4)) {
+      const { port: p, calls } = port(OPEN(PUB_HEAD), { checks });
+      expect(await mergeTwinPr({ appUserPool: h.deps().appUserPool, setupInstall: p }, { accountId: r.who.accountId, userId: r.who.userId }, r.twinId, { confirmNoChecks: true })).toMatchObject({ result });
+      expect(calls.merges, result).toEqual([]);
+    }
+    const { port: p, calls } = port(OPEN(PUB_HEAD), { checks: cases[4]![0] });
+    expect(await mergeTwinPr({ appUserPool: h.deps().appUserPool, setupInstall: p }, { accountId: r.who.accountId, userId: r.who.userId }, r.twinId, { confirmNoChecks: true })).toEqual({ result: "merged", pr: 41 });
+    expect(calls.merges).toEqual([expect.objectContaining({ sha: PUB_HEAD })]);
   });
 
   it("a merge this call made writes one twin.merged audit row for the person (twin, pr, number only); already, changed, blocked, closed, a refusal and an unreachable GitHub write none", async () => {

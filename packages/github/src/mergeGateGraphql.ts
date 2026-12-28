@@ -41,7 +41,7 @@ export const MERGE_QUEUE_REMOVAL_DOCUMENT =
  * `EngineUpdateRequiredChecks` in @fx/runner-cloud (a test in apps/web holds them together).
  */
 export const REQUIRED_CHECKS_READ_DOCUMENT =
-  "query EngineUpdateRequiredChecks($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name isRequired(pullRequestNumber: $number) } ... on StatusContext { context isRequired(pullRequestNumber: $number) } } } } } } } } } }";
+  "query EngineUpdateRequiredChecks($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid createdAt commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes { ... on CheckRun { name status conclusion isRequired(pullRequestNumber: $number) } ... on StatusContext { context state isRequired(pullRequestNumber: $number) } } } } } } } } } }";
 
 /** The largest request body the allowance accepts, measured on the JSON the client would send. */
 export const MERGE_GATE_GRAPHQL_MAX_BYTES = 4096;

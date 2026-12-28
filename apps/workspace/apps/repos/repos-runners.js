@@ -1363,11 +1363,15 @@ export function createTwinController({ call = api, signal, repoId, canChange = (
     if (state.busy || !state.row) return false;
     state.busy = true; state.error = ""; state.notice = "";
     let done = false;
+    // A repo with no checks is asked about first: the confirmation travels with the next click on the same pull request, and with no other.
+    const key = state.row.id + ":" + state.row.publish_pr, confirmed = state.noChecks === key;
+    state.noChecks = "";
     try {
-      await call("POST", "/api/v1/twins/" + state.row.id + "/merge", { pr: "publish" }, signal);
+      await call("POST", "/api/v1/twins/" + state.row.id + "/merge", confirmed ? { pr: "publish", confirm_no_checks: true } : { pr: "publish" }, signal);
       done = true;
     } catch (e) {
       if (aborted(e)) return false;
+      if (e && e.code === "twin_no_checks") state.noChecks = key;
       state.error = twinRefusal(e);
     }
     state.busy = false;

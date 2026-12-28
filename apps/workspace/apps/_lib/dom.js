@@ -666,6 +666,8 @@ const TWIN_BY_CODE = {
   twin_no_pr: "That pull request isn't open any more. The card was read again.",
   twin_pr_changed: "The pull request was closed or changed on GitHub. The card was read again; look it over, then merge.",
   twin_pr_blocked: "GitHub will not merge this yet; it may need a passing check or a review first. Finish those on GitHub, then try again.",
+  twin_checks_unread: "The checks on the pull request could not be read, so nothing was merged. Try again.",
+  twin_no_checks: "This repo ran no checks on the pull request. Press Merge again to merge it without checks.",
   twin_rules_changed: "The rule file changed again since you looked. The card was read again; review the new change, then approve.",
   twin_not_private: TWIN_NOT_PRIVATE,
   issue_not_open: "That issue is closed or is a pull request, so it can't be brought. The list was read again.",
@@ -675,6 +677,10 @@ const TWIN_BY_CODE = {
 export function twinRefusal(e) {
   const code = e && typeof e.code === "string" ? e.code : "";
   if (Object.hasOwn(TWIN_BY_CODE, code)) return TWIN_BY_CODE[code];
+  // The checks of the public pull request: the one refusal that names something, the check, which is GitHub's text and is drawn as text.
+  const check = e && typeof e.check === "string" && e.check !== "" ? e.check : "";
+  if (code === "twin_checks_failed") return (check ? "The check “" + check + "”" : "A check") + " is failing on the pull request. Nothing was merged. Fix it on GitHub, then try again.";
+  if (code === "twin_checks_pending") return check ? "The check “" + check + "” is still running. Nothing was merged. Try again when it has finished." : "The checks on the pull request have not started yet. Nothing was merged. Try again in a few minutes.";
   if (e && e.status === 403) return "Only an owner or admin can change this.";
   return "That didn't go through. Try again.";
 }

@@ -79,7 +79,9 @@ describe("the install summary and merge [pg]", () => {
     const claim = (await claimSetupInstall(h.opsPool)) as SetupInstallClaim;
     expect(claim.setupId).toBe(setupId);
     expect(await completeSetupInstall({ pool: h.opsPool, port }, claim)).toBe("opened");
-    const number = repo.pulls.find((p) => p.head === BRANCH)!.number;
+    const opened = repo.pulls.find((p) => p.head === BRANCH)!;
+    opened.checks = "SUCCESS";
+    const number = opened.number;
     return { who, setupId, fake, repo, port, number, runner, names };
   }
   const depsFor = (r: Rig, over: Record<string, unknown> = {}) => h.deps({ setupInstall: r.port, ...over });
@@ -474,6 +476,26 @@ describe("the install summary and merge [pg]", () => {
       r.repo.mergeBlocked = false;
       expect((await installMergeRun(depsFor(r), as(r), r.setupId)).status).toBe(200);
       expect(await audit(r.who.accountId)).toHaveLength(1);
+    });
+
+    it("a failed, running or unreadable check, required or not, refuses the merge in one sentence; a head with no check merges on the click once the commit is ten minutes old", async () => {
+      const r = await rig();
+      const pull = r.repo.pulls.find((p) => p.number === r.number)!;
+      const said = async () => installMergeRun(depsFor(r), as(r), r.setupId).then(() => "merged", (e: { code: string; message: string }) => `${e.code}: ${e.message}`);
+      pull.checks = "FAILURE";
+      expect(await said()).toBe('install_pr_blocked: The check "optional" is failing on the pull request. Fix it on GitHub, then try again.');
+      pull.checks = "PENDING";
+      expect(await said()).toBe('install_pr_blocked: The check "optional" is still running. Try again when it has finished.');
+      pull.checks = "SUCCESS";
+      r.fake.inject = { label: /A1 EngineUpdateRequiredChecks/, reply: { status: 200, body: { data: null, errors: [{ type: "FORBIDDEN" }] } } };
+      expect(await said()).toBe("install_pr_blocked: The cloud could not read the checks on the pull request. Try again.");
+      pull.checks = undefined;
+      expect(await said()).toBe("install_pr_blocked: No check has reported on the pull request yet. Try again in a few minutes.");
+      expect(merges(r)).toBe(0);
+      expect(await audit(r.who.accountId)).toEqual([]);
+      pull.committedAt = "2026-01-01T00:00:00Z";
+      expect(await said()).toBe("merged");
+      expect(merges(r)).toBe(1);
     });
 
     it("a setup at another step, a failed one and a name that is no id are refused; another account's setup is 404 and GitHub is never asked", async () => {

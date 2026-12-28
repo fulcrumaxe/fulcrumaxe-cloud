@@ -68,6 +68,8 @@ export interface FakePullRequest {
   requiredChecks?: string[];
   /** D#587: the head commit's committer date (ISO); absent is "now" (a commit pushed a moment ago). */
   committedAt?: string;
+  /** When the pull request was opened (ISO); absent is long ago, so the commit's date decides how young the head is. */
+  createdAt?: string;
   /** D#587: the method the merge call named, kept when it merged. */
   mergedWith?: string;
   /** D#587: the pull request's head is a branch of another repository (a fork). */
@@ -450,18 +452,29 @@ export class FakeGithub implements GithubClient {
   }
 
   /**
-   * `EngineUpdateMerge` (A40): the repository's default branch and merge settings, and the pull request's state, branch names, head commit, mergeability and the rollup of the head commit's checks. A number with no pull request answers
+   * `EngineUpdateMerge` (A40): the repository's default branch and merge settings, and the pull request's state, branch names, head commit and mergeability (no check: those are A41's). A number with no pull request answers
    * `pullRequest: null` (GitHub's answer for one that does not exist is a NOT_FOUND error with a null field; this one asks for the field under a repository that exists, so it is a plain null).
    */
-  /** `EngineUpdateRequiredChecks` (A41): the head's checks and whether the base requires each. A token without `checks` and `statuses` gets GitHub's refusal beside whatever else it may read. */
+  /**
+   * `EngineUpdateRequiredChecks` (A41): the head's checks and whether the base requires each. A token without `checks` and `statuses` gets GitHub's refusal beside whatever else it may read,
+   * and one without `contents` cannot read the commit at all (the answer GitHub gave on 2026-12-27: a null node and FORBIDDEN at it).
+   */
   private gqlEngineUpdateRequiredChecks(v: Record<string, unknown>, token: FakeToken): GithubResponse {
     const repo = this.repoOf(String(v.owner), String(v.name));
     const pr = repo?.pulls.find((p) => p.number === Number(v.number));
     if (!repo || !pr) return ok({ data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository." }] });
     const head = repo.branches.get(pr.head)?.oid ?? "0".repeat(40);
-    if (token.checksRead !== true) return ok({ data: { repository: { pullRequest: { headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: null } }] } } } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"], message: "Resource not accessible by integration" }] });
-    const contexts = { nodes: ["optional", ...(pr.requiredChecks ?? [])].map((name, i) => ({ name, isRequired: i > 0 })) };
-    return ok({ data: { repository: { pullRequest: { headRefOid: head, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: pr.checks === undefined ? null : { contexts } } }] } } } } });
+    const createdAt = pr.createdAt ?? "2026-01-01T00:00:00Z";
+    if (token.contentsRead !== true) return ok({ data: { repository: { pullRequest: { headRefOid: head, createdAt, commits: { nodes: [null] } } } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "commits", "nodes", 0], message: "Resource not accessible by integration" }] });
+    if (token.checksRead !== true) return ok({ data: { repository: { pullRequest: { headRefOid: head, createdAt, commits: { nodes: [{ commit: { oid: head, statusCheckRollup: null } }] } } } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"], message: "Resource not accessible by integration" }] });
+    // The first check carries the fixture's state: a check run that failed or still runs, or an old commit status (`ERROR`, `EXPECTED`). The others passed.
+    const nodes = ["optional", ...(pr.requiredChecks ?? [])].map((name, i) => {
+      const state = i === 0 ? pr.checks : "SUCCESS";
+      if (state === "ERROR" || state === "EXPECTED") return { context: name, state, isRequired: i > 0 };
+      return { name, status: state === "PENDING" ? "IN_PROGRESS" : "COMPLETED", conclusion: state === "PENDING" ? null : state === "FAILURE" ? "FAILURE" : "SUCCESS", isRequired: i > 0 };
+    });
+    const commit = { oid: head, committedDate: pr.committedAt ?? new Date().toISOString(), statusCheckRollup: pr.checks === undefined ? null : { contexts: { pageInfo: { hasNextPage: false }, nodes } } };
+    return ok({ data: { repository: { pullRequest: { headRefOid: head, createdAt, commits: { nodes: [{ commit }] } } } } });
   }
 
   private gqlEngineUpdateMerge(v: Record<string, unknown>): GithubResponse {
@@ -472,7 +485,7 @@ export class FakeGithub implements GithubClient {
     const base = { nameWithOwner: `${repo.owner}/${repo.name}`, defaultBranchRef: repo.branches.size === 0 ? null : { name: repo.defaultBranch }, squashMergeAllowed: allowed.squash, mergeCommitAllowed: allowed.merge, rebaseMergeAllowed: allowed.rebase };
     if (!pr) return ok({ data: { repository: { ...base, pullRequest: null } } });
     const head = repo.branches.get(pr.head)?.oid ?? "0".repeat(40);
-    const commit = { oid: head, committedDate: pr.committedAt ?? new Date().toISOString(), statusCheckRollup: pr.checks === undefined ? null : { state: pr.checks } };
+    const commit = { oid: head };
     return ok({
       data: {
         repository: {
@@ -657,7 +670,7 @@ export class FakeGithub implements GithubClient {
  * against the real client in packages/github (setupLabels.test.ts) and apps/web (runnerPullRequest.test.ts); this keeps the port tests from passing on a path the live kind would refuse.
  */
 /** What the fake knows of the client behind a call: whether its token holds `contents: write`, and the one repository an installation token covers (absent: no limit). */
-export type FakeToken = { contentsWrite: boolean; /** The token holds `checks: read` and `statuses`: GitHub refuses a check's fields to one that does not. */ checksRead?: boolean; repo?: { owner: string; name: string } };
+export type FakeToken = { contentsWrite: boolean; /** The token holds `checks: read` and `statuses`: GitHub refuses a check's fields to one that does not. */ checksRead?: boolean; /** The token holds `contents` (read or write): without it GitHub gives no commit. */ contentsRead?: boolean; repo?: { owner: string; name: string } };
 export type FakeInstallationKind = "runner_pr" | "setup_labels" | "setup_finish" | "merge_gate" | "setup_ready" | "issue_read" | "twin_issue" | "engine_checks_read";
 export function installationKindClient(fake: FakeGithub, kind: FakeInstallationKind, repo?: { owner: string; name: string }): GithubClient {
   const repoRoot = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/;
@@ -687,7 +700,7 @@ export function installationKindClient(fake: FakeGithub, kind: FakeInstallationK
         fake.denied++;
         return Promise.reject(new Error(`installationHttp: path_refused (${kind}: ${req.method} ${req.path})`));
       }
-      return fake.request(req, { contentsWrite: kind === "setup_ready" || kind === "merge_gate", checksRead: kind === "merge_gate" || kind === "engine_checks_read", ...(repo ? { repo } : {}) });
+      return fake.request(req, { contentsWrite: kind === "setup_ready" || kind === "merge_gate", checksRead: kind === "merge_gate" || kind === "engine_checks_read", contentsRead: kind === "runner_pr" || kind === "setup_ready" || kind === "merge_gate" || kind === "engine_checks_read", ...(repo ? { repo } : {}) });
     },
   };
 }

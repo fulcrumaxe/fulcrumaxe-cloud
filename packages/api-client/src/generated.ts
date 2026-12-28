@@ -3107,6 +3107,7 @@ export interface Operations {
     query: undefined;
     body: {
       pr: "publish";
+      confirm_no_checks?: boolean;
     };
     response: {
       merged: boolean;

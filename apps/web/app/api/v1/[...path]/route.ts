@@ -118,7 +118,7 @@ twinRouteDeps.closePublishPr = ({ accountId, userId, twinId }) => closeTwinPubli
 // D#845 ON-27d3: and the sync pull request it still has open on the private repository (closed through the App, as the install's pull request is).
 twinRouteDeps.closeSyncPr = ({ accountId, userId, twinId }) => closeTwinSyncPr({ appUserPool: appUserPool(), setupInstall: createAppRunPullRequestPort() }, { accountId, userId }, twinId);
 // D#845 ON-27d4c: Merge on the card merges the twin's open publish pull request through the App, as the install pull request's Merge does (one squash at the head it read).
-twinRouteDeps.mergePr = ({ accountId, userId, twinId }) => mergeTwinPr({ appUserPool: appUserPool(), setupInstall: createAppRunPullRequestPort() }, { accountId, userId }, twinId);
+twinRouteDeps.mergePr = ({ accountId, userId, twinId, confirmNoChecks }) => mergeTwinPr({ appUserPool: appUserPool(), setupInstall: createAppRunPullRequestPort() }, { accountId, userId }, twinId, { confirmNoChecks });
 // D#845 ON-27f: the card's list of the public repo's open issues, and Bring into the private repo (the App's issues write on the twin's private repo; the visibility is read live before the write).
 twinRouteDeps.listIssues = ({ accountId, userId, twinId }) => listTwinIssues(runnerDeps(), { accountId, userId }, twinId);
 // D#845 (private twin made on the person's machine): the create is a signed job for the person's own machine, and the read shows its progress and the machines that could take one; neither holds a GitHub permission of ours.
