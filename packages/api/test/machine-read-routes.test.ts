@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
@@ -18,6 +19,9 @@ import { CATALOG_TTL_MS, catalogDeps, clearCatalogCache, getCatalog, resolvePres
 import { getServer, listServers, machineServerDeps } from '../src/machines/servers.js';
 import { insertRunner } from '@fx/db/test/helpers/runnerFixtures.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 const API = 'http://localhost/api/v1';
 const ORIGIN = 'https://cloud.example.test';

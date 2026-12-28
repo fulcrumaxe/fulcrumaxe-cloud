@@ -22,10 +22,16 @@ import { getFeatures } from './features.js';
   // shows an off surface; the apps then stay as today's Deny-by-default decisions make them.
   window.FULCSurfaces = {
     _flags: null,
+    _engineNew: true,
     // Surface keys are lower-case words (engine, pipeline, hosted_plans, ...); `engine` is always on.
     on(key) {
       if (key === 'engine') return true;
       return !!this._flags && this._flags[key] === true;
+    },
+    // The sentence to show in place of anything that would start something new in the engine, or "" while the engine takes new things. The server refuses
+    // those either way (packages/db/src/forgeIntake.ts, the same sentence); only an answer that says `engine_new: false` hides them.
+    engineClosed() {
+      return this._engineNew === false ? 'New engine projects, engine plans and servers are not offered. What you already have keeps working.' : '';
     },
     _apply(map) {
       // A later answer with no usable map must not keep the earlier one: fail closed to unknown (null).
@@ -180,6 +186,7 @@ import { getFeatures } from './features.js';
       this._defaultType = null;
       this._applyDefault(d.default);
       window.FULCSurfaces._apply(d.surfaces);
+      window.FULCSurfaces._engineNew = d.engine_new !== false;
       this._applyDecisions(d.entitlements || d.decisions || {});
       // One notification per answer; the answer replaced the decisions, so it always counts as a change.
       this._notify();

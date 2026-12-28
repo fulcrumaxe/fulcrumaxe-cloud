@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
@@ -15,6 +16,9 @@ import { getServer, listServers, machineServerDeps, type PriceTriple, type Serve
 import { NOT_IN_TOKEN_PROJECT_MESSAGE, advanceServer, deleteManagedServer, ensureCredential, markDeleteFailed, sweepOrphans } from '../src/machines/lifecycle.js';
 import { DELETE_RUN_MAX_MINUTES, projectServerState, removeProjectOfServer, startProjectServerDelete } from '../src/machines/projectServer.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 const BASE = 'http://localhost/api/v1/machine-servers';
 const newToken = (): string => randomBytes(48).toString('base64').replace(/[^A-Za-z0-9]/g, '').padEnd(64, 'x').slice(0, 64);

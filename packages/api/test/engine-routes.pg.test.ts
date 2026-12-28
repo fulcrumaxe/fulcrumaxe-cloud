@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
@@ -15,6 +16,9 @@ import { AccountPoller } from '../src/sse/poller.js';
 import { eventually, openSse, startServer } from './helpers/sse.js';
 import { engineRoutes as engineReadRoutes, engineSettingsDeps } from '../src/routes/engine.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 const woken: string[] = [];
 const marked: string[] = [];

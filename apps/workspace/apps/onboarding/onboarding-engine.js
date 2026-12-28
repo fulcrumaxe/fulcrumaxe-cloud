@@ -260,6 +260,8 @@ function budgetLinked(text, env) {
 const act = (id, label, app) => ({ id, label, app });
 /** An action the app runs itself (a purchase), not a hand-off to another app. */
 const run = (id, label) => ({ id, label, run: true });
+/** The sentence to show instead of anything that starts something new in the engine, or "" (shell/core/entitlements.js). */
+const engineClosed = () => (typeof window !== "undefined" && window.FULCSurfaces?.engineClosed?.()) || "";
 /**
  * D#845 ON-22: the project step's plan gate. The price is plan data (`ctx.price`, from GET /api/plans), never a literal here; without it the line says only what to do.
  * `plan_ended` shows even on a placed project (its engine is stopped); the others only while the project is still to be placed.
@@ -268,7 +270,13 @@ function planGate(v, gate, ctx) {
   const price = typeof ctx.price === "number" && Number.isFinite(ctx.price) ? " (" + usd(ctx.price) + " a month per engine)" : "";
   // An engine was just added and the step has not caught up with the provider yet: say so instead of offering the purchase again.
   if (ctx.planAdded && ctx.planNote && (gate === "plan_required" || gate === "engine_quantity")) { v.lines.push(ctx.planNote); return; }
-  if (gate === "plan_required") { v.lines.push("Pick the Engine plan to run the engine" + price); v.actions.push(run("choose_plan", "Choose plan")); }
+  // Nothing can be bought: say so, and offer the way to remove the project instead of waiting for a plan that cannot come.
+  const closed = engineClosed();
+  if (closed && (gate === "plan_required" || gate === "engine_quantity" || gate === "plan_ended")) {
+    v.lines.push(gate === "plan_ended" ? "Plan ended: the engine is stopped" : gate === "engine_quantity" ? "Every engine on your plan is in use." : "This project has no Engine plan to run on.");
+    v.lines.push(closed);
+    v.actions.push(act("open_repos", "Open Repos", "repos"));
+  } else if (gate === "plan_required") { v.lines.push("Pick the Engine plan to run the engine" + price); v.actions.push(run("choose_plan", "Choose plan")); }
   else if (gate === "engine_quantity") { v.lines.push("Every engine on your plan is in use. Add an engine to place another project."); v.actions.push(run("add_engine", "Add an engine")); }
   else if (gate === "plan_ended") { v.lines.push("Plan ended: the engine is stopped"); v.actions.push(run("renew", "Renew")); }
   else if (gate === "account_held") v.lines.push("This account is on hold, so an engine can't be placed right now");
@@ -665,6 +673,8 @@ export function placeRefusal(e, name) {
   if (code === "repo_not_new") return { code, text: (name || "This repo") + " already has code, so it can't be set up as a new project. Confirm it as an existing project instead." };
   if (code === "repo_new_unknown") return { code, text: "GitHub didn't say whether " + (name || "this repo") + " is empty. Try again in a minute." };
   if (code === "machine_not_eligible" && typeof e.reason === "string" && Object.hasOwn(NOT_ELIGIBLE_BY_REASON, e.reason)) return { code, text: NOT_ELIGIBLE_BY_REASON[e.reason], reason: e.reason };
+  if (code === "forge_closed") return { code, text: engineClosed() || "That isn't offered.", also: "" };
+  if (Object.hasOwn(PLACE_BY_CODE, code) && engineClosed() && ["engine", "plan", "renew"].includes(PLACE_BY_CODE[code][1])) return { code, text: PLACE_BY_CODE[code][0].split(/(?<=\.) (?=Add|Pick)/)[0].replace("Pick the Engine plan to run the engine.", "This project has no Engine plan to run on.") + " " + engineClosed(), also: "" };
   if (Object.hasOwn(PLACE_BY_CODE, code)) return { code, text: PLACE_BY_CODE[code][0], also: PLACE_BY_CODE[code][1] || "", ...(code === "setup_exists" && e && typeof e.setupId === "string" ? { setupId: e.setupId } : {}) };
   const status = e && typeof e.status === "number" ? e.status : 0;
   return { code, text: Object.hasOwn(PLACE_BY_STATUS, status) ? PLACE_BY_STATUS[status] : "The project couldn't be placed. Try again." };
@@ -931,7 +941,7 @@ export function mountProjectPicker(host, env) {
       h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-heading" }, "Choose a project"),
       S.data.repos.length ? h("ul", { class: "ob-issues", "aria-label": "Your repos" }, S.data.repos.map((r) => h("li", null, h("button", { type: "button", class: "ob-btn ob-repo", "data-testid": "ob-pick-repo", "data-repo": r.id, onClick: () => choose(r, false) }, bdi(r.name), " · ", pickVisibility(r.visibility), fixed && S.where.has(r.id) ? [" · runs on ", bdi(S.where.get(r.id).name)] : ""))))
         : p("You have no repos yet. Create a new project.", "ob-pick-empty"),
-      btn("create", "Create a new project", () => go("create")), btn("reload", "Reload the list", reload),
+       engineClosed() ? p(engineClosed(), "ob-pick-closed") : btn("create", "Create a new project", () => go("create")), btn("reload", "Reload the list", reload),
     ];
   }
   start();

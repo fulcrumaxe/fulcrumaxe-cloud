@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -166,6 +167,7 @@ describe('repo sync wiring (D#2 H17b-2)', () => {
   });
 
   it('added runs the sync after commit; a failing sync is logged without names and never fails the delivery', async () => {
+    expect(forgeIntake.open).toBe(false); // the engine takes nothing new, and the cloud pipeline is untouched by that
     const a = await account();
     const inst = await install(a);
     const warn = vi.fn();

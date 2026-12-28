@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,6 +14,9 @@ import { ROUTES } from '../src/routes/index.js';
 import { engineSettingsDeps } from '../src/routes/engine.js';
 import { classify, type Facts } from '../src/routes/new-project-interview.js';
 import { synthetic } from '../../interview/test/fixtures/syntheticManifest.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 type Vis = 'private' | 'public' | 'unknown';
 type Newness = 'new' | 'existing' | 'unknown';

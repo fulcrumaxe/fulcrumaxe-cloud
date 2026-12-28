@@ -22,6 +22,13 @@ import { ORIGIN } from "../../runner-cloud/test/helpers.js";
  * recording beside it, and drop an old one only when that release is no longer allowed to connect.
  *
  * Each request is replayed with the cloud's clock set to the second it was signed, so its signature verifies unchanged.
+ *
+ * What this does not cover. The contents are chosen inputs given to the released client, not the traffic of a running `fx-runner run`. The route files of
+ * `apps/web` around these handlers are not run. `check` (a job with a repository check) and `conflict_attest` (a conflict round) on done are not recorded.
+ *
+ * Where the released code puts the fields a claim, heartbeat, events batch or done only sometimes carries (tag v0.1.20, `packages/fx-runner/src`):
+ * claim `capacity`, `verify_sign_in`, `sandboxes`, `sandbox_acks`, `machine_acks`, `host_load` and heartbeat `sandboxes`: `daemon/client.ts`, `claim` and
+ * `heartbeat`; done `session_id` and `context_ledger`: the same file, `done`.
  */
 type Name = "hello" | "claim" | "heartbeat" | "events" | "done" | "status_poll";
 const recorded = JSON.parse(readFileSync(new URL("./fixtures/runner-v0.1.20.json", import.meta.url), "utf8")) as {
@@ -130,6 +137,14 @@ describe("released runner v0.1.20 [pg]", () => {
     const stored = await admin.query<{ capabilities: string[] }>("SELECT capabilities FROM runner_capabilities WHERE runner_id = $1", [runnerId]);
     expect([...stored.rows[0]!.capabilities].sort()).toEqual([...(sent("hello").capabilities as string[])].sort());
 
+    // The optional fields are in the recording: a name the cloud no longer reads would turn the reply into a 400, since every message is strict.
+    expect(keys(sent("claim"))).toEqual(["capacity", "host_load", "machine_acks", "sandbox_acks", "sandboxes", "verify_sign_in"]);
+    expect(keys(sent("claim").capacity)).toEqual(["heavy", "light", "limited_by"]);
+    expect(sent("claim").sandboxes).toHaveLength(1);
+    expect(keys(sent("heartbeat"))).toEqual(["lease_generation", "run_id", "sandboxes"]);
+    expect((sent("events").events as object[]).flatMap(Object.keys)).toEqual(expect.arrayContaining(["activity", "file_path", "exit_code", "duration_ms", "usage", "engine_version", "stage"]));
+    expect(keys(sent("done").context_ledger)).toEqual(["basis", "cache_read", "cache_write", "compactions", "context_window", "first_turn_input", "last_context", "memory", "peak_context", "sections", "tool_call_counts", "tool_output_bytes"]);
+
     const claim = await replay("claim");
     expect(keys(claim)).toEqual(["app_backend_digest", "lease_generation", "run_id", "signed_job"]);
     expect(claim).toMatchObject({ run_id: recorded.run_id, lease_generation: sent("heartbeat").lease_generation });
@@ -139,11 +154,11 @@ describe("released runner v0.1.20 [pg]", () => {
 
     const beat = await replay("heartbeat");
     expect(keys(beat)).toEqual(["app_backend_digest", "continue", "lease_expires_at", "sandboxes_recorded"]);
-    expect(beat.continue).toBe(true);
+    expect(beat).toMatchObject({ continue: true, sandboxes_recorded: true });
 
     const events = await replay("events");
     expect(keys(events)).toEqual(["accepted", "continue", "duplicates", "lease_expires_at"]);
-    expect(events).toMatchObject({ accepted: 1, duplicates: 0, continue: true });
+    expect(events).toMatchObject({ accepted: 6, duplicates: 0, continue: true });
 
     fake.pushBranch(fake.repos.get("acme/widgets")!, `fx/${recorded.run_id}-g${String(claim.lease_generation)}`, { files: [{ path: "src/footer.ts", changeType: "ADDED" }], aheadBy: 1 });
     const done = await replay("done");

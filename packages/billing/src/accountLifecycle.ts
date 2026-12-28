@@ -1,3 +1,4 @@
+import { forgeIntake } from '@fx/db/src/forgeIntake.js';
 import { reportError } from '@fx/telemetry';
 import { revokeRunnerWake } from '@fx/core/src/pendingWork.js';
 import type { PoolClient } from 'pg';
@@ -576,6 +577,8 @@ export async function createCheckoutSession(
   if (!account) return { ok: false, reason: 'account_not_found' };
 
   const isEngine = input.plan === 'engine';
+  // No new engine sale or raise: paying, settling and lowering what an account already holds do not come through here.
+  if (isEngine && !forgeIntake.open) return { ok: false, reason: 'forge_closed' };
   if (!isEngine && !isLegalPlan(input.plan)) return { ok: false, reason: 'invalid_plan' };
   const quantity = isEngine ? (input.quantity ?? 1) : 1;
   if (isEngine && !isValidEngineQuantity(quantity)) return { ok: false, reason: 'invalid_quantity' };

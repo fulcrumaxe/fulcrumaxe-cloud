@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { seedF2, type F2Fixture } from "@fx/db/test/helpers/members.js";
@@ -11,6 +12,9 @@ import { harness, newKey, registerKey, respond, signed, type Harness, type TestK
  * [pg] An idle, healthy machine takes a project, and a refusal says why. The refusal for a load the cloud has not heard lately wakes the account's runners (a push into the no-database
  * wake store, no poll), the runner's next claim carries a fresh reading, and the same confirm then goes through. Every other reason is named and wakes nothing.
  */
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
+
 describe("confirming a project on an idle machine [pg]", () => {
   let h: Harness;
   let seq = 8_300_000 + Math.floor(Math.random() * 100_000);

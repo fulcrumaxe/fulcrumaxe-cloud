@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
@@ -11,6 +12,9 @@ import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { bridgePhase, bridgePlan } from '@fx/db/src/engineBridgeConnect.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 const woken: string[] = [];
 vi.mock('@fx/core/src/pendingWork.js', async (importOriginal) => ({
@@ -453,5 +457,21 @@ describe('engine bridge connect: the routes [pg]', () => {
       expect(bridgePlan([r({ protocol_ok: false }), r({ online: false })])).toBe('old');
       expect(bridgePlan([r({ protocol_ok: false }), r({})])).toBe('send');
     });
+  });
+
+  it('with nothing new taken, a repo the engine never had cannot be connected; one a runner has reported bridging still can', async () => {
+    forgeIntake.open = false;
+    try {
+      const f = await fixture();
+      const res = await connect(f.owner, f.repo);
+      expect(res.status).toBe(409);
+      expect(await code(res)).toBe('forge_closed');
+      expect(await rows(f.owner.accountId)).toEqual([]);
+      await reported(f.owner.accountId, f.runner, f.repo, null);
+      const again = await connect(f.owner, f.repo);
+      expect(again.status === 409 ? await code(again) : 'taken').not.toBe('forge_closed');
+    } finally {
+      forgeIntake.open = true;
+    }
   });
 });

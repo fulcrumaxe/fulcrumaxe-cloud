@@ -1,3 +1,4 @@
+import { forgeIntake } from '@fx/db/src/forgeIntake.js';
 import { randomUUID } from 'node:crypto';
 import { reportError } from '@fx/telemetry';
 import { enginePricePerMonthUsd } from '@fx/spend';
@@ -256,6 +257,7 @@ async function setEngineQuantityAuthorized(ctx: BillingCtx, input: { accountId: 
   const row = await withPlatformOps(ctx.pool, async (client) => (await client.query<EngineAccountRow>(ENGINE_ACCOUNT_SQL, [input.accountId])).rows[0] ?? null);
   if (!row) return { ok: false, reason: 'account_not_found' };
   seen.from = row.engine_quantity ?? 0;
+  if (!forgeIntake.open && input.quantity > seen.from) return { ok: false, reason: 'forge_closed' };
   const standing = engineStanding(row);
   if (standing.kind !== 'paying') {
     const reason = standing.kind === 'not_paying' ? 'subscription_not_paying' : 'no_subscription';

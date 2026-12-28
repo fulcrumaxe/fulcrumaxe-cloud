@@ -1,3 +1,4 @@
+import { FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE, engineHasHadSql, forgeIntake } from "@fx/db/src/forgeIntake.js";
 import type { PoolClient } from "pg";
 import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { engineCoverageRefusal, readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
@@ -69,6 +70,21 @@ export const placementCoverage: EngineCoverageCheck = async (client, { accountId
 };
 
 const sameSet = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && new Set(a).size === a.length && a.every((x) => b.includes(x));
+
+/** Whether the account pays for an engine that no project uses. */
+export const hasSpareEngine = async (client: PoolClient, accountId: string): Promise<boolean> => (await readEngineCoverage(client, accountId, true)).state === "covered";
+
+/**
+ * While the engine takes nothing new (forgeIntake.ts), a set-up may still begin where the engine has had the repository, or where the account already pays
+ * for an engine that no project uses: what is paid may be used, and nothing new can be bought. 409 `forge_closed` otherwise. The caller holds the
+ * account's quantity lock and calls this before its first write.
+ */
+export async function requireSetupAllowed(client: PoolClient, accountId: string, repoId: string): Promise<void> {
+  if (forgeIntake.open) return;
+  if ((await client.query<{ had: boolean }>(engineHasHadSql({ bridged: false }), [accountId, repoId])).rows[0]!.had) return;
+  if (await hasSpareEngine(client, accountId)) return;
+  throw new RunnerHttpError(409, FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE);
+}
 
 /** The oldest setup of the repo that is not done or removed. Names the account and the repo itself, on top of row security. */
 export async function firstLiveSetup(client: PoolClient, accountId: string, repoId: string): Promise<string | null> {
@@ -144,6 +160,8 @@ export async function placeProjectRoute(deps: RunnerCloudDeps, principal: Sessio
         ? (await client.query<{ kind: "existing" | "new"; phase: string }>("SELECT kind, phase FROM project_setups WHERE account_id = $1 AND id = $2", [accountId, first])).rows[0]
         : undefined;
       if (first && !kept) throw setupExists(first);
+      // A first set-up may be something new. Finishing one that has begun (FU-427) is not.
+      if (!first) await requireSetupAllowed(client, accountId, repoId);
       // The index is the arbiter: a writer that loses the race lands here, and reads the winner's id.
       let setupId: string;
       if (first && kept) setupId = first;

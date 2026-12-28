@@ -1,3 +1,4 @@
+import { forgeIntake } from '../src/forgeIntake.js';
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -60,6 +61,9 @@ const VALID: Record<string, object> = {
 };
 
 /** Engine bridge EB-4 (migration 1027): the closed event shape, row security on every table, the switches, the prune and the owner's delete. */
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
+
 describe('engine bridge tables [pg]', () => {
   let adminPool: Pool;
   let admin: PoolClient;

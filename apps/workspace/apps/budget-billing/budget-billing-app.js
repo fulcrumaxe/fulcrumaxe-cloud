@@ -202,7 +202,8 @@ export async function changeEngineTotal(body, step, { confirm, post, read }) {
 const priceWords = (n) => (typeof n === "number" && Number.isFinite(n) ? (Number.isInteger(n) ? "$" + n : money(n)) + " a month per live engine" : "");
 
 /**
- * What the row says and offers for a read body. `ui` is { failed, hint }: a failed read, and the standing a refusal just taught (`no_subscription`, `not_paying`, `payment`).
+ * What the row says and offers for a read body. `ui` is { failed, hint, closed }: a failed read, the standing a refusal just taught (`no_subscription`, `not_paying`, `payment`),
+ * and the sentence for an engine that takes nothing new, with which neither "Choose plan" nor "+" is offered (lowering and the portal stay).
  * Returns null when the row is hidden, else { kind, price, paid, live, lines, choose, portal, plus, minus, hint, retry }; plus/minus are null or { disabled }.
  */
 export function engineModel(body, ui = {}) {
@@ -214,7 +215,7 @@ export function engineModel(body, ui = {}) {
   const m = { kind, price: priceWords(body.price_usd_month), paid: kind === "ended" || kind === "none" ? null : body.paid_quantity, live: body.live_count, overPaid: body.over_paid === true && Number.isInteger(body.paid_quantity) && Number.isInteger(body.live_count) ? ENGINE_COPY.overPaid(body.paid_quantity, body.live_count, body.can_change === true) : "", lines: [], choose: false, portal: false, plus: null, minus: null, hint: "", retry: false };
   const atMin = body.paid_quantity <= body.min_quantity;
   if (kind === "none") m.lines.push(ENGINE_COPY.none);
-  else if (kind === "ended") m.lines.push(dateWords(body.ended_at) ? ENGINE_COPY.endedOn(dateWords(body.ended_at)) : ENGINE_COPY.ended);
+  else if (kind === "ended") m.lines.push(!ui.closed && dateWords(body.ended_at) ? ENGINE_COPY.endedOn(dateWords(body.ended_at)) : ENGINE_COPY.ended);
   else if (kind === "past_due") m.lines.push(ENGINE_COPY.pastDue);
   else if (kind === "not_paying") m.lines.push(ENGINE_COPY.notPaying);
   if (!owner) {
@@ -228,6 +229,11 @@ export function engineModel(body, ui = {}) {
     m.plus = { disabled: frozen || kind === "past_due" || body.paid_quantity >= body.max_quantity };
     m.minus = { disabled: frozen || atMin };
     if (!frozen && atMin && body.live_count > 0) m.hint = ENGINE_COPY.parkFirst;
+  }
+  if (ui.closed && (m.choose || m.plus)) {
+    delete m.choose;
+    delete m.plus;
+    m.lines.push(ui.closed);
   }
   return m;
 }
@@ -959,7 +965,7 @@ export function mountBudgetBilling(host) {
     );
   }
 
-  const engineView = () => engineNode(engineModel(state.engine, { failed: state.failed.engine === true, hint: state.engineHint }), state.engine, { total: changeEngines, choose: chooseEngines, portal: () => openPortal(undefined, "bb-engine-portal"), retry: loadEngine }, engineNotice, state.busy || waiting());
+  const engineView = () => engineNode(engineModel(state.engine, { failed: state.failed.engine === true, hint: state.engineHint, closed: window.FULCSurfaces?.engineClosed?.() || "" }), state.engine, { total: changeEngines, choose: chooseEngines, portal: () => openPortal(undefined, "bb-engine-portal"), retry: loadEngine }, engineNotice, state.busy || waiting());
 
   function shareView() {
     if (!hosted() || !state.account) return null;

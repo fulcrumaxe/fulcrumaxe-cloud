@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import https from 'node:https';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,9 @@ import { STRIPE_API_VERSION, reconcileStripeClient, type StripeLike } from '../s
 import { resetPlanPriceCheck } from '../src/priceCheck.js';
 import { seedAccountWithMember } from './helpers/seed.js';
 import { startStrictStripe, resetPriceShapes, type FakeSubscription, type StrictStripe } from './helpers/strictStripe.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 /**
  * PH-4.10p (PH-4.8-F2, CWE-778): every money move a member starts, and every plan, status or quantity change the webhook applies, leaves one audit row.

@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -17,6 +18,9 @@ import { ghError, pagedListing, strictGithubFetch } from "../../../../../../../.
  * Accept, version and JSON rules, listings with total_count), lands in `repos`, and is then confirmed onto a machine. Its visibility is read through the real
  * `GET /repos/{owner}/{repo}` contract. What the fake cannot do faithfully: GitHub's rate limits, abuse detection and the exact wording of every error.
  */
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
+
 describe("create a repo, pick it, set it up [pg]", () => {
   let pg: EphemeralPostgres;
   const pools = guardedPools();

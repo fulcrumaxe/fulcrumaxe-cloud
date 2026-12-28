@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import https from 'node:https';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +18,9 @@ import { STRIPE_API_VERSION, reconcileStripeClient, type StripeLike } from '../s
 import { seedAccountWithMember } from './helpers/seed.js';
 import { startStrictStripe, setPriceShape, resetPriceShapes, type FakeSubscription, type StrictStripe } from './helpers/strictStripe.js';
 import { resetPlanPriceCheck } from '../src/priceCheck.js';
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 /**
  * D#845 ON-22a against real Postgres and the REAL stripe SDK, over TLS, to the strict Stripe fake: one subscription holding up to two items (a hosted plan,
@@ -1248,5 +1252,20 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
       server.world.failNext.push(500, 500, 500);
       expect(await createCheckoutSession(ctx(fresh), input(fresh, { plan: 'engine', quantity: 1 }))).toEqual({ ok: false, reason: 'stripe_unavailable' });
     });
+  });
+
+  it('with nothing new taken, more engines cannot be bought and nothing is written at the provider; fewer still can', async () => {
+    forgeIntake.open = false;
+    try {
+      const t = await billed([{ priceId: ENGINE, quantity: 2 }]);
+      await admin.query('UPDATE accounts SET engine_quantity = 2 WHERE id = $1', [t.accountId]);
+      const set = (quantity: number) => setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity, stripe: like() });
+      expect(await set(3)).toEqual({ ok: false, reason: 'forge_closed' });
+      expect(writes()).toHaveLength(0);
+      expect((await set(1)).ok).toBe(true);
+      expect(distinctWrites()).toBeGreaterThan(0);
+    } finally {
+      forgeIntake.open = true;
+    }
   });
 });

@@ -1,3 +1,4 @@
+import { FORGE_CLOSED_CODE, FORGE_CLOSED_SENTENCE, engineHadSql, engineHasHadSql, forgeIntake } from './forgeIntake.js';
 import type { PoolClient } from 'pg';
 import { writeEngineAudit } from './engineAudit.js';
 
@@ -29,8 +30,8 @@ export async function lockEngineBridge(client: Pick<PoolClient, 'query'>): Promi
 
 /** Operate would cover a repo that was not read as private before the lock. `code` is the API's 409 code. */
 export class EngineOperateRefusal extends Error {
-  constructor(readonly code: 'operate_public_pending' | 'repo_visibility_unknown') {
-    super(code === 'operate_public_pending' ? "Operate isn't available for public repos yet. The engine can watch this repo, but won't act on it." : "GitHub didn't say whether that repository is public or private. Try again in a minute");
+  constructor(readonly code: 'operate_public_pending' | 'repo_visibility_unknown' | typeof FORGE_CLOSED_CODE) {
+    super(code === FORGE_CLOSED_CODE ? FORGE_CLOSED_SENTENCE : code === 'operate_public_pending' ? "Operate isn't available for public repos yet. The engine can watch this repo, but won't act on it." : "GitHub didn't say whether that repository is public or private. Try again in a minute");
   }
 }
 
@@ -52,6 +53,20 @@ function refuseUnlessOperateRead(before: EngineBridgeSettings, repoIds: readonly
   if (unknown) throw new EngineOperateRefusal('repo_visibility_unknown');
 }
 
+/** While nothing new is taken (forgeIntake.ts): a repo this write would newly operate, or newly tick, must be one the engine has had. */
+async function refuseNewToEngine(client: Pick<PoolClient, 'query'>, before: EngineBridgeSettings, operate: boolean, repoIds: readonly string[] | undefined): Promise<void> {
+  const final = repoIds ?? before.repo_ids;
+  const account = (await client.query<{ id: string }>(`SELECT NULLIF(current_setting('app.account_id', true), '')::uuid AS id`)).rows[0]!.id;
+  const operatedBefore = new Set(before.operate_enabled ? before.repo_ids : []);
+  const ticked = new Set(before.repo_ids);
+  for (const id of final) {
+    const operated = operate && !operatedBefore.has(id);
+    if (!operated && ticked.has(id)) continue;
+    const { rows } = await client.query<{ had: boolean }>(engineHasHadSql({ bridged: false }), [account, id]);
+    if (!rows[0]!.had) throw new EngineOperateRefusal(FORGE_CLOSED_CODE);
+  }
+}
+
 /**
  * Applies a change to the switches and the ticked repos, one audit row per facet that actually changed (`engine_bridge.settings_changed`, payload `kind` of
  * `watch_on`, `watch_off`, `operate_on`, `operate_off`, `repo_added` or `repo_removed`, plus `repo_id` for the repo kinds). Turning watch off while operate is on
@@ -69,6 +84,7 @@ export async function setEngineBridgeSettings(
   const operate = patch.operate_enabled ?? before.operate_enabled;
   // Fail closed: the gate runs whenever operate is on after this write, and a caller with no read passes an empty map (every repo then counts as unknown).
   if (operate) refuseUnlessOperateRead(before, patch.repo_ids, operateRead);
+  if (!forgeIntake.open) await refuseNewToEngine(client, before, operate, patch.repo_ids);
   await client.query(
     `INSERT INTO engine_bridge_settings (account_id, watch_enabled, operate_enabled, updated_by)
      VALUES (NULLIF(current_setting('app.account_id', true), '')::uuid, $1, $2, $3)
@@ -115,8 +131,9 @@ export async function readEngineSettingsView(client: Pick<PoolClient, 'query'>, 
     `SELECT r.id, CASE WHEN r.gh_owner IS NOT NULL AND r.gh_name IS NOT NULL THEN r.gh_owner || '/' || r.gh_name END AS full_name, r.execution_mode, b.runner_id AS bridged_runner_id
        FROM repos r
        LEFT JOIN LATERAL (SELECT s.runner_id FROM engine_sessions s WHERE s.repo_id = r.id AND s.account_id = r.account_id ORDER BY s.created_at DESC, s.id LIMIT 1) b ON true
-      WHERE r.account_id = NULLIF(current_setting('app.account_id', true), '')::uuid
+      WHERE r.account_id = NULLIF(current_setting('app.account_id', true), '')::uuid${forgeIntake.open ? '' : ` AND (${engineHadSql('r.account_id', 'r.id', { bridged: false })} OR r.id = ANY($1::uuid[]))`}
       ORDER BY r.gh_owner, r.gh_name, r.id`,
+    forgeIntake.open ? [] : [s.repo_ids],
   );
   const on = new Set(s.repo_ids);
   return {

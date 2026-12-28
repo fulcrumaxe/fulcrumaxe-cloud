@@ -30,6 +30,8 @@ if (!FULC || typeof FULC.register !== "function") {
 }
 
 const UNAVAILABLE = "Runners aren't available right now.";
+/** The sentence to show instead of anything that starts something new in the engine, or "" (shell/core/entitlements.js). */
+const engineClosed = () => (typeof window !== "undefined" && window.FULCSurfaces?.engineClosed?.()) || "";
 const ADD_ID = "runners-add";
 const copyText = async (value) => {
   try {
@@ -763,7 +765,7 @@ function mountApp(contentEl, launchArg) {
       from, title: SWITCH_ACTION + "?", label: "Switch project", off: !ok,
       body: ok
         ? h("div", null, h("p", { "data-testid": "runners-switch-words" }, switchSentence(m.running)), h("label", { for: "runners-switch-to" }, "Use " + m.name + " for"), pick)
-        : h("p", { "data-testid": "runners-switch-none" }, targets ? "You have no other repository to use it for. Add one in Repos first." : "Your repositories couldn't be loaded. Try again in a minute."),
+        : h("p", { "data-testid": "runners-switch-none" }, targets ? (engineClosed() ? "There is no other project to switch to. " + engineClosed() : "You have no other repository to use it for. Add one in Repos first.") : "Your repositories couldn't be loaded. Try again in a minute."),
       run: () => switchProject(m.runningId, m.id, pick.value, m.running, { signal: ac.signal }), done: () => machines.load(),
     });
   }
@@ -876,7 +878,9 @@ function mountApp(contentEl, launchArg) {
       return h("span", { class: "runners-control" }, button(a.label, { id: from, "aria-disabled": a.why ? "true" : "false", "aria-describedby": a.why ? from + "-why" : null, "data-testid": "runners-srv-" + a.id }, () => !a.why && go()),
         a.why ? h("span", { id: from + "-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, a.why) : null);
     });
-    if (engineFull.has(s.id) && s.state === "parked" && admin) {
+    if (engineFull.has(s.id) && s.state === "parked" && admin && engineClosed()) {
+      acts.push(h("span", { class: "runners-reason runners-muted", "data-testid": "runners-reason" }, engineClosed()));
+    } else if (engineFull.has(s.id) && s.state === "parked" && admin) {
       const owner = !!(fleet.state.fleet && fleet.state.fleet.role === "owner"); // the billing route is owner-only
       const eid = sid(s, "add-engine");
       acts.push(h("span", { class: "runners-control" }, button(ADD_ENGINE, { id: eid, "aria-disabled": owner ? "false" : "true", "aria-describedby": owner ? null : eid + "-why", "data-testid": "runners-srv-add-engine" }, () => owner && addOneEngine(s, eid)),
@@ -954,8 +958,8 @@ function mountApp(contentEl, launchArg) {
     return panel(
       h("div", { class: "runners-head" }, h("h2", { class: "runners-title" }, "Servers"),
         h("span", { class: "runners-actions" }, button("Refresh", { id: "runners-servers-refresh", "data-testid": "runners-servers-refresh" }, () => ((created = false), notes.clear(), (keysAsked = false), loadServers())),
-          button("Create server", { id: "runners-srv-create", "aria-disabled": why ? "true" : "false", "aria-describedby": why ? "runners-srv-create-why" : null, "data-testid": "runners-srv-create" }, () => !why && openCreate("runners-srv-create"))),
-        why ? h("span", { id: "runners-srv-create-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, why) : null),
+          engineClosed() ? null : button("Create server", { id: "runners-srv-create", "aria-disabled": why ? "true" : "false", "aria-describedby": why ? "runners-srv-create-why" : null, "data-testid": "runners-srv-create" }, () => !why && openCreate("runners-srv-create"))),
+        engineClosed() ? h("span", { class: "runners-reason runners-muted", "data-testid": "runners-srv-closed" }, engineClosed()) : why ? h("span", { id: "runners-srv-create-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, why) : null),
       h("section", { class: "runners-cred", "data-testid": "runners-cred", "aria-label": "Hetzner Cloud" }, h("h3", { class: "runners-subtitle" }, "Hetzner Cloud"), ...credBody),
       h("section", { class: "runners-cred", "data-testid": "runners-keys-section", "aria-label": "SSH keys" }, ...(!K ? [h("h3", { class: "runners-subtitle" }, "SSH keys"), keysFailed ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-keys-error" }, "SSH keys could not be loaded. Reload the page to see them.") : h("p", { class: "runners-muted", role: "status", "data-testid": "runners-keys-loading" }, "Loading keys…")] : K.keysSectionNodes(h, keys, {
         admin: !member && !!(f && f.isAdmin), connected, timeNode: (iso) => timeNode(iso, true), onAdd: addKeyDialog, onGenerate: generateKeyDialog, onDelete: (k) => deleteKeyDialog(k),

@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -13,6 +14,9 @@ import { harness, type Harness } from "./helpers.js";
  * [pg] FU-367 follow-up: (1) a confirm and a move of the same account take their locks in one global order, so they never deadlock; (2) a confirm is refused (402 `engine_quantity`) when
  * every engine of the plan is placed; (3) a move keeps the project's `placed_at`, so moving the oldest placement and then starting a younger one cannot run two engines on a plan of one.
  */
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
+
 describe("the engine quantity: lock order, confirm coverage and the rotation attack [pg]", () => {
   let h: Harness;
   let f: F2Fixture;

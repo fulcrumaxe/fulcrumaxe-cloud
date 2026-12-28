@@ -1,9 +1,13 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { seedF2, type F2Fixture } from "@fx/db/test/helpers/members.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
-import { RunnerHttpError, placeProjectRoute, switchProjectRoute, type RunnerCloudDeps } from "../src/index.js";
+import { RunnerHttpError, listPickerRepos, placeProjectRoute, switchProjectRoute, type RunnerCloudDeps } from "../src/index.js";
 import { harness, type Harness } from "./helpers.js";
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 /**
  * [pg] D#845 FU-427: a machine that runs one project switches to another repo, and nothing is deleted. The old project keeps its setup, its plan and its queued work and has no placement;
@@ -212,5 +216,57 @@ describe("switching a machine's project [pg]", () => {
   it("a plan whose engines are all placed does not refuse a switch (one engine out, one in)", async () => {
     const w = await world({ quantity: 1 });
     expect(await code(switchTo(w, w.r1, w.r2))).toBe("ok");
+  });
+
+  it("with nothing new taken, a switch to a repo the engine never had is refused and nothing is written; to one it has had it goes through", async () => {
+    forgeIntake.open = false;
+    try {
+      const w = await world({ quantity: 1 });
+      const before = await snapshot(w);
+      expect(await code(switchTo(w, w.r1, w.r2))).toBe("409 forge_closed");
+      expect(await snapshot(w)).toEqual(before);
+      await h.admin.query("INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, 'existing', 'done', $3)", [w.a.accountId, w.r2, w.a.o1]);
+      expect((await switchTo(w, w.r1, w.r2)).status).toBe(200);
+      // And back: the one switched away from keeps its set-up, so it can be switched to, or placed again.
+      expect((await switchTo(w, w.r2, w.r1)).status).toBe(200);
+      expect((await switchTo(w, w.r1, w.r2)).status).toBe(200);
+    } finally {
+      forgeIntake.open = true;
+    }
+  });
+
+  it("with nothing new taken, every repo the picker offers is accepted by switch and by confirm, and the one it leaves out by neither", async () => {
+    forgeIntake.open = false;
+    try {
+      const w = await world({ quantity: 1 });
+      const account = w.a.accountId;
+      // Had in the three ways a set-up or a session leaves: finished, removed, and a session only.
+      for (const [repo, phase] of [[w.r2, "done"], [w.r3, "removed"]] as const) await h.admin.query("INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, 'existing', $3, $4)", [account, repo, phase, w.a.o1]);
+      const r4 = randomUUID();
+      const r5 = randomUUID();
+      for (const [id, n] of [[r4, "spoke"], [r5, "never"]] as const) await h.admin.query("INSERT INTO repos (id, account_id, gh_repo_id, product, gh_owner, gh_name, execution_mode) VALUES ($1, $2, $3, 'team', 'acme', $4, 'runner_local')", [id, account, ++seq, n]);
+      await h.admin.query("INSERT INTO engine_sessions (account_id, runner_id, repo_id, engine_instance_id, engine_version, session_kind) VALUES ($1, $2, $3, $4, '1.0.0', 'engine')", [account, w.m1, r4, randomUUID()]);
+      const offered = ((await listPickerRepos(h.deps(vis), { accountId: account, userId: w.a.o1 })).body as { repos: { id: string }[] }).repos.map((r) => r.id);
+      expect([...offered].sort()).toEqual([w.r1, w.r2, w.r3, r4].sort());
+
+      let at = w.r1;
+      for (const id of offered.filter((id) => id !== w.r1)) {
+        expect((await switchTo(w, at, id)).status, `switch to ${id}`).toBe(200);
+        at = id;
+      }
+      await expect(switchTo(w, at, r5)).rejects.toMatchObject({ code: "forge_closed" });
+      // Confirm: with the machine free again, each one is placed (the engine's one paid unit is free each time).
+      for (const id of offered) {
+        await h.admin.query("DELETE FROM project_placements WHERE account_id = $1", [account]);
+        await h.admin.query("UPDATE runners SET allowed_repo_ids = '{}' WHERE account_id = $1", [account]);
+        await h.admin.query("UPDATE accounts SET engine_quantity = 0 WHERE id = $1", [account]);
+        expect((await placeProjectRoute(h.deps(vis), { accountId: account, userId: w.a.o1 }, id, { kind: "existing", runner_id: w.m1 })).status, `confirm ${id}`).toBe(201);
+      }
+      await h.admin.query("DELETE FROM project_placements WHERE account_id = $1", [account]);
+      await h.admin.query("UPDATE runners SET allowed_repo_ids = '{}' WHERE account_id = $1", [account]);
+      await expect(placeProjectRoute(h.deps(vis), { accountId: account, userId: w.a.o1 }, r5, { kind: "existing", runner_id: w.m1 })).rejects.toMatchObject({ code: "forge_closed" });
+    } finally {
+      forgeIntake.open = true;
+    }
   });
 });

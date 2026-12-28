@@ -1,3 +1,4 @@
+import { forgeIntake } from "@fx/db/src/forgeIntake.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { activePreset, activePresetsFor, classTwo, currentRows, presetDisposition } from "@fx/db/src/dialPreset.js";
@@ -12,6 +13,9 @@ import { harness, respond, type Harness } from "./helpers.js";
  */
 type Body = { repos: Array<{ id: string; name: string; visibility: string; active_preset: string | null }>; owners: Array<{ gh_id: number; login: string }>; owners_unknown?: true };
 const T0 = new Date("2026-11-23T12:00:00.000Z");
+
+// These cases are about what the engine does; with nothing new taken (forgeIntake.ts) most could not begin.
+forgeIntake.open = true;
 
 describe("the project picker read [pg]", () => {
   let h: Harness;
@@ -368,5 +372,19 @@ describe("the project picker read [pg]", () => {
       const plain = await read(f, null, { repoIsNew: async () => "new" });
       expect(plain).not.toHaveProperty("new_check");
     });
+  });
+
+  it("with nothing new taken in the engine, only repos with a set-up or a placed project are listed", async () => {
+    const f = await fresh();
+    const had = await repo(f, "had");
+    await repo(f, "never");
+    await h.admin.query("INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, 'existing', 'survey', $3)", [f.accountId, had, f.o1]);
+    forgeIntake.open = false;
+    try {
+      const res = await pick(f, f.o1);
+      expect((res.body as { repos: { id: string }[] }).repos.map((r) => r.id)).toEqual([had]);
+    } finally {
+      forgeIntake.open = true;
+    }
   });
 });
