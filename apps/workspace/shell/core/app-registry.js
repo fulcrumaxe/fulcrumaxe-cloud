@@ -18,7 +18,9 @@
   // D#37 WS-F9a: null means every registered app. Onboarding mode (core/onboarding-mode.js) narrows it to four
   // ids, and every reader below honours it, so no list and no FULCWM.open() can reach another app. One-way.
   let scope = null;
-  const inScope = (id) => scope === null || scope.indexOf(id) !== -1;
+  // The Team app is absent for an account the engine has had nothing for (entitlements.js noEngine), from every list and from FULCWM.open().
+  const gone = (id) => id === 'team' && !!(window.FULCSurfaces && window.FULCSurfaces.noEngine && window.FULCSurfaces.noEngine());
+  const inScope = (id) => (scope === null || scope.indexOf(id) !== -1) && !gone(id);
 
   // An app module can run after boot has already shown the desktop (slow network, a deferred script). The dock and
   // the desktop icons were built from the registry as it stood then, so a late register() announces itself with one

@@ -22,3 +22,11 @@ export function engineHadSql(account: string, repo: string, o: { bridged: boolea
 
 /** The same as a query: `$1` the account, `$2` the repository, the answer in `had`. */
 export const engineHasHadSql = (o: { bridged: boolean }): string => `SELECT ${engineHadSql("$1", "$2", o)} AS had`;
+
+/**
+ * Whether the engine has had anything for this account (`$1`), the answer in `had`: a set-up, a session, a project on a machine, a bridge or a ticked
+ * repository, or a paid engine. The screens that run an engine are offered on this while nothing new is taken.
+ */
+export const ACCOUNT_HAS_ENGINE_SQL = `SELECT (${["project_setups", "engine_sessions", "project_placements", "engine_runner_bridges", "engine_bridge_repos"]
+  .map((t) => `EXISTS (SELECT 1 FROM ${t} WHERE account_id = $1)`)
+  .join(" OR ")} OR EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND engine_quantity > 0)) AS had`;

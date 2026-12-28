@@ -86,7 +86,7 @@ describe("D#37 C19d WS-B1 criterion 2: script.js defaults match /api/branding's 
   });
 });
 
-describe("the product name switches with the surface profile", () => {
+describe("the product has one name", () => {
   it("brandBody puts the chosen name in all three name fields and the welcome line", () => {
     const body = brandBody(PRODUCT_NAME_CLOUD);
     expect(body.product_name).toBe(PRODUCT_NAME_CLOUD);
@@ -117,7 +117,7 @@ describe("no hard-coded 'fulcrumaxe cloud' product string remains in the brandin
 // "index.html's static markup (`<span class="system-tag"
 // id="dynamic-system-tag">fulcrumaxe-os SYSTEM</span>`) is changed to the
 // WS-B1 ruled default, `fulcrumaxe cloud`... A test asserts the pre-fetch,
-// static HTML text of `#dynamic-system-tag` equals `fulcrumaxe Forge`, not
+// static HTML text of `#dynamic-system-tag` equals `fulcrumaxe cloud`, not
 // only the post-`fetchBranding()` value `branding.spec.ts` already covers."
 //
 // This reads index.html's raw source, never a rendered DOM, so it catches
