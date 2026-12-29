@@ -13,6 +13,7 @@
 import { clockText, h, timeNode, usd as apiUsd } from "../_lib/dom.js";
 import { api, createRetryGate, refusalLabel, isRateLimited, retryWords, waitSeconds } from "../_lib/api.js";
 import { APPROVE_SENTENCES, approveSentenceFor, refusalSentence, sayLive, stageWords } from "./pipeline-actions.js";
+import { WAITING_COLUMNS } from "./pipeline-storage.js";
 
 
 /** Agent roles by the phase they belong to. A role not listed is labelled "Run". */
@@ -575,6 +576,23 @@ export function loadVerifyCard() {
     }
   );
   return verifyLoading;
+}
+
+/**
+ * D#1023: the Priority choice. Its words, its save and its refusal sentences are in pipeline-priority.js, which loads the
+ * first time an open item is in a waiting stage (Triaged, Discussing, Spec ready), so none of it counts at boot.
+ */
+let priorityModule = null;
+let priorityLoading = null;
+export function loadPriorityPanel() {
+  priorityLoading ||= import("./pipeline-priority.js").then(
+    (m) => (priorityModule = m),
+    (e) => {
+      priorityLoading = null;
+      throw e;
+    }
+  );
+  return priorityLoading;
 }
 /** D#587 bug 163: the planned PR child's Start button (offered while the server says nothing holds the child back). */
 export const CHILD_START_LABEL = "Start this planned PR";
@@ -1241,6 +1259,13 @@ export function createInsightPanel(deps) {
   let skeleton = null; // { body, live, rest } of the full section; null whenever a loading or error sentence replaced it
   /** Sections the person opened (true) or closed (false); a section not in here follows its default. */
   const toggled = new Map();
+  // D#1023: the open item's priority and stage, as the board knows them (pipeline-app.js's `setItem`) -- the activity
+  // read this panel otherwise lives on carries neither. Only used to show or hide the Priority choice and to seed it.
+  let currentItem = null;
+  let priorityPanel = null; // the mounted Priority choice (pipeline-priority.js), or null while it is hidden
+  let priorityFor = null; // the work item id priorityPanel (or the loading/failed placeholder) is for
+  let priorityFailed = false;
+  let priorityAsked = false;
 
   const fold = (key, defaultOpen, attrs, summaryChildren, ...children) => {
     const node = h(
@@ -1326,6 +1351,63 @@ export function createInsightPanel(deps) {
       { class: "pl-ins-verify", "data-testid": "pl-verify-loading" },
       h("h3", { class: "pl-detail-sub" }, VERIFY_HEADING),
       h("p", { class: "pl-muted", role: "status" }, verifyFailed ? VERIFY_CARD_UNAVAILABLE : VERIFY_CARD_LOADING)
+    );
+  }
+
+  /**
+   * Mounts, moves or hides the Priority choice to match `currentItem`: shown only for Triaged, Discussing and Spec
+   * ready (WAITING_COLUMNS, pipeline-storage.js). `skeleton.priority` is the stable host (see `draw()`) -- the panel
+   * itself is built once per work item and never recreated by a redraw of anything else, so the select keeps
+   * its value across them. A stage change takes the control away at once, with no reload.
+   */
+  function syncPriority() {
+    if (!skeleton) return;
+    const host = skeleton.priority;
+    const item = currentItem;
+    const wants = !!item && WAITING_COLUMNS.has(item.stage);
+    if (!wants) {
+      if (priorityPanel) priorityPanel.destroy();
+      priorityPanel = null;
+      priorityFor = null;
+      host.replaceChildren();
+      return;
+    }
+    if (priorityFor === item.id && (priorityPanel || priorityAsked)) return; // already showing (or loading) this item's panel
+    if (priorityPanel) priorityPanel.destroy();
+    priorityPanel = null;
+    priorityFor = item.id;
+    if (priorityModule) {
+      priorityPanel = priorityModule.mount(host, {
+        call: deps.call,
+        itemId: item.id,
+        priority: item.priority,
+        onSaved: (id) => deps.onPrioritySaved && deps.onPrioritySaved(id),
+        onRefusal: () => deps.onPriorityRefusal && deps.onPriorityRefusal(),
+      });
+      return;
+    }
+    host.replaceChildren(h("p", { class: "pl-muted", role: "status", "data-testid": "pl-part-waiting" }, "Priority" + (priorityFailed ? ": could not be loaded. Reload the page to see it." : ": loading…")));
+    // Gated on !priorityFailed, the way verifySlot gates askForVerifyCard: once a load has failed for this open, it is
+    // not retried from in here (that would self-retry with no backoff the moment the failure callback below re-renders).
+    // `start()` resets priorityFailed, so the next open tries again.
+    if (!priorityFailed) askForPriorityPanel();
+  }
+
+  function askForPriorityPanel() {
+    if (priorityAsked) return;
+    priorityAsked = true;
+    loadPriorityPanel().then(
+      () => {
+        priorityAsked = false;
+        priorityFailed = false;
+        syncPriority();
+      },
+      () => {
+        // fx-swallow-ok: the pane says the choice could not be loaded, in its own words; the next open asks again
+        priorityAsked = false;
+        priorityFailed = true;
+        syncPriority();
+      }
     );
   }
 
@@ -1600,11 +1682,15 @@ export function createInsightPanel(deps) {
       // The queue status is the one live region for the queue-waiting sentence (the chip, banner and step row show the same words without a role). It is created once and its text is only
       // rewritten when the sentence changes, so a count change is announced and an unrelated redraw is not.
       const queueLive = h("p", { class: "pl-sr", role: "status", "data-testid": "pl-queue-live" });
+      // D#1023: the Priority choice's own host, kept across redraws (see syncPriority()) so a selection in progress, or
+      // the focus held on the control, survives a poll's answer -- unlike `rest`, this is never replaced wholesale.
+      const priority = h("div", { "data-testid": "pl-priority-slot" });
       const rest = h("div", { class: "pl-ins-rest" });
-      const body = h("div", { class: "pl-ins-body" }, h("h3", { class: "pl-detail-sub" }, "What's happening"), live, queueLive, rest);
-      skeleton = { body, live, queueLive, queueShown: "", rest };
+      const body = h("div", { class: "pl-ins-body" }, h("h3", { class: "pl-detail-sub" }, "What's happening"), live, queueLive, priority, rest);
+      skeleton = { body, live, queueLive, queueShown: "", priority, rest };
       el.replaceChildren(body);
     }
+    syncPriority();
     skeleton.live.replaceChildren(...flagNodes(m.flags));
     const queueText = m.queueChip ? m.queueChip.text : "";
     if (skeleton.queueShown !== queueText) {
@@ -1753,6 +1839,11 @@ export function createInsightPanel(deps) {
       notes.clear();
       busy.clear();
       verifyCard?.reset();
+      if (priorityPanel) priorityPanel.destroy();
+      priorityPanel = null;
+      priorityFor = null;
+      priorityFailed = false;
+      currentItem = null;
       cStart = { phase: "idle", text: "" };
       signature = "";
       state = { status: "loading", data: null, stale: false };
@@ -1768,6 +1859,10 @@ export function createInsightPanel(deps) {
       if (ac) ac.abort();
       ac = null;
       itemId = null;
+      if (priorityPanel) priorityPanel.destroy();
+      priorityPanel = null;
+      priorityFor = null;
+      currentItem = null;
     },
     /** Reads the activity again now (after an action, or when the item's stage changed), without waiting for the timer. */
     refresh() {
@@ -1775,6 +1870,17 @@ export function createInsightPanel(deps) {
         rxForce = true;
         load();
       }
+    },
+    /**
+     * Tells the panel what the board knows of the open item's priority and stage -- the activity read this panel
+     * otherwise lives on carries neither. The Priority choice shows only for a waiting stage (Triaged, Discussing,
+     * Spec ready), and this takes it away at once (no reload) the moment the item advances past one.
+     */
+    setItem(item) {
+      currentItem = item;
+      syncPriority();
+      // Only here, on what the board has just read: a redraw of the panel must not put an older row over a saved choice.
+      if (priorityPanel && item) priorityPanel.show(item.priority);
     },
     /** For tests: the current view-state. */
     getState: () => state,

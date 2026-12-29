@@ -1130,6 +1130,38 @@ describe("the view", () => {
     }
   });
 
+  it("a Priority panel import that keeps failing does not retry itself forever, and the next open tries again", async () => {
+    let loads = 0;
+    vi.resetModules();
+    vi.doMock("../apps/pipeline/pipeline-priority.js", async () => {
+      loads++;
+      throw new Error("offline");
+    });
+    try {
+      const fresh = await import("../apps/pipeline/pipeline-insight.js");
+      const panel = fresh.createInsightPanel({ call: vi.fn(async () => structuredClone(OK)), setInterval: () => 1, clearInterval: () => {} });
+      panel.start("item-1");
+      await flush();
+      panel.setItem({ id: "item-1", stage: "triaged", priority: "normal" });
+      await vi.waitFor(() => expect(panel.el.textContent).toContain("Priority: could not be loaded. Reload the page to see it."));
+      expect(loads).toBe(1);
+      // The failure callback calls syncPriority() itself with no external trigger: if that re-entered the load, this
+      // test would hang here instead of settling.
+      await flush();
+      await flush();
+      expect(loads).toBe(1);
+      // Reopening the item (even the same one) is "the next open": it tries the import again.
+      panel.start("item-1");
+      await flush();
+      panel.setItem({ id: "item-1", stage: "triaged", priority: "normal" });
+      await vi.waitFor(() => expect(loads).toBe(2));
+      panel.stop();
+    } finally {
+      vi.doUnmock("../apps/pipeline/pipeline-priority.js");
+      vi.resetModules();
+    }
+  });
+
   it("an answer for an item that is no longer open is dropped, and stop aborts the request", async () => {
     let resolveFirst;
     const calls = [];

@@ -120,8 +120,8 @@ const priorityIndex = (p) => {
   const i = PRIORITIES.indexOf(p);
   return i === -1 ? NORMAL_INDEX : i;
 };
-/** The three columns a priority and a queue position mean anything in; the other six are read-only history. */
-const WAITING_COLUMNS = new Set(["triaged", "discussing", "spec_ready"]);
+/** The three columns a priority and a queue position mean anything in; the other six are read-only history. Column id and stage are the same string for these three, so the item pane's Priority control (pipeline-priority.js) also keys off this set. */
+export const WAITING_COLUMNS = new Set(["triaged", "discussing", "spec_ready"]);
 
 /**
  * The order a waiting column shows its cards in: priority ascending, then `queue_rank` ascending
