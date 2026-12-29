@@ -113,30 +113,30 @@ export function parityReads(input: Pick<PlaneParityInput, "deadline" | "now" | "
     if (tree === null) throw new Stop("unavailable");
     return tree;
   };
-  return { get, tipOf, readTree };
+  /** The commits of a branch's history from `from`, newest first, each with its first parent where one is named: at most PARITY_HISTORY_PAGES pages of PARITY_HISTORY_PER_PAGE commits (a commit list holds no file data). */
+  const historyOf = async (http: GitHubHttp, repo: PlaneParityRepo, from: string, ...wanted: string[]): Promise<Map<string, string | undefined>> => {
+    const ids = new Map<string, string | undefined>();
+    for (let page = 1; page <= PARITY_HISTORY_PAGES; page++) {
+      const r = await get(http, repo, "/commits", { sha: from, per_page: PARITY_HISTORY_PER_PAGE, page });
+      if (r.status !== 200 || !Array.isArray(r.body) || r.body.length > PARITY_HISTORY_PER_PAGE) throw new Stop("unavailable");
+      for (const c of r.body) {
+        if (!isObj(c) || typeof c.sha !== "string" || !SHA40.test(c.sha)) throw new Stop("unavailable");
+        const first: unknown = Array.isArray(c.parents) ? c.parents[0] : undefined;
+        ids.set(c.sha, isObj(first) && typeof first.sha === "string" && SHA40.test(first.sha) ? first.sha : undefined);
+      }
+      // Every commit looked for is already there, or the history ended: no later page can change the answer.
+      if (wanted.every((sha) => ids.has(sha)) || r.body.length < PARITY_HISTORY_PER_PAGE) break;
+    }
+    return ids;
+  };
+  return { get, tipOf, readTree, historyOf };
 }
 
 export async function computePlaneParity(input: PlaneParityInput): Promise<PlaneParityOutcome> {
   const out: PlaneParityOutcome = { result: "unavailable", privateSha: null, publicSha: null, syncSha: null, paths: [], pathCount: 0, overlayOnPublicCount: 0, limitSide: null };
   const overlay = compileOverlay(input.pairing.overlayGlobs);
   if ("error" in overlay) return { ...out, result: "invalid_overlay" };
-  const { get, tipOf, readTree } = parityReads(input);
-
-  /** The ids in private main's history, newest first: at most PARITY_HISTORY_PAGES pages of PARITY_HISTORY_PER_PAGE commits (a commit list holds no file data). */
-  const privateHistory = async (p: string, wanted: string): Promise<Set<string>> => {
-    const ids = new Set<string>();
-    for (let page = 1; page <= PARITY_HISTORY_PAGES; page++) {
-      const r = await get(input.privateHttp, input.pairing.privateRepo, "/commits", { sha: p, per_page: PARITY_HISTORY_PER_PAGE, page });
-      if (r.status !== 200 || !Array.isArray(r.body) || r.body.length > PARITY_HISTORY_PER_PAGE) throw new Stop("unavailable");
-      for (const c of r.body) {
-        if (!isObj(c) || typeof c.sha !== "string" || !SHA40.test(c.sha)) throw new Stop("unavailable");
-        ids.add(c.sha);
-      }
-      // The newest public commit is already there, or the history ended: no later page can change the answer.
-      if (ids.has(wanted) || r.body.length < PARITY_HISTORY_PER_PAGE) break;
-    }
-    return ids;
-  };
+  const { get, tipOf, readTree, historyOf } = parityReads(input);
 
   try {
     const pubRepo = input.pairing.publicRepo;
@@ -156,7 +156,7 @@ export async function computePlaneParity(input: PlaneParityInput): Promise<Plane
     if (window[0]!.sha !== u) throw new Stop("unavailable");
 
     // The sync point is the newest of the window that private main's history contains. Beyond PARITY_HISTORY_PAGES pages it is "no sync point".
-    const history = await privateHistory(p, window[0]!.sha);
+    const history = await historyOf(input.privateHttp, privRepo, p, window[0]!.sha);
     const sync = window.find((c) => history.has(c.sha))?.sha ?? null;
     out.syncSha = sync;
 
@@ -180,28 +180,48 @@ export async function computePlaneParity(input: PlaneParityInput): Promise<Plane
 }
 
 /**
- * Whether the private main now holds what a MERGED public change did. First the change must be in public main: the public pull request merged into the default branch (`publicPull`; somebody may have retargeted it).
- * Then, on every path the change touched (`tip`..`head`, both commits of the public repository, overlay paths left out), private main has exactly what public main has, and public main no longer has the content
- * from before the change (GitHub can answer with the older tip for a moment), so agreement is only reached once private main was brought up to date with it; `mainHoldsChange` cannot say this, because it counts
- * a path where public already has the change. False also when it cannot be told. Not seen: a change reverted on public main whose files then differ from what they were before it.
+ * Whether the private main now holds what a MERGED public change did, judged by what was really merged and not by what was first pushed (a person may add a commit, or put a file back, before merging).
+ * The public pull request must have merged into the default branch (`publicPull`; somebody may have retargeted it), and the answered public main must contain its merge commit (GitHub can answer with the
+ * older tip for a moment; 200 commits are looked through). The paths are those that differ between a commit from before the merge and the merge commit, overlay paths left out. That commit is `tip`, the
+ * public main commit the last publish recorded, ONLY where the history lists it behind the merge commit: then the paths cover a rebase merge of several commits as well, and whatever else landed in between,
+ * which a sync brings too. A round may record the merge commit or a later one (a person merged while it ran), which would leave no paths or run them backwards; then, and where `tip` is not listed, it is as
+ * many first parents back from the merge commit as the pull request has commits: that many a rebase merge adds, and for a squash it only asks about more paths, which errs towards "not yet". On each path private main has what the merge commit has, or what public main has now where that is no longer the content from before. `mainHoldsChange` cannot say this,
+ * because it counts a path where public already has the change. A merge that changed nothing has arrived. False also when it cannot be told. At most MAX_PARITY_CALLS reads.
  */
-export async function mainCarries(input: Pick<PlaneParityInput, "privateHttp" | "publicHttp" | "pairing" | "deadline" | "now" | "limits"> & { tip: string; head: string; publicPull(): Promise<{ state: "open" | "closed"; merged: boolean; baseRef: string; defaultBranch: string } | null> }): Promise<boolean> {
+export async function mainCarries(input: Pick<PlaneParityInput, "privateHttp" | "publicHttp" | "pairing" | "deadline" | "now" | "limits"> & { tip: string; publicPull(): Promise<{ state: "open" | "closed"; merged: boolean; baseRef: string; defaultBranch: string; mergeSha?: string; commits?: number } | null> }): Promise<boolean> {
   const overlay = compileOverlay(input.pairing.overlayGlobs);
-  if ("error" in overlay || !SHA40.test(input.tip) || !SHA40.test(input.head)) return false;
-  const { tipOf, readTree } = parityReads(input);
+  if ("error" in overlay || !SHA40.test(input.tip)) return false;
+  const { tipOf, readTree, historyOf } = parityReads(input);
   const { privateRepo, publicRepo } = input.pairing;
   try {
     const pr = await input.publicPull();
-    if (pr === null || !pr.merged || pr.defaultBranch === "" || pr.baseRef !== pr.defaultBranch) return false;
+    if (pr === null || !pr.merged || pr.defaultBranch === "" || pr.baseRef !== pr.defaultBranch || pr.mergeSha === undefined || !SHA40.test(pr.mergeSha)) return false;
     const publicTip = await tipOf(input.publicHttp, publicRepo, "public");
+    const history = await historyOf(input.publicHttp, publicRepo, publicTip, pr.mergeSha, input.tip);
+    if (!history.has(pr.mergeSha)) return false;
+    const order = [...history.keys()];
+    let from = input.tip;
+    if (order.indexOf(input.tip) <= order.indexOf(pr.mergeSha)) {
+      if (pr.commits === undefined || !Number.isSafeInteger(pr.commits) || pr.commits < 1) return false;
+      from = pr.mergeSha;
+      for (let step = 0; step < pr.commits; step++) {
+        // Past what was read there is no telling where the walk ends: not yet. The first commit of a short history is as far back as there is.
+        if (!history.has(from)) return false;
+        const parent = history.get(from);
+        if (parent === undefined) break;
+        from = parent;
+      }
+      if (from === pr.mergeSha) return false;
+    }
     const privateTip = await tipOf(input.privateHttp, privateRepo, "private");
-    const before = await readTree(input.publicHttp, publicRepo, input.tip, "public");
-    const after = await readTree(input.publicHttp, publicRepo, input.head, "public");
+    const before = await readTree(input.publicHttp, publicRepo, from, "public");
+    const after = await readTree(input.publicHttp, publicRepo, pr.mergeSha, "public");
     const ours = await readTree(input.privateHttp, privateRepo, privateTip, "private");
-    const theirs = await readTree(input.publicHttp, publicRepo, publicTip, "public");
+    const theirs = publicTip === pr.mergeSha ? after : await readTree(input.publicHttp, publicRepo, publicTip, "public");
     const show = (e: TreeEntry | undefined): string => (e === undefined ? "" : `${e.mode}:${e.type}:${e.sha}`);
-    // Public main must have moved off the old content as well: an answer with the tip from before the merge agrees with a private main that has nothing of it.
-    return diffTreeEntries(before, after, (path) => !overlay.match(path)).paths.every((path) => show(theirs.get(path)) !== show(before.get(path)) && show(ours.get(path)) === show(theirs.get(path)));
+    return diffTreeEntries(before, after, (path) => !overlay.match(path)).paths.every(
+      (path) => show(ours.get(path)) === show(after.get(path)) || (show(ours.get(path)) === show(theirs.get(path)) && show(theirs.get(path)) !== show(before.get(path))),
+    );
   } catch {
     // fx-swallow-ok: "could not know" is answered as not arrived, so nothing is started; the next pass asks again
     return false;

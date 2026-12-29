@@ -339,6 +339,12 @@ describe("pullRequestBase (D#6 STACK-THREE-DEEP)", () => {
     expect(t.trail().at(-1)).toBe("DELETE /installation/token ghs_hosted1");
   });
 
+  it("names the merge commit of a merged one, and never an open one's test merge", async () => {
+    const read = async (merged: boolean) => ask(await setup({ pr: pr({ state: merged ? "closed" : "open", merged, merge_commit_sha: TIP, commits: 3, base: { ref: "main", repo: { default_branch: "main" } } }) }));
+    await expect(read(true)).resolves.toMatchObject({ mergeSha: TIP, commits: 3 });
+    await expect(read(false)).resolves.not.toHaveProperty("mergeSha");
+  });
+
   it("no such pull request answers null; a 500, a body that is not a pull request and a state GitHub does not name throw (never merged), with the token revoked", async () => {
     await expect(ask(await setup({ pr: undefined }))).resolves.toBeNull();
     const t = await setup({ pr: pr(), fail: "pulls" });

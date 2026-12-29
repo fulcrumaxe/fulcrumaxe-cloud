@@ -94,7 +94,7 @@ export interface PlanePublishDeps {
    */
   mainHoldsChange?: (input: { repo: { id: string; owner: string; name: string }; publicRepoId: string; codeRepo: string; overlayGlobs: readonly string[]; base: string; head: string }) => Promise<boolean>;
   /**
-   * Whether the private default branch holds what the public change `tip`..`head` did (both public commits), read from GitHub only. A part that waits for a merged one starts only then
+   * Whether the private default branch holds what the merge of public pull request `prNumber`, built on public commit `tip`, did; read from GitHub only. A part that waits for a merged one starts only then
    * (autoStartSweep.ts). Absent: no arrival is ever recorded.
    */
   mainCarries?: (input: { repo: { id: string; owner: string; name: string }; publicRepoId: string; codeRepo: string; overlayGlobs: readonly string[]; tip: string; head: string; accountId: string; prNumber: number }) => Promise<boolean>;
