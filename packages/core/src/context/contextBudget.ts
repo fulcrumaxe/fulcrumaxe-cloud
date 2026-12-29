@@ -22,7 +22,7 @@ export type ContextBudgetRole = "executor" | "fix" | "code-reviewer" | "acceptan
  * tools, not these bytes, so it sets no number here. The test pins this arithmetic to the fixtures.
  *
  * The code reviewer and the acceptance tester carry a longer fixed text (their probe, undo and questions). Their default did not grow for it: it comes
- * out of the Spec's share, which is 13 KiB for those two. The acceptance tester's fixed text has since passed into the next KiB, and its default with it.
+ * out of the Spec's share, which is 11 KiB for those two.
  */
 export const ROLE_CONTEXT_DEFAULTS: Readonly<Record<ContextBudgetRole, number>> = Object.freeze({
   executor: 35_840,

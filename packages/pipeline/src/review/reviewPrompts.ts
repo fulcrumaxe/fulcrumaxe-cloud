@@ -5,10 +5,10 @@ import { MAX_FINDINGS, MAX_FINDING_CHARS } from "./findingCaps.js";
 import { isSafeRepoPath } from "../discovery/verifierOutput.js";
 import { PRIVATE_PLAN_DATA_LINE, BOT_EMAIL, BOT_NAME, RUNNER_TESTS_LINE, type PromptRuntime } from "../advance/build.js";
 import { REVIEWER_FOLLOW_UPS_LINE } from "./followUps.js";
-import { PROBE_REPORT_LINE, probes, reviewCheckLines } from "./reviewChecks.js";
+import { PROBE_REPORT_LINE, probes, reviewCheckLines, SANDBOX_BROWSER_LINES, UNVERIFIABLE_MEANS, WEAKENED_TESTS_LINE } from "./reviewChecks.js";
 import type { OutsideFile } from "./specList.js";
 import { fixPrivatePathsLine, reviewerPrivatePathsLine } from "../prompt/privatePaths.js";
-import { builderFileScopeLines, CANNOT_FIX_LINE, hasFileList, NAME_THE_FILE_LINE, NAME_THE_FILE_PAIRED_LINE, outsideFilesLines, reviewerFileScopeLines } from "../prompt/fileScope.js";
+import { builderFileScopeLines, CANNOT_FIX_LINE, CONFLICT_TEST_LINE,hasFileList, NAME_THE_FILE_LINE, NAME_THE_FILE_PAIRED_LINE, outsideFilesLines, reviewerFileScopeLines } from "../prompt/fileScope.js";
 
 /**
  * D#483 P3: the prompts of the review stage. Built here, in the pipeline package, from values the platform holds (the repo
@@ -115,7 +115,7 @@ const JOBS: Record<ReviewPromptRole, string> = {
   "code-reviewer":
     "You are the code reviewer. Review the change for correctness against the Spec, tests that really test it, readability and fit with the existing code. Run the tests. If the change touches authentication, secrets, cryptography, untrusted input, network calls, SQL, shell commands or file permissions, set security_review_needed to true.",
   "acceptance-tester":
-    "You are the acceptance tester. Check every acceptance criterion in the Spec against the change: run the code and the tests, and try each criterion yourself. A criterion you could not verify is never a pass. Any defect is \"needs-fix\". If only your environment stops a check (a skipped test, a refused tool), do not ask for changes: the builder cannot fix that.",
+    "You are the acceptance tester. Check every acceptance criterion in the Spec against the change: run the code and the tests, and try each criterion yourself. A criterion you could not verify is never a pass, except where a SCREENS line says otherwise. Any defect is \"needs-fix\". If only your environment stops a check (a skipped test, a refused tool), do not ask for changes: the builder cannot fix that.",
   "security-reviewer":
     "You are the security reviewer. Review the change for security problems: injection, unsafe file or shell handling, secrets, authentication and session mistakes, unsafe defaults, unsafe dependencies. Run the tests. " + SECURITY_THREAT_MODEL,
   debater:
@@ -264,10 +264,12 @@ export function assembleReviewPrompt(input: ReviewPromptInput): AssembledPrompt 
           "See the change with:",
           `  git diff --no-ext-diff --no-textconv origin/${baseRef}...${headSha}`,
           "Do not push, comment on GitHub or change the repository: you only report.",
+          ...(probes(role) ? [SANDBOX_BROWSER_LINES] : []),
         ];
   if (input.delta !== undefined) {
     return assemblePrompt({
-      roleLine: `You are the ${role.replace("-", " ")}.`,
+      // A merge can loosen a test as well as a build can, so the roles that are asked about that in a full review are asked here.
+      roleLine: [`You are the ${role.replace("-", " ")}.`, ...reviewCheckLines(role).filter((l) => l === WEAKENED_TESTS_LINE)].join("\n"),
       boundary: [...deltaBoundary(input, input.delta), ...reviewerPrivateLines(input.privatePaths), ...reviewerOutsideLines(input)].join("\n"),
       spec: { version, body: input.spec },
       // Paths come from GitHub and a person chose them: data, fenced and sanitized like any other third-party text.
@@ -321,14 +323,15 @@ export function assembleReviewPrompt(input: ReviewPromptInput): AssembledPrompt 
  * uses the word behaves as before.
  */
 const UNVERIFIABLE_LINE =
-  'A fourth verdict word, "unverifiable", is for one case only: a criterion\'s test was skipped or could not run in your environment, and you found no defect. Use it instead of "needs-fix" then, and list each such criterion in an `unverifiable` array of {"criterion": "<the criterion>", "reason": "<what could not run and why>"} next to the verdict, for example {"verdict":"unverifiable","unverifiable":[{"criterion":"<criterion>","reason":"<why it could not be checked here>"}],"findings":[],"summary":"<what you did verify>"}. If you found a real defect, use "needs-fix" (or "fail") as before, even when other criteria were unverifiable. A criterion you simply did not get to is not unverifiable. `findings` holds defects only; what you could not check goes in `unverifiable`, `not_checked` or `summary`, never there.';
+  `A fourth verdict word, "unverifiable", is for one case only: ${UNVERIFIABLE_MEANS} ` +
+  'Use it instead of "needs-fix" then, and list each such criterion in an `unverifiable` array of {"criterion": "<the criterion>", "reason": "<what could not run and why>"} next to the verdict, for example {"verdict":"unverifiable","unverifiable":[{"criterion":"<criterion>","reason":"<why it could not be checked here>"}],"findings":[],"summary":"<what you did verify>"}. If you found a real defect, use "needs-fix" (or "fail") as before, even when other criteria were unverifiable. `findings` holds defects only; what you could not check goes in `unverifiable`, `not_checked` or `summary`, never there.';
 
 /**
  * The same word for the code reviewer, for a probe its environment stops. Never a pass: the round goes to a person, and no green check stands in for this role
  * (roundDecision.ts and the merge gate cover the acceptance tester only). Without a usable list it reads as `fail`.
  */
 const PROBE_UNVERIFIABLE_LINE =
-  'A fourth word, "unverifiable": only your environment stopped a required check and you found no defect (a defect is "needs-fix"). Add `unverifiable`: [{"criterion":"<behaviour>","reason":"<what could not run>"}]. A person checks it.';
+  `A fourth word, "unverifiable": ${UNVERIFIABLE_MEANS} ` + 'Add `unverifiable`: [{"criterion":"<behaviour>","reason":"<what could not run>"}]. A person checks it.';
 
 export interface FixFinding {
   role: string;
@@ -561,6 +564,7 @@ export function assembleConflictPrompt(input: ConflictPromptInput, options?: Ass
       : "This is a new session; the repository is checked out in your working directory. Do not clone it again.",
     `Bring your checkout to the pull request's branch at commit ${input.headSha} (the checkout holds the default branch only, with no history; this fetches the full history of both branches, which the merge needs, within the same size limit as the clone: if the command exits 87 the repository is over that limit and the checkout has been removed, so stop and say so in your summary; if it exits 90 the repository is over that limit but the checkout could not be removed, so do not retry the command or continue: report exit 90 in your summary and stop): ${checkoutBranchCommand(branch, baseRef, input.headSha, true)}`,
     `Merge the default branch into this branch: git merge origin/${baseRef} (it is at ${input.baseSha}). Resolve the conflicts in the files listed below, keeping the intent of both sides, then run the repository's checks until they pass.`,
+    CONFLICT_TEST_LINE,
     `Finish with exactly one merge commit (${bot} commit), and no other commit on top. Never rebase, squash, amend or cherry-pick, never force-push, and never change history that is already on the branch.`,
     runner
       ? "Do not push, do not change remotes and do not call the GitHub API. The platform publishes your merge commit to the existing pull request."

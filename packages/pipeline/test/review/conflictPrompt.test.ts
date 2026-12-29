@@ -32,6 +32,11 @@ describe("assembleConflictPrompt", () => {
     expect(prompt).toContain("exactly one merge commit");
   });
 
+  it.each(["sandbox", "runner"] as const)("%s: is told not to make an existing check weaker to get the checks to pass", (runtime) => {
+    const { prompt } = assembleConflictPrompt(input({ runtime }));
+    expect(prompt).toContain("Never make a check in an existing test weaker to get the checks to pass (larger tolerance or timeout, removed or skipped check, looser match).");
+  });
+
   it("a sandbox round pushes a plain fast-forward; a runner round does not push and leaves publishing to the platform", () => {
     const sandbox = assembleConflictPrompt(input({ runtime: "sandbox" })).prompt;
     expect(sandbox).toContain("git push origin fx/issue-12");

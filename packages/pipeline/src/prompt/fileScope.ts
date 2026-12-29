@@ -22,7 +22,14 @@ export const OUTDATED_TEST_DEFINITION =
 export const TEST_DECISION_LINE =
   "If an existing test fails because of your change, first decide which is wrong, the test or your change, and say which and why in your commit message and your summary. If the test is right, fix your change and leave the test as it is. Change an existing test only where the Spec itself asks for the behaviour it no longer matches, and only that much. Never delete, skip or weaken a test to make it pass. If you weaken one anyway, say which check and why in your summary.";
 
-const SANDBOX_SHARED = `The Spec ends with a list of files it allows. The reviewers hold this run to that list and judge every file outside it. Stay inside it, except for a file the Spec's own work forces you to change. ${FORCED_FILE_DEFINITION} Name every such file in a commit message, one line each, \`Outside the Spec's list: <path>: <why>\`, and in your summary. ${OUTDATED_TEST_DEFINITION}`;
+/** A person's Request changes round: what their note asks for counts like the Spec, or the line above would have the builder refuse it. */
+const PERSON_TEST_LINE = `${TEST_DECISION_LINE} A person's request for changes (their note) counts like the Spec here.`;
+
+/** A merge-conflict round: it has no Spec in front of it, only the two sides and the repository's checks. */
+export const CONFLICT_TEST_LINE =
+  "Never make a check in an existing test weaker to get the checks to pass (larger tolerance or timeout, removed or skipped check, looser match). If one cannot be kept as it is, say which and why in your summary.";
+
+const SANDBOX_SHARED =`The Spec ends with a list of files it allows. The reviewers hold this run to that list and judge every file outside it. Stay inside it, except for a file the Spec's own work forces you to change. ${FORCED_FILE_DEFINITION} Name every such file in a commit message, one line each, \`Outside the Spec's list: <path>: <why>\`, and in your summary. ${OUTDATED_TEST_DEFINITION}`;
 
 const SANDBOX_BUILDER = `${SANDBOX_SHARED} Any other file outside the list is refused: leave it alone and say in your summary what you could not do.`;
 
@@ -34,8 +41,9 @@ const RUNNER_BUILDER =
 
 /** The builder's lines (a build or a fix round). Without a list in the Spec, only what is said about existing tests: that holds with or without one. */
 export function builderFileScopeLines(runtime: PromptRuntime | undefined, spec: string, person = false): string[] {
-  if (!hasFileList(spec)) return [TEST_DECISION_LINE];
-  return [runtime === "runner" ? RUNNER_BUILDER : person ? SANDBOX_PERSON : SANDBOX_BUILDER, TEST_DECISION_LINE];
+  const tests = person ? PERSON_TEST_LINE : TEST_DECISION_LINE;
+  if (!hasFileList(spec)) return [tests];
+  return [runtime === "runner" ? RUNNER_BUILDER : person ? SANDBOX_PERSON : SANDBOX_BUILDER, tests];
 }
 
 /** A reviewer's lines. `log` is the command that shows the commit messages of the change. Empty when the Spec has no list. */
