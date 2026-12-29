@@ -442,8 +442,10 @@ describe('D#6: a sandbox check that may save', () => {
 
   it('a step nobody can name is said as that', () => {
     expect((run({ result: 'pass', for_person: 'other' }, 0).input as { result: unknown[] }).result[0]).toMatchObject({ result: 'blocked', for_person: "A step the check couldn't name." });
-    // A word that is not one of ours refuses the whole answer.
-    expect(run({ result: 'pass', for_person: 'something-made-up' }, 0).input).toMatchObject({ status: 'unverified', reason: 'envelope_rejected' });
+    // A word that is not one of ours leaves that point to a person, and the rest of the answer stands.
+    const out = run({ result: 'pass', for_person: 'something-made-up' }, 0).input;
+    expect(out).toMatchObject({ status: 'unverified', reason: 'journey_blocked' });
+    expect((out as { result: unknown[] }).result[0]).toMatchObject({ result: 'blocked', for_person: "A step the check couldn't name." });
   });
 
   it('a point said to be saved by the app, with no write seen, does not pass', () => {

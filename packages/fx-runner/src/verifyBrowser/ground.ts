@@ -19,9 +19,13 @@ const JOURNEY_KEYS = ["id", "result", "steps", "console_errors", "undo_checked",
 const KEPT = ["server", "browser", "nothing"];
 /** The other two answers only a sandbox check that may save is asked for. */
 const SAVE_KEYS = ["kept", "put_back_by_server", "for_person", "judged_without_acting"];
+/** The words `for_person` may hold: the keys of the cloud's `FOR_PERSON`, pinned to it by a test. */
+export const FOR_PERSON_WORDS = ["approve", "merge", "build", "close_reopen", "spend", "repo_settings", "context_rules", "wallpaper_delete", "roles", "runners", "memory", "account", "connections", "other"];
+/** What the server writes in `seen_fail_unsure`. */
+const UNSURE = ["page_too_large", "text_hidden", "text_unseen"];
 
 /** The signed-in account's GitHub login, as the server recorded it: 1 to 100 characters, no control character. */
-export const SIGNED_IN_AS = /^[^\u0000-\u001f\u007f]{1,100}$/;
+export const SIGNED_IN_AS = /^[^\u0000-\u001f\u007f-\u009f]{1,100}$/;
 
 /**
  * D#749 VERIFY-SIGNIN-EXPIRY: the one word the server writes at the top level, as `signed_in_as_unavailable`, when the app's identity route gave no account to the saved session (the app ended
@@ -92,7 +96,13 @@ export function groundAnswer(raw: unknown, trace: Pick<Trace, "sawFact" | "sawNu
   if (!isObject(value) || !onlyKeys(value, ["journeys", "signed_in_as", "signed_in_as_unavailable", "browser_not_started", "writes_seen", "reloads_seen"], ["journeys"]) || !Array.isArray(value.journeys) || value.journeys.length > MAX_JOURNEYS) return { ok: false, reason: "bad_shape" };
   const seen = new Set<string>();
   for (const [j, entry] of value.journeys.entries()) {
-    if (!isObject(entry) || !onlyKeys(entry, [...JOURNEY_KEYS, ...SAVE_KEYS, ...(opts.signedInAs === true ? ["seen_fail_unsure", "unseen_text"] : ["visible_fault"])], JOURNEY_KEYS) || (Object.hasOwn(entry, "visible_fault") && (typeof entry.visible_fault !== "string" || entry.visible_fault.length > MAX_STEP_TEXT)) ||(Object.hasOwn(entry, "kept") && !KEPT.includes(entry.kept as string)) || (Object.hasOwn(entry, "put_back_by_server") && typeof entry.put_back_by_server !== "boolean") || (Object.hasOwn(entry, "judged_without_acting") && typeof entry.judged_without_acting !== "boolean") ||(Object.hasOwn(entry, "for_person") && !/^[a-z_]{1,32}$/.test(String(entry.for_person)))) return { ok: false, reason: `journey ${j}: bad_shape` };
+    if (!isObject(entry) || !onlyKeys(entry, [...JOURNEY_KEYS, ...SAVE_KEYS, ...(opts.signedInAs === true ? ["seen_fail_unsure", "unseen_text"] : ["visible_fault"])], JOURNEY_KEYS) || (Object.hasOwn(entry, "visible_fault") && (typeof entry.visible_fault !== "string" || entry.visible_fault.length > MAX_STEP_TEXT)) ||(Object.hasOwn(entry, "kept") && !KEPT.includes(entry.kept as string)) || (Object.hasOwn(entry, "put_back_by_server") && typeof entry.put_back_by_server !== "boolean") || (Object.hasOwn(entry, "judged_without_acting") && typeof entry.judged_without_acting !== "boolean")) return { ok: false, reason: `journey ${j}: bad_shape` };
+    // The cloud takes only these words; the tester is told them so it can say it again.
+    if (Object.hasOwn(entry, "for_person") && !(typeof entry.for_person === "string" && FOR_PERSON_WORDS.includes(entry.for_person))) {
+      return { ok: false, reason: `journey ${j}: bad_value:for_person, use one of: ${FOR_PERSON_WORDS.join(", ")}` };
+    }
+    // The server's own two marks, read back from its file.
+    if ((Object.hasOwn(entry, "seen_fail_unsure") && !UNSURE.includes(entry.seen_fail_unsure as string)) || (Object.hasOwn(entry, "unseen_text") && entry.unseen_text !== true)) return { ok: false, reason: `journey ${j}: bad_value` };
     const { id, result, steps, console_errors: errors } = entry;
     if (typeof id !== "string" || !JOURNEY_ID.test(id) || seen.has(id)) return { ok: false, reason: `journey ${j}: bad_id` };
     seen.add(id);

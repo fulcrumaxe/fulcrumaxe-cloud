@@ -30,6 +30,8 @@ export interface RowOutcome {
   failedJourneyIds: string[];
   /** Set when the answer was rejected as a whole. */
   rejection?: EnvelopeRejection | 'unknown_journey';
+  /** Which rule refused, beside a `bad_value`: a closed word for the log. */
+  rule?: string;
   /**
    * D#749 VERIFY-SIGNIN-EXPIRY: the row is not to be finished but parked, waiting for a good sign-in on the runner (`hold_reason = needs_sign_in`). Set only from the verify server's own marker
    * (`signed_in_as_unavailable`), on an envelope that is otherwise valid. `input` is what the row ends with if it is never parked (unverified: sign_in_expired).
@@ -70,7 +72,7 @@ const sameAccount = (recorded: string | undefined, label: string): boolean => {
 
 export function outcomeFromAnswer(journeys: readonly Journey[], raw: unknown, context: OutcomeContext = { testAccountLabel: null, method: null }): RowOutcome {
   const parsed = parseEnvelope(raw);
-  if (!parsed.ok) return { input: { status: 'unverified', reason: 'envelope_rejected' }, failedJourneyIds: [], rejection: parsed.rejection };
+  if (!parsed.ok) return { input: { status: 'unverified', reason: 'envelope_rejected' }, failedJourneyIds: [], rejection: parsed.rejection, ...(parsed.rule === undefined ? {} : { rule: parsed.rule }) };
   // Bug 175: a count of writes is the verify server's own (playwright method only). On any other method it can only be the model's text, so it is dropped before anything reads or stores it.
   if (!RECORDING_METHODS.includes(context.method)) for (const j of parsed.journeys) {
     delete j.writes_seen;
