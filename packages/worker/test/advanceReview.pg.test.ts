@@ -1072,6 +1072,9 @@ describe("advance: reviews, fix rounds and the merge gate [pg]", { timeout: 60_0
         // A settled round carries no CI fields.
         await build({}, review()).module.advanceRecordRound(who(a, w), input());
         expect(lines().pop()).not.toHaveProperty("ci_reasons");
+        // A fix round that a red head adds to says which checks, by name.
+        await build({}, review({ recordRound: vi.fn(async () => ({ decision: "fix", round: 0, recorded: [], nextRound: 1, ciFailed: ["workspace-e2e (phone)"] })) })).module.advanceRecordRound(who(a, w), input());
+        expect(lines().pop()).toMatchObject({ decision: "fix", ci_failed: ["workspace-e2e (phone)"] });
       } finally {
         info.mockRestore();
       }
