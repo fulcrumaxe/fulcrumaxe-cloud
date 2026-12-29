@@ -713,11 +713,12 @@ describe("the build for an item at Spec ready", () => {
       ["scope_unknown", "build_scope_unknown"],
       ["internal_error", "build_run_failed"],
       ["no_commit", "build_run_failed"],
+      ["report_block_missing", "build_report_block_missing"],
     ])("a run that ended failed with %s stops the build under %s", async (failureReason, stop) => {
       const end = chainOutcome({ status: "failed", done: true, failureReason });
       const w = setup({ item: AT_SPEC, buildOutcomes: [end], outcomeFor: (id) => (id === FOLLOW_UP ? end : undefined) });
       const result = await workItemAdvanceWorkflow(ARGS);
-      expect(result).toEqual({ status: "failed", detail: stop === "build_run_failed" ? "build_failed" : stop });
+      expect(result).toEqual({ status: "failed", detail: stop === "build_run_failed" || stop === "build_report_block_missing" ? "build_failed" : stop });
       expect(w.advanceBuildFailed).toHaveBeenCalledTimes(1);
       expect(w.advanceRecordEvent).toHaveBeenCalledWith({ accountId: ACCOUNT, userId: ARGS.userId, workItemId: ITEM, haltEpoch: 0 }, { kind: "stopped", dedupeKey: `build:${FOLLOW_UP}`, code: stop, runId: FOLLOW_UP });
     });

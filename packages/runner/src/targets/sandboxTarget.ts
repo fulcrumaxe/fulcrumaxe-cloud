@@ -660,6 +660,7 @@ export class SandboxTarget implements ExecutionTarget {
       ...(run.cloneRepo && { clone: cloneFor(run, run.cloneRepo) }),
       ...(run.verify && { verify: run.verify }),
       capUsd: perSpawnCapUsd(run),
+      meteredUsd: () => bk.cumulativeModelUsd,
       networkPolicy: networkPolicyRules,
       installPolicy,
       onInstall: onInstallOf(),
@@ -1112,6 +1113,7 @@ export class SandboxTarget implements ExecutionTarget {
         ...(run.backend !== undefined && { backend: run.backend }),
         workdir: run.workdir,
         capUsd: perSpawnCapUsd(run),
+        meteredUsd: () => bk.cumulativeModelUsd,
         networkPolicy: networkPolicyRules,
         installPolicy,
         onInstall: onInstallOf(),
@@ -1342,6 +1344,7 @@ export class SandboxTarget implements ExecutionTarget {
         onContextFigure: this.figureOf(run, bk),
         onEvent,
         cmdId: lease.cmdId,
+        report: { env: buildSandboxEnv(run.role, ...(bk.operatorSubscription ? (["operator_subscription"] as const) : [])), capUsd: perSpawnCapUsd(run), meteredUsd: () => bk.cumulativeModelUsd },
         ...((lease.sideEffects as { structuredReview?: unknown }).structuredReview === true && { structuredReview: true }),
         sessionId,
         cursor: { nextSeq: cursorSeqOfRow(lease.nextSeq), byteOffset: lease.byteOffset, readFailures: lease.readFailures },
@@ -3027,7 +3030,7 @@ export function buildTerminalReport(
   }
   // A run that ends cleanly with no AGENT_OUTPUT produced nothing a step can read. It is a failure with a fixed code (the item stays retryable), never a success on an empty result.
   if (out === undefined || out === null || typeof out !== "object") {
-    return { status: "failed", failureReason: "empty_agent_output", envelope: null, ...common };
+    return { status: "failed", failureReason: lastEvent.noReportBlock === true ? "report_block_missing" : "empty_agent_output", envelope: null, ...common };
   }
   return { status: "succeeded", envelope: lastEvent.agentOutput ?? null, ...common };
 }

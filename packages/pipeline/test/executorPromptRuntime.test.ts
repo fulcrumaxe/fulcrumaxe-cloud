@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { PRIVATE_PLAN_DATA_LINE, RUNNER_TESTS_LINE, buildExecutorPrompt, promptRuntimeOf } from "../src/advance/build.js";
+import { PRIVATE_PLAN_DATA_LINE, REPORT_BLOCK_LINE, RUNNER_TESTS_LINE, buildExecutorPrompt, promptRuntimeOf } from "../src/advance/build.js";
 import { UNTRUSTED_DELIMITER_START } from "@fx/trust";
 import { buildFixPrompt } from "../src/review/reviewPrompts.js";
 import { expectOneGenuineEnvelope } from "./plan/helpers/panelFixtures.js";
@@ -134,6 +134,10 @@ describe("buildExecutorPrompt by runtime", () => {
     const p = buildExecutorPrompt({ ...BUILD, rebuild: true, runtime: "runner" });
     expect(p).toContain("fresh branch");
     expect(buildExecutorPrompt({ ...BUILD, runtime: "runner" })).not.toContain("fresh branch");
+  });
+
+  it.each([["sandbox"], ["runner"]] as const)("the last thing a %s builder is told is that only the block is read, then its shape", (runtime) => {
+    expect(buildExecutorPrompt({ ...BUILD, runtime })).toContain(`${REPORT_BLOCK_LINE}\nEnd your final message with this block, and nothing after it:\n<!-- AGENT_OUTPUT -->`);
   });
 
   it("a Spec cannot forge a second envelope or smuggle a closing fence into the runner prompt: exactly one genuine block, last", () => {

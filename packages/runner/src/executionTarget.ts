@@ -60,6 +60,8 @@ export type FailureReason =
   | "clone_failed"
   /** The agent ended cleanly but wrote no AGENT_OUTPUT, so there is no result to act on. A retry can produce one. */
   | "empty_agent_output"
+  /** A builder wrote its account but no report block, also when asked once for it: nothing is read from the text, and a person looks at its branch. */
+  | "report_block_missing"
   /** A preview's repository is over the clone size limit. */
   | "clone_too_large"
   /** A reviewer's checkout could not show the change (no merge base with the base branch, or an empty diff): the run ended before its agent was started. */

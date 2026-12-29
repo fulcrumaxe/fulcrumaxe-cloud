@@ -161,6 +161,10 @@ const childScopeLines = (child: NonNullable<ExecutorPromptInput["child"]>): stri
 export const NOTHING_TO_CHANGE_LINE =
   'If nothing in the repository has to change to meet the Spec (a run that only confirms something, say), make no commit (never an empty one) and no pull request, finish with verdict done, and add "no_change": "<why, in one or two sentences>" to your final block. This takes the place of the branch, push and pull request steps above.';
 
+/** Said right before the block example: a builder that only wrote its account left work nothing could read. */
+export const REPORT_BLOCK_LINE =
+  "The platform reads only the block below. A message without it is thrown away, however complete its text is: put your account of the work in the block's `summary`, not before the block or instead of it.";
+
 /**
  * The executor's prompt. The Spec body was assembled by the pipeline around text the panel and the PM wrote from a
  * third party's issue, so it goes through `sanitize` (control tokens defanged, fenced as data) and the prompt says what
@@ -237,6 +241,7 @@ export function assembleExecutorPrompt(input: ExecutorPromptInput, options?: Ass
       "Your final block must include a `summary`: a plain-text account of the session for the repository owner, no markup needed. Say what you changed and why, the files you touched, the commands you ran to test it and their result, and anything you were unsure about or left out.",
       EXECUTOR_FOLLOW_UPS_LINE,
       NOTHING_TO_CHANGE_LINE,
+      REPORT_BLOCK_LINE,
       ...agentOutputBlock(paired ? `{"verdict":"done","branch":"${branch}","tests":"passed","summary":"<plain-text summary for the repository owner>"}` : `{"verdict":"done","branch":"${branch}","pr_number":0,"tests":"passed","summary":"<plain-text summary for the repository owner>"}`),
     ].join("\n"),
   }, options);
@@ -287,6 +292,7 @@ function buildRunnerExecutorPrompt(input: ExecutorPromptInput, options?: Assembl
       "Your final block must include a `summary`: a plain-text account of the session for the repository owner, no markup needed. Say what you changed and why, the files you touched, the commands you ran to test it and their result, and anything you were unsure about or left out.",
       EXECUTOR_FOLLOW_UPS_LINE,
       NOTHING_TO_CHANGE_LINE,
+      REPORT_BLOCK_LINE,
       ...agentOutputBlock('{"verdict":"done","tests":"passed","summary":"<plain-text summary for the repository owner>"}'),
     ].join("\n"),
   }, { ...options, memoryAside: true });

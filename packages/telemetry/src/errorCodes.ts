@@ -173,6 +173,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "invalid_key",
   "clone_failed",
   "empty_agent_output",
+  "report_block_missing",
   "invalid_spec_output",
   "light_answer_missing",
   "light_answer_too_large",

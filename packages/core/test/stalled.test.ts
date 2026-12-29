@@ -87,6 +87,15 @@ describe('R6: what counts as stalled', () => {
     expect(classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['auto_merge_not_allowed']) }))).toBeNull();
   });
 
+  it.each([
+    ['stopped', 'build_report_block_missing', /^The build's agent finished without the closing report.*before you press Build again\.$/],
+    ['fix_round_failed', 'fix_report_block_missing', /^The fix round's agent finished without the closing report.*before you press Continue the review\.$/],
+  ])("a run that ended with no report block (%s %s) shows the card's sentence, never the code", (kind, code, why) => {
+    const s = classifyStall(facts({ stage: kind === 'stopped' ? 'in_progress' : 'changes_requested', last: last(kind, code) }));
+    expect(s!.why).toMatch(why);
+    expect(s!.why).not.toContain('report block missing');
+  });
+
   it.each(['build_refused', 'fix_round_refused', 'fix_round_failed', 'resume_refused'])('the newest fact %s is a stop', (kind) => {
     expect(classifyStall(facts({ stage: 'spec_ready', last: last(kind, 'no_model') }))).toMatchObject({ code: 'refused' });
   });

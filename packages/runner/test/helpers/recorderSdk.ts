@@ -110,6 +110,12 @@ export interface RecordingVmOptions {
   ignoreSigterm?: boolean;
   /** Called as each read command starts, before it looks at the file: where a test plays the agent that rewrites the record file. */
   onRead?: (path: string, vm: RecordingVm) => void;
+  /**
+   * The scripted answer to the one ask for a missing report (`fx-ask`: the CLI run plainly, no recorder, on `--resume`). The fake holds the command to the
+   * real CLI's rules: print mode with `stream-json` needs `--verbose`, the prompt is read from a file that must be there (exit 97), and a session to resume
+   * must be named. Its output is whole only once the command has exited.
+   */
+  onAsk?: (ctx: { argv: string[]; prompt: string; env: Record<string, string>; cwd?: string }) => { lines: string[]; exitCode?: number; hang?: boolean; onKill?: () => void };
   /** Awaited by each read command before its output is produced: where a test makes a step of the exit sequence slow. */
   readDelay?: (ctx: { offset: number; path: string }) => Promise<void> | void;
 }
@@ -149,19 +155,34 @@ export function createRecordingVm(opts: RecordingVmOptions = {}) {
     return out;
   }
 
-  function finishedCommand(cmdId: string, entries: Array<{ stream: string; data: string }>, exitCode: number, extra: { hang?: boolean } = {}): SdkCommand {
+  /** `hang`: still running until killed. As with the SDK, `wait` throws the signal's reason when that comes first, and a killed command's output ends. */
+  function finishedCommand(cmdId: string, entries: Array<{ stream: string; data: string }>, exitCode: number, extra: { hang?: boolean; onKill?: () => void } = {}): SdkCommand {
+    let killed = false;
+    let die: () => void = () => undefined;
+    const dead = new Promise<void>((r) => (die = r));
     return {
       cmdId,
       logs: () =>
         (async function* () {
           for (const e of entries) yield e;
-          if (extra.hang) await new Promise<never>(() => undefined);
+          if (extra.hang && !killed) await dead;
         })(),
-      wait: async () => {
-        if (extra.hang) await new Promise<never>(() => undefined);
-        return { exitCode };
+      wait: async (p?: { signal?: AbortSignal }) => {
+        p?.signal?.throwIfAborted();
+        if (extra.hang && !killed)
+          await new Promise<void>((resolve, reject) => {
+            void dead.then(resolve);
+            p?.signal?.addEventListener("abort", () => reject(p.signal!.reason), { once: true });
+          });
+        return { exitCode: killed ? 137 : exitCode };
       },
-      kill: async () => undefined,
+      kill: async () => {
+        if (extra.hang) {
+          killed = true;
+          die();
+        }
+        extra.onKill?.();
+      },
     };
   }
 
@@ -308,6 +329,19 @@ export function createRecordingVm(opts: RecordingVmOptions = {}) {
     return command;
   }
 
+  function startAsk(params: Parameters<SdkSandbox["runCommand"]>[0]): SdkCommand {
+    const [, , , promptFile, ...argv] = params.args!;
+    const prompt = files.get(promptFile!);
+    if (!prompt) return refused(97, "");
+    files.delete(promptFile!);
+    const has = (flag: string, value?: string): boolean => argv.indexOf(flag) >= 0 && (value === undefined || argv[argv.indexOf(flag) + 1] === value);
+    if (argv[0] !== "claude" || !has("-p") || !has("--output-format", "stream-json")) throw new Error("strict fake: an ask runs the CLI in print mode with stream-json");
+    if (!has("--verbose")) return refused(1, "Error: When using --print, --output-format=stream-json requires --verbose\n");
+    if (!has("--resume") || !argv[argv.indexOf("--resume") + 1]) throw new Error("strict fake: an ask names the session it resumes");
+    const script = opts.onAsk?.({ argv, prompt: prompt.content.toString("utf8"), env: params.env ?? {}, ...(params.cwd !== undefined && { cwd: params.cwd }) }) ?? { lines: [], exitCode: 1 };
+    return finishedCommand(`cmd_${++cmdSeq}`, script.lines.length > 0 ? [{ stream: "stdout", data: script.lines.map((l) => l + "\n").join("") }] : [], script.exitCode ?? 0, { ...(script.hang && { hang: true }), ...(script.onKill && { onKill: script.onKill }) });
+  }
+
   function startRead(params: Parameters<SdkSandbox["runCommand"]>[0]): SdkCommand {
     const a = params.args!;
     const bad = (why: string): never => {
@@ -368,6 +402,7 @@ export function createRecordingVm(opts: RecordingVmOptions = {}) {
             strictRun(params);
             await hold;
             const a = params.args ?? [];
+            if (params.cmd === "sh" && a[0] === "-c" && a[1] === PROMPT_WRAPPER && a[2] === "fx-ask") return startAsk(params);
             if (params.cmd === "sh" && a[0] === "-c" && a[1] === PROMPT_WRAPPER) {
               if (a[2] !== "fx-agent" || a[4] !== "node" || a[5] !== FX_RECORDER_PATH) throw new Error("strict fake: the agent command runs under the recorder");
               // No process starts in a directory that is not there: a clone or a written file made it, or the request is refused.

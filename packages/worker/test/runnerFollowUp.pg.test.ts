@@ -1018,6 +1018,11 @@ describe("runner follow-up runs [pg]", () => {
       expect(await outcome(production)).toMatchObject({ status: "failed", done: true, tailRunId: production, failureReason: null });
     });
 
+    it("a sandbox build with no report block says so to the driver", async () => {
+      const id = await run({ status: "failed", runtime: "production", reasons: ["report_block_missing"] });
+      expect(await outcome(id)).toMatchObject({ status: "failed", done: true, failureReason: "report_block_missing" });
+    });
+
     it("follows at most 16 runs and reports the last of them", async () => {
       const ids = await linked([...Array(19).fill("runner_lost"), "pending"]);
       expect(FOLLOW_UP_CHAIN_MAX_RUNS).toBe(16);

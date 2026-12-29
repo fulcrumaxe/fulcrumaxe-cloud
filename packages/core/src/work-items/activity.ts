@@ -40,6 +40,7 @@ import { publishScanHaltSentence, republishFailedReason } from '../repos/publicC
 import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
+import { BUILD_REPORT_MISSING_SENTENCE, BUILD_REPORT_MISSING_STOP_CODE, FIX_REPORT_MISSING_SENTENCE, FIX_REPORT_MISSING_STOP_CODE } from './reportMissing.js';
 import { readUnverifiable } from './unverifiable.js';
 import { SPLIT_COMPLETE_REASON, SPLIT_COMPLETE_REF_PREFIX, SPLIT_ISSUE_LEFT_REASON, SPLIT_ISSUE_LEFT_REF_PREFIX } from './splitComplete.js';
 import { BACK_TO_DISCUSSION_REF_PREFIX, CLOSE_REASON_MAX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, approveBlockedFor, closeOnGithub, operatorActionsFor, operatorVerdict, readOperatorFacts, type ApproveBlockedCode, type OperatorAction } from './operatorActions.js';
@@ -394,6 +395,8 @@ const CHECK_FAILED_SENTENCES: Readonly<Record<string, string>> = Object.freeze({
 export const CHECK_FIX_BRANCH_STOP_CODE = 'build_check_fix_branch_unknown';
 export const CHECK_FIX_BRANCH_SENTENCE =
   "The build's check failed, and its fix round could not start because the cloud could not confirm which branch to continue. Nothing was changed. Close or fix the pull request on GitHub, then press Build again.";
+
+export { BUILD_REPORT_MISSING_SENTENCE, BUILD_REPORT_MISSING_STOP_CODE, FIX_REPORT_MISSING_SENTENCE, FIX_REPORT_MISSING_STOP_CODE };
 
 /**
  * The review stops of a cloud-verified pull request (D#6 R5b-2a, R5b-2b-i), shown while the item sits at a pull-request stage. Each carries the KEY of
@@ -1160,7 +1163,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
               AND CASE WHEN e.kind = 'escalated' THEN e.created_at >= COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz)
                        ELSE e.created_at > COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz) END
             ORDER BY e.seq DESC LIMIT 1`,
-          [workItemId, [CHECK_NOT_RUN_SANDBOX, STACKED_MERGED_OFF_MAIN, 'rebuild_pr_open', 'rebuild_check_unavailable',CHECK_FIX_BRANCH_STOP_CODE, PUBLIC_BRANCH_MOVED, PUBLIC_HEAD_UNAVAILABLE, BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, REPUBLISH_BASE_MISSING, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, SESSION_OVERWRITTEN, RUN_LIMIT_PARKED_STOP, MONTHLY_BUDGET_PARKED_STOP, FIX_CANNOT_IN_CODE]],
+          [workItemId, [CHECK_NOT_RUN_SANDBOX, STACKED_MERGED_OFF_MAIN, 'rebuild_pr_open', 'rebuild_check_unavailable',CHECK_FIX_BRANCH_STOP_CODE, PUBLIC_BRANCH_MOVED, PUBLIC_HEAD_UNAVAILABLE, BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, REPUBLISH_BASE_MISSING, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, SESSION_OVERWRITTEN, RUN_LIMIT_PARKED_STOP, MONTHLY_BUDGET_PARKED_STOP, FIX_CANNOT_IN_CODE, BUILD_REPORT_MISSING_STOP_CODE]],
         )
       ).rows[0];
       // The update of the public pull request was refused or failed: the newest finished attempt on the item's push record stored why, as a closed code. Only a code with fixed words is shown.
@@ -1264,6 +1267,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       const stillRed = newestEscalation?.code === 'fix_no_change_repeated' ? stillRedSentence(newestEscalation.reasons) : null;
       notice = rebuildStop?.code === STACKED_MERGED_OFF_MAIN
         ? { kind: 'needs_human', reason: STACKED_MERGED_OFF_MAIN_SENTENCE }
+        : rebuildStop?.code === BUILD_REPORT_MISSING_STOP_CODE
+        ? { kind: 'needs_human', reason: BUILD_REPORT_MISSING_SENTENCE }
         : rebuildSentence
         ? { kind: 'check_failed', reason: `${rebuildSentence}${lostComputer}` }
         : fixCannot
@@ -1358,7 +1363,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
         const round = (
           await client.query<{ kind: string; code: string | null }>(
             `SELECT e.kind, e.code FROM work_item_driver_events e
-              WHERE e.work_item_id = $1::uuid AND e.kind IN ('fix_round_refused', 'fix_round_started')
+              WHERE e.work_item_id = $1::uuid AND e.kind IN ('fix_round_refused', 'fix_round_started', 'fix_round_failed')
                 AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = $1::uuid AND r.status NOT IN ('succeeded', 'failed', 'timed_out', 'killed_spend', 'refused_spend', 'cancelled'))
               ORDER BY e.seq DESC LIMIT 1`,
             [workItemId],
@@ -1366,6 +1371,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
         ).rows[0];
         if (round?.kind === 'fix_round_refused' && round.code !== null) notice = { kind: 'check_failed', reason: fixRoundRefusalSentence(round.code) };
         else if (round?.kind === 'fix_round_refused') notice = { kind: 'check_failed', reason: FIX_ROUND_REFUSAL_FALLBACK_SENTENCE };
+        else if (round?.kind === 'fix_round_failed' && round.code === FIX_REPORT_MISSING_STOP_CODE) notice = { kind: 'check_failed', reason: FIX_REPORT_MISSING_SENTENCE };
       }
       // No review stop is silent: one with no words of its own says that the review stopped and names the button.
       if (notice === null && !item.halted && stop?.of_review === true && (item.stage === 'pr_opened' || item.stage === 'changes_requested')) {

@@ -63,6 +63,7 @@ export const RUN_END_SENTENCES = Object.freeze({
   sandbox_error: 'The sandbox could not be created or started, or the run could not be followed or metered to its end.',
   sandbox_stopped: 'The sandbox was stopped before the run finished.',
   empty_agent_output: 'The agent finished without giving an answer.',
+  report_block_missing: 'The agent wrote its account but not the closing report the platform reads, so its result was not read.',
 });
 export type RunEndCode = keyof typeof RUN_END_SENTENCES;
 
