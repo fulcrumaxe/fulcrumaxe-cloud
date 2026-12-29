@@ -26,12 +26,12 @@ const AFTER_UNDO = "Then delete your probe files, check `git status` shows none,
 
 /** The code reviewer's: correctness comes first, so only the two behaviours at most risk. */
 export const UNDO_LINE =
-  "UNDO (if product code changed): take the two likeliest wrong untested behaviours; tested ones only when those run out. Name its test (file, name) or none (or the change skips it). One at a time: remove it in this throwaway checkout (allowed), see a test fail, restore. " +
+  "UNDO (if product code changed): take the two likeliest wrong untested behaviours; tested ones only when those run out. Note which test (file, name) covers each, or none (or the change skips it). One at a time: remove it in this throwaway checkout (allowed), see a test fail, restore. " +
   `${NO_TEST_RULE} In "not_checked", why: tests that cannot run here (no database or browser), no finding; what no repository test could reach (judge that yourself, never on the change's word). ${AFTER_UNDO}`;
 
 /** The acceptance tester's: every behaviour, the ones no criterion names included. */
 export const UNTESTED_LINE =
-  'UNTESTED BEHAVIOUR (if product code changed), your main extra job: list from the diff all it now does for a user or caller, named by a criterion or not (switching, redraw, old error cleared, loading words, late answer), each with its test (file, name) or none (or the change skips it). Undo up to four, "none" first, one at a time: remove it in this throwaway checkout (allowed), see a test fail, restore it before the next. Green suites do not stand in for this list: one you could not finish is a finding (say what is left), not "could not verify". ' +
+  'UNTESTED BEHAVIOUR (if product code changed), your main extra job: list from the diff all it now does for a user or caller, named by a criterion or not (switching, redraw, old error cleared, loading words, late answer), each with its test (file, name) or none (or the change skips it). Undo up to four, "none" first, one at a time: remove it in this throwaway checkout (allowed), see a test fail, restore it before the next. Green suites do not stand in for this list: unfinished means "needs-fix" (say what is left). ' +
   `${NO_TEST_RULE} In "not_checked", why: any beyond four that have a test; tests that cannot run here (no database or browser), no finding; what no repository test could reach (judge that yourself, never on the change's word). ${AFTER_UNDO}`;
 
 /** Asked of the code reviewer only, with the other questions. */
@@ -39,7 +39,11 @@ export const SCREEN_QUESTION =
   '- Screens: what does an open control show after an outside value change, a save applied but answered an error, or an item switch? Try it, don\'t just read; into "probe".';
 
 export const PROBE_REPORT_LINE =
-  'Add three strings to your final block: "probe" (setup, path, result, or why none applies), "undone" (behaviour -> test or none, each listed or undone; results) and "not_checked". Open `summary` with the same, briefly: a person reads that.';
+  'Add three strings to your final block: "probe" (setup, path, result, or why none applies), "undone" (behaviour -> test or none; say which you undid) and "not_checked". Open `summary` with the same, briefly: a person reads that.';
+
+/** For both, whether or not the Spec has a file list: a test loosened to fit the change has passed a builder and both reviewers. */
+export const WEAKENED_TESTS_LINE =
+  'EXISTING TESTS: name each check the change weakened (larger tolerance or timeout, removed, skipped, looser match). Each is "needs-fix" unless the Spec asks for it.';
 
 /** Chosen by the reviewer from what the diff touches. */
 export const QUESTIONS_LINE = [
@@ -63,7 +67,7 @@ export const SECURITY_QUESTIONS_LINE = [
 /** The lines added after a reviewer's role line, the same in every round. The debater is told to refute a pass already and gets none. */
 export function reviewCheckLines(role: CheckedRole): string[] {
   if (role === "debater") return [];
-  if (role === "code-reviewer") return [PROBE_LINE, MODES_LINE, UNDO_LINE, `${QUESTIONS_LINE}\n${SCREEN_QUESTION}`];
-  if (role === "acceptance-tester") return [PROBE_LINE, MODES_LINE, UNTESTED_LINE, QUESTIONS_LINE];
+  if (role === "code-reviewer") return [PROBE_LINE, MODES_LINE, UNDO_LINE, WEAKENED_TESTS_LINE, `${QUESTIONS_LINE}\n${SCREEN_QUESTION}`];
+  if (role === "acceptance-tester") return [PROBE_LINE, MODES_LINE, UNTESTED_LINE, WEAKENED_TESTS_LINE, QUESTIONS_LINE];
   return [SECURITY_QUESTIONS_LINE];
 }

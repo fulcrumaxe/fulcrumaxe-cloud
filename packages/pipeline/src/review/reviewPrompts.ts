@@ -286,7 +286,7 @@ export function assembleReviewPrompt(input: ReviewPromptInput): AssembledPrompt 
   const prior = role === "debater" && input.prior && input.prior.length > 0 ? input.prior.slice(0, 6) : [];
   const job = role === "security-reviewer" && round >= SECURITY_STEP_BACK_ROUND ? `${JOBS[role]} ${stepBack(round)}` : JOBS[role];
   // The delta review keeps the shorter `example`: it looks at one merge commit and is not asked to probe.
-  const answer = probes(role) ? example.replace('"findings":', '"probe":"<set-up, path, result>","undone":"<behaviour -> test or none, each>","not_checked":"<what>","findings":') : example;
+  const answer = probes(role) ? example.replace('"findings":', '"probe":"<set-up, path, result>","undone":"<behaviour -> test or none; which you undid>","not_checked":"<what>","findings":') : example;
   return assemblePrompt({
     roleLine: [job, ...reviewCheckLines(role)].join("\n"),
     boundary: [
