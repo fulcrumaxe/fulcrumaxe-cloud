@@ -19,6 +19,7 @@ import {
   type PullRequestState,
   type UpdateBranchOutcome,
   type RequiredAppCheck,
+  isHoldLabel,
   isOwnRequiredCheck,
   isRedConclusion,
 } from "./mergeGate.js";
@@ -376,7 +377,7 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
     const body = await readPrBody(pr);
     const { state } = parsePr(body);
     // D#598 P3c: the base and default branch come from this same read, so the queue tick needs no second one.
-    const branches = { baseRef: state.baseRef, defaultBranch: state.defaultBranch };
+    const branches = { baseRef: state.baseRef, defaultBranch: state.defaultBranch, ...(state.labelHeld ? { labelHeld: true } : {}) };
     if (deps.local) return { headSha: state.headSha, state: state.state, merged: state.merged, mergeable: null, mergeableState: "unknown", ...branches };
     if (body.mergeable !== null && typeof body.mergeable !== "boolean") bad("pull.mergeable");
     if (typeof body.mergeable_state !== "string") bad("pull.mergeable_state");
@@ -418,6 +419,9 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
     if (!isObj(base.repo) || typeof base.repo.default_branch !== "string" || base.repo.default_branch === "") bad("pull.base.repo.default_branch");
     if (body.state !== "open" && body.state !== "closed") bad("pull.state");
     if (typeof body.merged !== "boolean" && body.merged !== undefined) bad("pull.merged");
+    // A label can hold the merge, so an answer that does not say which there are is refused, never read as none.
+    const labels = body.labels;
+    if (!Array.isArray(labels) || !labels.every((l): l is Json => isObj(l) && typeof l.name === "string")) bad("pull.labels");
     return {
       state: {
         headSha: head.sha,
@@ -432,6 +436,8 @@ export function createGitHubMergeGatePort(deps: GitHubMergePortDeps): MergeGateG
         repoPublic: typeof base.repo.private === "boolean" ? !base.repo.private : null,
         // GitHub sends `auto_merge` as null or an object on every read of one pull request; anything but null counts as armed.
         autoMergeArmed: body.auto_merge !== null,
+        // Both reads of a pull request (one, and the local fence's list) carry its labels.
+        labelHeld: (labels as Json[]).some((l) => isHoldLabel(l.name)),
       },
       baseRef: base.ref,
     };

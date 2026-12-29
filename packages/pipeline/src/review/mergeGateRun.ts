@@ -95,6 +95,8 @@ export interface MergeGateRunInput {
    * merge lease. Every other caller takes one: a direct merge and a queue slot exclude each other on a repository.
    */
   underQueueSlot?: true;
+  /** The queue saw a hold label on the pull request: the gate only records `label_hold` (see `MergeGateInput.labelHeld`). */
+  labelHeld?: true;
 }
 
 /** D#483 S5-j2c1: how long a runner's order lease is written for: the order's own deadline. A read of the order, not this length, decides whether it still holds. */
@@ -494,7 +496,9 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
     // Never in `runner_local_off`: the opt-in is off, so the gate cannot merge on these reviews and our status must not say it can.
     // The status goes on the commit that merges (the public head for a paired item), and only on a head the platform pushed.
     // A paired item's public head is read once more right before the post: a status never goes on a head that moved after the checks above.
-    const stillThere = publicPr === null || (await mergePort.getPullRequest(mergeRef)).headSha === mergeHead;
+    const merging = publicPr === null ? null : await mergePort.getPullRequest(mergeRef);
+    const stillThere = merging === null || merging.headSha === mergeHead;
+    const labelled = input.labelHeld === true || head.labelHeld === true || merging?.labelHeld === true;
     // The go phase posts nothing: the status is the order phase's signal for a repository without CI, and never merge authority (the rows above decide).
     const heldAndArmed = (personStops.length > 0 || privateLeft || specUnapproved) && (await mergePort.getPullRequest(mergeRef)).autoMergeArmed !== false;
     // With GitHub's auto-merge switched on, our unposted status is what keeps it from completing; the stop then says so, so that a person can switch it off.
@@ -520,7 +524,13 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
     const live = go === undefined && stillThere;
     let standing = live ? await readStanding() : null;
     const clears = live && standing === null && reviewMode !== "runner_local_off" && extraBlockReasons.length === 0 && !heldAndArmed && gateReviewerReasons(plan.roles, rows, reviewMode).length === 0;
-    if (clears) {
+    // A run a label holds writes nothing that is already on the commit: our own status comes back as a delivery, and would only be asked about again.
+    const onCommit = async (): Promise<boolean> =>
+      (await withTenant(pool, accountId, (client) =>
+        client.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'review_status' AND code = 'posted' AND (dedupe_key = $3 OR starts_with(dedupe_key, $4)) LIMIT 1", [accountId, workItemId, publicPr === null ? `status:${headSha}` : `status:${headSha}:${mergeHead}`, `posted:${mergeHead}`]),
+      )).rows.length > 0;
+    if (clears && labelled && (await onCommit())) status = "posted";
+    else if (clears) {
       status = (await write()) ? "posted" : "failed";
       // Read again: a result, or another gate's hold, may have landed between the read and the write.
       standing = await readStanding();
@@ -631,7 +641,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
         const removedSince = await removalHold();
         if (removedSince !== null) return removedSince;
         const hold = await withTenant(pool, accountId, (client) => readMergeStartHold(client, accountId, workItemId));
-        return hold === null ? null : (mergeHoldReason(hold) as MergeBlockReason);
+        if (hold !== null) return mergeHoldReason(hold) as MergeBlockReason;
+        return publicPr !== null && (await port.getPullRequest(pr)).labelHeld === true ? "label_hold" : null;
       },
       // D#483 S5-j2a1: the repository's merge lease, taken before the gate reads anything and freed on every exit. The queue tick holds the slot instead and takes none.
       ...(input.underQueueSlot === true
@@ -698,6 +709,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       // The head read here, or the one the caller names: the file list above and the merge are of one commit, and a head that moved answers `head_moved`.
       ...(publicPr !== null ? { reviewedHeadSha: headSha, expectedHeadSha: go?.attestation.publicHead ?? mergeHead } : { expectedHeadSha: input.expectedHeadSha ?? headSha }),
       extraBlockReasons,
+      // For a paired item either pull request's label holds. The one that merges is read by the gate itself.
+      ...(input.labelHeld === true || (publicPr !== null && head.labelHeld === true) ? { labelHeld: true } : {}),
       workflowsUntouched,
       // Only the automatic merge is held: a person merges as before. Beside another stop it is not added: nothing merges anyway, and that stop may have left the files unread.
       autoMergeHolds: [...(privateLeft ? ["private_paths_left" as const] : []), ...(specUnapproved && extraBlockReasons.length === 0 ? [listUnread ? ("spec_unapproved_files_unread" as const) : ("protected_spec_unapproved" as const)] : [])],
@@ -732,7 +745,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   const reasonKey = out.outcome === "ready_human_merges" && reasons.length > 0 ? `:r${createHash("sha1").update([...reasons].sort().join(",")).digest("hex").slice(0, 8)}` : "";
   // A hold is recorded anew each time it stops a merge: the same head held again after it was let go is its own answer, so it is asked again again.
   const heldReason = reasons.some((r) => isMergeHoldReason(r));
-  const holdKey = heldReason ? `:h${await withTenant(pool, accountId, async (client) => (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'stage_waiting' AND code = 'gate_reask'", [accountId, workItemId])).rows[0]!.n)}` : "";
+  // A label hold is keyed the same way, so a label taken off and set again is asked again each time. It is not a held start: only the label's removal asks.
+  const holdKey = heldReason || reasons.includes("label_hold") ? `:h${await withTenant(pool, accountId, async (client) => (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'stage_waiting' AND code = 'gate_reask'", [accountId, workItemId])).rows[0]!.n)}` : "";
   // Migration 0990: the version the gate read is written on its own facts, so a receipt written later names it instead of re-reading the dial by time.
   const dialFact = dialRead ? { dialVersion: mergeDial.version } : {};
   await withTenant(pool, accountId, async (client) => {
@@ -760,8 +774,22 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       await recordDriverEvent(client, accountId, { ...dialFact, workItemId, kind: "merged_by_gate", dedupeKey: `merged:${out.headSha}`, headSha: headForRow, prNumber });
     }
   });
+  // A label taken off while this gate ran woke nothing: the answer that would have been asked about was not on record yet. With the answer recorded, look once
+  // more, and ask again if no label is left (a look that fails asks too: the gate then reads for itself).
+  const labelLifted =
+    reasons.includes("label_hold") &&
+    !(await Promise.all([mergePort.getPullRequest(mergeRef), ...(publicPr !== null ? [port.getPullRequest(pr)] : [])]).then(
+      (pulls) => pulls.some((p) => p.labelHeld === true),
+      () => false, // fx-swallow-ok: the ask below is the safe side
+    ));
+  if (labelLifted) {
+    await withTenant(pool, accountId, async (client) => {
+      const seq = (await client.query<{ seq: string }>("SELECT seq::text FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_gate' ORDER BY seq DESC LIMIT 1", [accountId, workItemId])).rows[0]!.seq;
+      await recordHeldStart(client, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `held:label:${seq}` });
+    });
+  }
   // Held: the parked-stage sweep asks the gate again once the hold lifts.
-  if (heldReason) await markWorkPending("stage-resume-sweep");
+  if (heldReason || labelLifted) await markWorkPending("stage-resume-sweep");
   // A no-op when `onEnqueued` already wrote it (same dedupe keys); the safety net for a gate that returned `merge_enqueued` without calling it.
   // Once written it is not asked again: a hold's look in between would make the same arm a second fact.
   if (out.outcome === "merge_enqueued" && !enqueueRecorded) await recordEnqueued(out);

@@ -26,7 +26,7 @@ export interface MergeQueueSweepDeps {
   /** Runs `fn` in a tenant transaction for the account (`withTenant`). */
   inTenant<T>(accountId: string, fn: (client: PoolClient) => Promise<T>): Promise<T>;
   /** The queue tick for one repo, after its lapsed leases were reclaimed. MQ3 supplies it; absent, the sweep only reclaims. */
-  tick?(target: SweepTarget, reclaimed: readonly MergeQueueEntry[]): Promise<void>;
+  tick?(target: SweepTarget, reclaimed: readonly MergeQueueEntry[]): Promise<{ heldOnly?: true } | void>;
   /**
    * D#694 B6-4: the bounded reconcile of entries waiting in the host's queue (reconcile.ts), run for each repo before its tick. `maxReads` is what is left of the sweep's
    * GitHub reads (`reconcileReads`, default MERGE_QUEUE_RECONCILE_READS_PER_SWEEP); it answers how many it made. A throw is reported and never stops the tick.
@@ -45,6 +45,8 @@ export interface MergeQueueSweepResult {
   reclaimed: number;
   /** Repos handed to the tick. */
   ticked: number;
+  /** Of those, repos where only entries a person's label holds are left (absent: none). */
+  heldOnly?: number;
   /** Repos whose reclaim or tick threw; reported, and listed again by the next sweep. */
   failed: number;
   /** Only when the sweep reconciles (B6-4): GitHub reads made, entries settled, and items handed to a person. */
@@ -78,8 +80,9 @@ export async function sweepMergeQueue(deps: MergeQueueSweepDeps): Promise<MergeQ
         }
       }
       if (deps.tick) {
-        await deps.tick(target, reclaimed);
+        const ran = await deps.tick(target, reclaimed);
         out.ticked += 1;
+        if (ran?.heldOnly) out.heldOnly = (out.heldOnly ?? 0) + 1;
       }
     } catch (err) {
       // One repo that would not sweep must not hold back the rest; the next sweep lists it again.

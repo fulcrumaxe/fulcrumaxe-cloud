@@ -22,7 +22,7 @@ function github() {
     request: async (req: { method: string; path: string; body?: { query: string } }) => {
       asked.push(`${req.method} ${req.path}`);
       if (req.path === "/graphql") return { status: 200, body: { data: { dequeuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } } };
-      return { status: 200, body: { node_id: "PR_1", number: 1, state: "open", merged: false, draft: false, head: { sha: "a".repeat(40) }, base: { ref: "main", repo: { default_branch: "main", private: false } }, user: { login: "bot" }, auto_merge: null } };
+      return { status: 200, body: { node_id: "PR_1", number: 1, state: "open", merged: false, draft: false, labels: [], head: { sha: "a".repeat(40) }, base: { ref: "main", repo: { default_branch: "main", private: false } }, user: { login: "bot" }, auto_merge: null } };
     },
     target,
   }));

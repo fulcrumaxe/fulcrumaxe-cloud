@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_ANNOTATION_MESSAGE, MAX_ANNOTATIONS, MAX_ANNOTATIONS_TOTAL, readFailedAnnotations } from "../src/review/checkAnnotations.js";
+import { MAX_ANNOTATION_MESSAGE, MAX_ANNOTATIONS, MAX_ANNOTATIONS_TOTAL, failedTestKey, readFailedAnnotations } from "../src/review/checkAnnotations.js";
 
 const SHA = "a".repeat(40);
 const AT = { owner: "acme", name: "widgets", headSha: SHA, prNumber: 7 };
@@ -95,6 +95,17 @@ describe("item 525: what the failed checks said", () => {
     expect(out.length).toBeGreaterThan(0);
     // The round's read is used up in the first check run: no further one is asked.
     expect(http.paths.filter((p) => p.includes("/check-runs/"))).toHaveLength(1);
+  });
+
+  it("shows 250 characters of a title and tells failures apart by the whole of it, wherever the test sits", async () => {
+    const start = `the panel › ${"keeps its place ".repeat(20)}`;
+    const titled = (end: string, at = "3:1") => note(`  1) [desktop] › memory.spec.ts:${at} › ${start}${end} ────\n\n    Error: no`, { title: `memory.spec.ts:${at} › ${start.slice(0, 40)}` });
+    const out = await readFailedAnnotations(reads([run(1)], { 1: [titled("after a reload"), titled("after a close")] }), AT);
+    expect(out).toHaveLength(2);
+    for (const entry of out) expect(entry.split("\n")[2]).toMatch(/^test: memory\.spec\.ts:3:1 .{235}… \[[0-9a-f]{8}\]$/u);
+    const moved = await readFailedAnnotations(reads([run(1)], { 1: [titled("after a reload", "44:7")] }), AT);
+    expect(failedTestKey(moved[0]!)).toBe(failedTestKey(out[0]!));
+    expect(failedTestKey(out[1]!)).not.toBe(failedTestKey(out[0]!));
   });
 
   it("reads nothing for a head that is not a commit id", async () => {

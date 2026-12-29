@@ -99,7 +99,17 @@ export interface PullRequestState {
   repoPublic?: boolean | null;
   /** Auto-merge is switched on for the pull request (it stays on across new commits). A port that does not say is read as armed. */
   autoMergeArmed?: boolean;
+  /** A label on it holds the app's merge (`HOLD_LABELS`). A port that does not say has none. */
+  labelHeld?: boolean;
 }
+
+/**
+ * A person holds the app's merge with either label on the pull request (GitHub lets triage access and above set one). A label can only hold, never release
+ * anything. It is read with the pull request and again right before the merge or enqueue call. It does not stop a pull request already in GitHub's merge queue
+ * or on auto-merge.
+ */
+export const HOLD_LABELS: readonly string[] = ["do-not-merge", "wip"];
+export const isHoldLabel = (name: unknown): boolean => typeof name === "string" && HOLD_LABELS.includes(name.toLowerCase());
 
 /** D#598 P1d-1: who opened the pull request that merges, as the gate's author port answers. Only `trusted` lets a merge go on. */
 export type PullRequestAuthorTrust = "trusted" | "untrusted" | "unverified";
@@ -193,6 +203,8 @@ export interface PullRequestMergeability {
   mergeableState: MergeableState;
   /** GitHub's `merged_by.type` (`User`, `Bot`) when the pull request is merged; null when it did not say or the read does not carry it. */
   mergedBy?: string | null;
+  /** A label on it holds the app's merge (`HOLD_LABELS`), from the same read. Absent from a port that does not say. */
+  labelHeld?: boolean;
   /** D#598 P3c: the branch the pull request merges into and the repository's default, from the same read. Absent from a port that does not say. */
   baseRef?: string;
   defaultBranch?: string;
@@ -412,6 +424,8 @@ export interface MergeGateInput {
    * not this one, stops with `head_moved` BEFORE reading CI or merging, so every decision is made for one commit. Absent: no such check.
    */
   expectedHeadSha?: string;
+  /** The caller saw a hold label and only wants that recorded: the gate answers `label_hold` and goes no further, also if the label is gone by now. */
+  labelHeld?: boolean;
   /** True only when the change's whole file list was read and holds no workflow or local action: the one case the repository's own green check can stand in for a runner check. */
   workflowsUntouched?: boolean;
   /** Stops the caller already knows (e.g. `public_head_unrecorded`); any entry means the gate does not merge and marks the pull request for a person. */
@@ -439,6 +453,8 @@ export type MergeBlockReason =
   | "held_parent_ended"
   | "held_spend_question_open"
   | "held_start_needs_person"
+  /** A person's label on the pull request (`HOLD_LABELS`): nothing is merged, and the gate is asked again when it comes off. */
+  | "label_hold"
   | "pr_draft"
   | "head_sha_malformed"
   | "missing_run_code_reviewer"
@@ -1097,6 +1113,8 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
     reasons.push("head_sha_malformed");
     return markHuman(deps, input.pr, headSha, reasons);
   }
+  // Held by its label: nothing further is read, marked or started.
+  if (input.labelHeld === true || pr.labelHeld === true) return { outcome: "ready_human_merges", headSha, reasons: ["label_hold"] };
   // D#598 P1d-1 (R-P1d-1): the one place every merge mechanism passes. A reason here is a stop before the merge, queue, auto-merge and delegate call sites below.
   if (input.pairedPublic === true || pr.repoPublic !== false) reasons.push(...(await authorReasons(deps, input.pr, pr)));
   const roles = gatedRoles(input);
@@ -1129,7 +1147,8 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   if (unchecked !== null) reasons.push(unchecked);
   // Asked again with every other hold, right before the merge or enqueue call.
   const otherHold = deps.mergeHold;
-  deps = { ...deps, mergeHold: async () => (await otherHold?.()) ?? (await checkStop()) };
+  // The labels are read again there too: one may have been set while the checks above ran.
+  deps = { ...deps, mergeHold: async () => (await otherHold?.()) ?? (await checkStop()) ?? ((await deps.github.getPullRequest(input.pr)).labelHeld === true ? "label_hold" : null) };
   // The round decision counts the acceptance tester's `unverifiable` as covered when CI is green on this head and ran the suites
   // (`ranEverySuite`); the gate reads the tester's own run verdict, so it applies the same rule here: that green, a succeeded latest tester run whose verdict is `unverifiable`.
   // A check run or status the repository owns must be among the green signals: our own review status can never be the only one.

@@ -60,7 +60,7 @@ export interface QueueTickDeps {
   inTenant<T>(accountId: string, fn: (client: PoolClient) => Promise<T>): Promise<T>;
   ourLogin: string;
   /** The merge gate on `headSha` (production: `runMergeGateForItem`), given the signals that were green on the reviewed head. */
-  gate(args: { entry: MergeQueueEntry; headSha: string; expectedSignals: readonly string[] }): Promise<QueueGateResult>;
+  gate(args: { entry: MergeQueueEntry; headSha: string; expectedSignals: readonly string[]; labelHeld?: boolean }): Promise<QueueGateResult>;
   /**
    * D#694 B6-3: how the pull request's base branch merges and, in a queue, how many entries the rule builds at once (`max_entries_to_build`; 1 when it cannot be read).
    * Absent, or a mode other than `queue`: today's behaviour. In `queue` mode the tick never runs update-branch (GitHub builds its own group tip) and puts at most
@@ -104,6 +104,8 @@ export interface QueueTickResult {
   /** Entries stopped by the recheck for a conflict, and entries whose read failed or is still computing (left for the next tick). */
   conflicted: string[];
   waiting: string[];
+  /** Nothing is left to do here but entries a person's label holds: the sweep need not come back soon for this repository. */
+  heldOnly?: true;
 }
 
 const stopCode = (reason: string): string => {
@@ -120,15 +122,27 @@ export async function runQueueTick(deps: QueueTickDeps, input: { accountId: stri
   await reopenReadyWritebacks(deps, input);
   // D#483 S5-j2a2 (R-C35-3): an entry that waits for a pull request in GitHub's queue is left alone for the rest of this call, so it is not taken again at once.
   const waitingForHost = new Set<string>();
+  // Entries a person's label holds: not read again in this call, and finding one uses up no pass, so any number of them ahead never starves the rest. Each is
+  // added once and then left out, so the loop still ends.
+  const labelled = new Set<string>();
   for (let pass = 0; pass < (deps.maxPasses ?? 10); pass++) {
-    const facts = await recheck(deps, input, out);
+    const facts = await recheck(deps, input, out, labelled);
     for (const id of waitingForHost) facts.delete(id);
     const step = await takeAndRun(deps, input, facts);
     out.steps.push(step);
     if (step.step === "released" && step.why === "ordered_resource_waiting") waitingForHost.add(step.entryId);
+    if (step.step === "released" && step.why === "label_hold" && !labelled.has(step.entryId)) {
+      labelled.add(step.entryId);
+      pass -= 1;
+    }
     // A merge moved main and a release let the next entry go: both recheck everyone and go on. Waiting ends the call.
     // A red or unreadable default branch ends the call too: every entry would meet the same answer (MQ-MAIN-RED-GUARD).
     if (step.step === "idle" || step.step === "parked" || (step.step === "released" && (step.why === "main_red" || step.why === "main_ci_unknown"))) break;
+  }
+  if (labelled.size > 0) {
+    // The label's removal is delivered and wakes the queue; the sweep's slow backstop looks anyway, in case that delivery is lost.
+    const open = await deps.inTenant(input.accountId, (c) => readQueue(c, input.accountId, input.repoId));
+    if (open.every((e) => labelled.has(e.id) || e.state === "stopped" || e.state === "merged")) out.heldOnly = true;
   }
   return out;
 }
@@ -142,7 +156,7 @@ async function reopenReadyWritebacks(deps: QueueTickDeps, input: { accountId: st
   if (setting && locks.repoAutoMerge && !locks.humanMergeOnly && dial.disposition !== "ask") await deps.inTenant(input.accountId, (c) => requeueReadyWritebacks(c, input));
 }
 
-async function recheck(deps: QueueTickDeps, input: { accountId: string; repoId: string }, out: QueueTickResult): Promise<Map<string, PrFacts>> {
+async function recheck(deps: QueueTickDeps, input: { accountId: string; repoId: string }, out: QueueTickResult, leftOut: ReadonlySet<string>): Promise<Map<string, PrFacts>> {
   const { accountId, repoId } = input;
   // A holder whose lease lapsed goes back to the queue FIRST, so it is rechecked with the rest and keeps its place ahead of later entries.
   const now = deps.now?.();
@@ -151,6 +165,7 @@ async function recheck(deps: QueueTickDeps, input: { accountId: string; repoId: 
   // A halted item (a person stopped it) is left out too: nothing is enqueued, retried or merged for it.
   const skipped = new Set((await deps.inTenant(accountId, (c) => readHostQueued(c, accountId, repoId))).map((h) => h.entryId));
   for (const id of await deps.inTenant(accountId, (c) => readHaltedEntries(c, accountId, repoId))) skipped.add(id);
+  for (const id of leftOut) skipped.add(id);
   const queued = (await deps.inTenant(accountId, (c) => readQueue(c, accountId, repoId))).filter((e) => e.state === "queued" && (e.entryKind === "work_item" || deps.writeback !== undefined) && !skipped.has(e.id));
   const facts = new Map<string, PrFacts>();
   const conflicted: MergeQueueEntry[] = [];
@@ -169,6 +184,8 @@ async function recheck(deps: QueueTickDeps, input: { accountId: string; repoId: 
         return;
       }
       if (m.state !== "open" || m.merged) facts.set(e.id, { open: false, draft: false });
+      // Before a conflict is looked at: nothing is started on a held pull request either.
+      else if (m.labelHeld === true && e.entryKind === "work_item") facts.set(e.id, { open: true, draft: false, labelHeld: true, headSha: m.headSha });
       else if (m.mergeable === false && m.mergeableState === "dirty") {
         conflicted.push(e);
         liveHeads.set(e.id, m.headSha);
@@ -207,6 +224,15 @@ async function takeAndRun(deps: QueueTickDeps, input: { accountId: string; repoI
     return st;
   });
   if (stopped) return release(stopped.verdict === "removed" ? "removed_from_merge_queue" : "merge_queue_retry_used");
+
+  // A person's label holds it: no retarget, refresh or CI wait (each would change the branch or start a review). The gate only records why, the entry goes back to
+  // its place, and the next one goes.
+  const seen = facts.get(held.id);
+  if (seen?.labelHeld === true) {
+    await deps.gate({ entry: held, headSha: seen.headSha!, expectedSignals: [], labelHeld: true });
+    await deps.inTenant(accountId, (c) => releaseToQueue(c, { accountId, entryId: held.id, holder }));
+    return release("label_hold");
+  }
 
   // D#598 P3c: a stacked child (it is only eligible once its parent merged) is moved onto the default branch BEFORE anything compares, refreshes or judges it, because all of those read the
   // PR's own base (the main-branch guard included: it takes the required checks of the PR's base, which for a child is the parent's branch). One call, and none when GitHub already moved it. A refused or failed call stops the entry for a person; nothing merges and nothing is counted for a retry.
@@ -408,6 +434,11 @@ async function park(deps: QueueTickDeps, accountId: string, entry: MergeQueueEnt
 /** The gate refused for a reason. CI regressing under it waits again; a behind or conflicting branch goes back through the refresh; the rest needs a person. */
 async function afterRefusal(deps: QueueTickDeps, accountId: string, entry: MergeQueueEntry, holder: string, reasons: readonly string[], liveHead: string | undefined): Promise<TickStep> {
   const has = (r: MergeBlockReason) => reasons.includes(r);
+  // A label set after the recheck: the entry waits in its place, it is not stopped.
+  if (has("label_hold")) {
+    await deps.inTenant(accountId, (c) => releaseToQueue(c, { accountId, entryId: entry.id, holder }));
+    return { step: "released", entryId: entry.id, why: "label_hold" };
+  }
   if (has("ci_not_green")) {
     await park(deps, accountId, entry, holder);
     return { step: "parked", entryId: entry.id, why: "ci_pending" };

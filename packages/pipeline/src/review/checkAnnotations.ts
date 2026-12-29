@@ -57,8 +57,17 @@ const unheaded = (raw: unknown): unknown => {
 /** The browser project leads a browser test's title: the same test at another screen size is the same failure. */
 const withoutProject = (title: string): string => title.replace(/^\[[^\]]{1,40}\]\s*›\s*/, "");
 
-/** Room for a whole test title: its describes and its own name. */
-const MAX_TEST_TITLE = 500;
+/** A position after the spec file in a title (`file.spec.ts:711:3 › ...`) moves with the change. */
+const withoutPosition = (title: string): string => title.replace(/^([^›]{1,300}?):\d{1,6}:\d{1,6}(?= › )/, "$1");
+
+/** As much of a test title (its describes and its own name) as is shown. A longer one ends in a mark of the whole, so two that start alike stay two failures. */
+const SHOWN_TITLE = 250;
+const shown = (title: string): string => {
+  const still = withoutPosition(title);
+  if (still.length <= SHOWN_TITLE) return title;
+  // The cut moves by the position's length, so a test that moved keeps the same text once the position is left out.
+  return `${title.slice(0, SHOWN_TITLE + title.length - still.length)}… [${createHash("sha256").update(still).digest("hex").slice(0, 8)}]`;
+};
 
 /**
  * GitHub cuts an annotation's title at its first comma, which can leave only the describe, the same for every test under it. The message's own title line has
@@ -66,7 +75,7 @@ const MAX_TEST_TITLE = 500;
  */
 const wholeTitle = (raw: unknown, rest: unknown, cut: string): string => {
   if (typeof raw !== "string" || rest === raw) return cut;
-  const whole = withoutProject(clean(raw.slice(0, RAW_READ).trimStart().split("\n", 1)[0], MAX_TEST_TITLE).replace(/\s*─+$/, "").replace(/^\d{1,6}\)\s*/, ""));
+  const whole = withoutProject(clean(raw.slice(0, RAW_READ).trimStart().split("\n", 1)[0], RAW_READ).replace(/\s*─+$/, "").replace(/^\d{1,6}\)\s*/, ""));
   return cut !== "" && whole.startsWith(cut) ? whole : cut;
 };
 
@@ -89,7 +98,7 @@ export function failedTestKey(entry: string): string | null {
   if (!check?.startsWith("check: ") || !at?.startsWith("at: ") || !test?.startsWith("test: ")) return null;
   const family = check.slice("check: ".length).replace(/\s*\([^()]*\)$/, "");
   const path = at.slice("at: ".length).replace(/:\d+$/, "");
-  const title = test.slice("test: ".length).replace(/^([^›]{1,300}?):\d{1,6}:\d{1,6}(?= › )/, "$1");
+  const title = withoutPosition(test.slice("test: ".length));
   return createHash("sha256").update(`${family}\n${path}\n${title}`).digest("hex").slice(0, 32);
 }
 
@@ -126,7 +135,7 @@ export async function readFailedAnnotations(http: AnnotationReads, at: { owner: 
       const message = clean(rest, MAX_ANNOTATION_MESSAGE);
       if (message === "" || EMPTY_WORDS.test(message)) continue;
       const path = clean(a.path, MAX_ANNOTATION_TITLE).replace(/\n/g, " ");
-      const title = wholeTitle(a.message, rest, withoutProject(clean(a.title, MAX_ANNOTATION_TITLE).replace(/\n/g, " ")));
+      const title = shown(wholeTitle(a.message, rest, withoutProject(clean(a.title, MAX_ANNOTATION_TITLE).replace(/\n/g, " "))));
       const line = Number.isSafeInteger(a.start_line) ? (a.start_line as number) : 0;
       const key = `${path}:${line}:${title === "" ? message.split("\n")[0] : title}`;
       if (seen.has(key)) continue;

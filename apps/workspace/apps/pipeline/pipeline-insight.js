@@ -205,6 +205,7 @@ const REASON_WORDS = {
   install_unrecorded: "a review did not record whether the dependencies were installed, so a person merges",
   no_required_checks: "no required check of your own could be read on the base branch, so a person merges. To let the cloud merge, require your CI check in that branch's protection rule or ruleset",
   human_merge_only: "the operator set this repository so that a person merges",
+  label_hold: "A pull request of this item has the label do-not-merge or wip, so the app won't merge it. Take the label off every pull request of the item and it goes on by itself; if it doesn't, press Check the merge.",
   removed_from_merge_queue_by_you: "you removed it from GitHub's merge queue, so the cloud does not queue or merge it until you press Queue again or Check the merge",
   removed_from_merge_queue_by_person: "a person removed it from GitHub's merge queue, so the cloud does not queue or merge it until you press Queue again or Check the merge",
   removed_from_merge_queue_unknown: "it left GitHub's merge queue and who removed it is not known, so the cloud does not queue or merge it until you press Queue again or Check the merge",

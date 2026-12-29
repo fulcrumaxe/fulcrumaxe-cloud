@@ -83,7 +83,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
         throw new Error("unexpected document");
       }
       gh.calls.push("get");
-      return { status: 200, body: { node_id: "PR_1", number: PR, state: "open", merged: false, draft: false, head: { sha: HEAD }, base: { ref: "main", repo: { default_branch: "main" } } } };
+      return { status: 200, body: { node_id: "PR_1", number: PR, state: "open", merged: false, draft: false, labels: [], head: { sha: HEAD }, base: { ref: "main", repo: { default_branch: "main" } } } };
     },
   };
   const openGitHub: OpenDisarmGitHub = async (_pool, target) => {

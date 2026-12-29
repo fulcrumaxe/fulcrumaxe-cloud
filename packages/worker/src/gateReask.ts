@@ -93,7 +93,7 @@ async function readTakeBack(client: PoolClient, accountId: string, workItemId: s
  * Where the platform took the arm back itself (`readTakeBack`), that record is what is asked from, whether or not GitHub's removal arrives and whatever it says, and
  * the sweep and the delivery share one claim.
  */
-export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; status?: string; checkRunId?: string; publishedHead?: string }): Promise<GateReaskOutcome> {
+export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; labelLook?: boolean; status?: string; checkRunId?: string; publishedHead?: string }): Promise<GateReaskOutcome> {
   const log = deps.log ?? ((line: string) => console.info(line));
   const { accountId, workItemId } = input;
   const skip = (reason: string): GateReaskOutcome => {
@@ -131,6 +131,9 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
       // Only a stop that time clears. A gate answer with any other reason still blocks (fail closed: a code this list has never heard of is not transient).
       const blocking = blockingReasons(gate.reasons ?? []);
       // The acceptance tester's `unverifiable` clears once CI is green with every suite run (the gate covers it), so a check finishing asks again.
+      // Only a label coming off (or a finished check run of the repository, in case that delivery was lost) asks about a label hold again. Never a commit status:
+      // the gate posts one itself, so its own delivery would ask again for ever.
+      if (blocking.includes("label_hold") && input.labelLook !== true) return { skip: "held_by_label" };
       if (blocking.length === 0 || !blocking.every((r) => TRANSIENT_GATE_REASONS.includes(r) || isMergeHoldReason(r) || r === "verdict_not_pass_acceptance_tester" || (input.checkRunId !== undefined && r.startsWith("check_")))) return { skip: "not_transient" };
     }
     if (!unjudged) {
@@ -150,7 +153,7 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
     // A stop, an open spending question or the dial holds this like any automatic start. The sweep asks once when it is gone (heldStarts.ts).
     if ((await readRestackHold(client, accountId, workItemId)) !== null) {
       // A take-back's ask is already on record, under its own key.
-      if (takeBack === null) await recordHeldStart(client, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `held:${answerKey}` });
+      if (takeBack === null) await recordHeldStart(client, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `held:${input.labelLook === true && (gate!.reasons ?? []).includes("label_hold") ? "label:" : ""}${answerKey}` });
       return { skip: "held", held: true };
     }
     // The claim: one per gate answer.
@@ -192,6 +195,8 @@ export interface GateWake {
   headSha: string | null;
   /** D#519 MQ4-e1-b: the delivery is GitHub removing the pull request from its merge queue (see `reaskMergeGate`). */
   dequeued?: boolean;
+  /** A hold label came off, or a check run of the repository finished: the only deliveries that may ask about a label hold again. */
+  labelLook?: boolean;
 }
 
 /**
@@ -228,7 +233,7 @@ export function createGateReask(runnerPool: Pool, deps: GateReaskDeps) {
   async function wakeMergeGate(input: { accountId: string; repoId: string; wake: GateWake }): Promise<number> {
     let started = 0;
     for (const workItemId of await findGateReaskCandidates(runnerPool, input, input.wake)) {
-      if ((await reaskMergeGate(runnerPool, deps, { accountId: input.accountId, workItemId, ...(input.wake.dequeued === true ? { dequeued: true } : {}) })).started) started += 1;
+      if ((await reaskMergeGate(runnerPool, deps, { accountId: input.accountId, workItemId, ...(input.wake.dequeued === true ? { dequeued: true } : {}), ...(input.wake.labelLook === true ? { labelLook: true } : {}) })).started) started += 1;
     }
     return started;
   }

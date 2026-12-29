@@ -125,8 +125,8 @@ export async function tickMergeQueueRepo(deps: MergeQueueTickerDeps, target: { a
       github,
       inTenant,
       ourLogin: await (deps.appLogin ?? readRepoAppLogin)(target.repoId),
-      gate: async ({ entry, headSha, expectedSignals }) => {
-        const res = await review.mergeGate(pool, { accountId: target.accountId, workItemId: entry.workItemId!, prNumber: entry.prNumber, expectedSignals, expectedHeadSha: headSha, underQueueSlot: true }, { orders });
+      gate: async ({ entry, headSha, expectedSignals, labelHeld }) => {
+        const res = await review.mergeGate(pool, { accountId: target.accountId, workItemId: entry.workItemId!, prNumber: entry.prNumber, expectedSignals, expectedHeadSha: headSha, underQueueSlot: true, ...(labelHeld ? { labelHeld: true as const } : {}) }, { orders });
         // A GitHub read that failed or a refused context is a throw: the step retries, the lease lapses, nothing is read as permission to merge.
         if (res.outcome === "refused" || res.outcome === "error") throw new Error(`merge queue: gate ${res.outcome}`);
         switch (res.outcome) {
@@ -242,7 +242,7 @@ export function sweepMergeQueue(deps: MergeQueueTickerDeps): Promise<mergeQueue.
     tick: async (target) => {
       await completeEntrylessRounds(deps, target);
       await completeWaitingDeltaReviews(deps, target);
-      await tickMergeQueueRepo(deps, target);
+      return (await tickMergeQueueRepo(deps, target)) ?? undefined;
     },
   });
 }

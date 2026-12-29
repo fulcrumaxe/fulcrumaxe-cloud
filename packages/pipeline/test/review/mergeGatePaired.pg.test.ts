@@ -181,6 +181,65 @@ describe("a paired item: the gate merges the public pull request", () => {
     expect(w.priv.merges).toEqual([]);
   });
 
+  it.each([["private"], ["public"]] as const)("a hold label on the %s pull request alone holds; with it off, the pair merges", async (side) => {
+    const w = await world();
+    const labelled = side === "private" ? w.priv : w.pub;
+    labelled.labels = ["do-not-merge"];
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["label_hold"] });
+    expect(w.pub.merges).toEqual([]);
+    labelled.labels = [];
+    expect(await gate(w)).toMatchObject({ outcome: "merged" });
+  });
+
+  it("labels on both pull requests: taking one off keeps holding", async () => {
+    const w = await world();
+    w.priv.labels = ["wip"];
+    w.pub.labels = ["do-not-merge"];
+    for (const still of [w.priv, w.pub]) {
+      still.labels = [];
+      expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["label_hold"] });
+      still.labels = ["wip"];
+    }
+    expect(w.pub.merges).toEqual([]);
+  });
+
+  // The gate reads the private pull request first and the public one when it judges; `reads` picks the read after which the labels change.
+  const afterReads = (repo: FakeRepoState, reads: number, change: () => void) => {
+    let seen = 0;
+    let current = repo.labels;
+    Object.defineProperty(repo, "labels", {
+      configurable: true,
+      get: () => {
+        const answer = current;
+        if (++seen === reads) queueMicrotask(change);
+        return answer;
+      },
+      set: (next: string[]) => void (current = next),
+    });
+  };
+
+  it("a label set on the private pull request while the gate runs holds before the merge call", async () => {
+    const w = await world();
+    afterReads(w.priv, 1, () => (w.priv.labels = ["wip"]));
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["label_hold"] });
+    expect(w.pub.merges).toEqual([]);
+  });
+
+  it("a label taken off while the gate runs is not lost: the gate is asked again", async () => {
+    const w = await world();
+    w.priv.labels = ["wip"];
+    afterReads(w.priv, 1, () => (w.priv.labels = []));
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["label_hold"] });
+    expect((await events(w)).filter((e) => e.code === "gate_ask_held")).toHaveLength(1);
+  });
+
+  it("a label that stays on asks nothing again", async () => {
+    const w = await world();
+    w.priv.labels = ["wip"];
+    await gate(w);
+    expect((await events(w)).filter((e) => e.code === "gate_ask_held")).toEqual([]);
+  });
+
   it("the public check still running: no merge", async () => {
     const w = await world({ pubChecks: { [PUB_HEAD]: [{ name: "build", status: "in_progress", conclusion: null }] } });
     expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["ci_not_green"] });

@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import type { GateWake } from "@fx/worker";
 import type { GithubWebhookPayload, GithubWebhookEventName } from "@fx/github";
+import { isHoldLabel } from "@fx/pipeline";
 import { getWorker, type AppWorker } from "./worker";
 import { wakeGate1QueueEntry } from "./gate1QueueEntry";
 
@@ -26,10 +27,11 @@ const asNumbers = (list: unknown): number[] =>
 export function readGateWake(eventName: string, payload: unknown): GateWake | null {
   const p = (typeof payload === "object" && payload !== null ? payload : {}) as {
     action?: unknown;
+    label?: { name?: unknown };
     state?: unknown;
     sha?: unknown;
     repository?: { full_name?: unknown };
-    pull_request?: { number?: unknown; head?: { sha?: unknown } };
+    pull_request?: { number?: unknown; head?: { sha?: unknown }; labels?: unknown };
     check_run?: Ci;
     check_suite?: Ci;
   };
@@ -39,14 +41,17 @@ export function readGateWake(eventName: string, payload: unknown): GateWake | nu
   if (eventName === "pull_request") {
     // D#519 MQ4-e1-b: GitHub's merge queue took the pull request out (the item's own record of the cause decides whether anything starts).
     const dequeued = p.action === "dequeued";
-    if (typeof p.action !== "string" || (!dequeued && !PR_OPENED.has(p.action))) return null;
+    // A label that held the merge came off, and the delivery lists no other on this pull request (one on a paired item's other pull request is the gate's read).
+    const left = p.pull_request?.labels;
+    const released = p.action === "unlabeled" && isHoldLabel(p.label?.name) && !(Array.isArray(left) && left.some((l) => isHoldLabel((l as { name?: unknown } | null)?.name)));
+    if (typeof p.action !== "string" || (!dequeued && !released && !PR_OPENED.has(p.action))) return null;
     const numbers = asNumbers([p.pull_request]);
-    return numbers.length === 1 ? { repoFullName: full, prNumbers: numbers, headSha: sha(p.pull_request?.head?.sha), ...(dequeued ? { dequeued: true } : {}) } : null;
+    return numbers.length === 1 ? { repoFullName: full, prNumbers: numbers, headSha: sha(p.pull_request?.head?.sha), ...(dequeued ? { dequeued: true } : {}), ...(released ? { labelLook: true } : {}) } : null;
   }
   if (eventName === "check_run" || eventName === "check_suite") {
     const ci = eventName === "check_run" ? p.check_run : p.check_suite;
     if (p.action !== "completed" || ci?.conclusion !== "success") return null;
-    return { repoFullName: full, prNumbers: asNumbers(ci?.pull_requests), headSha: sha(ci?.head_sha) };
+    return { repoFullName: full, prNumbers: asNumbers(ci?.pull_requests), headSha: sha(ci?.head_sha), labelLook: true };
   }
   if (eventName === "status") return p.state === "success" ? { repoFullName: full, prNumbers: [], headSha: sha(p.sha) } : null;
   return null;
