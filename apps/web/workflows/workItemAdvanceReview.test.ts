@@ -1460,6 +1460,27 @@ describe("fix rounds", () => {
         expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "escalated", code: "fix_no_change_repeated", reasons: ["red_check_static"] }));
       });
 
+      it.each([
+        ["red again on the head the fix made: the next round is told", "shows the row", true],
+        ["another test is red there: nothing is said of the round before", "hides the row", false],
+      ])("%s", async (_name, secondTest, said) => {
+        const w = fresh({ verdict: allPass, rounds: [red, { ...red, round: 1, nextRound: 2 }, { decision: "all_passed", round: 2 }] });
+        const t = setup(w);
+        const entry = (test: string) => `check: workspace-e2e-shard (phone 2/3)\nat: e2e/insight.spec.ts:749\ntest: insight ${test}\nError: expected visible`;
+        const tests = ["shows the row", secondTest];
+        (t.worker as unknown as { advanceFailedChecks: () => Promise<string[]> }).advanceFailedChecks = async () => [entry(tests.shift()!)];
+        const heads = [H2, H3];
+        t.worker.advanceStartFix.mockImplementation(async (_who: unknown, req: AdvanceFixRequest) => {
+          w.head = heads.shift()!;
+          return { ok: true as const, runId: `fix-${req.round}` };
+        });
+        expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("merged");
+        const prompts = t.worker.advanceStartFix.mock.calls.map((c) => c[1].prompt);
+        expect(prompts).toHaveLength(2);
+        expect(prompts[0]).not.toContain("red before the last fix round");
+        expect(String(prompts[1]).includes("red before the last fix round, and still is")).toBe(said);
+      });
+
       it("a fix that changes nothing looks again with the code reviewer only: the CI finding is not a reviewer and is never started as one", async () => {
         const t = setup(fresh({ verdict: allPass, rounds: [red, { decision: "all_passed", round: 1 }], fixPushes: null, fixOutcome: noChangeSandbox }));
         expect((await workItemAdvanceWorkflow(ARGS)).status).toBe("merged");

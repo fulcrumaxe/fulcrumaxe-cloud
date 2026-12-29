@@ -2356,6 +2356,9 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
   const lookedAgain = new Set<string>();
   // Asked at most once after a wait: a round that could not start then is not asked for again by this workflow.
   let askDue = true;
+  // The failed tests the last fix round was told about, as hashes: a test red again after it is named as such to the next one. Held by this run of the
+  // workflow only; a run started afresh says nothing about the round before it.
+  let redBefore: string[] = [];
   for (let attempt = 0; attempt < MAX_REVIEW_ROUNDS; attempt++) {
     let found = await advanceFindPrStep(ctx);
     if (!found.ok) {
@@ -2504,13 +2507,13 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     }
 
     // A fix round: the executor RESUMES the build's sandbox and session with the findings, then the head is read again.
-    const failing = verdicts.filter((v) => v.verdict !== "pass" && !v.unverifiable).map((v) => ({ role: v.role, runId: v.runId }));
+    const failing: Array<{ role: string; runId: string; redBefore?: string[] }> = verdicts.filter((v) => v.verdict !== "pass" && !v.unverifiable).map((v) => ({ role: v.role, runId: v.runId }));
     // A fix round on a red head carries the failed checks as a finding, beside any reviewer's own. After a fix that changed nothing on this head, the finding says so.
     if (round.ciFailed && round.ciFailed.length > 0) {
       // The code reviewer's verdict was recorded as needs-fix for it (roundDecision.ts): its run is the round's recorded failing run, then the CI finding.
       const code = verdicts.find((v) => v.role === "code-reviewer");
       if (code && !failing.some((f) => f.runId === code.runId)) failing.unshift({ role: code.role, runId: code.runId });
-      failing.push({ role: "ci", runId: `${emptyRed ? CI_STILL_RED_MARK : CI_FAILED_MARK}${round.ciFailed.join("|")}` });
+      failing.push({ role: "ci", runId: `${emptyRed ? CI_STILL_RED_MARK : CI_FAILED_MARK}${round.ciFailed.join("|")}`, ...(redBefore.length > 0 ? { redBefore } : {}) });
     }
     const fixGate = await fixGatePhase(args);
     if (fixGate !== null) return fixGate;
@@ -2518,6 +2521,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     if (fixAsk.pause !== null) return pausedEnd(workItemId, "fix_round", fixAsk.pause, fixAsk.attempt);
     let fix: FixOut = fixAsk.fix;
     if (isHaltReason(fix.reason)) return haltedEnd(args, "fix");
+    redBefore = fix.redKeys ?? [];
     // The fix round is now started: the next review of this item is the round after it (the security reviewer's step-back counts these).
     ctx = { ...ctx, fixRoundsStarted: round.nextRound ?? round.round + 1 };
     if (!fix.ok || fix.runId === null) {

@@ -1941,7 +1941,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const bad = await guardStep(who);
     if (bad) return { decision: "refused", reason: bad.reason ?? "refused" };
     const out = await deps.review.recordRound(runnerPool, deps.registry, { ...input, accountId: who.accountId, workItemId: who.workItemId });
-    console.info(JSON.stringify({ event: "advance.round", work_item_id: who.workItemId, round: input.round, decision: out.decision, verdicts: out.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(out.decision === "ci_pending" ? { ci_reasons: out.ciReasons ?? [], ci_missing: out.ciMissing ?? [], ci_running: out.ciRunning ?? [] } : {}) }));
+    console.info(JSON.stringify({ event: "advance.round", work_item_id: who.workItemId, round: input.round, decision: out.decision, verdicts: out.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(out.decision === "ci_pending" ? { ci_reasons: out.ciReasons ?? [], ci_missing: out.ciMissing ?? [], ci_running: out.ciRunning ?? [] } : {}), ...("ciFailed" in out && out.ciFailed ? { ci_failed: out.ciFailed } : {}) }));
     return out;
   }
 

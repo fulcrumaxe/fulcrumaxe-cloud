@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { redactEventText } from "@fx/core/src/events/redact.js";
 import { settleCheckRun } from "../build/checkRunSettle.js";
 import { isRedConclusion } from "../build/mergeGate.js";
@@ -53,6 +54,22 @@ const unheaded = (raw: unknown): unknown => {
   return lines.slice(i).join("\n");
 };
 
+/** The browser project leads a browser test's title: the same test at another screen size is the same failure. */
+const withoutProject = (title: string): string => title.replace(/^\[[^\]]{1,40}\]\s*›\s*/, "");
+
+/** Room for a whole test title: its describes and its own name. */
+const MAX_TEST_TITLE = 500;
+
+/**
+ * GitHub cuts an annotation's title at its first comma, which can leave only the describe, the same for every test under it. The message's own title line has
+ * all of it. It is taken only when `unheaded` took that line off and it starts with what GitHub kept.
+ */
+const wholeTitle = (raw: unknown, rest: unknown, cut: string): string => {
+  if (typeof raw !== "string" || rest === raw) return cut;
+  const whole = withoutProject(clean(raw.slice(0, RAW_READ).trimStart().split("\n", 1)[0], MAX_TEST_TITLE).replace(/\s*─+$/, "").replace(/^\d{1,6}\)\s*/, ""));
+  return cut !== "" && whole.startsWith(cut) ? whole : cut;
+};
+
 /** What a runner says of any failed step: nothing about what failed. */
 const EMPTY_WORDS = /^(Process completed with exit code \d+|The operation was canceled|The job .{0,80}was canceled.{0,80})\.?$/i;
 
@@ -60,6 +77,21 @@ const EMPTY_WORDS = /^(Process completed with exit code \d+|The operation was ca
 const BARE_TIMEOUT = /^Test timeout of \d+ms exceeded\.$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * Which failed test an entry of `readFailedAnnotations` is about, as a hash of the check's name, the spec file and the test's title, so that a later round
+ * can tell the same failure again without keeping a word of it. The bracket at the end of a check's name (screen size, shard) is left out: the reader counts
+ * one test at another screen size as the same failure. The line is left out, after the path and in the title (`file.spec.ts:711:3 › ...`): it moves with the
+ * change. `null`: the entry names no test.
+ */
+export function failedTestKey(entry: string): string | null {
+  const [check, at, test] = entry.split("\n");
+  if (!check?.startsWith("check: ") || !at?.startsWith("at: ") || !test?.startsWith("test: ")) return null;
+  const family = check.slice("check: ".length).replace(/\s*\([^()]*\)$/, "");
+  const path = at.slice("at: ".length).replace(/:\d+$/, "");
+  const title = test.slice("test: ".length).replace(/^([^›]{1,300}?):\d{1,6}:\d{1,6}(?= › )/, "$1");
+  return createHash("sha256").update(`${family}\n${path}\n${title}`).digest("hex").slice(0, 32);
+}
 
 /** The failed annotations of `headSha`, files the pull request changes first, one per failure whatever screen size or retry reported it, within the limits above. */
 export async function readFailedAnnotations(http: AnnotationReads, at: { owner: string; name: string; headSha: string; prNumber: number }): Promise<string[]> {
@@ -90,11 +122,11 @@ export async function readFailedAnnotations(http: AnnotationReads, at: { owner: 
       if (!isObj(a) || a.annotation_level !== "failure") continue;
       read += length(a.message) + length(a.title) + length(a.path);
       if (read > ROUND_READ) break;
-      const message = clean(unheaded(a.message), MAX_ANNOTATION_MESSAGE);
+      const rest = unheaded(a.message);
+      const message = clean(rest, MAX_ANNOTATION_MESSAGE);
       if (message === "" || EMPTY_WORDS.test(message)) continue;
       const path = clean(a.path, MAX_ANNOTATION_TITLE).replace(/\n/g, " ");
-      // The browser project leads a browser test's title: the same test at another screen size is the same failure.
-      const title = clean(a.title, MAX_ANNOTATION_TITLE).replace(/\n/g, " ").replace(/^\[[^\]]{1,40}\]\s*›\s*/, "");
+      const title = wholeTitle(a.message, rest, withoutProject(clean(a.title, MAX_ANNOTATION_TITLE).replace(/\n/g, " ")));
       const line = Number.isSafeInteger(a.start_line) ? (a.start_line as number) : 0;
       const key = `${path}:${line}:${title === "" ? message.split("\n")[0] : title}`;
       if (seen.has(key)) continue;
