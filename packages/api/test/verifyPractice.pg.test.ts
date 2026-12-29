@@ -44,7 +44,7 @@ describe("D#6: a check's practice objects", () => {
     expect([res.status, (res.json.error as { code?: string } | undefined)?.code], `${method} ${path}: ${JSON.stringify(res.json)}`).toEqual([403, "verify_refused"]);
   };
 
-  async function check(needs = { item: true, wallpaper: true }): Promise<{ run: string; token: string; title: string; itemId: string; pictureId: string }> {
+  async function check(needs = { item: true, wallpaper: true, queue: false }):Promise<{ run: string; token: string; title: string; itemId: string; pictureId: string }> {
     const run = await one(`INSERT INTO agent_runs (account_id, role, runtime, status, dispatch_repo_id) VALUES ($1, 'deploy-verifier', 'production', 'running', $2)`, [accountId, repoId]);
     const signed = await signVerifySession({ pool, platformOpsPool }, { accountId, runId: run }, process.env);
     const title = practiceItemTitle(randomUUID());
@@ -89,10 +89,10 @@ describe("D#6: a check's practice objects", () => {
 
   it("are made only when a point asks for them", () => {
     const of = (...texts: string[]) => practiceNeeds(texts.map((text, i) => ({ id: `c${i + 1}`, source: "criterion", text })) as never);
-    expect(of("The page opens", "The list sorts by date")).toEqual({ item: false, wallpaper: false });
-    expect(of("An item can be closed and reopened")).toEqual({ item: true, wallpaper: false });
-    expect(of("An exclude path added to an item is saved")).toEqual({ item: true, wallpaper: false });
-    expect(of("A deleted wallpaper is not in the collection after a reload")).toEqual({ item: false, wallpaper: true });
+    expect(of("The page opens", "The list sorts by date")).toEqual({ item: false, wallpaper: false, queue: false });
+    expect(of("An item can be closed and reopened")).toEqual({ item: true, wallpaper: false, queue: false });
+    expect(of("An exclude path added to an item is saved")).toEqual({ item: true, wallpaper: false, queue: false });
+    expect(of("A deleted wallpaper is not in the collection after a reload")).toEqual({ item: false, wallpaper: true, queue: false });
   });
 
   it("only their own check sees them; people, another check and another account do not", async () => {
@@ -117,7 +117,7 @@ describe("D#6: a check's practice objects", () => {
     const counted = await withTenant(pool, other.accountId, other.userId, async (c) => (await c.query("SELECT 1 FROM work_items WHERE id = $1", [a.itemId])).rows.length);
     expect(counted).toBe(0);
     // Asked for twice, made once.
-    await createPracticeObjects(platformOpsPool, a.run, repoId, a.title, { item: true, wallpaper: true });
+    await createPracticeObjects(platformOpsPool, a.run, repoId, a.title, { item: true, wallpaper: true, queue: false });
     expect((await admin.query("SELECT 1 FROM work_items WHERE verify_run_id = $1", [a.run])).rows).toHaveLength(1);
     await restoreVerifyRun(platformOpsPool, a.run);
     await restoreVerifyRun(platformOpsPool, b.run);
@@ -180,7 +180,7 @@ describe("D#6: a check's practice objects", () => {
   });
 
   it("a leftover that still cannot be removed goes to the back of the line", async () => {
-    const { run } = await check({ item: true, wallpaper: false });
+    const { run } = await check({ item: true, wallpaper: false, queue: false });
     await admin.query("UPDATE agent_runs SET status = 'failed' WHERE id = $1", [run]);
     await admin.query("UPDATE verify_changes SET outcome = 'left_in_use', settled_at = now() - interval '1 day' WHERE run_id = $1 AND practice = 'made'", [run]);
     await admin.query("CREATE FUNCTION zz_hold() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'held'; END $f$");
@@ -210,7 +210,7 @@ describe("D#6: a check's practice objects", () => {
     });
     expect(await state()).toEqual(before);
     // A run that is over gets none.
-    await createPracticeObjects(platformOpsPool, run, repoId, "late", { item: true, wallpaper: true });
+    await createPracticeObjects(platformOpsPool, run, repoId, "late", { item: true, wallpaper: true, queue: false });
     expect(await state()).toEqual(before);
   });
 });

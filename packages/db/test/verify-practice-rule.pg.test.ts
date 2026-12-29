@@ -12,7 +12,7 @@ import { seedAccount } from './helpers/seed.js';
 const TABLES = ['work_items', 'account_wallpapers'];
 const EXEMPT = ['account_purger', 'verify_keeper'];
 /** Functions that run as a role the rule does not apply to, and read or write one of the tables: each was read for what it does with a practice row. */
-const EXEMPT_FUNCTIONS = ['account_purge(uuid)', 'verify_practice_create(uuid,uuid,text,bytea)', 'verify_practice_remove_leftovers()', 'verify_refuse_practice_reference()', 'verify_restore(uuid)'];
+const EXEMPT_FUNCTIONS = ['account_purge(uuid)', 'verify_practice_create(uuid,uuid,text,bytea)', 'verify_practice_queue(uuid,text)', 'verify_practice_remove_leftovers()', 'verify_refuse_practice_reference()', 'verify_restore(uuid)'];
 /**
  * What this file does not see: a definer function owned by a role that is neither exempt nor bypassing but that calls one of the exempt functions; a definer function of
  * an exempt role is caught only when its source names a table or runs built text (EXECUTE).

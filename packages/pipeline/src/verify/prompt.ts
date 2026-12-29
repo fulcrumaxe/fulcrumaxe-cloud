@@ -18,7 +18,7 @@ export interface VerifyPromptInput {
   deployedCommit: string;
   journeys: readonly Journey[];
   /** Set for a check in our sandbox. Only `saves: true` changes the card: it says what this sign-in may save. */
-  sandbox?: { saves: boolean; practiceItem?: string; practicePicture?: boolean };
+  sandbox?: { saves: boolean; practiceItem?: string; practicePicture?: boolean; practiceCards?: string };
 }
 
 /**
@@ -110,6 +110,9 @@ export const PERSON_LINE =
 /** D#6: said only when the check has a practice item (migration 1246). The title is ours. */
 export const practiceItemLine = (title: string): string =>
   `This check has a practice item of its own, titled "${title}", in the Pipeline window. It is the exception to the line above: on it, and on no other item, you may close and reopen, and add an exclude path to the item (not to the repository) and remove that one. No run ever reads it, and it is gone after the check. Use it for a point about these things, and leave it open at the end.`;
+/** D#6: said only when the check has practice cards (migration 1263). */
+export const practiceCardsLine = (title: string): string =>
+  `This check has practice cards of its own in the Pipeline window, titled "${title} A" to "${title} E": A and B in Triaged (A is the older), C, D and E in Spec ready, all of Normal priority. They are the exception to the line above: on them, and on no other item, you may set the priority and move cards. Use them for a point about priority or the order of cards; where it speaks of cards, take these. Changing a card's priority gives up its place in the order, even when you set it back, and a move next to a card without a place can be refused. Change priority only on A and B. Move only C, D and E, and only among themselves, never past another item. Only if one point needs both on one card, move it before you change its priority. A refused save on these cards is this check's own limit, not a fault of the app: answer that point "blocked", never failed. They are gone after the check.`;
 /** D#6: said only when the check has a practice picture. */
 export const PRACTICE_PICTURE_LINE =
   `This check has a practice picture of its own in the wallpaper collection, labelled "${PRACTICE_PICTURE_LABEL}". It is the exception to the line above: it is the only picture you may delete. Do not choose it as your wallpaper. A deletion has no undo: delete it, reload, see that it is gone, and answer "undo_checked" false with "put_back_by_server": true.`;
@@ -130,7 +133,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     `Merge commit: ${input.mergeSha}. Deployed commit: ${input.deployedCommit}.`,
     DATA_LINE,
     // With saving off the card is the same as for any check, to the character.
-    ...(input.sandbox?.saves === true ? [BILLING_LINE, SAVES_ON_LINE, KEPT_LINE, LOOKED_LINE, PERSON_LINE,...(input.sandbox.practiceItem === undefined ? [] : [practiceItemLine(input.sandbox.practiceItem)]), ...(input.sandbox.practicePicture === true ? [PRACTICE_PICTURE_LINE] : [])] : []),
+    ...(input.sandbox?.saves === true ? [BILLING_LINE, SAVES_ON_LINE, KEPT_LINE, LOOKED_LINE, PERSON_LINE,...(input.sandbox.practiceItem === undefined ? [] : [practiceItemLine(input.sandbox.practiceItem)]), ...(input.sandbox.practiceCards === undefined ? [] : [practiceCardsLine(input.sandbox.practiceCards)]), ...(input.sandbox.practicePicture === true ? [PRACTICE_PICTURE_LINE] : [])] : []),
     '',
     ...journeys,
     '',

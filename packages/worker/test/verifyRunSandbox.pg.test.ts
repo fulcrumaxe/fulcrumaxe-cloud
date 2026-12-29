@@ -527,7 +527,13 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
   it.each([true, false])("a check gets practice objects only when it may save (%s), and only those its points ask for", async (may) => {
     savesOn = may;
     const r = await running({ points: "1. [ui] A person closes and reopens an item" });
-    expect(practised.map((p) => [p.runId, p.needs])).toEqual(may ? [[r.row.run_id, { item: true, wallpaper: false }]] : []);
+    expect(practised.map((p) => [p.runId, p.needs])).toEqual(may ? [[r.row.run_id, { item: true, wallpaper: false, queue: false }]] : []);
+  });
+
+  it("a point about priority asks for the cards", async () => {
+    savesOn = true;
+    const r = await running({ points: "1. [ui] Set an item to Urgent and save [changes: item]" });
+    expect(practised.map((p) => [p.runId, p.needs])).toEqual([[r.row.run_id, { item: false, wallpaper: false, queue: true }]]);
   });
 
   it("a check whose practice objects cannot be made is not run, and the row says the fault was ours", async () => {
@@ -665,7 +671,7 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
       const points = ["1. [ui] A person closes and reopens an item", ...Array.from({ length: 6 }, (_, i) => `${i + 2}. [ui] Page number ${i + 2} opens`), "8. [ui] A person can delete a wallpaper"].join("\n");
       const r = await running({ points });
       const held = part(r.row);
-      expect(practised.map((p) => [p.runId, p.needs])).toEqual([[r.row.run_id, { item: held.journeys.some((j) => j.id === "c1"), wallpaper: held.journeys.some((j) => j.id === "c8") }]]);
+      expect(practised.map((p) => [p.runId, p.needs])).toEqual([[r.row.run_id, { item: held.journeys.some((j) => j.id === "c1"), wallpaper: held.journeys.some((j) => j.id === "c8"), queue: false }]]);
       const firstTitle = practised[0]!.title;
       await end(r.row, "succeeded", answer(held));
       await settle(r.repo, r.row);

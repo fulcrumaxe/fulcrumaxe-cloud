@@ -199,7 +199,6 @@ const REFUSE = [
   "requestChangesWorkItem respecWorkItem backToDiscussionWorkItem checkWorkItemAgain treatWorkItemAsFeature retryPushWorkItem openPrWorkItem", // work-item-actions
   "removeFromQueueWorkItem queueAgainWorkItem verifyAgainWorkItem", // work-item-actions
   "judgeVerifyPointWorkItem fileVerifyJudgementBugWorkItem", // work-item-actions: a check never answers for the person
-  "setWorkItemPriority", // work-item-priority
 ];
 
 /**
@@ -213,6 +212,7 @@ const REVERSIBLE = [
   "dismissAccountNotice", // account-notices: the person's own notice
   "createDiscussion reviseDiscussion postComment editComment deleteComment", // discussions: the run's own, for an item of its own
   "closeWorkItem reopenWorkItem", // work-item-actions: items the run made
+  "setWorkItemPriority", // work-item-priority: the check's own practice cards only; the database refuses a priority or place change on any other row (1263)
   "putOnboardingTrack", // onboarding: a track not chosen yet
   "setInterviewSettings", // interview-sessions: the account's one switch
   "startInterviewSession answerInterviewQuestion", // interview-sessions: from no setup, and only the run's own interview is answered

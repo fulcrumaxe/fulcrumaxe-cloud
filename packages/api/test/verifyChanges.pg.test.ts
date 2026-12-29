@@ -104,9 +104,13 @@ describe("D#6: what a verification run changes", () => {
     onePool = createPool(process.env.API_DATABASE_URL_APP_USER!, { max: 1 });
     platformOpsPool = createPool(process.env.API_DATABASE_URL_PLATFORM_OPS!);
     me = await seed();
+    // This file uses a priority write on a real item as its ordinary write to put back. Migration 1263 refuses that one write to a marked run (proven in
+    // verifyPracticeQueue.pg.test.ts), so the rule is off while these put-back tests run. The files of this package share a database and run one at a time.
+    await admin.query("ALTER TABLE work_items DISABLE TRIGGER verify_queue_practice_only");
   });
 
   afterAll(async () => {
+    await admin.query("ALTER TABLE work_items ENABLE TRIGGER verify_queue_practice_only");
     process.env = saved;
     rmSync(bundleDir, { recursive: true, force: true });
     admin.release();
