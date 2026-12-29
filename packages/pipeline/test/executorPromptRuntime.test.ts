@@ -153,6 +153,18 @@ describe("buildFixPrompt by runtime", () => {
     expect(buildFixPrompt({ ...FIX, runtime: "sandbox" })).toBe(golden("fix-prompt.sandbox.txt"));
   });
 
+  it("a sandbox round that writes code runs narrowly and pushes before checking further; the runner and the Replace round keep their own words", () => {
+    for (const extra of [{}, { person: true }, { publishRefused: true }, { crossSide: true }]) {
+      const p = buildFixPrompt({ ...FIX, ...extra });
+      expect(p).toContain("not the whole suite: GitHub runs that.");
+      expect(p).toContain("Of a red check, rerun the tests that failed.");
+      expect(p.indexOf("BEFORE any further checking")).toBeLessThan(p.indexOf("Commit as the bot"));
+    }
+    expect(buildFixPrompt({ ...FIX, replace: true })).not.toContain("GitHub runs that");
+    expect(buildFixPrompt({ ...FIX, runtime: "runner" })).not.toContain("GitHub runs that");
+    expect(buildExecutorPrompt({ ...BUILD, runtime: "runner" })).not.toContain("GitHub runs that");
+  });
+
   it("A4: the runner fix prompt has the same absences as the build prompt, and says to fix on the checked-out branch, commit and not push", () => {
     const p = buildFixPrompt({ ...FIX, runtime: "runner" });
     expect(noneOf(p)).toEqual([]);

@@ -75,6 +75,12 @@ export type PromptRuntime = "sandbox" | "runner";
 export const promptRuntimeOf = (executionMode: string | null | undefined, role?: string): PromptRuntime => (role !== undefined ? (runsInOurSandbox(executionMode, role) ? "sandbox" : "runner") : isRunnerMode(executionMode) ? "runner" : "sandbox");
 
 /**
+ * A sandbox builder, first build and fix round alike: the whole suite outlasts the background time limit, and a run ended by time can lose what was not pushed.
+ * A runner's line is below.
+ */
+export const SANDBOX_TESTS_LINE = "Run only the test files you touched and their neighbours, not the whole suite: GitHub runs that.";
+
+/**
  * D#6 RUNNER-AGENT-NO-FULLCHECK: what an agent on a runner runs itself, in every runner prompt (build, fix round, each review). A job on a runner has a memory
  * limit of its own, and agents that ran the repository's whole check inside it (more than once, piped through `tail` or `grep`) were ended by the kernel's
  * OOM killer with no verdict. When the repository has an approved check, the runner runs it on the commit itself, in a step of its own. The prompt does not
@@ -216,7 +222,7 @@ export function assembleExecutorPrompt(input: ExecutorPromptInput, options?: Ass
     // SANDBOX-RERUN-BRANCH-a: a sandbox rebuild pushes a branch named for its own run, which is new: nothing is created over an earlier attempt's branch and nothing is forced.
     stack ? `2. Create the branch from it: git checkout -b ${branch} "origin/$BASE"` : paired ? `2. Create the branch from it: git checkout -b ${branch} "$BASE"` : `2. Create the branch: git checkout -b ${branch}`,
     "3. Implement the change with tests. Keep it small and in the project's existing style.",
-    "4. Run the project's tests until they pass (see package.json or the project's own README for the command).",
+    `4. Run the tests for your change until they pass (see package.json or the project's own README for the command). ${SANDBOX_TESTS_LINE} As soon as they pass, commit and push (steps 5 and 6) BEFORE any further checking, and again after any later change, so that finished work is not lost if the run is ended.`,
     `5. Commit as the bot (add new files first): git -c user.name="${BOT_NAME}" -c user.email="${BOT_EMAIL}" commit -am "<message>"`,
     `6. Push: git push origin ${branch}   (git authentication is handled for you; do not set or print any token)`,
     ...(paired

@@ -72,6 +72,10 @@ describe("the code reviewer and the acceptance tester", () => {
     expect(p).toContain('Never call a screen behaviour "checked" or "correct" from reading alone');
     expect(p).toContain('check the layer below and name the behaviour as "not checked on screen" in `summary`, which alone does not change the verdict, also for a criterion.');
     expect(p).toContain('Browser tests that normally run here but did not this time: "unverifiable".');
+    expect(p).toContain("That is the one case where a criterion you could not verify may pass.");
+    // Said where the case is, never in the job line a runner reads too.
+    expect(p).not.toContain("except where a SCREENS line");
+    expect(buildReviewPrompt({ ...BASE, role, runtime: "runner" })).not.toContain("SCREENS line");
     expect(p).not.toContain("/opt/ms-playwright");
   });
 
