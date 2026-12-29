@@ -6,7 +6,7 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { classifyCriteria } from "@fx/core/src/verify/criteria.js";
 import { parseSpecCriteria } from "@fx/core/src/verify/journeys.js";
-import { BEHAVIOUR_GAPS_CODE, findGaps, readBehaviours, TEST_PATH, type Gap } from "@fx/core/src/work-items/behaviourList.js";
+import { BEHAVIOUR_GAPS_CODE, BEHAVIOURS_ASKED_KEY, DOC_PATH, findGaps, readBehaviours, TEST_PATH, type Gap } from "@fx/core/src/work-items/behaviourList.js";
 import { specOfItemSql } from "@fx/core/src/work-items/stages.js";
 import type { GitHubHttp } from "../build/githubMergePort.js";
 import { listChangedFiles } from "./githubReads.js";
@@ -23,7 +23,6 @@ export interface BehaviourSource {
   read(input: { accountId: string; workItemId: string; prNumber: number; headSha: string; paths: readonly string[] }): Promise<BehaviourFacts>;
 }
 
-const DOC_PATH = /\.(md|mdx|rst|adoc)$|(^|\/)(LICENSE|CHANGELOG)$|^docs\/.*\.(txt|png|jpe?g|gif|svg)$/i;
 
 /** How long the reads of one round may take together. What is not answered by then is "not known". */
 const READS_MAX_MS = 60_000;
@@ -88,9 +87,11 @@ export async function readBehaviourFacts(http: GitHubHttp, repo: { owner: string
 export interface RoundGaps {
   runId: string;
   gaps: Gap[];
+  /** The list was asked for after the answer: its gaps never cost a fix round. */
+  asked: boolean;
 }
 
-/** What the tester's list of this round does not show; null where there is nothing to say (no tester verdict, no list, a documents-only change). */
+/** What the tester's list of this round does not show; with no list, no gaps (the person is only told). Null where there is nothing to say (no tester verdict, a documents-only change, or nothing missing). */
 export async function readRoundGaps(
   pool: Pool,
   source: BehaviourSource,
@@ -108,8 +109,7 @@ export async function readRoundGaps(
     return { envelope: run.rows[0]?.envelope ?? null, spec: spec.rows[0]?.body ?? null };
   });
   const list = readBehaviours(read.envelope);
-  if (list === null) return null;
-  const paths = list.flatMap((b) => (b.test !== null && !b.test.file.startsWith("/") && !b.test.file.split("/").includes("..") ? [b.test.file] : []));
+  const paths = (list ?? []).flatMap((b) => (b.test !== null && !b.test.file.startsWith("/") && !b.test.file.split("/").includes("..") ? [b.test.file] : []));
   const facts = await source.read({ accountId: input.accountId, workItemId: input.workItemId, prNumber: input.prNumber, headSha: input.headSha, paths }).catch((): BehaviourFacts => ({ files: new Map(), hasTests: false, docsOnly: false }));
   if (facts.docsOnly) return null;
   const criteria = parseSpecCriteria(read.spec);
@@ -120,7 +120,7 @@ export async function readRoundGaps(
     hasTests: facts.hasTests,
     file: (path) => facts.files.get(path) ?? null,
   });
-  return gaps.length > 0 ? { runId: tester.runId, gaps } : null;
+  return gaps.length > 0 || list === null ? { runId: tester.runId, gaps, asked: read.envelope?.[BEHAVIOURS_ASKED_KEY] === true } : null;
 }
 
 /**

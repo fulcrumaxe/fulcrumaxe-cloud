@@ -20,7 +20,7 @@ import { createRunnerPlaneMergeStore, PLANE_MERGE_OPEN_STATES, type PlaneMergeOr
 import { setupHoldFor } from "@fx/core/src/setup-requests/store.js";
 import { markCorrectionApplied } from "@fx/core/src/corrections/index.js";
 import { ITEM_PR_BRANCH, JobMemorySchema, type JobMemory } from "@fulcrumaxe/runner-protocol";
-import { attachRunNotes, correctionReasonCode, listRunNoteIds, readPendingRunNotes, renderRunNotes, runNotesStepSuffix } from "@fx/core/src/corrections/driver.js";
+import { attachRunNotes, correctionReasonCode, listRunNoteIds, readPendingRunNotes, readRequestNotes, renderRunNotes, runNotesStepSuffix } from "@fx/core/src/corrections/driver.js";
 import { cancelRun, ensureSpecAnchorRun, DuplicateExecutorRunError, ExecutionModeChangedError, IdempotencyKeyTakenError, RunPrecheckRefusedError, NoSpecVersionError, SandboxReapingError, StartBlockedError, WorkItemHaltedError, PREVIEW_WORKDIR, readRecordedRunnerPullRequest, readSandboxBoundPullRequest, recordSandboxContinuesBound, recordRunStage, insertRunEvent, recordChildPullRequestForItem, readChildBoundPullRequest, recordBuildBranch, DispatchFailedError, JobIssueError, RUNNER_RUN_BRANCH, RUNNER_REPLACE_ROUND_KIND, readExecutionMode, effectiveModeSql, sideOfMode, isRunnerMode, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { reportError } from "@fx/telemetry";
 import { assembleFixNotePrompt, firstRunTimeLines, lastRunTimeLines, recordRunFollowUps, withReviewTime } from "@fx/pipeline";
@@ -862,7 +862,7 @@ export interface AdvanceFacade {
   /** D#483 P3: the item's review context, or a fixed refusal. Plain data; the Spec text is not in it. */
   advanceLoadReview(who: AdvanceStepWho): Promise<AdvanceReviewLoad>;
   /** D#483 P3: the Spec's text for the version the person approved, or null (erased, or a newer version exists). Read inside the step that builds a prompt, never kept in the workflow. `privatePaths`: a paired repository's private-only paths, for the same prompt. */
-  advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[] } | null>;
+  advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[]; requestNotes?: Array<{ at: string; text: string }> } | null>;
   /** A paired repository's private-only paths, for a prompt written before there is a Spec to load (the short Spec's). Empty when the item's repository is not paired. */
   advancePrivatePaths?(who: AdvanceStepWho): Promise<string[]>;
   /** What the newest reviewed head's list of behaviours does not show, as one finding; null where nothing is open. For a fix round a person asked for. */
@@ -1905,7 +1905,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)), ...(scanFixPending ? { scanFixPending } : {}), ...(baseFixPending ? { baseFixPending } : {}) } };
   }
 
-  async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[] } | null> {
+  async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[]; requestNotes?: Array<{ at: string; text: string }> } | null> {
     if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId) || !Number.isSafeInteger(expectedVersion) || expectedVersion <= 0) return null;
     return withTenant(runnerPool, who.accountId, async (client) => {
       const r = await client.query<{ version: number; body: string; body_sha256: string; private_paths: string[] | null }>(
@@ -1916,7 +1916,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       );
       const row = r.rows[0];
       // The Spec the person approved is the one used: a newer version appearing in between stops the driver.
-      return row && Number(row.version) === expectedVersion ? { version: Number(row.version), body: row.body,
+      const requestNotes = row && Number(row.version) === expectedVersion ? await readRequestNotes(client, who.workItemId) : [];
+      return row && Number(row.version) === expectedVersion ? { version: Number(row.version), body: row.body, ...(requestNotes.length > 0 ? { requestNotes } : {}),
         // What the builder's and reviewer's prompts carry: the check's marks are for the check, and they are told nothing of them.
         ...(withoutChangeTags(row.body) === row.body ? {} : { promptBody: withoutChangeTags(row.body) }), sha256: row.body_sha256, ...(row.private_paths?.length ? { privatePaths: row.private_paths } : {}) } : null;
     });

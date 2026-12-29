@@ -4,6 +4,8 @@ import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
 import { NotFoundError } from '../src/tenancy/errors.js';
+import { withTenant } from '../src/tenancy/withTenant.js';
+import { readRequestNotes } from '../src/corrections/driver.js';
 import { loadPlanData } from '@fx/plan-data';
 import { BACK_TO_DISCUSSION_REF_PREFIX, REQUEST_CHANGES_REF_PREFIX } from '../src/work-items/operatorActions.js';
 import { OperatorRefusedError, RequestChangesNoteError, closeWorkItem, reopenWorkItem, requestChanges, sendBackToDiscussion, treatAsFeature, type OperatorMoveCtx } from '../src/work-items/operatorMoves.js';
@@ -219,6 +221,20 @@ describe('operator moves (D#483)', () => {
       const reviewer = (await admin.query<{ reviewer: string }>(`SELECT reviewer FROM work_item_transitions WHERE work_item_id = $1`, [id])).rows[0]!.reviewer;
       expect(reviewer).toBe('acceptance');
       expect((await admin.query(`SELECT action FROM audit_log WHERE account_id = $1 AND action LIKE 'work_item.correction_%' ORDER BY created_at`, [t.accountId])).rows.map((r) => r.action)).toEqual(['work_item.correction_proposed', 'work_item.correction_accepted']);
+    });
+
+    it('the reviewers are given the notes since the current Spec version, an applied one too, and no other run note', async () => {
+      const t = await tenant();
+      const { id } = await item(t, { stage: 'pr_opened' });
+      const first = await requestChanges(ctx(t, 'owner'), id, 'rename it');
+      await admin.query(`UPDATE work_items SET stage = 'pr_opened' WHERE id = $1`, [id]);
+      await requestChanges(ctx(t, 'owner'), id, 'and say why');
+      await admin.query(`UPDATE work_item_corrections SET status = 'applied' WHERE id = $1`, [first.correctionId]);
+      const read = () => withTenant(appUserPool, t.accountId, t.userId, (c) => readRequestNotes(c, id));
+      const dated = expect.stringMatching(/^\d{4}-\d\d-\d\d \d\d:\d\d$/);
+      expect(await read()).toEqual([{ at: dated, text: 'and say why' }, { at: dated, text: 'rename it' }]);
+      await admin.query(`UPDATE spec_versions SET created_at = now() + interval '1 minute' WHERE work_item_id = $1`, [id]);
+      expect(await read()).toEqual([]);
     });
 
     it('at Needs a person: only when it came there from an open pull request', async () => {

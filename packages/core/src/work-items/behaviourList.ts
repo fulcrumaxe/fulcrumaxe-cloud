@@ -14,6 +14,14 @@ export const BEHAVIOUR_GAPS_CODE = "behaviour_gaps";
 export const BEHAVIOUR_SENT_CODE = "behaviour_sent";
 export const BEHAVIOUR_NOTE_CODE = "behaviour_note";
 const MAX_FIELD = 200;
+/** How the request for the list begins in a full review's prompt; a runner that finds it there may ask once for a list the answer lacks. */
+export const BEHAVIOURS_ASK_MARK = "Also list `behaviours`";
+/** Set by the runner on an answer whose list was asked for afterwards. */
+export const BEHAVIOURS_ASKED_KEY = "behaviours_asked";
+/** A file that is a document: a change of nothing else has no behaviour to show. */
+export const DOC_PATH = /\.(md|mdx|rst|adoc)$|(^|\/)(LICENSE|CHANGELOG)$|^docs\/.*\.(txt|png|jpe?g|gif|svg)$/i;
+/** For the item's card where the newest reviewed head's tester gave no list. */
+const NO_LIST_SENTENCE = "The reviewer gave no list of behaviours and tests, so it is not known which of them a test shows.";
 /** A line shorter than this, white space aside (a brace, a bare call), shows nothing about any behaviour. */
 const MIN_ASSERTION = 8;
 /** The names test files commonly have. */
@@ -222,18 +230,28 @@ export async function readListHead(client: PoolClient, workItemId: string, headS
     ).rows[0];
     const found = { headSha: head, runId: run?.id ?? null };
     if (hop >= MAX_MERGE_HOPS || (run !== undefined && readBehaviours(run.envelope) !== null)) return found;
-    const from = (await client.query<{ from_sha: string }>("SELECT from_sha FROM head_refreshes WHERE work_item_id = $1::uuid AND to_sha = $2 ORDER BY from_sha LIMIT 1", [workItemId, head])).rows[0]?.from_sha;
+    // Both ways a head is made with a short review: the queue's own merge of the base branch, and a round in which an agent resolved a conflict or renumbered files.
+    const from = (
+      await client.query<{ from_sha: string }>(
+        `SELECT from_sha FROM head_refreshes WHERE work_item_id = $1::uuid AND to_sha = $2
+         UNION SELECT from_sha FROM merge_conflict_rounds WHERE work_item_id = $1::uuid AND to_sha = $2 ORDER BY from_sha LIMIT 1`,
+        [workItemId, head],
+      )
+    ).rows[0]?.from_sha;
     if (from === undefined) return found;
     head = from;
   }
 }
 
-/** The gaps of the newest reviewed head, rebuilt from the codes and the run they name. None where that head has none. */
-export async function readNewestGaps(client: PoolClient, workItemId: string): Promise<Gap[]> {
+/**
+ * What the newest reviewed head recorded about the tester's list: the gap codes (none where there was no list) and the run they name.
+ * Where that head was made by a merge of the base branch and reviewed without a list, what the head it was made from recorded.
+ */
+async function readNewestRecord(client: PoolClient, workItemId: string): Promise<{ reasons: string[]; envelope: Record<string, unknown> | null } | undefined> {
   const newest = (
     await client.query<{ head_sha: string | null }>("SELECT head_sha FROM work_item_driver_events WHERE work_item_id = $1::uuid AND kind = 'review_verdicts' AND code IS NULL ORDER BY seq DESC LIMIT 1", [workItemId])
   ).rows[0]?.head_sha;
-  if (!newest) return [];
+  if (!newest) return undefined;
   const source = await readListHead(client, workItemId, newest);
   const { rows } = await client.query<{ reasons: string[]; envelope: Record<string, unknown> | null }>(
     `SELECT n.reasons, r.envelope FROM work_item_driver_events n JOIN agent_runs r ON r.id = n.run_id AND r.account_id = n.account_id
@@ -243,10 +261,21 @@ export async function readNewestGaps(client: PoolClient, workItemId: string): Pr
       ORDER BY n.seq DESC LIMIT 1`,
     [workItemId, source.headSha],
   );
-  return rows[0] === undefined ? [] : gapsFromCodes(rows[0].reasons, readBehaviours(rows[0].envelope));
+  return rows[0];
 }
 
-/** The sentence for the item's card. Null where the newest reviewed head has no gaps. */
+/** The gaps of the newest reviewed head, rebuilt from the codes and the run they name. None where that head has none. */
+export async function readNewestGaps(client: PoolClient, workItemId: string): Promise<Gap[]> {
+  const row = await readNewestRecord(client, workItemId);
+  // A list asked for afterwards is told and held on; its gaps are no finding for a fix round.
+  return row === undefined || row.envelope?.[BEHAVIOURS_ASKED_KEY] === true ? [] : gapsFromCodes(row.reasons, readBehaviours(row.envelope));
+}
+
+/** The sentence for the item's card. Null where the newest reviewed head has no gaps and its tester gave a list, or was not asked. */
 export async function readNotShownSentence(client: PoolClient, workItemId: string): Promise<string | null> {
-  return notShownSentence(await readNewestGaps(client, workItemId));
+  const row = await readNewestRecord(client, workItemId);
+  if (row === undefined) return null;
+  const list = readBehaviours(row.envelope);
+  if (row.reasons.length === 0 && list === null) return NO_LIST_SENTENCE;
+  return notShownSentence(gapsFromCodes(row.reasons, list));
 }

@@ -5,6 +5,7 @@ import { Sandbox, Snapshot } from "@vercel/sandbox";
 import { removeLeftoverSnapshots, removeSandboxSnapshots, SnapshotCleanupError, SNAPSHOT_PAGE_LIMIT, type SdkSnapshot, type SnapshotCleanupDeps } from "./sandboxSnapshots.js";
 import type { SnapshotCleanupNote } from "./sandboxSnapshotNotes.js";
 import { reportError } from "@fx/telemetry";
+import { BEHAVIOURS_ASK_MARK, BEHAVIOURS_ASKED_KEY, DOC_PATH, readBehaviours } from "@fx/core/src/work-items/behaviourList.js";
 import type { NetworkPolicy, NetworkPolicyRule as SdkNetworkPolicyRule } from "@vercel/sandbox";
 import { GITHUB_FORWARDED_HOSTS, INSTALL_PHASE_REGISTRY_ALLOWLIST, githubForwardUrlForHost, type NetworkPolicyRule } from "./networkPolicy.js";
 import { contextWindowTokensFor, type ModelId } from "@fx/spend";
@@ -192,6 +193,12 @@ export { CLI_MODEL_NAMES, modelIdForCliName };
 export const PROMPT_WRAPPER = 'f="$1"; shift; exec 3<"$f" || exit 97; rm -f -- "$f" || exit 97; exec "$@" <&3 3<&-';
 const SAFE_ARG_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,199}$/;
 
+/** What an acceptance tester whose answer has no list of behaviours is told, the one time it is asked. No data of any run is in it. */
+export const ASK_FOR_LIST_PROMPT =
+  "Your report has no `behaviours` list that can be read. Do no more work: change nothing, run nothing, push nothing, and keep your verdict. " +
+  "Reply now with the report block and nothing after it, as before, with `behaviours` added as your first instructions describe: an entry for every acceptance criterion. " +
+  "Say only what you did and saw; where no test shows a criterion, its \"test\" is null.";
+
 /** What a session that ended without its answer is told, the one time it is asked for it. No data of any run is in it. */
 export const ASK_FOR_REPORT_PROMPT =
   "Your session ended without the report block the platform reads, so your work cannot be read. Only that block is missing: text outside it is not read. Do no more work: change nothing, run nothing, push nothing. " +
@@ -203,6 +210,8 @@ export const ASK_FOR_REPORT_PROMPT =
 export const ASK_REPORT_MAX_MS = 90_000;
 /** The least time the run must still have for an ask: its own limit, and room to end and count it, so the ask never turns a clean end into a time limit. */
 const ASK_REPORT_MIN_MS = ASK_REPORT_MAX_MS + 30_000;
+/** The most the checks before an ask for the list of behaviours may take; past it, nothing is asked. */
+export const ASK_LIST_CHECKS_MS = 60_000;
 const ASK_REPORT_MAX_TURNS = 3;
 /** The least money left of the run's cap for an ask. */
 const ASK_REPORT_MIN_USD = 0.05;
@@ -1992,6 +2001,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       const ending = { endedOn: "nothing", markerSeen: false, backgroundCalls: 0, stopReason: null as string | null, turns: null as number | null, resultChars: null as number | null };
       /** The command that asks for the report, while it runs: a limit or a stop ends it like the run's own. */
       let asking: SdkCommand | undefined;
+      /** While the reply to an ask for the list of behaviours is read. */
+      let readingList = false;
       /** The session ended having written text but no block (set only for a run that gave no answer). */
       let proseOnly = false;
       /** The first limit the runner's own guard reached (MP-CLOCK/SILENT/TURNS). */
@@ -1999,6 +2010,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       // RLR-2: the effects that leave this process (warnings, extensions, the kill) live in one monotone record a reader can checkpoint.
       const fx = createSideEffects();
       if (attach?.restore) Object.assign(fx, mergeSideEffects(fx, attach.restore.sideEffects));
+      // A full review of the acceptance tester is asked for its list of behaviours. Kept with the run, for the slice that ends it.
+      if (attach === undefined && opts.role === "acceptance-tester" && prompt.includes(BEHAVIOURS_ASK_MARK) && opts.clone?.reviewBase) fx.listBase = opts.clone.reviewBase;
       let wakeLoop!: () => void;
       const limitSignal = new Promise<void>((resolve) => {
         wakeLoop = resolve;
@@ -2150,6 +2163,16 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           lastResultSubtype = parsed.subtype;
         }
         checkTail();
+        if (readingList) {
+          // The run has its verdict: what the ask used is counted, and neither the spend meter nor a run limit may take the verdict from it.
+          try {
+            await opts.onEvent(event, { meterOnly: true });
+          } catch (err) {
+            // fx-swallow-ok: the count is best effort here; the lines after this one must still be read
+            reportError(err, { stage: "run.meter_only" });
+          }
+          return;
+        }
         await opts.onEvent(event, sourceLine === undefined ? undefined : { sourceLine });
         guard.observe(event);
         // CX-6a: after a main-thread turn, say how full the window is. The file is rewritten only when the figure crosses in, changes or drops out.
@@ -2633,40 +2656,72 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
        * An answer counts only from a command that ended well; otherwise the run stays as it ended, with no answer. A command that did not end by itself (the
        * time, a stop, a limit, too much output, a failed read) is ended, and what it had printed reaches the meter and nothing else.
        */
-      const askForReport = async (): Promise<void> => {
+      /** A run whose answer gives a verdict and no list of behaviours, though its prompt asked for one. */
+      const lacksList = (): boolean => {
+        if (fx.listBase === undefined || lastResult?.type !== "result") return false;
+        const block = lastResult.agentOutput ?? lastEnvelope;
+        const answer = reviewSchema === undefined ? block : combineReviewAnswer(structured, structured == null ? block : lastEnvelope).answer;
+        return (answer?.verdict === "pass" || answer?.verdict === "needs-fix") && readBehaviours(answer) === null;
+      };
+      /** Whether the change under review is documents only; false where that cannot be told. */
+      const documentsOnly = async (env: Record<string, string>): Promise<boolean> => {
+        const read = { out: "" };
+        const command = await guarded("runCommand", () =>
+          sandbox.runCommand({ cmd: "git", args: ["-c", "core.fsmonitor=false", "diff", "--name-only", "--no-renames", `origin/${fx.listBase}...HEAD`], cwd: opts.workdir, env, detached: true, signal: signal() }),
+        );
+        const whole = await readOutput(command, AbortSignal.timeout(ASK_REPORT_COUNT_MS), read);
+        if (!whole || (await command.wait({ signal: AbortSignal.timeout(ASK_REPORT_COUNT_MS) })).exitCode !== 0) return false;
+        const paths = read.out.split("\n").filter((p) => p !== "");
+        return paths.length > 0 && paths.every((p) => DOC_PATH.test(p));
+      };
+      /**
+       * The one ask serves two cases: a session that ended with no answer at all, and an acceptance tester's answer with no list of behaviours. In the second only
+       * the list is taken from the reply: the verdict and everything else stay as the session first gave them.
+       */
+      const askForReport = async (wanted: "report" | "list" = "report"): Promise<void> => {
         const report = attach === undefined ? { env: opts.env, capUsd: opts.capUsd, meteredUsd: opts.meteredUsd } : attach.report;
         const sid = lastResult?.sessionId;
         const leftMs = startedMs + inForce().maxRunMs - Date.now();
         if (report === undefined || sid === undefined || !RESUME_SESSION_RE.test(sid) || fx.reportAsked === true) return;
-        if (leftMs < ASK_REPORT_MIN_MS || guard.modelCalls() + ASK_REPORT_MAX_TURNS > inForce().maxModelCalls) return;
+        // A run asked for its list has its verdict: the checks before the ask get time of their own on top, so the ask never ends it on its time limit.
+        const needMs = ASK_REPORT_MIN_MS + (wanted === "list" ? ASK_LIST_CHECKS_MS : 0);
+        if (leftMs < needMs || guard.modelCalls() + ASK_REPORT_MAX_TURNS > inForce().maxModelCalls) return;
         const leftUsd = Math.floor((report.capUsd - Math.max(report.meteredUsd?.() ?? 0, lastResult!.costUsd ?? 0)) * 10_000) / 10_000;
         if (leftUsd < ASK_REPORT_MIN_USD) return;
         fx.reportAsked = true;
+        // A run asked for its list has ended with its verdict: none of its limits may fire on the ask, which has its own (time, turns, the money left).
+        if (wanted === "list") guard.stop();
         await checkpoint(true); // saved before the command, so a slice that takes over never asks a second time
         const kept = { lastResult: lastResult!, lastResultSubtype, structured, lastEnvelope, saidCheckpoint };
         const read = { out: "" };
         let whole = false;
         let exit: number | undefined;
         try {
-          // The agent ran the repository's code since it was last checked: the same checks as before a resumed round.
-          await checkCliPin(sandbox, report.env, backend);
-          if (opts.workdir !== undefined) await cleanResumed(sandbox, opts.workdir, sid);
           const promptFile = `/tmp/fx-prompt-${randomUUID()}`;
-          // No `Stop` check here: it ran when the session first ended, and it must not send this one back to work.
-          const { hooks, ...settings } = agentSettingsFor(opts.role, opts.excludes) as { hooks: Record<string, unknown> };
-          const { Stop: _stop, ...otherHooks } = hooks;
-          await guarded("writeFiles", () =>
-            sandbox.writeFiles(
-              [
-                { path: promptFile, content: ASK_FOR_REPORT_PROMPT, mode: 0o600 },
-                { path: FX_AGENT_SETTINGS_PATH, content: JSON.stringify({ ...settings, hooks: otherHooks }), mode: 0o444 },
-                { path: FX_AGENT_MCP_PATH, content: JSON.stringify(FX_AGENT_MCP_CONFIG), mode: 0o444 },
-                { path: FX_LIMIT_HOOK_PATH, content: FX_LIMIT_HOOK_SCRIPT, mode: 0o444 },
-                { path: FX_RUN_LIMITS_PATH, content: limitsFile(), mode: 0o444 },
-              ],
-              { signal: signal() },
-            ),
-          );
+          /** Everything before the command; false where there is nothing to ask. */
+          const prepare = async (): Promise<boolean> => {
+            // The agent ran the repository's code since it was last checked: the same checks as before a resumed round.
+            await checkCliPin(sandbox, report.env, backend);
+            if (opts.workdir !== undefined) await cleanResumed(sandbox, opts.workdir, sid);
+            if (wanted === "list" && (await documentsOnly(report.env))) return false;
+            // No `Stop` check here: it ran when the session first ended, and it must not send this one back to work.
+            const { hooks, ...settings } = agentSettingsFor(opts.role, opts.excludes) as { hooks: Record<string, unknown> };
+            const { Stop: _stop, ...otherHooks } = hooks;
+            await guarded("writeFiles", () =>
+              sandbox.writeFiles(
+                [
+                  { path: promptFile, content: wanted === "list" ? ASK_FOR_LIST_PROMPT : ASK_FOR_REPORT_PROMPT, mode: 0o600 },
+                  { path: FX_AGENT_SETTINGS_PATH, content: JSON.stringify({ ...settings, hooks: otherHooks }), mode: 0o444 },
+                  { path: FX_AGENT_MCP_PATH, content: JSON.stringify(FX_AGENT_MCP_CONFIG), mode: 0o444 },
+                  { path: FX_LIMIT_HOOK_PATH, content: FX_LIMIT_HOOK_SCRIPT, mode: 0o444 },
+                  { path: FX_RUN_LIMITS_PATH, content: limitsFile(), mode: 0o444 },
+                ],
+                { signal: signal() },
+              ),
+            );
+            return true;
+          };
+          if (!(wanted === "list" ? await bounded("ask_checks", prepare(), ASK_LIST_CHECKS_MS) : await prepare())) return;
           const argv = backend.buildArgv({ cliModel, maxTurns: Math.min(ASK_REPORT_MAX_TURNS, limits.maxTurns), capUsd: leftUsd, resumeSessionId: sid, tools: [], ...(reviewSchema !== undefined && { jsonSchema: reviewSchema }) });
           if (run.stopped || limitHit !== undefined) return;
           asking = await guarded("runCommand", () => sandbox.runCommand({ cmd: "sh", args: ["-c", PROMPT_WRAPPER, "fx-ask", promptFile, ...argv], cwd: opts.workdir, env: report.env, detached: true, signal: signal() }));
@@ -2692,10 +2747,20 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           return;
         }
         // Outside the catch: an abort from `onEvent` (the spend meter) ends the run as it does anywhere else.
+        readingList = wanted === "list";
         for (const line of read.out.split("\n").filter((l) => l.trim() !== "")) await deliver(line.trim());
+        readingList = false;
         const costUsd = lastResult === kept.lastResult ? kept.lastResult.costUsd : kept.lastResult.costUsd === undefined && lastResult!.costUsd === undefined ? undefined : (kept.lastResult.costUsd ?? 0) + (lastResult!.costUsd ?? 0);
         const answered = exit === 0 && lastResult !== kept.lastResult && lastResult!.type === "result" && !unanswered();
-        if (!answered) ({ lastResult, lastResultSubtype, structured, lastEnvelope, saidCheckpoint } = kept);
+        const list = wanted === "list" && answered ? [structured, lastResult!.agentOutput, lastEnvelope].find((o) => readBehaviours(o ?? null) !== null)?.behaviours : undefined;
+        if (!answered || wanted === "list") ({ lastResult, lastResultSubtype, structured, lastEnvelope, saidCheckpoint } = kept);
+        if (list !== undefined) {
+          // Marked: a list asked for afterwards was written with no tools, so its gaps are told and held on, and never cost a fix round.
+          const added = { behaviours: list, [BEHAVIOURS_ASKED_KEY]: true };
+          if (structured != null) structured = { ...structured, ...added };
+          if (lastEnvelope !== undefined) lastEnvelope = { ...lastEnvelope, ...added };
+          if (lastResult!.agentOutput !== undefined) lastResult = { ...lastResult!, agentOutput: { ...lastResult!.agentOutput, ...added } };
+        }
         lastResult = { ...lastResult!, ...(costUsd !== undefined && { costUsd }) };
       };
       let endedByStop = false;
@@ -2797,6 +2862,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
             proseOnly = fx.endedInText === true;
             await askForReport();
             console.log(JSON.stringify({ event: "run.no_answer", run_id: opts.runId, role: opts.role, subtype: first.subtype, stop_reason: first.stopReason, turns: first.turns, result_chars: first.resultChars, ended_on: first.endedOn, marker_seen: first.markerSeen, background_calls: first.backgroundCalls, asked: fx.reportAsked === true, answered: !unanswered() }));
+          } else if (exitCode === 0 && !run.stopped && limitHit === undefined && !trailerMissing && !launchRefused && !echoUnreadable && !fileAltered && lacksList()) {
+            await askForReport("list");
+            console.log(JSON.stringify({ event: "run.no_behaviour_list", run_id: opts.runId, asked: fx.reportAsked === true, answered: !lacksList() }));
           }
           // The end is decided here, before any catch-up: a stop requested while the hidden part is counted must not turn a limit or a spend kill into a stop.
           endedByStop = run.stopped;

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { listDriverEvents, recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
-import { readNotShownSentence } from "@fx/core/src/work-items/behaviourList.js";
+import { readNewestGaps, readNotShownSentence } from "@fx/core/src/work-items/behaviourList.js";
 import { maxFixRounds } from "@fx/spend";
 import { recordReviewVerdict } from "../../src/build/fixLoop.js";
 import { loadRunsOnSha } from "../../src/build/mergeGate.js";
@@ -80,8 +80,11 @@ describe("a pass whose list shows a gap", () => {
     // The note is written before the round's own record, which stays the newest.
     expect((await events(w)).map((e) => e.code).slice(-2)).toEqual(["behaviour_note", null]);
     expect(await withTenant(h.runWriterPool, w.accountId, (c) => readNotShownSentence(c, w.workItemId))).toBe("The checker found behaviours without proof: the footer shows the year (criterion 1).");
-    // A later head whose list is complete takes the sentence away.
-    await record(w, "c".repeat(40), await runs(w, "c".repeat(40), {}), { round: 1 });
+    // A later head with no list is only said; one whose list is complete takes the sentence away.
+    await record(w, "d".repeat(40), await runs(w, "d".repeat(40), {}), { round: 1 });
+    expect(await withTenant(h.runWriterPool, w.accountId, (c) => readNotShownSentence(c, w.workItemId))).toContain("gave no list");
+    const complete = { behaviours: [{ ...NO_TEST.behaviours[0], test: { file: "test/a.test.ts", name: "a" }, assertion: "expect(year).toBe(2026);", undone: "not done" }] };
+    await record(w, "c".repeat(40), await runs(w, "c".repeat(40), complete), { round: 1 });
     expect(await withTenant(h.runWriterPool, w.accountId, (c) => readNotShownSentence(c, w.workItemId))).toBeNull();
   });
 
@@ -99,6 +102,24 @@ describe("a pass whose list shows a gap", () => {
     const next = await record(w, NEXT, await runs(w, NEXT, NO_TEST), { round: 1 });
     expect(next).toMatchObject({ decision: "fix", behaviourGaps: { codes: ["no_test_0"] } });
     expect(await gateReads(w, NEXT)).toEqual(["acceptance-tester:needs-fix", "code-reviewer:pass"]);
+  });
+
+  it("costs no fix round for a list that was asked for afterwards: the card says it and the merge gate holds", async () => {
+    const asked = { ...NO_TEST, behaviours_asked: true };
+    const w = await world();
+    const out = await record(w, HEAD, await runs(w, HEAD, asked));
+    expect(out.decision).toBe("all_passed");
+    expect((await events(w)).map((e) => e.code)).toEqual(["behaviour_note", null]);
+    expect(await withTenant(h.runWriterPool, w.accountId, (c) => readNotShownSentence(c, w.workItemId))).toContain("the footer shows the year");
+    expect((await loadRunsOnSha(h.runWriterPool, w.accountId, w.workItemId, HEAD)).some((r) => (r as { behaviour_unshown?: boolean }).behaviour_unshown)).toBe(true);
+    expect(await withTenant(h.runWriterPool, w.accountId, (c) => readNewestGaps(c, w.workItemId))).toEqual([]);
+    // Nor do they go along with a round that is made anyway.
+    const other = await world();
+    const [code, tester] = await runs(other, HEAD, asked);
+    await h.admin.query("UPDATE agent_runs SET envelope = jsonb_set(envelope, '{verdict}', '\"needs-fix\"') WHERE id = $1", [code!.runId]);
+    const made = await record(other, HEAD, [{ ...code!, verdict: "needs-fix" as never }, tester!]);
+    expect(made.decision).toBe("fix");
+    expect(made.behaviourGaps).toBeUndefined();
   });
 
   it("has the merge gate read a turned \"could not check\" as needs-fix too", async () => {
@@ -150,6 +171,21 @@ describe("a pass whose list shows a gap", () => {
     expect(await held("e".repeat(40))).toEqual([]);
     await runs(w, NEXT, { behaviours: [{ criterion: 1, behaviour: "the footer shows the year", shows: "screen", test: { file: "test/footer.test.ts", name: "year" }, assertion: "expect(footer).toContain(2026);" }] });
     expect(await held(NEXT)).toEqual([]);
+  });
+
+  it("keeps it too on a head made by a round in which an agent resolved a conflict", async () => {
+    const w = await world();
+    await record(w, HEAD, await runs(w, HEAD, NO_TEST), { round: maxFixRounds() });
+    await h.admin.query("SET session_replication_role = replica");
+    await h.admin.query(
+      `INSERT INTO merge_conflict_rounds (account_id, repo_id, work_item_id, round, from_sha, base_sha, base_ref, conflict_files, to_sha, outcome, ended_at)
+       SELECT account_id, repo_id, id, 1, $2, $3, 'main', ARRAY['src/a.ts'], $4, 'pushed', now() FROM work_items WHERE id = $1`,
+      [w.workItemId, HEAD, "d".repeat(40), NEXT],
+    );
+    await h.admin.query("SET session_replication_role = DEFAULT");
+    await record(w, NEXT, await runs(w, NEXT, {}), { round: maxFixRounds() });
+    expect((await loadRunsOnSha(h.runWriterPool, w.accountId, w.workItemId, NEXT)).some((r) => (r as { behaviour_unshown?: boolean }).behaviour_unshown)).toBe(true);
+    expect(await withTenant(h.runWriterPool, w.accountId, (c) => readNotShownSentence(c, w.workItemId))).toContain("the footer shows the year");
   });
 
   it("drops the card's sentence when the same head is reviewed again and the gap is closed", async () => {
