@@ -527,7 +527,11 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
     // A run a label holds writes nothing that is already on the commit: our own status comes back as a delivery, and would only be asked about again.
     const onCommit = async (): Promise<boolean> =>
       (await withTenant(pool, accountId, (client) =>
-        client.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'review_status' AND code = 'posted' AND (dedupe_key = $3 OR starts_with(dedupe_key, $4)) LIMIT 1", [accountId, workItemId, publicPr === null ? `status:${headSha}` : `status:${headSha}:${mergeHead}`, `posted:${mergeHead}`]),
+        client.query(
+          `SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'review_status' AND code = 'posted' AND (dedupe_key = $3 OR starts_with(dedupe_key, $4))
+             AND COALESCE((SELECT code FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'review_status' AND starts_with(dedupe_key, $5) ORDER BY seq DESC LIMIT 1), 'held_lifted') = 'held_lifted' LIMIT 1`,
+          [accountId, workItemId, publicPr === null ? `status:${headSha}` : `status:${headSha}:${mergeHead}`, `posted:${mergeHead}`, `held:${mergeHead}:`],
+        ),
       )).rows.length > 0;
     if (clears && labelled && (await onCommit())) status = "posted";
     else if (clears) {

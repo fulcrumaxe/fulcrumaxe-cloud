@@ -7,7 +7,7 @@ import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
 import { SPEC_JUDGED_CODE, specApprovedSql } from "@fx/core/src/work-items/specApproval.js";
 import { GATE_ASK_HELD, readMergeStartHold, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
-import { HOLD_SEEN, PLATFORM_HOLD_CODE, TAKE_BACK_ASKED_CODE, TAKE_BACK_ASKED_KEY, recordDriverEvent, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
+import { HOLD_SEEN, PLATFORM_HOLD_CODE, TAKE_BACK_ASKED_CODE, TAKE_BACK_ASKED_KEY, LABEL_OFF_REASON, recordDriverEvent,SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
 import type { ArmActor, ArmPort, ArmReading, MergeGateGitHubPort } from "@fx/pipeline";
 
 /**
@@ -24,7 +24,8 @@ import type { ArmActor, ArmPort, ArmReading, MergeGateGitHubPort } from "@fx/pip
 type Bot = { id: string; login: string };
 
 export type DisarmPort = ArmPort &
-  Pick<MergeGateGitHubPort, "dequeuePullRequest"> & {
+  Pick<MergeGateGitHubPort, "dequeuePullRequest"> &
+  Partial<Pick<MergeGateGitHubPort, "getPullRequest">> & {
     /** Our App's bot: its GraphQL id (`BOT_...`) and login (the slug). A failure is a read that did not answer. */
     appBot?(): Promise<Bot>;
   };
@@ -32,7 +33,11 @@ export type DisarmPort = ArmPort &
 /** The merge gate's client for one repository; `code` is a paired item's public repository, whose pull request holds the arm. Null where the cloud does not reach GitHub (a repository on the person's machine). */
 export type OpenDisarmGitHub = (pool: Pool, target: { accountId: string; repoId: string; code: { owner: string; name: string } | null }) => Promise<DisarmPort | null>;
 
-export type HoldKind = "stopped" | "stage" | "dial" | "private" | "start" | "check" | "spec";
+/** `label`: a person's label on the pull request (`HOLD_LABELS`). It is on GitHub and not in our rows, so it is read there before anything is taken back. */
+export type HoldKind = "stopped" | "stage" | "dial" | "private" | "start" | "check" | "spec" | "label";
+
+/** Why a label is looked for: GitHub said one was `set`, or one may have been set while the merge was being armed (`check`). */
+export type LabelAsk = "set" | "check";
 
 export type DisarmOutcome = "no_hold" | "nothing_armed" | "taken_back" | "person_arm_left" | "owner_unknown" | "merge_won" | "could_not";
 
@@ -64,14 +69,14 @@ export async function heldArms(c: Pick<PoolClient, "query">, accountId: string, 
             AND NOT EXISTS (SELECT 1 FROM work_item_driver_events f WHERE f.account_id = w.account_id AND f.work_item_id = w.id AND f.seq > arm.seq AND f.kind = 'merged_via_queue')
             AND (seen.code IS NULL OR seen.code = ANY($6) OR (w.halted_at IS NOT NULL AND seen.created_at < w.halted_at))
           ORDER BY arm.seq LIMIT ${limit}`,
-        [accountId, repoId, ARM_WINDOW_DAYS, Object.values(HOLD_SEEN), PLATFORM_HOLD_CODE, [HOLD_SEEN.retrying, HOLD_SEEN.queuedAgain], ...params],
+        [accountId, repoId, ARM_WINDOW_DAYS, Object.values(HOLD_SEEN), PLATFORM_HOLD_CODE, [HOLD_SEEN.retrying, HOLD_SEEN.queuedAgain, HOLD_SEEN.stillArmed], ...params],
       )
     ).rows;
   const rows = await read("(w.halted_at IS NOT NULL OR w.stage = ANY($7) OR COALESCE(r.settings->'autoMerge', 'false'::jsonb) <> 'true'::jsonb)", 20, [HELD_STAGES]);
   // The private-work hold and the gate's own holds are not columns: the armed items nothing else holds are asked one by one, so a healthy one takes no slot.
   for (let after = "0"; ; ) {
     const others = await read("w.halted_at IS NULL AND w.stage = 'review_passed' AND r.settings->'autoMerge' = 'true'::jsonb AND arm.seq > $7::bigint", HELD_ARMS_PAGE, [after]);
-    for (const row of others) if ((await readPrivateOnlyNeeds(c, accountId, row.id)) !== null || (await readMergeStartHold(c as PoolClient, accountId, row.id)) !== null || (await checkHolds(c, accountId, row.id, row.repo_id, { seq: row.arm_seq, head_sha: row.arm_head })) || (await specArrived(c, accountId, row.id, row.arm_seq))) rows.push(row);
+    for (const row of others) if ((await readPrivateOnlyNeeds(c, accountId, row.id)) !== null || (await readMergeStartHold(c as PoolClient, accountId, row.id)) !== null || (await checkHolds(c, accountId, row.id, row.repo_id, { seq: row.arm_seq, head_sha: row.arm_head })) || (await specArrived(c, accountId, row.id, row.arm_seq)) || (await labelTakeOpen(c, accountId, row.id, row.arm_seq))) rows.push(row);
     if (others.length < HELD_ARMS_PAGE) break;
     after = others[others.length - 1]!.arm_seq;
   }
@@ -90,9 +95,20 @@ type Held = {
   githubPr: number;
 };
 
-/** A check take-back of this arm that got no answer. */
-const checkTakeBackPending = async (c: Pick<PoolClient, "query">, accountId: string, workItemId: string, armSeq: string): Promise<boolean> =>
-  (await c.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'platform_check' AND code = $3 AND starts_with(dedupe_key, $4) LIMIT 1", [accountId, workItemId, HOLD_SEEN.retrying, `hold:check:${armSeq}:`])).rows.length > 0;
+/** A take-back of this arm, for this hold, that got no answer. */
+const takeBackPending = async (c: Pick<PoolClient, "query">, accountId: string, workItemId: string, kind: HoldKind, armSeq: string): Promise<boolean> =>
+  (await c.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'platform_check' AND code = $3 AND starts_with(dedupe_key, $4) LIMIT 1", [accountId, workItemId, HOLD_SEEN.retrying, `hold:${kind}:${armSeq}:`])).rows.length > 0;
+
+/** A label's take-back of this arm that is still open: the newest word it left is that GitHub did not answer, or refused. */
+const labelTakeOpen = async (c: Pick<PoolClient, "query">, accountId: string, workItemId: string, armSeq: string): Promise<boolean> => {
+  const last = (
+    await c.query<{ code: string; reasons: string[] }>(
+      "SELECT code, reasons FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind IN ('merge_dequeued', 'platform_check') AND 'hold_label' = ANY(reasons) AND seq > $3 ORDER BY seq DESC LIMIT 1",
+      [accountId, workItemId, armSeq],
+    )
+  ).rows[0];
+  return last !== undefined && (last.code === HOLD_SEEN.retrying || last.code === HOLD_SEEN.couldNot) && !last.reasons.includes(LABEL_OFF_REASON);
+};
 
 /**
  * Whether a runner's check holds what was armed, from the stored rows. A failed check holds on the rows alone, also one that arrived after the hand-over to
@@ -103,7 +119,7 @@ async function checkHolds(c: Pick<PoolClient, "query">, accountId: string, workI
   if (arm.head_sha === null) return false;
   const standing = await readCheckHold(c, { accountId, workItemId, repoId, head: arm.head_sha });
   if (standing === null) return false;
-  return standing !== "not_run" || (await checkTakeBackPending(c, accountId, workItemId, arm.seq));
+  return standing !== "not_run" || (await takeBackPending(c, accountId, workItemId, "check", arm.seq));
 }
 
 /**
@@ -125,7 +141,7 @@ async function specArrived(c: Pick<PoolClient, "query">, accountId: string, work
   return rows.length > 0;
 }
 
-async function readHeld(c: PoolClient, accountId: string, workItemId: string, dialOff: boolean, checkHeld: boolean, specHeld: boolean): Promise<Held | "no_hold" | "nothing_armed" | "merge_won"> {
+async function readHeld(c: PoolClient, accountId: string, workItemId: string, dialOff: boolean, checkHeld: boolean, specHeld: boolean, label: LabelAsk | undefined): Promise<Held | "no_hold" | "nothing_armed" | "merge_won"> {
   const item = (
     await c.query<{ repo_id: string | null; stage: string; halted: boolean; halt_epoch: string }>(
       "SELECT repo_id, stage, halted_at IS NOT NULL AS halted, halt_epoch::text AS halt_epoch FROM work_items WHERE account_id = $1 AND id = $2",
@@ -157,7 +173,9 @@ async function readHeld(c: PoolClient, accountId: string, workItemId: string, di
               ? { kind: "check", key: `check:${arm.seq}`, takesPersons: false }
               : item.stage === "review_passed" && arm !== null && (specHeld || (await specArrived(c, accountId, workItemId, arm.seq)))
                 ? { kind: "spec", key: `spec:${arm.seq}`, takesPersons: false }
-                : null;
+                : item.stage === "review_passed" && arm !== null && (label !== undefined || (await labelTakeOpen(c, accountId, workItemId, arm.seq)))
+                  ? { kind: "label", key: `label:${arm.seq}`, takesPersons: false }
+                  : null;
   if (hold === null) return "no_hold";
   if (arm !== null) {
     const { rows } = await c.query("SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merged_via_queue' AND seq > $3 LIMIT 1", [accountId, workItemId, arm.seq]);
@@ -230,6 +248,8 @@ async function record(c: PoolClient, accountId: string, workItemId: string, held
   if (found.code === HOLD_SEEN.ownerUnknown) await recordDriverEvent(c, accountId, { ...fact, dedupeKey: `${dedupeKey}:told`, kind: "escalated", code: found.code });
 }
 
+const asksGateAgain = (kind: HoldKind): boolean => kind === "start" || kind === "check" || kind === "spec" || kind === "label";
+
 /**
  * The merge gate is asked once when this hold is gone (heldStarts.ts). Recorded BEFORE GitHub is asked to take the arm back, so a reply that is lost, a removal
  * delivery that never comes and a process that dies all leave the same record; `reaskMergeGate` works from it. Keyed by the arm.
@@ -238,7 +258,8 @@ async function askLater(c: PoolClient, accountId: string, workItemId: string, he
   if (held.arm === null) return;
   // Every take-back is recorded before it is sent, so a removal older than it is not read as its answer. A start or check hold's record also asks the gate again: it
   // is the one writer of the commit's status, and for a check hold found from the rows nothing else would ask it.
-  if (held.hold.kind !== "start" && held.hold.kind !== "check" && held.hold.kind !== "spec") {
+  // A label's asks too: the gate records that the label holds, which is what its removal asks from.
+  if (!asksGateAgain(held.hold.kind)) {
     await recordDriverEvent(c, accountId, { workItemId, kind: "platform_check", code: TAKE_BACK_ASKED_CODE, dedupeKey: `${TAKE_BACK_ASKED_KEY}${held.arm.seq}` });
     return;
   }
@@ -262,19 +283,47 @@ async function unanswered(c: PoolClient, accountId: string, workItemId: string, 
 /**
  * Takes back what can still merge a held item's pull request, and records what it found. `dialOff`: the repository's auto-merge was just turned off.
  */
-export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHub }, input: { accountId: string; workItemId: string; dialOff?: boolean; checkHeld?: boolean; specHeld?: boolean }): Promise<DisarmOutcome> {
+export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHub }, input: { accountId: string; workItemId: string; dialOff?: boolean; checkHeld?: boolean; specHeld?: boolean; label?: LabelAsk }): Promise<DisarmOutcome> {
   const { accountId, workItemId } = input;
   const failedLine = (): void => console.warn(JSON.stringify({ event: "hold.disarm_failed", account_id: accountId, work_item_id: workItemId }));
   let held: Held | null = null;
   const write = (work: (c: PoolClient) => Promise<void>) => withTenant(deps.pool, accountId, work);
   try {
-    const read = await withTenant(deps.pool, accountId, (c) => readHeld(c, accountId, workItemId, input.dialOff === true, input.checkHeld === true, input.specHeld === true));
+    const read = await withTenant(deps.pool, accountId, (c) => readHeld(c, accountId, workItemId, input.dialOff === true, input.checkHeld === true, input.specHeld === true, input.label));
     if (typeof read === "string") return read;
     held = read;
     const { hold, arm } = read;
     const github = await deps.openGitHub(deps.pool, { accountId, repoId: read.repoId, code: read.code });
     if (github === null) return arm === null ? "nothing_armed" : "could_not";
     const pr = { repoId: read.repoId, prNumber: read.githubPr };
+    if (hold.kind === "label") {
+      let labelled: boolean;
+      try {
+        if (!github.getPullRequest) throw new Error("no read of the pull request");
+        labelled = (await github.getPullRequest(pr)).labelHeld === true;
+        // For a paired item either pull request's label holds: the item's own one is read in its own repository.
+        if (!labelled && read.code !== null) {
+          const own = await deps.openGitHub(deps.pool, { accountId, repoId: read.repoId, code: null });
+          if (!own?.getPullRequest) throw new Error("no read of the item's own pull request");
+          labelled = (await own.getPullRequest({ repoId: read.repoId, prNumber: read.factPr })).labelHeld === true;
+        }
+      } catch (err) {
+        // Only a label GitHub told us of (or a take-back already under way) is recorded as unanswered: a look that found nothing to go on says nothing on the card.
+        if (input.label !== "check") throw err;
+        failedLine();
+        return "could_not";
+      }
+      if (!labelled) {
+        // The label came off while a take-back was still open: what the card said of it ends here. Where the arm still stands, that is recorded too, which closes the
+        // take-back's ask: a removal after this is someone else's and holds. Where it is gone, the ask stays open for GitHub's report of our own removal.
+        if (arm !== null && (await withTenant(deps.pool, accountId, (c) => labelTakeOpen(c, accountId, workItemId, arm.seq)))) {
+          const now = await github.readArm(pr);
+          const armed = now.open && !now.merged && (now.autoMerge || now.entryId !== null);
+          await write((c) => record(c, accountId, workItemId, read, { code: armed ? HOLD_SEEN.stillArmed : HOLD_SEEN.nothingArmed, reasons: [LABEL_OFF_REASON] }, { headSha: now.headSha }));
+        }
+        return "no_hold";
+      }
+    }
     const reading = await github.readArm(pr);
     const extra = { headSha: reading.headSha };
     if (reading.merged) {
@@ -309,6 +358,11 @@ export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHu
       try {
         const out = await github.dequeuePullRequest?.(pr);
         if (out === undefined || (!out.dequeued && out.reason !== "not_queued")) refused = true;
+        // "Not in the queue" can be GitHub having merged it meanwhile: the label is never said to hold a merged one.
+        else if (!out.dequeued && hold.kind === "label" && (await github.readArm(pr)).merged) {
+          await write((c) => record(c, accountId, workItemId, read, { code: HOLD_SEEN.merged }, extra));
+          return "merge_won";
+        }
       } catch {
         // fx-swallow-ok: not answered; recorded below as tried again, with one line
         lost = true;
@@ -331,7 +385,7 @@ export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHu
       if (refused) await record(c, accountId, workItemId, read, { code: HOLD_SEEN.couldNot }, extra);
       else if (lost) await record(c, accountId, workItemId, read, await unanswered(c, accountId, workItemId, read), extra);
     });
-    if ((hold.kind === "start" || hold.kind === "check" || hold.kind === "spec") && (takeAuto || takeEntry)) await markWorkPending("stage-resume-sweep");
+    if (asksGateAgain(hold.kind) && (takeAuto || takeEntry)) await markWorkPending("stage-resume-sweep");
     if (refused || lost) {
       failedLine();
       return "could_not";

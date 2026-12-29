@@ -132,6 +132,7 @@ describe("D#598 P5c-b plan write-back in the queue tick [pg]", () => {
         merge: (pr, args) => port.mergePullRequest(pr, args),
         // Bound as apps/web/lib/mergeQueue.ts binds it.
         ownRequiredCheck: async (pr, sha) => hasRequiredCheckOfItsOwn(await port.getCiSnapshot(pr, sha)),
+        labelHeld: async (pr) => (await port.getPullRequest(pr)).labelHeld === true,
       },
     };
     return w;
@@ -191,6 +192,20 @@ describe("D#598 P5c-b plan write-back in the queue tick [pg]", () => {
       expect(await count("work_items", w.accountId)).toBe(0);
       expect(await count("agent_runs", w.accountId)).toBe(0);
       await tick(w);
+      expect(mergeCalls(w)).toBe(1);
+    });
+
+    it("a hold label: no merge call, the entry waits without a stop, and it merges once the label is off", async () => {
+      const w = await world();
+      await setRepoAutoMerge(w, true);
+      await setToggle(w, true);
+      w.g.world.labels = ["do-not-merge"];
+      const out = await tick(w);
+      expect(out.steps.map((s) => (s.step === "released" ? s.why : s.step))).toEqual(["label_hold", "idle"]);
+      expect(mergeCalls(w)).toBe(0);
+      expect(await entry(w)).toMatchObject({ state: "queued", reason: null });
+      w.g.world.labels = [];
+      expect((await tick(w)).steps[0]).toMatchObject({ step: "merged" });
       expect(mergeCalls(w)).toBe(1);
     });
   });

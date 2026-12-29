@@ -176,7 +176,9 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
         const checkHeld = "reasons" in out && out.reasons.some((r) => r.startsWith("check_"));
         // An arm of ours stands under a Spec version no person approved: taken back.
         const specHeld = "reasons" in out && out.reasons.some((r) => r === "protected_spec_unapproved" || r === "spec_unapproved_files_unread" || r === "protected_spec_unapproved_armed");
-        if (out.outcome === "merge_enqueued" || checkHeld || ("reasons" in out && out.reasons.includes("private_paths_left")) || specHeld) await disarmHeld({ pool, openGitHub: async (p, target) => (await import("./mergeQueue")).openQueueGitHub(p, open, target) }, { accountId: input.accountId, workItemId: input.workItemId, checkHeld, ...(specHeld ? { specHeld } : {}) });
+        // A label set while the gate was arming, or one the gate found on an arm already there.
+        const label = "reasons" in out && out.reasons.includes("label_hold") ? ("set" as const) : out.outcome === "merge_enqueued" ? ("check" as const) : undefined;
+        if (label !== undefined || checkHeld || ("reasons" in out && out.reasons.includes("private_paths_left")) || specHeld) await disarmHeld({ pool, openGitHub: async (p, target) => (await import("./mergeQueue")).openQueueGitHub(p, open, target) }, { accountId: input.accountId, workItemId: input.workItemId, checkHeld, ...(specHeld ? { specHeld } : {}), ...(label !== undefined ? { label } : {}) });
         return out.outcome === "refused" ? { outcome: "refused", reason: out.reason, landed: undefined } : { outcome: out.outcome, headSha: out.headSha, reasons: out.reasons, status: out.status, landed: out.landed };
       } catch (err) {
         const e = err as { name?: string; reason?: string };

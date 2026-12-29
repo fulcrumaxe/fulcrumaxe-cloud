@@ -100,6 +100,7 @@ export async function dequeueQueuedItem(pool: Pool, input: { accountId: string; 
 function bindWritebackPort(deps: { pool: Pool; open: typeof openInstallationHttp; github: ReturnType<typeof createGitHubMergeGatePort> }): mergeQueue.WritebackTickPort {
   return {
     merge: (pr, args) => mergeRecordedHead(deps.github, pr, args.sha),
+    labelHeld: async (pr) => (await deps.github.getPullRequest(pr)).labelHeld === true,
     ownRequiredCheck: async (pr, sha) => hasRequiredCheckOfItsOwn(await deps.github.getCiSnapshot(pr, sha)),
     open: async (target) => {
       const repo = await withTenant(deps.pool, target.accountId, async (c) =>

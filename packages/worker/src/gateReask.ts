@@ -79,8 +79,8 @@ async function readTakeBack(client: PoolClient, accountId: string, workItemId: s
   const since = (
     await client.query<{ kind: string; code: string | null; reasons: string[] | null }>(
       `SELECT kind, code, reasons FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND seq > $3
-          AND ((kind = 'merge_dequeued' AND code IS DISTINCT FROM $4) OR (kind = 'platform_check' AND code = $5)) ORDER BY seq`,
-      [accountId, workItemId, found.seq, PLATFORM_HOLD_CODE, HOLD_SEEN.queuedAgain],
+          AND ((kind = 'merge_dequeued' AND code IS DISTINCT FROM $4) OR (kind = 'platform_check' AND code = ANY($5::text[]))) ORDER BY seq`,
+      [accountId, workItemId, found.seq, PLATFORM_HOLD_CODE, [HOLD_SEEN.queuedAgain, HOLD_SEEN.stillArmed]],
     )
   ).rows;
   const other = since.length > 1 || since.some((e) => e.kind !== "merge_dequeued" || e.reasons?.includes(ACTOR_YOU) === true || DEQUEUE_SUCCESS_CODES.includes(e.code ?? ""));
@@ -93,7 +93,7 @@ async function readTakeBack(client: PoolClient, accountId: string, workItemId: s
  * Where the platform took the arm back itself (`readTakeBack`), that record is what is asked from, whether or not GitHub's removal arrives and whatever it says, and
  * the sweep and the delivery share one claim.
  */
-export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; labelLook?: boolean; status?: string; checkRunId?: string; publishedHead?: string }): Promise<GateReaskOutcome> {
+export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, input: { accountId: string; workItemId: string; dequeued?: boolean; labelLook?: boolean; labelCheck?: boolean; status?: string; checkRunId?: string; publishedHead?: string }): Promise<GateReaskOutcome> {
   const log = deps.log ?? ((line: string) => console.info(line));
   const { accountId, workItemId } = input;
   const skip = (reason: string): GateReaskOutcome => {
@@ -104,9 +104,9 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
 
   const planned = await withTenant(runnerPool, accountId, async (client): Promise<{ skip: string; held?: true } | { approval: { id: string; userId: string }; haltEpoch: number }> => {
     const takeBack = input.dequeued === true ? await readTakeBack(client, accountId, workItemId) : null;
-    const gate = takeBack !== null ? { ...takeBack, code: null, reasons: null } : (
-      await client.query<{ seq: string; code: string | null; reasons: string[] | null; head_sha: string | null; pr_number: number | null }>(
-        "SELECT seq, code, reasons, head_sha, pr_number FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = $3 ORDER BY seq DESC LIMIT 1",
+    const gate = takeBack !== null ? { ...takeBack, code: null, reasons: null, recent: false } : (
+      await client.query<{ seq: string; code: string | null; reasons: string[] | null; head_sha: string | null; pr_number: number | null; recent: boolean }>(
+        "SELECT seq, code, reasons, head_sha, pr_number, created_at > now() - interval '5 minutes' AS recent FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = $3 ORDER BY seq DESC LIMIT 1",
         [accountId, workItemId, input.dequeued === true ? "merge_dequeued" : "merge_gate"],
       )
     ).rows[0];
@@ -133,7 +133,8 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
       // The acceptance tester's `unverifiable` clears once CI is green with every suite run (the gate covers it), so a check finishing asks again.
       // Only a label coming off (or a finished check run of the repository, in case that delivery was lost) asks about a label hold again. Never a commit status:
       // the gate posts one itself, so its own delivery would ask again for ever.
-      if (blocking.includes("label_hold") && input.labelLook !== true) return { skip: "held_by_label" };
+      // A pull request with many checks, held for days, would otherwise run the gate once a check to hear the same: a check looks only at an answer a few minutes old.
+      if (blocking.includes("label_hold") && (input.labelLook !== true || (input.labelCheck === true && gate.recent === true))) return { skip: "held_by_label" };
       if (blocking.length === 0 || !blocking.every((r) => TRANSIENT_GATE_REASONS.includes(r) || isMergeHoldReason(r) || r === "verdict_not_pass_acceptance_tester" || (input.checkRunId !== undefined && r.startsWith("check_")))) return { skip: "not_transient" };
     }
     if (!unjudged) {
@@ -197,6 +198,10 @@ export interface GateWake {
   dequeued?: boolean;
   /** A hold label came off, or a check run of the repository finished: the only deliveries that may ask about a label hold again. */
   labelLook?: boolean;
+  /** `labelLook` is from a finished check run, not from the label coming off: while a label holds, one such look every few minutes is enough. */
+  labelCheck?: boolean;
+  /** The delivery is a hold label being set: nothing is asked; what GitHub already holds of the merge is taken back (holdDisarm.ts). */
+  labeled?: boolean;
 }
 
 /**
@@ -233,7 +238,7 @@ export function createGateReask(runnerPool: Pool, deps: GateReaskDeps) {
   async function wakeMergeGate(input: { accountId: string; repoId: string; wake: GateWake }): Promise<number> {
     let started = 0;
     for (const workItemId of await findGateReaskCandidates(runnerPool, input, input.wake)) {
-      if ((await reaskMergeGate(runnerPool, deps, { accountId: input.accountId, workItemId, ...(input.wake.dequeued === true ? { dequeued: true } : {}), ...(input.wake.labelLook === true ? { labelLook: true } : {}) })).started) started += 1;
+      if ((await reaskMergeGate(runnerPool, deps, { accountId: input.accountId, workItemId, ...(input.wake.dequeued === true ? { dequeued: true } : {}), ...(input.wake.labelLook === true ? { labelLook: true } : {}), ...(input.wake.labelCheck === true ? { labelCheck: true } : {}) })).started) started += 1;
     }
     return started;
   }
