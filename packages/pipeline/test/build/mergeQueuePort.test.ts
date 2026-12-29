@@ -82,7 +82,7 @@ function httpFor(f: Fake): GitHubHttp {
       f.reached.push(req);
       if (req.method === "PUT" && /\/pulls\/7\/merge$/.test(req.path)) return f.mergeAnswer;
       if (req.method === "GET" && /\/pulls\/7$/.test(req.path)) {
-        return { status: 200, body: { node_id: f.nodeId, state: "open", merged: false, draft: false, mergeable: true, mergeable_state: "clean", head: { sha: HEAD }, base: { ref: "main", repo: { default_branch: "main" } } } };
+        return { status: 200, body: { node_id: f.nodeId, state: "open", merged: false, draft: false, mergeable: true, mergeable_state: "clean", labels: [], head: { sha: HEAD }, base: { ref: "main", repo: { default_branch: "main" } } } };
       }
       if (req.method === "GET" && req.path.includes("/rules/branches/")) {
         return f.rulesStatus === 200 ? { status: 200, body: f.rules } : { status: f.rulesStatus, body: { message: "Server Error" } };

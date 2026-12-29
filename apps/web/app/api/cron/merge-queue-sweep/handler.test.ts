@@ -73,6 +73,16 @@ describe("GET /api/cron/merge-queue-sweep", () => {
     expect(s.sweep).toHaveBeenCalledTimes(1);
   });
 
+  it("a repo where only held entries are left makes no next pass due; one other repo with work still does", async () => {
+    await markWorkPending("merge-queue-sweep", { since: clock.value - 120_000 });
+    await mergeQueueSweepHandler(req(`Bearer ${SECRET}`), setup({ ...counts({ listed: 1, ticked: 1 }), heldOnly: 1 } as ReturnType<typeof counts>).deps);
+    expect(marker()).toBeNull();
+    await markWorkPending("merge-queue-sweep", { since: clock.value - 120_000 });
+    clock.value += RECHECK;
+    await mergeQueueSweepHandler(req(`Bearer ${SECRET}`), setup({ ...counts({ listed: 2, ticked: 2 }), heldOnly: 1 } as ReturnType<typeof counts>).deps);
+    expect(marker()).toBe(clock.value + RECHECK);
+  });
+
   it("a repo whose tick failed is looked at again; an unconfigured worker answers configured: false and keeps no marker", async () => {
     await markWorkPending("merge-queue-sweep", { since: clock.value - 120_000 });
     await mergeQueueSweepHandler(req(`Bearer ${SECRET}`), setup(counts({ failed: 1 })).deps);

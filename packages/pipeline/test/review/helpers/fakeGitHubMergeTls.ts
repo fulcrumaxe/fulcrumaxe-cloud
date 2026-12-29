@@ -118,6 +118,10 @@ export interface MergeWorld {
   /** `merged_by.type` GitHub reports for a merged pull request (default `Bot`: the app's own merge). */
   mergedByType?: string;
   draft: boolean;
+  /** The label names on the pull request (GitHub lists label objects in the pull request). */
+  labels?: string[];
+  /** Runs after each read of the pull request is answered: something a person does between two reads. */
+  afterPullRead?: () => void;
   /** GIVEN: merging the base into the head conflicts. */
   conflict: boolean;
   /** Commits on the base that the head lacks. */
@@ -298,11 +302,14 @@ export function mergeRoute(w: MergeWorld): (req: GhRequest) => GhReply | Promise
         mergeable = !w.conflict;
         state = mergeableState(w);
       }
+      const labels = (w.labels ?? []).map((name, id) => ({ id, name }));
+      if (w.afterPullRead) queueMicrotask(w.afterPullRead);
       return json(200, {
         number: w.prNumber,
         state: w.state,
         merged: w.merged,
         draft: w.draft,
+        labels,
         mergeable,
         mergeable_state: state,
         // GitHub sends it on every read of one pull request; null while auto-merge is off.

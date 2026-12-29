@@ -73,7 +73,7 @@ export const SILENT_MS = 150 * 60_000;
  * Gate reasons that time or a later step can clear: the pull request is still a draft, its checks have not finished, or the public copy is not open yet.
  * A gate answer with one of these is not "ready": it ended before it could pass, and it is asked again by the event that clears the reason (packages/worker gateReask.ts), or by pressing the card's button.
  */
-export const TRANSIENT_GATE_REASONS: readonly string[] = Object.freeze(['pr_draft', 'ci_not_green', 'public_pr_not_open', 'public_head_unrecorded', 'merge_queue_unreadable', 'pr_author_unverified', 'merge_repo_busy', 'ordered_resource_unreadable', 'check_not_run']);
+export const TRANSIENT_GATE_REASONS: readonly string[] = Object.freeze(['pr_draft', 'ci_not_green', 'public_pr_not_open', 'public_head_unrecorded', 'merge_queue_unreadable', 'pr_author_unverified', 'merge_repo_busy', 'ordered_resource_unreadable', 'check_not_run', 'label_hold']);
 
 /** The gate stops that only a person ends (the card's banner words them the same way). Still in TRANSIENT_GATE_REASONS, because the gate is asked again when a push moves the stamp. */
 const PERSON_HEAD_WORDS: Readonly<Record<string, string>> = Object.freeze({
@@ -88,6 +88,7 @@ const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   removed_from_merge_queue_unknown: 'it left the merge queue and who removed it is not known: press Queue again or Check the merge to put it back',
   merge_queue_unreadable: "GitHub's merge queue state could not be read; try again or merge by hand",
   merge_repo_busy: 'another merge on this repository was still finishing',
+  label_hold: "a pull request of this item has the label do-not-merge or wip, so the app won't merge it: take the label off every pull request of the item and it goes on by itself; if it doesn't, press Check the merge",
   protected_file_outside_spec: "the change touches a protected file that the Spec's file list does not name (CI settings, the platform's own safety code, or a file agents take instructions from: CLAUDE.md, AGENTS.md, .claude), so a person has to merge it",
   file_list_incomplete: 'the list of changed files could not be read in full, so a person has to merge it',
   protected_spec_unapproved: 'the change touches protected files and no approval from before the build was given on the screen that shows this version of the Spec, so a person has to merge it',
@@ -385,7 +386,7 @@ export function classifyStall(f: StallFacts): Stall | null {
       return { code: 'gate_not_ready', why: `The merge check stopped for a person: ${PERSON_HEAD_WORDS[personHead]}. A person has to merge${f.judgedPr !== undefined ? ' public pull request #' + String(f.judgedPr) : ' it'} on GitHub.`, since: last.at };
     }
     // A runner check that holds the merge is named as that: nothing was early, and the item has left the merge-ready list.
-    const check = transient.find((r) => r.startsWith('check_failed') || (r === 'check_not_run' && !transient.includes('ci_not_green')));
+    const check = transient.find((r) => r === 'label_hold' || r.startsWith('check_failed') || (r === 'check_not_run' && !transient.includes('ci_not_green')));
     if (check !== undefined) return { code: 'gate_not_ready', why: `The app holds the merge: ${GATE_REASON_WORDS[check]}.`, since: last.at };
     if (f.waitsOnOpenPart === true && transient.length > 0 && transient.every((r) => r === 'stacked_on_open_pr' || /^stacked_on_pr_[0-9]+$/.test(r))) return null;
     if (transient.length > 0) {

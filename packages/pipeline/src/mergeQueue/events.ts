@@ -27,7 +27,7 @@ export interface QueueEvent {
   payload: unknown;
 }
 
-const PR_ACTIONS = new Set(["synchronize", "closed", "edited", "reopened", "ready_for_review", "converted_to_draft", "dequeued"]);
+const PR_ACTIONS = new Set(["synchronize", "closed", "edited", "reopened", "ready_for_review", "converted_to_draft", "dequeued", "unlabeled"]);
 const SHA = /^[0-9a-f]{40}$/;
 
 type Ci = { head_sha?: unknown; pull_requests?: unknown };

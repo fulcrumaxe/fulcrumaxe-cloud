@@ -216,6 +216,74 @@ describe("D#519 MQ3-b queue tick [pg]", () => {
     });
   });
 
+  describe("a person's label holds an entry", () => {
+    const two = async (world: NonNullable<Parameters<QueueRepo["addItem"]>[1]>["world"] = {}) => {
+      const r = await start();
+      const held = await r.addItem(7, { approvedAt: T0, world: { labels: ["do-not-merge"], ...world } });
+      await r.addItem(8, { approvedAt: new Date(T0.getTime() + MIN) });
+      return { r, held };
+    };
+
+    it("it waits in its place, is not stopped, the one behind it merges, and it goes once the label is off", async () => {
+      const { r, held } = await two();
+      const gated: Array<[number, boolean | undefined]> = [];
+      const deps = r.deps();
+      const watched = { ...deps, gate: async (args: Parameters<typeof deps.gate>[0]) => (gated.push([args.entry.prNumber, args.labelHeld]), deps.gate(args)) };
+      const first = await runQueueTick(watched, r);
+      expect(first.steps.map((s) => (s.step === "released" ? s.why : s.step))).toEqual(["label_hold", "merged", "idle"]);
+      expect(r.mergeCalls()).toEqual([8]);
+      expect(await states(r)).toEqual({ 7: "queued", 8: "merged" });
+      expect((await r.entry(7)).reason).toBeNull();
+      expect(gated[0]).toEqual([7, true]);
+      await runQueueTick(watched, r);
+      expect(r.mergeCalls()).toEqual([8]);
+
+      held.g.world.labels = [];
+      await runQueueTick(watched, r);
+      expect(r.mergeCalls()).toEqual([8, 7]);
+    });
+
+    it("held entries use up no pass of a run: with more of them ahead than a run has passes, the ready one behind still merges", async () => {
+      const r = await start();
+      const held = Array.from({ length: 11 }, (_, i) => 11 + i);
+      for (const [i, pr] of held.entries()) await r.addItem(pr, { approvedAt: new Date(T0.getTime() + i * MIN), world: { labels: ["wip"] } });
+      await r.addItem(40, { approvedAt: new Date(T0.getTime() + 60 * MIN) });
+      const out = await runQueueTick(r.deps(), r);
+      expect(r.mergeCalls()).toEqual([40]);
+      // Each held entry is looked at once and the run ends.
+      expect(out.steps.map((s) => (s.step === "released" ? s.why : s.step))).toEqual([...held.map(() => "label_hold"), "merged", "idle"]);
+      expect(out.heldOnly).toBe(true);
+    });
+
+    it("says that only held entries are left, and not while another one is still to be waited for", async () => {
+      const only = await start();
+      await only.addItem(7, { world: { labels: ["wip"] } });
+      expect((await runQueueTick(only.deps(), only)).heldOnly).toBe(true);
+      const { r } = await two();
+      await r.addItem(9, { approvedAt: new Date(T0.getTime() + 2 * MIN), world: { checkRuns: [{ name: "build", status: "in_progress", conclusion: null }] } });
+      expect((await runQueueTick(r.deps(), r)).heldOnly).toBeUndefined();
+    });
+
+    it("nothing is started on it while it is held: behind the base and in conflict, it is neither updated nor sent to a fix round", async () => {
+      const { r, held } = await two({ behindBy: 1, conflict: true });
+      const out = await runQueueTick(r.deps(), r);
+      expect(out.conflicted).toEqual([]);
+      expect(r.calls.filter((c) => c.pr === 7 && c.method !== "GET")).toEqual([]);
+      expect((await r.entry(7)).state).toBe("queued");
+      expect(held.g.world.headSha).toBe(held.head);
+    });
+
+    it("set after the queue looked and before the merge call: not merged, not stopped, and the next one goes", async () => {
+      const { r, held } = await two({ labels: [] });
+      // The first read of the pull request is the queue's own; the label lands right after it.
+      held.g.world.afterPullRead = () => void (held.g.world.labels = ["wip"]);
+      await runQueueTick(r.deps(), r);
+      expect(r.mergeCalls()).toEqual([8]);
+      expect((await r.entry(7)).state).toBe("queued");
+      expect((await r.entry(7)).reason).toBeNull();
+    });
+  });
+
   describe("only the newest run at the head counts (TL lesson 2)", () => {
     it("a green run followed by a re-run still in progress is not green: the older green run is never used", async () => {
       const r = await start();

@@ -41,8 +41,10 @@ export async function mergeQueueSweepHandler(req: NextRequest, deps: MergeQueueS
         deps.log("merge queue sweep: worker not configured");
         return { result: { configured: false }, workFound: false, nextDueAt: null };
       }
-      // A repo that failed is listed again by the next pass; one that was listed may still have a waiting holder.
-      return { result: { configured: true, ...counts }, workFound: counts.listed > 0, nextDueAt: counts.listed > 0 || counts.failed > 0 ? now() + deps.recheckMs : null };
+      // A repo that failed is listed again by the next pass; one that was listed may still have a waiting holder. One where only a person's label holds what is
+      // left does not make the next pass due: the sweep's backstop slot looks at it.
+      const work = counts.listed > (counts.heldOnly ?? 0);
+      return { result: { configured: true, ...counts }, workFound: work, nextDueAt: work || counts.failed > 0 ? now() + deps.recheckMs : null };
     },
     deps.log,
     deps.now,
