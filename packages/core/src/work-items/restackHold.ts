@@ -5,6 +5,7 @@ import { MAX_RESTACKS, RESTACK_CURES, RESTACK_EVENT, restackBlock } from '../rep
 import { PRESS_MARK } from '../runActions/press.js';
 import { operatorVerdict, type OperatorFacts } from './operatorActions.js';
 import { readStartBlock, type StartBlock } from './startBlock.js';
+import { notJobFailedSql } from './jobFailed.js';
 
 /**
  * Why a restack round (packages/worker restack.ts) may not start with nobody pressing. Read from the rows each time, so nothing is left to clear when a person
@@ -37,7 +38,7 @@ const LOST_AFTER = "interval '30 minutes'";
 const UNDECIDED_AFTER = "interval '1 day'";
 /** The newest event is a claim that may still be lost: not an ending, not already the second try, and no driver fact has said the start arrived. */
 const OPEN_CLAIM = `(e.kind = $5 AND e.payload->>'ended' IS NULL AND e.payload->>'retaken' IS NULL
-    AND NOT EXISTS (SELECT 1 FROM work_item_driver_events d WHERE d.account_id = w.account_id AND d.work_item_id = w.id AND d.created_at > e.created_at))`;
+    AND NOT EXISTS (SELECT 1 FROM work_item_driver_events d WHERE d.account_id = w.account_id AND d.work_item_id = w.id AND d.created_at > e.created_at AND ${notJobFailedSql('d.code')}))`;
 type WriteEvent = (client: PoolClient, accountId: string, runId: string, kind: string, payload: Record<string, unknown>) => Promise<void>;
 
 const BY_HAND = 'merge main into the branch on its pull request yourself, then press Try the push again';

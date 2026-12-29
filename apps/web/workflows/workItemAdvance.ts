@@ -692,6 +692,33 @@ export async function workItemAdvanceWorkflow(started: AdvanceStartArgs): Promis
   "use workflow";
   // A workflow started before the halt marker existed replays without a haltEpoch: read as 0, the epoch of an item never halted.
   const args: AdvanceStartArgs = { ...started, haltEpoch: (started as { haltEpoch?: number }).haltEpoch ?? 0 };
+  // The item the job is working on now: the triage may make another card of it, and that one carries the rest.
+  const at = { itemId: args.workItemId };
+  try {
+    return await advanceItem(args, at);
+  } catch (error) {
+    // A step that still failed after its retries, or a fault of this body. A wait or a suspension never arrives here: those promises do not settle. Nothing is restarted.
+    await jobFailed(args, at.itemId, error);
+    throw error;
+  }
+}
+
+/** The class name of a thrown value, the only part of an error that is logged: its text can carry anything from outside. */
+const errorName = (error: unknown): string => (error instanceof Error ? error.name.slice(0, 60) : "unknown");
+
+/** Records that the job for the item failed, so the stalled list shows it. A failure of this write is logged beside the first error and never takes its place. */
+async function jobFailed(args: AdvanceStartArgs, itemId: string, error: unknown): Promise<void> {
+  let recordError: string | null = null;
+  try {
+    // A failed re-spec has a code of its own, so that no build is offered for it (@fx/core jobFailed.ts has both words; a test holds them).
+    await advanceEventStep(args.accountId, args.userId, itemId, { kind: "stopped", dedupeKey: `jobfail:${args.actionId}:${Date.now()}`, code: args.respec === true ? "job_failed_respec" : "job_failed" });
+  } catch (err) {
+    recordError = errorName(err);
+  }
+  await advanceLogStep("advance.job_failed", { work_item_id: itemId, error: errorName(error), recorded: recordError === null, record_error: recordError }).catch(() => undefined);
+}
+
+async function advanceItem(args: AdvanceStartArgs, at: { itemId: string }): Promise<Result> {
   const { accountId, workItemId, actionId } = args;
 
   // Re-spec (`respec_work_item`): not an advance. It needs no issue read and stops once the next Spec version is published.
@@ -781,6 +808,7 @@ export async function workItemAdvanceWorkflow(started: AdvanceStartArgs): Promis
   const cameInAs: string | null = labelKinds.size === 1 && !urgent ? [...labelKinds][0]! : null;
 
   const triaged = await advanceTriageStep(accountId, workItemId, loaded, category);
+  if (triaged.workItemId) at.itemId = triaged.workItemId;
   await advanceLogStep(triaged.status === "triaged" ? "advance.triaged" : "advance.stopped", {
     work_item_id: workItemId,
     at: "triage",

@@ -4970,7 +4970,8 @@
                                 "superseded",
                                 "review_limit_wait",
                                 "public_update_stopped",
-                                "no_change"
+                                "no_change",
+                                "job_failed"
                               ]
                             },
                             "reason": {

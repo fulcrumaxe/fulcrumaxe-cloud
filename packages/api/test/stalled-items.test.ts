@@ -4,9 +4,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
+import { plannedFixture } from '@fx/db/test/helpers/plannedChildren.js';
+import { createRecordingRunActionSignal } from '@fx/core/src/runActions/index.js';
+import { runActionDeps } from '../src/routes/run-actions.js';
+import { subItemApprovalDeps } from '../src/routes/subItemApprovals.js';
+import { approveSubItem } from '@fx/core/src/decisions/approveSubItem.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { DEPS_CAUSE_WORDS } from '@fx/core/src/runActions/depsCause.js';
 import { reviewerNoVerdictSentence } from '@fx/core/src/work-items/activity.js';
+import { listStalledItems } from '@fx/core/src/work-items/stalled.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 
@@ -343,6 +349,217 @@ describe('R6: stalled items list', () => {
     await fact(a.refs, id, 'stopped', { code: 'review_key_missing' });
     expect((await read(b.who)).items).toEqual([]);
     expect((await read(a.who)).items).toHaveLength(1);
+  });
+
+  describe('the app\'s job for an item failed', () => {
+    const PRESSED = (button: string) => `The app's job for this item failed, so nothing is running. Press ${button} to try again.`;
+    const CLOSE = "The app's job for this item failed, so nothing is running. You can close the item.";
+    /** An item with no Spec and, unless a kind is given, no discussion. */
+    async function early(refs: SeedRefs, stage: string, opts: { kind?: string; spec?: boolean; ghNumber?: number | null } = {}): Promise<string> {
+      const id = await item(refs, stage, 'Add a dark mode', { spec: opts.spec === true, ...(opts.ghNumber === undefined ? {} : { ghNumber: opts.ghNumber }) });
+      if (opts.kind !== undefined) {
+        const discussion = randomUUID();
+        await admin.query(`INSERT INTO discussions (id, account_id, number, kind, title, root_work_item_id, provenance, created_by_kind) VALUES ($1, $2, $3, $4, 'A discussion', $5, 'internal', 'system')`, [discussion, refs.accountId, Math.floor(Math.random() * 1e9), opts.kind, id]);
+        await admin.query(`UPDATE work_items SET discussion_id = $2 WHERE id = $1`, [id, discussion]);
+      }
+      return id;
+    }
+    const failed = (refs: SeedRefs, id: string, ageMinutes = 1) => fact(refs, id, 'stopped', { code: 'job_failed', ageMinutes });
+
+    it('is listed at Triaged, Discussing and Spec ready, with the button that starts it again', async () => {
+      const f = await fixture();
+      const triaged = await early(f.refs, 'triaged');
+      const discussing = await early(f.refs, 'discussing', { kind: 'feature' });
+      const ready = await item(f.refs, 'spec_ready');
+      for (const id of [triaged, discussing, ready]) await failed(f.refs, id);
+      const rows = new Map((await read(f.who)).items.map((i) => [i.work_item_id, i]));
+      expect(rows.get(triaged)).toMatchObject({ stage: 'triaged', code: 'stopped', action_label: 'Approve and start', why: PRESSED('Approve and start') });
+      expect(rows.get(discussing)).toMatchObject({ stage: 'discussing', action_label: 'Try the Spec again', why: PRESSED('Try the Spec again') });
+      expect(rows.get(ready)).toMatchObject({ stage: 'spec_ready', action_label: 'Approve the Spec and build', why: PRESSED('Approve the Spec and build') });
+      expect(rows.size).toBe(3);
+    });
+
+    it('an item with no issue number is listed without a button, and is told only that it can be closed', async () => {
+      const f = await fixture();
+      const ids = [await early(f.refs, 'triaged', { ghNumber: null }), await early(f.refs, 'discussing', { ghNumber: null, kind: 'feature' }), await early(f.refs, 'spec_ready', { ghNumber: null, spec: true, kind: 'feature' })];
+      for (const id of ids) await failed(f.refs, id);
+      const rows = (await read(f.who)).items;
+      expect(rows.map((r) => r.work_item_id).sort()).toEqual([...ids].sort());
+      expect(rows.map((r) => [r.action_label, r.why])).toEqual(ids.map(() => [null, CLOSE]));
+    });
+
+    it('any other fact at those early stages still lists nothing', async () => {
+      const f = await fixture();
+      for (const stage of ['triaged', 'discussing']) await fact(f.refs, await early(f.refs, stage), 'stopped', { code: 'project_not_specified' });
+      await early(f.refs, 'triaged');
+      expect((await read(f.who)).items).toEqual([]);
+    });
+
+    it('a job that keeps failing after a recorded wait shows at once from its third failure; before that the sweeps may still start it', async () => {
+      const f = await fixture();
+      const [twice, thrice] = [await item(f.refs, 'spec_ready'), await item(f.refs, 'spec_ready')];
+      for (const [id, times] of [[twice, 2], [thrice, 3]] as const) {
+        await fact(f.refs, id, 'stage_waiting', { stage: 'build', code: 'account_budget_reached', attempt: 0, ageMinutes: 60 });
+        for (let i = 0; i < times; i += 1) await failed(f.refs, id);
+      }
+      // An item the dial starts from its approved Spec is the dial's in the same way, with no wait recorded.
+      const dialled = await item(f.refs, 'spec_ready');
+      await fact(f.refs, dialled, 'spec_build_by_dial', { code: 'dial_act', ageMinutes: 60 });
+      await failed(f.refs, dialled);
+      expect((await read(f.who)).items.map((i) => i.work_item_id)).toEqual([thrice]);
+    });
+
+    it('a start or a run after the failure ends the row; one from before it does not', async () => {
+      const f = await fixture();
+      const press = (id: string, minutesAgo: number) => admin.query(
+        `INSERT INTO run_action_requests (account_id, kind, target_id, state, principal_kind, requested_by, request_hash, created_at, finished_at) VALUES ($1, 'advance_work_item', $2, 'done', 'session', $3, 'x', now() - make_interval(mins => $4::int), now())`,
+        [f.refs.accountId, id, f.who.userId, minutesAgo]);
+      const [before, pressed, ran] = [await early(f.refs, 'triaged'), await early(f.refs, 'triaged'), await early(f.refs, 'triaged')];
+      await press(before, 30);
+      for (const id of [before, pressed, ran]) await failed(f.refs, id, 10);
+      await press(pressed, 1);
+      await run(f.refs, ran, 'succeeded');
+      expect((await read(f.who)).items.map((i) => i.work_item_id)).toEqual([before]);
+    });
+
+    it('the card says the same sentence as the row, in place of an older notice, until someone starts it again', async () => {
+      const f = await fixture();
+      const id = await early(f.refs, 'triaged');
+      const card = async () => ((await (await handleApiRequest(new Request(`http://localhost/api/v1/work-items/${id}/activity`, { headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(f.who)}` }) }), appUserPool, platformOpsPool, ROUTES)).json()) as { notice: unknown }).notice;
+      await fact(f.refs, id, 'stopped', { code: 'project_not_specified', ageMinutes: 30 });
+      expect(await card()).not.toEqual({ kind: 'job_failed', reason: PRESSED('Approve and start') });
+      await failed(f.refs, id);
+      expect(await card()).toEqual({ kind: 'job_failed', reason: PRESSED('Approve and start') });
+      await run(f.refs, id, 'succeeded');
+      expect(await card()).not.toMatchObject({ kind: 'job_failed' });
+    });
+
+    it('a failed re-spec offers no button that would build from the old Spec, and says which press tries it again', async () => {
+      const f = await fixture();
+      const id = await item(f.refs, 'spec_ready');
+      await fact(f.refs, id, 'stopped', { code: 'job_failed_respec', ageMinutes: 1 });
+      expect((await read(f.who)).items).toMatchObject([{ work_item_id: id, action_label: null, why: "The app's job to write the Spec again failed, so nothing is running. Open its card and press Re-spec to try again." }]);
+    });
+
+    it('a member, who may not start work, is not told to press a button', async () => {
+      const f = await fixture('member');
+      const ids = [await early(f.refs, 'triaged'), await item(f.refs, 'spec_ready'), await item(f.refs, 'spec_ready')];
+      await failed(f.refs, ids[0]!);
+      await failed(f.refs, ids[1]!);
+      await fact(f.refs, ids[2]!, 'stopped', { code: 'job_failed_respec', ageMinutes: 1 });
+      const why = new Map((await read(f.who)).items.map((i) => [i.work_item_id, i.why]));
+      const asks = "The app's job for this item failed, so nothing is running. An owner or admin can start it again.";
+      expect([why.get(ids[0]!), why.get(ids[1]!)]).toEqual([asks, asks]);
+      expect(why.get(ids[2]!)).toBe("The app's job to write the Spec again failed, so nothing is running. An owner or admin can start it again.");
+    });
+
+    it('an item waiting in the merge queue is not said to have nothing running', async () => {
+      const f = await fixture();
+      const id = await item(f.refs, 'review_passed');
+      for (const [kind, code, minutes] of [['merge_gate', 'ready_to_merge', 3], ['merge_enqueued', null, 2]] as const) {
+        await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key, created_at) VALUES ($1, $2, $3, $4, $5, 12, $6, now() - make_interval(mins => $7::int))`, [f.refs.accountId, id, kind, code, 'a'.repeat(40), randomUUID(), minutes]);
+      }
+      await failed(f.refs, id);
+      expect((await read(f.who)).items).toEqual([]);
+    });
+
+    it('an item with a recorded wait has no row while the sweep may still start it, and has one after that', async () => {
+      const f = await fixture();
+      const fresh = await item(f.refs, 'spec_ready');
+      const old = await item(f.refs, 'spec_ready');
+      for (const id of [fresh, old]) await fact(f.refs, id, 'stage_waiting', { code: 'account_budget_reached', stage: 'build', attempt: 0, ageMinutes: 90 });
+      await failed(f.refs, fresh, 5);
+      await failed(f.refs, old, 40);
+      expect((await read(f.who)).items.map((i) => i.work_item_id)).toEqual([old]);
+    });
+
+    describe('a part of a split item', () => {
+      // A part's Approve is the approval a click on the parent's card makes, which needs the receipt role.
+      const RECEIPT = 'fx_stalled_part_approve_test';
+      let receiptPool: Pool;
+      beforeAll(async () => {
+        await admin.query(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${RECEIPT}') THEN CREATE ROLE ${RECEIPT} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; END IF; END $$`);
+        await admin.query(`GRANT app_user, receipt_writer_invoker TO ${RECEIPT}`);
+        const url = new URL(process.env.API_DATABASE_URL_APP_USER!);
+        url.username = RECEIPT;
+        receiptPool = createPool(url.toString());
+        runActionDeps.getRunActionSignal = () => createRecordingRunActionSignal();
+        subItemApprovalDeps.getApprover = async () => (input) =>
+          approveSubItem({ pool: receiptPool, principal: input.principal, child: { buildSupported: true, room: async () => ({ fits: true, remainingUsd: 100, priceUsd: 1 }) } }, { workItemId: input.workItemId, key: input.key, pressed: true });
+      });
+      afterAll(async () => {
+        runActionDeps.getRunActionSignal = () => null;
+        subItemApprovalDeps.getApprover = async () => null;
+        await receiptPool.end();
+      });
+      async function split() {
+        const f = await plannedFixture(admin, appUserPool, { envelopeUsd: 20, dial: 'ask' });
+        await admin.query(`UPDATE work_items SET stage = 'spec_ready', gh_number = 7 WHERE id = $1`, [f.parent]);
+        await admin.query(`UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1`, [f.t.repoId]);
+        await admin.query(`UPDATE agent_runs SET status = 'succeeded' WHERE account_id = $1`, [f.t.accountId]);
+        const refs = { accountId: f.t.accountId, repoId: f.t.repoId } as SeedRefs;
+        const who = { accountId: f.t.accountId, userId: f.t.userId };
+        const quiet = (id: string, stage: string, minutes = 200) => admin.query(`UPDATE work_items SET stage = $2, updated_at = now() - make_interval(mins => $3::int) WHERE id = $1`, [id, stage, minutes]);
+        const rows = async () => (await read(who)).items.filter((i) => Object.values(f.kids).includes(i.work_item_id));
+        const press = async (id: string) => handleApiRequest(new Request(`http://localhost/api/v1/work-items/${id}/approve`, { method: 'POST', headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}` }) }), appUserPool, platformOpsPool, ROUTES);
+        const targets = async () => (await admin.query<{ target_id: string }>(`SELECT target_id FROM run_action_requests WHERE account_id = $1 AND kind = 'advance_work_item'`, [f.t.accountId])).rows.map((r) => r.target_id);
+        return { f, refs, who, quiet, rows, press, targets };
+      }
+
+      it('that went quiet is listed after the silence time, and its button restarts that part, not the parent', async () => {
+        const s = await split();
+        const api = s.f.kids.api!;
+        await s.quiet(api, 'in_progress', 60);
+        expect(await s.rows()).toEqual([]);
+        // The row triggers on the item's own age: an old row is made again, as the clock cannot be moved.
+        await s.quiet(api, 'in_progress');
+        expect(await s.rows()).toMatchObject([{ work_item_id: api, stage: 'in_progress', code: 'silent', action_label: 'Check the build' }]);
+        expect((await s.press(api)).status).toBe(202);
+        expect(await s.targets()).toEqual([api]);
+      });
+
+      it('that rightly waits for another one has no row', async () => {
+        const s = await split();
+        await s.quiet(s.f.kids.ui!, 'triaged', 600);
+        await s.quiet(s.f.kids.docs!, 'review_passed');
+        await admin.query(`UPDATE work_items SET stack_parent_id = $2 WHERE id = $1`, [s.f.kids.docs, s.f.kids.api]);
+        await fact(s.refs, s.f.kids.docs!, 'merge_gate', { code: 'ready_human_merges', reasons: ['stacked_on_open_pr', 'stacked_on_pr_12'], ageMinutes: 200 });
+        expect(await s.rows()).toEqual([]);
+        // The part it is built on ends and nothing asks again: now it is stuck, and is listed.
+        await s.quiet(s.f.kids.api!, 'closed_unmerged');
+        // (The third part, which waits for the closed one, gets #2157's own row.)
+        expect((await s.rows()).map((r) => [r.work_item_id, r.stage, r.code])).toContainEqual([s.f.kids.docs, 'review_passed', 'gate_not_ready']);
+      });
+
+      it('held only for the part it is built on has no row in the half hour after that part ends, while the gate is asked again', async () => {
+        const s = await split();
+        const docs = s.f.kids.docs!;
+        await s.quiet(docs, 'review_passed');
+        await admin.query(`UPDATE work_items SET stack_parent_id = $2 WHERE id = $1`, [docs, s.f.kids.api]);
+        await fact(s.refs, docs, 'merge_gate', { code: 'ready_human_merges', reasons: ['stacked_on_open_pr'], ageMinutes: 200 });
+        await s.quiet(s.f.kids.api!, 'merged');
+        await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'review_passed', 'merged', now(), 'control_plane', $3)`, [s.refs.accountId, s.f.kids.api, randomUUID()]);
+        const listed = async (minutesAhead: number) => (await listStalledItems({ pool: appUserPool, principal: s.who }, { limit: 100, now: new Date(Date.now() + minutesAhead * 60_000) })).items.map((i) => i.workItemId).includes(docs);
+        expect([await listed(1), await listed(31)]).toEqual([false, true]);
+      });
+
+      it('that already has a run is not offered a second start from Triaged', async () => {
+        const s = await split();
+        await admin.query(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, created_at) VALUES ($1, $2, 'executor', 'local', 'failed', now() - interval '1 hour')`, [s.refs.accountId, s.f.kids.api]);
+        await failed(s.refs, s.f.kids.api!);
+        expect(await s.rows()).toMatchObject([{ action_label: null, why: "The app's job for this item failed, so nothing is running. Open its card to see what can be done." }]);
+      });
+
+      it('whose job failed at Triaged has a row whose button starts that part', async () => {
+        const s = await split();
+        const api = s.f.kids.api!;
+        await failed(s.refs, api);
+        expect(await s.rows()).toMatchObject([{ work_item_id: api, stage: 'triaged', action_label: 'Approve and start', why: PRESSED('Approve and start') }]);
+        expect((await s.press(api)).status).toBe(202);
+        expect(await s.targets()).toEqual([api]);
+        expect((await s.rows()).length).toBe(0);
+      });
+    });
   });
 
   it('lists the newest stop first and counts the ones it does not show', async () => {

@@ -122,6 +122,9 @@ describe("a stopped pull request releases its build slot", () => {
     await fact(a, stopped, "stopped", "reviewer_environment");
     await fact(a, stopped, "platform_check", "no_activity");
     expect(await canStart(a, r)).toBe(true);
+    // A job of the app that failed afterwards moved nothing either.
+    await fact(a, stopped, "stopped", "job_failed");
+    expect(await canStart(a, r)).toBe(true);
     await fact(a, stopped, "pr_head_pushed", null);
     expect(await canStart(a, r)).toBe(false);
   });

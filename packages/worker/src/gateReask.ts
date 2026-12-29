@@ -9,6 +9,7 @@ import { TRANSIENT_GATE_REASONS } from "@fx/core/src/work-items/stalled.js";
 import { GATE_ASK_HELD, isMergeHoldReason, MOVED_ON_KINDS, recordHeldStart, TAKE_BACK_ASK_KEY } from "@fx/core/src/work-items/heldStarts.js";
 import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
+import { notJobFailedSql } from "@fx/core/src/work-items/jobFailed.js";
 import { reportError } from "@fx/telemetry";
 import { PUBLISH_STOP_CODES } from "@fx/core/src/repos/refusedUpdate.js";
 import type { AdvanceStartArgs } from "./advance.js";
@@ -136,7 +137,7 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
       // Sending a refused update records the merge of the default branch and, before that, the refusal itself: neither means the item moved on. Any other stop does.
       const movedKinds = published ? MOVED_ON_KINDS.filter((k) => k !== "pr_head_pushed") : MOVED_ON_KINDS;
       const moved = await client.query(
-        "SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = ANY($3::text[]) AND seq > $4 AND NOT (kind = 'escalated' AND code IS NOT NULL AND code = ANY($5::text[])) LIMIT 1",
+        "SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = ANY($3::text[]) AND seq > $4 AND NOT (kind = 'escalated' AND code IS NOT NULL AND code = ANY($5::text[])) AND " + notJobFailedSql("code") + " LIMIT 1",
         [accountId, workItemId, [...movedKinds, ...(input.dequeued === true ? ["merge_enqueued"] : []), ...(takeBack !== null ? ["merge_gate"] : [])], gate!.seq, published ? PUBLISH_STOP_CODES : []],
       );
       if (moved.rows.length > 0) return { skip: "moved_on" };

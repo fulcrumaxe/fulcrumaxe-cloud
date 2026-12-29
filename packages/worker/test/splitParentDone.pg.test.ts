@@ -245,6 +245,9 @@ describe("a split item closes itself once it is done [pg]", { timeout: 90_000 },
     await sweep().sweepAutoStart();
     expect([await stageOf(f.parent), gets(f)]).toEqual(["spec_ready", []]);
     expect((await stalled(f))?.why).toMatch(/“The screen” was merged into a branch other than main/);
+    // A job of the app that failed on the part afterwards says nothing about where its work went.
+    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'job_failed', 'later:job')", [f.t.accountId, ui]);
+    expect((await stalled(f))?.why).toMatch(/“The screen” was merged into a branch other than main/);
     // A person closes the part: it still never reached main, and the words still say so.
     await setStage(ui, "closed");
     expect((await stalled(f))?.why).toMatch(/merged into a branch other than main/);

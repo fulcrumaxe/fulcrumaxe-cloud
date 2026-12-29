@@ -125,6 +125,17 @@ describe("held automatic starts [pg]", { timeout: 60_000 }, () => {
       expect(starts(i)).toBe(1);
     });
 
+    it("a job that failed while the ask was held leaves it held, and it is still made once", async () => {
+      const i = await atGate();
+      await launched(i);
+      await dial(i, "ask", 1);
+      expect(await ask(i)).toEqual({ started: false, reason: "held" });
+      await fact(i, "stopped", "job_failed", []);
+      await dial(i, "act", 2);
+      expect(await sweep()).toEqual({ waiting: 0 });
+      expect(starts(i)).toBe(1);
+    });
+
     it("waits while the dial says ask, and is asked once when it allows again", async () => {
       const i = await atGate();
       await launched(i);

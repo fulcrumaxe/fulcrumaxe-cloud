@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { readJobFailedSentence } from "@fx/core/src/work-items/stalled.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
 import { addSpec, plannedFixture, reapprove, row, type PlannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
@@ -74,7 +76,7 @@ describe("a waiting planned sibling after a re-approved amend [pg]", { timeout: 
     const reqs = await requests(f, "ui");
     expect(reqs).toHaveLength(1);
     expect(reqs[0]).toMatchObject({ principal_kind: "session", requested_by: `session:${f.t.userId}` });
-    expect(reqs[0].idempotency_key).not.toMatch(/^dial:/);
+    expect(reqs[0].idempotency_key).toBe(`released:${f.kids.ui}:1`);
     expect((await admin.query("SELECT envelope_id FROM work_items WHERE id = $1", [f.kids.ui])).rows[0].envelope_id).toBe(f.envelope);
     // A second pass finds it started: nothing more.
     expect(await sweep.releaseChild(f.t.accountId, f.kids.ui)).toBe("held");
@@ -107,6 +109,46 @@ describe("a waiting planned sibling after a re-approved amend [pg]", { timeout: 
     const counts = await sweep.sweepAutoStart();
     expect(counts.released?.asked).toBeGreaterThanOrEqual(1);
     expect(await requests(f, "ui")).toHaveLength(0);
+  });
+
+  // A job that fails before a run exists leaves the part as the pass found it: without the bound, and with the pass's own request read as a press, it was
+  // started again on every pass.
+  it("a part whose job fails every time is started three times, then shows as stalled; a person's Start works and counts anew", async () => {
+    const f = await shape(null);
+    await merge(f);
+    const failTheJob = async (): Promise<void> => {
+      await admin.query(`UPDATE run_action_requests SET state = 'done', finished_at = now() WHERE target_id = $1 AND state = 'accepted'`, [f.kids.ui]);
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'job_failed', $3)`, [f.t.accountId, f.kids.ui, randomUUID()]);
+    };
+    const passes = async (n: number): Promise<number[]> => {
+      const counts: number[] = [];
+      for (let i = 0; i < n; i += 1) {
+        if ((await sweep.releaseChild(f.t.accountId, f.kids.ui)) === "started") await failTheJob();
+        counts.push((await requests(f, "ui")).length);
+      }
+      return counts;
+    };
+    const card = () => readJobFailedSentence({ pool: appPool, principal: { accountId: f.t.accountId, userId: f.t.userId } }, f.kids.ui);
+    expect(await passes(8)).toEqual([1, 2, 3, 3, 3, 3, 3, 3]);
+    // The key the pass really wrote is what says these were no person's presses.
+    expect((await requests(f, "ui")).map((r) => r.idempotency_key).sort()).toEqual([1, 2, 3].map((n) => `released:${f.kids.ui}:${n}`));
+    expect(await card()).toMatch(/job for this item failed/);
+    const pressed = await approveSubItem({ pool: receiptPool, principal: { accountId: f.t.accountId, userId: f.t.userId }, child }, { workItemId: f.parent, key: "ui", viaParentApproval: true });
+    expect(pressed.childLaunchedId).toBe(f.kids.ui);
+    expect((await requests(f, "ui")).map((r) => r.idempotency_key)).toContain(`child:${f.kids.ui}:4`);
+    await failTheJob();
+    // The person's start and two of the pass's are read past; the third failure since the press is a stop again.
+    expect(await passes(5)).toEqual([5, 6, 6, 6, 6]);
+  });
+
+  // Right after the deploy a part's live request still carries the key the pass used before: one receipt, one request.
+  it("a part whose start is waiting under the earlier key is not started a second time", async () => {
+    const f = await shape(null);
+    await merge(f);
+    expect(await sweep.releaseChild(f.t.accountId, f.kids.ui)).toBe("started");
+    await admin.query(`UPDATE run_action_requests SET idempotency_key = $2 WHERE target_id = $1`, [f.kids.ui, `child:${f.kids.ui}:1`]);
+    expect(await sweep.releaseChild(f.t.accountId, f.kids.ui)).toBe("held");
+    expect(await requests(f, "ui")).toHaveLength(1);
   });
 
   it("with a confirmed weekly limit the dial's pass owns the child: the released list does not name it", async () => {

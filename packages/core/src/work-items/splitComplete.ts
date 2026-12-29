@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { notJobFailedSql } from './jobFailed.js';
 import { recordStage } from './recordStage.js';
 import { STACKED_MERGED_OFF_MAIN } from './stackedMerge.js';
 import { WorkItemHaltedError } from './stages.js';
@@ -63,7 +64,7 @@ export async function readSplitState(client: PoolClient, accountId: string, pare
   const children = (await client.query<Part>(
     `SELECT c.id, c.title, c.planned_pr_key, c.follow_up_id IS NOT NULL AS follow_up, c.stage, m.at AS merged_at, m.into_default,
             -- Only the newest stop counts: a part rebuilt since, that stopped for another reason, is not the off-main case any more.
-            c.stage IN ('needs_human', 'closed') AND (SELECT e.code FROM work_item_driver_events e WHERE e.account_id = c.account_id AND e.work_item_id = c.id AND e.kind IN ('escalated', 'stopped') ORDER BY e.seq DESC LIMIT 1) IS NOT DISTINCT FROM $3 AS off_main_stop
+            c.stage IN ('needs_human', 'closed') AND (SELECT e.code FROM work_item_driver_events e WHERE e.account_id = c.account_id AND e.work_item_id = c.id AND e.kind IN ('escalated', 'stopped') AND ${notJobFailedSql('e.code')} ORDER BY e.seq DESC LIMIT 1) IS NOT DISTINCT FROM $3 AS off_main_stop
        FROM work_items c
        LEFT JOIN LATERAL (SELECT t.created_at AS at, t.merged_into_default AS into_default FROM work_item_transitions t
                            WHERE t.account_id = c.account_id AND t.work_item_id = c.id AND t.to_stage = 'merged' ORDER BY t.created_at DESC, t.id DESC LIMIT 1) m ON true

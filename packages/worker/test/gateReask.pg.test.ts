@@ -184,6 +184,12 @@ describe("the merge gate re-ask [pg]", { timeout: 60_000 }, () => {
       expect(started).toHaveLength(1);
     });
 
+    it("a failed job after the gate's answer is not a stop: the gate is still asked", async () => {
+      const { a, w } = await atGate({ reasons: SEEN });
+      await fact(a.accountId, w, "stopped", "job_failed");
+      expect(await published([], w, a.accountId)).toEqual({ started: true });
+    });
+
     it("a stop the push cannot clear asks nothing", async () => {
       for (const reasons of [[...SEEN, "changes_requested"], [...SEEN, "verdict_not_pass_code_reviewer"], ["merge_conflict"], ["auto_merge_not_allowed"]]) {
         const { a, w } = await atGate({ reasons });

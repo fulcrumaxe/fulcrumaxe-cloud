@@ -631,6 +631,30 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       expect(await noticeOf(accountId, userId, itemId)).toBeNull();
     });
 
+    it("a failed-job record does not end a review's limit wait on the card, until the job has failed too often", async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const { itemId } = await seedItem(accountId, { stage: 'pr_opened' });
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, stage, attempt, code, dedupe_key) VALUES ($1, $2, 'stage_waiting', 'review', 0, 'runner_daily_limit', 'wait:review:w1')`, [accountId, itemId]);
+      const failed = (key: string) => admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'job_failed', $3)`, [accountId, itemId, key]);
+      await failed('f1');
+      expect((await noticeOf(accountId, userId, itemId))!.kind).toBe('review_limit_wait');
+      await failed('f2');
+      await failed('f3');
+      expect((await noticeOf(accountId, userId, itemId))?.kind).not.toBe('review_limit_wait');
+    });
+
+    it("a failed-job record newer than a stop does not hide that stop's reason", async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const { itemId } = await seedItem(accountId, { stage: 'pr_opened' });
+      // A recorded wait, so a sweep may still start the item and the failure is not yet the card's own sentence.
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, stage, attempt, code, dedupe_key) VALUES ($1, $2, 'stage_waiting', 'review', 0, 'account_budget_reached', 'wait:review:w2')`, [accountId, itemId]);
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'not_started_sandbox_busy', 'stop:a:review:x')`, [accountId, itemId]);
+      const before = await noticeOf(accountId, userId, itemId);
+      expect(before!.reason).toMatch(/reviewer couldn't start/);
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'job_failed', 'f4')`, [accountId, itemId]);
+      expect(await noticeOf(accountId, userId, itemId)).toEqual(before);
+    });
+
     it('review_limit_wait (D#6): a fresh review wait for the runner daily limit that is the newest fact says so with the fixed sentence and the next UTC midnight; later facts, a stale fact, a halt or another stage say nothing', async () => {
       const { accountId, userId } = await seedAccountWithMember(admin);
       const { itemId } = await seedItem(accountId, { stage: 'pr_opened' });
@@ -1638,6 +1662,24 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       expect(await noticeNow()).toBeNull();
       await fact('fix_round_failed', 'fix_report_block_missing', 'report');
       expect((await noticeNow())!.reason).toMatch(/fix round's agent finished without the closing report.*still on that run's branch/);
+    });
+
+    it.each([
+      ['needs_human', 'stopped', 'build_report_block_missing'],
+      ['changes_requested', 'fix_round_failed', 'fix_report_block_missing'],
+    ])('a missing report block and a failed job on one item (%s): the card says what happened last', async (stage, kind, code) => {
+      const { accountId, userId } = await seedAccountWithMember(admin, { role: 'owner' });
+      const { itemId } = await seedItem(accountId, { stage });
+      if (stage === 'needs_human') await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'in_progress', 'needs_human', now(), 'control_plane', 'later')`, [accountId, itemId]);
+      const noticeNow = async () => ((await (await get(itemId, { accountId, userId })).json()) as Activity).notice;
+      const fact = (factKind: string, factCode: string, key: string) => admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, $3, $4, $5)`, [accountId, itemId, factKind, factCode, key]);
+      await fact(kind, code, 'report-1');
+      expect((await noticeNow())!.reason).toMatch(/without the closing report/);
+      // Pressed again, and this time the app's own job failed: that is why nothing happened.
+      await fact('stopped', 'job_failed', 'job-1');
+      expect(await noticeNow()).toMatchObject({ kind: 'job_failed' });
+      await fact(kind, code, 'report-2');
+      expect((await noticeNow())!.reason).toMatch(/without the closing report/);
     });
 
     it.each([

@@ -105,6 +105,15 @@ describe("the slot wake [pg]", { timeout: 60_000 }, () => {
     expect([...SLOT_HOLDING_STAGES].sort()).toEqual([...BUILD_SLOT_STAGES].sort());
   });
 
+  it.each([[2, 1], [3, 0]])("a slot waiter whose job failed %i times since its wait is started %i times by the wake", async (failures, starts) => {
+    const a = await account();
+    const w = await waiter(a);
+    for (let i = 0; i < failures; i += 1) await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'job_failed', $3)", [a.accountId, w.id, randomUUID()]);
+    const started: AdvanceStartArgs[] = [];
+    await sweeper(started).sweepParkedStages([entry]);
+    expect(mine(started, a)).toHaveLength(starts);
+  });
+
   it("while the slot is still held nothing starts and nothing is written", async () => {
     const a = await account();
     await holder(a);

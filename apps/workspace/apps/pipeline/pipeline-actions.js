@@ -2316,7 +2316,7 @@ export function whyNoBuildButton(item, liveRun = false) {
   if (!item || item.stage !== "spec_ready" || liveRun === true || canApprove(item, liveRun)) return null;
   if (item.provenance !== "internal") return "This item came from someone outside your team, so a person has to move it from GitHub.";
   if (typeof item.repo_id !== "string" || item.repo_id === "") return "This item isn't linked to a repository, so nothing can be built from it.";
-  if (!hasIssue(item)) return "This item has no GitHub issue behind it, so the build can't start. Close it and approve the proposal again.";
+  if (!hasIssue(item)) return "This item has no GitHub issue behind it, so the build can't start. Close it and open a GitHub issue with the same content; an item made from an issue can be built.";
   return "Nothing is built from this kind of Spec. Close the item, or send it back to the panel.";
 }
 

@@ -324,6 +324,83 @@ describe("the parked-stage sweep [pg]", { timeout: 60_000 }, () => {
     expect(mine(started, w)).toHaveLength(1);
   });
 
+  it.each(["job_failed", "job_failed_respec"])("a job that failed (%s) after it recorded its wait is still the sweep's: it is started once, as before the fact was kept", async (code) => {
+    const { a, w } = await parked();
+    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', $3, $4)", [a.accountId, w, code, randomUUID()]);
+    const started: AdvanceStartArgs[] = [];
+    const clock = { t: Date.now() };
+    for (let pass = 0; pass < 2; pass += 1) {
+      clock.t += 15 * 60_000;
+      await sweeper(limits(600), started, clock).sweepParkedStages([entry]);
+    }
+    expect(mine(started, w)).toHaveLength(1);
+  });
+
+  it("a job that fails every time is started a bounded number of times: the third failure since the recorded wait is a stop, until a person presses", async () => {
+    const { a, w } = await parked();
+    const started: AdvanceStartArgs[] = [];
+    const clock = { t: Date.now() };
+    const failed = () => admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'job_failed', $3)", [a.accountId, w, randomUUID()]);
+    /** A quarter of an hour goes by for everything on the item, so the sweep's own claim is old at the next pass, as it really is. */
+    const pass = async (fails: boolean) => {
+      clock.t += 15 * 60_000;
+      await admin.query("UPDATE work_item_driver_events SET created_at = created_at - interval '15 minutes' WHERE work_item_id = $1", [w]);
+      await admin.query("UPDATE run_action_requests SET created_at = created_at - interval '15 minutes' WHERE target_id = $1", [w]);
+      const before = mine(started, w).length;
+      await sweeper(limits(600), started, clock).sweepParkedStages([entry]);
+      if (fails && mine(started, w).length > before) await failed();
+      return mine(started, w).length;
+    };
+    const counts: number[] = [];
+    for (let i = 0; i < 8; i += 1) counts.push(await pass(true));
+    expect(counts).toEqual([1, 2, 3, 3, 3, 3, 3, 3]);
+    // A person's press begins the count again.
+    await admin.query(
+      `INSERT INTO run_action_requests (account_id, kind, target_id, requested_by, principal_kind, request_hash, state, finished_at, outcome)
+       VALUES ($1, 'advance_work_item', $2, $3, 'session', $4, 'done', now(), $5::jsonb)`,
+      [a.accountId, w, `session:${a.userId}`, "p".repeat(64), JSON.stringify({ work_item_id: w, advance: "started" })],
+    );
+    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, stage, code, attempt, dedupe_key) VALUES ($1, $2, 'stage_waiting', 'build', 'account_budget_reached', 1, $3)", [a.accountId, w, `sweep:${randomUUID()}`]);
+    expect(await pass(false)).toBe(4);
+  });
+
+  it.each(["a job that records a wait and then fails every time is stopped at the third failure", "a job that ends well in between begins the count again"])("%s", async (name) => {
+    const { a, w } = await parked();
+    const started: AdvanceStartArgs[] = [];
+    const clock = { t: Date.now() };
+    const succeedsBetween = name.startsWith("a job that ends well");
+    // The approval was pressed a day ago, before any of this.
+    await admin.query("UPDATE run_action_requests SET created_at = created_at - interval '1 day' WHERE target_id = $1", [w]);
+    const counts: number[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      clock.t += 15 * 60_000;
+      await admin.query("UPDATE work_item_driver_events SET created_at = created_at - interval '15 minutes' WHERE work_item_id = $1", [w]);
+      await admin.query("UPDATE work_item_transitions SET at = at - interval '15 minutes', created_at = created_at - interval '15 minutes' WHERE work_item_id = $1", [w]);
+      await sweeper(limits(600), started, clock).sweepParkedStages([entry]);
+      counts.push(mine(started, w).length);
+      // The job it started records a wait of its own and then fails.
+      await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, stage, code, attempt, dedupe_key) VALUES ($1, $2, 'stage_waiting', 'build', 'account_budget_reached', 1, $3)", [a.accountId, w, `wait:build:${randomUUID()}`]);
+      await admin.query("UPDATE work_item_driver_events SET created_at = created_at - interval '15 minutes' WHERE work_item_id = $1", [w]);
+      await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'job_failed', $3)", [a.accountId, w, randomUUID()]);
+      // A later job did its work: the item moved on (and, in this test, came back to where the sweep looks).
+      if (succeedsBetween) await admin.query("INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'in_progress', 'spec_ready', now(), 'control_plane', $3)", [a.accountId, w, randomUUID()]);
+    }
+    expect(counts).toEqual(succeedsBetween ? [1, 2, 3, 4, 5] : [1, 2, 3, 3, 3]);
+  });
+
+  it("a build that ended with no report block is no failed job: after a recorded wait it is a stop for the person at once, and is never started again", async () => {
+    const { a, w } = await parked();
+    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'build_report_block_missing', $3)", [a.accountId, w, randomUUID()]);
+    const started: AdvanceStartArgs[] = [];
+    const clock = { t: Date.now() };
+    for (let pass = 0; pass < 3; pass += 1) {
+      clock.t += 15 * 60_000;
+      await admin.query("UPDATE work_item_driver_events SET created_at = created_at - interval '15 minutes' WHERE work_item_id = $1", [w]);
+      await sweeper(limits(600), started, clock).sweepParkedStages([entry]);
+    }
+    expect(mine(started, w)).toEqual([]);
+  });
+
   it("a fresh fact (a workflow is still asking) is left alone; a fact for another stage or a slot wait is not this sweep's", async () => {
     const started: AdvanceStartArgs[] = [];
     const fresh = await parked({ ageSeconds: 60 });

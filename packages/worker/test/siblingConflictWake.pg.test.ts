@@ -246,6 +246,13 @@ describe("a merge wakes the pull requests it left conflicting [pg]", { timeout: 
     expect(await ask(a, stopped)).toEqual({ started: true });
   });
 
+  it("a failed job after the last gate answer hands nothing to a person: the item is still woken", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const it1 = await item(a, 823);
+    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'job_failed', $3)", [a.accountId, it1.id, randomUUID()]);
+    expect(await ask(a, it1)).toEqual({ started: true });
+  });
+
   it("the claim carries the head the last gate answer was for, also when the start fails, so a head-bound parked review that finds it as the newest wait still has its head", async () => {
     const a = await seedAccount(admin, randomUUID());
     const it1 = await item(a, 831);
