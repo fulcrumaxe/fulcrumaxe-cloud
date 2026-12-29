@@ -61,7 +61,14 @@ describe("the review stage's merge gate (D#6 R2b)", () => {
     expect(mocks.disarmHeld).not.toHaveBeenCalled();
     mocks.runMergeGateForItem.mockResolvedValue({ outcome: "merge_enqueued", headSha: "a".repeat(40), reasons: [], status: "posted" });
     expect(await deps.mergeGate(pool, { accountId: ACCOUNT, workItemId: ITEM, prNumber: 7 })).toMatchObject({ outcome: "merge_enqueued" });
-    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool, openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM, checkHeld: false });
+    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool, openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM, checkHeld: false, label: "check" });
+  });
+
+  it("tells the take-back that a label holds the merge, so an arm standing from before is taken back", async () => {
+    mocks.disarmHeld.mockReset();
+    mocks.runMergeGateForItem.mockResolvedValue({ outcome: "ready_human_merges", headSha: "a".repeat(40), reasons: ["label_hold"], status: "posted" });
+    await createReviewDeps(async () => ({}) as never).mergeGate(fakePool(true).pool, { accountId: ACCOUNT, workItemId: ITEM, prNumber: 7 });
+    expect(mocks.disarmHeld).toHaveBeenCalledWith({ pool: expect.anything(), openGitHub: expect.any(Function) }, { accountId: ACCOUNT, workItemId: ITEM, checkHeld: false, label: "set" });
   });
 
   it("looks for a hold when the gate holds the merge for private-only work: an earlier arm may still stand", async () => {

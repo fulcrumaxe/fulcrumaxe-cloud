@@ -130,7 +130,10 @@ export const PERSON_ARM_LEFT_CODE = 'person_arm_left';
  * `platform_check`: what a hold's read of GitHub last found, when it did not take everything back (`queuedAgain` is instead GitHub's delivery of an enqueue the arm's own key already holds). The card is made from the newest of these, so each state ends with
  * the next reading. `owner_unknown` is also `escalated`, so a person is told.
  */
-export const HOLD_SEEN = Object.freeze({ nothingArmed: 'hold_nothing_armed', couldNot: 'hold_could_not', retrying: 'hold_retrying', ownerUnknown: 'hold_owner_unknown', merged: 'hold_merged', queuedAgain: 'hold_queued_again', personLeft: PERSON_ARM_LEFT_CODE });
+/** A reason on a `platform_check` of a label take-back: the label came off before the take-back was answered, so the label holds nothing now. */
+export const LABEL_OFF_REASON = 'label_off';
+
+export const HOLD_SEEN = Object.freeze({ nothingArmed: 'hold_nothing_armed', couldNot: 'hold_could_not', retrying: 'hold_retrying', ownerUnknown: 'hold_owner_unknown', merged: 'hold_merged', queuedAgain: 'hold_queued_again', stillArmed: 'hold_still_armed', personLeft: PERSON_ARM_LEFT_CODE });
 /** On a `merge_enqueued` fact read back from GitHub's queue, not made by the merge gate: the entry is not known to be ours. */
 export const SEEN_IN_QUEUE_REASON = 'seen_in_queue';
 
@@ -145,7 +148,7 @@ export const TAKE_BACK_ASKED_KEY = 'held:asked:arm:';
  *    if it came after the platform recorded that it was about to take the arm back: an older one is someone else's, and the platform found nothing left to take. Nor does it
  *    count once a read since that record found the take-back could not be made: the record was for that attempt, and a later one that succeeds says nothing about it;
  *  - or its reply was lost: the record made before the call is all there is, and this is the first removal after it. A take-back GitHub refused, an entry queued again since
- *    and a removal by the Remove button are not that. Whose removal it was cannot be known then, so it is not read as anyone's.
+ *    a removal by the Remove button and one after the hold ended with the arm still standing are not that. Whose removal it was cannot be known then, so it is not read as anyone's.
  */
 export const answersPlatformHoldSql = (r: string): string =>
   `(EXISTS (SELECT 1 FROM work_item_driver_events h WHERE h.account_id = ${r}.account_id AND h.work_item_id = ${r}.work_item_id AND h.kind = 'merge_dequeued' AND h.code = '${PLATFORM_HOLD_CODE}' AND h.head_sha = ${r}.head_sha
@@ -158,7 +161,7 @@ export const answersPlatformHoldSql = (r: string): string =>
        AND EXISTS (SELECT 1 FROM work_item_driver_events k WHERE k.account_id = ${r}.account_id AND k.work_item_id = ${r}.work_item_id AND k.kind = 'platform_check' AND k.code = 'gate_ask_held' AND k.seq < ${r}.seq
          AND k.dedupe_key = '${TAKE_BACK_ASK_KEY}' || (SELECT max(e.seq) FROM work_item_driver_events e WHERE e.account_id = ${r}.account_id AND e.work_item_id = ${r}.work_item_id AND e.kind = 'merge_enqueued' AND e.seq < ${r}.seq)::text
          AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND n.seq > k.seq AND n.seq < ${r}.seq
-               AND (n.kind = 'merge_dequeued' OR (n.kind = 'platform_check' AND n.code IN ('${HOLD_SEEN.couldNot}', '${HOLD_SEEN.queuedAgain}')))))))`;
+               AND (n.kind = 'merge_dequeued' OR (n.kind = 'platform_check' AND n.code IN ('${HOLD_SEEN.couldNot}', '${HOLD_SEEN.queuedAgain}', '${HOLD_SEEN.stillArmed}')))))))`;
 /** D#694 B6-2: dequeue reasons that are the queue's success (GitHub dequeues an entry it merged): they end nothing and stop nothing. */
 export const DEQUEUE_SUCCESS_CODES: readonly string[] = ['merge', 'already_merged'];
 /**

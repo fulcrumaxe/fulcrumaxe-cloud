@@ -98,7 +98,7 @@ import { orderCheck, type CheckOrder, type BeforeCheckStart } from "./checkOnly.
 import { createRunnerLeaseSweeper, type RunnerLeaseSweeper } from "./runnerLeaseSweep.js";
 import { createRunHandoffs, type RunHandoffs } from "./runHandoffs.js";
 import { createStageResume, STAGE_RESUME_PASS_SECONDS, type StageResume } from "./stageResume.js";
-import { createGateReask, reaskMergeGate, type GateReask } from "./gateReask.js";
+import { createGateReask, findGateReaskCandidates, reaskMergeGate, type GateReask } from "./gateReask.js";
 import { sweepSetupRequestChecks as runSetupRequestCheckSweep, type CheckSweepCounts } from "@fx/core/src/setup-requests/checkSweep.js";
 import type { LiveSecretsSource } from "@fx/core/src/memory/index.js";
 import { sweepRepoInstructionFiles, type RepoFileRead, type RepoFileSweepCounts } from "@fx/core/src/memory/repoFileSweep.js";
@@ -656,6 +656,15 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       } catch {
         // fx-swallow-ok: a fixed-code line; the sweep looks again, and the gate's own wake goes on
         console.warn(JSON.stringify({ event: "hold.wake_disarm_failed", account_id: input.accountId }));
+      }
+      // A hold label was set: what GitHub already has of the items' merges is taken back. Nothing is asked of the gate here.
+      if (input.wake.labeled === true) {
+        for (const workItemId of openArm ? await findGateReaskCandidates(pools.runnerPool, input, input.wake) : []) await disarmHeld({ pool: pools.runnerPool, openGitHub: openArm! }, { accountId: input.accountId, workItemId, label: "set" });
+        return 0;
+      }
+      // A hold label came off: a take-back still open is settled first, so that a person's removal after this is theirs.
+      if (openArm && input.wake.labelLook === true && input.wake.labelCheck !== true) {
+        for (const workItemId of await findGateReaskCandidates(pools.runnerPool, input, input.wake)) await disarmHeld({ pool: pools.runnerPool, openGitHub: openArm }, { accountId: input.accountId, workItemId });
       }
       return gateReask.wakeMergeGate(input);
     };

@@ -89,6 +89,21 @@ const answers = async (w: World) => (await withTenant(h.runWriterPool, w.account
 describe("a label holds the app's merge", () => {
   beforeEach(() => clearMergeQueueModeCache());
 
+  it("many checks finishing on a held pull request do not run the gate each time: one look once the answer is a few minutes old; the label coming off is immediate", async () => {
+    const w = await world();
+    w.gh.labels = ["wip"];
+    await gate(w, false);
+    const look = (labelCheck: boolean) => reaskMergeGate(h.runWriterPool, { startAdvance: async () => undefined, log: () => undefined }, { accountId: w.accountId, workItemId: w.workItemId, labelLook: true, ...(labelCheck ? { labelCheck: true } : {}) });
+    for (let check = 1; check <= 10; check++) expect(await look(true)).toEqual({ started: false, reason: "held_by_label" });
+    await h.admin.query("UPDATE work_item_driver_events SET created_at = now() - interval '6 minutes' WHERE work_item_id = $1 AND kind = 'merge_gate'", [w.workItemId]);
+    expect(await look(true)).toEqual({ started: true });
+    expect(await look(true)).toEqual({ started: false, reason: "already_asked" });
+    await gate(w, false);
+    expect(await look(true)).toEqual({ started: false, reason: "held_by_label" });
+    w.gh.labels = [];
+    expect(await look(false)).toEqual({ started: true });
+  });
+
   const PUB_HEAD = "c".repeat(40);
   const BOT = "fulcrumaxe-app[bot]";
   /** The item of `world` as a paired one: the public pull request is what merges and what carries our status. */
@@ -143,6 +158,10 @@ describe("a label holds the app's merge", () => {
     expect(await deliver(PUB_HEAD, true)).toBe(true);
     await gateRun();
     expect([started, w.pub.posts.length]).toEqual([1, 1]);
+    // A later hold replaced our success on the commit: the earlier one no longer counts as on it, so it is written again.
+    await h.admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, dedupe_key, code, head_sha) VALUES ($1, $2, 'review_status', $3, 'held_written', $4)", [w.accountId, w.workItemId, `held:${PUB_HEAD}:0`, HEAD]);
+    await gateRun();
+    expect(w.pub.posts.length).toBeGreaterThan(1);
     expect(w.pub.merges).toEqual([]);
   });
 

@@ -6,6 +6,7 @@ import { createGitHubMergeGatePort, type GitHubHttp, type GitHubHttpRequest } fr
 import { DISABLE_AUTO_MERGE_DOCUMENT, MERGE_ARM_READ_DOCUMENT } from "@fx/github";
 import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
 import { listHeadRemovals, recordDriverEvent, SEEN_IN_QUEUE_REASON, type DriverEventInput } from "@fx/core/src/work-items/driverEvents.js";
+import { readPersonRemovalHold } from "@fx/core/src/work-items/queueRemovalHold.js";
 import { readMergeQueueState } from "@fx/core/src/work-items/mergeReadiness.js";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -25,7 +26,7 @@ const PR = 7;
 const ENTRY = "MQE_ours";
 
 type Actor = { __typename: string; login?: string; id?: string } | null;
-type Gh = { open: boolean; merged: boolean; auto: boolean; entry: string | null; calls: string[]; targets: string[]; down: boolean; entryBy: Actor; autoBy: Actor; botUnread: boolean; take: "ok" | "refused" | "lost" };
+type Gh = { open: boolean; merged: boolean; auto: boolean; entry: string | null; calls: string[]; targets: string[]; down: boolean; entryBy: Actor; autoBy: Actor; botUnread: boolean; take: "ok" | "refused" | "lost" | "under_way" | "merged_meanwhile"; labels?: string[]; ownLabels?: string[]; pullDown?: boolean };
 const BOT = { __typename: "Bot", id: "BOT_ours1234", login: "fx-app" };
 const SOMEONE = { __typename: "User", login: "dana" };
 
@@ -75,6 +76,13 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
         if (query === DEQUEUE_PULL_REQUEST_DOCUMENT) {
           gh.calls.push("dequeue");
           if (gh.take === "refused") return { status: 200, body: { errors: [{ type: "FORBIDDEN", message: "no" }] } };
+          // GitHub does not document these words: the code reads none of them beyond "not in the queue".
+          if (gh.take === "under_way") return { status: 200, body: { errors: [{ type: "UNPROCESSABLE", message: "This pull request is being merged and cannot be removed" }] } };
+          if (gh.take === "merged_meanwhile") {
+            gh.merged = true;
+            gh.open = false;
+            return { status: 200, body: { errors: [{ type: "UNPROCESSABLE", message: "Pull request is not in the merge queue" }] } };
+          }
           const entry = gh.entry;
           gh.entry = null;
           if (gh.take === "lost") throw new Error("lost");
@@ -83,7 +91,8 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
         throw new Error("unexpected document");
       }
       gh.calls.push("get");
-      return { status: 200, body: { node_id: "PR_1", number: PR, state: "open", merged: false, draft: false, labels: [], head: { sha: HEAD }, base: { ref: "main", repo: { default_branch: "main" } } } };
+      if (gh.pullDown === true) throw new Error("down");
+      return { status: 200, body: { node_id: "PR_1", number: PR, state: "open", merged: gh.merged, draft: false, mergeable: true, mergeable_state: "clean", auto_merge: null, labels: ((req.path.startsWith("/repos/acme/widgets/") ? gh.ownLabels : undefined) ?? gh.labels ?? []).map((name) => ({ name })), head: { sha: HEAD }, base: { ref: "main", repo: { default_branch: "main", private: true } }, user: { login: "fx-app[bot]" } } };
     },
   };
   const openGitHub: OpenDisarmGitHub = async (_pool, target) => {
@@ -431,6 +440,15 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     await stop();
     expect(await disarm()).toBe("taken_back");
     expect(gh.targets).toEqual(["acme/widgets-public"]);
+  });
+
+  it("a paired item: a label on its own (private) pull request alone takes the public one's arm back", async () => {
+    await armed();
+    await admin.query("INSERT INTO plane_pushes (id, account_id, work_item_id, repo_id, code_repo, pairing_digest, state, head_sha, tip_sha, pr_number, pr_url) VALUES ($1, $2, $3, $4, 'acme/widgets-public', repeat('a', 64), 'pr_opened', $5, $5, 826, 'https://github.com/acme/widgets-public/pull/826')", [randomUUID(), a.accountId, item, a.repoId, HEAD]);
+    gh.labels = [];
+    gh.ownLabels = ["wip"];
+    expect(await disarmHeld({ pool: writerPool, openGitHub }, { accountId: a.accountId, workItemId: item, label: "set" })).toBe("taken_back");
+    expect(gh.targets).toEqual(["acme/widgets-public", "acme/widgets"]);
   });
 
   it("a GitHub that cannot be reached leaves the hold in place and records nothing", async () => {
@@ -802,6 +820,194 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     await arm("entry", BOT, true);
     await hold("stage");
     expect(await withTenant(appPool, a.accountId, (c) => readMergeHoldSentence(c, a.accountId, item, new Date(Date.now() + 8 * 86_400_000)))).toBe(MERGE_HOLD_SENTENCE.cannotTell);
+  });
+
+  describe("a label set after the merge was armed", () => {
+    const card = () => withTenant(appPool, a.accountId, (c) => readMergeHoldSentence(c, a.accountId, item));
+    const held = async () => (await withTenant(writerPool, a.accountId, (c) => heldArms(c, a.accountId))).map((x) => x.workItemId);
+    const labelled = (label: "set" | "check" = "set") => disarmHeld({ pool: writerPool, openGitHub }, { accountId: a.accountId, workItemId: item, label });
+    const arm = async (kind: "queue" | "auto_merge") => {
+      await approvedAtGate();
+      if (kind === "queue") await armed();
+      else {
+        await armed({ code: "auto_merge", queueEntryId: undefined });
+        gh.entry = null;
+        gh.auto = true;
+        gh.autoBy = BOT;
+      }
+    };
+
+    it.each(["queue", "auto_merge"] as const)("our %s arm is taken back, the card says why, and the gate is asked once", async (kind) => {
+      await arm(kind);
+      gh.labels = ["do-not-merge"];
+      expect(await labelled()).toBe("taken_back");
+      expect([gh.entry, gh.auto]).toEqual([null, false]);
+      expect(await recorded()).toEqual(["platform_check:gate_ask_held", "merge_dequeued:platform_hold"]);
+      expect(await card()).toBe(MERGE_HOLD_SENTENCE.takenBackForLabel);
+      expect(await releases()).toBe(1);
+      expect(await releases()).toBe(0);
+      expect(await labelled()).toBe("nothing_armed");
+      expect(await card()).toBe(MERGE_HOLD_SENTENCE.takenBackForLabel);
+    });
+
+    // The label's take-back, the label off, and in again: what was said of the earlier arm is over, in either order of the gate's answer and the label coming off.
+    it.each([["the gate answered before the label came off", true], ["the label came off first", false]] as const)("armed again after a take-back, %s: the card says nothing of the old arm", async (_l, answered) => {
+      await arm("queue");
+      for (let round = 1; round <= 2; round++) {
+        gh.labels = ["wip"];
+        expect(await labelled()).toBe("taken_back");
+        if (answered) await fact({ kind: "merge_gate", dedupeKey: `gate:held:${round}`, code: "ready_human_merges", reasons: ["label_hold"] });
+        gh.labels = [];
+        gh.entry = ENTRY;
+        await armed({ dedupeKey: `enqueued:${HEAD}:${round}` });
+        expect(await card()).toBeNull();
+      }
+    });
+
+    it.each([["still in the queue", "kept"], ["already gone", "gone"]] as const)("an unanswered take-back, then the label off with the entry %s: a person's removal afterwards %s", async (_l, entry) => {
+      await arm("queue");
+      gh.labels = ["wip"];
+      gh.take = "lost";
+      await labelled();
+      gh.take = "ok";
+      if (entry === "kept") gh.entry = ENTRY;
+      gh.labels = [];
+      await disarm();
+      expect(await card()).toBeNull();
+      expect(await held()).toEqual([]);
+      await fact({ kind: "merge_dequeued", dedupeKey: "delivery:person", code: "manual", reasons: ["actor_user"] });
+      // With the entry still there, the removal is the person's and holds. With it gone, it is GitHub's report of our own removal.
+      expect((await withTenant(appPool, a.accountId, (c) => readPersonRemovalHold(c, a.accountId, item, HEAD))) !== null).toBe(entry === "kept");
+    });
+
+    it("a refused take-back is not tried again, and its card line ends when the label comes off", async () => {
+      await arm("queue");
+      gh.labels = ["wip"];
+      gh.take = "refused";
+      await labelled();
+      expect(await card()).toBe(MERGE_HOLD_SENTENCE.couldNotLabel);
+      expect(await held()).toEqual([]);
+      gh.labels = [];
+      await disarm();
+      expect(await card()).toBeNull();
+      expect(gh.calls.filter((c) => c === "dequeue")).toHaveLength(1);
+      // The entry still stands, so a later hold still sees it.
+      await admin.query("UPDATE repos SET settings = '{\"autoMerge\": false}'::jsonb WHERE id = $1", [a.repoId]);
+      expect(await held()).toEqual([item]);
+    });
+
+    it("taking it back cannot feed itself: our own removal's delivery, a status and more sweeps start nothing further", async () => {
+      await arm("queue");
+      gh.labels = ["do-not-merge"];
+      await labelled();
+      expect(await releases()).toBe(1);
+      // The gate that run makes answers that the label holds; then GitHub reports the removal we asked for ourselves.
+      await fact({ kind: "merge_gate", dedupeKey: "gate:held", code: "ready_human_merges", reasons: ["label_hold"] });
+      await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "unspecified", reasons: ["actor_app"] });
+      let started = 0;
+      const deliver = (over: { dequeued?: true }) => reaskMergeGate(writerPool, { startAdvance: async () => void started++, log: () => undefined }, { accountId: a.accountId, workItemId: item, ...over });
+      for (let i = 0; i < 3; i++) {
+        await deliver({ dequeued: true });
+        await deliver({});
+        started += await releases();
+        expect(await labelled()).toBe("nothing_armed");
+      }
+      expect(started).toBe(0);
+      expect(gh.calls.filter((c) => c === "dequeue")).toHaveLength(1);
+    });
+
+    it.each(["set", "check"] as const)("asked to look (%s) with no hold label on the pull request: nothing is taken back and nothing is recorded", async (label) => {
+      await arm("queue");
+      gh.labels = ["bug"];
+      expect(await labelled(label)).toBe("no_hold");
+      expect(gh.calls).toEqual(["get"]);
+      expect(gh.entry).toBe(ENTRY);
+      expect(await recorded()).toEqual([]);
+      expect(await card()).toBeNull();
+    });
+
+    it.each([
+      ["GitHub is already merging it", "under_way" as const],
+      ["GitHub refuses", "refused" as const],
+    ])("%s: the card says the label does not hold it, never that it is held", async (_l, take) => {
+      await arm("queue");
+      gh.labels = ["wip"];
+      gh.take = take;
+      expect(await labelled()).toBe("could_not");
+      expect((await recorded()).filter((r) => r.startsWith("merge_dequeued"))).toEqual([]);
+      expect(await card()).toBe(MERGE_HOLD_SENTENCE.couldNotLabel);
+      expect((await queueState())?.state).toBe("queued");
+    });
+
+    it("merged while it was being taken back: recorded as merged, not as taken back", async () => {
+      await arm("queue");
+      gh.labels = ["wip"];
+      gh.take = "merged_meanwhile";
+      expect(await labelled()).toBe("merge_won");
+      expect(await recorded()).toEqual(["platform_check:gate_ask_held", "platform_check:hold_merged"]);
+      expect(await card()).toBe(MERGE_HOLD_SENTENCE.alreadyMerged);
+    });
+
+    it("an unanswered take-back is tried again by the sweep while the label is on", async () => {
+      await arm("queue");
+      gh.labels = ["wip"];
+      gh.take = "under_way";
+      await labelled();
+      expect(await held()).toEqual([item]);
+      gh.take = "ok";
+      expect(await disarm()).toBe("taken_back");
+      expect(await card()).toBe(MERGE_HOLD_SENTENCE.takenBackForLabel);
+    });
+
+    it("the label came off before the take-back was answered: the sweep takes nothing back and the card's line ends", async () => {
+      await arm("queue");
+      gh.labels = ["wip"];
+      gh.take = "under_way";
+      await labelled();
+      gh.labels = [];
+      gh.take = "ok";
+      expect(await disarm()).toBe("no_hold");
+      expect(gh.entry).toBe(ENTRY);
+      expect(await card()).toBeNull();
+      expect(await held()).toEqual([]);
+    });
+
+    it("the label cannot be read: a look after arming records nothing, a label GitHub reported is recorded and tried again", async () => {
+      await arm("queue");
+      gh.pullDown = true;
+      expect(await labelled("check")).toBe("could_not");
+      expect(await recorded()).toEqual([]);
+      expect(await labelled("set")).toBe("could_not");
+      expect(await held()).toEqual([item]);
+      gh.pullDown = false;
+      gh.labels = ["wip"];
+      expect(await disarm()).toBe("taken_back");
+    });
+
+    it("the delivery of the label being set takes our entry back", async () => {
+      await arm("queue");
+      gh.labels = ["do-not-merge"];
+      const worker = await buildWorker({
+        env: { FX_GH_FORWARD_SUFFIX: "fixture.test", FX_GH_FORWARD_HOST: "gh-proxy.fixture.test" },
+        vercel: { teamId: "team_1", projectId: "prj_1", getToken: async () => "tok" },
+        ports: { decryptTenantKey: async () => "fake-key", modelConnection: { get: async () => { throw new Error("not used"); } }, connectionStatus: { markBroken: async () => {}, markCreditsExhausted: async () => {} }, hooks: { resume: async () => {} } },
+        createPools: async () => ({ runnerPool: writerPool, platformOpsPool: writerPool, receiptPool: writerPool, close: async () => {} }),
+        mergeArm: openGitHub,
+      });
+      await admin.query("UPDATE work_item_driver_events SET pr_number = $2 WHERE work_item_id = $1 AND kind = 'merge_gate'", [item, PR]);
+      expect(await worker.wakeMergeGate({ accountId: a.accountId, repoId: a.repoId, wake: { repoFullName: "acme/widgets", prNumbers: [PR], headSha: HEAD, labeled: true } })).toBe(0);
+      expect(gh.entry).toBeNull();
+      // Put back by hand for the label coming off: a refused or unanswered take-back is settled by that delivery itself, without waiting for a sweep.
+      gh.entry = ENTRY;
+      await armed({ dedupeKey: `enqueued:${HEAD}:2` });
+      gh.take = "refused";
+      await labelled();
+      gh.take = "ok";
+      gh.labels = [];
+      await worker.wakeMergeGate({ accountId: a.accountId, repoId: a.repoId, wake: { repoFullName: "acme/widgets", prNumbers: [PR], headSha: HEAD, labelLook: true } });
+      expect(await recorded()).toContain("platform_check:hold_still_armed");
+      expect(await card()).toBeNull();
+    });
   });
 
   it("the gate's wake of a repository takes our entry back first", async () => {

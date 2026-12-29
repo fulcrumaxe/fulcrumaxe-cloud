@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { HOLD_SEEN, PLATFORM_HOLD_CODE } from './driverEvents.js';
+import { HOLD_SEEN, LABEL_OFF_REASON, PLATFORM_HOLD_CODE } from './driverEvents.js';
 import { readMergeStartHold } from './heldStarts.js';
 import { readPrivateOnlyNeeds } from './privateNeeds.js';
 
@@ -19,7 +19,9 @@ export const MERGE_HOLD_SENTENCE = {
   takenBackForCheck: "Taken back from GitHub's merge: a runner's check holds this change.",
   takenBackForSpec: "Taken back from GitHub's merge: no approval from before the build was given on the screen that shows the version of the Spec it would merge under. The merge check decides it again.",
   takenBackForStart: "Taken back from GitHub's merge. The merge check runs again once nothing holds this item.",
+  takenBackForLabel: "Taken back from GitHub's merge: the pull request had the label do-not-merge or wip. It goes in again by itself once the label is off.",
   couldNot: 'We could not take this back. Open the pull request and remove it from the queue or turn off auto-merge.',
+  couldNotLabel: "We could not take this back from GitHub's merge when the label was added, so the label does not hold it and it may still merge. Open the pull request and check its merge queue and auto-merge.",
   couldNotCheck: 'We could not check GitHub. Open the pull request and make sure it is not in the queue and auto-merge is off.',
   cannotTell: 'We can no longer tell whether GitHub still has this set to merge. Open the pull request to check.',
   personsOwn: 'Someone turned on auto-merge for this pull request on GitHub. GitHub may still merge it.',
@@ -61,6 +63,20 @@ async function checkHoldStands(client: Pick<PoolClient, 'query'>, accountId: str
   return newest !== undefined && (newest.kind !== 'merge_gate' || (newest.reasons ?? []).some((r) => r.startsWith('check_')));
 }
 
+/** A label holds, by the newest word on it since the newest arm: the gate's last answer, or what a take-back made for it recorded. What was said of an earlier arm is over. */
+async function labelHoldStands(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<boolean> {
+  const newest = (
+    await client.query<{ kind: string; reasons: string[] | null }>(
+      `SELECT kind, reasons FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2
+          AND seq > COALESCE((SELECT max(e.seq) FROM work_item_driver_events e WHERE e.account_id = $1 AND e.work_item_id = $2 AND e.kind = 'merge_enqueued'), 0)
+          AND (kind = 'merge_gate' OR (kind IN ('merge_dequeued', 'platform_check') AND 'hold_label' = ANY(reasons))) ORDER BY seq DESC LIMIT 1`,
+      [accountId, workItemId],
+    )
+  ).rows[0];
+  if (newest === undefined) return false;
+  return newest.kind === 'merge_gate' ? (newest.reasons ?? []).includes('label_hold') : newest.reasons?.includes(LABEL_OFF_REASON) !== true;
+}
+
 export async function readMergeHoldSentence(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string, now: Date = new Date()): Promise<string | null> {
   const item = (
     await client.query<{ stage: string; halted_at: Date | null; execution_mode: string | null; dial_off: boolean }>(
@@ -88,15 +104,18 @@ export async function readMergeHoldSentence(client: Pick<PoolClient, 'query'>, a
     (arm !== null && item.stage !== 'merged' && item.dial_off) ||
     (arm !== null && item.stage === 'review_passed' && (await readPrivateOnlyNeeds(client, accountId, workItemId)) !== null) ||
     (arm !== null && item.stage === 'review_passed' && (await readMergeStartHold(client as PoolClient, accountId, workItemId)) !== null) ||
-    (arm !== null && item.stage === 'review_passed' && (await checkHoldStands(client, accountId, workItemId)));
+    (arm !== null && item.stage === 'review_passed' && (await checkHoldStands(client, accountId, workItemId))) ||
+    (arm !== null && item.stage === 'review_passed' && (await labelHoldStands(client, accountId, workItemId)));
   const taken = since.filter((f) => f.code === PLATFORM_HOLD_CODE).pop();
   const takenSentence =
-    taken === undefined ? null : taken.reasons?.includes('hold_private') ? MERGE_HOLD_SENTENCE.takenBackForPrivate : taken.reasons?.includes('hold_check') ? MERGE_HOLD_SENTENCE.takenBackForCheck : taken.reasons?.includes('hold_start') ? MERGE_HOLD_SENTENCE.takenBackForStart : taken.reasons?.includes('hold_spec') ? MERGE_HOLD_SENTENCE.takenBackForSpec : MERGE_HOLD_SENTENCE.takenBack;
+    taken === undefined ? null : taken.reasons?.includes('hold_private') ? MERGE_HOLD_SENTENCE.takenBackForPrivate : taken.reasons?.includes('hold_check') ? MERGE_HOLD_SENTENCE.takenBackForCheck : taken.reasons?.includes('hold_start') ? MERGE_HOLD_SENTENCE.takenBackForStart : taken.reasons?.includes('hold_spec') ? MERGE_HOLD_SENTENCE.takenBackForSpec : taken.reasons?.includes('hold_label') ? MERGE_HOLD_SENTENCE.takenBackForLabel : MERGE_HOLD_SENTENCE.takenBack;
   // Shown after the hold is lifted too, until something is armed again.
   if (!held) return since.some((f) => f.code === HOLD_SEEN.queuedAgain) ? null : takenSentence;
   // The newest word on the arm. A removal after our own take-back is GitHub reporting it; one found before a Stop says nothing about what Stop found.
   let last = since.filter((f) => !(taken !== undefined && f.kind === 'merge_dequeued' && f.code !== PLATFORM_HOLD_CODE)).pop();
   if (last !== undefined && last.code !== PLATFORM_HOLD_CODE && item.halted_at !== null && last.at < item.halted_at) last = undefined;
+  // What a label left standing says nothing about a hold that came after it.
+  if (last?.code === HOLD_SEEN.stillArmed) last = undefined;
   if (last !== undefined) {
     if (last.code === PLATFORM_HOLD_CODE) return takenSentence;
     if (last.kind === 'merge_dequeued') return MERGE_HOLD_SENTENCE.removed;
@@ -105,6 +124,8 @@ export async function readMergeHoldSentence(client: Pick<PoolClient, 'query'>, a
     if (last.code === HOLD_SEEN.nothingArmed) return MERGE_HOLD_SENTENCE.nothingArmed;
     if (last.code === HOLD_SEEN.merged) return MERGE_HOLD_SENTENCE.alreadyMerged;
     if (last.code === HOLD_SEEN.queuedAgain) return MERGE_HOLD_SENTENCE.queuedAgain;
+    // A label's take-back that GitHub refused or did not answer says so at once (a merge under way looks like this): never that the label holds it. An unanswered one is tried again, a refused one is not; the line ends when the label comes off.
+    if (last.reasons?.includes('hold_label')) return MERGE_HOLD_SENTENCE.couldNotLabel;
     if (last.code === HOLD_SEEN.couldNot) return arm === null ? MERGE_HOLD_SENTENCE.couldNotCheck : MERGE_HOLD_SENTENCE.couldNot;
     return now.getTime() - last.at.getTime() > TAKING_BACK_MS ? MERGE_HOLD_SENTENCE.couldNot : MERGE_HOLD_SENTENCE.takingBack;
   }
