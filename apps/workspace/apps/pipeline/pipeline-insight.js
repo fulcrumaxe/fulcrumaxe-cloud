@@ -203,6 +203,7 @@ const REASON_WORDS = {
   held_spend_question_open: "a spending question about it is not answered yet, so the cloud did not merge it",
   held_start_needs_person: "your settings ask first, so the cloud did not merge it",
   public_repo_clamp: "this repository is public or could not be checked, so a person merges",
+  behaviour_unshown: "the reviewer showed no working test for part of this change and nothing has been pushed to put that right, so a person merges",
   install_unrecorded: "a review did not record whether the dependencies were installed, so a person merges",
   no_required_checks: "no required check of your own could be read on the base branch, so a person merges. To let the cloud merge, require your CI check in that branch's protection rule or ruleset",
   human_merge_only: "the operator set this repository so that a person merges",
@@ -762,6 +763,7 @@ export function childLaunchLine(data) {
 export const PERSON_MERGES_REASONS = [
   "auto_merge_not_allowed",
   "public_repo_clamp",
+  "behaviour_unshown",
   "install_unrecorded",
   "no_required_checks",
   "human_merge_only",
@@ -1190,6 +1192,8 @@ export function buildInsight(data, timeZone) {
     branchCleanup: data.branch_cleanup && typeof data.branch_cleanup.sentence === "string" && data.branch_cleanup.sentence ? data.branch_cleanup.sentence : null,
     // What a hold could and could not do about a merge already handed to GitHub. The server writes the sentence.
     mergeHold: data.merge_hold && typeof data.merge_hold.sentence === "string" && data.merge_hold.sentence ? data.merge_hold.sentence : null,
+    // Which behaviour the last review showed no working test for. The server writes the sentence.
+    notShown: data.not_shown && typeof data.not_shown.sentence === "string" && data.not_shown.sentence ? data.not_shown.sentence : null,
     // D#598 P7c: the review section's line for a head that is only a merge of the base branch. The server writes the sentence; no reviewer run exists for it.
     reviews: data.reviews,
     recheck: data.review_recheck && data.review_recheck.kind === "merge_only" && typeof data.review_recheck.sentence === "string" ? data.review_recheck.sentence : null,
@@ -1734,6 +1738,7 @@ export function createInsightPanel(deps) {
       m.publicChange ? publicChangeBlock(m.publicChange) : [],
       m.branchCleanup ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-branch-cleanup" }, m.branchCleanup) : [],
       m.mergeHold ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-merge-hold" }, m.mergeHold) : [],
+      m.notShown ? h("p", { class: "pl-muted", role: "status", "data-testid": "pl-not-shown" }, m.notShown) : [],
       m.verify ? verifySlot(m.verify) : [],
       m.receipts
         ? [

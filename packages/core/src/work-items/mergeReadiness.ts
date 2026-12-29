@@ -16,6 +16,8 @@ export const PERSON_MERGES_REASONS: readonly string[] = Object.freeze([
   'auto_merge_not_allowed',
   // The repository's visibility alone holds the merge: a repository that is not clearly private never merges by itself.
   'public_repo_clamp',
+  // The tester's list still shows gaps and no fix round is made for them: only the automatic merge is held.
+  'behaviour_unshown',
   // A review did not record its dependency install: only the automatic merge is held.
   'install_unrecorded',
   // The base branch requires no check of the repository's own, so only a person knows what green means there.

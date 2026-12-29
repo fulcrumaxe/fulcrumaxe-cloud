@@ -986,6 +986,18 @@ describe("H14b merge gate: table [pg]", () => {
       return { world, github };
     }
 
+    it.each(["behaviour_note", "behaviour_sent"])("gaps recorded as %s on this head hold the merge for a person", async (code) => {
+      const { world, github } = await ready({ queueMode: "queue" });
+      await db.admin.query(
+        `INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, dedupe_key, run_id)
+         SELECT account_id, work_item_id, 'review_verdicts', $3, '{no_test_0}', $3 || ':x', id FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND role = 'acceptance-tester'`,
+        [world.accountId, world.workItemId, code],
+      );
+      const result = await runMergeGate(makeDeps(github, undefined, []), inputFor(world, {}));
+      expect(result.outcome).toBe("ready_human_merges");
+      expect(github.humanMarks[0]!.reasons).toContain("behaviour_unshown");
+    });
+
     describe("TWO-LANE-QUEUE: the jump rule", () => {
       const withRule = (github: FakeGitHub, answer: "jump" | "throttled" | "none" | "throw" | undefined): MergeGateDeps => ({
         ...makeDeps(github, undefined, []),

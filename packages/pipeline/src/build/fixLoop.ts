@@ -69,6 +69,8 @@ export interface RecordReviewVerdictInput {
    * transitions). The result is `fix_needed`; this function neither counts rounds nor escalates in this mode.
    */
   fixDispatch?: "inline" | "deferred";
+  /** A fact written in the same transaction as this verdict's stage move, only where the verdict requires a fix. */
+  alsoWrite?: (client: PoolClient) => Promise<void>;
 }
 
 export type RecordReviewVerdictResult =
@@ -159,6 +161,7 @@ export async function recordReviewVerdict(
       source: "control_plane",
       sourceRef: input.runId,
     });
+    if (needsFix) await input.alsoWrite?.(client);
     if (!result.recorded || !needsFix || input.fixDispatch === "deferred") {
       return { recorded: result.recorded, roundNumber: 0 };
     }

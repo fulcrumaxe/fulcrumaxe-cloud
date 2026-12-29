@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import { disarmHeld, reverifyRefusedPush, type AdvanceReviewDeps } from "@fx/worker";
 import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { settleAuthorizedOrder } from "@fx/runner-cloud";
-import { createCiGate, parseGate1AttestRepos, parseQueueJumpSettings, readPublicPullRequest, type PublicPullRequestLookup, createPgLocalReviewOptIn, debaterEnabledFor, loadReviewContext, recordMergeOnlyRecheck, recordRound, readFailedAnnotations, resumeAgentRun, runMergeGateForItem, type GatheredVerdict, type GitHubHttp, type VerdictRole } from "@fx/pipeline";
+import { createCiGate, parseGate1AttestRepos, parseQueueJumpSettings, readPublicPullRequest, readBehaviourFacts, type PublicPullRequestLookup, createPgLocalReviewOptIn, debaterEnabledFor, loadReviewContext, recordMergeOnlyRecheck, recordRound, readFailedAnnotations, resumeAgentRun, runMergeGateForItem, type GatheredVerdict, type GitHubHttp, type VerdictRole } from "@fx/pipeline";
 import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT,ENQUEUE_PULL_REQUEST_JUMP_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
 import { mergeGateAuthorTrust } from "./github/authorTrust";
 import { openInstallationHttp, readRepoAppLogin } from "./github/installationHttp";
@@ -84,6 +84,15 @@ export function createReviewDeps(open: typeof openInstallationHttp = openInstall
         // D#598 P7b: the head's CI is read with the merge gate's token purpose (check runs, statuses, branch protection) and, for a runner_local repo, its fence.
         // Two planes: a paired item's CI is read on the public pull request that merges (`openPublicHttp` gets the code repository's coordinates).
         createCiGate({ pool, openHttp: openReviewHttp, openPublicHttp, publicPullRequest: readPublicPullRequestWithReverify(pool), gate1 }),
+        // What the tester's list is held against, read on the reviewed pull request. A Local only repository's files are never read, so nothing is said about them.
+        {
+          async read(at) {
+            const loaded = await loadReviewContext(pool, at.accountId, at.workItemId);
+            if (!loaded.ok || loaded.ctx.executionMode === "runner_local") return { files: new Map(), hasTests: false, docsOnly: false };
+            const c = loaded.ctx;
+            return readBehaviourFacts(await openReviewHttp({ repoId: c.repoId, owner: c.owner, name: c.name, executionMode: c.executionMode }), c, at);
+          },
+        },
       ),
     // Item 525: what the failed checks of the head said, for the fix round's prompt. A Local only repository is never asked (its client refuses check output, and that
     // promise stands). A paired item's checks are read on its public pull request only: text from the private repository never travels towards the public one.

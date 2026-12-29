@@ -3,6 +3,7 @@ import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { reportError } from "@fx/telemetry";
 import { isOwnRequiredCheck } from "@fx/core/src/requiredChecks.js";
 import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
+import { readListHead } from "@fx/core/src/work-items/behaviourList.js";
 import { defectUnverifiableSql, environmentSql, findingsSql, incompleteSql,installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql, unreadUnverifiableSql, verdictsDifferSql } from "@fx/core/src/runActions/retryKind.js";
 import { MAX_REFRESHES } from "../mergeQueue/policy.js";
 import { effectiveRunRows, type HeadRuns } from "../mergeQueue/carryForward.js";
@@ -486,6 +487,8 @@ export type MergeBlockReason =
   | "auto_merge_not_allowed"
   /** D#845 ON-10e2b: the settings and the merge dial allow auto-merge and only the repository's visibility (not clearly private) holds the merge for a person. */
   | "public_repo_clamp"
+  /** The tester's list shows gaps on this head (no fix round for them, or one asked and nothing pushed yet, review/behaviourGate.ts): the automatic merge is held, a merge by hand is not. */
+  | "behaviour_unshown"
   /** A review this merge stands on did not record whether the dependencies were installed: the automatic merge is held, a merge by hand is not. */
   | "install_unrecorded"
   /** The base branch requires no check of the repository's own, or its rules could not be read: the automatic merge is held, a merge by hand is not. */
@@ -807,6 +810,8 @@ export interface RunRow {
   runner_admin_ok?: boolean;
   /** Computed in SQL (`installUnrecordedSql`): the run should say how the project was set up and does not. */
   install_unrecorded?: boolean;
+  /** Computed in SQL: the round recorded gaps in this run's list of behaviours, sent with a fix round or only noted. */
+  behaviour_unshown?: boolean;
 }
 
 /** SQL for `RunRow.runner_admin_ok`, for a query over `agent_runs` aliased `ar`. One definition, shared with the security-flag read. */
@@ -909,6 +914,9 @@ export async function readRunsOnSha(client: PoolClient, accountId: string, workI
   // D#598 P7c: the runs of the head a merge-only re-check carried forward count for this head too (never more than one extra head).
   const carried = await carriedRunsHead(client, accountId, workItemId, headSha);
   const heads = carried === null ? [headSha] : [headSha, carried];
+  // A head made by a merge of the base branch whose tester was asked for no list: what was recorded for the head it was made from still holds it.
+  const listed = await readListHead(client, workItemId, carried ?? headSha);
+  const listRunElsewhere = listed.headSha === (carried ?? headSha) ? null : listed.runId;
   // `envelope->>'verdict'` is NULL unless the top-level key exists, so a
   // nested or renamed verdict never reads as a pass. Rows are matched on
   // the work item AND the exact head SHA: a run on another item or on an
@@ -939,6 +947,9 @@ export async function readRunsOnSha(client: PoolClient, accountId: string, workI
      SELECT role, status, runtime,
             CASE WHEN EXISTS (SELECT 1 FROM rows_on_head e WHERE e.role = ar.role AND ${incompleteSql("e")}) THEN '${REVIEW_INCOMPLETE}'
                  WHEN ${passWordSql("ar")} AND (${environmentSql("ar")} OR ${passNotCountedSql("ar.id", "ar.account_id")}) THEN 'fail'
+                 -- The round turned this run's pass, or its "could not check" that green CI would cover, into needs-fix for what its list of behaviours does not show
+                 -- (review/behaviourGate.ts).
+                 WHEN EXISTS (SELECT 1 FROM work_item_driver_events g WHERE g.account_id = $1 AND g.work_item_id = $2 AND g.kind = 'review_verdicts' AND g.code = 'behaviour_gaps' AND g.run_id = ar.id) THEN 'needs-fix'
                  WHEN status = 'succeeded' AND ${passWordSql("ar")}
                  THEN COALESCE((SELECT x.verdict FROM line l JOIN rejected x ON x.root = l.root WHERE l.id = ar.id),
                                (SELECT min(${rejectionWordSql("e")}) FROM rows_on_head e WHERE e.role = ar.role AND ${environmentSql("e")} AND ${findingsSql("e")}),
@@ -955,11 +966,13 @@ export async function readRunsOnSha(client: PoolClient, accountId: string, workI
             ) AS is_latest_terminal,
             isfinite(created_at) AS ts_ok,
             COALESCE(${RUNNER_ADMIN_OK_SQL}, false) AS runner_admin_ok,
-            ${installUnrecordedSql("ar")} AS install_unrecorded
+            ${installUnrecordedSql("ar")} AS install_unrecorded,
+            EXISTS (SELECT 1 FROM work_item_driver_events g WHERE g.account_id = $1 AND g.work_item_id = $2 AND g.kind = 'review_verdicts' AND g.code IN ('behaviour_note', 'behaviour_sent')
+                      AND (g.run_id = ar.id OR (ar.role = 'acceptance-tester' AND g.run_id = $6::uuid))) AS behaviour_unshown
        FROM agent_runs ar
       WHERE account_id = $1 AND work_item_id = $2 AND head_sha = ANY($3::text[]) AND role = ANY($4::text[])
       ORDER BY created_at DESC, id`,
-    [accountId, workItemId, heads, [...ALL_GATED_ROLES], [...NON_TERMINAL_STATUSES]],
+    [accountId, workItemId, heads, [...ALL_GATED_ROLES], [...NON_TERMINAL_STATUSES], listRunElsewhere],
   );
   return rows;
 }
@@ -1171,6 +1184,8 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   if (allowed === true) reasons.push(...(input.autoMergeHolds ?? []));
   // A review with no install mark may not have run the project at all, so the cloud does not merge on it by itself: a missing mark is never permission.
   if (allowed === true && rows.some((r) => r.is_latest && r.install_unrecorded === true && (roles as readonly string[]).includes(r.role))) reasons.push("install_unrecorded");
+  // Gaps nobody has pushed a fix for wait for a person, like findings after the last round: a red check that turns green on a re-run of the same head must not merge them.
+  if (allowed === true && rows.some((r) => r.is_latest && r.behaviour_unshown === true && (roles as readonly string[]).includes(r.role))) reasons.push("behaviour_unshown");
   // Checks that are merely green are not a rule: unless the base branch requires one of the repository's own, a check that has not posted yet cannot be told from one that does not exist.
   if (allowed === true && !hasRequiredCheckOfItsOwn(ci)) reasons.push("no_required_checks");
   // D#6 M1G-a: the operator's lock. A reason is always added, so the merge call below is unreachable for a locked repo.
@@ -1237,7 +1252,7 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
  * fix does not make worse. `public_head_unrecorded` is NOT here: the round's start answers review-again for a public head that is not the stamped one, so it would start nothing and loop the review. Every other stop (a reviewer, CI, the author, a draft, a stacked item, a person-managed branch, an unreviewed public head, order, a busy repository) keeps the gate's own
  * answer: no paid round runs for an item held for those. The stop itself stays in the reasons; the gate runs all its checks again once the round has put a new head up.
  */
-const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left", "protected_spec_unapproved", "spec_unapproved_files_unread", "install_unrecorded", "no_required_checks"];
+const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left", "protected_spec_unapproved", "spec_unapproved_files_unread", "behaviour_unshown", "install_unrecorded", "no_required_checks"];
 
 /** Bug 147: whether GitHub now calls the pull request conflicting at the gated head. Only a clear `dirty` with `mergeable: false` counts; a read that fails or is not settled is "no" (the stop stands as it was). */
 async function isConflicting(github: MergeGateGitHubPort, pr: PullRequestRef, headSha: string): Promise<boolean> {

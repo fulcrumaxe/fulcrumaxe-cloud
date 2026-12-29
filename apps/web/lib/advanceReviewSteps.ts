@@ -3,6 +3,7 @@ import type { InstallationHttp, InstallationHttpKind, InstallationHttpTarget } f
 import { ciWaitStopReasons, toCode } from "@fx/core/src/work-items/driverEvents.js";
 import { isDepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
+import { gapsFinding, gapsFromCodes, readBehaviours } from "@fx/core/src/work-items/behaviourList.js";
 import {
   ReviewPromptInputError,
   assembleFixPrompt,
@@ -13,6 +14,7 @@ import {
   failedTestKey,
   findRecordedPullRequest,
   isLocalGitHubHttp,
+  MAX_FINDING_CHARS,
   maxFixRounds,
   listChangedFiles,
   listChangedFilesLocal,
@@ -53,6 +55,7 @@ export type ReviewWorker = Pick<
   AdvanceFacade,
   | "advanceLoadReview"
   | "advanceLoadSpecText"
+  | "advanceOpenGaps"
   | "advanceStartRun"
   | "advanceRunOutcome"
   | "advanceHaltUnpublished"
@@ -396,6 +399,8 @@ export interface RoundOut {
   ciStop?: string[];
   /** `fix` caused by finished red CI: the failed check names (public names). */
   ciFailed?: string[];
+  /** `fix` that carries what the tester's list of behaviours does not show: its run, and the gaps as stored codes. */
+  behaviourGaps?: { runId: string; codes: string[] };
   /** `refused` or `halted`: the worker's fixed word for why nothing was recorded. */
   reason?: string;
 }
@@ -419,7 +424,7 @@ export async function recordRoundBody(worker: ReviewWorker | null, who: StepWho,
   // A halt is its own answer, so the workflow can record one stop and end instead of treating it as a failed round.
   if (out.decision === "refused") return { decision: "reason" in out && (out.reason === "item_halted" || out.reason === "halted_since_approval") ? "halted" : "refused", round: 0, nextRound: null, recorded: [], ...("reason" in out && typeof out.reason === "string" ? { reason: out.reason } : {}) };
   const done = out as Exclude<typeof out, { decision: "refused"; reason: string }>;
-  return { decision: done.decision, round: done.round, nextRound: done.nextRound ?? null, recorded: done.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(done.ciFailed ? { ciFailed: done.ciFailed } : {}), ...(done.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(done.ciReasons, done.ciMissing, done.ciRunning, done.ciCancelled, done.ciReplaced) } : {}) };
+  return { decision: done.decision, round: done.round, nextRound: done.nextRound ?? null, recorded: done.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(done.ciFailed ? { ciFailed: done.ciFailed } : {}), ...(done.behaviourGaps ? { behaviourGaps: done.behaviourGaps } : {}), ...(done.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(done.ciReasons, done.ciMissing, done.ciRunning, done.ciCancelled, done.ciReplaced) } : {}) };
 }
 
 /** D#598 P7c: `all_passed` (a merge-only head, carried forward and recorded), `full_review` (run the reviewers), `ci_pending`, `halted` or `refused`. */
@@ -506,8 +511,16 @@ export async function startFixBody(
   if (spec === null) return { ok: false, runId: null, reason: "spec_changed" };
   const findings: FixFinding[] = [];
   const redKeys: string[] = [];
-  // At most four reviewers' findings; the failed checks are not one of them and are never cut off.
-  for (const f of [...failing.filter((x) => x.role !== "ci").slice(0, 4), ...failing.filter((x) => x.role === "ci")]) {
+  // At most four reviewers' findings; the failed checks and the tester's gaps are not one of them and are never cut off.
+  const platform = (x: { role: string }): boolean => x.role === "ci" || x.role === "behaviours";
+  for (const f of [...failing.filter((x) => !platform(x)).slice(0, 4), ...failing.filter(platform)]) {
+    // What the tester's list of behaviours does not show: one finding of its own, written by us from the run's list and the round's codes.
+    if (f.role === "behaviours") {
+      const [runId = "", ...codes] = f.runId.split("|");
+      const text = gapsFinding(gapsFromCodes(codes, readBehaviours((await worker.advanceRunOutcome(who.accountId, runId)).envelope)));
+      findings.push({ role: "acceptance-tester", verdict: "needs-fix", findings: [text.slice(0, MAX_FINDING_CHARS)], fullFindings: [text], summary: "" });
+      continue;
+    }
     // The pull request's CI finished red. Its failed checks (public names only, no log text) are the finding.
     if (f.role === "ci" && (f.runId.startsWith(CI_FAILED_MARK) || f.runId.startsWith(CI_STILL_RED_MARK))) {
       const stillRed = f.runId.startsWith(CI_STILL_RED_MARK);
@@ -525,6 +538,11 @@ export async function startFixBody(
     const o = await worker.advanceRunOutcome(who.accountId, f.runId);
     const v = readVerdict(o.status, o.envelope);
     findings.push({ role: f.role, verdict: v.verdict, findings: v.findings, fullFindings: v.fullFindings, summary: v.summary });
+  }
+  // A round a person asked for also gets what the last review left open in the tester's list, where the round does not carry it already.
+  if (person && !failing.some((f) => f.role === "behaviours")) {
+    const open = await worker.advanceOpenGaps?.(who);
+    if (open) findings.push({ role: "acceptance-tester", verdict: "needs-fix", findings: [open.slice(0, MAX_FINDING_CHARS)], fullFindings: [open], summary: "" });
   }
   // D#599 PL-2b-2: the round is on the other side of the one that opened the pull request (the pull request lookup follows the newest executor run's side).
   const crossSide = roundIsCrossSide(ctx.prExecutionMode, ctx.executionMode);

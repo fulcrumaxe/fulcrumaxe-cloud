@@ -138,6 +138,8 @@ export const activityResponseSchema = z.object({
   branch_cleanup: z.object({ sentence: z.string() }).optional(),
   // What a hold could and could not do about a merge already handed to GitHub; absent when there is nothing to say. `sentence` is fixed words.
   merge_hold: z.object({ sentence: z.string() }).optional(),
+  // Which behaviour the last review showed no working test for, where no further fix round was started for it; absent otherwise.
+  not_shown: z.object({ sentence: z.string() }).optional(),
   // D#694 B6-5: the item's merge-queue state, derived on this read from its facts (never stored), the same function the merge-ready list, Inbox and the stalled list use. Absent when the item was never queued. `at` is an ISO instant for the viewer's zone.
   merge_queue: z
     .object({ state: z.enum(["queued", "removed", "not_in_queue", "no_answer"]), position: z.number().int().optional(), removed_by: z.enum(["you", "person", "unknown", "github"]).optional(), reason: z.string().optional(), at: z.string() })

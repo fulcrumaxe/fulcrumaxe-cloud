@@ -158,6 +158,29 @@ describe("item 64: the red-CI finding", () => {
     expect(req.prompt).toContain("linter and typechecker on the files this change touches");
   });
 
+  it("carries the tester's gaps as a finding of their own, written from its list, beside every reviewer's", async () => {
+    const f = fixture("sandbox");
+    const behaviours = [{ criterion: 1, behaviour: "the footer shows the year", shows: "screen", test: null }];
+    (f.worker as unknown as { advanceRunOutcome: unknown }).advanceRunOutcome = vi.fn(async (_account: string, runId: string) => ({
+      status: "succeeded",
+      envelope: runId === "run-acceptance-tester" ? { verdict: "pass", behaviours } : { verdict: "needs-fix", findings: [`from ${runId}`], summary: "s" },
+    })) as never;
+    const reviewers = ["acceptance-tester", "code-reviewer", "security-reviewer", "browser-tester"].map((role) => ({ role, runId: `run-${role}` }));
+    await startFixBody(f.worker, WHO, f.ctx, PR, "act", 1, [...reviewers, { role: "behaviours", runId: "run-acceptance-tester|no_test_0|no_entry_2" }]);
+    const req = f.started.mock.calls[0]!.at(-1) as { prompt: string };
+    for (const said of ["criterion 1: the footer shows the year: no test shows it", "criterion 2: the reviewer showed nothing for it", "from run-browser-tester", "from run-code-reviewer"]) expect(req.prompt).toContain(said);
+  });
+
+  it("hands the open gaps to a round a person asked for, and to no other", async () => {
+    for (const person of [true, false]) {
+      const f = fixture("sandbox");
+      (f.worker as unknown as { advanceOpenGaps: unknown }).advanceOpenGaps = async () => "- criterion 1: the colophon names the printer: no test shows it";
+      await startFixBody(f.worker, WHO, f.ctx, PR, "act", 1, [{ role: "code-reviewer", runId: "run-1" }], 0, 0, person);
+      const req = f.started.mock.calls[0]!.at(-1) as { prompt: string };
+      expect(req.prompt.includes("the colophon names the printer")).toBe(person);
+    }
+  });
+
   it("is not cut off by four reviewers' findings", async () => {
     const f = fixture("sandbox");
     (f.worker as unknown as { advanceRunOutcome: unknown }).advanceRunOutcome = vi.fn(async () => ({ status: "succeeded", envelope: { verdict: "needs-fix", findings: ["one thing"], summary: "s" } })) as never;

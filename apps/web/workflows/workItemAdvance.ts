@@ -2515,6 +2515,12 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       if (code && !failing.some((f) => f.runId === code.runId)) failing.unshift({ role: code.role, runId: code.runId });
       failing.push({ role: "ci", runId: `${emptyRed ? CI_STILL_RED_MARK : CI_FAILED_MARK}${round.ciFailed.join("|")}`, ...(redBefore.length > 0 ? { redBefore } : {}) });
     }
+    if (round.behaviourGaps) {
+      // The tester's pass was recorded as needs-fix for what its list does not show (roundDecision.ts): its run is a failing run of the round, then the gaps.
+      const { runId, codes } = round.behaviourGaps;
+      if (!failing.some((f) => f.runId === runId)) failing.unshift({ role: "acceptance-tester", runId });
+      failing.push({ role: "behaviours", runId: `${runId}|${codes.join("|")}` });
+    }
     const fixGate = await fixGatePhase(args);
     if (fixGate !== null) return fixGate;
     const fixAsk = await askFixUntilAllowed(args, ctx, pr, round.nextRound ?? round.round + 1, failing, rereview);
@@ -2598,7 +2604,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       await advanceLogStep("advance.fix_no_change", { work_item_id: workItemId, run_id: fix.runId, run_status: fixed.status, head: pr.headSha.slice(0, 12), roles: failing.map((f) => f.role).join(",") });
       // The CI finding is not a reviewer; re-reviewing it would be refused as invalid_input.
       // A role that looks again is not also carried as passed: a reviewer's pass that red CI turned into the needs-fix is in both lists, and the round would then ask for no role at all.
-      const roles = failing.filter((f) => f.role !== "ci").map((f) => f.role);
+      const roles = failing.filter((f) => f.role !== "ci" && f.role !== "behaviours").map((f) => f.role);
       again = { head: pr.headSha, roles, passes: verdicts.filter((v) => v.verdict === "pass").map((v) => ({ role: v.role, runId: v.runId })).concat(carried).filter((p) => !roles.includes(p.role)), n: rereview + 1, redChecks: failing.some((f) => f.role === "ci") };
       continue;
     }

@@ -636,6 +636,9 @@ export interface Operations {
       merge_hold?: {
         sentence: string;
       };
+      not_shown?: {
+        sentence: string;
+      };
       merge_queue?: {
         state: "queued" | "removed" | "not_in_queue" | "no_answer";
         position?: number;

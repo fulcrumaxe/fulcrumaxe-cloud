@@ -1,5 +1,6 @@
 import { noteLeftOpen, readReviewNote, REVIEW_INCOMPLETE } from './reviewNote.js';
 import { readChainNote } from './reviewNoteChain.js';
+import { readNotShownSentence } from './behaviourList.js';
 import { SPEC_JUDGED_CODE, SPEC_NAMED_CODE } from './specApproval.js';
 import { REFUSAL_REASON_SQL, refusalField } from '../runs/refusal.js';
 import type { Pool, PoolClient } from 'pg';
@@ -281,6 +282,8 @@ export interface WorkItemActivity {
   branch_cleanup: { sentence: string } | null;
   /** What a hold could and could not do about a merge already handed to GitHub (mergeHold.ts). */
   merge_hold: { sentence: string } | null;
+  /** Which behaviour has no working test, where a review passed without a further fix round (behaviourList.ts). Absent where there is nothing to say. */
+  not_shown?: { sentence: string };
   /** D#7 start gate (c): how the item's start was decided (asked, started by a person or by the dial, held, withdrawn), in fixed sentences. Null for an item that never went through the gate. */
   start_decision: StartDecision | null;
   /** D#7 DW-R5: the item's class 2 and class 3 receipts, newest first (at most 50), or null when it has none. */
@@ -1475,6 +1478,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       public_change: await readPublicChange(client, accountId, workItemId, facts),
       branch_cleanup: await readBranchCleanup(client, workItemId, item.stage),
       merge_hold: await readMergeHoldSentence(client, accountId, workItemId).then((sentence) => (sentence === null ? null : { sentence })),
+      ...(await readNotShownSentence(client, workItemId).then((sentence) => (sentence === null ? {} : { not_shown: { sentence } }))),
       start_decision: await readStartDecision(client, workItemId),
       receipts: await readItemReceipts(client, workItemId),
       verify: await readVerifyWithDetail(client, workItemId, ctx.principal.role),
