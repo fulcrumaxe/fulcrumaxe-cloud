@@ -244,6 +244,10 @@ function mountApp(contentEl, launchArg) {
         if (envelopePanel) envelopePanel.refresh(); // new spend, or a limit that approving created, shows without reopening the card
       }
     },
+    // A successful priority save: the item itself is re-read onto the board, so its chip and queue position follow with
+    // no reload. Any other failure re-reads the whole list, so the true order is shown; a refusal (403) re-reads nothing.
+    onPrioritySaved: (id) => board.applyItem(id),
+    onPriorityRefusal: () => board.load(),
   });
   // Build again, Back to discussion, Treat as a feature and Close (pipeline-actions.js). Which ones show comes from the server.
   const operator = createOperatorPanel({
@@ -387,10 +391,14 @@ function mountApp(contentEl, launchArg) {
     // An open detail stays open; it is redrawn only when its item changed.
     if (openId) {
       const fresh = st.items.get(openId);
-      if (fresh && (fresh.updated_at !== openItem.updated_at || fresh.stage !== openItem.stage)) {
+      // A priority can change without a new updated_at, so it is compared too.
+      if (fresh && (fresh.updated_at !== openItem.updated_at || fresh.stage !== openItem.stage || fresh.priority !== openItem.priority)) {
         const moved = fresh.stage !== openItem.stage;
         openItem = fresh;
         keepScroll(paintDetail);
+        // The Priority choice follows the item at once. After this redraw, not inside it: its line comes or goes above the
+        // History, and keepScroll() would put the old scroll position back and move what the reader is looking at.
+        queueMicrotask(() => openId === fresh.id && insight.setItem(openItem));
         // The buttons follow the stage: read what may be done now rather than wait for the timer.
         if (moved) insight.refresh();
       }
@@ -570,6 +578,7 @@ function mountApp(contentEl, launchArg) {
       },
     });
     insight.start(item.id);
+    insight.setItem(item);
     mountCtx(item);
     paintDetail();
     detail.querySelector(".pl-back").focus();
