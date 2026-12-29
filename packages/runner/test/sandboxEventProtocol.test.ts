@@ -22,10 +22,12 @@ import { buildSandboxEnv } from "../src/sandboxEnv.js";
 import { networkPolicy } from "../src/networkPolicy.js";
 import { keyedPolicy } from "./helpers/keyedPolicy.js";
 import { sdkSessionStubs } from "./helpers/sdkSession.js";
-import { recordingSdk } from "./helpers/recorderSdk.js";
+import { createRecordingVm, recordingSdk, type RecordingVmOptions } from "./helpers/recorderSdk.js";
+import { parseSideEffects } from "../src/readerState.js";
+import type { SliceCheckpoint } from "../src/sandboxPort.js";
 import { retentionPolicyFor } from "../src/sandboxNaming.js";
 import type { NormalizedEvent } from "../src/types.js";
-import { RunLimitError, createUsageMeter, type RunLimits } from "../src/meteringGuard.js";
+import { DEFAULT_RUN_LIMITS, RunLimitError, createUsageMeter, type RunLimits } from "../src/meteringGuard.js";
 import { claudePricing, computeModelUsd, contextWindowTokensFor } from "@fx/spend";
 import { SandboxTarget, buildTerminalReport, maxLineUsd } from "../src/targets/sandboxTarget.js";
 import { startAgentRun, type StartAgentRunInput } from "../src/startAgentRun.js";
@@ -52,7 +54,7 @@ const envelope = (verdict: string) => `done\n<!-- AGENT_OUTPUT -->\n\`\`\`json\n
 
 /** A sandbox whose agent command is driven by the test: it prints lines on
  * demand and exits when told to. Zero network. */
-function harness(version = `${CLAUDE_CLI_VERSION} (Claude Code)`) {
+function harness(version = `${CLAUDE_CLI_VERSION} (Claude Code)`, onAsk?: RecordingVmOptions["onAsk"]) {
   const calls: Array<{ op: string; params: Record<string, unknown> }> = [];
   const out: string[] = [];
   /** stderr chunks, drained ahead of stdout. */
@@ -67,6 +69,8 @@ function harness(version = `${CLAUDE_CLI_VERSION} (Claude Code)`) {
     calls,
     kills: 0,
     agent,
+    /** Awaited by each file write: where a test makes the checks before an ask slow. */
+    beforeWrite: undefined as ((files: Array<{ content: unknown }>) => Promise<void>) | undefined,
     print: (...lines: string[]) => {
       out.push(...lines.map((l) => l + "\n"));
       wake?.();
@@ -118,6 +122,7 @@ function harness(version = `${CLAUDE_CLI_VERSION} (Claude Code)`) {
     },
     async writeFiles(files, opts) {
       calls.push({ op: "writeFiles", params: { files, ...opts } });
+      await api.beforeWrite?.(files);
     },
     updateNetworkPolicy: async () => undefined,
     extendTimeout: async () => undefined,
@@ -127,7 +132,7 @@ function harness(version = `${CLAUDE_CLI_VERSION} (Claude Code)`) {
   };
   // Named after whatever the caller asked for (SandboxTarget picks its own names).
   const named = async (p: { name: unknown }) => ((sandboxName = String(p.name)), sandbox);
-  const sdk = recordingSdk({ create: named, get: named });
+  const sdk = recordingSdk({ create: named, get: named }, createRecordingVm({ ...(onAsk && { onAsk }) }));
   return Object.assign(api, { sdk });
 }
 
@@ -147,7 +152,7 @@ function startOpts(overrides: Partial<StartDetachedOptions> = {}): StartDetached
   };
 }
 
-async function start(h: ReturnType<typeof harness>, overrides: Partial<StartDetachedOptions> = {}, structuredReviews = false) {
+async function start(h: ReturnType<typeof harness>, overrides: Partial<StartDetachedOptions> = {}, structuredReviews = false, portLimits?: Partial<RunLimits>) {
   const invalid: string[] = [];
   const delivered: NormalizedEvent[] = [];
   const port = createVercelSandboxPort({
@@ -158,6 +163,7 @@ async function start(h: ReturnType<typeof harness>, overrides: Partial<StartDeta
     reader: FAST_READER,
     onInvalidEvent: (r) => void invalid.push(r),
     structuredReviews,
+    ...(portLimits && { limits: portLimits }),
   });
   const handle = await port.createSandbox({ sandboxName: NAME, retention: retentionPolicyFor("code-reviewer"), timeoutMs: 7_200_000, networkPolicy: [] });
   const { hookFired } = port.startDetached(handle, startOpts({ onEvent: (e) => void delivered.push(e), ...overrides }));
@@ -600,7 +606,7 @@ describe("MP-SRC: usage and completion come only from the agent command's stdout
       const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
       expect(code).not.toMatch(/readFile|downloadFile|readFileToBuffer/);
     }
-    // Exactly eleven command sites exist. The eleventh reads what the builder's own lint and typecheck wrote: a capped `head` of one file, turned into one of a few fixed sentences on the run and nothing else. The tenth is the platform's reading of the commit a reviewer's checkout ended on: a fixed `git rev-parse` whose
+    // Exactly twelve command sites exist. The twelfth is the one ask for a missing report (`fx-ask`): the same CLI with the same settings, on `--resume` of the run's own session, its stdout read as the agent's lines (metered, and its cost added) once it has exited. The eleventh reads what the builder's own lint and typecheck wrote: a capped `head` of one file, turned into one of a few fixed sentences on the run and nothing else. The tenth is the platform's reading of the commit a reviewer's checkout ended on: a fixed `git rev-parse` whose
     // output counts only if it is one 40-hex line, never a usage or completion source. The ninth (D#6 P4b) is the deploy verifier's answer read (`sandboxAnswer.ts`): one constant script whose bounded output is the browser
     // server's answer file, never a usage source, run only for that role's run; a missing answer can only fail that run. The other eight are: the version check, (preview runs only) the repository
     // clone, whose output is drained and never read, (D#6 C44-6b) the fixed detect and install scripts, whose
@@ -611,7 +617,8 @@ describe("MP-SRC: usage and completion come only from the agent command's stdout
     const port = readFileSync(path.join(here, "..", "src", "vercelSandboxPort.ts"), "utf8");
     // RLR-3b: and the record file's read (`readRecords`), a fixed script whose output is parsed by the one parser; the agent command is started by `startAgentCommand`.
     // RLR-5: and the staging fault's one command (`FX_RECORDER_TAMPER`, which the worker refuses outside staging), which empties the record file and returns nothing that is read.
-    expect(port.match(/\.runCommand\(/g)).toHaveLength(11);
+    expect(port.match(/\.runCommand\(/g)).toHaveLength(12);
+    expect(port.split('.runCommand({ cmd: "sh", args: ["-c", PROMPT_WRAPPER, "fx-ask", promptFile, ...argv]')).toHaveLength(2);
     expect(port.split('.runCommand({ cmd: "head", args: ["-c", "1000", OWN_CHECK_RESULT_PATH], detached: true, signal: signal() });')).toHaveLength(2);
     expect(port.split('.runCommand({ cmd: "git", args: ["-C", workdir, "rev-parse", "--verify", "HEAD"], detached: true, signal: signal() });')).toHaveLength(2);
     // The whole call, so no later key can replace the script's command or arguments.
@@ -1192,5 +1199,277 @@ describe("D#600 CX-1a: the context measure of the command's own stream", () => {
       },
     });
     expect(last?.type).toBe("result");
+  });
+});
+
+// The CLI's stream as it really comes: one line per content block under one message id, a `session_id` on every line, and a `result` whose `result` is the last text (empty here).
+const SID = "3f2a9c1e-7b44-4d0e-9a51-2c6f1d8e0b77";
+const said = (id: string, block: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ type: "assistant", message: { id, role: "assistant", model: "claude-sonnet-5", content: [block], usage: { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }, parent_tool_use_id: null, session_id: SID, ...extra });
+const usedTool = (id: string, input: Record<string, unknown> = { command: "pnpm test" }) => said(id, { type: "tool_use", id: `toolu_${id}`, name: "Bash", input });
+const ended = (text = "", extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text, stop_reason: "end_turn", num_turns: 41, total_cost_usd: 0.4, session_id: SID, ...extra });
+const WORKED = [JSON.stringify({ type: "system", subtype: "init", session_id: SID, tools: ["Bash", "Read"] }), usedTool("m1"), ended("")];
+const report = (verdict = "done") => [said("r1", { type: "text", text: envelope(verdict) }), ended(envelope(verdict), { total_cost_usd: 0.05, num_turns: 1 })];
+
+describe("a session that ends with no answer is asked for it once", () => {
+  type Asked = Parameters<NonNullable<RecordingVmOptions["onAsk"]>>[0];
+  async function go(o: { main?: string[]; code?: number; role?: string; answer?: { lines: string[]; exitCode?: number }; nearEnd?: boolean } = {}) {
+    const asks: Asked[] = [];
+    const h = harness(undefined, (ctx) => (asks.push(ctx), o.answer ?? { lines: report() }));
+    const role = o.role ?? "executor";
+    const s = await start(h, { role, env: buildSandboxEnv(role) });
+    // The run's clock is read again only after its command ended: here as if all but 100 seconds of the run's time had gone by (less than the ask's 90 and its end).
+    const now = Date.now.bind(Date);
+    h.print(...(o.main ?? WORKED));
+    if (o.nearEnd) {
+      // Only once a line of the run has been read, so the run's start is already stamped with the real time.
+      await vi.waitFor(() => expect(s.delivered.length).toBeGreaterThan(0));
+      vi.spyOn(Date, "now").mockImplementation(() => now() + DEFAULT_RUN_LIMITS.maxRunMs - 100_000);
+    }
+    h.exit(o.code ?? 0);
+    const last = await s.hookFired;
+    if (o.nearEnd) vi.mocked(Date.now).mockRestore();
+    return { ...s, asks, h, last };
+  }
+  const logged = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"run.no_answer"')).map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  it("in the same session, with the same settings and no tool, and takes the answer", async () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { last, asks, delivered } = await go();
+    expect(last).toMatchObject({ type: "result", agentOutput: { verdict: "done" }, sessionId: SID });
+    expect(asks).toHaveLength(1);
+    const argv = asks[0]!.argv;
+    for (const [flag, value] of [["--resume", SID], ["--max-turns", "3"], ["--max-budget-usd", "4.6"], ["--model", "claude-sonnet-5"], ["--tools", ""]] as const) expect(argv[argv.indexOf(flag) + 1]).toBe(value);
+    expect(argv.slice(0, SANDBOX_AGENT_COMMAND.length)).toEqual([...SANDBOX_AGENT_COMMAND]);
+    expect(asks[0]!.prompt).toContain("Do no more work");
+    expect(asks[0]!.prompt).not.toContain(PROMPT);
+    expect(asks[0]!.env).toEqual(buildSandboxEnv("executor"));
+    expect(asks[0]!.cwd).toBe("/vercel/sandbox/repo");
+    // Its lines are read like any other (so they are metered), and the two cost figures add up.
+    expect(delivered.filter((e) => e.messageId === "r1")).toHaveLength(1);
+    expect(last?.costUsd).toBeCloseTo(0.45);
+    expect(logged(spy)).toEqual([expect.objectContaining({ run_id: "run-1", role: "executor", subtype: "success", stop_reason: "end_turn", turns: 41, result_chars: 0, ended_on: "tool_use", marker_seen: false, background_calls: 0, asked: true, answered: true })]);
+    spy.mockRestore();
+  });
+
+  it("the settings of the ask carry no Stop check, so it cannot send the session back to work", async () => {
+    const { h } = await go();
+    const settings = h.calls.filter((c) => c.op === "writeFiles").flatMap((c) => (c.params as { files: Array<{ path: string; content: string }> }).files).filter((f) => f.path.endsWith("settings.json"));
+    expect(JSON.parse(settings[0]!.content).hooks.Stop).toBeDefined();
+    expect(JSON.parse(settings.at(-1)!.content).hooks.Stop).toBeUndefined();
+    expect(JSON.parse(settings.at(-1)!.content).permissions).toEqual(JSON.parse(settings[0]!.content).permissions);
+  });
+
+  it.each([
+    ["is empty too", { lines: [ended("", { num_turns: 1 })] }],
+    ["says it has no report", { lines: [said("r1", { type: "text", text: "NO REPORT" }), ended("NO REPORT")] }],
+    ["ends badly, whatever it printed", { lines: report("pass"), exitCode: 1 }],
+    ["is an error result", { lines: [said("r1", { type: "text", text: envelope("pass") }), ended("", { is_error: true, subtype: "error_max_turns" })] }],
+    ["prints nothing", { lines: [] }],
+    ["is refused at the start, as by a CLI that does not take one of its options", { lines: [], exitCode: 1 }],
+  ])("an ask that %s gives the run no answer, and it is not asked again", async (_name, answer) => {
+    const { last, asks } = await go({ answer });
+    expect(last).toMatchObject({ type: "result" });
+    expect(last?.agentOutput).toBeUndefined();
+    expect(asks).toHaveLength(1);
+    expect(buildTerminalReport(last, SID)).toMatchObject({ status: "failed", failureReason: "empty_agent_output", envelope: null });
+  });
+
+  it.each([
+    ["it answered", { main: [...WORKED.slice(0, 2), ...report()] }],
+    ["it answered before a closing line", { main: [said("m2", { type: "text", text: envelope("done") }), ended("all done")] }],
+    ["its result is an error", { main: [usedTool("m1"), ended("", { is_error: true, subtype: "error_during_execution" })] }],
+    ["its command failed", { code: 1 }],
+    ["too little of the run's time is left", { nearEnd: true }],
+  ])("is not asked when %s", async (_name, o) => {
+    const { asks } = await go(o);
+    expect(asks).toHaveLength(0);
+  });
+
+  it("says what the session ended on: a background call still counted", async () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await go({ main: [usedTool("m1", { command: "pnpm test", run_in_background: true }), said("m2", { type: "text", text: "" }), ended("")], answer: { lines: [] } });
+    expect(logged(spy)).toEqual([expect.objectContaining({ ended_on: "empty_text", background_calls: 1, asked: true, answered: false })]);
+    expect(JSON.stringify(logged(spy))).not.toContain("pnpm");
+    spy.mockRestore();
+  });
+
+  it("a reviewer is asked the same way, and no verdict is made for it", async () => {
+    const { last, asks } = await go({ role: "code-reviewer", answer: { lines: [ended("NO REPORT")] } });
+    expect(asks).toHaveLength(1);
+    expect(asks[0]!.prompt).toContain("Never make up a verdict");
+    expect(last?.agentOutput).toBeUndefined();
+  });
+
+  // The real ending that was lost: the work done and pushed, a whole account in prose, no marker.
+  const PROSE = "## Summary\n\n## What changed\nFour files.\n\n## Testing\nAll passed.\n\nBranch pushed to origin; the platform will open the pull request from here.";
+  const PROSE_END = [usedTool("m1", { command: "git push origin fx/work-g1" }), JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_m1", content: "ok" }] } }), said("m2", { type: "text", text: PROSE }), ended(PROSE, { num_turns: 60 })];
+
+  it("a builder that wrote its account and no block is shown the block's shape, and a block given then finishes it", async () => {
+    const { last, asks } = await go({ main: PROSE_END });
+    expect(asks[0]!.prompt).toContain("Only that block is missing");
+    expect(asks[0]!.prompt).toContain("<!-- AGENT_OUTPUT -->\n```json\n");
+    expect(last).toMatchObject({ agentOutput: { verdict: "done" } });
+    expect(last?.noReportBlock).toBeUndefined();
+    expect(buildTerminalReport(last, SID)).toMatchObject({ status: "succeeded" });
+  });
+
+  it("one that still gives no block ends with a code of its own, and nothing is read from its text", async () => {
+    const { last } = await go({ main: PROSE_END, answer: { lines: [said("r1", { type: "text", text: PROSE }), ended(PROSE)] } });
+    expect(last).toMatchObject({ noReportBlock: true });
+    expect(last?.agentOutput).toBeUndefined();
+    expect(buildTerminalReport(last, SID)).toMatchObject({ status: "failed", failureReason: "report_block_missing", envelope: null });
+  });
+
+  it("another role with the same ending keeps the code of a run with no answer", async () => {
+    const { last, asks } = await go({ role: "project-manager", main: PROSE_END, answer: { lines: [] } });
+    expect(asks).toHaveLength(1);
+    expect(buildTerminalReport(last, SID)).toMatchObject({ failureReason: "empty_agent_output" });
+  });
+
+  it("a run read in slices is asked by the slice that ends it, and a slice that takes over does not ask again", async () => {
+    const asks: Asked[] = [];
+    const h = harness(undefined, (ctx) => (asks.push(ctx), { lines: [] }));
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: h.sdk, reader: FAST_READER });
+    const handle = await port.createSandbox({ sandboxName: NAME, retention: retentionPolicyFor("code-reviewer"), timeoutMs: 7_200_000, networkPolicy: [] });
+    let cmdId = "";
+    await port.startDetached(handle, startOpts({ role: "executor", env: buildSandboxEnv("executor"), handOff: async (c) => void (cmdId = c.cmdId) })).hookFired;
+    h.print(...WORKED);
+    h.exit(0);
+    const saves: SliceCheckpoint[] = [];
+    const slice = (from?: SliceCheckpoint) =>
+      port.readSlice!(handle, {
+        runId: "run-1", role: "executor", model: "sonnet-5", workdir: "/vercel/sandbox/repo", cmdId, sessionId: "sess-1", untilMs: Date.now() + 60_000,
+        report: { env: buildSandboxEnv("executor"), capUsd: 5 }, onEvent: () => {},
+        cursor: from ? { nextSeq: from.nextSeq, byteOffset: from.byteOffset, readFailures: from.readFailures } : { nextSeq: 0, byteOffset: 0, readFailures: 0 },
+        ...(from && { restore: { guard: from.guard, sideEffects: parseSideEffects(JSON.parse(JSON.stringify(from.sideEffects))), reader: from.reader } }),
+        commit: async (cp) => (saves.push(structuredClone(cp)), true),
+      });
+    expect((await slice()).kind).toBe("ended");
+    expect(asks).toHaveLength(1);
+    const before = saves.find((cp) => cp.sideEffects.reportAsked === true)!;
+    expect((await slice(before)).kind).toBe("ended");
+    expect(asks).toHaveLength(1);
+  });
+
+  it("a slice that takes over after the result line was read still knows the session wrote text and no block", async () => {
+    const h = harness(undefined, () => ({ lines: [] }));
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: h.sdk, reader: FAST_READER });
+    const handle = await port.createSandbox({ sandboxName: NAME, retention: retentionPolicyFor("code-reviewer"), timeoutMs: 7_200_000, networkPolicy: [] });
+    let cmdId = "";
+    await port.startDetached(handle, startOpts({ role: "executor", env: buildSandboxEnv("executor"), handOff: async (c) => void (cmdId = c.cmdId) })).hookFired;
+    h.print(...PROSE_END);
+    h.exit(0);
+    const saves: SliceCheckpoint[] = [];
+    const slice = (from?: SliceCheckpoint) =>
+      port.readSlice!(handle, {
+        runId: "run-1", role: "executor", model: "sonnet-5", workdir: "/vercel/sandbox/repo", cmdId, sessionId: "sess-1", untilMs: Date.now() + 60_000,
+        report: { env: buildSandboxEnv("executor"), capUsd: 5 }, onEvent: () => {},
+        cursor: from ? { nextSeq: from.nextSeq, byteOffset: from.byteOffset, readFailures: from.readFailures } : { nextSeq: 0, byteOffset: 0, readFailures: 0 },
+        ...(from && { restore: { guard: from.guard, sideEffects: parseSideEffects(JSON.parse(JSON.stringify(from.sideEffects))), reader: from.reader } }),
+        commit: async (cp) => (saves.push(structuredClone(cp)), true),
+      });
+    await slice();
+    const taken = await slice(saves.find((cp) => cp.sideEffects.reportAsked === true)!);
+    expect(taken).toMatchObject({ kind: "ended", event: { noReportBlock: true } });
+  });
+
+  // What an ask that did not end by itself had printed: two model calls, one of them with a block that must never count.
+  const PARTIAL = [said("r1", { type: "text", text: envelope("done") }), said("r2", { type: "text", text: "still going" })];
+  const COUNTED = [["r1", true, 20], ["r2", true, 20]];
+  type Run = Awaited<ReturnType<typeof start>>;
+  async function asked(o: { main?: string[]; role?: string; answer?: ReturnType<NonNullable<RecordingVmOptions["onAsk"]>>; during?: (run: Run) => void; options?: Partial<StartDetachedOptions>; structured?: boolean; limits?: Partial<RunLimits>; beforeWrite?: (files: Array<{ content: unknown }>) => Promise<void> } = {}) {
+    const asks: Asked[] = [];
+    const kills = vi.fn();
+    const events: Array<{ e: NormalizedEvent; meterOnly: boolean }> = [];
+    const at: { run?: Run } = {};
+    const h = harness(undefined, (ctx) => (asks.push(ctx), o.during?.(at.run!), { onKill: kills, ...(o.answer ?? { lines: PARTIAL, hang: true }) }));
+    h.beforeWrite = o.beforeWrite;
+    const role = o.role ?? "executor";
+    at.run = await start(h, { role, env: buildSandboxEnv(role), onEvent: (e, m) => void events.push({ e, meterOnly: m?.meterOnly === true }), ...o.options }, o.structured, o.limits);
+    h.print(...(o.main ?? WORKED));
+    h.exit(0);
+    const last = await at.run.hookFired.catch(() => undefined);
+    const counted = () => events.filter((x) => x.e.messageId?.startsWith("r")).map((x) => [x.e.messageId, x.meterOnly, x.e.usage?.outputTokens]);
+    return { asks, kills, counted, last };
+  }
+  const shortAsk = () => {
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    return vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => real(ms === 90_000 ? 40 : ms));
+  };
+
+  it("an ask still running after 90 seconds is ended, what it used is counted, and nothing in it is an answer", async () => {
+    const spy = shortAsk();
+    const { last, kills, counted } = await asked();
+    expect(spy).toHaveBeenCalledWith(90_000);
+    spy.mockRestore();
+    expect(kills).toHaveBeenCalled();
+    expect(counted()).toEqual(COUNTED);
+    expect(last).toMatchObject({ type: "result", costUsd: 0.4 });
+    expect(last?.agentOutput).toBeUndefined();
+  });
+
+  it.each([
+    ["while the ask runs", (run: Run) => void setTimeout(() => void run.port.stop(run.handle), 20)],
+    ["while the ask's command is being created", (run: Run) => void run.port.stop(run.handle)],
+  ])("a stop %s ends it, and what it used is counted", async (_name, during) => {
+    const { last, kills, counted } = await asked({ during });
+    expect(kills).toHaveBeenCalled();
+    expect(counted()).toEqual(COUNTED);
+    expect(last?.agentOutput).toBeUndefined();
+  });
+
+  it("output past the size cap ends the reading, and what was read is counted", async () => {
+    const huge = said("r2", { type: "text", text: "x".repeat(4 * 1024 * 1024) });
+    const { last, kills, counted } = await asked({ answer: { lines: [PARTIAL[0]!, huge] } });
+    expect(kills).toHaveBeenCalled();
+    expect(counted()).toEqual(COUNTED);
+    expect(last?.agentOutput).toBeUndefined();
+  });
+
+  it("a limit reached during the checks before the command prevents it", async () => {
+    let slow = false;
+    const { asks, last } = await asked({
+      limits: { meteringSilenceMs: 300 },
+      beforeWrite: async (files) => {
+        if (slow || !files.some((f) => String(f.content).includes("Do no more work"))) return;
+        slow = true;
+        await new Promise((r) => setTimeout(r, 600));
+      },
+    });
+    expect(slow).toBe(true);
+    expect(asks).toHaveLength(0);
+    expect(last?.agentOutput).toBeUndefined();
+  });
+
+  it.each([
+    ["what the run's lines cost", {}, "4.6"],
+    ["what the meter has seen, where that is more", { meteredUsd: () => 2 }, "3"],
+  ])("the ask gets what is left of the run's cap after %s", async (_name, options, left) => {
+    const { asks } = await asked({ answer: { lines: report() }, options });
+    expect(asks[0]!.argv[asks[0]!.argv.indexOf("--max-budget-usd") + 1]).toBe(left);
+  });
+
+  it.each([
+    ["no money is left", { options: { meteredUsd: () => 4.99 } }],
+    ["the model calls left do not cover its turns", { limits: { maxModelCalls: 3 } }],
+  ])("is not asked when %s, and the run ends as it did", async (_name, o) => {
+    const { asks, last } = await asked(o);
+    expect(asks).toHaveLength(0);
+    expect(last).toMatchObject({ type: "result", sessionId: SID });
+    expect(buildTerminalReport(last, SID)).toMatchObject({ status: "failed", failureReason: "empty_agent_output" });
+  });
+
+  it("is asked when the model calls left just cover its turns", async () => {
+    const { asks } = await asked({ answer: { lines: report() }, limits: { maxModelCalls: 4 } });
+    expect(asks).toHaveLength(1);
+  });
+
+  it("with the structured review answer on, the ask still names no built-in tool, and carries the answer's schema", async () => {
+    const { asks } = await asked({ role: "code-reviewer", structured: true, answer: { lines: [] } });
+    const argv = asks[0]!.argv;
+    expect(argv[argv.indexOf("--tools") + 1]).toBe("");
+    expect(argv).toContain("--json-schema");
   });
 });

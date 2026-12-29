@@ -621,7 +621,7 @@ const startRun = async (r: ReturnType<typeof portRig>, over: Partial<StartDetach
   return { handle, hookFired: r.port.startDetached(handle, r.opts(over)).hookFired };
 };
 
-/** Every sandbox the SDK hands out answers an agent command through `fn` (the recorder's command, never a read). */
+/** Every sandbox the SDK hands out answers an agent command through `fn` (the recorder's command, never a read, and never the later ask for a missing report). */
 function onAgentCommand(sdk: VercelSandboxSdk & { vm: RecordingVm }, fn: (c: SdkCommand) => SdkCommand): VercelSandboxSdk {
   const wrap = (sb: SdkSandbox): SdkSandbox =>
     new Proxy(sb, {
@@ -629,7 +629,7 @@ function onAgentCommand(sdk: VercelSandboxSdk & { vm: RecordingVm }, fn: (c: Sdk
         if (prop === "runCommand") {
           return async (params: Parameters<SdkSandbox["runCommand"]>[0]): Promise<SdkCommand> => {
             const c = await target.runCommand(params);
-            return params.args?.[1] === PROMPT_WRAPPER ? fn(c) : c;
+            return params.args?.[1] === PROMPT_WRAPPER && params.args[2] !== "fx-ask" ? fn(c) : c;
           };
         }
         return Reflect.get(target, prop, target) as unknown;

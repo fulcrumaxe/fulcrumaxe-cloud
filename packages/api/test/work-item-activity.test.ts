@@ -1618,12 +1618,34 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       expect(notice!.reason).toMatch(/Build again/);
     });
 
+    it('a build that ended with no report block says where to look for its work, not that it gave no answer', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin, { role: 'owner' });
+      const { itemId } = await seedItem(accountId, { stage: 'needs_human' });
+      await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'in_progress', 'needs_human', now(), 'control_plane', 'later')`, [accountId, itemId]);
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'build_report_block_missing', 'report')`, [accountId, itemId]);
+      const notice = ((await (await get(itemId, { accountId, userId })).json()) as Activity).notice;
+      expect(notice!.kind).toBe('needs_human');
+      expect(notice!.reason).toMatch(/without the closing report/);
+      expect(notice!.reason).toMatch(/still on that run's branch/);
+    });
+
+    it('a review fix round that ended with no report block says so at Changes requested, and another failed round says nothing there', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin, { role: 'owner' });
+      const { itemId } = await seedItem(accountId, { stage: 'changes_requested' });
+      const noticeNow = async () => ((await (await get(itemId, { accountId, userId })).json()) as Activity).notice;
+      const fact = (kind: string, code: string | null, key: string) => admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, $3, $4, $5)`, [accountId, itemId, kind, code, key]);
+      await fact('fix_round_failed', 'run_failed', 'other');
+      expect(await noticeNow()).toBeNull();
+      await fact('fix_round_failed', 'fix_report_block_missing', 'report');
+      expect((await noticeNow())!.reason).toMatch(/fix round's agent finished without the closing report.*still on that run's branch/);
+    });
+
     it.each([
       ['public_branch_moved', "The public pull request's branch was changed outside the cloud. Nothing was started. Close it or reset its branch, then press Build again."],
       ['public_head_unavailable', "Couldn't read the public pull request's branch on GitHub, so the fix round was not started. Nothing was changed. Press Build again in a moment."],
       ['base_sync_unavailable', "Couldn't bring the branch up to date on GitHub, so the fix round was not started. Nothing was changed. An owner or admin can press Request changes, once no agents are working, to run another round."],
       ['base_sync_conflict', "Main has changed in the same places as this change, so the cloud couldn't bring the branch up to date. Nothing was started. Update the branch on GitHub (fix the conflict there). An owner or admin can press Request changes, once no agents are working, to run another round."],
-      ['check_not_run_out_of_scope', "The check was not run: the last change touched files outside the Spec's file list, so the check did not run. Nothing was started. Build again starts a new build from the same Spec and list. If the extra files are needed, Close this item and file the work again so a new Spec can list them."],
+      ['check_not_run_out_of_scope',"The check was not run: the last change touched files outside the Spec's file list, so the check did not run. Nothing was started. Build again starts a new build from the same Spec and list. If the extra files are needed, Close this item and file the work again so a new Spec can list them."],
       ['check_failed_outside_change', "The check failed in parts of the repo this change didn't touch, so a fix round would not help: the failure comes from the environment or from code that is already on the base branch. Nothing was started. Look at the check's output in the run, then press Build again if it was a one-off, or fix the base branch."],
     ])('FIXROUND-REFRESH-HEAD: a check fix round refused %s moves the item from In progress to Needs a person (the real markBuildNeedsHuman) and the card gives its sentence', async (code, sentence) => {
       const { accountId, userId } = await seedAccountWithMember(admin, { role: 'owner' });

@@ -1211,7 +1211,9 @@ async function buildPhase(args: AdvanceStartArgs, pinned: number | null): Promis
     const recorded = await advanceBuildFailedStep(accountId, workItemId, outcome.tailRunId, outcome.status);
     // D#6 CHECKFIX-SUCCESS-AS-FAILED: the cloud's scope check refused the run's pull request (a file outside the Spec's list): the stop names that result, not a generic failed run.
     const scopeWord = outcome.status === "failed" && (outcome.failureReason === "scope_violation" || outcome.failureReason === "scope_unknown") ? outcome.failureReason : null;
-    await buildStopped(args, outcome.tailRunId, scopeWord === null ? `build_run_${outcome.status}` : `build_${scopeWord}`);
+    // A builder that wrote its account and no report block says so on the card: its pushed work is there to look at (@fx/core BUILD_REPORT_MISSING_STOP_CODE).
+    const stopCode = outcome.failureReason === "report_block_missing" ? "build_report_block_missing" : scopeWord === null ? `build_run_${outcome.status}` : `build_${scopeWord}`;
+    await buildStopped(args, outcome.tailRunId, stopCode);
     await advanceLogStep("advance.failed", { work_item_id: workItemId, run_id: runId, at: "build", reason: scopeWord ?? `run_${outcome.status}`, recorded: recorded.status });
     return { status: "failed", detail: scopeWord === null ? `build_${outcome.status}` : `build_${scopeWord}` };
   }
@@ -1876,6 +1878,11 @@ async function recheckMergeOnly(args: AdvanceStartArgs, input: Parameters<typeof
  * Waits for a fix run to end, restarting it on the new side when its item moved there (D#599 PL-2, keyed by the worker). Answers the run followed last and
  * how it stands: `done` false when the wait ran out.
  */
+/** The closed code a failed fix round is recorded under. A round that wrote no report block has a code of its own, with the card's words (@fx/core FIX_REPORT_MISSING_STOP_CODE). */
+function fixRunCode(fixed: BuildRunOutcome): string {
+  return fixed.failureReason === "report_block_missing" ? "fix_report_block_missing" : `run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_");
+}
+
 async function followFix(args: AdvanceStartArgs, ctx: ReviewCtx, pr: { number: number; headSha: string; branch: string }, round: number, failing: Array<{ role: string; runId: string }>, rereview: number, runId: string, attempt: number, person = false, scan = false): Promise<{ runId: string; fixed: BuildRunOutcome; end?: Result }> {
   const { accountId, userId, workItemId, actionId } = args;
   let waited = 0;
@@ -1952,7 +1959,7 @@ async function scanFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ c
   if (fixed.status === "failed" && fixed.checkNotRun === "out_of_scope") return { end: await stopOutsideScope(args, runId, fixed.tailRunId, "fix") };
   if (fixed.status === "failed" && fixed.checkNotRun === "sandbox_unavailable") return { end: await stopFixNoSandbox(args, runId, fixed.tailRunId, "scan_fix", CHECK_NOT_RUN_SANDBOX_FIX) };
   // A cancelled run (a person, or no room for it) and one a spending limit refused are left as they are; a run that failed of itself halts.
-  if (fixed.status !== "succeeded" && !noCommit) return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"), fixed.status !== "cancelled" && fixed.status !== "refused_spend");
+  if (fixed.status !== "succeeded" && !noCommit) return failed(fixRunCode(fixed), fixed.status !== "cancelled" && fixed.status !== "refused_spend");
   const after = await advanceFindPrStep(next);
   if (!after.ok) {
     await stopped(args, "review_pr", after.reason);
@@ -1963,7 +1970,7 @@ async function scanFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ c
   if (after.headSha === pr.headSha) return { ctx: next };
   const descent = await advanceFixDescentStep(next, pr.headSha, after.headSha);
   if (descent.state !== "descends" && descent.state !== "not_needed") return failed(descent.state === "rewritten" ? "branch_rewritten" : "compare_unavailable");
-  if (fixed.status !== "succeeded") return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"));
+  if (fixed.status !== "succeeded") return failed(fixRunCode(fixed));
   return { ctx: next };
 }
 
@@ -2012,7 +2019,7 @@ async function baseFixRound(args: AdvanceStartArgs, ctx: ReviewCtx): Promise<{ c
     if (now !== null && !now.ok) now = await advanceFindPrStep(ctx);
     if (now === null || !now.ok || now.headSha === pr.headSha) return { end: await stopCannotFix(args, runId, fixed.tailRunId) };
   }
-  if (fixed.status !== "succeeded") return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"));
+  if (fixed.status !== "succeeded") return failed(fixRunCode(fixed));
   const decision = await advanceDecisionStep(accountId, userId, workItemId, args.haltEpoch, fixed.tailRunId);
   if (isHaltReason(decision)) return { end: await haltedEnd(args, "decision") };
   if (decision === "parked") return { end: await waitingOnAnswer(args, fixed.tailRunId) };
@@ -2076,7 +2083,7 @@ async function personFixRound(args: AdvanceStartArgs, ctx: ReviewCtx, answered =
   const noCommit = fixed.status === "failed" && fixed.failureReason === "no_commit";
   if (fixed.status === "failed" && fixed.checkNotRun === "out_of_scope") return { end: await stopOutsideScope(args, runId, fixed.tailRunId, "person_fix") };
   if (fixed.status === "failed" && fixed.checkNotRun === "sandbox_unavailable") return { end: await stopFixNoSandbox(args, runId, fixed.tailRunId, "person_fix", CHECK_NOT_RUN_SANDBOX_CHANGES) };
-  if (fixed.status !== "succeeded" && !noCommit) return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"));
+  if (fixed.status !== "succeeded" && !noCommit) return failed(fixRunCode(fixed));
   const after = await advanceFindPrStep(next);
   if (!after.ok) {
     await stopped(args, "review_pr", after.reason);
@@ -2097,7 +2104,7 @@ async function personFixRound(args: AdvanceStartArgs, ctx: ReviewCtx, answered =
   }
   const descent = await advanceFixDescentStep(next, pr.headSha, after.headSha);
   if (descent.state !== "descends" && descent.state !== "not_needed") return failed(descent.state === "rewritten" ? "branch_rewritten" : "compare_unavailable");
-  if (fixed.status !== "succeeded") return failed(`run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"));
+  if (fixed.status !== "succeeded") return failed(fixRunCode(fixed));
   return fixed.baseFixOwed ? baseFixRound(args, next) : { ctx: next };
 }
 
@@ -2525,7 +2532,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       if (pushedNothing) return stopCannotFix(args, followed.runId, fixed.tailRunId);
     }
     if (fixed.status !== "succeeded" && !noCommit) {
-      await advanceEventStep(accountId, userId, workItemId, { kind: "fix_round_failed", dedupeKey: `fixfail:${pr.headSha}:${actionId}`, code: `run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"), headSha: pr.headSha, runId: fix.runId });
+      await advanceEventStep(accountId, userId, workItemId, { kind: "fix_round_failed", dedupeKey: `fixfail:${pr.headSha}:${actionId}`, code: fixRunCode(fixed), headSha: pr.headSha, runId: fix.runId });
       return { status: "fix_failed", detail: fixed.status };
     }
     // The round's change could not be published because the public main moved where it is and the merge conflicts: one round merges it, then the new head is reviewed.
@@ -2573,7 +2580,7 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     }
     // The fix changed the head. A run that FAILED yet moved the head is not a "no change": it stays a failed fix, as before.
     if (fixed.status !== "succeeded") {
-      await advanceEventStep(accountId, userId, workItemId, { kind: "fix_round_failed", dedupeKey: `fixfail:${pr.headSha}:${actionId}`, code: `run_${fixed.status}`.replace(/[^a-z0-9_]/g, "_"), headSha: pr.headSha, runId: fix.runId });
+      await advanceEventStep(accountId, userId, workItemId, { kind: "fix_round_failed", dedupeKey: `fixfail:${pr.headSha}:${actionId}`, code: fixRunCode(fixed), headSha: pr.headSha, runId: fix.runId });
       return { status: "fix_failed", detail: fixed.status };
     }
   }

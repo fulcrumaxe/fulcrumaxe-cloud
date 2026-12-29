@@ -13,6 +13,7 @@ import { blockingReasons, isQueuedSql, removedByPerson } from './mergeReadiness.
 import { CLOSE_ON_GITHUB_STAGES } from './operatorActions.js';
 import { noCoverSentence, readReviewHold } from './reviewHold.js';
 import { fixedCauseSentence } from './activity.js';
+import { BUILD_REPORT_MISSING_SENTENCE, FIX_REPORT_MISSING_SENTENCE } from './reportMissing.js';
 import { depsHostSql } from '../runActions/depsCause.js';
 import { cleanWorkItemTitle } from './title.js';
 import { stillRedSentence } from './fixStuck.js';
@@ -132,6 +133,8 @@ export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   build_wait_timeout: 'The build ran out of time and was stopped.',
   build_check_rounds_used: "The build's checks kept failing and the automatic fixes are used up.",
   build_scope_violation: "The build changed files outside the Spec's file list, so the pull request was closed and its branch kept. Open the card for the files.",
+  build_report_block_missing: BUILD_REPORT_MISSING_SENTENCE,
+  fix_report_block_missing: FIX_REPORT_MISSING_SENTENCE,
   fix_cannot_in_code: 'A fix round changed nothing: the agent says the finding cannot be fixed in the code. Open the card for the reason.',
   session_overwritten: SESSION_OVERWRITTEN_SENTENCE,
   build_scope_unknown: "The build contained a file change the Spec's file list check cannot judge, so the pull request was closed and its branch kept. Open the card for the details.",

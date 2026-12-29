@@ -192,6 +192,27 @@ export { CLI_MODEL_NAMES, modelIdForCliName };
 export const PROMPT_WRAPPER = 'f="$1"; shift; exec 3<"$f" || exit 97; rm -f -- "$f" || exit 97; exec "$@" <&3 3<&-';
 const SAFE_ARG_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,199}$/;
 
+/** What a session that ended without its answer is told, the one time it is asked for it. No data of any run is in it. */
+export const ASK_FOR_REPORT_PROMPT =
+  "Your session ended without the report block the platform reads, so your work cannot be read. Only that block is missing: text outside it is not read. Do no more work: change nothing, run nothing, push nothing. " +
+  "Reply now with the block and nothing after it, in exactly this shape, with the fields your first instructions ask for:\n" +
+  '<!-- AGENT_OUTPUT -->\n```json\n{"verdict":"...","summary":"..."}\n```\n<!-- /AGENT_OUTPUT -->\n' +
+  "Put your account of the work in its fields. A decision you took or need, if you were told to report decisions, belongs in the block too. " +
+  "Report only what you really did and saw, and say what is not finished or not checked. Never make up a verdict or a result: if you did not reach one, reply with the words NO REPORT and no block.";
+/** The most one ask for the report may take. */
+export const ASK_REPORT_MAX_MS = 90_000;
+/** The least time the run must still have for an ask: its own limit, and room to end and count it, so the ask never turns a clean end into a time limit. */
+const ASK_REPORT_MIN_MS = ASK_REPORT_MAX_MS + 30_000;
+const ASK_REPORT_MAX_TURNS = 3;
+/** The least money left of the run's cap for an ask. */
+const ASK_REPORT_MIN_USD = 0.05;
+/** How long the output of an ask that was ended is read, to count what it used. */
+const ASK_REPORT_COUNT_MS = 10_000;
+/** The most of the asked command's output that is read; a report is small. */
+const ASK_REPORT_MAX_CHARS = 4 * 1024 * 1024;
+/** A word of the CLI's own (`subtype`, `stop_reason`) as it may go into a log line; anything else is left out, so no text of a session gets there. */
+const cliWord = (v: unknown): string | null => (typeof v === "string" && /^[a-z_]{1,40}$/.test(v) ? v : null);
+
 /** Upper bound on any single SDK call, so no port method can hang. */
 export const DEFAULT_SDK_CALL_TIMEOUT_MS = 30_000;
 
@@ -1967,6 +1988,12 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       let lastEnvelope: Record<string, unknown> | undefined = restored?.lastEnvelope ?? undefined;
       /** The `subtype` of that raw `result` line; read for nothing else. */
       let lastResultSubtype: unknown = restored?.lastResultSubtype ?? undefined;
+      /** How the session ended, in fixed words and counts, for the log line of a run that gave no answer: what its last main-thread block was, whether a block marker was seen at all, and how many calls were made that go on beside the session. */
+      const ending = { endedOn: "nothing", markerSeen: false, backgroundCalls: 0, stopReason: null as string | null, turns: null as number | null, resultChars: null as number | null };
+      /** The command that asks for the report, while it runs: a limit or a stop ends it like the run's own. */
+      let asking: SdkCommand | undefined;
+      /** The session ended having written text but no block (set only for a run that gave no answer). */
+      let proseOnly = false;
       /** The first limit the runner's own guard reached (MP-CLOCK/SILENT/TURNS). */
       let limitHit: RunLimit | undefined;
       // RLR-2: the effects that leave this process (warnings, extensions, the kill) live in one monotone record a reader can checkpoint.
@@ -2041,7 +2068,7 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         (limit) => {
           limitHit = limit;
           fx.killIssued = true;
-          void killQuietly(handle.sandboxName, command, runSessionId);
+          void killQuietly(handle.sandboxName, asking ?? command, runSessionId);
           wakeLoop();
         },
         extension,
@@ -2061,6 +2088,32 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       // D#600 CX-1a: measures this command's context from the same lines the meter reads; integers only.
       const ledger = new ContextLedgerCapture(disabledToolsFor(opts.excludes));
       let lastFigure = 0;
+      // Saved with the reader's state: a slice that takes over after the last line has no other way to know the session wrote text.
+      const noteText = (): void => {
+        if (ending.endedOn === "text" || (ending.resultChars ?? 0) > 0) fx.endedInText = true;
+        else delete fx.endedInText;
+      };
+      const noteEnding = (parsed: Record<string, unknown>): void => {
+        if (parsed.type === "result") {
+          ending.stopReason = cliWord(parsed.stop_reason);
+          ending.turns = Number.isSafeInteger(parsed.num_turns) ? (parsed.num_turns as number) : null;
+          ending.resultChars = typeof parsed.result === "string" ? parsed.result.length : null;
+          if ((ending.resultChars ?? 0) > 0) noteText();
+          return;
+        }
+        if (parsed.type !== "assistant" || parsed.parent_tool_use_id != null) return;
+        const content = isPlainObject(parsed.message) && Array.isArray(parsed.message.content) ? parsed.message.content : [];
+        for (const block of content) {
+          if (!isPlainObject(block)) continue;
+          if (block.type === "text") ending.endedOn = typeof block.text === "string" && block.text.trim() !== "" ? "text" : "empty_text";
+          else if (block.type === "thinking" || block.type === "redacted_thinking") ending.endedOn = "thinking";
+          else if (block.type === "tool_use") {
+            ending.endedOn = "tool_use";
+            if (block.name === "Task" || block.name === "Agent" || (isPlainObject(block.input) && block.input.run_in_background === true)) ending.backgroundCalls++;
+          }
+        }
+        noteText();
+      };
       const deliver = async (line: string, catchingUp = false, sourceLine?: number): Promise<void> => {
         if (!catchingUp && (run.stopped || limitHit !== undefined)) return;
         let parsed: unknown;
@@ -2079,6 +2132,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         ledger.observe(parsed);
         const event = dropInvalidUsage(normalizeMessage({ ...opts, backend: backend.name }, parsed, seq++, opts.workdir), reportInvalid);
         const text = event.type === "assistant" || parsed.type === "result" ? event.text : undefined;
+        if (parsed.parent_tool_use_id == null && typeof text === "string" && ENVELOPE_MARKER.test(text)) ending.markerSeen = true;
+        noteEnding(parsed);
         if (parsed.parent_tool_use_id == null && typeof text === "string" && ENVELOPE_MARKER.test(text) && endsWithEnvelopeBlock(text)) {
           const found = extractAgentOutputEnvelope(text);
           saidCheckpoint = found?.verdict === "checkpoint";
@@ -2495,7 +2550,9 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       const meterOnly = async (r: AcceptedRecord): Promise<void> => {
         if (r.kind === "big") return reportInvalid("oversize");
         if (r.kind !== "o" && r.kind !== "tail") return;
-        const line = r.data.toString("utf8").trim();
+        await meterLine(r.data.toString("utf8").trim());
+      };
+      const meterLine = async (line: string): Promise<void> => {
         if (!line) return;
         let parsed: unknown;
         try {
@@ -2554,6 +2611,92 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         } finally {
           if (hidden) raiseFlag("record_mismatch", "echo_hidden");
         }
+      };
+      /** A run that ended well but gave no answer at all: nothing a step can read, and everything it did about to be thrown away. */
+      const unanswered = (): boolean =>
+        lastResult?.type === "result" &&
+        lastResult.agentOutput === undefined &&
+        lastEnvelope === undefined &&
+        (reviewSchema === undefined || (structured == null && !saidCheckpoint));
+      /** Appends a command's stdout to `into`; false once it is past the size cap, where reading stops (what was read is kept). */
+      const readOutput = async (command: SdkCommand, abort: AbortSignal, into: { out: string }): Promise<boolean> => {
+        for await (const entry of command.logs({ signal: abort })) {
+          if (entry.stream !== "stdout" || typeof entry.data !== "string") continue;
+          into.out += entry.data;
+          if (into.out.length > ASK_REPORT_MAX_CHARS) return false;
+        }
+        return true;
+      };
+      /**
+       * Asks the same session, in the same sandbox, for its report, once: `--resume` with the same settings and the same model, a few turns, no built-in tool,
+       * what is left of the run's cap, and at most `ASK_REPORT_MAX_MS` of the run's own time. What it says is read and metered like every other line of the run.
+       * An answer counts only from a command that ended well; otherwise the run stays as it ended, with no answer. A command that did not end by itself (the
+       * time, a stop, a limit, too much output, a failed read) is ended, and what it had printed reaches the meter and nothing else.
+       */
+      const askForReport = async (): Promise<void> => {
+        const report = attach === undefined ? { env: opts.env, capUsd: opts.capUsd, meteredUsd: opts.meteredUsd } : attach.report;
+        const sid = lastResult?.sessionId;
+        const leftMs = startedMs + inForce().maxRunMs - Date.now();
+        if (report === undefined || sid === undefined || !RESUME_SESSION_RE.test(sid) || fx.reportAsked === true) return;
+        if (leftMs < ASK_REPORT_MIN_MS || guard.modelCalls() + ASK_REPORT_MAX_TURNS > inForce().maxModelCalls) return;
+        const leftUsd = Math.floor((report.capUsd - Math.max(report.meteredUsd?.() ?? 0, lastResult!.costUsd ?? 0)) * 10_000) / 10_000;
+        if (leftUsd < ASK_REPORT_MIN_USD) return;
+        fx.reportAsked = true;
+        await checkpoint(true); // saved before the command, so a slice that takes over never asks a second time
+        const kept = { lastResult: lastResult!, lastResultSubtype, structured, lastEnvelope, saidCheckpoint };
+        const read = { out: "" };
+        let whole = false;
+        let exit: number | undefined;
+        try {
+          // The agent ran the repository's code since it was last checked: the same checks as before a resumed round.
+          await checkCliPin(sandbox, report.env, backend);
+          if (opts.workdir !== undefined) await cleanResumed(sandbox, opts.workdir, sid);
+          const promptFile = `/tmp/fx-prompt-${randomUUID()}`;
+          // No `Stop` check here: it ran when the session first ended, and it must not send this one back to work.
+          const { hooks, ...settings } = agentSettingsFor(opts.role, opts.excludes) as { hooks: Record<string, unknown> };
+          const { Stop: _stop, ...otherHooks } = hooks;
+          await guarded("writeFiles", () =>
+            sandbox.writeFiles(
+              [
+                { path: promptFile, content: ASK_FOR_REPORT_PROMPT, mode: 0o600 },
+                { path: FX_AGENT_SETTINGS_PATH, content: JSON.stringify({ ...settings, hooks: otherHooks }), mode: 0o444 },
+                { path: FX_AGENT_MCP_PATH, content: JSON.stringify(FX_AGENT_MCP_CONFIG), mode: 0o444 },
+                { path: FX_LIMIT_HOOK_PATH, content: FX_LIMIT_HOOK_SCRIPT, mode: 0o444 },
+                { path: FX_RUN_LIMITS_PATH, content: limitsFile(), mode: 0o444 },
+              ],
+              { signal: signal() },
+            ),
+          );
+          const argv = backend.buildArgv({ cliModel, maxTurns: Math.min(ASK_REPORT_MAX_TURNS, limits.maxTurns), capUsd: leftUsd, resumeSessionId: sid, tools: [], ...(reviewSchema !== undefined && { jsonSchema: reviewSchema }) });
+          if (run.stopped || limitHit !== undefined) return;
+          asking = await guarded("runCommand", () => sandbox.runCommand({ cmd: "sh", args: ["-c", PROMPT_WRAPPER, "fx-ask", promptFile, ...argv], cwd: opts.workdir, env: report.env, detached: true, signal: signal() }));
+          run.command = asking; // a stop now ends this command
+          // A stop or a limit that fell while the command was being created ends it at once.
+          const ended = run.stopped || limitHit !== undefined ? "stopped" : await orStopped(asking.wait({ signal: AbortSignal.timeout(ASK_REPORT_MAX_MS) }));
+          if (ended !== "stopped") {
+            exit = ended.exitCode;
+            whole = await readOutput(asking, signal(), read);
+          }
+        } catch (err) {
+          // fx-swallow-ok: asking is an attempt to keep the work; one that cannot be made leaves the run as it ended
+          reportError(err, { stage: "run.ask_for_report" });
+        }
+        if (asking === undefined) return;
+        if (!whole) {
+          await killQuietly(handle.sandboxName, asking, runSessionId);
+          const again = { out: "" };
+          if (read.out.length <= ASK_REPORT_MAX_CHARS) await bounded("ask_count", readOutput(asking, AbortSignal.timeout(ASK_REPORT_COUNT_MS), again), ASK_REPORT_COUNT_MS).catch((err: unknown) => reportError(err, { stage: "run.ask_count" }));
+          const lines = (again.out.length > read.out.length ? again.out : read.out).split("\n");
+          lines.pop(); // what follows the last newline: nothing, or a line cut off by the end
+          for (const line of lines) await meterLine(line.trim());
+          return;
+        }
+        // Outside the catch: an abort from `onEvent` (the spend meter) ends the run as it does anywhere else.
+        for (const line of read.out.split("\n").filter((l) => l.trim() !== "")) await deliver(line.trim());
+        const costUsd = lastResult === kept.lastResult ? kept.lastResult.costUsd : kept.lastResult.costUsd === undefined && lastResult!.costUsd === undefined ? undefined : (kept.lastResult.costUsd ?? 0) + (lastResult!.costUsd ?? 0);
+        const answered = exit === 0 && lastResult !== kept.lastResult && lastResult!.type === "result" && !unanswered();
+        if (!answered) ({ lastResult, lastResultSubtype, structured, lastEnvelope, saidCheckpoint } = kept);
+        lastResult = { ...lastResult!, ...(costUsd !== undefined && { costUsd }) };
       };
       let endedByStop = false;
       try {
@@ -2647,6 +2790,14 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
               }
             }
           }
+          // D#6: asked before the sandbox is let go. A deploy verifier's answer is its browser server's file, never the model's words, so it is not asked.
+          if (exitCode === 0 && !run.stopped && limitHit === undefined && !trailerMissing && !launchRefused && !echoUnreadable && !fileAltered && opts.role !== DEPLOY_VERIFIER_ROLE && unanswered()) {
+            const first = { subtype: cliWord(lastResultSubtype), ...ending };
+            // Read before the ask, whose own reply is not the session's answer: did it write text and only leave the block out?
+            proseOnly = fx.endedInText === true;
+            await askForReport();
+            console.log(JSON.stringify({ event: "run.no_answer", run_id: opts.runId, role: opts.role, subtype: first.subtype, stop_reason: first.stopReason, turns: first.turns, result_chars: first.resultChars, ended_on: first.endedOn, marker_seen: first.markerSeen, background_calls: first.backgroundCalls, asked: fx.reportAsked === true, answered: !unanswered() }));
+          }
           // The end is decided here, before any catch-up: a stop requested while the hidden part is counted must not turn a limit or a spend kill into a stop.
           endedByStop = run.stopped;
           if (limitHit !== undefined) {
@@ -2726,6 +2877,8 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
           if (differ !== undefined) console.log(JSON.stringify({ event: "review.verdicts_differ", run_id: opts.runId, role: opts.role, ...differ }));
           return { ...lastResult!, agentOutput: answer };
         }
+        // A builder that wrote its account and no block: told apart from one that wrote nothing, because its pushed work is there to look at.
+        if (proseOnly && opts.role === "executor" && unanswered()) return { ...lastResult!, noReportBlock: true };
         return lastResult!.agentOutput === undefined && lastEnvelope !== undefined ? { ...lastResult!, agentOutput: lastEnvelope } : lastResult!;
       }
       return {

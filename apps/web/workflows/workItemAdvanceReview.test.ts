@@ -1560,6 +1560,12 @@ describe("fix rounds", () => {
     expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "fix_round_failed", code: `run_${status}` }));
   });
 
+  it("a fix run that wrote no report block is recorded under its own code, which has the card's words", async () => {
+    const t = setup(fresh({ verdict: needsFix, rounds: [{ decision: "fix", round: 0, nextRound: 1 }], fixOutcome: { status: "failed", done: true, envelope: null, failureReason: "report_block_missing" } }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "fix_failed", detail: "failed" });
+    expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "fix_round_failed", code: "fix_report_block_missing" }));
+  });
+
   it("a fix run whose check could not get a sandbox is not judged: the item stays at changes requested with its code, nothing is started again and no failed round is recorded", async () => {
     const t = setup(fresh({ verdict: needsFix, rounds: [{ decision: "fix", round: 0, nextRound: 1 }], fixOutcome: { status: "failed", done: true, envelope: null, runtime: "runner", failureReason: "check_failed", checkNotRun: "sandbox_unavailable" } }));
     expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "fix_failed", detail: "check_not_run_sandbox_fix" });

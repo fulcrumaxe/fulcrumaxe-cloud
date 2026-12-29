@@ -22,7 +22,7 @@ export const READ_PAUSE_MAX_MS = 20_000;
  * Left of the invocation's own deadline for what follows the read: an outage waited out after the command exited (the whole bound and one last pause), then the exit
  * sequence, the stop, the measure and the settle.
  */
-export const SLICE_EXIT_RESERVE_MS = READ_OUTAGE_MS + READ_PAUSE_MAX_MS + 150_000;
+export const SLICE_EXIT_RESERVE_MS = READ_OUTAGE_MS + READ_PAUSE_MAX_MS + 150_000 + 105_000; // the last: one ask for a missing report (`ASK_REPORT_MAX_MS`), its end and the count of what it used
 
 export interface ReaderFaults {
   /** The slice whose lease epoch this is dies between two saves, once (epochs only rise, so no later slice matches). */

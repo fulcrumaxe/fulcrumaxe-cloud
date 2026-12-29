@@ -1502,7 +1502,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
             "SELECT payload->>'failureReason' AS reason FROM run_events WHERE account_id = $1 AND run_id = $2 AND kind = 'run.status_changed' AND payload->>'to' = 'failed' ORDER BY seq DESC LIMIT 1",
             [accountId, currentId],
           );
-          if (isDepsCause(e.rows[0]?.reason)) reason = e.rows[0]!.reason;
+          // A builder that wrote no report block says so on the card (report_block_missing).
+          if (isDepsCause(e.rows[0]?.reason) || e.rows[0]?.reason === "report_block_missing") reason = e.rows[0]!.reason;
         }
         // A pass the platform does not count is read as a run that gave no verdict, so the reviewer is run again within the usual bound.
         // Where the cause is fixed (a runner's mark) it is the reason, so the reviewer is not run again.

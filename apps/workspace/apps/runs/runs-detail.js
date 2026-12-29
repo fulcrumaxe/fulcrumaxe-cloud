@@ -717,6 +717,7 @@ const FAILURE_TEXT = {
   review_diff_unavailable: "The change could not be shown against its base branch (no common history, or nothing differs), so no review was run.",
   ...Object.fromEntries(Object.entries(DEPS_CAUSE_LINES).map(([code, line]) => [code, line + ". No model was run."])),
   empty_agent_output: "The agent finished without giving an answer.",
+  report_block_missing: "The agent wrote its account but not the closing report the platform reads, so its result was not read.",
   model_key_broken: "The model key was refused or is no longer valid.",
   sandbox_stopped: "The sandbox was stopped before the run finished.",
   runner_lost: "The runner running this was lost.",

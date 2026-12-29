@@ -85,6 +85,8 @@ export interface NormalizedEvent {
    * final `result` event of a run that emitted one.
    */
   agentOutput?: Record<string, unknown>;
+  /** A builder's final `result` event of a session that wrote text and no report block, also after being asked for it. */
+  noReportBlock?: boolean;
   /**
    * D#600 CX-1b: the context ledger of the command, measured from its stream by `ContextLedgerCapture` and set by a runtime that
    * measures it, on the final `result` event only. Integers and enums; never text or a path.

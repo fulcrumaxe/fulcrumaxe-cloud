@@ -175,6 +175,8 @@ export interface StartDetachedOptions extends Omit<StartOptions, "onEvent" | "sa
    * own defaults, so nothing one run sets reaches another. The port refuses a launch
    * whose `maxRunMs` is not below its sandbox's `timeoutMs` (MP-CLOCK). */
   limits?: Partial<RunLimits>;
+  /** What the caller's meter has seen of this run's model money so far: the ask for a missing report gets what is left of `capUsd`. */
+  meteredUsd?: () => number;
   /**
    * D#2 RLR-5: the run is read in slices by later invocations, not by this one. Called once the agent command exists (and has not been stopped), with its id and
    * start time; the launch then ends without reading a record, `hookFired` resolving with nothing. A failure of the callback fails the launch like any other.
@@ -234,6 +236,8 @@ export interface ReadSliceOptions
   restore?: SliceRestore;
   /** The command's start (epoch ms), used only when there is nothing to restore. */
   startedMs?: number;
+  /** What a session that ends with no answer is asked with: the role's sandbox environment and the run's cap. A re-attach has neither otherwise. Absent: it is not asked. */
+  report?: { env: Record<string, string>; capUsd: number; meteredUsd?: () => number };
   /** Epoch ms at which the slice ends and hands over. */
   untilMs: number;
   /** The command was started asking for a structured answer (saved at its launch). Absent: it was not, whatever this reader's own setting says. */

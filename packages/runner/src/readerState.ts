@@ -113,6 +113,10 @@ export interface SideEffects {
   timeWarned: boolean;
   /** The runner stopped the command at a limit. */
   killIssued: boolean;
+  /** The session was asked, once, for the report it ended without. Absent on a row saved before this and on a run never asked. */
+  reportAsked?: boolean;
+  /** The session's latest turn or result was written text: a slice that takes over still knows that, should it end with no report block. */
+  endedInText?: boolean;
 }
 
 export function createSideEffects(): SideEffects {
@@ -151,6 +155,8 @@ export function mergeSideEffects(a: SideEffects, b: SideEffects): SideEffects {
     timeWindow,
     timeWarned,
     killIssued: a.killIssued || b.killIssued,
+    ...((a.reportAsked === true || b.reportAsked === true) && { reportAsked: true }),
+    ...((a.endedInText === true || b.endedInText === true) && { endedInText: true }),
   };
 }
 
@@ -178,6 +184,8 @@ export function parseSideEffects(raw: unknown): SideEffects {
     timeWindow: count(r.timeWindow, "timeWindow"),
     timeWarned: flag(r.timeWarned, "timeWarned"),
     killIssued: flag(r.killIssued, "killIssued"),
+    ...(r.reportAsked !== undefined && flag(r.reportAsked, "reportAsked") && { reportAsked: true }),
+    ...(r.endedInText !== undefined && flag(r.endedInText, "endedInText") && { endedInText: true }),
   };
 }
 
