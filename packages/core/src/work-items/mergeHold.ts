@@ -1,7 +1,8 @@
 import type { PoolClient } from 'pg';
-import { HOLD_SEEN, LABEL_OFF_REASON, PLATFORM_HOLD_CODE } from './driverEvents.js';
+import { HOLD_SEEN, LABEL_OFF_REASON, NO_DEQUEUE_REASON, PLATFORM_HOLD_CODE } from './driverEvents.js';
 import { readMergeStartHold } from './heldStarts.js';
 import { readPrivateOnlyNeeds } from './privateNeeds.js';
+import { readUnconfirmedRemoval } from './queueRemovalHold.js';
 
 /**
  * A hold against an armed merge: which stages are one, and what the card says about the arm. Read from the recorded facts only; nothing here asks GitHub.
@@ -30,6 +31,7 @@ export const MERGE_HOLD_SENTENCE = {
   ownerUnknown: 'We could not tell who set this pull request to merge on GitHub, so we left it. It may still merge: open the pull request and remove it from the queue or turn off auto-merge.',
   nothingArmed: 'GitHub shows nothing that can merge this now.',
   removed: 'GitHub removed this from its merge queue.',
+  removedUnconfirmed: "We could not confirm that we took this out of GitHub's merge queue, so it stays out. Press Queue again to put it back in once nothing else holds it.",
   alreadyMerged: 'GitHub had already merged this.',
 } as const;
 
@@ -98,6 +100,8 @@ export async function readMergeHoldSentence(client: Pick<PoolClient, 'query'>, a
   const since = facts.slice(armAt + 1);
   const merged = since.find((f) => f.kind === 'merged_via_queue');
   if (merged) return item.halted_at !== null && item.halted_at <= merged.at ? mergedBeforeHoldSentence(merged.at, item.halted_at) : null;
+  // Said before and after the hold is lifted: only a press ends this.
+  if (arm !== null && item.stage !== 'merged' && since.some((f) => f.kind === 'merge_dequeued') && (await readUnconfirmedRemoval(client, accountId, workItemId))) return MERGE_HOLD_SENTENCE.removedUnconfirmed;
   const held =
     item.halted_at !== null ||
     HELD_STAGES.includes(item.stage) ||
@@ -112,7 +116,8 @@ export async function readMergeHoldSentence(client: Pick<PoolClient, 'query'>, a
   // Shown after the hold is lifted too, until something is armed again.
   if (!held) return since.some((f) => f.code === HOLD_SEEN.queuedAgain) ? null : takenSentence;
   // The newest word on the arm. A removal after our own take-back is GitHub reporting it; one found before a Stop says nothing about what Stop found.
-  let last = since.filter((f) => !(taken !== undefined && f.kind === 'merge_dequeued' && f.code !== PLATFORM_HOLD_CODE)).pop();
+  const dequeued = taken !== undefined && taken.reasons?.includes(NO_DEQUEUE_REASON) !== true;
+  let last = since.filter((f) => !(dequeued && f.kind === 'merge_dequeued' && f.code !== PLATFORM_HOLD_CODE)).pop();
   if (last !== undefined && last.code !== PLATFORM_HOLD_CODE && item.halted_at !== null && last.at < item.halted_at) last = undefined;
   // What a label left standing says nothing about a hold that came after it.
   if (last?.code === HOLD_SEEN.stillArmed) last = undefined;

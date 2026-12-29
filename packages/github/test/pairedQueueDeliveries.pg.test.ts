@@ -329,16 +329,16 @@ describe('a paired public pull request: queue deliveries reach the item [pg]', (
     }
   });
 
-  it("every report of a removal that arrives after either kind of record, and before the take-back is written down, is its answer", async () => {
+  it("one answered take-back answers only the first report of a removal after either kind of record; the second is a person's", async () => {
     for (const i of INTENTS) {
       const item = await armed();
       await intent(item.workItemId, i);
-      // The second one is not the first removal after the record, so only the finished take-back answers it.
       await deliver(item, 'dequeued', { reason: 'MANUAL', sender: 'Bot' });
       await deliver(item, 'dequeued', { reason: 'MANUAL', sender: 'Bot' });
       await takeBack(item.workItemId);
       expect(await events(item.workItemId, 'merge_dequeued'), i[0]).toHaveLength(3);
-      expect(await counted(item.workItemId), i[0]).toEqual([]);
+      expect(await counted(item.workItemId), i[0]).toEqual([{ reasons: ['actor_user'] }]);
+      expect(await held(item.workItemId), i[0]).toBe('person');
     }
   });
 

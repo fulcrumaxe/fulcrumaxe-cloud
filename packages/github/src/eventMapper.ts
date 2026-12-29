@@ -14,7 +14,7 @@ import { recordStage } from '@fx/core/src/work-items/recordStage.js';
 import { landedInDefaultBranch, recordPublicMerge } from '@fx/core/src/repos/planePushRecord.js';
 import { recordStackedMergeOffMain } from '@fx/core/src/work-items/stackedMerge.js';
 import { cleanWorkItemTitle } from '@fx/core/src/work-items/title.js';
-import { DEQUEUE_SUCCESS_CODES, HEAD_UNKNOWN, HOLD_SEEN, PLATFORM_HOLD_CODE, dequeueReasonCode, queueRemovalActor, enqueuedHead, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
+import { DEQUEUE_SUCCESS_CODES, HEAD_UNKNOWN, HOLD_SEEN, PLATFORM_HOLD_CODE, QUEUE_FAILURE_CODES, dequeueReasonCode, queueRemovalActor, enqueuedHead, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
 import { removeIntentRecent } from '@fx/core/src/work-items/queueIntent.js';
 import { reportError } from '@fx/telemetry';
 import { IllegalStageTransitionError } from '@fx/core/src/work-items/stages.js';
@@ -177,7 +177,7 @@ export interface TransitionPrEvent {
 }
 
 /** Removal reasons that name GitHub's own cause, whoever the sender is: a delivery that cannot be tied to what was sent is still GitHub's when it carries one. */
-const GITHUB_OWN_CAUSES: ReadonlySet<string> = new Set(['merge_conflict', 'ci_failure', 'ci_timeout', 'failed_checks', 'branch_protections', 'git_tree_invalid', 'invalid_merge_commit']);
+const GITHUB_OWN_CAUSES: ReadonlySet<string> = new Set(QUEUE_FAILURE_CODES);
 
 /**
  * D#694 B6-3: who removed a pull request from the merge queue. The host's own reason is the primary signal: `manual` is a person. Only when the host gave no reason does the

@@ -7,7 +7,7 @@ import { readPrivateOnlyNeeds } from "@fx/core/src/work-items/privateNeeds.js";
 import { SPEC_JUDGED_CODE, specApprovedSql } from "@fx/core/src/work-items/specApproval.js";
 import { GATE_ASK_HELD, readMergeStartHold, recordHeldStart } from "@fx/core/src/work-items/heldStarts.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
-import { HOLD_SEEN, PLATFORM_HOLD_CODE, TAKE_BACK_ASKED_CODE, TAKE_BACK_ASKED_KEY, LABEL_OFF_REASON, recordDriverEvent,SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
+import { HOLD_SEEN, PLATFORM_HOLD_CODE, TAKE_BACK_ASKED_CODE, TAKE_BACK_ASKED_KEY, LABEL_OFF_REASON, NO_DEQUEUE_REASON, DEQUEUE_REFUSED_REASON, TAKE_BACK_ASK_KEY, recordDriverEvent,SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
 import type { ArmActor, ArmPort, ArmReading, MergeGateGitHubPort } from "@fx/pipeline";
 
 /**
@@ -253,17 +253,26 @@ const asksGateAgain = (kind: HoldKind): boolean => kind === "start" || kind === 
 /**
  * The merge gate is asked once when this hold is gone (heldStarts.ts). Recorded BEFORE GitHub is asked to take the arm back, so a reply that is lost, a removal
  * delivery that never comes and a process that dies all leave the same record; `reaskMergeGate` works from it. Keyed by the arm.
+ * A process that dies between this and the answer leaves the take-back unconfirmed: a removal then holds until a person presses.
  */
 async function askLater(c: PoolClient, accountId: string, workItemId: string, held: Held): Promise<void> {
   if (held.arm === null) return;
   // Every take-back is recorded before it is sent, so a removal older than it is not read as its answer. A start or check hold's record also asks the gate again: it
   // is the one writer of the commit's status, and for a check hold found from the rows nothing else would ask it.
   // A label's asks too: the gate records that the label holds, which is what its removal asks from.
+  // The same arm can be taken back again (auto-merge switched on again leaves no new arm): once anything was found since the arm, that is a new record.
+  const { rows } = await c.query<{ n: string }>(
+    `SELECT count(*) AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND seq > $3
+        AND ((kind = 'platform_check' AND code = ANY($4::text[])) OR (kind = 'merge_dequeued' AND code = $5))`,
+    [accountId, workItemId, held.arm.seq, Object.values(HOLD_SEEN), PLATFORM_HOLD_CODE],
+  );
+  const found = Number(rows[0]?.n ?? 0);
+  const armKey = found === 0 ? held.arm.seq : `${held.arm.seq}:${found}`;
   if (!asksGateAgain(held.hold.kind)) {
-    await recordDriverEvent(c, accountId, { workItemId, kind: "platform_check", code: TAKE_BACK_ASKED_CODE, dedupeKey: `${TAKE_BACK_ASKED_KEY}${held.arm.seq}` });
+    await recordDriverEvent(c, accountId, { workItemId, kind: "platform_check", code: TAKE_BACK_ASKED_CODE, dedupeKey: `${TAKE_BACK_ASKED_KEY}${armKey}` });
     return;
   }
-  await recordHeldStart(c, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `held:dq:arm:${held.arm.seq}` });
+  await recordHeldStart(c, accountId, { workItemId, code: GATE_ASK_HELD, dedupeKey: `${TAKE_BACK_ASK_KEY}${armKey}` });
 }
 
 /** A read or a take-back that did not answer: tried again while there is an arm to sweep, and given up RETRY_FOR_MS after this hold's first such answer since anything else was found. */
@@ -344,6 +353,10 @@ export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHu
     // Refused: no retry can do it. Thrown: not answered, so tried again.
     let refused = false;
     let lost = false;
+    // Only this makes a removal ours: GitHub answered our dequeue with success.
+    let dequeued = false;
+    // GitHub refused the dequeue itself: we know the entry was not taken out by us.
+    let entryRefused = false;
     if (takeAuto || takeEntry) await write((c) => askLater(c, accountId, workItemId, read));
     // Auto-merge first: it would put a removed entry straight back.
     if (takeAuto) {
@@ -357,7 +370,8 @@ export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHu
     if (takeEntry) {
       try {
         const out = await github.dequeuePullRequest?.(pr);
-        if (out === undefined || (!out.dequeued && out.reason !== "not_queued")) refused = true;
+        dequeued = out?.dequeued === true;
+        if (out === undefined || (!out.dequeued && out.reason !== "not_queued")) refused = entryRefused = true;
         // "Not in the queue" can be GitHub having merged it meanwhile: the label is never said to hold a merged one.
         else if (!out.dequeued && hold.kind === "label" && (await github.readArm(pr)).merged) {
           await write((c) => record(c, accountId, workItemId, read, { code: HOLD_SEEN.merged }, extra));
@@ -377,12 +391,13 @@ export async function disarmHeld(deps: { pool: Pool; openGitHub: OpenDisarmGitHu
     if (unsettled) lost = true;
     const unknown = unsettled ? [] : left("unknown");
     await write(async (c) => {
-      if (!refused && !failedTake && (takeAuto || takeEntry)) {
-        await record(c, accountId, workItemId, read, { code: PLATFORM_HOLD_CODE }, { ...extra, ...(takeEntry ? { queueEntryId: reading.entryId! } : {}) });
+      // A dequeue that succeeded is written down even where auto-merge could not be switched off.
+      if (dequeued || (!refused && !failedTake && (takeAuto || takeEntry))) {
+        await record(c, accountId, workItemId, read, { code: PLATFORM_HOLD_CODE, ...(dequeued ? {} : { reasons: [NO_DEQUEUE_REASON] }) }, { ...extra, ...(takeEntry ? { queueEntryId: reading.entryId! } : {}) });
       }
       if (persons.length > 0) await record(c, accountId, workItemId, read, { code: HOLD_SEEN.personLeft, reasons: persons }, extra);
       if (unknown.length > 0) await record(c, accountId, workItemId, read, { code: HOLD_SEEN.ownerUnknown, reasons: unknown }, extra);
-      if (refused) await record(c, accountId, workItemId, read, { code: HOLD_SEEN.couldNot }, extra);
+      if (refused) await record(c, accountId, workItemId, read, { code: HOLD_SEEN.couldNot, ...(entryRefused ? { reasons: [DEQUEUE_REFUSED_REASON] } : {}) }, extra);
       else if (lost) await record(c, accountId, workItemId, read, await unanswered(c, accountId, workItemId, read), extra);
     });
     if (asksGateAgain(hold.kind) && (takeAuto || takeEntry)) await markWorkPending("stage-resume-sweep");

@@ -142,26 +142,57 @@ export const TAKE_BACK_ASK_KEY = 'held:dq:arm:';
 /** `platform_check`: the same record for a hold that starts nothing again, so it has its own code and key (holdDisarm.ts), with the arm's sequence after the key. */
 export const TAKE_BACK_ASKED_CODE = 'take_back_asked';
 export const TAKE_BACK_ASKED_KEY = 'held:asked:arm:';
+/** A reason on a `platform_hold` fact: GitHub did not answer a dequeue of ours with success (only auto-merge was switched off, or the entry was already gone). */
+export const NO_DEQUEUE_REASON = 'no_dequeue';
+
+/** A reason on a `hold_could_not` record: GitHub refused our dequeue, so we know we did not take the entry out. */
+export const DEQUEUE_REFUSED_REASON = 'dequeue_refused';
+/** The queue's own failure reasons, a closed list. A removal carrying one is GitHub's doing, whoever the sender is; any other may be ours when our answer was lost. */
+export const QUEUE_FAILURE_CODES: readonly string[] = ['merge_conflict', 'ci_failure', 'ci_timeout', 'failed_checks', 'branch_protections', 'git_tree_invalid', 'invalid_merge_commit'];
+
+/** SQL, true when `a` is a record made before a take-back of the arm that was newest when removal `r` was recorded. The arm's sequence is the key's fourth part. */
+const takeBackAskSql = (a: string, r: string): string =>
+  `${a}.account_id = ${r}.account_id AND ${a}.work_item_id = ${r}.work_item_id AND ${a}.kind = 'platform_check' AND ${a}.code IN ('gate_ask_held', '${TAKE_BACK_ASKED_CODE}')
+   AND (starts_with(${a}.dedupe_key, '${TAKE_BACK_ASK_KEY}') OR starts_with(${a}.dedupe_key, '${TAKE_BACK_ASKED_KEY}'))
+   AND split_part(${a}.dedupe_key, ':', 4) = (SELECT max(e.seq)::text FROM (SELECT seq FROM work_item_driver_events WHERE account_id = ${r}.account_id AND work_item_id = ${r}.work_item_id AND kind = 'merge_enqueued' AND seq < ${r}.seq) e)`;
+
+/** SQL, true when `h` records a dequeue of the head of removal `r` that GitHub answered with success. */
+export const answeredDequeueSql = (h: string, r: string): string =>
+  `${h}.account_id = ${r}.account_id AND ${h}.work_item_id = ${r}.work_item_id AND ${h}.kind = 'merge_dequeued' AND ${h}.code = '${PLATFORM_HOLD_CODE}' AND ${h}.head_sha = ${r}.head_sha AND NOT ('${NO_DEQUEUE_REASON}' = ANY(${h}.reasons))
+   AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND (n.kind = 'merge_enqueued' OR (n.kind = 'platform_check' AND n.code = '${HOLD_SEEN.queuedAgain}')) AND n.seq > least(${h}.seq, ${r}.seq) AND n.seq < greatest(${h}.seq, ${r}.seq))`;
+
 /**
- * SQL, true when removal `r` answers a hold's take-back: GitHub reports our dequeue as a removal of its own, so it says nothing about a person or about the queue.
- *  - the take-back is on record as done, with no enqueue between (GitHub's own report of a queuing again counts as one). A removal recorded before the take-back only counts
- *    if it came after the platform recorded that it was about to take the arm back: an older one is someone else's, and the platform found nothing left to take. Nor does it
- *    count once a read since that record found the take-back could not be made: the record was for that attempt, and a later one that succeeds says nothing about it;
- *  - or its reply was lost: the record made before the call is all there is, and this is the first removal after it. A take-back GitHub refused, an entry queued again since
- *    a removal by the Remove button and one after the hold ended with the arm still standing are not that. Whose removal it was cannot be known then, so it is not read as anyone's.
+ * SQL, true when removal `r` is our own dequeue: it says nothing about a person or about the queue. The take-back's own fact is one; so is GitHub's report of it,
+ * before or after the answer: the FIRST removal since the record made before an answered dequeue (since the answer, where there is no such record). A report that
+ * comes before the answer needs that record. One answer excuses one removal, and never the Remove button's.
  */
 export const answersPlatformHoldSql = (r: string): string =>
-  `(EXISTS (SELECT 1 FROM work_item_driver_events h WHERE h.account_id = ${r}.account_id AND h.work_item_id = ${r}.work_item_id AND h.kind = 'merge_dequeued' AND h.code = '${PLATFORM_HOLD_CODE}' AND h.head_sha = ${r}.head_sha
-       AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND (n.kind = 'merge_enqueued' OR (n.kind = 'platform_check' AND n.code = '${HOLD_SEEN.queuedAgain}')) AND n.seq > least(h.seq, ${r}.seq) AND n.seq < greatest(h.seq, ${r}.seq))
-       AND (h.seq <= ${r}.seq OR EXISTS (SELECT 1 FROM work_item_driver_events i WHERE i.account_id = ${r}.account_id AND i.work_item_id = ${r}.work_item_id AND i.kind = 'platform_check' AND i.code IN ('gate_ask_held', '${TAKE_BACK_ASKED_CODE}') AND i.seq < ${r}.seq
-             AND i.dedupe_key IN (SELECT key || max(e.seq)::text FROM work_item_driver_events e CROSS JOIN (VALUES ('${TAKE_BACK_ASK_KEY}'), ('${TAKE_BACK_ASKED_KEY}')) AS keys(key)
-                   WHERE e.account_id = ${r}.account_id AND e.work_item_id = ${r}.work_item_id AND e.kind = 'merge_enqueued' AND e.seq < ${r}.seq GROUP BY key)
-             AND NOT EXISTS (SELECT 1 FROM work_item_driver_events c WHERE c.account_id = ${r}.account_id AND c.work_item_id = ${r}.work_item_id AND c.kind = 'platform_check' AND c.code = '${HOLD_SEEN.couldNot}' AND c.seq > i.seq AND c.seq < ${r}.seq))))
-    OR (NOT ('${ACTOR_YOU}' = ANY(${r}.reasons))
-       AND EXISTS (SELECT 1 FROM work_item_driver_events k WHERE k.account_id = ${r}.account_id AND k.work_item_id = ${r}.work_item_id AND k.kind = 'platform_check' AND k.code = 'gate_ask_held' AND k.seq < ${r}.seq
-         AND k.dedupe_key = '${TAKE_BACK_ASK_KEY}' || (SELECT max(e.seq) FROM work_item_driver_events e WHERE e.account_id = ${r}.account_id AND e.work_item_id = ${r}.work_item_id AND e.kind = 'merge_enqueued' AND e.seq < ${r}.seq)::text
-         AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND n.seq > k.seq AND n.seq < ${r}.seq
-               AND (n.kind = 'merge_dequeued' OR (n.kind = 'platform_check' AND n.code IN ('${HOLD_SEEN.couldNot}', '${HOLD_SEEN.queuedAgain}', '${HOLD_SEEN.stillArmed}')))))))`;
+  `(COALESCE(${r}.code, '') = '${PLATFORM_HOLD_CODE}' OR (NOT ('${ACTOR_YOU}' = ANY(${r}.reasons)) AND EXISTS (SELECT 1 FROM work_item_driver_events h WHERE ${answeredDequeueSql('h', r)}
+     AND NOT EXISTS (SELECT 1 FROM work_item_driver_events j WHERE ${takeBackAskSql('j', r)} AND j.seq > ${r}.seq AND j.seq < h.seq)
+     AND (h.seq <= ${r}.seq OR EXISTS (SELECT 1 FROM work_item_driver_events i WHERE ${takeBackAskSql('i', r)} AND i.seq < ${r}.seq
+       AND NOT EXISTS (SELECT 1 FROM work_item_driver_events c WHERE c.account_id = ${r}.account_id AND c.work_item_id = ${r}.work_item_id AND c.kind = 'platform_check' AND c.code = '${HOLD_SEEN.couldNot}' AND c.seq > i.seq AND c.seq < ${r}.seq)))
+     AND NOT EXISTS (SELECT 1 FROM work_item_driver_events q WHERE q.account_id = ${r}.account_id AND q.work_item_id = ${r}.work_item_id AND q.kind = 'merge_dequeued'
+           AND NOT (COALESCE(q.code, '') = ANY(ARRAY['${[PLATFORM_HOLD_CODE, ...DEQUEUE_SUCCESS_CODES].join("', '")}'])) AND q.seq < ${r}.seq
+           AND q.seq > COALESCE((SELECT max(a.seq) FROM work_item_driver_events a WHERE ${takeBackAskSql('a', r)} AND a.seq < least(${r}.seq, h.seq)), h.seq)))))`;
+
+/**
+ * SQL, true when removal `r` follows a take-back of ours for that arm and carries none of the queue's own failure reasons: unless `answersPlatformHoldSql` says it
+ * is ours, it holds like a person's (queueRemovalHold.ts). A record since that the entry is still armed, or that GitHub refused the dequeue, ends the take-back.
+ */
+export const unconfirmedTakeBackSql = (r: string): string =>
+  `(NOT (COALESCE(${r}.code, '') = ANY(ARRAY['${QUEUE_FAILURE_CODES.join("', '")}'])) AND NOT ('${ACTOR_YOU}' = ANY(${r}.reasons))
+    AND EXISTS (SELECT 1 FROM work_item_driver_events k WHERE ${takeBackAskSql('k', r)} AND k.seq < ${r}.seq
+      AND NOT EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = ${r}.account_id AND n.work_item_id = ${r}.work_item_id AND n.seq > k.seq AND n.kind = 'platform_check'
+            AND ((n.code IN ('${HOLD_SEEN.queuedAgain}', '${HOLD_SEEN.stillArmed}') AND n.seq < ${r}.seq) OR (n.code = '${HOLD_SEEN.couldNot}' AND '${DEQUEUE_REFUSED_REASON}' = ANY(n.reasons)))
+            AND NOT EXISTS (SELECT 1 FROM work_item_driver_events e WHERE e.account_id = ${r}.account_id AND e.work_item_id = ${r}.work_item_id AND e.kind = 'merge_enqueued' AND e.seq > k.seq AND e.seq < n.seq))))`;
+
+/**
+ * SQL, true when GitHub's report of removal `r` is here before anything about the take-back it follows: our own answer is still to come. It is not counted against
+ * the queue's one retry until then (the merge check is held all the while, `unconfirmedTakeBackSql`).
+ */
+const takeBackInFlightSql = (r: string): string =>
+  `(${unconfirmedTakeBackSql(r)} AND NOT EXISTS (SELECT 1 FROM work_item_driver_events k JOIN work_item_driver_events o ON o.account_id = k.account_id AND o.work_item_id = k.work_item_id AND o.seq > k.seq
+      WHERE ${takeBackAskSql('k', r)} AND k.seq < ${r}.seq AND (o.code = '${PLATFORM_HOLD_CODE}' OR (o.kind = 'platform_check' AND o.code = ANY(ARRAY['${Object.values(HOLD_SEEN).join("', '")}'])))))`;
 /** D#694 B6-2: dequeue reasons that are the queue's success (GitHub dequeues an entry it merged): they end nothing and stop nothing. */
 export const DEQUEUE_SUCCESS_CODES: readonly string[] = ['merge', 'already_merged'];
 /**
@@ -205,7 +236,7 @@ export async function listHeadRemovals(client: Pick<PoolClient, 'query'>, accoun
   const { rows } = await client.query<{ reasons: string[] }>(
     `SELECT r.reasons FROM work_item_driver_events r
       WHERE r.account_id = $1 AND r.work_item_id = $2 AND r.kind = 'merge_dequeued' AND r.head_sha = $3 AND r.pr_number = $5 AND NOT (COALESCE(r.code, '') = ANY($4::text[]))
-        AND ($6::boolean OR NOT ${answersPlatformHoldSql('r')})
+        AND ($6::boolean OR NOT (${answersPlatformHoldSql('r')} OR ${takeBackInFlightSql('r')}))
         AND ($6::boolean
              OR (r.seq > COALESCE((SELECT max(q.seq) FROM work_item_driver_events q WHERE q.account_id = $1 AND q.work_item_id = $2 AND q.kind = 'merge_enqueued' AND q.head_sha = $3 AND q.pr_number = $5 AND $7 = ANY(q.reasons)), 0)
                  AND r.created_at > COALESCE(${queueAuditAtSql(QUEUE_AGAIN_ACTION, '$2', '$5', '$3')}, '-infinity'::timestamptz)))${opts.all === true ? '' : `

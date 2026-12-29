@@ -1,6 +1,6 @@
 import { protectedFileNote } from './driverEvents.js';
 import type { PoolClient } from 'pg';
-import { DEQUEUE_SUCCESS_CODES, DEQUEUE_UNSPECIFIED, PLATFORM_HOLD_CODE, answersPlatformHoldSql } from './driverEvents.js';
+import { DEQUEUE_SUCCESS_CODES, DEQUEUE_UNSPECIFIED, PLATFORM_HOLD_CODE, answersPlatformHoldSql, unconfirmedTakeBackSql } from './driverEvents.js';
 import { ACTOR_YOU } from './queueIntent.js';
 
 /**
@@ -134,24 +134,30 @@ export async function readMergeQueueState(client: Pick<PoolClient, 'query'>, acc
   );
   const enq = rows[0];
   if (!enq || enq.head_sha === null || enq.pr_number === null) return null;
-  const after = await client.query<{ kind: string; code: string | null; reasons: string[]; head_sha: string | null; created_at: Date; ours: boolean }>(
-    `SELECT f.kind, f.code, f.reasons, f.head_sha, f.created_at, (f.kind = 'merge_dequeued' AND ${answersPlatformHoldSql('f')}) AS ours FROM work_item_driver_events f
+  const after = await client.query<{ kind: string; code: string | null; reasons: string[]; head_sha: string | null; created_at: Date; ours: boolean; unconfirmed: boolean }>(
+    `SELECT f.kind, f.code, f.reasons, f.head_sha, f.created_at, (f.kind = 'merge_dequeued' AND ${answersPlatformHoldSql('f')}) AS ours,
+            (f.kind = 'merge_dequeued' AND ${unconfirmedTakeBackSql('f')}) AS unconfirmed FROM work_item_driver_events f
       WHERE f.account_id = $1 AND f.work_item_id = $2 AND f.seq > $3 AND f.pr_number = $4 AND f.kind IN ('merged_via_queue', 'merge_dequeued', 'pr_head_pushed', 'escalated') ORDER BY f.seq`,
     [accountId, workItemId, enq.seq, enq.pr_number],
   );
+  let takenBack = false;
   for (const f of after.rows) {
     if (f.kind === 'merged_via_queue') return null;
-    // Taken back for a hold: not waiting in the queue, and not a removal by anyone there. The hold's own sentence says what happened.
-    if (f.kind === 'merge_dequeued' && f.head_sha === enq.head_sha && (f.code === PLATFORM_HOLD_CODE || f.ours)) return null;
+    // Taken back for a hold: not waiting in the queue, and not a removal by anyone there. The hold's own sentence says what happened. A later removal still counts.
+    if (f.kind === 'merge_dequeued' && f.head_sha === enq.head_sha && (f.code === PLATFORM_HOLD_CODE || f.ours)) {
+      takenBack = true;
+      continue;
+    }
     if (f.kind === 'merge_dequeued' && f.head_sha === enq.head_sha && !DEQUEUE_SUCCESS_CODES.includes(f.code ?? '')) {
-      const removed_by = f.reasons.includes(ACTOR_YOU) ? 'you' : f.reasons.includes('actor_user') ? 'person' : f.reasons.includes('actor_unknown') ? 'unknown' : 'github';
+      const removed_by = f.reasons.includes(ACTOR_YOU) ? 'you' : f.reasons.includes('actor_user') ? 'person' : f.reasons.includes('actor_unknown') || f.unconfirmed ? 'unknown' : 'github';
       const reason = removed_by === 'github' && f.code !== null && f.code !== DEQUEUE_UNSPECIFIED ? { reason: f.code } : {};
       return { state: 'removed', removed_by, ...reason, at: f.created_at.toISOString() };
     }
+    if (takenBack) continue;
     if (f.kind === 'escalated' && f.code === NO_ANSWER_CODE && f.head_sha === enq.head_sha) return { state: 'no_answer', at: f.created_at.toISOString() };
     if (f.kind === 'pr_head_pushed' && f.head_sha !== enq.head_sha) return { state: 'not_in_queue', at: f.created_at.toISOString() };
   }
-  return { state: 'queued', at: enq.created_at.toISOString() };
+  return takenBack ? null : { state: 'queued', at: enq.created_at.toISOString() };
 }
 
 // ---- D#519 MQ4-d: what the card says about a merge-conflict fix round, derived on this read (never stored) -----------------------------------------------
