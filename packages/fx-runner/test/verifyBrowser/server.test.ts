@@ -400,6 +400,17 @@ describe("the two rule sets give one verdict on the same answers", () => {
     expect(parseEnvelope(answer).ok).toBe(ok);
   });
 
+  it("refuses an answer given as an object over the size limit, as it does a string", () => {
+    expect(groundAnswer(point({ extra: "x".repeat(1_100_000) }), trace)).toEqual({ ok: false, reason: "too_large" });
+  });
+
+  it("refuses an id the check does not have, naming the ids it has; with no list every id is taken", async () => {
+    const answer = { journeys: [{ ...good.journeys[0], id: "c7", result: "blocked", steps: [] }] };
+    const r = rig(PAGES, { journeyIds: new Set(["c1", "c2"]) }, false);
+    const refused = JSON.stringify(await r.call("submit_answer", { envelope: answer }));
+    expect(refused).toContain("journey 0: unknown_journey. This check has only these ids: c1, c2.");
+    expect(refused).not.toContain("c7");
+  });
   it("holds the cloud's words for a person's step", () => {
     expect([...FOR_PERSON_WORDS].sort()).toEqual(Object.keys(FOR_PERSON).sort());
   });

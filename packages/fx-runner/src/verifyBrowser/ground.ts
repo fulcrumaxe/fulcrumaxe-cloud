@@ -59,6 +59,7 @@ function stepProblem(journey: string, step: unknown, trace: Pick<Trace, "sawFact
  */
 export function groundAnswer(raw: unknown, trace: Pick<Trace, "sawFact" | "sawNumber">, opts: { signedInAs?: boolean } = {}): Verdict {
   let value = raw;
+  if (typeof raw === "object" && raw !== null && Buffer.byteLength(JSON.stringify(raw), "utf8") > MAX_ENVELOPE_BYTES) return { ok: false, reason: "too_large" };
   if (typeof raw === "string") {
     if (Buffer.byteLength(raw, "utf8") > MAX_ENVELOPE_BYTES) return { ok: false, reason: "too_large" };
     try {

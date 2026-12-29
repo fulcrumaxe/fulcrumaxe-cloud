@@ -8,6 +8,25 @@ export const NO_CHANGE_FAILURE_CODE = 'no_change';
 /** How the transition of an item closed for it begins. */
 export const NO_CHANGE_CLOSE_REF_PREFIX = 'no_change:';
 export const NOTHING_NEEDED_CHANGING = 'Nothing needed changing.';
+/** How the transition of a follow-up begins that was closed because it can only be done once something else exists. */
+export const WAITS_CLOSE_REF_PREFIX = 'waits_for:';
+
+export type NotFeasibleKind = 'nothing_to_change' | 'waits_for';
+
+/**
+ * Which of the two "nothing to do now" answers a short Spec run gave, from its own fixed field. Never read from its prose: any other value, a missing field, or an
+ * answer that did not say `feasible: false` is null, and the item then waits for a person.
+ */
+export function notFeasibleKind(envelope: unknown): NotFeasibleKind | null {
+  const e = envelope !== null && typeof envelope === 'object' && !Array.isArray(envelope) ? (envelope as Record<string, unknown>) : {};
+  return e.feasible === false && (e.not_feasible_kind === 'nothing_to_change' || e.not_feasible_kind === 'waits_for') ? e.not_feasible_kind : null;
+}
+
+/** The card's words for a follow-up closed to wait. `reason` is already made safe for display, or null. */
+export function waitsSentence(reason: string | null): string {
+  const what = 'This can only be done once something the project does not have yet exists, so it was closed. Reopen it once that exists.';
+  return reason === null ? what : `${what} The agent's reason: ${reason}`;
+}
 
 /** The agent's own reason: the field it was asked for, else its summary; null when it gave neither. Model text. */
 export function noChangeReason(envelope: unknown): string | null {

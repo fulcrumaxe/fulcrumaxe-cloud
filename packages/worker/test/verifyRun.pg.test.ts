@@ -542,7 +542,6 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
         ["hollow pass (no evidence)", "succeeded", { journeys: [pass("c1", { steps: [] }), pass("c2")] }, "hollow_pass"],
         ["a blocked journey", "succeeded", { journeys: [pass("c1"), pass("c2", { result: "blocked" })] }, "journey_blocked"],
         ["a missing journey", "succeeded", { journeys: [pass("c1")] }, "journeys_missing"],
-        ["an unknown journey", "succeeded", { journeys: [pass("c1"), pass("c2"), pass("c9")] }, "envelope_rejected"],
         ["an extra key", "succeeded", { journeys: [pass("c1"), pass("c2")], note: "x" }, "envelope_rejected"],
         ["no envelope", "succeeded", undefined, "envelope_rejected"],
         ["a job that failed", "failed", { journeys: [pass("c1"), pass("c2")] }, "run_failed"],
@@ -568,7 +567,6 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
         admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'runner.event', $3::jsonb)`, [a.accountId, runId, JSON.stringify({ seq: 0, ts: new Date().toISOString(), type: "run_ended", ...payload })]);
       const cases: Array<[string, string, unknown, Record<string, unknown> | null, string, string | null]> = [
         ["no envelope (a tool-less turn)", "succeeded", undefined, null, "envelope_rejected", "bad_shape"],
-        ["an unknown journey", "succeeded", { journeys: [pass("c1"), pass("c2"), pass("c9")] }, null, "envelope_rejected", "unknown_journey"],
         ["an extra key", "succeeded", { journeys: [pass("c1"), pass("c2")], note: "x" }, null, "envelope_rejected", "extra_key"],
         ["the browser server was down", "failed", undefined, { reason: "runner_setup", detail: "verify_browser_unavailable" }, "run_failed", "verify_browser_unavailable"],
         ["no answer handed in", "failed", undefined, { reason: "runner_setup", detail: "verify_answer_missing" }, "run_failed", "verify_answer_missing"],

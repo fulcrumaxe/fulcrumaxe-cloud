@@ -77,13 +77,19 @@ describe('outcomeFromAnswer', () => {
     expect(outcomeFromAnswer([], { journeys: [] }).input).toEqual({ status: 'unverified', reason: 'journeys_missing' });
   });
 
-  it('an answer that is not well formed, or names a journey the row does not hold, is rejected whole', () => {
+  it('an entry for a journey the row does not hold is passed over: the row\'s own points are judged, and one without an entry stays not checked', () => {
+    const extra = { journeys: [...allPass().journeys, answered('c9')] };
+    expect(outcomeFromAnswer(journeys, extra)).toEqual(outcomeFromAnswer(journeys, allPass()));
+    const instead = { journeys: [...allPass().journeys.slice(1), answered('c9')] };
+    expect(outcomeFromAnswer(journeys, instead)).toEqual(outcomeFromAnswer(journeys, { journeys: allPass().journeys.slice(1) }));
+    expect(outcomeFromAnswer(journeys, instead).input.status).not.toBe('verified');
+  });
+
+  it('an answer that is not well formed is rejected whole', () => {
     expect(outcomeFromAnswer(journeys, 'not json')).toMatchObject({ input: { status: 'unverified', reason: 'envelope_rejected' }, rejection: 'not_json' });
     expect(outcomeFromAnswer(journeys, { ...allPass(), verdict: 'pass' })).toMatchObject({ input: { status: 'unverified', reason: 'envelope_rejected' }, rejection: 'extra_key' });
-    const extra = { journeys: [...allPass().journeys, answered('c9')] };
-    expect(outcomeFromAnswer(journeys, extra)).toMatchObject({ input: { status: 'unverified', reason: 'envelope_rejected' }, rejection: 'unknown_journey' });
     // A rejected answer never carries a result: nothing in it is trusted.
-    expect(outcomeFromAnswer(journeys, extra).input).not.toHaveProperty('result');
+    expect(outcomeFromAnswer(journeys, 'not json').input).not.toHaveProperty('result');
   });
 
   it('hostile page text decides nothing: a pass stays a pass, a stored value is cleaned text', () => {
@@ -326,5 +332,21 @@ describe('D#6 P5: the sandbox browser server is a source for the write counts', 
   it('keeps a count from it and drops one from a method that cannot count', () => {
     expect(stored('playwright_sandbox')).toBe(0);
     expect(stored('chrome_runner')).toBeUndefined();
+  });
+
+  it('sends a check that would verify to a person when a write was counted under a point it does not have', () => {
+    const judged = (writes_seen: Record<string, number>, method: 'playwright_sandbox' | 'chrome_runner' = 'playwright_sandbox') =>
+      outcomeFromAnswer(one, { ...structuredClone(raw), writes_seen }, { testAccountLabel: null, method }).input;
+    expect(judged({ c1: 0, c9: 2 })).toMatchObject({ status: 'unverified', reason: 'hollow_pass', detail: 'save_unclear' });
+    expect(judged({ c1: 0, c9: 0 })).toMatchObject({ status: 'verified' });
+    // Another method's count is only the model's text.
+    expect(judged({ c9: 2 }, 'chrome_runner')).toMatchObject({ status: 'verified' });
+  });
+
+  it('sends a check that would verify to a person when a fault is reported under an id it does not have', () => {
+    const with_ = (extra: Record<string, unknown>) =>
+      outcomeFromAnswer(one, { ...structuredClone(raw), journeys: [...structuredClone(raw.journeys), { ...structuredClone(raw.journeys[0]!), id: 'c9', ...extra }] }, { testAccountLabel: null, method: 'chrome_runner' }).input;
+    expect(with_({ result: 'fail' })).toMatchObject({ status: 'unverified', reason: 'hollow_pass', detail: 'unknown_journey' });
+    expect(with_({ result: 'pass' })).toMatchObject({ status: 'verified' });
   });
 });

@@ -127,6 +127,8 @@ export interface ServerOptions {
    * list that could not be read), every answer is taken as given.
    */
   needsReload?: ReadonlySet<string>;
+  /** The ids of the check's journeys, from our cloud. Given, an answer that names any other id is refused at submit, with these. */
+  journeyIds?: ReadonlySet<string>;
   /** `submit_answer` takes `more: true` (see `SAVING_SUBMIT`). The sandbox entry sets it; a runner's server is unchanged. */
   savesPoints?: boolean;
   /** When set, the answer carries `schema` and `refusals`: what was refused during each journey. The sandbox entry sets it; a runner's answer is unchanged. */
@@ -292,8 +294,10 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     }
     // The error count is the server's own, journey by journey: what the model sent is replaced.
     for (const j of answer.journeys) j.console_errors = Math.min(trace.errorsOf(j.id), MAX_CONSOLE_ERRORS);
-    // Bug 175: for every journey this answer names that was begun, how many writes the browser saw while it was checked. Left out when no browser ever started (nothing was observed).
-    const named = answer.journeys.map((j) => j.id).filter((id) => journeyWrites.has(id) && !unknownJourneys.has(id));
+    // Bug 175: for every journey that was begun, how many writes the browser saw while it was checked. Left out when no browser ever started (nothing was observed).
+    // One the answer does not name is listed when something was written under it: leaving a point out of the answer must not take its write off the record.
+    const inAnswer = new Set(answer.journeys.map((j) => j.id));
+    const named = [...journeyWrites.keys()].filter((id) => (inAnswer.has(id) ? !unknownJourneys.has(id) : journeyWrites.get(id)! > 0));
     const writes = driver === undefined || named.length === 0 ? undefined : { writes_seen: Object.fromEntries(named.map((id) => [id, journeyWrites.get(id)!])) };
     // Bug 177: the reloads the driver performed, for every journey this answer names that was begun (0 when none). Left out when no browser ever started, like the writes. A journey never begun has no entry.
     const reloaded = answer.journeys.map((j) => j.id).filter((id) => journeyReloads.has(id));
@@ -436,6 +440,8 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
       if (accepted) return fail("already_submitted");
       const verdict = groundAnswer(a.envelope, trace);
       if (!verdict.ok) return fail("answer_rejected", verdict.reason.endsWith("dom_fact_not_seen") ? `${verdict.reason}: that dom_fact is not text from a snapshot of this journey. Copy the whole line the page shows, exactly (no quotes around it, no description) and submit again.` : verdict.reason.endsWith("bad_value") ? `${verdict.reason}: keep each did and dom_fact under 300 characters, result one of the allowed words, and submit again.` : verdict.reason);
+      const stranger = opts.journeyIds === undefined ? -1 : (JSON.parse(verdict.json) as Written).journeys.findIndex((j) => !opts.journeyIds!.has(j.id));
+      if (stranger >= 0) return fail("answer_rejected", `journey ${stranger}: unknown_journey. This check has only these ids: ${[...opts.journeyIds!].join(", ")}. Use them and submit again.`);
       // The signed-in account is recorded here, by the server, from the app's own identity route through the saved session. The model cannot set it (a `signed_in_as` of its own was
       // refused above); when the lookup gives nothing the field is left out, and the cloud then fails the row closed.
       await quietWait();
@@ -501,6 +507,7 @@ export function startVerifyBrowserServer(opts: ServerOptions): { done: Promise<v
     }
     if (name === "begin_journey") {
       if (!JOURNEY_ID.test(a.id as string)) return fail("bad_arguments");
+      if (opts.journeyIds !== undefined && !opts.journeyIds.has(a.id as string)) return fail("unknown_journey", `This check has only these ids: ${[...opts.journeyIds].join(", ")}. Use one of them.`);
       await quietWait();
       settleWrites(true);
       newSpan(false);

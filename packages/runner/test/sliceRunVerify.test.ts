@@ -26,6 +26,14 @@ describe("slice facts carry the verifier's launch spec", () => {
     expect(JSON.stringify(sandboxVerifyMcpConfig(run.verify!))).not.toContain("--reload");
   });
 
+  it("carries the check's journey ids the same way", () => {
+    const verify = { ...run.verify!, journeys: ["c1", "c2"], reload: ["c2"] };
+    const facts = parseSliceFacts(JSON.parse(JSON.stringify(sliceFactsOf({ ...run, verify }))));
+    expect(runOfSliceFacts(run.accountId, run.id, facts!).verify).toEqual(verify);
+    expect(JSON.stringify(sandboxVerifyMcpConfig(verify))).toContain('"--journeys","c1,c2"');
+    expect(parseSliceFacts(JSON.parse(JSON.stringify(sliceFactsOf({ ...run, verify: { ...verify, journeys: ["../x"] } }))))).toBeUndefined();
+  });
+
   it.each([
     ["a list that is not ids", { method: "playwright_sandbox", baseUrl: "https://app.example.test", reload: ["../x"] }],
     ["another method", { method: "playwright_runner", baseUrl: "https://app.example.test" }],

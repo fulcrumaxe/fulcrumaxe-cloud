@@ -2154,11 +2154,15 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
         }
         structuredCalls += structuredCallsIn(parsed);
         toolListed = answerToolListed(parsed) ?? toolListed;
+        // `behaviours_asked` is the runner's own mark on a list it asked for, and spares that list's gaps a fix round: an answer may not set it itself.
+        delete lastEnvelope?.behaviours_asked;
+        delete event.agentOutput?.behaviours_asked;
         if (parsed.type === "result") {
           // A later result line with none (a background task woke the agent) leaves the earlier answer standing.
           // `null` is no answer, not an unusable one: an earlier answer stands.
           if (parsed.structured_output === null) structuredNull = true;
           else if (parsed.structured_output !== undefined) structured = structuredOutputOf(parsed.structured_output) ?? null;
+          delete structured?.behaviours_asked;
           lastResult = event;
           lastResultSubtype = parsed.subtype;
         }

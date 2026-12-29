@@ -3619,6 +3619,7 @@ export interface Operations {
         state: "item" | "pending" | "note" | "parent_closed";
         child_id?: string;
         child_stage?: string;
+        child_note?: string;
       }>;
     };
   };

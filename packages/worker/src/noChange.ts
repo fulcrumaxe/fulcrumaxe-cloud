@@ -8,7 +8,7 @@
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
-import { NO_CHANGE_CLOSE_REF_PREFIX } from "@fx/core/src/work-items/noChange.js";
+import { NO_CHANGE_CLOSE_REF_PREFIX, WAITS_CLOSE_REF_PREFIX, type NotFeasibleKind } from "@fx/core/src/work-items/noChange.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { readStackParentForRead } from "@fx/core/src/work-items/stackParentPublish.js";
 import { IllegalStageTransitionError, WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
@@ -103,25 +103,48 @@ export async function buildChangedNothing(pool: Pool, deps: NoChangeReads, accou
   }
 }
 
+/**
+ * Whether the product may close this item on the agent's word. Only a follow-up the product made and started itself, with no person since: one a person made
+ * ("Make it an item"), started, sent on or reopened is that person's to close. What the agent says depends on text in the repository, so it must not undo a
+ * person's decision. Anything that cannot be shown to be untouched counts as a person's.
+ */
+async function mayCloseByItself(client: PoolClient, accountId: string, itemId: string): Promise<boolean> {
+  // `work_item_machine_launch` answers only for an item the product started and no person has since started or approved. An item made with "Make it an item" is never
+  // started by the dial (follow_up_child_blocker), so it has no such record.
+  const { rows } = await client.query<{ may: boolean }>(
+    `SELECT w.follow_up_id IS NOT NULL
+            AND work_item_machine_launch(w.id) IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM work_item_transitions t WHERE t.account_id = w.account_id AND t.work_item_id = w.id AND t.source_ref LIKE 'reopen:%')
+            AND NOT EXISTS (SELECT 1 FROM work_item_approvals p WHERE p.account_id = w.account_id AND p.work_item_id = w.id)
+            AND NOT EXISTS (
+              SELECT 1 FROM run_action_requests q WHERE q.account_id = w.account_id AND q.kind IN ('retry_run', 'continue_work_item') AND q.requested_by <> 'policy'
+                 AND (q.target_id = w.id OR q.target_id IN (SELECT r.id FROM agent_runs r WHERE r.account_id = w.account_id AND r.work_item_id = w.id))
+            ) AS may
+       FROM work_items w WHERE w.account_id = $1 AND w.id = $2`,
+    [accountId, itemId],
+  );
+  return rows[0]?.may === true;
+}
+
 export type NoChangeRecorded = "closed" | "needs_person" | "unchanged";
 
 /**
- * Ends an item whose build changed nothing: a follow-up closes by itself (a person can reopen it); anything a person approved as work of its own, a planned part
- * included, goes to a person through `toPerson`. A replay answers the same.
+ * Ends an item whose build changed nothing: a follow-up no person has touched closes by itself (a person can reopen it); anything a person approved as work of its
+ * own, a planned part included, goes to a person through `toPerson`. A replay answers the same.
  */
 export async function recordNoChange(pool: Pool, accountId: string, input: { workItemId: string; runId: string }, toPerson: () => Promise<{ status: string; stage?: string | null }>): Promise<NoChangeRecorded> {
   const ref = `${NO_CHANGE_CLOSE_REF_PREFIX}${input.runId}`;
   const followUp = await withTenant(pool, accountId, async (client): Promise<NoChangeRecorded | "person"> => {
-    const { rows } = await client.query<{ stage: string; follow_up: boolean; closed_here: boolean }>(
-      `SELECT w.stage, w.follow_up_id IS NOT NULL AS follow_up,
+    const { rows } = await client.query<{ stage: string; closed_here: boolean }>(
+      `SELECT w.stage,
               EXISTS (SELECT 1 FROM work_item_transitions t WHERE t.work_item_id = w.id AND t.to_stage = 'closed' AND t.source_ref = $3) AS closed_here
          FROM work_items w WHERE w.account_id = $1 AND w.id = $2 FOR UPDATE`,
       [accountId, input.workItemId, ref],
     );
     const item = rows[0];
     if (!item) return "unchanged";
-    if (!item.follow_up) return "person";
     if (item.stage === "closed" && item.closed_here) return "closed";
+    if (!(await mayCloseByItself(client, accountId, input.workItemId))) return "person";
     if (item.stage !== "in_progress") return "unchanged";
     try {
       await recordStage(client, { workItemId: input.workItemId, toStage: "closed", at: new Date(), source: "control_plane", sourceRef: ref, runId: input.runId });
@@ -134,4 +157,31 @@ export async function recordNoChange(pool: Pool, accountId: string, input: { wor
   if (followUp !== "person") return followUp;
   const out = await toPerson();
   return out.status === "recorded" || out.stage === "needs_human" ? "needs_person" : "unchanged";
+}
+
+/**
+ * The same rule one step earlier: the short Spec run said nothing is to be changed, or not until something else exists. A follow-up at Triaged that no person has
+ * touched closes by itself; true when it is closed for this run, now or by an earlier go of the step. Anything else stays where it is, for a person.
+ */
+export async function closeNotFeasibleFollowUp(pool: Pool, accountId: string, input: { workItemId: string; runId: string; kind: NotFeasibleKind }): Promise<boolean> {
+  const ref = `${input.kind === "waits_for" ? WAITS_CLOSE_REF_PREFIX : NO_CHANGE_CLOSE_REF_PREFIX}${input.runId}`;
+  return withTenant(pool, accountId, async (client) => {
+    const { rows } = await client.query<{ stage: string; closed_here: boolean }>(
+      `SELECT w.stage,
+              EXISTS (SELECT 1 FROM work_item_transitions t WHERE t.work_item_id = w.id AND t.to_stage = 'closed' AND t.source_ref = $3) AS closed_here
+         FROM work_items w WHERE w.account_id = $1 AND w.id = $2 FOR UPDATE`,
+      [accountId, input.workItemId, ref],
+    );
+    const item = rows[0];
+    if (!item) return false;
+    if (item.stage === "closed") return item.closed_here;
+    if (item.stage !== "triaged" || !(await mayCloseByItself(client, accountId, input.workItemId))) return false;
+    try {
+      await recordStage(client, { workItemId: input.workItemId, toStage: "closed", at: new Date(), source: "control_plane", sourceRef: ref, runId: input.runId });
+    } catch (err) {
+      if (err instanceof WorkItemHaltedError || err instanceof IllegalStageTransitionError) return false;
+      throw err;
+    }
+    return true;
+  });
 }

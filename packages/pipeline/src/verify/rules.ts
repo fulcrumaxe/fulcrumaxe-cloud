@@ -79,7 +79,10 @@ export function outcomeFromAnswer(journeys: readonly Journey[], raw: unknown, co
     delete j.reloads_seen;
   }
   const held = new Set(journeys.map((j) => j.id));
-  if (parsed.journeys.some((r) => !held.has(r.id))) return { input: { status: 'unverified', reason: 'envelope_rejected' }, failedJourneyIds: [], rejection: 'unknown_journey' };
+  // An entry for a point this check does not have counts for nothing; the check's own points are judged on their own entries, and one without an entry stays not checked.
+  // A fault reported in one is still a fault seen in the app, so such a check never ends as verified (below).
+  const strangerFail = parsed.journeys.some((r) => !held.has(r.id) && (r.result === 'fail' || r.reported_fail === true));
+  parsed.journeys = parsed.journeys.filter((r) => held.has(r.id));
   const answered = new Map(parsed.journeys.map((r) => [r.id, r]));
   // What the account check found, stored on the row with the verdict: absent when no test account is set (nothing was judged); `matched` only after the recorded account equalled the label.
   let accountCheck: AccountCheck | undefined;
@@ -109,6 +112,11 @@ export function outcomeFromAnswer(journeys: readonly Journey[], raw: unknown, co
   if (failed.length > 0) return { input: { status: 'failed', result, ...checked }, failedJourneyIds: failed };
   if (result.some((r) => r.result === 'blocked')) return { input: { status: 'unverified', reason: 'journey_blocked', result, ...checked }, failedJourneyIds: [] };
   if (result.some((r) => r.result === 'unverified')) return { input: { status: 'unverified', reason: 'hollow_pass', result, ...checked }, failedJourneyIds: [] };
+  // The server counted a write under a point this check does not have: the app was written to and nobody can say by which point. A person looks.
+  if (RECORDING_METHODS.includes(context.method) && (parsed.wroteUnder ?? []).some((id) => !held.has(id))) {
+    return { input: { status: 'unverified', reason: 'hollow_pass', detail: 'save_unclear', result, ...checked }, failedJourneyIds: [] };
+  }
+  if (strangerFail) return { input: { status: 'unverified', reason: 'hollow_pass', detail: 'unknown_journey', result, ...checked }, failedJourneyIds: [] };
   return { input: { status: 'verified', result, ...checked }, failedJourneyIds: [] };
 }
 

@@ -275,6 +275,15 @@ describe("EV-CMD: claude print mode, prompt on stdin, pinned version", () => {
   });
 });
 
+describe("the runner's mark on a list of behaviours it asked for", () => {
+  it("is dropped from an answer that sets it itself", async () => {
+    const said = `done\n<!-- AGENT_OUTPUT -->\n\`\`\`json\n{"verdict":"pass","behaviours_asked":true}\n\`\`\`\n<!-- /AGENT_OUTPUT -->`;
+    const { last, delivered } = await run([asst(said), result(said)]);
+    expect(last?.agentOutput).toEqual({ verdict: "pass" });
+    for (const e of delivered) expect(e.agentOutput ?? {}).not.toHaveProperty("behaviours_asked");
+  });
+});
+
 describe("C55 criterion 16: --model is an explicit table lookup, never the price-table id", () => {
   it("every price-table id has a CLI name, and the inverse finds it", () => {
     expect(Object.keys(CLI_MODEL_NAMES).sort()).toEqual([...Object.keys(claudePricing()), "opus-5.6"].sort()); // its row is optional and this data has none
@@ -1320,7 +1329,7 @@ describe("a session that ends with no answer is asked for it once", () => {
       const text = `ok\n<!-- AGENT_OUTPUT -->\n\`\`\`json\n${JSON.stringify(o)}\n\`\`\`\n<!-- /AGENT_OUTPUT -->`;
       return [said(id, { type: "text", text }), ended(text, { total_cost_usd: 0.05, num_turns: 1 })];
     };
-    async function listRun(o: { first?: Record<string, unknown>; reply?: Record<string, unknown>; changed?: string[]; role?: string; prompt?: string; refuse?: string; more?: string[]; limits?: Partial<RunLimits> } = {}) {
+    async function listRun(o: { first?: Record<string, unknown>; reply?: Record<string, unknown>; changed?: string[]; role?: string; prompt?: string; refuse?: string; more?: string[]; limits?: Partial<RunLimits>; slowAskMs?: number; clockBackMs?: number } = {}) {
       const asks: Asked[] = [];
       const h = harness(undefined, (ctx) => (asks.push(ctx), { lines: [...(o.more ?? []), ...answer(o.reply ?? { verdict: "needs-fix", summary: "other", behaviours: LIST }, "q1")] }));
       if (o.changed) h.changed = o.changed;
@@ -1333,10 +1342,31 @@ describe("a session that ends with no answer is asked for it once", () => {
         if (e.messageId === o.refuse && o.refuse !== undefined) throw new Error("the spend meter says stop");
       };
       const s = await start(h, { role, env: buildSandboxEnv(role), prompt: o.prompt ?? `${PROMPT} ${BEHAVIOURS_ASK_MARK}.`, clone: { owner: "acme", name: "widgets", reviewBase: "main" } as never, onEvent }, false, o.limits);
+      // Only the write of the ask's own prompt is slow: the run's limits were armed at its start and would fire meanwhile.
+      h.beforeWrite = async (files) => {
+        if (o.slowAskMs && files.some((f) => String(f.content).includes("keep your verdict"))) await new Promise((r) => setTimeout(r, o.slowAskMs));
+      };
       h.print(JSON.stringify({ type: "system", subtype: "init", session_id: SID, tools: ["Bash"] }), ...answer(o.first ?? { verdict: "pass", summary: "seen" }));
+      if (o.clockBackMs) {
+        // Read as if little of the run's time were gone, so there is enough left to ask even under a short limit.
+        await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(0));
+        const now = Date.now.bind(Date);
+        vi.spyOn(Date, "now").mockImplementation(() => now() - o.clockBackMs!);
+      }
       h.exit(0);
-      return { last: await s.hookFired, asks, delivered, metas };
+      const last = await s.hookFired;
+      if (o.clockBackMs) vi.mocked(Date.now).mockRestore();
+      return { last, asks, delivered, metas };
     }
+
+    it.each([
+      ["time", { limits: { maxRunMs: 1_000 }, clockBackMs: 200_000 }],
+      ["silence", { limits: { meteringSilenceMs: 500 } }],
+    ])("lets the run's %s limit rest while it asks: one that falls due then changes nothing", async (_name, o) => {
+      const { last, asks } = await listRun({ ...o, slowAskMs: 1_500 });
+      expect(asks).toHaveLength(1);
+      expect(last?.agentOutput).toMatchObject({ verdict: "pass", summary: "seen", behaviours: LIST });
+    });
 
     it("is asked once, and only the list is taken from the reply", async () => {
       const { last, asks } = await listRun();
