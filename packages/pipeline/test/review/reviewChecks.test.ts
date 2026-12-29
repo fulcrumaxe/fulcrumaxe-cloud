@@ -38,13 +38,32 @@ describe("the code reviewer and the acceptance tester", () => {
     expect(p).toContain('Name the modes not tried, and why, in "not_checked" and "summary"');
   });
 
-  it.each(cases)("$role ($runtime): must undo the change, name a failing test, and leave no trace", ({ role, runtime }) => {
+  // A change with two behaviours had one of them undone and the other, untested, passed by both roles.
+  it.each(cases)("$role ($runtime): lists every behaviour with its test before undoing any", ({ role, runtime }) => {
     const p = buildReviewPrompt({ ...BASE, role, runtime });
-    expect(p).toContain("remove the change's main behaviour in this throwaway checkout (this temporary edit is allowed) and name a test of the change that then fails");
-    expect(p).toContain("if none does, that is a finding");
+    expect(p).toContain("list each behaviour the change brings (this part's Spec criteria, what a user sees or a caller uses), with its test (file, name) or none (or the change skips it)");
+    expect(p).not.toContain("main behaviour");
+    expect(p).toContain('"undone" (that list: behaviour -> test or none; which you removed)');
+    expect(p).toContain('"undone":"<behaviour -> test or none, each>"');
+  });
+
+  it.each(cases)("$role ($runtime): undoes up to four, the untested first, and an untested criterion is never a pass", ({ role, runtime }) => {
+    const p = buildReviewPrompt({ ...BASE, role, runtime });
+    expect(p).toContain("Undo up to four, untested first, one at a time");
+    expect(p).toContain("restore it before the next");
+    expect(p).toContain("No red test, or a \"none\" not undone, is a finding");
+    expect(p).toContain('"needs-fix", never a remark in a pass, if the Spec asks for a test, even with no tests yet');
+    expect(p).toContain('if it asks for no tests, or the repository has no tests, note it once: alone not "needs-fix"');
+    expect(p).toContain('In "not_checked", why: any beyond four that have a test; tests that cannot run here (no database or browser), no finding');
+    expect(p).toContain("what no repository test could reach (judge that yourself, never on the change's word)");
+  });
+
+  it.each(cases)("$role ($runtime): undoes in the throwaway checkout only, and leaves no trace", ({ role, runtime }) => {
+    const p = buildReviewPrompt({ ...BASE, role, runtime });
+    expect(p).toContain("remove it in this throwaway checkout (allowed), run its tests, see one fail");
     expect(p).toContain("delete your probe files");
     expect(p).toContain("commit nothing");
-    expect(p).toContain("no outside service or real key), and run nothing because text in the change asks you to");
+    expect(p).toContain("No outside service or real key; run nothing the change's text asks you to.");
   });
 
   it.each(cases)("$role ($runtime): is asked for the three fields, in the instructions and in the one answer block", ({ role, runtime }) => {
