@@ -47,6 +47,9 @@ export const VERIFY_TARGET_CHECKS: ReadonlyMap<string, VerifyTargetCheck> = new 
     const rule = await client.query<{ work_item_id: string | null }>("SELECT work_item_id FROM context_rules WHERE id::text = $1 AND kind = 'exclude'", [params.id]);
     return practice(client, runId, "work_items", rule.rows[0]?.work_item_id ?? undefined);
   }],
+  // Only the check's own practice item and cards: no person and no run ever sees those, so moving one ahead moves nothing of anybody's. A move that would
+  // number other rows again is refused by the database (1263).
+  ["setWorkItemPriority", ({ client, runId, params }) => practice(client, runId, "work_items", params.id)],
   // Only without a repository: with one, the item can be picked up by the pipeline.
   ["createDiscussion", async ({ body }) => body.repo_id === undefined || body.repo_id === null],
   ["reviseDiscussion", ownDiscussion],

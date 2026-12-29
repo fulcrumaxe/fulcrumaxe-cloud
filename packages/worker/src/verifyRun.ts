@@ -1,7 +1,7 @@
 import { readVerifyPutBackState, readVerifyChanges } from "@fx/core/src/verify/changes.js";
 import { saveShortfall } from "@fx/core/src/verify/saves.js";
 import { unrecordedPoints, type ServerThing } from "@fx/core/src/verify/changeMark.js";
-import { practiceItemTitle, practiceNeeds } from "@fx/core/src/verify/practice.js";
+import { practiceCardTitle, practiceItemTitle, practiceNeeds } from "@fx/core/src/verify/practice.js";
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -170,7 +170,7 @@ export interface VerifyRunDeps {
   /** The figures, read when needed (plan data in production). A throw fails closed: nothing starts. */
   limits: () => VerifyRunLimits;
   /** pipeline's `buildVerifyPrompt`. */
-  prompt: (input: { baseUrl: string; mergeSha: string; deployedCommit: string; journeys: readonly Journey[]; sandbox?: { saves: boolean; practiceItem?: string; practicePicture?: boolean } }) => string;
+  prompt: (input: { baseUrl: string; mergeSha: string; deployedCommit: string; journeys: readonly Journey[]; sandbox?: { saves: boolean; practiceItem?: string; practicePicture?: boolean; practiceCards?: string } }) => string;
   /** The `verify.browser_driver` setting of the repository (and the runner), when one is stored. Not given, or null: the default method. A throw fails closed: nothing starts. */
   browserDriver?: (input: { accountId: string; repoId: string }) => Promise<string | null>;
   /** pipeline's `outcomeFromAnswer`, given the repository's configured test account and the row's signed method (the account is judged from the envelope's `signed_in_as`, written by the verify server on a playwright runner only). */
@@ -417,7 +417,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     const practice = sandbox?.saves() === true ? practiceNeeds(points) : undefined;
     const practiceTitle = practiceItemTitle(row.id);
     try {
-      prompt = deps.prompt({ baseUrl: state.settings.baseUrl, mergeSha: row.merge_sha, deployedCommit, journeys: points, ...(sandbox === undefined ? {} : { sandbox: { saves: sandbox.saves(), ...(practice?.item === true ? { practiceItem: practiceTitle } : {}), ...(practice?.wallpaper === true ? { practicePicture: true } : {}) } }) });
+      prompt = deps.prompt({ baseUrl: state.settings.baseUrl, mergeSha: row.merge_sha, deployedCommit, journeys: points, ...(sandbox === undefined ? {} : { sandbox: { saves: sandbox.saves(), ...(practice?.item === true ? { practiceItem: practiceTitle } : {}), ...(practice?.wallpaper === true ? { practicePicture: true } : {}), ...(practice?.queue === true ? { practiceCards: practiceCardTitle(practiceTitle) } : {}) } }) });
     } catch (err) {
       reportError(err, { stage: "verify_run.prompt" });
       await endUnverified(accountId, row.id, "run_failed");

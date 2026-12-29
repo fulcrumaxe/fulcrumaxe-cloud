@@ -1287,13 +1287,13 @@ check_invoker_exception_shape() {
 # D#6 (1244, 1246, 1247, 1251): the SECURITY DEFINERs owned by verify_keeper, each by exact signature. verify_restore(uuid), verify_restore_due(), verify_practice_create and
 # verify_practice_remove_leftovers() may be executed by platform_ops and nobody else; the trigger functions verify_change_guard() and
 # verify_refuse_practice_reference() by the migration owner alone, which attaches them to the tables. All pin search_path to pg_catalog, public, pg_temp; the only other settings allowed are the two that fix how a recorded row is written out
-# (TimeZone=UTC, bytea_output=hex). verify_person_keeps(text,text) (1251) may be executed by app_user alone: a person's own write says it. No PUBLIC entry and no grant option. Prints their oids; SHAPE_FAIL:<count> when a definer owned by the role is not that.
+# (TimeZone=UTC, bytea_output=hex). verify_practice_queue(uuid,text) (1263) is executed by platform_ops alone, like the other put-back definers. verify_person_keeps(text,text) (1251) may be executed by app_user alone: a person's own write says it. No PUBLIC entry and no grant option. Prints their oids; SHAPE_FAIL:<count> when a definer owned by the role is not that.
 check_verify_keeper_exception_shape() {
   local dbname="$1" row rc=0 oids bad
   row="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -F'|' -c "
     SELECT coalesce(string_agg(oid::text, ', ') FILTER (WHERE ok), ''), count(*) FILTER (WHERE NOT ok) FROM (
       SELECT p.oid, coalesce(p.oid::regprocedure::text IN ('verify_restore(uuid)', 'verify_restore_due()', 'verify_change_guard()', 'verify_practice_create(uuid,uuid,text,bytea)',
-                                            'verify_refuse_practice_reference()', 'verify_practice_remove_leftovers()', 'verify_person_keeps(text,text)')
+                                            'verify_refuse_practice_reference()', 'verify_practice_remove_leftovers()', 'verify_person_keeps(text,text)', 'verify_practice_queue(uuid,text)')
         AND 'search_path=pg_catalog, public, pg_temp' = ANY (p.proconfig)
         AND p.proconfig <@ ARRAY['search_path=pg_catalog, public, pg_temp', 'TimeZone=UTC', 'bytea_output=hex'] AND p.proacl IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0 OR a.is_grantable)
@@ -1306,7 +1306,7 @@ check_verify_keeper_exception_shape() {
   fi
   IFS='|' read -r oids bad <<<"$row"
   if [ "$bad" != "0" ]; then
-    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by verify_keeper fail the exception shape (not one of the seven, a loose setting, an EXECUTE grant beyond the ones the migrations make, or a grant option)"
+    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by verify_keeper fail the exception shape (not one of the eight, a loose setting, an EXECUTE grant beyond the ones the migrations make, or a grant option)"
     return 0
   fi
   echo "$oids"

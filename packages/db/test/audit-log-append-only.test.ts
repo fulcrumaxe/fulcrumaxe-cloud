@@ -632,7 +632,7 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         // 1244 (D#6) restates 1242's account_purge_tables() and puts a guard on every table that exists, so it runs after all the held-back ones.
         '1244_verify_changes.sql',
         // 1245 (D#6) replaces 1244's functions, so it runs after it.
-        '1245_verify_restore_order.sql', '1246_verify_practice_objects.sql', '1247_verify_practice_closes.sql', '1248_verify_parts.sql', '1249_verify_parts_pass_guard.sql', '1250_sandbox_leftover_snapshots.sql', '1251_verify_onboarding_interview.sql', '1254_audit_check_ordered.sql',
+        '1245_verify_restore_order.sql', '1246_verify_practice_objects.sql', '1247_verify_practice_closes.sql', '1248_verify_parts.sql', '1249_verify_parts_pass_guard.sql', '1250_sandbox_leftover_snapshots.sql', '1251_verify_onboarding_interview.sql', '1254_audit_check_ordered.sql', '1263_verify_practice_queue.sql' /* names 1246's column */,
         // 1255 (D#1013) restates 1250's account_purge_tables() and grants account_purger on its new table, so it goes with them.
         '1255_work_item_closings.sql',
         // 1257 (D#6) restates 0960's follow_ups_record, so it goes with it.
