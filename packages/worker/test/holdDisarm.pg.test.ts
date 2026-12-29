@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ExecutionTargetRegistry } from "@fx/runner";
-import { createGitHubMergeGatePort, type GitHubHttp, type GitHubHttpRequest } from "@fx/pipeline";
+import { createGitHubMergeGatePort, mergeQueue, type GitHubHttp, type GitHubHttpRequest } from "@fx/pipeline";
+import { operatorVerdict, readOperatorFacts } from "@fx/core/src/work-items/operatorActions.js";
+import { QUEUE_AGAIN_ACTION, writeQueueAudit } from "@fx/core/src/work-items/queueIntent.js";
 import { DISABLE_AUTO_MERGE_DOCUMENT, MERGE_ARM_READ_DOCUMENT } from "@fx/github";
 import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
 import { listHeadRemovals, recordDriverEvent, SEEN_IN_QUEUE_REASON, type DriverEventInput } from "@fx/core/src/work-items/driverEvents.js";
@@ -26,7 +28,7 @@ const PR = 7;
 const ENTRY = "MQE_ours";
 
 type Actor = { __typename: string; login?: string; id?: string } | null;
-type Gh = { open: boolean; merged: boolean; auto: boolean; entry: string | null; calls: string[]; targets: string[]; down: boolean; entryBy: Actor; autoBy: Actor; botUnread: boolean; take: "ok" | "refused" | "lost" | "under_way" | "merged_meanwhile"; labels?: string[]; ownLabels?: string[]; pullDown?: boolean };
+type Gh = { open: boolean; merged: boolean; auto: boolean; entry: string | null; calls: string[]; targets: string[]; down: boolean; entryBy: Actor; autoBy: Actor; botUnread: boolean; take: "ok" | "refused" | "lost" | "under_way" | "merged_meanwhile" | "not_queued"; during?: () => Promise<unknown>; autoLost?: boolean; labels?: string[]; ownLabels?: string[]; pullDown?: boolean };
 const BOT = { __typename: "Bot", id: "BOT_ours1234", login: "fx-app" };
 const SOMEONE = { __typename: "User", login: "dana" };
 
@@ -70,7 +72,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
           gh.calls.push("disable");
           if (gh.take === "refused") return { status: 200, body: { errors: [{ type: "FORBIDDEN", message: "no" }] } };
           gh.auto = false;
-          if (gh.take === "lost") throw new Error("lost");
+          if (gh.take === "lost" || gh.autoLost === true) throw new Error("lost");
           return { status: 200, body: { data: { disablePullRequestAutoMerge: { clientMutationId: null } } } };
         }
         if (query === DEQUEUE_PULL_REQUEST_DOCUMENT) {
@@ -83,6 +85,8 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
             gh.open = false;
             return { status: 200, body: { errors: [{ type: "UNPROCESSABLE", message: "Pull request is not in the merge queue" }] } };
           }
+          await gh.during?.();
+          if (gh.take === "not_queued" || gh.entry === null) return { status: 200, body: { errors: [{ type: "UNPROCESSABLE", message: "Pull request is not in the merge queue" }] } };
           const entry = gh.entry;
           gh.entry = null;
           if (gh.take === "lost") throw new Error("lost");
@@ -142,8 +146,15 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     await fact({ kind: "merge_gate", dedupeKey: "gate", code: "merge_enqueued" });
   };
   const removals = () => withTenant(appPool, a.accountId, (c) => listHeadRemovals(c, a.accountId, item, HEAD, PR));
-  const queueState = () => withTenant(appPool, a.accountId, (c) => readMergeQueueState(c, a.accountId, item));
+  const personHold = () => withTenant(appPool, a.accountId, (c) => readPersonRemovalHold(c, a.accountId, item, HEAD));
+  const queueState = () =>withTenant(appPool, a.accountId, (c) => readMergeQueueState(c, a.accountId, item));
   const startHold = () => withTenant(appPool, a.accountId, (c) => readStartHoldSentence(c, a.accountId, item));
+  /** What the Queue again button does: the table's answer from the stored facts, then the press's audit row. */
+  const pressQueueAgain = () =>
+    withTenant(appPool, a.accountId, a.userId, async (c) => {
+      expect(operatorVerdict("queue_again", (await readOperatorFacts(c, item, "owner"))!)).toEqual({ ok: true });
+      await writeQueueAudit(c, QUEUE_AGAIN_ACTION, { workItemId: item, prNumber: PR, headSha: HEAD });
+    });
   const releases = async () => {
     const started: AdvanceStartArgs[] = [];
     await releaseHeldStarts({ runnerPool: writerPool, platformOpsPool: opsPool, reask: { startAdvance: async (x) => void started.push(x), log: () => undefined } });
@@ -231,13 +242,14 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     expect(await releases()).toBe(0);
   });
 
-  // A lost reply leaves no record that the take-back happened, and GitHub's reason for it is not ours to know.
+  // A lost reply leaves no record that the take-back happened: the removal is read as a person's and a press ends it.
   it.each([
     ["manual", "actor_user"],
     ["manual", "actor_app"],
     ["unspecified", "actor_app"],
     ["unspecified", "actor_user"],
-  ])("answer lost, removal reported as %s by %s: nobody is said to have removed it, no retry is used, one gate start", async (code, actor) => {
+    ["roll_back", "actor_app"],
+  ])("answer lost, removal reported as %s by %s: it holds until a press, the card says so, one gate start", async (code, actor) => {
     await approvedAtGate();
     await armed();
     const id = await question();
@@ -245,16 +257,19 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     await disarm();
     gh.take = "ok";
     await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code, reasons: [actor] });
-    expect(await removals()).toEqual([]);
-    expect(await queueState()).toBeNull();
-    expect(await card()).toBe(MERGE_HOLD_SENTENCE.removed);
+    const by = actor === "actor_user" ? "person" : "unknown";
+    expect(await removals()).toEqual([{ reasons: [actor] }]);
+    expect(await personHold()).toBe(by);
+    expect(await queueState()).toMatchObject({ state: "removed", removed_by: by });
+    expect(await card()).toBe(MERGE_HOLD_SENTENCE.removedUnconfirmed);
     expect(await startHold()).toContain("The merge check is not being run again by itself");
     await disarm();
-    expect(await card()).toBe(MERGE_HOLD_SENTENCE.nothingArmed);
     expect(await startHold()).not.toBeNull();
     await answer(id, "raise_limit");
     expect(await releases()).toBe(1);
-    expect(await removals()).toEqual([]);
+    // Lifting the hold does not end it.
+    expect(await personHold()).toBe(by);
+    expect(await card()).toBe(MERGE_HOLD_SENTENCE.removedUnconfirmed);
   });
 
   it("a take-back GitHub refused discounts nothing: a person's removal afterwards is theirs, and so is a second removal after a lost answer", async () => {
@@ -266,9 +281,88 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_user"] });
     expect(await removals()).toEqual([{ reasons: ["actor_user"] }]);
     expect(await queueState()).toMatchObject({ state: "removed", removed_by: "person" });
+    // We know we did not take it out, so nothing says we could not tell.
+    expect(await card()).not.toBe(MERGE_HOLD_SENTENCE.removedUnconfirmed);
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:2", code: "unspecified", reasons: ["actor_app"] });
+    expect(await removals()).toHaveLength(2);
   });
 
-  it("only the first removal after a lost answer is discounted", async () => {
+  // Every order in which the card says "Press Queue again": the press is offered and it ends the hold.
+  it.each((["lost", "not_queued"] as const).flatMap((take) => (["before", "after"] as const).map((when) => [take, when] as const)))(
+    "take-back %s, a person's removal reported %s the answer: Queue again is offered and works",
+    async (take, when) => {
+      await approvedAtGate();
+      await armed();
+      const id = await question();
+      gh.take = take;
+      const report = () => fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_user"] });
+      if (when === "before") gh.during = report;
+      await disarm();
+      if (when === "after") await report();
+      await answer(id, "raise_limit");
+      expect(await card()).toBe(MERGE_HOLD_SENTENCE.removedUnconfirmed);
+      await pressQueueAgain();
+      expect(await personHold()).toBeNull();
+      expect(await card()).not.toBe(MERGE_HOLD_SENTENCE.removedUnconfirmed);
+    },
+  );
+
+  it("the Remove button's removal is never ours, though our dequeue was answered", async () => {
+    await approvedAtGate();
+    await armed();
+    await question();
+    await disarm();
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_you"] });
+    expect(await personHold()).toBe("you");
+    expect(await queueState()).toMatchObject({ state: "removed", removed_by: "you" });
+  });
+
+  // One answer excuses one removal, also where no report of a new enqueue ever came.
+  it.each(
+    (["before", "after"] as const).flatMap((when) => [["actor_user", "manual", "person", when] as const, ["actor_app", "unspecified", "unknown", when] as const]),
+  )("a second removal (%s, %s) after an answered dequeue is a person's (%s), first report %s the answer", async (actor, code, by, when) => {
+    await approvedAtGate();
+    await armed();
+    const id = await question();
+    const first = () => fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_user"] });
+    if (when === "before") gh.during = first;
+    await disarm();
+    if (when === "after") await first();
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:2", code, reasons: [actor] });
+    expect(await removals()).toEqual([{ reasons: [actor] }]);
+    expect(await personHold()).toBe(by);
+    expect(await queueState()).toMatchObject({ state: "removed", removed_by: by });
+    await answer(id, "raise_limit");
+    // We did take it out the first time, so the card does not say we could not confirm it.
+    expect(await card()).not.toBe(MERGE_HOLD_SENTENCE.removedUnconfirmed);
+    await pressQueueAgain();
+    expect(await personHold()).toBeNull();
+  });
+
+  // GitHub's report can be applied before our own answer is recorded, with the queue's entry settled from it.
+  it.each([
+    ["manual", "actor_user", 0],
+    ["unspecified", "actor_app", 1],
+  ] as const)("report (%s, %s) before the answer, %i earlier removal(s): the item does not go to a person", async (code, actor, earlier) => {
+    await approvedAtGate();
+    await armed();
+    if (earlier === 1) {
+      await fact({ kind: "merge_dequeued", dedupeKey: "delivery:0", code: "ci_failure", reasons: ["actor_app"] });
+      await armed({ dedupeKey: `enqueued:${HEAD}:r1` });
+    }
+    await admin.query("INSERT INTO merge_queue_entries (account_id, repo_id, work_item_id, pr_number, head_sha, approved_at, state) VALUES ($1, $2, $3, $4, $5, now(), 'queued')", [a.accountId, a.repoId, item, PR, HEAD]);
+    await question();
+    gh.during = async () => {
+      await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code, reasons: [actor] });
+      const payload = { action: "dequeued", number: PR, reason: code, pull_request: { number: PR, head: { sha: HEAD } } };
+      await withTenant(writerPool, a.accountId, (c) => mergeQueue.applyQueueEvent(c, { accountId: a.accountId, repoId: a.repoId, eventName: "pull_request", payload }));
+    };
+    expect(await disarm()).toBe("taken_back");
+    expect((await admin.query("SELECT stage FROM work_items WHERE id = $1", [item])).rows[0].stage).toBe("review_passed");
+    expect((await admin.query("SELECT state FROM merge_queue_entries WHERE work_item_id = $1", [item])).rows[0].state).toBe("queued");
+  });
+
+  it("no removal after a lost answer is discounted", async () => {
     await approvedAtGate();
     await armed();
     await question();
@@ -276,7 +370,102 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     await disarm();
     await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_app"] });
     await fact({ kind: "merge_dequeued", dedupeKey: "delivery:2", code: "ci_failure", reasons: ["actor_app"] });
+    expect(await removals()).toEqual([{ reasons: ["actor_app"] }, { reasons: ["actor_app"] }]);
+    expect(await personHold()).toBe("unknown");
+  });
+
+  it.each(["lost", "refused", "not_queued"] as const)("after a take-back answered %s, a removal GitHub gives its own reason for is the queue's and holds nothing", async (take) => {
+    await approvedAtGate();
+    await armed();
+    await question();
+    gh.take = take;
+    await disarm();
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "ci_failure", reasons: ["actor_app"] });
+    expect(await personHold()).toBeNull();
     expect(await removals()).toEqual([{ reasons: ["actor_app"] }]);
+    expect(await card()).not.toBe(MERGE_HOLD_SENTENCE.removedUnconfirmed);
+  });
+
+  it("a person removes the entry before our dequeue gets there: the answer 'not in the queue' makes nothing ours", async () => {
+    await approvedAtGate();
+    await armed();
+    const id = await question();
+    gh.during = async () => {
+      gh.entry = null;
+      await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_user"] });
+    };
+    await disarm();
+    expect(await personHold()).toBe("person");
+    expect(await queueState()).toMatchObject({ state: "removed", removed_by: "person" });
+    await answer(id, "raise_limit");
+    expect(await personHold()).toBe("person");
+    expect(await card()).toBe(MERGE_HOLD_SENTENCE.removedUnconfirmed);
+  });
+
+  it.each(["before", "after"] as const)("an answered dequeue needs no press, with GitHub's report %s the answer", async (when) => {
+    await approvedAtGate();
+    await armed();
+    const id = await question();
+    const report = () => fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_user"] });
+    if (when === "before") gh.during = report;
+    expect(await disarm()).toBe("taken_back");
+    if (when === "after") await report();
+    expect(await personHold()).toBeNull();
+    expect(await removals()).toEqual([]);
+    await answer(id, "raise_limit");
+    expect(await releases()).toBe(1);
+  });
+
+  it("a dequeue answered on the second try needs no press either, with the report before the answer", async () => {
+    await approvedAtGate();
+    await armed();
+    await question();
+    gh.take = "under_way";
+    await disarm();
+    gh.take = "ok";
+    gh.during = () => fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_user"] });
+    expect(await disarm()).toBe("taken_back");
+    expect(await personHold()).toBeNull();
+  });
+
+  it("a later take-back that succeeds does not lift a removal from between the two", async () => {
+    await approvedAtGate();
+    await armed();
+    await question();
+    gh.take = "under_way";
+    await disarm();
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:person", code: "manual", reasons: ["actor_user"] });
+    // In the queue again with nothing telling us, then taken back.
+    gh.take = "ok";
+    expect(await disarm()).toBe("taken_back");
+    expect(await personHold()).toBe("person");
+  });
+
+  it("an answered dequeue is ours though auto-merge could not be switched off", async () => {
+    await approvedAtGate();
+    await armed();
+    await question();
+    gh.auto = true;
+    gh.autoBy = BOT;
+    gh.autoLost = true;
+    gh.during = () => fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_user"] });
+    expect(await disarm()).toBe("could_not");
+    expect(await personHold()).toBeNull();
+  });
+
+  it.each(["stopped", "question"] as const)("the same auto-merge arm taken back twice (%s hold asks) records a new ask for the gate", async (how) => {
+    await approvedAtGate();
+    await armed({ code: "auto_merge", queueEntryId: undefined });
+    gh.entry = null;
+    gh.auto = true;
+    gh.autoBy = BOT;
+    const asked = async () => (await admin.query("SELECT dedupe_key FROM work_item_driver_events WHERE work_item_id = $1 AND code IN ('gate_ask_held', 'take_back_asked') ORDER BY seq", [item])).rows.length;
+    if (how === "stopped") await stop();
+    else await question();
+    expect(await disarm()).toBe("taken_back");
+    gh.auto = true;
+    expect(await disarm()).toBe("taken_back");
+    expect(await asked()).toBe(2);
   });
 
   it("an entry someone removed with no take-back of ours owes the gate nothing", async () => {
@@ -850,6 +1039,19 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
       expect(await card()).toBe(MERGE_HOLD_SENTENCE.takenBackForLabel);
     });
 
+    it("the same auto-merge arm taken back a second time asks the gate again", async () => {
+      await arm("auto_merge");
+      for (let round = 1; round <= 2; round++) {
+        gh.labels = ["wip"];
+        gh.auto = true;
+        expect(await labelled()).toBe("taken_back");
+        expect(await releases(), `round ${round}`).toBe(1);
+        const woken: AdvanceStartArgs[] = [];
+        await reaskMergeGate(writerPool, { startAdvance: async (x) => void woken.push(x), log: () => undefined }, { accountId: a.accountId, workItemId: item, dequeued: true });
+        expect(woken, `round ${round}, one claim an ask`).toHaveLength(0);
+      }
+    });
+
     // The label's take-back, the label off, and in again: what was said of the earlier arm is over, in either order of the gate's answer and the label coming off.
     it.each([["the gate answered before the label came off", true], ["the label came off first", false]] as const)("armed again after a take-back, %s: the card says nothing of the old arm", async (_l, answered) => {
       await arm("queue");
@@ -864,7 +1066,7 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
       }
     });
 
-    it.each([["still in the queue", "kept"], ["already gone", "gone"]] as const)("an unanswered take-back, then the label off with the entry %s: a person's removal afterwards %s", async (_l, entry) => {
+    it.each([["still in the queue", "kept"], ["already gone", "gone"]] as const)("an unanswered take-back, then the label off with the entry %s: a removal reported afterwards holds (%s)", async (_l, entry) => {
       await arm("queue");
       gh.labels = ["wip"];
       gh.take = "lost";
@@ -876,8 +1078,8 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
       expect(await card()).toBeNull();
       expect(await held()).toEqual([]);
       await fact({ kind: "merge_dequeued", dedupeKey: "delivery:person", code: "manual", reasons: ["actor_user"] });
-      // With the entry still there, the removal is the person's and holds. With it gone, it is GitHub's report of our own removal.
-      expect((await withTenant(appPool, a.accountId, (c) => readPersonRemovalHold(c, a.accountId, item, HEAD))) !== null).toBe(entry === "kept");
+      // Our dequeue was never answered with success, so even with the entry gone nothing says the report is of our own removal.
+      expect(await withTenant(appPool, a.accountId, (c) => readPersonRemovalHold(c, a.accountId, item, HEAD))).toBe("person");
     });
 
     it("a refused take-back is not tried again, and its card line ends when the label comes off", async () => {

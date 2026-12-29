@@ -60,7 +60,7 @@ export interface GateReaskDeps {
   log?: (line: string) => void;
 }
 
-type TakeBack = { seq: string; arm_seq: string; head_sha: string | null; pr_number: number | null };
+type TakeBack = { seq: string; ask: string; head_sha: string | null; pr_number: number | null };
 
 /**
  * The platform's own record that it is taking back (or took back) the item's newest arm (holdDisarm.ts). Null once a removal is something else: a second delivery
@@ -69,9 +69,10 @@ type TakeBack = { seq: string; arm_seq: string; head_sha: string | null; pr_numb
 async function readTakeBack(client: PoolClient, accountId: string, workItemId: string): Promise<TakeBack | null> {
   const found = (
     await client.query<TakeBack>(
-      `SELECT h.seq, a.seq AS arm_seq, a.head_sha, a.pr_number
+      `SELECT h.seq, substr(h.dedupe_key, length($4) + 1) AS ask, a.head_sha, a.pr_number
          FROM (SELECT seq, head_sha, pr_number FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_enqueued' ORDER BY seq DESC LIMIT 1) a
-         JOIN work_item_driver_events h ON h.account_id = $1 AND h.work_item_id = $2 AND h.kind = 'platform_check' AND h.code = $3 AND h.dedupe_key = $4 || a.seq::text`,
+         JOIN work_item_driver_events h ON h.account_id = $1 AND h.work_item_id = $2 AND h.kind = 'platform_check' AND h.code = $3 AND starts_with(h.dedupe_key, $4) AND split_part(h.dedupe_key, ':', 4) = a.seq::text
+        ORDER BY h.seq DESC LIMIT 1`,
       [accountId, workItemId, GATE_ASK_HELD, TAKE_BACK_ASK_KEY],
     )
   ).rows[0];
@@ -148,7 +149,7 @@ export async function reaskMergeGate(runnerPool: Pool, deps: GateReaskDeps, inpu
     }
     // A status write asks under its own key and number: it may be asked a few times for one answer, and never uses up the ask a later green check needs.
     // A passed check-only run has its own claim: an identical gate answer is not recorded again, and a second pass must still be asked about.
-    const answerKey = (input.publishedHead !== undefined ? `publish:${input.publishedHead}` : undefined) ?? input.status ?? (input.checkRunId !== undefined ? `check:${input.checkRunId}` : takeBack !== null ? `arm:${takeBack.arm_seq}` : `${input.dequeued === true ? "dq:" : ""}${gate!.seq}`);
+    const answerKey = (input.publishedHead !== undefined ? `publish:${input.publishedHead}` : undefined) ?? input.status ?? (input.checkRunId !== undefined ? `check:${input.checkRunId}` : takeBack !== null ? `arm:${takeBack.ask}` : `${input.dequeued === true ? "dq:" : ""}${gate!.seq}`);
     const approved = await stageApprovalGate(client, accountId, workItemId, published ? AFTER_PUBLISH_ENTRY : GATE_ENTRY);
     if ("skip" in approved) return approved;
     // A stop, an open spending question or the dial holds this like any automatic start. The sweep asks once when it is gone (heldStarts.ts).
