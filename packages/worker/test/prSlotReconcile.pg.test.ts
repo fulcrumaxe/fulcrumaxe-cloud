@@ -223,6 +223,23 @@ describe("stale pull-request slot reconcile [pg]", { timeout: 60_000 }, () => {
     expect((await movesOf(holder.id)).map((m) => m.source_ref)).toEqual(["pr_reconcile:4"]);
   });
 
+  it("a stacked holder whose pull request was merged into another branch goes to a person, not to merged, and gives up its slot", async () => {
+    const parent = await item(A, "closed");
+    const holder = await item(A, "review_passed");
+    await admin.query("UPDATE work_items SET stack_parent_id = $2 WHERE id = $1", [holder.id, parent.id]);
+    gh.pulls.push({ repo: "acme/widgets", number: 9, branch: `fx/issue-${holder.number}`, state: "closed", merged_at: "2026-10-11T08:00:00Z", closed_at: "2026-10-11T08:00:00Z", base: `fx/issue-${parent.number}` });
+    expect(await sweepPrSlotHolders({ pool: writerPool, openClient: open })).toEqual({ listed: 1, moved: 1, unchanged: 0, failed: 0 });
+    expect(await stageOf(holder.id)).toBe("needs_human");
+  });
+
+  it("the merge queue's own record follows the same rule for a stacked item merged into another branch", async () => {
+    const parent = await item(A, "closed");
+    const holder = await item(A, "review_passed");
+    await admin.query("UPDATE work_items SET stack_parent_id = $2 WHERE id = $1", [holder.id, parent.id]);
+    await withTenant(appPool, A.accountId, (client) => recordQueueMerge(client, holder.id, randomUUID(), new Date(), 9, false));
+    expect(await stageOf(holder.id)).toBe("needs_human");
+  });
+
   it("an open pull request leaves the holder where it is, the waiter keeps waiting, and the holder is read at most once in the window", async () => {
     const holder = await item(A, "changes_requested");
     const waiter = await item(A, "spec_ready");
@@ -270,7 +287,7 @@ describe("stale pull-request slot reconcile [pg]", { timeout: 60_000 }, () => {
     const installationId = (await admin.query<{ id: string }>("SELECT id FROM installations WHERE account_id = $1 LIMIT 1", [A.accountId])).rows[0]?.id ?? randomUUID();
     const ctx = { accountId: A.accountId, installationId, repoId: A.repoId, repo: { accountId: A.accountId, repoId: A.repoId, ghRepoId: 1, fullName: "acme/widgets" }, deliveryId: randomUUID() };
     const late = (number: number, issue: number, toStage: "merged" | "closed_unmerged") =>
-      withTenant(appPool, A.accountId, (c) => applyMappedEvent(c, { ...ctx, deliveryId: randomUUID() }, { kind: "transition_pr", toStage, at: new Date("2026-10-10T09:00:00Z"), prNumber: number, linkedIssueNumber: issue, trust: "trusted", isFork: false }));
+      withTenant(appPool, A.accountId, (c) => applyMappedEvent(c, { ...ctx, deliveryId: randomUUID() }, { kind: "transition_pr", toStage, at: new Date("2026-10-10T09:00:00Z"), prNumber: number, linkedIssueNumber: issue, trust: "trusted", isFork: false, ...(toStage === "merged" ? { baseIsDefault: true } : {}) }));
     expect(await late(7, closed.number, "closed_unmerged")).toEqual({ applied: "transitioned", workItemId: closed.id, recorded: false });
     expect(await late(8, merged.number, "merged")).toEqual({ applied: "transitioned", workItemId: merged.id, recorded: false });
     expect((await movesOf(closed.id)).map((x) => x.to_stage)).toEqual(["closed_unmerged"]);

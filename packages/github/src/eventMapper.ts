@@ -11,7 +11,8 @@ import {
 } from '@fx/trust';
 import { classifyAuthor } from '@fx/trust';
 import { recordStage } from '@fx/core/src/work-items/recordStage.js';
-import { recordPublicMerge } from '@fx/core/src/repos/planePushRecord.js';
+import { landedInDefaultBranch, recordPublicMerge } from '@fx/core/src/repos/planePushRecord.js';
+import { recordStackedMergeOffMain } from '@fx/core/src/work-items/stackedMerge.js';
 import { cleanWorkItemTitle } from '@fx/core/src/work-items/title.js';
 import { DEQUEUE_SUCCESS_CODES, HEAD_UNKNOWN, HOLD_SEEN, PLATFORM_HOLD_CODE, dequeueReasonCode, queueRemovalActor, enqueuedHead, recordDriverEvent, removalFactReason } from '@fx/core/src/work-items/driverEvents.js';
 import { removeIntentRecent } from '@fx/core/src/work-items/queueIntent.js';
@@ -169,7 +170,7 @@ export interface TransitionPrEvent {
   isFork: boolean;
   /** The head branch name, or null when the payload carries none. Only the paired-repository lookup reads it (it must be the branch the platform pushed). */
   headRef?: string | null;
-  /** True only when the pull request's base branch is the repository's default branch, both as the delivery states them. A planned PR child's number is bound only from such a pull request. */
+  /** True when the pull request's base branch is the repository's default branch, false when it is another branch, absent when the delivery does not say. A planned PR child's number is bound only from true. */
   baseIsDefault?: boolean;
   /** D#694 B6-2: the pull request's head commit as the delivery states it. A merge compares it with the head the gate sent to the host's merge queue. */
   headSha?: string;
@@ -538,7 +539,7 @@ export function mapEvent(
       const headRef = typeof p.pull_request.head.ref === 'string' ? p.pull_request.head.ref : null;
       const baseRef = p.pull_request.base.ref;
       const defaultBranch = p.repository?.default_branch;
-      const baseIsDefault = typeof baseRef === 'string' && baseRef !== '' && typeof defaultBranch === 'string' && baseRef === defaultBranch;
+      const baseIsDefault = landedInDefaultBranch(baseRef, defaultBranch) ?? undefined;
       if (p.action === 'opened') {
         return { kind: 'transition_pr', toStage: 'pr_opened', at: new Date(p.pull_request.created_at), prNumber, linkedIssueNumber, trust, isFork, headRef, baseIsDefault };
       }
@@ -1110,10 +1111,18 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
         return { applied: 'skipped', reason: 'pull_request.opened: the cloud already refused this pull request (scope check), which records the move itself' };
       }
 
+      // A merge whose branch the delivery does not say is not recorded: the item stays at its pull-request stage and the stale pull-request read records it with the branch.
+      if (mapped.toStage === 'merged' && mapped.baseIsDefault === undefined) return { applied: 'skipped', reason: 'pull_request.closed: the merged-into branch is not stated' };
+
       // The push record learns of a public merge here, whoever pressed Merge (the app, a person or a merge queue): every one of them sends this delivery. Written
       // before the stage move, so that a read that moved the item first does not lose it.
       if (mapped.toStage === 'merged' && !mapped.isFork && typeof mapped.headRef === 'string') {
         await recordPublicMerge(client, { accountId: ctx.accountId, workItemId, codeRepo: ctx.repo.fullName, prNumber: mapped.prNumber, branch: mapped.headRef, intoDefault: mapped.baseIsDefault === true });
+      }
+
+      // D#598: a stacked item merged into a branch other than the default one has not reached main.
+      if (mapped.toStage === 'merged' && mapped.baseIsDefault === false && (await recordStackedMergeOffMain(client, { workItemId, prNumber: mapped.prNumber, at: mapped.at, source: 'webhook', sourceRef: ctx.deliveryId }))) {
+        return { applied: 'transitioned', workItemId, recorded: true };
       }
 
       let result;

@@ -162,7 +162,7 @@ describe("the slot wake [pg]", { timeout: 60_000 }, () => {
        VALUES ($1, $2, $3, $4, $5, 'pr_opened', $6, $6, 4242, $7) RETURNING branch`,
       [a.accountId, h, a.repoId, codeRepo, "a".repeat(64), "b".repeat(40), `https://github.com/${codeRepo}/pull/4242`],
     );
-    const mapped: MappedEvent = { kind: "transition_pr", toStage: "merged", at: new Date(), prNumber: 4242, linkedIssueNumber: null, trust: "trusted", isFork: false, headRef: pushed.rows[0]!.branch } as MappedEvent;
+    const mapped: MappedEvent = { kind: "transition_pr", toStage: "merged", at: new Date(), prNumber: 4242, linkedIssueNumber: null, trust: "trusted", isFork: false, headRef: pushed.rows[0]!.branch, baseIsDefault: true } as MappedEvent;
     const applied = await withTenant(appPool, a.accountId, (client) =>
       applyMappedEvent(client, { accountId: a.accountId, installationId: a.installationId, repoId: a.repoId, repo: { accountId: a.accountId, repoId: a.repoId, ghRepoId: 1, fullName: codeRepo }, deliveryId: `d-${randomUUID()}` }, mapped),
     );

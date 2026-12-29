@@ -53,7 +53,7 @@ describe("a planned PR child's slot and branch cleanup [pg]", { timeout: 90_000 
       const head = asked.get("head") ?? "";
       const rows = gh.pulls.filter((p) => `acme:${p.branch}` === head).map((p) => ({
         number: p.number, state: p.state, closed_at: p.closed_at, merged_at: p.merged_at,
-        head: { ref: p.branch, sha: "c".repeat(40), repo: { full_name: "acme/widgets" } }, base: { ref: "main", sha: "d".repeat(40), repo: { full_name: "acme/widgets" } },
+        head: { ref: p.branch, sha: "c".repeat(40), repo: { full_name: "acme/widgets" } }, base: { ref: "main", sha: "d".repeat(40), repo: { full_name: "acme/widgets", default_branch: "main" } },
       }));
       return json(200, rows);
     }

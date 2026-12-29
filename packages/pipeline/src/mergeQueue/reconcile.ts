@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { mergedIntoDefaultBranch, readPublicPull } from "@fx/core/src/repos/planePushRecord.js";
+import { landedInDefaultBranch, readPublicPull } from "@fx/core/src/repos/planePushRecord.js";
 import { removeIntentRecent } from "@fx/core/src/work-items/queueIntent.js";
 import { DEQUEUE_SUCCESS_CODES, dequeueReasonCode, enqueueDedupeKey, enqueueGeneration, enqueuedHead, personRequeueCycle, queueEscalationKey, queueRemovalActor, recordDriverEvent, removalFactReason, SEEN_IN_QUEUE_REASON } from "@fx/core/src/work-items/driverEvents.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
@@ -137,8 +137,8 @@ export async function reconcileHostQueued(deps: ReconcileDeps, input: { accountI
     const github = await open(row.public ?? undefined);
     const read = { repoId, prNumber: row.public?.prNumber ?? row.prNumber };
     let reading: QueueEntryReading | null = null;
-    // Whether a merged pull request's base is the default branch; the queue entry does not say, so it is read beside it.
-    let intoDefault = false;
+    // Whether a merged pull request's base is the default branch; the queue entry does not say, so it is read beside it. `null`: not known.
+    let intoDefault: boolean | null = null;
     if (github !== null) {
       try {
         if (!(await deps.inTenant(accountId, (c) => claim(c, accountId, row.entryId, now)))) continue;
@@ -153,7 +153,7 @@ export async function reconcileHostQueued(deps: ReconcileDeps, input: { accountI
         const entry = await github.getQueueEntry(read);
         if (entry.merged && github.getPullRequest) {
           const pull = await github.getPullRequest(read);
-          intoDefault = mergedIntoDefaultBranch(pull.baseRef, pull.defaultBranch);
+          intoDefault = landedInDefaultBranch(pull.baseRef, pull.defaultBranch);
         }
         reading = entry;
       } catch (err) {
@@ -185,7 +185,7 @@ export async function reconcileHostQueued(deps: ReconcileDeps, input: { accountI
   return out;
 }
 
-async function settle(client: PoolClient, a: { accountId: string; repoId: string; row: Candidate; reading: QueueEntryReading | null; intoDefault: boolean; removal?: QueueRemovalReading | null; pressed?: boolean; now: Date }): Promise<"settled" | "escalated" | "none"> {
+async function settle(client: PoolClient, a: { accountId: string; repoId: string; row: Candidate; reading: QueueEntryReading | null; intoDefault: boolean | null; removal?: QueueRemovalReading | null; pressed?: boolean; now: Date }): Promise<"settled" | "escalated" | "none"> {
   const { accountId, repoId, row, reading, intoDefault, removal, pressed = false, now } = a;
   const base = { workItemId: row.workItemId, prNumber: row.prNumber };
   if (reading?.merged) {

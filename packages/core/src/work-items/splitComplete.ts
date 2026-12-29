@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { recordStage } from './recordStage.js';
+import { STACKED_MERGED_OFF_MAIN } from './stackedMerge.js';
 import { WorkItemHaltedError } from './stages.js';
 import { cleanWorkItemTitle } from './title.js';
 
@@ -42,7 +43,8 @@ export type SplitState =
 
 const MOVING = { state: 'moving' } as const;
 
-interface Part { id: string; title: string | null; planned_pr_key: string | null; follow_up: boolean; stage: string; merged_at: Date | null; into_default: boolean | null }
+/** `off_main_stop`: the webhook or the stale read sent this stacked part to a person because it merged into another branch, so it has no move to `merged` at all. */
+interface Part { id: string; title: string | null; planned_pr_key: string | null; follow_up: boolean; stage: string; merged_at: Date | null; into_default: boolean | null; off_main_stop: boolean }
 
 /** Must run in a `withTenant` transaction. `lock` takes the item's row lock, so two passes cannot both close it. */
 export async function readSplitState(client: PoolClient, accountId: string, parentId: string, now: number, lock = false): Promise<SplitState> {
@@ -59,13 +61,15 @@ export async function readSplitState(client: PoolClient, accountId: string, pare
   if (spec === undefined || spec.approved === null || spec.approved !== spec.newest || spec.keys.length === 0) return MOVING;
 
   const children = (await client.query<Part>(
-    `SELECT c.id, c.title, c.planned_pr_key, c.follow_up_id IS NOT NULL AS follow_up, c.stage, m.at AS merged_at, m.into_default
+    `SELECT c.id, c.title, c.planned_pr_key, c.follow_up_id IS NOT NULL AS follow_up, c.stage, m.at AS merged_at, m.into_default,
+            -- Only the newest stop counts: a part rebuilt since, that stopped for another reason, is not the off-main case any more.
+            c.stage IN ('needs_human', 'closed') AND (SELECT e.code FROM work_item_driver_events e WHERE e.account_id = c.account_id AND e.work_item_id = c.id AND e.kind IN ('escalated', 'stopped') ORDER BY e.seq DESC LIMIT 1) IS NOT DISTINCT FROM $3 AS off_main_stop
        FROM work_items c
        LEFT JOIN LATERAL (SELECT t.created_at AS at, t.merged_into_default AS into_default FROM work_item_transitions t
                            WHERE t.account_id = c.account_id AND t.work_item_id = c.id AND t.to_stage = 'merged' ORDER BY t.created_at DESC, t.id DESC LIMIT 1) m ON true
-      WHERE c.account_id = $1::uuid AND c.parent_id = $2::uuid`, [accountId, parentId])).rows;
-  const finished = (stage: string): boolean => stage === 'merged' || stage === 'closed_unmerged' || stage === 'closed';
-  if (children.some((c) => !finished(c.stage))) return MOVING;
+      WHERE c.account_id = $1::uuid AND c.parent_id = $2::uuid`, [accountId, parentId, STACKED_MERGED_OFF_MAIN])).rows;
+  const finished = (c: Part): boolean => c.stage === 'merged' || c.stage === 'closed_unmerged' || c.stage === 'closed' || c.off_main_stop;
+  if (children.some((c) => !finished(c))) return MOVING;
   const planned = children.filter((c) => !c.follow_up);
   if (!spec.keys.every((k) => planned.some((c) => c.planned_pr_key === k))) return MOVING;
 
@@ -93,7 +97,7 @@ export async function readSplitState(client: PoolClient, accountId: string, pare
     const items = planned.filter((c) => c.planned_pr_key === key);
     if (items.some(counts)) continue;
     const c = items[0]!;
-    const kind: SplitHoldKind = c.stage === 'closed_unmerged' ? 'closed_unmerged' : c.stage === 'closed' && c.merged_at === null ? 'closed' : c.into_default === false ? 'off_main' : 'unknown';
+    const kind: SplitHoldKind = c.off_main_stop && c.merged_at === null ? 'off_main' : c.stage === 'closed_unmerged' ? 'closed_unmerged' :c.stage === 'closed' && c.merged_at === null ? 'closed' : c.into_default === false ? 'off_main' : 'unknown';
     return { state: 'held', kind, part: cleanWorkItemTitle(c.title) ?? key, since: busy.last ?? new Date(now) };
   }
 

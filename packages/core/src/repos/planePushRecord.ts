@@ -444,8 +444,15 @@ export function cleanRefusals(list: readonly PlaneRefusalEntry[] | undefined): P
 /** The states in which the item's public pull request can be the one a merge names. */
 const PUBLIC_PR_LIVE: readonly PlanePushState[] = ['pr_opened', 'updating', 'updated', 'waiting_person_pushed'];
 
-/** The one answer to "did this merge reach the default branch?" for every path that records a public merge. Anything unreadable is no. */
-export const mergedIntoDefaultBranch = (baseRef: unknown, defaultBranch: unknown): boolean => typeof baseRef === 'string' && baseRef !== '' && baseRef === defaultBranch;
+/**
+ * The one answer to "which branch did this merge land on?" for every path that records a merge: `true` the default branch, `false` another branch, `null` not
+ * known (a base or a default branch that cannot be read). Only `false` may send an item to a person or be stored as not on the default branch.
+ */
+export const landedInDefaultBranch = (baseRef: unknown, defaultBranch: unknown): boolean | null =>
+  typeof baseRef === 'string' && baseRef !== '' && typeof defaultBranch === 'string' && defaultBranch !== '' ? baseRef === defaultBranch : null;
+
+/** For a write that needs the default branch to be proven (the public push record): not known is no. */
+export const mergedIntoDefaultBranch = (baseRef: unknown, defaultBranch: unknown): boolean => landedInDefaultBranch(baseRef, defaultBranch) === true;
 
 /**
  * The only place that writes `pr_merged`; nothing else does, so a merge from before this was recorded stays as it is. A merge into any branch but the default

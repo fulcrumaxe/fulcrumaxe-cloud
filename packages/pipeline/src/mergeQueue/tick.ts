@@ -3,6 +3,7 @@ import type { LandedPublicMerge } from "../review/mergeGateRun.js";
 import type { PoolClient } from "pg";
 import { recordOwnPublicMerge } from "@fx/core/src/repos/planePushRecord.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
+import { recordStackedMergeOffMain } from "@fx/core/src/work-items/stackedMerge.js";
 import { IllegalStageTransitionError, StageInputError } from "@fx/core/src/work-items/stages.js";
 import { reportError } from "@fx/telemetry";
 import { classifyCi, expectedSignalNames, gateReviewerReasons, readRunsOnSha, roleReasons, type CiVerdict, type GatedRole, type MergeBlockReason, type MergeGateGitHubPort, type PullRequestMergeability, type ReviewMode } from "../build/mergeGate.js";
@@ -291,7 +292,7 @@ async function takeAndRun(deps: QueueTickDeps, input: { accountId: string; repoI
         const merged = await markMerged(c, { accountId, entryId: held.id, mergedBy: "gate", holder });
         // MQ-WIRE-1: the merge is a fact about GitHub, so the item records it now, in the same transaction, as the pull_request webhook would (same stage
         // writer, same markers: build slot, planned-PR siblings, branch cleanup). A webhook that follows finds the item already merged and is a no-op.
-        if (merged?.entryKind === "work_item" && merged.workItemId) await recordQueueMerge(c, merged.workItemId, held.id, deps.now?.() ?? new Date(), gate.landed?.prNumber ?? held.prNumber, gate.landed?.intoDefault === true);
+        if (merged?.entryKind === "work_item" && merged.workItemId) await recordQueueMerge(c, merged.workItemId, held.id, deps.now?.() ?? new Date(), gate.landed?.prNumber ?? held.prNumber, gate.landed?.intoDefault ?? null);
         // The plan update the gate merged by policy leaves its receipt, whatever `markMerged` answered: it keys on the gate's own fact (written straight after the merge call),
         // so an entry GitHub's webhook already settled as a person's merge still gets it. A savepoint: a miss is reported, the merge stands.
         if (held.entryKind === "plan_writeback" && held.planWritebackId !== null) {
@@ -381,11 +382,17 @@ async function queueInfoOf(deps: QueueTickDeps, pr: PullRequestRef): Promise<{ m
   });
 }
 
-/** Moves the entry's item to `merged`. GitHub has already merged, so the entry's merged state never rolls back: an item that cannot legally move there (already merged, closed, not at a pull-request stage) or an `at` ahead of the database clock is refused by recordStage before it writes anything, and is left to the webhook and the slot sweep. */
-export async function recordQueueMerge(client: PoolClient, workItemId: string, entryId: string, at: Date, prNumber: number, intoDefault: boolean): Promise<void> {
+/**
+ * Moves the entry's item to `merged`. GitHub has already merged, so the entry's merged state never rolls back: an item that cannot legally move there (already merged, closed, not at a pull-request stage) or an `at` ahead of the database clock is refused by recordStage before it writes anything, and is left to the webhook and the slot sweep.
+ * `intoDefault` `null` (which branch it landed on is not known): the item is not touched. It stays at its pull-request stage, where the delivery, or the stale pull-request read when the delivery is lost, records the merge with the branch.
+ */
+export async function recordQueueMerge(client: PoolClient, workItemId: string, entryId: string, at: Date, prNumber: number, intoDefault: boolean | null): Promise<void> {
+  if (intoDefault === null) return;
   // A paired item's push record learns of the merge here too, in this transaction: with the delivery lost nothing else would tell it (the item is already merged, so
   // the stale pull-request read does not look at it) and the private pull request and issue would stay open. The delivery that follows changes nothing.
   await recordOwnPublicMerge(client, workItemId, prNumber, intoDefault);
+  // A stacked item that merged into another branch has not reached main: the same rule as the webhook's.
+  if (!intoDefault && (await recordStackedMergeOffMain(client, { workItemId, prNumber, at, source: "webhook", sourceRef: `merge_queue:${entryId}` }))) return;
   try {
     await recordStage(client, { workItemId, toStage: "merged", at, source: "webhook", sourceRef: `merge_queue:${entryId}`, intoDefault });
   } catch (err) {

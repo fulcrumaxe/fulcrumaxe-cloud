@@ -3,6 +3,8 @@ import type { Pool, PoolClient } from "pg";
 import { applyMappedEvent, mapEvent, type GithubPullRequestPayload } from "@fx/github";
 import { recordChildBranch } from "@fx/runner";
 import { listStalledItems } from "@fx/core/src/work-items/stalled.js";
+import { readOperatorFacts } from "@fx/core/src/work-items/operatorActions.js";
+import { STACKED_MERGED_OFF_MAIN_SENTENCE } from "@fx/core/src/work-items/stackedMerge.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -226,6 +228,50 @@ describe("a split item closes itself once it is done [pg]", { timeout: 90_000 },
     await sweep().sweepAutoStart();
     expect([await stageOf(f.parent), gets(f)]).toEqual(["spec_ready", []]);
     expect(await stalled(f)).toEqual({ why: expect.stringMatching(/“The screen” was merged into a branch other than main/), actionLabel: null });
+  });
+
+  it("a stacked part merged into its parent's branch is not merged: it goes to a person, and the split item says why", async () => {
+    const f = await split({ ui: "skip" });
+    const ui = f.kids.ui!;
+    await admin.query("UPDATE work_items SET stack_parent_id = $2 WHERE id = $1", [ui, f.kids.api]);
+    await endPart(f, "ui", "merged", "fx/7-api");
+    expect(await stageOf(ui)).toBe("needs_human");
+    const principal = { accountId: f.t.accountId, userId: f.t.userId, role: "owner" as const };
+    const notice = (await getWorkItemActivity({ pool: appPool, principal }, ui))!.notice;
+    expect(notice).toEqual({ kind: "needs_human", reason: STACKED_MERGED_OFF_MAIN_SENTENCE });
+    // The pull request is closed, so there is nothing to ask changes on.
+    const facts = await withTenant(appPool, f.t.accountId, f.t.userId, (c) => readOperatorFacts(c, ui, "owner"));
+    expect(facts?.pr_open).toBe(false);
+    await sweep().sweepAutoStart();
+    expect([await stageOf(f.parent), gets(f)]).toEqual(["spec_ready", []]);
+    expect((await stalled(f))?.why).toMatch(/“The screen” was merged into a branch other than main/);
+    // A person closes the part: it still never reached main, and the words still say so.
+    await setStage(ui, "closed");
+    expect((await stalled(f))?.why).toMatch(/merged into a branch other than main/);
+  });
+
+  it.each([
+    ["escalated", "max_fix_rounds"],
+    ["stopped", "build_no_change"],
+  ])("a part that was rebuilt after that and stops for another reason (%s) is not finished, and the split item no longer gives the old reason", async (kind, code) => {
+    const f = await split({ ui: "skip" });
+    const ui = f.kids.ui!;
+    await admin.query("UPDATE work_items SET stack_parent_id = $2 WHERE id = $1", [ui, f.kids.api]);
+    await endPart(f, "ui", "merged", "fx/7-api");
+    expect((await stalled(f))?.why).toMatch(/merged into a branch other than main/);
+    await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, $3, $4, $5)", [f.t.accountId, ui, kind, code, `later:${kind}`]);
+    await sweep().sweepAutoStart();
+    expect(await stageOf(f.parent)).toBe("spec_ready");
+    expect((await stalled(f))?.why ?? "").not.toMatch(/branch other than main/);
+  });
+
+  it("a stacked part that GitHub moved to the default branch before the merge is merged as usual", async () => {
+    const f = await split({ ui: "skip" });
+    await admin.query("UPDATE work_items SET stack_parent_id = $2 WHERE id = $1", [f.kids.ui, f.kids.api]);
+    await endPart(f, "ui", "merged");
+    expect(await stageOf(f.kids.ui!)).toBe("merged");
+    await sweep().sweepAutoStart();
+    expect(await stageOf(f.parent)).toBe("closed");
   });
 
   it("does not guess about a merge that is not on record, and says so", async () => {

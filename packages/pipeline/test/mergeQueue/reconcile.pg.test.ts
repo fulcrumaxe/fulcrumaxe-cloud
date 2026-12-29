@@ -47,8 +47,11 @@ describe("reconcile of entries waiting in the host's queue [pg]", () => {
     let reads = 0;
     const http: GitHubHttp = { request: (req) => (reads++, fakeGitHubRest(states.get(((req.body as { variables?: { number?: number } }).variables ?? {}).number!)!).request(req)) };
     const port = createGitHubMergeGatePort({ http, resolveRepo: async () => ({ owner: "acme", name: "widgets" }), markReadyForHumanMerge: async () => undefined, queueDocuments: DOCS });
+    // The base of a merged pull request is read beside its queue entry, as the app's port does. Not counted in `reads`, which counts the queue reads.
+    const rest: GitHubHttp = { request: (req) => fakeGitHubRest(states.get(Number(/\/pulls\/(\d+)/.exec(req.path)![1]))!).request(req) };
+    const pulls = createGitHubMergeGatePort({ http: rest, resolveRepo: async () => ({ owner: "acme", name: "widgets" }), markReadyForHumanMerge: async () => undefined });
     let opened = 0;
-    return { reads: () => reads, opened: () => opened, github: async () => (opened++, { getQueueEntry: (pr: Parameters<NonNullable<typeof port.getQueueEntry>>[0]) => port.getQueueEntry!(pr), getLastQueueRemoval: (pr: Parameters<NonNullable<typeof port.getQueueEntry>>[0]) => port.getLastQueueRemoval!(pr) }) };
+    return { reads: () => reads, opened: () => opened, github: async () => (opened++, { getQueueEntry: (pr: Parameters<NonNullable<typeof port.getQueueEntry>>[0]) => port.getQueueEntry!(pr), getPullRequest: (pr: Parameters<NonNullable<typeof port.getQueueEntry>>[0]) => pulls.getPullRequest(pr), getLastQueueRemoval: (pr: Parameters<NonNullable<typeof port.getQueueEntry>>[0]) => port.getLastQueueRemoval!(pr) }) };
   };
   const run = (r: QueueRepo, w: ReturnType<typeof world>, o: { now?: () => Date; maxReads?: number } = {}) =>
     reconcileHostQueued({ github: w.github, inTenant: (id, fn) => withTenant(db.pureAppUserPool, id, fn), ...(o.now ? { now: o.now } : {}) }, { accountId: r.accountId, repoId: r.repoId, maxReads: o.maxReads ?? 20 });
@@ -97,6 +100,18 @@ describe("reconcile of entries waiting in the host's queue [pg]", () => {
     expect(await facts(it, "merged_via_queue")).toHaveLength(1);
     expect(await run(r, w, { now: at(60) })).toEqual({ reads: 0, settled: 0, escalated: 0 });
     expect(w.reads()).toBe(1);
+  });
+
+  it("a lost merge whose base cannot be read settles the entry and claims nothing about the item, which waits for the delivery or the stale pull-request read", async () => {
+    const r = await setup([7]);
+    const it = r.items.get(7)!;
+    await gateQueued(r, it);
+    const w = world(r, { 7: { state: "closed", merged: true } });
+    // An answer that names no base (the app's port throws instead, which leaves the entry for the next pass).
+    await run(r, { ...w, github: async () => ({ ...(await w.github()), getPullRequest: async () => ({}) as never }) });
+    expect(await r.entry(7)).toMatchObject({ state: "merged" });
+    expect(await stage(it)).toBe("review_passed");
+    expect((await db.admin.query("SELECT 1 FROM work_item_transitions WHERE work_item_id = $1 AND to_stage = 'merged'", [it.workItemId])).rowCount).toBe(0);
   });
 
   it("D#7 DW-R4: a lost merge settled here leaves the same one receipt the webhook would, and a replay or a later pass adds none", async () => {
