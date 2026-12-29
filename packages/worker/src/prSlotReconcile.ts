@@ -3,9 +3,10 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { listDuePrSlotReconciles, PR_SLOT_RECONCILE_LIST_LIMIT } from "@fx/db/src/prSlotReconcileLister.js";
 import { reversalHoldsClose } from "@fx/db/src/reversalCompensation.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
-import { mergedIntoDefaultBranch, recordPublicMerge } from "@fx/core/src/repos/planePushRecord.js";
+import { landedInDefaultBranch, recordPublicMerge } from "@fx/core/src/repos/planePushRecord.js";
 import { scopeRefusalHoldsClose } from "@fx/core/src/work-items/scopeRefusal.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
+import { recordStackedMergeOffMain } from "@fx/core/src/work-items/stackedMerge.js";
 import { IllegalStageTransitionError } from "@fx/core/src/work-items/stages.js";
 import { ITEM_PR_BRANCH, RUNNER_RUN_BRANCH } from "@fulcrumaxe/runner-protocol";
 import { effectiveModeSql, isRunnerMode, readRecordedRunnerPullRequest, readSandboxBoundPullRequest } from "@fx/runner";
@@ -83,7 +84,7 @@ export async function readPullRequestState(http: PrStateHttp, repo: { owner: str
   if (res.status !== 200) return { ok: false, reason: "github_unavailable" };
   if (!Array.isArray(res.body)) return { ok: false, reason: "malformed" };
   const here = `${repo.owner}/${repo.name}`.toLowerCase();
-  const mine: { number: number; state: string; mergedAt: string | null; closedAt: string | null; onDefault: boolean }[] = [];
+  const mine: { number: number; state: string; mergedAt: string | null; closedAt: string | null; onDefault: boolean | null }[] = [];
   for (const p of res.body) {
     if (!isObj(p) || !isObj(p.head)) return { ok: false, reason: "malformed" };
     const headRepo = p.head.repo;
@@ -94,19 +95,21 @@ export async function readPullRequestState(http: PrStateHttp, repo: { owner: str
     if (!(p.merged_at === null || isTime(p.merged_at)) || !(p.closed_at === null || isTime(p.closed_at))) return { ok: false, reason: "malformed" };
     if (p.state === "closed" && p.closed_at === null) return { ok: false, reason: "malformed" };
     if (target.number !== null && p.number !== target.number) continue;
-    // The same question the delivery path asks: is the base the repository's default branch? Anything unreadable is "no".
-    const onDefault = isObj(p.base) && isObj(p.base.repo) && mergedIntoDefaultBranch(p.base.ref, p.base.repo.default_branch);
+    // The same question the delivery path asks: is the base the repository's default branch? `null`: not known.
+    const onDefault = isObj(p.base) && isObj(p.base.repo) ? landedInDefaultBranch(p.base.ref, p.base.repo.default_branch) : null;
     mine.push({ number: p.number, state: p.state, mergedAt: p.merged_at as string | null, closedAt: p.closed_at as string | null, onDefault });
   }
   if (mine.length === 0) return { ok: false, reason: res.body.length === 0 || target.number !== null ? "no_pull_request" : "malformed" };
   if (mine.some((p) => p.state === "open")) return { ok: true, state: "open" };
   const newest = mine.reduce((a, b) => (b.number > a.number ? b : a));
+  // A merge whose branch cannot be read is no answer: the item is left as it is and the next window reads again.
+  if (newest.mergedAt !== null && newest.onDefault === null) return { ok: false, reason: "malformed" };
   return newest.mergedAt !== null
     ? { ok: true, state: "merged", number: newest.number, at: new Date(newest.mergedAt), ...(newest.onDefault ? { onDefault: true as const } : {}) }
     : { ok: true, state: "closed_unmerged", number: newest.number, at: new Date(newest.closedAt!) };
 }
 
-export type ReconcileOutcome = "merged" | "closed_unmerged" | "open" | "not_held" | "older_pull_request" | "no_pull_request" | "recently_checked" | "github_unavailable" | "malformed";
+export type ReconcileOutcome = "merged" | "closed_unmerged" | "needs_human" | "open" | "not_held" | "older_pull_request" | "no_pull_request" | "recently_checked" | "github_unavailable" | "malformed";
 
 interface Holder {
   /** The item's own repository (its installation opens the client). */
@@ -216,6 +219,8 @@ export async function reconcileHolder(pool: Pool, open: PrStateOpen, accountId: 
     if (toStage === "closed_unmerged" && (await scopeRefusalHoldsClose(client, workItemId, `${now.owner}/${now.name}`, decidingNumber))) return "not_held";
     // A lost delivery: the push record learns of the public merge from this read (only a row that names this repository and number moves).
     if (state.state === "merged") await recordPublicMerge(client, { accountId, workItemId, codeRepo: `${now.owner}/${now.name}`, prNumber: decidingNumber, intoDefault: state.onDefault === true });
+    // D#598: a stacked item merged into a branch other than the default one has not reached main, the same rule as the webhook's.
+    if (state.state === "merged" && state.onDefault !== true && (await recordStackedMergeOffMain(client, { workItemId, prNumber: decidingNumber, at, source: "webhook", sourceRef }))) return "needs_human";
     try {
       await recordStage(client, { workItemId, toStage, at, source: "webhook", sourceRef, ...(state.state === "merged" ? { intoDefault: state.onDefault === true } : {}) });
     } catch (err) {
@@ -249,14 +254,14 @@ export async function reconcileSlotHolders(pool: Pool, open: PrStateOpen, accoun
   for (const id of holders) {
     const outcome = await reconcileHolder(pool, open, accountId, id);
     if (outcome !== "recently_checked") log(JSON.stringify({ event: "advance.pr_slot_reconcile", work_item_id: id, waiting_item_id: waiterId, outcome }));
-    if (outcome === "merged" || outcome === "closed_unmerged") moved += 1;
+    if (outcome === "merged" || outcome === "closed_unmerged" || outcome === "needs_human") moved += 1;
   }
   return moved;
 }
 
 export interface PrSlotSweepCounts {
   listed: number;
-  /** Items moved to merged or closed_unmerged. */
+  /** Items moved to merged, closed_unmerged or (a stacked item merged off main) needs_human. */
   moved: number;
   /** Items whose pull request is still open, or that were not moved for a reason that is no failure. */
   unchanged: number;
@@ -284,7 +289,7 @@ export async function sweepPrSlotHolders(deps: { pool: Pool; openClient: PrState
     if (now() - startedAt > PR_SWEEP_BUDGET_MS) break;
     try {
       const outcome = await reconcileHolder(deps.pool, deps.openClient, item.accountId, item.workItemId);
-      if (outcome === "merged" || outcome === "closed_unmerged") counts.moved += 1;
+      if (outcome === "merged" || outcome === "closed_unmerged" || outcome === "needs_human") counts.moved += 1;
       else if (outcome === "github_unavailable" || outcome === "malformed") counts.failed += 1;
       else counts.unchanged += 1;
       if (outcome !== "open" && outcome !== "recently_checked") log(JSON.stringify({ event: "pr_slot_sweep.item", work_item_id: item.workItemId, outcome }));

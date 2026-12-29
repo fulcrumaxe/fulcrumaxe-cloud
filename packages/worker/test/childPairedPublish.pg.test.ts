@@ -71,7 +71,7 @@ describe("a planned PR child's paired publish [pg]", { timeout: 90_000 }, () => 
     if (req.method === "GET" && req.path === "/repos/acme/widgets-public/pulls" && world.publicBranch !== "" && new URLSearchParams(req.query ?? "").get("head") === `acme:${world.publicBranch}` && new URLSearchParams(req.query ?? "").get("state") === "all") {
       const head = { ref: world.publicBranch, sha: world.publicHead, repo: { full_name: "acme/widgets-public" } };
       const at = world.merged ? new Date(Date.now() - 30_000).toISOString() : null;
-      return json(200, [{ number: 9, state: world.merged ? "closed" : "open", closed_at: at, merged_at: at, head, base: { ref: "main", sha: TIP, repo: { full_name: "acme/widgets-public" } } }]);
+      return json(200, [{ number: 9, state: world.merged ? "closed" : "open", closed_at: at, merged_at: at, head, base: { ref: "main", sha: TIP, repo: { full_name: "acme/widgets-public", default_branch: "main" } } }]);
     }
     if (req.method === "GET" && req.path === "/repos/acme/widgets-public/pulls/9") {
       return json(200, { number: 9, state: world.prOpen ? "open" : "closed", merged: false, html_url: "https://github.com/acme/widgets-public/pull/9", head: { ref: world.publicBranch, repo: { full_name: world.prHeadRepo } }, base: { ref: "main" } });

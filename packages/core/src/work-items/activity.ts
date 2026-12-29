@@ -33,6 +33,7 @@ import { OWN_CHECK_EVENT } from './ownCheck.js';
 import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence } from './dispatchRefusal.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
+import { STACKED_MERGED_OFF_MAIN, STACKED_MERGED_OFF_MAIN_SENTENCE } from './stackedMerge.js';
 import { NO_CHANGE_CLOSE_REF_PREFIX, NO_CHANGE_FAILURE_CODE, noChangeReason, noChangeSentence } from './noChange.js';
 import { FIX_CANNOT_IN_CODE, fixCannotSentence, fixCannotStep, fixRoundsUsedSentence, stillRedSentence, type Objection } from './fixStuck.js';
 import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
@@ -1159,7 +1160,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
               AND CASE WHEN e.kind = 'escalated' THEN e.created_at >= COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz)
                        ELSE e.created_at > COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = 'needs_human'), '-infinity'::timestamptz) END
             ORDER BY e.seq DESC LIMIT 1`,
-          [workItemId, [CHECK_NOT_RUN_SANDBOX, 'rebuild_pr_open', 'rebuild_check_unavailable', CHECK_FIX_BRANCH_STOP_CODE, PUBLIC_BRANCH_MOVED, PUBLIC_HEAD_UNAVAILABLE, BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, REPUBLISH_BASE_MISSING, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, SESSION_OVERWRITTEN, RUN_LIMIT_PARKED_STOP, MONTHLY_BUDGET_PARKED_STOP, FIX_CANNOT_IN_CODE]],
+          [workItemId, [CHECK_NOT_RUN_SANDBOX, STACKED_MERGED_OFF_MAIN, 'rebuild_pr_open', 'rebuild_check_unavailable',CHECK_FIX_BRANCH_STOP_CODE, PUBLIC_BRANCH_MOVED, PUBLIC_HEAD_UNAVAILABLE, BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, REPUBLISH_BASE_MISSING, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, SESSION_OVERWRITTEN, RUN_LIMIT_PARKED_STOP, MONTHLY_BUDGET_PARKED_STOP, FIX_CANNOT_IN_CODE]],
         )
       ).rows[0];
       // The update of the public pull request was refused or failed: the newest finished attempt on the item's push record stored why, as a closed code. Only a code with fixed words is shown.
@@ -1261,7 +1262,9 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       const scanHalt = rebuildSentence || branchStop || contStopSentence !== null ? null : await readPublishScanHalt(client, accountId, workItemId);
       const lostComputer = rebuildSentence !== undefined && rebuildStop?.code === CHECK_NOT_RUN_SANDBOX && (await lostRoundsInARow(client, accountId, workItemId)) ? ` ${LOST_ROUNDS_SENTENCE}` : '';
       const stillRed = newestEscalation?.code === 'fix_no_change_repeated' ? stillRedSentence(newestEscalation.reasons) : null;
-      notice = rebuildSentence
+      notice = rebuildStop?.code === STACKED_MERGED_OFF_MAIN
+        ? { kind: 'needs_human', reason: STACKED_MERGED_OFF_MAIN_SENTENCE }
+        : rebuildSentence
         ? { kind: 'check_failed', reason: `${rebuildSentence}${lostComputer}` }
         : fixCannot
           ? { kind: 'needs_human', reason: fixCannot }

@@ -139,7 +139,8 @@ export async function startQueueRepo(db: { admin: PoolClient; runWriterPool: Poo
           );
           // This fake port has no GitHub merge queue (D#694), so the gate never enqueues here.
           if (out.outcome === "merge_enqueued") throw new Error("queue test: the fake port does not queue");
-          return { ...out, landed: undefined };
+          // The app's gate says where a merge landed (read after it): here, the base the fake pull request reports.
+          return { ...out, landed: out.outcome === "merged" ? { prNumber: entry.prNumber, intoDefault: items.get(entry.prNumber)!.g.world.baseRef === "main" } : undefined };
         },
         startDeltaReview: opts.onDeltaReview ?? (async () => ({ started: true, runId: randomUUID() })),
         // The roles the gate asks of a "small" item: what the world's seeded passes cover.

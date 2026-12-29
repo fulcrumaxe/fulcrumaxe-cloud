@@ -21,6 +21,7 @@ import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
 import { ADVANCE_PANEL_KINDS, advanceActionFor, type AdvanceFacts } from './advance.js';
 import { reviewFixRoundsSql } from './driverEvents.js';
 import { QUEUE_ESCALATION_CODES, readEscalationCode } from './reviewHold.js';
+import { STACKED_MERGED_OFF_MAIN } from './stackedMerge.js';
 import { readMergeQueueState, type MergeQueueState } from './mergeReadiness.js';
 import { isLegalStageTransition, specOfItemSql } from './stages.js';
 
@@ -242,9 +243,11 @@ export async function readOperatorFacts(client: PoolClient, workItemId: string, 
   const { account_id: accountId, acceptance_files: acceptanceFiles, needs_human_from: needsHumanFrom, fix_rounds_started: fixRounds, ...rest } = r;
   // Derived, never stamped: a pull-request stage has its pull request open (closing or merging it moves the stage), and so does Needs a person reached from one.
   const prOpen = CLOSE_ON_GITHUB_STAGES.includes(r.stage) || (r.stage === 'needs_human' && needsHumanFrom !== null && CLOSE_ON_GITHUB_STAGES.includes(needsHumanFrom));
+  const escalation = (await readEscalationCode(client, workItemId)) ?? '';
   return { ...rest, role, spec_file_list_known: parseAcceptanceScope(acceptanceFiles).kind === 'known', push: await readRetryFacts(client, workItemId), merge_queue: (await readMergeQueueState(client, accountId, workItemId))?.state ?? null,
-    queue_hold: QUEUE_ESCALATION_CODES.includes((await readEscalationCode(client, workItemId)) ?? ''),
-    pr_open: prOpen, fix_rounds_started: Number(fixRounds),
+    queue_hold: QUEUE_ESCALATION_CODES.includes(escalation),
+    // A pull request merged into another branch is closed, whatever stage the item came from: there is nothing to ask changes on.
+    pr_open: prOpen && !(r.stage === 'needs_human' && escalation === STACKED_MERGED_OFF_MAIN), fix_rounds_started: Number(fixRounds),
     verify_again: (await readVerifyAgain(client, workItemId)) !== null,
     check_again: await readCheckAgain(client, accountId, workItemId) };
 }

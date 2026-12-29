@@ -6,6 +6,7 @@ import { withTenant } from '../tenancy/withTenant.js';
 import { advanceActionFor } from './advance.js';
 import { readSplitState, type SplitHoldKind } from './splitComplete.js';
 import { SESSION_OVERWRITTEN_SENTENCE } from './baseSync.js';
+import { STACKED_MERGED_OFF_MAIN, STACKED_MERGED_OFF_MAIN_SENTENCE } from './stackedMerge.js';
 import { CONFLICT_ROUND_UNAVAILABLE_SENTENCE } from './conflictRound.js';
 import { CI_CANCELLED_PREFIX, CI_MISSING_PREFIX, CI_REPLACED_PREFIX, CI_MORE_PREFIX, decodeCheckName, CI_RUNNING_PREFIX, protectedFileNote } from './driverEvents.js';
 import { blockingReasons, isQueuedSql, removedByPerson } from './mergeReadiness.js';
@@ -101,6 +102,7 @@ function reviewerEnvironmentWords(button: string): string {
 export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   hold_owner_unknown: "This item is held, but we could not tell who set its pull request to merge on GitHub, so we left it. Open the pull request and remove it from the queue or turn off auto-merge.",
   split_envelope_short: "Waiting for the account's budget to cover the first run. The pull requests of this Spec are made as soon as it does.",
+  [STACKED_MERGED_OFF_MAIN]: STACKED_MERGED_OFF_MAIN_SENTENCE,
   not_started_runner_daily_limit: "A reviewer couldn't start because the runner's daily limit was reached, so the review stopped before it could finish.",
   not_started_account_not_active: "A reviewer couldn't start because the account is not active, so the review stopped before it could finish. Make the account active again, then continue the review from this card.",
   not_started_model_connection_not_ok: "A reviewer couldn't start because the model connection is not working, so the review stopped before it could finish. Reconnect or replace the model key, then continue the review from this card.",
