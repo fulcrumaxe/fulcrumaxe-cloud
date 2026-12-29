@@ -46,8 +46,8 @@ export interface HostedPlanePush {
   findOpenPullRequest(input: { accountId: string; codeRepo: string; branch: string; headSha: string; ghRepoId?: number }): Promise<{ number: number; url: string } | null>;
   /** D#6 REPUBLISH-CLOSED-PR: the pull request's live state (`unknown` for no such pull request); an unreadable answer throws. Sibling of `verifyPullRequest`, which keeps returning null for everything but an open match. */
   pullRequestState(input: { accountId: string; codeRepo: string; number: number }): Promise<"open" | "closed" | "merged" | "unknown">;
-  /** D#6 STACK-THREE-DEEP: a public pull request's state, merge bit, base branch and the repository's default branch; null for no such pull request. An unreadable answer throws. */
-  pullRequestBase(input: { accountId: string; codeRepo: string; number: number }): Promise<{ state: "open" | "closed"; merged: boolean; baseRef: string; defaultBranch: string } | null>;
+  /** D#6 STACK-THREE-DEEP: a public pull request's state, merge bit, base branch and the repository's default branch, and a merged one's merge commit and number of commits; null for no such pull request. An unreadable answer throws. */
+  pullRequestBase(input: { accountId: string; codeRepo: string; number: number }): Promise<{ state: "open" | "closed"; merged: boolean; baseRef: string; defaultBranch: string; mergeSha?: string; commits?: number } | null>;
   /**
    * D#598 P1f-5c: opens the pull request on a branch the platform already pushed (base `main`), with a fresh token revoked before this returns. Nothing is pushed. A refusal throws a
    * `PlanePushApiError` (`pr_failed`, or `public_unavailable` when GitHub could not be reached).
