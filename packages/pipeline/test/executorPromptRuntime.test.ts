@@ -157,6 +157,8 @@ describe("buildFixPrompt by runtime", () => {
     for (const extra of [{}, { person: true }, { publishRefused: true }, { crossSide: true }]) {
       const p = buildFixPrompt({ ...FIX, ...extra });
       expect(p).toContain("not the whole suite: GitHub runs that.");
+      // In a repository with no check of its own on GitHub nobody else runs it.
+      expect(p).toContain("If the repository has no check on GitHub, run the whole suite once after the push.");
       expect(p).toContain("Of a red check, rerun the tests that failed.");
       expect(p.indexOf("BEFORE any further checking")).toBeLessThan(p.indexOf("Commit as the bot"));
     }

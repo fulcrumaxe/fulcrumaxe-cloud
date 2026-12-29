@@ -78,7 +78,7 @@ export const promptRuntimeOf = (executionMode: string | null | undefined, role?:
  * A sandbox builder, first build and fix round alike: the whole suite outlasts the background time limit, and a run ended by time can lose what was not pushed.
  * A runner's line is below.
  */
-export const SANDBOX_TESTS_LINE = "Run only the test files you touched and their neighbours, not the whole suite: GitHub runs that.";
+export const SANDBOX_TESTS_LINE = "Run only the test files you touched and their neighbours, not the whole suite: GitHub runs that. If the repository has no check on GitHub, run the whole suite once after the push.";
 
 /**
  * D#6 RUNNER-AGENT-NO-FULLCHECK: what an agent on a runner runs itself, in every runner prompt (build, fix round, each review). A job on a runner has a memory
