@@ -5,10 +5,10 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { sanitize as hostedSanitize } from "@fx/trust";
-import { parseEnvelope } from "../../../pipeline/src/verify/envelope.js";
+import { FOR_PERSON, parseEnvelope } from "../../../pipeline/src/verify/envelope.js";
 import { sanitize } from "../../src/assistant/fence.js";
 import { ToolError, launchDriver } from "../../src/verifyBrowser/driver.js";
-import { groundAnswer } from "../../src/verifyBrowser/ground.js";
+import { FOR_PERSON_WORDS, groundAnswer } from "../../src/verifyBrowser/ground.js";
 import { hostRulesArg, isAllowedUrl, parseBase, resolveOpenPath } from "../../src/verifyBrowser/pin.js";
 import { TOOLS, toolList } from "../../src/verifyBrowser/server.js";
 import { Trace, callBudget } from "../../src/verifyBrowser/trace.js";
@@ -358,6 +358,61 @@ describe("grounding", () => {
       const theirs = parseEnvelope(c).ok;
       expect(ours, JSON.stringify(c)).toBe(theirs);
     }
+  });
+});
+
+describe("the two rule sets give one verdict on the same answers", () => {
+  const trace = new Trace(0);
+  trace.begin("c1");
+  trace.observe("count: 3 and more");
+  const good = ENVELOPE("count: 3", 3);
+  const point = (o: Record<string, unknown>) => ({ journeys: [{ ...good.journeys[0], ...o }] });
+  // As read back from the server's file, which holds what only it writes.
+  const written: Array<[unknown, boolean]> = [
+    ...Object.keys(FOR_PERSON).map((word): [unknown, boolean] => [point({ result: "blocked", for_person: word }), true]),
+    [{ ...good, signed_in_as: "octo-cat" }, true],
+    [{ ...good, signed_in_as: "a\u0085b" }, false],
+    [{ ...good, signed_in_as: "a\u009fb" }, false],
+    [{ ...good, signed_in_as: "" }, false],
+    [{ ...good, signed_in_as_unavailable: "sign_in_expired" }, true],
+    [{ ...good, browser_not_started: true }, true],
+    [{ ...good, browser_not_started: false }, false],
+    [{ ...good, writes_seen: { c1: 1, c9: 2 } }, true],
+    [{ ...good, reloads_seen: { c9: 0 } }, true],
+    [{ ...good, writes_seen: { "C 9": 1 } }, false],
+    [{ ...good, writes_seen: { c1: -1 } }, false],
+    [{ ...good, reloads_seen: [] }, false],
+    [point({ kept: "browser", put_back_by_server: true, judged_without_acting: false }), true],
+    [point({ kept: "disk" }), false],
+    [point({ put_back_by_server: "yes" }), false],
+    [point({ judged_without_acting: 1 }), false],
+    [point({ result: "blocked", seen_fail_unsure: "text_hidden" }), true],
+    [point({ result: "blocked", seen_fail_unsure: "other" }), false],
+    [point({ result: "blocked", unseen_text: true }), true],
+    [point({ result: "blocked", unseen_text: false }), false],
+    [point({ extra: 1 }), false],
+    [point({ result: "maybe" }), false],
+    [{ journeys: [], account: "x" }, false],
+  ];
+
+  it.each(written.map(([answer, ok]) => [JSON.stringify(answer), ok] as const))("%s: %s from both", (answer, ok) => {
+    expect(groundAnswer(answer, trace, { signedInAs: true }).ok).toBe(ok);
+    expect(parseEnvelope(answer).ok).toBe(ok);
+  });
+
+  it("holds the cloud's words for a person's step", () => {
+    expect([...FOR_PERSON_WORDS].sort()).toEqual(Object.keys(FOR_PERSON).sort());
+  });
+
+  // The one difference by design: the tester is made to say it again, and the cloud, which cannot ask, keeps the other points and leaves this one to a person.
+  it.each(["none", "", "Approve", 7, true, null])("refuses for_person %j at submit, naming the words; the cloud blocks that point only", (word) => {
+    const answer = { journeys: [{ ...good.journeys[0], for_person: word }, { ...good.journeys[0], id: "c2" }] };
+    const submitted = groundAnswer({ journeys: [answer.journeys[0]] }, trace);
+    expect(submitted).toEqual({ ok: false, reason: expect.stringContaining("bad_value:for_person, use one of: approve, merge") });
+    const cloud = parseEnvelope(answer);
+    expect(cloud.ok && cloud.journeys.map((j) => [j.id, j.result])).toEqual([["c1", "blocked"], ["c2", "pass"]]);
+    const failed = parseEnvelope(point({ result: "fail", for_person: word }));
+    expect(failed.ok && failed.journeys[0]!.result).toBe("fail");
   });
 });
 

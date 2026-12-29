@@ -26,13 +26,17 @@ describe('parseEnvelope and reloads_seen', () => {
   it.each([
     ['not an object', 'x'],
     ['an array', [1, 1]],
-    ['a journey the answer does not have', { c99: 1 }],
+    ['a key that is no journey id', { 'C 9': 1 }],
     ['a negative count', { c1: -1 }],
     ['a fraction', { c1: 1.5 }],
     ['a string', { c1: '1' }],
     ['too large', { c1: 1e10 }],
     ['null', null],
-  ])('rejects %s', (_n, v) => expect(parseEnvelope(env({ reloads_seen: v }))).toEqual({ ok: false, rejection: 'bad_value' }));
+  ])('rejects %s', (_n, v) => expect(parseEnvelope(env({ reloads_seen: v }))).toEqual({ ok: false, rejection: 'bad_value', rule: 'reloads_seen' }));
+  it('passes over a count for a journey the answer does not have', () => {
+    const p = parseEnvelope(env({ reloads_seen: { c99: 4, c1: 1 } }));
+    expect(p.ok && p.journeys.map((j) => j.reloads_seen)).toEqual([1, 0]);
+  });
 });
 
 describe('outcomeFromAnswer and the reloads a playwright runner counted', () => {

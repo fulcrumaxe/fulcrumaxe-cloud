@@ -28,13 +28,17 @@ describe('parseEnvelope and writes_seen', () => {
   it.each([
     ['not an object', 'x'],
     ['an array', [0, 0]],
-    ['a journey the answer does not have', { c99: 0 }],
+    ['a key that is no journey id', { 'C 9': 0 }],
     ['a negative count', { c13: -1 }],
     ['a fraction', { c13: 1.5 }],
     ['a string', { c13: '0' }],
     ['too large', { c13: 1e10 }],
     ['null', null],
-  ])('rejects %s', (_n, v) => expect(parseEnvelope(env({ writes_seen: v }))).toEqual({ ok: false, rejection: 'bad_value' }));
+  ])('rejects %s', (_n, v) => expect(parseEnvelope(env({ writes_seen: v }))).toEqual({ ok: false, rejection: 'bad_value', rule: 'writes_seen' }));
+  it('passes over a count for a journey the answer does not have', () => {
+    const p = parseEnvelope(env({ writes_seen: { c99: 4, c13: 1 } }));
+    expect(p.ok && p.journeys.map((j) => j.writes_seen)).toEqual([1, undefined]);
+  });
   it('still rejects any other unknown key', () => expect(parseEnvelope(env({ writes: { c13: 0 } }))).toEqual({ ok: false, rejection: 'extra_key' }));
 });
 

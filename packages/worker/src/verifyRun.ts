@@ -137,6 +137,13 @@ export interface VerifyRunLimits {
   /** D#6: how many tester jobs one repository may start in a UTC day, automatic and pressed ones together. */
   perRepoDailyRuns: number;
 }
+/** An answer refused as a whole is logged with the rule that refused it: closed words, never a value of the answer. */
+function logRefused(runId: string | null, outcome: VerifyOutcome): void {
+  if (outcome.input.status !== "unverified" || outcome.input.reason !== "envelope_rejected") return;
+  const rule = [outcome.rejection ?? "record", outcome.rule].filter((word) => word !== undefined).join(":");
+  console.info(JSON.stringify({ event: "verify.answer_refused", run_id: runId, rule }));
+}
+
 /** What the pipeline's rules (`outcomeFromAnswer`) answer. */
 export interface VerifyOutcome {
   input: FinishInput;
@@ -145,6 +152,8 @@ export interface VerifyOutcome {
   park?: "needs_sign_in";
   /** Set when the answer was refused as a whole: the closed reason (D#749: stored on the row's fact, so a person and the card can see why). */
   rejection?: string;
+  /** Which rule refused, beside a `bad_value` (pipeline's `RowOutcome.rule`): for the log only. */
+  rule?: string;
   /** D#6: passed points that said their change is saved on the server (pipeline's `RowOutcome.savedOnServer`). */
   savedOnServer?: number;
   /** D#6: passed points the server's record must show a change of (pipeline's `RowOutcome.needsRecord`). */
@@ -662,6 +671,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       // shell asks for those, so they say nothing about a journey. Every other name, and any not matched exactly, counts.
       const refusals = (await tenant(accountId, (client) => readVerifyRefusedNames(client, accountId, row.run_id!))).filter((name) => !deps.sandbox?.excused.has(name));
       const outcome = judge(() => deps.sandboxOutcome!(points, run.envelope, context));
+      logRefused(row.run_id, outcome);
       input = outcome.input;
       failed = outcome.failedJourneyIds;
       savedOnServer = outcome.savedOnServer ?? 0;
@@ -778,6 +788,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       } else {
         const { testAccountLabel } = await readVerifySettings(client, fresh.repo_id);
         const outcome = judge(() => deps.outcome(fresh.journeys, run.envelope, { testAccountLabel, method: fresh.method }));
+        logRefused(fresh.run_id, outcome);
         input = outcome.input.status === "unverified" && outcome.input.reason === "envelope_rejected" && isVerifyDetailCode(outcome.rejection) ? { ...outcome.input, detail: outcome.rejection } : outcome.input;
         failed = outcome.failedJourneyIds;
         // D#749 VERIFY-SIGNIN-EXPIRY: the runner's own marker says the app no longer knew the saved sign-in. The row waits (running -> pending, `needs_sign_in`) and the next ticks start it again once a
