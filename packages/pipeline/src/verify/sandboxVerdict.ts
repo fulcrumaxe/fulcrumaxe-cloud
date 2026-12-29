@@ -423,8 +423,8 @@ function judgeAnswer(journeys: readonly Journey[], envelope: unknown, context: S
           // With no readable record nothing shows that a failure was the app's doing: it is held as blocked, never a defect.
           if (refusals === null && journey.result === 'fail') return hold('no_refusal_record');
           // A step the card says is a person's: named for them with screen and action. Whatever the tester called the point, it never passes.
-          if (journey.result !== 'fail' && context.saves === true && typeof journey.for_person === 'string') {
-            forPerson.set(journey.id, FOR_PERSON[Object.hasOwn(FOR_PERSON, journey.for_person) ? (journey.for_person as ForPerson) : 'other']);
+          if (journey.result !== 'fail' && context.saves === true && Object.hasOwn(journey, 'for_person')) {
+            forPerson.set(journey.id, FOR_PERSON[typeof journey.for_person === 'string' && Object.hasOwn(FOR_PERSON, journey.for_person) ? (journey.for_person as ForPerson) : 'other']);
             return hold('person_step');
           }
           if (journey.result !== 'pass') return journey;

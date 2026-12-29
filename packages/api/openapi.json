@@ -31620,7 +31620,7 @@
     "/api/v1/work-items/{id}/follow-ups": {
       "get": {
         "operationId": "listWorkItemFollowUps",
-        "summary": "The follow-ups raised on a work item, oldest first",
+        "summary": "The follow-ups raised on a work item, oldest first; for a split one also those of its planned parts that are, or will be, items of their own",
         "security": [
           {
             "session": []
@@ -31643,7 +31643,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The follow-ups raised on a work item, oldest first",
+            "description": "The follow-ups raised on a work item, oldest first; for a split one also those of its planned parts that are, or will be, items of their own",
             "content": {
               "application/json": {
                 "schema": {
@@ -31702,6 +31702,9 @@
                             "type": "string"
                           },
                           "child_stage": {
+                            "type": "string"
+                          },
+                          "child_note": {
                             "type": "string"
                           }
                         },

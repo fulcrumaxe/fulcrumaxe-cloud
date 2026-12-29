@@ -642,6 +642,10 @@ describe("D#6 P5: the sandbox check's hand-offs [pg]", { timeout: 180_000 }, () 
       expect(second.run_id).not.toBe(r.row.run_id);
       expect(second.part_points).toEqual(["c7", "c8"]);
       expect(starter.calls[1]!.prompt).not.toContain("Page number 1 opens");
+      // While the second part runs: the first part's points show their result, the others none, and the start is still the first part's.
+      const halfway = (await tenant(a, (c) => readVerifyAttempt(c, r.itemId)))!;
+      expect(halfway.journeys.map((j) => j.status)).toEqual(["passed", "passed", "passed", "passed", "passed", "passed", "skipped", "skipped"]);
+      expect(halfway.started_at).toBe(r.row.started_at!.toISOString());
       await end(second, "succeeded", answer(part(second)));
       await settle(r.repo, second);
       const done = (await reread(r.row.id))!;

@@ -459,7 +459,7 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
       repoId,
       role: DEPLOY_VERIFIER_ROLE,
       // D#6 P5: a runner is never asked for the sandbox's method; the sandbox run takes no checkout.
-      ...(sandbox === undefined ? { browserMethod, cloneRepo: { owner: clone!.owner, name: clone!.name, sha: row.merge_sha } } : { verify: { method: SANDBOX_VERIFY_METHOD, baseUrl, reload: points.filter((j) => readPersistence(j.persistence) !== "view_only").map((j) => j.id) } }),
+      ...(sandbox === undefined ? { browserMethod, cloneRepo: { owner: clone!.owner, name: clone!.name, sha: row.merge_sha } } : { verify: { method: SANDBOX_VERIFY_METHOD, baseUrl, journeys: points.map((j) => j.id), reload: points.filter((j) => readPersistence(j.persistence) !== "view_only").map((j) => j.id) } }),
       product: "team",
       expectedExecutionMode: mode,
       prompt,
@@ -656,7 +656,9 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     const context = { runId: row.run_id ?? "", origin: settings.baseUrl ?? "", testAccountLabel: settings.testAccountLabel ?? "", ...(saves ? { saves } : {}), ...(cut === undefined ? {} : { cut }) };
     const saved = stored?.answer !== undefined;
     if (run !== undefined && run.status !== "succeeded" && typeof problem === "string") {
-      const judged = judge(() => deps.sandboxOutcome!(points, run.envelope, context)).input;
+      const stopped = judge(() => deps.sandboxOutcome!(points, run.envelope, context));
+      logRefused(row.run_id, stopped);
+      const judged = stopped.input;
       input = judged.status === "unverified" ? judged : { status: "unverified", reason: "run_failed" };
       if (problem === "sandbox_stopped") input = { status: "unverified", reason: "run_failed", detail: "sandbox_stopped" };
     } else if (run === undefined || (run.status !== "succeeded" && !saved)) {

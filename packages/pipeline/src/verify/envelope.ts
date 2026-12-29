@@ -28,9 +28,8 @@ export type EnvelopeRule =
   | 'put_back_by_server' | 'seen_fail_unsure' | 'unseen_text' | 'judged_without_acting' | 'writes_seen' | 'reloads_seen';
 const wrong = (rule: EnvelopeRule): { ok: false; rejection: 'bad_value'; rule: EnvelopeRule } => ({ ok: false, rejection: 'bad_value', rule });
 
-/** `signedInAs` is present only when the envelope carried the optional top-level `signed_in_as`. */
-export type ParsedEnvelope = { ok: true; journeys: JourneyResult[]; signedInAs?: string; /** D#749 VERIFY-SIGNIN-EXPIRY: the verify server's own word that the app gave the saved sign-in no account. Never beside `signedInAs`. */ signInUnavailable?: true; /** The verify server's own word that it never started a browser, so there was no sign-in to read. Never beside the two above. */ browserNotStarted?: true } | { ok: false; rejection: EnvelopeRejection; rule?: EnvelopeRule };
-
+/** `signedInAs` is present only when the envelope carried the optional top-level `signed_in_as`. `wroteUnder`: every id the server counted a write under, in the answer's entries or not. */
+export type ParsedEnvelope = { ok: true; journeys: JourneyResult[]; wroteUnder?: string[]; signedInAs?: string; /** D#749 VERIFY-SIGNIN-EXPIRY: the verify server's own word that the app gave the saved sign-in no account. Never beside `signedInAs`. */ signInUnavailable?: true; /** The verify server's own word that it never started a browser, so there was no sign-in to read. Never beside the two above. */ browserNotStarted?: true } | { ok: false; rejection: EnvelopeRejection; rule?: EnvelopeRule };
 const TOP_REQUIRED = ['journeys'];
 /** `signed_in_as` is optional and written only by the trusted verify server (the account it read from the signed-in browser), never by the model. */
 const TOP_KEYS = ['journeys', 'signed_in_as', 'signed_in_as_unavailable', 'browser_not_started', 'writes_seen', 'reloads_seen'];
@@ -157,6 +156,7 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
     const unseen = result === 'blocked' && unsure === undefined && entry.unseen_text === true;
     journeys.push({ ...(unsure === undefined ? {} : { reported_fail: true, seen_unsure: unsure }), ...(unseen ? { seen_unsure: 'text_unseen' as const } : {}), id, result: stored, steps: cleanSteps, console_errors: consoleErrors as number, undo_checked: undoChecked, reloaded, ...(entry.put_back_by_server === true ? { put_back_by_server: true } : {}), ...(stored === 'pass' && entry.judged_without_acting === true ? { judged_without_acting: true as const } : {}) });
   }
+  let wroteUnder: string[] = [];
   if (Object.hasOwn(value, 'writes_seen')) {
     const w = value.writes_seen;
     if (!isObject(w)) return wrong('writes_seen');
@@ -165,6 +165,7 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
       if (!JOURNEY_ID_RE.test(id) || typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > MAX_WRITES_SEEN) return wrong('writes_seen');
     }
     for (const j of journeys) if (Object.hasOwn(w, j.id)) j.writes_seen = w[j.id] as number;
+    wroteUnder = Object.keys(w).filter((id) => (w[id] as number) > 0);
   }
   // Bug 177: the reloads the verify server's driver performed, per begun journey. When the map is there a journey it does not name was never begun, so it had no reload: 0.
   if (Object.hasOwn(value, 'reloads_seen')) {
@@ -175,5 +176,5 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
     }
     for (const j of journeys) j.reloads_seen = Object.hasOwn(w, j.id) ? (w[j.id] as number) : 0;
   }
-  return { ok: true, journeys, ...(signedInAs === undefined ? {} : { signedInAs }), ...(signInUnavailable ? { signInUnavailable: true as const } : {}), ...(browserNotStarted ? { browserNotStarted: true as const } : {}) };
+  return { ok: true, journeys, ...(wroteUnder.length === 0 ? {} : { wroteUnder }), ...(signedInAs === undefined ? {} : { signedInAs }), ...(signInUnavailable ? { signInUnavailable: true as const } : {}), ...(browserNotStarted ? { browserNotStarted: true as const } : {}) };
 }

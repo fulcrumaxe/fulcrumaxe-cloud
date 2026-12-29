@@ -2997,6 +2997,7 @@ export function createFollowUpsPanel({ itemId, onOpenItem }) {
       h("span", { class: "pl-muted pl-fu-source" }, fuText(f.source_label) || "Reviewer"),
       fuText(f.why) ? h("span", { class: "pl-muted pl-fu-why", "data-testid": "pl-fu-why" }, h("bdi", null, fuText(f.why))) : null,
       h("span", { class: "pl-fu-state", "data-testid": "pl-fu-state" }, followUpStateText(f)),
+      fuText(f.child_note) ? h("span", { class: "pl-muted pl-fu-why", "data-testid": "pl-fu-note" }, h("bdi", null, fuText(f.child_note))) : null,
       f.state === "item" && typeof f.child_id === "string" && onOpenItem
         ? h("button", { type: "button", class: "pl-btn", "aria-label": "Open the item made from: " + title, "data-testid": "pl-fu-open", onClick: () => onOpenItem(f.child_id) }, "Open the item")
         : null,

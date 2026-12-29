@@ -63,6 +63,8 @@ export function buildLightSpecPrompt(input: { category: LightSpecCategory; title
     'project, needs something the repository does not have, or is too vague to specify), set "feasible" to false and',
     'explain why in "reason" in one or two sentences a repository owner can act on, and put the same explanation in "summary"',
     '(the owner reads the summary); then "spec" may be empty.',
+    'When "feasible" is false, also give "not_feasible_kind": "nothing_to_change" if the repository already does what is asked and no file needs a change;',
+    '"waits_for" if it becomes possible only once something the project does not have yet exists; "other" for anything else, or if you are not sure.',
     "Do not write the file list into the Spec text: the pipeline adds it.",
     "",
     // A paired repository: the same words the full Spec writer gets, so private work is written where a person will read it.

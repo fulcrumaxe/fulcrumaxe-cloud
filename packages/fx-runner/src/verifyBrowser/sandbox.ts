@@ -284,8 +284,10 @@ export function startSandboxVerifyServer(host: SandboxServerHost): { done: Promi
   // could reach nothing.
   const trustedCaSpki = firewallCaSpki(host.firewallCaFile ?? SANDBOX_FIREWALL_CA_FILE);
   const needsReload = readNeedsReload(host.argv.includes("--reload") ? host.argv[host.argv.indexOf("--reload") + 1] : undefined);
+  const journeyIds = readNeedsReload(host.argv.includes("--journeys") ? host.argv[host.argv.indexOf("--journeys") + 1] : undefined);
   return startVerifyBrowserServer({
     ...(needsReload === undefined ? {} : { needsReload }),
+    ...(journeyIds === undefined || journeyIds.size === 0 ? {} : { journeyIds }),
     baseUrl: flag("base-url"),
     jobDir: flag("job-dir"),
     storageStatePath: flag("storage-state"),

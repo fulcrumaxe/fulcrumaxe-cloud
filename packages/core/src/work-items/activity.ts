@@ -35,7 +35,7 @@ import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence 
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
 import { STACKED_MERGED_OFF_MAIN, STACKED_MERGED_OFF_MAIN_SENTENCE } from './stackedMerge.js';
-import { NO_CHANGE_CLOSE_REF_PREFIX, NO_CHANGE_FAILURE_CODE, noChangeReason, noChangeSentence } from './noChange.js';
+import { NO_CHANGE_CLOSE_REF_PREFIX, NO_CHANGE_FAILURE_CODE, WAITS_CLOSE_REF_PREFIX, noChangeReason, noChangeSentence, waitsSentence } from './noChange.js';
 import { FIX_CANNOT_IN_CODE, fixCannotSentence, fixCannotStep, fixRoundsUsedSentence, stillRedSentence, type Objection } from './fixStuck.js';
 import { publishScanHaltSentence, republishFailedReason } from '../repos/publicChangeCopy.js';
 import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
@@ -782,14 +782,16 @@ async function readNoChangeStop(client: PoolClient, workItemId: string, stage: s
       [workItemId, stage],
     )
   ).rows[0]?.source_ref;
-  const prefix = stage === 'closed' ? NO_CHANGE_CLOSE_REF_PREFIX : `build_failed:${NO_CHANGE_FAILURE_CODE}:`;
-  if (!ref?.startsWith(prefix)) return null;
+  const prefixes = stage === 'closed' ? [NO_CHANGE_CLOSE_REF_PREFIX, WAITS_CLOSE_REF_PREFIX] : [`build_failed:${NO_CHANGE_FAILURE_CODE}:`];
+  const prefix = prefixes.find((p) => ref?.startsWith(p));
+  if (!ref || prefix === undefined) return null;
   const run = ref.slice(prefix.length);
   const envelope = UUID_RE.test(run)
     ? (await client.query<{ envelope: unknown }>('SELECT envelope FROM agent_runs WHERE id = $1::uuid AND work_item_id = $2::uuid', [run, workItemId])).rows[0]?.envelope
     : null;
   const said = noChangeReason(envelope);
-  return noChangeSentence(stage, said === null ? null : safeModelText(said, ACTIVITY_LIMITS.maxNoticeChars));
+  const shown = said === null ? null : safeModelText(said, ACTIVITY_LIMITS.maxNoticeChars);
+  return prefix === WAITS_CLOSE_REF_PREFIX ? waitsSentence(shown) : noChangeSentence(stage, shown);
 }
 
 /**

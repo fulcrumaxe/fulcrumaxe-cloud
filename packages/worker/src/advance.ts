@@ -36,7 +36,8 @@ import { askForRoom, type RaiseEnvelopeAsk } from "./envelopeAsk.js";
 import { ingestRunMemoryProposals } from "./memoryIntake.js";
 import { isItemWaitingOnAnswer } from "@fx/db/src/decisionAsks.js";
 import { reconcileHolder, reconcileSlotHolders, type PrStateOpen } from "./prSlotReconcile.js";
-import { buildChangedNothing, recordNoChange, type NoChangeReads, type NoChangeRecorded } from "./noChange.js";
+import { buildChangedNothing, closeNotFeasibleFollowUp, recordNoChange, type NoChangeReads, type NoChangeRecorded } from "./noChange.js";
+import { notFeasibleKind } from "@fx/core/src/work-items/noChange.js";
 import { NO_CHANGE_FAILURE_CODE } from "@fx/core/src/work-items/noChange.js";
 import type { DecisionIntake, DecisionStepCode } from "./decisionIntake.js";
 import { parseDecisionSnapshot, writeDecisionSnapshot, type DecisionOffer, type DecisionSnapshot } from "./decisionSnapshot.js";
@@ -2479,13 +2480,19 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (!read.run || read.run.role !== "project-manager" || read.run.status !== "succeeded") return refusedWith("run_not_usable");
     // A replay after the Spec was published: nothing more is published (a second publish would add a version).
     if (read.stage === "spec_ready" && read.version !== null) return { status: "published", reason: null, version: Number(read.version), ...(await specPlansSplit(who, Number(read.version))), ...(await specWaitsForPerson(who, Number(read.version))) };
+    const kind = notFeasibleKind(read.run.envelope);
+    const closeFollowUp = async (): Promise<boolean> => kind !== null && closeNotFeasibleFollowUp(runnerPool, who.accountId, { workItemId: who.workItemId, runId, kind });
+    // A replay after the follow-up was closed for this run.
+    if (read.stage === "closed" && (await closeFollowUp())) return { status: "not_feasible", reason: null, version: null };
     if (read.stage !== "triaged") return refusedWith(`stage_${read.stage ?? "gone"}`.replace(/[^a-z0-9_]/g, "_"));
     const out = read.first === undefined
       ? await deps.lightSpec(runnerPool, who.accountId, who.workItemId, read.run.envelope, retried)
       : await deps.lightSpec(runnerPool, who.accountId, who.workItemId, read.run.envelope, retried, read.first);
     const code = typeof out.reason === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(out.reason) ? out.reason : null;
     console.info(JSON.stringify({ event: "advance.light_spec", work_item_id: who.workItemId, status: out.status, reason: out.status === "refused" ? code : null, version: out.version ?? null }));
-    if (out.status === "not_feasible" || out.status === "refused") {
+    const closed = out.status === "not_feasible" && (await closeFollowUp());
+    if (closed) console.info(JSON.stringify({ event: "advance.follow_up_closed", work_item_id: who.workItemId, run_id: runId, kind }));
+    if (!closed && (out.status === "not_feasible" || out.status === "refused")) {
       await writeEvent(who, { kind: "stopped", dedupeKey: `light:${actionId}${retried ? ":rt" : ""}`, code: out.status === "not_feasible" ? "not_feasible" : (code ?? "refused"), runId });
     }
     // The PM's own sentence for a not-feasible request is model text: it stays in the run (its summary), never returned.

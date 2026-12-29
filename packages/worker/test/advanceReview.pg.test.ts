@@ -1370,6 +1370,41 @@ describe("advance: reviews, fix rounds and the merge gate [pg]", { timeout: 60_0
       expect((await events(w)).filter((e) => e.kind === "stopped")).toHaveLength(1);
     });
 
+    const followUp = async (w: string): Promise<void> => {
+      const id = randomUUID();
+      // The follow-up row it would point at is not needed here. Put back whatever happens: seeding needs the triggers.
+      await admin.query("SET session_replication_role = replica");
+      try {
+        await admin.query("UPDATE work_items SET follow_up_id = $2, planned_pr_key = $3, gh_number = NULL WHERE id = $1", [w, id, `fu-${id.replaceAll("-", "").slice(0, 12)}`]);
+      } finally {
+        await admin.query("SET session_replication_role = DEFAULT");
+      }
+      // Started by the dial, with no person's hand in it: the record that lets it close by itself.
+      await admin.query("INSERT INTO audit_log (account_id, actor, action, payload) SELECT account_id, 'policy', 'child_launch.dial', jsonb_build_object('child_id', id::text) FROM work_items WHERE id = $1", [w]);
+    };
+    const stageOf = async (w: string) => (await admin.query<{ stage: string; ref: string | null }>("SELECT w.stage, (SELECT t.source_ref FROM work_item_transitions t WHERE t.work_item_id = w.id ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS ref FROM work_items w WHERE w.id = $1", [w])).rows[0]!;
+
+    it.each([["nothing_to_change", "no_change:"], ["waits_for", "waits_for:"]])("a follow-up whose short Spec says %s closes by itself, and a replay answers the same", async (kind, prefix) => {
+      const a = await seedAccount(admin, randomUUID());
+      const w = await item(a, { stage: "triaged", kind: "small", spec: false });
+      await followUp(w);
+      const run = await pmRun(a, w, { feasible: false, not_feasible_kind: kind, summary: "s" });
+      const m = build(lightDeps({ status: "not_feasible", reason: "s" }).deps).module;
+      for (let go = 0; go < 2; go++) expect(await m.advanceLightSpec(who(a, w), run, action)).toEqual({ status: "not_feasible", reason: null, version: null });
+      expect(await stageOf(w)).toEqual({ stage: "closed", ref: `${prefix}${run}` });
+      expect(await events(w)).toEqual([]);
+    });
+
+    it.each([["a follow-up with any other reason", true, "other"], ["a follow-up with no reason field", true, undefined], ["an item a person approved, nothing to change", false, "nothing_to_change"]])("%s stays for a person", async (_name, isFollowUp, kind) => {
+      const a = await seedAccount(admin, randomUUID());
+      const w = await item(a, { stage: "triaged", kind: "small", spec: false });
+      if (isFollowUp) await followUp(w);
+      const run = await pmRun(a, w, { feasible: false, ...(kind ? { not_feasible_kind: kind } : {}), summary: "nothing to change, it is already there" });
+      await build(lightDeps({ status: "not_feasible", reason: "s" }).deps).module.advanceLightSpec(who(a, w), run, action);
+      expect((await stageOf(w)).stage).toBe("triaged");
+      expect(await events(w)).toEqual([expect.objectContaining({ kind: "stopped", code: "not_feasible" })]);
+    });
+
     it("a refusal carries its plain code only, recorded", async () => {
       const a = await seedAccount(admin, randomUUID());
       const w = await item(a, { stage: "triaged", kind: "bug", spec: false });

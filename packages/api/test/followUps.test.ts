@@ -200,6 +200,54 @@ describe('D#483 S5-b2d-1: follow-up routes', () => {
     expect(list.follow_ups[0]).toMatchObject({ state: 'item', child_id: body.child_id, child_stage: 'triaged' });
   });
 
+  it('the list says why a follow-up item was not built: nothing to change, waiting for something, or waiting for a person', async () => {
+    const f = await fixture();
+    const { parent, fu } = await parentWithNote(f);
+    const { child_id: child } = (await (await make(f.admin, parent, fu)).json()) as { child_id: string };
+    const noteNow = async () => ((await (await call(f.member, 'GET', `/work-items/${parent}/follow-ups`)).json()) as { follow_ups: { child_note?: string }[] }).follow_ups[0]!.child_note;
+    expect(await noteNow()).toBeUndefined();
+    const attempt = async (status: string, envelope: unknown) =>
+      (await admin.query<{ id: string }>(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope) VALUES ($1, $2, 'project-manager', 'local', $3, $4::jsonb) RETURNING id`, [f.owner.accountId, child, status, envelope === null ? null : JSON.stringify(envelope)])).rows[0]!.id;
+    const refused = await attempt('succeeded', { feasible: false, reason: 'needs a light theme' });
+    expect(await noteNow()).toBe('Waiting for a person: it could not be built as written. Open it to decide.');
+    // A new attempt is running: the old refusal no longer speaks.
+    const running = await attempt('running', null);
+    expect(await noteNow()).toBeUndefined();
+    await admin.query('DELETE FROM agent_runs WHERE id = $1', [running]);
+    const close = async (ref: string) => {
+      await admin.query(`UPDATE work_items SET stage = 'closed' WHERE id = $1`, [child]);
+      await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'triaged', 'closed', now(), 'control_plane', $3)`, [f.owner.accountId, child, ref]);
+    };
+    // A later run that said otherwise about something else does not lend its words: the reason is the one of the run the closing names.
+    await attempt('succeeded', { feasible: false, reason: 'another run' });
+    await close(`waits_for:${refused}`);
+    expect(await noteNow()).toBe("Not possible yet: it was closed until something the project does not have exists. The agent's reason: needs a light theme");
+    await close(`no_change:${randomUUID()}`);
+    expect(await noteNow()).toBe('Nothing needed changing, so it was closed.');
+  });
+
+  it('a split item lists what was raised on its planned parts and became an item, with what that item waits for', async () => {
+    const f = await fixture();
+    const { parent } = await parentWithNote(f);
+    const part = (await admin.query<{ id: string }>(`INSERT INTO work_items (account_id, repo_id, kind, title, provenance) VALUES ($1, $2, 'small', 'part', 'internal') RETURNING id`, [f.owner.accountId, f.repoId])).rows[0]!.id;
+    // Seeding a planned part needs the approval triggers out of the way; put back whatever happens.
+    await admin.query('SET session_replication_role = replica');
+    try {
+      await admin.query(`UPDATE work_items SET parent_id = $2, planned_pr_key = 'api' WHERE id = $1`, [part, parent]);
+    } finally {
+      await admin.query('SET session_replication_role = DEFAULT');
+    }
+    const raise = async (title: string, key: string, disposition: string) =>
+      (await admin.query<{ id: string }>(`INSERT INTO work_item_follow_ups (account_id, work_item_id, source_role, title, why, title_key, disposition) VALUES ($1, $2, 'executor', $3, 'why', repeat($4, 64), $5) RETURNING id`, [f.owner.accountId, part, title, key, disposition])).rows[0]!.id;
+    const onPart = await raise('Check the contrast', 'd', 'note');
+    await raise('Only a note on the part', 'e', 'note');
+    const made = (await (await make(f.admin, part, onPart)).json()) as { child_id: string };
+    await admin.query(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, envelope) VALUES ($1, $2, 'project-manager', 'local', 'succeeded', '{"feasible": false}'::jsonb)`, [f.owner.accountId, made.child_id]);
+    const list = (await (await call(f.member, 'GET', `/work-items/${parent}/follow-ups`)).json()) as { follow_ups: { title: string; child_note?: string }[] };
+    expect(list.follow_ups.map((x) => x.title).sort()).toEqual(['Check the contrast', 'Log the timeout']);
+    expect(list.follow_ups.find((x) => x.title === 'Check the contrast')!.child_note).toBe('Waiting for a person: it could not be built as written. Open it to decide.');
+  });
+
   it('make-item by a member is 403 and creates nothing; a token is refused; a missing key is 400', async () => {
     const f = await fixture();
     const { parent, fu } = await parentWithNote(f);

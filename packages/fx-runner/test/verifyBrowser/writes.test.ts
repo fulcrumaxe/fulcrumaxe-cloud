@@ -45,6 +45,31 @@ describe("the verify server records the writes of each journey", () => {
     await r.server.stop();
   });
 
+  it("keeps the count of a journey the answer leaves out, so a write cannot leave the record that way", async () => {
+    const r = rig(PAGES, {}, false);
+    await r.call("begin_journey", { id: "c9" });
+    await r.call("open", { path: "/" });
+    r.driver()!.writeCount = 2;
+    await r.call("snapshot");
+    await r.call("begin_journey", { id: "c1" });
+    await r.call("snapshot");
+    await r.call("begin_journey", { id: "c8" });
+    await r.call("snapshot");
+    expect((await r.call("submit_answer", { envelope: answer(["c1"]) })).isError).toBe(false);
+    // c8 was begun and wrote nothing: it says nothing the cloud needs.
+    expect(written(r.jobDir).writes_seen).toEqual({ c9: 2, c1: 0 });
+    await r.server.stop();
+  });
+
+  it("does not begin a journey the check does not have, where it was given the list", async () => {
+    const r = rig(PAGES, { journeyIds: new Set(["c1", "c2"]) }, false);
+    const refused = await r.call("begin_journey", { id: "c9" });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused)).toContain("This check has only these ids: c1, c2.");
+    expect((await r.call("begin_journey", { id: "c2" })).isError).toBe(false);
+    await r.server.stop();
+  });
+
   it("a journey that is begun again keeps adding to its own count", async () => {
     const r = rig(PAGES, {}, false);
     await r.call("begin_journey", { id: "c1" });

@@ -440,6 +440,11 @@ describe('D#6: a sandbox check that may save', () => {
     expect((outcome as { result: unknown[] }).result[0]).toMatchObject({ result: 'blocked', for_person: 'Pipeline: approve the item.' });
   });
 
+  it.each([null, true, 7])('a for_person of %j still says on the card why the point is blocked', (word) => {
+    const out = run({ result: 'pass', for_person: word }, 0).input;
+    expect((out as { result: unknown[] }).result[0]).toMatchObject({ result: 'blocked', for_person: "A step the check couldn't name." });
+  });
+
   it('a step nobody can name is said as that', () => {
     expect((run({ result: 'pass', for_person: 'other' }, 0).input as { result: unknown[] }).result[0]).toMatchObject({ result: 'blocked', for_person: "A step the check couldn't name." });
     // A word that is not one of ours leaves that point to a person, and the rest of the answer stands.

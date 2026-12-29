@@ -269,8 +269,16 @@ export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, itemI
     method: pick.method !== null && VERIFY_METHODS.includes(pick.method) ? pick.method : null,
     started_at: pick.started_at === null ? null : pick.started_at.toISOString(),
     finished_at: pick.finished_at === null ? null : pick.finished_at.toISOString(),
-    // A row that has not finished shows no journey outcomes: nothing was answered yet.
-    journeys: finished ? journeys : journeys.map(({ why: _why, ...j }) => ({ ...j, status: 'skipped' as const, reason: null })),
+    // A row that has not finished shows outcomes only for the points a finished part answered; a point being asked again now shows none.
+    journeys: finished ? journeys : journeys.map((j) => {
+      const part = (pick.part_points ?? []).includes(j.id) ? undefined : (Array.isArray(pick.parts) ? [...pick.parts] : []).reverse().find((p) => p.commit === pick.deployed_commit && answeredIds([p]).has(j.id));
+      if (part === undefined) {
+        const { why: _why, ...held } = j;
+        return { ...held, status: 'skipped' as const, reason: null };
+      }
+      const unjudged = part.reason !== null && UNJUDGED_ROW_REASONS.includes(part.reason) ? part.reason : null;
+      return viewJourney((pick.journeys ?? []).find((h) => h.id === j.id)!, part.result.find((r) => r.id === j.id), true, unjudged, pick.method) ?? j;
+    }),
     attempts: known
       .map((r) => ({ attempt: r.attempt, status: r.status, reason: r.status === 'unverified' && r.reason_code !== null && VERIFY_REASON_CODES.includes(r.reason_code) ? r.reason_code : null, at: (r.finished_at ?? r.created_at).toISOString(), ...(r.person_criteria === null ? {} : { left_for_person: leftForPerson(r) }), ...(r.person_broken ? { person_judged: 'broken' as const } : r.person_works > 0 && r.person_works >= leftForPerson(r) ? { person_judged: 'works' as const } : {}) }))
       .reverse(),

@@ -595,7 +595,7 @@ export async function startRunning(client: PoolClient, accountId: string, rowId:
   if (!VERIFY_METHODS.includes(input.method)) throw bad('unknown method');
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(input.deployedCommit)) throw bad('deployed commit is not a commit id');
   const r = await client.query<VerifyRow>(
-    `UPDATE verify_rows SET status = 'running', method = $3, deployed_commit = $4, run_id = $5, part_points = $6::jsonb, app_wait_since = NULL, started_at = now(), hold_reason = NULL, hold_since = NULL WHERE id = $1 AND account_id = $2 AND status = 'deploying' RETURNING ${ROW_COLUMNS}`,
+    `UPDATE verify_rows SET status = 'running', method = $3, deployed_commit = $4, run_id = $5, part_points = $6::jsonb, app_wait_since = NULL, started_at = CASE WHEN jsonb_array_length(parts) = 0 THEN now() ELSE started_at END, hold_reason = NULL, hold_since = NULL WHERE id = $1 AND account_id = $2 AND status = 'deploying' RETURNING ${ROW_COLUMNS}`,
     [rowId, accountId, input.method, input.deployedCommit, input.runId ?? null, input.partPoints == null ? null : JSON.stringify(input.partPoints)],
   );
   if (r.rows[0] === undefined) return { moved: false, status: (await readRow(client, accountId, rowId))?.status ?? null };

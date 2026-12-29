@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { assertRepoExists } from "@fx/core/src/role-settings/internal.js";
 import { assertRepoIdShape } from "@fx/core/src/repos/read.js";
+import { readFollowUpNotes } from "@fx/core/src/work-items/followUpNotes.js";
 import { ForbiddenError } from "@fx/core/src/tenancy/errors.js";
 import { FOLLOW_UP_CHILD_START_SUPPORTED } from "@fx/pipeline";
 import { ApiError } from "../errors.js";
@@ -47,6 +48,8 @@ const followUpSchema = z.object({
   state: z.enum(["item", "pending", "note", "parent_closed"]),
   child_id: z.string().optional(),
   child_stage: z.string().optional(),
+  /** Why that item was not built, in the platform's words: closed with nothing to change, closed to wait, or waiting for a person. */
+  child_note: z.string().optional(),
 });
 const listResponse = z.object({
   work_item_id: z.string(),
@@ -128,7 +131,7 @@ export const followUpRoutes: RouteEntry[] = [
     method: "GET",
     path: "/api/v1/work-items/{id}/follow-ups",
     operationId: "listWorkItemFollowUps",
-    summary: "The follow-ups raised on a work item, oldest first",
+    summary: "The follow-ups raised on a work item, oldest first; for a split one also those of its planned parts that are, or will be, items of their own",
     principals: ["session", "token"],
     minRole: "member",
     scope: "read",
@@ -145,9 +148,14 @@ export const followUpRoutes: RouteEntry[] = [
         if (item.rowCount !== 1) throw notFound();
         const parentClosed = item.rows[0]!.stage === "closed";
         const { rows } = await client.query<{ id: string; title: string; why: string; disposition: "child" | "note"; source_role: string; created_at: Date; child_id: string | null; child_stage: string | null }>(
-          "SELECT f.id, f.title, f.why, f.disposition, f.source_role, f.created_at, f.child_id, c.stage AS child_stage FROM work_item_follow_ups f LEFT JOIN work_items c ON c.id = f.child_id WHERE f.work_item_id = $1 ORDER BY f.created_at, f.id",
+          // A follow-up raised on a planned part becomes an item under the split item itself, so the split item's card has to show it too: it is what that card waits for.
+          `SELECT f.id, f.title, f.why, f.disposition, f.source_role, f.created_at, f.child_id, c.stage AS child_stage FROM work_item_follow_ups f LEFT JOIN work_items c ON c.id = f.child_id
+            WHERE f.work_item_id = $1
+               OR (f.work_item_id IN (SELECT p.id FROM work_items p WHERE p.parent_id = $1 AND p.planned_pr_key IS NOT NULL AND p.follow_up_id IS NULL) AND (f.child_id IS NOT NULL OR f.disposition = 'child'))
+            ORDER BY f.created_at, f.id`,
           [id],
         );
+        const notes = await readFollowUpNotes(client, rows.flatMap((r) => (r.child_id !== null ? [r.child_id] : [])));
         return {
           work_item_id: id,
           can_make_item: ctx.principal.kind === "session" && (ctx.principal.role === "owner" || ctx.principal.role === "admin"),
@@ -162,6 +170,7 @@ export const followUpRoutes: RouteEntry[] = [
             created_at: r.created_at.toISOString(),
             state: r.child_id !== null ? ("item" as const) : parentClosed ? ("parent_closed" as const) : r.disposition === "child" ? ("pending" as const) : ("note" as const),
             ...(r.child_id !== null ? { child_id: r.child_id, child_stage: r.child_stage ?? "closed" } : {}),
+            ...(r.child_id !== null && notes.has(r.child_id) ? { child_note: notes.get(r.child_id) } : {}),
           })),
         };
       });
