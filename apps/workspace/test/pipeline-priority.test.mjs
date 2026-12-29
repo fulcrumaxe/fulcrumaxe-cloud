@@ -223,7 +223,7 @@ describe("show: what the server now says", () => {
 });
 
 describe("destroy", () => {
-  it("clears the host, and an answer that arrives afterward changes nothing", async () => {
+  it("clears the host; an answer that arrives afterward draws nothing but still tells the board to read the item again", async () => {
     let resolve;
     const call = async () => new Promise((r) => (resolve = r));
     const { host, panel: p, select, saved } = panel({ call, priority: "normal" });
@@ -232,6 +232,7 @@ describe("destroy", () => {
     expect(host.kids).toEqual([]);
     resolve({ id: ITEM, priority: "urgent" });
     await inFlight;
-    expect(saved).toEqual([]);
+    expect(host.kids).toEqual([]);
+    expect(saved).toEqual([ITEM]);
   });
 });

@@ -1266,6 +1266,9 @@ export function createInsightPanel(deps) {
   let priorityFor = null; // the work item id priorityPanel (or the loading/failed placeholder) is for
   let priorityFailed = false;
   let priorityAsked = false;
+  // D#1023: which cards the Move up / Move down buttons would swap with, as paint() last computed them from the
+  // grouping it already built -- never re-derived in here. { prevId, nextId } or null while the choice is hidden.
+  let moveNeighbors = null;
 
   const fold = (key, defaultOpen, attrs, summaryChildren, ...children) => {
     const node = h(
@@ -1381,7 +1384,11 @@ export function createInsightPanel(deps) {
         call: deps.call,
         itemId: item.id,
         priority: item.priority,
+        prevId: moveNeighbors && moveNeighbors.prevId,
+        nextId: moveNeighbors && moveNeighbors.nextId,
+        stale: !!(moveNeighbors && moveNeighbors.stale),
         onSaved: (id) => deps.onPrioritySaved && deps.onPrioritySaved(id),
+        onMoved: () => deps.onPriorityMoved && deps.onPriorityMoved(),
         onRefusal: () => deps.onPriorityRefusal && deps.onPriorityRefusal(),
       });
       return;
@@ -1844,6 +1851,7 @@ export function createInsightPanel(deps) {
       priorityFor = null;
       priorityFailed = false;
       currentItem = null;
+      moveNeighbors = null;
       cStart = { phase: "idle", text: "" };
       signature = "";
       state = { status: "loading", data: null, stale: false };
@@ -1863,6 +1871,7 @@ export function createInsightPanel(deps) {
       priorityPanel = null;
       priorityFor = null;
       currentItem = null;
+      moveNeighbors = null;
     },
     /** Reads the activity again now (after an action, or when the item's stage changed), without waiting for the timer. */
     refresh() {
@@ -1881,6 +1890,17 @@ export function createInsightPanel(deps) {
       syncPriority();
       // Only here, on what the board has just read: a redraw of the panel must not put an older row over a saved choice.
       if (priorityPanel && item) priorityPanel.show(item.priority);
+    },
+    /**
+     * Tells the Move up / Move down buttons which cards they would now swap with -- `{ prevId, nextId }`, either
+     * one null at the end of a priority band, or null altogether while the choice is hidden. Called on every
+     * paint() (pipeline-app.js), since another card's move can change the open item's neighbours with neither its
+     * own `updated_at`, `stage` nor `priority` changing. Never rebuilds the buttons, so a held focus and an
+     * in-flight save are untouched.
+     */
+    setMoveNeighbors(n) {
+      moveNeighbors = n;
+      if (priorityPanel) priorityPanel.setMoveTargets(n && n.prevId, n && n.nextId, !!(n && n.stale));
     },
     /** For tests: the current view-state. */
     getState: () => state,

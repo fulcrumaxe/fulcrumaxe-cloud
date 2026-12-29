@@ -13,6 +13,7 @@ import {
   COLUMNS,
   REVIEWER_LABELS,
   STAGE_LABELS,
+  WAITING_COLUMNS,
   closedStamp,
   createBoard,
   groupByColumn,
@@ -20,6 +21,7 @@ import {
   loadTimeline,
   itemHeading,
   kindLabel,
+  priorityIndex,
   verdictFor,
 } from "./pipeline-storage.js";
 import { closedByText, closingAt, closingReasonAt, createAssistantPanel, createEnvelopePanel, createFollowUpsPanel, createOperatorPanel, createRunsPanel, sayLive } from "./pipeline-actions.js";
@@ -223,6 +225,9 @@ function mountApp(contentEl, launchArg) {
   let boardNote = ""; // a sentence for the status line that the board's own state does not give (the work item asked for is not there)
   let openId = null; // the card whose detail is showing
   let openItem = null; // its last known data, kept if a re-load leaves it out
+  // D#1023: a successful move sets this; the next paint() consumes it to repaint the open item's detail even though a
+  // move changes neither its updated_at, its stage nor its priority (only its queue position among other cards).
+  let forceDetailRepaint = false;
   let history = null; // { status: "loading" | "ready" | "error", data }
   let historyAc = null;
   let runs = null; // the open detail's Runs panel (pipeline-actions.js)
@@ -247,7 +252,19 @@ function mountApp(contentEl, launchArg) {
     // A successful priority save: the item itself is re-read onto the board, so its chip and queue position follow with
     // no reload. Any other failure re-reads the whole list, so the true order is shown; a refusal (403) re-reads nothing.
     onPrioritySaved: (id) => board.applyItem(id),
-    onPriorityRefusal: () => board.load(),
+    // A successful move can change another card's position too (Move down patches the card below), so the whole list
+    // is re-read, through the board's own coalescing trigger rather than a direct load per press. The repaint this
+    // forces on the open item's pane does not wait for a stage or priority change: a move touches neither.
+    onPriorityMoved: () => {
+      board.markOrderStale(); // the buttons stay unavailable until this re-read, or a later one, has been applied
+      forceDetailRepaint = true;
+      return board.trigger();
+    },
+    // A refused or lost request may still have changed the order.
+    onPriorityRefusal: () => {
+      board.markOrderStale();
+      return board.load();
+    },
   });
   // Build again, Back to discussion, Treat as a feature and Close (pipeline-actions.js). Which ones show comes from the server.
   const operator = createOperatorPanel({
@@ -364,6 +381,24 @@ function mountApp(contentEl, launchArg) {
     );
   }
 
+  /**
+   * D#1023: which cards the open item's Move up / Move down buttons would now swap with, read straight from `list`
+   * -- the column paint() has already sorted -- rather than re-derived inside the item pane. Either id is null at
+   * the end of `item`'s priority band (that end's button is unavailable); both are null when `item` is not in it.
+   */
+  function moveNeighborsFor(list, item) {
+    const idx = list.findIndex((i) => i.id === item.id);
+    if (idx === -1) return { prevId: null, nextId: null };
+    const band = priorityIndex(item.priority);
+    const prev = idx > 0 ? list[idx - 1] : null;
+    const next = idx < list.length - 1 ? list[idx + 1] : null;
+    return {
+      prevId: prev && priorityIndex(prev.priority) === band ? prev.id : null,
+      nextId: next && priorityIndex(next.priority) === band ? next.id : null,
+      ...(board.getState().orderStale ? { stale: true } : {}),
+    };
+  }
+
   function paint() {
     const st = board.getState();
     const focusId = contentEl.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.id : null;
@@ -388,11 +423,18 @@ function mountApp(contentEl, launchArg) {
       const el = columns.querySelector('[data-id="' + focusId + '"]');
       if (el) el.focus();
     }
+    // D#1023: a successful move sets this (onPriorityMoved above); consumed here, once, however this paint() was
+    // reached -- even one the open item's own change did not cause.
+    const forceOpenRepaint = forceDetailRepaint;
+    forceDetailRepaint = false;
     // An open detail stays open; it is redrawn only when its item changed.
     if (openId) {
       const fresh = st.items.get(openId);
-      // A priority can change without a new updated_at, so it is compared too.
-      if (fresh && (fresh.updated_at !== openItem.updated_at || fresh.stage !== openItem.stage || fresh.priority !== openItem.priority)) {
+      // Read every paint(), not only on the gated redraw below: another card's move can change these without
+      // openItem's own updated_at, stage or priority changing at all.
+      insight.setMoveNeighbors(fresh && WAITING_COLUMNS.has(fresh.stage) ? moveNeighborsFor(groups[fresh.stage], fresh) : null);
+      // A priority can change without a new updated_at, so it is compared too; a move changes neither, which is what forceOpenRepaint is for.
+      if (fresh && (forceOpenRepaint || fresh.updated_at !== openItem.updated_at || fresh.stage !== openItem.stage || fresh.priority !== openItem.priority)) {
         const moved = fresh.stage !== openItem.stage;
         openItem = fresh;
         keepScroll(paintDetail);
@@ -493,6 +535,7 @@ function mountApp(contentEl, launchArg) {
     const closing = stamp ? closingAt(activity, stamp) : null;
     syncApprove();
     const ctxHeld = ctxSlot.contains(document.activeElement) ? document.activeElement : null; // a repaint must not lose a focus held in the rules
+    const insightHeld = insight.el.contains(document.activeElement) ? document.activeElement : null; // e.g. a move button, redrawn under the finger that pressed it
     const restoreAssistant = assistant ? assistant.hold() : null; // the panel is moved by this redraw: keep its focus, caret and scroll
     const restoreEnvelope = envelopePanel ? envelopePanel.hold() : null; // moved by this redraw too: keep a focused amount field
     detail.replaceChildren(
@@ -538,6 +581,7 @@ function mountApp(contentEl, launchArg) {
     detail.hidden = false;
     fitDetail();
     if (ctxHeld) ctxHeld.focus();
+    if (insightHeld) insightHeld.focus({ preventScroll: true });
     if (restoreAssistant) restoreAssistant();
     if (restoreEnvelope) restoreEnvelope();
     if (hadFocus) detail.querySelector(".pl-back").focus();
@@ -579,6 +623,9 @@ function mountApp(contentEl, launchArg) {
     });
     insight.start(item.id);
     insight.setItem(item);
+    // D#1023: so the Move up / Move down buttons are already right on the very first paint of this item, rather than
+    // waiting for whatever next redraws the board to pass them on (paint() does so on every redraw after this one).
+    insight.setMoveNeighbors(WAITING_COLUMNS.has(item.stage) ? moveNeighborsFor(groupByColumn(board.getState().items.values())[item.stage], item) : null);
     mountCtx(item);
     paintDetail();
     detail.querySelector(".pl-back").focus();

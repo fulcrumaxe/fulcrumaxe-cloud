@@ -116,7 +116,9 @@ export const verdictFor = (stage) => VERDICTS[stage] || null;
 /** The priorities in pick order, urgent first; the server's WORK_ITEM_PRIORITIES (packages/core/src/work-items/read.ts). */
 export const PRIORITIES = ["urgent", "high", "normal", "low"];
 const NORMAL_INDEX = PRIORITIES.indexOf("normal");
-const priorityIndex = (p) => {
+/** A missing or unknown priority string counts as normal. Exported so the item pane's move buttons (pipeline-app.js) can
+ * tell whether the card above or below it is in the same priority band, without re-deriving the sorted list. */
+export const priorityIndex = (p) => {
   const i = PRIORITIES.indexOf(p);
   return i === -1 ? NORMAL_INDEX : i;
 };
@@ -289,6 +291,14 @@ export function createBoard({ get = api, onChange = () => {}, coalesceMs = 1000,
     onChange(state);
   };
 
+  // After a move the order on the board is out of date until a list read that started after it has been applied
+  // (`state.orderStale`): a read that failed, was overtaken or was already on its way does not count.
+  let freshFrom = 0;
+  function markOrderStale() {
+    freshFrom = listSeq + 1;
+    set({ orderStale: true });
+  }
+
   // `quiet` is the poll's read: an answer that is the same as what is showing changes nothing and redraws nothing, so a
   // scrolled column, an open card and the focus stay where they are.
   async function loadList(quiet = false) {
@@ -302,8 +312,9 @@ export function createBoard({ get = api, onChange = () => {}, coalesceMs = 1000,
         const have = state.items.get(row.id);
         items.set(row.id, have && stamp(have) > stamp(row) ? have : row);
       }
-      if (quiet && state.status === "ready" && sameItems(state.items, items)) return;
-      set({ status: "ready", items });
+      const caughtUp = state.orderStale && seq >= freshFrom;
+      if (quiet && !caughtUp && state.status === "ready" && sameItems(state.items, items)) return;
+      set({ status: "ready", items, ...(caughtUp ? { orderStale: false } : {}) });
     } catch {
       // A failed re-load keeps the board that is already showing.
       if (!destroyed && seq === listSeq && state.status !== "ready") set({ status: "error" });
@@ -359,26 +370,37 @@ export function createBoard({ get = api, onChange = () => {}, coalesceMs = 1000,
     }
   }
 
-  // One list load now and at most one more when the cooldown ends, however many triggers arrive.
+  // One list load now and at most one more when the cooldown ends, however many triggers arrive. `waiters` are the
+  // promises `trigger()` handed back to callers whose call landed inside a cooling window: they settle once the one
+  // load their call is folded into has itself settled (D#1023: a move's caller waits on this before it unlocks).
+  let waiters = [];
+  function settle(p) {
+    const mine = waiters;
+    waiters = [];
+    return p.finally(() => mine.forEach((r) => r()));
+  }
   function run(withRepos) {
     cooling = true;
+    const p = loadList();
+    if (withRepos) loadRepos();
     cooldown = setTimeout(() => {
       cooling = false;
       if (pending) {
         const again = pendingRepos;
         pending = pendingRepos = false;
-        run(again);
+        settle(run(again));
       }
     }, coalesceMs);
-    loadList();
-    if (withRepos) loadRepos();
+    return p;
   }
   function trigger(withRepos) {
-    if (destroyed) return;
+    if (destroyed) return Promise.resolve();
     if (cooling) {
       pending = true;
       pendingRepos = pendingRepos || withRepos;
-    } else run(withRepos);
+      return new Promise((resolve) => waiters.push(resolve));
+    }
+    return settle(run(withRepos));
   }
 
   /**
@@ -388,7 +410,8 @@ export function createBoard({ get = api, onChange = () => {}, coalesceMs = 1000,
    */
   async function poll() {
     if (destroyed || polling || hidden()) return;
-    if (![...state.items.values()].some((i) => ACTIVE_STAGES.has(i.stage))) return;
+    // An out-of-date order is read again here too, so a failed read after a move is retried on a board with nothing active.
+    if (!state.orderStale && ![...state.items.values()].some((i) => ACTIVE_STAGES.has(i.stage))) return;
     polling = true;
     try {
       await loadList(true);
@@ -416,7 +439,15 @@ export function createBoard({ get = api, onChange = () => {}, coalesceMs = 1000,
     pollTimer = null;
     ac.abort();
     while (disposers.length) disposers.pop()();
+    // A trigger() call folded into a cooldown this destroy cuts short would otherwise wait forever for a run that
+    // will now never start.
+    const stuck = waiters;
+    waiters = [];
+    stuck.forEach((r) => r());
   }
 
-  return { getState: () => state, load, poll, applyItem, connectLive, destroy };
+  // D#1023: `trigger` is the board's own coalescing re-read (used internally for a live refresh and a missed event) --
+  // exposed so a successful move can ask for the same one-load-per-cooldown re-read instead of a direct loadList() per
+  // press. Returns a promise that settles once the load this call folds into has answered.
+  return { getState: () => state, load, poll, applyItem, connectLive, destroy, trigger, markOrderStale };
 }

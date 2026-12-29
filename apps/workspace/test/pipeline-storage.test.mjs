@@ -377,6 +377,129 @@ describe("live events (criterion 4)", () => {
     expect(get.count("/api/v1/work-items") - before).toBe(3);
   });
 
+  describe("board.trigger (D#1023: the accessor a successful move re-reads the list through)", () => {
+    it("four presses inside one cooldown cause at most two list reads", async () => {
+      const { get, board } = await ready();
+      const before = get.count("/api/v1/work-items");
+      board.trigger();
+      board.trigger();
+      board.trigger();
+      board.trigger();
+      await tick(2000);
+      expect(get.count("/api/v1/work-items") - before).toBe(2);
+    });
+
+    it("a direct call's promise settles only once its own load has answered", async () => {
+      const { board } = await ready();
+      let settled = false;
+      const p = board.trigger().then(() => (settled = true));
+      expect(settled).toBe(false);
+      await tick();
+      await p;
+      expect(settled).toBe(true);
+    });
+
+    it("a call made while cooling settles only once the one load it is folded into has answered", async () => {
+      const { get, board } = await ready();
+      const before = get.count("/api/v1/work-items");
+      const first = board.trigger();
+      let secondSettled = false;
+      const second = board.trigger().then(() => (secondSettled = true));
+      await tick(); // the first load answers; the cooldown timer has not fired yet
+      await first;
+      expect(secondSettled).toBe(false); // folded into the next cooldown-end load, which has not run yet
+      await tick(1000);
+      await second;
+      expect(secondSettled).toBe(true);
+      expect(get.count("/api/v1/work-items") - before).toBe(2);
+    });
+
+    it("does nothing and resolves at once after destroy", async () => {
+      const { board } = await ready();
+      board.destroy();
+      await expect(board.trigger()).resolves.toBeUndefined();
+    });
+
+    it("a call folded into a cooldown that destroy cuts short still settles, rather than waiting forever", async () => {
+      const { board } = await ready();
+      board.trigger(); // starts cooling
+      const second = board.trigger(); // folded in: waits for the cooldown-end run destroy is about to cancel
+      await tick();
+      board.destroy();
+      await expect(second).resolves.toBeUndefined();
+    });
+  });
+
+  describe("an order out of date after a move", () => {
+    const flaky = () => {
+      const control = { fail: false, held: null };
+      const inner = fakeGet({ "/api/v1/work-items": PAGE, "/api/v1/repos": REPOS });
+      const get = async (...a) => {
+        if (!a[1].startsWith("/api/v1/work-items")) return inner(...a);
+        const down = control.fail;
+        if (control.held) await control.held;
+        if (down) throw new Error("down");
+        return inner(...a);
+      };
+      return { control, get, inner };
+    };
+    async function board() {
+      const { control, get, inner } = flaky();
+      const b = createBoard({ get });
+      await b.load();
+      return { b, control, inner };
+    }
+
+    it("stays so when the re-read fails, and clears when a later one is applied", async () => {
+      const { b, control } = await board();
+      control.fail = true;
+      b.markOrderStale();
+      await b.trigger();
+      expect(b.getState().orderStale).toBe(true);
+      control.fail = false;
+      await b.load();
+      expect(b.getState().orderStale).toBe(false);
+    });
+
+    it("is not cleared by a read that was already on its way when the move ended", async () => {
+      const { b, control } = await board();
+      let release;
+      control.held = new Promise((r) => (release = r));
+      const early = b.load();
+      control.held = null;
+      b.markOrderStale();
+      release();
+      await early;
+      expect(b.getState().orderStale).toBe(true);
+    });
+
+    it("is not cleared by a re-read that a newer one overtook, only by the newer one", async () => {
+      const { b, control } = await board();
+      b.markOrderStale();
+      const first = b.load();
+      let release;
+      control.held = new Promise((r) => (release = r));
+      const second = b.load();
+      await first;
+      expect(b.getState().orderStale).toBe(true);
+      release();
+      await second;
+      expect(b.getState().orderStale).toBe(false);
+    });
+
+    it("is read again by the poll on a board with nothing active, and an unchanged answer clears it", async () => {
+      const { b, inner } = await board();
+      for (const item of b.getState().items.values()) item.stage = "merged";
+      const before = inner.count("/api/v1/work-items");
+      await b.poll();
+      expect(inner.count("/api/v1/work-items")).toBe(before); // nothing active: no read
+      b.markOrderStale();
+      await b.poll();
+      expect(inner.count("/api/v1/work-items")).toBe(before + 1);
+      expect(b.getState().orderStale).toBe(false);
+    });
+  });
+
   it("does not let an older list overwrite a newer item", async () => {
     const { board, live } = await ready({ [`/api/v1/work-items/${ID}`]: NEEDS_HUMAN });
     live.emit("work_item.needs_human", { workItemId: ID });
