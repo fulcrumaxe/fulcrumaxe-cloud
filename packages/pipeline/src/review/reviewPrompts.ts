@@ -1,3 +1,4 @@
+import { BEHAVIOURS_ASK_MARK } from "@fx/core/src/work-items/behaviourList.js";
 import { agentOutputBlock } from "../plan/envelope.js";
 import { DEEPEN_SCRIPT, MAX_CLONE_KB } from "@fx/runner";
 import { assemblePrompt, type AssembledPrompt, type AssembleOptions, type NoteItem, type RenderedMemory } from "../prompt/assemblePrompt.js";
@@ -331,7 +332,7 @@ const BEHAVIOUR_EXAMPLE = '{"criterion":1,"behaviour":"<one thing the change doe
 
 /** The list `behaviourList.ts` reads. */
 const BEHAVIOURS_LINE =
-  'Also list `behaviours`: an entry for every acceptance criterion, by its number, more where one holds several behaviours. "shows" is "screen", "data" or "neither". "test" is the test that shows it ("file" from the repository root), or null. "assertion" is the exact line of that test that fails without the behaviour. If you cannot quote such a line, there is no test: write null. "undone" is "red", "stayed green" or "not done": did it fail with the change undone. Where no test can show a criterion ("no new dependency"): "shows" "neither", "test" null, "tried" names what you checked. Keep fields short.';
+  BEHAVIOURS_ASK_MARK + ': an entry for every acceptance criterion, by its number, more where one holds several behaviours. "shows" is "screen", "data" or "neither". "test" is the test that shows it ("file" from the repository root), or null. "assertion" is the exact line of that test that fails without the behaviour. If you cannot quote such a line, there is no test: write null. "undone" is "red", "stayed green" or "not done": did it fail with the change undone. Where no test can show a criterion ("no new dependency"): "shows" "neither", "test" null, "tried" names what you checked. Keep fields short.';
 
 /**
  * The same word for the code reviewer, for a probe its environment stops. Never a pass: the round goes to a person, and no green check stands in for this role

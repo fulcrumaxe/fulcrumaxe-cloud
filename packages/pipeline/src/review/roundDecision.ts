@@ -197,7 +197,10 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
       withTenant(pool, input.accountId, (client) =>
         recordDriverEvent(client, input.accountId, { workItemId: input.workItemId, kind: "review_verdicts", code, dedupeKey: `${code}:${input.headSha}:${shown.runId}`, reasons: codes, headSha: input.headSha, prNumber: input.prNumber, round: Math.min(round, 20), runId: shown.runId }),
       );
-    if (decision === "all_passed" && once === "open" && checkFixRound(round + 1) !== "escalate") {
+    // No codes means no list: nothing is proven missing, so there is nothing to fix and nothing to hold.
+    // A list asked for afterwards was written with no tools: its gaps are told and held on, and go to no fix round.
+    if (codes.length === 0 || shown.asked) await tell(BEHAVIOUR_NOTE_CODE);
+    else if (decision === "all_passed" && once === "open" && checkFixRound(round + 1) !== "escalate") {
       send = { runId: shown.runId, codes };
       turned = true;
       input = { ...input, verdicts: input.verdicts.map((v) => (v.runId === shown.runId ? { ...v, verdict: "needs-fix" as const } : v)) };

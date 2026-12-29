@@ -1,4 +1,5 @@
 import { PIN_CHECK_SCRIPT } from "@fx/runtime/src/backends/registry.js";
+import { BEHAVIOURS_ASK_MARK } from "@fx/core/src/work-items/behaviourList.js";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -69,6 +70,7 @@ function harness(version = `${CLAUDE_CLI_VERSION} (Claude Code)`, onAsk?: Record
     calls,
     kills: 0,
     agent,
+    changed: ["src/a.ts"],
     /** Awaited by each file write: where a test makes the checks before an ask slow. */
     beforeWrite: undefined as ((files: Array<{ content: unknown }>) => Promise<void>) | undefined,
     print: (...lines: string[]) => {
@@ -92,6 +94,16 @@ function harness(version = `${CLAUDE_CLI_VERSION} (Claude Code)`, onAsk?: Record
     },
     async runCommand(params) {
       calls.push({ op: "runCommand", params: params as unknown as Record<string, unknown> });
+      // The clone, and the question which files the change under review touches.
+      if (params.args?.[2] === "fx-clone" || (params.cmd === "git" && params.args?.includes("diff"))) {
+        return {
+          async *logs() {
+            if (params.cmd === "git") yield { stream: "stdout", data: api.changed.map((p) => `${p}\n`).join("") };
+          },
+          wait: async () => ({ exitCode: 0 }),
+          kill: async () => undefined,
+        };
+      }
       if (params.args?.[2] === "fx-pin") {
         return {
           async *logs() {
@@ -606,7 +618,7 @@ describe("MP-SRC: usage and completion come only from the agent command's stdout
       const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
       expect(code).not.toMatch(/readFile|downloadFile|readFileToBuffer/);
     }
-    // Exactly twelve command sites exist. The twelfth is the one ask for a missing report (`fx-ask`): the same CLI with the same settings, on `--resume` of the run's own session, its stdout read as the agent's lines (metered, and its cost added) once it has exited. The eleventh reads what the builder's own lint and typecheck wrote: a capped `head` of one file, turned into one of a few fixed sentences on the run and nothing else. The tenth is the platform's reading of the commit a reviewer's checkout ended on: a fixed `git rev-parse` whose
+    // Exactly thirteen command sites exist. The thirteenth is the file names of the change under review (`git diff --name-only`), asked only to tell a documents-only change before the one ask for a list of behaviours; its output is never a usage or completion source. The twelfth is the one ask for a missing report (`fx-ask`): the same CLI with the same settings, on `--resume` of the run's own session, its stdout read as the agent's lines (metered, and its cost added) once it has exited. The eleventh reads what the builder's own lint and typecheck wrote: a capped `head` of one file, turned into one of a few fixed sentences on the run and nothing else. The tenth is the platform's reading of the commit a reviewer's checkout ended on: a fixed `git rev-parse` whose
     // output counts only if it is one 40-hex line, never a usage or completion source. The ninth (D#6 P4b) is the deploy verifier's answer read (`sandboxAnswer.ts`): one constant script whose bounded output is the browser
     // server's answer file, never a usage source, run only for that role's run; a missing answer can only fail that run. The other eight are: the version check, (preview runs only) the repository
     // clone, whose output is drained and never read, (D#6 C44-6b) the fixed detect and install scripts, whose
@@ -617,7 +629,7 @@ describe("MP-SRC: usage and completion come only from the agent command's stdout
     const port = readFileSync(path.join(here, "..", "src", "vercelSandboxPort.ts"), "utf8");
     // RLR-3b: and the record file's read (`readRecords`), a fixed script whose output is parsed by the one parser; the agent command is started by `startAgentCommand`.
     // RLR-5: and the staging fault's one command (`FX_RECORDER_TAMPER`, which the worker refuses outside staging), which empties the record file and returns nothing that is read.
-    expect(port.match(/\.runCommand\(/g)).toHaveLength(12);
+    expect(port.match(/\.runCommand\(/g)).toHaveLength(13);
     expect(port.split('.runCommand({ cmd: "sh", args: ["-c", PROMPT_WRAPPER, "fx-ask", promptFile, ...argv]')).toHaveLength(2);
     expect(port.split('.runCommand({ cmd: "head", args: ["-c", "1000", OWN_CHECK_RESULT_PATH], detached: true, signal: signal() });')).toHaveLength(2);
     expect(port.split('.runCommand({ cmd: "git", args: ["-C", workdir, "rev-parse", "--verify", "HEAD"], detached: true, signal: signal() });')).toHaveLength(2);
@@ -1300,6 +1312,75 @@ describe("a session that ends with no answer is asked for it once", () => {
     expect(asks).toHaveLength(1);
     expect(asks[0]!.prompt).toContain("Never make up a verdict");
     expect(last?.agentOutput).toBeUndefined();
+  });
+
+  describe("an acceptance tester whose answer has no list of behaviours", () => {
+    const LIST = [{ criterion: 1, behaviour: "b", shows: "screen", test: null, tried: "t" }];
+    const answer = (o: Record<string, unknown>, id = "r1") => {
+      const text = `ok\n<!-- AGENT_OUTPUT -->\n\`\`\`json\n${JSON.stringify(o)}\n\`\`\`\n<!-- /AGENT_OUTPUT -->`;
+      return [said(id, { type: "text", text }), ended(text, { total_cost_usd: 0.05, num_turns: 1 })];
+    };
+    async function listRun(o: { first?: Record<string, unknown>; reply?: Record<string, unknown>; changed?: string[]; role?: string; prompt?: string; refuse?: string; more?: string[]; limits?: Partial<RunLimits> } = {}) {
+      const asks: Asked[] = [];
+      const h = harness(undefined, (ctx) => (asks.push(ctx), { lines: [...(o.more ?? []), ...answer(o.reply ?? { verdict: "needs-fix", summary: "other", behaviours: LIST }, "q1")] }));
+      if (o.changed) h.changed = o.changed;
+      const role = o.role ?? "acceptance-tester";
+      const delivered: NormalizedEvent[] = [];
+      const metas: unknown[] = [];
+      const onEvent: StartDetachedOptions["onEvent"] = (e, meta) => {
+        delivered.push(e);
+        metas.push(meta);
+        if (e.messageId === o.refuse && o.refuse !== undefined) throw new Error("the spend meter says stop");
+      };
+      const s = await start(h, { role, env: buildSandboxEnv(role), prompt: o.prompt ?? `${PROMPT} ${BEHAVIOURS_ASK_MARK}.`, clone: { owner: "acme", name: "widgets", reviewBase: "main" } as never, onEvent }, false, o.limits);
+      h.print(JSON.stringify({ type: "system", subtype: "init", session_id: SID, tools: ["Bash"] }), ...answer(o.first ?? { verdict: "pass", summary: "seen" }));
+      h.exit(0);
+      return { last: await s.hookFired, asks, delivered, metas };
+    }
+
+    it("is asked once, and only the list is taken from the reply", async () => {
+      const { last, asks } = await listRun();
+      expect(asks).toHaveLength(1);
+      expect(asks[0]!.prompt).toContain("keep your verdict");
+      expect(last?.agentOutput).toMatchObject({ verdict: "pass", summary: "seen", behaviours: LIST });
+    });
+
+    it("marks the list as asked for, and counts what the ask used without letting it end the run", async () => {
+      const { last, delivered, metas } = await listRun();
+      expect(last?.agentOutput).toMatchObject({ behaviours_asked: true });
+      const i = delivered.findIndex((e) => e.messageId === "q1");
+      expect(metas[delivered.findIndex((e) => e.messageId === "r1")]).not.toEqual({ meterOnly: true });
+      expect(metas[i]).toEqual({ meterOnly: true });
+    });
+
+    it("keeps the first answer when the spend meter refuses the ask's usage", async () => {
+      const { last } = await listRun({ refuse: "q1" });
+      expect(last?.agentOutput).toMatchObject({ verdict: "pass", summary: "seen", behaviours: LIST });
+    });
+
+    it("keeps the first answer when the ask goes past a run limit", async () => {
+      const many = Array.from({ length: 6 }, (_, i) => said(`x${i}`, { type: "text", text: "more" }));
+      const { last, asks } = await listRun({ limits: { maxModelCalls: 5 }, more: many });
+      expect(asks).toHaveLength(1);
+      expect(last).toMatchObject({ type: "result" });
+      expect(last?.agentOutput).toMatchObject({ verdict: "pass", summary: "seen", behaviours: LIST });
+    });
+
+    it("keeps its verdict where the reply has no list either", async () => {
+      const { last, asks } = await listRun({ reply: { verdict: "needs-fix" } });
+      expect(asks).toHaveLength(1);
+      expect(last?.agentOutput).toEqual({ verdict: "pass", summary: "seen" });
+      expect(buildTerminalReport(last, SID)).toMatchObject({ status: "succeeded" });
+    });
+
+    it.each([
+      ["its answer has the list", { first: { verdict: "pass", behaviours: LIST } }],
+      ["its prompt did not ask for one", { prompt: PROMPT }],
+      ["it is another reviewer", { role: "code-reviewer" }],
+      ["the change is documents only", { changed: ["README.md", "docs/a.md"] }],
+    ])("is not asked when %s", async (_name, o) => {
+      expect((await listRun(o)).asks).toHaveLength(0);
+    });
   });
 
   // The real ending that was lost: the work done and pushed, a whole account in prose, no marker.

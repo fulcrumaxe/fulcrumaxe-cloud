@@ -967,7 +967,7 @@ export async function readRunsOnSha(client: PoolClient, accountId: string, workI
             isfinite(created_at) AS ts_ok,
             COALESCE(${RUNNER_ADMIN_OK_SQL}, false) AS runner_admin_ok,
             ${installUnrecordedSql("ar")} AS install_unrecorded,
-            EXISTS (SELECT 1 FROM work_item_driver_events g WHERE g.account_id = $1 AND g.work_item_id = $2 AND g.kind = 'review_verdicts' AND g.code IN ('behaviour_note', 'behaviour_sent')
+            EXISTS (SELECT 1 FROM work_item_driver_events g WHERE g.account_id = $1 AND g.work_item_id = $2 AND g.kind = 'review_verdicts' AND g.code IN ('behaviour_note', 'behaviour_sent') AND cardinality(g.reasons) > 0
                       AND (g.run_id = ar.id OR (ar.role = 'acceptance-tester' AND g.run_id = $6::uuid))) AS behaviour_unshown
        FROM agent_runs ar
       WHERE account_id = $1 AND work_item_id = $2 AND head_sha = ANY($3::text[]) AND role = ANY($4::text[])
