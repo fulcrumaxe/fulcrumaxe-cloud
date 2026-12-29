@@ -7,7 +7,7 @@ import { operatorVerdict, readOperatorFacts } from "@fx/core/src/work-items/oper
 import { QUEUE_AGAIN_ACTION, writeQueueAudit } from "@fx/core/src/work-items/queueIntent.js";
 import { DISABLE_AUTO_MERGE_DOCUMENT, MERGE_ARM_READ_DOCUMENT } from "@fx/github";
 import { DEQUEUE_PULL_REQUEST_DOCUMENT, ENQUEUE_PULL_REQUEST_DOCUMENT, MERGE_QUEUE_ENTRY_DOCUMENT, MERGE_QUEUE_READ_DOCUMENT } from "@fx/github";
-import { listHeadRemovals, recordDriverEvent, SEEN_IN_QUEUE_REASON, type DriverEventInput } from "@fx/core/src/work-items/driverEvents.js";
+import { listHeadRemovals, recordDriverEvent, SEEN_IN_QUEUE_REASON, TAKE_BACK_ASK_KEY,type DriverEventInput } from "@fx/core/src/work-items/driverEvents.js";
 import { readPersonRemovalHold } from "@fx/core/src/work-items/queueRemovalHold.js";
 import { readMergeQueueState } from "@fx/core/src/work-items/mergeReadiness.js";
 import { createPool } from "@fx/db/src/pool.js";
@@ -333,17 +333,19 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     expect(await personHold()).toBe(by);
     expect(await queueState()).toMatchObject({ state: "removed", removed_by: by });
     await answer(id, "raise_limit");
-    // We did take it out the first time, so the card does not say we could not confirm it.
+    // We did take it out the first time, so the card does not say we could not confirm it. A person's removal is named, with the button that ends it.
     expect(await card()).not.toBe(MERGE_HOLD_SENTENCE.removedUnconfirmed);
+    expect(await card()).toBe(by === "person" ? MERGE_HOLD_SENTENCE.removedByPerson : MERGE_HOLD_SENTENCE.takenBackForStart);
     await pressQueueAgain();
     expect(await personHold()).toBeNull();
   });
 
   // GitHub's report can be applied before our own answer is recorded, with the queue's entry settled from it.
   it.each([
-    ["manual", "actor_user", 0],
-    ["unspecified", "actor_app", 1],
-  ] as const)("report (%s, %s) before the answer, %i earlier removal(s): the item does not go to a person", async (code, actor, earlier) => {
+    ["manual", "actor_user", 0, false],
+    ["unspecified", "actor_app", 1, false],
+    ["unspecified", "actor_app", 1, true],
+  ] as const)("report (%s, %s) before the answer, %i earlier removal(s), a failed first attempt %s: the item does not go to a person", async (code, actor, earlier, failedFirst) => {
     await approvedAtGate();
     await armed();
     if (earlier === 1) {
@@ -352,6 +354,11 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     }
     await admin.query("INSERT INTO merge_queue_entries (account_id, repo_id, work_item_id, pr_number, head_sha, approved_at, state) VALUES ($1, $2, $3, $4, $5, now(), 'queued')", [a.accountId, a.repoId, item, PR, HEAD]);
     await question();
+    if (failedFirst) {
+      gh.take = "under_way";
+      await disarm();
+      gh.take = "ok";
+    }
     gh.during = async () => {
       await fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code, reasons: [actor] });
       const payload = { action: "dequeued", number: PR, reason: code, pull_request: { number: PR, head: { sha: HEAD } } };
@@ -426,6 +433,34 @@ describe("taking back an armed merge after a hold [pg]", { timeout: 60_000 }, ()
     gh.during = () => fact({ kind: "merge_dequeued", dedupeKey: "delivery:1", code: "manual", reasons: ["actor_user"] });
     expect(await disarm()).toBe("taken_back");
     expect(await personHold()).toBeNull();
+  });
+
+  /** What a process leaves that dies right after it asked: the record of the ask, and nothing about an answer. */
+  const askedThenDied = async () => {
+    const seq = (await admin.query("SELECT seq::text AS seq FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_enqueued'", [item])).rows[0].seq;
+    await fact({ kind: "platform_check", code: "gate_ask_held", dedupeKey: `${TAKE_BACK_ASK_KEY}${seq}` });
+  };
+  const asks = async () => (await admin.query("SELECT 1 FROM work_item_driver_events WHERE work_item_id = $1 AND code = 'gate_ask_held'", [item])).rows.length;
+
+  it("a person's removal after an attempt that died stays theirs when the next attempt succeeds", async () => {
+    await approvedAtGate();
+    await armed();
+    await question();
+    await askedThenDied();
+    await fact({ kind: "merge_dequeued", dedupeKey: "delivery:person", code: "manual", reasons: ["actor_user"] });
+    // In the queue again with nothing telling us, then taken back.
+    expect(await disarm()).toBe("taken_back");
+    expect(await asks()).toBe(2);
+    expect(await personHold()).toBe("person");
+  });
+
+  it("an attempt that died and is repeated, with no removal between, is one ask", async () => {
+    await approvedAtGate();
+    await armed();
+    await question();
+    await askedThenDied();
+    expect(await disarm()).toBe("taken_back");
+    expect(await asks()).toBe(1);
   });
 
   it("a later take-back that succeeds does not lift a removal from between the two", async () => {

@@ -105,7 +105,7 @@ export async function buildChangedNothing(pool: Pool, deps: NoChangeReads, accou
 
 /**
  * Whether the product may close this item on the agent's word. Only a follow-up the product made and started itself, with no person since: one a person made
- * ("Make it an item"), started, sent on or reopened is that person's to close. What the agent says depends on text in the repository, so it must not undo a
+ * ("Make it an item"), started, sent on, answered a question about or reopened is that person's to close. What the agent says depends on text in the repository, so it must not undo a
  * person's decision. Anything that cannot be shown to be untouched counts as a person's.
  */
 async function mayCloseByItself(client: PoolClient, accountId: string, itemId: string): Promise<boolean> {
@@ -116,10 +116,14 @@ async function mayCloseByItself(client: PoolClient, accountId: string, itemId: s
             AND work_item_machine_launch(w.id) IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM work_item_transitions t WHERE t.account_id = w.account_id AND t.work_item_id = w.id AND t.source_ref LIKE 'reopen:%')
             AND NOT EXISTS (SELECT 1 FROM work_item_approvals p WHERE p.account_id = w.account_id AND p.work_item_id = w.id)
+            -- Only an owner or admin moves a running run to another machine.
+            AND NOT EXISTS (SELECT 1 FROM run_handoffs h WHERE h.account_id = w.account_id AND h.item_id = w.id)
             AND NOT EXISTS (
-              SELECT 1 FROM run_action_requests q WHERE q.account_id = w.account_id AND q.kind IN ('retry_run', 'continue_work_item') AND q.requested_by <> 'policy'
+              SELECT 1 FROM run_action_requests q WHERE q.account_id = w.account_id AND q.kind IN ('retry_run', 'continue_work_item', 'amend_spec_work_item') AND q.requested_by <> 'policy'
                  AND (q.target_id = w.id OR q.target_id IN (SELECT r.id FROM agent_runs r WHERE r.account_id = w.account_id AND r.work_item_id = w.id))
-            ) AS may
+            )
+            -- Only a person answers a question (the table holds that an answered one names who). The press that carries it on may be filed by the system.
+            AND NOT EXISTS (SELECT 1 FROM decision_asks d WHERE d.account_id = w.account_id AND d.work_item_id = w.id AND d.state = 'answered') AS may
        FROM work_items w WHERE w.account_id = $1 AND w.id = $2`,
     [accountId, itemId],
   );

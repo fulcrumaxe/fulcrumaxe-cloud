@@ -224,6 +224,14 @@ describe('D#483 S5-b2d-1: follow-up routes', () => {
     expect(await noteNow()).toBe("Not possible yet: it was closed until something the project does not have exists. The agent's reason: needs a light theme");
     await close(`no_change:${randomUUID()}`);
     expect(await noteNow()).toBe('Nothing needed changing, so it was closed.');
+    // A key lying across the cut at 1,200 characters is masked before the cut: not even its first characters are shown.
+    const key = `ghp_${'a1B2c3D4'.repeat(5)}`;
+    const long = await attempt('succeeded', { feasible: false, reason: `${'word '.repeat(237)}${key} and more` });
+    await close(`waits_for:${long}`);
+    const note = await noteNow();
+    expect(note).toContain("The agent's reason: word word");
+    expect(note).not.toContain('ghp_');
+    expect(note).not.toContain('a1B2');
   });
 
   it('a split item lists what was raised on its planned parts and became an item, with what that item waits for', async () => {

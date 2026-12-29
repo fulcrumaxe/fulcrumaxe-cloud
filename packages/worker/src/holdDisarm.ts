@@ -253,18 +253,20 @@ const asksGateAgain = (kind: HoldKind): boolean => kind === "start" || kind === 
 /**
  * The merge gate is asked once when this hold is gone (heldStarts.ts). Recorded BEFORE GitHub is asked to take the arm back, so a reply that is lost, a removal
  * delivery that never comes and a process that dies all leave the same record; `reaskMergeGate` works from it. Keyed by the arm.
- * A process that dies between this and the answer leaves the take-back unconfirmed: a removal then holds until a person presses.
+ * A process that dies between this and the answer leaves the take-back unconfirmed: a removal then holds until a person presses. The next attempt records a new ask
+ * once a removal has come in since, so its answer cannot be read as the answer for that removal.
  */
 async function askLater(c: PoolClient, accountId: string, workItemId: string, held: Held): Promise<void> {
   if (held.arm === null) return;
   // Every take-back is recorded before it is sent, so a removal older than it is not read as its answer. A start or check hold's record also asks the gate again: it
   // is the one writer of the commit's status, and for a check hold found from the rows nothing else would ask it.
   // A label's asks too: the gate records that the label holds, which is what its removal asks from.
-  // The same arm can be taken back again (auto-merge switched on again leaves no new arm): once anything was found since the arm, that is a new record.
+  // The same arm can be taken back again (auto-merge switched on again leaves no new arm). The key counts what has happened since the arm: every removal,
+  // whoever made it, and everything a take-back found. So a second, real removal makes a new record, and a repeat of the same attempt or delivery does not.
   const { rows } = await c.query<{ n: string }>(
     `SELECT count(*) AS n FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND seq > $3
-        AND ((kind = 'platform_check' AND code = ANY($4::text[])) OR (kind = 'merge_dequeued' AND code = $5))`,
-    [accountId, workItemId, held.arm.seq, Object.values(HOLD_SEEN), PLATFORM_HOLD_CODE],
+        AND (kind = 'merge_dequeued' OR (kind = 'platform_check' AND code = ANY($4::text[])))`,
+    [accountId, workItemId, held.arm.seq, Object.values(HOLD_SEEN)],
   );
   const found = Number(rows[0]?.n ?? 0);
   const armKey = found === 0 ? held.arm.seq : `${held.arm.seq}:${found}`;

@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import { HOLD_SEEN, LABEL_OFF_REASON, NO_DEQUEUE_REASON, PLATFORM_HOLD_CODE } from './driverEvents.js';
 import { readMergeStartHold } from './heldStarts.js';
 import { readPrivateOnlyNeeds } from './privateNeeds.js';
-import { readUnconfirmedRemoval } from './queueRemovalHold.js';
+import { readPersonRemovalHold, readUnconfirmedRemoval } from './queueRemovalHold.js';
 
 /**
  * A hold against an armed merge: which stages are one, and what the card says about the arm. Read from the recorded facts only; nothing here asks GitHub.
@@ -32,8 +32,20 @@ export const MERGE_HOLD_SENTENCE = {
   nothingArmed: 'GitHub shows nothing that can merge this now.',
   removed: 'GitHub removed this from its merge queue.',
   removedUnconfirmed: "We could not confirm that we took this out of GitHub's merge queue, so it stays out. Press Queue again to put it back in once nothing else holds it.",
+  removedByPerson: "A person took this out of GitHub's merge queue, so it stays out. Press Queue again to put it back in once nothing else holds it.",
   alreadyMerged: 'GitHub had already merged this.',
 } as const;
+
+/** Sentences that a person's removal replaces: they say the merge check decides again, or say nothing of the person's own hold. */
+const ENDED_BY_PERSONS_REMOVAL: ReadonlySet<string> = new Set([
+  MERGE_HOLD_SENTENCE.takenBack,
+  MERGE_HOLD_SENTENCE.takenBackForCheck,
+  MERGE_HOLD_SENTENCE.takenBackForSpec,
+  MERGE_HOLD_SENTENCE.takenBackForStart,
+  MERGE_HOLD_SENTENCE.takenBackForLabel,
+  MERGE_HOLD_SENTENCE.removed,
+  MERGE_HOLD_SENTENCE.nothingArmed,
+]);
 
 /** The window the sweep looks back over; after it, an arm nobody reported on is not known to be gone. */
 export const ARM_WINDOW_DAYS = 7;
@@ -79,7 +91,15 @@ async function labelHoldStands(client: Pick<PoolClient, 'query'>, accountId: str
   return newest.kind === 'merge_gate' ? (newest.reasons ?? []).includes('label_hold') : newest.reasons?.includes(LABEL_OFF_REASON) !== true;
 }
 
+/** The card's line for a hold's take-back. Where a person's own removal holds the merge as well, the line says so: only their press ends that. */
 export async function readMergeHoldSentence(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string, now: Date = new Date()): Promise<string | null> {
+  const sentence = await readTakeBackSentence(client, accountId, workItemId, now);
+  if (sentence === null || !ENDED_BY_PERSONS_REMOVAL.has(sentence)) return sentence;
+  const by = await readPersonRemovalHold(client, accountId, workItemId);
+  return by === 'you' || by === 'person' ? MERGE_HOLD_SENTENCE.removedByPerson : sentence;
+}
+
+async function readTakeBackSentence(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string, now: Date): Promise<string | null> {
   const item = (
     await client.query<{ stage: string; halted_at: Date | null; execution_mode: string | null; dial_off: boolean }>(
       `SELECT w.stage, w.halted_at, r.execution_mode, COALESCE(r.settings->'autoMerge', 'false'::jsonb) <> 'true'::jsonb AS dial_off
