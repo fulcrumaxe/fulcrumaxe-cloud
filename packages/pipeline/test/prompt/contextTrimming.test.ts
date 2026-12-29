@@ -274,16 +274,16 @@ describe("ROLE_CONTEXT_DEFAULTS (acceptance 6; provisional until CX-10 measures 
     expect(ROLE_CONTEXT_DEFAULTS.executor).toBe(fixed(fixture.executor.prompt, specOf(fixture.executor)) + (SPEC_ALLOWANCE - 2 * KIB) + MEMORY + NOTES + 8 * KIB);
     // The fix round's line about made-up amounts is paid for out of the Spec's share (15 KiB, not 16), so the default is what it was.
     expect(ROLE_CONTEXT_DEFAULTS.fix).toBe(fixed(fixture.fix.prompt, specOf(fixture.fix)) + (SPEC_ALLOWANCE - KIB) + MEMORY + NOTES + 16 * KIB);
-    // The probing reviewers' longer text is paid for out of the Spec's share (code reviewer 12 KiB, acceptance tester 13, not 16), so their default is what it was.
-    const spec = { "code-reviewer": SPEC_ALLOWANCE - 4 * KIB, "acceptance-tester": SPEC_ALLOWANCE - 3 * KIB, "security-reviewer": SPEC_ALLOWANCE };
+    // The probing reviewers' longer text is paid for out of the Spec's share (11 KiB each, not 16), so their default is what it was.
+    const spec = { "code-reviewer": SPEC_ALLOWANCE - 5 * KIB, "acceptance-tester": SPEC_ALLOWANCE - 5 * KIB, "security-reviewer": SPEC_ALLOWANCE };
     for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer"] as const) {
       const f = fixture.reviewer(role);
       expect(ROLE_CONTEXT_DEFAULTS[role], role).toBe(fixed(f.prompt, specOf(f)) + spec[role] + MEMORY + NOTES);
     }
     // The code reviewer's fixed text has its own ceiling, inside its rounded KiB.
     const cr = fixture.reviewer("code-reviewer");
-    // 6.25 KiB since the line about weakened checks (6 before).
-    expect(bytes(cr.prompt) - specOf(cr)).toBeLessThanOrEqual(6400);
+    // 7.75 KiB since the lines about the sandbox's browser and screens (6.25 before).
+    expect(bytes(cr.prompt) - specOf(cr)).toBeLessThanOrEqual(7936);
     const d = fixture.reviewer("debater");
     expect(ROLE_CONTEXT_DEFAULTS.debater).toBe(fixed(d.prompt, specOf(d)) + SPEC_ALLOWANCE + MEMORY + NOTES + 8 * KIB);
   });

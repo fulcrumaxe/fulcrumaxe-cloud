@@ -64,6 +64,12 @@ describe("#743: a file the Spec's own work forces", () => {
     expect(p).toContain("If what the person asked for needs another file, change it, and name it with the reason");
   });
 
+  it.each([["with", FIX.spec], ["without", NO_LIST]])("a person's round counts their request like the Spec for an existing test, %s a file list", (_l, spec) => {
+    const line = "A person's request for changes (their note) counts like the Spec here.";
+    expect(buildFixPrompt({ ...FIX, spec, person: true })).toContain(line);
+    expect(buildFixPrompt({ ...FIX, spec })).not.toContain(line);
+  });
+
   it("a Spec with no file list gets none of this", () => {
     expect(buildReviewPrompt({ ...REVIEW, spec: NO_LIST })).not.toContain("outside the list");
     expect(buildExecutorPrompt({ ...BUILD, spec: NO_LIST })).not.toContain("list of files it allows");

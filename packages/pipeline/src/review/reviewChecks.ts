@@ -27,12 +27,25 @@ const AFTER_UNDO = "Then delete your probe files, check `git status` shows none,
 /** The code reviewer's: correctness comes first, so only the two behaviours at most risk. */
 export const UNDO_LINE =
   "UNDO (if product code changed): take the two likeliest wrong untested behaviours; tested ones only when those run out. Note which test (file, name) covers each, or none (or the change skips it). One at a time: remove it in this throwaway checkout (allowed), see a test fail, restore. " +
-  `${NO_TEST_RULE} In "not_checked", why: tests that cannot run here (no database or browser), no finding; what no repository test could reach (judge that yourself, never on the change's word). ${AFTER_UNDO}`;
+  `${NO_TEST_RULE} In "not_checked", why: tests your environment stopped (say how you know), no finding; what no repository test could reach (judge that yourself, never on the change's word). ${AFTER_UNDO}`;
 
 /** The acceptance tester's: every behaviour, the ones no criterion names included. */
 export const UNTESTED_LINE =
   'UNTESTED BEHAVIOUR (if product code changed), your main extra job: list from the diff all it now does for a user or caller, named by a criterion or not (switching, redraw, old error cleared, loading words, late answer), each with its test (file, name) or none (or the change skips it). Undo up to four, "none" first, one at a time: remove it in this throwaway checkout (allowed), see a test fail, restore it before the next. Green suites do not stand in for this list: unfinished means "needs-fix" (say what is left). ' +
-  `${NO_TEST_RULE} In "not_checked", why: any beyond four that have a test; tests that cannot run here (no database or browser), no finding; what no repository test could reach (judge that yourself, never on the change's word). ${AFTER_UNDO}`;
+  `${NO_TEST_RULE} In "not_checked", why: any beyond four that have a test; tests your environment stopped (say how you know), no finding; what no repository test could reach (judge that yourself, never on the change's word). ${AFTER_UNDO}`;
+
+/**
+ * A sandbox review only: the image holds a Chromium and names its folder in the variable. A runner's machine promises nothing, and its prompt says browser tests
+ * cannot run there (build.ts). A screen behaviour judged from reading the code has passed a change that lost keyboard focus.
+ */
+export const SANDBOX_BROWSER_LINES = [
+  "BROWSER: a Chromium for Playwright is installed at $PLAYWRIGHT_BROWSERS_PATH; the default cache is empty, which says nothing. Run the repository's browser tests with its own Playwright, only this change's spec files and your own probe. Never download a browser.",
+  'SCREENS: After each control the change offers, check in the running app, after the action has finished (the reply and any re-read), that focus, selection and open state stay where a person expects them (and wherever the Spec or a comment says they stay). Never call a screen behaviour "checked" or "correct" from reading alone; the layer below adds to a browser run, it does not replace it. No browser tests in the repository, or its Playwright cannot use that Chromium (try; give the command and error): check the layer below and name the behaviour as "not checked on screen" in `summary`, which alone does not change the verdict, also for a criterion. Judge that by the base commit: if it has browser tests that can run here and this change is why they no longer do (removed, renamed out of the run, configuration or Playwright version), it is not this case but "needs-fix", unless the Spec asks for it. Browser tests that normally run here but did not this time: "unverifiable".',
+].join("\n");
+
+/** The one meaning of the word, for both roles that may answer it. */
+export const UNVERIFIABLE_MEANS =
+  'only your environment stopped a required check that you tried, and you found no defect (a defect is "needs-fix"). What you have not tried, try, unless this prompt says not to; what you simply did not get to is not unverifiable.';
 
 /** Asked of the code reviewer only, with the other questions. */
 export const SCREEN_QUESTION =
@@ -43,7 +56,7 @@ export const PROBE_REPORT_LINE =
 
 /** For both, whether or not the Spec has a file list: a test loosened to fit the change has passed a builder and both reviewers. */
 export const WEAKENED_TESTS_LINE =
-  'EXISTING TESTS: name each check the change weakened (larger tolerance or timeout, removed, skipped, looser match). Each is "needs-fix" unless the Spec asks for it.';
+  'EXISTING TESTS: name each check the change weakened (larger tolerance or timeout, removed, skipped, looser match). Each is "needs-fix" unless the Spec itself asks for behaviour the old check no longer matches.';
 
 /** Chosen by the reviewer from what the diff touches. */
 export const QUESTIONS_LINE = [

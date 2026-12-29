@@ -49,7 +49,7 @@ describe("the code reviewer and the acceptance tester", () => {
     expect(p).toContain("restore it before the next");
     // A green run covers an acceptance tester's "could not verify" (roundDecision.ts); it says nothing about behaviour without a test.
     expect(p).toContain('Green suites do not stand in for this list: unfinished means "needs-fix" (say what is left).');
-    expect(p).toContain('In "not_checked", why: any beyond four that have a test; tests that cannot run here (no database or browser), no finding');
+    expect(p).toContain('In "not_checked", why: any beyond four that have a test; tests your environment stopped (say how you know), no finding');
     expect(p).not.toContain("UNDO (if product code changed)");
     expect(p).not.toContain("Screens: what does an open control show");
   });
@@ -57,11 +57,41 @@ describe("the code reviewer and the acceptance tester", () => {
   it.each(RUNTIMES)("code reviewer (%s): two behaviours undone, not a list of all, and the screen question", (runtime) => {
     const p = buildReviewPrompt({ ...BASE, role: "code-reviewer", runtime });
     expect(p).toContain("UNDO (if product code changed): take the two likeliest wrong untested behaviours; tested ones only when those run out. Note which test (file, name) covers each, or none (or the change skips it). One at a time: remove it");
-    expect(p).toContain('In "not_checked", why: tests that cannot run here (no database or browser), no finding');
+    expect(p).toContain('In "not_checked", why: tests your environment stopped (say how you know), no finding');
     expect(p).toContain("- Screens: what does an open control show after an outside value change, a save applied but answered an error, or an item switch? Try it, don't just read; into \"probe\".");
     expect(p).not.toContain("UNTESTED BEHAVIOUR");
     expect(p).not.toContain("up to four");
   });
+
+  // A tester looked in the default browser cache, said there was no browser and judged a focus promise from reading; the focus was lost.
+  it.each(PROBING)("%s (sandbox): is told of the browser, checks each control, and never reads a screen as checked", (role) => {
+    const p = buildReviewPrompt({ ...BASE, role });
+    expect(p).toContain("a Chromium for Playwright is installed at $PLAYWRIGHT_BROWSERS_PATH; the default cache is empty, which says nothing.");
+    expect(p).toContain("only this change's spec files and your own probe. Never download a browser.");
+    expect(p).toContain("After each control the change offers, check in the running app, after the action has finished (the reply and any re-read), that focus, selection and open state stay where a person expects them (and wherever the Spec or a comment says they stay).");
+    expect(p).toContain('Never call a screen behaviour "checked" or "correct" from reading alone');
+    expect(p).toContain('check the layer below and name the behaviour as "not checked on screen" in `summary`, which alone does not change the verdict, also for a criterion.');
+    expect(p).toContain('Browser tests that normally run here but did not this time: "unverifiable".');
+    expect(p).not.toContain("/opt/ms-playwright");
+  });
+
+  it.each(PROBING)("%s: one meaning of unverifiable, in both runtimes", (role) => {
+    for (const runtime of ["sandbox", "runner"] as const) {
+      const p = buildReviewPrompt({ ...BASE, role, runtime });
+      expect(p).toContain('only your environment stopped a required check that you tried, and you found no defect (a defect is "needs-fix"). What you have not tried, try, unless this prompt says not to; what you simply did not get to is not unverifiable.');
+      expect(p).not.toContain("was skipped or could not run in your environment");
+      expect(p).not.toContain("tests that cannot run here (no database or browser)");
+    }
+  });
+
+  it.each([...PROBING.map((role) => ({ role, runtime: "runner" as const })), { role: "security-reviewer" as const, runtime: "sandbox" as const }, { role: "debater" as const, runtime: "sandbox" as const }])(
+    "$role ($runtime): gets neither line",
+    ({ role, runtime }) => {
+      const p = buildReviewPrompt({ ...BASE, role, runtime });
+      expect(p).not.toContain("PLAYWRIGHT_BROWSERS_PATH");
+      expect(p).not.toContain("SCREENS: After each control");
+    },
+  );
 
   it.each(cases)("$role ($runtime): an untested behaviour is never a remark in a pass, nor excused on the change's word", ({ role, runtime }) => {
     const p = buildReviewPrompt({ ...BASE, role, runtime });
@@ -78,7 +108,7 @@ describe("the code reviewer and the acceptance tester", () => {
     for (const spec of [BASE.spec, `${BASE.spec}\n\n### Files this Spec allows\n\n\`\`\`text\nsrc/a.ts\n\`\`\`\n`]) {
       const p = buildReviewPrompt({ ...BASE, role, runtime, spec });
       expect(p).toContain("EXISTING TESTS: name each check the change weakened (larger tolerance or timeout, removed, skipped, looser match)");
-      expect(p).toContain('Each is "needs-fix" unless the Spec asks for it.');
+      expect(p).toContain('Each is "needs-fix" unless the Spec itself asks for behaviour the old check no longer matches.');
     }
   });
 
@@ -120,6 +150,13 @@ describe("the code reviewer and the acceptance tester", () => {
 
 describe("a real defect is never hidden behind a check the tester could not run", () => {
   const delta = { mergeCommitSha: HEAD, parents: ["c".repeat(40), "d".repeat(40)] as const, parentRoles: ["pr_side", "main_side"] as const, changedFiles: ["src/a.ts"], trigger: "refresh_overlap" as const };
+  it.each(RUNTIMES)("%s: a delta review is asked about weakened checks by the two roles a full review asks, and no other", (runtime) => {
+    for (const role of ["code-reviewer", "acceptance-tester", "security-reviewer"] as const) {
+      const p = buildReviewPrompt({ ...BASE, role, runtime, delta });
+      expect(p.includes("EXISTING TESTS: name each check the change weakened"), role).toBe(role !== "security-reviewer");
+    }
+  });
+
   it.each(RUNTIMES)("%s: the full and the delta tester prompt both say a defect is needs-fix even when something else was unverifiable", (runtime) => {
     for (const over of [{}, { delta }]) {
       const p = buildReviewPrompt({ ...BASE, role: "acceptance-tester", runtime, ...over });

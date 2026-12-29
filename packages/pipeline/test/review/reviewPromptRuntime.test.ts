@@ -54,7 +54,7 @@ describe("buildReviewPrompt by runtime", () => {
   it.each(["code-reviewer"] as const)("%s: a probe its environment stops has the `unverifiable` word, with the list it needs, and a defect stays needs-fix", (role) => {
     for (const runtime of [undefined, "runner"] as const) {
       const p = buildReviewPrompt({ ...BASE, role, ...(runtime ? { runtime } : {}) });
-      expect(p).toContain('A fourth word, "unverifiable": only your environment stopped a required check and you found no defect (a defect is "needs-fix")');
+      expect(p).toContain('A fourth word, "unverifiable": only your environment stopped a required check that you tried, and you found no defect (a defect is "needs-fix")');
       expect(p).toContain('Add `unverifiable`: [{"criterion":"<behaviour>","reason":"<what could not run>"}]. A person checks it.');
     }
   });
@@ -90,7 +90,9 @@ describe("buildReviewPrompt by runtime", () => {
     const sentence = "Real-browser end-to-end tests (Playwright) cannot run inside this job: the staging verify stage covers them after deploy, so do not try them and do not block on them.";
     expect(RUNNER_TESTS_LINE).toContain(sentence);
     expect(buildReviewPrompt({ ...BASE, role, runtime: "runner" })).toContain(sentence);
-    expect(buildReviewPrompt({ ...BASE, role })).not.toContain("Playwright");
+    // The sandbox's two probing reviewers are told of the image's browser, so the word is theirs; the runner's sentence is not.
+    expect(buildReviewPrompt({ ...BASE, role })).not.toContain("cannot run inside this job");
+    if (role === "security-reviewer" || role === "debater") expect(buildReviewPrompt({ ...BASE, role })).not.toContain("Playwright");
   });
 
   it("RUNNER-AGENT-NO-FULLCHECK: the runner fix prompt carries the same line; the sandbox and cross-side fix prompts do not", () => {
