@@ -2956,7 +2956,7 @@ export const FU_COPY = {
   unavailable: "Follow-ups aren't available right now.",
   note: "Kept as a note",
   pending: "Marked to become its own item",
-  parentClosed: "The item closed before this follow-up became its own item.",
+  parentClosed: "The item closed before this follow-up became its own item. Reopen the item to make it one.",
   forbidden: "Only owners and admins can do this.",
   failed: "That couldn't be done. Try again.",
   unavailable409: "Follow-ups become items in a later release.",

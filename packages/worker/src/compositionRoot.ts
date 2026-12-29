@@ -238,7 +238,7 @@ export interface CreateWorkerOptions {
    */
   verifyStage?: Pick<VerifyStageDeps, "host" | "health" | "ready" | "settle"> & { run?: Pick<VerifyRunDeps, "prompt" | "outcome" | "limits" | "sandboxOutcome">; /** D#6 P5: present, a repository with no runner may be checked in our sandbox (the settings of #1956 decide which). */ sandbox?: VerifySandboxHooks };
   /** D#483 S5-b1a-2: the auto-start gate's injected price of an item's first run (pipeline's `firstRunReservationUsd`). Absent, `sweepAutoStart` starts nothing and answers `idle: "not_configured"`. */
-  autoStart?: Pick<AutoStartDeps, "firstRunUsd" | "child" | "followUp">;
+  autoStart?: Pick<AutoStartDeps, "firstRunUsd" | "child" | "followUp" | "closeIssue">;
   /** The merge gate's GitHub client for taking back an armed merge after a hold (holdDisarm.ts). Absent, Stop takes nothing back from GitHub. */
   mergeArm?: OpenDisarmGitHub;
   /**
@@ -583,7 +583,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       return verifyStage();
     };
     const autoStart = options.autoStart
-      ? createAutoStartSweep({ receiptPool: pools.receiptPool, ...(options.ports.planePublish?.mainCarries ? { mainCarries: options.ports.planePublish.mainCarries } : {}), ensureAnchor: (input) => ensureSpecAnchorRun(pools.runnerPool, input), firstRunUsd: options.autoStart.firstRunUsd, ...(options.autoStart.child ? { child: options.autoStart.child } : {}), ...(options.autoStart.followUp ? { followUp: options.autoStart.followUp } : {}) }).sweepAutoStart
+      ? createAutoStartSweep({ receiptPool: pools.receiptPool, ...(options.ports.planePublish?.mainCarries ? { mainCarries: options.ports.planePublish.mainCarries } : {}), ensureAnchor: (input) => ensureSpecAnchorRun(pools.runnerPool, input), firstRunUsd: options.autoStart.firstRunUsd, ...(options.autoStart.child ? { child: options.autoStart.child } : {}), ...(options.autoStart.followUp ? { followUp: options.autoStart.followUp } : {}), ...(options.autoStart.closeIssue ? { closeIssue: options.autoStart.closeIssue } : {}) }).sweepAutoStart
       : async (): Promise<AutoStartCounts> => ({ idle: "not_configured", listed: 0, started: 0, asked: 0, held_by_rule: 0, no_room: 0, not_ready: 0, replayed: 0, failed: 0 });
     // D#483 S5-k1b: the parked-stage sweep restarts a stage whose workflow gave up waiting for a spending limit, once the limit allows it.
     const stageResume = createStageResume(pools.runnerPool, { resolveRunSeat, raiseEnvelopeAsk: createEnvelopeAsk(pools.receiptPool), isOperatorAccount: (accountId) => operatorMode(env, accountId).active, startAdvance, buildWaitReason: options.advance?.buildWaitReason ? (accountId, workItemId) => options.advance!.buildWaitReason!(pools.runnerPool, accountId, workItemId) : null, buildFreeSlots: options.advance?.buildFreeSlots ? (accountId, workItemId) => options.advance!.buildFreeSlots!(pools.runnerPool, accountId, workItemId) : null });

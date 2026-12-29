@@ -187,7 +187,7 @@ test.describe("D#483 S5-b2d-2c: Follow-ups on the item card", () => {
     await expect(rows.nth(0).getByTestId("pl-fu-state")).toHaveText("Its own item · Triaged");
     await expect(rows.nth(1).getByTestId("pl-fu-state")).toHaveText("Kept as a note");
     await expect(rows.nth(2).getByTestId("pl-fu-state")).toHaveText("Marked to become its own item");
-    await expect(rows.nth(3).getByTestId("pl-fu-state")).toHaveText("The item closed before this follow-up became its own item.");
+    await expect(rows.nth(3).getByTestId("pl-fu-state")).toHaveText("The item closed before this follow-up became its own item. Reopen the item to make it one.");
     // The hostile title is shown as characters.
     await expect(rows.nth(1).getByTestId("pl-fu-title")).toHaveText(HOSTILE);
     await expect(rows.nth(1).locator("img, b")).toHaveCount(0);

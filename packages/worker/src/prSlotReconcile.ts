@@ -217,7 +217,7 @@ export async function reconcileHolder(pool: Pool, open: PrStateOpen, accountId: 
     // A lost delivery: the push record learns of the public merge from this read (only a row that names this repository and number moves).
     if (state.state === "merged") await recordPublicMerge(client, { accountId, workItemId, codeRepo: `${now.owner}/${now.name}`, prNumber: decidingNumber, intoDefault: state.onDefault === true });
     try {
-      await recordStage(client, { workItemId, toStage, at, source: "webhook", sourceRef });
+      await recordStage(client, { workItemId, toStage, at, source: "webhook", sourceRef, ...(state.state === "merged" ? { intoDefault: state.onDefault === true } : {}) });
     } catch (err) {
       if (err instanceof IllegalStageTransitionError) return "not_held";
       throw err;

@@ -1,4 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { InstallationTokenCache, InstallationTokenError, SETUP_LABELS_PERMISSIONS, assertIssueReadToken, getInstallationToken, type AccessTokenRequester } from "../src/installationToken.js";
 import { createInstallationHttp } from "../src/installationHttp.js";
@@ -382,6 +384,26 @@ describe("item_issue_close installation kind", () => {
     expect(labelCalls(t).map((c) => [c.method, c.url.pathname, c.body])).toEqual([["GET", one, undefined], ["PATCH", one, JSON.stringify(done)]]);
     await http.close?.();
     expect(t.calls.at(-1)!.url.pathname).toBe("/installation/token");
+  });
+
+  it("names a moved issue (Node's own refusal of a real 301) apart from a network failure", async () => {
+    const server = createServer((_req, res) => void res.writeHead(301, { location: "http://127.0.0.1:1/elsewhere" }).end());
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      // The token mint is faked; the issue read goes through Node's real fetch, to a server that answers as GitHub does for a moved issue.
+      const open = createInstallationHttp({
+        resolveInstallation: async () => ({ installationId: 1, appKind: "team" }),
+        appCredentials: () => ({ appId: "1", privateKeyPem: pem, webhookSecret: "unused" }),
+        requester: async (p) => ({ token: "ghs_x", expiresAt: later(), permissions: p.permissions as Record<string, string>, ...(p.repositories ? { repositories: p.repositories } : {}) }),
+        cache: new InstallationTokenCache(),
+        fetchImpl: ((input: string | URL, init?: RequestInit) => fetch(`http://127.0.0.1:${port}${new URL(String(input)).pathname}`, init)) as typeof fetch,
+      });
+      const http = await open("item_issue_close", TARGET);
+      await expect(http.request({ method: "GET", path: one })).rejects.toMatchObject({ reason: "redirect_refused" });
+    } finally {
+      await new Promise<void>((resolve) => void server.close(() => resolve()));
+    }
   });
 
   it.each([

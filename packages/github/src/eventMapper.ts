@@ -1124,6 +1124,7 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
           at: mapped.at,
           source: 'webhook',
           sourceRef: ctx.deliveryId,
+          ...(mapped.toStage === 'merged' ? { intoDefault: mapped.baseIsDefault === true } : {}),
         });
       } catch (err) {
         // A pull_request.opened that arrives after the item is already at a pull-request stage (the stage driver's

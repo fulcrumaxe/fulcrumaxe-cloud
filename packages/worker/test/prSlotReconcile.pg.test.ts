@@ -184,6 +184,8 @@ describe("stale pull-request slot reconcile [pg]", { timeout: 60_000 }, () => {
     expect(counts).toEqual({ listed: 1, moved: 1, unchanged: 0, failed: 0 });
     expect(await stageOf(holder.id)).toBe("merged");
     expect(await movesOf(holder.id)).toEqual([{ from_stage: "review_passed", to_stage: "merged", source: "webhook", source_ref: "pr_reconcile:9", at: new Date("2026-10-11T08:00:00Z") }]);
+    // The move keeps whether the merge reached the default branch (the split parent's close reads it).
+    expect((await admin.query("SELECT merged_into_default FROM work_item_transitions WHERE work_item_id = $1 AND to_stage = 'merged'", [holder.id])).rows).toEqual([{ merged_into_default: true }]);
     // The next pass inside the window lists nothing and asks GitHub nothing.
     gh.calls.length = 0;
     expect(await sweepPrSlotHolders({ pool: writerPool, openClient: open })).toEqual({ listed: 0, moved: 0, unchanged: 0, failed: 0 });
