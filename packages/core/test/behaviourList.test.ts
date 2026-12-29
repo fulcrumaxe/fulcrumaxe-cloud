@@ -105,6 +105,43 @@ describe("findGaps", () => {
     expect(notShownSentence([])).toBeNull();
   });
 
+  it("holds a source file named as the test, and says nothing where the repository's tests are not known by name", () => {
+    const source = (file: string, content: string, hasTests = true) => whys(input({ list: [entry({ test: { file, name: "n" } })], hasTests, file: () => content }));
+    expect(source("src/save.ts", `export function save() { ${LINE} }`)).toEqual(["1:not_a_test_file"]);
+    expect(source("src/save.ts", LINE, false)).toEqual([]);
+    expect(source("src/lib.rs", `#[cfg(test)]\nmod t { ${LINE} }`)).toEqual([]);
+  });
+
+  it.each([
+    "expect(saved).toBe(true);",
+    "+ expect(saved).toBe(true);",
+    "`expect(saved).toBe(true);`",
+    "42: expect(saved).toBe(true);",
+    "L42: + expect(saved).toBe(true);",
+    "expect(saved).toBe(true); (line 42)",
+    "expect( saved ).toBe(true,);",
+    "expect(saved).toBe(true),",
+  ])("finds the line quoted as %j", (assertion) => {
+    const [read] = readBehaviours({ behaviours: [{ ...entry(), assertion }] })!;
+    expect(whys(input({ list: [read!], file: () => "it('s', () => {\n  expect(saved)\n    .toBe(\n      true,\n    );\n  expect(saved).toBe(true), done();\n});" }))).toEqual([]);
+  });
+
+  it.each(["test/save.test.ts::test_saves", "test/save.test.ts#L12", "test/save.test.ts (desktop)", "test/save.test.ts:12"])("reads the file of %j", (file) => {
+    expect(readBehaviours({ behaviours: [{ ...entry(), test: { file, name: "n" } }] })![0]!.test!.file).toBe("test/save.test.ts");
+  });
+
+  it.each(["tests.py", "app/tests.py", "test.js", "src/x_test.ts", "a_test.mjs"])("counts %s as a test file", (file) => {
+    expect(whys(input({ list: [entry({ test: { file, name: "n" } })], file: () => LINE }))).toEqual([]);
+  });
+
+  it("reads a large file of commas in no time: a pattern that starts again at each comma takes minutes on it", () => {
+    for (const content of [",".repeat(1_000_000), `${", \n".repeat(300_000)}x`, `${",".repeat(500_000)})${",".repeat(500_000)}`]) {
+      const from = Date.now();
+      expect(whys(input({ file: () => content }))).toEqual(["1:no_assertion"]);
+      expect(Date.now() - from).toBeLessThan(2_000);
+    }
+  });
+
   it("writes all gaps as one text", () => {
     const out = gapsFinding(findGaps(input({ criteria: 2, list: [entry({ test: { file: "test/gone.test.ts", name: "x" } })] })));
     expect(out).toContain("- criterion 2: the reviewer showed nothing for it");

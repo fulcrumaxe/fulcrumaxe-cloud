@@ -5187,6 +5187,18 @@
                       ],
                       "additionalProperties": false
                     },
+                    "not_shown": {
+                      "type": "object",
+                      "properties": {
+                        "sentence": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sentence"
+                      ],
+                      "additionalProperties": false
+                    },
                     "merge_queue": {
                       "type": "object",
                       "properties": {

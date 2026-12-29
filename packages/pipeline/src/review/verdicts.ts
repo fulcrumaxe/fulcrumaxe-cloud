@@ -1,6 +1,6 @@
 import { isPassWord } from "@fx/core/src/runActions/retryKind.js";
 import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordDriverEvent, toCode } from "@fx/core/src/work-items/driverEvents.js";
 import { MAX_UNVERIFIABLE, MAX_UNVERIFIABLE_CHARS, UNVERIFIABLE_WORD, readUnverifiable, type UnverifiableItem } from "@fx/core/src/work-items/unverifiable.js";
@@ -147,6 +147,8 @@ export interface RecordVerdictsInput {
    * then would leave the card at "review passed" with a reviewer still missing. Every verdict still goes in the event.
    */
   skipPasses?: boolean;
+  /** A fact written in the same transaction as this run's needs-fix. */
+  alsoWrite?: { runId: string; write: (client: PoolClient) => Promise<void> };
 }
 
 /**
@@ -174,6 +176,7 @@ export async function recordVerdictsInOrder(
       verdict: v.verdict,
       ...(v.role === "debater" ? { debatedRole: v.debatedRole ?? "code-reviewer" } : {}),
       fixDispatch: "deferred",
+      ...(input.alsoWrite?.runId === v.runId ? { alsoWrite: input.alsoWrite.write } : {}),
     });
     recorded.push({ role: v.role, runId: v.runId, verdict: v.verdict, outcome: out.outcome });
   }

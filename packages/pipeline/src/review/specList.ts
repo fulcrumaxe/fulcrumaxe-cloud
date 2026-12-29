@@ -81,6 +81,8 @@ const PROTECTED_FILES: ReadonlySet<string> = new Set([
   // Where a continued review is decided to be unfinished, and where its note is read and handed on.
   "packages/core/src/work-items/reviewNote.ts",
   "packages/core/src/work-items/reviewNoteChain.ts",
+  // Where the tester's list of behaviours is read and its gaps decided.
+  "packages/core/src/work-items/behaviourList.ts",
   "packages/runner/src/runStatusWriter.ts",
   "packages/worker/src/continuation.ts",
   "packages/pipeline/src/build/continuation.ts",

@@ -1,4 +1,6 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+import { BEHAVIOUR_GAPS_CODE, BEHAVIOUR_NOTE_CODE, BEHAVIOUR_SENT_CODE, gapCodes } from "@fx/core/src/work-items/behaviourList.js";
+import { onceForItem,readRoundGaps, type BehaviourSource } from "./behaviourGate.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { recordDriverEvent, reviewFixRoundsSql, toCode } from "@fx/core/src/work-items/driverEvents.js";
 import { UNVERIFIABLE_ESCALATION_CODE, UNVERIFIABLE_NO_COVER_REASON, UNVERIFIABLE_PRIVATE_COPY_REASON } from "@fx/core/src/work-items/reviewHold.js";
@@ -72,6 +74,8 @@ export interface RoundResult {
   ciReplaced?: string[];
   /** The finished checks that failed on the reviewed head, when CI is the reason for this round's fix. */
   ciFailed?: string[];
+  /** Set for `fix` when this round sends the fix round what the tester's list does not show: its run, and the gaps as stored codes. */
+  behaviourGaps?: { runId: string; codes: string[] };
 }
 
 /** Fix rounds started so far for one item (the driver events). */
@@ -140,7 +144,7 @@ async function incompleteRuns(pool: Pool, accountId: string, verdicts: RoundInpu
  * `ci` is required, not optional: a caller that does not pass one cannot record a verdict, so the wait cannot be skipped by omission.
  * The gate is read BEFORE any write; if it throws, nothing is recorded and the caller's step retries.
  */
-export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry, input: RoundInput, ci: CiGate): Promise<RoundResult> {
+export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry, input: RoundInput, ci: CiGate, behaviour?: BehaviourSource): Promise<RoundResult> {
   const round = input.round ?? (await fixRoundsStarted(pool, input.accountId, input.workItemId));
   const wait = await ci.read({ accountId: input.accountId, workItemId: input.workItemId, prNumber: input.prNumber, headSha: input.headSha });
   if (wait.state === "head_moved") return { decision: "head_moved", round, recorded: [] };
@@ -168,7 +172,41 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
     console.log(JSON.stringify({ event: "review.unverifiable_covered_by_ci", work_item_id: input.workItemId, head: input.headSha.slice(0, 12), roles: coveredRoles.map((v) => v.role) }));
     input = { ...input, verdicts: input.verdicts.map((v) => (coveredRoles.includes(v) ? { ...v, unverifiable: false, verdict: "pass" as const } : v)) };
   }
-  const decision = decideRound({ requiredRoles: input.requiredRoles, verdicts: input.verdicts, fixRoundsStarted: round });
+  let decision = decideRound({ requiredRoles: input.requiredRoles, verdicts: input.verdicts, fixRoundsStarted: round });
+  // What the tester's list does not show goes with any fix round that is made anyway. Where it is the only complaint, the tester's pass is turned into needs-fix for
+  // it once per item; after that, or with no round left, the person is told. Each of the three is recorded with the gaps, so the card can say why. It only ever
+  // adds: nobody's verdict is softened and no findings are touched.
+  let send: { runId: string; codes: string[] } | null = null;
+  let turned = false;
+  const acting = behaviour !== undefined && (decision === "all_passed" || decision === "fix");
+  const passedTester = acting ? input.verdicts.find((v) => v.role === "acceptance-tester" && v.verdict === "pass" && v.unverifiable !== true) : undefined;
+  const mark = passedTester === undefined ? null : await onceForItem(pool, input.accountId, input.workItemId, input.headSha, passedTester.runId);
+  // A replayed step whose pass was already turned turns it again from the stored gaps: a file read that fails this time must not let it through.
+  if (mark?.state === "this") {
+    send = { runId: passedTester!.runId, codes: mark.codes };
+    turned = true;
+    input = { ...input, verdicts: input.verdicts.map((v) => (v.runId === send!.runId ? { ...v, verdict: "needs-fix" as const } : v)) };
+    decision = "fix";
+  }
+  const shown = acting && !turned ? await readRoundGaps(pool, behaviour, input) : null;
+  if (shown !== null) {
+    const codes = gapCodes(shown.gaps);
+    const once = shown.runId === passedTester?.runId ? mark!.state : "taken";
+    // Written before the verdicts, so the round's own record stays the newest.
+    const tell = (code: string) =>
+      withTenant(pool, input.accountId, (client) =>
+        recordDriverEvent(client, input.accountId, { workItemId: input.workItemId, kind: "review_verdicts", code, dedupeKey: `${code}:${input.headSha}:${shown.runId}`, reasons: codes, headSha: input.headSha, prNumber: input.prNumber, round: Math.min(round, 20), runId: shown.runId }),
+      );
+    if (decision === "all_passed" && once === "open" && checkFixRound(round + 1) !== "escalate") {
+      send = { runId: shown.runId, codes };
+      turned = true;
+      input = { ...input, verdicts: input.verdicts.map((v) => (v.runId === shown.runId ? { ...v, verdict: "needs-fix" as const } : v)) };
+      decision = "fix";
+    } else if (decision === "fix") {
+      send = { runId: shown.runId, codes };
+      await tell(BEHAVIOUR_SENT_CODE);
+    } else await tell(BEHAVIOUR_NOTE_CODE);
+  }
   // Before anything is written: the reader that has it records the same verdicts, and nothing of this one may move the item.
   if ((decision === "fix" || decision === "escalated") && (await alreadyActedOn(pool, input))) return { decision: "fix_running", round, recorded: [] };
   if (decision === "environment_failure") {
@@ -198,6 +236,17 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
     round,
     verdicts: input.verdicts,
     skipPasses: decision === "incomplete" || decision === "reviewer_no_verdict" || decision === "unverifiable",
+    // The once-per-item mark and the needs-fix are one transaction: a crash keeps neither or both.
+    ...(send === null || !turned
+      ? {}
+      : {
+          alsoWrite: {
+            runId: send.runId,
+            write: async (client: PoolClient) => {
+              await recordDriverEvent(client, input.accountId, { workItemId: input.workItemId, kind: "review_verdicts", code: BEHAVIOUR_GAPS_CODE, dedupeKey: BEHAVIOUR_GAPS_CODE, reasons: send!.codes, headSha: input.headSha, prNumber: input.prNumber, round: Math.min(round, 20), runId: send!.runId });
+            },
+          },
+        }),
   });
 
   if (decision === "escalated") {
@@ -243,7 +292,7 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
       recordDriverEvent(client, input.accountId, { workItemId: input.workItemId, kind: "escalated", dedupeKey: `reviewer_fail:${input.headSha}`, code: "reviewer_fail", headSha: input.headSha, prNumber: input.prNumber, round: Math.min(round, 20), runId }),
     );
   }
-  return { decision, round, recorded, ...(decision === "fix" ? { nextRound: round + 1 } : {}), ...(ciFailed !== null && decision === "fix" ? { ciFailed } : {}) };
+  return { decision, round, recorded, ...(decision === "fix" ? { nextRound: round + 1 } : {}), ...(ciFailed !== null && decision === "fix" ? { ciFailed } : {}), ...(send !== null ? { behaviourGaps: send } : {}) };
 }
 
 export { maxFixRounds };

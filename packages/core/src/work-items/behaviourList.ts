@@ -14,8 +14,20 @@ export const BEHAVIOUR_GAPS_CODE = "behaviour_gaps";
 export const BEHAVIOUR_SENT_CODE = "behaviour_sent";
 export const BEHAVIOUR_NOTE_CODE = "behaviour_note";
 const MAX_FIELD = 200;
-/** A line shorter than this (a brace, a bare call) shows nothing about any behaviour. */
+/** A line shorter than this, white space aside (a brace, a bare call), shows nothing about any behaviour. */
 const MIN_ASSERTION = 8;
+/** The names test files commonly have. */
+export const TEST_PATH = /(^|\/)(__tests__|tests?|e2e|spec)\/|\.(test|spec)\.[a-z]+$|_test\.(go|py|rb|[cm]?[jt]sx?)$|(^|\/)tests?\.(py|[cm]?[jt]sx?)$|(^|\/)test_[^/]+\.py$|Tests?\.(java|kt|cs|swift)$/;
+/** Tests written inside a source file, which no name shows (Rust). */
+const INLINE_TEST = /#\[(cfg\(test\)|(\w+::)?test\b)/;
+/**
+ * Two writings of one line compare equal: no white space, and no comma that only ends a list. It runs over whole files, so each run of commas is taken once, with
+ * the bracket after it if there is one: a pattern that only looks ahead for the bracket starts again at every comma of a run without one.
+ */
+const squashed = (value: string): string => value.replace(/\s+/g, "").replace(/,+([)\]}])?/g, (all: string, close?: string) => close ?? all);
+/** A quoted line as it stands in the file: without backticks around it, a line number before or after it, or a diff's "+". */
+const quoted = (value: string): string =>
+  value.replace(/^`+|`+$/g, "").replace(/^(?:L|line )?\d+ ?[:|] ?/i, "").replace(/^\+ ?/, "").replace(/ ?\(line \d+\)$/i, "").replace(/^`+|`+$/g, "");
 
 export interface Behaviour {
   /** The Spec criterion's number, 1 based; null when the entry names none. */
@@ -29,7 +41,7 @@ export interface Behaviour {
   undone: "red" | "stayed green" | "not done" | null;
 }
 
-export type GapWhy = "no_entry" | "no_test" | "test_file_missing" | "no_assertion" | "stayed_green";
+export type GapWhy = "no_entry" | "no_test" | "test_file_missing" | "not_a_test_file" | "no_assertion" | "stayed_green";
 export interface Gap {
   why: GapWhy;
   criterion: number | null;
@@ -72,14 +84,14 @@ export function readBehaviours(envelope: Record<string, unknown> | null): Behavi
     const criterion = numberOf(e.criterion);
     if (behaviour === "" && criterion === null) continue;
     const t = typeof e.test === "object" && e.test !== null ? (e.test as Record<string, unknown>) : null;
-    // A place in the file (`:12`, `:12:5`) is not part of its name.
-    const file = text(t?.file).replace(/^(\.\/)+/, "").replace(/(:\d+){1,2}$/, "");
+    // What says where in the file, or which run of it (`::test_x`, `#L12`, ` (desktop)`, `:12:5`), is not part of its name.
+    const file = text(t?.file).replace(/^(\.\/)+/, "").replace(/(::|#).*$/, "").replace(/ \([^()]*\)$/, "").replace(/(:\d+){1,2}$/, "");
     out.push({
       criterion,
       behaviour,
       shows: oneOf(e.shows, ["screen", "data", "neither"]),
       test: file === "" ? null : { file, name: text(t?.name) },
-      assertion: text(e.assertion),
+      assertion: quoted(text(e.assertion)),
       tried: text(e.tried),
       undone: oneOf(e.undone, ["red", "stayed green", "not done"]),
     });
@@ -107,7 +119,7 @@ export function findGaps(input: GapInput): Gap[] {
   const contentOf = (path: string): string | false | null => {
     if (!texts.has(path)) {
       const content = repoPath(path) ? input.file(path) : false;
-      texts.set(path, typeof content === "string" ? evened(content) : content);
+      texts.set(path, typeof content === "string" ? squashed(content) : content);
     }
     return texts.get(path)!;
   };
@@ -119,14 +131,19 @@ export function findGaps(input: GapInput): Gap[] {
     }
     const content = contentOf(b.test.file);
     if (content === false) gaps.push({ why: "test_file_missing", ...of, file: b.test.file, at: i });
-    else if (b.assertion.length < MIN_ASSERTION || (content !== null && !content.includes(b.assertion))) gaps.push({ why: "no_assertion", ...of, file: b.test.file, at: i });
+    // A source file named as the test proves nothing. Said only where the repository's tests are known by name: one with other names is not known.
+    else if (input.hasTests && !TEST_PATH.test(b.test.file) && !(content === null ? b.test.file.endsWith(".rs") : INLINE_TEST.test(content))) gaps.push({ why: "not_a_test_file", ...of, file: b.test.file, at: i });
+    else {
+      const line = squashed(b.assertion).replace(/,+$/, "");
+      if (line.length < MIN_ASSERTION || (content !== null && !content.includes(line))) gaps.push({ why: "no_assertion", ...of, file: b.test.file, at: i });
+    }
     if (b.undone === "stayed green") gaps.push({ why: "stayed_green", ...of, at: i });
   });
   return gaps;
 }
 
-const WHYS: readonly GapWhy[] = ["no_entry", "no_test", "test_file_missing", "no_assertion", "stayed_green"];
-const NAMES_A_FILE: ReadonlySet<GapWhy> = new Set<GapWhy>(["test_file_missing", "no_assertion"]);
+const WHYS: readonly GapWhy[] = ["no_entry", "no_test", "test_file_missing", "not_a_test_file", "no_assertion", "stayed_green"];
+const NAMES_A_FILE: ReadonlySet<GapWhy> = new Set<GapWhy>(["test_file_missing", "not_a_test_file", "no_assertion"]);
 
 /** Gaps as plain codes (`no_test_0_3`), so a driver event can hold them: several numbers to a code, a code at most 64 characters, so none is dropped. */
 export function gapCodes(gaps: readonly Gap[]): string[] {
@@ -176,6 +193,7 @@ const SENTENCE: Record<GapWhy, string> = {
   no_entry: "the reviewer showed nothing for it",
   no_test: "no test shows it",
   test_file_missing: "the test file named for it is not in the branch",
+  not_a_test_file: "the file named as its test is not a test file",
   no_assertion: "no line of the named test that fails without it was found",
   stayed_green: "its test stayed green with the change undone",
 };
@@ -186,14 +204,44 @@ export function gapsFinding(gaps: readonly Gap[]): string {
   return ["Not shown by a test or a try. For each, add or repair a test that fails without the change, or make the behaviour work:", ...lines].join("\n");
 }
 
+/** How far back a list is looked for: merges of the base branch in a row. */
+const MAX_MERGE_HOPS = 20;
+
+/**
+ * The head whose tester list speaks for `headSha`, and the newest tester run there. A head made by a merge of the base branch gets a short review that is asked for
+ * no list, so until a review of the newer head gives one, what was recorded for the head it was made from stands.
+ */
+export async function readListHead(client: PoolClient, workItemId: string, headSha: string): Promise<{ headSha: string; runId: string | null }> {
+  let head = headSha;
+  for (let hop = 0; ; hop++) {
+    const run = (
+      await client.query<{ id: string; envelope: Record<string, unknown> | null }>(
+        "SELECT id, envelope FROM agent_runs WHERE work_item_id = $1::uuid AND role = 'acceptance-tester' AND head_sha = $2 AND status = 'succeeded' ORDER BY created_at DESC, id DESC LIMIT 1",
+        [workItemId, head],
+      )
+    ).rows[0];
+    const found = { headSha: head, runId: run?.id ?? null };
+    if (hop >= MAX_MERGE_HOPS || (run !== undefined && readBehaviours(run.envelope) !== null)) return found;
+    const from = (await client.query<{ from_sha: string }>("SELECT from_sha FROM head_refreshes WHERE work_item_id = $1::uuid AND to_sha = $2 ORDER BY from_sha LIMIT 1", [workItemId, head])).rows[0]?.from_sha;
+    if (from === undefined) return found;
+    head = from;
+  }
+}
+
 /** The gaps of the newest reviewed head, rebuilt from the codes and the run they name. None where that head has none. */
 export async function readNewestGaps(client: PoolClient, workItemId: string): Promise<Gap[]> {
+  const newest = (
+    await client.query<{ head_sha: string | null }>("SELECT head_sha FROM work_item_driver_events WHERE work_item_id = $1::uuid AND kind = 'review_verdicts' AND code IS NULL ORDER BY seq DESC LIMIT 1", [workItemId])
+  ).rows[0]?.head_sha;
+  if (!newest) return [];
+  const source = await readListHead(client, workItemId, newest);
   const { rows } = await client.query<{ reasons: string[]; envelope: Record<string, unknown> | null }>(
     `SELECT n.reasons, r.envelope FROM work_item_driver_events n JOIN agent_runs r ON r.id = n.run_id AND r.account_id = n.account_id
       WHERE n.work_item_id = $1::uuid AND n.kind = 'review_verdicts' AND n.code IN ('${BEHAVIOUR_NOTE_CODE}', '${BEHAVIOUR_SENT_CODE}', '${BEHAVIOUR_GAPS_CODE}')
-        AND n.head_sha = (SELECT e.head_sha FROM work_item_driver_events e WHERE e.work_item_id = $1::uuid AND e.kind = 'review_verdicts' AND e.code IS NULL ORDER BY e.seq DESC LIMIT 1)
+        AND n.head_sha = $2
+        AND NOT EXISTS (SELECT 1 FROM agent_runs x WHERE x.account_id = r.account_id AND x.work_item_id = r.work_item_id AND x.role = r.role AND x.head_sha = r.head_sha AND x.status = 'succeeded' AND x.created_at > r.created_at)
       ORDER BY n.seq DESC LIMIT 1`,
-    [workItemId],
+    [workItemId, source.headSha],
   );
   return rows[0] === undefined ? [] : gapsFromCodes(rows[0].reasons, readBehaviours(rows[0].envelope));
 }

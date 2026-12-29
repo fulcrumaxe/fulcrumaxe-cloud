@@ -5,6 +5,7 @@ import { CONFLICT_ROUND_UNAVAILABLE, conflictRoundUnavailable, readConflictRound
 import { advanceActionFor, type AdvanceAction } from "@fx/core/src/work-items/advance.js";
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
+import { gapsFinding, readNewestGaps } from "@fx/core/src/work-items/behaviourList.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { NO_VERDICT_ESCALATION_CODE, readBranchAnswerRound, readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import { VERDICT_ROLES } from "@fx/core/src/work-items/verdictRoles.js";
@@ -444,6 +445,8 @@ export interface AdvanceRoundResult {
   ciReplaced?: string[];
   /** `fix` caused by finished red CI: the failed check names (public names). */
   ciFailed?: string[];
+  /** `fix` that carries what the tester's list of behaviours does not show: its run, and the gaps as stored codes. */
+  behaviourGaps?: { runId: string; codes: string[] };
 }
 /**
  * D#6 PUBLIC-MERGE PR2b: where the merge order of a paired `runner_local` item stands. `open`: still waiting for the runner (pending, claimed or authorized).
@@ -862,6 +865,8 @@ export interface AdvanceFacade {
   advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[] } | null>;
   /** A paired repository's private-only paths, for a prompt written before there is a Spec to load (the short Spec's). Empty when the item's repository is not paired. */
   advancePrivatePaths?(who: AdvanceStepWho): Promise<string[]>;
+  /** What the newest reviewed head's list of behaviours does not show, as one finding; null where nothing is open. For a fix round a person asked for. */
+  advanceOpenGaps?(who: AdvanceStepWho): Promise<string | null>;
   /** D#483 P3: every verdict of one head recorded (passes first, non-passes last) and the decision that follows. */
   advanceRecordRound(who: AdvanceStepWho, input: Omit<AdvanceRoundInput, "accountId" | "workItemId">): Promise<AdvanceRoundResult | { decision: "refused"; reason: string }>;
   /** D#598 P7c: a new head that is only a merge of the base branch is recorded as re-checked (no reviewer runs), or answers `full_review` / `ci_pending`; nothing is written in those two. */
@@ -2792,6 +2797,11 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     advanceLoadReview,
     advanceLoadSpecText,
     advancePrivatePaths,
+    advanceOpenGaps: async (who: AdvanceStepWho) => {
+      if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId)) return null;
+      const gaps = await withTenant(runnerPool, who.accountId, (client) => readNewestGaps(client, who.workItemId));
+      return gaps.length > 0 ? gapsFinding(gaps) : null;
+    },
     advanceRecordRound,
     advanceRecordMergeOnly,
     advanceFailedChecks,
