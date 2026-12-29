@@ -68,6 +68,8 @@ export interface SubItemApprovalInput {
   viaParentApproval?: boolean;
   /** A person pressed Approve (or answered the ask): what this files carries the mark of a press. Absent: nobody's press, so a hold that waits for a person stays. */
   pressed?: boolean;
+  /** A pass is calling, in the approver's name: the start it files for a planned part is keyed as automatic. */
+  automatic?: boolean;
   /** The client's Idempotency-Key of a follow-up child's own Approve: it becomes the key of the advance request the launch files. */
   idempotencyKey?: string;
 }
@@ -227,7 +229,7 @@ export async function approveSubItemIn(client: PoolClient, who: { accountId: str
   }
   if (childId !== null && childPlan?.launch === true) {
     try {
-      advanceActionId = await fileChildLaunch(client, { accountId, childId, holdSiblings: input.viaParentApproval === true, pressed: input.pressed === true, ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) });
+      advanceActionId = await fileChildLaunch(client, { accountId, childId, holdSiblings: input.viaParentApproval === true, pressed: input.pressed === true, automatic: input.automatic === true, ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) });
     } catch (err) {
       if (err instanceof ChildLaunchRefusal) throw new SubItemApprovalError(err.code);
       throw err;

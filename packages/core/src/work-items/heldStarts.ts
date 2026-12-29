@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { automaticRestartHolds } from '../decisions/childLaunch.js';
 import { recordDriverEvent, TAKE_BACK_ASK_KEY } from './driverEvents.js';
 import { PRESS_MARK } from '../runActions/press.js';
+import { notJobFailedSql } from './jobFailed.js';
 import { personAskedSql, readRestackHold, type RestackHold } from './restackHold.js';
 
 /**
@@ -71,7 +72,7 @@ export async function readHeldStarts(client: Pick<PoolClient, 'query'>, accountI
         AND (h.code <> $3 OR (w.stage = 'review_passed' AND NOT EXISTS (
               SELECT 1 FROM work_item_driver_events e WHERE e.account_id = h.account_id AND e.work_item_id = h.work_item_id AND e.seq > h.seq
                  AND (e.kind = ANY($5::text[]) OR e.kind IN ('merge_gate', 'merge_dequeued') OR (e.kind = 'stage_waiting' AND e.code = 'gate_reask'))
-                 AND NOT (e.kind = 'merge_dequeued' AND starts_with(h.dedupe_key, $8)))))
+                 AND NOT (e.kind = 'merge_dequeued' AND starts_with(h.dedupe_key, $8)) AND ${notJobFailedSql('e.code')})))
         AND NOT (starts_with(h.dedupe_key, $8) AND EXISTS (SELECT 1 FROM work_item_driver_events n WHERE n.account_id = h.account_id AND n.work_item_id = h.work_item_id AND n.seq > h.seq AND n.kind = 'merge_enqueued'))
       ORDER BY h.work_item_id, h.seq`,
     [accountId, workItemId, GATE_ASK_HELD, SETUP_RESTART_HELD, [...MOVED_ON_KINDS], SIBLING_ASK_HELD, SETUP_RESTART_ENDED, TAKE_BACK_ASK_KEY],

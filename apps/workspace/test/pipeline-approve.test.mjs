@@ -643,6 +643,9 @@ describe("whyNoBuildButton (live bug 140: a Spec ready card is never a dead end)
     for (const t of said) expect(typeof t === "string" && t.length > 20).toBe(true);
     expect(new Set(said).size).toBe(4);
   });
+  it("with no issue behind it, the card says to open one: approving the proposal again is not possible", () => {
+    expect(whyNoBuildButton({ ...SPEC, issue_number: null })).toBe("This item has no GitHub issue behind it, so the build can't start. Close it and open a GitHub issue with the same content; an item made from an issue can be built.");
+  });
 });
 
 describe("what the activity read says about the button", () => {

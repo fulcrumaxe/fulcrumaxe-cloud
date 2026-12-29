@@ -1818,6 +1818,10 @@ describe("D#598 P1g-1: a public pull request update that stopped is drawn as wha
       expect(noticeBanner({ notice: { kind: "public_update_stopped", reason } })).toEqual({ kind: "public_update_stopped", title: "", lead: "", tail: "", reason });
     }
   });
+  it("a failed job of the app's shows the server's sentence alone", () => {
+    const reason = "The app's job for this item failed, so nothing is running. Press Approve and start to try again.";
+    expect(noticeBanner({ notice: { kind: "job_failed", reason } })).toEqual({ kind: "job_failed", title: "", lead: "", tail: "", reason });
+  });
   it("a build that changed nothing shows the server's sentence under its own test id, without the failed-build words", async () => {
     for (const stage of ["closed", "needs_human"]) {
       const reason = "Nothing needed changing. No pull request was opened.";

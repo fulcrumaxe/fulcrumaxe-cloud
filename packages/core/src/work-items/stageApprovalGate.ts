@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { readReviewHold } from './reviewHold.js';
 import { SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
+import { jobFailuresSpentSql, notJobFailedSql } from './jobFailed.js';
 import { readsOwnSpecSql, specOfItemSql } from './stages.js';
 import { automaticRestartHolds } from '../decisions/childLaunch.js';
 import { readStartBlock } from './startBlock.js';
@@ -149,11 +150,16 @@ export async function stageApprovalGate<H extends { sha: string }>(
       WHERE e.account_id = $1 AND e.work_item_id = $2 AND e.kind = ANY($3::text[])
         -- A split parent waiting on the account's budget (live bug 141) is waiting, not refused: the first pass after the budget is raised makes its children.
         AND NOT (e.kind = 'stopped' AND e.code = $4::text)
+        -- A failed job of the app refused nothing: the parked-stage sweep is there for exactly the item whose job is gone.
+        AND ${notJobFailedSql('e.code')}
         AND e.seq > COALESCE((SELECT max(w.seq) FROM work_item_driver_events w WHERE w.account_id = $1 AND w.work_item_id = $2 AND w.kind IN ('stage_waiting', 'build_waiting')), 0)
       LIMIT 1`,
     [accountId, workItemId, [...(entry.progressKinds ?? DEFAULT_PROGRESS_KINDS)], SPLIT_BUDGET_SHORT_CODE],
   );
   if (refusedAfterWait.rows.length > 0) return { skip: entry.progressKinds === undefined ? 'refused_after_wait' : 'moved_on_after_wait' };
+  // Failed jobs are read past only so often: without a bound a job that always fails would be started again at every pass, and no person told.
+  const spent = await client.query<{ spent: boolean }>(`SELECT ${jobFailuresSpentSql('$1::uuid', '$2::uuid')} AS spent`, [accountId, workItemId]);
+  if (spent.rows[0]?.spent === true) return { skip: 'job_keeps_failing' };
 
   let onHead: H | null = null;
   if (head) {

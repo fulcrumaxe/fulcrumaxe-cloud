@@ -15,6 +15,7 @@ import { createEnvelopeAsk } from "./envelopeAsk.js";
 import { closePrivateIssue, issueCloseIsFinal, type IssueCloseOpen } from "./privateIssueClose.js";
 import { closeSplitParent, readSplitState } from "@fx/core/src/work-items/splitComplete.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
+import { jobFailuresSpentSql } from "@fx/core/src/work-items/jobFailed.js";
 
 /**
  * D#483 S5-b1a-2 (also D#7 R1b): the auto-start sweep. A verified proposal of a small, bug or doc item starts with no click, only while ALL of these hold:
@@ -472,19 +473,24 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
    */
   async function startInApproversName(accountId: string, childId: string, heldEvent: string): Promise<"started" | "not_ready" | "held"> {
     const who = await withTenant(deps.receiptPool, accountId, async (client) =>
-      (await client.query<{ parent_id: string; key: string; user_id: string | null }>(
-        `SELECT w.parent_id, w.planned_pr_key AS key,
+      (await client.query<{ parent_id: string; key: string; user_id: string | null; spent: boolean }>(
+        `SELECT w.parent_id, w.planned_pr_key AS key, ${jobFailuresSpentSql("w.account_id", "w.id")} AS spent,
                 (SELECT a.approved_by FROM work_item_approvals a WHERE a.account_id = w.account_id AND a.work_item_id = w.parent_id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS user_id
            FROM work_items w WHERE w.account_id = $1::uuid AND w.id = $2::uuid`, [accountId, childId])).rows[0]);
     if (who === undefined || who.user_id === null) {
       warn(JSON.stringify({ event: heldEvent, outcome: "not_ready", reason: who === undefined ? "child_not_found" : "no_approver" }));
       return "not_ready";
     }
+    // A part whose job keeps failing is a person's: this pass would otherwise start it again for ever (jobFailed.ts).
+    if (who.spent) {
+      warn(JSON.stringify({ event: heldEvent, outcome: "held", reason: "job_keeps_failing" }));
+      return "held";
+    }
     const userId = who.user_id;
     try {
       const done = await withTenant(deps.receiptPool, accountId, userId, undefined, async (client) => {
-        const r = await approveSubItemIn(client, { accountId, userId }, { workItemId: who.parent_id, key: who.key, viaParentApproval: true }, deps.child);
-        // The request is the person's own, as a click files it; this row is what says a pass filed it for them.
+        const r = await approveSubItemIn(client, { accountId, userId }, { workItemId: who.parent_id, key: who.key, viaParentApproval: true, automatic: true }, deps.child);
+        // The request stands in the person's name; its key and this row say a pass filed it for them.
         if (r.childLaunchedId && r.advanceActionId) await client.query("SELECT child_launch_release_audit($1::uuid, $2::uuid)", [childId, r.advanceActionId]);
         return r;
       });

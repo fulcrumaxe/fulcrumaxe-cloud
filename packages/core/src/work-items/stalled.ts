@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import { assertActiveMembership } from '../tenancy/scopedAccess.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { advanceActionFor } from './advance.js';
+import { specOfItemSql, TERMINAL_WORK_ITEM_STAGES } from './stages.js';
 import { readSplitState, type SplitHoldKind } from './splitComplete.js';
 import { SESSION_OVERWRITTEN_SENTENCE } from './baseSync.js';
 import { STACKED_MERGED_OFF_MAIN, STACKED_MERGED_OFF_MAIN_SENTENCE } from './stackedMerge.js';
@@ -19,6 +20,7 @@ import { cleanWorkItemTitle } from './title.js';
 import { stillRedSentence } from './fixStuck.js';
 import { UNVERIFIABLE_LIST_UNREAD_REASON, VERDICTS_DIFFER_REASON } from './unverifiable.js';
 import { REVIEW_INCOMPLETE } from './reviewNote.js';
+import { JOB_FAILED_CODES, RESPEC_JOB_FAILED_CODE, jobFailuresSpentSql } from './jobFailed.js';
 
 /**
  * Stalled items: an item whose stage expects the pipeline to carry on by itself, but whose workflow has ended (or is parked) with no run live, no question
@@ -43,6 +45,24 @@ export const STALL_STAGES: readonly string[] = Object.freeze(['spec_ready', 'in_
 
 /** Stages at which a workflow is normally in flight, so silence is itself the evidence (evidence kind 4). */
 const SILENT_STAGES: readonly string[] = Object.freeze(['in_progress', 'pr_opened', 'changes_requested', 'review_passed']);
+
+/** The buttons of the two early stages, which are listed only for a failed job (the Pipeline app's own words). */
+export const JOB_FAILED_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  triaged: 'Approve and start',
+  discussing: 'Try the Spec again',
+});
+
+/**
+ * What is said when the job failed. `button` is the one the row offers; without one, an item with no issue number can only be closed. A failed re-spec is tried
+ * again with Re-spec on the card, never by building from the old Spec. A reader who may not start work is told who can, not what to press.
+ */
+export function jobFailedSentence(f: { button: string | null; hasIssue: boolean; respec: boolean; mayStart: boolean }): string {
+  const lead = `The app's job ${f.respec ? 'to write the Spec again' : 'for this item'} failed, so nothing is running.`;
+  if (!f.respec && !f.hasIssue) return `${lead} ${f.mayStart ? 'You' : 'An owner or admin'} can close the item.`;
+  if (!f.respec && f.button === null) return `${lead} Open its card to see what can be done.`;
+  if (!f.mayStart) return `${lead} An owner or admin can start it again.`;
+  return `${lead} ${f.respec ? 'Open its card and press Re-spec to try again.' : `Press ${f.button} to try again.`}`;
+}
 
 /** A wait fact older than this is not being refreshed (workflows refresh every minute or five; the sweep every fifteen). */
 export const STALE_WAIT_MS = 30 * 60_000;
@@ -245,6 +265,15 @@ export interface StallFacts {
   partHold?: string | null;
   /** A split item whose parts have all stopped moving, one of which does not count (`readSplitState`). */
   splitHold?: { kind: SplitHoldKind; part: string; since: Date } | null;
+  /** The row's button and whether the item has an issue number behind it: only the words for a failed job use them. */
+  button?: string | null;
+  hasIssue?: boolean;
+  /** Whether the reader may start work (owner or admin); only the words for a failed job use it. */
+  mayStart?: boolean;
+  /** The item has a fact a sweep of the worker starts from (a recorded wait, a gate answer, a held ask): one may still start a failed job again. */
+  sweepMayHold?: boolean;
+  /** A part of a split item built on another part that has not ended, or has only just ended: the merge gate holding it for that alone is a wait. */
+  waitsOnOpenPart?: boolean;
 }
 
 export interface Stall {
@@ -253,6 +282,8 @@ export interface Stall {
   /** What stopped, in the cloud's own plain words. No text from a model or an issue is in it. */
   why: string;
   since: Date;
+  /** What stopped it is the app's own failed job: the card says the row's sentence. */
+  jobFailed?: true;
 }
 
 const REFUSAL_KINDS: readonly string[] = ['build_refused', 'fix_round_refused', 'fix_round_failed', 'resume_refused'];
@@ -293,7 +324,8 @@ export function classifyStall(f: StallFacts): Stall | null {
     if (f.halted || f.liveRun || f.pendingRequest || f.waitingAsk) return null;
     return { code: 'stopped', why: PART_HOLD_WORDS[f.partHold]!, since: f.lastActivity };
   }
-  if (!STALL_STAGES.includes(f.stage)) return null;
+  const jobFailed = f.last?.kind === 'stopped' && JOB_FAILED_CODES.includes(f.last.code ?? '');
+  if (!STALL_STAGES.includes(f.stage) && !(jobFailed && Object.hasOwn(JOB_FAILED_LABELS, f.stage))) return null;
   if (f.halted || f.liveRun || f.pendingRequest || f.waitingAsk) return null;
   if (f.splitHold !== undefined && f.splitHold !== null) return { code: 'stopped', why: SPLIT_HOLD_WORDS[f.splitHold.kind](f.splitHold.part), since: f.splitHold.since };
   const last = f.last;
@@ -322,6 +354,12 @@ export function classifyStall(f: StallFacts): Stall | null {
   if (f.startBlock !== undefined && f.startBlock !== null) {
     return { code: 'stopped', why: STOP_WORDS[f.startBlock] ?? sentenceFor(f.startBlock, 'The pipeline stopped'), since: last?.at ?? f.lastActivity };
   }
+  if (jobFailed) {
+    // Something is still running or about to: GitHub's merge queue has it, or a sweep that starts from the item's recorded wait has not had its two passes yet.
+    if (f.queued === true || (f.sweepMayHold === true && f.now.getTime() - last!.at.getTime() < STALE_WAIT_MS)) return null;
+    const why = jobFailedSentence({ button: f.button ?? null, hasIssue: f.hasIssue !== false, respec: last!.code === RESPEC_JOB_FAILED_CODE, mayStart: f.mayStart !== false });
+    return { code: 'stopped', why, since: last!.at, jobFailed: true };
+  }
   if (last !== null && last.kind === 'stopped' && last.code !== 'waiting_on_answer') {
     return { code: 'stopped', why: sentenceFor(last.code, 'The pipeline stopped', last.reasons), since: last.at };
   }
@@ -349,6 +387,7 @@ export function classifyStall(f: StallFacts): Stall | null {
     // A runner check that holds the merge is named as that: nothing was early, and the item has left the merge-ready list.
     const check = transient.find((r) => r.startsWith('check_failed') || (r === 'check_not_run' && !transient.includes('ci_not_green')));
     if (check !== undefined) return { code: 'gate_not_ready', why: `The app holds the merge: ${GATE_REASON_WORDS[check]}.`, since: last.at };
+    if (f.waitsOnOpenPart === true && transient.length > 0 && transient.every((r) => r === 'stacked_on_open_pr' || /^stacked_on_pr_[0-9]+$/.test(r))) return null;
     if (transient.length > 0) {
       return {
         code: 'gate_not_ready',
@@ -396,6 +435,14 @@ interface Row {
   kind: string | null;
   discussion_id: string | null;
   follow_up: boolean;
+  child: boolean;
+  provenance: string;
+  repo_id: string | null;
+  has_run: boolean;
+  waits_on_open_part: boolean;
+  sweep_may_hold: boolean;
+  has_issue: boolean;
+  superseded: boolean;
   has_spec: boolean;
   halted: boolean;
   start_block: string | null;
@@ -417,8 +464,8 @@ interface Row {
 }
 
 /** The label for the card's top button at this stage, asked of the stage driver's own table; null when it does not advance here. */
-export function stallActionLabel(stage: string, facts: { discussionId: string | null; kind: string | null; hasSpec: boolean; noVerdictHold: boolean; followUp?: boolean; prOpen?: boolean }): string | null {
-  const verdict = advanceActionFor({ stage, discussion_id: facts.discussionId, kind: facts.kind, has_spec: facts.hasSpec, no_verdict_hold: facts.noVerdictHold, ...(facts.followUp === true ? { follow_up: true } : {}) });
+export function stallActionLabel(stage: string, facts: { discussionId: string | null; kind: string | null; hasSpec: boolean; noVerdictHold: boolean; followUp?: boolean; prOpen?: boolean; child?: boolean; jobFailed?: boolean }): string | null {
+  const verdict = advanceActionFor({ stage, discussion_id: facts.discussionId, kind: facts.kind, has_spec: facts.hasSpec, no_verdict_hold: facts.noVerdictHold, ...(facts.followUp === true ? { follow_up: true } : {}), ...(facts.child === true ? { child: true } : {}) });
   if (!verdict.ok) return null;
   if (stage === 'needs_human') {
     if (verdict.action === 'review') return 'Continue the review';
@@ -426,19 +473,46 @@ export function stallActionLabel(stage: string, facts: { discussionId: string | 
     // person's note and so is not a one-press button: the row offers nothing and says to open the card, which lists it.
     return facts.prOpen === true ? null : 'Build again';
   }
-  return STALL_ACTION_LABELS[stage] ?? null;
+  return STALL_ACTION_LABELS[stage] ?? (facts.jobFailed === true ? JOB_FAILED_LABELS[stage] ?? null : null);
 }
 
 /** Oldest stop first would bury the new ones: newest first. `total` counts every stalled item, shown or not. */
 export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; now?: Date }): Promise<{ items: StalledItem[]; total: number }> {
   if (!Number.isInteger(opts.limit) || opts.limit < 1 || opts.limit > 500) throw new RangeError('listStalledItems: limit must be 1..500');
+  const found = await stalledItems(ctx, opts.now ?? new Date(), null);
+  found.sort((a, b) => b.since.getTime() - a.since.getTime() || a.workItemId.localeCompare(b.workItemId));
+  return { items: found.slice(0, opts.limit).map(({ jobFailed: _, ...item }) => item), total: found.length };
+}
+
+/** The sentence of the item's row when what stopped it is the app's own failed job, for its card; null otherwise. */
+export async function readJobFailedSentence(ctx: StalledCtx, workItemId: string, now: Date = new Date()): Promise<string | null> {
+  return (await stalledItems(ctx, now, workItemId)).find((i) => i.jobFailed)?.why ?? null;
+}
+
+/** The one rule for both reads: every stalled item, or only the named one. */
+async function stalledItems(ctx: StalledCtx, now: Date, only: string | null): Promise<(StalledItem & { jobFailed: boolean })[]> {
   const { accountId, userId, tokenId } = ctx.principal;
-  const now = opts.now ?? new Date();
+  let mayStart = false;
   const rows = await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => {
     await assertActiveMembership(client, accountId, userId);
+    const role = (await client.query<{ role: string }>('SELECT role FROM account_members WHERE account_id = $1 AND user_id = $2', [accountId, userId])).rows[0]?.role;
+    mayStart = role === 'owner' || role === 'admin';
     const res = await client.query<Row>(
-      `SELECT w.id, w.title, w.stage, d.kind, w.discussion_id, (w.follow_up_id IS NOT NULL) AS follow_up,
-              EXISTS (SELECT 1 FROM spec_versions s WHERE s.work_item_id = w.id AND s.erased_at IS NULL) AS has_spec,
+      `SELECT w.id, w.title, w.stage, CASE WHEN w.planned_pr_key IS NULL THEN d.kind ELSE w.kind END AS kind, w.discussion_id, (w.follow_up_id IS NOT NULL) AS follow_up,
+              (w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL) AS child, w.provenance, w.repo_id,
+              EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = w.id AND r.status <> 'cancelled') AS has_run,
+              (w.planned_pr_key IS NOT NULL AND EXISTS (SELECT 1 FROM work_items sp WHERE sp.account_id = w.account_id AND sp.id = w.stack_parent_id AND (sp.stage <> ALL($6::text[])
+                -- A part that has just ended: the gate is being asked again about this one, so it is still a wait for that long.
+                OR EXISTS (SELECT 1 FROM work_item_transitions t WHERE t.account_id = sp.account_id AND t.work_item_id = sp.id AND t.to_stage = ANY($6::text[]) AND t.created_at > $8::timestamptz)))) AS waits_on_open_part,
+              (e.code = ANY($4::text[]) AND EXISTS (SELECT 1 FROM work_item_driver_events s WHERE s.account_id = w.account_id AND s.work_item_id = w.id
+                  AND (s.kind IN ('build_waiting', 'stage_waiting', 'merge_gate', 'spec_build_by_dial') OR(s.kind = 'platform_check' AND s.code IN ('gate_ask_held', 'setup_restart_held', 'sibling_ask_held'))))
+                -- A job that keeps failing is nobody's any more (stageApprovalGate): the row shows at once.
+                AND NOT ${jobFailuresSpentSql('w.account_id', 'w.id')}) AS sweep_may_hold,
+              (w.gh_number IS NOT NULL OR (w.planned_pr_key IS NOT NULL AND EXISTS (SELECT 1 FROM work_items p WHERE p.account_id = w.account_id AND p.id = w.parent_id AND p.gh_number IS NOT NULL))) AS has_issue,
+              -- A start or a run after the job failed: someone has started it again, and the failure says nothing any more.
+              (COALESCE(e.code = ANY($4::text[]), false) AND (EXISTS (SELECT 1 FROM run_action_requests q WHERE q.account_id = w.account_id AND q.target_id = w.id AND q.kind NOT IN ('cancel_run', 'cancel_work_item') AND q.created_at > e.created_at)
+                  OR EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = w.id AND r.created_at > e.created_at))) AS superseded,
+              EXISTS (SELECT 1 FROM spec_versions s WHERE s.account_id = w.account_id AND s.erased_at IS NULL AND ${specOfItemSql('s', 'w')}) AS has_spec,
               w.halted_at IS NOT NULL AS halted,
               work_item_start_block(w.id) AS start_block,
               CASE WHEN w.stage = 'triaged' THEN planned_pr_child_hold(w.id, $3::interval) END AS part_hold,
@@ -461,12 +535,17 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
                                -- Neither do the notes of which Spec version a press named or the merge check judged (specApproval.ts).
                                AND v.code IS DISTINCT FROM '${SPEC_NAMED_CODE}' AND v.code IS DISTINCT FROM '${SPEC_JUDGED_CODE}' ORDER BY v.seq DESC LIMIT 1) e ON true
         WHERE w.account_id = $1::uuid AND w.provenance = 'internal' AND w.repo_id IS NOT NULL
+          AND ($7::uuid IS NULL OR w.id = $7::uuid)
           -- A planned part has no issue number of its own; it is listed only while the database says a person should hear about its wait.
           AND ((w.gh_number IS NOT NULL AND w.stage = ANY($2::text[]))
                OR (w.stage = 'triaged' AND w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL AND planned_pr_child_hold(w.id, $3::interval) IS NOT NULL)
                -- A split item need not have an issue number.
-               OR (w.stage = 'spec_ready' AND EXISTS (SELECT 1 FROM work_items c WHERE c.account_id = w.account_id AND c.parent_id = w.id AND c.planned_pr_key IS NOT NULL)))`,
-      [accountId, [...STALL_STAGES], PART_ARRIVAL_NOTICE],
+               OR (w.stage = 'spec_ready' AND EXISTS (SELECT 1 FROM work_items c WHERE c.account_id = w.account_id AND c.parent_id = w.id AND c.planned_pr_key IS NOT NULL))
+               -- A part of a split item is listed like an item with an issue of its own.
+               OR (w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL AND w.stage = ANY($2::text[]))
+               -- A failed job is listed whatever the item's number, at the early stages too.
+               OR (e.kind = 'stopped' AND e.code = ANY($4::text[]) AND w.stage = ANY($5::text[])))`,
+      [accountId, [...STALL_STAGES], PART_ARRIVAL_NOTICE, [...JOB_FAILED_CODES], [...STALL_STAGES, ...Object.keys(JOB_FAILED_LABELS)], [...TERMINAL_WORK_ITEM_STAGES], only, new Date(now.getTime() - STALE_WAIT_MS)],
     );
     const splitHolds = new Map<string, NonNullable<StallFacts['splitHold']>>();
     for (const r of res.rows) {
@@ -479,9 +558,21 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
     for (const r of res.rows) if (r.stage === 'needs_human' && (await readReviewHold(client, r.id))) holds.add(r.id);
     return res.rows.map((r) => ({ ...r, hold: holds.has(r.id), split_hold: splitHolds.get(r.id) ?? null }));
   });
-  const found: StalledItem[] = [];
+  const found: (StalledItem & { jobFailed: boolean })[] = [];
   for (const r of rows) {
+    const failedJob = !r.superseded && r.last_kind === 'stopped' && JOB_FAILED_CODES.includes(r.last_code ?? '');
+    // A held split item is never built itself; for a fixed install cause the reviewers would end the same way again; with no issue number behind it the card offers no start.
+    // After a failed job the card must really offer the start: it wants an internal item with a repository, and a part that already has a run is not started a second time from Triaged.
+    const cardRefuses = failedJob && (r.provenance !== 'internal' || r.repo_id === null || (r.child && r.stage === 'triaged' && r.has_run));
+    const button = r.split_hold !== null || !r.has_issue || cardRefuses || (failedJob && r.last_code === RESPEC_JOB_FAILED_CODE) || fixedCauseSentence(r.last_code, r.last_reasons ?? []) !== null
+      ? null
+      : stallActionLabel(r.stage, { discussionId: r.discussion_id, kind: r.kind, hasSpec: r.has_spec, noVerdictHold: r.hold, followUp: r.follow_up, child: r.child, jobFailed: failedJob, prOpen: r.stage === 'needs_human' && r.needs_human_from !== null && CLOSE_ON_GITHUB_STAGES.includes(r.needs_human_from) });
     const stall = classifyStall({
+      button,
+      hasIssue: r.has_issue,
+      waitsOnOpenPart: r.waits_on_open_part,
+      sweepMayHold: r.sweep_may_hold === true,
+      mayStart,
       stage: r.stage,
       halted: r.halted,
       startBlock: r.start_block,
@@ -490,7 +581,7 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
       liveRun: r.live_run,
       pendingRequest: r.pending_request,
       waitingAsk: r.waiting_ask,
-      last: r.last_kind === null || r.last_at === null ? null : { kind: r.last_kind, code: r.last_code, reasons: r.last_reasons ?? [], at: r.last_at, installHost: r.install_host },
+      last: r.superseded || r.last_kind === null || r.last_at === null ? null :{ kind: r.last_kind, code: r.last_code, reasons: r.last_reasons ?? [], at: r.last_at, installHost: r.install_host },
       lastActivity: r.last_activity,
       now,
       queued: r.queued,
@@ -503,11 +594,10 @@ export async function listStalledItems(ctx: StalledCtx, opts: { limit: number; n
       stage: r.stage,
       code: stall.code,
       why: stall.why,
-      // For a fixed install cause the reviewers would end the same way again, so the row offers no button. A held split item is never built itself.
-      actionLabel: r.split_hold !== null ? null : fixedCauseSentence(r.last_code, r.last_reasons ?? []) !== null ? null : stallActionLabel(r.stage, { discussionId: r.discussion_id, kind: r.kind, hasSpec: r.has_spec, noVerdictHold: r.hold, followUp: r.follow_up, prOpen: r.stage === 'needs_human' && r.needs_human_from !== null && CLOSE_ON_GITHUB_STAGES.includes(r.needs_human_from) }),
+      actionLabel: button,
       since: stall.since,
+      jobFailed: stall.jobFailed === true,
     });
   }
-  found.sort((a, b) => b.since.getTime() - a.since.getTime() || a.workItemId.localeCompare(b.workItemId));
-  return { items: found.slice(0, opts.limit), total: found.length };
+  return found;
 }

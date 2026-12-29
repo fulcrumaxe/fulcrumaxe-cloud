@@ -19,6 +19,8 @@
 /** The stages at which a stop can release a slot. `in_progress` is a live build: its stops move the item to Needs a person, which holds none. */
 export const SLOT_RELEASE_STAGES: readonly string[] = Object.freeze(['pr_opened', 'changes_requested', 'review_passed']);
 
+import { notJobFailedSql } from './jobFailed.js';
+
 /** `stopped` codes that really end in Needs a person at a review stage (stalled.ts STOP_WORDS words each). Any `not_started_*` code is also one. A code that nothing writes as `stopped`, or that a later step can clear on its own, must not be added: it would free the slot of an item about to merge. */
 export const SLOT_RELEASING_STOP_CODES: readonly string[] = Object.freeze([
   'reviewer_environment',
@@ -58,7 +60,7 @@ export function slotReleasedSql(alias: string): string {
   return `((${alias}.stage IN (${quoted(SLOT_RELEASE_STAGES)}) AND EXISTS (
     SELECT 1 FROM (
       SELECT x.kind, x.code FROM work_item_driver_events x
-       WHERE x.account_id = ${alias}.account_id AND x.work_item_id = ${alias}.id AND x.kind NOT IN (${quoted(SWEEP_ONLY_KINDS)})
+       WHERE x.account_id = ${alias}.account_id AND x.work_item_id = ${alias}.id AND x.kind NOT IN (${quoted(SWEEP_ONLY_KINDS)}) AND ${notJobFailedSql('x.code')}
        ORDER BY x.seq DESC LIMIT 1
     ) nf
      WHERE nf.kind = 'escalated' OR (nf.kind = 'merge_gate' AND nf.code = 'ready_human_merges') OR (nf.kind = 'stopped' AND (nf.code IN (${quoted(SLOT_RELEASING_STOP_CODES)}) OR nf.code LIKE 'not\\_started\\_%'))

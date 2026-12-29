@@ -41,6 +41,7 @@ import { UNVERIFIABLE_ESCALATION_CODE, noCoverSentence } from './reviewHold.js';
 import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
 import { BUILD_REPORT_MISSING_SENTENCE, BUILD_REPORT_MISSING_STOP_CODE, FIX_REPORT_MISSING_SENTENCE, FIX_REPORT_MISSING_STOP_CODE } from './reportMissing.js';
+import { jobFailuresSpentSql, notJobFailedSql } from './jobFailed.js';
 import { readUnverifiable } from './unverifiable.js';
 import { SPLIT_COMPLETE_REASON, SPLIT_COMPLETE_REF_PREFIX, SPLIT_ISSUE_LEFT_REASON, SPLIT_ISSUE_LEFT_REF_PREFIX } from './splitComplete.js';
 import { BACK_TO_DISCUSSION_REF_PREFIX, CLOSE_REASON_MAX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, approveBlockedFor, closeOnGithub, operatorActionsFor, operatorVerdict, readOperatorFacts, type ApproveBlockedCode, type OperatorAction } from './operatorActions.js';
@@ -822,7 +823,10 @@ async function readReviewLimitWait(client: PoolClient, workItemId: string, stage
     await client.query<{ kind: string; stage: string | null; code: string | null; fresh: boolean; resets_at: Date }>(
       `SELECT e.kind, e.stage, e.code, (e.created_at > now() - make_interval(secs => $2::int)) AS fresh,
               ((date_trunc('day', e.created_at AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC') AS resets_at
-         FROM work_item_driver_events e WHERE e.work_item_id = $1::uuid AND e.code IS DISTINCT FROM '${SPEC_NAMED_CODE}' AND e.code IS DISTINCT FROM '${SPEC_JUDGED_CODE}' ORDER BY e.seq DESC LIMIT 1`,
+         FROM work_item_driver_events e WHERE e.work_item_id = $1::uuid AND e.code IS DISTINCT FROM '${SPEC_NAMED_CODE}' AND e.code IS DISTINCT FROM '${SPEC_JUDGED_CODE}'
+          -- A failed job of the app ends no wait while a sweep may still start the review (jobFailed.ts).
+          AND (${notJobFailedSql('e.code')} OR ${jobFailuresSpentSql('e.account_id', 'e.work_item_id')})
+        ORDER BY e.seq DESC LIMIT 1`,
       [workItemId, REVIEW_LIMIT_WAIT_FRESH_SECONDS],
     )
   ).rows[0];
@@ -1324,7 +1328,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
           // during a later build), and none while any run of the item is live (a build or a review is going on now). A later review start, or a later press the server
           // took, makes it old too: the new review may only be waiting, for CI say, with no run live.
           `SELECT e.code, e.dedupe_key LIKE 'stop:%:review:%' AS of_review FROM work_item_driver_events e
-            WHERE e.work_item_id = $1::uuid AND e.kind = 'stopped'
+            WHERE e.work_item_id = $1::uuid AND e.kind = 'stopped' AND ${notJobFailedSql('e.code')}
               AND e.created_at > COALESCE((SELECT max(t.created_at) FROM work_item_transitions t WHERE t.work_item_id = $1::uuid AND t.to_stage = $2::text), '-infinity'::timestamptz)
               AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = $1::uuid AND r.status NOT IN ('succeeded', 'failed', 'timed_out', 'killed_spend', 'refused_spend', 'cancelled'))
               AND NOT EXISTS (SELECT 1 FROM work_item_driver_events s WHERE s.work_item_id = $1::uuid AND s.kind = 'review_started' AND s.seq > e.seq)

@@ -6,6 +6,7 @@
 
 import type { PoolClient } from 'pg';
 import { REPUBLISH_BRANCH_CHANGED, REPUBLISH_FAILED, REPUBLISH_NO_RECORD, REPUBLISH_TIP_MOVED } from '../work-items/baseSync.js';
+import { notJobFailedSql } from '../work-items/jobFailed.js';
 import { recordStage } from '../work-items/recordStage.js';
 import { WorkItemHaltedError } from '../work-items/stages.js';
 
@@ -33,7 +34,7 @@ export async function resumeAfterRefusedUpdate(client: PoolClient, accountId: st
   const { rows } = await client.query<{ parked_by: string; since: number }>(
     `SELECT t.source_ref AS parked_by,
             (SELECT count(*)::int FROM work_item_driver_events o WHERE o.account_id = $1 AND o.work_item_id = $2 AND o.kind IN ('escalated', 'stopped') AND o.seq > p.seq
-                AND (o.code IS NULL OR NOT (o.code = ANY($3::text[])))) AS since
+                AND (o.code IS NULL OR NOT (o.code = ANY($3::text[]))) AND ${notJobFailedSql('o.code')}) AS since
        FROM (SELECT source_ref FROM work_item_transitions WHERE account_id = $1 AND work_item_id = $2 AND to_stage = 'needs_human' ORDER BY at DESC LIMIT 1) t
        JOIN work_item_driver_events p ON p.account_id = $1 AND p.work_item_id = $2 AND p.kind = 'escalated' AND p.dedupe_key = regexp_replace(t.source_ref, '-', ':')`,
     [accountId, workItemId, PUBLISH_STOP_CODES],

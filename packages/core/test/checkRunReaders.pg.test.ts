@@ -5,7 +5,8 @@ import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
 import { getRunInsight } from '../src/runs/insight.js';
 import { getWorkItemActivity } from '../src/work-items/activity.js';
-import { RESTACK_HELD_EVENT, isRestackHeld } from '../src/work-items/restackHold.js';
+import { resumeAfterRefusedUpdate } from '../src/repos/refusedUpdate.js';
+import { RESTACK_HELD_EVENT, RESTACK_RELEASED_EVENT, isRestackHeld, readRestackWait } from '../src/work-items/restackHold.js';
 
 /**
  * A check-only run is stored as `check-runner`. Like a build, its dispatch number is the ISSUE's, never a pull request's, and it changes no code. Every reader that
@@ -56,7 +57,25 @@ describe('readers of an item with a check-only run', () => {
     await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload, created_at) VALUES ($1, $2, 1, $3, '{}'::jsonb, now() - interval '30 minutes')`, [a.accountId, build, RESTACK_HELD_EVENT]);
     const held = () => isRestackHeld(admin, a.accountId, a.workItemId);
     expect(await held()).toBe(true);
+    // A claim that was taken for its one start and never arrived is tried once more; a job of the app that failed is not the start arriving.
+    await admin.query(`INSERT INTO run_events (account_id, run_id, seq, kind, payload, created_at) VALUES ($1, $2, 2, $3, '{}'::jsonb, now() - interval '5 minutes')`, [a.accountId, build, RESTACK_RELEASED_EVENT]);
+    const waiting = async () => (await readRestackWait(admin, a.accountId, a.workItemId)).claimRecent;
+    expect(await waiting()).toBe(true);
+    await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'job_failed', $3)`, [a.accountId, a.workItemId, randomUUID()]);
+    expect(await waiting()).toBe(true);
+    await admin.query(`DELETE FROM run_events WHERE run_id = $1 AND seq = 2`, [build]);
     await admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'runner', 'pending')`, [randomUUID(), a.accountId, a.workItemId]);
     expect(await held()).toBe(false);
+  });
+
+  it('a job that failed after a refused publish does not keep a sent update in Needs a person', async () => {
+    const item = a.workItemId;
+    await admin.query('DELETE FROM work_item_driver_events WHERE work_item_id = $1', [item]);
+    await admin.query(`UPDATE work_items SET stage = 'needs_human' WHERE id = $1`, [item]);
+    await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'pr_opened', 'needs_human', now(), 'control_plane', 'republish_failed-1')`, [a.accountId, item]);
+    for (const [kind, code, key] of [['escalated', 'republish_failed', 'republish_failed:1'], ['stopped', 'job_failed', randomUUID()]]) {
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, $3, $4, $5)`, [a.accountId, item, kind, code, key]);
+    }
+    expect(await resumeAfterRefusedUpdate(admin, a.accountId, item, 'test')).toBe(true);
   });
 });

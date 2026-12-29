@@ -4,6 +4,7 @@ import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { recordHeldStart, SIBLING_ASK_HELD } from "@fx/core/src/work-items/heldStarts.js";
 import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
+import { notJobFailedSql } from "@fx/core/src/work-items/jobFailed.js";
 import { stageApprovalGate, type StageGateEntry } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { reportError } from "@fx/telemetry";
 import type { GateReaskDeps } from "./gateReask.js";
@@ -130,7 +131,7 @@ export async function requestSiblingAdvance(runnerPool: Pool, deps: GateReaskDep
     if (item.stage === "needs_human" && (item.approved_at === null || (item.escalated_at !== null && item.approved_at.getTime() <= item.escalated_at.getTime()))) return { skip: "approval_predates_escalation" };
     // A workflow that ended in a stop or an escalation for a person after the last gate answer (and after the approval) has handed the item over: not this wake's to restart.
     const handedOver = await client.query(
-      "SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = ANY($3::text[]) AND seq > COALESCE($4::bigint, 0) AND created_at > $5::timestamptz LIMIT 1",
+      `SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = ANY($3::text[]) AND seq > COALESCE($4::bigint, 0) AND created_at > $5::timestamptz AND ${notJobFailedSql("code")} LIMIT 1`,
       [accountId, workItemId, [...HANDED_OVER_KINDS], item.gate_seq, item.approved_at ?? new Date(0)],
     );
     if (handedOver.rows.length > 0) return { skip: "moved_on" };

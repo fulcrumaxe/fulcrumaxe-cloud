@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { BOT_EMAIL, BOT_NAME, SANDBOX_RERUN_BRANCH_SCHEME, mergeQueue } from "@fx/pipeline";
 import type { Pool, PoolClient } from "pg";
+import { REVERSAL_KEY_PREFIX } from "@fx/core/src/work-items/automaticKeys.js";
 import { BuildStateUnreadableError, compensate, createBuildStatePort, localOnlySql, createGitPort, planReversal, planWithoutBuild, readPersonManaged, sandboxRerunHasOwnBranch, type CompensateOutcome, type CompensateSubject, type PullsHttp, type RebuildPort, type ReversalPlan } from "@fx/receipts";
 import { claimCompensation, finishCompensation, listDueCompensations, type ClaimedCompensation, type CompensationReason } from "@fx/db/src/reversalCompensation.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -154,7 +155,7 @@ export function createRebuildPort(pool: Pool, compensationId: string, attempt: n
         if (v.stage !== "needs_human") await recordStage(client, { ...move, toStage: "needs_human" });
         if (v.refusal !== null) return { ok: false as const, code: v.refusal };
         const hash = createHash("sha256").update(`advance_work_item:${workItemId.toLowerCase()}`).digest("hex");
-        const filed = (await client.query<{ action_id: string; replayed: boolean }>("SELECT action_id, replayed FROM run_action_request($1, $2, $3, $4)", ["advance_work_item", workItemId, `reversal:${compensationId}`, hash])).rows[0]!;
+        const filed = (await client.query<{ action_id: string; replayed: boolean }>("SELECT action_id, replayed FROM run_action_request($1, $2, $3, $4)", ["advance_work_item", workItemId, `${REVERSAL_KEY_PREFIX}${compensationId}`, hash])).rows[0]!;
         // Filed by this step, possibly long after the person asked for the reversal: it is not a press that ends a later "stop" (migration 1239).
         if (!filed.replayed) await client.query("SELECT run_action_mark_automatic($1::uuid)", [filed.action_id]);
         return { ok: true as const, runActionId: filed.action_id };

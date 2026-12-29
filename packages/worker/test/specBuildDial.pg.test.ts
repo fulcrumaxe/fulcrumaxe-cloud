@@ -74,6 +74,16 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       expect(await factsOf(w.id)).toEqual([{ kind: "spec_build_by_dial", code: "dial_act" }]);
     });
 
+    it.each([[2, 1], [3, 0]])("after %i failed jobs since the person's press the dial's pass starts it %i times", async (failures, starts) => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await parked(a);
+      for (let i = 0; i < failures; i += 1) await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', 'job_failed', $3)", [a.accountId, w.id, randomUUID()]);
+      const started: AdvanceStartArgs[] = [];
+      await sweeper(started).sweepSpecBuildDue(entry, 1);
+      expect(mine(started, a)).toHaveLength(starts);
+    });
+
     it("a Spec just published while the build slot is busy, then free: the sweep leaves the publishing workflow alone, which starts the one build", async () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");
