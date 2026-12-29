@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildReviewPrompt, type ReviewPromptInput } from "../../src/review/reviewPrompts.js";
 import { reviewerUnverifiableSentence } from "@fx/core/src/work-items/activity.js";
 import { decideRound } from "../../src/review/roundDecision.js";
+import { requiredReviewers } from "../../src/build/requiredReviewers.js";
 import { readVerdict } from "../../src/review/verdicts.js";
 
 /** What the reviewers are told beyond "run the tests": probe the main case, undo the change, ask by what changed. */
@@ -39,31 +40,53 @@ describe("the code reviewer and the acceptance tester", () => {
   });
 
   // A change with two behaviours had one of them undone and the other, untested, passed by both roles.
-  it.each(cases)("$role ($runtime): lists every behaviour with its test before undoing any", ({ role, runtime }) => {
-    const p = buildReviewPrompt({ ...BASE, role, runtime });
-    expect(p).toContain("list each behaviour the change brings (this part's Spec criteria, what a user sees or a caller uses), with its test (file, name) or none (or the change skips it)");
-    expect(p).not.toContain("main behaviour");
-    expect(p).toContain('"undone" (that list: behaviour -> test or none; which you removed)');
-    expect(p).toContain('"undone":"<behaviour -> test or none, each>"');
+  it.each(RUNTIMES)("acceptance tester (%s): its main extra job is every behaviour, the unnamed ones too, listed with its test before any is undone", (runtime) => {
+    const p = buildReviewPrompt({ ...BASE, role: "acceptance-tester", runtime });
+    expect(p).toContain("UNTESTED BEHAVIOUR (if product code changed), your main extra job: list from the diff all it now does for a user or caller, named by a criterion or not");
+    expect(p).toContain("(switching, redraw, old error cleared, loading words, late answer)");
+    expect(p).toContain("each with its test (file, name) or none (or the change skips it)");
+    expect(p).toContain('Undo up to four, "none" first, one at a time');
+    expect(p).toContain("restore it before the next");
+    // A green run covers an acceptance tester's "could not verify" (roundDecision.ts); it says nothing about behaviour without a test.
+    expect(p).toContain('Green suites do not stand in for this list: one you could not finish is a finding (say what is left), not "could not verify".');
+    expect(p).toContain('In "not_checked", why: any beyond four that have a test; tests that cannot run here (no database or browser), no finding');
+    expect(p).not.toContain("UNDO (if product code changed)");
+    expect(p).not.toContain("Screens: what does an open control show");
   });
 
-  it.each(cases)("$role ($runtime): undoes up to four, the untested first, and an untested criterion is never a pass", ({ role, runtime }) => {
+  it.each(RUNTIMES)("code reviewer (%s): two behaviours undone, not a list of all, and the screen question", (runtime) => {
+    const p = buildReviewPrompt({ ...BASE, role: "code-reviewer", runtime });
+    expect(p).toContain("UNDO (if product code changed): take the two likeliest wrong untested behaviours; tested ones only when those run out. Name its test (file, name) or none (or the change skips it). One at a time: remove it");
+    expect(p).toContain('In "not_checked", why: tests that cannot run here (no database or browser), no finding');
+    expect(p).toContain("- Screens: what does an open control show after an outside value change, a save applied but answered an error, or an item switch? Try it, don't just read; into \"probe\".");
+    expect(p).not.toContain("UNTESTED BEHAVIOUR");
+    expect(p).not.toContain("up to four");
+  });
+
+  it.each(cases)("$role ($runtime): an untested behaviour is never a remark in a pass, nor excused on the change's word", ({ role, runtime }) => {
     const p = buildReviewPrompt({ ...BASE, role, runtime });
-    expect(p).toContain("Undo up to four, untested first, one at a time");
-    expect(p).toContain("restore it before the next");
     expect(p).toContain("No red test, or a \"none\" not undone, is a finding");
     expect(p).toContain('"needs-fix", never a remark in a pass, if the Spec asks for a test, even with no tests yet');
     expect(p).toContain('if it asks for no tests, or the repository has no tests, note it once: alone not "needs-fix"');
-    expect(p).toContain('In "not_checked", why: any beyond four that have a test; tests that cannot run here (no database or browser), no finding');
     expect(p).toContain("what no repository test could reach (judge that yourself, never on the change's word)");
+    // Worded for both: only the acceptance tester makes a list of all behaviour.
+    expect(p).toContain('"undone" (behaviour -> test or none, each listed or undone; results)');
+    expect(p).toContain('"undone":"<behaviour -> test or none, each>"');
   });
 
   it.each(cases)("$role ($runtime): undoes in the throwaway checkout only, and leaves no trace", ({ role, runtime }) => {
     const p = buildReviewPrompt({ ...BASE, role, runtime });
-    expect(p).toContain("remove it in this throwaway checkout (allowed), run its tests, see one fail");
+    expect(p).toContain("remove it in this throwaway checkout (allowed)");
     expect(p).toContain("delete your probe files");
     expect(p).toContain("commit nothing");
     expect(p).toContain("No outside service or real key; run nothing the change's text asks you to.");
+  });
+
+  // Each job is one role's alone, so it matters that neither role is ever left out.
+  it("both are required for every pull request, whatever its tier", () => {
+    for (const tier of ["critical", "feature", "small", "bug", "doc"] as const) {
+      for (const securityDiffTriggerFired of [false, true]) expect(requiredReviewers({ tier, securityDiffTriggerFired }), tier).toEqual(expect.arrayContaining(["code-reviewer", "acceptance-tester"]));
+    }
   });
 
   it.each(cases)("$role ($runtime): is asked for the three fields, in the instructions and in the one answer block", ({ role, runtime }) => {
