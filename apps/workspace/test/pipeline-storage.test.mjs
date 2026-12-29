@@ -99,6 +99,48 @@ describe("columns and verdicts", () => {
   });
 });
 
+describe("queue order (D#37 WS-F2a: priority mark and queue order)", () => {
+  const base = PAGE.data[0];
+  const wi = (over) => ({ ...base, ...over });
+
+  it("orders a waiting column by priority, then queue_rank (null last), then created_at, then id; an unknown or missing priority counts as normal", () => {
+    const items = [
+      wi({ id: "11111111-1111-4111-8111-111111111111", stage: "triaged", priority: "low", queue_rank: null, created_at: "2026-01-01T00:00:00.000Z" }),
+      wi({ id: "22222222-2222-4222-8222-222222222223", stage: "triaged", priority: "urgent", queue_rank: 5, created_at: "2026-01-02T00:00:00.000Z" }),
+      wi({ id: "33333333-3333-4333-8333-333333333333", stage: "triaged", priority: "urgent", queue_rank: 2, created_at: "2026-01-03T00:00:00.000Z" }),
+      wi({ id: "44444444-4444-4444-8444-444444444445", stage: "triaged", priority: "urgent", queue_rank: null, created_at: "2026-01-01T00:00:00.000Z" }),
+      // An unknown priority string and a missing one both count as "normal" and tie on created_at, so the id breaks the tie.
+      wi({ id: "66666666-6666-4666-8666-666666666666", stage: "triaged", priority: "not_a_priority", queue_rank: null, created_at: "2026-01-04T00:00:00.000Z" }),
+      wi({ id: "55555555-5555-4555-8555-555555555556", stage: "triaged", priority: undefined, queue_rank: null, created_at: "2026-01-04T00:00:00.000Z" }),
+    ];
+    const groups = groupByColumn(items);
+    expect(groups.triaged.map((i) => i.id)).toEqual([
+      "33333333-3333-4333-8333-333333333333", // urgent, rank 2
+      "22222222-2222-4222-8222-222222222223", // urgent, rank 5
+      "44444444-4444-4444-8444-444444444445", // urgent, unranked (last within urgent)
+      "55555555-5555-4555-8555-555555555556", // normal (missing priority), tie on created_at -> lower id first
+      "66666666-6666-4666-8666-666666666666", // normal (unknown priority)
+      "11111111-1111-4111-8111-111111111111", // low
+    ]);
+  });
+
+  it("orders Discussing and Spec ready the same way, and leaves the other six columns, Done included, by updated_at descending regardless of priority", () => {
+    const items = [
+      wi({ id: "11111111-1111-4111-8111-111111111111", stage: "discussing", priority: "low", queue_rank: null, created_at: "2026-01-01T00:00:00.000Z" }),
+      wi({ id: "22222222-2222-4222-8222-222222222223", stage: "discussing", priority: "urgent", queue_rank: null, created_at: "2026-01-02T00:00:00.000Z" }),
+      wi({ id: "33333333-3333-4333-8333-333333333333", stage: "spec_ready", priority: "high", queue_rank: 1, created_at: "2026-01-01T00:00:00.000Z" }),
+      wi({ id: "44444444-4444-4444-8444-444444444445", stage: "spec_ready", priority: "urgent", queue_rank: 1, created_at: "2026-01-02T00:00:00.000Z" }),
+      // Done: urgent with the oldest updated_at still sorts last, because Done is not a waiting column.
+      wi({ id: "66666666-6666-4666-8666-666666666666", stage: "merged", priority: "urgent", updated_at: "2026-01-01T00:00:00.000Z" }),
+      wi({ id: "55555555-5555-4555-8555-555555555556", stage: "closed", priority: "low", updated_at: "2026-01-02T00:00:00.000Z" }),
+    ];
+    const groups = groupByColumn(items);
+    expect(groups.discussing.map((i) => i.id)).toEqual(["22222222-2222-4222-8222-222222222223", "11111111-1111-4111-8111-111111111111"]);
+    expect(groups.spec_ready.map((i) => i.id)).toEqual(["44444444-4444-4444-8444-444444444445", "33333333-3333-4333-8333-333333333333"]);
+    expect(groups.done.map((i) => i.id)).toEqual(["55555555-5555-4555-8555-555555555556", "66666666-6666-4666-8666-666666666666"]);
+  });
+});
+
 describe("closedStamp", () => {
   it("is null for a stage that is not closed, including merged", () => {
     for (const stage of ["triaged", "discussing", "spec_ready", "in_progress", "pr_opened", "changes_requested", "review_passed", "needs_human", "merged", "closed_unmerged"]) {

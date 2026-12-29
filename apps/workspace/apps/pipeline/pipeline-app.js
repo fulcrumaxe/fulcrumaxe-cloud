@@ -30,6 +30,10 @@ import { LIVE_EVENTS, entryLabel, readNeedsYouCount } from "../needs-you/needs-y
 import { approvalCheckView, approveFacts, approveView,canApprove, createApprove, createInbox, whyNoBuildButton } from "./pipeline-actions.js";
 import { createRepoLoader, getAllPages } from "./pipeline-storage.js";
 
+// the board card's priority mark -- a word for Urgent, High and Low; Normal and an unknown or missing priority show nothing.
+const PRIORITY_WORDS = { urgent: "Urgent", high: "High", low: "Low" };
+const priorityWord = (p) => (typeof p === "string" && Object.hasOwn(PRIORITY_WORDS, p) ? PRIORITY_WORDS[p] : null);
+
 // ---- Account notices (FU-562, D#845) ---- kept in this file, not a file of its own, because the boot budget allows an app five files.
 // The account notices in the Pipeline Inbox. The server keeps a notice as a kind and at most one id (never text), so every sentence a person reads
 // is worded here, by kind. A kind this app does not know reads as a plain "something changed" notice and still dismisses.
@@ -338,6 +342,7 @@ function mountApp(contentEl, launchArg) {
           "span",
           { class: "pl-card-meta" },
           h("span", { class: "pl-tag pl-kind", "data-testid": "pl-kind" }, kind),
+          priorityWord(item.priority) ? h("span", { class: "pl-tag pl-tag-priority", "data-testid": "pl-priority-chip", "aria-label": "Priority: " + priorityWord(item.priority) }, priorityWord(item.priority)) : null,
           item.provenance === "external" ? h("span", { class: "pl-tag" }, "External") : null,
           // D#600 CX-9b: the item's running run has its context window filling up (the server sends the percent only from the warning level). Words and a number, not colour.
           Number.isInteger(item.context_pct) && item.context_pct >= 0 && item.context_pct <= 100
