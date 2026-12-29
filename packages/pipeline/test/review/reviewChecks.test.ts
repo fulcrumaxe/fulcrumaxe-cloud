@@ -48,7 +48,7 @@ describe("the code reviewer and the acceptance tester", () => {
     expect(p).toContain('Undo up to four, "none" first, one at a time');
     expect(p).toContain("restore it before the next");
     // A green run covers an acceptance tester's "could not verify" (roundDecision.ts); it says nothing about behaviour without a test.
-    expect(p).toContain('Green suites do not stand in for this list: one you could not finish is a finding (say what is left), not "could not verify".');
+    expect(p).toContain('Green suites do not stand in for this list: unfinished means "needs-fix" (say what is left).');
     expect(p).toContain('In "not_checked", why: any beyond four that have a test; tests that cannot run here (no database or browser), no finding');
     expect(p).not.toContain("UNDO (if product code changed)");
     expect(p).not.toContain("Screens: what does an open control show");
@@ -56,7 +56,7 @@ describe("the code reviewer and the acceptance tester", () => {
 
   it.each(RUNTIMES)("code reviewer (%s): two behaviours undone, not a list of all, and the screen question", (runtime) => {
     const p = buildReviewPrompt({ ...BASE, role: "code-reviewer", runtime });
-    expect(p).toContain("UNDO (if product code changed): take the two likeliest wrong untested behaviours; tested ones only when those run out. Name its test (file, name) or none (or the change skips it). One at a time: remove it");
+    expect(p).toContain("UNDO (if product code changed): take the two likeliest wrong untested behaviours; tested ones only when those run out. Note which test (file, name) covers each, or none (or the change skips it). One at a time: remove it");
     expect(p).toContain('In "not_checked", why: tests that cannot run here (no database or browser), no finding');
     expect(p).toContain("- Screens: what does an open control show after an outside value change, a save applied but answered an error, or an item switch? Try it, don't just read; into \"probe\".");
     expect(p).not.toContain("UNTESTED BEHAVIOUR");
@@ -70,8 +70,16 @@ describe("the code reviewer and the acceptance tester", () => {
     expect(p).toContain('if it asks for no tests, or the repository has no tests, note it once: alone not "needs-fix"');
     expect(p).toContain("what no repository test could reach (judge that yourself, never on the change's word)");
     // Worded for both: only the acceptance tester makes a list of all behaviour.
-    expect(p).toContain('"undone" (behaviour -> test or none, each listed or undone; results)');
-    expect(p).toContain('"undone":"<behaviour -> test or none, each>"');
+    expect(p).toContain('"undone" (behaviour -> test or none; say which you undid)');
+    expect(p).toContain('"undone":"<behaviour -> test or none; which you undid>"');
+  });
+
+  it.each(cases)("$role ($runtime): names each check of an existing test that was made weaker, with or without a file list in the Spec", ({ role, runtime }) => {
+    for (const spec of [BASE.spec, `${BASE.spec}\n\n### Files this Spec allows\n\n\`\`\`text\nsrc/a.ts\n\`\`\`\n`]) {
+      const p = buildReviewPrompt({ ...BASE, role, runtime, spec });
+      expect(p).toContain("EXISTING TESTS: name each check the change weakened (larger tolerance or timeout, removed, skipped, looser match)");
+      expect(p).toContain('Each is "needs-fix" unless the Spec asks for it.');
+    }
   });
 
   it.each(cases)("$role ($runtime): undoes in the throwaway checkout only, and leaves no trace", ({ role, runtime }) => {
