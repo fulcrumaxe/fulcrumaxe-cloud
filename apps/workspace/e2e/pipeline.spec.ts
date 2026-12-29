@@ -198,6 +198,30 @@ test.describe("D#37 WS-F1a: Pipeline app (mocked API)", () => {
     await expect(page.locator(`${WIN} [data-testid="pl-card"]:has-text("#11")`)).toHaveCount(0);
   });
 
+  test("priority chip: Urgent, High and Low show their word; Normal and an unknown value show nothing; Urgent still shows in In progress", async ({ page }) => {
+    const URGENT = "55555555-5555-4555-8555-555555555561";
+    const HIGH = "55555555-5555-4555-8555-555555555562";
+    const LOW = "55555555-5555-4555-8555-555555555563";
+    const NORMAL = "55555555-5555-4555-8555-555555555564";
+    const UNKNOWN = "55555555-5555-4555-8555-555555555565";
+    await setup(page, (m) => (m.list.data = [
+      item(LIST.data[0], { id: ID, stage: "in_progress", priority: "urgent", issue_number: 42 }),
+      item(LIST.data[0], { id: URGENT, stage: "triaged", priority: "urgent", issue_number: 61 }),
+      item(LIST.data[0], { id: HIGH, stage: "triaged", priority: "high", issue_number: 62 }),
+      item(LIST.data[0], { id: LOW, stage: "triaged", priority: "low", issue_number: 63 }),
+      item(LIST.data[0], { id: NORMAL, stage: "triaged", priority: "normal", issue_number: 64 }),
+      item(LIST.data[0], { id: UNKNOWN, stage: "triaged", priority: "sideways", issue_number: 65 }),
+    ]));
+    const chip = (id: string) => page.locator(`${WIN} [data-testid="pl-card"][data-id="${id}"] [data-testid="pl-priority-chip"]`);
+    await expect(chip(URGENT)).toHaveText("Urgent");
+    await expect(chip(HIGH)).toHaveText("High");
+    await expect(chip(LOW)).toHaveText("Low");
+    await expect(chip(NORMAL)).toHaveCount(0);
+    await expect(chip(UNKNOWN)).toHaveCount(0);
+    await expect(chip(ID)).toHaveText("Urgent");
+    await expect(chip(ID)).toHaveAttribute("aria-label", "Priority: Urgent");
+  });
+
   test("a failed repos request leaves cards labelled #<issue_number> alone and the board renders", async ({ page }) => {
     await setup(page, (m) => (m.reposStatus = 500));
     const card = cards(page, "in_progress").first();

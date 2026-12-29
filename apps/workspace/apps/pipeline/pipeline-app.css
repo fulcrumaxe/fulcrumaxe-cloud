@@ -66,6 +66,9 @@
 .pl-tag { padding: 0 4px; border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); }
 .pl-ctx { font-weight: 600; }
 .pl-tag-done { color: var(--accent, #1aff80); }
+/* The priority mark. Full-opacity --text-primary, not the card meta's muted default, so the word
+   itself (never colour alone) clears 4.5:1 against --bg-base/--bg-surface in every theme this app ships today. */
+.pl-tag-priority { color: var(--text-primary, #1aff80); font-weight: 600; }
 .pl-verdict { color: var(--accent, #1aff80); font-size: 0.78rem; }
 
 /* ── detail ─────────────────────────────────────────────────────────── */

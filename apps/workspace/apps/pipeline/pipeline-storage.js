@@ -113,6 +113,39 @@ export const isUuid = (v) => typeof v === "string" && UUID.test(v);
 export const columnOf = (stage) => COLUMN_OF.get(stage) || null;
 export const verdictFor = (stage) => VERDICTS[stage] || null;
 
+/** The priorities in pick order, urgent first; the server's WORK_ITEM_PRIORITIES (packages/core/src/work-items/read.ts). */
+export const PRIORITIES = ["urgent", "high", "normal", "low"];
+const NORMAL_INDEX = PRIORITIES.indexOf("normal");
+const priorityIndex = (p) => {
+  const i = PRIORITIES.indexOf(p);
+  return i === -1 ? NORMAL_INDEX : i;
+};
+/** The three columns a priority and a queue position mean anything in; the other six are read-only history. */
+const WAITING_COLUMNS = new Set(["triaged", "discussing", "spec_ready"]);
+
+/**
+ * The order a waiting column shows its cards in: priority ascending, then `queue_rank` ascending
+ * with null last, then `created_at` ascending, then `id` ascending -- mirrors the server's
+ * compareQueueOrder (packages/core/src/work-items/queueOrder.ts), which the app cannot import
+ * (D#37 WS-F1a: no @fx/core dependency). `priority` arrives as a string; a missing or unknown one
+ * counts as "normal". An unparseable `created_at` counts as 0.
+ */
+export function compareBoardOrder(a, b) {
+  const byPriority = priorityIndex(a.priority) - priorityIndex(b.priority);
+  if (byPriority !== 0) return byPriority;
+  const ar = a.queue_rank;
+  const br = b.queue_rank;
+  if (ar === null || br === null) {
+    if (ar !== br) return ar === null ? 1 : -1;
+  } else if (ar !== br) {
+    return ar < br ? -1 : 1;
+  }
+  const at = Date.parse(a.created_at) || 0;
+  const bt = Date.parse(b.created_at) || 0;
+  if (at !== bt) return at - bt;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
 /**
  * The ISO instant to show as "Closed <when>", or null when there is none to show: the guard that matters is
  * catching a missing or unparseable instant here, before `timeNode(null, true)` would render it as "Jan 1, 1970".
@@ -124,7 +157,11 @@ export function closedStamp(item) {
   return raw;
 }
 
-/** Items grouped by column id, newest update first. Unknown stages are left out. */
+/**
+ * Items grouped by column id. The three waiting columns (Triaged, Discussing, Spec ready) are
+ * ordered by `compareBoardOrder` -- the queue order a priority change or a move affects; the other
+ * six, Done included, stay newest update first. Unknown stages are left out.
+ */
 export function groupByColumn(items) {
   const out = Object.fromEntries(COLUMNS.map((c) => [c.id, []]));
   for (const item of items) {
@@ -132,7 +169,11 @@ export function groupByColumn(items) {
     if (col) out[col].push(item);
   }
   const at = (i) => Date.parse(i.updated_at) || 0;
-  for (const list of Object.values(out)) list.sort((a, b) => at(b) - at(a) || (a.id < b.id ? -1 : 1));
+  for (const col of COLUMNS) {
+    const list = out[col.id];
+    if (WAITING_COLUMNS.has(col.id)) list.sort(compareBoardOrder);
+    else list.sort((a, b) => at(b) - at(a) || (a.id < b.id ? -1 : 1));
+  }
   return out;
 }
 
