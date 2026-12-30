@@ -56,6 +56,7 @@ export type ReviewWorker = Pick<
   | "advanceLoadReview"
   | "advanceLoadSpecText"
   | "advanceOpenGaps"
+  | "advancePartFindings"
   | "advanceStartRun"
   | "advanceRunOutcome"
   | "advanceHaltUnpublished"
@@ -320,6 +321,7 @@ export async function startReviewerBody(
       ...(spec.privatePaths ? { privatePaths: spec.privatePaths } : {}),
       ...(pr.outsideSpec ? { outsideSpec: pr.outsideSpec } : {}),
       runtime: promptRuntimeOf(ctx.executionMode, role),
+      ...(spec.parts ? { parts: spec.parts } : {}),
       round: (ctx.fixRoundsStarted ?? 0) + 1,
       ...(delta !== undefined ? { delta } : role === "debater" ? { prior: priorSummaries } : {}),
       ...(delta === undefined && spec.requestNotes ? { notes: spec.requestNotes.map(({ at, text }) => ({ code: "note" as const, text, label: requestNoteLabel(at) })) } : {}),
@@ -406,6 +408,8 @@ export interface RoundOut {
   ciFailed?: string[];
   /** `fix` that carries what the tester's list of behaviours does not show: its run, and the gaps as stored codes. */
   behaviourGaps?: { runId: string; codes: string[] };
+  /** `fix` where the tester left a criterion to another planned part and the claim does not count: its run. */
+  partClaimsRejected?: string;
   /** `refused` or `halted`: the worker's fixed word for why nothing was recorded. */
   reason?: string;
 }
@@ -429,7 +433,7 @@ export async function recordRoundBody(worker: ReviewWorker | null, who: StepWho,
   // A halt is its own answer, so the workflow can record one stop and end instead of treating it as a failed round.
   if (out.decision === "refused") return { decision: "reason" in out && (out.reason === "item_halted" || out.reason === "halted_since_approval") ? "halted" : "refused", round: 0, nextRound: null, recorded: [], ...("reason" in out && typeof out.reason === "string" ? { reason: out.reason } : {}) };
   const done = out as Exclude<typeof out, { decision: "refused"; reason: string }>;
-  return { decision: done.decision, round: done.round, nextRound: done.nextRound ?? null, recorded: done.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(done.ciFailed ? { ciFailed: done.ciFailed } : {}), ...(done.behaviourGaps ? { behaviourGaps: done.behaviourGaps } : {}), ...(done.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(done.ciReasons, done.ciMissing, done.ciRunning, done.ciCancelled, done.ciReplaced) } : {}) };
+  return { decision: done.decision, round: done.round, nextRound: done.nextRound ?? null, recorded: done.recorded.map((r) => `${r.role}:${r.verdict}:${r.outcome}`), ...(done.ciFailed ? { ciFailed: done.ciFailed } : {}), ...(done.behaviourGaps ? { behaviourGaps: done.behaviourGaps } : {}), ...(done.partClaimsRejected ? { partClaimsRejected: done.partClaimsRejected } : {}), ...(done.decision === "ci_pending" ? { ciStop: ciWaitStopReasons(done.ciReasons, done.ciMissing, done.ciRunning, done.ciCancelled, done.ciReplaced) } : {}) };
 }
 
 /** D#598 P7c: `all_passed` (a merge-only head, carried forward and recorded), `full_review` (run the reviewers), `ci_pending`, `halted` or `refused`. */
@@ -542,7 +546,10 @@ export async function startFixBody(
     }
     const o = await worker.advanceRunOutcome(who.accountId, f.runId);
     const v = readVerdict(o.status, o.envelope);
-    findings.push({ role: f.role, verdict: v.verdict, findings: v.findings, fullFindings: v.fullFindings, summary: v.summary });
+    // A criterion the tester left to another part, where code did not accept it, is a finding of its run like any other.
+    const rejected = f.role === "acceptance-tester" && ctx.child ? ((await worker.advancePartFindings?.(who, f.runId)) ?? []) : [];
+    const claimed = rejected.map((x) => x.slice(0, MAX_FINDING_CHARS));
+    findings.push({ role: f.role, verdict: rejected.length > 0 && v.verdict === "pass" ? "needs-fix" : v.verdict, findings: [...v.findings, ...claimed], fullFindings: [...v.fullFindings, ...rejected], summary: v.summary });
   }
   // A round a person asked for also gets what the last review left open in the tester's list, where the round does not carry it already.
   if (person && !failing.some((f) => f.role === "behaviours")) {
@@ -559,7 +566,7 @@ export async function startFixBody(
     // D#600 CX-4a: the findings the caps cut are spilled and marked: a sandbox round reads /fx/context, a runner round the files its runner writes (CX-4b, from the signed job).
     const spillOptions = { spill: true };
     const replace = ctx.replaceRound === true;
-    const base = { owner: ctx.owner, name: ctx.name, issue: ctx.issue, pr: pr.number, headSha: pr.headSha, branch: pr.branch, version: spec.version, spec: spec.promptBody ?? spec.body,...(spec.privatePaths ? { privatePaths: spec.privatePaths } : {}), findings, runtime, ...(ctx.child ? { child: true } : {}), ...(crossSide ? { crossSide } : {}), ...(person && !replace ? { person } : {}), ...(replace ? { replace } : {}), ...(scan ? { publishRefused: true } : {}) };
+    const base = { owner: ctx.owner, name: ctx.name, issue: ctx.issue, pr: pr.number, headSha: pr.headSha, branch: pr.branch, version: spec.version, spec: spec.promptBody ?? spec.body,...(spec.privatePaths ? { privatePaths: spec.privatePaths } : {}), ...(spec.parts ? { parts: spec.parts } : {}), findings, runtime,...(ctx.child ? { child: true } : {}), ...(crossSide ? { crossSide } : {}), ...(person && !replace ? { person } : {}), ...(replace ? { replace } : {}), ...(scan ? { publishRefused: true } : {}) };
     // D#600 CX-7 (R-600-1): every fix round starts a fresh session, which holds no Spec, so the prompt always carries the body (the new run is pinned to the version of the run before it).
     assembled = assembleFixPrompt(base, spillOptions);
   } catch (err) {

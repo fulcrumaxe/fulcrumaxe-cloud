@@ -6,6 +6,7 @@ import { advanceActionFor, type AdvanceAction } from "@fx/core/src/work-items/ad
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { gapsFinding, readNewestGaps } from "@fx/core/src/work-items/behaviourList.js";
+import { judgeRunPartClaims, readPartContext, type PartContext } from "@fx/core/src/work-items/partContext.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { NO_VERDICT_ESCALATION_CODE, readBranchAnswerRound, readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import { VERDICT_ROLES } from "@fx/core/src/work-items/verdictRoles.js";
@@ -449,6 +450,8 @@ export interface AdvanceRoundResult {
   ciFailed?: string[];
   /** `fix` that carries what the tester's list of behaviours does not show: its run, and the gaps as stored codes. */
   behaviourGaps?: { runId: string; codes: string[] };
+  /** The tester's run whose claim for another planned part was not accepted: a failing run of the fix round, whatever word it wrote. */
+  partClaimsRejected?: string;
 }
 /**
  * D#6 PUBLIC-MERGE PR2b: where the merge order of a paired `runner_local` item stands. `open`: still waiting for the runner (pending, claimed or authorized).
@@ -864,7 +867,9 @@ export interface AdvanceFacade {
   /** D#483 P3: the item's review context, or a fixed refusal. Plain data; the Spec text is not in it. */
   advanceLoadReview(who: AdvanceStepWho): Promise<AdvanceReviewLoad>;
   /** D#483 P3: the Spec's text for the version the person approved, or null (erased, or a newer version exists). Read inside the step that builds a prompt, never kept in the workflow. `privatePaths`: a paired repository's private-only paths, for the same prompt. */
-  advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[]; requestNotes?: Array<{ at: string; text: string }> } | null>;
+  advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[]; requestNotes?: Array<{ at: string; text: string }>; parts?: PartContext } | null>;
+  /** What the tester's run claimed for another planned part and code did not accept, as findings for a fix round. Empty for any other item. */
+  advancePartFindings?(who: AdvanceStepWho, runId: string): Promise<string[]>;
   /** A paired repository's private-only paths, for a prompt written before there is a Spec to load (the short Spec's). Empty when the item's repository is not paired. */
   advancePrivatePaths?(who: AdvanceStepWho): Promise<string[]>;
   /** What the newest reviewed head's list of behaviours does not show, as one finding; null where nothing is open. For a fix round a person asked for. */
@@ -1907,7 +1912,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     return { ok: true, ctx: { ...loaded.ctx, ...(await pullRequestSource(who.accountId, who.workItemId)), ...(scanFixPending ? { scanFixPending } : {}), ...(baseFixPending ? { baseFixPending } : {}) } };
   }
 
-  async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[]; requestNotes?: Array<{ at: string; text: string }> } | null> {
+  async function advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[]; requestNotes?: Array<{ at: string; text: string }>; parts?: PartContext } | null> {
     if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId) || !Number.isSafeInteger(expectedVersion) || expectedVersion <= 0) return null;
     return withTenant(runnerPool, who.accountId, async (client) => {
       const r = await client.query<{ version: number; body: string; body_sha256: string; private_paths: string[] | null }>(
@@ -1919,7 +1924,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       const row = r.rows[0];
       // The Spec the person approved is the one used: a newer version appearing in between stops the driver.
       const requestNotes = row && Number(row.version) === expectedVersion ? await readRequestNotes(client, who.workItemId) : [];
-      return row && Number(row.version) === expectedVersion ? { version: Number(row.version), body: row.body, ...(requestNotes.length > 0 ? { requestNotes } : {}),
+      // A planned part is judged against the whole change's Spec: its prompts say which part it is and how the others stand, read now.
+      const parts = row && Number(row.version) === expectedVersion ? await readPartContext(client, who.accountId, who.workItemId) : null;
+      return row && Number(row.version) === expectedVersion ? { version: Number(row.version), body: row.body, ...(requestNotes.length > 0 ? { requestNotes } : {}), ...(parts ? { parts } : {}),
         // What the builder's and reviewer's prompts carry: the check's marks are for the check, and they are told nothing of them.
         ...(withoutChangeTags(row.body) === row.body ? {} : { promptBody: withoutChangeTags(row.body) }), sha256: row.body_sha256, ...(row.private_paths?.length ? { privatePaths: row.private_paths } : {}) } : null;
     });
@@ -2810,6 +2817,10 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId)) return null;
       const gaps = await withTenant(runnerPool, who.accountId, (client) => readNewestGaps(client, who.workItemId));
       return gaps.length > 0 ? gapsFinding(gaps) : null;
+    },
+    advancePartFindings: async (who: AdvanceStepWho, runId: string) => {
+      if (![who.accountId, who.workItemId, runId].every((id) => UUID_RE.test(id))) return [];
+      return (await withTenant(runnerPool, who.accountId, (client) => judgeRunPartClaims(client, who.accountId, who.workItemId, runId)))?.rejected ?? [];
     },
     advanceRecordRound,
     advanceRecordMergeOnly,

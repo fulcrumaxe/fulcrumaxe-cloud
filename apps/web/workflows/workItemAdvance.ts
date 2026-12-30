@@ -2515,6 +2515,8 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
       if (code && !failing.some((f) => f.runId === code.runId)) failing.unshift({ role: code.role, runId: code.runId });
       failing.push({ role: "ci", runId: `${emptyRed ? CI_STILL_RED_MARK : CI_FAILED_MARK}${round.ciFailed.join("|")}`, ...(redBefore.length > 0 ? { redBefore } : {}) });
     }
+    // The tester's pass was recorded as needs-fix for a criterion it could not leave to another part (roundDecision.ts).
+    if (round.partClaimsRejected && !failing.some((f) => f.runId === round.partClaimsRejected)) failing.unshift({ role: "acceptance-tester", runId: round.partClaimsRejected });
     if (round.behaviourGaps) {
       // The tester's pass was recorded as needs-fix for what its list does not show (roundDecision.ts): its run is a failing run of the round, then the gaps.
       const { runId, codes } = round.behaviourGaps;

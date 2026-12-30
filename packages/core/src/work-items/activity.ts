@@ -1,6 +1,7 @@
 import { noteLeftOpen, readReviewNote, REVIEW_INCOMPLETE } from './reviewNote.js';
 import { readChainNote } from './reviewNoteChain.js';
 import { readNotShownSentence } from './behaviourList.js';
+import { readLeftToPartsSentence } from './partContext.js';
 import { SPEC_JUDGED_CODE, SPEC_NAMED_CODE } from './specApproval.js';
 import { REFUSAL_REASON_SQL, refusalField } from '../runs/refusal.js';
 import type { Pool, PoolClient } from 'pg';
@@ -943,6 +944,12 @@ export const BRANCH_CLEANUP_SENTENCE: Readonly<Record<string, string>> = Object.
 const BRANCH_CLEANUP_ORDER = ['gave_up', 'head_changed', 'protected', 'default_branch', 'no_installation', 'repo_gone', 'already_gone', 'deleted'] as const;
 
 /** The cleanup of the item's CURRENT close (its newest move into a final stage), or null: not closed, or no cleanup row yet, or no branch outcome in it. Derived on this read, so a reopened item shows nothing. */
+/** What has no working test, and what was left to another part of a split change: one line on the card. */
+async function readNotShownAndLeft(client: PoolClient, workItemId: string): Promise<{ not_shown?: { sentence: string } }> {
+  const sentence = [await readNotShownSentence(client, workItemId), await readLeftToPartsSentence(client, workItemId)].filter((s) => s !== null).join(' ');
+  return sentence === '' ? {} : { not_shown: { sentence } };
+}
+
 async function readBranchCleanup(client: PoolClient, workItemId: string, stage: string): Promise<{ sentence: string } | null> {
   if (!['merged', 'closed_unmerged', 'closed'].includes(stage)) return null;
   const { rows } = await client.query<{ state: string; outcomes: Array<{ branch?: unknown; outcome?: unknown }> }>(
@@ -1480,7 +1487,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       public_change: await readPublicChange(client, accountId, workItemId, facts),
       branch_cleanup: await readBranchCleanup(client, workItemId, item.stage),
       merge_hold: await readMergeHoldSentence(client, accountId, workItemId).then((sentence) => (sentence === null ? null : { sentence })),
-      ...(await readNotShownSentence(client, workItemId).then((sentence) => (sentence === null ? {} : { not_shown: { sentence } }))),
+      // What has no working test, and what was left to another part of a split change: one line on the card.
+      ...(await readNotShownAndLeft(client, workItemId)),
       start_decision: await readStartDecision(client, workItemId),
       receipts: await readItemReceipts(client, workItemId),
       verify: await readVerifyWithDetail(client, workItemId, ctx.principal.role),

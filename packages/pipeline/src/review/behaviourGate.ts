@@ -96,6 +96,8 @@ export async function readRoundGaps(
   pool: Pool,
   source: BehaviourSource,
   input: { accountId: string; workItemId: string; prNumber: number; headSha: string; verdicts: readonly GatheredVerdict[] },
+  /** Criterion numbers the tester left to another planned part (partContext.ts): no test of them is asked of this one. */
+  leftToParts: ReadonlySet<number> = new Set(),
 ): Promise<RoundGaps | null> {
   const tester = input.verdicts.find((v) => v.role === "acceptance-tester" && !v.unverifiable && !v.noVerdict && !v.incomplete && !v.environmentFailure && (v.verdict === "pass" || v.verdict === "needs-fix"));
   if (tester === undefined) return null;
@@ -119,7 +121,7 @@ export async function readRoundGaps(
     screenCriteria: new Set(classifyCriteria(criteria).filter((c) => c.kind === "visible").map((c) => c.n)),
     hasTests: facts.hasTests,
     file: (path) => facts.files.get(path) ?? null,
-  });
+  }).filter((g) => g.criterion === null || !leftToParts.has(g.criterion));
   return gaps.length > 0 || list === null ? { runId: tester.runId, gaps, asked: read.envelope?.[BEHAVIOURS_ASKED_KEY] === true } : null;
 }
 
