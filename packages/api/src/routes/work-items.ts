@@ -121,6 +121,9 @@ const listWorkItemsQuerySchema = z.object({
   sort: z.enum(["queue"]).optional(),
   limit: z.string().optional(),
   cursor: z.string().optional(),
+  // D#1028 criterion 13: up to 200 characters; 201+ is a ZodError -> the existing 422 validation_failed path. Empty/whitespace-only is handled by
+  // listWorkItems itself as no search at all, the same as this param being absent.
+  q: z.string().max(200).optional(),
 });
 
 const workItemIdParamsSchema = z.object({ id: z.string() });
@@ -152,7 +155,17 @@ export const workItemRoutes: RouteEntry[] = [
           : (({ created_at, id }) => ({ createdAt: created_at, id }))(decodeCursor(query.cursor)); // fix round 1: no new Date(...)
       const result = await listWorkItems(
         { pool: ctx.pool, principal: ctx.principal },
-        { repoId: boundListRepo(ctx.principal, query.repo_id), stage: query.stage, limit, sort: query.sort, cursor },
+        {
+          repoId: boundListRepo(ctx.principal, query.repo_id),
+          stage: query.stage,
+          limit,
+          sort: query.sort,
+          cursor,
+          q: query.q,
+          // Security: no route a delegation token may call exposes a discussion body (`getDiscussion`, `listDiscussions`, `listComments` and the
+          // activity read all keep tokens: ["api"] / principals: ["session"]); q must not become that route for it.
+          searchDescriptions: !ctx.principal.delegation,
+        },
       );
       const next = result.nextCursor;
       return {
