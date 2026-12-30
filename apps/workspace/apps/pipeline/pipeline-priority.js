@@ -17,6 +17,9 @@ export const PRIORITY_NOT_SAVED_SENTENCE = "The priority wasn't saved. Try again
 export const MOVE_UP_FIRST_SENTENCE = "This is already the first card of this priority in the column.";
 export const MOVE_DOWN_LAST_SENTENCE = "This is already the last card of this priority in the column.";
 export const MOVE_STALE_SENTENCE = "The list hasn't been read again since a change, so moving is off until it has.";
+// D#1028: distinct from MOVE_STALE_SENTENCE, which would state the wrong reason -- a search filters the board, it
+// does not make the order out of date.
+export const MOVE_FILTERED_SENTENCE = "Moving is off while a search is on. Clear the search to move a card.";
 const MOVE_ANNOUNCE ={ up: "Moved up. It swapped places with the card above.", down: "Moved down. It swapped places with the card below." };
 
 /**
@@ -41,12 +44,13 @@ const MOVE_ANNOUNCE ={ up: "Moved up. It swapped places with the card above.", d
  *
  * Returns `{ show, setMoveTargets, destroy }`. `show(priority)` is what the server now says, after a change made
  * elsewhere; while a save is out it is held back and shown once the save has ended, so a choice being saved is never
- * overwritten. `setMoveTargets(prevId, nextId, stale)` updates which cards the buttons would swap with, as the board
- * reorders around the open item; it never rebuilds the buttons, so a held focus and an in-flight save are untouched.
+ * overwritten. `setMoveTargets(prevId, nextId, stale, filtered)` updates which cards the buttons would swap with, as
+ * the board reorders around the open item, and whether a board search (D#1028) holds both off with
+ * MOVE_FILTERED_SENTENCE; it never rebuilds the buttons, so a held focus and an in-flight save are untouched.
  * Every element here is built once and only ever has its properties mutated, so a redraw of whatever holds `host`
  * never has to recreate them.
  */
-export function mount(host, { call, itemId, priority, prevId = null, nextId = null, stale = false, onSaved, onMoved, onRefusal }) {
+export function mount(host, { call, itemId, priority, prevId = null, nextId = null, stale = false, filtered = false, onSaved, onMoved, onRefusal }) {
   let value = normalize(priority);
   let busy = false;
   let destroyed = false;
@@ -54,6 +58,7 @@ export function mount(host, { call, itemId, priority, prevId = null, nextId = nu
   let curPrev = prevId;
   let curNext = nextId;
   let curStale = stale === true; // the list has not been read again since a change: the two ids above may be wrong
+  let curFiltered = filtered === true; // the board is showing a search's matches: moving is off until it is cleared
   let refocusSelect = false;
 
   function put(next) {
@@ -65,12 +70,13 @@ export function mount(host, { call, itemId, priority, prevId = null, nextId = nu
   const setReason = (el, text) => el.replaceChildren(...(text ? [document.createTextNode(text)] : []));
 
   function syncMoveButtons() {
-    const known = !busy && !curStale;
+    const known = !busy && !curStale && !curFiltered;
     upBtn.setAttribute("aria-disabled", known && curPrev !== null ? "false" : "true");
     downBtn.setAttribute("aria-disabled", known && curNext !== null ? "false" : "true");
     setReason(upWhy, known && curPrev === null ? MOVE_UP_FIRST_SENTENCE : "");
     setReason(downWhy, known && curNext === null ? MOVE_DOWN_LAST_SENTENCE : "");
     setReason(staleWhy, !busy && curStale ? MOVE_STALE_SENTENCE : "");
+    setReason(filteredWhy, !busy && !curStale && curFiltered ? MOVE_FILTERED_SENTENCE : "");
   }
 
   const select = h(
@@ -87,14 +93,16 @@ export function mount(host, { call, itemId, priority, prevId = null, nextId = nu
   const downWhy = h("p", { class: "pl-muted", id: downWhyId, "data-testid": "pl-priority-move-down-why" });
   const staleWhyId = "pl-priority-move-stale-" + itemId;
   const staleWhy = h("p", { class: "pl-muted", id: staleWhyId, role: "status", "data-testid": "pl-priority-move-stale" });
+  const filteredWhyId = "pl-priority-move-filtered-" + itemId;
+  const filteredWhy = h("p", { class: "pl-muted", id: filteredWhyId, role: "status", "data-testid": "pl-priority-move-filtered" });
   // aria-disabled, not disabled: a disabled button drops keyboard focus while the request is out (criterion 9: an
   // unavailable button still takes focus and states why, and pressing it changes nothing).
-  const upBtn = h("button", { type: "button", class: "pl-act", "data-testid": "pl-priority-move-up", "aria-describedby": upWhyId + " " + staleWhyId, onClick: () => move("up") }, "Move up");
-  const downBtn = h("button", { type: "button", class: "pl-act", "data-testid": "pl-priority-move-down", "aria-describedby": downWhyId + " " + staleWhyId, onClick: () => move("down") }, "Move down");
+  const upBtn = h("button", { type: "button", class: "pl-act", "data-testid": "pl-priority-move-up", "aria-describedby": upWhyId + " " + staleWhyId + " " + filteredWhyId, onClick: () => move("up") }, "Move up");
+  const downBtn = h("button", { type: "button", class: "pl-act", "data-testid": "pl-priority-move-down", "aria-describedby": downWhyId + " " + staleWhyId + " " + filteredWhyId, onClick: () => move("down") }, "Move down");
   syncMoveButtons();
   const label = h("label", null, "Priority ", select);
   // The reasons stand under both buttons, so the two buttons stay side by side.
-  const moveGroup = h("div", { role: "group", "aria-label": "Move in the queue" }, h("div", { class: "pl-op-buttons" }, upBtn, downBtn), upWhy, downWhy, staleWhy);
+  const moveGroup = h("div", { role: "group", "aria-label": "Move in the queue" }, h("div", { class: "pl-op-buttons" }, upBtn, downBtn), upWhy, downWhy, staleWhy, filteredWhy);
   host.replaceChildren(h("div", { "data-testid": "pl-priority-panel" }, label, moveGroup, errEl, liveEl));
 
   // The board is read again after a save or a refusal even when this pane has been left in the meantime (`destroyed`);
@@ -136,7 +144,7 @@ export function mount(host, { call, itemId, priority, prevId = null, nextId = nu
   }
 
   async function move(direction) {
-    if (busy || destroyed || curStale) return;
+    if (busy || destroyed || curStale || curFiltered) return;
     const target = direction === "up" ? itemId : curNext;
     const before = direction === "up" ? curPrev : itemId;
     if (target === null || before === null) return;
@@ -160,10 +168,11 @@ export function mount(host, { call, itemId, priority, prevId = null, nextId = nu
       if (busy) held = normalize(next);
       else put(normalize(next));
     },
-    setMoveTargets(nextPrevId, nextNextId, nextStale = false) {
+    setMoveTargets(nextPrevId, nextNextId, nextStale = false, nextFiltered = false) {
       curPrev = nextPrevId ?? null;
       curNext = nextNextId ?? null;
       curStale = nextStale === true;
+      curFiltered = nextFiltered === true;
       syncMoveButtons();
     },
     destroy() {

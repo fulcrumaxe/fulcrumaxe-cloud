@@ -316,7 +316,8 @@ test.describe("D#37 WS-F1a: Pipeline app (mocked API)", () => {
     expect(mock.requests.length).toBe(before);
     const text = await page.locator(WIN).innerText();
     expect(text).not.toMatch(/Terminal|Cancel|Retry|Run in|agent/i);
-    expect(await page.locator(`${WIN} .pl-app button`).allInnerTexts()).toEqual(["Needs you (3)", "acme/docs #42\nAdd a dark mode toggle\nFeature"]); // the one header button (D#37 WS-F1d), then the card
+    // The header button (D#37 WS-F1d), then the board search's Clear button (D#1028), then the card.
+    expect(await page.locator(`${WIN} .pl-app button`).allInnerTexts()).toEqual(["Needs you (3)", "Clear", "acme/docs #42\nAdd a dark mode toggle\nFeature"]);
   });
 
   test("a mocked 401 on the list shows the app's own error line and never 'Reload the page'", async ({ page }) => {

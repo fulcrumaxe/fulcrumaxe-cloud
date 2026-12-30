@@ -7,7 +7,28 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ACTIVE_STAGES, COLUMNS, KIND_LABELS, POLL_MS, cleanTitle, closedStamp, columnOf, createBoard, getAllPages, groupByColumn, isUuid, itemHeading, kindLabel, sameItems, verdictFor } from "../apps/pipeline/pipeline-storage.js";
+import {
+  ACTIVE_STAGES,
+  COLUMNS,
+  KIND_LABELS,
+  POLL_MS,
+  buildSearchHaystack,
+  cleanTitle,
+  closedStamp,
+  columnOf,
+  createBoard,
+  createSearchIndex,
+  getAllPages,
+  groupByColumn,
+  isUuid,
+  itemHeading,
+  itemMatchesSearch,
+  kindLabel,
+  parseSearchTerms,
+  sameItems,
+  termMatchesNumber,
+  verdictFor,
+} from "../apps/pipeline/pipeline-storage.js";
 
 // The server's rule is read as text, not imported: the app declares no dependency on @fx/core, and the rule is a plain predicate.
 const SERVER_TITLE_SRC = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "core", "src", "work-items", "title.ts"), "utf8");
@@ -636,5 +657,68 @@ describe("the polling fallback (a lost live connection must not leave the board 
     expect(sameItems(a, new Map([["x", { id: "x", stage: "triaged" }]]))).toBe(true);
     expect(sameItems(a, new Map([["x", { id: "x", stage: "merged" }]]))).toBe(false);
     expect(sameItems(a, new Map())).toBe(false);
+  });
+});
+
+// D#1028: the board search field's browser-side matching on title and number (api-q's server `q` and the
+// description predicate are the other two planned PRs). parseSearchTerms, buildSearchHaystack, termMatchesNumber
+// and itemMatchesSearch have no DOM of their own, so they are tested straight, like the rest of this file.
+describe("the board search's title/number matching (D#1028)", () => {
+  it("parseSearchTerms splits on whitespace and treats empty or whitespace-only text as no search", () => {
+    expect(parseSearchTerms("")).toEqual([]);
+    expect(parseSearchTerms("   ")).toEqual([]);
+    expect(parseSearchTerms(null)).toEqual([]);
+    expect(parseSearchTerms("fix   the   bug")).toEqual(["fix", "the", "bug"]);
+    expect(parseSearchTerms("  leading and trailing  ")).toEqual(["leading", "and", "trailing"]);
+  });
+
+  it("termMatchesNumber matches the item's whole issue_number, with or without a leading #, never a prefix", () => {
+    expect(termMatchesNumber("102", 102)).toBe(true);
+    expect(termMatchesNumber("#102", 102)).toBe(true);
+    expect(termMatchesNumber("102", 1023)).toBe(false); // criterion 3: "102" does not match #1023
+    expect(termMatchesNumber("1023", 102)).toBe(false);
+    expect(termMatchesNumber("##102", 102)).toBe(false);
+    expect(termMatchesNumber("abc", 102)).toBe(false);
+    expect(termMatchesNumber("102", null)).toBe(false);
+  });
+
+  it("buildSearchHaystack lowercases the cleaned title (never raw whitespace or invisible marks) and keeps the whole number", () => {
+    expect(buildSearchHaystack({ title: "  Fix the\u200bLogin Bug  ", issue_number: 42 })).toEqual({ title: "fix the login bug", number: 42 });
+    expect(buildSearchHaystack({ title: null, issue_number: "42" })).toEqual({ title: "", number: null });
+  });
+
+  it("itemMatchesSearch requires every term to match, in any order, on the title (a case-insensitive part of a word) or the number", () => {
+    const haystack = buildSearchHaystack({ title: "Fix the Login Bug", issue_number: 102 });
+    expect(itemMatchesSearch(haystack, [])).toBe(true); // no search at all
+    expect(itemMatchesSearch(haystack, ["login"])).toBe(true);
+    expect(itemMatchesSearch(haystack, ["LOGIN"])).toBe(true);
+    expect(itemMatchesSearch(haystack, ["log"])).toBe(true); // a part of a word is enough
+    expect(itemMatchesSearch(haystack, ["bug", "login"])).toBe(true); // any order
+    expect(itemMatchesSearch(haystack, ["bug", "nope"])).toBe(false); // one term holds, the other does not
+    expect(itemMatchesSearch(haystack, ["#102"])).toBe(true);
+    expect(itemMatchesSearch(haystack, ["102"])).toBe(true);
+    expect(itemMatchesSearch(haystack, ["1023"])).toBe(false);
+  });
+
+  it("createSearchIndex builds a haystack once per item object and rebuilds only when the item at that id is a new object", () => {
+    const index = createSearchIndex();
+    const a1 = { id: "a", title: "Fix the login bug", issue_number: 1 };
+    const h1 = index.haystackFor(a1);
+    expect(index.haystackFor(a1)).toBe(h1); // same object in, same haystack out -- not rebuilt
+    const a2 = { id: "a", title: "A different title entirely", issue_number: 1 }; // same id, a new object (a new list read)
+    const h2 = index.haystackFor(a2);
+    expect(h2).not.toBe(h1);
+    expect(h2.title).toBe("a different title entirely");
+  });
+
+  it("createSearchIndex.prune drops ids the board no longer holds", () => {
+    const index = createSearchIndex();
+    const a = { id: "a", title: "x", issue_number: 1 };
+    const b = { id: "b", title: "y", issue_number: 2 };
+    const hb1 = index.haystackFor(b);
+    index.haystackFor(a);
+    index.prune(new Map([["a", a]])); // b was dropped from the board
+    const bAgain = { id: "b", title: "y", issue_number: 2 };
+    expect(index.haystackFor(bAgain)).not.toBe(hb1); // b's entry was pruned, so this rebuilds rather than reusing it
   });
 });

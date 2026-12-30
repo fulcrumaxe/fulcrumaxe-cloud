@@ -1391,6 +1391,7 @@ export function createInsightPanel(deps) {
         prevId: moveNeighbors && moveNeighbors.prevId,
         nextId: moveNeighbors && moveNeighbors.nextId,
         stale: !!(moveNeighbors && moveNeighbors.stale),
+        filtered: !!(moveNeighbors && moveNeighbors.filtered),
         onSaved: (id) => deps.onPrioritySaved && deps.onPrioritySaved(id),
         onMoved: () => deps.onPriorityMoved && deps.onPriorityMoved(),
         onRefusal: () => deps.onPriorityRefusal && deps.onPriorityRefusal(),
@@ -1897,15 +1898,17 @@ export function createInsightPanel(deps) {
       if (priorityPanel && item) priorityPanel.show(item.priority);
     },
     /**
-     * Tells the Move up / Move down buttons which cards they would now swap with -- `{ prevId, nextId }`, either
-     * one null at the end of a priority band, or null altogether while the choice is hidden. Called on every
-     * paint() (pipeline-app.js), since another card's move can change the open item's neighbours with neither its
-     * own `updated_at`, `stage` nor `priority` changing. Never rebuilds the buttons, so a held focus and an
+     * Tells the Move up / Move down buttons which cards they would now swap with -- `{ prevId, nextId, stale,
+     * filtered }`, either id null at the end of a priority band, or null altogether while the choice is hidden.
+     * Called on every paint() (pipeline-app.js), since another card's move can change the open item's neighbours
+     * with neither its own `updated_at`, `stage` nor `priority` changing; `filtered` is D#1028's board search --
+     * true whenever the field holds text, which the neighbours themselves are never read from (pipeline-app.js
+     * reads them from the board's unfiltered grouping). Never rebuilds the buttons, so a held focus and an
      * in-flight save are untouched.
      */
     setMoveNeighbors(n) {
       moveNeighbors = n;
-      if (priorityPanel) priorityPanel.setMoveTargets(n && n.prevId, n && n.nextId, !!(n && n.stale));
+      if (priorityPanel) priorityPanel.setMoveTargets(n && n.prevId, n && n.nextId, !!(n && n.stale), !!(n && n.filtered));
     },
     /** For tests: the current view-state. */
     getState: () => state,

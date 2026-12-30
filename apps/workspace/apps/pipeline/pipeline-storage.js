@@ -104,6 +104,56 @@ export function itemHeading(item, repos) {
   return { repo, number, title, kind };
 }
 
+/**
+ * D#1028: the board's "Find a work item" field (pipeline-app.js) splits typed text into whitespace-separated terms;
+ * empty or whitespace-only text is no search at all. The same split the server's own `q` reading will use.
+ */
+export function parseSearchTerms(text) {
+  if (typeof text !== "string") return [];
+  const trimmed = text.trim();
+  return trimmed === "" ? [] : trimmed.split(/\s+/);
+}
+
+/** A term matches a number only when, after an optional leading "#", it is all digits and equals the item's whole issue_number: "102" does not match #1023. */
+export function termMatchesNumber(term, issueNumber) {
+  if (!Number.isInteger(issueNumber)) return false;
+  const digits = term.startsWith("#") ? term.slice(1) : term;
+  return digits !== "" && /^[0-9]+$/.test(digits) && Number(digits) === issueNumber;
+}
+
+/** The lowercased title (the one a card shows) and the whole issue number a term is tested against. */
+export function buildSearchHaystack(item) {
+  return { title: (cleanTitle(item.title) || "").toLowerCase(), number: Number.isInteger(item.issue_number) ? item.issue_number : null };
+}
+
+/** True when every term matches the item's title (a case-insensitive substring, a part of a word enough) or its number. */
+export function itemMatchesSearch(haystack, terms) {
+  return terms.every((term) => haystack.title.includes(term.toLowerCase()) || termMatchesNumber(term, haystack.number));
+}
+
+/**
+ * A per-item haystack cache, keyed by id: `haystackFor` rebuilds only when the item at that id is a different object
+ * than the one it last built from, which board.getState().items already guarantees stays the same reference across
+ * a list read that left that item unchanged (D#1028, see loadList's own `have && stamp(have) > stamp(row)` above).
+ * A keystroke that re-filters the board therefore never rebuilds a haystack it already has.
+ */
+export function createSearchIndex() {
+  const cache = new Map(); // id -> { item, haystack }
+  return {
+    haystackFor(item) {
+      const prev = cache.get(item.id);
+      if (prev && prev.item === item) return prev.haystack;
+      const haystack = buildSearchHaystack(item);
+      cache.set(item.id, { item, haystack });
+      return haystack;
+    },
+    /** Drops cached entries for ids the board no longer holds, so a long session does not grow the cache forever. */
+    prune(liveIds) {
+      for (const id of [...cache.keys()]) if (!liveIds.has(id)) cache.delete(id);
+    },
+  };
+}
+
 const COLUMN_OF = new Map(COLUMNS.flatMap((c) => c.stages.map((s) => [s, c.id])));
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_PAGES = 40;
