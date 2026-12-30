@@ -15,6 +15,7 @@ import {
   fixDescentBody,
   onlyBaseMergedBody,
   mergeGateBody,
+  closingCheckBody,
   mergeOrderBody,
   prFoundBody,
   recordMergeOnlyBody,
@@ -538,6 +539,11 @@ export async function advanceMergeOrderStep(accountId: string, userId: string, w
 export async function advanceMergeGateStep(accountId: string, userId: string, workItemId: string, haltEpoch: number, prNumber: number): Promise<GateOut> {
   "use step";
   return mergeGateBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, prNumber);
+}
+
+export async function advanceClosingCheckStep(accountId: string, userId: string, workItemId: string, haltEpoch: number, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "held"> {
+  "use step";
+  return closingCheckBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, input);
 }
 
 /** D#519 MQ3-b-2b: puts a hosted, unpaired item's approved pull request in its repo's merge queue (`queued: false`: the direct gate applies). */
@@ -2354,6 +2360,11 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
   // `again` is that pending look; `lookedAgain` holds the heads already given theirs (workflow state, rebuilt by a replay from the same step results).
   let again: { head: string; roles: string[]; passes: Array<{ role: string; runId: string }>; n: number; redChecks: boolean } | null = null;
   const lookedAgain = new Set<string>();
+  // The last planned part of a split change, where something was left to a part, gets a full review of a head that holds them all before the gate is asked
+  // (advanceClosingCheck): once per head. `fullReview` is the head that must not be passed by the merge-only re-check.
+  let fullReview: string | null = null;
+  const closingCheck = (pr: { number: number; headSha: string; branch: string }) =>
+    ctx.child ? advanceClosingCheckStep(accountId, userId, workItemId, args.haltEpoch, { headSha: pr.headSha, prNumber: pr.number, branch: pr.branch }) : Promise.resolve("none" as const);
   // Asked at most once after a wait: a round that could not start then is not asked for again by this workflow.
   let askDue = true;
   // The failed tests the last fix round was told about, as hashes: a test red again after it is named as such to the next one. Held by this run of the
@@ -2386,13 +2397,16 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     let plan = await advanceReviewPlanStep(accountId, userId, workItemId, args.haltEpoch, ctx, found, false);
     // D#598 P7c: a head that is only a merge of the base branch into the reviewed one gets the delta re-check, not a full review: no reviewer runs,
     // the reviewed head's passes stand for it, and the merge gate follows. A head with any code change falls through to the full review below.
-    if (again === null) {
+    if (again === null && fullReview !== pr.headSha) {
       const delta = await recheckMergeOnly(args, { headSha: pr.headSha, prNumber: pr.number, baseRef: pr.baseRef, requiredRoles: plan.roles });
       if (delta.decision === "halted") return haltedEnd(args, "review");
       // The head moved while the re-check waited for CI: nothing was recorded; look at the new head.
       if (delta.decision === "head_moved") continue;
       if (delta.decision === "all_passed") {
         await advanceLogStep("advance.reviewed", { work_item_id: workItemId, round: attempt, rereview, pr: pr.number, head: pr.headSha.slice(0, 12), decision: "merge_only", recorded: "" });
+        const owed = await closingCheck(pr);
+        if (owed === "review") fullReview = pr.headSha;
+        if (owed === "review" || owed === "updated") continue;
         const done = await mergeAfterPass(args, pr);
         if (done !== null) return done;
         continue;
@@ -2463,6 +2477,8 @@ async function reviewPhase(args: AdvanceStartArgs, pinned: number | null): Promi
     // D#598 P7b: the head moved while the round waited for CI (a push to the pull request): nothing was recorded; review the new head.
     if (round.decision === "head_moved") continue;
     if (round.decision === "all_passed") {
+      // The base was just merged in: the new head is reviewed. Anything else that is still owed stops at the gate.
+      if ((await closingCheck(pr)) === "updated") continue;
       const done = await mergeAfterPass(args, pr);
       if (done !== null) return done;
       continue;

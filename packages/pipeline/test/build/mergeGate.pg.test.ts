@@ -998,6 +998,44 @@ describe("H14b merge gate: table [pg]", () => {
       expect(github.humanMarks[0]!.reasons).toContain("behaviour_unshown");
     });
 
+    it.each([
+      ["as it is", {}, true, ["left_out_unproven"]],
+      ["of a paired item, whose public head is not the reviewed one, after a look at the whole change", { paired: true, looked: true }, true, []],
+      ["of a paired item with no look", { paired: true }, true, ["left_out_unproven"]],
+      ["where a person merges anyway", {}, false, ["auto_merge_not_allowed", "left_out_unproven"]],
+    ] as const)("a last planned part whose sibling merged after its review, with something left to a part: %s", async (_name, how: { paired?: boolean; looked?: boolean }, auto, reasons) => {
+      // A paired item: the reviews ran on the private head (HEAD), and the pull request that merges has another.
+      const merging = how.paired === true ? "9".repeat(40) : HEAD;
+      const { world, github } = await ready({ queueMode: "queue", pr: { ...openPr(), headSha: merging }, ciBySha: { [merging]: greenCi(merging) } });
+      const item = async (key: string | null, parent: string | null) =>
+        (await db.admin.query<{ id: string }>(
+          "INSERT INTO work_items (account_id, repo_id, kind, provenance, title, parent_id, planned_pr_key) SELECT account_id, repo_id, 'feature', 'internal', 't', $2, $3 FROM work_items WHERE id = $1 RETURNING id",
+          [world.workItemId, parent, key])).rows[0]!.id;
+      const parent = await item(null, null);
+      // A part is made by a person's approval and keeps its key; these rows are written past that, only to have a family.
+      await db.admin.query("BEGIN");
+      await db.admin.query("SET LOCAL session_replication_role = replica");
+      await db.admin.query("UPDATE work_items SET parent_id = $2, planned_pr_key = 'api', gh_number = NULL WHERE id = $1", [world.workItemId, parent]);
+      const sibling = await item("ui", parent);
+      await db.admin.query("COMMIT");
+      await db.admin.query(
+        `INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, dedupe_key) VALUES ($1, $2, 'review_verdicts', 'left_to_parts', '{c0_api}', 'left')`, [world.accountId, sibling]);
+      await db.admin.query(
+        `INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref, merged_into_default) VALUES ($1, $2, 'pr_opened', 'merged', now(), 'webhook', 'x', true)`, [world.accountId, sibling]);
+      await db.admin.query("UPDATE work_items SET stage = 'merged' WHERE id = $1", [sibling]);
+      if (how.looked === true) {
+        // Started after the sibling's merge: a full look at the whole change.
+        await insertRun(world, pass("acceptance-tester", { createdAtLiteral: new Date(Date.now() + 60_000).toISOString() }));
+      }
+      const deps = makeDeps(github, undefined, []);
+      const result = await runMergeGate(auto ? deps : { ...deps, isAutoMergeAllowed: async () => false }, { ...inputFor(world, {}), ...(how.paired === true ? { reviewedHeadSha: HEAD } : {}) });
+      if (reasons.length === 0) expect(github.humanMarks.flatMap((m) => m.reasons)).not.toContain("left_out_unproven");
+      else {
+        expect(result.outcome).toBe("ready_human_merges");
+        expect(github.humanMarks[0]!.reasons).toEqual(reasons);
+      }
+    });
+
     it("a note that there was no list holds nothing", async () => {
       const { world, github } = await ready({ queueMode: "queue" });
       await db.admin.query(

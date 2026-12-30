@@ -6,7 +6,7 @@ import { advanceActionFor, type AdvanceAction } from "@fx/core/src/work-items/ad
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
 import { gapsFinding, readNewestGaps } from "@fx/core/src/work-items/behaviourList.js";
-import { judgeRunPartClaims, readPartContext, type PartContext } from "@fx/core/src/work-items/partContext.js";
+import { judgeRunPartClaims, readClosingState, readPartContext, type PartContext } from "@fx/core/src/work-items/partContext.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { NO_VERDICT_ESCALATION_CODE, readBranchAnswerRound, readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import { VERDICT_ROLES } from "@fx/core/src/work-items/verdictRoles.js";
@@ -870,6 +870,8 @@ export interface AdvanceFacade {
   advanceLoadSpecText(who: AdvanceStepWho, expectedVersion: number): Promise<{ version: number; body: string; promptBody?: string; sha256?: string; privatePaths?: string[]; requestNotes?: Array<{ at: string; text: string }>; parts?: PartContext } | null>;
   /** What the tester's run claimed for another planned part and code did not accept, as findings for a fix round. Empty for any other item. */
   advancePartFindings?(who: AdvanceStepWho, runId: string): Promise<string[]>;
+  /** Whether the last planned part still owes a look at the whole change, and what was done for it (advanceClosingCheck). */
+  advanceClosingCheck?(who: AdvanceStepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "held">;
   /** A paired repository's private-only paths, for a prompt written before there is a Spec to load (the short Spec's). Empty when the item's repository is not paired. */
   advancePrivatePaths?(who: AdvanceStepWho): Promise<string[]>;
   /** What the newest reviewed head's list of behaviours does not show, as one finding; null where nothing is open. For a fix round a person asked for. */
@@ -1971,6 +1973,28 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     }
   }
 
+  /**
+   * The part that comes last, after every round that passed (partContext.ts `readClosingState`). `updated`: the base was merged into its branch, so the new head
+   * is reviewed with the other parts' work in it. `review`: the branch already holds the base, and a full review of this head is the look still owed. `held`: it
+   * cannot be had here (a paired repository, whose public copy this does not update; a conflict; a part closed without a merge) and the merge gate holds.
+   */
+  async function advanceClosingCheck(who: AdvanceStepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "held"> {
+    if (!UUID_RE.test(who.accountId) || !UUID_RE.test(who.workItemId)) return "none";
+    const found = await withTenant(runnerPool, who.accountId, async (client) => {
+      const state = await readClosingState(client, who.accountId, who.workItemId);
+      if (state !== "needed") return { state, repo: null };
+      const r = await client.query<{ id: string; gh_owner: string; gh_name: string }>(
+        `SELECT r.id, r.gh_owner, r.gh_name FROM work_items w JOIN repos r ON r.id = w.repo_id AND r.account_id = w.account_id
+          WHERE w.id = $2 AND w.account_id = $1 AND NOT EXISTS (SELECT 1 FROM repo_pairing p WHERE p.repo_id = w.repo_id AND p.account_id = w.account_id)`, [who.accountId, who.workItemId]);
+      return { state, repo: r.rows[0] ?? null };
+    });
+    if (found.state === "none") return "none";
+    if (found.repo === null) return "held";
+    const sync = await syncRunBranch(runnerPool, deps.fixHeads, who, { repo: { id: found.repo.id, owner: found.repo.gh_owner, name: found.repo.gh_name }, pr: { number: input.prNumber, branch: input.branch }, liveHead: input.headSha, moveToNeedsPerson: false, attempt: `closing:${input.headSha}`, quiet: true });
+    if (!sync.ok) return "held";
+    return sync.synced ? "updated" : "review";
+  }
+
   async function advanceRecordMergeOnly(who: AdvanceStepWho, input: Omit<AdvanceMergeOnlyInput, "accountId" | "workItemId">): Promise<AdvanceMergeOnlyResult | { decision: "refused"; reason: string }> {
     if (!deps.review) return { decision: "refused", reason: "review_unavailable" };
     const sane =
@@ -2824,6 +2848,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     },
     advanceRecordRound,
     advanceRecordMergeOnly,
+    advanceClosingCheck,
     advanceFailedChecks,
     advanceStartFix,
     capacityClaimPass,

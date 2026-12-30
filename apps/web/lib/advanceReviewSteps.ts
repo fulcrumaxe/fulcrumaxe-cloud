@@ -57,6 +57,7 @@ export type ReviewWorker = Pick<
   | "advanceLoadSpecText"
   | "advanceOpenGaps"
   | "advancePartFindings"
+  | "advanceClosingCheck"
   | "advanceStartRun"
   | "advanceRunOutcome"
   | "advanceHaltUnpublished"
@@ -661,6 +662,11 @@ export async function mergeOrderBody(worker: ReviewWorker | null, who: StepWho):
   if (!worker) return { state: "refused", code: "worker_unavailable" };
   const out = await worker.advanceMergeOrder(who);
   return { state: out.state, code: out.code, ...(out.gateRecorded !== undefined ? { gateRecorded: out.gateRecorded } : {}) };
+}
+
+export async function closingCheckBody(worker: ReviewWorker | null, who: StepWho, input: { headSha: string; prNumber: number; branch: string }): Promise<"none" | "updated" | "review" | "held"> {
+  // Without it the gate still holds what was not looked at.
+  return (await worker?.advanceClosingCheck?.(who, input)) ?? "none";
 }
 
 export async function mergeGateBody(worker: ReviewWorker | null, who: StepWho, prNumber: number, expectedSignals?: readonly string[]): Promise<GateOut> {

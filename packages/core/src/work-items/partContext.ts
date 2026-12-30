@@ -8,6 +8,7 @@
  * Merged means merged into the default branch, read from the database's own transitions.
  */
 import type { PoolClient } from 'pg';
+import { originKeySql } from '../runActions/retryKind.js';
 import { recordDriverEvent } from './driverEvents.js';
 import { cleanWorkItemTitle } from './title.js';
 
@@ -73,10 +74,15 @@ export interface PartClaim {
   what: string;
 }
 
+/** The ways of writing that nothing is left out, and no others: absent, the word `none`, an empty text, an empty object. */
+const saysNothing = (raw: unknown): boolean =>
+  raw === undefined || raw === null || (typeof raw === 'string' && ['', 'none'].includes(raw.trim().toLowerCase())) ||
+  (typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length === 0);
+
 /** `unreadable`: what was written there and is no claim. It is never nothing: the tester meant to leave something out, so it counts as not accepted. */
 export function readPartClaims(envelope: Record<string, unknown> | null): { claims: PartClaim[]; unreadable: number } {
   const raw = envelope !== null && typeof envelope === 'object' && Object.hasOwn(envelope, LEFT_TO_PARTS_KEY) ? envelope[LEFT_TO_PARTS_KEY] : undefined;
-  if (raw === undefined || raw === null) return { claims: [], unreadable: 0 };
+  if (saysNothing(raw)) return { claims: [], unreadable: 0 };
   if (!Array.isArray(raw)) return { claims: [], unreadable: 1 };
   const claims: PartClaim[] = [];
   let unreadable = Math.max(0, raw.length - MAX_PART_CLAIMS);
@@ -136,24 +142,141 @@ export async function settlePartClaims(client: PoolClient, accountId: string, at
   return judged;
 }
 
-/** A kept claim as a plain code for the driver event: a part's key holds no `_`, so `-` can be written as one. */
-export const partClaimCode = (c: PartClaim): string => `c${c.at}_${c.part.replace(/-/g, '_')}`;
+/** A short review of a merge commit (keyed `delta:`) looks at that commit only, and so does a run that goes on with a cut-off one. `r`: the alias of the run. */
+const shortReviewSql = (r: string): string => `COALESCE(starts_with(${originKeySql(`${r}.id`)}, 'advance:' || ${r}.work_item_id::text || ':delta:'), false)`;
 
 /**
- * The card's sentence: what the newest tester run left to another part. Null where its record names nothing. A short review of a merge commit (keyed `delta:`)
- * looks at that commit only, so one that names nothing does not take away what the full review left; one that names something records it anew.
+ * What this item's passes still leave to other parts: the accepted claims of its newest full acceptance review and of every short review since. A short review looks
+ * at one merge commit, so what it does not name again stands; a newer full review replaces it all.
  */
-export async function readLeftToPartsSentence(client: PoolClient, workItemId: string): Promise<string | null> {
+export async function readOpenLeftClaims(client: PoolClient, workItemId: string): Promise<PartClaim[]> {
   const { rows } = await client.query<{ reasons: string[]; envelope: Record<string, unknown> | null }>(
     `SELECT n.reasons, r.envelope FROM work_item_driver_events n JOIN agent_runs r ON r.id = n.run_id AND r.account_id = n.account_id
       WHERE n.work_item_id = $1::uuid AND n.kind = 'review_verdicts' AND n.code = '${LEFT_TO_PARTS_CODE}'
-        AND NOT EXISTS (SELECT 1 FROM agent_runs x WHERE x.account_id = r.account_id AND x.work_item_id = r.work_item_id AND x.role = r.role AND x.status = 'succeeded' AND x.created_at > r.created_at
-                          AND NOT EXISTS (SELECT 1 FROM agent_run_idempotency_keys k WHERE k.account_id = x.account_id AND k.run_id = x.id AND starts_with(k.idempotency_key, 'advance:' || x.work_item_id::text || ':delta:')))
-      ORDER BY n.seq DESC LIMIT 1`, [workItemId]);
-  const row = rows[0];
-  if (row === undefined) return null;
-  const { claims } = readPartClaims(row.envelope);
-  const named = claims.filter((c) => row.reasons.includes(partClaimCode(c)));
+        AND r.created_at >= COALESCE((SELECT max(x.created_at) FROM agent_runs x WHERE x.account_id = r.account_id AND x.work_item_id = r.work_item_id AND x.role = r.role
+                                       AND x.status = 'succeeded' AND NOT ${shortReviewSql('x')}), '-infinity'::timestamptz)
+      ORDER BY n.seq`, [workItemId]);
+  const open = new Map<string, PartClaim>();
+  for (const row of rows) {
+    for (const c of readPartClaims(row.envelope).claims) if (row.reasons.includes(partClaimCode(c))) open.set(`${c.part} ${c.criterion ?? c.what}`, c);
+  }
+  return [...open.values()];
+}
+
+/**
+ * Whether a part still owes a look before it merges, against the parts as they stand now. It does where something it leaves open names a part that has merged since,
+ * and the last part does where anything was left to a part anywhere in the change. `needed`: no full acceptance review was started since the last other part merged
+ * or closed and since the builder last ran, or the newest run claims what is not accepted. A look stays good on a later head (the base merged in) while the parts stand
+ * as they did. `closed_part`: a named part ended
+ * without a merge. `mutual`: a named part that is still open leaves something to this one (directly or through others), so neither would be looked at. `none`
+ * otherwise. It only ever adds a hold.
+ */
+export type ClosingState = 'none' | 'needed' | 'closed_part' | 'mutual';
+
+export interface Closing {
+  state: ClosingState;
+  /** What is left and to which part, for the card: the point (empty where no record of it can be read) and how that part stands. */
+  left: Array<{ part: string; point: string; partState: PartState | 'this' }>;
+}
+
+const pointOf = (c: PartClaim): string => (c.criterion === null ? c.what : `criterion ${c.criterion}`);
+
+export async function readClosing(client: PoolClient, accountId: string, workItemId: string): Promise<Closing> {
+  const nothing: Closing = { state: 'none', left: [] };
+  const ctx = await readPartContext(client, accountId, workItemId);
+  if (ctx === null) return nothing;
+  // Judged here too, read-only, so that a run no round has recorded cannot pass the gate.
+  const newest = (await client.query<{ id: string }>(
+    "SELECT id FROM agent_runs WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND role = 'acceptance-tester' AND status = 'succeeded' ORDER BY created_at DESC, id DESC LIMIT 1", [accountId, workItemId])).rows[0];
+  const judged = newest === undefined ? null : await judgeRunPartClaims(client, accountId, workItemId, newest.id);
+  const claims = [...(await readOpenLeftClaims(client, workItemId)), ...(judged?.kept ?? [])];
+  const own = claims.map((c) => c.part);
+  // Every part's work item, by key, to read what an open one leaves in turn.
+  const items = (await client.query<{ id: string; key: string }>(
+    `SELECT c.id, c.planned_pr_key AS key FROM work_items c JOIN work_items me ON me.account_id = c.account_id AND me.parent_id = c.parent_id
+      WHERE me.account_id = $1::uuid AND me.id = $2::uuid AND c.planned_pr_key IS NOT NULL AND c.follow_up_id IS NULL`, [accountId, workItemId])).rows;
+  if (pendingParts(ctx).length === 0) {
+    // The last part: whatever any part ever left, repeated by a later review or not.
+    const { rows } = await client.query<{ reasons: string[]; envelope: Record<string, unknown> | null }>(
+      `SELECT n.reasons, r.envelope FROM work_item_driver_events n LEFT JOIN agent_runs r ON r.account_id = n.account_id AND r.id = n.run_id
+        WHERE n.account_id = $1::uuid AND n.work_item_id = ANY($2::uuid[]) AND n.kind = 'review_verdicts' AND n.code = '${LEFT_TO_PARTS_CODE}' ORDER BY n.seq`,
+      [accountId, items.map((i) => i.id)]);
+    for (const row of rows) {
+      const said = readPartClaims(row.envelope).claims;
+      for (const code of row.reasons) {
+        const claim = said.find((c) => partClaimCode(c) === code);
+        claims.push(claim ?? { at: 0, part: code.slice(code.indexOf('_') + 1).replace(/_/g, '-'), criterion: null, what: '' });
+      }
+    }
+  }
+  // `this`: left to this part itself by another one.
+  const stateOf = new Map<string, PartState | 'this'>([...ctx.others.map((p) => [p.key, p.state] as const), [ctx.key, 'this']]);
+  const left = new Map<string, Closing['left'][number]>();
+  for (const c of claims) {
+    const partState = stateOf.get(c.part);
+    if (partState !== undefined) left.set(`${c.part} ${pointOf(c)}`, { part: c.part, point: pointOf(c), partState });
+  }
+  const all = [...left.values()];
+  if (all.some((l) => l.partState === 'closed')) return { state: 'closed_part', left: all.filter((l) => l.partState === 'closed') };
+  // Follow what the open parts named here leave, and what those leave: a way back to this part means each waits for the other to merge.
+  const back: Closing['left'] = [];
+  for (const l of all.filter((x) => x.partState === 'open')) {
+    const seen = new Set<string>();
+    const queue = [l.part];
+    while (queue.length > 0 && !seen.has(ctx.key)) {
+      const key = queue.shift()!;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      for (const item of items.filter((i) => i.key === key && stateOf.get(key) === 'open')) {
+        for (const c of await readOpenLeftClaims(client, item.id)) {
+          if (c.part === ctx.key) seen.add(ctx.key);
+          else queue.push(c.part);
+        }
+      }
+    }
+    if (seen.has(ctx.key)) back.push(l);
+  }
+  if (back.length > 0) return { state: 'mutual', left: back };
+  const unaccepted = (judged?.rejected.length ?? 0) > 0;
+  const lastPart = pendingParts(ctx).length === 0 && all.length > 0;
+  if (!unaccepted && !lastPart && !ctx.others.some((p) => p.state === 'merged' && own.includes(p.key))) return nothing;
+  if (!unaccepted) {
+    // A short review is not that look.
+    const looked = await client.query(
+      `SELECT 1 FROM agent_runs r
+        WHERE r.account_id = $1::uuid AND r.work_item_id = $2::uuid AND r.role = 'acceptance-tester' AND r.status = 'succeeded'
+          AND r.created_at >= COALESCE((SELECT max(t.created_at) FROM work_item_transitions t
+                                         WHERE t.account_id = r.account_id AND t.work_item_id = ANY($3::uuid[]) AND t.work_item_id <> r.work_item_id
+                                           AND t.to_stage IN ('merged', 'closed', 'closed_unmerged')), '-infinity'::timestamptz)
+          -- Nor does it cover code the builder wrote after it (a fix or conflict round): only a merge of the base leaves it standing.
+          AND r.created_at >= COALESCE((SELECT max(e.created_at) FROM agent_runs e WHERE e.account_id = r.account_id AND e.work_item_id = r.work_item_id AND e.role = 'executor'), '-infinity'::timestamptz)
+          AND NOT ${shortReviewSql('r')}
+        LIMIT 1`, [accountId, workItemId, items.map((i) => i.id)]);
+    if (looked.rows.length > 0) return nothing;
+  }
+  return { state: 'needed', left: all };
+}
+
+export const readClosingState = async (client: PoolClient, accountId: string, workItemId: string): Promise<ClosingState> => (await readClosing(client, accountId, workItemId)).state;
+
+const PART_STANDS: Record<PartState | 'this', string> = { this: 'which is this one', merged: 'which has merged since', closed: 'which was closed without being merged', open: 'which is still open and leaves something to this part too', waiting: 'which is not built yet' };
+
+/** The card's sentence where the merge is held for what was left to a part: each point and the part, and how that part stands. Null where nothing holds it. */
+export async function readClosingSentence(client: PoolClient, accountId: string, workItemId: string): Promise<string | null> {
+  const live = await client.query("SELECT 1 FROM work_items WHERE account_id = $1::uuid AND id = $2::uuid AND stage NOT IN ('merged', 'closed', 'closed_unmerged')", [accountId, workItemId]);
+  if (live.rows.length === 0) return null;
+  const { state, left } = await readClosing(client, accountId, workItemId);
+  if (state === 'none') return null;
+  const named = left.map((l) => `${l.point === '' ? 'something' : l.point}, left to part ${l.part}, ${PART_STANDS[l.partState]}`);
+  return `Not checked, so a person merges: ${named.length > 0 ? named.join('; ') : 'the newest acceptance review leaves something to a part that cannot take it'}.`.slice(0, 1500);
+}
+
+/** A kept claim as a plain code for the driver event: a part's key holds no `_`, so `-` can be written as one. */
+export const partClaimCode = (c: PartClaim): string => `c${c.at}_${c.part.replace(/-/g, '_')}`;
+
+/** The card's sentence: everything this item still leaves to other parts. Null where that is nothing. */
+export async function readLeftToPartsSentence(client: PoolClient, workItemId: string): Promise<string | null> {
+  const named = await readOpenLeftClaims(client, workItemId);
   if (named.length === 0) return null;
   return `Left to other parts of this change: ${named.map((c) => `${c.criterion === null ? c.what : `criterion ${c.criterion}`} (part ${c.part})`).join('; ')}.`.slice(0, 1500);
 }
