@@ -35,6 +35,43 @@ export const raisedPastAskSql = (a: string): string =>
       AND rv.amount_usd >= (SELECT substring(o->>'label' from '^Raise the limit to \\$([0-9]{1,9}\\.[0-9]{2})$')::numeric
                               FROM jsonb_array_elements(${a}.options) o WHERE o->>'id' = '${ENVELOPE_ASK_RAISE}' LIMIT 1))`;
 
+/** The code of the fact written with a question asked at a split, before any part was built (`split_estimate:<ask id>` is its key). */
+export const SPLIT_ESTIMATE_CODE = 'split_estimate_asked';
+export const splitEstimateKey = (askId: string): string => `split_estimate:${askId}`;
+
+/** The question was asked at a split (it carries that fact), whatever has happened since. `a` as above. */
+export const splitAskSql = (a: string): string =>
+  `EXISTS (SELECT 1 FROM work_item_driver_events se WHERE se.account_id = ${a}.account_id AND se.work_item_id = ${a}.work_item_id AND se.kind = 'platform_check'
+       AND se.code = '${SPLIT_ESTIMATE_CODE}' AND se.dedupe_key = 'split_estimate:' || ${a}.id::text)`;
+
+/**
+ * Whether a real shortfall of the item or of one of its parts stands: an open spending question that was not asked at a split, or a refused start that no later
+ * run of the same role has made good. While one does, a split asks nothing: its estimate question would take that one's place and hold nothing.
+ */
+export async function realShortfallStands(client: PoolClient, accountId: string, workItemId: string): Promise<boolean> {
+  const { rows } = await client.query<{ stands: boolean }>(
+    `WITH items AS (SELECT w.id FROM work_items w WHERE w.account_id = $1 AND (w.id = $2 OR (w.parent_id = $2 AND w.planned_pr_key IS NOT NULL))
+                       AND w.stage NOT IN ('merged', 'closed_unmerged', 'closed'))
+     SELECT EXISTS (SELECT 1 FROM items i JOIN decision_asks a ON a.account_id = $1 AND a.work_item_id = i.id AND a.decision_type = 'spend_past_envelope'
+                     WHERE a.state IN ('open', 'overdue') AND NOT ${splitAskSql('a')} AND NOT ${raisedPastAskSql('a')})
+         OR EXISTS (SELECT 1 FROM items i JOIN agent_runs f ON f.account_id = $1 AND f.work_item_id = i.id AND f.status = 'refused_spend'
+                     WHERE NOT EXISTS (SELECT 1 FROM agent_runs l WHERE l.account_id = $1 AND l.work_item_id = i.id AND l.role = f.role AND l.created_at > f.created_at AND ${startedSql('l')}))
+        AS stands`,
+    [accountId, workItemId],
+  );
+  return rows[0]!.stands;
+}
+
+/**
+ * A question asked at the split is about an estimate: nothing has been refused yet, and the parts that fit are built and merged while it is unanswered. It holds
+ * nothing until a start of the item or of a part is refused for money: a refused run does that by itself, and a refusal that writes no run turns the question
+ * into the usual one (envelopeAsk.ts). `a` as above.
+ */
+export const estimateOnlyAskSql = (a: string): string =>
+  `(${splitAskSql(a)}
+    AND NOT EXISTS (SELECT 1 FROM work_items si JOIN agent_runs sr ON sr.account_id = si.account_id AND sr.work_item_id = si.id
+       WHERE si.account_id = ${a}.account_id AND (si.id = ${a}.work_item_id OR si.parent_id = ${a}.work_item_id) AND sr.status = 'refused_spend' AND sr.created_at > ${a}.raised_at))`;
+
 export interface SpendAskFacts {
   workItemId: string;
   envelopeId: string;

@@ -1,5 +1,7 @@
 import type { Pool } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { reportError } from "@fx/telemetry";
+import type { RaiseEnvelopeAsk } from "./envelopeAsk.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { readSpecBuildDecision } from "@fx/core/src/decisions/specBuildDial.js";
@@ -22,7 +24,24 @@ import { EnvelopeBelowFirstRunError, OverAccountBudgetError } from "@fx/api/src/
  */
 export type SplitChildrenResult = { made: number } | { skip: "has_children" | "no_spec" | "already_done" | "not_go" | "no_issue" | "budget_short" };
 
-export async function makeSplitChildrenByDial(pool: Pool, input: { accountId: string; userId: string; workItemId: string; isOperatorAccount?: (accountId: string) => boolean }): Promise<SplitChildrenResult> {
+/**
+ * D#6: the one question at a split. A parent whose limit is an amount a person set, and whose parts are estimated above what is left of it, is asked to raise it now,
+ * before any part is built. It holds nothing: the parts that fit are built while it is unanswered, and as the question stays open no later part asks again. Nothing is
+ * asked when the amount is enough, or when nobody set one. A failure is reported and changes nothing: the usual question still comes when the limit is used up.
+ */
+export async function askAtSplit(pool: Pool, raise: RaiseEnvelopeAsk | null | undefined, input: { accountId: string; userId: string; workItemId: string; isOperatorAccount?: (accountId: string) => boolean }): Promise<void> {
+  if (!raise) return;
+  const { accountId, userId, workItemId } = input;
+  try {
+    const { estimateSplitParts } = await import("@fx/api/src/routes/split-parent-envelope.js");
+    const estimate = await withTenant(pool, accountId, userId, (client) => estimateSplitParts(client, { accountId, workItemId, ...(input.isOperatorAccount ? { operator: input.isOperatorAccount(accountId) } : {}) }));
+    if (estimate) await raise({ accountId, workItemId, runUsd: estimate.usd, split: { parts: estimate.parts } });
+  } catch (err) {
+    reportError(err, { stage: "advance.split_estimate_ask" });
+  }
+}
+
+export async function makeSplitChildrenByDial(pool: Pool, input: { accountId: string; userId: string; workItemId: string; isOperatorAccount?: (accountId: string) => boolean; raiseEnvelopeAsk?: RaiseEnvelopeAsk | null | undefined }): Promise<SplitChildrenResult> {
   const { accountId, userId, workItemId } = input;
   const out = await withTenant(pool, accountId, userId, async (client): Promise<SplitChildrenResult> => {
     // The caller read the decision in an earlier transaction. A halt, a hold, a stage move or a dial change can land in between, so it is read again here, in the transaction
@@ -67,6 +86,10 @@ export async function makeSplitChildrenByDial(pool: Pool, input: { accountId: st
     if (n === 0) throw new Error("split_children_none_made");
     return { made: n };
   });
-  if ("made" in out) void markWorkPending("proposal-verify-sweep");
+  if ("made" in out) {
+    // Before the pass that launches the parts is woken.
+    await askAtSplit(pool, input.raiseEnvelopeAsk, input);
+    void markWorkPending("proposal-verify-sweep");
+  }
   return out;
 }

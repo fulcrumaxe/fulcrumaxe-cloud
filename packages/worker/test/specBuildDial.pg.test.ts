@@ -284,6 +284,26 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
     const splitModule = (published: { status: string; stage: string; version: number }) =>
       createAdvanceModule(writerPool, { starter: { start: async () => ({ runId: randomUUID() }) }, resolveRunSeat: vi.fn(async () => ({ ok: false, reason: "unused" }) as never), startAdvance: async () => undefined, triage: null, spec: (async () => published) as never, registry: {} as unknown as ExecutionTargetRegistry });
 
+    it("the dial's split asks about a person's amount that is too low, once, and asks nothing when nobody set one", async () => {
+      const asks: unknown[] = [];
+      const raise = async (input: unknown) => (asks.push(input), "raised" as const);
+      for (const [amount, expected] of [[0.01, 1], [null, 0]] as const) {
+        const a = await seedAccount(admin, randomUUID());
+        await dial(a, "act");
+        const w = await splitParent(a);
+        if (amount !== null) {
+          const envelope = randomUUID();
+          await admin.query("INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) VALUES ($1, $2, NULL, 'item', $3, 1, $4)", [envelope, a.accountId, amount, a.userId]);
+          await admin.query("UPDATE work_items SET envelope_id = $2 WHERE id = $1", [w.id, envelope]);
+        }
+        asks.length = 0;
+        expect(await makeSplitChildrenByDial(writerPool, { accountId: a.accountId, userId: a.userId, workItemId: w.id, raiseEnvelopeAsk: raise })).toEqual({ made: 3 });
+        expect(await makeSplitChildrenByDial(writerPool, { accountId: a.accountId, userId: a.userId, workItemId: w.id, raiseEnvelopeAsk: raise })).not.toHaveProperty("made");
+        expect(asks).toHaveLength(expected);
+        if (expected === 1) expect(asks[0]).toMatchObject({ workItemId: w.id, split: { parts: 3 } });
+      }
+    });
+
     it("the sweep (Autonomous): children are made once from the NEWEST Spec, in the approver's name, the parent is not built, and a rerun adds nothing", async () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");

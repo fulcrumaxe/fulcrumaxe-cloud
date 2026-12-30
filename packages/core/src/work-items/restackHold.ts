@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { automaticRestartHolds } from '../decisions/childLaunch.js';
-import { raisedPastAskSql } from '../decisions/spendAskState.js';
+import { estimateOnlyAskSql, raisedPastAskSql } from '../decisions/spendAskState.js';
 import { MAX_RESTACKS, RESTACK_CURES, RESTACK_EVENT, restackBlock } from '../repos/planePushRecord.js';
 import { PRESS_MARK } from '../runActions/press.js';
 import { operatorVerdict, type OperatorFacts } from './operatorActions.js';
@@ -23,7 +23,7 @@ export async function readRestackHold(client: PoolClient, accountId: string, wor
   // An unanswered spending question, the item's own or (for a planned pull request) its parent's: the round would be refused for money.
   const open = await client.query(
     `SELECT 1 FROM decision_asks a JOIN work_items w ON w.account_id = a.account_id AND w.id = $2
-      WHERE a.account_id = $1 AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue') AND NOT ${raisedPastAskSql('a')}
+      WHERE a.account_id = $1 AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue') AND NOT ${raisedPastAskSql('a')} AND NOT ${estimateOnlyAskSql('a')}
         AND (a.work_item_id = w.id OR (w.planned_pr_key IS NOT NULL AND w.follow_up_id IS NULL AND a.work_item_id = w.parent_id)) LIMIT 1`,
     [accountId, workItemId],
   );
