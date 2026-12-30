@@ -149,6 +149,18 @@ describe("a planned part's review round [pg]", { timeout: 90_000 }, () => {
     expect(await module().advancePartFindings!(who(f, id), testerRun)).toEqual([expect.stringContaining("could not be read")]);
   });
 
+  it.each([
+    ["the word none", " None "],
+    ["an empty text", "  "],
+    ["an empty object", {}],
+  ])("reads %s as no claim at all", async (_what, left_to_parts) => {
+    const { f, id } = await family();
+    const { out } = await round(f, id, { left_to_parts });
+    expect(out.decision).toBe("all_passed");
+    expect(out.partClaimsRejected).toBeUndefined();
+    expect((await events(f, id)).filter((e) => e.code === "left_to_parts" || e.code === "part_claim_rejected")).toEqual([]);
+  });
+
   it("judges the claims beside a \"could not check\" answer too, so green CI cannot cover them later", async () => {
     const { f, id } = await family();
     const { out, testerRun } = await round(f, id, { verdict: "unverifiable", unverifiable: [{ criterion: "2", reason: "no browser" }], left_to_parts: [{ criterion: 5, part: "billing" }] });

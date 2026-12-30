@@ -83,6 +83,8 @@ const PROTECTED_FILES: ReadonlySet<string> = new Set([
   "packages/core/src/work-items/reviewNoteChain.ts",
   // Where the tester's list of behaviours is read and its gaps decided.
   "packages/core/src/work-items/behaviourList.ts",
+  // Where a planned part's claims are judged and the hold for what it leaves to another part is decided.
+  "packages/core/src/work-items/partContext.ts",
   "packages/runner/src/runStatusWriter.ts",
   "packages/worker/src/continuation.ts",
   "packages/pipeline/src/build/continuation.ts",

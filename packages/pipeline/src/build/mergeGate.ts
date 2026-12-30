@@ -4,6 +4,7 @@ import { reportError } from "@fx/telemetry";
 import { isOwnRequiredCheck } from "@fx/core/src/requiredChecks.js";
 import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
 import { readListHead } from "@fx/core/src/work-items/behaviourList.js";
+import { readClosingState } from "@fx/core/src/work-items/partContext.js";
 import { defectUnverifiableSql, environmentSql, findingsSql, incompleteSql,installUnrecordedSql, passNotCountedSql, passWordSql, rejectionWordSql, rejectsSql, unreadUnverifiableSql, verdictsDifferSql } from "@fx/core/src/runActions/retryKind.js";
 import { MAX_REFRESHES } from "../mergeQueue/policy.js";
 import { effectiveRunRows, type HeadRuns } from "../mergeQueue/carryForward.js";
@@ -489,6 +490,8 @@ export type MergeBlockReason =
   | "public_repo_clamp"
   /** The tester's list shows gaps on this head (no fix round for them, or one asked and nothing pushed yet, review/behaviourGate.ts): the automatic merge is held, a merge by hand is not. */
   | "behaviour_unshown"
+  /** The last planned part of a split change, where something was left to a part and the whole has not been looked at since (partContext.ts): the automatic merge is held. */
+  | "left_out_unproven"
   /** A review this merge stands on did not record whether the dependencies were installed: the automatic merge is held, a merge by hand is not. */
   | "install_unrecorded"
   /** The base branch requires no check of the repository's own, or its rules could not be read: the automatic merge is held, a merge by hand is not. */
@@ -1186,6 +1189,8 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   if (allowed === true && rows.some((r) => r.is_latest && r.install_unrecorded === true && (roles as readonly string[]).includes(r.role))) reasons.push("install_unrecorded");
   // Gaps nobody has pushed a fix for wait for a person, like findings after the last round: a red check that turns green on a re-run of the same head must not merge them.
   if (allowed === true && rows.some((r) => r.is_latest && r.behaviour_unshown === true && (roles as readonly string[]).includes(r.role))) reasons.push("behaviour_unshown");
+  // Recorded also where a person merges anyway, so that they see it before they press.
+  if ((await withTenant(deps.pool, input.accountId, (c) => readClosingState(c, input.accountId, input.workItemId))) !== "none") reasons.push("left_out_unproven");
   // Checks that are merely green are not a rule: unless the base branch requires one of the repository's own, a check that has not posted yet cannot be told from one that does not exist.
   if (allowed === true && !hasRequiredCheckOfItsOwn(ci)) reasons.push("no_required_checks");
   // D#6 M1G-a: the operator's lock. A reason is always added, so the merge call below is unreachable for a locked repo.
@@ -1252,7 +1257,7 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
  * fix does not make worse. `public_head_unrecorded` is NOT here: the round's start answers review-again for a public head that is not the stamped one, so it would start nothing and loop the review. Every other stop (a reviewer, CI, the author, a draft, a stacked item, a person-managed branch, an unreviewed public head, order, a busy repository) keeps the gate's own
  * answer: no paid round runs for an item held for those. The stop itself stays in the reasons; the gate runs all its checks again once the round has put a new head up.
  */
-const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left", "protected_spec_unapproved", "spec_unapproved_files_unread", "behaviour_unshown", "install_unrecorded", "no_required_checks"];
+const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp", "private_paths_left", "protected_spec_unapproved", "spec_unapproved_files_unread", "behaviour_unshown", "left_out_unproven", "install_unrecorded", "no_required_checks"];
 
 /** Bug 147: whether GitHub now calls the pull request conflicting at the gated head. Only a clear `dirty` with `mergeable: false` counts; a read that fails or is not settled is "no" (the stop stands as it was). */
 async function isConflicting(github: MergeGateGitHubPort, pr: PullRequestRef, headSha: string): Promise<boolean> {

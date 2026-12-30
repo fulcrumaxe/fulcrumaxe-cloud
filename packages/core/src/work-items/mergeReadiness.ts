@@ -18,6 +18,8 @@ export const PERSON_MERGES_REASONS: readonly string[] = Object.freeze([
   'public_repo_clamp',
   // The tester's list still shows gaps and no fix round is made for them: only the automatic merge is held.
   'behaviour_unshown',
+  // Something left to another planned part has not been looked at since that part merged or closed, or two parts leave it to each other: only the automatic merge is held.
+  'left_out_unproven',
   // A review did not record its dependency install: only the automatic merge is held.
   'install_unrecorded',
   // The base branch requires no check of the repository's own, so only a person knows what green means there.
