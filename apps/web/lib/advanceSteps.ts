@@ -33,9 +33,9 @@ export type LoadFailure =
 
 export type LoadedAdvance =
   /** An item at `spec_ready` with a published Spec: the build follows. No issue read (the Spec is in the database). `specVersion` is the Spec the person approved: the build is pinned to it. */
-  | { ok: true; mode: "build"; number: number; specVersion: number | null; splits?: true; hasChildren?: true }
+  | { ok: true; mode: "build"; number: number | null; specVersion: number | null; splits?: true; hasChildren?: true }
   /** An item at `needs_human` that still has its Spec ("Build again"): a fresh build, after a look for a pull request that is still open for the issue's branch (the repository facts are for that lookup). */
-  | ({ ok: true; mode: "rebuild"; number: number; specVersion: number | null; repoId: string; owner: string; name: string; reviewHold?: boolean; branch: string } & AdvancePrSource)
+  | ({ ok: true; mode: "rebuild"; number: number | null; specVersion: number | null; repoId: string; owner: string; name: string; reviewHold?: boolean; branch: string } & AdvancePrSource)
   /** A small, bug or doc item the pipeline triaged (no panel) that has no Spec yet: the project manager's short Spec, from the issue as it reads NOW (an edited issue is what a re-approval wants). */
   | { ok: true; mode: "light"; category: string; title: string; body: string; /** D#483 S5-b2d-2b: a follow-up child, started by its launch: the text is the follow-up row's, and the start ask was the launch's. */ followUp?: true }
   /** An item discussed by the pipeline that has no Spec yet (a panel or Spec step that failed): the panel and the Spec run again. */
@@ -43,7 +43,7 @@ export type LoadedAdvance =
   /** An item at `in_progress` with no run live: its build ended and nobody recorded what came of it. Look for the pull request (found: the review; none: Needs human, against `executorRunId`). */
   | { ok: true; mode: "check_build"; specVersion: number | null; executorRunId: string | null; checkFailedRunId: string | null }
   /** An item whose pull request is open (pr_opened, changes_requested, review_passed): reviews, fix rounds and the merge gate. Pinned to the approved Spec version. */
-  | { ok: true; mode: "review"; number: number; specVersion: number | null }
+  | { ok: true; mode: "review"; number: number | null; specVersion: number | null }
   | {
       ok: true;
       mode: "triage";
@@ -90,7 +90,11 @@ export async function loadBody(worker: AdvanceWorker | null, reader: IssueReader
     if (item.followUpText === undefined) return { ok: false, reason: "child_orphaned" };
     return { ok: true, mode: "light", category: item.kind ?? "", title: item.followUpText.title, body: item.followUpText.why, followUp: true };
   }
-  if (fromProposal !== null) {
+  // From the build on, an item with no issue needs only its own branch (the build identity gives one to an item the product's approval of a proposal made).
+  // The panel and the Spec again reads no issue either, so the Approve press that asks for it goes the same way.
+  const builds = verdict.action === "spec" || verdict.action === "build" || verdict.action === "rebuild" || verdict.action === "check_build" || verdict.action === "review";
+  if (fromProposal !== null && builds && item.branch === undefined) return { ok: false, reason: "no_issue_link" };
+  if (fromProposal !== null && !builds) {
     // The proposal's own title and summary, read from the database in the item's tenant transaction: no GitHub call, no label rule. The text is third-party
     // (it can come from an outside author's issue), so it goes to every prompt through `sanitize` like an issue body does; the approval made the item
     // internal, not the text trusted. The body is built by `proposalIntakeBody` and nowhere else, for the triage and for the short Spec alike.
@@ -102,7 +106,8 @@ export async function loadBody(worker: AdvanceWorker | null, reader: IssueReader
     if (verdict.action !== "triage") return { ok: false, reason: "no_issue_link" };
     return { ok: true, mode: "triage", repoId: item.repoId, owner: item.ghOwner, name: item.ghName, number: null, proposalId: fromProposal.id, login: PROPOSAL_TRIAGE_LOGIN, title: fromProposal.title, body: intake, decided: null, because: null, hints: [] };
   }
-  const ghNumber = item.ghNumber as number;
+  // Null only for an item with no issue, which reaches only the build and what follows it (none of those reads an issue).
+  const ghNumber = item.ghNumber;
   // Build again looks for the pull request on the item's branch, which is its build identity's (the worker derives the number and the branch from the same read).
   if ((verdict.action === "rebuild" || (verdict.action === "review" && item.stage === "needs_human")) && item.branch === undefined) return { ok: false, reason: (item.identityRefusal === "child_orphaned" ? "child_orphaned" : "no_issue_link") };
   // The build: the Spec is in the database, so no issue is read.
@@ -119,6 +124,7 @@ export async function loadBody(worker: AdvanceWorker | null, reader: IssueReader
   const light = verdict.action === "light_spec";
   let issue;
   try {
+    if (ghNumber === null) return { ok: false, reason: "no_issue_link" };
     issue = await reader({ repoId: item.repoId, owner: item.ghOwner, name: item.ghName, number: ghNumber });
   } catch {
     // fx-swallow-ok: fixed code only is logged and returned; the reader's message can carry a repository name, and a login must never reach a log

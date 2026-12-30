@@ -2293,6 +2293,8 @@ const startedFor = (item) =>
  * offered for it when that number is a real one; a child whose parent has none (null) is not offered, as the server would refuse it.
  */
 const hasIssue = (item) => Number.isInteger(item.issue_number) || (Number.isInteger(item.parent_issue_number) && item.parent_issue_number >= 1);
+// An item with no issue that an approved proposal made is built all the same; the server says which those are.
+const canBeBuiltFrom = (item) => hasIssue(item) || item.builds_without_issue === true;
 
 /**
  * The button is offered for an internal item that has a repository and an issue number (a planned PR child: its parent's), at a stage the server can
@@ -2302,7 +2304,7 @@ const hasIssue = (item) => Number.isInteger(item.issue_number) || (Number.isInte
  */
 export function canApprove(item, liveRun = false) {
   if (liveRun === true) return false;
-  if (!item || item.provenance !== "internal" || typeof item.repo_id !== "string" || item.repo_id === "" || !hasIssue(item)) return false;
+  if (!item || item.provenance !== "internal" || typeof item.repo_id !== "string" || item.repo_id === "" || !canBeBuiltFrom(item)) return false;
   if (item.stage === "triaged" || item.stage === "in_progress" || PR_STAGES.includes(item.stage)) return true;
   if (item.stage === "discussing") return item.kind === "critical" || item.kind === "feature";
   return item.stage === "spec_ready" && typeof item.kind === "string" && item.kind !== "" && !NOT_BUILT.includes(item.kind);
@@ -2316,7 +2318,9 @@ export function whyNoBuildButton(item, liveRun = false) {
   if (!item || item.stage !== "spec_ready" || liveRun === true || canApprove(item, liveRun)) return null;
   if (item.provenance !== "internal") return "This item came from someone outside your team, so a person has to move it from GitHub.";
   if (typeof item.repo_id !== "string" || item.repo_id === "") return "This item isn't linked to a repository, so nothing can be built from it.";
-  if (!hasIssue(item)) return "This item has no GitHub issue behind it, so the build can't start. Close it and open a GitHub issue with the same content; an item made from an issue can be built.";
+  // Re-spec and Back to discussion are still refused for an item without an issue, so neither is offered here.
+  if (item.parts_need_issue === true) return "This plan has several parts. That isn't possible yet for an item without a GitHub issue. Close it and open a GitHub issue with the same content.";
+  if (!canBeBuiltFrom(item)) return "This item has no GitHub issue and no approved proposal behind it, so the build can't start. Close it and open a GitHub issue with the same content.";
   return "Nothing is built from this kind of Spec. Close the item, or send it back to the panel.";
 }
 

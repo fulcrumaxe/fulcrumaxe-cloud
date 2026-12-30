@@ -37,8 +37,32 @@ export const sandboxRunBranch = (runId: string): string => `fx/${runId.toLowerCa
  * The branch a build STARTED now pushes (the one place build.ts asks). A first build, and every build on a runner, is the item's fixed name (`key` is the child's planned PR key, null for a
  * top-level item); a sandbox Build again passes the id its new run will have and gets that run's own branch. Never the newest recorded branch: that is where an earlier attempt's pull request is.
  */
-export const startBuildBranch = (identity: Pick<BuildIdentity, "issueNumber">, key: string | null, rerunRunId: string | null): string =>
-  rerunRunId !== null ? sandboxRunBranch(rerunRunId) : key === null ? branchFor(identity.issueNumber) : childBranchFor(identity.issueNumber, key);
+export const startBuildBranch = (identity: Pick<BuildIdentity, "issueNumber"> & Partial<Pick<BuildIdentity, "specOwnerId">>, key: string | null, rerunRunId: string | null): string => {
+  if (rerunRunId !== null) return sandboxRunBranch(rerunRunId);
+  if (identity.issueNumber === null) return itemIdBranch(identity.specOwnerId!);
+  return key === null ? branchFor(identity.issueNumber) : childBranchFor(identity.issueNumber, key);
+};
+
+/**
+ * The fixed branch of an item approved from a proposal that has no issue: `fx/<work item id>-g1`. It has a run branch's shape, so installed runners and the branch
+ * rules already accept it, but it names no run (an item's id is never a run's id): it is read as the item's own name, never as a rebuild's branch.
+ */
+export const itemIdBranch = (workItemId: string): string => sandboxRunBranch(workItemId);
+
+/**
+ * SQL for "the product's approval of a proposal made this item" (alias `w`): the one rule for which item with no GitHub issue may be built. The build identity, the
+ * approve route and the card's flag all ask it, so none of them offers what another refuses.
+ */
+export const fromProposalSql = (w: string): string =>
+  `EXISTS (SELECT 1 FROM proposals q WHERE q.account_id = ${w}.account_id AND q.work_item_id = ${w}.id AND q.owner_process = 'product' AND q.state = 'approved')`;
+
+/**
+ * SQL for "the newest Spec of this item (alias `w`) plans two or more pull requests". An item with no issue can't be split yet: its parts would have no number to build
+ * on, so both ways that make parts (the approve route and the Spec-build dial) refuse it before anything is written, and the card says so.
+ */
+export const splitPlanSql = (w: string): string =>
+  `COALESCE((SELECT CASE WHEN jsonb_typeof(sp.frontmatter -> 'planned_prs') = 'array' THEN jsonb_array_length(sp.frontmatter -> 'planned_prs') >= 2 ELSE false END
+     FROM spec_versions sp WHERE sp.account_id = ${w}.account_id AND sp.work_item_id = ${w}.id AND sp.erased_at IS NULL ORDER BY sp.version DESC LIMIT 1), false)`;
 
 /** The run event a sandbox executor run's create transaction writes once: `{ branch }`, the branch the run pushes (the fixed name for a first build, the run branch for a rebuild). */
 export const BUILD_BRANCH_KIND = "build.branch";
@@ -47,9 +71,9 @@ export const BUILD_PURPOSES = ["start", "observe"] as const;
 export type BuildPurpose = (typeof BUILD_PURPOSES)[number];
 
 export interface BuildIdentity {
-  /** The GitHub issue the item builds on: its own number, or its parent's for a child. */
-  issueNumber: number;
-  /** The item's branch: `fx/issue-<n>`, or `fx/<parent#>-<key>` for a child. */
+  /** The GitHub issue the item builds on: its own number, or its parent's for a child. Null for a top-level item approved from a proposal that has no issue. */
+  issueNumber: number | null;
+  /** The item's branch: `fx/issue-<n>`, `fx/<parent#>-<key>` for a child, or `fx/<work item id>-g1` for an item with no issue. */
   branch: string;
   /**
    * The Spec version the item is held to: a top-level item's is the one its newest approval names (null when it has no approval row: it was approved before the rows existed, and its
@@ -167,6 +191,7 @@ interface ItemRow {
   approved: string | null;
   follow_up: boolean;
   own_newest: string | null;
+  from_proposal: boolean;
 }
 
 /** A recorded child branch, parsed: the parent number and the key. A leading zero or an empty key is not a branch this platform made. */
@@ -229,6 +254,7 @@ export async function readOwnIssueNumber(client: Pick<PoolClient, "query">, acco
 export async function resolveBuildIdentity(client: Pick<PoolClient, "query">, accountId: string, workItemId: string, purpose: BuildPurpose, out?: { fixed?: string }): Promise<BuildIdentityResult> {
   const found = await client.query<ItemRow>(
     `SELECT w.planned_pr_key, w.gh_number::text AS gh_number, w.parent_id, p.id IS NOT NULL AS parent_found, p.gh_number::text AS parent_number, w.planned_pr_spec_version_id AS pinned, (w.follow_up_id IS NOT NULL) AS follow_up,
+            ${fromProposalSql("w")} AS from_proposal,
             (SELECT s.id FROM spec_versions s WHERE s.account_id = w.account_id AND s.work_item_id = w.id AND s.erased_at IS NULL ORDER BY s.version DESC LIMIT 1) AS own_newest,
             (SELECT a.spec_version_id FROM work_item_approvals a WHERE a.account_id = w.account_id AND a.work_item_id = w.id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS approved
        FROM work_items w LEFT JOIN work_items p ON p.account_id = w.account_id AND p.id = w.parent_id AND w.planned_pr_key IS NOT NULL
@@ -240,10 +266,12 @@ export async function resolveBuildIdentity(client: Pick<PoolClient, "query">, ac
 
   if (row.planned_pr_key === null) {
     const n = positiveInt(row.gh_number);
-    if (n === null) return { ok: false, reason: "no_issue_link", isChild: false };
-    if (out) out.fixed = branchFor(n);
-    const rec = await recordedBranch(client, accountId, workItemId, { fixed: branchFor(n), key: null });
-    return { ok: true, identity: { issueNumber: n, branch: rec?.branch ?? branchFor(n), specVersionId: row.approved, specOwnerId: workItemId, isChild: false } };
+    // Without an issue, only an item made by the product's own approval of a proposal is built (the driver's rule for starting one).
+    if (n === null && !row.from_proposal) return { ok: false, reason: "no_issue_link", isChild: false };
+    const fixed = n === null ? itemIdBranch(workItemId) : branchFor(n);
+    if (out) out.fixed = fixed;
+    const rec = await recordedBranch(client, accountId, workItemId, { fixed, key: null });
+    return { ok: true, identity: { issueNumber: n, branch: rec?.branch ?? fixed, specVersionId: row.approved, specOwnerId: workItemId, isChild: false } };
   }
 
   const key = row.planned_pr_key;

@@ -19,6 +19,8 @@ export const workItemResponseSchema = z.object({
   kind: z.string().nullable(),
   issue_number: z.number().int().nullable(),
   parent_issue_number: z.number().int().nullable().optional().describe("Present only on a planned PR child, which has no issue number of its own: the GitHub issue number of the item it belongs to, or null when that item has none. Absent on every other item."),
+  builds_without_issue: z.literal(true).optional().describe("Present only on an item with no GitHub issue that the product's approval of a proposal made: it can be approved and built all the same. Absent on every other item."),
+  parts_need_issue: z.literal(true).optional().describe("Present only on an item with no GitHub issue, made by an approved proposal, whose newest Spec plans several pull requests: it can't be approved, because parts need an issue. Absent on every other item."),
   title: z.string().nullable().describe("A one-line plain-English title: the GitHub issue's title with control characters removed, cut to 120 characters. Untrusted text; show it as text only. Null when the item has none yet."),
   stage: z.enum(WORK_ITEM_STAGES),
   provenance: z.enum(["internal", "external"]),

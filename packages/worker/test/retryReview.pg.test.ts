@@ -179,6 +179,18 @@ describe("retry of a pipeline run [pg]", { timeout: 60_000 }, () => {
     }
   });
 
+  it("a failed build of an item with no issue is retried on its own fx/<work item id>-g1 branch: a run branch's shape that names no run", async () => {
+    const t = await world();
+    await admin.query("UPDATE work_items SET gh_number = NULL, stage = 'in_progress' WHERE id = $1", [t.w]);
+    const branch = `fx/${t.w}-g1`;
+    const out = await t.advance.advanceStartRun({ accountId: t.a.accountId, workItemId: t.w, haltEpoch: 0, step: "build:1", role: "executor", prompt: "build it", clone: true, buildBranch: branch, fixedBranch: branch, expectedExecutionMode: t.mode });
+    if (!out.ok) throw new Error(out.reason);
+    await writeRunStatus(writerPool, { accountId: t.a.accountId, runId: out.runId, from: "running", to: "failed" });
+    const again = idOf(await retryOf(t, out.runId));
+    expect(t.github.asked).toEqual([branch]);
+    expect((await admin.query("SELECT payload->>'branch' AS b FROM run_events WHERE run_id = $1 AND kind = 'build.branch'", [again])).rows).toEqual([{ b: branch }]);
+  });
+
   it("on the local runner the retried review is queued with what the first had, and counts the same way", async () => {
     const t = await world("runner_local");
     const first = await reviewed(t);

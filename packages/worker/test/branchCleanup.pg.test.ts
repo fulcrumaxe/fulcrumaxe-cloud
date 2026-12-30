@@ -184,6 +184,26 @@ describe("branch cleanup sweep [pg]", () => {
     logs.length = 0;
   });
 
+  it("an item with no issue: its own branch, fx/<work item id>-g1, is kept while the item is open and deleted once it has merged; no issue is touched", async () => {
+    await setItem(A, 44, "in_progress");
+    await admin.query("UPDATE work_items SET gh_number = NULL WHERE id = $1", [A.workItemId]);
+    await admin.query(
+      `INSERT INTO proposals (account_id, repo_id, dedupe_key, sources, discussion_number, title, summary, provenance, owner_process, state, work_item_id, roadmap_position, decided_at)
+       VALUES ($1, $2, 'gh:discussion:1', '{github_discussion}', 61, 'From a Discussion', 'the summary', 'external', 'product', 'approved', $3, 1, now())`,
+      [A.accountId, A.repoId, A.workItemId],
+    );
+    const own = `fx/${A.workItemId}-g1`;
+    await publishRun(A, HEAD);
+    gh.refs.set(`acme/widgets/${own}`, HEAD);
+    gh.refs.set("acme/widgets/main", MOVED);
+    expect(await sweep()).toMatchObject({ listed: 0, deleted: 0 });
+    expect(gh.refs.has(`acme/widgets/${own}`)).toBe(true);
+    await admin.query("UPDATE work_items SET stage = 'merged' WHERE id = $1", [A.workItemId]);
+    expect(await sweep()).toMatchObject({ listed: 1, deleted: 1, left: 0, issuesClosed: 0 });
+    expect([...gh.refs.keys()]).toEqual(["acme/widgets/main"]);
+    expect(await cleanup(A)).toEqual([{ branch: own, outcome: "deleted" }]);
+  });
+
   it("acceptance 1 and 6 (sandbox): an item moved to merged with a matching head has fx/issue-<n> deleted; the second pass lists nothing and calls nothing", async () => {
     await setItem(A, 41, "in_progress");
     await publishRun(A, HEAD);

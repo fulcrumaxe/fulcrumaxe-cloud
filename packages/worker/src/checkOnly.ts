@@ -7,7 +7,7 @@
 import type { Pool, PoolClient } from "pg";
 import { CHECK_ONLY_CAPABILITY, CHECK_RUN_ROLE, ITEM_PR_BRANCH, checkCommandDigest, sha256Text } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { effectiveModeSql, isRunnerMode, ExecutionModeChangedError, RunPrecheckRefusedError, runnerLiveSql, StartBlockedError, DispatchFailedError, DuplicateExecutorRunError, WorkItemHaltedError, readRecordedRunnerBranch, readRecordedRunnerPullRequest } from "@fx/runner";
+import { effectiveModeSql, isRunnerMode, ExecutionModeChangedError, RunPrecheckRefusedError, runnerLiveSql, StartBlockedError, DispatchFailedError, DuplicateExecutorRunError, WorkItemHaltedError, readRecordedRunnerBranch, readRecordedRunnerPullRequest, pieceDispatchKey } from "@fx/runner";
 import { escapeFenceLookalikes, readCheckHold } from "@fx/pipeline";
 import { readHeldCheck } from "@fx/core/src/work-items/checkAgain.js";
 import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
@@ -79,7 +79,8 @@ export async function startCheckOnly(deps: CheckOnlyDeps, who: { accountId: stri
       item,
       parentRunId: parent.id,
       continues: { branch, ...(ITEM_PR_BRANCH.test(branch) ? { prNumber: pr!.number } : {}) },
-      issueNumber: identity.identity.issueNumber,
+      // The run's key is the issue's number; an item with no issue is keyed on itself.
+      issueNumber: identity.identity.issueNumber ?? pieceDispatchKey(workItemId),
       key: `checkonly:${workItemId}:${headSha}:${command}:${prior.ordered}`,
     } as const;
   });

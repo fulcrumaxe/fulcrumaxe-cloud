@@ -12,7 +12,7 @@ import { isDeterministicScanRefusal, stampPlanePush } from "@fx/core/src/repos/p
 import { CLOUD_CLOSE_EVENT } from "@fx/core/src/work-items/scopeRefusal.js";
 import { IllegalStageTransitionError, WorkItemHaltedError } from "@fx/core/src/work-items/stages.js";
 import { isBuildableKind } from "@fx/discussions";
-import { EXCLUDE_PROMPT_LINE, effectiveModeSql, isStartBlockReason, isRunnerMode, runsInOurSandbox } from "@fx/runner";
+import { EXCLUDE_PROMPT_LINE, effectiveModeSql, isStartBlockReason, isRunnerMode, pieceDispatchKey, runsInOurSandbox } from "@fx/runner";
 import { attachRunNotes, readPendingRunNotes, renderRunNotes, runNotesStepSuffix } from "@fx/core/src/corrections/driver.js";
 import { parentPublishRefused, readStackParentForRead } from "@fx/core/src/work-items/stackParentPublish.js";
 import { readItemRules } from "@fx/core/src/context/contextRules.js";
@@ -60,6 +60,9 @@ import { privatePathsLine } from "../prompt/privatePaths.js";
  */
 export const SANDBOX_RERUN_BRANCH_SCHEME = 1;
 
+/** What the executor is told to implement. */
+const taskName = (number: number | null, repo: string): string => (number === null ? `the change described below for ${repo}` : `GitHub issue #${number} of ${repo}`);
+
 /** The identity the executor commits as. */
 export const BOT_NAME = "fulcrumaxe-bot";
 export const BOT_EMAIL = "bot@fulcrumaxe.dev";
@@ -98,8 +101,8 @@ export const roundIsCrossSide = (opened: string | null | undefined, effective: s
 export interface ExecutorPromptInput {
   owner: string;
   name: string;
-  /** The issue's number (a planned PR child's: its parent's). */
-  number: number;
+  /** The issue's number (a planned PR child's: its parent's). Null for an item with no issue: the prompt names none. */
+  number: number | null;
   /** The branch the run pushes, from the build identity (`fx/issue-<n>`, or a child's `fx/<parent#>-<key>`). */
   branch: string;
   /** The published Spec version and its body. */
@@ -191,8 +194,8 @@ export function assembleExecutorPrompt(input: ExecutorPromptInput, options?: Ass
   const paired = input.planeBase;
   return assemblePrompt({
     roleLine: paired
-      ? `You are the executor. Implement GitHub issue #${number} of ${repo} exactly as the Spec below says. The platform opens the pull request for you.`
-      : `You are the executor. Implement GitHub issue #${number} of ${repo} exactly as the Spec below says, and open a pull request.`,
+      ? `You are the executor. Implement ${taskName(number, repo)} exactly as the Spec below says. The platform opens the pull request for you.`
+      : `You are the executor. Implement ${taskName(number, repo)} exactly as the Spec below says, and open a pull request.`,
     boundary: [
       ...(child ? childScopeLines(child) : []),
       ...(input.privatePaths && input.privatePaths.length > 0 ? [privatePathsLine(input.privatePaths)] : []),
@@ -229,8 +232,10 @@ export function assembleExecutorPrompt(input: ExecutorPromptInput, options?: Ass
       ? ["7. Do not call the GitHub API and do not push anywhere but origin. When you finish, the platform takes your branch from there."]
       : [
           "7. Open the pull request with the GitHub REST API. There is no gh CLI in this image; requests to api.github.com are authenticated for you, so send no token:",
-          `   curl -s -X POST https://api.github.com/repos/${repo}/pulls -H "content-type: application/json" -d '{"title":"<title>","head":"${branch}","base":"'"$BASE"'","body":"${child ? "Refs" : "Closes"} #${number}\\n\\n<what changed and how it was tested>"}'`,
-          `   The pull request body MUST start with the exact line \`${child ? "Refs" : "Closes"} #${number}\`.${child ? ` Never write a closing keyword before the number: this change is ${child.followUp === true ? "a follow-up raised on the issue" : "one planned PR of the issue"}, and its merge must not close it.` : ""} Describe the change in your own words; do not paste the Spec or its text into the title, the body or any comment.`,
+          `   curl -s -X POST https://api.github.com/repos/${repo}/pulls -H "content-type: application/json" -d '{"title":"<title>","head":"${branch}","base":"'"$BASE"'","body":"${number === null ? "" : `${child ? "Refs" : "Closes"} #${number}\\n\\n`}<what changed and how it was tested>"}'`,
+          number === null
+            ? "   This work has no GitHub issue: name none in the title or the body, and do not open one. Describe the change in your own words; do not paste the Spec or its text into the title, the body or any comment."
+            : `   The pull request body MUST start with the exact line \`${child ? "Refs" : "Closes"} #${number}\`.${child ? ` Never write a closing keyword before the number: this change is ${child.followUp === true ? "a follow-up raised on the issue" : "one planned PR of the issue"}, and its merge must not close it.` : ""} Describe the change in your own words; do not paste the Spec or its text into the title, the body or any comment.`,
           "8. Check that the response holds the pull request's number. If it does not, fix the request and send it again.",
         ]),
     ].join("\n"),
@@ -267,7 +272,7 @@ function buildRunnerExecutorPrompt(input: ExecutorPromptInput, options?: Assembl
   const repo = `${owner}/${name}`;
   const child = input.child;
   return assemblePrompt({
-    roleLine: `You are the executor. Implement GitHub issue #${number} of ${repo} exactly as the Spec below says. The platform publishes your commit and opens the pull request for you.`,
+    roleLine: `You are the executor. Implement ${taskName(number, repo)} exactly as the Spec below says. The platform publishes your commit and opens the pull request for you.`,
     boundary: [
       ...(child ? childScopeLines(child) : []),
       ...(input.privatePaths && input.privatePaths.length > 0 ? [privatePathsLine(input.privatePaths)] : []),
@@ -280,12 +285,12 @@ function buildRunnerExecutorPrompt(input: ExecutorPromptInput, options?: Assembl
     backstops: [
     "Steps:",
     "1. You are on the branch the platform checked out for this run. Stay on it: do not create, switch, rename or delete branches, and do not detach HEAD.",
-    ...(input.rebuild === true ? ["   An earlier attempt at this issue may have failed. This run starts from a fresh branch; its work is not here, so do not look for it."] : []),
+    ...(input.rebuild === true ? [`   An earlier attempt at this ${number === null ? "work" : "issue"} may have failed. This run starts from a fresh branch; its work is not here, so do not look for it.`] : []),
     "2. Implement the change with tests. Keep it small and in the project's existing style.",
     `3. Run the tests for your change until they pass (see package.json or the project's own README for the command). ${RUNNER_TESTS_LINE}`,
     "4. Stage only the files you changed, by name (`git add <path> ...`). Never `git add -A`, `git add .` or `commit -a` with new files: the sandbox leaves empty placeholder files in the checkout, and they must not be committed.",
     `5. Commit as the bot: git -c user.name="${BOT_NAME}" -c user.email="${BOT_EMAIL}" commit -m "<message>"`,
-    `6. Do not push, do not change remotes, and do not call the GitHub API. When you finish, the platform publishes your commit and opens the pull request (body \`${child ? "Refs" : "Closes"} #${number}\`) for you.`,
+    `6. Do not push, do not change remotes, and do not call the GitHub API. When you finish, the platform publishes your commit and opens the pull request${number === null ? "" : ` (body \`${child ? "Refs" : "Closes"} #${number}\`)`} for you.`,
     ].join("\n"),
     spec: { version, body: input.spec },
     ...(input.map ? { map: input.map } : {}),
@@ -628,7 +633,7 @@ export async function startBuildForItem(
       accountId,
       workItemId,
       async (client): Promise<BuildStartResult> => {
-        const started = await ports.startRun({ step, role: "executor", prompt, ...(newRunId ? { runId: newRunId, buildBranch: branch, fixedBranch } : {}), ...(offer ? { decisionSnapshot: offer.snapshot } : {}), contextSections: sections, contextAssembly, ...(spill ? { contextSpill: spill } : {}), ...(memoryAside ? { jobMemory: memoryAside } : {}), memoryTokens: memoryTokensOf(memory?.stable, memory?.item), clone: true, pr: number, exclusive: true, ...(planeBase ? { headSha: planeBase.sha } : stackBase ? { headSha: stackBase.sha } : {}), expectedExecutionMode: executionMode, ...(facts.spec_version_id === null ? {} : { specVersionId: facts.spec_version_id }) });
+        const started = await ports.startRun({ step, role: "executor", prompt, ...(newRunId ? { runId: newRunId, buildBranch: branch, fixedBranch } : {}), ...(offer ? { decisionSnapshot: offer.snapshot } : {}), contextSections: sections, contextAssembly, ...(spill ? { contextSpill: spill } : {}), ...(memoryAside ? { jobMemory: memoryAside } : {}), memoryTokens: memoryTokensOf(memory?.stable, memory?.item), clone: true, pr: number ?? pieceDispatchKey(workItemId), exclusive: true, ...(planeBase ? { headSha: planeBase.sha } : stackBase ? { headSha: stackBase.sha } : {}), expectedExecutionMode: executionMode, ...(facts.spec_version_id === null ? {} : { specVersionId: facts.spec_version_id }) });
         // A halt refuses the start itself (the database, not the stage): say so plainly so the workflow ends instead of retrying.
         // D#483 S5-k1: a spend denial is a named pause, not a failure: the item stays where it is and the workflow asks again.
         const pause = started.ok ? null : startWaitFor(started.reason);
@@ -641,7 +646,8 @@ export async function startBuildForItem(
         // A racing replay: both callers found no run, each chose its own id, and the keyed start returned the winner's run. The loser's `branch` is named after ITS id, so a run that is not the one this call
         // named is read back like a replay is.
         const pushed = !sandboxRun || (!prior && (branch === fixedBranch || started.runId === newRunId)) ? branch : ((await client.query<{ b: string | null }>("SELECT payload->>'branch' AS b FROM run_events WHERE account_id = $1 AND run_id = $2 AND kind = $3 LIMIT 1", [accountId, started.runId, BUILD_BRANCH_KIND])).rows[0]?.b ?? branch);
-        if (isChild && promptRuntimeOf(executionMode) === "sandbox") await recordChildBranch(client, accountId, started.runId, pushed);
+        // An item with no issue is found the same way: its pull request names no issue either.
+        if ((isChild || number === null) && promptRuntimeOf(executionMode) === "sandbox") await recordChildBranch(client, accountId, started.runId, pushed);
 
         // D#600 CX-8b: which memory entries and which map this prompt carried, for the context panel. A replay of a started step keeps the first record
         // (it built no map this time and may have recalled something else). Fails closed: a failed insert rolls the start back (D#601 C2).

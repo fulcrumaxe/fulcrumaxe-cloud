@@ -5,6 +5,7 @@ import { NotFoundError } from '../tenancy/errors.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import type { WorkItemStage } from './stages.js';
 import { cleanWorkItemTitle } from './title.js';
+import { fromProposalSql, splitPlanSql } from './buildIdentity.js';
 import { CONTEXT_WARN_PCT } from '@fulcrumaxe/runner-protocol';
 
 /** D#31 comment 18494573 (C7): this module's own local copy of the ctx principal shape. */
@@ -38,6 +39,10 @@ export interface WorkItemDTO {
    * other item, so a client reads "is a child" as "the key is present". Derived on each read, never stored.
    */
   parent_issue_number?: number | null;
+  /** Present (true) only on an item with no issue that the product's approval of a proposal made: it can be built all the same. */
+  builds_without_issue?: true;
+  /** Present (true) only on such an item whose newest Spec plans several pull requests: it can't be approved, because its parts would need an issue. */
+  parts_need_issue?: true;
   /** A one-line plain-English title (the GitHub issue's, cleaned and cut to 120 characters). Untrusted text: render it as text only. Null when the item has none yet. */
   title: string | null;
   stage: WorkItemStage;
@@ -74,6 +79,8 @@ interface WorkItemRow {
   gh_number: string | null;
   is_child: boolean;
   parent_gh_number: string | null;
+  builds_without_issue: boolean;
+  parts_need_issue: boolean;
   title: string | null;
   stage: string;
   provenance: string;
@@ -109,6 +116,8 @@ const WORK_ITEM_SELECT = `
   SELECT wi.id, wi.repo_id, wi.kind, wi.gh_number, (wi.planned_pr_key IS NOT NULL) AS is_child,
          -- A planned PR child's parent's issue number (NULL when the parent has none or is gone); only read for a child, as operatorActions.ts reads it.
          (SELECT p.gh_number FROM work_items p WHERE p.account_id = wi.account_id AND p.id = wi.parent_id AND wi.planned_pr_key IS NOT NULL) AS parent_gh_number,
+         (wi.gh_number IS NULL AND wi.planned_pr_key IS NULL AND ${fromProposalSql("wi")} AND NOT ${splitPlanSql("wi")}) AS builds_without_issue,
+         (wi.gh_number IS NULL AND wi.planned_pr_key IS NULL AND ${fromProposalSql("wi")} AND ${splitPlanSql("wi")}) AS parts_need_issue,
          wi.title, wi.stage, wi.provenance, wi.priority, wi.queue_rank,
          wi.created_at, wi.updated_at,
          to_char(wi.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_cursor,
@@ -155,6 +164,8 @@ function toDTO(row: WorkItemRow): WorkItemDTO {
     repo_id: row.repo_id,
     kind: row.kind,
     issue_number: row.gh_number === null ? null : Number(row.gh_number),
+    ...(row.builds_without_issue ? { builds_without_issue: true as const } : {}),
+    ...(row.parts_need_issue ? { parts_need_issue: true as const } : {}),
     ...(row.is_child ? { parent_issue_number: row.parent_gh_number === null ? null : Number(row.parent_gh_number) } : {}),
     // Cleaned on every read: a root's title is the discussion's (up to 256 characters, as the issue had it).
     title: cleanWorkItemTitle(row.title),

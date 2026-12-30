@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { CHECK_FAILED_FILES_MAX, CHECK_FAILED_FILE_CHARS, CHECK_FIX_SCOPE_EXTRA_MAX, CHECK_HEADER_END_MIN_PROTOCOL, ITEM_PR_BRANCH, MAX_JOB_SCOPE_ENTRIES, OUT_OF_SCOPE_FILES_PROTOCOL, checkFixScopeExtra, parseAcceptanceScope, readCheckFailedFiles } from "@fulcrumaxe/runner-protocol";
-import { DispatchFailedError, StartBlockedError, IdempotencyKeyTakenError, ExecutionModeChangedError, JobIssueError, PREVIEW_WORKDIR, acceptQueuedRunnerRun, insertRunEvent, readBoundItemBranch, readRecordedRunnerPullRequest, RUNNER_RUN_BRANCH, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
+import { DispatchFailedError, StartBlockedError, IdempotencyKeyTakenError, ExecutionModeChangedError, JobIssueError, PREVIEW_WORKDIR, acceptQueuedRunnerRun, insertRunEvent, readBoundItemBranch, readRecordedRunnerPullRequest, RUNNER_RUN_BRANCH, pieceDispatchKey, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
 import { escapeFenceLookalikes, fixPrivatePathsLine, TEST_DECISION_LINE } from "@fx/pipeline";
 import { ForeignSessionError, SharedSandboxError } from "@fx/pipeline";
 import { decisionStartFor } from "./decisionStart.js";
@@ -229,7 +229,9 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
   const resolved = row.repo_id === null ? null : await withTenant(deps.pool, who.accountId, (c) => resolveBuildIdentity(c, who.accountId, who.workItemId, "start"));
   if (row.repo_id === null || resolved === null) return { ok: false, reason: "no_repo" };
   if (!resolved.ok) return { ok: false, reason: resolved.reason === "no_issue_link" || resolved.reason === "not_found" ? "no_repo" : resolved.reason };
-  const { issueNumber, branch: itemBranch } = resolved.identity;
+  const { branch: itemBranch } = resolved.identity;
+  // The run's key is the issue's number; an item with no issue is keyed on itself.
+  const issueNumber = resolved.identity.issueNumber ?? pieceDispatchKey(who.workItemId);
   const argv = Array.isArray(row.argv) && row.argv.every((a): a is string => typeof a === "string") ? row.argv : [];
   // A failed run that worked on the item's own pull request branch (a cross-side round) recorded no branch of its own: the branch is the one its binding
   // names. Read only when the run's event, its signed job and the item's issue number all agree (`readBoundItemBranch`); otherwise the round says so, by name.

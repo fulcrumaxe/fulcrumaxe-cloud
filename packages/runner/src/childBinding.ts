@@ -27,11 +27,24 @@ async function writeOnce(client: PoolClient, accountId: string, runId: string, k
 }
 
 /**
- * Records the branch a child's build run will use. A second record for the run is a no-op (`false`). SANDBOX-RERUN-BRANCH-a: a run-shaped branch is accepted only when it is THIS run's own
- * (`fx/<this run's id>-g1`), so a pull request on any other run-shaped name maps to nothing.
+ * True when `branch` is the fixed name of the run's own item and that item has no issue (`fx/<work item id>-g1`). Such an item is bound and found the way a child is,
+ * by the branch its run recorded: its pull request names no issue.
+ */
+async function isOwnItemIdBranch(client: PoolClient, accountId: string, runId: string, branch: string): Promise<boolean> {
+  const { rows } = await client.query(
+    `SELECT 1 FROM agent_runs r JOIN work_items w ON w.account_id = r.account_id AND w.id = r.work_item_id
+      WHERE r.account_id = $1 AND r.id = $2 AND w.gh_number IS NULL AND w.planned_pr_key IS NULL AND $3::text = 'fx/' || w.id::text || '-g1'`,
+    [accountId, runId, branch],
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Records the branch a child's build run will use, or that of an item with no issue. A second record for the run is a no-op (`false`). SANDBOX-RERUN-BRANCH-a: a run-shaped
+ * branch is accepted only when it is THIS run's own (`fx/<this run's id>-g1`) or its own item's, so a pull request on any other run-shaped name maps to nothing.
  */
 export async function recordChildBranch(client: PoolClient, accountId: string, runId: string, branch: string): Promise<boolean> {
-  if (!SAFE_BRANCH.test(branch) && branch !== sandboxRunBranch(runId)) throw new Error("recordChildBranch: not a child branch");
+  if (!SAFE_BRANCH.test(branch) && branch !== sandboxRunBranch(runId) && !(await isOwnItemIdBranch(client, accountId, runId, branch))) throw new Error("recordChildBranch: not a child branch");
   return writeOnce(client, accountId, runId, CHILD_BINDING_KIND, { branch });
 }
 
@@ -43,13 +56,14 @@ export async function recordBuildBranch(client: PoolClient, accountId: string, r
   // Only exact names: this run's own, the item's `fx/issue-<n>`, or the fixed name the caller says the item builds on (a planned PR child's `fx/<parent#>-<key>`, which is the caller's to name: never accepted by shape,
   // so another run's `fx/<uuid>-g1` whose id begins with digits is refused). The caller's name must itself be a fixed-name shape, so it cannot whitelist `main` or a run branch.
   const fixedOk = fixedBranch !== undefined && branch === fixedBranch && (SAFE_BRANCH.test(fixedBranch) || /^fx\/issue-[1-9][0-9]{0,9}$/.test(fixedBranch)) && !RUNNER_RUN_BRANCH.test(fixedBranch);
-  if (branch !== sandboxRunBranch(runId) && !/^fx\/issue-[1-9][0-9]{0,9}$/.test(branch) && !fixedOk) throw new Error("recordBuildBranch: not a build branch");
+  if (branch !== sandboxRunBranch(runId) && !/^fx\/issue-[1-9][0-9]{0,9}$/.test(branch) && !fixedOk && !(await isOwnItemIdBranch(client, accountId, runId, branch))) throw new Error("recordBuildBranch: not a build branch");
   return writeOnce(client, accountId, runId, BUILD_BRANCH_KIND, { branch });
 }
 
 /** Records the pull request number of the branch a child's run recorded. Set once: a run that already has a number keeps it (`false`). */
 export async function recordChildPullRequest(client: PoolClient, accountId: string, runId: string, branch: string, prNumber: number): Promise<boolean> {
-  if ((!SAFE_BRANCH.test(branch) && branch !== sandboxRunBranch(runId)) || !Number.isSafeInteger(prNumber) || prNumber <= 0) throw new Error("recordChildPullRequest: invalid input");
+  const own = SAFE_BRANCH.test(branch) || branch === sandboxRunBranch(runId) || (await isOwnItemIdBranch(client, accountId, runId, branch));
+  if (!own || !Number.isSafeInteger(prNumber) || prNumber <= 0) throw new Error("recordChildPullRequest: invalid input");
   return writeOnce(client, accountId, runId, CHILD_BINDING_PR_KIND, { branch, prNumber });
 }
 

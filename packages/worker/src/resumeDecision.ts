@@ -6,7 +6,7 @@ import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { reconcileResumeRequests, RESUME_RECONCILE_DEFAULT_LIMIT } from "@fx/db/src/decisionAsks.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { isResumeContext, type ResumeContext } from "@fx/roles/next-role-request";
-import { readExecutionMode, sideOfMode } from "@fx/runner";
+import { pieceDispatchKey, readExecutionMode, sideOfMode } from "@fx/runner";
 import { sanitize } from "@fx/trust";
 import { CAPACITY_WAIT_REASONS, RESERVATION_PAUSE_REASONS, SPEND_DENIAL_REASONS, type AdvanceFixRequest, type AdvanceRunRequest, type AdvanceRunStart, type AdvanceStartArgs, type AdvanceStepWho } from "./advance.js";
 import { decisionStartFor } from "./decisionStart.js";
@@ -437,7 +437,7 @@ export function createResumeModule(runnerPool: Pool, deps: ResumeModuleDeps): Re
       role: "executor",
       prompt,
       clone: true,
-      pr: identity.issueNumber,
+      pr: identity.issueNumber ?? pieceDispatchKey(workItemId),
       exclusive: true,
       haltEpoch: f.item.halt_epoch,
       parentRunId: f.parked.id,

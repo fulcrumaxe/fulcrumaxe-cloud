@@ -27,8 +27,8 @@ export interface ReviewContext {
   executionMode: string;
   owner: string;
   name: string;
-  /** The issue's number (names the executor's branch and sandbox). For a planned PR child it is the PARENT's. */
-  issue: number;
+  /** The issue's number (names the executor's branch and sandbox). For a planned PR child it is the PARENT's. Null for an item with no issue. */
+  issue: number | null;
   /** The branch the item's pull request is on: `fx/issue-<n>`, or a planned PR child's own `fx/<parent#>-<key>`. From the build identity (D#483 S5-b2c-3). */
   branch: string;
   /** A planned PR child (D#483 S5-b2c-3): `issue` is its parent's, and its pull request references that issue and never closes it. Absent for every other item. */

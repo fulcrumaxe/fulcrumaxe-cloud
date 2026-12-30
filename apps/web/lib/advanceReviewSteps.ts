@@ -80,8 +80,8 @@ export interface ReviewCtx extends AdvancePrSource {
   repoId: string;
   owner: string;
   name: string;
-  /** The issue's number (a planned PR child's: its parent's). */
-  issue: number;
+  /** The issue's number (a planned PR child's: its parent's). Null for an item with no issue. */
+  issue: number | null;
   /** The item's branch, from its build identity: `fx/issue-<n>`, or a planned PR child's own `fx/<parent#>-<key>`. */
   branch: string;
   /** A planned PR child: `issue` is its parent's. */

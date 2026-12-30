@@ -356,10 +356,16 @@ describe("S4-e: the stage driver takes its input from a proposal", () => {
     expect(w.advanceTriage).toHaveBeenCalledWith(ACCOUNT, expect.objectContaining({ sourceEventId: `proposal:${PROPOSAL}`, number: null, repoId: REPO, login: "fx-proposal-approval", title: "Dark mode from a Discussion" }));
   });
 
-  it("an item with no number and no proposal is still no_issue_link; so is a proposal item past triage (build, review need the number)", async () => {
+  it("an item with no number and no proposal is still no_issue_link; so is a proposal item past triage that has no branch of its own", async () => {
     expect(await loadBody(worker({ advanceLoadItem: async () => ({ ...ITEM_OK, ghNumber: null }) }), reader(issue()), ACCOUNT, ITEM)).toEqual({ ok: false, reason: "no_issue_link" });
-    const ready = fromProposal({ stage: "spec_ready", hasDiscussion: true, kind: "feature", hasSpec: true, specVersion: 1 });
+    const ready = fromProposal({ branch: undefined, stage: "spec_ready", hasDiscussion: true, kind: "feature", hasSpec: true, specVersion: 1 });
     expect(await loadBody(worker({ advanceLoadItem: async () => ready }), readerMustNotRun, ACCOUNT, ITEM)).toEqual({ ok: false, reason: "no_issue_link" });
+  });
+
+  it("a proposal item with its own branch is built and reviewed with no number and no issue read", async () => {
+    const at = (stage: string) => fromProposal({ branch: "fx/55555555-5555-4555-8555-555555555555-g1", stage, hasDiscussion: true, kind: "feature", hasSpec: true, specVersion: 1 });
+    expect(await loadBody(worker({ advanceLoadItem: async () => at("spec_ready") }), readerMustNotRun, ACCOUNT, ITEM)).toMatchObject({ ok: true, mode: "build", number: null, specVersion: 1 });
+    expect(await loadBody(worker({ advanceLoadItem: async () => at("pr_opened") }), readerMustNotRun, ACCOUNT, ITEM)).toMatchObject({ ok: true, mode: "review", number: null });
   });
 
   it("an external work item is refused whatever its proposal says", async () => {
@@ -449,8 +455,8 @@ describe("S4-e4: the short Spec reads a proposal-backed root from its proposal",
     expect(out).toEqual({ ok: true, mode: "light", category: "doc", title: "Just a title", body: "" });
   });
 
-  it("a proposal-backed root that is not at the short Spec (a feature with a panel, or one that already has its Spec) is still no_issue_link", async () => {
-    for (const over of [{ hasSpec: true, stage: "spec_ready" }, { kind: "feature" }] as const) {
+  it("a proposal-backed root that is not at the short Spec (a feature with a panel, or one that has its Spec and no branch) is still no_issue_link", async () => {
+    for (const over of [{ hasSpec: true, stage: "spec_ready", branch: undefined }, { kind: "feature" }] as const) {
       expect(await loadBody(worker({ advanceLoadItem: async () => root("bug", over as Partial<AdvanceItem>) }), readerSpy(), ACCOUNT, ITEM)).toMatchObject({ ok: false });
     }
   });
