@@ -16,11 +16,14 @@ import {
   WAITING_COLUMNS,
   closedStamp,
   createBoard,
+  createSearchIndex,
   groupByColumn,
   isUuid,
+  itemMatchesSearch,
   loadTimeline,
   itemHeading,
   kindLabel,
+  parseSearchTerms,
   priorityIndex,
   verdictFor,
 } from "./pipeline-storage.js";
@@ -35,6 +38,15 @@ import { createRepoLoader, getAllPages } from "./pipeline-storage.js";
 // the board card's priority mark -- a word for Urgent, High and Low; Normal and an unknown or missing priority show nothing.
 const PRIORITY_WORDS = { urgent: "Urgent", high: "High", low: "Low" };
 const priorityWord = (p) => (typeof p === "string" && Object.hasOwn(PRIORITY_WORDS, p) ? PRIORITY_WORDS[p] : null);
+
+// ---- Board search (D#1028) ---- the "Find a work item" field above the columns, matching on title and number
+// (pipeline-storage.js's own term parsing and per-item haystack); no request leaves the browser for it. The match
+// count is its own line below the field, never the board's own role="status" line (pipeline-app.js:293), which
+// keeps saying "Loading…", the error, "No work items yet." or boardNote exactly as it always has.
+export const SEARCH_FIELD_LABEL = "Find a work item";
+export const SEARCH_CLEAR_LABEL = "Clear";
+/** "1 work item matches.", "<n> work items match." or "No work items match.". */
+export const searchCountSentence = (n) => (n === 0 ? "No work items match." : n === 1 ? "1 work item matches." : n + " work items match.");
 
 // ---- Account notices (FU-562, D#845) ---- kept in this file, not a file of its own, because the boot budget allows an app five files.
 // The account notices in the Pipeline Inbox. The server keeps a notice as a kind and at most one id (never text), so every sentence a person reads
@@ -292,6 +304,41 @@ function mountApp(contentEl, launchArg) {
   const board = createBoard({ onChange: () => keepScroll(paint) });
   const status = h("p", { class: "pl-status", role: "status", "data-testid": "pl-status" });
   const columns = h("div", { class: "pl-columns", "data-testid": "pl-columns" });
+
+  // D#1028: the board search. `searchIndex` caches each item's haystack by id (pipeline-storage.js), rebuilt only
+  // when that item is a new object -- a keystroke that only re-filters never rebuilds one it already has.
+  const searchIndex = createSearchIndex();
+  let searchText = "";
+  const searchInputId = "pl-search-input";
+  const searchInput = h("input", {
+    type: "search",
+    id: searchInputId,
+    class: "pl-search-input",
+    "data-testid": "pl-search-input",
+    placeholder: SEARCH_FIELD_LABEL,
+    onInput: (e) => {
+      searchText = e.target.value;
+      paint();
+    },
+  });
+  const searchClear = h(
+    "button",
+    {
+      type: "button",
+      class: "pl-btn pl-search-clear",
+      "data-testid": "pl-search-clear",
+      onClick: () => {
+        searchText = "";
+        searchInput.value = "";
+        paint();
+        searchInput.focus();
+      },
+    },
+    SEARCH_CLEAR_LABEL
+  );
+  const searchRow = h("div", { class: "pl-search-row", "data-testid": "pl-search-row" }, h("label", { for: searchInputId, class: "pl-search-label" }, SEARCH_FIELD_LABEL), searchInput, searchClear);
+  const searchCount = h("p", { class: "pl-search-count", role: "status", "aria-live": "polite", "data-testid": "pl-search-count" });
+  searchCount.hidden = true;
   const detail = h("aside", { class: "pl-detail", "aria-label": "Work item detail", "data-testid": "pl-detail", hidden: true });
   // "Needs you (N)": one button that opens the Needs you window. It is drawn only while that app is registered (as the per-card link is), and its
   // number is read at most once every 10 s, only while this window is open and the page is visible. No Needs you row is ever drawn on the board.
@@ -328,7 +375,7 @@ function mountApp(contentEl, launchArg) {
   const root = h(
     "div",
     { class: "pl-app", "data-testid": "pl-app" },
-    h("div", { class: "pl-board" }, h("div", { class: "pl-head" }, h("h2", { class: "pl-title" }, "Pipeline"), nyButton), status, columns),
+    h("div", { class: "pl-board" }, h("div", { class: "pl-head" }, h("h2", { class: "pl-title" }, "Pipeline"), nyButton), searchRow, searchCount, status, columns),
     detail
   );
   contentEl.replaceChildren(root);
@@ -385,8 +432,10 @@ function mountApp(contentEl, launchArg) {
    * D#1023: which cards the open item's Move up / Move down buttons would now swap with, read straight from `list`
    * -- the column paint() has already sorted -- rather than re-derived inside the item pane. Either id is null at
    * the end of `item`'s priority band (that end's button is unavailable); both are null when `item` is not in it.
+   * D#1028: `filtered` is never read from a filtered grouping -- `list` here is always the board's own unfiltered
+   * one -- it only says whether the field holds text, so the buttons carry MOVE_FILTERED_SENTENCE while it does.
    */
-  function moveNeighborsFor(list, item) {
+  function moveNeighborsFor(list, item, filtered) {
     const idx = list.findIndex((i) => i.id === item.id);
     if (idx === -1) return { prevId: null, nextId: null };
     const band = priorityIndex(item.priority);
@@ -396,19 +445,30 @@ function mountApp(contentEl, launchArg) {
       prevId: prev && priorityIndex(prev.priority) === band ? prev.id : null,
       nextId: next && priorityIndex(next.priority) === band ? next.id : null,
       ...(board.getState().orderStale ? { stale: true } : {}),
+      ...(filtered ? { filtered: true } : {}),
     };
   }
 
   function paint() {
     const st = board.getState();
     const focusId = contentEl.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.id : null;
+    const terms = parseSearchTerms(searchText);
+    const searching = terms.length > 0;
+    const allItems = [...st.items.values()];
+    searchIndex.prune(st.items);
+    const matched = searching ? allItems.filter((item) => itemMatchesSearch(searchIndex.haystackFor(item), terms)) : allItems;
     status.textContent =
       st.status === "loading" ? "Loading work items…"
       : st.status === "error" ? "Work items aren't available right now."
-      : st.items.size === 0 ? "No work items yet."
+      : !searching && st.items.size === 0 ? "No work items yet."
       : boardNote;
     status.dataset.state = st.status;
-    const groups = groupByColumn(st.items.values());
+    searchCount.hidden = !searching;
+    searchCount.textContent = searching ? searchCountSentence(matched.length) : "";
+    const groups = groupByColumn(matched);
+    // D#1028: the open item's move neighbours are read from the board's own unfiltered grouping, never the
+    // filtered one above -- a search must not change which cards a move would swap with.
+    const allGroups = searching ? groupByColumn(allItems) : groups;
     columns.replaceChildren(
       ...(st.status === "error" ? [] : COLUMNS.map((col) =>
         h(
@@ -427,12 +487,13 @@ function mountApp(contentEl, launchArg) {
     // reached -- even one the open item's own change did not cause.
     const forceOpenRepaint = forceDetailRepaint;
     forceDetailRepaint = false;
-    // An open detail stays open; it is redrawn only when its item changed.
+    // An open detail stays open; it is redrawn only when its item changed -- including one a search has taken off
+    // the board (D#1028 criterion 9): its pane stays open, showing the same item.
     if (openId) {
       const fresh = st.items.get(openId);
       // Read every paint(), not only on the gated redraw below: another card's move can change these without
       // openItem's own updated_at, stage or priority changing at all.
-      insight.setMoveNeighbors(fresh && WAITING_COLUMNS.has(fresh.stage) ? moveNeighborsFor(groups[fresh.stage], fresh) : null);
+      insight.setMoveNeighbors(fresh && WAITING_COLUMNS.has(fresh.stage) ? moveNeighborsFor(allGroups[fresh.stage], fresh, searching) : null);
       // A priority can change without a new updated_at, so it is compared too; a move changes neither, which is what forceOpenRepaint is for.
       if (fresh && (forceOpenRepaint || fresh.updated_at !== openItem.updated_at || fresh.stage !== openItem.stage || fresh.priority !== openItem.priority)) {
         const moved = fresh.stage !== openItem.stage;
@@ -445,14 +506,26 @@ function mountApp(contentEl, launchArg) {
         if (moved) insight.refresh();
       }
     }
+    // D#1028: a keystroke changes the search count's own visibility and so the detail's top (fitDetail() below),
+    // without touching the open item's data -- this runs on every paint(), unlike the gated redraw above.
+    fitDetail();
     settle();
   }
 
   // The detail scrolls inside its window. On a phone the window can be taller than what is actually visible (the
   // browser's own bars, the on-screen keyboard), so its bottom would sit off screen and the last rows could not be
   // reached. Cap its height to the visible part of the screen below its own top edge.
+  //
+  // D#1028: at a phone width (the CSS breakpoint also used for .pl-columns/.pl-detail, pipeline-app.css) the
+  // detail is full width and would otherwise cover the search row and count sitting above the columns; its top
+  // is pushed down to clear whichever of the two is now lower, so the field and Clear stay reachable while an
+  // item's detail is open. At a wider width the detail is a narrow strip the search bar never reaches under
+  // (confirmed by the desktop and tablet e2e runs), so its top stays the CSS default of 0.
   function fitDetail() {
     if (detail.hidden) return;
+    const narrow = root.clientWidth <= 640;
+    const barBottom = Math.max(searchRow.getBoundingClientRect().bottom, searchCount.hidden ? 0 : searchCount.getBoundingClientRect().bottom);
+    detail.style.top = narrow ? Math.max(0, barBottom - root.getBoundingClientRect().top) + "px" : "0";
     const vv = window.visualViewport;
     const visible = Math.min(window.innerHeight || Infinity, vv && vv.height ? vv.height : Infinity);
     const room = Number.isFinite(visible) ? Math.floor(visible - detail.getBoundingClientRect().top) : 0;
@@ -625,7 +698,11 @@ function mountApp(contentEl, launchArg) {
     insight.setItem(item);
     // D#1023: so the Move up / Move down buttons are already right on the very first paint of this item, rather than
     // waiting for whatever next redraws the board to pass them on (paint() does so on every redraw after this one).
-    insight.setMoveNeighbors(WAITING_COLUMNS.has(item.stage) ? moveNeighborsFor(groupByColumn(board.getState().items.values())[item.stage], item) : null);
+    insight.setMoveNeighbors(
+      WAITING_COLUMNS.has(item.stage)
+        ? moveNeighborsFor(groupByColumn(board.getState().items.values())[item.stage], item, parseSearchTerms(searchText).length > 0)
+        : null
+    );
     mountCtx(item);
     paintDetail();
     detail.querySelector(".pl-back").focus();

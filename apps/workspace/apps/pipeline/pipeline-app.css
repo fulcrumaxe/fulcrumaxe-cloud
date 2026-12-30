@@ -25,6 +25,15 @@
 .pl-status:empty { display: none; }
 .pl-status[data-state="error"] { color: #ff6b6b; }
 
+/* ── board search (D#1028) ──────────────────────────────────────────── */
+
+.pl-search-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
+.pl-search-label { font-size: 0.8rem; }
+.pl-search-input { box-sizing: border-box; min-height: 44px; min-width: 0; flex: 1 1 14em; background: var(--bg-base, #000); color: inherit; border: 1px solid var(--accent, #1aff80); font: inherit; padding: 4px 8px; }
+.pl-search-input:focus-visible { outline: 2px solid var(--accent, #1aff80); outline-offset: 2px; }
+.pl-search-count { margin: 0 0 8px; color: var(--text-muted, rgba(26, 255, 128, 0.55)); }
+.pl-search-count[hidden] { display: none; }
+
 /* ── columns and cards ──────────────────────────────────────────────── */
 
 .pl-columns { display: flex; align-items: flex-start; gap: 10px; min-width: max-content; }
@@ -167,6 +176,8 @@
 @container (max-width: 640px) {
   .pl-columns { flex-direction: column; align-items: stretch; min-width: 0; }
   .pl-col { width: auto; }
+  /* D#1028: at this width .pl-detail's top is pushed down past the search bar by fitDetail() (pipeline-app.js),
+     so the field and Clear stay reachable while an item's detail is open, rather than the bar sitting under it. */
   .pl-detail { width: 100%; border-left: 0; }
 }
 

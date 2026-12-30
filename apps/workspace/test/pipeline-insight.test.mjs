@@ -1162,6 +1162,30 @@ describe("the view", () => {
     }
   });
 
+  it("D#1028: setMoveNeighbors passes filtered through to the Priority panel's setMoveTargets", async () => {
+    vi.resetModules();
+    const setMoveTargets = vi.fn();
+    vi.doMock("../apps/pipeline/pipeline-priority.js", async () => ({ mount: () => ({ show: () => {}, setMoveTargets, destroy: () => {} }) }));
+    try {
+      const fresh = await import("../apps/pipeline/pipeline-insight.js");
+      const panel = fresh.createInsightPanel({ call: vi.fn(async () => structuredClone(OK)), setInterval: () => 1, clearInterval: () => {} });
+      panel.start("item-1");
+      await flush();
+      panel.setItem({ id: "item-1", stage: "triaged", priority: "normal" });
+      await flush();
+      await flush();
+      panel.setMoveNeighbors({ prevId: "p", nextId: "n", filtered: true });
+      expect(setMoveTargets).toHaveBeenCalledWith("p", "n", false, true);
+      setMoveTargets.mockClear();
+      panel.setMoveNeighbors({ prevId: "p", nextId: "n" });
+      expect(setMoveTargets).toHaveBeenCalledWith("p", "n", false, false);
+      panel.stop();
+    } finally {
+      vi.doUnmock("../apps/pipeline/pipeline-priority.js");
+      vi.resetModules();
+    }
+  });
+
   it("an answer for an item that is no longer open is dropped, and stop aborts the request", async () => {
     let resolveFirst;
     const calls = [];

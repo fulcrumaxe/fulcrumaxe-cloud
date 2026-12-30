@@ -9,7 +9,7 @@
 // detail-repaint flag and the moveNeighborsFor/setMoveNeighbors wiring -- both live in pipeline-app.js, which has
 // no test file of its own, and the Spec's own test plan assigns that coverage here.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MOVE_DOWN_LAST_SENTENCE, MOVE_STALE_SENTENCE, MOVE_UP_FIRST_SENTENCE,PRIORITY_FORBIDDEN_SENTENCE, PRIORITY_NOT_SAVED_SENTENCE, mount } from "../apps/pipeline/pipeline-priority.js";
+import { MOVE_DOWN_LAST_SENTENCE, MOVE_FILTERED_SENTENCE, MOVE_STALE_SENTENCE, MOVE_UP_FIRST_SENTENCE,PRIORITY_FORBIDDEN_SENTENCE, PRIORITY_NOT_SAVED_SENTENCE, mount } from "../apps/pipeline/pipeline-priority.js";
 
 const ITEM = "11111111-1111-4111-8111-111111111111";
 const PREV = "22222222-2222-4222-8222-222222222222";
@@ -367,12 +367,40 @@ describe("while the list has not been read again since a change", () => {
   });
 });
 
+// D#1028: the board's "Find a work item" field (pipeline-app.js) sets this flag whenever it holds text; the
+// neighbours are never read from a filtered grouping (pipeline-app.js's own moveNeighborsFor), so prevId/nextId
+// here are always the board's true ones, while this flag alone turns both buttons off.
+describe("while a search is on", () => {
+  it("neither button is usable, a sentence says why distinct from the stale one, and a press sends nothing; clearing the flag unlocks them", async () => {
+    const call = fakeCall({ id: ITEM });
+    const { host, panel: p, upBtn, downBtn, upWhy, downWhy } = panel({ call });
+    const why = () => byTest(host, "pl-priority-move-filtered").textContent;
+    p.setMoveTargets(PREV, NEXT, false, true);
+    expect(upBtn().getAttribute("aria-disabled")).toBe("true");
+    expect(downBtn().getAttribute("aria-disabled")).toBe("true");
+    expect(why()).toBe(MOVE_FILTERED_SENTENCE);
+    expect(why()).not.toBe(MOVE_STALE_SENTENCE);
+    expect([upWhy(), downWhy()]).toEqual(["", ""]);
+    await upBtn().on.click();
+    await downBtn().on.click();
+    expect(call.requests).toEqual([]);
+    p.setMoveTargets(PREV, NEXT);
+    expect(upBtn().getAttribute("aria-disabled")).toBe("false");
+    expect(why()).toBe("");
+  });
+
+  it("a panel opened with the search already on starts locked", () => {
+    const { upBtn } = panel({ filtered: true });
+    expect(upBtn().getAttribute("aria-disabled")).toBe("true");
+  });
+});
+
 describe("the reasons stand under both buttons", () => {
   it("the two buttons share a row, and every sentence comes after it", () => {
     const { host, upBtn, downBtn } = panel({ prevId: null, nextId: null });
     const [group] = findAll(host, (e) => e.getAttribute("role") === "group");
     expect(group.kids[0].kids).toEqual([upBtn(), downBtn()]);
-    expect(group.kids.slice(1).map((k) => k.getAttribute("data-testid"))).toEqual(["pl-priority-move-up-why", "pl-priority-move-down-why", "pl-priority-move-stale"]);
+    expect(group.kids.slice(1).map((k) => k.getAttribute("data-testid"))).toEqual(["pl-priority-move-up-why", "pl-priority-move-down-why", "pl-priority-move-stale", "pl-priority-move-filtered"]);
   });
 });
 
@@ -505,5 +533,77 @@ describe("the open item's detail and its move neighbours follow the board withou
     cardFor(C.id).on.click(); // opens C; Y sorts directly after it but is a different band
     await flush();
     expect(appD.insight.setMoveNeighbors).toHaveBeenLastCalledWith({ prevId: B.id, nextId: null });
+  });
+
+  it("D#1028 criterion 8: a search that still matches the open card sets filtered, read from the board's true neighbours, not a filtered grouping; Clear restores it", async () => {
+    expect(appD.insight.setMoveNeighbors).toHaveBeenLastCalledWith({ prevId: A.id, nextId: C.id });
+    // A title only B holds, so the search keeps B's card and drops A's and C's -- if moveNeighborsFor read the
+    // filtered grouping instead of the board's own, prevId/nextId would come back null here. A and C keep no
+    // title here, so this is also the one card the term matches: the count line must read as the singular sentence.
+    items.set(B.id, { ...B, title: "A searchable title" });
+    appD.board.onChange();
+    await flush();
+    const input = host.querySelector('[data-testid="pl-search-input"]');
+    input.on.input({ target: { value: "searchable" } });
+    await flush();
+    expect(appD.insight.setMoveNeighbors).toHaveBeenLastCalledWith({ prevId: A.id, nextId: C.id, filtered: true });
+    expect(host.querySelector('[data-testid="pl-search-count"]').textContent).toBe("1 work item matches.");
+    host.querySelector('[data-testid="pl-search-clear"]').on.click();
+    await flush();
+    expect(appD.insight.setMoveNeighbors).toHaveBeenLastCalledWith({ prevId: A.id, nextId: C.id });
+  });
+
+  it("D#1028 criterion 8: a card opened for the first time while a search is already on is filtered too, not only one opened before the search started", async () => {
+    byTest(host, "pl-back").on.click(); // close B (opened in beforeEach); no card is open while the search starts
+    items.set(A.id, { ...A, title: "A searchable title" });
+    appD.board.onChange();
+    await flush();
+    const input = host.querySelector('[data-testid="pl-search-input"]');
+    input.on.input({ target: { value: "searchable" } });
+    await flush();
+    cardFor(A.id).on.click(); // open() itself, not a later paint(), must pass filtered through
+    await flush();
+    expect(appD.insight.setMoveNeighbors).toHaveBeenLastCalledWith({ prevId: null, nextId: B.id, filtered: true });
+  });
+
+  it("criterion 20: a keystroke that keeps the open item on the board, unchanged, neither repaints its detail nor refreshes its insight", async () => {
+    appD.insight.setItem.mockClear(); // open() in beforeEach already called it once; only the keystroke below is under test
+    appD.insight.refresh.mockClear();
+    const input = host.querySelector('[data-testid="pl-search-input"]');
+    input.on.input({ target: { value: "nothing in any of these titles" } }); // filters B (open) off the board; B's own data is untouched
+    await flush();
+    expect(appD.insight.setItem).not.toHaveBeenCalled();
+    expect(appD.insight.refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe("the status line never says the board is empty while a search is on, even when it truly is (pipeline-app.js)", () => {
+  let host;
+  beforeEach(async () => {
+    vi.stubGlobal("window", { FULC: { register: (d) => (appD.def = d) }, innerHeight: 800, addEventListener() {}, removeEventListener() {} });
+    appD.api = async () => ({ data: [], next_cursor: null });
+    const items = new Map(); // the board itself holds zero items -- not criterion 6's case, where a search filters 3 down to 0
+    appD.board = {
+      items,
+      getState: () => ({ status: "ready", items, repos: new Map(), orderStale: false }),
+      connectLive() {},
+      load: vi.fn(),
+      markOrderStale: vi.fn(),
+      destroy() {},
+      applyItem: vi.fn(async () => {}),
+      trigger: vi.fn(async () => {}),
+    };
+    await import("../apps/pipeline/pipeline-app.js");
+    host = new FakeEl("div");
+    appD.def.onOpen({ contentEl: host });
+    await flush();
+  });
+  afterEach(() => appD.def.onClose());
+
+  it("typing a search still reads 'No work items match.' on the count line, and the status line never says 'No work items yet.'", () => {
+    const input = host.querySelector('[data-testid="pl-search-input"]');
+    input.on.input({ target: { value: "anything" } });
+    expect(host.querySelector('[data-testid="pl-status"]').textContent).not.toBe("No work items yet.");
+    expect(host.querySelector('[data-testid="pl-search-count"]').textContent).toBe("No work items match.");
   });
 });
