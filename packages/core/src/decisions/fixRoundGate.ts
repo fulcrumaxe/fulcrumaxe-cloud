@@ -7,7 +7,7 @@ import { getCurrentDialSetting } from '@fx/db/src/decisions.js';
 import { DIAL_VERSION_CATALOGUE_DEFAULT, writeSubItemApprovalReceipt, writeSubItemPolicyReceipt } from '@fx/db/src/receiptWriter.js';
 import { resolveSubItemLaunch } from '../autonomy/resolveSubItemLaunch.js';
 import { resolveBuildIdentity } from '../work-items/buildIdentity.js';
-import { VERDICT_ROLES } from '../work-items/verdictRoles.js';
+import { readFixRoundAnchor } from './fixRoundAnchor.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { reviewFixRoundsSql } from '../work-items/driverEvents.js';
 
@@ -177,10 +177,9 @@ async function decide(client: PoolClient, accountId: string, input: FixGateInput
   const preset = presetOf(dial?.disposition);
   const dialVersion = dial?.version ?? DIAL_VERSION_CATALOGUE_DEFAULT;
 
-  // A review fix round hangs on the newest verdict run; a check fix round has no review yet, so it hangs on the failed run it resumes.
-  const anchor = input.checkFailedRunId ?? (await client.query<{ id: string }>(
-    `SELECT id FROM agent_runs WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND role = ANY($3::text[]) AND status = 'succeeded'
-      ORDER BY COALESCE(ended_at, created_at) DESC, id DESC LIMIT 1`, [accountId, workItemId, VERDICT_ROLES])).rows[0]?.id;
+  // A review fix round hangs on the newest verdict run (the repair of a refused publish: on the build, see readFixRoundAnchor); a check fix round has no review yet,
+  // so it hangs on the failed run it resumes.
+  const anchor = input.checkFailedRunId ?? (await readFixRoundAnchor(client, accountId, workItemId));
 
   // 5. A person's advance after a hold on this key is the answer. Decided here, written by gateFixRound in the person's own session.
   if (input.personUserId !== null && anchor !== undefined && approvalCurrent) {

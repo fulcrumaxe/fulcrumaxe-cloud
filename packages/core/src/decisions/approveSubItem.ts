@@ -9,7 +9,7 @@ import { runAfterReceipt, type AfterReceiptHook } from './receiptHook.js';
 import { ChildLaunchRefusal, fileChildLaunch, findFollowUpChild, findPlannedChild, openSubItemAsks, prepareChildLaunch, specVersionRun, type ChildLaunchCode, type ChildLaunchDeps } from './childLaunch.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { reviewFixRoundsSql } from '../work-items/driverEvents.js';
-import { VERDICT_ROLES } from '../work-items/verdictRoles.js';
+import { readFixRoundAnchor } from './fixRoundAnchor.js';
 import { resolveBuildIdentity } from '../work-items/buildIdentity.js';
 import { isStaleStart } from '../runActions/staleStart.js';
 
@@ -189,14 +189,12 @@ export async function approveSubItemIn(client: PoolClient, who: { accountId: str
     if (newest === undefined || !newest.failed || checkKeyOf(newest.id) !== input.key) throw new SubItemApprovalError('wrong_round');
     checkRun = newest.id;
   }
-  // The open ask for THIS key, when one exists, names the anchor run. Otherwise: for a fix round, the newest SUCCEEDED run of a verdict role (the
-  // driver's own list); for a planned PR, the run that published the approved Spec.
+  // The open ask for THIS key, when one exists, names the anchor run. Otherwise: for a fix round, the gate's own choice (readFixRoundAnchor); for a
+  // planned PR, the run that published the approved Spec.
   const asks = await openSubItemAsks(client, accountId, input.workItemId, input.key);
   const askRun = asks.find((a) => a.run_id !== null)?.run_id ?? null;
   const anchorId = checkRun ?? askRun ?? (isFix
-    ? (await client.query<{ id: string }>(
-      `SELECT id FROM agent_runs WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND role = ANY($3::text[]) AND status = 'succeeded'
-        ORDER BY COALESCE(ended_at, created_at) DESC, id DESC LIMIT 1`, [accountId, input.workItemId, VERDICT_ROLES])).rows[0]?.id
+    ? await readFixRoundAnchor(client, accountId, input.workItemId)
     : await specVersionRun(client, accountId, input.workItemId, spec.id));
   if (anchorId === undefined || anchorId === null) throw new SubItemApprovalError('no_anchor_run');
   const dial = item.repo_id === null ? null : await getCurrentDialSetting(client, item.repo_id, 'launch_sub_item');
