@@ -948,8 +948,8 @@ export async function readRunsOnSha(client: PoolClient, accountId: string, workI
             CASE WHEN EXISTS (SELECT 1 FROM rows_on_head e WHERE e.role = ar.role AND ${incompleteSql("e")}) THEN '${REVIEW_INCOMPLETE}'
                  WHEN ${passWordSql("ar")} AND (${environmentSql("ar")} OR ${passNotCountedSql("ar.id", "ar.account_id")}) THEN 'fail'
                  -- The round turned this run's pass, or its "could not check" that green CI would cover, into needs-fix for what its list of behaviours does not show
-                 -- (review/behaviourGate.ts).
-                 WHEN EXISTS (SELECT 1 FROM work_item_driver_events g WHERE g.account_id = $1 AND g.work_item_id = $2 AND g.kind = 'review_verdicts' AND g.code = 'behaviour_gaps' AND g.run_id = ar.id) THEN 'needs-fix'
+                 -- (review/behaviourGate.ts). Or for a criterion it could not leave to another planned part (roundDecision.ts).
+                 WHEN EXISTS (SELECT 1 FROM work_item_driver_events g WHERE g.account_id = $1 AND g.work_item_id = $2 AND g.kind = 'review_verdicts' AND g.code IN ('behaviour_gaps', 'part_claim_rejected') AND g.run_id = ar.id) THEN 'needs-fix'
                  WHEN status = 'succeeded' AND ${passWordSql("ar")}
                  THEN COALESCE((SELECT x.verdict FROM line l JOIN rejected x ON x.root = l.root WHERE l.id = ar.id),
                                (SELECT min(${rejectionWordSql("e")}) FROM rows_on_head e WHERE e.role = ar.role AND ${environmentSql("e")} AND ${findingsSql("e")}),

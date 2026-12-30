@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { settlePartClaims } from "@fx/core/src/work-items/partContext.js";
 import { MERGE_QUEUE_DELTA_REVIEW_MAX_MINUTES } from "./policy.js";
 import { roundSource } from "./roundChain.js";
 import { deltaInput, fixedReason, readSourceDiff, refreshSource, startDeltaRoles, type DeltaReviewPorts, type DeltaRunRef, type DeltaSource } from "./deltaReview.js";
@@ -128,8 +129,17 @@ export async function judgeDeltaReview<S extends RoundSubject>(ports: DeltaCompl
   if (runs.length === 0) return { kind: "back", reason: "invalid_input" };
 
   const results = await Promise.all(runs.map(async (r) => ({ ...r, ...(await ports.outcome(who, r.runId)) })));
+  // A planned part's tester is asked the same here as in a full review, so its claims are judged by the same code (@fx/core partContext.ts): one that is not accepted
+  // marks the run for the merge gate and nothing is carried; accepted ones are recorded for this head.
+  const { workItemId } = who;
+  let refused = false;
+  for (const r of results) {
+    if (r.role !== "acceptance-tester" || !r.done || r.noVerdict || workItemId === null) continue;
+    const judged = await ports.inTenant(who.accountId, (c) => settlePartClaims(c, who.accountId, { workItemId, runId: r.runId, headSha: toSha, prNumber: who.prNumber }));
+    refused ||= (judged?.rejected.length ?? 0) > 0;
+  }
   const failed = results.filter((r) => r.done && (r.noVerdict || r.verdict !== "pass"));
-  if (failed.length > 0) return { kind: "not_carried" };
+  if (failed.length > 0 || refused) return { kind: "not_carried" };
   if (results.some((r) => !r.done)) return { kind: "waiting" };
 
   // Everything started has passed. What does the gate still require, now that the code reviewer may have flagged security?

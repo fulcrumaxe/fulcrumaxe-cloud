@@ -6,6 +6,7 @@ import { recordDriverEvent, reviewFixRoundsSql, toCode } from "@fx/core/src/work
 import { UNVERIFIABLE_ESCALATION_CODE, UNVERIFIABLE_NO_COVER_REASON, UNVERIFIABLE_PRIVATE_COPY_REASON } from "@fx/core/src/work-items/reviewHold.js";
 import { readUnverifiable, UNVERIFIABLE_LIST_UNREAD_REASON, VERDICTS_DIFFER_REASON } from "@fx/core/src/work-items/unverifiable.js";
 import { REVIEW_INCOMPLETE } from "@fx/core/src/work-items/reviewNote.js";
+import { settlePartClaims } from "@fx/core/src/work-items/partContext.js";
 import { incompleteSql } from "@fx/core/src/runActions/retryKind.js";
 import { checkFixRound, maxFixRounds } from "@fx/spend";
 import type { ExecutionTargetRegistry } from "@fx/runner";
@@ -76,6 +77,8 @@ export interface RoundResult {
   ciFailed?: string[];
   /** Set for `fix` when this round sends the fix round what the tester's list does not show: its run, and the gaps as stored codes. */
   behaviourGaps?: { runId: string; codes: string[] };
+  /** Set for `fix` when the tester left a criterion to another planned part and the claim does not count (partContext.ts): its run. */
+  partClaimsRejected?: string;
 }
 
 /** Fix rounds started so far for one item (the driver events). */
@@ -172,6 +175,13 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
     console.log(JSON.stringify({ event: "review.unverifiable_covered_by_ci", work_item_id: input.workItemId, head: input.headSha.slice(0, 12), roles: coveredRoles.map((v) => v.role) }));
     input = { ...input, verdicts: input.verdicts.map((v) => (coveredRoles.includes(v) ? { ...v, unverifiable: false, verdict: "pass" as const } : v)) };
   }
+  // What the tester of a planned part left to another part (partContext.ts). Code decides which claims count and records both kinds; one that does not count is an
+  // ordinary finding, so a pass, or a "could not check" that green CI could cover later, is read as needs-fix. A review that did not finish is left to the person.
+  const claimant = input.verdicts.find((v) => v.role === "acceptance-tester" && v.noVerdict !== true);
+  const parts = claimant === undefined ? null : await withTenant(pool, input.accountId, (client) => settlePartClaims(client, input.accountId, { workItemId: input.workItemId, runId: claimant.runId, headSha: input.headSha, prNumber: input.prNumber, round: Math.min(round, 20) }));
+  if (parts !== null && parts.rejected.length > 0 && claimant!.incomplete !== true && claimant!.environmentFailure !== true && (claimant!.verdict === "pass" || claimant!.unverifiable === true)) {
+    input = { ...input, verdicts: input.verdicts.map((v) => (v.runId === claimant!.runId ? { ...v, unverifiable: false, verdict: "needs-fix" as const } : v)) };
+  }
   let decision = decideRound({ requiredRoles: input.requiredRoles, verdicts: input.verdicts, fixRoundsStarted: round });
   // What the tester's list does not show goes with any fix round that is made anyway. Where it is the only complaint, the tester's pass is turned into needs-fix for
   // it once per item; after that, or with no round left, the person is told. Each of the three is recorded with the gaps, so the card can say why. It only ever
@@ -188,7 +198,8 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
     input = { ...input, verdicts: input.verdicts.map((v) => (v.runId === send!.runId ? { ...v, verdict: "needs-fix" as const } : v)) };
     decision = "fix";
   }
-  const shown = acting && !turned ? await readRoundGaps(pool, behaviour, input) : null;
+  const left = new Set((parts?.kept ?? []).flatMap((c) => (c.criterion === null ? [] : [c.criterion])));
+  const shown = acting && !turned ? await readRoundGaps(pool, behaviour, input, left) : null;
   if (shown !== null) {
     const codes = gapCodes(shown.gaps);
     const once = shown.runId === passedTester?.runId ? mark!.state : "taken";
@@ -295,7 +306,7 @@ export async function recordRound(pool: Pool, registry: ExecutionTargetRegistry,
       recordDriverEvent(client, input.accountId, { workItemId: input.workItemId, kind: "escalated", dedupeKey: `reviewer_fail:${input.headSha}`, code: "reviewer_fail", headSha: input.headSha, prNumber: input.prNumber, round: Math.min(round, 20), runId }),
     );
   }
-  return { decision, round, recorded, ...(decision === "fix" ? { nextRound: round + 1 } : {}), ...(ciFailed !== null && decision === "fix" ? { ciFailed } : {}), ...(send !== null ? { behaviourGaps: send } : {}) };
+  return { decision, round, recorded, ...(decision === "fix" ? { nextRound: round + 1 } : {}), ...(ciFailed !== null && decision === "fix" ? { ciFailed } : {}), ...(send !== null ? { behaviourGaps: send } : {}), ...(decision === "fix" && parts !== null && parts.rejected.length > 0 ? { partClaimsRejected: claimant!.runId } : {}) };
 }
 
 export { maxFixRounds };

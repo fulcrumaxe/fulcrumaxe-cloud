@@ -181,7 +181,7 @@ async function priorReviewedHead(pool: Pool, accountId: string, workItemId: stri
     const { rows } = await client.query<{ head_sha: string; code: string | null; reasons: string[] }>(
       `SELECT head_sha, code, reasons FROM work_item_driver_events
         WHERE account_id = $1 AND work_item_id = $2 AND kind = 'review_verdicts' AND head_sha IS NOT NULL AND head_sha <> $3
-          AND COALESCE(code, '') NOT IN ('behaviour_gaps', 'behaviour_sent', 'behaviour_note')
+          AND COALESCE(code, '') NOT IN ('behaviour_gaps', 'behaviour_sent', 'behaviour_note', 'left_to_parts', 'part_claim_rejected')
         ORDER BY seq DESC LIMIT 1`,
       [accountId, workItemId, headSha],
     );

@@ -192,6 +192,20 @@ describe("item 64: the red-CI finding", () => {
     }
   });
 
+  it("gives a planned part's fix round what its tester claimed for another part and was not accepted, and asks for no other role or item", async () => {
+    for (const child of [true, false]) {
+      const f = fixture("sandbox");
+      const asked = vi.fn(async (..._args: unknown[]) => ["Criterion 5 is not met. the interim state"]);
+      (f.worker as unknown as { advancePartFindings: typeof asked }).advancePartFindings = asked;
+      (f.worker as unknown as { advanceRunOutcome: unknown }).advanceRunOutcome = vi.fn(async () => ({ status: "succeeded", envelope: { verdict: "pass", findings: [], summary: "s" } })) as never;
+      await startFixBody(f.worker, WHO, child ? { ...f.ctx, child: true as const } : f.ctx, PR, "act", 1, [{ role: "acceptance-tester", runId: "run-t" }, { role: "code-reviewer", runId: "run-c" }]);
+      const req = f.started.mock.calls[0]!.at(-1) as { prompt: string };
+      expect(req.prompt.includes("Criterion 5 is not met. the interim state")).toBe(child);
+      expect(asked.mock.calls.map((c) => c[1])).toEqual(child ? ["run-t"] : []);
+      if (child) expect(req.prompt).toContain("acceptance-tester (verdict: needs-fix)");
+    }
+  });
+
   it("is not cut off by four reviewers' findings", async () => {
     const f = fixture("sandbox");
     (f.worker as unknown as { advanceRunOutcome: unknown }).advanceRunOutcome = vi.fn(async () => ({ status: "succeeded", envelope: { verdict: "needs-fix", findings: ["one thing"], summary: "s" } })) as never;
