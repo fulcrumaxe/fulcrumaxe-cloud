@@ -134,6 +134,7 @@ import type { FixRoundHeadPorts } from "./fixRoundHeads.js";
 import { createResumeModule, type ResumeFacade } from "./resumeDecision.js";
 import { createContinueModule, type ContinueFacade } from "./continueAction.js";
 import { createEnvelopeAsk } from "./envelopeAsk.js";
+import { askAtSplit } from "./splitSpecChildren.js";
 import { createRunnerPlanAsk } from "./runnerPlanAsk.js";
 import { createStartGate } from "./startGateStep.js";
 import { createFixGate } from "./fixGateStep.js";
@@ -759,7 +760,11 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       wakeConflictingSiblings: gateReask.wakeConflictingSiblings,
       wakeRestacks: (input: { accountId: string; repoId: string }) => wakeRestacks(pools.runnerPool, fixRoundHeadPorts(options.ports), unpressedRestack, input),
       sweepSetupRequestChecks,
-      approveSubItem: (input) => approveSubItem({ pool: pools.receiptPool, principal: input.principal, ...(afterReceipt ? { afterReceipt } : {}), ...(options.autoStart?.child ? { child: options.autoStart.child } : {}) }, { workItemId: input.workItemId, key: input.key, ...(input.viaParentApproval === true ? { viaParentApproval: true } : {}), ...(input.pressed !== undefined ? { pressed: input.pressed } : {}), ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) }),
+      approveSubItem: async (input) => {
+        // The launches the split parent's own approval makes: the question about the whole split comes before the first of them (once; it is remembered).
+        if (input.viaParentApproval === true) await askAtSplit(pools.runnerPool, createEnvelopeAsk(pools.receiptPool), { accountId: input.principal.accountId, userId: input.principal.userId, workItemId: input.workItemId, isOperatorAccount: (accountId) => operatorMode(env, accountId).active });
+        return approveSubItem({ pool: pools.receiptPool, principal: input.principal, ...(afterReceipt ? { afterReceipt } : {}), ...(options.autoStart?.child ? { child: options.autoStart.child } : {}) }, { workItemId: input.workItemId, key: input.key, ...(input.viaParentApproval === true ? { viaParentApproval: true } : {}), ...(input.pressed !== undefined ? { pressed: input.pressed } : {}), ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) });
+      },
       requestReversal: (input) => requestReversalFor({ pool: pools.receiptPool, planner: createReversalPlanner(pools.receiptPool) }, input.principal, { receiptId: input.receiptId, ...(input.confirmEstimateUsd === undefined ? {} : { confirmEstimateUsd: input.confirmEstimateUsd }) }),
       retryReversal: (input) => retryReversalFor({ pool: pools.receiptPool, planner: createReversalPlanner(pools.receiptPool) }, input.principal, { reversalId: input.reversalId }),
       confirmReversal: (input) => confirmReversalFor({ pool: pools.receiptPool, planner: createReversalPlanner(pools.receiptPool) }, input.principal, { reversalId: input.reversalId, confirmEstimateUsd: input.confirmEstimateUsd }),

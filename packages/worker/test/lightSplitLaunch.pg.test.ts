@@ -31,6 +31,15 @@ import { PARKED_STAGE_REGISTRY } from "@fx/pipeline";
 import { createAutoStartSweep } from "../src/autoStartSweep.js";
 import { approveSubItem } from "@fx/core/src/decisions/approveSubItem.js";
 import { subItemApprovalDeps } from "../../api/src/routes/subItemApprovals.js";
+import { readRestackHold } from "../../core/src/work-items/restackHold.js";
+import { askAtSplit } from "../src/splitSpecChildren.js";
+import { askForRoom, createEnvelopeAsk } from "../src/envelopeAsk.js";
+import { createFixRoundRoom } from "../src/fixRoundRoom.js";
+import { checkRoundHeadroom } from "../src/panelHeadroom.js";
+import { createItemEnvelopeRaiser } from "../src/envelopeRaise.js";
+import { answerAsk } from "@fx/core/src/decisions/answer.js";
+import { readStartBlock } from "@fx/core/src/work-items/startBlock.js";
+import { decisionAskDeps } from "../../api/src/routes/decisionAsks.js";
 import { setPendingHooks } from "@fx/core/src/pendingWork.js";
 
 /**
@@ -230,14 +239,14 @@ describe("a short Spec that plans two pull requests launches both children after
   });
 
   /** An item of an issue nobody gave an amount for (or `amountUsd`), taken through triage to its own root. */
-  async function triagedRoot(amountUsd: number | null): Promise<{ a: SeedRefs; first: string; root: string }> {
+  async function triagedRoot(amountUsd: number | null, scope: "item" | "batch" = "item"): Promise<{ a: SeedRefs; first: string; root: string }> {
     const a = await account();
     const number = nextNumber++;
     const first = randomUUID();
     await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number, title) VALUES ($1, $2, $3, 'feature', 'internal', 'triaged', $4, 'Docs pages')", [first, a.accountId, a.repoId, number]);
     if (amountUsd !== null) {
       const envelope = randomUUID();
-      await admin.query("INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) VALUES ($1, $2, NULL, 'item', $3, 1, $4)", [envelope, a.accountId, amountUsd, a.userId]);
+      await admin.query("INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) VALUES ($1, $2, NULL, $5, $3, 1, $4)", [envelope, a.accountId, amountUsd, a.userId, scope]);
       await admin.query("UPDATE work_items SET envelope_id = $2 WHERE id = $1", [first, envelope]);
     }
     const triaged = await triageIssueItem(writerPool, a.accountId, { workItemId: first, title: "Docs pages", body: "Document both pages.", category: "doc", sourceEventId: randomUUID(), repoId: a.repoId, login: OWNER.login, number });
@@ -300,6 +309,139 @@ describe("a short Spec that plans two pull requests launches both children after
     const sql = readFileSync(new URL("../../db/migrations/1264_superseded_item_keeps_limit.sql", import.meta.url), "utf8");
     await admin.query(sql.slice(sql.indexOf("UPDATE work_items r SET envelope_id"), sql.indexOf("ALTER TABLE work_items ENABLE TRIGGER")));
     expect(await envelopeOf(root)).toBeNull();
+  });
+
+  /** A split parent approved by the person's click: its limit is `amountUsd`, set before the Spec (null: nobody set one). */
+  async function splitApproved(amountUsd: number | null, scope: "item" | "batch" = "item"): Promise<{ a: SeedRefs; root: string }> {
+    const { a, root } = await triagedRoot(amountUsd, scope);
+    const pmRun = randomUUID();
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope) VALUES ($1, $2, $3, 'project-manager', 'production', 'succeeded', $4::jsonb)", [pmRun, a.accountId, root, JSON.stringify(SPLIT)]);
+    expect(await moduleOf().advanceLightSpec({ accountId: a.accountId, userId: a.userId, workItemId: root, haltEpoch: 0 }, pmRun, randomUUID())).toMatchObject({ status: "published" });
+    expect((await approveByRoute(a, root)).status).toBe(202);
+    return { a, root };
+  }
+  const atSplit = (a: SeedRefs, root: string) => askAtSplit(writerPool, createEnvelopeAsk(receiptPool), { accountId: a.accountId, userId: a.userId, workItemId: root });
+  const spendAsks = async (accountId: string) => (await admin.query<{ work_item_id: string; rationale: string; options: { id: string; label: string }[] }>("SELECT work_item_id, rationale, options FROM decision_asks WHERE account_id = $1 AND decision_type = 'spend_past_envelope' AND state IN ('open', 'overdue')", [accountId])).rows;
+  const holdOf = (a: SeedRefs, id: string) => withTenant(writerPool, a.accountId, (c) => readRestackHold(c, a.accountId, id));
+
+  /** A person's $1.50 and two parts, asked about at the split: the question every case below starts from. */
+  async function early(): Promise<{ a: SeedRefs; root: string; kids: { id: string; planned_pr_key: string }[] }> {
+    const { a, root } = await splitApproved(1.5);
+    await atSplit(a, root);
+    expect((await spendAsks(a.accountId)).map((q) => q.rationale)).toEqual([expect.stringMatching(/^These 2 parts are estimated at about \$\d+\.\d\d in all/)]);
+    return { a, root, kids: await kidsOf(root) };
+  }
+  const refusedRuns = async (accountId: string) => Number((await admin.query<{ n: string }>("SELECT count(*) AS n FROM agent_runs WHERE account_id = $1 AND status = 'refused_spend'", [accountId])).rows[0]!.n);
+  /** What must hold once a real shortfall met the early question: one question, in the usual words, that holds the item and its parts, with no refused run written. */
+  async function expectUsual(a: SeedRefs, root: string, kids: { id: string }[]): Promise<void> {
+    const asks = await spendAsks(a.accountId);
+    expect(asks.map((q) => [q.work_item_id, q.rationale])).toEqual([[root, expect.stringMatching(/^The amount you approved does not reach the next step, and the rest waits\. When this was asked, .* Nothing more starts until you raise the limit or stop the item\.$/)]]);
+    for (const k of kids) expect(await holdOf(a, k.id)).toBe("spend_question_open");
+    expect(await refusedRuns(a.accountId)).toBe(0);
+  }
+  const seatSpend = { plan: "starter", purpose: "run", trigger: "foreground", estimateModelUsd: 150, estimateComputeUsd: 0.5, monthlyModelBudgetUsd: 100_000, perSpawnCapUsd: 200 } as never;
+
+  it("the early question and a part refused room at its launch: it becomes the usual question, which holds", async () => {
+    const { a, root, kids } = await early();
+    const dear: ChildLaunchDeps["room"] = async (client, input) => {
+      const r = await childEnvelopeRoom(client, { accountId: input.accountId, envelopeId: input.envelopeId, childId: input.childId, firstRunUsd: 150 });
+      return { fits: r.fits, remainingUsd: r.remainingUsd, priceUsd: 150 };
+    };
+    for (const k of kids) expect(await sweepOf({ buildSupported: true, room: dear }).gateChild(a.accountId, k.id)).toMatchObject({ outcome: "no_room", code: "parent_envelope_reached" });
+    await expectUsual(a, root, kids);
+  });
+
+  it("the early question and the fix round's room check of a part in progress: it becomes the usual question", async () => {
+    const { a, root, kids } = await early();
+    await admin.query("UPDATE work_items SET stage = 'in_progress', envelope_id = (SELECT envelope_id FROM work_items WHERE id = $2) WHERE id = $1", [kids[0]!.id, root]);
+    await createFixRoundRoom({ pool: writerPool, raise: createEnvelopeAsk(receiptPool) }).ask({ accountId: a.accountId, workItemId: kids[0]!.id }, seatSpend);
+    await expectUsual(a, root, kids);
+  });
+
+  it("the early question and a panel round that does not fit: it becomes the usual question", async () => {
+    const { a, root, kids } = await early();
+    const who = { accountId: a.accountId, workItemId: root };
+    const resolveRunSeat = async () => ({ ok: true as const, seat: { spend: { ...(seatSpend as object), workItemId: root } } as never });
+    const answer = await checkRoundHeadroom(writerPool, resolveRunSeat, who, ["technical-architect"], undefined, (usd) => askForRoom(createEnvelopeAsk(receiptPool), a.accountId, root, usd));
+    expect(answer).toEqual({ ok: false, reason: "envelope_exceeded" });
+    await expectUsual(a, root, kids);
+  });
+
+  it.each([
+    ["raise_limit", "Raise"],
+    ["stop_item", "Stop this item"],
+  ])("the early question answered through the route with %s (%s)", async (choice) => {
+    const { a, root } = await early();
+    const { rows } = await admin.query<{ id: string; options: { id: string; label: string }[] }>("SELECT id, options FROM decision_asks WHERE account_id = $1 AND decision_type = 'spend_past_envelope'", [a.accountId]);
+    decisionAskDeps.getAnswerer = async () => (input) => answerAsk({ pool: receiptPool, principal: input.principal, envelopeRaise: createItemEnvelopeRaiser(() => false) }, { askId: input.askId, choice: input.choice });
+    try {
+      const h = new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession({ accountId: a.accountId, userId: a.userId })}`, "content-type": "application/json" });
+      const res = await handleApiRequest(new Request(`http://localhost/api/v1/decision-asks/${rows[0]!.id}/answer`, { method: "POST", headers: h, body: JSON.stringify({ choice }) }), appPool, opsPool, ROUTES);
+      expect(res.status).toBe(200);
+    } finally {
+      decisionAskDeps.getAnswerer = async () => null;
+    }
+    expect(await spendAsks(a.accountId)).toEqual([]);
+    const limit = (await admin.query<{ amount_usd: string }>("SELECT amount_usd FROM approval_envelopes WHERE account_id = $1 AND id = $2 ORDER BY version DESC LIMIT 1", [a.accountId, await envelopeOf(root)])).rows[0]!;
+    const offered = Number(rows[0]!.options[0]!.label.replace(/^\D+/, ""));
+    expect(Number(limit.amount_usd)).toBe(choice === "raise_limit" ? offered : 1.5);
+    expect((await withTenant(writerPool, a.accountId, (c) => readStartBlock(c, root))) === null).toBe(choice === "raise_limit");
+  });
+
+  it("a limit approved for several items together: the question says that raising it raises it for all of them", async () => {
+    const { a, root } = await splitApproved(1.5, "batch");
+    await atSplit(a, root);
+    expect((await spendAsks(a.accountId)).map((q) => q.rationale)).toEqual([expect.stringMatching(/^This limit is shared by the items approved together: raising it raises it for all of them\. These 2 parts /)]);
+  });
+
+  it("the split asks nothing while a real spending question is open, so that question and its hold stay", async () => {
+    const { a, root } = await splitApproved(1.5);
+    await createEnvelopeAsk(receiptPool)({ accountId: a.accountId, workItemId: root, runUsd: 150 });
+    const before = await spendAsks(a.accountId);
+    expect(before.map((q) => q.rationale)).toEqual([expect.stringMatching(/^When this was asked/)]);
+    await admin.query("INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) SELECT id, account_id, repo_id, scope, 1.6, 2, created_by FROM approval_envelopes WHERE account_id = $1 AND id = $2 AND version = 1", [a.accountId, await envelopeOf(root)]);
+    await atSplit(a, root);
+    expect(await spendAsks(a.accountId)).toEqual(before);
+    expect(await holdOf(a, (await kidsOf(root))[0]!.id)).toBe("spend_question_open");
+  });
+
+  it("the split asks nothing while a refused start has not been made good", async () => {
+    const { a, root } = await splitApproved(1.5);
+    const kids = await kidsOf(root);
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'production', 'refused_spend')", [randomUUID(), a.accountId, kids[0]!.id]);
+    await atSplit(a, root);
+    expect(await spendAsks(a.accountId)).toEqual([]);
+  });
+
+  it("a person's amount below the split's estimate is asked about once, at the split: it holds nothing and the parts that fit start", async () => {
+    const { a, root } = await splitApproved(0.02);
+    await atSplit(a, root);
+    await atSplit(a, root);
+    const [ask, ...more] = await spendAsks(a.accountId);
+    expect(more).toEqual([]);
+    expect(ask).toMatchObject({ work_item_id: root });
+    expect(ask!.rationale).toMatch(/^These 2 parts are estimated at about \$\d+\.\d\d in all, with what has been used; you approved \$0\.02\./);
+    expect(ask!.options.map((o) => o.id)).toEqual(["raise_limit", "stop_item"]);
+
+    const kids = await kidsOf(root);
+    expect(await holdOf(a, kids[0]!.id)).not.toBe("spend_question_open");
+    // Once a run has been refused for money, the open question is that shortfall's and holds as any other.
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'production', 'refused_spend')", [randomUUID(), a.accountId, kids[0]!.id]);
+    expect(await holdOf(a, kids[0]!.id)).toBe("spend_question_open");
+  });
+
+  it("nothing is asked at the split when the person's amount is enough, when nobody set one, or about a limit the split itself filled in", async () => {
+    for (const amount of [500, null]) {
+      const { a, root } = await splitApproved(amount);
+      await atSplit(a, root);
+      expect(await spendAsks(a.accountId), String(amount)).toEqual([]);
+      if (amount === null) {
+        // The pre-filled limit was written with the parts; a later, lower version of it is still not an amount set before them.
+        await admin.query("INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) SELECT id, account_id, repo_id, scope, 0.02, 2, created_by FROM approval_envelopes WHERE account_id = $1 AND scope = 'item' AND version = 1", [a.accountId]);
+        await atSplit(a, root);
+        expect(await spendAsks(a.accountId)).toEqual([]);
+      }
+    }
   });
 
   it("a split parent approved from the card with NO envelope gets an item envelope in the approval, and both children reach started", async () => {

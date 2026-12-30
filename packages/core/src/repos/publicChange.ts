@@ -1,4 +1,4 @@
-import { raisedPastAskSql } from '../decisions/spendAskState.js';
+import { estimateOnlyAskSql, raisedPastAskSql } from '../decisions/spendAskState.js';
 import type { PoolClient } from 'pg';
 import { loadPlanData } from '@fx/plan-data';
 import { operatorVerdict, type OperatorFacts } from '../work-items/operatorActions.js';
@@ -109,7 +109,7 @@ function nextStepSentence(state: string, code: string | null, latest: { runtime:
 
 /** The same open question the worker reads before it asks another: the driver starts nothing past the limit while it stands. */
 async function spendQuestionOpen(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<boolean> {
-  const { rows } = await client.query(`SELECT 1 FROM decision_asks a WHERE a.account_id = $1 AND a.work_item_id = $2 AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue') AND NOT ${raisedPastAskSql('a')} LIMIT 1`, [accountId, workItemId]);
+  const { rows } = await client.query(`SELECT 1 FROM decision_asks a WHERE a.account_id = $1 AND a.work_item_id = $2 AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue') AND NOT ${raisedPastAskSql('a')} AND NOT ${estimateOnlyAskSql('a')} LIMIT 1`, [accountId, workItemId]);
   return rows.length > 0;
 }
 

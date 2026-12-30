@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import { AmountRequiredError } from "../errors.js";
 import { itemSpentUsd } from "@fx/spend";
-import { planEnvelope } from "./proposal-envelopes.js";
+import { planEnvelope, prefill, priceProposals } from "./proposal-envelopes.js";
 import { plannedCategory } from "@fx/pipeline";
 
 /**
@@ -24,17 +24,8 @@ export async function attachSplitParentEnvelope(client: PoolClient, input: { acc
   );
   const item = rows[0];
   if (!item || item.envelope_id !== null || item.repo_id === null) return null;
-  // The planned pull requests of the approved Spec version: each is priced on its own, so the limit covers the whole plan and not just its first PR.
-  const { rows: children } = await client.query<{ id: string; title: string; kind: string }>(
-    `SELECT c.id, c.title, c.kind FROM work_items c
-      WHERE c.parent_id = $1 AND c.planned_pr_key IS NOT NULL
-        AND c.planned_pr_spec_version_id = (SELECT a.spec_version_id FROM work_item_approvals a WHERE a.work_item_id = $1 ORDER BY a.created_at DESC, a.id DESC LIMIT 1)
-      ORDER BY c.planned_pr_key`,
-    [input.workItemId],
-  );
-  if (children.length < 2) return null;
-  const repoId = item.repo_id;
-  const planned = children.map((c) => ({ id: c.id, repo_id: repoId, title: c.title, summary: null, category_hint: plannedCategory(c.kind, item.discussion_kind) }));
+  const planned = await plannedParts(client, input.workItemId, item.repo_id, item.discussion_kind);
+  if (planned.length < 2) return null;
   try {
     const attach = await planSplitParentEnvelope(client, { accountId: input.accountId, workItemId: input.workItemId, operator: input.operator, planned });
     return (await attach(client, input.workItemId)).envelope_id;
@@ -43,6 +34,40 @@ export async function attachSplitParentEnvelope(client: PoolClient, input: { acc
     if (err instanceof AmountRequiredError) return null;
     throw err;
   }
+}
+
+/** The planned pull requests of the approved Spec version, as the estimate takes them: each is priced on its own, so a figure covers the whole plan and not just its first PR. */
+async function plannedParts(client: PoolClient, workItemId: string, repoId: string, discussionKind: string | null) {
+  const { rows } = await client.query<{ id: string; title: string; kind: string }>(
+    `SELECT c.id, c.title, c.kind FROM work_items c
+      WHERE c.parent_id = $1 AND c.planned_pr_key IS NOT NULL
+        AND c.planned_pr_spec_version_id = (SELECT a.spec_version_id FROM work_item_approvals a WHERE a.work_item_id = $1 ORDER BY a.created_at DESC, a.id DESC LIMIT 1)
+      ORDER BY c.planned_pr_key`,
+    [workItemId],
+  );
+  return rows.map((c) => ({ id: c.id, repo_id: repoId, title: c.title, summary: null, category_hint: plannedCategory(c.kind, discussionKind) }));
+}
+
+/**
+ * What a split parent's parts are estimated to cost on top of what has been spent (the pre-fill the split would give them: parts, margin, capped at what the account can
+ * still spend), when the parent's limit is an amount a person set before there were any parts. Null otherwise, or when a part cannot be priced: a limit the split itself
+ * pre-filled is written in the transaction that makes the parts, so it is never older than them, and the week's auto-start allowance is nobody's amount for this work.
+ * Writes nothing.
+ */
+export async function estimateSplitParts(client: PoolClient, input: { accountId: string; workItemId: string; operator?: boolean }): Promise<{ parts: number; usd: number } | null> {
+  const { rows } = await client.query<{ repo_id: string; discussion_kind: string | null }>(
+    `SELECT w.repo_id, (SELECT d.kind FROM discussions d WHERE d.id = w.discussion_id) AS discussion_kind FROM work_items w
+      WHERE w.id = $1 AND w.account_id = $2 AND w.repo_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM approval_envelopes e WHERE e.account_id = w.account_id AND e.id = w.envelope_id AND e.version = 1 AND e.scope IN ('item', 'batch')
+           AND e.created_at < (SELECT min(c.created_at) FROM work_items c WHERE c.account_id = w.account_id AND c.parent_id = w.id AND c.planned_pr_key IS NOT NULL))`,
+    [input.workItemId, input.accountId],
+  );
+  if (!rows[0]) return null;
+  const planned = await plannedParts(client, input.workItemId, rows[0].repo_id, rows[0].discussion_kind);
+  if (planned.length < 2) return null;
+  const priced = await priceProposals(client, { accountId: input.accountId, repoId: rows[0].repo_id, proposals: planned, slotPhaseOnly: true, ...(input.operator === undefined ? {} : { operator: input.operator }) });
+  if (priced.needsAmount) return null;
+  return { parts: planned.length, usd: prefill(priced.totalUsd, priced.marginPct, priced.remainingUsd, priced.firstRunUsd).amountUsd };
 }
 
 /**

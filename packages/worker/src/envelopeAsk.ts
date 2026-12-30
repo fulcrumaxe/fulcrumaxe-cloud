@@ -4,7 +4,8 @@ import { resolveActionRules } from "@fx/db/src/actionRules.js";
 import type { ChildLaunchDeps } from "@fx/core/src/decisions/childLaunch.js";
 import { raiseLimitLabel } from "@fx/core/src/decisions/envelopeRaise.js";
 import { raiseAskMarked } from "@fx/core/src/decisions/raiseAskMarked.js";
-import { raisedPastAskSql } from "@fx/core/src/decisions/spendAskState.js";
+import { raisedPastAskSql, realShortfallStands, splitAskSql, SPLIT_ESTIMATE_CODE, splitEstimateKey } from "@fx/core/src/decisions/spendAskState.js";
+import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { getCurrentDialSetting } from "@fx/db/src/decisions.js";
 import { DIAL_VERSION_CATALOGUE_DEFAULT, writeReceipt } from "@fx/db/src/receiptWriter.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -77,17 +78,22 @@ export function createEnvelopeAsk(receiptPool: Pool) {
    * `childId` is the planned part that had no room in its parent's envelope: its room also leaves a first run for every other part launched and not yet started.
    * `room` is the launch check that refused it; the figures asked with are read from it again here.
    */
-  return async function raiseEnvelopeAskOnce(input: { accountId: string; workItemId: string; runUsd: number; childId?: string; room?: ChildLaunchDeps["room"] }): Promise<EnvelopeAskOutcome> {
+  return async function raiseEnvelopeAskOnce(input: { accountId: string; workItemId: string; runUsd: number; childId?: string; room?: ChildLaunchDeps["room"]; split?: { parts: number } }): Promise<EnvelopeAskOutcome> {
     const { accountId } = input;
     return withTenant(receiptPool, accountId, async (client): Promise<EnvelopeAskOutcome> => {
       let { workItemId, childId } = input;
       const parent = childId === undefined ? await limitParent(client, accountId, workItemId) : null;
+      /** A real shortfall met the question the split asked: it is asked again in the usual words, which hold. */
+      let replacesEarly = false;
       if (parent !== null) {
         // A question a later raise has answered holds nothing (spendAskState.ts), so it does not stand in for one about a piece that no longer fits.
-        const open = await client.query(`SELECT 1 FROM decision_asks a WHERE a.account_id = $1 AND a.work_item_id = $2 AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue') AND NOT ${raisedPastAskSql('a')} LIMIT 1`, [accountId, parent.id]);
-        if (parent.inProgress && open.rows.length > 0) return "already_asked";
-        if (!parent.inProgress) [workItemId, childId] = [parent.id, workItemId];
+        const open = await client.query<{ early: boolean }>(`SELECT ${splitAskSql('a')} AS early FROM decision_asks a WHERE a.account_id = $1 AND a.work_item_id = $2 AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue') AND NOT ${raisedPastAskSql('a')}`, [accountId, parent.id]);
+        replacesEarly = open.rows.length > 0 && open.rows.every((r) => r.early);
+        if (parent.inProgress && open.rows.length > 0 && !replacesEarly) return "already_asked";
+        if (!parent.inProgress || replacesEarly) [workItemId, childId] = [parent.id, workItemId];
       }
+      // The split asks about an estimate; a shortfall that is real already has, or will have, its own question.
+      if (input.split && (await realShortfallStands(client, accountId, workItemId))) return "already_asked";
       /** The item asked about and, for a piece, the piece itself. */
       const concerned = childId === undefined ? [workItemId] : [workItemId, childId];
       const envelopeId = await itemEnvelopeId(client, accountId, workItemId);
@@ -98,12 +104,16 @@ export function createEnvelopeAsk(receiptPool: Pool) {
       const stopped = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = ANY($2::uuid[]) AND (stage IN ('merged', 'closed_unmerged', 'closed') OR halted_at IS NOT NULL)", [accountId, concerned]);
       if (stopped.rows.length > 0 || ((await readStartBlock(client, childId ?? workItemId)) !== null)) return "item_stopped";
       // A closed question is forgotten (an unlifted "stop" was answered just above). An open one stands, and so does a rule's deny under this version.
-      const asked = await client.query(
-        `SELECT 1 FROM envelope_pause_asks p WHERE p.account_id = $1 AND p.work_item_id = $2 AND p.envelope_id = $3 AND p.envelope_version = $4
+      const asked = await client.query<{ early: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM decision_asks d WHERE d.account_id = p.account_id AND d.id = p.ask_id AND ${splitAskSql('d')}) AS early
+           FROM envelope_pause_asks p WHERE p.account_id = $1 AND p.work_item_id = $2 AND p.envelope_id = $3 AND p.envelope_version = $4
             AND NOT EXISTS (SELECT 1 FROM decision_asks a WHERE a.account_id = p.account_id AND a.id = p.ask_id AND a.state IN ('withdrawn', 'answered'))`,
         [accountId, workItemId, envelopeId, envelope.version],
       );
-      if (asked.rows.length > 0) return "already_asked";
+      if (asked.rows.length > 0) {
+        if (input.split || !asked.rows[0]!.early) return "already_asked";
+        replacesEarly = true;
+      }
       const run = (
         await client.query<{ id: string }>(
           "SELECT id FROM agent_runs WHERE account_id = $1 AND work_item_id = $2 AND status = ANY($3::text[]) ORDER BY status = 'refused_spend', COALESCE(ended_at, created_at) DESC, id DESC LIMIT 1",
@@ -134,7 +144,8 @@ export function createEnvelopeAsk(receiptPool: Pool) {
 
       // A split also shows everything still to come, so that a person can raise once; the button stays what the next starts need. The same figure the item's page shows.
       // fx-swallow-ok: a price that cannot be read leaves the figure out of the question, which is asked all the same
-      const toCome = await stillToComeUsd(client, { accountId, envelopeId }).catch(() => null);
+      // At the split the figure asked with is already everything.
+      const toCome = input.split ? null : await stillToComeUsd(client, { accountId, envelopeId }).catch(() => null);
       const inAll = toCome !== null && toCome > proposed
         ? ` Everything still to come, every unfinished part and follow-up included, is estimated at ${cents(toCome)} in all, with what is used. The button raises only to ${cents(proposed)}, for the next step${waitingUsd > 0 ? "s" : ""}; the item's page takes the larger figure, to raise once.`
         : "";
@@ -181,6 +192,8 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         await recordEnvelopePauseReceipt(client, { workItemId, envelopeId, version: envelope.version, receiptId: receipt.id });
         return "denied_by_rule";
       }
+      // A batch's limit is one figure for several items: the button raises it for every one of them, so the question says so.
+      const shared = (await client.query("SELECT 1 FROM approval_envelopes WHERE account_id = $1 AND id = $2 AND version = $3 AND scope = 'batch'", [accountId, envelopeId, envelope.version])).rows.length > 0;
       const askId = await raiseAskMarked(client, {
         class: "human_in_the_loop",
         decisionType: "spend_past_envelope",
@@ -193,18 +206,21 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         proposed: "raise_limit",
         // Past tense and dated to the asking: the figures are read once. A split item's figure covers only the parts already launched, and says so, because the item
         // itself shows what every waiting part needs.
-        rationale: `When this was asked, this item had used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already launched and waiting to start," : ""} needed about ${cents(need)} more.${childId !== undefined ? " Parts not launched yet are not counted in that." : ""}${inAll} Nothing more starts until you raise the limit or stop the item.`,
+        rationale: (shared ?"This limit is shared by the items approved together: raising it raises it for all of them. " : "") + (replacesEarly ? "The amount you approved does not reach the next step, and the rest waits. " : "") + (input.split ? `These ${input.split.parts} parts are estimated at about ${cents(proposed)} in all, with what has been used; you approved ${cents(envelope.amountUsd)}. Raise the limit now so that all of them can be built. You can leave this open: the parts that fit your amount are built, and once it is used up the rest wait for your answer here.` : `When this was asked, this item had used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already launched and waiting to start," : ""} needed about ${cents(need)} more.${childId !== undefined ? " Parts not launched yet are not counted in that." : ""}${inAll} Nothing more starts until you raise the limit or stop the item.`),
         quotedInputs: [],
         ruleSetVersion: rules.version,
       });
-      // envelope_pause_ask_record (0865) is the only writer and refuses unless the ask just raised exists, so the memory never stands without its ask.
-      await recordEnvelopePauseAsk(client, { workItemId, envelopeId, version: envelope.version, askId });
-      // One open question per limit drawn on by this item: an earlier one, on it or on one of its pieces, is replaced by this one, in the same transaction.
+      // One open question per limit drawn on by this item: an earlier one, on it or on one of its pieces, is replaced by this one, in the same transaction. Before the
+      // memory is written: it moves to the new question only from one that is closed.
       await client.query(
         `SELECT decision_ask_withdraw_spend(a.id, 'superseded') FROM decision_asks a JOIN work_items w ON w.account_id = a.account_id AND w.id = a.work_item_id
           WHERE a.account_id = $1 AND (w.id = $2 OR (w.parent_id = $2 AND w.planned_pr_key IS NOT NULL AND w.envelope_id = $4)) AND a.decision_type = 'spend_past_envelope' AND a.state IN ('open', 'overdue') AND a.id <> $3`,
         [accountId, workItemId, askId, envelopeId],
       );
+      // envelope_pause_ask_record (0865) is the only writer and refuses unless the ask just raised exists, so the memory never stands without its ask.
+      await recordEnvelopePauseAsk(client, { workItemId, envelopeId, version: envelope.version, askId });
+      // What tells this question from a refusal's (spendAskState.ts): while nothing has been refused it holds no merge and no round.
+      if (input.split) await recordDriverEvent(client, accountId, { workItemId, kind: "platform_check", code: SPLIT_ESTIMATE_CODE, dedupeKey: splitEstimateKey(askId) });
       // The withdrawal waits out an answer that was in flight: a "stop" that won it is visible now.
       if ((await readStartBlock(client, childId ?? workItemId)) !== null) throw new StopPressed();
       return "raised";
