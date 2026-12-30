@@ -63,6 +63,8 @@ function createSdkFake() {
   const knobs = {
     stdout: [] as string[],
     exitCode: 0,
+    /** Where set, each command not answered above gets its own output and exit code. */
+    answer: undefined as ((cmd: string, args: string[]) => { stdout?: string; exitCode?: number }) | undefined,
     hangGet: false,
     /** What a `get` with `resume: true` of a stopped sandbox throws (its snapshot is gone), and what the sandbox's status becomes meanwhile. */
     resumeError: undefined as Error | undefined,
@@ -118,15 +120,16 @@ function createSdkFake() {
           };
         }
         await knobs.commandGate;
+        const answered = knobs.answer?.(params.cmd, params.args ?? []);
         const command: SdkCommand = {
           async *logs() {
-            for (const chunk of knobs.stdout) yield { stream: "stdout", data: chunk };
+            for (const chunk of answered ? [answered.stdout ?? ""] : knobs.stdout) yield { stream: "stdout", data: chunk };
             yield { stream: "stderr", data: `stderr with ${creds.token}` };
             if (knobs.endlessLogs) await new Promise<never>(() => undefined);
           },
           wait: async () => {
             if (knobs.hangWait) await new Promise<never>(() => undefined);
-            return { exitCode: knobs.exitCode };
+            return { exitCode: answered ? (answered.exitCode ?? 0) : knobs.exitCode };
           },
           kill: async () => {
             knobs.onKill();
@@ -141,7 +144,7 @@ function createSdkFake() {
         // D#600 CX-4a: the real service writes a path where the VM's user may, and a failed write rejects. This fake refuses any file under `writeRefusedUnder`,
         // and any path outside what the port legitimately writes: /fx/context/<code>.md (a lowercase name, no `..`, no subdirectory), the agent files and the prompt file.
         const legit = (p: string): boolean =>
-          /^\/fx\/context\/[a-z_]+\.md$/.test(p) || /^\/fx\/agent-config\/[A-Za-z0-9._-]+$/.test(p) || p === "/fx/run/.keep" || p === FX_RUN_LIMITS_PATH || p === "/tmp/fx-own-check.json" || /^\/tmp\/fx-prompt-[0-9a-f-]+$/.test(p);
+          /^\/fx\/context\/[a-z_]+\.md$/.test(p) || /^\/fx\/agent-config\/[A-Za-z0-9._-]+$/.test(p) || p === "/fx/run/.keep" || p === FX_RUN_LIMITS_PATH || p === "/tmp/fx-own-check.json" || /^\/tmp\/fx-behaviour-(runs\.mjs|input\.json)$/.test(p) || /^\/tmp\/fx-prompt-[0-9a-f-]+$/.test(p);
         for (const f of files) if (!legit(f.path)) throw new Error(`write refused: ${f.path} is outside the paths the port may write`);
         if (knobs.writeRefusedUnder !== undefined && files.some((f) => f.path.startsWith(knobs.writeRefusedUnder!))) throw new Error("write refused");
         rec("writeFiles", { files, ...opts });
@@ -2059,6 +2062,65 @@ describe("item 485: what the builder's own check wrote is read before the stop",
     [...fake.store.values()][0]!.status = "stopped";
     const from = fake.calls.length;
     expect(await port.readOwnCheck!(handle)).toBeUndefined();
+    expect(fake.calls.slice(from).filter((c) => c.op === "runCommand")).toEqual([]);
+  });
+});
+
+describe("a tester's named tests, run with and without the change before the stop", () => {
+  const input = { workdir: "/vercel/sandbox/repo", headSha: "a".repeat(40), baseBranch: "main", script: "// script", tests: [{ file: "a.test.ts", name: "adds" }], limitMs: 150_000 };
+  const BASE = "b".repeat(40);
+  /** `reach`: the exit code of the one request made after the network was closed. */
+  async function made(reach = 11) {
+    const fake = createSdkFake();
+    const port = createVercelSandboxPort({ teamId: "t", projectId: "p", getToken: async () => "tok", sdk: fake.sdk });
+    const handle = await port.createSandbox(createOpts);
+    fake.knobs.answer = (cmd, args) => {
+      // The probe says by its exit code; the script prints its answer.
+      if (cmd === "node") return args[0] === "-e" ? { exitCode: reach } : { stdout: '{"tests":[]}' };
+      return { stdout: `${BASE}\n` };
+    };
+    return { fake, port, handle, from: fake.calls.length };
+  }
+
+  it("closes the network first, sees that it is closed, puts the checkout on the reviewed commit, then runs the script", async () => {
+    const { fake, port, handle, from } = await made();
+    expect(await port.runBehaviourTests!(handle, input)).toBe('{"tests":[]}');
+    const done = fake.calls.slice(from).filter((c) => c.op !== "get");
+    expect(done.map((c) => (c.op === "runCommand" ? `${c.params.cmd} ${(c.params.args as string[])[0]}` : c.op))).toEqual([
+      "updateNetworkPolicy", "node -e", "sh -c", "writeFiles", "node /tmp/fx-behaviour-runs.mjs",
+    ]);
+    expect(done[0]!.params.policy).toBe("deny-all");
+    expect((done[2]!.params.args as string[]).slice(3)).toEqual([input.workdir, input.headSha, "main"]);
+    const written = done[3]!.params.files as Array<{ path: string; content: string }>;
+    expect(JSON.parse(written[1]!.content)).toMatchObject({ workdir: input.workdir, base: BASE, tests: input.tests, budgetMs: 90_000 });
+    // It asks hosts a review can have open, not one that is closed already.
+    const probe = (done[1]!.params.args as string[])[1]!;
+    for (const host of ["ai-gateway.vercel.sh", "api.anthropic.com", "api.openai.com", "github.com"]) expect(probe).toContain(`https://${host}/`);
+    expect(probe).not.toContain("registry");
+    expect(fake.calls.slice(from).filter((c) => c.op === "get").every((c) => c.params.resume === false)).toBe(true);
+  });
+
+  it("sends no further command once the time is over, though a command under way still answers", async () => {
+    const { fake, port, handle, from } = await made();
+    const commands = () => fake.calls.slice(from).filter((c) => c.op === "runCommand").length;
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    fake.knobs.commandGate = held;
+    expect(await port.runBehaviourTests!(handle, { ...input, limitMs: 50 })).toBeUndefined();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(commands()).toBe(1);
+  });
+
+  it("runs nothing where the network can still be reached, for a commit or branch that is not plain, or in a stopped sandbox", async () => {
+    const reachable = await made(10);
+    expect(await reachable.port.runBehaviourTests!(reachable.handle, input)).toBeUndefined();
+    expect(reachable.fake.calls.slice(reachable.from).filter((c) => c.op === "runCommand")).toHaveLength(1);
+    const { fake, port, handle, from } = await made();
+    expect(await port.runBehaviourTests!(handle, { ...input, headSha: "main" })).toBeUndefined();
+    expect(await port.runBehaviourTests!(handle, { ...input, baseBranch: "-x" })).toBeUndefined();
+    [...fake.store.values()][0]!.status = "stopped";
+    expect(await port.runBehaviourTests!(handle, input)).toBeUndefined();
     expect(fake.calls.slice(from).filter((c) => c.op === "runCommand")).toEqual([]);
   });
 });

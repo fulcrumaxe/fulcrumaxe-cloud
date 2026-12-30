@@ -1,7 +1,9 @@
 // Runs named tests of a change twice in a checkout of its head: once as it is, once with every file that is not a test put back to the base commit. A test
 // that shows a behaviour passes with the change and fails without it. No dependencies: the file is copied into a sandbox and started with `node`.
 //
-//   node behaviour-runs.mjs <input.json> <output.json>
+//   node behaviour-runs.mjs <input.json>
+//
+// The answer is printed on stdout; a test's own output goes nowhere.
 //
 // input: { workdir, base, tests: [{ file, name }], maxTests?, budgetMs? }
 // The checkout is left as it was found. Only the test runner's own report is read; what a test prints goes nowhere.
@@ -32,6 +34,11 @@ const CODE = /\.([cm]?[jt]sx?|py|go|rb|rs|java|kt|php|cs|swift|css|scss|html|sql
 const CONFIGURATION = /(^|\/)([^/]*\.(config|workspace)\.[a-z]+|\.[^/]+)$|\.d\.[cm]?ts$/;
 /** A folder where a file may be a test's own or the product's. */
 const BESIDE_TESTS = /(^|\/)(tests?|e2e|spec|testing)\//;
+/** A connection that was not there (the network is closed and no service runs): the test cannot be judged here, and is never counted as failing. */
+const NO_SERVICE = /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|EADDRNOTAVAIL|getaddrinfo|socket hang up|fetch failed|connection ?refused|could not connect/i;
+/** A test that ran out of its own time may have been waiting for such a service. */
+const SLOW = /Test timed out in|Hook timed out in|Exceeded timeout of/i;
+const failure = (message) => (NO_SERVICE.test(message) ? "no_service" : SLOW.test(message) ? "timed_out" : null);
 const MISSING_FILE = /Cannot find module|Cannot find package|Failed to load url|Failed to resolve import|ERR_MODULE_NOT_FOUND|ModuleNotFoundError|No module named/i;
 const PLAYWRIGHT_CONFIGS = ["ts", "js", "mjs", "cjs", "mts"].map((x) => `playwright.config.${x}`);
 const JEST_CONFIGS = ["ts", "js", "mjs", "cjs", "json"].map((x) => `jest.config.${x}`);
@@ -266,12 +273,12 @@ async function runFile(runner, workdir, file, names, ms, scratch, count) {
   const read = readReport(runner.kind, reportText(report), full);
   if (read === undefined) return names.map(() => ({ state: "did_not_run", exit }));
   const state = (name) => {
-    if (read.loadError !== undefined) return { state: MISSING_FILE.test(read.loadError) ? "missing_file" : "load_error", note: note(read.loadError) };
+    if (read.loadError !== undefined) return { state: failure(read.loadError) ?? (MISSING_FILE.test(read.loadError) ? "missing_file" : "load_error"), note: note(read.loadError) };
     // A name may stand for several runs of it (parameters, projects): one failing is a failure. An `it.each` title written with placeholders (`adds %i`) is
     // not matched, the report holds the filled-in one; it comes out as not found.
     const hits = read.tests.filter((t) => t.names.includes(name));
     const bad = hits.find((t) => t.status === "fail");
-    if (bad) return { state: MISSING_FILE.test(bad.message) ? "missing_file" : "fail", note: note(bad.message) };
+    if (bad) return { state: failure(bad.message) ?? (MISSING_FILE.test(bad.message) ? "missing_file" : "fail"), note: note(bad.message) };
     if (hits.some((t) => t.status === "pass")) return { state: "pass" };
     return { state: hits.length > 0 ? "skipped" : "not_found" };
   };
@@ -392,7 +399,6 @@ export function judgeRun({ head, base }, ciGreen) {
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [input, output] = process.argv.slice(2);
-  const result = await behaviourRuns(JSON.parse(readFileSync(input, "utf8")));
-  writeFileSync(output, JSON.stringify(result));
+  const [input] = process.argv.slice(2);
+  process.stdout.write(JSON.stringify(await behaviourRuns(JSON.parse(readFileSync(input, "utf8")))));
 }

@@ -274,6 +274,14 @@ export function createFakeSandbox(runtime: AgentRuntime): { port: SandboxPort } 
       return checkoutHeads.get(handle.sandboxName);
     },
 
+    async runBehaviourTests(handle, input) {
+      calls.push(`runBehaviourTests:${handle.sandboxName}`);
+      // As the real port: a plain commit and branch only, never a stopped or missing sandbox, and nothing without time. No answer unless a test gives one.
+      if (!/^[0-9a-f]{40}$/.test(input.headSha) || !/^[A-Za-z0-9_][A-Za-z0-9._/-]*$/.test(input.baseBranch) || !(input.limitMs > 0)) return undefined;
+      if (provider.get(handle.sandboxName)?.status !== "running") return undefined;
+      return undefined;
+    },
+
     async runCommand(handle, opts: RunCommandOptions): Promise<RunCommandResult> {
       assertRunCommandOptions(opts);
       assertSandboxEnvMatchesRole(opts.role, opts.env);

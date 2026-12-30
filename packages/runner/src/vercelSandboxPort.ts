@@ -33,7 +33,8 @@ import {
 import type { DepsCause } from "@fx/core/src/runActions/depsCause.js";
 import { REVIEWER_ROLES } from "@fx/core/src/runActions/retryKind.js";
 import { DepsUnsupportedError } from "./executionTarget.js";
-import { CLONE_EXIT_NO_DIFF, CLONE_EXIT_TOO_LARGE, CLONE_OUTPUT_BUFFER_CHARS, CLONE_TIMEOUT_MS, CloneError, buildCloneCommand, buildReviewCheckoutCommand, redactedCloneTail, type CloneTarget } from "./repoClone.js";
+import { BEHAVIOUR_RUNS_BUDGET_MS, BEHAVIOUR_RUNS_MAX_CHARS } from "@fx/core/src/work-items/behaviourRuns.js";
+import { BRANCH_RE, SHA_RE, CLONE_EXIT_NO_DIFF,CLONE_EXIT_TOO_LARGE, CLONE_OUTPUT_BUFFER_CHARS, CLONE_TIMEOUT_MS, CloneError,buildCloneCommand, buildReviewCheckoutCommand, redactedCloneTail, type CloneTarget } from "./repoClone.js";
 import { isKnownStreamJsonType, isMalformedAssistant, normalizeMessage } from "@fx/runtime/src/streamJson.js";
 import type { AgentHandle, NormalizedEvent } from "./types.js";
 import { assertSandboxEnvMatchesRole } from "./fakeSandbox.js";
@@ -192,6 +193,19 @@ export { CLI_MODEL_NAMES, modelIdForCliName };
  */
 export const PROMPT_WRAPPER = 'f="$1"; shift; exec 3<"$f" || exit 97; rm -f -- "$f" || exit 97; exec "$@" <&3 3<&-';
 const SAFE_ARG_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,199}$/;
+
+/** Where the named-test run keeps its script and answer: outside the checkout. */
+const BEHAVIOUR_PATHS = Object.freeze({ script: "/tmp/fx-behaviour-runs.mjs", input: "/tmp/fx-behaviour-input.json" });
+/** One request from inside, after the network was closed: 10 is "reached it", 11 is "could not". */
+/** The hosts a review's own policy can have open (the model's, and GitHub): a test of a closed network has to ask ones that were open a moment ago. Any HTTP answer means open. */
+const BEHAVIOUR_REACH = `Promise.any(["https://ai-gateway.vercel.sh/", "https://api.anthropic.com/", "https://api.openai.com/", "https://github.com/"].map((u) => fetch(u, { redirect: "manual", signal: AbortSignal.timeout(10000) }))).then(() => process.exit(10), () => process.exit(11));`;
+/** The checkout put back on the reviewed commit (what the tester tried there goes, installed packages stay), and the commit the change started from. `$1` checkout, `$2` head, `$3` base branch. */
+const BEHAVIOUR_CHECKOUT = [
+  'cd "$1" || exit 1',
+  'git -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --force --detach "$2" || exit 1',
+  'git -c core.hooksPath=/dev/null clean -fdq || exit 1',
+  'git merge-base "refs/remotes/origin/$3" "$2"',
+].join("\n");
 
 /** What an acceptance tester whose answer has no list of behaviours is told, the one time it is asked. No data of any run is in it. */
 export const ASK_FOR_LIST_PROMPT =
@@ -3364,6 +3378,66 @@ export function createVercelSandboxPort(options: CreateVercelSandboxPortOptions)
       } catch (err) {
         reportError(err, { stage: "sandbox.own_check" });
         return undefined;
+      }
+    },
+
+    async runBehaviourTests(handle, input): Promise<string | undefined> {
+      const { workdir, headSha, baseBranch } = input;
+      if (!SHA_RE.test(headSha) || !BRANCH_RE.test(baseBranch)) return undefined;
+      // The script's own time, inside the whole: what is left goes to the network, the checkout and putting it back.
+      const scriptMs = Math.max(0, Math.min(BEHAVIOUR_RUNS_BUDGET_MS, input.limitMs - 60_000));
+      // Set when the wait is over. The run is stopped next, so nothing more may be sent to its sandbox by a sequence still under way.
+      let over = false;
+      const stillOn = (): void => {
+        if (over) throw new Error("runBehaviourTests: the time is over");
+      };
+      const all = async (): Promise<string | undefined> => {
+        const sandbox = await open(handle, "runBehaviourTests", false);
+        if (sandbox.status !== "running") return undefined;
+        const run = async (cmd: string, args: string[], ms: number): Promise<{ exitCode: number; stdout: string }> =>
+          boundedBy(
+            "runBehaviourTests",
+            (async () => {
+              stillOn();
+              const command = await sandbox.runCommand({ cmd, args, env: { CI: "true" }, detached: true, signal: AbortSignal.timeout(ms) });
+              let stdout = "";
+              for await (const entry of command.logs({ signal: AbortSignal.timeout(ms) })) {
+                if (entry.stream === "stdout" && typeof entry.data === "string" && stdout.length <= BEHAVIOUR_RUNS_MAX_CHARS) stdout += entry.data;
+              }
+              return { exitCode: (await command.wait({ signal: AbortSignal.timeout(ms) })).exitCode, stdout };
+            })(),
+            ms,
+          );
+        // Closed before anything of the change runs, and seen from inside to be closed: otherwise nothing is run.
+        stillOn();
+        await applyPolicy(sandbox, "deny-all", true);
+        if ((await run("node", ["-e", BEHAVIOUR_REACH], callTimeoutMs)).exitCode !== 11) return undefined;
+        const checkout = await run("sh", ["-c", BEHAVIOUR_CHECKOUT, "fx-behaviour", workdir, headSha, baseBranch], callTimeoutMs);
+        const base = checkout.stdout.trim();
+        if (checkout.exitCode !== 0 || !SHA_RE.test(base)) return undefined;
+        const paths = BEHAVIOUR_PATHS;
+        stillOn();
+        await guarded("writeFiles", () =>
+          sandbox.writeFiles(
+            [
+              { path: paths.script, content: input.script },
+              { path: paths.input, content: JSON.stringify({ workdir, base, tests: input.tests, budgetMs: scriptMs }) },
+            ],
+            { signal: signal() },
+          ),
+        );
+        // The script stops at its own budget; the time on top is for its putting the checkout back.
+        // The answer is what the script prints, capped as it is read: no file is read out of the sandbox.
+        const out = await run("node", [paths.script, paths.input], scriptMs + 30_000);
+        return out.exitCode === 0 && out.stdout !== "" ? out.stdout : undefined;
+      };
+      try {
+        return await boundedBy("runBehaviourTests", all(), input.limitMs);
+      } catch (err) {
+        reportError(err, { stage: "sandbox.behaviour_runs" });
+        return undefined;
+      } finally {
+        over = true;
       }
     },
 
