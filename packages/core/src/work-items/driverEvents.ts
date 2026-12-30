@@ -188,11 +188,13 @@ export const unconfirmedTakeBackSql = (r: string): string =>
 
 /**
  * SQL, true when GitHub's report of removal `r` is here before anything about the take-back it follows: our own answer is still to come. It is not counted against
- * the queue's one retry until then (the merge check is held all the while, `unconfirmedTakeBackSql`).
+ * the queue's one retry until then (the merge check is held all the while, `unconfirmedTakeBackSql`). Only the newest take-back asked for before `r` counts:
+ * what an earlier attempt found says nothing about this one.
  */
 const takeBackInFlightSql = (r: string): string =>
   `(${unconfirmedTakeBackSql(r)} AND NOT EXISTS (SELECT 1 FROM work_item_driver_events k JOIN work_item_driver_events o ON o.account_id = k.account_id AND o.work_item_id = k.work_item_id AND o.seq > k.seq
-      WHERE ${takeBackAskSql('k', r)} AND k.seq < ${r}.seq AND (o.code = '${PLATFORM_HOLD_CODE}' OR (o.kind = 'platform_check' AND o.code = ANY(ARRAY['${Object.values(HOLD_SEEN).join("', '")}'])))))`;
+      WHERE ${takeBackAskSql('k', r)} AND k.seq < ${r}.seq
+        AND NOT EXISTS (SELECT 1 FROM work_item_driver_events m WHERE ${takeBackAskSql('m', r)} AND m.seq > k.seq AND m.seq < ${r}.seq) AND (o.code ='${PLATFORM_HOLD_CODE}' OR (o.kind = 'platform_check' AND o.code = ANY(ARRAY['${Object.values(HOLD_SEEN).join("', '")}'])))))`;
 /** D#694 B6-2: dequeue reasons that are the queue's success (GitHub dequeues an entry it merged): they end nothing and stop nothing. */
 export const DEQUEUE_SUCCESS_CODES: readonly string[] = ['merge', 'already_merged'];
 /**

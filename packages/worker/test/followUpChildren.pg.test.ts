@@ -122,6 +122,8 @@ describe("follow-up children: the producer and the advance fact [pg]", { timeout
     ["a person reopened and approved again", "approved again"],
     ["holds a person's own approval", "own approval"],
     ["a person continued", "continued"],
+    ["a person answered a question on", "answered"],
+    ["a person moved a run of to another machine", "moved"],
   ])("a follow-up child that %s is not closed on the agent's word", async (_l, how) => {
     const a = await seedAccount(admin, randomUUID());
     const p = await setup(a, { disposition: how === "made" ? "note" : "child" });
@@ -137,6 +139,14 @@ describe("follow-up children: the producer and the advance fact [pg]", { timeout
     }
     // Even with the dial's launch on record, a person's own hand in it keeps the item theirs. A hand-made item has none: the dial refuses to start one.
     if (how !== "unlaunched" && how !== "made") await launched(a, child);
+    if (how === "answered") {
+      const ask = (await admin.query<{ id: string }>(
+        `INSERT INTO decision_asks (account_id, work_item_id, decision_type, options, proposed, rationale, input_trust_classes, answer_due_at, timeout_outcome)
+         VALUES ($1, $2, 'spend_past_envelope', '[{"id":"raise_limit","label":"Raise"},{"id":"stop_item","label":"Stop"}]', 'stop_item', 'why', '[]', now() + interval '1 day', 'stop_and_flag') RETURNING id`,
+        [a.accountId, child],
+      )).rows[0]!.id;
+      await admin.query("UPDATE decision_asks SET state = 'answered', answered_option = 'raise_limit', answered_by = $2, answered_at = clock_timestamp() WHERE id = $1", [ask, a.userId]);
+    }
     if (how === "continued")
       await admin.query("INSERT INTO run_action_requests (account_id, kind, target_id, requested_by, principal_kind, request_hash) VALUES ($1, 'continue_work_item', $2, $3, 'session', 'h')", [a.accountId, child, a.userId]);
     if (how === "reopened" || how === "approved again") {
@@ -147,11 +157,15 @@ describe("follow-up children: the producer and the advance fact [pg]", { timeout
     if (how === "approved" || how === "approved again")
       await withTenant(appPool, a.accountId, a.userId, async (c) => c.query("SELECT * FROM run_action_request($1, $2, $3, $4)", ["advance_work_item", child, randomUUID(), "0".repeat(64)]));
     if (how === "own approval") await admin.query(`INSERT INTO work_item_approvals (account_id, work_item_id, approved_by, source) VALUES ($1, $2, $3, 'work_item_approve')`, [a.accountId, child, a.userId]);
-    expect(await closeNotFeasibleFollowUp(appPool, a.accountId, { workItemId: child, runId: randomUUID(), kind: "nothing_to_change" })).toBe(false);
+    if (how === "moved")
+      await admin.query("INSERT INTO run_handoffs (account_id, run_id, item_id, from_side, to_side, deadline, reserve_until, requested_by) VALUES ($1, $2, $3, 'cloud', 'runner', now(), now(), $4)", [a.accountId, await builtRun(a, child), child, a.userId]);
+    // The worker asks on its own login, so that case runs on it: it has to be able to read the moves.
+    const asks = how === "moved" ? writerPool : appPool;
+    expect(await closeNotFeasibleFollowUp(asks, a.accountId, { workItemId: child, runId: randomUUID(), kind: "nothing_to_change" })).toBe(false);
     expect((await admin.query("SELECT stage FROM work_items WHERE id = $1", [child])).rows[0].stage).toBe("triaged");
     await admin.query("UPDATE work_items SET stage = 'in_progress' WHERE id = $1", [child]);
     const toPerson = vi.fn(async () => ({ status: "recorded", stage: "needs_human" }));
-    expect(await recordNoChange(appPool, a.accountId, { workItemId: child, runId: await builtRun(a, child) }, toPerson)).toBe("needs_person");
+    expect(await recordNoChange(asks, a.accountId, { workItemId: child, runId: await builtRun(a, child) }, toPerson)).toBe("needs_person");
     expect(toPerson).toHaveBeenCalledOnce();
   });
 
