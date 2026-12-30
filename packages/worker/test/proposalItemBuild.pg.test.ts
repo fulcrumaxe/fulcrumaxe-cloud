@@ -55,14 +55,14 @@ describe("an item with no issue, from its build to its end [pg]", { timeout: 90_
   }
 
   /** The worker's real perform of what the route filed; only the workflow starter is recorded. */
-  async function performFiled(itemId: string) {
+  async function performFiled(itemId: string, kind: "advance_work_item" | "respec_work_item" = "advance_work_item") {
     const started: AdvanceStartArgs[] = [];
     const m = createAdvanceModule(writerPool, { starter: null as never, resolveRunSeat: async () => ({ ok: true }) as never, startAdvance: async (args) => void started.push(args), triage: null, registry: {} as never });
-    const filed = (await admin.query<{ id: string }>("SELECT id FROM run_action_requests WHERE target_id = $1 AND kind = 'advance_work_item' AND state = 'accepted'", [itemId])).rows;
+    const filed = (await admin.query<{ id: string }>("SELECT id FROM run_action_requests WHERE target_id = $1 AND kind = $2 AND state = 'accepted'", [itemId, kind])).rows;
     expect(filed).toHaveLength(1);
     const facade = createRunActionFacade(writerPool, {} as never);
     expect(await facade.claimRunAction(filed[0]!.id, 600)).not.toBeNull();
-    const outcome = (await m.performAdvanceWorkItem(filed[0]!.id) as { outcome: unknown }).outcome;
+    const outcome = (await (kind === "respec_work_item" ? m.performRespecWorkItem(filed[0]!.id) : m.performAdvanceWorkItem(filed[0]!.id)) as { outcome: unknown }).outcome;
     await facade.settleRunAction(filed[0]!.id, { state: "done", outcome: outcome as never });
     return { outcome, started, loaded: await m.advanceLoadItem(started[0]?.accountId ?? "", itemId) };
   }
@@ -298,6 +298,48 @@ describe("an item with no issue, from its build to its end [pg]", { timeout: 90_
     await deliver(f, `fx/${id}-g1`, "opened");
     await deliver(f, `fx/${id}-g1`, "closed", PR + 1);
     expect(await stageOf(id)).not.toBe("merged");
+  });
+
+  /** A press of one of the card's own buttons, through the real route. */
+  async function press(f: PlannedFixture, itemId: string, action: string, body?: unknown): Promise<Response> {
+    const h = new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession({ accountId: f.t.accountId, userId: f.t.userId })}`, ...(body === undefined ? {} : { "content-type": "application/json" }) });
+    return handleApiRequest(new Request(`http://localhost/api/v1/work-items/${itemId}/${action}`, { method: "POST", headers: h, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), appPool, opsPool, ROUTES);
+  }
+  const at = async (id: string, stage: string) => void (await admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [id, stage]));
+
+  it.each([
+    ["request-changes", "pr_opened", { note: "say it shorter" }, "advance_work_item"],
+    ["respec", "spec_ready", undefined, "respec_work_item"],
+    ["back-to-discussion", "needs_human", undefined, "advance_work_item"],
+  ] as const)("%s works on an item with no issue: 202, and the worker performs it with no number", async (action, stage, body, kind) => {
+    const f = await account();
+    const id = await proposalItem(f);
+    await at(id, stage);
+    // Only a feature or a critical item has a panel to go back to.
+    if (action === "back-to-discussion") await admin.query("UPDATE discussions SET kind = 'feature' WHERE root_work_item_id = $1", [id]);
+    const res = await press(f, id, action, body);
+    expect([res.status, await res.clone().text()]).toEqual([202, expect.any(String)]);
+    const performed = await performFiled(id, kind);
+    expect(performed.outcome).toEqual({ work_item_id: id, advance: "started" });
+    expect(performed.loaded).toMatchObject({ ghNumber: null });
+  });
+
+  it("treat-as-feature works on an item with no issue", async () => {
+    const f = await account();
+    const id = await proposalItem(f);
+    await admin.query("UPDATE discussions SET kind = 'project' WHERE root_work_item_id = $1", [id]);
+    await at(id, "discussing");
+    expect((await press(f, id, "treat-as-feature")).status).toBe(202);
+    expect((await performFiled(id)).outcome).toEqual({ work_item_id: id, advance: "started" });
+  });
+
+  it("an item with no issue that no proposal made is still not moved: 409", async () => {
+    const f = await account();
+    const id = randomUUID();
+    await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance) VALUES ($1, $2, $3, 'bug', 'internal')`, [id, f.t.accountId, f.t.repoId]);
+    await atSpecReady(f, id);
+    await at(id, "needs_human");
+    expect((await press(f, id, "back-to-discussion")).status).toBe(409);
   });
 
   it("an item with an issue records no branch binding and is built on fx/issue-<n>, as before", async () => {

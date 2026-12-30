@@ -427,6 +427,21 @@ test.describe("D#483 S3-L2b: decisions", () => {
     await clean(page, errors);
   });
 
+  test("a paired repository says beside Approve that the title can become public; another does not", async ({ page }) => {
+    const m = newMock();
+    m.proposals = [proposal(1)];
+    m.pairing = { enabled: true };
+    const { errors } = await start(page, m);
+    await expect(tid(page, "pl-inbox-public-title")).toHaveText("This repository is paired with a public one. The title above can become the title of a public pull request, so read it before you approve.");
+    m.pairing = { enabled: false };
+    await page.reload();
+    await openPipeline(page);
+    await goTab(page, "inbox");
+    await expect(rows(page)).toHaveCount(1);
+    await expect(tid(page, "pl-inbox-public-title")).toHaveCount(0);
+    await clean(page, errors);
+  });
+
   test("a detached repository keeps its proposals readable, with Approve disabled and a sentence", async ({ page }) => {
     const m = newMock();
     m.proposals = [proposal(1, { repo_id: REPO_GONE })];
