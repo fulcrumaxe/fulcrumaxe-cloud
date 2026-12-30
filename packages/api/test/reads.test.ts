@@ -8,6 +8,7 @@ import { ROUTES } from '../src/routes/index.js';
 import { runRoutes } from '../src/routes/runs.js';
 import { workItemRoutes } from '../src/routes/work-items.js';
 import { seedAccountWithMember } from './helpers/seed.js';
+import { delegationToken } from './helpers/delegationFixture.js';
 
 const FX_SESSION_SECRET = 's'.repeat(32);
 
@@ -50,6 +51,12 @@ describe('reads: GET /api/v1/runs, /api/v1/work-items (D#31 API-3a)', () => {
 
   async function dispatch(req: Request): Promise<Response> {
     return handleApiRequest(req, appUserPool, platformOpsPool, ROUTES);
+  }
+
+  function tokenRequest(url: string, token: string): Request {
+    const headers = new Headers();
+    headers.set('authorization', `Bearer ${token}`);
+    return new Request(url, { headers });
   }
 
   describe('registry declarations', () => {
@@ -277,6 +284,111 @@ describe('reads: GET /api/v1/runs, /api/v1/work-items (D#31 API-3a)', () => {
       );
       expect(badOrder.status).toBe(422);
       expect(((await badOrder.json()) as { error: { code: string } }).error.code).toBe('invalid_window');
+    });
+  });
+
+  // D#1028 api-q: GET /api/v1/work-items?q=...
+  describe('work-items q (D#1028 criteria 13, 18)', () => {
+    it('criterion 13: q accepts up to 200 characters; 201+ is 422 validation_failed through the existing ZodError path', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const ok = await dispatch(
+        await sessionRequest(`http://localhost/api/v1/work-items?q=${'a'.repeat(200)}`, { accountId, userId }),
+      );
+      expect(ok.status).toBe(200);
+
+      const tooLong = await dispatch(
+        await sessionRequest(`http://localhost/api/v1/work-items?q=${'a'.repeat(201)}`, { accountId, userId }),
+      );
+      expect(tooLong.status).toBe(422);
+      const body = (await tooLong.json()) as { error: { code: string }; details?: { path: string }[] };
+      expect(body.error.code).toBe('validation_failed');
+      expect(body.details).toEqual([{ path: 'q', code: 'too_big' }]);
+    });
+
+    it('criterion 13: an empty or whitespace-only q returns exactly what the same request without q returns', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const tag = randomUUID().replace(/-/g, '');
+      await admin.query(
+        `INSERT INTO work_items (id, account_id, kind, provenance, title) VALUES ($1, $2, 'feature', 'internal', $3)`,
+        [randomUUID(), accountId, `q test item ${tag}`],
+      );
+      const noQ = await dispatch(await sessionRequest('http://localhost/api/v1/work-items', { accountId, userId }));
+      const emptyQ = await dispatch(await sessionRequest('http://localhost/api/v1/work-items?q=', { accountId, userId }));
+      const whitespaceQ = await dispatch(
+        await sessionRequest(`http://localhost/api/v1/work-items?q=${encodeURIComponent('   ')}`, { accountId, userId }),
+      );
+      const noQIds = ((await noQ.json()) as { data: { id: string }[] }).data.map((w) => w.id).sort();
+      expect(((await emptyQ.json()) as { data: { id: string }[] }).data.map((w) => w.id).sort()).toEqual(noQIds);
+      expect(((await whitespaceQ.json()) as { data: { id: string }[] }).data.map((w) => w.id).sort()).toEqual(noQIds);
+    });
+
+    it('criteria 1, 18: q filters by title over HTTP, and the answer carries no description/body field', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const tag = randomUUID().replace(/-/g, '');
+      const matchId = randomUUID();
+      await admin.query(
+        `INSERT INTO work_items (id, account_id, kind, provenance, title) VALUES ($1, $2, 'feature', 'internal', $3)`,
+        [matchId, accountId, `needle-${tag} in a haystack`],
+      );
+      await admin.query(
+        `INSERT INTO work_items (id, account_id, kind, provenance, title) VALUES ($1, $2, 'feature', 'internal', $3)`,
+        [randomUUID(), accountId, `no match here ${tag}`],
+      );
+
+      const res = await dispatch(
+        await sessionRequest(`http://localhost/api/v1/work-items?q=${encodeURIComponent(`needle-${tag}`)}`, { accountId, userId }),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { data: Record<string, unknown>[] };
+      expect(body.data.map((w) => w.id)).toEqual([matchId]);
+      for (const key of Object.keys(body.data[0]!)) {
+        expect(key.toLowerCase()).not.toContain('body');
+        expect(key.toLowerCase()).not.toContain('description');
+      }
+    });
+
+    it('security: a delegation token\'s q still matches title but never the discussion body, which no route it may call exposes', async () => {
+      const owner = await seedAccountWithMember(admin, { role: 'owner' });
+      const tag = randomUUID().replace(/-/g, '');
+      const repoId = randomUUID();
+      await admin.query(`INSERT INTO repos (id, account_id, gh_repo_id, product) VALUES ($1, $2, $3, 'team')`, [
+        repoId,
+        owner.accountId,
+        7_700_000 + Math.floor(Math.random() * 100_000),
+      ]);
+      const itemId = randomUUID();
+      await admin.query(
+        `INSERT INTO work_items (id, account_id, repo_id, kind, provenance, title) VALUES ($1, $2, $3, 'feature', 'internal', $4)`,
+        [itemId, owner.accountId, repoId, `visible title ${tag}`],
+      );
+      const discussionId = randomUUID();
+      await admin.query(
+        `INSERT INTO discussions (id, account_id, number, kind, title, root_work_item_id, provenance, created_by_kind)
+         VALUES ($1, $2, $3, 'feature', 't', $4, 'internal', 'user')`,
+        [discussionId, owner.accountId, Math.floor(Math.random() * 1_000_000_000) + 1, itemId],
+      );
+      await admin.query(`UPDATE work_items SET discussion_id = $1 WHERE id = $2`, [discussionId, itemId]);
+      await admin.query(
+        `INSERT INTO discussion_revisions (account_id, discussion_id, rev, body, author_kind) VALUES ($1, $2, 1, $3, 'user')`,
+        [owner.accountId, discussionId, `secret-body-${tag}`],
+      );
+
+      const token = await delegationToken(appUserPool, owner, repoId);
+
+      // Sanity: a session (not bound by the delegation restriction) does find the item by its description, proving the fixture itself works.
+      const viaSession = await dispatch(
+        await sessionRequest(`http://localhost/api/v1/work-items?q=${encodeURIComponent(`secret-body-${tag}`)}`, owner),
+      );
+      expect(((await viaSession.json()) as { data: { id: string }[] }).data.map((w) => w.id)).toEqual([itemId]);
+
+      // The delegation token gets nothing for the same description-only term...
+      const viaToken = await dispatch(tokenRequest(`http://localhost/api/v1/work-items?q=${encodeURIComponent(`secret-body-${tag}`)}`, token));
+      expect(viaToken.status).toBe(200);
+      expect(((await viaToken.json()) as { data: { id: string }[] }).data).toEqual([]);
+
+      // ...but still matches on the title, which it could already read without q.
+      const viaTokenTitle = await dispatch(tokenRequest(`http://localhost/api/v1/work-items?q=${encodeURIComponent(`visible title ${tag}`)}`, token));
+      expect(((await viaTokenTitle.json()) as { data: { id: string }[] }).data.map((w) => w.id)).toEqual([itemId]);
     });
   });
 

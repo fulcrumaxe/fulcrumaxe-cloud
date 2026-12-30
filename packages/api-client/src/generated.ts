@@ -231,6 +231,7 @@ export interface Operations {
       sort?: "queue";
       limit?: string;
       cursor?: string;
+      q?: string;
     };
     body: undefined;
     response: {
@@ -8782,7 +8783,7 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
-    queryParams: ["repo_id","stage","sort","limit","cursor"],
+    queryParams: ["repo_id","stage","sort","limit","cursor","q"],
     hasBody: false,
   },
   getWorkItem: {

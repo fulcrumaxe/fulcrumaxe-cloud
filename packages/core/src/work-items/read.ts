@@ -219,6 +219,18 @@ export interface ListWorkItemsInput {
    * Under `sort: 'queue'` it also carries `priority` and `queueRank` (text, null = unranked).
    */
   cursor?: ListWorkItemsCursor;
+  /**
+   * The typed search text, split on whitespace into terms: an item matches only when every term matches (title, whole issue number, or the item's own
+   * discussion's newest revision body), in any order. Undefined, empty or whitespace-only is no search at all -- the SQL built is then byte-for-byte
+   * what a call with no `q` builds (no description predicate, no revisions lateral).
+   */
+  q?: string;
+  /**
+   * Security: the newest discussion revision body is joined and tested only when this is true (the default). No route a delegation token may call
+   * otherwise exposes a discussion body (`getDiscussion`, `listDiscussions`, `listComments` and the activity read all keep `tokens: ["api"]` /
+   * `principals: ["session"]`), so the route sets this false for a delegation principal -- `q` must not become that route.
+   */
+  searchDescriptions?: boolean;
 }
 
 export interface ListWorkItemsCursor {
@@ -233,6 +245,66 @@ export interface ListWorkItemsResult {
   nextCursor: ListWorkItemsCursor | null;
 }
 
+/**
+ * A term matched against a whole GitHub issue number: an optional leading "#" then all digits (no partial match -- "102" is not "1023"). Capped at
+ * 18 digits -- below any real issue number but comfortably inside bigint's range (max ~9.2e18) -- so a longer digit run is never sent to
+ * `::bigint` and cannot raise Postgres's 22003 "value out of range"; it still matches on title/description.
+ */
+const Q_NUMBER_TERM_RE = /^#?[0-9]{1,18}$/;
+
+interface QTerm {
+  /** `%...%`, with `\`, `%` and `_` escaped so they are looked for as written (ESCAPE '\'). */
+  pattern: string;
+  /** The digits (leading "#" stripped), cast to bigint for `wi.gh_number =`; null when the term is not all-digits. */
+  number: string | null;
+}
+
+/** Api-q (D#1028): `%`/`_`/`\` are data, not wildcards -- doubled/escaped so ILIKE ... ESCAPE '\' looks for them as written. */
+function likeTermPattern(term: string): string {
+  const escaped = term.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+  return `%${escaped}%`;
+}
+
+/** Splits `q` on whitespace into terms; undefined/empty/whitespace-only is no search (returns `[]`), the same as `q` never having been given. */
+function parseQTerms(q: string | undefined): QTerm[] {
+  const trimmed = q?.trim();
+  if (!trimmed) return [];
+  return trimmed.split(/\s+/).map((word) => ({
+    pattern: likeTermPattern(word),
+    number: Q_NUMBER_TERM_RE.test(word) ? word.replace(/^#/, '') : null,
+  }));
+}
+
+/**
+ * One `AND`-ed clause per term, each an OR of title/number(/description) (D#1028 criteria 1-4, 12, 17): `wi.title`/`wi.gh_number` are tested before
+ * `dr.body` (the newest discussion revision, joined by the caller only when terms is non-empty and `includeDescription`) so the cheap checks
+ * short-circuit the description scan. `includeDescription` is false for a delegation principal (see `searchDescriptions` on `ListWorkItemsInput`),
+ * which drops the `dr.body` arm entirely rather than testing and discarding it. `paramsOut` collects the two params (pattern, number) each clause
+ * adds, in order, starting right after whatever the caller has already built -- never at QUEUE_AFTER's own fixed placeholder positions, so this
+ * never collides with QUEUE_AFTER's conditional placeholders (D#1028: "a `q` placeholder must sit outside the conditional placeholder spread that
+ * `sort=queue` uses").
+ */
+function qWhereClause(terms: QTerm[], paramsSoFar: number, paramsOut: (string | null)[], includeDescription: boolean): string {
+  return terms
+    .map((term) => {
+      const patternIdx = paramsSoFar + paramsOut.length + 1;
+      paramsOut.push(term.pattern);
+      const numberIdx = paramsSoFar + paramsOut.length + 1;
+      paramsOut.push(term.number);
+      const descriptionArm = includeDescription ? ` OR dr.body ILIKE $${patternIdx} ESCAPE '\\'` : '';
+      return ` AND (wi.title ILIKE $${patternIdx} ESCAPE '\\' OR wi.gh_number = $${numberIdx}::bigint${descriptionArm})`;
+    })
+    .join('');
+}
+
+/** Only added when `q` has at least one term (D#1028 criterion 15: no `q` builds byte-for-byte today's SQL). One row per item -- `LIMIT 1` keeps it out of the `cost_usd` GROUP BY fan-out (criterion 16). */
+const DESCRIPTION_JOIN = `
+    LEFT JOIN LATERAL (
+      SELECT drv.body FROM discussion_revisions drv
+       WHERE drv.account_id = wi.account_id AND drv.discussion_id = wi.discussion_id
+       ORDER BY drv.rev DESC LIMIT 1
+    ) dr ON true`;
+
 /** Keyset predicate for `sort: 'queue'` ($6 priority, $7 rank, with $3/$4 the created_at/id): NULL ranks sort last inside a priority. */
 const QUEUE_AFTER = `
           AND ($3::timestamptz IS NULL OR wi.priority > $6::int OR (wi.priority = $6::int AND (
@@ -241,15 +313,27 @@ const QUEUE_AFTER = `
 const DEFAULT_AFTER = `
           AND ($3::timestamptz IS NULL OR (wi.created_at, wi.id) < ($3::timestamptz, $4::uuid))`;
 
-/** D#31 API-3a criterion 1: keyset pagination on `(created_at, id)`, mirroring `runs/read.ts`'s `listRuns` exactly; `sort: 'queue'` pages on the pick order instead. */
-export async function listWorkItems(ctx: WorkItemsReadCtx, input: ListWorkItemsInput): Promise<ListWorkItemsResult> {
-  const { accountId, userId } = ctx.principal;
+/**
+ * The exact SQL `listWorkItems` runs, split out so it can be asserted on directly (D#1028 criterion 15: a call with no `q` -- undefined, empty or
+ * whitespace-only -- builds byte-for-byte what a call before `q` existed built).
+ */
+export function buildListWorkItemsQuery(input: ListWorkItemsInput): { text: string; params: (string | number | null)[] } {
   const { repoId, stage, limit, cursor, sort } = input;
   const queue = sort === 'queue';
   if (queue && cursor && cursor.priority === undefined) throw new Error('a queue cursor must carry priority and queueRank');
-  return withTenant(ctx.pool, accountId, userId, async (client) => {
-    const { rows } = await client.query<WorkItemRow>(
-      `${WORK_ITEM_SELECT}
+  const terms = parseQTerms(input.q);
+  const searchDescriptions = input.searchDescriptions ?? true;
+  const baseParams: (string | number | null)[] = [
+    repoId ?? null,
+    stage ?? null,
+    cursor?.createdAt ?? null,
+    cursor?.id ?? null,
+    limit + 1,
+    ...(queue ? [cursor?.priority ?? null, cursor?.queueRank ?? null] : []),
+  ];
+  const qParams: (string | null)[] = [];
+  const qWhere = qWhereClause(terms, baseParams.length, qParams, searchDescriptions);
+  const text = `${WORK_ITEM_SELECT}${terms.length > 0 && searchDescriptions ? DESCRIPTION_JOIN : ''}
         WHERE ($1::uuid IS NULL OR wi.repo_id = $1::uuid)
           AND ($2::text IS NULL OR wi.stage = $2::text)
           -- D#483: the webhook's row for an issue, retired by triage in favour of the pipeline's root (a closed transition
@@ -258,19 +342,21 @@ export async function listWorkItems(ctx: WorkItemsReadCtx, input: ListWorkItemsI
           -- index) runs for closed rows alone.
           AND (wi.stage <> 'closed' OR NOT EXISTS (
                 SELECT 1 FROM work_item_transitions st
-                 WHERE st.account_id = wi.account_id AND st.work_item_id = wi.id AND st.to_stage = 'closed' AND starts_with(st.source_ref, 'superseded:')))${queue ? QUEUE_AFTER : DEFAULT_AFTER}
+                 WHERE st.account_id = wi.account_id AND st.work_item_id = wi.id AND st.to_stage = 'closed' AND starts_with(st.source_ref, 'superseded:')))${queue ? QUEUE_AFTER : DEFAULT_AFTER}${qWhere}
         GROUP BY wi.id
         ORDER BY ${queue ? 'wi.priority, wi.queue_rank NULLS LAST, wi.created_at, wi.id' : 'wi.created_at DESC, wi.id DESC'}
-        LIMIT $5::int`,
-      [
-        repoId ?? null,
-        stage ?? null,
-        cursor?.createdAt ?? null,
-        cursor?.id ?? null,
-        limit + 1,
-        ...(queue ? [cursor?.priority ?? null, cursor?.queueRank ?? null] : []),
-      ],
-    );
+        LIMIT $5::int`;
+  return { text, params: [...baseParams, ...qParams] };
+}
+
+/** D#31 API-3a criterion 1: keyset pagination on `(created_at, id)`, mirroring `runs/read.ts`'s `listRuns` exactly; `sort: 'queue'` pages on the pick order instead. */
+export async function listWorkItems(ctx: WorkItemsReadCtx, input: ListWorkItemsInput): Promise<ListWorkItemsResult> {
+  const { accountId, userId } = ctx.principal;
+  const { limit, sort } = input;
+  const queue = sort === 'queue';
+  const { text, params } = buildListWorkItemsQuery(input);
+  return withTenant(ctx.pool, accountId, userId, async (client) => {
+    const { rows } = await client.query<WorkItemRow>(text, params);
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
     const lastRow = page[page.length - 1];

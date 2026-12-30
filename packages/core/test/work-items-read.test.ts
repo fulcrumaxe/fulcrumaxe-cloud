@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
 import { plannedFixture, type PlannedFixture } from '@fx/db/test/helpers/plannedChildren.js';
-import { getWorkItem, listWorkItems } from '../src/work-items/read.js';
+import { buildListWorkItemsQuery, getWorkItem, listWorkItems } from '../src/work-items/read.js';
 
 /** D#31 API-3a criteria 1-3, corrected by C10 (`stage` is D#45's `work_items.stage`): against a real Postgres cluster under `withTenant`/RLS. */
 describe('work-items/read (D#31 API-3a, corrected by C10)', () => {
@@ -62,6 +62,24 @@ describe('work-items/read (D#31 API-3a, corrected by C10)', () => {
        VALUES ($1, $2, $3, 'build', 'local', 'succeeded', $4)`,
       [randomUUID(), accountId, workItemId, usd],
     );
+  }
+
+  /** D#1028: gives a work item its own discussion (root_work_item_id + work_items.discussion_id, the same link advance/issueTriage.ts makes), with one revision per body, newest last. */
+  async function addDiscussion(refs: SeedRefs, workItemId: string, bodies: string[]): Promise<string> {
+    const discussionId = randomUUID();
+    await admin.query(
+      `INSERT INTO discussions (id, account_id, number, kind, title, root_work_item_id, provenance, created_by_kind)
+       VALUES ($1, $2, $3, 'feature', 't', $4, 'internal', 'user')`,
+      [discussionId, refs.accountId, Math.floor(Math.random() * 1_000_000_000) + 1, workItemId],
+    );
+    await admin.query(`UPDATE work_items SET discussion_id = $1 WHERE id = $2`, [discussionId, workItemId]);
+    for (let i = 0; i < bodies.length; i++) {
+      await admin.query(
+        `INSERT INTO discussion_revisions (account_id, discussion_id, rev, body, author_kind) VALUES ($1, $2, $3, $4, 'user')`,
+        [refs.accountId, discussionId, i + 1, bodies[i]],
+      );
+    }
+    return discussionId;
   }
 
   describe('getWorkItem', () => {
@@ -442,6 +460,172 @@ describe('work-items/read (D#31 API-3a, corrected by C10)', () => {
       }
       expect(seen.sort()).toEqual([...ids].sort());
       expect(new Set(seen).size).toBe(ids.length);
+    });
+  });
+
+  // D#1028 api-q: GET /api/v1/work-items's optional `q`, searching title, whole issue number and the item's own discussion's newest revision.
+  describe('listWorkItems: q', () => {
+    it('criterion 15: a call with no q -- undefined, empty, or whitespace-only -- builds byte-for-byte the same SQL as each other, with no description predicate and no revisions lateral', () => {
+      const base = { limit: 50 } as const;
+      const noQ = buildListWorkItemsQuery(base);
+      const emptyQ = buildListWorkItemsQuery({ ...base, q: '' });
+      const whitespaceQ = buildListWorkItemsQuery({ ...base, q: '   \t  ' });
+      expect(emptyQ).toEqual(noQ);
+      expect(whitespaceQ).toEqual(noQ);
+      expect(noQ.text).not.toContain('discussion_revisions');
+      expect(noQ.text).not.toContain('LATERAL');
+    });
+
+    it('criterion 1/4 (server half): a title term matches case-insensitively and by substring, and two terms both AND (any order) and OR with no match on only one', async () => {
+      const now = Date.now();
+      // Tokens unique to this test run, so this cannot collide with another test's fixture titles in the same, never-cleared account.
+      const tag = randomUUID().replace(/-/g, '');
+      const wordA = `zqa${tag}`;
+      const wordB = `zqb${tag}`;
+      const both = await insertWorkItem(refsA, { createdAt: new Date(now), title: `Add a ${wordA} mode ${wordB}` });
+      const onlyB = await insertWorkItem(refsA, { createdAt: new Date(now - 1000), title: `Flip the feature ${wordB}` });
+      const neither = await insertWorkItem(refsA, { createdAt: new Date(now - 2000), title: `Fix the ${tag} page` });
+
+      const byCase = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: wordA.toUpperCase() });
+      expect(byCase.data.map((w) => w.id)).toEqual([both]);
+
+      const byPartial = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: wordB.slice(0, 5) });
+      expect(byPartial.data.map((w) => w.id).sort()).toEqual([both, onlyB].sort());
+
+      // Both terms, typed in the order they do not appear in `both`'s title ("wordA ... wordB"): still matches; `onlyB` (missing wordA) does not.
+      const bothTerms = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: `${wordB} ${wordA}` });
+      expect(bothTerms.data.map((w) => w.id)).toEqual([both]);
+      expect(bothTerms.data.map((w) => w.id)).not.toContain(neither);
+      expect(bothTerms.data.map((w) => w.id)).not.toContain(onlyB);
+    });
+
+    it('criterion 3 (server half): a term matches a number only when it is, after an optional #, all digits equal to the whole issue_number', async () => {
+      const now = Date.now();
+      const full = await insertWorkItem(refsA, { ghNumber: 1023, createdAt: new Date(now), title: 'Some title' });
+      const other = await insertWorkItem(refsA, { ghNumber: 102, createdAt: new Date(now - 1000), title: 'Other title' });
+
+      const withHash = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: '#1023' });
+      expect(withHash.data.map((w) => w.id)).toEqual([full]);
+      const bare = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: '1023' });
+      expect(bare.data.map((w) => w.id)).toEqual([full]);
+      // "102" must not match #1023's card (partial-number match is refused), and must match its own #102 card.
+      const partial = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: '102' });
+      expect(partial.data.map((w) => w.id)).toEqual([other]);
+    });
+
+    it('criterion 3 (server half): a digit run too long for bigint does not raise -- it is tried on title/description only, never cast', async () => {
+      const now = Date.now();
+      // 19 digits: PostgreSQL's bigint tops out at 9223372036854775807 (19 digits), so this already overflows a plain `::bigint` cast; one more 9
+      // (20 digits) overflows every 19-digit value too, including ones below the max.
+      const tooLong = '99999999999999999999';
+      const found = await insertWorkItem(refsA, { ghNumber: 999, createdAt: new Date(now), title: `id ${tooLong} inside` });
+
+      const result = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: tooLong });
+      expect(result.data.map((w) => w.id)).toEqual([found]);
+    });
+
+    it('criterion 12: %, _ and \\ are looked for as written, not as wildcards', async () => {
+      const now = Date.now();
+      const percent = await insertWorkItem(refsA, { createdAt: new Date(now), title: '100% done' });
+      const plain = await insertWorkItem(refsA, { createdAt: new Date(now - 1000), title: '100 done' });
+      const underscore = await insertWorkItem(refsA, { createdAt: new Date(now - 2000), title: 'a_b marker' });
+      const backslash = await insertWorkItem(refsA, { createdAt: new Date(now - 3000), title: 'a\\b path' });
+      const noBackslash = await insertWorkItem(refsA, { createdAt: new Date(now - 4000), title: 'ab path' });
+
+      const pct = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: '100%' });
+      expect(pct.data.map((w) => w.id)).toEqual([percent]);
+      expect(pct.data.map((w) => w.id)).not.toContain(plain);
+
+      const under = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: 'a_b' });
+      expect(under.data.map((w) => w.id)).toEqual([underscore]);
+
+      // A literal backslash in q must be looked for as written (ILIKE ... ESCAPE '\'): "a\b" matches only the card whose title holds that
+      // literal backslash, never the card whose title merely holds "ab" with nothing between.
+      const back = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: 'a\\b' });
+      expect(back.data.map((w) => w.id)).toEqual([backslash]);
+      expect(back.data.map((w) => w.id)).not.toContain(noBackslash);
+    });
+
+    it('criterion 12: cross-account isolation under q, against the module\'s two seeded accounts', async () => {
+      const now = Date.now();
+      const tag = randomUUID().replace(/-/g, '');
+      const title = `shared search term ${tag}`;
+      const mine = await insertWorkItem(refsA, { createdAt: new Date(now), title });
+      await insertWorkItem(refsB, { createdAt: new Date(now - 1000), title });
+
+      const listed = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: title });
+      expect(listed.data.map((w) => w.id)).toEqual([mine]);
+    });
+
+    it('criterion 17: description is the newest discussion revision\'s body only -- an older revision\'s word, and a word with no discussion at all, do not match', async () => {
+      const now = Date.now();
+      const described = await insertWorkItem(refsA, { createdAt: new Date(now), title: 'A card with a discussion' });
+      await addDiscussion(refsA, described, ['mentions pangolin here', 'mentions armadillo now']);
+      const noDiscussion = await insertWorkItem(refsA, { createdAt: new Date(now - 1000), title: 'A card with no discussion' });
+
+      const newestWord = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: 'armadillo' });
+      expect(newestWord.data.map((w) => w.id)).toEqual([described]);
+
+      const olderWord = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: 'pangolin' });
+      expect(olderWord.data.map((w) => w.id)).toEqual([]);
+
+      const noDiscussionCard = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: 'discussion' });
+      expect(noDiscussionCard.data.map((w) => w.id).sort()).toEqual([described, noDiscussion].sort());
+    });
+
+    it('criterion 16: cost_usd is unchanged by q, with several agent_runs and several discussion revisions on the matched item', async () => {
+      const id = await insertWorkItem(refsA, { createdAt: new Date(), title: 'Priced card' });
+      await insertRunFor(refsA.accountId, id, 1.5);
+      await insertRunFor(refsA.accountId, id, 2.25);
+      await addDiscussion(refsA, id, ['first revision body', 'second revision body with needle']);
+
+      const withoutQ = await getWorkItem({ pool: appUserPool, principal: refsA }, id);
+      const withQ = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: 'needle' });
+      expect(withQ.data.map((w) => w.id)).toEqual([id]);
+      expect(withQ.data[0]!.cost_usd).toBe(withoutQ.cost_usd);
+      expect(withoutQ.cost_usd).toBe(3.75);
+    });
+
+    it('criterion 18: the answer carries no description or body text', async () => {
+      const id = await insertWorkItem(refsA, { createdAt: new Date(), title: 'Has a secret description' });
+      await addDiscussion(refsA, id, ['this body text must never leave the read']);
+      const listed = await listWorkItems({ pool: appUserPool, principal: refsA }, { limit: 200, q: 'secret' });
+      expect(listed.data.map((w) => w.id)).toEqual([id]);
+      for (const key of Object.keys(listed.data[0]!)) {
+        expect(key.toLowerCase()).not.toContain('body');
+        expect(key.toLowerCase()).not.toContain('description');
+      }
+    });
+
+    it('criterion 14: q composes with repo_id, stage, sort=queue, limit and cursor -- full paging returns every match exactly once, under both sorts', async () => {
+      const repoId = randomUUID();
+      await admin.query(`INSERT INTO repos (id, account_id, gh_repo_id, product) VALUES ($1, $2, 6543, 'team')`, [repoId, refsA.accountId]);
+      const now = Date.now();
+      const matchIds: string[] = [];
+      for (let i = 0; i < 7; i++) {
+        const id = await insertWorkItem({ ...refsA, repoId }, { stage: 'triaged', createdAt: new Date(now - i * 1000), title: `findable card ${i}` });
+        await admin.query(`UPDATE work_items SET priority = $2, queue_rank = $3 WHERE id = $1`, [id, i % 3, i]);
+        matchIds.push(id);
+      }
+      // Noise: right repo/stage but not matching q, and matching q but the wrong repo.
+      await insertWorkItem({ ...refsA, repoId }, { stage: 'triaged', createdAt: new Date(now - 9000), title: 'not a match' });
+      await insertWorkItem(refsA, { stage: 'triaged', createdAt: new Date(now - 9500), title: 'findable card, wrong repo' });
+
+      for (const sort of [undefined, 'queue' as const]) {
+        const seen: string[] = [];
+        let cursor: { createdAt: string; id: string; priority?: number; queueRank?: string | null } | undefined;
+        for (let guard = 0; guard < 20; guard++) {
+          const page = await listWorkItems(
+            { pool: appUserPool, principal: refsA },
+            { repoId, stage: 'triaged', limit: 3, cursor, sort, q: 'findable card' },
+          );
+          seen.push(...page.data.map((w) => w.id));
+          if (!page.nextCursor) break;
+          cursor = page.nextCursor;
+        }
+        expect(seen.sort(), `sort=${sort}`).toEqual([...matchIds].sort());
+        expect(new Set(seen).size, `sort=${sort}`).toBe(matchIds.length);
+      }
     });
   });
 });
