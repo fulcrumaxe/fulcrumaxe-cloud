@@ -76,7 +76,7 @@ describe(`migration 0889: ${ROLE} and proposal_verify_list_due [pg]`, () => {
         await pool.end();
       }
     }
-    for (const arg of [0, 201, null]) await expect(writerPool.query('SELECT * FROM proposal_verify_list_due($1)', [arg])).rejects.toMatchObject({ code: '22023' });
+    for (const arg of [0, 5001, null]) await expect(writerPool.query('SELECT * FROM proposal_verify_list_due($1)', [arg])).rejects.toMatchObject({ code: '22023' });
   });
 
   let n = 0;
@@ -107,6 +107,21 @@ describe(`migration 0889: ${ROLE} and proposal_verify_list_due [pg]`, () => {
     expect(row).toEqual({ account_id: B.accountId, proposal_id: b });
   });
 
+  // 1265: a failed check can stay listed without being tried again (its cost limit), so the list must not let such rows push out an unchecked proposal.
+  it('lists an unchecked proposal in the first turn however many retries its own and other accounts hold, and cuts no account short', async () => {
+    const X = await seedAccount(admin, randomUUID());
+    const older = await proposal(X);
+    const all = [older];
+    for (const acc of [X, ...(await Promise.all([0, 1, 2, 3, 4].map(() => seedAccount(admin, randomUUID()))))]) {
+      for (let i = 0; i < 12; i++) all.push(await proposal(acc, { verification: 'check_failed', attempts: 1 }));
+    }
+    const top = (await writerPool.query<{ proposal_id: string }>('SELECT * FROM proposal_verify_list_due(50)')).rows.map((r) => r.proposal_id);
+    expect(top.indexOf(older)).toBeGreaterThanOrEqual(0);
+    expect(top.indexOf(older)).toBeLessThan(10);
+    const every = (await writerPool.query<{ proposal_id: string }>('SELECT * FROM proposal_verify_list_due(5000)')).rows.map((r) => r.proposal_id);
+    expect(all.filter((id) => !every.includes(id))).toEqual([]);
+  });
+
   // D#483 S4-b2c (0893): a Cloud-verified and a Local-only repository's verifier is a runner job, so both are listed (1014).
   it('lists a Cloud-verified repository and a Local-only one, newest first', async () => {
     const repo = async (mode: string): Promise<string> => {
@@ -135,7 +150,7 @@ describe(`migration 0889: ${ROLE} and proposal_verify_list_due [pg]`, () => {
     expect(await listed([x1, x2, x3, y1, z1])).toEqual([z1, y1, x3, x2, x1]);
   });
 
-  it('lists a repository on the person own machine,leaves out a deleted account, and gives one account at most 10 places', async () => {
+  it('lists a repository on the person own machine,leaves out a deleted account, and cuts no account short (the sweep gives out the places)', async () => {
     const runnerRepo = randomUUID();
     await admin.query(`INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product, gh_owner, gh_name, execution_mode) VALUES ($1, $2, $3, $4, 'team', 'o', 'r', 'runner_local')`, [runnerRepo, A.accountId, A.installationId, Math.floor(Math.random() * 1e9)]);
     const local = await proposal(A, { repoId: runnerRepo });
@@ -146,6 +161,6 @@ describe(`migration 0889: ${ROLE} and proposal_verify_list_due [pg]`, () => {
     const big = await seedAccount(admin, randomUUID());
     const ids: string[] = [];
     for (let i = 0; i < 12; i++) ids.push(await proposal(big));
-    expect(await listed(ids)).toEqual(ids.slice(2).reverse());
+    expect(await listed(ids)).toEqual([...ids].reverse());
   });
 });

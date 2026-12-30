@@ -739,6 +739,9 @@ export const REFUTE_REASONS = {
 /** The line for a check that gave up; null when the row has no cap to name. */
 export const spentSentence = (max) => (typeof max === "number" && Number.isFinite(max) ? "The check didn't finish after " + max + " tries, so this proposal stays unconfirmed." : null);
 
+/** A check that ran into its cost limit: no other try is announced. */
+export const COST_LIMIT_SENTENCE = "The check reached the most one check may cost before it finished, so it isn't tried again. You can still approve this proposal.";
+
 /** The sentence beside a claim: its verdict, and for a refusal its reason. "" for a verdict this build does not know. */
 export function claimVerdict(c) {
   if (c.verdict === "refuted") return typeof c.refute_code === "string" && has(REFUTE_REASONS, c.refute_code) ? REFUTE_REASONS[c.refute_code] : "";
@@ -777,7 +780,7 @@ export function checkSentences(p) {
   if (p.origin === "agent_run") out.push(AGENT_RUN_SENTENCE);
   if (p.verification === "partly_verified") out.push(PARTLY_SENTENCE);
   if (p.verification === "check_failed") {
-    const s = p.verify_retry === true ? RETRY_SENTENCE : spentSentence(p.verify_attempts_max);
+    const s = p.verify_at_cost_limit === true ? COST_LIMIT_SENTENCE : p.verify_retry === true ? RETRY_SENTENCE : spentSentence(p.verify_attempts_max);
     if (s) out.push(s);
   }
   return out;

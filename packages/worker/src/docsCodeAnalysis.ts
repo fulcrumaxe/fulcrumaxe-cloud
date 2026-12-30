@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { endAnalysis, holdAnalysis, noteAnalysisAttempt, releaseAnalysisRun, startAnalysis } from "@fx/db/src/discoveryAnalyses.js";
-import { analysisRunKey, overRepoDailyUsd } from "@fx/core/src/plan/proposalVerifyLimits.js";
+import { analysisRunKey, endedAtCostLimit, overRepoDailyUsd } from "@fx/core/src/plan/proposalVerifyLimits.js";
 import { mergeCandidates, type AnalysisCandidate } from "@fx/core/src/discovery/candidates.js";
 import { ENGINE_LOOP_MARKER } from "@fx/core/src/plan/executeImport.js";
 import { decideOwnerProcess } from "@fx/core/src/plan/ownerProcess.js";
@@ -165,13 +165,6 @@ function skipReasonOf(r: AnalysisRow): string | null {
 }
 
 const failCodeOf = (status: string): string => (status === "refused_spend" ? "run_refused" : `run_${status}`);
-
-/**
- * The run stopped at the most one run may cost: the CLI's own budget stop (the run ends `failed`) or the meter's kill. The same commit read again under the
- * same limit would be paid for again and end the same way. A kill for the account's monthly budget is not this: admission answers the next attempt.
- */
-const endedAtCostLimit = (run: RunRow): boolean =>
-  (run.status === "killed_spend" && run.abort_reason !== "monthly_budget") || (run.status === "failed" && run.subtype === "error_max_budget_usd");
 
 export function createDocsCodeAnalysisSweep(deps: DocsCodeAnalysisDeps): () => Promise<DocsCodeAnalysisCounts> {
   const now = deps.now ?? Date.now;

@@ -75,6 +75,8 @@ describe("S4-h: the check on a proposal", () => {
     expect(checkSentences({ verification: "check_failed", verify_retry: true, verify_attempts_max: 3 })).toEqual(["The check didn't finish. We'll try again at the next check."]);
     expect(checkSentences({ verification: "check_failed", verify_retry: false, verify_attempts_max: 3 })).toEqual(["The check didn't finish after 3 tries, so this proposal stays unconfirmed."]);
     expect(checkSentences({ verification: "check_failed", verify_retry: false })).toEqual([]);
+    // A check that ran into its cost limit announces no other try.
+    expect(checkSentences({ verification: "check_failed", verify_retry: false, verify_at_cost_limit: true, verify_attempts_max: 3 })).toEqual(["The check reached the most one check may cost before it finished, so it isn't tried again. You can still approve this proposal."]);
     expect(checkSentences({ verification: "refuted" })).toEqual([]);
   });
   it("unfinishedCheckLine names a pending check's wait: one plain sentence each for daily_limit, daily_spend and runner_check_not_built, the pending sentence otherwise", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseClassifierOutput, TRIAGE_CATEGORIES, runsPanel, discussionKindFor, isExplicitKind } from "../../src/plan/categories.js";
-import { buildTriagePrompt, classifyWorkItem, type TriageClassifier } from "../../src/plan/classifier.js";
+import { buildClassifyRunPrompt, buildTriagePrompt, classifyWorkItem,type TriageClassifier } from "../../src/plan/classifier.js";
 import { DISCUSSION_KINDS } from "@fx/discussions";
 
 const fixture = (out: unknown): TriageClassifier => ({ complete: async () => out });
@@ -89,6 +89,16 @@ describe("classifyWorkItem", () => {
     });
     expect(res).toEqual({ ok: true, category: "small" });
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe("buildClassifyRunPrompt: what tells a feature from a project", () => {
+  it("one capability is a feature however large or many-part its text, and doubt goes to feature", () => {
+    const prompt = buildClassifyRunPrompt({ owner: "acme", name: "widgets", number: 7, title: "Export", body: "In three parts." });
+    expect(prompt).toContain("feature = one new capability;");
+    expect(prompt).toContain("project = several separate capabilities that each need their own item, a large rewrite or a migration of many parts, or an undertaking with no single result one could check.");
+    expect(prompt).toContain("One new capability is a feature also when it is large or its text lists several parts or pull requests. When unsure between feature and project, choose feature.");
+    expect(prompt).not.toContain("large multi-part");
   });
 });
 
