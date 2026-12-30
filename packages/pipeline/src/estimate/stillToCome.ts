@@ -22,7 +22,9 @@ export async function stillToComeUsd(client: PoolClient, input: { accountId: str
   const isSplit = (id: string): string =>
     `EXISTS (SELECT 1 FROM work_items k WHERE k.account_id = $1 AND k.parent_id = ${id} AND k.planned_pr_key IS NOT NULL AND k.follow_up_id IS NULL)`;
   const others = await client.query(
-    `SELECT 1 FROM work_items w WHERE w.account_id = $1 AND w.envelope_id = $2 AND NOT ${isSplit("w.id")} AND NOT (w.planned_pr_key IS NOT NULL AND ${isSplit("w.parent_id")}) LIMIT 1`,
+    // An item retired into its root still draws on the limit (its spend counts) but has nothing to come, so it is not another kind of item on it.
+    `SELECT 1 FROM work_items w WHERE w.account_id = $1 AND w.envelope_id = $2 AND NOT ${isSplit("w.id")} AND NOT (w.planned_pr_key IS NOT NULL AND ${isSplit("w.parent_id")})
+        AND NOT EXISTS (SELECT 1 FROM work_item_supersedes s WHERE s.account_id = $1 AND s.old_work_item_id = w.id) LIMIT 1`,
     [accountId, envelopeId],
   );
   if (others.rows.length > 0) return null;
