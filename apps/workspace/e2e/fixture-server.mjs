@@ -311,6 +311,13 @@ export function startFixtureServer({ distDir = DEFAULT_DIST_DIR, port = DEFAULT_
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify({ data: [], next_cursor: null }));
         return;
       }
+      // D#1028: a request carrying `q` is the board search's own debounced description read; answered with an
+      // empty page so a spec that does not mock it itself is never handed every item as a description match. A
+      // spec that needs a description match (e.g. e2e/pipeline-search.spec.ts's criterion 5) mocks that request.
+      if (new URL(req.url || "", "http://x").searchParams.has("q")) {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify({ data: [], next_cursor: null }));
+        return;
+      }
       readFile(join(V1_FIXTURES_DIR, "listWorkItems", "200-page.json")).then(
         (body) => {
           res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
