@@ -2702,13 +2702,13 @@ check_work_item_retirer_exception_shape() {
 }
 
 # D#483 S4-e5 (0851): role shape of work_item_retirer. A no-op when the role does not exist. Every problem is named: NOLOGIN and
-# unprivileged, no member but the migration role and no live membership for it, a member of no role, privileges exactly the 23 granted
-# by 0851 (column SELECT on accounts and work_items, UPDATE on work_items.stage and updated_at, column INSERT on work_item_transitions
+# unprivileged, no member but the migration role and no live membership for it, a member of no role, privileges exactly the 28 granted
+# by 0851 and 1264 (envelope_id SELECT and UPDATE, and approval_envelopes id, account_id, scope SELECT: the limit follows the root) (column SELECT on accounts and work_items, UPDATE on work_items.stage and updated_at, column INSERT on work_item_transitions
 # (7 columns), column SELECT and INSERT on work_item_supersedes (3 columns each), USAGE on public; no table-wide grant), owning exactly
 # its one function and nothing else.
 check_work_item_retirer_role_shape() {
   local dbname="$1" out rc=0 problems
-  local expected="'column accounts.id SELECT','column accounts.deleted_at SELECT','column work_items.id SELECT','column work_items.account_id SELECT','column work_items.repo_id SELECT','column work_items.stage SELECT','column work_items.halted_at SELECT','column work_items.stage UPDATE','column work_items.updated_at UPDATE','column work_item_transitions.account_id INSERT','column work_item_transitions.work_item_id INSERT','column work_item_transitions.from_stage INSERT','column work_item_transitions.to_stage INSERT','column work_item_transitions.at INSERT','column work_item_transitions.source INSERT','column work_item_transitions.source_ref INSERT','column work_item_supersedes.account_id SELECT','column work_item_supersedes.old_work_item_id SELECT','column work_item_supersedes.root_work_item_id SELECT','column work_item_supersedes.account_id INSERT','column work_item_supersedes.old_work_item_id INSERT','column work_item_supersedes.root_work_item_id INSERT','schema public USAGE'"
+  local expected="'column accounts.id SELECT','column accounts.deleted_at SELECT','column work_items.id SELECT','column work_items.account_id SELECT','column work_items.repo_id SELECT','column work_items.stage SELECT','column work_items.halted_at SELECT','column work_items.stage UPDATE','column work_items.updated_at UPDATE','column work_items.envelope_id SELECT','column work_items.envelope_id UPDATE','column approval_envelopes.id SELECT','column approval_envelopes.account_id SELECT','column approval_envelopes.scope SELECT','column work_item_transitions.account_id INSERT','column work_item_transitions.work_item_id INSERT','column work_item_transitions.from_stage INSERT','column work_item_transitions.to_stage INSERT','column work_item_transitions.at INSERT','column work_item_transitions.source INSERT','column work_item_transitions.source_ref INSERT','column work_item_supersedes.account_id SELECT','column work_item_supersedes.old_work_item_id SELECT','column work_item_supersedes.root_work_item_id SELECT','column work_item_supersedes.account_id INSERT','column work_item_supersedes.old_work_item_id INSERT','column work_item_supersedes.root_work_item_id INSERT','schema public USAGE'"
   out="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -c "
     WITH r AS (SELECT * FROM pg_roles WHERE rolname = 'work_item_retirer'),
     held AS (
@@ -2723,7 +2723,7 @@ check_work_item_retirer_role_shape() {
       CASE WHEN coalesce((SELECT bool_or(inherit_option OR set_option) FROM pg_auth_members WHERE roleid = r.oid AND member = 'fx_migrator'::regrole), false)
                 OR pg_has_role('fx_migrator', 'work_item_retirer', 'USAGE') THEN 'fx_migrator holds a live membership' END,
       CASE WHEN EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) THEN 'is a member of another role' END,
-      CASE WHEN (SELECT count(*) FROM held) <> 23 OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[$expected])) THEN 'privileges are not exactly the 23 granted by 0851' END,
+      CASE WHEN (SELECT count(*) FROM held) <> 28 OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[$expected])) THEN 'privileges are not exactly the 28 granted by 0851 and 1264' END,
       CASE WHEN (SELECT count(*) FROM mine) <> 1
               OR EXISTS (SELECT 1 FROM mine WHERE oid <> 'public.retire_superseded_work_item(uuid,uuid)'::regprocedure::oid)
               OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid) OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)

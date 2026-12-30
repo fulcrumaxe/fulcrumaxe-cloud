@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
@@ -14,6 +15,8 @@ import { publishLightSpec } from "../../pipeline/src/advance/lightSpec.js";
 import type { AdvanceRunPorts } from "../../pipeline/src/advance/runPorts.js";
 import { runTriageStep } from "../../pipeline/src/plan/step.js";
 import { runSpecStep } from "../../pipeline/src/plan/spec.js";
+import { triageIssueItem } from "../../pipeline/src/advance/issueTriage.js";
+import { stillToComeUsd } from "../../pipeline/src/estimate/stillToCome.js";
 import { FixtureRunner, FixtureWriter, OWNER, discussingItem, fixtureClassifier } from "../../pipeline/test/plan/helpers/panelFixtures.js";
 import { handleApiRequest } from "../../api/src/handler.js";
 import { ROUTES } from "../../api/src/routes/index.js";
@@ -176,6 +179,128 @@ describe("a short Spec that plans two pull requests launches both children after
 
   const envelopeRows = async (accountId: string) => (await admin.query<{ id: string; scope: string; amount_usd: string }>("SELECT id, scope, amount_usd FROM approval_envelopes WHERE account_id = $1 AND scope <> 'weekly_autostart' ORDER BY created_at", [accountId])).rows;
   const envelopeOf = async (id: string) => (await admin.query<{ envelope_id: string | null }>("SELECT envelope_id FROM work_items WHERE id = $1", [id])).rows[0]!.envelope_id;
+
+  // The real order: the approval makes an item and limits it, then triage makes a root for the discussion and retires that item.
+  it("the amount a person approves a proposal with goes with the item to its root, and is still the limit after the Spec is split", async () => {
+    const a = await account();
+    const number = nextNumber++;
+    const proposal = (await admin.query<{ id: string }>(
+      `INSERT INTO proposals (account_id, repo_id, dedupe_key, sources, gh_number, title, summary, provenance, owner_process, state)
+       VALUES ($1, $2, $3, '{github_issue}', $4, 'Docs pages', 'Document both pages.', 'internal', 'product', 'new') RETURNING id`,
+      [a.accountId, a.repoId, `gh:issue:${number}`, number],
+    )).rows[0]!.id;
+
+    // The real route the Inbox calls, with the person's own figure.
+    const headers = new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession({ accountId: a.accountId, userId: a.userId })}`, "content-type": "application/json", "idempotency-key": randomUUID() });
+    const res = await handleApiRequest(new Request(`http://localhost/api/v1/proposals/${proposal}/approve`, { method: "POST", headers, body: JSON.stringify({ amount_usd: 100 }) }), appPool, opsPool, ROUTES);
+    const approved = (await res.json()) as { work_item_id: string; envelope: { amount_usd: number } };
+    expect([res.status, approved.envelope?.amount_usd], JSON.stringify(approved)).toEqual([200, 100]);
+    const first = approved.work_item_id;
+
+    const triaged = await triageIssueItem(writerPool, a.accountId, { workItemId: first, title: "Docs pages", body: "Document both pages.", category: "doc", sourceEventId: randomUUID(), repoId: a.repoId, login: OWNER.login, number });
+    const root = triaged.workItemId!;
+    expect(root).not.toBe(first);
+    const envelopeIds = async (ids: string[]) => Promise.all(ids.map(async (id) => (await admin.query<{ envelope_id: string | null }>("SELECT envelope_id FROM work_items WHERE id = $1", [id])).rows[0]!.envelope_id));
+    const [limit] = await envelopeIds([first]);
+    // One limit for both, so what the first item's runs spent still counts against it.
+    expect(await envelopeIds([first, root])).toEqual([limit, limit]);
+
+    const pmRun = randomUUID();
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope) VALUES ($1, $2, $3, 'project-manager', 'production', 'succeeded', $4::jsonb)", [pmRun, a.accountId, root, JSON.stringify(SPLIT)]);
+    expect(await moduleOf().advanceLightSpec({ accountId: a.accountId, userId: a.userId, workItemId: root, haltEpoch: 0 }, pmRun, randomUUID())).toMatchObject({ status: "published" });
+    expect((await approveByRoute(a, root)).status).toBe(202);
+
+    const rows = (await admin.query<{ id: string; version: number; amount_usd: string }>("SELECT id, version, amount_usd FROM approval_envelopes WHERE account_id = $1 AND scope = 'item'", [a.accountId])).rows;
+    expect(rows.map((r) => [r.id, r.version, Number(r.amount_usd)])).toEqual([[limit, 1, 100]]);
+    const kids = await kidsOf(root);
+    expect(kids).toHaveLength(2);
+    // A part that does not fit under the figure does not start, the person is asked, and the figure is left as it is.
+    const dear: ChildLaunchDeps["room"] = async (client, input) => {
+      const r = await childEnvelopeRoom(client, { accountId: input.accountId, envelopeId: input.envelopeId, childId: input.childId, firstRunUsd: 150 });
+      return { fits: r.fits, remainingUsd: r.remainingUsd, priceUsd: 150 };
+    };
+    expect(await sweepOf({ buildSupported: true, room: dear }).gateChild(a.accountId, kids[0]!.id)).not.toEqual({ outcome: "started" });
+    expect((await admin.query("SELECT 1 FROM decision_asks WHERE account_id = $1 AND decision_type = 'spend_past_envelope'", [a.accountId])).rows).toHaveLength(1);
+    expect((await admin.query("SELECT 1 FROM approval_envelopes WHERE account_id = $1 AND scope = 'item' AND (version > 1 OR amount_usd <> 100)", [a.accountId])).rows).toHaveLength(0);
+    const sweep = sweepOf();
+    for (const k of kids) expect(await sweep.gateChild(a.accountId, k.id)).toEqual({ outcome: "started" });
+    expect(await envelopeIds([root, ...kids.map((k) => k.id)])).toEqual([limit, limit, limit]);
+    // The retired item draws on the limit too and is no part of the split: the figure for what is still to come is still given.
+    expect(await withTenant(appPool, a.accountId, a.userId, (c) => stillToComeUsd(c, { accountId: a.accountId, envelopeId: limit! }))).not.toBeNull();
+  });
+
+  /** An item of an issue nobody gave an amount for (or `amountUsd`), taken through triage to its own root. */
+  async function triagedRoot(amountUsd: number | null): Promise<{ a: SeedRefs; first: string; root: string }> {
+    const a = await account();
+    const number = nextNumber++;
+    const first = randomUUID();
+    await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number, title) VALUES ($1, $2, $3, 'feature', 'internal', 'triaged', $4, 'Docs pages')", [first, a.accountId, a.repoId, number]);
+    if (amountUsd !== null) {
+      const envelope = randomUUID();
+      await admin.query("INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) VALUES ($1, $2, NULL, 'item', $3, 1, $4)", [envelope, a.accountId, amountUsd, a.userId]);
+      await admin.query("UPDATE work_items SET envelope_id = $2 WHERE id = $1", [first, envelope]);
+    }
+    const triaged = await triageIssueItem(writerPool, a.accountId, { workItemId: first, title: "Docs pages", body: "Document both pages.", category: "doc", sourceEventId: randomUUID(), repoId: a.repoId, login: OWNER.login, number });
+    return { a, first, root: triaged.workItemId! };
+  }
+
+  it("a root made from an item without a person's amount has none, and the split gives it the usual pre-filled one", async () => {
+    const { a, root } = await triagedRoot(null);
+    expect(await envelopeOf(root)).toBeNull();
+    const pmRun = randomUUID();
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope) VALUES ($1, $2, $3, 'project-manager', 'production', 'succeeded', $4::jsonb)", [pmRun, a.accountId, root, JSON.stringify(SPLIT)]);
+    expect(await moduleOf().advanceLightSpec({ accountId: a.accountId, userId: a.userId, workItemId: root, haltEpoch: 0 }, pmRun, randomUUID())).toMatchObject({ status: "published" });
+    expect((await approveByRoute(a, root)).status).toBe(202);
+    expect((await admin.query("SELECT 1 FROM approval_envelopes WHERE account_id = $1 AND scope = 'item'", [a.accountId])).rows).toHaveLength(1);
+    const sweep = sweepOf();
+    for (const k of await kidsOf(root)) expect(await sweep.gateChild(a.accountId, k.id)).toEqual({ outcome: "started" });
+    expect(await envelopeOf(root)).not.toBeNull();
+  });
+
+  it("the migration gives a root that is still without a limit the one of the item it replaced", async () => {
+    const { first, root } = await triagedRoot(80);
+    const limit = await envelopeOf(first);
+    await admin.query("UPDATE work_items SET envelope_id = NULL WHERE id = $1", [root]); // as a root retired before the migration stands
+    const sql = readFileSync(new URL("../../db/migrations/1264_superseded_item_keeps_limit.sql", import.meta.url), "utf8");
+    const backfill = sql.slice(sql.indexOf("UPDATE work_items r SET envelope_id"), sql.indexOf("ALTER TABLE work_items ENABLE TRIGGER"));
+    await admin.query(backfill);
+    expect(await envelopeOf(root)).toBe(limit);
+  });
+
+  /** An item the app started by itself (it draws on the week's auto-start allowance), taken through triage to its own root. */
+  async function triagedDialRoot(): Promise<{ a: SeedRefs; first: string; root: string; weekly: string }> {
+    const a = await account();
+    const number = nextNumber++;
+    const first = randomUUID();
+    const weekly = (await admin.query<{ id: string }>("SELECT id FROM approval_envelopes WHERE account_id = $1 AND scope = 'weekly_autostart'", [a.accountId])).rows[0]!.id;
+    await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number, title) VALUES ($1, $2, $3, 'feature', 'internal', 'triaged', $4, 'Docs pages')", [first, a.accountId, a.repoId, number]);
+    await admin.query("UPDATE work_items SET envelope_id = $2 WHERE id = $1", [first, weekly]);
+    const triaged = await triageIssueItem(writerPool, a.accountId, { workItemId: first, title: "Docs pages", body: "Document both pages.", category: "doc", sourceEventId: randomUUID(), repoId: a.repoId, login: OWNER.login, number });
+    return { a, first, root: triaged.workItemId!, weekly };
+  }
+  const weeklyRows = async (accountId: string) => (await admin.query("SELECT id, version, amount_usd FROM approval_envelopes WHERE account_id = $1 AND scope = 'weekly_autostart' ORDER BY version", [accountId])).rows;
+
+  it("the week's auto-start allowance does not go to the root: a split of that work gets a limit of its own and the week's figure is left as it is", async () => {
+    const { a, first, root, weekly } = await triagedDialRoot();
+    expect([await envelopeOf(first), await envelopeOf(root)]).toEqual([weekly, null]);
+    const before = await weeklyRows(a.accountId);
+    const pmRun = randomUUID();
+    await admin.query("INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, envelope) VALUES ($1, $2, $3, 'project-manager', 'production', 'succeeded', $4::jsonb)", [pmRun, a.accountId, root, JSON.stringify(SPLIT)]);
+    expect(await moduleOf().advanceLightSpec({ accountId: a.accountId, userId: a.userId, workItemId: root, haltEpoch: 0 }, pmRun, randomUUID())).toMatchObject({ status: "published" });
+    expect((await approveByRoute(a, root)).status).toBe(202);
+    const own = await envelopeOf(root);
+    expect(own).not.toBeNull();
+    expect(own).not.toBe(weekly);
+    expect((await admin.query("SELECT scope FROM approval_envelopes WHERE account_id = $1 AND id = $2", [a.accountId, own])).rows).toEqual([{ scope: "item" }]);
+    expect(await weeklyRows(a.accountId)).toEqual(before);
+  });
+
+  it("the migration leaves a root of auto-started work without a limit", async () => {
+    const { root } = await triagedDialRoot();
+    const sql = readFileSync(new URL("../../db/migrations/1264_superseded_item_keeps_limit.sql", import.meta.url), "utf8");
+    await admin.query(sql.slice(sql.indexOf("UPDATE work_items r SET envelope_id"), sql.indexOf("ALTER TABLE work_items ENABLE TRIGGER")));
+    expect(await envelopeOf(root)).toBeNull();
+  });
 
   it("a split parent approved from the card with NO envelope gets an item envelope in the approval, and both children reach started", async () => {
     // The parent was never given an envelope (no proposal approval): nothing here attaches one by hand.
