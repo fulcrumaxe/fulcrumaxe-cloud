@@ -23,6 +23,12 @@ import { LIVE_READ_FAILED_EVENT, MAX_FAILED_LIVE_READS_PER_LEASE, REVERIFY_BACKO
 import { reverifyRefusedPush } from "../src/planePushReverify.js";
 import { readScanFixDue } from "../src/scanFix.js";
 import { createAdvanceModule, type AdvanceModuleDeps } from "../src/advance.js";
+import { createFixGate } from "../src/fixGateStep.js";
+import { plannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
+import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
+import { answerAsk } from "@fx/core/src/decisions/answer.js";
+import { approveSubItem } from "@fx/core/src/decisions/approveSubItem.js";
+import { FIX_ASK_START } from "@fx/core/src/decisions/fixRoundGate.js";
 import { buildFixPrompt } from "@fx/pipeline";
 import { upToDateHeads } from "./withIssuePr.js";
 import { hasPlanScan, planScanStatus } from "./planScan.js";
@@ -96,16 +102,26 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
     toResponse(() => planePushPairingRun(deps(), signed(key, PLANE_PUSH_PAIRING_PATH, { run_id: run.id, lease_generation: run.generation }, { created: created(), ...(nonce ? { nonce } : {}) })));
   const askToken = (run: { id: string; generation: number }) => token({ run_id: run.id, lease_generation: run.generation });
 
+  let receiptPool: Pool;
   beforeAll(async () => {
     adminPool = createPool(process.env.WORKER_DATABASE_URL!);
     admin = await adminPool.connect();
     writerPool = createPool(process.env.WORKER_DATABASE_URL_RUN_WRITER!);
     appPool = createPool(process.env.WORKER_DATABASE_URL_APP_USER!);
+    // The login the fix round's gate writes receipts with, as in production: its own role.
+    await admin.query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fx_plane_push_gate_test') THEN CREATE ROLE fx_plane_push_gate_test LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; END IF;
+    END $$`);
+    await admin.query("GRANT app_user, receipt_writer_invoker TO fx_plane_push_gate_test");
+    const receiptUrl = new URL(process.env.WORKER_DATABASE_URL_APP_USER!);
+    receiptUrl.username = "fx_plane_push_gate_test";
+    receiptUrl.password = "";
+    receiptPool = createPool(receiptUrl.toString());
     claims = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min });
   });
   afterAll(async () => {
     admin.release();
-    for (const p of [adminPool, writerPool, appPool]) await p.end();
+    for (const p of [adminPool, writerPool, appPool, receiptPool]) await p.end();
   });
   beforeEach(async () => {
     clock = T0;
@@ -1433,6 +1449,91 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
         expect(prompts[0]).not.toContain("set the price");
         expect(await advance().advanceStartFix(who(), request())).toMatchObject({ ok: false });
         expect(runs).toHaveLength(1);
+      });
+
+      // An approved item's rounds pass the D#7 gate first, on a login of their own. This round comes before any review, so the run it hangs on is the build.
+      describe("an approved item: the gate before that round", () => {
+        const answerAs = () => ({ pool: receiptPool, principal: { accountId: A.accountId, userId: A.userId } });
+        const gate = (personFiled = false) =>
+          createAdvanceModule(writerPool, { registry: {}, triage: null, startAdvance: async () => undefined, resolveRunSeat: async () => ({ ok: true }), fixGate: createFixGate(receiptPool) } as unknown as AdvanceModuleDeps)
+            .advanceFixGate(who(), { personFiled });
+        const receipts = async () => (await admin.query("SELECT actor, sub_item_key, run_id FROM decision_receipts WHERE work_item_id = $1", [A.workItemId])).rows;
+        const newestBuild = async () => (await admin.query("SELECT id FROM agent_runs WHERE work_item_id = $1 AND role = 'executor' AND status = 'succeeded' ORDER BY COALESCE(ended_at, created_at) DESC, id DESC LIMIT 1", [A.workItemId])).rows[0]!.id as string;
+        async function approvedAndRefused(dial?: "ask"): Promise<void> {
+          await refusedOnce();
+          await withTenant(appPool, A.accountId, A.userId, (c) => c.query("SELECT work_item_approval_record($1::uuid, 'work_item_approve')", [A.workItemId]));
+          if (dial) await admin.query("INSERT INTO decision_settings (account_id, repo_id, decision_type, disposition, preset, version, changed_by) VALUES ($1, $2, 'launch_sub_item', $3, 'balanced', 1, $4)", [A.accountId, A.repoId, dial, A.userId]);
+        }
+        /** The round then runs and its change is published. */
+        async function roundPublishes(): Promise<void> {
+          expect(await advance().advanceStartFix(who(), request())).toEqual({ ok: true, runId: expect.any(String) });
+          const run = runs[0]!;
+          expect((await askToken(run)).status).toBe(200);
+          expect((await report(run, { phase: "pr_opened", head_sha: HEAD, tip_sha: TIP, pr_number: 9 })).status).toBe(200);
+          expect(await planeRow()).toMatchObject({ state: "pr_opened", pr_number: 9 });
+        }
+
+        it("by the default setting: the round starts, its receipt on the build whose publish was refused, and the second publish goes out", async () => {
+          await approvedAndRefused();
+          const build = await newestBuild();
+          expect(await gate()).toMatchObject({ proceed: true });
+          expect(await receipts()).toEqual([{ actor: "policy", sub_item_key: "fix-1", run_id: build }]);
+          await roundPublishes();
+        });
+
+        it("set to ask: one question, the person's answer, and the round starts", async () => {
+          await approvedAndRefused("ask");
+          expect(await gate()).toMatchObject({ proceed: false, reason: "asked" });
+          const asks = (await admin.query("SELECT id, run_id FROM decision_asks WHERE work_item_id = $1 AND decision_type = 'launch_sub_item' AND state = 'open'", [A.workItemId])).rows;
+          expect(asks).toEqual([{ id: expect.any(String), run_id: await newestBuild() }]);
+          await answerAsk(answerAs(), { askId: asks[0]!.id, choice: FIX_ASK_START });
+          expect(await gate()).toMatchObject({ proceed: true, how: "already_decided" });
+          await roundPublishes();
+        });
+
+        it("a person can also approve the round itself", async () => {
+          await approvedAndRefused("ask");
+          await approveSubItem(answerAs(), { workItemId: A.workItemId, key: "fix-1" });
+          expect(await receipts()).toEqual([{ actor: A.userId, sub_item_key: "fix-1", run_id: await newestBuild() }]);
+          await roundPublishes();
+        });
+
+        it("a planned part: the same, under the parent's approval", async () => {
+          const f = await plannedFixture(admin, appPool, { dial: null, weeklyUsd: null });
+          A = { ...f.t, workItemId: f.kids.api! };
+          await admin.query("UPDATE repos SET execution_mode = 'runner_local', gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1", [A.repoId]);
+          key = newKey();
+          runner = await insertRunner(admin, A.accountId, A.userId, { jwk: key.jwk, jkt: key.jkt, credentialMode: "api_key" });
+          await admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[], allowed_roles = '{}' WHERE id = $1", [runner, [A.repoId]]);
+          await admin.query("UPDATE work_items SET gh_number = $2 WHERE id = $1", [f.parent, ISSUE]);
+          await setStage("in_progress");
+          prompts = [];
+          runs = [];
+          await pair();
+          await stamp();
+          const first = await claimedRun({ specVersionId: f.specV1 });
+          expect((await askToken(first)).status).toBe(200);
+          expect((await report(first, refusedReport)).status).toBe(200);
+          await admin.query("UPDATE agent_runs SET status = 'succeeded', cc_session_id = 'cc-1' WHERE id = $1", [first.id]);
+          await setStage("pr_opened");
+
+          expect(await gate()).toMatchObject({ proceed: true });
+          expect(await receipts()).toEqual([{ actor: "policy", sub_item_key: "fix-1", run_id: first.id }]);
+          const identity = await withTenant(writerPool, A.accountId, (c) => resolveBuildIdentity(c, A.accountId, A.workItemId, "start"));
+          if (!identity.ok) throw new Error(identity.reason);
+          const out = await advance().advanceStartFix(who(), { ...request(), pr: { number: 41, branch: identity.identity.branch } });
+          expect(out).toEqual({ ok: true, runId: expect.any(String) });
+          expect((await askToken(runs[0]!)).status).toBe(200);
+          expect((await report(runs[0]!, { phase: "pr_opened", head_sha: HEAD, tip_sha: TIP, pr_number: 9 })).status).toBe(200);
+          expect(await planeRow()).toMatchObject({ state: "pr_opened", pr_number: 9 });
+        });
+
+        it("with no succeeded executor run there is nothing to hang it on: blocked, and nothing is written", async () => {
+          await approvedAndRefused();
+          await admin.query("UPDATE agent_runs SET status = 'failed' WHERE work_item_id = $1 AND role = 'executor'", [A.workItemId]);
+          expect(await gate()).toMatchObject({ proceed: false, reason: "blocked", blockedBy: "no_anchor_run" });
+          expect(await receipts()).toEqual([]);
+        });
       });
 
       it.skipIf(!hasPlanScan)("its whole assembled prompt passes the platform's plan-data scan", async () => {
