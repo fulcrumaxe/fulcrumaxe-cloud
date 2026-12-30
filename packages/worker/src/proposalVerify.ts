@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { MAX_VERIFY_ATTEMPTS } from "@fx/core/src/plan/proposalVerification.js";
-import { proposalVerifyKey, verifyHold, verifySourceRefs } from "@fx/core/src/plan/proposalVerifyLimits.js";
+import { heldAtCostLimit, proposalVerifyKey, verifyHold, verifySourceRefs } from "@fx/core/src/plan/proposalVerifyLimits.js";
 import { reportError } from "@fx/telemetry";
 import { PROPOSAL_VERIFIER_ROLE, VERIFIER_WORKDIR, readExecutionMode, type RepoVisibility, type RepoVisibilityPort, type StartAgentRunInput } from "@fx/runner";
 import type { RunStarter } from "./preview.js";
@@ -47,7 +47,28 @@ import { markVerifyTransaction } from "@fx/db/src/verifyMark.js";
  * The verifier's pieces from @fx/pipeline (prompt, parser, the `discovery.*` reader) are injected: this package does not import it.
  */
 
-export const VERIFY_LIST_LIMIT = 50;
+/** How much of the waiting list one pass reads. Far more than it can start, so that proposals it cannot start now never stand in front of ones it can. */
+export const VERIFY_SCAN_LIMIT = 2000;
+/**
+ * The places of one pass, over all accounts and for each one: a check being started or still running takes one, of its kind. A proposal that waits for a day, or whose
+ * check ran into its cost limit, takes none. Retries have places of their own, so neither kind can use up the other's.
+ */
+export const VERIFY_PLACES = { fresh: { pass: 40, account: 8 }, retry: { pass: 10, account: 2 } } as const;
+type Kind = keyof typeof VERIFY_PLACES;
+
+/** The places of one pass as they are used up. `take` answers false, taking nothing, when the account or the pass has none of that kind left. */
+function passPlaces(): { take: (accountId: string, verification: string) => boolean } {
+  const used = new Map<string, number>();
+  return {
+    take(accountId, verification) {
+      const kind: Kind = verification === "check_failed" ? "retry" : "fresh";
+      const own = `${kind}:${accountId}`;
+      if ((used.get(kind) ?? 0) >= VERIFY_PLACES[kind].pass || (used.get(own) ?? 0) >= VERIFY_PLACES[kind].account) return false;
+      for (const k of [kind, own]) used.set(k, (used.get(k) ?? 0) + 1);
+      return true;
+    },
+  };
+}
 /** A pass stops starting proposals after this long, leaving the rest to the next tick. */
 export const VERIFY_PASS_BUDGET_MS = 40_000;
 const SWEEP_LOCK = "fx:proposal_verify_sweep";
@@ -222,12 +243,14 @@ export function createProposalVerifySweep(deps: ProposalVerifyDeps): () => Promi
     });
   }
 
-  async function verifyOne(settings: Extract<VerifySettings, { on: true }>, accountId: string, proposalId: string): Promise<Outcome> {
+  async function verifyOne(settings: Extract<VerifySettings, { on: true }>, places: ReturnType<typeof passPlaces>, accountId: string, proposalId: string): Promise<Outcome> {
     const found = await withTenant(deps.pool, accountId, async (client) => {
       const p = await readProposal(client, accountId, proposalId);
       if (!p || !eligible(p)) return null;
       const key = verifyKey(p);
       const run = await readRun(client, accountId, key);
+      // A check that ran into its cost limit is not paid for again under the same figure; the card says so and a person can still approve.
+      if (run === undefined && (await heldAtCostLimit(client, accountId, p, settings.verifyPerProposalUsd))) return null;
       // Both daily limits are read before anything is reserved: a proposal held by either starts nothing and stays as it is.
       // `verifyHold` is the same function the detail route's `verify_wait` reads, so the two cannot disagree.
       const hold = run === undefined ? await verifyHold(client, accountId, p, settings) : null;
@@ -235,7 +258,11 @@ export function createProposalVerifySweep(deps: ProposalVerifyDeps): () => Promi
     });
     if (found === null) return "skipped";
     const { p, key, run, hold } = found;
-    if (run !== undefined) return settle(accountId, p, run);
+    if (run !== undefined) {
+      // A check still running takes a place, as a new one would; recording a finished one takes none and is never put off.
+      if (!ENDED.has(run.status)) places.take(accountId, p.verification);
+      return settle(accountId, p, run);
+    }
     if (hold === "daily_limit") return "daily_limit";
     if (hold === "daily_spend") return "daily_cap";
     if (!p.gh_owner || !p.gh_name) return "skipped";
@@ -244,6 +271,12 @@ export function createProposalVerifySweep(deps: ProposalVerifyDeps): () => Promi
     if (placement === null) return "skipped";
 
     const repo = { repoId: p.repo_id, owner: p.gh_owner, name: p.gh_name };
+    const seat = await deps.resolveSeat({ accountId, role: PROPOSAL_VERIFIER_ROLE, repoId: p.repo_id, purpose: "verify", capUsd: settings.verifyPerProposalUsd });
+    if (!seat.ok) return "skipped";
+    const cap = settings.verifyPerProposalUsd;
+    if (seat.seat.capUsd !== cap || seat.seat.spend.estimateModelUsd !== cap || seat.seat.spend.perSpawnCapUsd !== cap) return "skipped";
+    // Only now is this one that can be started, so only now does it take a place.
+    if (!places.take(accountId, p.verification)) return "skipped";
     let sha: string;
     try {
       sha = await deps.github(repo).headSha();
@@ -253,10 +286,6 @@ export function createProposalVerifySweep(deps: ProposalVerifyDeps): () => Promi
       return "skipped";
     }
     if (!SHA_RE.test(sha)) return "skipped";
-    const seat = await deps.resolveSeat({ accountId, role: PROPOSAL_VERIFIER_ROLE, repoId: p.repo_id, purpose: "verify", capUsd: settings.verifyPerProposalUsd });
-    if (!seat.ok) return "skipped";
-    const cap = settings.verifyPerProposalUsd;
-    if (seat.seat.capUsd !== cap || seat.seat.spend.estimateModelUsd !== cap || seat.seat.spend.perSpawnCapUsd !== cap) return "skipped";
 
     const input: StartAgentRunInput = {
       ...seat.seat,
@@ -299,13 +328,14 @@ export function createProposalVerifySweep(deps: ProposalVerifyDeps): () => Promi
       await markVerifyTransaction(lock);
       const got = await lock.query<{ ok: boolean }>("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok", [SWEEP_LOCK]);
       if (got.rows[0]?.ok !== true) return { ...counts, idle: "busy" };
-      const { rows } = await deps.pool.query<{ account_id: string; proposal_id: string }>("SELECT account_id, proposal_id FROM proposal_verify_list_due($1::integer)", [VERIFY_LIST_LIMIT]);
+      const { rows } = await deps.pool.query<{ account_id: string; proposal_id: string }>("SELECT account_id, proposal_id FROM proposal_verify_list_due($1::integer)", [VERIFY_SCAN_LIMIT]);
       counts.listed = rows.length;
+      const places = passPlaces();
       const startedAt = now();
       for (const r of rows) {
         if (now() - startedAt > VERIFY_PASS_BUDGET_MS) break;
         try {
-          counts[await verifyOne(settings, r.account_id, r.proposal_id)] += 1;
+          counts[await verifyOne(settings, places, r.account_id, r.proposal_id)] += 1;
         } catch (err) {
           // One proposal that cannot be checked never holds up the rest; it is listed again next pass.
           reportError(err, { stage: "proposal_verify.item" });

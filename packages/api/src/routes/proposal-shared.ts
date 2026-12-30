@@ -53,7 +53,8 @@ export const proposalSchema = z.object({
   verified_sha: z.string().nullable().describe("The commit the last check read; null until the first one."),
   verify_attempts: z.number().int().describe("Consecutive failed checks. A real verdict resets it to 0."),
   verify_attempts_max: z.number().int().describe("The number of failed checks after which the verifier stops trying."),
-  verify_retry: z.boolean().describe("True only when the last check failed (`check_failed`) and `verify_attempts` is below `verify_attempts_max`: another try is coming."),
+  verify_retry: z.boolean().describe("True only when the last check failed (`check_failed`), `verify_attempts` is below `verify_attempts_max` and it did not run into its cost limit: another try is coming."),
+  verify_at_cost_limit: z.literal(true).optional().describe("Present when the last check ran into the most one check may cost and, that figure being no higher now, is not tried again. The proposal can still be approved."),
   inbox_section: z
     .enum(INBOX_SECTIONS)
     .nullable()

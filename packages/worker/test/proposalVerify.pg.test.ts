@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CLAUDE_CLI_VERSION, CLONE_PINNED_SCRIPT, FX_AGENT_SETTINGS_PATH, VERIFIER_WORKDIR, PROPOSAL_VERIFIER_ROLE, agentSettingsFor, createTestConnectionStatusPort, type SdkCommand, type SdkSandbox, type VercelSandboxSdk } from "@fx/runner";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { setProposalOwnerFromLabel } from "../../core/src/plan/ownerFromLabel.js";
+import { getProposal, listProposals } from "../../core/src/plan/proposals.js";
+import { setProposalOwnerFromLabel }from "../../core/src/plan/ownerFromLabel.js";
 import { discoverySettings, resetPlanDataCache } from "@fx/plan-data";
 import { verifyWait } from "../../core/src/plan/proposalVerifyLimits.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
@@ -86,6 +87,7 @@ describe("the proposal verifier sweep [pg]", { timeout: 120_000 }, () => {
   let adminPool: Pool;
   let admin: PoolClient;
   let writerPool: Pool;
+  let appPool: Pool;
   let worker: Worker;
   const headReads: string[] = [];
   let limit = 7;
@@ -140,6 +142,7 @@ describe("the proposal verifier sweep [pg]", { timeout: 120_000 }, () => {
     adminPool = createPool(process.env.WORKER_DATABASE_URL!);
     admin = await adminPool.connect();
     writerPool = createPool(process.env.WORKER_DATABASE_URL_RUN_WRITER!);
+    appPool = createPool(process.env.WORKER_DATABASE_URL_APP_USER!);
     worker = await buildWorker({
       env: { FX_GH_FORWARD_SUFFIX: "fixture.test", FX_GH_FORWARD_HOST: "gh-proxy.fixture.test" },
       vercel: { teamId: "team_1", projectId: "prj_1", getToken: async () => "tok" },
@@ -171,7 +174,7 @@ describe("the proposal verifier sweep [pg]", { timeout: 120_000 }, () => {
   afterAll(async () => {
     await worker.close();
     admin.release();
-    for (const p of [adminPool, writerPool]) await p.end();
+    for (const p of [adminPool, writerPool, appPool]) await p.end();
   });
 
   async function target(budget = 500): Promise<{ a: SeedRefs; repoId: string }> {
@@ -294,6 +297,133 @@ describe("the proposal verifier sweep [pg]", { timeout: 120_000 }, () => {
     expect(await row(id)).toMatchObject({ verification: "check_failed", verify_attempts: MAX_VERIFY_ATTEMPTS });
     const listed = (await writerPool.query("SELECT proposal_id FROM proposal_verify_list_due(200)")).rows.map((r) => r.proposal_id);
     expect(listed).not.toContain(id);
+  });
+
+  /** A proposal whose one check ended as `status` with the given event detail, under a model reservation of `reserved`; the sweep has recorded the failed check. */
+  async function failedCheck(status: "killed_spend" | "failed", detail: Record<string, unknown>, reserved: number): Promise<{ a: SeedRefs; id: string }> {
+    const { a, repoId } = await target();
+    const id = await proposal(a, repoId, "internal");
+    const runId = randomUUID();
+    await admin.query(`INSERT INTO agent_runs (id, account_id, role, runtime, status, head_sha, ended_at) VALUES ($1, $2, $3, 'local', $4, $5, now())`, [runId, a.accountId, PROPOSAL_VERIFIER_ROLE, status, SHA]);
+    await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 900, 'run.status_changed', $3::jsonb)", [a.accountId, runId, JSON.stringify({ from: "running", to: status, ...detail })]);
+    await admin.query("INSERT INTO spend_reservations (account_id, run_id, usd_reserved, state, budget) VALUES ($1, $2, $3, 'settled', 'model')", [a.accountId, runId, reserved]);
+    await admin.query(`INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)`, [a.accountId, await keyOf(id, 0), runId, "d".repeat(64)]);
+    envelope = GOOD;
+    await sweep();
+    expect(await row(id)).toMatchObject({ verification: "check_failed", verify_attempts: 1 });
+    return { a, id };
+  }
+  const reads = async (a: SeedRefs, id: string, capUsd: number) => {
+    const ctx = { pool: appPool, principal: { accountId: a.accountId, userId: a.userId } } as unknown as Parameters<typeof getProposal>[0];
+    const at = () => ({ on: true as const, perRepoDailyUsd: dailyUsd, verifyPerProposalUsd: capUsd, externalVerifiesPerRepoPerDay: limit }) as unknown as ReturnType<typeof discoverySettings>;
+    const listed = (await listProposals(ctx, {}, at)).proposals.find((p) => p.id === id)!;
+    const one = await getProposal(ctx, id, at);
+    expect([one.verify_retry, one.verify_at_cost_limit]).toEqual([listed.verify_retry, listed.verify_at_cost_limit]);
+    return one;
+  };
+
+  it.each([
+    ["the meter's kill", "killed_spend", {}],
+    ["the CLI's budget stop", "failed", { endDetail: { result_subtype: "error_max_budget_usd" } }],
+  ] as const)("cost limit, %s: no further check under the same figure, the read says so, and a higher figure tries again", async (_what, status, detail) => {
+    const { a, id } = await failedCheck(status, detail, 0.4);
+    await sweep();
+    await sweep();
+    expect(await runsOf(id)).toHaveLength(1);
+    expect(await row(id)).toMatchObject({ verification: "check_failed", verify_attempts: 1 });
+    expect(await reads(a, id, 0.4)).toMatchObject({ verify_retry: false, verify_at_cost_limit: true });
+    const higher = await reads(a, id, 0.6);
+    expect([higher.verify_retry, higher.verify_at_cost_limit]).toEqual([true, undefined]);
+    settings = () => ({ ...on(), verifyPerProposalUsd: 0.6 });
+    try {
+      await sweep();
+      expect((await runsOf(id)).map((r) => r.idempotency_key)).toEqual([await keyOf(id, 0), await keyOf(id, 1)]);
+      await ended(id);
+      await sweep();
+    } finally {
+      settings = on;
+    }
+  });
+
+  it.each([
+    ["a kill for the account's monthly budget", "killed_spend", { abortReason: "monthly_budget" }],
+    ["another failure", "failed", { endDetail: { result_subtype: "error_during_execution" } }],
+  ] as const)("cost limit: %s is tried again as before", async (_what, status, detail) => {
+    const { id } = await failedCheck(status, detail, 0.4);
+    await sweep();
+    expect((await runsOf(id)).map((r) => r.idempotency_key)).toEqual([await keyOf(id, 0), await keyOf(id, 1)]);
+    await ended(id);
+    await sweep();
+  });
+
+  /** `count` retries of one account that ran into the cost limit: never started again under the same figure. */
+  async function heldByCost(a: SeedRefs, repoId: string, count: number): Promise<string[]> {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const id = await proposal(a, repoId, "internal");
+      const runId = randomUUID();
+      await admin.query(`INSERT INTO agent_runs (id, account_id, role, runtime, status, head_sha, ended_at) VALUES ($1, $2, $3, 'local', 'killed_spend', $4, now())`, [runId, a.accountId, PROPOSAL_VERIFIER_ROLE, SHA]);
+      await admin.query("INSERT INTO spend_reservations (account_id, run_id, usd_reserved, state, budget) VALUES ($1, $2, 0.4, 'settled', 'model')", [a.accountId, runId]);
+      await admin.query(`INSERT INTO agent_run_idempotency_keys (account_id, idempotency_key, run_id, request_hash) VALUES ($1, $2, $3, $4)`, [a.accountId, await keyOf(id, 0), runId, "d".repeat(64)]);
+      await admin.query("UPDATE proposals SET verification = 'check_failed', verify_attempts = 1, verified_at = now() WHERE id = $1", [id]);
+      ids.push(id);
+    }
+    return ids;
+  }
+  const started = async (ids: string[]) => (await Promise.all(ids.map(runsOf))).map((r) => r.length);
+
+  it("places: proposals that cannot be started now take none, within an account or across accounts, and retries have their own", async () => {
+    await admin.query("UPDATE proposals SET state = 'withdrawn' WHERE state = 'new'");
+    envelope = GOOD;
+    // An older unchecked proposal behind 12 held retries of its own and of five other accounts, and a retry that is due behind newer unchecked ones.
+    const x = await target();
+    const older = await proposal(x.a, x.repoId, "internal");
+    await heldByCost(x.a, x.repoId, 12);
+    for (let i = 0; i < 5; i++) {
+      const other = await target();
+      await heldByCost(other.a, other.repoId, 12);
+    }
+    const y = await target();
+    const due = await proposal(y.a, y.repoId, "internal");
+    await admin.query("UPDATE proposals SET verification = 'check_failed', verify_attempts = 1, verified_at = now() WHERE id = $1", [due]);
+    const newer: string[] = [];
+    for (let i = 0; i < 9; i++) newer.push(await proposal(y.a, y.repoId, "internal"));
+    await sweep();
+    expect(await started([older])).toEqual([1]);
+    expect(await started([due])).toEqual([1]);
+    // Eight places for one account's unchecked proposals: the oldest of its nine waits for the next pass.
+    expect((await started(newer)).reduce((n, v) => n + v, 0)).toBe(8);
+    for (const id of [older, due, ...newer.slice(1)]) await ended(id);
+    await sweep();
+    expect(await started([newer[0]!])).toEqual([1]);
+
+    // A raised figure releases a held one.
+    const [released] = await heldByCost(x.a, x.repoId, 1);
+    settings = () => ({ ...on(), verifyPerProposalUsd: 0.6 });
+    try {
+      await sweep();
+      expect(await started([released!])).toEqual([2]);
+    } finally {
+      settings = on;
+      await admin.query("UPDATE proposals SET state = 'withdrawn' WHERE state = 'new'");
+    }
+  });
+
+  it("places: outside proposals waiting for tomorrow take none from the ones behind them", async () => {
+    await admin.query("UPDATE proposals SET state = 'withdrawn' WHERE state = 'new'");
+    envelope = GOOD;
+    limit = 0;
+    try {
+      const { a, repoId } = await target();
+      const older = await proposal(a, repoId, "internal");
+      const waiting: string[] = [];
+      for (let i = 0; i < 11; i++) waiting.push(await proposal(a, repoId, "external"));
+      expect(await sweep()).toMatchObject({ daily_limit: 11 });
+      expect(await started([older])).toEqual([1]);
+    } finally {
+      limit = 7;
+      await admin.query("UPDATE proposals SET state = 'withdrawn' WHERE state = 'new'");
+    }
   });
 
   it("S4b-5: with the daily external limit at 2, the oldest of three external proposals of the day stays pending and nothing is reserved for it", async () => {

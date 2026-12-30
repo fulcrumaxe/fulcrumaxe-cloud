@@ -52116,7 +52116,12 @@
                           },
                           "verify_retry": {
                             "type": "boolean",
-                            "description": "True only when the last check failed (`check_failed`) and `verify_attempts` is below `verify_attempts_max`: another try is coming."
+                            "description": "True only when the last check failed (`check_failed`), `verify_attempts` is below `verify_attempts_max` and it did not run into its cost limit: another try is coming."
+                          },
+                          "verify_at_cost_limit": {
+                            "description": "Present when the last check ran into the most one check may cost and, that figure being no higher now, is not tried again. The proposal can still be approved.",
+                            "type": "boolean",
+                            "const": true
                           },
                           "inbox_section": {
                             "anyOf": [
@@ -52581,7 +52586,12 @@
                         },
                         "verify_retry": {
                           "type": "boolean",
-                          "description": "True only when the last check failed (`check_failed`) and `verify_attempts` is below `verify_attempts_max`: another try is coming."
+                          "description": "True only when the last check failed (`check_failed`), `verify_attempts` is below `verify_attempts_max` and it did not run into its cost limit: another try is coming."
+                        },
+                        "verify_at_cost_limit": {
+                          "description": "Present when the last check ran into the most one check may cost and, that figure being no higher now, is not tried again. The proposal can still be approved.",
+                          "type": "boolean",
+                          "const": true
                         },
                         "inbox_section": {
                           "anyOf": [
@@ -53185,7 +53195,12 @@
                         },
                         "verify_retry": {
                           "type": "boolean",
-                          "description": "True only when the last check failed (`check_failed`) and `verify_attempts` is below `verify_attempts_max`: another try is coming."
+                          "description": "True only when the last check failed (`check_failed`), `verify_attempts` is below `verify_attempts_max` and it did not run into its cost limit: another try is coming."
+                        },
+                        "verify_at_cost_limit": {
+                          "description": "Present when the last check ran into the most one check may cost and, that figure being no higher now, is not tried again. The proposal can still be approved.",
+                          "type": "boolean",
+                          "const": true
                         },
                         "inbox_section": {
                           "anyOf": [
@@ -53782,7 +53797,12 @@
                         },
                         "verify_retry": {
                           "type": "boolean",
-                          "description": "True only when the last check failed (`check_failed`) and `verify_attempts` is below `verify_attempts_max`: another try is coming."
+                          "description": "True only when the last check failed (`check_failed`), `verify_attempts` is below `verify_attempts_max` and it did not run into its cost limit: another try is coming."
+                        },
+                        "verify_at_cost_limit": {
+                          "description": "Present when the last check ran into the most one check may cost and, that figure being no higher now, is not tried again. The proposal can still be approved.",
+                          "type": "boolean",
+                          "const": true
                         },
                         "inbox_section": {
                           "anyOf": [
@@ -54250,7 +54270,12 @@
                         },
                         "verify_retry": {
                           "type": "boolean",
-                          "description": "True only when the last check failed (`check_failed`) and `verify_attempts` is below `verify_attempts_max`: another try is coming."
+                          "description": "True only when the last check failed (`check_failed`), `verify_attempts` is below `verify_attempts_max` and it did not run into its cost limit: another try is coming."
+                        },
+                        "verify_at_cost_limit": {
+                          "description": "Present when the last check ran into the most one check may cost and, that figure being no higher now, is not tried again. The proposal can still be approved.",
+                          "type": "boolean",
+                          "const": true
                         },
                         "inbox_section": {
                           "anyOf": [
@@ -54708,7 +54733,12 @@
                         },
                         "verify_retry": {
                           "type": "boolean",
-                          "description": "True only when the last check failed (`check_failed`) and `verify_attempts` is below `verify_attempts_max`: another try is coming."
+                          "description": "True only when the last check failed (`check_failed`), `verify_attempts` is below `verify_attempts_max` and it did not run into its cost limit: another try is coming."
+                        },
+                        "verify_at_cost_limit": {
+                          "description": "Present when the last check ran into the most one check may cost and, that figure being no higher now, is not tried again. The proposal can still be approved.",
+                          "type": "boolean",
+                          "const": true
                         },
                         "inbox_section": {
                           "anyOf": [
@@ -55472,7 +55502,12 @@
                               },
                               "verify_retry": {
                                 "type": "boolean",
-                                "description": "True only when the last check failed (`check_failed`) and `verify_attempts` is below `verify_attempts_max`: another try is coming."
+                                "description": "True only when the last check failed (`check_failed`), `verify_attempts` is below `verify_attempts_max` and it did not run into its cost limit: another try is coming."
+                              },
+                              "verify_at_cost_limit": {
+                                "description": "Present when the last check ran into the most one check may cost and, that figure being no higher now, is not tried again. The proposal can still be approved.",
+                                "type": "boolean",
+                                "const": true
                               },
                               "inbox_section": {
                                 "anyOf": [

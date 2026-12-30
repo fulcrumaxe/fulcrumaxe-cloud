@@ -155,6 +155,31 @@ export async function overExternalDailyLimit(
   return (await externalVerifiesToday(client, accountId, p.repo_id)) >= limit;
 }
 
+/**
+ * The run stopped at the most one run may cost: the CLI's own budget stop (the run ends `failed`) or the meter's kill. The same work under the same limit would be paid
+ * for again and end the same way. A kill for the account's monthly budget is not this: admission answers the next attempt. The claim verifier and the analyst both ask.
+ */
+export const endedAtCostLimit = (run: { status: string; subtype: string | null; abort_reason: string | null }): boolean =>
+  (run.status === 'killed_spend' && run.abort_reason !== 'monthly_budget') || (run.status === 'failed' && run.subtype === 'error_max_budget_usd');
+
+/**
+ * True when the proposal's last check ended at the most one check may cost and that figure (`capUsd`) is not higher now than the one that run had. The sweep then
+ * starts no further attempt and the read says so. The run's figure is its model reservation; a run that reserved none has no figure to compare, so it is held too.
+ */
+export async function heldAtCostLimit(client: Query, accountId: string, p: VerifyKeyInput & { verification: string }, capUsd: number): Promise<boolean> {
+  if (p.verification !== 'check_failed' || p.verify_attempts < 1) return false;
+  const { rows } = await client.query<{ status: string; subtype: string | null; abort_reason: string | null; cap: number | null }>(
+    `SELECT r.status, e.payload#>>'{endDetail,result_subtype}' AS subtype, e.payload->>'abortReason' AS abort_reason,
+            (SELECT max(s.usd_reserved) FROM spend_reservations s WHERE s.account_id = r.account_id AND s.run_id = r.id AND s.budget = 'model')::float8 AS cap
+       FROM agent_run_idempotency_keys k JOIN agent_runs r ON r.account_id = k.account_id AND r.id = k.run_id
+       LEFT JOIN LATERAL (SELECT x.payload FROM run_events x WHERE x.account_id = r.account_id AND x.run_id = r.id AND x.kind = 'run.status_changed' AND x.payload->>'to' = r.status::text ORDER BY x.seq DESC LIMIT 1) e ON true
+      WHERE k.account_id = $1 AND k.idempotency_key = $2`,
+    [accountId, proposalVerifyKey({ ...p, verify_attempts: p.verify_attempts - 1 })],
+  );
+  const run = rows[0];
+  return run !== undefined && endedAtCostLimit(run) && !(run.cap !== null && capUsd > run.cap);
+}
+
 /** What holds a pending proposal back today: the external-author limit or the repository's USD cap. */
 export type VerifyHold = 'daily_limit' | 'daily_spend';
 

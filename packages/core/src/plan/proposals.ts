@@ -13,7 +13,7 @@ import {
   type InboxSection,
   type Verification,
 } from './proposalVerification.js';
-import { verifyWait, type VerifyWait } from './proposalVerifyLimits.js';
+import { heldAtCostLimit, verifyWait, type VerifyWait } from './proposalVerifyLimits.js';
 import { discoverySettings, type DiscoverySettings } from '@fx/plan-data';
 
 /**
@@ -82,6 +82,8 @@ export interface ProposalRow {
   verify_attempts_max: number;
   /** True only when the last check failed and another try is coming. */
   verify_retry: boolean;
+  /** Present (true) when the last check ran into its cost limit and, the limit being no higher now, is not tried again. */
+  verify_at_cost_limit?: true;
   /** Derived on each read: null unless the proposal is `new` and product-owned. */
   inbox_section: InboxSection | null;
   claim_counts: ClaimCounts;
@@ -206,6 +208,31 @@ async function attachCounts(c: PoolClient, rows: ProposalRow[]): Promise<void> {
   }
 }
 
+/**
+ * A check that ran into its cost limit is not tried again while the figure is the same (the sweep's own rule, `heldAtCostLimit`): such a row says so instead of
+ * announcing another try. Settings that cannot be read count as no higher figure.
+ */
+async function markCostHeld(c: PoolClient, accountId: string, rows: ProposalRow[], settings: () => DiscoverySettings): Promise<void> {
+  const failed = rows.filter((r) => r.verify_retry);
+  if (failed.length === 0) return;
+  let capUsd = 0;
+  try {
+    const current = settings();
+    if (current.on) capUsd = current.verifyPerProposalUsd;
+  } catch {
+    // fx-swallow-ok: the sweep fails closed on the same settings, so no try is coming at any higher figure; a fixed code is logged, never the error's text
+    console.warn(JSON.stringify({ event: 'proposal.verify_retry_degraded', code: 'discovery_settings_failed' }));
+  }
+  // The analyst's refs and the re-check count are part of the run key; the row shape does not carry them.
+  const { rows: keys } = await c.query<{ id: string; analysis_refs: string[] | null; verify_requeues: number }>('SELECT id, analysis_refs, verify_requeues FROM proposals WHERE id = ANY($1::uuid[])', [failed.map((r) => r.id)]);
+  for (const k of keys) {
+    const row = failed.find((r) => r.id === k.id)!;
+    if (!(await heldAtCostLimit(c, accountId, { ...row, analysis_refs: k.analysis_refs, verify_requeues: k.verify_requeues }, capUsd))) continue;
+    row.verify_retry = false;
+    row.verify_at_cost_limit = true;
+  }
+}
+
 export function proposalTenant<T>(ctx: ProposalCtx, fn: (c: PoolClient) => Promise<T>): Promise<T> {
   const p = ctx.principal;
   return withTenant(ctx.pool, p.accountId, p.userId, p.tokenId, fn);
@@ -242,7 +269,7 @@ export interface ListProposalsFilter {
  * A page of proposals, newest first, filtered by repo, state and owner. The cursor is the last row's `created_at|id`, the
  * timestamp to the microsecond (a millisecond cursor would skip rows created within the same millisecond).
  */
-export async function listProposals(ctx: ProposalCtx, f: ListProposalsFilter): Promise<{ proposals: ProposalRow[]; next_cursor: string | null }> {
+export async function listProposals(ctx: ProposalCtx, f: ListProposalsFilter, settings: () => DiscoverySettings = discoverySettings): Promise<{ proposals: ProposalRow[]; next_cursor: string | null }> {
   if (f.repoId !== undefined && !UUID_RE.test(f.repoId)) throw new NotFoundError(`repos ${f.repoId} not found`);
   const limit = Math.min(Math.max(f.limit ?? PROPOSAL_PAGE_SIZE, 1), PROPOSAL_PAGE_SIZE);
   const where: string[] = [];
@@ -284,6 +311,7 @@ export async function listProposals(ctx: ProposalCtx, f: ListProposalsFilter): P
     const page = rows.slice(0, limit);
     const out = page.map(toProposalRow);
     await attachCounts(c, out);
+    await markCostHeld(c, ctx.principal.accountId, out, settings);
     const last = page[page.length - 1] as { cursor_ts: string; id: string } | undefined;
     return { proposals: out, next_cursor: rows.length > limit && last ? `${last.cursor_ts}|${last.id}` : null };
   });
@@ -300,6 +328,7 @@ export async function getProposal(ctx: ProposalCtx, id: string, settings: () => 
   if (!UUID_RE.test(id)) throw new NotFoundError('proposal not found');
   return proposalTenant(ctx, async (c) => {
     const row = await readProposal(c, id);
+    await markCostHeld(c, ctx.principal.accountId, [row], settings);
     // The same predicate the verifier sweep refuses by (one function, no second count).
     // Plan data that cannot be read must not fail the detail read: the wait degrades to `queued` and a code is logged. The sweep, which
     // reads the same settings, fails closed and verifies nothing.

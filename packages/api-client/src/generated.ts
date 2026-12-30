@@ -5904,6 +5904,7 @@ export interface Operations {
         verify_attempts: number;
         verify_attempts_max: number;
         verify_retry: boolean;
+        verify_at_cost_limit?: true;
         inbox_section: ("new" | "being_checked" | "couldnt_confirm" | "not_checked") | (null);
         claim_counts: {
           supported: number;
@@ -5958,6 +5959,7 @@ export interface Operations {
         verify_attempts: number;
         verify_attempts_max: number;
         verify_retry: boolean;
+        verify_at_cost_limit?: true;
         inbox_section: ("new" | "being_checked" | "couldnt_confirm" | "not_checked") | (null);
         claim_counts: {
           supported: number;
@@ -6031,6 +6033,7 @@ export interface Operations {
         verify_attempts: number;
         verify_attempts_max: number;
         verify_retry: boolean;
+        verify_at_cost_limit?: true;
         inbox_section: ("new" | "being_checked" | "couldnt_confirm" | "not_checked") | (null);
         claim_counts: {
           supported: number;
@@ -6099,6 +6102,7 @@ export interface Operations {
         verify_attempts: number;
         verify_attempts_max: number;
         verify_retry: boolean;
+        verify_at_cost_limit?: true;
         inbox_section: ("new" | "being_checked" | "couldnt_confirm" | "not_checked") | (null);
         claim_counts: {
           supported: number;
@@ -6152,6 +6156,7 @@ export interface Operations {
         verify_attempts: number;
         verify_attempts_max: number;
         verify_retry: boolean;
+        verify_at_cost_limit?: true;
         inbox_section: ("new" | "being_checked" | "couldnt_confirm" | "not_checked") | (null);
         claim_counts: {
           supported: number;
@@ -6205,6 +6210,7 @@ export interface Operations {
         verify_attempts: number;
         verify_attempts_max: number;
         verify_retry: boolean;
+        verify_at_cost_limit?: true;
         inbox_section: ("new" | "being_checked" | "couldnt_confirm" | "not_checked") | (null);
         claim_counts: {
           supported: number;
@@ -6297,6 +6303,7 @@ export interface Operations {
           verify_attempts: number;
           verify_attempts_max: number;
           verify_retry: boolean;
+          verify_at_cost_limit?: true;
           inbox_section: ("new" | "being_checked" | "couldnt_confirm" | "not_checked") | (null);
           claim_counts: {
             supported: number;
