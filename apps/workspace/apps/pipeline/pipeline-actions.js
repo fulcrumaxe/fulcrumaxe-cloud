@@ -977,7 +977,8 @@ export const INBOX_DONE = {
   restore: "Moved back to the inbox.",
   "withdraw-approval": "Approval withdrawn. Its work item was closed and the proposal is back in New.",
 };
-export const DETACHED_SENTENCE = "This repository isn't connected any more, so it can't be approved. Its proposals stay readable.";
+export const PUBLIC_TITLE_SENTENCE = "This repository is paired with a public one. The title above can become the title of a public pull request, so read it before you approve.";
+export const DETACHED_SENTENCE ="This repository isn't connected any more, so it can't be approved. Its proposals stay readable.";
 export const LOOP_SENTENCE = "Your own development loop handles this. fulcrumaxe only shows it.";
 export const SOURCE_GONE_SENTENCE = "Closed or finished at its source, so it left the inbox. If it reopens, the next import brings it back.";
 
@@ -1111,6 +1112,7 @@ export function createInbox({ call = api, getRepo, onOpenWorkItem = () => {} }) 
   let loadedFor = null; // the repo id the rows belong to
   let autoStarted = []; // D#483 S5-b1a-2: items the repo's dial started on its own and announced, newest first: [{ id, title, workItemId }]
   let autostartOff = null; // D#483 S5-b1a-2: the server's own sentence while the weekly auto-start limit is off; null when it is on or could not be read
+  let paired = false; // the repository is paired with a public one; false too when that could not be read
 
   // While Being checked shows a proposal, its answer arrives on the server without any event this page hears: read the list again, quietly, until it empties.
   const sig = (list) => list.map((r) => r.id + "|" + stampOf(r)).join(",");
@@ -1201,6 +1203,7 @@ export function createInbox({ call = api, getRepo, onOpenWorkItem = () => {} }) 
       void loadEstimates(repo, mine);
       void loadAutostart(mine);
       void loadAutoStarted(repo, mine);
+      void loadPairing(repo, mine);
       // An opened proposal whose check changed since its detail was read is read again; one that left the list is closed.
       for (const id of [...opened]) {
         const p = rows.find((r) => r.id === id);
@@ -1246,6 +1249,19 @@ export function createInbox({ call = api, getRepo, onOpenWorkItem = () => {} }) 
     } else {
       opened.add(p.id);
       void fetchDetail(p);
+    }
+  }
+
+  /** Whether this repository is paired with a public one, read once per load: an approval then needs to say that the title can be seen there. A failed read says nothing. */
+  async function loadPairing(repo, mine) {
+    try {
+      const res = await call("GET", "/api/v1/repos/" + encodeURIComponent(repo.id) + "/pairing");
+      if (mine !== seq || destroyed) return;
+      paired = !!res && res.enabled === true;
+      paint();
+    } catch {
+      if (mine !== seq || destroyed) return;
+      paired = false;
     }
   }
 
@@ -1457,6 +1473,7 @@ export function createInbox({ call = api, getRepo, onOpenWorkItem = () => {} }) 
       return [
         est && est.basis === "none" ? h("p", { class: "pl-inbox-line", id: aid + "-line", "data-testid": "pl-inbox-amount-line" }, AMOUNT_SENTENCE) : null,
         h("label", { class: "pl-inbox-amountlabel", for: aid }, AMOUNT_LABEL, amountInput),
+        paired ? h("p", { class: "pl-inbox-line", "data-testid": "pl-inbox-public-title" }, PUBLIC_TITLE_SENTENCE) : null,
         button("Approve", p, "approve"),
         approveBlock(p) ? h("p", { class: "pl-inbox-line", id: "pl-inbox-why-" + p.id, "data-testid": "pl-inbox-approve-why" }, approveBlock(p)) : null,
         repo && !repo.connected ? h("p", { class: "pl-inbox-line", "data-testid": "pl-inbox-detached" }, DETACHED_SENTENCE) : null,

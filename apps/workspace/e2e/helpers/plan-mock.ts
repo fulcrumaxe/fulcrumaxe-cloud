@@ -115,6 +115,8 @@ export interface PlanMock {
   estimateMeta: { margin_pct: number | null; remaining_budget_usd: number; first_run_usd: number };
   /** D#483 S5-b1a-2: what the weekly auto-start route answers; null (the default) leaves it unanswered (404), as before the Inbox read it. */
   autostart: Record<string, unknown> | null;
+  /** What a repository's pairing route answers; null (the default) leaves it unanswered (404). */
+  pairing: Record<string, unknown> | null;
   /** FU-562: the account notices the list route answers (newest first); null (the default) leaves the route unanswered (404), as before the Inbox read it. */
   notices: { id: string; kind: string; ref: string | null; created_at: string }[] | null;
   /** FU-562: the next answers to a dismiss, consumed one per POST (then the stand-in removes the notice and answers 200). */
@@ -163,6 +165,7 @@ export function newMock(): PlanMock {
     estimates: null,
     estimateMeta: { margin_pct: 20, remaining_budget_usd: 437, first_run_usd: 10 },
     autostart: null,
+    pairing: null,
     notices: null,
     dismiss: [],
     portal: { status: 200, json: { url: "https://billing.stripe.com/p/session/test_123" } },
@@ -199,6 +202,7 @@ export async function installMock(page: Page, m: PlanMock) {
       if (p === "/api/v1/account/notices" && m.notices) return send(route, { status: 200, json: { notices: m.notices } });
       if (p === "/api/v1/work-items") return send(route, { status: 200, json: { data: [], next_cursor: null } });
       if (p === "/api/v1/account/autostart-envelope" && m.autostart) return send(route, { status: 200, json: m.autostart });
+      if (p.endsWith("/pairing") && m.pairing) return send(route, { status: 200, json: m.pairing });
       if (p === "/api/v1/repos") return m.reposFail ? send(route, refusal(500, "internal_error")) : send(route, { status: 200, json: m.repos });
       if (p === "/api/v1/proposals") {
         if (m.listFails) return send(route, refusal(500, "internal_error"));
