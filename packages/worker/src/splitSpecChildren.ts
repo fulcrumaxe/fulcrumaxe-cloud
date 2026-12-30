@@ -20,7 +20,7 @@ import { EnvelopeBelowFirstRunError, OverAccountBudgetError } from "@fx/api/src/
  *
  * Idempotent: a parent that already has any planned-PR child gets nothing (a re-spec of a split parent is the person's re-approval, never this).
  */
-export type SplitChildrenResult = { made: number } | { skip: "has_children" | "no_spec" | "already_done" | "not_go" | "budget_short" };
+export type SplitChildrenResult = { made: number } | { skip: "has_children" | "no_spec" | "already_done" | "not_go" | "no_issue" | "budget_short" };
 
 export async function makeSplitChildrenByDial(pool: Pool, input: { accountId: string; userId: string; workItemId: string; isOperatorAccount?: (accountId: string) => boolean }): Promise<SplitChildrenResult> {
   const { accountId, userId, workItemId } = input;
@@ -29,6 +29,9 @@ export async function makeSplitChildrenByDial(pool: Pool, input: { accountId: st
     // that writes, before anything is claimed or written (the rows are read, not locked: this narrows the window to one transaction, it does not close it).
     const again = await readSpecBuildDecision(client, accountId, workItemId, { allowSplit: true });
     if (!again.go || !again.split) return { skip: "not_go" };
+    // Parts of an item with no issue could never be built (their parent's number is what they build on), so none are made.
+    const own = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND gh_number IS NULL AND planned_pr_key IS NULL", [accountId, workItemId]);
+    if (own.rows.length > 0) return { skip: "no_issue" };
     const existing = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND parent_id = $2 AND planned_pr_key IS NOT NULL LIMIT 1", [accountId, workItemId]);
     if (existing.rows.length > 0) return { skip: "has_children" };
     const spec = await client.query<{ version: number }>("SELECT version FROM spec_versions WHERE account_id = $1 AND work_item_id = $2 AND erased_at IS NULL ORDER BY version DESC LIMIT 1", [accountId, workItemId]);

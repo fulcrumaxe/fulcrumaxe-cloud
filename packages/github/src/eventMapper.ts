@@ -943,13 +943,30 @@ async function findChildPullRequestItem(client: PoolClient, accountId: string, r
   if (!CHILD_BRANCH_RE.test(headRef)) return null;
   const marked = await findPairedChildPrivatePullRequest(client, accountId, repoId, prNumber, headRef);
   if (marked) return marked;
+  return findItemByRecordedBranch(client, accountId, repoId, prNumber, headRef, from, PLANNED_CHILD_ITEMS);
+}
+
+/** The two kinds of item whose pull request is found by the branch its run recorded, because its body closes no issue of its own. Fixed SQL, never built from input. */
+const PLANNED_CHILD_ITEMS = 'w.planned_pr_key IS NOT NULL';
+const ISSUELESS_ITEMS = 'w.planned_pr_key IS NULL AND w.gh_number IS NULL';
+
+/**
+ * The item with no issue whose executor run recorded this pull request's branch, or null. The same rules as a planned child's: the recorded number maps, else a trusted
+ * author's pull request into the default branch, from the repository itself, binds it once. It is an ordinary item in every other way, so it is not treated as a child.
+ */
+async function findIssuelessPullRequestItem(client: PoolClient, accountId: string, repoId: string, prNumber: number, headRef: string | null, from: { isFork: boolean; trusted: boolean; baseIsDefault: boolean }): Promise<string | null> {
+  if (from.isFork || headRef === null || !Number.isSafeInteger(prNumber) || prNumber <= 0 || !CHILD_BRANCH_RE.test(headRef)) return null;
+  return findItemByRecordedBranch(client, accountId, repoId, prNumber, headRef, from, ISSUELESS_ITEMS);
+}
+
+async function findItemByRecordedBranch(client: PoolClient, accountId: string, repoId: string, prNumber: number, headRef: string, from: { trusted: boolean; baseIsDefault: boolean }, items: typeof PLANNED_CHILD_ITEMS | typeof ISSUELESS_ITEMS): Promise<string | null> {
   const recorded = await client.query<{ id: string }>(
     `SELECT w.id
        FROM work_items w
        JOIN agent_runs r ON r.account_id = w.account_id AND r.work_item_id = w.id AND r.role = 'executor'
        JOIN run_events n ON n.account_id = r.account_id AND n.run_id = r.id AND n.kind = $5
                         AND n.payload->>'prNumber' = $3::text AND n.payload->>'branch' = $4 AND COALESCE(n.payload->>'plane', 'private') <> 'code'
-      WHERE w.account_id = $1 AND w.repo_id = $2 AND w.planned_pr_key IS NOT NULL
+      WHERE w.account_id = $1 AND w.repo_id = $2 AND ${items}
       ORDER BY r.created_at DESC, r.id DESC LIMIT 1`,
     [accountId, repoId, String(prNumber), headRef, CHILD_BINDING_PR_KIND],
   );
@@ -961,7 +978,7 @@ async function findChildPullRequestItem(client: PoolClient, accountId: string, r
        FROM work_items w
        JOIN agent_runs r ON r.account_id = w.account_id AND r.work_item_id = w.id AND r.role = 'executor'
        JOIN run_events b ON b.account_id = r.account_id AND b.run_id = r.id AND b.kind = $4 AND b.payload->>'branch' = $3
-      WHERE w.account_id = $1 AND w.repo_id = $2 AND w.planned_pr_key IS NOT NULL
+      WHERE w.account_id = $1 AND w.repo_id = $2 AND ${items}
         AND NOT EXISTS (SELECT 1 FROM run_events n WHERE n.account_id = r.account_id AND n.run_id = r.id AND n.kind = $5)
         AND NOT EXISTS (SELECT 1 FROM plane_pushes pp WHERE pp.account_id = w.account_id AND pp.work_item_id = w.id)
       ORDER BY r.created_at DESC, r.id DESC LIMIT 1`,
@@ -1091,7 +1108,8 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
       const closing = mapped.toStage === 'merged' || mapped.toStage === 'closed_unmerged';
       // D#483 S5-b2c-2: a planned PR child's own pull request is found first, on every action; it never falls through to the parent's issue.
       const child = await findChildPullRequestItem(client, ctx.accountId, ctx.repoId, ctx.repo.fullName, mapped.prNumber, mapped.headRef ?? null, { isFork: mapped.isFork, trusted: mapped.trust === 'trusted', baseIsDefault: mapped.baseIsDefault === true });
-      const workItemId = child ? child : closing ? await findPullRequestItem(client, ctx.accountId, ctx.repoId, mapped.prNumber, mapped.linkedIssueNumber, { repoFullName: ctx.repo.fullName, headRef: mapped.headRef ?? null }) : await findBodyLinkedItem(client, ctx.accountId, ctx.repoId, mapped.linkedIssueNumber);
+      const own = child ?? (await findIssuelessPullRequestItem(client, ctx.accountId, ctx.repoId, mapped.prNumber, mapped.headRef ?? null, { isFork: mapped.isFork, trusted: mapped.trust === 'trusted', baseIsDefault: mapped.baseIsDefault === true }));
+      const workItemId = own ? own : closing ? await findPullRequestItem(client, ctx.accountId, ctx.repoId, mapped.prNumber, mapped.linkedIssueNumber, { repoFullName: ctx.repo.fullName, headRef: mapped.headRef ?? null }) : await findBodyLinkedItem(client, ctx.accountId, ctx.repoId, mapped.linkedIssueNumber);
       if (!workItemId) return { applied: 'skipped', reason: unlinkedReason(mapped.linkedIssueNumber) };
       // D#7 DP7-2d: a close a reversal made is the worker's to record (it moves the item to Needs a person and files Build again), whether this
       // delivery lands before that move or after it. Read under the same tenant; a running row stops holding after a fixed time.
@@ -1189,7 +1207,7 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
       if (mapped.isFork && mapped.trust !== 'trusted') {
         return { applied: 'skipped', reason: 'pull_request: fork or untrusted head repo, no push recorded' };
       }
-      const workItemId = (await findChildPullRequestItem(client, ctx.accountId, ctx.repoId, ctx.repo.fullName, mapped.prNumber, mapped.headRef ?? null, { isFork: mapped.isFork, trusted: mapped.trust === 'trusted', baseIsDefault: mapped.baseIsDefault === true })) ?? (await findBodyLinkedItem(client, ctx.accountId, ctx.repoId, mapped.linkedIssueNumber));
+      const workItemId = (await findChildPullRequestItem(client, ctx.accountId, ctx.repoId, ctx.repo.fullName, mapped.prNumber, mapped.headRef ?? null, { isFork: mapped.isFork, trusted: mapped.trust === 'trusted', baseIsDefault: mapped.baseIsDefault === true })) ?? (await findIssuelessPullRequestItem(client, ctx.accountId, ctx.repoId, mapped.prNumber, mapped.headRef ?? null, { isFork: mapped.isFork, trusted: mapped.trust === 'trusted', baseIsDefault: mapped.baseIsDefault === true })) ?? (await findBodyLinkedItem(client, ctx.accountId, ctx.repoId, mapped.linkedIssueNumber));
       if (!workItemId) return { applied: 'skipped', reason: unlinkedReason(mapped.linkedIssueNumber) };
       // One row per delivery (GitHub keeps the delivery id on a redelivery, so that stays a no-op). Keyed on the delivery, not the head: a push back
       // to a head seen before (A, B, A) is a new push and restarts the quiet period.
@@ -1203,6 +1221,7 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
       }
       const workItemId =
         (await findChildPullRequestItem(client, ctx.accountId, ctx.repoId, ctx.repo.fullName, mapped.prNumber, mapped.headRef ?? null, { isFork: mapped.isFork, trusted: mapped.trust === 'trusted', baseIsDefault: mapped.baseIsDefault === true })) ??
+        (await findIssuelessPullRequestItem(client, ctx.accountId, ctx.repoId, mapped.prNumber, mapped.headRef ?? null, { isFork: mapped.isFork, trusted: mapped.trust === 'trusted', baseIsDefault: mapped.baseIsDefault === true })) ??
         (await findPullRequestItem(client, ctx.accountId, ctx.repoId, mapped.prNumber, mapped.linkedIssueNumber, { repoFullName: ctx.repo.fullName, headRef: mapped.headRef ?? null }));
       if (!workItemId) return { applied: 'skipped', reason: unlinkedReason(mapped.linkedIssueNumber) };
       // A paired item's public pull request is recorded under the private pair (privateQueuePair.ts). The key of an enqueue stays the public head, which is what was sent.

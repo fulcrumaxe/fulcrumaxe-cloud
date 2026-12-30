@@ -44,7 +44,7 @@ import { parseDecisionSnapshot, writeDecisionSnapshot, type DecisionOffer, type 
 import { decisionOfferForItem, decisionStartFor } from "./decisionStart.js";
 import type { StartGatePort, StartGateStepInput, StartGateStepOut } from "./startGateStep.js";
 import type { FixGatePort, FixGateStepInput, FixGateStepOut } from "./fixGateStep.js";
-import { isContextSpill, type ContextAssembly, type ContextSection, type ContextSpill } from "@fx/runner";
+import { isContextSpill, pieceDispatchKey, type ContextAssembly, type ContextSection, type ContextSpill } from "@fx/runner";
 import type { RunStarter } from "./preview.js";
 import { followedResume, type RunFollower } from "./starter.js";
 import { createFixRoundRoom } from "./fixRoundRoom.js";
@@ -383,7 +383,8 @@ export interface AdvanceReviewContext extends AdvancePrSource {
   repoId: string;
   owner: string;
   name: string;
-  issue: number;
+  /** Null for an item with no issue. */
+  issue: number | null;
   /** The item's branch, from its build identity: `fx/issue-<n>`, or a planned PR child's own `fx/<parent#>-<key>`. */
   branch: string;
   /** A planned PR child: `issue` is its parent's (D#483 S5-b2c-3). */
@@ -477,8 +478,8 @@ export interface AdvanceMergeGateResult {
 
 /** What a fix round needs. The prompt is built by the caller (it holds the Spec text and the findings). */
 export interface AdvanceFixRequest {
-  /** The issue's number: it names the persistent sandbox, as the build used it. NEVER the pull request's number. */
-  issue: number;
+  /** The issue's number: it names the persistent sandbox, as the build used it. NEVER the pull request's number. Null for an item with no issue, which is keyed on itself. */
+  issue: number | null;
   /** The head the reviewers found fault with. */
   headSha: string;
   prompt: string;
@@ -2056,7 +2057,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       (req.scan === undefined || (req.scan === true && !conflict && req.person === undefined && req.failingRunId === undefined)) &&
       (req.person === undefined || req.person === true) &&
       (req.mergeBase === undefined || (req.mergeBase === true && !conflict && req.person === undefined && req.failingRunId === undefined && req.scan === undefined)) &&
-      Number.isSafeInteger(req.issue) && req.issue > 0 &&
+      (req.issue === null || (Number.isSafeInteger(req.issue) && req.issue > 0)) &&
       SHA_RE.test(req.headSha) &&
       typeof req.prompt === "string" && req.prompt !== "" && req.prompt.length <= MAX_FIX_PROMPT_CHARS &&
       Number.isInteger(req.round) && req.round >= 1 && req.round <= 20 &&
@@ -2382,7 +2383,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
           workItemId: who.workItemId,
           role: "executor",
           product: "team",
-          pr: req.issue,
+          pr: req.issue ?? pieceDispatchKey(who.workItemId),
           // A fresh session holds nothing the build's did: it gets the prompt that carries the Spec body and the previous run's note.
           prompt: freshPrompt,
           ...(req.expectedExecutionMode !== undefined ? { expectedExecutionMode: req.expectedExecutionMode } : {}),

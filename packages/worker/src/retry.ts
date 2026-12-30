@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { hasBlockingRetryChild } from "@fx/core/src/runActions/retryChild.js";
 import { LIVE_REVIEWER_INDEX, originKeySql, retryKind, reviewRetryBlock, reviewRetryAnswer, type RetryKind, type RetryRefusal } from "@fx/core/src/runActions/retryKind.js";
-import { BUILD_BRANCH_KIND } from "@fx/core/src/work-items/buildIdentity.js";
+import { BUILD_BRANCH_KIND, itemIdBranch } from "@fx/core/src/work-items/buildIdentity.js";
 import { readPublishScanHalt } from "@fx/core/src/repos/planePushRecord.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { IdempotencyKeyTakenError, NoSpecVersionError, RunPrecheckRefusedError, StartBlockedError, WorkItemHaltedError, ExecutionModeChangedError, recordBuildBranch, RUNNER_RUN_BRANCH, isRunnerMode, cancelRun, acceptQueuedRunnerRun, checkRetryAuthor, EXECUTOR_ROLE, startAgentRun, type AuthorCheckProvider, type ExecutionTargetRegistry, type StartAgentRunInput } from "@fx/runner";
@@ -271,7 +271,8 @@ export function createRetryModule(runnerPool: Pool, registry: ExecutionTargetReg
       }
       if (!facts.repo?.repo_id || !facts.repo.gh_owner || !facts.repo.gh_name) return refused("no_repo");
       // A branch named after the first run ("Build again") cannot be recorded for a second one, so its pull request would not be tied to the retry.
-      if (facts.branch !== null && (RUNNER_RUN_BRANCH.test(facts.branch) || facts.branch.includes(run.id))) return refused("retry_build_again");
+      // The fixed branch of an item with no issue has a run branch's shape and names no run.
+      if (facts.branch !== null && facts.branch !== itemIdBranch(run.work_item_id!) && (RUNNER_RUN_BRANCH.test(facts.branch) || facts.branch.includes(run.id))) return refused("retry_build_again");
       // A sandbox build starts from a clean clone of the base, in the sandbox the first try used, and pushes the same branch again. Nothing records what the first try
       // pushed, so a branch that exists may hold its work or somebody else's: the retry would throw the first away or be refused at the push. It is left alone.
       if (kind.kind === "build" && !isRunnerMode(run.execution_mode ?? "sandbox")) {

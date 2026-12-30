@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { PREVIEW_WORKDIR, EXECUTOR_ROLE } from "@fx/runner";
+import { PREVIEW_WORKDIR, EXECUTOR_ROLE, pieceDispatchKey } from "@fx/runner";
 import { assembleReviewNotePrompt, assembleSeatPrompt, lastRunTimeLines, reviewBaseOf, withReviewTime, type ContinueAfterLimitInput } from "@fx/pipeline";
 import { resolveRunLimits } from "@fx/core/src/run-limits/resolve.js";
 import { reviewNoteParts, type ReviewNote } from "@fx/core/src/work-items/reviewNote.js";
@@ -153,7 +153,7 @@ export async function continuationStartInput(deps: ContinuationDeps, accountId: 
   if (ended.base === undefined) return REFUSE("prompt_not_retained");
   if (ended.specMoved) return REFUSE("spec_changed");
   if (isExecutor && ended.identity !== null && !ended.identity.ok && ended.identity.reason !== "no_issue_link" && ended.identity.reason !== "not_found") return REFUSE(ended.identity.reason);
-  const pr = isExecutor ? (ended.identity?.ok ? ended.identity.identity.issueNumber : Number.NaN) : ended.dispatch_pr_number === null ? undefined : /^[1-9][0-9]*$/.test(ended.dispatch_pr_number) ? Number(ended.dispatch_pr_number) : Number.NaN;
+  const pr = isExecutor ? (ended.identity?.ok ? ended.identity.identity.issueNumber ?? pieceDispatchKey(ended.workItemId) : Number.NaN) : ended.dispatch_pr_number === null ? undefined : /^[1-9][0-9]*$/.test(ended.dispatch_pr_number) ? Number(ended.dispatch_pr_number) : Number.NaN;
   const repoId = isExecutor ? ended.repo_id : ended.dispatch_repo_id;
   if (repoId === null || (pr !== undefined && !Number.isSafeInteger(pr)) || (isExecutor && (pr as number) < 1)) return REFUSE("no_repo");
   if (rule.clone && (ended.gh_owner === null || ended.gh_name === null)) return REFUSE("no_repo");

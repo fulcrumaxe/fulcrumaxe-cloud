@@ -643,8 +643,20 @@ describe("whyNoBuildButton (live bug 140: a Spec ready card is never a dead end)
     for (const t of said) expect(typeof t === "string" && t.length > 20).toBe(true);
     expect(new Set(said).size).toBe(4);
   });
-  it("with no issue behind it, the card says to open one: approving the proposal again is not possible", () => {
-    expect(whyNoBuildButton({ ...SPEC, issue_number: null })).toBe("This item has no GitHub issue behind it, so the build can't start. Close it and open a GitHub issue with the same content; an item made from an issue can be built.");
+  it("with no issue and no approved proposal behind it, the card says to open an issue", () => {
+    expect(whyNoBuildButton({ ...SPEC, issue_number: null })).toBe("This item has no GitHub issue and no approved proposal behind it, so the build can't start. Close it and open a GitHub issue with the same content.");
+  });
+  it("an item with no issue that an approved proposal made has the button, and nothing to explain; only the server's own true counts", () => {
+    const made = { ...SPEC, issue_number: null, builds_without_issue: true };
+    for (const stage of ["triaged", "spec_ready", "in_progress", "pr_opened"]) expect(canApprove({ ...made, stage }), stage).toBe(true);
+    expect(whyNoBuildButton(made)).toBeNull();
+    for (const builds_without_issue of [undefined, false, "true", 1]) expect(canApprove({ ...made, builds_without_issue }), String(builds_without_issue)).toBe(false);
+    expect(canApprove({ ...made, provenance: "external" })).toBe(false);
+  });
+  it("an item with no issue whose plan has several parts has no button, and the card says what can be done", () => {
+    const split = { ...SPEC, issue_number: null, parts_need_issue: true };
+    expect(canApprove(split)).toBe(false);
+    expect(whyNoBuildButton(split)).toBe("This plan has several parts. That isn't possible yet for an item without a GitHub issue. Close it and open a GitHub issue with the same content.");
   });
 });
 
