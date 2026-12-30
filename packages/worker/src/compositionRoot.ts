@@ -189,6 +189,8 @@ export interface WorkerPorts {
   /** D#6 R2b criterion 12: the runner tier's limits. Absent, they are read from the plan data (`runnerLimitsFor`), and unavailable plan data refuses every runner run. */
   runnerLimits?: RunnerLimitsPort;
   /** D#598 P1f-5b: what the paired-publish step needs from outside the worker (the built hook, the commit identity, the GitHub reads). Absent, the step answers `not_configured` and starts nothing. */
+  /** The script a tester's named tests are run with and without the change by (apps/web gives it only where FX_BEHAVIOUR_RUNS is on). Absent: none is run. */
+  behaviourScript?: string;
   /** D#473 FA-10b2: a `repo_map` tree reader for one repository (apps/web supplies the live one). Absent, a runner-signed app publish is refused `not_configured` (503). */
   appPublishTree?: RunnerAppPublishDeps["openTree"];
   planePublish?: Pick<PlanePublishDeps, "hook" | "identity" | "privateHead" | "privateDefaultHead" | "hosted" | "pullRequests" | "stackBase" | "mainHoldsChange" | "mainCarries" | "onlyBaseMerges" | "proofMode" | "sleep">;
@@ -483,6 +485,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       pool: pools.runnerPool,
       sandboxPort,
       githubForward,
+      ...(options.ports.behaviourScript !== undefined ? { behaviourScript: options.ports.behaviourScript } : {}),
       lookup: options.lookup,
       decryptTenantKey: options.ports.decryptTenantKey ?? createDecryptTenantKey(kek),
       modelConnection: options.ports.modelConnection ?? createModelConnectionPort(pools.runnerPool),

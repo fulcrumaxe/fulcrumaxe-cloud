@@ -10,12 +10,13 @@ import { createSandboxTargetHarness } from "./helpers/sandboxTargetFakes.js";
 import { pgHarness } from "./helpers/pgHarness.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const HEAD = "a".repeat(40);
 
 /** D#2 COMPUTE-SETTLE CS-1: a run's sandbox is stopped when it ends, measured, then deleted. [pg] */
 describe("D#2 COMPUTE-SETTLE CS-1: stop, measure, then delete [pg]", () => {
   const db = pgHarness();
 
-  async function scenario(role: "code-reviewer" | "executor" = "code-reviewer") {
+  async function scenario(role: "code-reviewer" | "executor" | "acceptance-tester" = "code-reviewer") {
     const accountId = randomUUID();
     const userId = randomUUID();
     const repoId = randomUUID();
@@ -33,7 +34,7 @@ describe("D#2 COMPUTE-SETTLE CS-1: stop, measure, then delete [pg]", () => {
     return { accountId, input };
   }
 
-  const runOf = (id: string, accountId: string, input: StartAgentRunInput, role: "code-reviewer" | "executor") => ({
+  const runOf = (id: string, accountId: string, input: StartAgentRunInput, role: "code-reviewer" | "executor" | "acceptance-tester") => ({
     id, accountId, role, product: "team" as const, roleCard: "rc", prompt: "p", model: "haiku-4.5", capUsd: 5,
     spend: input.spend, ...(role === "executor" && { pr: 5, repoId: input.repoId }),
   });
@@ -150,6 +151,61 @@ describe("D#2 COMPUTE-SETTLE CS-1: stop, measure, then delete [pg]", () => {
     expect(readAfter?.filter((c) => c.startsWith("stop:")) ?? []).toEqual([]);
     const events = await db.admin.query(`SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.own_check'`, [result.id]);
     expect(events.rows.map((r) => r.payload)).toEqual(lines);
+  });
+
+  it.each([
+    ["on", "// script", [{ text: "A note, not proof. The 1 named test, run here with and without the change: 1 passes without it (a.test.ts)." }]],
+    ["off", undefined, []],
+  ] as const)("the tester's named tests are run before the stop and put on its run only where that is switched %s", async (_word, script, lines) => {
+    const s = await scenario("acceptance-tester");
+    const h = createSandboxTargetHarness(db.runWriterPool);
+    const asked: unknown[] = [];
+    let before: readonly string[] = [];
+    const port: SandboxPort = {
+      ...h.deps.sandboxPort,
+      async readCheckoutHead() {
+        return HEAD;
+      },
+      async runBehaviourTests(_handle, input) {
+        asked.push(input);
+        before = [...h.fakeSandbox.state.calls];
+        return '{"tests":[{"file":"a.test.ts","head":"pass","base":"pass"}]}';
+      },
+    };
+    const target = new SandboxTarget({ ...h.deps, sandboxPort: port, ...(script !== undefined ? { behaviourScript: script } : {}) });
+    // What a review is started with: the commit, and (in its launch facts) the base branch.
+    const result = await startAgentRun(db.runWriterPool, { sandbox: target }, { ...s.input, headSha: HEAD });
+    if (result.status !== "running") throw new Error("run did not start");
+    const run = { ...runOf(result.id, s.accountId, s.input, "acceptance-tester"), workdir: "/vercel/sandbox/repo", cloneRepo: { owner: "acme", name: "widgets", reviewBase: "main" } };
+    const report = { status: "succeeded" as const, usd: 0.1, envelope: { behaviours: [{ behaviour: "adds", test: { file: "a.test.ts", name: "adds" } }] } };
+
+    await target.finalize(run, report);
+    await target.finalize(run, report);
+
+    expect(asked).toEqual(script === undefined ? [] : [{ workdir: "/vercel/sandbox/repo", headSha: HEAD, baseBranch: "main", script, tests: [{ file: "a.test.ts", name: "adds" }], limitMs: 150_000 }]);
+    expect(before.filter((c) => c.startsWith("stop:"))).toEqual([]);
+    const events = await db.admin.query(`SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.behaviour_runs'`, [result.id]);
+    expect(events.rows.map((r) => r.payload)).toEqual(lines);
+  });
+
+  it("runs the named tests only in the time the step really has left, and says so where it has none", async () => {
+    const finalizeWith = async (leftMs: number) => {
+      const s = await scenario("acceptance-tester");
+      const h = createSandboxTargetHarness(db.runWriterPool);
+      const limits: number[] = [];
+      const port: SandboxPort = { ...h.deps.sandboxPort, async readCheckoutHead() { return HEAD; }, async runBehaviourTests(_handle, input) { limits.push(input.limitMs); return undefined; } };
+      const target = new SandboxTarget({ ...h.deps, sandboxPort: port, behaviourScript: "// script" });
+      const result = await startAgentRun(db.runWriterPool, { sandbox: target }, { ...s.input, headSha: HEAD });
+      if (result.status !== "running") throw new Error("run did not start");
+      const run = { ...runOf(result.id, s.accountId, s.input, "acceptance-tester"), workdir: "/vercel/sandbox/repo", cloneRepo: { owner: "acme", name: "widgets", reviewBase: "main" } };
+      await target.finalize(run, { status: "succeeded", usd: 0.1, envelope: { behaviours: [{ behaviour: "adds", test: { file: "a.test.ts", name: "adds" } }] } }, { deadlineMs: Date.now() + leftMs });
+      return { limits, lines: (await db.admin.query(`SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.behaviour_runs'`, [result.id])).rows.map((r) => r.payload) };
+    };
+    const short = await finalizeWith(270_000);
+    expect(short.limits).toEqual([expect.any(Number)]);
+    expect(short.limits[0]).toBeGreaterThan(100_000);
+    expect(short.limits[0]).toBeLessThanOrEqual(120_000);
+    expect(await finalizeWith(200_000)).toEqual({ limits: [], lines: [{ text: "A note, not proof. The 1 named test was not run with and without the change: no time was left for it." }] });
   });
 
   it("finalize of a persistent role stops and measures but does not delete (the snapshot is what resume expects)", async () => {

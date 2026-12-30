@@ -93,7 +93,7 @@ const GITHUB_NAME_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const WORKDIR_RE = /^\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
 
 const validName = (value: unknown): value is string => typeof value === "string" && GITHUB_NAME_RE.test(value) && value !== "." && value !== "..";
-const SHA_RE = /^[0-9a-f]{40}$/;
+export const SHA_RE = /^[0-9a-f]{40}$/;
 
 /**
  * The script. Every value arrives as `$1` (url), `$2` (directory) or `$3` (limit in KiB) and is always quoted.
@@ -206,7 +206,7 @@ export const REVIEW_CHECKOUT_SCRIPT = [
 ].join("\n");
 
 /** A branch name that is safe to put in a refspec: it reaches the script as one quoted argument. */
-const BRANCH_RE = /^(?![-/.])(?!.*(\.\.|\/\/|@\{))[^\x00-\x20~^:?*[\\\x7f]{1,200}(?<![/.])$/;
+export const BRANCH_RE =/^(?![-/.])(?!.*(\.\.|\/\/|@\{))[^\x00-\x20~^:?*[\\\x7f]{1,200}(?<![/.])$/;
 
 /** `buildCloneCommand`'s companion for a reviewer's checkout: the same checks on the name, directory and commit. */
 export function buildReviewCheckoutCommand(target: CloneTarget, workdir: string, maxKb: number = MAX_CLONE_KB): { cmd: string; args: string[]; env: Record<string, string> } {

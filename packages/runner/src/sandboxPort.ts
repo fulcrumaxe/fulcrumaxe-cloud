@@ -424,6 +424,18 @@ export interface SandboxFile {
   mode?: number;
 }
 
+export interface BehaviourTestsInput {
+  /** The checkout the review ran in, the commit it was made of, and the pull request's base branch. */
+  workdir: string;
+  headSha: string;
+  baseBranch: string;
+  /** The script (behaviour-runs.mjs) as text. */
+  script: string;
+  tests: readonly { file: string; name: string }[];
+  /** Everything, the network's closing and the checkout included, ends inside this. */
+  limitMs: number;
+}
+
 export interface SandboxPort {
   /**
    * D#598 P1f-5a: writes files into a `pp-` publish sandbox through the provider's file API (no shell). Paths must be directly under
@@ -499,6 +511,11 @@ export interface SandboxPort {
   readVerifyAnswer?(handle: SandboxHandle): Promise<VerifyAnswerRead>;
   /** What the builder's own check wrote in a running sandbox, read before the stop. Never wakes a stopped one and never throws. */
   readOwnCheck?(handle: SandboxHandle): Promise<string | undefined>;
+  /**
+   * After a tester is done: runs its named tests in its own sandbox with the change and without it, with the network closed first and nothing run where that cannot
+   * be seen to hold. Returns the script's answer, which the reviewed code could have written. Never wakes a stopped sandbox and never throws.
+   */
+  runBehaviourTests?(handle: SandboxHandle, input: BehaviourTestsInput): Promise<string | undefined>;
   /**
    * The commit a running sandbox's checkout in `workdir` stands on, read before the stop. Never wakes a stopped sandbox and never throws; undefined
    * when it cannot be read. Optional: a port without it can confirm no review's commit.

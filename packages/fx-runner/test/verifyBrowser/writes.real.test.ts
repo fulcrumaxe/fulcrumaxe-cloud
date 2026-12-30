@@ -183,6 +183,12 @@ const reached = async (entry: string, before: number, ms = 15_000): Promise<void
   expect(countOf(entry), `the server never received ${entry}`).toBeGreaterThan(before);
 };
 const settle = (ms = 700): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/** Waits, with a bound, until the driver sees nothing in flight: how long that takes depends on how busy the machine is. */
+const quiet = async (d: PageDriver): Promise<void> => {
+  const end = Date.now() + 10_000;
+  while (d.activity().inFlight !== 0 && Date.now() < end) await settle(25);
+  expect(d.activity().inFlight).toBe(0);
+};
 const refOf = async (d: PageDriver, name: string): Promise<string> => {
   const { elements } = await d.scan();
   const hit = elements.find((e) => e.name === name);
@@ -338,9 +344,8 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       expect(d.activity().lastWriteAgoMs).toBeNull();
       await d.click(await refOf(d, "Post save"));
       await settle(300);
-      const a = d.activity();
-      expect(a.lastWriteAgoMs).not.toBeNull();
-      expect(a.inFlight).toBe(0);
+      await quiet(d);
+      expect(d.activity().lastWriteAgoMs).not.toBeNull();
     } finally {
       await bounded(d.close());
     }
@@ -354,8 +359,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       await settle(500);
       expect(d.writes()).toBe(1);
       expect(d.activity().inFlight).toBe(1);
-      await settle(1500);
-      expect(d.activity().inFlight).toBe(0);
+      await quiet(d);
     } finally {
       await bounded(d.close());
     }
@@ -442,15 +446,13 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
       await d.click(await refOf(d, "Add then reload"));
       await reached("POST /api/slow", slowBefore);
       await d.reload();
-      await settle(800);
-      expect(d.activity().inFlight).toBe(0);
+      await quiet(d);
       const holdBefore = countOf("GET /api/hold");
       await d.click(await refOf(d, "Hold request"));
       await reached("GET /api/hold", holdBefore);
       expect(d.activity().inFlight).toBe(1);
       await d.go(`${base.origin}/?next=1`);
-      await settle(500);
-      expect(d.activity().inFlight).toBe(0);
+      await quiet(d);
     } finally {
       await bounded(d.close());
     }
@@ -535,23 +537,25 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
   it("a fetch-read stream stops being in flight once its headers arrive; a late-header one is in flight until then; a long poll stays in flight", async () => {
     const d = await open();
     try {
+      const fetched = countOf("GET /api/stream");
       await d.click(await refOf(d, "Fetch stream"));
-      await settle(300);
-      expect(d.activity().inFlight).toBe(0);
+      await reached("GET /api/stream", fetched);
+      await quiet(d);
       expect(d.activity().lastStartAgoMs === null || d.activity().lastStartAgoMs! > 0).toBe(true);
     } finally {
       await bounded(d.close());
     }
     const e = await open();
     try {
+      await settle(700);
       const lateBefore = countOf("GET /api/stream-late");
+      const clicked = Date.now();
       await e.click(await refOf(e, "Late-header stream"));
       await reached("GET /api/stream-late", lateBefore);
       expect(e.activity().inFlight).toBe(1);
-      await settle(700);
-      expect(e.activity().inFlight).toBe(0);
-      // Only the page load is left in the start times: the stream's own start (300 ms before its headers) no longer counts.
-      expect(e.activity().lastStartAgoMs!).toBeGreaterThanOrEqual(600);
+      await quiet(e);
+      // Only the page load is left in the start times. It is older than the click by the pause above; the stream's own start would not be.
+      expect(e.activity().lastStartAgoMs!).toBeGreaterThanOrEqual(Date.now() - clicked + 400);
     } finally {
       await bounded(e.close());
     }
@@ -568,12 +572,15 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
     const d = await open();
     try {
       await settle(1000);
+      const fetched = countOf("GET /api/stream");
+      const clicked = Date.now();
       await d.click(await refOf(d, "Fetch stream"));
-      await settle(150);
-      expect(d.activity().inFlight).toBe(0);
-      // The stream started about 150 ms ago; the page load is over a second old. Only the latter may be the last start.
+      await reached("GET /api/stream", fetched);
+      await quiet(d);
+      // The stream started after the click; the page load is over a second older than it. Only the latter may be the last start.
+      const since = Date.now() - clicked;
       const ago = d.activity().lastStartAgoMs;
-      expect(ago === null || ago >= 900, String(ago)).toBe(true);
+      expect(ago === null || ago >= since + 500, `${String(ago)} after ${since}`).toBe(true);
     } finally {
       await bounded(d.close());
     }
@@ -583,7 +590,7 @@ describe.skipIf(EXE === undefined || NO_SANDBOX)("the driver's write count again
     try {
       await d.click(await refOf(d, "Open stream"));
       await settle(900);
-      expect(d.activity().inFlight).toBe(0);
+      await quiet(d);
       expect(d.writes()).toBe(0);
       await d.click(await refOf(d, "Slow post"));
       await settle(500);

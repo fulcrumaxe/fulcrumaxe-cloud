@@ -220,6 +220,15 @@ describe("the two runs of a named test", () => {
     expect([existsSync(path.join(c.root, "src/old.js")), existsSync(path.join(c.root, "src/gone.js")), existsSync(path.join(c.root, "src/renamed.js"))]).toEqual([false, false, true]);
   });
 
+  it("never counts a refused connection as a failure, with the change or without it", async () => {
+    // The stand-in's failure message is "expected <has>": here it reads like a database that is not there.
+    const refused = "connect ECONNREFUSED 127.0.0.1:5432";
+    const c = checkout({ "src/app.js": "a\n" }, { "src/app.js": "b\n", "test/a.test.js": spec([["needs a database", "src/app.js", refused], ["answers only with the change", "src/app.js", "b"]], {}) });
+    const out = await behaviourRuns({ workdir: c.root, base: c.base, tests: [{ file: "test/a.test.js", name: "needs a database" }] });
+    expect(out.tests[0]).toMatchObject({ head: "no_service" });
+    expect(judgeRun(out.tests[0]!, false)).toEqual({ verdict: "cannot_run", why: "no_service", gap: false });
+  });
+
   it("says a file is missing where the test cannot even load without the change", async () => {
     const c = checkout({ "src/app.js": "a\n" }, { "src/added.js": "n\n", "test/a.test.js": spec([["uses it", "src/added.js", "n"]], { load: ["src/added.js"] }) });
     const out = await behaviourRuns({ workdir: c.root, base: c.base, tests: [{ file: "test/a.test.js", name: "uses it" }] });

@@ -31,6 +31,7 @@ import { readPublishScanHalt, PUBLIC_BRANCH_MOVED, PUBLIC_BRANCH_MOVED_SENTENCE,
 import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE, CHECK_NOT_RUN_SANDBOX, CHECK_NOT_RUN_SANDBOX_CHANGES, CHECK_NOT_RUN_SANDBOX_CHANGES_SENTENCE, LOST_ROUNDS_SENTENCE, lostRoundsInARow, CHECK_NOT_RUN_SANDBOX_FIX, checkNotRunSandboxFixSentence, CHECK_NOT_RUN_SANDBOX_SENTENCE, SCOPE_WIDENED_EVENT, readOutOfScopeFiles, checkFailureFiles, CHECK_FAILURE_FILES_MAX, type CheckFailureFiles, type OutOfScopeFiles } from './checkFailure.js';
 import { WORKSPACE_REPLACED_EVENT } from './workspaceReplaced.js';
 import { OWN_CHECK_EVENT } from './ownCheck.js';
+import { BEHAVIOUR_RUNS_EVENT } from './behaviourRuns.js';
 import { DISPATCH_REFUSED_EVENT, SANDBOX_BUSY_SENTENCE, dispatchRefusalSentence } from './dispatchRefusal.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
@@ -673,13 +674,13 @@ export async function readRunLines(
                CASE WHEN kind = $5::text THEN left(payload->>'memory_limit_bytes', 14) END AS memory_limit_bytes,
                CASE WHEN kind = $5::text THEN left(payload->>'reset_at', 40) END AS reset_at,
                CASE WHEN kind = $7::text THEN left(payload->>'state', 32) END AS handoff_state, CASE WHEN kind = $7::text THEN left(payload->>'branch', 80) END AS handoff_branch,
-               CASE WHEN kind IN ($8::text, $9::text, $10::text) THEN left(payload->>'text', 700) END AS widened_text
+               CASE WHEN kind IN ($8::text, $9::text, $10::text, $11::text) THEN left(payload->>'text', 700) END AS widened_text
           FROM run_events
          WHERE run_id = r.id
-           AND (kind = ANY($2::text[]) OR kind = $4::text OR kind = $7::text OR kind = $8::text OR kind = $9::text OR kind = $10::text OR (kind = $5::text AND payload->>'type' = ANY($6::text[])))
+           AND (kind = ANY($2::text[]) OR kind = $4::text OR kind = $7::text OR kind = $8::text OR kind = $9::text OR kind = $10::text OR kind = $11::text OR (kind = $5::text AND payload->>'type' = ANY($6::text[])))
          ORDER BY seq DESC LIMIT $3::int
       ) e`,
-    [runIds, [...PROGRESS_EVENT_KINDS], ACTIVITY_LIMITS.maxEventsPerRun, RUNNER_WAITING_KIND, RUNNER_EVENT_KIND, [...RUNNER_STATE_TYPES], HANDOFF_KIND, SCOPE_WIDENED_EVENT, WORKSPACE_REPLACED_EVENT, OWN_CHECK_EVENT],
+    [runIds, [...PROGRESS_EVENT_KINDS], ACTIVITY_LIMITS.maxEventsPerRun, RUNNER_WAITING_KIND, RUNNER_EVENT_KIND, [...RUNNER_STATE_TYPES], HANDOFF_KIND, SCOPE_WIDENED_EVENT, WORKSPACE_REPLACED_EVENT, OWN_CHECK_EVENT, BEHAVIOUR_RUNS_EVENT],
   );
   for (const e of ev.rows) {
     const list = eventsByRun.get(e.run_id) ?? [];
@@ -697,8 +698,8 @@ export async function readRunLines(
     const evs = eventsByRun.get(id) ?? [];
     if (evs.length >= ACTIVITY_LIMITS.maxEventsPerRun) capped.add(id);
     // Bug 150: a widening of the build's file list is a plain line of its own, in the order it happened (its text is written by the platform from validated paths; nothing else is shown for it).
-    // A replaced workspace and the builder's own check are the same kind of line: a fixed sentence of the platform's.
-    const widened = evs.filter((e) => (e.kind === SCOPE_WIDENED_EVENT || e.kind === WORKSPACE_REPLACED_EVENT || e.kind === OWN_CHECK_EVENT) && e.fields.widened_text).map((e) => ({ seq: e.seq, at: e.at.toISOString(), text: e.fields.widened_text! }));
+    // A replaced workspace, the builder's own check and the run of the tester's named tests are the same kind of line: a sentence written by the platform.
+    const widened = evs.filter((e) => (e.kind === SCOPE_WIDENED_EVENT || e.kind === WORKSPACE_REPLACED_EVENT || e.kind === OWN_CHECK_EVENT || e.kind === BEHAVIOUR_RUNS_EVENT) &&e.fields.widened_text).map((e) => ({ seq: e.seq, at: e.at.toISOString(), text: e.fields.widened_text! }));
     linesByRun.set(
       id,
       [...buildFeed(evs, null), ...widened]

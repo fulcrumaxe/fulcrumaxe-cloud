@@ -5,6 +5,7 @@ import { readItemRules } from "@fx/core/src/context/contextRules.js";
 import { RUN_LIMIT_BOUNDS } from "@fx/core/src/run-limits/limits.js";
 import { readReviewNote } from "@fx/core/src/work-items/reviewNote.js";
 import { OWN_CHECK_EVENT, ownCheckSentence } from "@fx/core/src/work-items/ownCheck.js";
+import { BEHAVIOUR_RUNS_EVENT, BEHAVIOUR_RUNS_LEAST_MS, BEHAVIOUR_RUNS_TOTAL_MS, behaviourRunsNoTime, behaviourRunsSentence, namedTests } from "@fx/core/src/work-items/behaviourRuns.js";
 import { WORKSPACE_REMOVED_SENTENCE, WORKSPACE_REPLACED_EVENT, WORKSPACE_REPLACED_SENTENCE } from "@fx/core/src/work-items/workspaceReplaced.js";
 import { sandboxTimeFor } from "../runTime.js";
 import type { HostLookup } from "@fx/net-guard";
@@ -158,6 +159,11 @@ export interface SandboxTargetDeps {
   cliVersion?: string;
   sandboxPort: SandboxPort;
   decryptTenantKey: DecryptTenantKey;
+  /**
+   * The script that runs a tester's named tests with and without the change (behaviour-runs.mjs as text). Given only where that is switched on; absent, nothing
+   * of it happens. The result is one line on the tester's run.
+   */
+  behaviourScript?: string;
   /** D#66: constructor dependency only, no default. Nothing in
    * `packages/runner/src` calls `loadGithubForwardConfig` -- tests build
    * this via that function over a `.test` hostname/suffix pair, never a
@@ -257,6 +263,9 @@ const FINALIZE_RENEW_MS = 20_000;
 
 /** The pause between the lost-run check's two looks. */
 export const LOST_CONFIRM_DELAY_MS = 5_000;
+
+/** What the end of a run still needs after a tester's named tests: the sandbox's stop, the measure and the settle. */
+const AFTER_BEHAVIOUR_RUNS_MS = 150_000;
 
 /** How long (and how often) a finished agent's finalize waits for `startAgentRun` to move the run out of `pending`. */
 const PENDING_WAIT_MS = 10_000;
@@ -1247,7 +1256,7 @@ export class SandboxTarget implements ExecutionTarget {
    * ended it) the run is finalized -- the reader's output rows first, then the stop, the measure and the terminal status -- and the lease is given up. A lease lost mid-slice
    * ends the slice at once and does nothing else; a cancel is noticed at each save (the run is no longer `running`).
    */
-  async readSlice(run: ExecutionRun, opts: { untilMs: number; startedMs?: number; maxRecords?: number; checkpointEveryMs?: number; renewEveryMs?: number }): Promise<ReadSliceStep> {
+  async readSlice(run: ExecutionRun, opts: { untilMs: number; deadlineMs?: number; startedMs?: number; maxRecords?: number; checkpointEveryMs?: number; renewEveryMs?: number }): Promise<ReadSliceStep> {
     const port = this.deps.sandboxPort;
     if (port.readSlice === undefined) throw new Error("sandbox target: the sandbox port cannot read slices");
     assertMeterableModel(run.model);
@@ -1403,7 +1412,7 @@ export class SandboxTarget implements ExecutionTarget {
           );
         }
         await this.untilRunning(run);
-        if (!bk.cancelled) status = (await this.finalize(run, report, { leaseEpoch: epoch })).status ?? status;
+        if (!bk.cancelled) status = (await this.finalize(run, report, { leaseEpoch: epoch, ...(opts.deadlineMs !== undefined && { deadlineMs: opts.deadlineMs }) })).status ?? status;
         else if (run.role === DEPLOY_VERIFIER_ROLE) status = endedStatus(await this.runStatus(run));
       } finally {
         clearInterval(beat);
@@ -1422,7 +1431,7 @@ export class SandboxTarget implements ExecutionTarget {
     const cfg = this.deps.reader;
     if (cfg === undefined || this.deps.sandboxPort.readSlice === undefined) return { sliced: false, done: false, held: false, spentMs: 0 };
     const began = Date.now();
-    const step = await this.readSlice(run, { untilMs: sliceEndMs(cfg, began, o.deadlineMs), ...(o.startedMs !== undefined && { startedMs: o.startedMs }) });
+    const step = await this.readSlice(run, { untilMs: sliceEndMs(cfg, began, o.deadlineMs), ...(o.deadlineMs !== undefined && { deadlineMs: o.deadlineMs }), ...(o.startedMs !== undefined && { startedMs: o.startedMs }) });
     return { sliced: true, done: step.done, held: step.held, ...(step.failed && { failed: true }), spentMs: Date.now() - began };
   }
 
@@ -1805,13 +1814,15 @@ export class SandboxTarget implements ExecutionTarget {
   }
 
   /** `opts.leaseEpoch`: the caller is the run's reader and holds that epoch (its own figure and the saved one are then booked guarded by it); without it this is an off-lease end, which fences first (`modelBooking`). */
-  async finalize(run: ExecutionRun, report: TerminalReport, opts: { leaseEpoch?: number } = {}): Promise<CancelResult & { status?: EndedStatus }> {
+  async finalize(run: ExecutionRun, report: TerminalReport, opts: { leaseEpoch?: number; deadlineMs?: number } = {}): Promise<CancelResult & { status?: EndedStatus }> {
     const payerAccountId = this.payerFor(run);
 
     // D#6 P4b: a verifier's answer is in its sandbox and is taken before the stop below; what the model said is replaced, never stored.
     if (run.role === DEPLOY_VERIFIER_ROLE) report = await this.verifierReport(run, report);
     // A review's verdict is taken only where the checkout is still on the commit under review, which is read before the stop too.
     if (REVIEWER_ROLES.includes(run.role) && report.status === "succeeded") report = await this.reviewReport(run, report);
+    // The tester's named tests are run in its sandbox before the stop below, where that is switched on. A note for the person; nothing decides by it.
+    if (run.role === "acceptance-tester" && report.status === "succeeded" && this.deps.behaviourScript !== undefined) await this.recordBehaviourRuns(run, report, this.deps.behaviourScript, opts.deadlineMs);
 
     // CS-1: the run is over, so stop its VM now (it used to run to the sandbox timeout): stop, measure, delete.
     const measured = await this.endSandbox(run);
@@ -2000,6 +2011,32 @@ export class SandboxTarget implements ExecutionTarget {
     if (read === expected) return report;
     console.warn(JSON.stringify({ event: "run.review_commit_unconfirmed", run_id: run.id, expected: expected.slice(0, 12), read: read?.slice(0, 12) ?? null }));
     return { ...report, status: "failed", failureReason: "review_commit_unconfirmed", envelope: null };
+  }
+
+  private async recordBehaviourRuns(run: ExecutionRun, report: TerminalReport, script: string, deadlineMs: number | undefined): Promise<void> {
+    try {
+      const tests = namedTests(report.envelope as Record<string, unknown> | null);
+      // The base branch the review's checkout was made against, from the run's own launch facts.
+      const baseBranch = run.cloneRepo?.reviewBase;
+      if (tests.length === 0 || run.workdir === undefined || !baseBranch) return;
+      const stored = await this.withAccount(run.accountId, async (c) => ({
+        head: (await c.query<{ head_sha: string | null }>("SELECT head_sha FROM agent_runs WHERE account_id = $1 AND id = $2", [run.accountId, run.id])).rows[0]?.head_sha,
+        done: (await c.query("SELECT 1 FROM run_events WHERE account_id = $1 AND run_id = $2 AND kind = $3 LIMIT 1", [run.accountId, run.id, BEHAVIOUR_RUNS_EVENT])).rows.length > 0,
+      }));
+      // A replayed finalize does not run them again.
+      if (stored.done || !stored.head) return;
+      const handle = this.runs.get(run.id)?.handle ?? { runId: run.id, sandboxName: sandboxNameFor({ role: run.role, runId: run.id, accountId: run.accountId, repoId: run.repoId, pr: run.pr }) };
+      // Only the time really left in this step, the run's own end kept free: the verdict is never late for it, and no later step runs them again.
+      const limitMs = Math.min(BEHAVIOUR_RUNS_TOTAL_MS, deadlineMs === undefined ? BEHAVIOUR_RUNS_TOTAL_MS : deadlineMs - Date.now() - AFTER_BEHAVIOUR_RUNS_MS);
+      let text: string | null = behaviourRunsNoTime(tests.length);
+      if (limitMs >= BEHAVIOUR_RUNS_LEAST_MS) {
+        const raw = await this.deps.sandboxPort.runBehaviourTests?.(handle, { workdir: run.workdir, headSha: stored.head, baseBranch, script, tests, limitMs });
+        text = raw === undefined ? null : behaviourRunsSentence(raw, tests);
+      }
+      if (text !== null) await this.withAccount(run.accountId, (client) => insertRunEvent(client, run.accountId, run.id, BEHAVIOUR_RUNS_EVENT, { text }));
+    } catch (err) {
+      reportError(err, { stage: "run.behaviour_runs" });
+    }
   }
 
   private async recordOwnCheck(run: ExecutionRun, handle: SandboxHandle): Promise<void> {
