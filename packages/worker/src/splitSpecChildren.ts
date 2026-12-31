@@ -6,6 +6,7 @@ import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { readSpecBuildDecision } from "@fx/core/src/decisions/specBuildDial.js";
 import { SPLIT_BUDGET_SHORT_CODE } from "@fx/core/src/work-items/activity.js";
+import { numberedByDiscussionSql } from "@fx/core/src/work-items/buildIdentity.js";
 import { EnvelopeBelowFirstRunError, OverAccountBudgetError } from "@fx/api/src/errors.js";
 
 /**
@@ -48,8 +49,8 @@ export async function makeSplitChildrenByDial(pool: Pool, input: { accountId: st
     // that writes, before anything is claimed or written (the rows are read, not locked: this narrows the window to one transaction, it does not close it).
     const again = await readSpecBuildDecision(client, accountId, workItemId, { allowSplit: true });
     if (!again.go || !again.split) return { skip: "not_go" };
-    // Parts of an item with no issue could never be built (their parent's number is what they build on), so none are made.
-    const own = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = $2 AND gh_number IS NULL AND planned_pr_key IS NULL", [accountId, workItemId]);
+    // Parts of an item with no issue could never be built unless it goes by its discussion's number, so none are made. The same rule Approve asks.
+    const own = await client.query(`SELECT 1 FROM work_items w WHERE w.account_id = $1 AND w.id = $2 AND w.gh_number IS NULL AND w.planned_pr_key IS NULL AND NOT ${numberedByDiscussionSql("w")}`, [accountId, workItemId]);
     if (own.rows.length > 0) return { skip: "no_issue" };
     const existing = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND parent_id = $2 AND planned_pr_key IS NOT NULL LIMIT 1", [accountId, workItemId]);
     if (existing.rows.length > 0) return { skip: "has_children" };

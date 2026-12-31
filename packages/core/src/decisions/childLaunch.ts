@@ -391,7 +391,9 @@ export async function readChildLaunch(client: PoolClient, input: { accountId: st
     return { ...none, code, sentence: childLaunchSentence(code, titles), offers: code === 'parent_not_approved' ? 'parent' : null };
   }
   if (code === null || !isChildCode(code)) return { ...none, warning };
-  return { code, sentence: childLaunchSentence(sentenceKeyOf(code, titles), titles), offers: OFFERS[code] ?? null, warning, started: false };
+  // A follow-up is not a planned PR: its card says what happened to the item it came from.
+  const sentence = followUp && code === 'parent_closed' ? 'The item it came from was closed, so this follow-up cannot be approved.' : childLaunchSentence(sentenceKeyOf(code, titles), titles);
+  return { code, sentence, offers: OFFERS[code] ?? null, warning, started: false };
 }
 
 // ---- a person's launch ------------------------------------------------------------------------------------------------------------------------

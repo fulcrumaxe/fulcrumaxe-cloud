@@ -2339,7 +2339,7 @@ export function whyNoBuildButton(item, liveRun = false) {
   if (item.provenance !== "internal") return "This item came from someone outside your team, so a person has to move it from GitHub.";
   if (typeof item.repo_id !== "string" || item.repo_id === "") return "This item isn't linked to a repository, so nothing can be built from it.";
   // Re-spec and Back to discussion are still refused for an item without an issue, so neither is offered here.
-  if (item.parts_need_issue === true) return "This plan has several parts. That isn't possible yet for an item without a GitHub issue. Close it and open a GitHub issue with the same content.";
+  if (item.parts_need_issue === true) return "This plan has several parts, and this item has neither a GitHub issue nor a discussion number, so they can't be built. Close it and open a GitHub issue with the same content.";
   if (!canBeBuiltFrom(item)) return "This item has no GitHub issue and no approved proposal behind it, so the build can't start. Close it and open a GitHub issue with the same content.";
   return "Nothing is built from this kind of Spec. Close the item, or send it back to the panel.";
 }

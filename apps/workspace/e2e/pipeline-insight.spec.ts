@@ -730,6 +730,8 @@ test.describe("D#483 live parity: the notice, Check the build, the board's polli
     });
     await detail.evaluate((el) => { el.scrollTop = el.scrollHeight; });
     expect(await detail.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+    // The approve box for the open pull request is on the screen before anything is measured: the redraw then swaps it for one with a shorter hint.
+    await expect(tid(page, "pl-approve-btn")).toHaveText("Approve and review");
     // What the reader is looking at: the last History row, measured against the detail's own top edge.
     const seen = () =>
       page.evaluate(() => {
@@ -750,6 +752,24 @@ test.describe("D#483 live parity: the notice, Check the build, the board's polli
     expect(await detail.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
     expect(await tid(page, "pl-spec").evaluate((e) => (e as HTMLDetailsElement).open)).toBe(true);
     expect(await tid(page, "pl-panel").evaluate((e) => (e as HTMLDetailsElement).open)).toBe(true);
+  });
+
+  test("a redraw that makes a box above the reader a line shorter leaves what the reader is looking at where it was", async ({ page }) => {
+    const { mock } = await setup(page, { status: 200, json: OK }, "pr_opened");
+    await openDetail(page);
+    // The approve box for the open pull request is drawn; at Spec ready its hint is shorter.
+    await expect(tid(page, "pl-approve-btn")).toHaveText("Approve and review");
+    // The reader is in the middle of the card, under the approve box: the History heading at the top of the view, with room left to scroll.
+    await tid(page, "pl-detail").evaluate((el) => {
+      const mark = el.querySelector(".pl-runs") as HTMLElement;
+      el.scrollTop += mark.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    });
+    const seen = () => tid(page, "pl-detail").evaluate((el) => Math.round(el.querySelector(".pl-runs")!.getBoundingClientRect().top - el.getBoundingClientRect().top));
+    const before = await seen();
+    mock.stage = "spec_ready";
+    await page.clock.runFor(20_000);
+    await expect(tid(page, "pl-approve-btn")).toHaveText("Approve the Spec and build");
+    expect(Math.abs((await seen()) - before)).toBeLessThanOrEqual(4);
   });
 });
 

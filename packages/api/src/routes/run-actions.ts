@@ -14,7 +14,7 @@ import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { maxFixRounds } from "@fx/spend";
 import { advanceActionFor, FOLLOW_UP_CHILD_START_SUPPORTED } from "@fx/core/src/work-items/advance.js";
 import { specOfItemSql } from "@fx/core/src/work-items/stages.js";
-import { fromProposalSql, splitPlanSql } from "@fx/core/src/work-items/buildIdentity.js";
+import { fromProposalSql, numberedByDiscussionSql, PARENT_UNNUMBERED_SENTENCE, PARTS_UNNUMBERED_SENTENCE, splitPlanSql } from "@fx/core/src/work-items/buildIdentity.js";
 import { START_STALE_CODE, isStaleStart } from "@fx/core/src/runActions/staleStart.js";
 import { SubItemApprovalError } from "@fx/core/src/decisions/approveSubItem.js";
 import { readEscalation, readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
@@ -273,9 +273,10 @@ async function approve(ctx: RouteContext, id: string, shown?: number) {
   let spent = false;
   await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => {
     // The facts are the worker's (`performDriven`): a follow-up child carries its key (`child`) and its own kind and Spec, and has no discussion.
-    const { rows } = await client.query<{ stage: string; provenance: string; repo_id: string | null; gh_number: string | null; parent_gh_number: string | null; discussion_id: string | null; kind: string | null; has_spec: boolean; follow_up: boolean; child: boolean; parent_id: string | null; planned_pr_key: string | null; from_proposal: boolean; parts_without_issue: boolean }>(
+    const { rows } = await client.query<{ stage: string; provenance: string; repo_id: string | null; gh_number: string | null; parent_gh_number: string | null; discussion_id: string | null; kind: string | null; has_spec: boolean; follow_up: boolean; child: boolean; parent_id: string | null; planned_pr_key: string | null; from_proposal: boolean; parent_by_discussion: boolean | null; parts_without_issue: boolean }>(
       `SELECT w.stage, w.provenance, w.repo_id, w.gh_number, (SELECT p.gh_number FROM work_items p WHERE p.account_id = w.account_id AND p.id = w.parent_id AND w.planned_pr_key IS NOT NULL) AS parent_gh_number, w.discussion_id, CASE WHEN w.planned_pr_key IS NULL THEN d.kind ELSE w.kind END AS kind, (w.follow_up_id IS NOT NULL) AS follow_up,
-              (w.planned_pr_key IS NOT NULL) AS child, w.parent_id, w.planned_pr_key, ${fromProposalSql("w")} AS from_proposal, (w.gh_number IS NULL AND w.planned_pr_key IS NULL AND ${splitPlanSql("w")}) AS parts_without_issue,
+              (w.planned_pr_key IS NOT NULL) AS child, w.parent_id, w.planned_pr_key, ${fromProposalSql("w")} AS from_proposal, (SELECT ${numberedByDiscussionSql("p")} FROM work_items p WHERE p.account_id = w.account_id AND p.id = w.parent_id AND w.planned_pr_key IS NOT NULL) AS parent_by_discussion,
+              (w.gh_number IS NULL AND w.planned_pr_key IS NULL AND w.discussion_id IS NULL AND ${splitPlanSql("w")}) AS parts_without_issue,
               EXISTS (SELECT 1 FROM spec_versions s WHERE s.account_id = w.account_id AND s.erased_at IS NULL AND ${specOfItemSql("s", "w")}) AS has_spec
          FROM work_items w LEFT JOIN discussions d ON d.id = w.discussion_id
         WHERE w.id = $1`,
@@ -293,9 +294,9 @@ async function approve(ctx: RouteContext, id: string, shown?: number) {
     if (item.repo_id === null) throw new NoRepoError();
     // A planned PR child has no number of its own (it builds on its parent's issue), so the parent's number answers for it. A follow-up child is also answered by the advance table, with its own sentence.
     // With no number, only an item the product's approval of a proposal made goes on: the build identity's own rule.
-    if (item.child ? item.parent_gh_number === null && !item.follow_up : item.gh_number === null && !item.from_proposal) throw new NotApprovableError(item.child ? "the item this planned PR belongs to has no GitHub issue" : "work item has no GitHub issue");
+    if (item.child ? item.parent_gh_number === null && item.parent_by_discussion !== true : item.gh_number === null && !item.from_proposal) throw new NotApprovableError(item.child ? PARENT_UNNUMBERED_SENTENCE : "work item has no GitHub issue");
     // Refused here, before the approval writes its row and the parts with it.
-    if (item.parts_without_issue) throw new NotApprovableError("this plan has several parts, which is not possible yet for an item without a GitHub issue");
+    if (item.parts_without_issue) throw new NotApprovableError(PARTS_UNNUMBERED_SENTENCE);
     // A project that can never be installed: another review would end the same way, so the press is refused with the sentence the card and row show.
     if (item.stage === "needs_human") {
       const stop = await readEscalation(client, id);

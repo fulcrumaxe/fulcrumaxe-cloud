@@ -80,7 +80,9 @@ export async function loadBody(worker: AdvanceWorker | null, reader: IssueReader
   if (!item.repoId || !item.ghOwner || !item.ghName) return { ok: false, reason: "no_issue_link" };
   // S4-e: an item with no issue number is loaded only when a proposal backs it, and only for the triage; every later mode still needs the number.
   const fromProposal = item.ghNumber === null && item.proposal ? item.proposal : null;
-  if (item.ghNumber === null && fromProposal === null) return { ok: false, reason: (item.identityRefusal === "child_orphaned" ? "child_orphaned" : "no_issue_link") };
+  // A planned part or a follow-up of an item with no issue has neither: its own branch (from the build identity) is what it is built and reviewed on.
+  const unnumberedPart = item.child === true && item.branch !== undefined;
+  if (item.ghNumber === null && fromProposal === null && !unnumberedPart) return { ok: false, reason: (item.identityRefusal === "child_orphaned" ? "child_orphaned" : "no_issue_link") };
   // The one table (@fx/core work-items/advance.ts), the same one the route and the worker's perform ask, says whether this
   // stage and state can be advanced and by what. A later stage adds a mode here and a branch in the workflow.
   const verdict = advanceActionFor({ stage: item.stage, discussion_id: item.hasDiscussion ? "d" : null, kind: item.kind, has_spec: item.hasSpec, no_verdict_hold: item.reviewHold === true, ...(item.child === true ? { child: true } : {}), ...(item.followUp === true ? { follow_up: true } : {}) });

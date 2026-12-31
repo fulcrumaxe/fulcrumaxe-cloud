@@ -997,7 +997,9 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         [accountId, workItemId],
       );
       const hold = item.rows[0]?.stage === "needs_human" ? await readReviewHold(client, workItemId) : false;
-      return { role: role.rows[0]?.role, item: item.rows[0] ? { ...item.rows[0], issue_number: identity?.ok ? identity.identity.issueNumber : null, no_verdict_hold: hold } : undefined, live: Number(live.rows[0]?.n ?? 0), proposalOwner: owner.rows[0]?.owner_process ?? null };
+      // A planned part of an item with no issue has no number and no proposal of its own: the identity answering with its own branch is what says it can be built.
+      const unnumberedPart = identity?.ok === true && identity.identity.ownBranch !== undefined;
+      return { role: role.rows[0]?.role, item: item.rows[0] ? { ...item.rows[0], issue_number: identity?.ok ? identity.identity.issueNumber : null, unnumbered_part: unnumberedPart, no_verdict_hold: hold } : undefined,live: Number(live.rows[0]?.n ?? 0), proposalOwner: owner.rows[0]?.owner_process ?? null };
     });
     if (read.role !== "owner" && read.role !== "admin") return refused("principal_not_authorised");
     const item = read.item;
@@ -1010,7 +1012,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     if (item.provenance !== "internal") return refused("external_requires_human");
     if (item.repo_id === null) return refused("no_repo");
     // S4-e: an item approved from a proposal with no issue (a Discussion, a task, a docs/code/interview source) has no number; the proposal is its input.
-    if (item.issue_number === null && read.proposalOwner === null) return refused("no_issue_link");
+    if (item.issue_number === null && read.proposalOwner === null && !item.unnumbered_part) return refused("no_issue_link");
     const verdict = advanceActionFor({ ...item, ...(item.child ? { child: true } : {}) });
     if (!verdict.ok) return refused("not_advanceable");
     // A Re-spec is for the two stages a build starts from, and only while the newest Spec has no readable list (the same table and parser the route and the card ask).

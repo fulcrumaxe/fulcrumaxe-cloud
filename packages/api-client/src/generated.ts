@@ -243,6 +243,8 @@ export interface Operations {
         parent_issue_number?: (number) | (null);
         builds_without_issue?: true;
         parts_need_issue?: true;
+        discussion_number?: number;
+        follow_up_of?: string;
         title: string | null;
         stage: "triaged" | "discussing" | "spec_ready" | "in_progress" | "pr_opened" | "changes_requested" | "review_passed" | "needs_human" | "merged" | "closed_unmerged" | "closed";
         provenance: "internal" | "external";
@@ -279,6 +281,8 @@ export interface Operations {
       parent_issue_number?: (number) | (null);
       builds_without_issue?: true;
       parts_need_issue?: true;
+      discussion_number?: number;
+      follow_up_of?: string;
       title: string | null;
       stage: "triaged" | "discussing" | "spec_ready" | "in_progress" | "pr_opened" | "changes_requested" | "review_passed" | "needs_human" | "merged" | "closed_unmerged" | "closed";
       provenance: "internal" | "external";
@@ -331,6 +335,8 @@ export interface Operations {
       parent_issue_number?: (number) | (null);
       builds_without_issue?: true;
       parts_need_issue?: true;
+      discussion_number?: number;
+      follow_up_of?: string;
       title: string | null;
       stage: "triaged" | "discussing" | "spec_ready" | "in_progress" | "pr_opened" | "changes_requested" | "review_passed" | "needs_human" | "merged" | "closed_unmerged" | "closed";
       provenance: "internal" | "external";

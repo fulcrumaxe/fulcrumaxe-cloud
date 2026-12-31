@@ -7,13 +7,19 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { plannedFixture, TABLE, type PlannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
 import { makeSplitChildrenByDial } from "../src/splitSpecChildren.js";
 import { applyMappedEvent, mapEvent, type GithubPullRequestPayload } from "@fx/github";
-import { assembleFixPrompt, assembleReviewPrompt, loadReviewContext } from "@fx/pipeline";
+import { assembleFixPrompt, assembleReviewPrompt, loadReviewContext, triageIssueItem } from "@fx/pipeline";
+import { approveProposal } from "@fx/core/src/plan/approve.js";
+import { readSplitState, SPLIT_SETTLE_MS } from "@fx/core/src/work-items/splitComplete.js";
 import { startBuildForItem } from "@fx/pipeline/testing/build";
 import { createRecordingRunActionSignal } from "@fx/core/src/runActions/index.js";
 import { SESSION_COOKIE_NAME, signSession } from "@fx/core/src/auth/session.js";
+import { loadBody } from "../../../apps/web/lib/advanceSteps.js";
 import { handleApiRequest } from "../../api/src/handler.js";
 import { ROUTES } from "../../api/src/routes/index.js";
 import { runActionDeps } from "../../api/src/routes/run-actions.js";
+import { subItemApprovalDeps } from "../../api/src/routes/subItemApprovals.js";
+import { approveSubItem } from "@fx/core/src/decisions/approveSubItem.js";
+import { readChildLaunch } from "@fx/core/src/decisions/childLaunch.js";
 import { createRunActionFacade } from "../src/runActions.js";
 import { createAdvanceModule, type AdvanceModuleDeps, type AdvanceReviewDeps, type AdvanceStartArgs } from "../src/advance.js";
 import type { FixRoundHeadPorts } from "../src/fixRoundHeads.js";
@@ -31,6 +37,7 @@ describe("an item with no issue, from its build to its end [pg]", { timeout: 90_
   let writerPool: Pool;
   let appPool: Pool;
   let opsPool: Pool;
+  let receiptPool: Pool;
   beforeAll(async () => {
     process.env.FX_SESSION_SECRET = "s".repeat(32);
     adminPool = createPool(process.env.WORKER_DATABASE_URL!);
@@ -40,12 +47,22 @@ describe("an item with no issue, from its build to its end [pg]", { timeout: 90_
     opsPool = createPool(process.env.WORKER_DATABASE_URL_PLATFORM_OPS!);
     const signal = createRecordingRunActionSignal();
     runActionDeps.getRunActionSignal = () => signal;
+    // A follow-up's own Approve is the sub-item approval, made on the receipt login as the deployment wires it.
+    await admin.query("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fx_item_build_receipt') THEN CREATE ROLE fx_item_build_receipt LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; END IF; END $$");
+    await admin.query("GRANT app_user, receipt_writer_invoker TO fx_item_build_receipt");
+    const receipt = new URL(process.env.WORKER_DATABASE_URL_APP_USER!);
+    receipt.username = "fx_item_build_receipt";
+    receipt.password = "";
+    receiptPool = createPool(receipt.toString());
+    subItemApprovalDeps.getApprover = async () => (input) =>
+      approveSubItem({ pool: receiptPool, principal: input.principal, child: { buildSupported: true, room: async () => ({ fits: true, remainingUsd: 100, priceUsd: 1 }) } }, { workItemId: input.workItemId, key: input.key, ...(input.pressed === true ? { pressed: true } : {}) });
   });
   afterAll(async () => {
     delete process.env.FX_SESSION_SECRET;
     runActionDeps.getRunActionSignal = () => null;
     admin.release();
-    for (const p of [adminPool, writerPool, appPool, opsPool]) await p.end();
+    subItemApprovalDeps.getApprover = async () => null;
+    for (const p of [adminPool, writerPool, appPool, opsPool, receiptPool]) await p.end();
   });
 
   /** The card's Approve, through the real route. */
@@ -129,6 +146,8 @@ describe("an item with no issue, from its build to its end [pg]", { timeout: 90_
     const f = await plannedFixture(admin, appPool, { dial: null, weeklyUsd: null });
     await admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets', execution_mode = 'sandbox' WHERE id = $1", [f.t.repoId]);
     await admin.query("UPDATE agent_runs SET status = 'cancelled' WHERE account_id = $1 AND status IN ('pending', 'running')", [f.t.accountId]);
+    // Room for a split parent's limit, which the person's approval sizes and writes.
+    await admin.query("UPDATE accounts SET model_budget_usd_month = 500 WHERE id = $1", [f.t.accountId]);
     return f;
   }
 
@@ -191,20 +210,192 @@ describe("an item with no issue, from its build to its end [pg]", { timeout: 90_
       [id],
     )).rows).toEqual([]);
 
-  it("an item with no issue whose Spec plans several parts is not approved: 409, and no parts, approval, limit or request", async () => {
+  const partsOf = async (id: string) =>
+    (await admin.query<{ id: string; k: string; envelope_id: string | null }>("SELECT id, planned_pr_key AS k, envelope_id FROM work_items WHERE parent_id = $1 ORDER BY planned_pr_key", [id])).rows;
+  const dto = async (f: PlannedFixture, id: string) => withTenant(appPool, f.t.accountId, (c) => c.query("SELECT 1")).then(async () => {
+    const h = new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession({ accountId: f.t.accountId, userId: f.t.userId })}` });
+    const res = await handleApiRequest(new Request(`http://localhost/api/v1/work-items/${id}`, { headers: h }), appPool, opsPool, ROUTES);
+    return (await res.json()) as Record<string, unknown>;
+  });
+  const refusalOf = async (res: Response) => [res.status, ((await res.json()) as { error: { message: string } }).error.message];
+
+  /** A reviewer's follow-up recorded on a run, and the item a person makes of it. */
+  async function followUpItem(f: PlannedFixture, runId: string): Promise<string> {
+    await withTenant(writerPool, f.t.accountId, (c) => c.query("SELECT follow_ups_record($1, $2::jsonb)", [runId, JSON.stringify([{ title: "Add a retry", why: "it can time out" }])]));
+    const recorded = (await admin.query<{ id: string }>("SELECT id FROM work_item_follow_ups WHERE source_run_id = $1", [runId])).rows[0]!.id;
+    return (await withTenant(appPool, f.t.accountId, f.t.userId, (c) => c.query<{ o_child_id: string }>("SELECT * FROM follow_up_child_create($1)", [recorded]))).rows[0]!.o_child_id;
+  }
+
+  /** The whole way of that item: the person's Approve, its short Spec, the build on its own branch, its pull request, the reviews' context and the merge. */
+  async function takeFollowUpThrough(f: PlannedFixture, id: string, pr: number): Promise<void> {
+    // What a follow-up's Approve asks of the item it came from, with an issue or without: its spend limit (given before its work started) and the finished
+    // run that wrote its approved Spec, which the Spec step leaves and this harness writes.
+    await admin.query(
+      `INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, spec_version_id)
+       SELECT s.account_id, s.work_item_id, 'project-manager', 'production', 'succeeded', s.id FROM spec_versions s
+        WHERE s.work_item_id = (SELECT parent_id FROM work_items WHERE id = $1) ORDER BY s.version DESC LIMIT 1`,
+      [id],
+    );
+    const approved = await approveByRoute(f, id);
+    expect([approved.status, approved.status === 202 ? "" : await approved.text()]).toEqual([202, ""]);
+    const performed = await performFiled(id);
+    expect(performed.outcome).toMatchObject({ advance: "started" });
+    const branch = `fx/${id}-g1`;
+    expect(performed.loaded).toMatchObject({ followUp: true, ghNumber: null, branch });
+    // The load the workflow runs: the short Spec is written from the follow-up's own words, with no issue read.
+    expect(await loadBody({ advanceLoadItem: async () => performed.loaded } as never, null, f.t.accountId, id)).toMatchObject({ ok: true, mode: "light", followUp: true });
+    await admin.query(
+      `INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, 'Add the retry.', encode(sha256(convert_to('Add the retry.', 'UTF8')), 'hex'), 'system', '{}')`,
+      [f.t.accountId, id],
+    );
+    await admin.query("UPDATE work_items SET stage = 'spec_ready' WHERE id = $1", [id]);
+    const built = await build(f, id);
+    expect(built.out).toMatchObject({ status: "started", branch });
+    expect(built.requests[0]!.prompt).not.toMatch(/issue #|#null|#undefined|fx\/issue-|\bdiscussion #?\d|\b(?:Closes|Fixes|Resolves|Refs) #/i);
+    await writeRunStatus(writerPool, { accountId: f.t.accountId, runId: built.runId, from: "running", to: "succeeded", result: { envelope: { summary: "built" } } });
+    await deliver(f, branch, "opened", pr);
+    expect(await loadReviewContext(writerPool, f.t.accountId, id)).toMatchObject({ ok: true, ctx: { issue: null, branch, child: true } });
+    await deliver(f, branch, "closed", pr);
+    expect(["merged", "closed"]).toContain(await stageOf(id));
+    await admin.query("UPDATE run_action_requests SET state = 'done', claimed_until = NULL, finished_at = now() WHERE target_id = $1", [id]);
+  }
+
+  it("a follow-up of a whole item with no issue, after that item merged, is built on its own branch and merged; once the item is closed it is refused, as with an issue", async () => {
+    const f = await account();
+    const id = await proposalItem(f);
+    // The limit the proposal's approval gives an item, before any work: its follow-ups draw on it.
+    const limit = randomUUID();
+    await admin.query("UPDATE work_items SET stage = 'triaged' WHERE id = $1", [id]);
+    await admin.query("INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) VALUES ($1, $2, NULL, 'batch', 20, 1, $3)", [limit, f.t.accountId, f.t.userId]);
+    await withTenant(appPool, f.t.accountId, f.t.userId, (c) => c.query("SELECT work_item_set_envelope($1, $2)", [id, limit]));
+    await admin.query("UPDATE work_items SET stage = 'spec_ready' WHERE id = $1", [id]);
+    expect((await approveByRoute(f, id)).status).toBe(202);
+    await performFiled(id);
+    const built = await build(f, id);
+    await writeRunStatus(writerPool, { accountId: f.t.accountId, runId: built.runId, from: "running", to: "succeeded", result: { envelope: { summary: "built" } } });
+    await deliver(f, `fx/${id}-g1`, "opened");
+    await deliver(f, `fx/${id}-g1`, "closed");
+    await admin.query("UPDATE run_action_requests SET state = 'done', claimed_until = NULL, finished_at = now() WHERE target_id = $1", [id]);
+    const child = await followUpItem(f, built.runId);
+    const number = Number((await admin.query<{ n: string }>("SELECT d.number::text AS n FROM work_items w JOIN discussions d ON d.id = w.discussion_id WHERE w.id = $1", [id])).rows[0]!.n);
+    expect(await dto(f, child)).toMatchObject({ discussion_number: number, follow_up_of: id, builds_without_issue: true, issue_number: null });
+    // A person's close means "not wanted": the follow-up stops too, and its card says why.
+    await admin.query("UPDATE work_items SET stage = 'closed' WHERE id = $1", [id]);
+    expect(await refusalOf(await approveByRoute(f, child))).toEqual([409, expect.stringContaining("is closed")]);
+    expect(await withTenant(appPool, f.t.accountId, f.t.userId, (c) => readChildLaunch(c, { accountId: f.t.accountId, childId: child, person: true, followUps: true }))).toMatchObject({ code: "parent_closed", sentence: "The item it came from was closed, so this follow-up cannot be approved." });
+    await admin.query("UPDATE work_items SET stage = 'merged' WHERE id = $1", [id]);
+    await takeFollowUpThrough(f, child, PR + 5);
+    expect((await admin.query("SELECT count(*)::int AS n FROM work_items WHERE (id = $1 OR parent_id = $1) AND gh_number IS NOT NULL", [id])).rows).toEqual([{ n: 0 }]);
+  });
+
+  it("an item with no issue, through the real steps (proposal approved, triage, a Spec in parts): it has its discussion number before its parts have branches, and each part is built on its own", async () => {
+    const f = await account();
+    const proposalId = randomUUID();
+    await admin.query(
+      `INSERT INTO proposals (id, account_id, repo_id, dedupe_key, sources, discussion_number, title, summary, provenance, owner_process, state)
+       VALUES ($1, $2, $3, 'gh:discussion:7', '{github_discussion}', 7, 'A change in two parts', 'the summary', 'external', 'product', 'new')`,
+      [proposalId, f.t.accountId, f.t.repoId],
+    );
+    const approved = await approveProposal({ pool: appPool, principal: { accountId: f.t.accountId, userId: f.t.userId } }, proposalId, async () => undefined);
+    const triaged = await triageIssueItem(writerPool, f.t.accountId, {
+      workItemId: approved.work_item_id, title: "A change in two parts", body: "SUMMARY:\nwhat the person approved", category: "feature", sourceEventId: `proposal:${proposalId}`, repoId: f.t.repoId, login: "fx-proposal-approval", number: null,
+    });
+    const root = triaged.workItemId!;
+    const own = (await admin.query<{ n: string }>("SELECT d.number::text AS n FROM work_items w JOIN discussions d ON d.id = w.discussion_id WHERE w.id = $1", [root])).rows;
+    expect(own).toHaveLength(1);
+    const number = Number(own[0]!.n);
+    // No branch has been named for anything yet.
+    expect((await admin.query("SELECT 1 FROM run_events WHERE account_id = $1 AND kind IN ('build.branch', 'child.binding')", [f.t.accountId])).rows).toEqual([]);
+
+    // The Spec step is a model's: its result is written as it leaves it.
+    await admin.query(
+      `INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, 'In parts.', encode(sha256(convert_to('In parts.', 'UTF8')), 'hex'), 'system', $3::jsonb)`,
+      [f.t.accountId, root, JSON.stringify({ planned_prs: TABLE.slice(0, 2) })],
+    );
+    await admin.query("UPDATE work_items SET stage = 'spec_ready' WHERE id = $1", [root]);
+    expect(await dto(f, root)).toMatchObject({ discussion_number: number, builds_without_issue: true, issue_number: null });
+    const pressed = await approveByRoute(f, root);
+    expect([pressed.status, pressed.status === 202 ? "" : await pressed.text()]).toEqual([202, ""]);
+    const parts = await partsOf(root);
+    expect(parts).toHaveLength(2);
+    // What the launch of a part does: it joins the parent's spend limit.
+    await admin.query("UPDATE work_items c SET envelope_id = p.envelope_id FROM work_items p WHERE p.id = c.parent_id AND c.parent_id = $1", [root]);
+
+    const branches: string[] = [];
+    let partRun = "";
+    for (const [i, part] of parts.entries()) {
+      const card = await dto(f, part.id);
+      expect(card).toMatchObject({ discussion_number: number, builds_without_issue: true, issue_number: null, parent_issue_number: null });
+      const built = await build(f, part.id);
+      const branch = `fx/${part.id}-g1`;
+      expect(built.out).toMatchObject({ status: "started", branch });
+      expect(built.requests[0]!.prompt).toContain(branch);
+      // No number of any kind for the builder to cite: not an issue's, and not the discussion's.
+      expect(built.requests[0]!.prompt).not.toMatch(/issue #|#null|#undefined|fx\/issue-|\bdiscussion #?\d|\b(?:Closes|Fixes|Resolves|Refs) #/i);
+      expect((await admin.query("SELECT payload->>'branch' AS b FROM run_events WHERE run_id = $1 AND kind = 'child.binding'", [built.runId])).rows).toEqual([{ b: branch }]);
+      await writeRunStatus(writerPool, { accountId: f.t.accountId, runId: built.runId, from: "running", to: "succeeded", result: { envelope: { summary: "built" } } });
+      partRun = built.runId;
+      await deliver(f, branch, "opened", PR + i);
+      const loaded = await loadReviewContext(writerPool, f.t.accountId, part.id);
+      expect(loaded).toMatchObject({ ok: true, ctx: { issue: null, branch, child: true } });
+      const prompt = assembleReviewPrompt({ role: "code-reviewer", owner: "acme", name: "widgets", issue: null, pr: PR + i, headSha: HEAD, baseRef: "main", branch, version: 1, spec: "Do the thing." }).prompt;
+      expect(prompt).not.toMatch(/issue #|#null|#undefined|fx\/issue-/i);
+      const fixText = assembleFixPrompt({ child: true, owner: "acme", name: "widgets", issue: null, branch, pr: PR + i, headSha: HEAD, version: 1, spec: "Do the thing.", findings: [{ role: "code-reviewer", verdict: "needs-fix", findings: ["src/a.ts: no"] }] } as never).prompt;
+      expect(fixText).not.toMatch(/issue #|#null|#undefined|fx\/issue-/i);
+      branches.push(branch);
+    }
+    expect(new Set(branches).size).toBe(2);
+
+    for (const [i, part] of parts.entries()) {
+      await deliver(f, branches[i]!, "closed", PR + i);
+      expect(["merged", "closed"]).toContain(await stageOf(part.id));
+    }
+    // The job that carried the approval out ends its request; this harness only calls its work.
+    await admin.query("UPDATE run_action_requests SET state = 'done', claimed_until = NULL, finished_at = now() WHERE target_id = $1", [root]);
+    const splitState = () => withTenant(writerPool, f.t.accountId, (c) => readSplitState(c, f.t.accountId, root, Date.now() + SPLIT_SETTLE_MS + 60_000));
+    // A follow-up of a part holds the split item until it too is built and merged.
+    const follow = await followUpItem(f, partRun);
+    expect(await splitState()).toMatchObject({ state: "moving" });
+    expect(await dto(f, follow)).toMatchObject({ discussion_number: number, follow_up_of: root, builds_without_issue: true, issue_number: null, parent_issue_number: null });
+    await takeFollowUpThrough(f, follow, PR + 5);
+    expect(await splitState()).toMatchObject({ state: "done", issue: null });
+    expect((await admin.query("SELECT count(*)::int AS n FROM work_items WHERE (id = $1 OR parent_id = $1) AND gh_number IS NOT NULL", [root])).rows).toEqual([{ n: 0 }]);
+  });
+
+  it("old data with neither an issue nor a discussion number is not approved, and the dial makes no parts", async () => {
     const f = await account();
     const id = await splitItem(f);
-    const res = await approveByRoute(f, id);
-    expect([res.status, ((await res.json()) as { error: { code: string } }).error.code]).toEqual([409, "not_approvable"]);
+    await admin.query("UPDATE work_items SET discussion_id = NULL WHERE id = $1", [id]);
+    expect(await refusalOf(await approveByRoute(f, id))).toEqual([409, expect.stringContaining("neither a GitHub issue nor a discussion number")]);
+    expect(await dto(f, id)).toMatchObject({ parts_need_issue: true });
+    expect(await dto(f, id)).not.toHaveProperty("discussion_number");
+    await admin.query("INSERT INTO decision_settings (account_id, repo_id, decision_type, disposition, preset, version, changed_by) VALUES ($1, $2, 'approve_spec_build', 'act', 'balanced', 1, $3)", [f.t.accountId, f.t.repoId, f.t.userId]);
+    expect(await makeSplitChildrenByDial(writerPool, { accountId: f.t.accountId, userId: f.t.userId, workItemId: id })).toHaveProperty("skip");
     await nothingMade(id);
   });
 
-  it("the Spec-build dial makes no parts for it either", async () => {
+  it("an item with a discussion but no approved proposal behind it: the dial makes no parts, no approval and no limit, as Approve refuses it", async () => {
     const f = await account();
     const id = await splitItem(f);
+    await admin.query("UPDATE proposals SET work_item_id = NULL WHERE work_item_id = $1", [id]);
+    expect((await approveByRoute(f, id)).status).toBe(409);
     await admin.query("INSERT INTO decision_settings (account_id, repo_id, decision_type, disposition, preset, version, changed_by) VALUES ($1, $2, 'approve_spec_build', 'act', 'balanced', 1, $3)", [f.t.accountId, f.t.repoId, f.t.userId]);
     expect(await makeSplitChildrenByDial(writerPool, { accountId: f.t.accountId, userId: f.t.userId, workItemId: id })).toEqual({ skip: "no_issue" });
     await nothingMade(id);
+  });
+
+  it("a part whose parent has neither is refused with that sentence, and no branch is named", async () => {
+    const f = await account();
+    const id = await splitItem(f);
+    expect((await approveByRoute(f, id)).status).toBe(202);
+    const [part] = await partsOf(id);
+    await admin.query("UPDATE work_items c SET envelope_id = p.envelope_id FROM work_items p WHERE p.id = c.parent_id AND c.parent_id = $1", [id]);
+    await admin.query("UPDATE work_items SET discussion_id = NULL WHERE id = $1", [id]);
+    const built = await build(f, part!.id);
+    expect(built.out).toEqual({ status: "refused", reason: "no_issue_link" });
+    expect(built.requests).toEqual([]);
+    expect(await refusalOf(await approveByRoute(f, part!.id))).toEqual([409, expect.stringContaining("neither a GitHub issue nor a discussion number")]);
+    expect(await dto(f, part!.id)).not.toHaveProperty("builds_without_issue");
   });
 
   it("is built on fx/<work item id>-g1, gets its pull request from that branch, takes a fix round on it, merges and ends", async () => {

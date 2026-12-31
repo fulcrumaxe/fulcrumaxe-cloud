@@ -19,7 +19,7 @@ import { loadPlanData } from '@fx/plan-data';
 import { mayOpenPublicPullRequest, mayPushHeldUpdate, mayPushRefusedUpdate, mayRetryPublish, readRetryFacts, type RetryFacts } from '../repos/planePushRecord.js';
 import { parseAcceptanceScope } from '../specs/acceptanceScope.js';
 import { ADVANCE_PANEL_KINDS, advanceActionFor, type AdvanceFacts } from './advance.js';
-import { fromProposalSql } from './buildIdentity.js';
+import { fromProposalSql, numberedByDiscussionSql, PARENT_UNNUMBERED_SENTENCE as PARENT_UNNUMBERED } from './buildIdentity.js';
 import { reviewFixRoundsSql } from './driverEvents.js';
 import { QUEUE_ESCALATION_CODES, readEscalationCode } from './reviewHold.js';
 import { STACKED_MERGED_OFF_MAIN } from './stackedMerge.js';
@@ -78,6 +78,8 @@ export interface OperatorFacts extends AdvanceFacts {
   child?: boolean;
   /** A planned PR child's parent's issue number, or null when the parent has none or is gone. Read only for a child. */
   parent_gh_number?: string | number | null;
+  /** A planned PR child's parent has no issue and goes by its discussion's number (`numberedByDiscussionSql`). Read only for a child. */
+  parent_by_discussion?: boolean | null;
   /** The product's approval of a proposal made the item (`fromProposalSql`): it is driven without an issue number of its own. Absent: unknown, and an item with none is refused. */
   from_proposal?: boolean;
   /** Any agent run of the item is pending, running or paused. */
@@ -128,7 +130,7 @@ export function operatorVerdict(action: OperatorAction, f: OperatorFacts): Opera
     if (f.repo_id === null) return no('no_repo', 'work item has no repository');
     // A planned PR child builds on its parent's issue, so that number answers for it; the sentence names the parent when that is what is missing.
     if (f.child === true) {
-      if (f.parent_gh_number === undefined || f.parent_gh_number === null) return no('no_issue', 'the item this planned PR belongs to has no GitHub issue');
+      if ((f.parent_gh_number === undefined || f.parent_gh_number === null) && f.parent_by_discussion !== true) return no('no_issue', PARENT_UNNUMBERED);
       // With no number, an item the product's approval of a proposal made goes on: the build identity's own rule (`fromProposalSql`). Absent: unknown, and refused.
     } else if (f.gh_number === null && f.from_proposal !== true) return no('no_issue', 'work item has no GitHub issue');
   }
@@ -234,6 +236,7 @@ export async function readOperatorFacts(client: PoolClient, workItemId: string, 
     `SELECT w.account_id, w.stage, w.provenance, w.repo_id, w.gh_number, w.discussion_id, CASE WHEN w.planned_pr_key IS NULL THEN d.kind ELSE w.kind END AS kind, (w.follow_up_id IS NOT NULL) AS follow_up,
             (w.planned_pr_key IS NOT NULL) AS child, (SELECT p.gh_number FROM work_items p WHERE p.account_id = w.account_id AND p.id = w.parent_id AND w.planned_pr_key IS NOT NULL) AS parent_gh_number,
             (w.planned_pr_key IS NULL AND ${fromProposalSql('w')}) AS from_proposal,
+            (SELECT ${numberedByDiscussionSql('p')} FROM work_items p WHERE p.account_id = w.account_id AND p.id = w.parent_id AND w.planned_pr_key IS NOT NULL) AS parent_by_discussion,
             EXISTS (SELECT 1 FROM spec_versions s WHERE s.account_id = w.account_id AND s.erased_at IS NULL AND ${specOfItemSql('s', 'w')}) AS has_spec,
             (SELECT s.frontmatter -> 'acceptance_files' FROM spec_versions s WHERE s.work_item_id = w.id AND s.erased_at IS NULL ORDER BY s.version DESC LIMIT 1) AS acceptance_files,
             EXISTS (SELECT 1 FROM agent_runs r WHERE r.work_item_id = w.id AND r.status NOT IN ('succeeded', 'failed', 'timed_out', 'killed_spend', 'refused_spend', 'cancelled')) AS live_run,
