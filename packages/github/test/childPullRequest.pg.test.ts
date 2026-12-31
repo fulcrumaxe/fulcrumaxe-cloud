@@ -236,6 +236,20 @@ describe('a planned PR child maps from its pull request by the run\'s recorded b
     await expect(withTenant(appUserPool, g.t.accountId, (c) => recordChildPullRequest(c, g.t.accountId, run, 'fx/issue-41', 7))).rejects.toThrow();
   });
 
+  it('a run-shaped branch whose id begins with digits is not a child name: neither writer takes it from another run, and a planned child\'s own name still passes', async () => {
+    // A random id begins with eight digits about once in forty-three: fixed here, so the case is met on every run.
+    const stranger = 'fx/12345678-1234-4123-8123-123456789abc-g1';
+    const g = await plannedFixture(admin, appUserPool, { dial: null, weeklyUsd: null });
+    const run = nonChildUuid();
+    await admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status) VALUES ($1, $2, $3, 'executor', 'production', 'running')`, [run, g.t.accountId, g.kids.api]);
+    const asRun = <T>(fn: (c: PoolClient) => Promise<T>) => withTenant(appUserPool, g.t.accountId, fn);
+    await expect(asRun((c) => recordChildBranch(c, g.t.accountId, run, stranger))).rejects.toThrow(/not a child branch/);
+    await expect(asRun((c) => recordChildPullRequest(c, g.t.accountId, run, stranger, 7))).rejects.toThrow(/invalid input/);
+    expect(await bindings(run)).toEqual([]);
+    expect(await asRun((c) => recordChildBranch(c, g.t.accountId, run, 'fx/41-api'))).toBe(true);
+    expect(await asRun((c) => recordChildPullRequest(c, g.t.accountId, run, 'fx/41-api', 7))).toBe(true);
+  });
+
   it('S5b2c2-7: two deliveries at once record one number', async () => {
     const g = await plannedFixture(admin, appUserPool, { dial: null, weeklyUsd: null });
     const run = randomUUID();
