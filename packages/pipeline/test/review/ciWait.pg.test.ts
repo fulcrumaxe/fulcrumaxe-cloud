@@ -887,7 +887,7 @@ describe("a paired item: the wait reads the public pull request's CI", () => {
 
 describe("the merge gate's SQL reads an `unverifiable` list as the reader does", () => {
   const read = async (envelope: unknown) =>
-    (await h.admin.query<{ unread: boolean; word: string }>(`SELECT ${unreadUnverifiableSql("r")} AS unread, ${rejectionWordSql("r")} AS word FROM (SELECT $1::jsonb AS envelope) r`, [JSON.stringify(envelope)])).rows[0]!;
+    (await h.admin.query<{ unread: boolean; word: string }>(`SELECT ${unreadUnverifiableSql("r")} AS unread, ${rejectionWordSql("r")} AS word FROM (SELECT 'code-reviewer' AS role, 'succeeded' AS status, $1::jsonb AS envelope) r`, [JSON.stringify(envelope)])).rows[0]!;
 
   it("a criterion of white space only is unreadable in both, for every character `trim` takes off", async () => {
     const spaces = Array.from({ length: 0x10000 }, (_, i) => String.fromCharCode(i)).filter((c) => c.trim() === "");

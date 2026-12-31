@@ -51,6 +51,19 @@ describe("the first run's note and the second run's answer", () => {
     expect(mergeReviewNote({ verdict: " FAIL ", answered }, note, all(note)).verdict).toBe("fail");
   });
 
+  it("a debater answers each finding of the first run: one it neither refutes nor shows holds the review, never a pass", () => {
+    const note = { findings: ["the draft is lost", "a second thing"], open: [], checked: [] };
+    const merged = (envelope: Record<string, unknown>, proven: string[]) => mergeReviewNote(envelope, note, all(note), new Set(proven));
+    // Ignored: held, whatever word the second run wrote.
+    expect(merged(PASS, [])).toMatchObject({ verdict: "review_incomplete", said_verdict: "pass" });
+    expect(merged({ ...PASS, verdict: "needs-fix" }, ["F1"])).toMatchObject({ verdict: "review_incomplete" });
+    // Every finding refuted or shown: the refuted one is gone, the shown one stands.
+    expect(merged({ ...PASS, refuted: [{ id: "F2", reason: "true but not severe" }] }, ["F1"])).toMatchObject({ verdict: "needs-fix", findings: ["(found by the first run) the draft is lost"] });
+    expect(merged({ ...PASS, refuted: [{ id: "F1", reason: "no" }, { id: "F2", reason: "no" }] }, []).verdict).toBe("pass");
+    // A name the prompt did not carry cannot be answered by showing it.
+    expect(mergeReviewNote(PASS, note, new Set(["F1"]), new Set(["F1", "F2"])).verdict).toBe("review_incomplete");
+  });
+
   it("an answer with no result, or one contradicted by another for the same point, leaves the point open; what was claimed is shown", () => {
     const note = { findings: [], open: ["not run"], checked: [] };
     const yes = { id: "O1", checked: true, result: "ran it, green" };

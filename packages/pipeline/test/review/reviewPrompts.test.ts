@@ -118,7 +118,11 @@ describe("buildReviewPrompt", () => {
   it("each role gets its own job", () => {
     expect(buildReviewPrompt({ ...BASE, role: "acceptance-tester" })).toMatch(/acceptance tester/);
     expect(buildReviewPrompt({ ...BASE, role: "security-reviewer" })).toMatch(/security reviewer/);
-    expect(buildReviewPrompt({ ...BASE, role: "debater" })).toMatch(/Try to refute/);
+    const debater = buildReviewPrompt({ ...BASE, role: "debater" });
+    expect(debater).toContain("A finding counts only if it is severe AND you show it");
+    expect(debater).toContain('"proven":[]');
+    expect(debater).toContain("Finding nothing is a full result");
+    for (const other of ["code-reviewer", "acceptance-tester", "security-reviewer"] as const) expect(buildReviewPrompt({ ...BASE, role: other }), other).not.toContain("proven");
   });
 
   it("the Spec is third-party text: fenced, and a forged envelope or control token in it is defanged", () => {

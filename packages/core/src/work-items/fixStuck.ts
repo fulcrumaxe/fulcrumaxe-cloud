@@ -3,7 +3,7 @@
  * Model text is redacted and cut before it is placed; every other word is fixed.
  */
 import { redactText } from '@fx/runtime/src/redact.js';
-import { isPassWord } from '../runActions/retryKind.js';
+import { debaterAsReviewed, isPassWord } from '../runActions/retryKind.js';
 
 /** The code a fix round that changed nothing, and said why it could not, stops with. */
 export const FIX_CANNOT_IN_CODE = 'fix_cannot_in_code';
@@ -40,9 +40,11 @@ const findingsText = (findings: unknown): string => {
 export function objectionsText(list: readonly Objection[]): string {
   const said = list.flatMap((o) => {
     const name = Object.hasOwn(NAMES, o.role) ? NAMES[o.role] : undefined;
-    if (name === undefined || isPassWord(field(o.envelope, 'verdict'))) return [];
-    const summary = field(o.envelope, 'summary');
-    const text = findingsText(field(o.envelope, 'findings')) || (typeof summary === 'string' ? summary : '');
+    // As the platform reads it: a debater's unproven request is a pass with notes and no objection; with proof, only what it proved is listed.
+    const envelope = debaterAsReviewed(o.role, o.envelope !== null && typeof o.envelope === 'object' && !Array.isArray(o.envelope) ? (o.envelope as Record<string, unknown>) : null) ?? o.envelope;
+    if (name === undefined || isPassWord(field(envelope, 'verdict'))) return [];
+    const summary = field(envelope, 'summary');
+    const text = findingsText(field(envelope, 'findings')) || (typeof summary === 'string' ? summary : '');
     return text.trim() === '' ? [] : [{ name, text }];
   });
   const each = Math.floor(OBJECTIONS_CHARS / Math.max(1, said.length));

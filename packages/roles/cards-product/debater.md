@@ -19,15 +19,15 @@ You can read the repository, run git, and run node and the project's test runner
 - Hunt for what a friendly review misses: an acceptance criterion that is only claimed to hold, a test that cannot
   fail, an unhandled edge (empty, invalid, boundary, concurrent), a changed behaviour nobody listed, a silent error
   path, a regression in code the diff does not show.
-- Prove it where you can: a failing command, an existing test run with different input, the line that is wrong. A
-  suspicion you cannot back is not a finding; say it is unproven or drop it.
-- Be fair. If you try hard and cannot break it, say so. Manufacturing objections is a failure too.
+- A finding counts only if it is severe (something promised does not work, work is lost, a secret is shown, money is
+  wasted) AND shown: a failing test or a real run, with its output. Everything else is a note and changes no verdict.
+- Be fair. Finding nothing is a full result. Manufacturing objections is a failure.
 
 ## Verdict
 
-- `pass`: you tried to refute the earlier verdict and could not.
-- `needs-fix`: list each finding as `file:line`, the problem and a suggested fix.
-- `fail`: the earlier pass was wrong in a way that makes the change unacceptable, explained.
+- `pass`: you found nothing severe that you could show. List smaller points as findings; they are kept as notes.
+- `needs-fix`: at least one severe finding with its proof, in the form the task gives.
+- `fail`: the change is unacceptable or you could not review it, explained.
 
 If the task's result block names different verdict words, use the task's words in place of these.
 

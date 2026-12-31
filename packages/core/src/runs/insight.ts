@@ -3,6 +3,7 @@ import { checkNotRunReason, readCheckFailedFiles, type CheckNotRunReason } from 
 import { checkFailureFiles } from '../work-items/checkFailure.js';
 import { NotFoundError } from '../tenancy/errors.js';
 import { withTenant } from '../tenancy/withTenant.js';
+import { debaterWithoutProofSql } from '../runActions/retryKind.js';
 import { resolveRunLimits } from '../run-limits/resolve.js';
 import type { RunLimits } from '../run-limits/types.js';
 import { RUNNER_EVENT_KIND } from '../onboarding/previewProgress.js';
@@ -217,7 +218,8 @@ export async function getRunInsight(ctx: RunsReadCtx, id: string): Promise<RunIn
                 usd, tokens_in, tokens_out, created_at, started_at, ended_at, dispatch_pr_number::text AS dispatch_pr_number,
                 (envelope IS NOT NULL AND jsonb_typeof(envelope) = 'object') AS has_envelope,
                 left(envelope->>'summary', $2::int) AS summary,
-                left(envelope->>'verdict', 25) AS verdict,
+                -- A debater that asked for changes and proved nothing is told apart here, so false alarms can be counted.
+                CASE WHEN ${debaterWithoutProofSql('agent_runs')} THEN 'needs-fix-unproven' ELSE left(envelope->>'verdict', 25) END AS verdict,
                 left(envelope->>'branch', 201) AS branch,
                 -- A runner executor's pull request is the one the cloud's own done recorded (gap G9); the agent's envelope is the fallback.
                 COALESCE(${RUNNER_VERDICT_PR_SQL},

@@ -164,7 +164,7 @@ export const activityResponseSchema = z.object({
   reviews: z.array(z.object({
     head: z.string(),
     at: z.string(),
-    reviewers: z.array(z.object({ role: z.string(), verdict: z.enum(["pass", "not-counted", "needs-fix", "fail", "unverifiable", "running", "none"]), findings: z.array(z.string()).max(10), findings_more: z.number().int().min(0), findings_unshown: z.number().int().min(0), summary: z.string().nullable(), not_checked: z.string().nullable(), unverified: z.array(z.string()).max(10), earlier_asked_changes: z.boolean(), earlier_findings: z.array(z.string()).max(10), earlier_findings_more: z.number().int().min(0), earlier_findings_unshown: z.number().int().min(0) })),
+    reviewers: z.array(z.object({ role: z.string(), verdict: z.enum(["pass", "unproven", "not-counted", "needs-fix", "fail", "unverifiable", "running", "none"]), findings: z.array(z.string()).max(10), findings_more: z.number().int().min(0), findings_unshown: z.number().int().min(0), summary: z.string().nullable(), not_checked: z.string().nullable(), unverified: z.array(z.string()).max(10), earlier_asked_changes: z.boolean(), earlier_findings: z.array(z.string()).max(10), earlier_findings_more: z.number().int().min(0), earlier_findings_unshown: z.number().int().min(0) })),
   })).max(5).optional(),
   // D#598 P8c-3: present only while a setup request holds the item. `sentence` is the request's status sentence (null when it has none: a withdrawn request, or one that closed meanwhile; the card then shows its own pause line).
   setup_pause: z.object({ state: z.enum(["open", "withdrawn"]), sentence: z.string().nullable() }).nullable().optional(),

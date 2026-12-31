@@ -54,6 +54,7 @@ export function workItemLineText(workItem) {
 }
 
 const VERDICTS = {
+  "needs-fix-unproven": { label: "said needs fix, without proof", tone: "plain" },
   pass: { label: "Pass", tone: "ok" },
   "needs-fix": { label: "Needs fix", tone: "warn" },
   fail: { label: "Fail", tone: "bad" },

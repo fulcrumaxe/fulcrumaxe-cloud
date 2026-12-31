@@ -30,7 +30,7 @@ export const ROLE_CONTEXT_DEFAULTS: Readonly<Record<ContextBudgetRole, number>> 
   "code-reviewer": 27_648,
   "acceptance-tester": 28_672,
   "security-reviewer": 28_672,
-  debater: 34_816,
+  debater: 35_840,
 });
 
 /** The effective budget: the repository's stored size when it has one, else the role's default. */

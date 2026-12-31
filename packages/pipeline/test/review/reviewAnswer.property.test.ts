@@ -83,7 +83,7 @@ describe("a structured answer and a final block read together", () => {
               (btrim(COALESCE(r.envelope ->> 'verdict', ''), E' \\t\\n\\r\\f\\x0B') = '' AND NOT ${findingsSql("r")}) AS verdictless,
               ${environmentSql("r")} AS env, ${passWordSql("r")} AS pass, ${defectUnverifiableSql("r")} AS defect,
               (lower(btrim(COALESCE(r.envelope ->> 'verdict', ''))) = 'unverifiable') AS unverifiable, ${unreadUnverifiableSql("r")} AS unread, ${verdictsDifferSql("r")} AS differ
-         FROM (SELECT t AS text, t::jsonb AS envelope, 'succeeded' AS status FROM unnest($1::text[]) t) r`,
+         FROM (SELECT t AS text, t::jsonb AS envelope, 'succeeded' AS status, 'code-reviewer' AS role FROM unnest($1::text[]) t) r`,
       [distinct],
     );
     const ranks = new Map<string, Rank>(rows.map((r) => [r.text, r.verdictless ? 1 : r.pass ? (r.env ? 1 : 0) : r.unverifiable && !r.defect && !r.unread && !r.differ ? 1 : 2]));

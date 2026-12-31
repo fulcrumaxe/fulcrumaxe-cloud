@@ -29,7 +29,7 @@ import { resolveRunLimits } from "@fx/core/src/run-limits/resolve.js";
 import { noteLeftOpen } from "@fx/core/src/work-items/reviewNote.js";
 import { readChainNote } from "@fx/core/src/work-items/reviewNoteChain.js";
 import { isDepsCause } from "@fx/core/src/runActions/depsCause.js";
-import { LIVE_REVIEWER_INDEX, environmentRestartSql, environmentSql, findingsSql, originKeySql, installFailedSql, passNotCountedSql, passWordSql, rejectsSql, retryKind, runDepsCauseSql } from "@fx/core/src/runActions/retryKind.js";
+import { LIVE_REVIEWER_INDEX, debaterAsReviewed, environmentRestartSql,environmentSql, findingsSql, originKeySql, installFailedSql, passNotCountedSql, passWordSql, rejectsSql, retryKind, runDepsCauseSql } from "@fx/core/src/runActions/retryKind.js";
 import { nearestExecutorNote, withNoteSection } from "./fixRoundNote.js";
 import { checkFixRound, envelopeRunUsd } from "@fx/spend";
 import { checkRoundHeadroom } from "./panelHeadroom.js";
@@ -1450,8 +1450,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     const outcome = await withTenant(runnerPool, accountId, async (client) => {
       let currentId = runId;
       for (let seen = 1; ; seen++) {
-        const r = await client.query<{ status: string; envelope: unknown; runtime: string; running_ms: string | null; not_counted: boolean; install_failed: boolean; deps_cause: string | null }>(
-          `SELECT status, envelope, runtime, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::bigint AS running_ms, ${passNotCountedSql("r.id", "r.account_id")} AS not_counted, ${installFailedSql("r.id", "r.account_id")} AS install_failed, ${runDepsCauseSql("r.id", "r.account_id")} AS deps_cause FROM agent_runs r WHERE id = $1 AND account_id = $2`,
+        const r = await client.query<{ role: string; status: string; envelope: unknown; runtime: string; running_ms: string | null; not_counted: boolean; install_failed: boolean; deps_cause: string | null }>(
+          `SELECT role, status, envelope, runtime, (EXTRACT(EPOCH FROM (now() - started_at)) * 1000)::bigint AS running_ms, ${passNotCountedSql("r.id", "r.account_id")} AS not_counted, ${installFailedSql("r.id", "r.account_id")} AS install_failed, ${runDepsCauseSql("r.id", "r.account_id")} AS deps_cause FROM agent_runs r WHERE id = $1 AND account_id = $2`,
           [currentId, accountId],
         );
         const row = r.rows[0];
@@ -1522,7 +1522,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         // A pass the platform does not count is read as a run that gave no verdict, so the reviewer is run again within the usual bound.
         // Where the cause is fixed (a runner's mark) it is the reason, so the reviewer is not run again.
         if (row.not_counted) reason = isDepsCause(row.deps_cause) ? row.deps_cause : row.install_failed ? "deps_install_failed" : "deps_install_unknown";
-        const envelope = !row.not_counted && row.envelope !== null && typeof row.envelope === "object" && !Array.isArray(row.envelope) ? (row.envelope as Record<string, unknown>) : null;
+        // A debater's answer is read by the proof rule, here and in SQL (`passWordSql`): without proof its findings are notes and start no fix round.
+        const envelope = debaterAsReviewed(row.role, !row.not_counted && row.envelope !== null && typeof row.envelope === "object" && !Array.isArray(row.envelope) ? (row.envelope as Record<string, unknown>) : null);
         // A cloud run still going: its age and how long it has said nothing, with its own run limit, so the driver does not give up before the run's limit does.
         let alive: { ageMs: number; idleMs: number; limitMs: number } | undefined;
         if (!TERMINAL.has(row.status) && row.runtime !== "runner" && row.running_ms !== null) {
