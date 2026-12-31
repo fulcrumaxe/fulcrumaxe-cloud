@@ -1,6 +1,6 @@
 import { webcrypto } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { WS_BILLED, WS_MAY_RUN, WS_PUBLIC_RISK, cardLines, createForm, formNodes, removeAnywayWords, removedWords, unreachedRefusal, unreachedRow } from "../apps/runners/runners-workspaces.js";
+import { WS_BILLED, WS_MAY_RUN, WS_PUBLIC_RISK, cardLines, createForm, formNodes, removeAnywayWords, removedWords, stuckDeleting, unreachedRefusal, unreachedRow } from "../apps/runners/runners-workspaces.js";
 
 /** D#6: the choice between a public address and private only, in the create dialog and on the card. */
 const h = (tag, props, ...kids) => ({ tag, props: props || {}, kids: kids.flat(Infinity).filter(Boolean) });
@@ -60,8 +60,11 @@ describe("what a card says about money", () => {
 
 describe("remove it here anyway", () => {
   it("is offered for what cannot be reached, and names the server and its number without saying it is deleted", () => {
-    for (const code of ["credential_changed", "hetzner_unauthorized", "server_not_in_token_project"]) expect([unreachedRow(code), unreachedRefusal(code)]).toEqual([true, true]);
-    expect([unreachedRow("hetzner_unavailable"), unreachedRefusal("hetzner_unavailable"), unreachedRefusal("projects_placed"), unreachedRefusal("server_deleting")]).toEqual([false, true, false, false]);
+    for (const code of ["credential_changed", "hetzner_unauthorized", "server_not_in_token_project", "hetzner_unavailable", "hetzner_server_error"]) expect([unreachedRow(code), unreachedRefusal(code)], code).toEqual([true, true]);
+    for (const code of ["hetzner_locked", "hetzner_rate_limit_exceeded", "hetzner_invalid_input", "hetzner_forbidden", "hetzner_refused", "projects_placed", "server_deleting"]) expect([unreachedRow(code), unreachedRefusal(code)], code).toEqual([false, false]);
+    expect([stuckDeleting({ state: "deleting", statusAt: "2026-12-31T00:00:00Z" }, Date.parse("2026-12-31T00:31:00Z")), stuckDeleting({ state: "deleting", statusAt: "2026-12-31T00:00:00Z" }, Date.parse("2026-12-31T00:29:00Z"))]).toEqual([true, false]);
+    expect(removeAnywayWords({ name: "fx-1" }, "stuck")[0]).toBe("Deleting this server has not finished. It may still be running and cost money there.");
+    expect(removeAnywayWords({ name: "fx-1" }, "refused")[0]).toContain("Hetzner refused to delete this server");
     const words = [...removeAnywayWords({ name: "fx-1", number: "4711" }), removedWords({ name: "fx-1", number: "4711" })].join(" ");
     expect(words).toContain("We could not reach this server at Hetzner. It may still be running and cost money there.");
     expect(words).toContain("fx-1 (number 4711) may still be running");

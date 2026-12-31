@@ -769,13 +769,20 @@ function mountApp(contentEl, launchArg) {
     sync();
     focusId("runners-del-name");
   }
+  /** Why the second choice is offered on this card, or "" when it is not. */
+  function removeWhy(s) {
+    if (!W) return "";
+    if (s.state === "deleting") return W.stuckDeleting(s, Date.now()) ? "stuck" : "";
+    if (unreached.has(s.id) || W.unreachedRow(s.failureCode)) return "unreached";
+    return s.removeOffered ? "refused" : "";
+  }
   /** D#6: the second choice for a server we cannot reach. The sheet names it and its Hetzner number first, and the notice after keeps both. */
   function removeAnywaySheet(s, from) {
     const typed = h("input", { type: "text", id: "runners-del-name", class: "runners-input", autocomplete: "off", "data-testid": "runners-del-name", onInput: () => yes.setAttribute("aria-disabled", nameMatches(typed.value, s.name) ? "false" : "true") });
     let answer = null;
     const yes = confirmSheet({
       from, back: "runners-servers-refresh", title: "Remove " + s.name + " here?", label: W.REMOVE_ANYWAY, off: true,
-      body: h("div", { "data-testid": "runners-remove-anyway-words" }, W.removeAnywayWords(s).map((t) => h("p", null, t)), h("label", { for: "runners-del-name" }, "Type " + s.name + " to confirm"), typed),
+      body: h("div", { "data-testid": "runners-remove-anyway-words" }, W.removeAnywayWords(s, removeWhy(s) || "unreached").map((t) => h("p", null, t)), h("label", { for: "runners-del-name" }, "Type " + s.name + " to confirm"), typed),
       run: () => serverAct("delete", s.id, { signal: ac.signal, removeAnyway: true, onAnswer: (a) => (answer = a) }),
       done: () => {
         unreached.delete(s.id);
@@ -949,7 +956,7 @@ function mountApp(contentEl, launchArg) {
       ...(solo ? [] : stopStartLines(s, s.failureCode)).map((t, i) => h("p", { class: i === 0 && ["park_failed", "parked"].includes(s.state) && s.job ? "runners-error" : i === 0 && ["parking", "starting"].includes(s.state) ? "runners-note" : "runners-muted", "data-testid": "runners-stopstart-line" }, t)),
       ...serverLines(s, offlineOf(s), Date.now()).map((t) => h("p", { class: bootFailedLine(t) ? "runners-error" : t === SLOW_WORDS || t === BOOT_STALLED_WORDS ? "runners-note" : "runners-muted", "data-testid": "runners-server-line" }, t)),
       ...(W ? W.cardLines(s, Date.now()).map((l) => h("p", { class: l.bad ? "runners-error" : "runners-muted", "data-testid": "runners-ws-line" }, l.text)) : []),
-      W && s.state !== "deleting" && (unreached.has(s.id) || W.unreachedRow(s.failureCode))
+      removeWhy(s)
         ? h("div", { class: "runners-controls" }, guarded(W.REMOVE_ANYWAY, sid(s, "remove-anyway"), "runners-srv-remove-anyway", { allowed: admin, reason: admin ? "" : ONLY_ADMINS_ACT }, () => removeAnywaySheet(s, sid(s, "remove-anyway")))) : null,
       hosted,!solo && (needsSignIn(s) || s.engineToken) ? signInPanel(s, admin) : null, ghOn ? ghPanel(s, admin) : null,
       acts.length ? h("div", { class: "runners-controls" }, acts) : null,

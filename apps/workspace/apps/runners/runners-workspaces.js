@@ -14,13 +14,21 @@ const UNFINISHED = ["creating", "booting", "installing", "registering"];
 export const WS_MAY_RUN = "The server may still be running at Hetzner and cost money. Check the Hetzner Console.";
 
 // "Remove it here anyway": offered when a delete could not reach the server. A code a card can carry, and the wider set a delete can be refused with.
-const UNREACHED = ["credential_changed", "credential_invalid", "hetzner_unauthorized", "hetzner_forbidden", "server_not_in_token_project"];
+// A dead or removed token, or no answer. Any other refusal keeps the card until it has lasted a day (the cloud then says `remove_offered`).
+const UNREACHED = ["credential_changed", "credential_invalid", "hetzner_unauthorized", "hetzner_unavailable", "hetzner_server_error", "server_not_in_token_project"];
 export const unreachedRow = (failureCode) => UNREACHED.includes(failureCode);
-export const unreachedRefusal = (code) => unreachedRow(code) || code === "not_connected" || code === "not_an_orphan" || String(code).startsWith("hetzner_");
+export const unreachedRefusal = (code) => unreachedRow(code) || code === "not_connected";
+/** A delete is held for half an hour at most; past that the row is stuck and has no other button. */
+export const stuckDeleting = (s, nowMs) => s.state === "deleting" && nowMs - Date.parse(s.statusAt) > 30 * 60000;
 export const REMOVE_ANYWAY = "Remove it here anyway";
 const called = (s) => s.name + (s.number ? " (number " + s.number + ")" : "");
-export const removeAnywayWords = (s) => [
-  "We could not reach this server at Hetzner. It may still be running and cost money there.",
+const WHY = {
+  unreached: "We could not reach this server at Hetzner.",
+  refused: "Hetzner refused to delete this server more than a day ago.",
+  stuck: "Deleting this server has not finished.",
+};
+export const removeAnywayWords = (s, why = "unreached") => [
+  WHY[why] + " It may still be running and cost money there.",
   "Find it in the Hetzner Console by its name, " + s.name + (s.number ? ", and its number, " + s.number : "") + ", and delete it there.",
   "This takes its card and any public address off your account. If Hetzner answers after all, the server is deleted as usual.",
 ];

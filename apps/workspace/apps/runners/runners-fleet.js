@@ -632,6 +632,11 @@ export const FAILED_BY_CODE = {
   hetzner_unauthorized: "Hetzner refused the stored token. Remove it, add a new one, then press Delete",
   hetzner_forbidden: "The Hetzner token is Read only. It needs Read & Write access. Replace it, then press Delete",
   delete_failed: "The delete didn't finish. Press Delete to try again",
+  hetzner_locked: "Hetzner reports the server is busy. Wait a few minutes, then press Delete",
+  hetzner_rate_limit_exceeded: "Hetzner asked us to slow down. Wait a few minutes, then press Delete",
+  hetzner_invalid_input: "Hetzner refused the delete. Check the server in the Hetzner Console, then press Delete",
+  hetzner_refused: "Hetzner refused the delete. Turn off delete protection in the Hetzner Console if it is on, then press Delete",
+  public_address_elsewhere: "This server's public address was made with other Cloudflare settings. Whoever runs this site has to set them back, then press Delete",
   server_not_in_token_project: "This server isn't in the Hetzner project of the connected token. Connect the token for the project it was made in, or delete it in the Hetzner Console.",
   project_not_on_server: "The project moved to another machine, so nothing was removed. Check the project, then press Delete",
   projects_placed: "A project is still placed on this server. Remove it first, then press Delete",
@@ -1097,7 +1102,7 @@ export function readServerMore(s) {
   const t = (v) => (typeof v === "string" ? v : "");
   const known = Array.isArray(s.placed_projects);
   const placed = known ? s.placed_projects.filter((p) => p && typeof p.repo_id === "string" && UUID.test(p.repo_id)).map((p) => ({ id: p.repo_id, name: t(p.name).trim() || "Unnamed project" })) : [];
-  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, engineToken: s.engine_token_login === true, ghSignedIn: typeof s.gh_signed_in_login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(s.gh_signed_in_login) ? s.gh_signed_in_login : "", claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "", ...(/^https:\/\/w[0-9a-f]{20}\.[a-z0-9.-]+$/.test(t(s.address)) ? { address: s.address } : {}), ...(/^[0-9]{1,20}$/.test(t(s.hetzner_number)) ? { number: s.hetzner_number } : {}) };
+  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, engineToken: s.engine_token_login === true, ghSignedIn: typeof s.gh_signed_in_login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(s.gh_signed_in_login) ? s.gh_signed_in_login : "", claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "", ...(/^https:\/\/w[0-9a-f]{20}\.[a-z0-9.-]+$/.test(t(s.address)) ? { address: s.address } : {}), ...(/^[0-9]{1,20}$/.test(t(s.hetzner_number)) ? { number: s.hetzner_number } : {}), ...(s.remove_offered === true ? { removeOffered: true } : {}) };
 }
 const minutesSince = (iso, nowMs) => {
   const t = Date.parse(iso);
@@ -1261,7 +1266,10 @@ const ACTION_BY_CODE = {
   hetzner_unauthorized: HETZNER_REFUSED + ". Remove it and add a new one",
   hetzner_forbidden: "The Hetzner token can't do that. It needs Read & Write access",
   hetzner_locked: "Hetzner reports the item is busy. Try again in a minute",
-  credential_changed: "The Hetzner token that made this server isn't the connected one. Connect that token, then try again",
+  hetzner_invalid_input: "Hetzner refused the request. Check the server in the Hetzner Console, then try again",
+  hetzner_refused: "Hetzner refused this. Check the server in the Hetzner Console (delete protection, for one), then try again",
+  public_address_elsewhere: "This server's public address was made with other Cloudflare settings. Whoever runs this site has to set them back",
+  credential_changed:"The Hetzner token that made this server isn't the connected one. Connect that token, then try again",
   server_creating: "This server is still being created. Try again in a minute",
   projects_placed: "Projects are placed on this server. Move them first, or tick the box to remove them with it",
   project_removal_unavailable: "Removing projects together with a server isn't available yet. Move them to another machine first",

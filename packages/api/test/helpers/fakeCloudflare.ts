@@ -20,6 +20,8 @@ export function fakeCloudflare(want: { domain: string; accountId: string; apiTok
     log.push(call);
     if (state.failOn && call.includes(state.failOn)) return reply(500, null);
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    // Another account of ours: it answers, and knows none of this account's zone or tunnels.
+    if (path.startsWith("/accounts/") && !path.startsWith(`/accounts/${want.accountId}/`)) return reply(200, []);
     if (path === "/zones") return reply(200, url.searchParams.get("name") === want.domain ? [{ id: "z1" }] : []);
     if (path === "/zones/z1/dns_records" && method === "GET") return reply(200, [...records.values()].filter((r) => r.name === url.searchParams.get("name")));
     if (path === "/zones/z1/dns_records") {

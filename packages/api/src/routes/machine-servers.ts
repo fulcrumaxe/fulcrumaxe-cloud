@@ -87,6 +87,7 @@ export const serverSchema = z.object({
   network: z.enum(["tunnel", "tailscale"]).optional(),
   address: z.string().optional(),
   hetzner_number: z.string().optional(),
+  remove_offered: z.boolean().optional(),
   job: z.object({ direction: z.enum(["park", "unpark"]), step: z.string(), failed_step: z.string().nullable(), cancel_requested: z.boolean() }).nullable(),
   boot: z.object({ stage: z.string(), status: z.enum(["started", "failed"]), error_class: z.enum(["stage_failed"]).nullable(), at: z.string(), stalled: z.boolean() }).nullable(),
   placed_projects: z.array(z.object({ repo_id: z.string().uuid(), name: z.string() })).optional(),
@@ -244,7 +245,7 @@ export const machineServerRoutes: RouteEntry[] = [
       "Session only, owner or admin. Safe to repeat: a repeat finishes what an earlier call left, and a server already deleted answers `already_deleted: true` without calling Hetzner. " +
       "Refused with 409 `projects_placed` while projects are placed on the server's runner, unless `remove_projects=true`, which first removes them (their cloud parts only: the server's disk takes the sandbox and snapshots with it). " +
       "A server or firewall Hetzner no longer has counts as deleted. " +
-      "`remove_anyway=true` (machines profile only, else 422) is for a server we cannot reach: it deletes as usual where Hetzner can be asked, and where it cannot (dead, removed or other-project token, Hetzner not answering) it removes our public names, retires the row and answers `removed`: the server may still exist at Hetzner. " +
+      "`remove_anyway=true` (machines profile only, else 422) is for a server we cannot reach: it deletes as usual where Hetzner can be asked, and where it cannot (dead, removed or other-project token, Hetzner not answering after the usual retries), or where Hetzner has refused the delete for 24 hours, it removes our public names, retires the row and answers `removed`: the server may still exist at Hetzner. Any other refusal (busy, rate limit, delete protection, a Read only token) keeps the row. " +
       "A malformed id is 400 `invalid_request`; an id that is not this account's is 404.",
     minRole: "admin",
     idempotency: "never",

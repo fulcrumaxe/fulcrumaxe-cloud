@@ -18213,6 +18213,9 @@
                           "hetzner_number": {
                             "type": "string"
                           },
+                          "remove_offered": {
+                            "type": "boolean"
+                          },
                           "job": {
                             "anyOf": [
                               {
@@ -18696,6 +18699,9 @@
                     },
                     "hetzner_number": {
                       "type": "string"
+                    },
+                    "remove_offered": {
+                      "type": "boolean"
                     },
                     "job": {
                       "anyOf": [
@@ -19646,6 +19652,9 @@
                     "hetzner_number": {
                       "type": "string"
                     },
+                    "remove_offered": {
+                      "type": "boolean"
+                    },
                     "job": {
                       "anyOf": [
                         {
@@ -19866,7 +19875,7 @@
       "delete": {
         "operationId": "deleteHetznerServer",
         "summary": "Delete a Hetzner Cloud server of this account: its runner and token are revoked, the server and then its firewall are deleted at Hetzner",
-        "description": "Session only, owner or admin. Safe to repeat: a repeat finishes what an earlier call left, and a server already deleted answers `already_deleted: true` without calling Hetzner. Refused with 409 `projects_placed` while projects are placed on the server's runner, unless `remove_projects=true`, which first removes them (their cloud parts only: the server's disk takes the sandbox and snapshots with it). A server or firewall Hetzner no longer has counts as deleted. `remove_anyway=true` (machines profile only, else 422) is for a server we cannot reach: it deletes as usual where Hetzner can be asked, and where it cannot (dead, removed or other-project token, Hetzner not answering) it removes our public names, retires the row and answers `removed`: the server may still exist at Hetzner. A malformed id is 400 `invalid_request`; an id that is not this account's is 404.",
+        "description": "Session only, owner or admin. Safe to repeat: a repeat finishes what an earlier call left, and a server already deleted answers `already_deleted: true` without calling Hetzner. Refused with 409 `projects_placed` while projects are placed on the server's runner, unless `remove_projects=true`, which first removes them (their cloud parts only: the server's disk takes the sandbox and snapshots with it). A server or firewall Hetzner no longer has counts as deleted. `remove_anyway=true` (machines profile only, else 422) is for a server we cannot reach: it deletes as usual where Hetzner can be asked, and where it cannot (dead, removed or other-project token, Hetzner not answering after the usual retries), or where Hetzner has refused the delete for 24 hours, it removes our public names, retires the row and answers `removed`: the server may still exist at Hetzner. Any other refusal (busy, rate limit, delete protection, a Read only token) keeps the row. A malformed id is 400 `invalid_request`; an id that is not this account's is 404.",
         "security": [
           {
             "session": []
