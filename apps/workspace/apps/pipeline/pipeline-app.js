@@ -25,6 +25,7 @@ import {
   kindLabel,
   parseSearchTerms,
   priorityIndex,
+  searchItemDescriptions,
   verdictFor,
 } from "./pipeline-storage.js";
 import { closedByText, closingAt, closingReasonAt, createAssistantPanel, createEnvelopePanel, createFollowUpsPanel, createOperatorPanel, createRunsPanel, sayLive } from "./pipeline-actions.js";
@@ -47,6 +48,11 @@ export const SEARCH_FIELD_LABEL = "Find a work item";
 export const SEARCH_CLEAR_LABEL = "Clear";
 /** "1 work item matches.", "<n> work items match." or "No work items match.". */
 export const searchCountSentence = (n) => (n === 0 ? "No work items match." : n === 1 ? "1 work item matches." : n + " work items match.");
+// D#1028 description-match: appended to the count line (never replacing it) while the description read for the
+// current text is out, or once it has failed. A later keystroke that succeeds clears whichever is showing.
+export const SEARCH_DESCRIPTIONS_LOADING_SENTENCE = "Searching descriptions...";
+export const SEARCH_DESCRIPTIONS_FAILED_SENTENCE = "Descriptions couldn't be searched.";
+const SEARCH_DESCRIPTIONS_DEBOUNCE_MS = 250;
 
 // ---- Account notices (FU-562, D#845) ---- kept in this file, not a file of its own, because the boot budget allows an app five files.
 // The account notices in the Pipeline Inbox. The server keeps a notice as a kind and at most one id (never text), so every sentence a person reads
@@ -309,6 +315,44 @@ function mountApp(contentEl, launchArg) {
   // when that item is a new object -- a keystroke that only re-filters never rebuilds one it already has.
   const searchIndex = createSearchIndex();
   let searchText = "";
+  // D#1028 description-match: the description half of the board search. `descState.forText` is the text the
+  // answer (or the request now out) is for; paint() only reads it once it equals the field's current text, so a
+  // keystroke typed during the debounce or the read never shows a stale sentence or a stale id. `descSeq` discards
+  // an answer a newer request has overtaken, the same shape loadList's own `seq !== listSeq` guard uses (criterion
+  // 11) -- not a second mechanism, just the same one for this read.
+  let descTimer = null;
+  let descAc = null;
+  let descSeq = 0;
+  let descState = { status: "idle", forText: "" }; // "idle" | "loading" | "ready" | "failed"; ids set only once ready
+  async function runDescriptionSearch(text) {
+    if (descAc) descAc.abort();
+    const ac = (descAc = new AbortController());
+    const mine = ++descSeq;
+    descState = { status: "loading", forText: text };
+    paint();
+    try {
+      const ids = await searchItemDescriptions(text, { get: api, signal: ac.signal });
+      if (mine !== descSeq) return; // overtaken by a newer request: changes nothing (criterion 11)
+      descState = { status: "ready", forText: text, ids };
+    } catch {
+      if (mine !== descSeq || ac.signal.aborted) return;
+      descState = { status: "failed", forText: text };
+    }
+    paint();
+  }
+  function scheduleDescriptionSearch() {
+    clearTimeout(descTimer);
+    descTimer = null;
+    const text = searchText;
+    if (parseSearchTerms(text).length === 0) {
+      if (descAc) descAc.abort();
+      descAc = null;
+      descSeq++;
+      descState = { status: "idle", forText: "" };
+      return;
+    }
+    descTimer = setTimeout(() => runDescriptionSearch(text), SEARCH_DESCRIPTIONS_DEBOUNCE_MS);
+  }
   const searchInputId = "pl-search-input";
   const searchInput = h("input", {
     type: "search",
@@ -319,6 +363,7 @@ function mountApp(contentEl, launchArg) {
     onInput: (e) => {
       searchText = e.target.value;
       paint();
+      scheduleDescriptionSearch();
     },
   });
   const searchClear = h(
@@ -331,6 +376,7 @@ function mountApp(contentEl, launchArg) {
         searchText = "";
         searchInput.value = "";
         paint();
+        scheduleDescriptionSearch();
         searchInput.focus();
       },
     },
@@ -465,7 +511,10 @@ function mountApp(contentEl, launchArg) {
     const searching = terms.length > 0;
     const allItems = [...st.items.values()];
     searchIndex.prune(st.items);
-    const matched = searching ? allItems.filter((item) => itemMatchesSearch(searchIndex.haystackFor(item), terms)) : allItems;
+    // D#1028 description-match: a card also matches once the description read for this exact text has come back
+    // and named it (`descState.forText === searchText`) -- never a stale answer still for an earlier text.
+    const descIds = searching && descState.forText === searchText && descState.status === "ready" ? descState.ids : null;
+    const matched = searching ? allItems.filter((item) => itemMatchesSearch(searchIndex.haystackFor(item), terms) || (descIds && descIds.has(item.id))) : allItems;
     status.textContent =
       st.status === "loading" ? "Loading work items…"
       : st.status === "error" ? "Work items aren't available right now."
@@ -473,7 +522,12 @@ function mountApp(contentEl, launchArg) {
       : boardNote;
     status.dataset.state = st.status;
     searchCount.hidden = !searching;
-    searchCount.textContent = searching ? searchCountSentence(matched.length) : "";
+    const descSuffix =
+      !searching || descState.forText !== searchText ? ""
+      : descState.status === "loading" ? " " + SEARCH_DESCRIPTIONS_LOADING_SENTENCE
+      : descState.status === "failed" ? " " + SEARCH_DESCRIPTIONS_FAILED_SENTENCE
+      : "";
+    searchCount.textContent = searching ? searchCountSentence(matched.length) + descSuffix : "";
     const groups = groupByColumn(matched);
     // D#1028: the open item's move neighbours are read from the board's own unfiltered grouping, never the
     // filtered one above -- a search must not change which cards a move would swap with.
@@ -831,6 +885,8 @@ function mountApp(contentEl, launchArg) {
       if (window.visualViewport) window.visualViewport.removeEventListener("resize", onViewportChange);
       nyAc.abort();
       clearTimeout(nyTimer);
+      if (descAc) descAc.abort();
+      clearTimeout(descTimer);
       nyOffs.forEach((off) => off());
       document.removeEventListener("visibilitychange", nyRead);
       insight.stop();

@@ -1,10 +1,12 @@
 // apps/workspace/e2e/pipeline-search.spec.ts
 //
-// D#1028: the Pipeline board's "Find a work item" field (pipeline-app.js, pipeline-storage.js), matching on title and
-// number only -- the browser-side half of the planned "board-field" PR. The server's own `q` (api-q) and the
-// description predicate (description-match) are the other two planned PRs and are not exercised here: every answer
-// this spec's mock gives already holds every item, with no `q` ever sent (this PR's matching never calls the
-// server). Routes are mocked the same way e2e/pipeline-priority.spec.ts mocks them.
+// D#1028: the Pipeline board's "Find a work item" field (pipeline-app.js, pipeline-storage.js), matching on title
+// and number (the board-field PR) and, once that read comes back, on description too (description-match). Routes
+// are mocked the same way e2e/pipeline-priority.spec.ts mocks them. Every `/api/v1/work-items` request that carries
+// a `q` gets an empty page by default (mirroring fixture-server.mjs's own rule for every other e2e spec), so
+// criteria 1-4, 6-9 below -- which exercise title/number matching only -- are never handed every item as a
+// description match once the debounced description read lands; criterion 5 below overrides that default for the one
+// request it cares about, to mock the description answer itself.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -38,6 +40,10 @@ async function mockApi(page: Page, rows: Record<string, unknown>[]) {
     const p = new URL(req.url()).pathname;
     if (p === "/api/v1/work-items" && new URL(req.url()).searchParams.get("stage") === "needs_human") return json(route, 200, { data: [], next_cursor: null });
     if (p === "/api/v1/repos") return json(route, 200, REPOS);
+    // D#1028: a request carrying `q` is the board's own debounced description read; an empty page by default, as
+    // fixture-server.mjs answers every other e2e spec's, so criteria 1-4 and 6-9 (title/number only) are never
+    // handed every item as a description match. Criterion 5 overrides this with its own, more specific route.
+    if (p === "/api/v1/work-items" && new URL(req.url()).searchParams.has("q")) return json(route, 200, { data: [], next_cursor: null });
     if (p === "/api/v1/work-items") return json(route, 200, { data: rows, next_cursor: null });
     if (p.endsWith("/activity")) return json(route, 200, ACTIVITY);
     if (p.endsWith("/timeline")) return json(route, 200, TIMELINE);
@@ -194,5 +200,21 @@ test.describe("D#1028: the board search field matches title and number (mocked A
     await expect.poll(() => idsIn(page, "discussing")).toEqual([]);
     await expect(tid(page, "pl-detail")).toBeVisible();
     await expect(tid(page, "pl-detail-name")).toHaveText(B.title as string);
+  });
+
+  test("criterion 5: a word only in an item's description is found once the debounced description read answers, growing the count", async ({ page }) => {
+    await setup(page, [A, B, C]); // the word is in none of their titles or numbers
+    let resolveDesc: (() => void) | undefined;
+    const descAnswered = new Promise<void>((resolve) => (resolveDesc = resolve));
+    await page.route((u) => u.pathname === "/api/v1/work-items" && u.searchParams.get("q") === "onlyindescription", async (route) => {
+      await descAnswered;
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: [{ id: B.id }], next_cursor: null }) });
+    });
+    await searchInput(page).fill("onlyindescription");
+    await expect.poll(() => idsIn(page, "discussing")).toEqual([]); // not yet: the read is still out
+    await expect(searchCount(page)).toHaveText("No work items match. Searching descriptions...");
+    resolveDesc!();
+    await expect.poll(() => idsIn(page, "discussing")).toEqual([B.id]); // shortly after, B's card is on the board
+    await expect(searchCount(page)).toHaveText("1 work item matches.");
   });
 });

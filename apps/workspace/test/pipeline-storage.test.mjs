@@ -196,6 +196,19 @@ describe("loading", () => {
     expect(get.calls).toHaveLength(2);
   });
 
+  it("carries params (D#1028: q, limit) alongside the cursor on every page, not only the first", async () => {
+    const get = fakeGet({
+      "/api/v1/work-items": (url) =>
+        url.includes("cursor=c2") ? { data: [{ ...PAGE.data[0], id: OTHER }], next_cursor: null } : { data: PAGE.data, next_cursor: "c2" },
+    });
+    const ids = (await getAllPages("/api/v1/work-items", get, undefined, { q: "boo", limit: 200 })).map((i) => i.id);
+    expect(ids).toEqual([ID, OTHER]);
+    expect(get.calls).toEqual([
+      "GET /api/v1/work-items?q=boo&limit=200",
+      "GET /api/v1/work-items?cursor=c2&q=boo&limit=200",
+    ]);
+  });
+
   it("loads the list once and the repos once, and labels cards by the repo's full name, never its product", async () => {
     const get = fakeGet({ "/api/v1/work-items": PAGE, "/api/v1/repos": REPOS });
     const board = createBoard({ get });

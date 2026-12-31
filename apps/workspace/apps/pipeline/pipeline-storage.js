@@ -230,12 +230,23 @@ export function groupByColumn(items) {
   return out;
 }
 
-/** GET a list route and follow next_cursor to the end. */
-export async function getAllPages(path, get = api, signal) {
+/**
+ * GET a list route and follow next_cursor to the end. `params` (D#1028), when given, is sent alongside the
+ * cursor on every page -- e.g. `{ q, limit }` for the board search's description read -- so a search carries
+ * over paging rather than only on the first page.
+ */
+export async function getAllPages(path, get = api, signal, params) {
   const rows = [];
   let cursor = null;
+  const extra = params
+    ? Object.entries(params)
+        .filter(([, v]) => v !== undefined && v !== null)
+        .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+        .join("&")
+    : "";
   for (let page = 0; page < MAX_PAGES; page++) {
-    const url = cursor ? path + "?cursor=" + encodeURIComponent(cursor) : path;
+    const parts = [cursor ? "cursor=" + encodeURIComponent(cursor) : null, extra || null].filter(Boolean);
+    const url = parts.length ? path + "?" + parts.join("&") : path;
     const body = await get("GET", url, undefined, signal);
     if (body && Array.isArray(body.data)) rows.push(...body.data);
     const next = body && typeof body.next_cursor === "string" ? body.next_cursor : null;
@@ -243,6 +254,17 @@ export async function getAllPages(path, get = api, signal) {
     cursor = next;
   }
   return rows;
+}
+
+/**
+ * D#1028 description-match: the board search's description half. One GET /api/v1/work-items?q=<text>&limit=200
+ * (through getAllPages, so a match set over 200 items still pages to the end, capped by its own MAX_PAGES); only
+ * the ids are kept, since the client already holds every item's own data from the board's own list read.
+ * pipeline-app.js debounces the call and sequences its answers; this is just the read.
+ */
+export async function searchItemDescriptions(text, { get = api, signal } = {}) {
+  const rows = await getAllPages("/api/v1/work-items", get, signal, { q: text, limit: 200 });
+  return new Set(rows.filter((r) => r && typeof r.id === "string").map((r) => r.id));
 }
 
 /**
