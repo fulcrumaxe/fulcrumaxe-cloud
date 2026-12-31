@@ -26,7 +26,7 @@ export const ACCOUNT_CONFIRM_NAME_SQL = `
 export type SubscriptionOutcome = 'none' | 'ends_with_period' | 'already_ending' | 'ended';
 export type DeletionResult =
   | { ok: true; dueAt: Date; subscription: SubscriptionOutcome; stillPaused?: boolean }
-  | { ok: false; reason: 'account_not_found' | 'not_owner' | 'confirmation_mismatch' | 'deletion_pending' | 'no_deletion_pending' | 'deletion_changed' | 'stripe_unavailable' | 'stripe_unconfirmed' };
+  | { ok: false; reason: 'account_not_found' | 'not_owner' | 'confirmation_mismatch' | 'deletion_pending' | 'no_deletion_pending' | 'deletion_changed' | 'stripe_unavailable' | 'stripe_unconfirmed' | 'public_servers_exist' };
 
 const NOT_LIVE: ReadonlySet<string> = new Set(['canceled', 'incomplete_expired']);
 
@@ -109,6 +109,9 @@ export async function requestAccountDeletion(
     if (row.role !== 'owner') return { ok: false, reason: 'not_owner' };
     if (row.requested !== null) return { ok: false, reason: 'deletion_pending' };
     if (liveSub(row) !== mirrorSub) return { ok: false, reason: 'stripe_unavailable' };
+    // D#6: asked under the lock a create takes before it writes a server with a public address, so one that is under way is either seen here or sees this request.
+    const publicServers = await client.query("SELECT 1 FROM managed_servers WHERE account_id = $1 AND net_domain IS NOT NULL AND status <> 'deleted' LIMIT 1", [accountId]);
+    if (publicServers.rowCount) return { ok: false, reason: 'public_servers_exist' };
     const r = await client.query<{ requested: Date; due: Date }>(
       `UPDATE accounts SET deletion_requested_at = t.ts, deletion_due_at = t.ts + make_interval(days => $2),
                            deletion_sub_cancel_set = $3, updated_at = now()

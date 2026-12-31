@@ -457,6 +457,7 @@ describe('ask_routes (0836)', () => {
       'machine_credential.removed',
       'server.create_confirmed',
       'server.deleted',
+      'server.removed_unconfirmed',
       'server.orphan_kept',
       'server.unsealed',
       'machine.login_started',

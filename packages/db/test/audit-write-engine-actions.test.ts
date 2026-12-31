@@ -85,6 +85,13 @@ describe('audit_write allowlist carries the engine bridge actions', () => {
     for (const action of ENGINE_AUDIT_ACTIONS) expect(one1210).toContain(action);
   });
 
+  it("1270 lists exactly 1210's actions plus server.removed_unconfirmed (a server taken off an account that we could not reach)", () => {
+    const one1210 = allowlistOf('1210_engine_adopted_audit.sql');
+    const one1270 = allowlistOf('1270_boot_report_workspaces_stages.sql');
+    expect(one1270).toEqual([...one1210, 'server.removed_unconfirmed']);
+    for (const action of ENGINE_AUDIT_ACTIONS) expect(one1270).toContain(action);
+  });
+
   it('the action names are exactly the ones later rows depend on', () => {
     expect([...ENGINE_AUDIT_ACTIONS].sort()).toEqual([
       'engine_bridge.data_deleted',

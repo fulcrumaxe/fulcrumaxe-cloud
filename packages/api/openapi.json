@@ -808,7 +808,7 @@
       "post": {
         "operationId": "requestAccountDeletion",
         "summary": "Ask to delete the account (owner, session only)",
-        "description": "Owner only, session only (a token is 403 `session_required`). The session must have signed in within the last 15 minutes, else 403 `reauth_required`. Body `{ confirm }` must be the text `deletion_confirm_text` of `GET /api/v1/account` (422 `confirmation_mismatch` otherwise; nothing is changed). At most 5 an hour per account. Starts a 14-day window: the account is paused, the model key, Vercel token and Hetzner token are removed (a part that failed says so; use disconnect-all to retry it), the Stripe subscription is set to end with its paid period, and one `account.delete_requested` audit row is written. Nothing on GitHub is removed: `installations` lists them with GitHub's own page. 409 `deletion_pending` when a request is already open (nothing is changed); 502 `internal_error` when billing refused the change (nothing is changed, try again); 502 `billing_unconfirmed` when billing did not answer: the deletion IS pending, and cancelling it undoes whatever billing applied.",
+        "description": "Owner only, session only (a token is 403 `session_required`). The session must have signed in within the last 15 minutes, else 403 `reauth_required`. Body `{ confirm }` must be the text `deletion_confirm_text` of `GET /api/v1/account` (422 `confirmation_mismatch` otherwise; nothing is changed). At most 5 an hour per account. Starts a 14-day window: the account is paused, the model key, Vercel token and Hetzner token are removed (a part that failed says so; use disconnect-all to retry it), the Stripe subscription is set to end with its paid period, and one `account.delete_requested` audit row is written. Nothing on GitHub is removed: `installations` lists them with GitHub's own page. 409 `public_servers_exist` while a server with a public address is not deleted (nothing is changed); 409 `deletion_pending` when a request is already open (nothing is changed);502 `internal_error` when billing refused the change (nothing is changed, try again); 502 `billing_unconfirmed` when billing did not answer: the deletion IS pending, and cancelling it undoes whatever billing applied.",
         "security": [
           {
             "session": []
@@ -979,7 +979,7 @@
             }
           },
           "409": {
-            "description": "Error `deletion_pending`.",
+            "description": "Error `deletion_pending` or `public_servers_exist`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18200,6 +18200,19 @@
                               "null"
                             ]
                           },
+                          "network": {
+                            "type": "string",
+                            "enum": [
+                              "tunnel",
+                              "tailscale"
+                            ]
+                          },
+                          "address": {
+                            "type": "string"
+                          },
+                          "hetzner_number": {
+                            "type": "string"
+                          },
                           "job": {
                             "anyOf": [
                               {
@@ -18486,6 +18499,38 @@
                       "ipv4_monthly_gross"
                     ],
                     "additionalProperties": false
+                  },
+                  "workspaces": {
+                    "type": "object",
+                    "properties": {
+                      "network": {
+                        "type": "string",
+                        "enum": [
+                          "tunnel",
+                          "tailscale"
+                        ]
+                      },
+                      "tailscale_auth_key": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 220
+                      },
+                      "owner_code_sha256": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64
+                      },
+                      "people": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100
+                      }
+                    },
+                    "required": [
+                      "owner_code_sha256",
+                      "people"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -18638,6 +18683,19 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "network": {
+                      "type": "string",
+                      "enum": [
+                        "tunnel",
+                        "tailscale"
+                      ]
+                    },
+                    "address": {
+                      "type": "string"
+                    },
+                    "hetzner_number": {
+                      "type": "string"
                     },
                     "job": {
                       "anyOf": [
@@ -19575,6 +19633,19 @@
                         "null"
                       ]
                     },
+                    "network": {
+                      "type": "string",
+                      "enum": [
+                        "tunnel",
+                        "tailscale"
+                      ]
+                    },
+                    "address": {
+                      "type": "string"
+                    },
+                    "hetzner_number": {
+                      "type": "string"
+                    },
                     "job": {
                       "anyOf": [
                         {
@@ -19795,7 +19866,7 @@
       "delete": {
         "operationId": "deleteHetznerServer",
         "summary": "Delete a Hetzner Cloud server of this account: its runner and token are revoked, the server and then its firewall are deleted at Hetzner",
-        "description": "Session only, owner or admin. Safe to repeat: a repeat finishes what an earlier call left, and a server already deleted answers `already_deleted: true` without calling Hetzner. Refused with 409 `projects_placed` while projects are placed on the server's runner, unless `remove_projects=true`, which first removes them (their cloud parts only: the server's disk takes the sandbox and snapshots with it). A server or firewall Hetzner no longer has counts as deleted. A malformed id is 400 `invalid_request`; an id that is not this account's is 404.",
+        "description": "Session only, owner or admin. Safe to repeat: a repeat finishes what an earlier call left, and a server already deleted answers `already_deleted: true` without calling Hetzner. Refused with 409 `projects_placed` while projects are placed on the server's runner, unless `remove_projects=true`, which first removes them (their cloud parts only: the server's disk takes the sandbox and snapshots with it). A server or firewall Hetzner no longer has counts as deleted. `remove_anyway=true` (machines profile only, else 422) is for a server we cannot reach: it deletes as usual where Hetzner can be asked, and where it cannot (dead, removed or other-project token, Hetzner not answering) it removes our public names, retires the row and answers `removed`: the server may still exist at Hetzner. A malformed id is 400 `invalid_request`; an id that is not this account's is 404.",
         "security": [
           {
             "session": []
@@ -19812,6 +19883,18 @@
           },
           {
             "name": "remove_projects",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "remove_anyway",
             "in": "query",
             "required": false,
             "schema": {
@@ -19839,7 +19922,10 @@
                     },
                     "status": {
                       "type": "string",
-                      "const": "deleted"
+                      "enum": [
+                        "deleted",
+                        "removed"
+                      ]
                     },
                     "already_deleted": {
                       "type": "boolean"
@@ -20256,7 +20342,10 @@
                     },
                     "status": {
                       "type": "string",
-                      "const": "deleted"
+                      "enum": [
+                        "deleted",
+                        "removed"
+                      ]
                     },
                     "already_deleted": {
                       "type": "boolean"

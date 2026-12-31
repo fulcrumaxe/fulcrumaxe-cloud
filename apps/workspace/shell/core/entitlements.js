@@ -23,6 +23,8 @@ import { getFeatures } from './features.js';
   window.FULCSurfaces = {
     _flags: null,
     _engineNew: true,
+    _serversNew: true,
+    _serversPublic: false,
     _engineApp: true,
     // Set from the session's `deploy_profile`, for good: only Machines and the account exist in that deployment.
     machinesOnly: false,
@@ -39,7 +41,7 @@ import { getFeatures } from './features.js';
     // The sentence to show in place of anything that would start something new in the engine, or "" while the engine takes new things. The server refuses
     // those either way (packages/db/src/forgeIntake.ts, the same sentence); only an answer that says `engine_new: false` hides them.
     engineClosed() {
-      if (this.machinesOnly && this._engineNew === false) return 'New servers are not offered here yet. What you already have keeps working.';
+      if (this.machinesOnly) return this._serversNew === false ? "New servers can't be made here yet: the Workspaces download isn't set up." : '';
       return this._engineNew === false? 'New engine projects, engine plans and servers are not offered. What you already have keeps working.' : '';
     },
     // True only when the server said the engine has had nothing for this account (`engine_app: false`): the Team app is then not offered. No answer is not that.
@@ -203,6 +205,9 @@ import { getFeatures } from './features.js';
       window.FULCSurfaces._apply(d.surfaces);
       window.FULCSurfaces._engineNew = d.engine_new !== false;
       window.FULCSurfaces._engineApp = d.engine_app !== false;
+      window.FULCSurfaces._serversNew = d.servers_new !== false;
+      // A public address is offered only on an answer that says so.
+      window.FULCSurfaces._serversPublic = d.servers_public === true;
       this._applyDecisions(d.entitlements || d.decisions || {});
       // One notification per answer; the answer replaced the decisions, so it always counts as a change.
       this._notify();

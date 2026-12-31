@@ -24,6 +24,10 @@ const loadKeysModule = () => (keysModule = keysModule || import("./runners-sshke
 let placeModule = null;
 const loadPlace = () => (placeModule = placeModule || import("./runners-place.js").catch((e) => { placeModule = null; throw e; }));
 
+// D#6: the machines-only deployment's own questions and card lines, imported there only.
+let workspacesModule = null;
+const loadWorkspaces = () => (workspacesModule = workspacesModule || import("./runners-workspaces.js").catch((e) => { workspacesModule = null; throw e; }));
+
 const FULC = window.FULC;
 if (!FULC || typeof FULC.register !== "function") {
   throw new Error("Runners app: the FULC SDK global is missing");
@@ -63,6 +67,11 @@ function mountApp(contentEl, launchArg) {
   const adder = createAdder({ signal: ac.signal, origin: window.location.origin, onChange: () => paintSheet() });
   const servers = createServers({ signal: ac.signal, onChange: () => (paint(), syncConnect && syncConnect()) });
   const creator = createCreator({ signal: ac.signal, onChange: () => paintCreate() });
+  let W = null; // the Workspaces module, once loaded (machines-only)
+  let wsForm = null; // the answers of the open create dialog
+  const unreached = new Set(); // D#6: server ids a delete was just refused for because Hetzner could not be reached
+  let removedNote = ""; // what was taken off the account while it may still run at Hetzner, until the next Refresh
+  if (solo) loadWorkspaces().then((m) => { W = m; paint(); paintCreate(); }, () => {});
   // D#587: the SSH keys of the person's Hetzner project. A made key's private file is held inside this store only until the panel that offers it closes.
   // Until the module arrives `keys` is a stand-in that reads as loading (or as a failed read if the module could not be loaded); the pieces that need the module wait for K.
   let K = null;
@@ -595,6 +604,7 @@ function mountApp(contentEl, launchArg) {
     guardPresses(createEl);
     openDialog({ title: "Create a server", from, body: createEl, actions: [], labelId: "runners-create-h" });
     creator.open();
+    wsForm = null;
     paintCreate();
     focusId("runners-create-loc");
   }
@@ -628,7 +638,9 @@ function mountApp(contentEl, launchArg) {
       : !q.available ? createSentence({ status: 409, code: "hetzner_resource_unavailable" }, where)
       : priceLine(q.price) + ". " + BILLED_BY;
     const said = c.wait > 0 ? SLOW_DOWN + " " + retryWords(c.wait) : c.error;
-    const off = !ready || c.sending || c.wait > 0 || c.reused;
+    const publicOffered = window.FULCSurfaces?._serversPublic === true;
+    if (solo && W && !wsForm) wsForm = W.createForm({ publicOffered });
+    const off = !ready || c.sending || c.wait > 0 || c.reused || (solo && !wsForm);
     const keyBox = !K
       ? h("p", keysFailed ? { class: "runners-error", role: "alert", "data-testid": "runners-create-keys-error" } : { class: "runners-muted", role: "status", "data-testid": "runners-create-keys-loading" }, keysFailed ? "SSH keys couldn't be loaded" : "Loading keys…")
       : keys.made
@@ -650,7 +662,7 @@ function mountApp(contentEl, launchArg) {
         },
       });
     createEl.replaceChildren(h("div", null,
-      h("p", { "data-testid": "runners-create-tier" }, TIER_NOTICE),
+      h("p", { "data-testid": "runners-create-tier" }, solo ? (W ? W.WS_NOTICE : "Loading…") : TIER_NOTICE),
       cat.status === "error"
         ? h("div", null, h("p", { class: "runners-error", role: "alert", "data-testid": "runners-create-error" }, "Locations couldn't be loaded"), button("Retry", { id: "runners-create-retry", "data-testid": "runners-create-retry" }, () => creator.retry()))
         : h("div", null,
@@ -661,12 +673,19 @@ function mountApp(contentEl, launchArg) {
             button(c.all ? "Show fewer types" : "Show all types", { id: "runners-create-all", "aria-expanded": c.all ? "true" : "false", "data-testid": "runners-create-all" }, () => creator.toggleAll()),
             c.all ? h("div", { "data-testid": "runners-create-types" }, rest.map((t) => radio(t, t.label + " · " + specsText(t), !availableIn(t, c.location)))) : null),
           h("p", { class: "runners-price", role: "status", id: "runners-create-price", tabindex: "-1", "data-testid": "runners-create-price" }, c.unseen && ready ? ["New price: " + totalText(q.price) + ". ", price] : price)),
+      wsForm ? W.formNodes(h, wsForm, { locked: c.locked, publicOffered, onNetwork: paintCreate, keyInput:h("input", { id: "runners-ws-key", class: "runners-input", type: "password", autocomplete: "off", spellcheck: "false", value: wsForm.key, disabled: c.locked, "data-testid": "runners-ws-key", onInput: (e) => (wsForm.key = e.target.value) }), onPeople: () => {
+        const want = W.suggestedType(cat.types, c.location, wsForm.people, availableIn);
+        if (want && want !== c.type) creator.choose(want);
+        else paintCreate();
+      } }) : null,
       said ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-create-error" }, said) : null,
       h("div", { class: "runners-actions" },
         c.unseen ? button("Review new price", { id: "runners-create-review", "aria-disabled": ready && !c.wait ? "false" : "true", "data-testid": "runners-create-review" }, () => ready && !c.wait && creator.review()) :
         button(c.sending ? "Creating…" : ready ? "Create server, " + totalText(q.price) : loading ? "Loading price…" : "Create server", { id: "runners-create-go", "aria-disabled": off ? "true" : "false", "data-testid": "runners-create-go" }, async () => {
           if (off) return;
-          const r = await creator.submit();
+          const more = solo ? await wsForm.body() : {};
+          if (!more) return paintCreate();
+          const r = await creator.submit(more);
           // The dialog that sent this may be gone, and another open now: a late answer only reads the list again and never touches the dialog on screen.
           // Made, even when the dialog that sent it was cancelled: the notice shows, and a reopened create dialog (locked to this attempt) closes. Another dialog is left alone.
           if (r.ok) return (created = true), (createdBase = new Set(servers.list.items.map((x) => x.id))), createEl ? ((returnTo = "runners-srv-create"), closeDialog(), servers.loadList()) : (paint(), servers.loadList());
@@ -685,7 +704,7 @@ function mountApp(contentEl, launchArg) {
   const machineOf = (s) => (s.runnerId ? machines.state.list.find((m) => m.id === s.runnerId) : undefined);
   const offlineOf = (s) => s.state === "ready" && !!machineOf(s) && !machineOf(s).live;
   // A Claude sign-in is for running projects on the server, which a machines-only deployment does not do: such a server reads as ready.
-  const rowStatus = (s) => (offlineOf(s) ? SERVER_WORDS.offline : solo && needsSignIn(s) ? SERVER_WORDS.ready : s.status);
+  const rowStatus = (s) => (offlineOf(s) ? SERVER_WORDS.offline : solo && needsSignIn(s) ? SERVER_WORDS.ready : solo && s.state === "registering" ? "Setting up" : s.status);
   const needsSignIn = (s) => s.state === "needs_claude_login" || (s.state === "ready" && s.claudeIn === "no");
   const notes = new Map(); // a server id: what its last action said, until the next Refresh
   const drafts = new Map(); // a runner id: the code typed so far, kept across repaints
@@ -743,11 +762,27 @@ function mountApp(contentEl, launchArg) {
         placed.length ? h("div", { "data-testid": "runners-del-projects-list" }, h("p", null, "These projects run on it:"), h("ul", null, placed.map((p) => h("li", null, h("bdi", null, p.name)))),
           h("label", { class: "runners-choice", for: "runners-del-projects" }, tick, h("span", null, "Also remove these projects. Their work on this server is lost."))) : null,
         h("label", { for: "runners-del-name" }, "Type " + s.name + " to confirm"), typed, why),
-      run: () => serverAct(orphan ? "delete-orphan" : "delete", s.id, { signal: ac.signal, removeProjects: !!(tick && tick.checked) }),
+      run: () => serverAct(orphan ? "delete-orphan" : "delete", s.id, { signal: ac.signal, removeProjects: !!(tick && tick.checked), onRefused: (code) => { if (W && W.unreachedRefusal(code)) { unreached.add(s.id); paint(); } } }),
       done: afterAction(s, kind === "retry" ? "Deleting… Press Create server to try again once it is gone." : kind === "cancel" ? "Cancelled. Deleting…" : "Deleting…"),
       accept: true, late: (said) => (note(s, said, true), servers.loadList()),
     });
     sync();
+    focusId("runners-del-name");
+  }
+  /** D#6: the second choice for a server we cannot reach. The sheet names it and its Hetzner number first, and the notice after keeps both. */
+  function removeAnywaySheet(s, from) {
+    const typed = h("input", { type: "text", id: "runners-del-name", class: "runners-input", autocomplete: "off", "data-testid": "runners-del-name", onInput: () => yes.setAttribute("aria-disabled", nameMatches(typed.value, s.name) ? "false" : "true") });
+    let answer = null;
+    const yes = confirmSheet({
+      from, back: "runners-servers-refresh", title: "Remove " + s.name + " here?", label: W.REMOVE_ANYWAY, off: true,
+      body: h("div", { "data-testid": "runners-remove-anyway-words" }, W.removeAnywayWords(s).map((t) => h("p", null, t)), h("label", { for: "runners-del-name" }, "Type " + s.name + " to confirm"), typed),
+      run: () => serverAct("delete", s.id, { signal: ac.signal, removeAnyway: true, onAnswer: (a) => (answer = a) }),
+      done: () => {
+        unreached.delete(s.id);
+        if (answer && answer.status === "removed") removedNote = W.removedWords(s);
+        servers.loadList();
+      },
+    });
     focusId("runners-del-name");
   }
   function moveSheet(s, p, from) {
@@ -913,7 +948,10 @@ function mountApp(contentEl, launchArg) {
     return [
       ...(solo ? [] : stopStartLines(s, s.failureCode)).map((t, i) => h("p", { class: i === 0 && ["park_failed", "parked"].includes(s.state) && s.job ? "runners-error" : i === 0 && ["parking", "starting"].includes(s.state) ? "runners-note" : "runners-muted", "data-testid": "runners-stopstart-line" }, t)),
       ...serverLines(s, offlineOf(s), Date.now()).map((t) => h("p", { class: bootFailedLine(t) ? "runners-error" : t === SLOW_WORDS || t === BOOT_STALLED_WORDS ? "runners-note" : "runners-muted", "data-testid": "runners-server-line" }, t)),
-      hosted, !solo && (needsSignIn(s) || s.engineToken) ? signInPanel(s, admin) : null, ghOn ? ghPanel(s, admin) : null,
+      ...(W ? W.cardLines(s, Date.now()).map((l) => h("p", { class: l.bad ? "runners-error" : "runners-muted", "data-testid": "runners-ws-line" }, l.text)) : []),
+      W && s.state !== "deleting" && (unreached.has(s.id) || W.unreachedRow(s.failureCode))
+        ? h("div", { class: "runners-controls" }, guarded(W.REMOVE_ANYWAY, sid(s, "remove-anyway"), "runners-srv-remove-anyway", { allowed: admin, reason: admin ? "" : ONLY_ADMINS_ACT }, () => removeAnywaySheet(s, sid(s, "remove-anyway")))) : null,
+      hosted,!solo && (needsSignIn(s) || s.engineToken) ? signInPanel(s, admin) : null, ghOn ? ghPanel(s, admin) : null,
       acts.length ? h("div", { class: "runners-controls" }, acts) : null,
       n ? h("p", { class: n.bad ? "runners-error" : "runners-muted", role: n.bad ? "alert" : "status", "data-testid": "runners-server-note" }, n.text) : null,
     ];
@@ -965,7 +1003,7 @@ function mountApp(contentEl, launchArg) {
       : h("ul", { class: "runners-rows", "data-testid": "runners-servers" }, l.items.map(serverRow));
     return panel(
       h("div", { class: "runners-head" }, h("h2", { class: "runners-title" }, "Servers"),
-        h("span", { class: "runners-actions" }, button("Refresh", { id: "runners-servers-refresh", "data-testid": "runners-servers-refresh" }, () => ((created = false), notes.clear(), (keysAsked = false), loadServers())),
+        h("span", { class: "runners-actions" }, button("Refresh", { id: "runners-servers-refresh", "data-testid": "runners-servers-refresh" }, () => ((created = false), notes.clear(), (removedNote = ""), (keysAsked = false), loadServers())),
           engineClosed() ? null : button("Create server", { id: "runners-srv-create", "aria-disabled": why ? "true" : "false", "aria-describedby": why ? "runners-srv-create-why" : null, "data-testid": "runners-srv-create" }, () => !why && openCreate("runners-srv-create"))),
         engineClosed() ? h("span", { class: "runners-reason runners-muted", "data-testid": "runners-srv-closed" }, engineClosed()) : why ? h("span", { id: "runners-srv-create-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, why) : null),
       h("section", { class: "runners-cred", "data-testid": "runners-cred", "aria-label": "Hetzner Cloud" }, h("h3", { class: "runners-subtitle" }, "Hetzner Cloud"), ...credBody),
@@ -974,6 +1012,7 @@ function mountApp(contentEl, launchArg) {
         usedBy: (id) => servers.list.items.some((x) => x.keyId === id && x.state !== "deleted"),
       }))),
       created ? h("p", { role: "status", "data-testid": "runners-servers-created" }, "Your server is being created. It shows below as soon as Hetzner has it.") : null,
+      removedNote ? h("p", { class: "runners-error", role: "status", "data-testid": "runners-removed-note" }, removedNote) : null,
       body);
   }
 

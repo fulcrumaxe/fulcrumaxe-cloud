@@ -32,6 +32,8 @@ interface DueRow {
   requested_ms: string;
   /** The account holds claim records, which account_purge refuses; known before any Stripe call. */
   blocked: boolean;
+  /** A server with a public address is not deleted: purging its row would leave the names behind with nothing naming them (D#6). */
+  public_address: boolean;
 }
 
 /**
@@ -108,7 +110,8 @@ export function createAccountPurge(deps: AccountPurgeDeps): ReconcileJob {
         `SELECT id, stripe_customer_id, stripe_subscription_id, (extract(epoch FROM deletion_requested_at) * 1000)::bigint::text AS requested_ms,
                 (EXISTS (SELECT 1 FROM task_claims WHERE account_id = accounts.id)
                  OR EXISTS (SELECT 1 FROM claim_fundings WHERE account_id = accounts.id)
-                 OR EXISTS (SELECT 1 FROM claim_attestations WHERE account_id = accounts.id)) AS blocked
+                 OR EXISTS (SELECT 1 FROM claim_attestations WHERE account_id = accounts.id)) AS blocked,
+                EXISTS (SELECT 1 FROM managed_servers m WHERE m.account_id = accounts.id AND m.net_domain IS NOT NULL AND m.status <> 'deleted') AS public_address
            FROM accounts
           WHERE deletion_requested_at IS NOT NULL AND deletion_due_at < now() AND purged_at IS NULL
             AND ($1::uuid IS NULL OR id > $1::uuid)
@@ -122,6 +125,8 @@ export function createAccountPurge(deps: AccountPurgeDeps): ReconcileJob {
         if (ctx.signal.aborted || ctx.msLeft() <= 0) return { cursor: done, wrapped: false };
         if (row.blocked) {
           report(new Error(`account ${row.id} holds claim records, which are kept as evidence: it is not purged and Stripe was not asked`), 'claims_held');
+        } else if (row.public_address) {
+          report(new Error(`account ${row.id} still has a server with a public address: it is not purged until the address is removed`), 'public_address_held');
         } else {
           const ended = await endSubscriptions(ctx, row);
           if (ended === 'budget') return { cursor: done, wrapped: false };

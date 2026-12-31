@@ -1,0 +1,493 @@
+import { forgeIntake } from '@fx/db/src/forgeIntake.js';
+import { createHash, randomBytes } from 'node:crypto';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { Pool, PoolClient } from 'pg';
+import { createPool } from '@fx/db/src/pool.js';
+import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
+import { connectHetznerCredential, machineKekSource } from '@fx/model-connection';
+import { NODE_PIN } from '@fx/runner-cloud';
+import { createHetznerCredentialProbe } from '../../hetzner/src/index.js';
+import { newWorld, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
+import { handleApiRequest } from '../src/handler.js';
+import { ROUTES } from '../src/routes/index.js';
+import { advanceServer, sweepOrphans } from '../src/machines/lifecycle.js';
+import { machineServerDeps } from '../src/machines/servers.js';
+import { accountDeps } from '../src/routes/account.js';
+import { PUBLIC_ADDRESS_KITS, publicAddressRefusal, sharesOurSite, workspacesSource } from '../src/machines/workspaces.js';
+import { ACCOUNT_CONFIRM_NAME_SQL, requestAccountDeletion } from '@fx/billing';
+import { netName } from '../src/machines/tunnel.js';
+import { fakeCloudflare } from './helpers/fakeCloudflare.js';
+import { seedAccountWithMember } from './helpers/seed.js';
+
+/** D#6: in the machines profile a server is made with Workspaces on it. Real handler, real database, the strict Hetzner fake: nothing here can reach Hetzner, Tailscale or a kit. */
+const BASE = 'http://localhost/api/v1/machine-servers';
+const newToken = (): string => randomBytes(48).toString('base64').replace(/[^A-Za-z0-9]/g, '').padEnd(64, 'x').slice(0, 64);
+const KEY_ID = 4242;
+const SSH_KEY = { id: KEY_ID, name: 'my laptop', fingerprint: 'fp:laptopkey0000001', public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEtestkeyonlyfortestsxxxxxxxxxxxxxxxxxxxx', labels: {}, created: '2026-01-01T00:00:00+00:00' };
+const TAILSCALE_KEY = 'tskey-auth-kTESTONLY11CNTRL-onlyfortestsonlyfortests';
+const CODE_SHA = createHash('sha256').update('AAAA-BBBB-CCCC-DDDD-EEEE-FFFF').digest('hex');
+const KIT = { FX_WORKSPACES_KIT_URL: 'https://downloads.example.test/kit.tar.gz', FX_WORKSPACES_KIT_SHA256: 'a'.repeat(64) };
+const SIZE = { server_type: 'cx32', location: 'fsn1' };
+const ENV = ['FX_DEPLOY_PROFILE', 'FX_SESSION_SECRET', 'FX_WORKSPACES_KIT_URL', 'FX_WORKSPACES_KIT_SHA256'] as const;
+interface Body { id: string; status: string; error: { code: string; message: string }; tier_notice: string; currency: string; hourly_gross: string; monthly_gross: string; ipv4_monthly_gross: string }
+
+describe('machine servers that get Workspaces', () => {
+  let adminPool: Pool;
+  let admin: PoolClient;
+  let appUserPool: Pool;
+  let platformOpsPool: Pool;
+  let fake: StrictHetzner;
+  let world: FakeWorld;
+  let token: string;
+  const defaults = { ...machineServerDeps };
+  const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+  const pin = { ...NODE_PIN };
+
+  beforeAll(async () => {
+    adminPool = createPool(process.env.API_DATABASE_URL!);
+    admin = await adminPool.connect();
+    appUserPool = createPool(process.env.API_DATABASE_URL_APP_USER!);
+    platformOpsPool = createPool(process.env.API_DATABASE_URL_PLATFORM_OPS!);
+  });
+  afterAll(async () => {
+    admin.release();
+    await adminPool.end();
+    await platformOpsPool.end();
+    await appUserPool.end();
+  });
+  beforeEach(async () => {
+    Object.assign(process.env, KIT, { FX_DEPLOY_PROFILE: 'machines', FX_SESSION_SECRET: 's'.repeat(32) });
+    Object.assign(NODE_PIN, { version: '24.0.0', sha256: 'b'.repeat(64) });
+    forgeIntake.open = false;
+    token = newToken();
+    world = newWorld([token]);
+    world.sshKeys.push({ ...SSH_KEY });
+    fake = await startStrictHetzner(world);
+    const kek = machineKekSource({ FX_MACHINE_KEK_V1: randomBytes(32).toString('base64') });
+    machineServerDeps.getKek = () => kek;
+    machineServerDeps.getOrigin = () => 'https://cloud.example.test';
+    machineServerDeps.hetznerOptions = () => ({ maxRetries: 0, timeoutMs: 2000, sleep: async () => undefined, testTarget: { lookup: fake.lookup, port: fake.port, ca: fake.ca } });
+  });
+  afterEach(async () => {
+    Object.assign(machineServerDeps, defaults);
+    Object.assign(NODE_PIN, pin);
+    for (const k of ENV) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    await fake.close();
+  });
+
+  type Who = { accountId: string; userId: string };
+  async function owner(status?: 'unsubscribed' | 'paused' | 'past_due' | 'cancelled'): Promise<Who> {
+    const who = await seedAccountWithMember(admin, { role: 'owner', ...(status ? { status } : {}) });
+    await connectHetznerCredential({ pool: appUserPool, principal: who, kek: machineServerDeps.getKek(), probe: createHetznerCredentialProbe({ maxRetries: 0, testTarget: { lookup: fake.lookup, port: fake.port, ca: fake.ca } }) }, { token });
+    return who;
+  }
+  async function call(who: Who, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
+    await admin.query("DELETE FROM rate_limit_windows WHERE bucket_key LIKE 'session%'");
+    const h = new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, ...headers });
+    if (body !== undefined) h.set('content-type', 'application/json');
+    return handleApiRequest(new Request(`${BASE}${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }), appUserPool, platformOpsPool, ROUTES);
+  }
+  const workspaces = { tailscale_auth_key: TAILSCALE_KEY, owner_code_sha256: CODE_SHA, people: 2 };
+  let n = 0;
+  async function create(who: Who, extra: Record<string, unknown> = { workspaces }, size = SIZE): Promise<{ status: number; text: string; body: Body }> {
+    const q = (await (await call(who, 'GET', `/quote?server_type=${size.server_type}&location=${size.location}`)).json()) as Body;
+    const quoted = { currency: q.currency, hourly_gross: q.hourly_gross, monthly_gross: q.monthly_gross, ipv4_monthly_gross: q.ipv4_monthly_gross };
+    const res = await call(who, 'POST', '', { ...size, quoted, ssh_key_id: KEY_ID, ...extra }, { 'idempotency-key': `ws-${++n}` });
+    const text = await res.text();
+    return { status: res.status, text, body: JSON.parse(text) as Body };
+  }
+  const row = async (id: string) => (await admin.query('SELECT * FROM managed_servers WHERE id = $1', [id])).rows[0];
+  const ctx = (who: Who) => ({ pool: appUserPool, principal: { ...who, role: 'owner' as const } });
+  const report = (sha: string, stage: string, status = 'started') => appUserPool.query('SELECT machine_server_boot_report($1, $2, $3, $4)', [sha, stage, status, status === 'failed' ? 'stage_failed' : null]);
+  const age = (id: string, minutes: number) => admin.query(`UPDATE managed_servers SET created_at = now() - make_interval(mins => $2) WHERE id = $1`, [id, minutes]);
+  async function made(): Promise<{ who: Who; id: string; sha: string }> {
+    const who = await owner();
+    const res = await create(who);
+    expect(res.status, res.text).toBe(201);
+    return { who, id: res.body.id, sha: (await row(res.body.id)).boot_report_sha256 };
+  }
+  const nothingAtHetzner = () => { expect(world.servers).toEqual([]); expect(world.firewalls).toEqual([]); };
+
+  it('makes a server whose first start sets up Workspaces, sends no runner token, and keeps the Tailscale key nowhere', async () => {
+    const logged: string[] = [];
+    const real = { log: console.log, warn: console.warn, error: console.error, info: console.info };
+    for (const k of ['log', 'warn', 'error', 'info'] as const) console[k] = (...a: unknown[]) => void logged.push(a.map(String).join(' '));
+    let res: Awaited<ReturnType<typeof create>>;
+    let who: Who;
+    try {
+      who = await owner();
+      res = await create(who);
+    } finally {
+      Object.assign(console, real);
+    }
+    expect(res.status, res.text).toBe(201);
+    const post = JSON.parse(world.requests.find((r) => r.method === 'POST' && r.path === '/v1/servers')!.body) as { user_data: string; name: string };
+    expect(post.user_data.split(TAILSCALE_KEY)).toHaveLength(2);
+    expect(post.user_data).toContain(KIT.FX_WORKSPACES_KIT_URL);
+    expect(post.user_data).toContain(KIT.FX_WORKSPACES_KIT_SHA256);
+    expect(post.user_data).toContain(CODE_SHA);
+    expect(post.user_data).toContain(`--hostname='${post.name}'`);
+    expect(post.user_data).not.toMatch(/fx-runner|fxrp_/);
+    const tokens = (await admin.query('SELECT revoked_at, used_at FROM runner_provisioning_tokens WHERE account_id = $1', [who.accountId])).rows;
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0].revoked_at).not.toBeNull();
+    const tables = (await admin.query(`SELECT quote_ident(table_name) AS t FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`)).rows as Array<{ t: string }>;
+    for (const { t } of tables) expect(Number((await admin.query(`SELECT count(*) AS n FROM ${t} x WHERE x::text LIKE '%' || $1 || '%'`, [TAILSCALE_KEY])).rows[0].n), t).toBe(0);
+    expect(res.text).not.toContain(TAILSCALE_KEY);
+    expect(logged.join('\n')).not.toContain(TAILSCALE_KEY);
+    const quote = (await (await call(who!, 'GET', '/quote?server_type=cx32&location=fsn1')).json()) as Body;
+    expect(quote.tier_notice).toMatch(/your own Hetzner account/);
+    expect(quote.tier_notice).not.toMatch(/microVM/);
+  });
+
+  it('is refused with a clear sentence, and nothing made, while the kit address, its checksum or the Node pin is empty', async () => {
+    const who = await owner();
+    for (const unset of [() => delete process.env.FX_WORKSPACES_KIT_URL, () => delete process.env.FX_WORKSPACES_KIT_SHA256, () => (NODE_PIN.sha256 = ''), () => (NODE_PIN.version = '')]) {
+      Object.assign(process.env, KIT);
+      Object.assign(NODE_PIN, { version: '24.0.0', sha256: 'b'.repeat(64) });
+      unset();
+      expect(workspacesSource()).toBeNull();
+      const res = await create(who);
+      expect([res.status, res.body.error.code]).toEqual([409, 'workspaces_not_set']);
+      expect(res.body.error.message).toBe("New servers can't be made here yet: the Workspaces download isn't set up.");
+    }
+    nothingAtHetzner();
+  });
+
+  it('the Node pin ships empty: no checksum is invented', () => {
+    expect(pin).toEqual({ version: '', sha256: '' });
+  });
+
+  it('refuses a size under 5 GB, a missing or wrong answer and never echoes the key', async () => {
+    const who = await owner();
+    const small = await create(who, { workspaces }, { server_type: 'cx22', location: 'fsn1' });
+    expect([small.status, small.body.error.code]).toEqual([422, 'server_too_small']);
+    const none = await create(who, {});
+    expect([none.status, none.body.error.code]).toEqual([422, 'workspaces_details_needed']);
+    const wrong = await create(who, { workspaces: { ...workspaces, tailscale_auth_key: "tskey-api-notanauthkey'; rm -rf /" } });
+    expect([wrong.status, wrong.body.error.code]).toEqual([422, 'tailscale_key_invalid']);
+    expect(wrong.text).not.toContain('notanauthkey');
+    nothingAtHetzner();
+  });
+
+  it('the whole product still refuses a new server to every account, and takes no Workspaces answers', async () => {
+    delete process.env.FX_DEPLOY_PROFILE;
+    for (const status of [undefined, 'unsubscribed', 'paused', 'past_due', 'cancelled'] as const) {
+      const who = await owner(status);
+      const res = await create(who, {});
+      expect(res.status, `${status}: ${res.text}`).toBeGreaterThanOrEqual(400);
+      expect(res.status, `${status}: ${res.text}`).toBeLessThan(500);
+      const withAnswers = await create(who);
+      expect([withAnswers.status, withAnswers.body.error.code], String(status)).toEqual([422, 'validation_failed']);
+    }
+    nothingAtHetzner();
+  });
+
+  it('reads ready only when the server says ws-done, and failed with the step when one fails', async () => {
+    const a = await made();
+    for (const stage of ['ws-kit', 'ws-tools', 'ws-network', 'ws-setup', 'ws-check']) {
+      await report(a.sha, stage);
+      expect((await advanceServer(ctx(a.who), a.id)).status, stage).not.toBe('ready');
+    }
+    await report(a.sha, 'ws-done');
+    expect(await advanceServer(ctx(a.who), a.id)).toMatchObject({ final: true, status: 'ready' });
+
+    const b = await made();
+    await report(b.sha, 'ws-network', 'failed');
+    expect(await advanceServer(ctx(b.who), b.id)).toMatchObject({ final: true, status: 'failed' });
+    expect(await row(b.id)).toMatchObject({ failure_code: 'workspaces_step_failed', boot_stage: 'ws-network', deleted_at: null });
+  });
+
+  it('waits an hour, not 35 minutes, and then says the server was not heard from', async () => {
+    const a = await made();
+    await age(a.id, 50);
+    expect((await advanceServer(ctx(a.who), a.id)).final).toBe(false);
+    await age(a.id, 61);
+    expect(await advanceServer(ctx(a.who), a.id)).toMatchObject({ final: true, status: 'failed' });
+    expect((await row(a.id)).failure_code).toBe('workspaces_silent');
+  });
+
+  describe('with a public address', () => {
+    const CF = { domain: 'ws.example.test', accountId: 'a'.repeat(32), apiToken: 'invented-cloudflare-token-000000' };
+    const TUNNEL_ENV = { FX_TUNNEL_DOMAIN: CF.domain, FX_TUNNEL_ACCOUNT_ID: CF.accountId, FX_TUNNEL_API_TOKEN: CF.apiToken };
+    const asked = { network: 'tunnel', owner_code_sha256: CODE_SHA, people: 2 };
+    let cf: ReturnType<typeof fakeCloudflare>;
+    let answers: number;
+    beforeEach(() => {
+      cf = fakeCloudflare(CF);
+      answers = 502;
+      Object.assign(process.env, TUNNEL_ENV);
+      PUBLIC_ADDRESS_KITS.push(KIT.FX_WORKSPACES_KIT_SHA256);
+      machineServerDeps.cloudflareFetch = cf.fetchImpl;
+      machineServerDeps.publicFetch = (async () => new Response(null, { status: answers })) as unknown as typeof fetch;
+    });
+    afterEach(() => {
+      PUBLIC_ADDRESS_KITS.length = 0;
+      for (const k of Object.keys(TUNNEL_ENV)) delete process.env[k];
+      delete machineServerDeps.cloudflareFetch;
+      delete machineServerDeps.publicFetch;
+      delete machineServerDeps.checkpoint;
+    });
+    const gone = () => expect([cf.tunnels.size, cf.records.size]).toEqual([0, 0]);
+    async function madePublic() {
+      const who = await owner();
+      const res = await create(who, { workspaces: asked });
+      expect(res.status, res.text).toBe(201);
+      return { who, id: res.body.id, res, sha: (await row(res.body.id)).boot_report_sha256 as string };
+    }
+
+    it('is refused, and nothing made, unless the kit is listed and every setting is there', async () => {
+      const who = await owner();
+      PUBLIC_ADDRESS_KITS.length = 0;
+      const notYet = await create(who, { workspaces: asked });
+      expect([notYet.status, notYet.body.error.code]).toEqual([409, 'public_address_not_yet']);
+      PUBLIC_ADDRESS_KITS.push(KIT.FX_WORKSPACES_KIT_SHA256);
+      for (const unset of Object.keys(TUNNEL_ENV)) {
+        Object.assign(process.env, TUNNEL_ENV);
+        delete process.env[unset];
+        const res = await create(who, { workspaces: asked });
+        expect([res.status, res.body.error.code], unset).toEqual([409, 'tunnel_not_set']);
+      }
+      nothingAtHetzner();
+      expect(cf.log).toEqual([]);
+    });
+
+    it('hands the run token to the server alone: not in a row, an answer or a log, and our own token to nobody', async () => {
+      const logged: string[] = [];
+      const real = { log: console.log, warn: console.warn, error: console.error, info: console.info };
+      for (const k of ['log', 'warn', 'error', 'info'] as const) console[k] = (...a: unknown[]) => void logged.push(a.map(String).join(' '));
+      let a: Awaited<ReturnType<typeof madePublic>>;
+      try {
+        a = await madePublic();
+      } finally {
+        Object.assign(console, real);
+      }
+      const post = JSON.parse(world.requests.find((r) => r.method === 'POST' && r.path === '/v1/servers')!.body) as { user_data: string };
+      const runToken = cf.runToken([...cf.tunnels.keys()][0]!);
+      expect(post.user_data.split(runToken)).toHaveLength(2);
+      expect(post.user_data).not.toContain(CF.apiToken);
+      const tables = (await admin.query(`SELECT quote_ident(table_name) AS t FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`)).rows as Array<{ t: string }>;
+      for (const { t } of tables) expect(Number((await admin.query(`SELECT count(*) AS n FROM ${t} x WHERE x::text LIKE '%' || $1 || '%' OR x::text LIKE '%' || $2 || '%'`, [runToken, CF.apiToken])).rows[0].n), t).toBe(0);
+      expect(a.res.text + logged.join('\n')).not.toContain(runToken);
+      expect(a.res.body).toMatchObject({ network: 'tunnel', address: `https://${netName(a.id)}.ws.example.test` });
+    });
+
+    it('keeps the account from being deleted while the server is there, and makes no new names for an account that is leaving', async () => {
+      const { who, id } = await madePublic();
+      const ask = () => handleApiRequest(new Request(`${BASE.replace(/machine-servers$/, 'account/delete')}`, { method: 'POST', headers: new Headers({ cookie: sessionCookie, 'content-type': 'application/json' }), body: JSON.stringify({ confirm: 'anything' }) }), appUserPool, platformOpsPool, ROUTES);
+      const sessionCookie = `${SESSION_COOKIE_NAME}=${await signSession(who)}`;
+      const refused = await ask();
+      expect([refused.status, ((await refused.json()) as Body).error.code]).toEqual([409, 'public_servers_exist']);
+      expect((await admin.query('SELECT deletion_requested_at FROM accounts WHERE id = $1', [who.accountId])).rows[0].deletion_requested_at).toBeNull();
+      expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
+      gone();
+      // With the server gone the refusal is no longer the answer (the typed confirmation is).
+      const pool = accountDeps.getPlatformOpsPool;
+      accountDeps.getPlatformOpsPool = () => platformOpsPool;
+      try {
+        expect(((await (await ask()).json()) as Body).error.code).toBe('confirmation_mismatch');
+      } finally {
+        accountDeps.getPlatformOpsPool = pool;
+      }
+      await admin.query(`UPDATE accounts SET deletion_requested_at = now(), deletion_due_at = now() + interval '14 days' WHERE id = $1`, [who.accountId]);
+      const late = await create(who, { workspaces: asked });
+      expect([late.status, late.body.error.code]).toEqual([409, 'deletion_pending']);
+      gone();
+    });
+
+    const remove = (who: Who, id: string) => call(who, 'DELETE', `/${id}?remove_anyway=true`);
+    const audits = async (id: string) => (await admin.query(`SELECT action FROM audit_log WHERE payload->>'server_id' = $1 AND action IN ('server.deleted', 'server.removed_unconfirmed')`, [id])).rows.map((r) => r.action as string);
+    const unplug = (who: Who) => admin.query('UPDATE machine_provider_credentials SET removed_at = now(), removed_by = $2, ciphertext = NULL, nonce = NULL, wrapped_dek = NULL WHERE account_id = $1 AND removed_at IS NULL', [who.accountId, who.userId]);
+    const reconnect = (who: Who) => connectHetznerCredential({ pool: appUserPool, principal: who, kek: machineServerDeps.getKek(), probe: createHetznerCredentialProbe({ maxRetries: 0, testTarget: { lookup: fake.lookup, port: fake.port, ca: fake.ca } }) }, { token });
+
+    const WAYS: Array<[string, (who: Who) => Promise<unknown>, string]> = [
+      ['the token is dead', async () => world.tokens.clear(), 'hetzner_unauthorized'],
+      ['the token was removed', (who) => unplug(who), 'credential_changed'],
+      ['the connected token is of a project without the server', async (who) => { await unplug(who); world.servers.length = 0; await reconnect(who); }, 'server_not_in_token_project'],
+    ];
+    for (const [name, broken, refusedWith] of WAYS) {
+      it(`when ${name}, Delete is refused, "remove anyway" takes our names down without saying the server is gone, and the account can then be deleted`, async () => {
+        const { who, id } = await madePublic();
+        await broken(who);
+        const plain = await call(who, 'DELETE', `/${id}`);
+        expect([plain.status, ((await plain.json()) as Body).error.code]).toEqual([409, refusedWith]);
+        expect(cf.tunnels.size).toBe(1);
+        const res = await remove(who, id);
+        const said = (await res.json()) as Body;
+        expect([res.status, said.status], JSON.stringify(said)).toEqual([200, 'removed']);
+        gone();
+        expect((await row(id)).status).toBe('deleted');
+        expect(await audits(id)).toEqual(['server.removed_unconfirmed']);
+        expect((await admin.query("SELECT 1 FROM managed_servers WHERE account_id = $1 AND net_domain IS NOT NULL AND status <> 'deleted'", [who.accountId])).rowCount).toBe(0);
+      });
+    }
+
+    it('deletes as usual when the server is gone at Hetzner and the token works, and "remove anyway" says deleted when Hetzner can be asked', async () => {
+      const a = await madePublic();
+      world.servers.length = 0;
+      expect(((await (await call(a.who, 'DELETE', `/${a.id}`)).json()) as Body).status).toBe('deleted');
+      const b = await madePublic();
+      expect(((await (await remove(b.who, b.id)).json()) as Body).status).toBe('deleted');
+      nothingAtHetzner();
+      expect(await audits(b.id)).toEqual(['server.deleted']);
+      gone();
+    });
+
+    it('keeps the server on the account while Cloudflare will not answer in the middle of a removal, and finishes when pressed again', async () => {
+      const { who, id } = await madePublic();
+      world.tokens.clear();
+      cf.state.failOn = 'DELETE /accounts';
+      const stopped = await remove(who, id);
+      expect([stopped.status, ((await stopped.json()) as Body).error.code]).toEqual([503, 'public_address_failed']);
+      expect((await row(id)).status).not.toBe('deleted');
+      expect(await audits(id)).toEqual([]);
+      cf.state.failOn = '';
+      expect((await remove(who, id)).status).toBe(200);
+      gone();
+    });
+
+    it('ends once when pressed twice at the same time', async () => {
+      const { who, id } = await madePublic();
+      world.tokens.clear();
+      const both = await Promise.all([remove(who, id), remove(who, id)]);
+      const codes = both.map((r) => r.status).sort();
+      expect(codes[0]).toBe(200);
+      expect([200, 409]).toContain(codes[1]);
+      gone();
+      expect((await row(id)).status).toBe('deleted');
+      expect(await audits(id)).toEqual(['server.removed_unconfirmed']);
+    });
+
+    it('is for owners and admins only', async () => {
+      const { who, id } = await madePublic();
+      await admin.query("UPDATE account_members SET role = 'member' WHERE account_id = $1 AND user_id = $2", [who.accountId, who.userId]);
+      const member = (await admin.query('SELECT role FROM account_members WHERE account_id = $1 AND user_id = $2', [who.accountId, who.userId])).rows[0].role;
+      expect(member).toBe('member');
+      world.tokens.clear();
+      expect((await remove(who, id)).status).toBe(403);
+      expect(cf.tunnels.size).toBe(1);
+    });
+
+    it('takes the records of a tunnel someone removed by hand', async () => {
+      const { who, id } = await madePublic();
+      cf.tunnels.clear();
+      expect(cf.records.size).toBe(3);
+      expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
+      gone();
+    });
+
+    it('writes no public server for an account that asked to be deleted while the create was under way, and the request sees one that is written', async () => {
+      const who = await owner();
+      machineServerDeps.checkpoint = async (at) => {
+        if (at === 'insert') await admin.query(`UPDATE accounts SET deletion_requested_at = now(), deletion_due_at = now() + interval '14 days' WHERE id = $1`, [who.accountId]);
+      };
+      const late = await create(who, { workspaces: asked });
+      expect([late.status, late.body.error.code]).toEqual([409, 'deletion_pending']);
+      gone();
+      nothingAtHetzner();
+      expect((await admin.query('SELECT 1 FROM managed_servers WHERE account_id = $1', [who.accountId])).rowCount).toBe(0);
+      delete machineServerDeps.checkpoint;
+      const other = await madePublic();
+      const confirm = (await admin.query(`SELECT (${ACCOUNT_CONFIRM_NAME_SQL}) AS n FROM accounts a WHERE a.id = $1`, [other.who.accountId])).rows[0].n as string;
+      const asks = await requestAccountDeletion({ pool: platformOpsPool, principal: other.who }, { accountId: other.who.accountId, confirm, stripe: () => { throw new Error('no billing here'); } });
+      expect(asks).toEqual({ ok: false, reason: 'public_servers_exist' });
+    });
+
+    it('does not call a long Workspaces step stalled, and gives the Hetzner number', async () => {
+      const { who, id } = await madePublic();
+      await admin.query(`UPDATE managed_servers SET status = 'installing', boot_stage = 'ws-tools', boot_stage_status = 'started', boot_stage_at = now() - interval '45 minutes' WHERE id = $1`, [id]);
+      const listed = ((await (await call(who, 'GET', '')).json()) as { servers: Array<{ boot: { stalled: boolean }; hetzner_number: string }> }).servers[0]!;
+      expect(listed.boot.stalled).toBe(false);
+      expect(listed.hetzner_number).toBe(String((await row(id)).provider_server_id));
+    });
+
+    it('refuses a tunnel domain that shares our own site', () => {
+      for (const origin of ['https://ws.example.test', 'https://example.test', 'https://a.ws.example.test', 'https://app.example.test']) {
+        expect(sharesOurSite('ws.example.test', { FX_APP_ORIGIN: origin }), origin).toBe(true);
+      }
+      expect(sharesOurSite('ws.example.test', { FX_APP_ORIGIN: 'https://cloud.other.test' })).toBe(false);
+      expect(publicAddressRefusal({ ...process.env, FX_APP_ORIGIN: 'https://example.test' })?.code).toBe('tunnel_not_set');
+    });
+
+    it('is ready only once the public name answers, and says why when it never does', async () => {
+      const a = await madePublic();
+      await report(a.sha, 'ws-done');
+      expect(await advanceServer(ctx(a.who), a.id)).toMatchObject({ final: false });
+      answers = 200;
+      expect(await advanceServer(ctx(a.who), a.id)).toMatchObject({ final: true, status: 'ready' });
+
+      answers = 502;
+      const b = await madePublic();
+      await report(b.sha, 'ws-done');
+      await age(b.id, 61);
+      expect(await advanceServer(ctx(b.who), b.id)).toMatchObject({ final: true, status: 'failed' });
+      expect((await row(b.id)).failure_code).toBe('workspaces_unreachable');
+    });
+
+    it('Delete removes the tunnel and its names, and waits for Cloudflare before the row is gone', async () => {
+      const a = await madePublic();
+      cf.state.failOn = 'DELETE /zones';
+      const stopped = await call(a.who, 'DELETE', `/${a.id}`);
+      expect(stopped.status).toBe(503);
+      expect(world.servers).toEqual([]);
+      expect((await row(a.id)).deleted_at).toBeNull();
+      cf.state.failOn = '';
+      expect((await call(a.who, 'DELETE', `/${a.id}`)).status).toBeLessThan(300);
+      expect((await row(a.id)).deleted_at).not.toBeNull();
+      gone();
+    });
+
+    it('leaves no tunnel when Cloudflare or the create after it fails', async () => {
+      cf.state.failOn = 'POST /zones';
+      const who = await owner();
+      const res = await create(who, { workspaces: asked });
+      expect([res.status, res.body.error.code]).toEqual([503, 'public_address_failed']);
+      gone();
+      nothingAtHetzner();
+
+      cf.state.failOn = '';
+      machineServerDeps.checkpoint = (step) => { if (step === 'server' || step === 'finalize') throw new Error('stopped here'); };
+      expect((await create(await owner(), { workspaces: asked })).status).toBeGreaterThanOrEqual(500);
+      gone();
+      expect(world.servers).toEqual([]);
+    });
+
+    it('the sweep removes the address of a create that was killed, and of a server that is gone from Hetzner', async () => {
+      const killed = await madePublic();
+      // As a create killed between the tunnel and the server leaves it.
+      await admin.query("UPDATE managed_servers SET provider_server_id = NULL WHERE id = $1", [killed.id]);
+      const credential = (await row(killed.id)).credential_id;
+      world.servers.length = 0;
+      await sweepOrphans(ctx(killed.who), credential);
+      expect(cf.tunnels.size).toBe(1);
+      await age(killed.id, 90);
+      await sweepOrphans(ctx(killed.who), credential);
+      gone();
+      expect(await row(killed.id)).toMatchObject({ status: 'failed', failure_code: 'create_failed' });
+
+      const lost = await madePublic();
+      world.servers.length = 0;
+      await sweepOrphans(ctx(lost.who), (await row(lost.id)).credential_id);
+      expect((await row(lost.id)).status).toBe('deleted');
+      gone();
+    });
+  });
+
+  it('the sweep settles a server whose status worker was lost, from its age and Hetzner’s own list', async () => {
+    const silent = await made();
+    const credential = (await row(silent.id)).credential_id;
+    await sweepOrphans(ctx(silent.who), credential);
+    expect((await row(silent.id)).status).toBe('creating');
+    await age(silent.id, 90);
+    await sweepOrphans(ctx(silent.who), credential);
+    expect(await row(silent.id)).toMatchObject({ status: 'failed', failure_code: 'workspaces_silent' });
+
+    const done = await made();
+    await report(done.sha, 'ws-done');
+    await sweepOrphans(ctx(done.who), (await row(done.id)).credential_id);
+    expect((await row(done.id)).status).toBe('ready');
+  });
+});

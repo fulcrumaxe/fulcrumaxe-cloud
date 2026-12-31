@@ -158,6 +158,23 @@ describe('account_purge reconcile job', () => {
     expect(await purged(a.id)).toBe(true);
   });
 
+  it('an account with a server that still has a public address is reported and left alone; once the server is deleted it is purged', async () => {
+    const a = await due({ sub: 'none' });
+    const server = randomUUID();
+    await admin.query('INSERT INTO users (id, email) VALUES ($1, $2)', [server, `${server}@example.test`]);
+    await admin.query(`INSERT INTO machine_provider_credentials (id, account_id, provider, ciphertext, nonce, wrapped_dek, kek_version, token_hint, created_by)
+      VALUES ($1, $2, 'hetzner_cloud', '\\x01', decode(repeat('00', 12), 'hex'), '\\x01', 1, 'abcd', $1)`, [server, a.id]);
+    await admin.query(`INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, currency, net_kind, net_domain, created_by)
+      VALUES ($1, $2, 'hetzner_cloud', $1, 'fx-public', 'cx32', 'fsn1', 'orphaned', 0.01, 1, 0.1, 'EUR', 'tunnel', 'ws.example.test', $1)`, [server, a.id]);
+    await tick();
+    expect(await purged(a.id)).toBe(false);
+    expect(reports).toHaveLength(1);
+    await admin.query(`UPDATE managed_servers SET status = 'deleted', deleted_at = now() WHERE id = $1`, [server]);
+    await admin.query(`UPDATE reconcile_jobs SET cursor = NULL, next_due_at = now() - interval '1 second' WHERE name = $1`, [ACCOUNT_PURGE_JOB]);
+    await tick();
+    expect(await purged(a.id)).toBe(true);
+  });
+
   describe('the customer\'s subscriptions are listed from Stripe; the mirrored id is not trusted', () => {
     it('a NULL mirror with a live subscription on the customer: the subscription is cancelled and only then is the account purged', async () => {
       const a = await due({ sub: 'none' });

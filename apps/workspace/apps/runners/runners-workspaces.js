@@ -1,0 +1,140 @@
+// D#6: what a machines-only deployment adds to Machines, where a new server gets Workspaces: the extra questions of the create dialog and the lines of a server's card. Loaded with import(), only
+// there. The first sign-in code is made here, in the browser, and only its SHA-256 is ever sent.
+
+export const WS_NOTICE = "Each server runs Workspaces. It is in your own Hetzner account, and Hetzner bills you until you delete it.";
+export const WS_PUBLIC_RISK = "Cloudflare and whoever holds our Cloudflare account can read and redirect this traffic; Private only avoids that.";
+export const WS_CODE_MINUTES = 30;
+/** Past this a server that has not said it is ready is one we have lost track of (the cloud's own limit). */
+export const WS_SILENT_MINUTES = 60;
+export const WS_BILLED = "The server is still running at Hetzner and is billed until you delete it.";
+const MIN_MEMORY_GB = 5;
+const AUTH_KEY = /^tskey-auth-[A-Za-z0-9_-]{8,200}$/;
+const UNFINISHED = ["creating", "booting", "installing", "registering"];
+
+export const WS_MAY_RUN = "The server may still be running at Hetzner and cost money. Check the Hetzner Console.";
+
+// "Remove it here anyway": offered when a delete could not reach the server. A code a card can carry, and the wider set a delete can be refused with.
+const UNREACHED = ["credential_changed", "credential_invalid", "hetzner_unauthorized", "hetzner_forbidden", "server_not_in_token_project"];
+export const unreachedRow = (failureCode) => UNREACHED.includes(failureCode);
+export const unreachedRefusal = (code) => unreachedRow(code) || code === "not_connected" || code === "not_an_orphan" || String(code).startsWith("hetzner_");
+export const REMOVE_ANYWAY = "Remove it here anyway";
+const called = (s) => s.name + (s.number ? " (number " + s.number + ")" : "");
+export const removeAnywayWords = (s) => [
+  "We could not reach this server at Hetzner. It may still be running and cost money there.",
+  "Find it in the Hetzner Console by its name, " + s.name + (s.number ? ", and its number, " + s.number : "") + ", and delete it there.",
+  "This takes its card and any public address off your account. If Hetzner answers after all, the server is deleted as usual.",
+];
+export const removedWords = (s) => "Removed here. " + called(s) + " may still be running at Hetzner and cost money. Delete it in the Hetzner Console.";
+
+/** What to do when a step failed, by the step. */
+export const WS_WHAT_TO_DO = {
+  kit: "Delete the server and try again. If it fails again, tell us.",
+  tools: "Delete the server and try again. If it fails again, tell us.",
+  network: "Delete the server and try again. With Private only, check the Tailscale key first: it must be an auth key that has not been used.",
+  setup: "Delete the server and try again. With Private only, check first that HTTPS Certificates are on in Tailscale, on the DNS page.",
+  check: "Delete the server and try again. To look first, sign in with your SSH key and read /var/log/fx-bootstrap.log.",
+  done: "",
+};
+
+/** Memory to suggest: 2 GB for the server and 2 GB for each person working at the same time, never under what setup needs. */
+export const memoryNeeded = (people) => Math.max(MIN_MEMORY_GB, 2 + 2 * people);
+
+/** The smallest x86 type on offer in this place with that much memory, or "" when none has. */
+export function suggestedType(types, location, people, offered) {
+  const need = memoryNeeded(people);
+  const fit = types.filter((t) => t.arch !== "Arm" && t.memory >= need && offered(t, location)).sort((a, b) => a.memory - b.memory || a.cores - b.cores);
+  return fit.length > 0 ? fit[0].name : "";
+}
+
+/** A code in the form the workspace's own setup makes: six groups of four, from 12 random bytes. */
+export function newOwnerCode(cryptoApi = window.crypto) {
+  const bytes = cryptoApi.getRandomValues(new Uint8Array(12));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase().match(/.{4}/g).join("-");
+}
+
+export async function codeFingerprint(code, cryptoApi = window.crypto) {
+  const digest = await cryptoApi.subtle.digest("SHA-256", new TextEncoder().encode(code));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The answers of one create dialog. The key lives only here and in the request. A public address is chosen only where the cloud offers it. */
+export function createForm({ cryptoApi, publicOffered = false } = {}) {
+  const form = { network: publicOffered ? "tunnel" : "tailscale", key: "", people: 1, code: newOwnerCode(cryptoApi), saved: false, error: "" };
+  form.problem = () =>
+    form.network === "tailscale" && !AUTH_KEY.test(form.key.trim()) ? "Paste a Tailscale auth key. It starts with tskey-auth-."
+    : !(Number.isInteger(form.people) && form.people >= 1 && form.people <= 100) ? "Say how many people, from 1 to 100."
+    : !form.saved ? "Save your sign-in code, then tick the box."
+    : "";
+  /** What the create sends, or null with `error` set. */
+  form.body = async () => {
+    form.error = form.problem();
+    if (form.error) return null;
+    const network = form.network === "tailscale" ? { network: "tailscale", tailscale_auth_key: form.key.trim() } : { network: "tunnel" };
+    return { workspaces: { ...network, owner_code_sha256: await codeFingerprint(form.code, cryptoApi), people: form.people } };
+  };
+  return form;
+}
+
+export function formNodes(h, form, { locked, onPeople, onNetwork, publicOffered, keyInput }) {
+  const p = (text, cls = "runners-muted") => h("p", { class: cls }, text);
+  const way = (value, label, off) => h("label", { class: "runners-choice", for: "runners-ws-net-" + value },
+    h("input", { id: "runners-ws-net-" + value, type: "radio", name: "runners-ws-net", value, checked: form.network === value, disabled: locked || off, "data-testid": "runners-ws-net-" + value,
+      onChange: () => { form.network = value; form.error = ""; onNetwork(); } }),
+    h("span", null, label));
+  return h("div", { "data-testid": "runners-ws-form" },
+    h("label", { for: "runners-ws-people" }, "How many people will work at the same time?"),
+    h("input", { id: "runners-ws-people", class: "runners-input", type: "number", min: "1", max: "100", value: String(form.people), disabled: locked, "data-testid": "runners-ws-people",
+      onChange: (e) => { form.people = Number(e.target.value); onPeople(); } }),
+    p("Pick a server with at least " + memoryNeeded(Number.isInteger(form.people) && form.people > 0 ? form.people : 1) + " GB of memory."),
+    h("fieldset", { class: "runners-fieldset", "data-testid": "runners-ws-net" }, h("legend", null, "How will people reach it?"),
+      way("tunnel", "Public address", !publicOffered), way("tailscale", "Private only (Tailscale)", false)),
+    publicOffered ? null : p("A public address isn't available here yet."),
+    ...(form.network === "tunnel"
+      ? [p(WS_PUBLIC_RISK), p("A single request can be 100 MB at most.")]
+      : [
+          h("label", { for: "runners-ws-key" }, "Tailscale auth key"),
+          keyInput,
+          p("Every device that uses the server needs Tailscale."),
+          p("In Tailscale, make an auth key with Reusable off, so it works only once. We can't check that for you."),
+          p("We don't keep the key. It can still be read on the server and in your Hetzner account, so it must work only once."),
+          p("Turn on HTTPS Certificates in Tailscale first, on the DNS page."),
+        ]),
+    h("h4", null, "Your first sign-in code"),
+    h("p", null, h("code", { "data-testid": "runners-ws-code" }, form.code)),
+    p("Save it now. We don't keep it and can't show it again. It works for " + WS_CODE_MINUTES + " minutes after setup finishes, so be there when it does."),
+    h("label", { class: "runners-choice", for: "runners-ws-saved" },
+      h("input", { id: "runners-ws-saved", type: "checkbox", checked: form.saved, disabled: locked, "data-testid": "runners-ws-saved", onChange: (e) => (form.saved = e.target.checked) }),
+      h("span", null, "I saved the code")),
+    form.error ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-ws-error" }, form.error) : null);
+}
+
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/**
+ * The lines of a server's card: `[{ text, bad }]`. `s` is the row as the card reads it (state, name, created, ipv4, failureCode, boot). A server we have not heard from is said to be billed from
+ * its age alone, so it is said even when no report ever arrives.
+ */
+export function cardLines(s, nowMs) {
+  const line = (text, bad = false) => ({ text, bad });
+  const age = Date.parse(s.created);
+  if (s.state === "failed") {
+    const step = s.boot && s.boot.failed ? WS_WHAT_TO_DO[s.boot.group] : "";
+    // Only what we know is said: a server with a number was made; a delete that could not reach it, or a create that ended without an answer, may or may not have left one.
+    const money = unreachedRow(s.failureCode) || s.failureCode === "cleanup_failed" ? WS_MAY_RUN : s.number && s.failureCode !== "server_missing" ? WS_BILLED : "";
+    return [...(step ? [line(step)] : []), ...(money ? [line(money, true)] : [])];
+  }
+  if (UNFINISHED.includes(s.state)) {
+    return Number.isFinite(age) && nowMs - age > WS_SILENT_MINUTES * 60000 ? [line("We haven't heard from this server for too long. " + (s.number ? WS_BILLED : WS_MAY_RUN), true)] : [];
+  }
+  if (s.state !== "ready") return [];
+  const at = s.boot && s.boot.group === "done" ? Date.parse(s.boot.at) : NaN;
+  const until = at + WS_CODE_MINUTES * 60000;
+  const renew = "ssh root@" + (s.ipv4 || "<your server>") + ", then run: cd /srv/workspaces && node host/server-setup/cli.mjs setup --answers /root/workspaces-answers.json";
+  return [
+    line(s.address ? "Open " + s.address + "/setup" : "On a device with Tailscale, open https://" + s.name + ".<your-tailnet>.ts.net/setup. Your tailnet name is shown in Tailscale."),
+    line(!Number.isFinite(until) ? "Your sign-in code works for " + WS_CODE_MINUTES + " minutes after setup."
+      : nowMs < until ? "Your sign-in code works until " + clock(until) + "."
+      : "Your sign-in code ran out at " + clock(until) + "."),
+    line("Not signed in yet and the code ran out? " + renew),
+  ];
+}

@@ -690,7 +690,9 @@ describe("the create dialog", () => {
     const refused = [...m[1].matchAll(/"([a-z_]+)"/g)].map((x) => `hetzner_${x[1]}`);
     expect(refused.length).toBeGreaterThan(0);
     const six = ["price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost", "ssh_key_not_found"];
-    expect([...CLEAN_REFUSALS].sort()).toEqual([...refused, ...six].sort());
+    // The six a machines-only deployment adds, all answered before a server is asked for.
+    const workspaces = ["workspaces_not_set", "workspaces_details_needed", "tailscale_key_invalid", "owner_code_invalid", "server_too_small", "server_wrong_kind", "public_address_not_yet", "tunnel_not_set", "public_address_failed"];
+    expect([...CLEAN_REFUSALS].sort()).toEqual([...refused, ...six, ...workspaces].sort());
   });
 
   it("a key reused is never answered with a new key: the person is told, and chooses Create a new one", async () => {

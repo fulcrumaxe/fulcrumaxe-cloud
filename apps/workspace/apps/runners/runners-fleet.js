@@ -636,6 +636,9 @@ export const FAILED_BY_CODE = {
   project_not_on_server: "The project moved to another machine, so nothing was removed. Check the project, then press Delete",
   projects_placed: "A project is still placed on this server. Remove it first, then press Delete",
   server_deleting: "This server is already being deleted. Wait for that to finish",
+  workspaces_step_failed: "Setup didn't finish.",
+  workspaces_silent: "We didn't hear from the server in time.",
+  workspaces_unreachable: "The server finished setting up, but its public address never answered.",
 };
 export const FAILED_OTHER = "This server failed. Press Delete to try again";
 export const failedWords = (code) => (typeof code === "string" && code !== "" ? (Object.hasOwn(FAILED_BY_CODE, code) ? FAILED_BY_CODE[code] : FAILED_OTHER) : "");
@@ -659,6 +662,15 @@ export const removeSentence = (e) => (statusOf(e) === 403 ? ONLY_ADMINS_HETZNER 
 
 const FULL = (where) => "That size isn't available in " + where + " right now. Choose another size or location";
 const CREATE_BY_CODE = (where) => ({
+  workspaces_not_set: "New servers can't be made here yet: the Workspaces download isn't set up.",
+  workspaces_details_needed: "Fill in the number of people and the sign-in code.",
+  public_address_not_yet: "A public address isn't available here yet. Choose Private only.",
+  tunnel_not_set: "A public address isn't set up here yet. Choose Private only.",
+  public_address_failed: "The public address couldn't be made, so no server was made. Close this and try again.",
+  tailscale_key_invalid: "That isn't a Tailscale auth key. It starts with tskey-auth-.",
+  owner_code_invalid: "The sign-in code wasn't made. Close this and try again.",
+  server_too_small: "Choose a larger size: Workspaces needs at least 5 GB of memory.",
+  server_wrong_kind: "Choose an x86 size: Workspaces doesn't run on Arm.",
   price_changed: PRICE_CHANGED,
   price_unavailable: PRICES_FAILED,
   hetzner_resource_limit_exceeded: "Hetzner's server limit for your Hetzner account was reached. Ask Hetzner to raise it, or delete a server",
@@ -832,6 +844,7 @@ export const SERVER_BEING_CREATED = "A server is already being created for this 
 export const CLEAN_REFUSALS = new Set([
   "hetzner_unauthorized", "hetzner_forbidden", "hetzner_resource_limit_exceeded", "hetzner_resource_unavailable", "hetzner_placement_error", "hetzner_invalid_input", "hetzner_uniqueness_error", "hetzner_not_found",
   "price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost", "ssh_key_not_found",
+  "workspaces_not_set", "workspaces_details_needed", "tailscale_key_invalid", "owner_code_invalid", "server_too_small", "server_wrong_kind", "public_address_not_yet", "tunnel_not_set", "public_address_failed",
 ]);
 
 /**
@@ -923,14 +936,14 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
    * Sends the create. It resolves to { ok, code, unknown, stale }: the closed code of the refusal ("" when there was none), whether the outcome is unknown (the
    * list should be read again), and whether the dialog that sent it has gone (then nothing here was changed in the dialog now open).
    */
-  async function submit() {
+  async function submit(more = {}) {
     const s = st;
     if (!s || s.unseen || s.wait > 0 || (attempt && (attempt.inflight || attempt.reused))) return { ok: false, code: "", unknown: false, stale: false };
     if (!attempt) {
       // D#587: a server is always made with one of the person's SSH keys, so nothing is sent without one.
       if (s.quote.status !== "ready" || !s.quote.available || !s.type || !Number.isSafeInteger(s.keyId) || s.keyId < 1) return { ok: false, code: "", unknown: false, stale: false };
       const where = (s.catalog.locations.find((l) => l.name === s.location) || { label: s.location }).label;
-      attempt = { key: uuid(), body: { server_type: s.type, location: s.location, ssh_key_id: s.keyId, quoted: s.quote.price }, where, inflight: false, unknown: false, reused: false, everUnknown: false, note: "" };
+      attempt = { key: uuid(), body: { server_type: s.type, location: s.location, ssh_key_id: s.keyId, quoted: s.quote.price, ...more }, where, inflight: false, unknown: false, reused: false, everUnknown: false, note: "" };
     }
     const mine = attempt;
     const sentIn = gen;
@@ -1043,9 +1056,9 @@ export function placeState({ name, live, admin, adminKnown }) {
 export const SLOW_WORDS = "Taking longer than usual";
 // FU-471: the setup step a rented server last reported, in plain words. The cloud sends the closed stage name, `started` or `failed`, and `stalled` (derived there on each read,
 // 20 minutes without a report while the server is still being set up). Only a stage in the table is read; nothing the server wrote is ever shown.
-const BOOT_GROUP = { "01-metadata-drop": "prepare", "02-user": "prepare", "03-upgrades": "prepare", "04-packages": "prepare", "05-claude": "claude", "06-runner": "runner", "07-register": "register", "08-service": "finish", "09-ssh": "finish", "10-verify": "finish" };
-export const BOOT_STEP_WORDS = { prepare: "Preparing the server", claude: "Installing Claude", runner: "Installing the runner", register: "Registering", finish: "Finishing setup" };
-const BOOT_FAILED_STEP = { prepare: "preparing the server", claude: "installing Claude", runner: "installing the runner", register: "registering", finish: "finishing setup" };
+const BOOT_GROUP = { "01-metadata-drop": "prepare", "02-user": "prepare", "03-upgrades": "prepare", "04-packages": "prepare", "05-claude": "claude", "06-runner": "runner", "07-register": "register", "08-service": "finish", "09-ssh": "finish", "10-verify": "finish", "ws-kit": "kit", "ws-tools": "tools", "ws-network": "network", "ws-setup": "setup", "ws-check": "check", "ws-done": "done" };
+export const BOOT_STEP_WORDS = { prepare: "Preparing the server", claude: "Installing Claude", runner: "Installing the runner", register: "Registering", finish: "Finishing setup", kit: "Downloading Workspaces", tools: "Installing Node", network: "Setting up the network", setup: "Setting up Workspaces", check: "Checking Workspaces", done: "Finishing setup" };
+const BOOT_FAILED_STEP = { prepare: "preparing the server", claude: "installing Claude", runner: "installing the runner", register: "registering", finish: "finishing setup", kit: "downloading Workspaces", tools: "installing Node", network: "setting up the network", setup: "setting up Workspaces", check: "checking Workspaces", done: "finishing setup" };
 export const BOOT_FAILED_PREFIX = "Setup failed while ";
 export const BOOT_STALLED_WORDS = "Setup stalled";
 /** The server's last reported step as `{ group, failed, stalled }`, or null for no report, an unknown stage or any shape that is not the closed one. */
@@ -1053,7 +1066,8 @@ export function readBoot(b) {
   if (!b || typeof b !== "object" || typeof b.stage !== "string" || !Object.hasOwn(BOOT_GROUP, b.stage)) return null;
   if (b.status !== "started" && b.status !== "failed") return null;
   const failed = b.status === "failed";
-  return { group: BOOT_GROUP[b.stage], failed, stalled: !failed && b.stalled === true };
+  // The time is kept for the last step of a Workspaces server alone: the first sign-in code is counted from it.
+  return { group: BOOT_GROUP[b.stage], failed, stalled: !failed && b.stalled === true, ...(b.stage === "ws-done" && typeof b.at === "string" ? { at: b.at } : {}) };
 }
 /** The row's `boot`, present only once the server has reported a step (an absent key, never a null on the row). */
 const bootField = (b) => {
@@ -1083,7 +1097,7 @@ export function readServerMore(s) {
   const t = (v) => (typeof v === "string" ? v : "");
   const known = Array.isArray(s.placed_projects);
   const placed = known ? s.placed_projects.filter((p) => p && typeof p.repo_id === "string" && UUID.test(p.repo_id)).map((p) => ({ id: p.repo_id, name: t(p.name).trim() || "Unnamed project" })) : [];
-  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, engineToken: s.engine_token_login === true, ghSignedIn: typeof s.gh_signed_in_login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(s.gh_signed_in_login) ? s.gh_signed_in_login : "", claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "" };
+  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, engineToken: s.engine_token_login === true, ghSignedIn: typeof s.gh_signed_in_login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(s.gh_signed_in_login) ? s.gh_signed_in_login : "", claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "", ...(/^https:\/\/w[0-9a-f]{20}\.[a-z0-9.-]+$/.test(t(s.address)) ? { address: s.address } : {}), ...(/^[0-9]{1,20}$/.test(t(s.hetzner_number)) ? { number: s.hetzner_number } : {}) };
 }
 const minutesSince = (iso, nowMs) => {
   const t = Date.parse(iso);
@@ -1289,13 +1303,16 @@ export function actionSentence(e) {
 const serverUrl = (id, tail) => SERVERS_URL + "/" + enc(id) + (tail || "");
 const loginUrl = (runnerId, tail) => RUNNERS_URL + "/" + enc(runnerId) + "/claude-" + tail;
 /** One action on a server: "reboot", "keep", "delete-orphan" or "delete" (`removeProjects` goes with the last only). Resolves to "" when done, else the sentence to show. */
-export async function serverAct(kind, id, { call = api, signal, removeProjects = false } = {}) {
-  const [method, url] = kind === "delete" ? ["DELETE", serverUrl(id, removeProjects ? "?remove_projects=true" : "")] : ["POST", serverUrl(id, "/" + kind)];
+export async function serverAct(kind, id, { call = api, signal, removeProjects = false, removeAnyway = false, onAnswer, onRefused } = {}) {
+  const [method, url] = kind === "delete" ? ["DELETE", serverUrl(id, removeAnyway ? "?remove_anyway=true" : removeProjects ? "?remove_projects=true" : "")] : ["POST", serverUrl(id, "/" + kind)];
   try {
-    await call(method, url, undefined, signal);
+    const answer = await call(method, url, undefined, signal);
+    if (onAnswer) onAnswer(answer);
     return "";
   } catch (e) {
-    return cancelled(e) ? "" : actionSentence(e);
+    if (cancelled(e)) return "";
+    if (onRefused && e && typeof e.code === "string") onRefused(e.code);
+    return actionSentence(e);
   }
 }
 /** BUG 84: a delete of a real server answers only when Hetzner has finished (a minute or more), but a refusal comes back at once. Until a refusal could have come, the sheet waits. */

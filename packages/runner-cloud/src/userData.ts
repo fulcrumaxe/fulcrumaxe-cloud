@@ -190,7 +190,7 @@ const TOKEN = new RegExp(`^${PROVISIONING_TOKEN_PREFIX}[A-Za-z0-9]{40}$`);
 const sh = (lines: string[]): string => lines.join("\n") + "\n";
 
 /** The metadata drop: a unit that runs before the network is up on EVERY boot, so a reboot does not lose it. Root keeps the address (cloud-init needs it). */
-function metadataDropUnit(addresses: readonly string[] = [METADATA_ADDRESS]): string {
+export function metadataDropUnit(addresses: readonly string[] = [METADATA_ADDRESS]): string {
   // One command per address, each idempotent (`-C` finds the rule, else `-I` adds it), so running the unit again, or a rule already in place, succeeds. One address gives exactly the text it always did.
   const exec = addresses.map((a) => `iptables -C OUTPUT -d ${a} -m owner ! --uid-owner 0 -j DROP 2>/dev/null || iptables -I OUTPUT -d ${a} -m owner ! --uid-owner 0 -j DROP`).join("; ");
   return sh([
@@ -217,7 +217,7 @@ function metadataDropUnit(addresses: readonly string[] = [METADATA_ADDRESS]): st
  * by printf (a builtin) in a private temp file that curl reads with -H @file and that is removed on every exit of the subshell. On staging the Vercel protection bypass header is added
  * when its file exists (it exists only from stage 02 on, so a stage 01 report may be refused there: accepted).
  */
-function reportHelper(origin: string, bypass: boolean): string[] {
+export function reportHelper(origin: string, bypass: boolean): string[] {
   const bypassPart = bypass ? ` [ -r ${BYPASS_FILE} ] && printf "${BYPASS_HEADER}: %s\\n" "$(cat ${BYPASS_FILE})";` : "";
   return [
     "report() {",

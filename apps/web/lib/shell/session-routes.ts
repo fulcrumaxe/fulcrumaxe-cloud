@@ -1,4 +1,5 @@
 import { ACCOUNT_HAS_ENGINE_SQL, forgeIntake } from "@fx/db/src/forgeIntake";
+import { publicAddressRefusal, workspacesSource } from "@fx/api/src/machines/workspaces";
 import type { Pool } from "pg";
 import { NextRequest, NextResponse } from "next/server";
 import type { VerifiedSession } from "@fx/core/src/auth/session";
@@ -159,7 +160,10 @@ async function entitlementsResponse(session: VerifiedSession, deps: SessionRoute
   // of an off surface, so the shell's existing app scoping hides it everywhere. An all-on account
   // gets no denials, the same empty map it got before. `engine_new` is beside the surfaces: it says whether the engine takes anything new (forgeIntake.ts), and
   // `engine_app` whether its screens are offered to this account.
-  const body = { entitlements: surfaceAppDenials(snapshot), default: access === "open" ? "allow" : "deny", surfaces: surfaceFlags(snapshot), engine_new: forgeIntake.open, engine_app: engineApp };
+  const body = { entitlements: surfaceAppDenials(snapshot), default: access === "open" ? "allow" : "deny", surfaces: surfaceFlags(snapshot), engine_new: forgeIntake.open, engine_app: engineApp,
+    // D#6: the machines profile makes its own kind of server, and only where what it is built from is set.
+    // `servers_public`: whether a public address can be asked for (a kit that has the second sign-in step, and our tunnel settings).
+    ...(deployProfile() === "machines" ? { servers_new: workspacesSource() !== null, servers_public: publicAddressRefusal() === null } : {}) };
   return applySecurityHeaders(applyNoStore(NextResponse.json(body)));
 }
 
