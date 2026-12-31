@@ -193,7 +193,10 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         return "denied_by_rule";
       }
       // A batch's limit is one figure for several items: the button raises it for every one of them, so the question says so.
-      const shared = (await client.query("SELECT 1 FROM approval_envelopes WHERE account_id = $1 AND id = $2 AND version = $3 AND scope = 'batch'", [accountId, envelopeId, envelope.version])).rows.length > 0;
+      const scope = (await client.query<{ scope: string }>("SELECT scope FROM approval_envelopes WHERE account_id = $1 AND id = $2 AND version = $3", [accountId, envelopeId, envelope.version])).rows[0]?.scope;
+      const shared = scope === "batch";
+      // The button does not raise the week's limit (envelopeRaise.ts), so the question says where that is done.
+      const weekly = scope === "weekly_autostart" ? "This item started on its own and draws on your weekly auto-start limit, which this button does not raise: change it in Autonomy, then answer here. " : "";
       const askId = await raiseAskMarked(client, {
         class: "human_in_the_loop",
         decisionType: "spend_past_envelope",
@@ -206,7 +209,7 @@ export function createEnvelopeAsk(receiptPool: Pool) {
         proposed: "raise_limit",
         // Past tense and dated to the asking: the figures are read once. A split item's figure covers only the parts already launched, and says so, because the item
         // itself shows what every waiting part needs.
-        rationale: (shared ?"This limit is shared by the items approved together: raising it raises it for all of them. " : "") + (replacesEarly ? "The amount you approved does not reach the next step, and the rest waits. " : "") + (input.split ? `These ${input.split.parts} parts are estimated at about ${cents(proposed)} in all, with what has been used; you approved ${cents(envelope.amountUsd)}. Raise the limit now so that all of them can be built. You can leave this open: the parts that fit your amount are built, and once it is used up the rest wait for your answer here.` : `When this was asked, this item had used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already launched and waiting to start," : ""} needed about ${cents(need)} more.${childId !== undefined ? " Parts not launched yet are not counted in that." : ""}${inAll} Nothing more starts until you raise the limit or stop the item.`),
+        rationale: weekly + (shared ?"This limit is shared by the items approved together: raising it raises it for all of them. " : "") + (replacesEarly ? "The amount you approved does not reach the next step, and the rest waits. " : "") + (input.split ? `These ${input.split.parts} parts are estimated at about ${cents(proposed)} in all, with what has been used; you approved ${cents(envelope.amountUsd)}. Raise the limit now so that all of them can be built. You can leave this open: the parts that fit your amount are built, and once it is used up the rest wait for your answer here.` : `When this was asked, this item had used ${cents(spent)} of its ${cents(envelope.amountUsd)} limit, and its next step${waitingUsd > 0 ? ", with the parts already launched and waiting to start," : ""} needed about ${cents(need)} more.${childId !== undefined ? " Parts not launched yet are not counted in that." : ""}${inAll} Nothing more starts until you raise the limit or stop the item.`),
         quotedInputs: [],
         ruleSetVersion: rules.version,
       });

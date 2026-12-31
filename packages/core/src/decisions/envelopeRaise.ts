@@ -30,7 +30,7 @@ export function raiseLimitFromLabel(label: string): number | null {
 }
 
 /** `stale`: the envelope moved on (a new version, or none) since the ask was raised, so the old question no longer applies. `conflict`: a settings edit won the race for the next version. */
-export type EnvelopeRaiseResult = 'raised' | 'already_covered' | 'over_account_budget' | 'no_envelope' | 'stale' | 'conflict';
+export type EnvelopeRaiseResult = 'raised' | 'already_covered' | 'over_account_budget' | 'no_envelope' | 'stale' | 'conflict' | 'weekly_limit';
 
 export interface EnvelopeRaiseFacts {
   accountId: string;
