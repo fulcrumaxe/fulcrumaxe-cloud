@@ -656,11 +656,18 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     };
     const wakeMergeGate: GateReask["wakeMergeGate"] = async (input) => {
       try {
-        if (openArm) await disarmAll(await withTenant(pools.runnerPool, input.accountId, (c) => heldArms(c, input.accountId, input.repoId)));
+        // A merge or close can hold back an item of the repository paired with this one: with a paired change the pull request is in the public repository and the item in the private one.
+        if (openArm) await disarmAll(await withTenant(pools.runnerPool, input.accountId, async (c) => {
+          const paired = input.wake.closed === true ? await c.query<{ repo_id: string }>("SELECT repo_id FROM repo_pairing WHERE account_id = $1 AND lower(code_repo) = lower($2) AND repo_id <> $3", [input.accountId, input.wake.repoFullName, input.repoId]) : { rows: [] };
+          const arms = [];
+          for (const repoId of [input.repoId, ...paired.rows.map((r) => r.repo_id)]) arms.push(...(await heldArms(c, input.accountId, repoId)));
+          return arms;
+        }));
       } catch {
         // fx-swallow-ok: a fixed-code line; the sweep looks again, and the gate's own wake goes on
         console.warn(JSON.stringify({ event: "hold.wake_disarm_failed", account_id: input.accountId }));
       }
+      if (input.wake.closed === true) return 0;
       // A hold label was set: what GitHub already has of the items' merges is taken back. Nothing is asked of the gate here.
       if (input.wake.labeled === true) {
         for (const workItemId of openArm ? await findGateReaskCandidates(pools.runnerPool, input, input.wake) : []) await disarmHeld({ pool: pools.runnerPool, openGitHub: openArm! }, { accountId: input.accountId, workItemId, label: "set" });

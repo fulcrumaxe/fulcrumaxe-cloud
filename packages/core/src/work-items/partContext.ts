@@ -168,15 +168,37 @@ export async function readOpenLeftClaims(client: PoolClient, workItemId: string)
  * and the last part does where anything was left to a part anywhere in the change. `needed`: no full acceptance review was started since the last other part merged
  * or closed and since the builder last ran, or the newest run claims what is not accepted. A look stays good on a later head (the base merged in) while the parts stand
  * as they did. `closed_part`: a named part ended
- * without a merge. `mutual`: a named part that is still open leaves something to this one (directly or through others), so neither would be looked at. `none`
- * otherwise. It only ever adds a hold.
+ * without a merge. `mutual`: a named part that is still open leaves something to this one (directly or through others), so neither would be looked at.
+ * `ahead`: a named part has passed review or is set to merge, and is not merged yet: it could merge either side of this one, and nobody would look at what was
+ * left to it. No look is asked for until it has merged; a person can still merge by hand. `none` otherwise. It only ever adds a hold.
  */
-export type ClosingState = 'none' | 'needed' | 'closed_part' | 'mutual';
+export type ClosingState = 'none' | 'needed' | 'closed_part' | 'mutual' | 'ahead';
+
+/** The states a merge already handed to GitHub is taken back for. `ahead` only holds: the other part passing is no reason to pull one that was armed first. */
+export const closingTakesBack = (state: ClosingState): boolean => state === 'needed' || state === 'closed_part' || state === 'mutual';
+
+/** How a part that has passed, and is not merged, stands. */
+export type PassedState = 'needs_you' | 'stopped' | 'queued' | 'passed';
 
 export interface Closing {
   state: ClosingState;
   /** What is left and to which part, for the card: the point (empty where no record of it can be read) and how that part stands. */
-  left: Array<{ part: string; point: string; partState: PartState | 'this' }>;
+  left: Array<{ part: string; point: string; partState: PartState | PassedState | 'this' }>;
+}
+
+/** How a part's item stands on the way to merging. Null: not passed and not set to merge. A part in GitHub's queue counts whatever its stage says. */
+async function passedState(client: PoolClient, accountId: string, workItemId: string): Promise<PassedState | null> {
+  const row = (await client.query<{ stage: string; halted: boolean; kind: string | null; code: string | null }>(
+    `SELECT w.stage, w.halted_at IS NOT NULL AS halted, f.kind, f.code FROM work_items w
+       LEFT JOIN LATERAL (SELECT e.kind, e.code FROM work_item_driver_events e WHERE e.account_id = w.account_id AND e.work_item_id = w.id
+                             AND e.kind IN ('merge_gate', 'merge_enqueued', 'merge_dequeued') ORDER BY e.seq DESC LIMIT 1) f ON true
+      WHERE w.account_id = $1::uuid AND w.id = $2::uuid AND w.stage NOT IN ('merged', 'closed', 'closed_unmerged')`, [accountId, workItemId])).rows[0];
+  if (row === undefined) return null;
+  const armed = row.kind === 'merge_enqueued' || (row.kind === 'merge_gate' && ['merge_enqueued', 'merge_delegated', 'merged'].includes(row.code ?? ''));
+  if (row.stage !== 'review_passed' && !armed) return null;
+  if (row.halted) return 'stopped';
+  if (armed) return 'queued';
+  return row.kind === null ? 'passed' : 'needs_you';
 }
 
 const pointOf = (c: PartClaim): string => (c.criterion === null ? c.what : `criterion ${c.criterion}`);
@@ -210,7 +232,7 @@ export async function readClosing(client: PoolClient, accountId: string, workIte
     }
   }
   // `this`: left to this part itself by another one.
-  const stateOf = new Map<string, PartState | 'this'>([...ctx.others.map((p) => [p.key, p.state] as const), [ctx.key, 'this']]);
+  const stateOf = new Map<string, PartState | PassedState | 'this'>([...ctx.others.map((p) => [p.key, p.state] as const), [ctx.key, 'this']]);
   const left = new Map<string, Closing['left'][number]>();
   for (const c of claims) {
     const partState = stateOf.get(c.part);
@@ -237,9 +259,20 @@ export async function readClosing(client: PoolClient, accountId: string, workIte
     if (seen.has(ctx.key)) back.push(l);
   }
   if (back.length > 0) return { state: 'mutual', left: back };
+  // What holds where no look is owed: a named part that has passed or is set to merge, and is not recorded as merged.
+  const ahead = async (): Promise<Closing> => {
+    const waits: Closing['left'] = [];
+    for (const l of all.filter((x) => x.partState === 'open')) {
+      for (const item of items.filter((i) => i.key === l.part)) {
+        const passed = await passedState(client, accountId, item.id);
+        if (passed !== null) waits.push({ ...l, partState: passed });
+      }
+    }
+    return waits.length > 0 ? { state: 'ahead', left: waits } : nothing;
+  };
   const unaccepted = (judged?.rejected.length ?? 0) > 0;
   const lastPart = pendingParts(ctx).length === 0 && all.length > 0;
-  if (!unaccepted && !lastPart && !ctx.others.some((p) => p.state === 'merged' && own.includes(p.key))) return nothing;
+  if (!unaccepted && !lastPart && !ctx.others.some((p) => p.state === 'merged' && own.includes(p.key))) return ahead();
   if (!unaccepted) {
     // A short review is not that look.
     const looked = await client.query(
@@ -252,14 +285,14 @@ export async function readClosing(client: PoolClient, accountId: string, workIte
           AND r.created_at >= COALESCE((SELECT max(e.created_at) FROM agent_runs e WHERE e.account_id = r.account_id AND e.work_item_id = r.work_item_id AND e.role = 'executor'), '-infinity'::timestamptz)
           AND NOT ${shortReviewSql('r')}
         LIMIT 1`, [accountId, workItemId, items.map((i) => i.id)]);
-    if (looked.rows.length > 0) return nothing;
+    if (looked.rows.length > 0) return ahead();
   }
   return { state: 'needed', left: all };
 }
 
 export const readClosingState = async (client: PoolClient, accountId: string, workItemId: string): Promise<ClosingState> => (await readClosing(client, accountId, workItemId)).state;
 
-const PART_STANDS: Record<PartState | 'this', string> = { this: 'which is this one', merged: 'which has merged since', closed: 'which was closed without being merged', open: 'which is still open and leaves something to this part too', waiting: 'which is not built yet' };
+const PART_STANDS: Record<PartState | PassedState | 'this', string> = { this: 'which is this one', merged: 'which has merged since', closed: 'which was closed without being merged', open: 'which is not merged yet', waiting: 'which is not built yet', needs_you: 'which needs you', stopped: 'which is stopped', queued: 'which is set to merge', passed: 'which has passed review and is not merged yet' };
 
 /** The card's sentence where the merge is held for what was left to a part: each point and the part, and how that part stands. Null where nothing holds it. */
 export async function readClosingSentence(client: PoolClient, accountId: string, workItemId: string): Promise<string | null> {
@@ -267,7 +300,14 @@ export async function readClosingSentence(client: PoolClient, accountId: string,
   if (live.rows.length === 0) return null;
   const { state, left } = await readClosing(client, accountId, workItemId);
   if (state === 'none') return null;
-  const named = left.map((l) => `${l.point === '' ? 'something' : l.point}, left to part ${l.part}, ${PART_STANDS[l.partState]}`);
+  if (state === 'ahead') {
+    // Said once this item has passed: before that there is nothing that waits. Nor where it is set to merge already: it will not wait, and nothing says so.
+    const mine = await passedState(client, accountId, workItemId);
+    if (mine === null || mine === 'queued') return null;
+    const waits = left.map((l) => `part ${l.part}, ${PART_STANDS[l.partState]} (${l.point === '' ? 'something' : l.point} is left to it)`);
+    return `Waits for ${waits.join('; ')}. You can still merge this one by hand.`.slice(0, 1500);
+  }
+  const named = left.map((l) => `${l.point === '' ? 'something' : l.point}, left to part ${l.part}, ${state === 'mutual' ? 'which is still open and leaves something to this part too' : PART_STANDS[l.partState]}`);
   return `Not checked, so a person merges: ${named.length > 0 ? named.join('; ') : 'the newest acceptance review leaves something to a part that cannot take it'}.`.slice(0, 1500);
 }
 

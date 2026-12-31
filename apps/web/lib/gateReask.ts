@@ -11,7 +11,8 @@ import { wakeGate1QueueEntry } from "./gate1QueueEntry";
  * same workflow the person's "Check the merge" starts (packages/worker gateReask.ts holds every rule). Push, not poll: nothing here is timed.
  *
  * It reads only structured fields of the verified payload (numbers, a sha, enum strings, the repository's full name). A finished check that is not green, a
- * pull request closed or pushed to, and every other event start nothing: red stays where it is for a person or a fix round, and a moved head is a new review.
+ * pull request pushed to, and every other event start nothing: red stays where it is for a person or a fix round, and a moved head is a new review. A pull
+ * request merged or closed starts no gate either: the worker only takes back what must no longer wait at GitHub.
  */
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -46,9 +47,11 @@ export function readGateWake(eventName: string, payload: unknown): GateWake | nu
     const left = p.pull_request?.labels;
     const released = p.action === "unlabeled" && isHoldLabel(p.label?.name) && !(Array.isArray(left) && left.some((l) => isHoldLabel((l as { name?: unknown } | null)?.name)));
     const labelled = p.action === "labeled" && isHoldLabel(p.label?.name);
-    if (typeof p.action !== "string" || (!dequeued && !released && !labelled && !PR_OPENED.has(p.action))) return null;
+    // Merged or not: what another part of a split change has waiting at GitHub may have to be taken back.
+    const closed = p.action === "closed";
+    if (typeof p.action !== "string" || (!dequeued && !released && !labelled && !closed && !PR_OPENED.has(p.action))) return null;
     const numbers = asNumbers([p.pull_request]);
-    return numbers.length === 1 ? { repoFullName: full, prNumbers: numbers, headSha: sha(p.pull_request?.head?.sha), ...(dequeued ? { dequeued: true } : {}), ...(released ? { labelLook: true } : {}), ...(labelled ? { labeled: true } : {}) } : null;
+    return numbers.length === 1 ? { repoFullName: full, prNumbers: numbers, headSha: sha(p.pull_request?.head?.sha), ...(dequeued ? { dequeued: true } : {}), ...(released ? { labelLook: true } : {}), ...(labelled ? { labeled: true } : {}), ...(closed ? { closed: true } : {}) } : null;
   }
   if (eventName === "check_run" || eventName === "check_suite") {
     const ci = eventName === "check_run" ? p.check_run : p.check_suite;
