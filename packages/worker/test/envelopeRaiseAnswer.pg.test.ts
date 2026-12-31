@@ -6,6 +6,8 @@ import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { changeEnvelope, currentEnvelope, envelopeAdmits } from "@fx/spend";
+import { listPendingAsks } from "@fx/core/src/decisions/pending.js";
+import { readRestackHold } from "@fx/core/src/work-items/restackHold.js";
 import { createEnvelopeAsk } from "../src/envelopeAsk.js";
 import { createItemEnvelopeRaiser, raiseItemEnvelope } from "../src/envelopeRaise.js";
 
@@ -90,6 +92,62 @@ describe("answering the envelope ask applies the raise [pg]", { timeout: 60_000 
     await answerAsk(ctx(a), { askId: s.askId, choice: "raise_limit" });
     expect((await versions(a, s.envelopeId)).map((v) => v.amount)).toEqual([0.5, 2]);
     expect((await admin.query(`SELECT state FROM decision_asks WHERE id = $1`, [s.askId])).rows[0].state).toBe("answered");
+  });
+
+  const state = async (askId: string) => (await admin.query(`SELECT state FROM decision_asks WHERE id = $1`, [askId])).rows[0].state as string;
+  /** Moves the question into an earlier week. Its raise time is frozen for every caller, so the test's superuser turns the triggers off for this one write. */
+  const lastWeek = async (askId: string) => {
+    await admin.query("BEGIN");
+    await admin.query("SET LOCAL session_replication_role = replica");
+    await admin.query(`UPDATE decision_asks SET raised_at = raised_at - interval '8 days', answer_due_at = answer_due_at - interval '8 days' WHERE id = $1`, [askId]);
+    // The item's run stays older than the question.
+    await admin.query(`UPDATE agent_runs SET created_at = created_at - interval '8 days' WHERE work_item_id = (SELECT work_item_id FROM decision_asks WHERE id = $1)`, [askId]);
+    await admin.query("COMMIT");
+  };
+  const hold = (a: SeedRefs, itemId: string) => withTenant(receiptPool, a.accountId, (c) => readRestackHold(c, a.accountId, itemId));
+  const shown = async (a: SeedRefs, askId: string) => (await listPendingAsks(ctx(a))).asks.find((x) => x.id === askId)!;
+
+  it("on the weekly limit the button does not offer a raise: it leads to where the limit is set, and once set high enough it goes on", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const s = await askedItem(a, 0.4, "weekly_autostart");
+    expect((await shown(a, s.askId)).options).toEqual([{ id: "raise_limit", label: "Change the weekly limit", opens: "weekly_limit" }, { id: "stop_item", label: "Stop this item" }]);
+    // Changed, but to less than the figure: what is true is that it is still too low, not that the question stopped applying.
+    await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, amount_usd, version, created_by) VALUES ($1, $2, 'weekly_autostart', 0.6, 2, $3)`, [s.envelopeId, a.accountId, a.userId]);
+    await expect(answerAsk(ctx(a), { askId: s.askId, choice: "raise_limit" })).rejects.toMatchObject({ status: 409, code: "raise_weekly" });
+    expect((await shown(a, s.askId)).options[0]).toMatchObject({ label: "Change the weekly limit", opens: "weekly_limit" });
+    expect((await shown(a, s.askId)).rationale).toContain("Change it in Autonomy");
+    await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, amount_usd, version, created_by) VALUES ($1, $2, 'weekly_autostart', 2, 3, $3)`, [s.envelopeId, a.accountId, a.userId]);
+    expect((await shown(a, s.askId)).options[0]).toEqual({ id: "raise_limit", label: "Keep the $2.00 limit and continue" });
+  });
+
+  it("a weekly question from last week holds nothing, and answering it closes it without writing a limit", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const s = await askedItem(a, 0.4, "weekly_autostart");
+    expect(await hold(a, s.itemId)).toBe("spend_question_open");
+    await lastWeek(s.askId);
+    expect(await hold(a, s.itemId)).toBeNull();
+    expect((await shown(a, s.askId)).options[0]).toEqual({ id: "raise_limit", label: "Keep the $0.50 limit and continue" });
+    expect((await shown(a, s.askId)).rationale).toContain("earlier week");
+    await answerAsk(ctx(a), { askId: s.askId, choice: "raise_limit" });
+    expect((await versions(a, s.envelopeId)).map((v) => v.version)).toEqual([1]);
+    expect(await state(s.askId)).toBe("answered");
+  });
+
+  it("a step that still does not fit in the new week is asked about anew, in place of last week's question", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const s = await askedItem(a, 0.4, "weekly_autostart");
+    await lastWeek(s.askId);
+    expect(await createEnvelopeAsk(receiptPool)({ accountId: a.accountId, workItemId: s.itemId, runUsd: 0.4 })).toBe("raised");
+    expect(await state(s.askId)).toBe("withdrawn");
+    expect(await hold(a, s.itemId)).toBe("spend_question_open");
+    expect(await createEnvelopeAsk(receiptPool)({ accountId: a.accountId, workItemId: s.itemId, runUsd: 0.4 })).toBe("already_asked");
+  });
+
+  it("an item's own limit does not renew: last week's question still holds", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const s = await askedItem(a, 0.4);
+    await lastWeek(s.askId);
+    expect(await hold(a, s.itemId)).toBe("spend_question_open");
   });
 
   it("without a raiser configured the raise is refused rather than recorded as a receipt that changes nothing", async () => {

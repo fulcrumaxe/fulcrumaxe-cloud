@@ -491,6 +491,26 @@ test.describe("D#598 P8c: Needs you", () => {
     expect(errors).toEqual([]);
   });
 
+  test("on the weekly limit, 'Change the weekly limit' opens Autonomy and answers nothing, whether or not Roles is already open", async ({ page }) => {
+    const weekly = ask({ decision_type: "spend_past_envelope", label: "Spending past an item's budget", options: [{ id: "raise_limit", label: "Change the weekly limit", opens: "weekly_limit" }, { id: "stop_item", label: "Stop this item" }], proposed: "raise_limit" });
+    const { mock } = await setup(page, { requests: [], asks: [weekly] });
+    await open(page);
+    const change = t(page, `ny-choice-${A1}-raise_limit`);
+    await expect(change).toHaveText("Change the weekly limit");
+    const autonomy = page.locator(`#windows-container .fulc-window[data-app-id="roles"] [data-testid="roles-tab-autonomy"]`);
+    await press(change);
+    await expect(autonomy).toHaveAttribute("aria-selected", "true");
+    // Roles stays open on another view: the same button brings it back to Autonomy.
+    await page.evaluate(() => (document.querySelector('[data-testid="roles-tab-roles"]') as HTMLElement).click());
+    await expect(autonomy).toHaveAttribute("aria-selected", "false");
+    await page.evaluate(() => (window as unknown as { FULCWM: { open: (a: string) => void } }).FULCWM.open("needs-you"));
+    // The window drops a second press at the same place within half a second, as a double tap: this is a new one, after it.
+    await page.waitForTimeout(700);
+    await press(change);
+    await expect(autonomy).toHaveAttribute("aria-selected", "true");
+    expect(mock.answers).toEqual([]);
+  });
+
   // D#37 WS-F1d: an answered ask leaves the list at once (the list is not a feed); the outcome is said once in the live region.
   test("choosing an option sends exactly that choice once, removes the ask, announces it once and moves focus to the next row's heading (or the list heading)", async ({ page }) => {
     const { mock, errors } = await setup(page, { requests: [], asks: [ask(), ask({ id: "a-2", work_item_id: WI2, label: "Second decision", answer_due_at: "2030-01-01T00:00:00.000Z" })], delay: 200 });

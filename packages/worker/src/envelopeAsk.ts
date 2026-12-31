@@ -4,7 +4,7 @@ import { resolveActionRules } from "@fx/db/src/actionRules.js";
 import type { ChildLaunchDeps } from "@fx/core/src/decisions/childLaunch.js";
 import { raiseLimitLabel } from "@fx/core/src/decisions/envelopeRaise.js";
 import { raiseAskMarked } from "@fx/core/src/decisions/raiseAskMarked.js";
-import { raisedPastAskSql, realShortfallStands, splitAskSql, SPLIT_ESTIMATE_CODE, splitEstimateKey } from "@fx/core/src/decisions/spendAskState.js";
+import { raisedPastAskSql, realShortfallStands, splitAskSql, SPLIT_ESTIMATE_CODE, splitEstimateKey, weekRenewedAskSql } from "@fx/core/src/decisions/spendAskState.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { getCurrentDialSetting } from "@fx/db/src/decisions.js";
 import { DIAL_VERSION_CATALOGUE_DEFAULT, writeReceipt } from "@fx/db/src/receiptWriter.js";
@@ -104,13 +104,15 @@ export function createEnvelopeAsk(receiptPool: Pool) {
       const stopped = await client.query("SELECT 1 FROM work_items WHERE account_id = $1 AND id = ANY($2::uuid[]) AND (stage IN ('merged', 'closed_unmerged', 'closed') OR halted_at IS NOT NULL)", [accountId, concerned]);
       if (stopped.rows.length > 0 || ((await readStartBlock(client, childId ?? workItemId)) !== null)) return "item_stopped";
       // A closed question is forgotten (an unlifted "stop" was answered just above). An open one stands, and so does a rule's deny under this version.
-      const asked = await client.query<{ early: boolean }>(
-        `SELECT EXISTS (SELECT 1 FROM decision_asks d WHERE d.account_id = p.account_id AND d.id = p.ask_id AND ${splitAskSql('d')}) AS early
+      const asked = await client.query<{ early: boolean; renewed: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM decision_asks d WHERE d.account_id = p.account_id AND d.id = p.ask_id AND ${splitAskSql('d')}) AS early,
+                EXISTS (SELECT 1 FROM decision_asks w WHERE w.account_id = p.account_id AND w.id = p.ask_id AND ${weekRenewedAskSql('w')}) AS renewed
            FROM envelope_pause_asks p WHERE p.account_id = $1 AND p.work_item_id = $2 AND p.envelope_id = $3 AND p.envelope_version = $4
             AND NOT EXISTS (SELECT 1 FROM decision_asks a WHERE a.account_id = p.account_id AND a.id = p.ask_id AND a.state IN ('withdrawn', 'answered'))`,
         [accountId, workItemId, envelopeId, envelope.version],
       );
-      if (asked.rows.length > 0) {
+      // A weekly question from an earlier week quotes that week's figures: a step that does not fit now is asked about anew (further down, if it does not fit).
+      if (asked.rows.length > 0 && (input.split || !asked.rows[0]!.renewed)) {
         if (input.split || !asked.rows[0]!.early) return "already_asked";
         replacesEarly = true;
       }

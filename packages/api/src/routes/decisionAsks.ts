@@ -46,7 +46,7 @@ const askSchema = z.object({
   decision_type: z.string(),
   /** The customer-facing name of the decision (never the internal id). */
   label: z.string(),
-  options: z.array(z.object({ id: z.string(), label: z.string() })),
+  options: z.array(z.object({ id: z.string(), label: z.string(), opens: z.enum(["weekly_limit"]).optional().describe("Choosing this option is not an answer: it leads to where the weekly auto-start limit is set.") })),
   /** The id of the option the agent recommends. */
   proposed: z.string(),
   /** The agent's reason, as stored: still wrapped in its untrusted-content fence. Plain text, shown as a quotation only. */
@@ -82,7 +82,7 @@ const MESSAGES: Record<string, string> = {
   raise_conflict: "the limit was changed at the same moment, so it was not raised; look at the new limit and answer again",
   raise_stale: "the limit on this item changed after this question was asked, so this answer no longer applies",
   raise_unavailable: "this item has no spend limit to raise any more",
-  raise_weekly: "this item draws on your weekly auto-start limit, which is not raised from here: change it in Autonomy, then answer again",
+  raise_weekly: "your weekly auto-start limit is below the figure this question asks for, and it is not raised from here: set it to at least that figure in Autonomy, then answer again",
   run_moved_on: "the run this ask was about has moved on, so there is nothing to answer",
   ask_moved_on: "this question no longer takes an answer, so this one started nothing",
 };

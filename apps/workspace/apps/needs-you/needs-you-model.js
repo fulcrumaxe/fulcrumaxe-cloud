@@ -260,7 +260,7 @@ export const WORDS = {
   raiseConflict: "The limit was changed at the same moment, so it was not raised. Look at the new limit and answer again.",
   raiseStale: "The limit on this item changed after this question was asked, so this answer no longer applies. Nothing changed. Check the item's limit, or stop the item.",
   raiseUnavailable: "This item no longer has a spend limit to raise. Nothing changed.",
-  raiseWeekly: "This item draws on your weekly auto-start limit, which is not raised from here. Nothing changed. Raise it in Autonomy, then answer again, or stop the item.",
+  raiseWeekly: "Your weekly auto-start limit is below what this question asks for, and it is not raised from here. Nothing changed. Set it to at least that figure in Autonomy, then answer again, or stop the item.",
   runMovedOn: "That run has already moved on, so there is nothing to answer.",
   askMovedOn: "That question no longer takes an answer, so nothing was started.",
   runnerGone: "You have no live runner on your plan that lists this repository (it may have been removed, or never set up), so this run can't start on your plan. Add the repository to a runner on your plan, or set one up, then say yes again. Nothing was started.",
@@ -399,7 +399,7 @@ export function quotedReason(raw) {
 /** One ask of the read, or null when it is not usable. Options keep only entries with a text id and name; `proposedLabel` is the recommended option's name. */
 export function readAsk(a) {
   if (!a || typeof a.id !== "string" || a.id === "" || typeof a.label !== "string" || a.label === "" || !Array.isArray(a.options)) return null;
-  const options = a.options.filter((o) => o && typeof o.id === "string" && o.id !== "" && typeof o.label === "string" && o.label !== "").map((o) => ({ id: o.id, label: o.label }));
+  const options = a.options.filter((o) => o && typeof o.id === "string" && o.id !== "" && typeof o.label === "string" && o.label !== "").map((o) => ({ id: o.id, label: o.label, ...(o.opens === "weekly_limit" ? { opens: o.opens } : {}) }));
   if (options.length === 0) return null;
   const proposed = options.find((o) => o.id === a.proposed);
   const overdue = a.state === "overdue";

@@ -3987,6 +3987,7 @@ export interface Operations {
         options: Array<{
           id: string;
           label: string;
+          opens?: "weekly_limit";
         }>;
         proposed: string;
         rationale: string;

@@ -71,7 +71,7 @@ function mountApp(contentEl) {
   }
 
   // One button per option of an ask, and Deny. The agent's option names are text nodes; the recommended one says so in its accessible name too.
-  const choiceButton = (row, choice, label, recommended) => {
+  const choiceButton = (row, choice, label, recommended, opens) => {
     const working = list.busyVerb(row.id);
     return h(
       "button",
@@ -84,7 +84,10 @@ function mountApp(contentEl) {
         // Cards of the same kind differ only by their item, so each button names it.
         "aria-label": label + (recommended ? " (" + WORDS.recommended.toLowerCase() + ")" : "") + ": " + row.title + (row.itemName ? ", " + row.itemName : ""),
         onClick: () => {
-          if (!list.busyVerb(row.id)) list.answer(row.id, choice);
+          // Not an answer: the weekly limit is set in Autonomy, and the question waits until then.
+          if (opens === "weekly_limit") {
+            if (window.FULCWM) window.FULCWM.open("roles", { view: "autonomy" });
+          } else if (!list.busyVerb(row.id)) list.answer(row.id, choice);
         },
       },
       label
@@ -114,7 +117,7 @@ function mountApp(contentEl) {
       row.planHolder && !row.planHolder.isYou
         ? h("p", { class: "ny-sentence", "data-testid": "ny-waiting" }, waitingHolderWords(row.planHolder.name))
         : list.state.isAdmin
-        ? h("div", { class: "ny-actions" }, row.options.map((o) => choiceButton(row, o.id, o.label, o.id === row.proposed)).concat(choiceButton(row, "deny", WORDS.deny, false)))
+        ? h("div", { class: "ny-actions" }, row.options.map((o) => choiceButton(row, o.id, o.label, o.id === row.proposed, o.opens)).concat(choiceButton(row, "deny", WORDS.deny, false)))
         : h("p", { class: "ny-sentence", "data-testid": "ny-waiting" }, WORDS.waitingAdmin)
     );
   }

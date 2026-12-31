@@ -34933,6 +34933,13 @@
                                 },
                                 "label": {
                                   "type": "string"
+                                },
+                                "opens": {
+                                  "description": "Choosing this option is not an answer: it leads to where the weekly auto-start limit is set.",
+                                  "type": "string",
+                                  "enum": [
+                                    "weekly_limit"
+                                  ]
                                 }
                               },
                               "required": [

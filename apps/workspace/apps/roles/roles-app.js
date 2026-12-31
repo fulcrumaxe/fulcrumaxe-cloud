@@ -349,6 +349,7 @@ function mountApp(contentEl) {
   load();
 
   return {
+    show: limits.show,
     destroy() {
       closed = true;
       off();
@@ -367,9 +368,13 @@ FULC.register({
   title: "Roles",
   icon: "R",
   defaultSize: { w: 820, h: 560 },
-  onOpen({ contentEl }) {
+  onOpen({ contentEl, launchArg }) {
     if (current) current.destroy();
     current = mountApp(contentEl);
+    if (launchArg && typeof launchArg === "object") current.show(launchArg.view);
+  },
+  onLaunch({ launchArg }) {
+    if (current && launchArg && typeof launchArg === "object") current.show(launchArg.view);
   },
   onClose() {
     if (current) current.destroy();
