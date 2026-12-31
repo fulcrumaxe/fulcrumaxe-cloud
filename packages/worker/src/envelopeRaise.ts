@@ -35,6 +35,8 @@ export const createItemEnvelopeRaiser = (isOperatorAccount: (accountId: string) 
   if (asked.envelope_version !== current.version) return covered ? "already_covered" : "stale";
   const row = (await client.query<{ scope: EnvelopeScope; repo_id: string | null }>("SELECT scope, repo_id FROM approval_envelopes WHERE account_id = $1 AND id = $2 AND version = $3", [facts.accountId, envelopeId, current.version])).rows[0];
   if (!row) return "no_envelope";
+  // The week's limit is the account's own setting, with its own confirmation: an answer about one item never raises it.
+  if (!covered && row.scope === "weekly_autostart") return "weekly_limit";
   const amountUsd = covered ? current.amountUsd : facts.limitUsd;
   const keep = covered ? await keptTerms(client, facts.accountId, envelopeId, current.version) : {};
   let written: { version: number };

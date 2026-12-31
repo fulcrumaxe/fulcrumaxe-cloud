@@ -36,6 +36,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "raise_unavailable",
   "raise_conflict",
   "raise_stale",
+  "raise_weekly",
   "ask_moved_on",
   "code_not_found",
   "code_gone",

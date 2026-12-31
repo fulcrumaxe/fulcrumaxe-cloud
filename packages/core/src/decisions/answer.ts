@@ -23,7 +23,7 @@ import { readSpendAskFacts, spendAskStillWaits } from './spendAskState.js';
  * person's user id set, so the receipt's actor is that person. It writes no run-action request (DP11c's).
  */
 export type AskAnswerErrorCode =
-  | 'session_required' | 'forbidden' | 'not_found' | 'already_answered' | 'invalid_choice' | 'ask_no_run' | 'ask_receipt_mismatch' | 'runner_gone' | 'run_moved_on' | 'raise_over_budget' | 'raise_unavailable' | 'raise_conflict' | 'raise_stale' | 'ask_moved_on';
+  | 'session_required' | 'forbidden' | 'not_found' | 'already_answered' | 'invalid_choice' | 'ask_no_run' | 'ask_receipt_mismatch' | 'runner_gone' | 'run_moved_on' | 'raise_over_budget' | 'raise_unavailable' | 'raise_conflict' | 'raise_stale' | 'raise_weekly' | 'ask_moved_on';
 
 /** `status` is the HTTP status a route answers with. Branch on `code`, never on the message. */
 export class AskAnswerError extends Error {
@@ -176,6 +176,7 @@ export async function answerAsk(ctx: AskAnswerCtx, input: AskAnswerInput): Promi
         if (raised === 'conflict') throw new AskAnswerError(409, 'raise_conflict');
         if (raised === 'stale') throw new AskAnswerError(409, 'raise_stale');
         if (raised === 'no_envelope') throw new AskAnswerError(409, 'raise_unavailable');
+        if (raised === 'weekly_limit') throw new AskAnswerError(409, 'raise_weekly');
       }
       // 8. The compare-and-set, linking the receipt in the same UPDATE.
       await answerAskIn(client, { askId: ask.id, choice, receiptId: receipt.id });

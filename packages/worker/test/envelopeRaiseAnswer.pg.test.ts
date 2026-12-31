@@ -31,10 +31,10 @@ describe("answering the envelope ask applies the raise [pg]", { timeout: 60_000 
     for (const p of [adminPool, receiptPool]) await p.end();
   });
 
-  async function askedItem(a: SeedRefs, runUsd: number) {
+  async function askedItem(a: SeedRefs, runUsd: number, scope: "item" | "weekly_autostart" = "item") {
     const itemId = randomUUID();
     const envelopeId = randomUUID();
-    await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, repo_id, amount_usd, version, created_by) VALUES ($1, $2, 'item', $4, 0.5, 1, $3)`, [envelopeId, a.accountId, a.userId, a.repoId]);
+    await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, repo_id, amount_usd, version, created_by) VALUES ($1, $2, $5, $4, 0.5, 1, $3)`, [envelopeId, a.accountId, a.userId, scope === "item" ? a.repoId : null, scope]);
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, envelope_id) VALUES ($1, $2, $3, 'issue', 'internal', 'spec_ready', $4)`, [itemId, a.accountId, a.repoId, envelopeId]);
     const runId = randomUUID();
     await admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, ended_at) VALUES ($1, $2, $3, 'project-manager', 'local', 'succeeded', now())`, [runId, a.accountId, itemId]);
@@ -76,6 +76,20 @@ describe("answering the envelope ask applies the raise [pg]", { timeout: 60_000 
     const ask = (await admin.query(`SELECT state FROM decision_asks WHERE id = $1`, [s.askId])).rows[0];
     expect(ask.state).toBe("open");
     expect((await admin.query(`SELECT 1 FROM decision_receipts WHERE work_item_id = $1 AND decision_type = 'spend_past_envelope'`, [s.itemId])).rows).toHaveLength(0);
+  });
+
+  it("an item on the weekly auto-start limit: answering never raises the account's week; raised where it is set, the same answer lets the item go on", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const s = await askedItem(a, 0.4, "weekly_autostart");
+    await expect(answerAsk(ctx(a), { askId: s.askId, choice: "raise_limit" })).rejects.toMatchObject({ status: 409, code: "raise_weekly" });
+    expect(await versions(a, s.envelopeId)).toEqual([{ version: 1, amount: 0.5, created_by: a.userId }]);
+    expect((await admin.query(`SELECT state FROM decision_asks WHERE id = $1`, [s.askId])).rows[0].state).toBe("open");
+    expect((await admin.query(`SELECT rationale FROM decision_asks WHERE id = $1`, [s.askId])).rows[0].rationale).toContain("weekly auto-start limit");
+    // The person raises the week's limit themselves.
+    await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, amount_usd, version, created_by) VALUES ($1, $2, 'weekly_autostart', 2, 2, $3)`, [s.envelopeId, a.accountId, a.userId]);
+    await answerAsk(ctx(a), { askId: s.askId, choice: "raise_limit" });
+    expect((await versions(a, s.envelopeId)).map((v) => v.amount)).toEqual([0.5, 2]);
+    expect((await admin.query(`SELECT state FROM decision_asks WHERE id = $1`, [s.askId])).rows[0].state).toBe("answered");
   });
 
   it("without a raiser configured the raise is refused rather than recorded as a receipt that changes nothing", async () => {

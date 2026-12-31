@@ -260,6 +260,7 @@ export const WORDS = {
   raiseConflict: "The limit was changed at the same moment, so it was not raised. Look at the new limit and answer again.",
   raiseStale: "The limit on this item changed after this question was asked, so this answer no longer applies. Nothing changed. Check the item's limit, or stop the item.",
   raiseUnavailable: "This item no longer has a spend limit to raise. Nothing changed.",
+  raiseWeekly: "This item draws on your weekly auto-start limit, which is not raised from here. Nothing changed. Raise it in Autonomy, then answer again, or stop the item.",
   runMovedOn: "That run has already moved on, so there is nothing to answer.",
   askMovedOn: "That question no longer takes an answer, so nothing was started.",
   runnerGone: "You have no live runner on your plan that lists this repository (it may have been removed, or never set up), so this run can't start on your plan. Add the repository to a runner on your plan, or set one up, then say yes again. Nothing was started.",
@@ -537,6 +538,7 @@ export function failureSentence(e) {
   if (e && e.status === 409 && e.code === "raise_conflict") return WORDS.raiseConflict;
   if (e && e.status === 409 && e.code === "raise_stale") return WORDS.raiseStale;
   if (e && e.status === 409 && e.code === "raise_unavailable") return WORDS.raiseUnavailable;
+  if (e && e.status === 409 && e.code === "raise_weekly") return WORDS.raiseWeekly;
   if (e && e.status === 409 && e.code === "run_moved_on") return WORDS.runMovedOn;
   if (e && e.status === 409 && e.code === "ask_moved_on") return WORDS.askMovedOn;
   return WORDS.failed;
