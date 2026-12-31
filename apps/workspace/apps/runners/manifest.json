@@ -1,5 +1,5 @@
 {
   "id": "runners",
-  "entry": "runners-app.js",
+  "entry": "runners-entry.js",
   "styles": ["runners-app.css"]
 }

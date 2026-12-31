@@ -26,7 +26,9 @@ describe('extractStart', () => {
     const apps = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(dir, d.name, 'manifest.json'))).map((d) => d.name).sort();
     expect(Object.keys(VERIFY_START_APPS).sort()).toEqual(apps);
     for (const id of apps) {
-      const title = /FULC\.register\(\{\s*id:\s*"[^"]+",\s*title:\s*"([^"]+)"/.exec(readdirSync(join(dir, id)).filter((f) => /-app\.js$|^main\.[jt]sx?$/.test(f)).map((f) => readFileSync(join(dir, id, f), 'utf8')).join('\n'));
+      // The file the manifest names as the entry is the one the desktop loads, so it is the one that registers the window.
+      const { entry } = JSON.parse(readFileSync(join(dir, id, 'manifest.json'), 'utf8')) as { entry: string };
+      const title = /FULC\.register\(\{\s*id:\s*"[^"]+",\s*title:\s*"([^"]+)"/.exec(readFileSync(join(dir, id, entry), 'utf8'));
       expect(title?.[1], id).toBe(VERIFY_START_APPS[id]);
     }
   });

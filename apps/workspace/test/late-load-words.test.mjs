@@ -31,6 +31,7 @@ describe("no late-loading message promises a retry", () => {
     ["apps/team/team-app.js", /The (Console|command bar|explanation) could not be loaded[^"]*/g, 3],
     ["apps/team/team-console.js", /The (explanation|open asks|settings check|linked item) could not be loaded[^"]*/g, 4],
     ["apps/runners/runners-app.js", /The (place|remove) sheet could not be loaded[^"]*/g, 2],
+    ["apps/runners/runners-entry.js", /The Machines app could not be loaded[^"]*/g, 1],
   ])("%s", (path, subjects, count) => {
     const messages = source(path).match(subjects) ?? [];
     expect(messages).toHaveLength(count);

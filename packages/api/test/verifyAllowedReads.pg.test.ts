@@ -42,6 +42,7 @@ const PLANTED: Record<string, string> = {
 };
 /** The columns found that hold nothing to plant, each with why. */
 const NOT_PLANTED: Record<string, string> = {
+  "managed_servers.address_retry_at": "a time",
   "managed_servers.ipv4_hourly_gross": "a price",
   "managed_servers.ipv4_monthly_gross": "a price",
   "partner_branding.support_email": "a partner's published support address, served to signed-out visitors",

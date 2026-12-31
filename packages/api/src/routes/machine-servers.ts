@@ -4,7 +4,7 @@ import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { ApiError } from "../errors.js";
 import { createServer, getServer, listServers, quoteScalewayServer, quoteServer, type ServerCtx } from "../machines/servers.js";
 import { getCatalog } from "../machines/catalog.js";
-import { deleteManagedServer, markDeleteFailed } from "../machines/lifecycle.js";
+import { deleteManagedServer, markDeleteFailed, retryPublicAddress } from "../machines/lifecycle.js";
 import { deleteOrphan, keepOrphan, rebootManagedServer } from "../machines/actions.js";
 import { startProjectServerDelete } from "../machines/projectServer.js";
 import { mapError } from "./machine-credential.js";
@@ -41,7 +41,8 @@ const quoteQuery = z.strictObject({ server_type: z.string(), location: z.string(
 const catalogQuery = z.strictObject({ location: z.string().regex(LOCATION).optional(), provider: PROVIDER });
 const idParams = z.object({ id: z.string() });
 const deleteQuery = z.strictObject({ remove_projects: z.enum(["true", "false"]).optional(), remove_anyway: z.enum(["true", "false"]).optional() });
-export const rebootResultSchema = z.object({ id: z.string().uuid(), status: z.string(), rebooting: z.literal(true) });
+export const addressRetryResultSchema = z.object({ id: z.string().uuid(), certificate: z.enum(["there", "ordered"]) });
+export const rebootResultSchema =z.object({ id: z.string().uuid(), status: z.string(), rebooting: z.literal(true) });
 export const keepResultSchema = z.object({ id: z.string().uuid(), status: z.literal("orphaned"), kept: z.literal(true), already_kept: z.boolean() });
 const listQuery = z.strictObject({ repo_id: z.string().regex(UUID).optional() });
 const deleteWithProjectBody = z.strictObject({ repo_id: z.string().regex(UUID), removal_pr: z.boolean() });
@@ -291,6 +292,29 @@ export const machineServerRoutes: RouteEntry[] = [
     async handler(ctx, input) {
       try {
         return await rebootManagedServer(serverCtx(ctx), (input.params as { id: string }).id.toLowerCase());
+      } catch (err) {
+        throw mapError(err);
+      }
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/v1/machine-servers/{id}/address-retry",
+    operationId: "retryServerPublicAddress",
+    summary: "Ask again for the certificate of a server that waits for its public address (no new server)",
+    description:
+      "Session only, owner or admin, machines profile. Only for a server whose setup is waiting for its public address. An active certificate answers `there` and nothing is ordered; otherwise any " +
+      "certificate of this server's is removed and a new one ordered (`ordered`), at most once in 30 minutes. A malformed id is 400 `invalid_request`; an id that is not this account's is 404.",
+    minRole: "admin",
+    idempotency: "never",
+    rateClass: "write",
+    sessionLimit: SESSION_LIMITS.machineServerAddressRetry,
+    paramsSchema: idParams,
+    responseSchema: addressRetryResultSchema,
+    extraResponses: { "409": "Error `address_not_waiting`, `address_retry_soon` or `public_address_elsewhere`.", "503": "Error `public_address_failed` or `tunnel_not_set`." },
+    async handler(ctx, input) {
+      try {
+        return await retryPublicAddress(serverCtx(ctx), (input.params as { id: string }).id.toLowerCase());
       } catch (err) {
         throw mapError(err);
       }

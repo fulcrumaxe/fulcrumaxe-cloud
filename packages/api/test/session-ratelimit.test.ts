@@ -381,6 +381,7 @@ describe('session rate limits', () => {
         deleteHetznerServer: 'machine-server-delete',
         rebootHetznerServer: 'machine-server-reboot',
         keepOrphanedServer: 'machine-server-keep',
+        retryServerPublicAddress: 'machine-server-address-retry',
         deleteOrphanedServer: 'machine-server-delete',
         deleteHetznerServerWithProject: 'machine-server-delete',
         installApp: 'app-owner',

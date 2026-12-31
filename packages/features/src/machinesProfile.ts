@@ -44,6 +44,7 @@ export const MACHINES_OPERATIONS: readonly AllowedOperation[] = [
   op("deleteHetznerServer", "DELETE", "/machine-servers/{id}"),
   op("rebootHetznerServer", "POST", "/machine-servers/{id}/reboot"),
   op("keepOrphanedServer", "POST", "/machine-servers/{id}/keep"),
+  op("retryServerPublicAddress", "POST", "/machine-servers/{id}/address-retry"),
   op("deleteOrphanedServer", "POST", "/machine-servers/{id}/delete-orphan"),
 ];
 

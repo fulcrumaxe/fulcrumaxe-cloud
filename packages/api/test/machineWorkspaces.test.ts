@@ -110,7 +110,8 @@ describe('machine servers that get Workspaces', () => {
     expect(res.status, res.text).toBe(201);
     return { who, id: res.body.id, sha: (await row(res.body.id)).boot_report_sha256 };
   }
-  const nothingAtHetzner = () => { expect(world.servers).toEqual([]); expect(world.firewalls).toEqual([]); };
+  const stepAge = (id: string, minutes: number) => admin.query(`UPDATE managed_servers SET boot_stage_at = now() - make_interval(mins => $2) WHERE id = $1`, [id, minutes]);
+  const nothingAtHetzner =() => { expect(world.servers).toEqual([]); expect(world.firewalls).toEqual([]); };
 
   it('makes a server whose first start sets up Workspaces, sends no runner token, and keeps the Tailscale key nowhere', async () => {
     const logged: string[] = [];
@@ -507,9 +508,14 @@ describe('machine servers that get Workspaces', () => {
       const { who, id } = await madePublic();
       await admin.query("UPDATE managed_servers SET net_zone_id = 'oldzone' WHERE id = $1", [id]);
       expect(await answer(await call(who, 'DELETE', `/${id}`))).toEqual([409, 'public_address_elsewhere']);
-      const off = (oldId: string, currentId: string | undefined, apply: boolean) => writeOffAddresses(platformOpsPool, { kind: 'zone', oldId, currentId, apply });
+      const off = (oldId: string, currentId: string | undefined, apply: boolean, old: 'exists' | 'gone' | 'unknown' = 'gone', domain = 'ws.example.test') =>
+        writeOffAddresses(platformOpsPool, { kind: 'zone', oldId, currentId, apply, domain, oldZone: async () => old });
       await expect(off('z1', 'z1', true)).rejects.toThrow('can still be removed');
       await expect(off('oldzone', undefined, true)).rejects.toThrow('not known');
+      await expect(off('oldzone', 'z1', true, 'exists')).rejects.toThrow('still has that zone');
+      await expect(off('oldzone', 'z1', true, 'unknown')).rejects.toThrow('could not be asked');
+      expect(await off('oldzone', 'z1', true, 'gone', 'other.example.test')).toEqual([]);
+      expect((await row(id)).net_gone_at).toBeNull();
       expect((await off('oldzone', 'z1', false)).map((s) => s.id)).toEqual([id]);
       expect((await off('oldzone', 'z1', true)).map((s) => s.id)).toEqual([id]);
       expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
@@ -600,6 +606,9 @@ describe('machine servers that get Workspaces', () => {
       const b = await madePublic();
       await report(b.sha, 'ws-done');
       await age(b.id, 61);
+      // The hour counts from the last step, so a server that waited long for its certificate still gets its time.
+      expect((await advanceServer(ctx(b.who), b.id)).final).toBe(false);
+      await stepAge(b.id, 61);
       expect(await advanceServer(ctx(b.who), b.id)).toMatchObject({ final: true, status: 'failed' });
       expect((await row(b.id)).failure_code).toBe('workspaces_unreachable');
     });
@@ -621,13 +630,157 @@ describe('machine servers that get Workspaces', () => {
       nothingAtHetzner();
     });
 
-    it('rents nothing at Hetzner unless the certificate order is accepted', async () => {
-      cf.state.failOn = 'certificate_packs/order';
-      const res = await create(await owner(), { workspaces: asked });
+    const orders = () => cf.log.filter((c) => c.endsWith('certificate_packs/order')).length;
+    const logging = async <T,>(f: () => Promise<T>): Promise<[T, string]> => {
+      const lines: string[] = [];
+      const out = vi.spyOn(process.stdout, 'write').mockImplementation((line) => (lines.push(String(line)), true));
+      try {
+        return [await f(), lines.join('\n')];
+      } finally {
+        out.mockRestore();
+      }
+    };
+
+    it('orders the certificate only once Hetzner took the server, so a refused create costs none', async () => {
+      world.failNext.push({ status: 403, code: 'resource_limit_exceeded', method: 'POST', path: '/servers' });
+      expect((await create(await owner(), { workspaces: asked })).status).toBe(409);
+      expect(orders()).toBe(0);
+      gone();
+      await madePublic();
+      expect(orders()).toBe(1);
+    });
+
+    it('takes everything back when the certificate is refused, and says in the log what the cause was', async () => {
+      cf.state.forbidOn = 'certificate_packs/order';
+      const [res, logged] = await logging(async () => create(await owner(), { workspaces: asked }));
       expect([res.status, res.body.error.code]).toEqual([503, 'public_address_failed']);
-      expect(world.requests.filter((r) => r.method === 'POST' && (r.path === '/v1/firewalls' || r.path === '/v1/servers'))).toEqual([]);
+      expect(logged).toContain('machine_server.certificate');
+      expect(logged).toContain('token_without_right');
       gone();
       nothingAtHetzner();
+    });
+
+    it('holds one account to its number of public servers and to its creates in a day', async () => {
+      const a = await madePublic();
+      process.env.FX_TUNNEL_SERVERS_PER_ACCOUNT = '1';
+      const calls = cf.log.length;
+      const full = await create(a.who, { workspaces: asked });
+      expect([full.status, full.body.error.code]).toEqual([409, 'public_address_account_full']);
+      expect(cf.log).toHaveLength(calls);
+      // Deleted, it no longer counts against the number held, but it was still one of the day's.
+      expect((await call(a.who, 'DELETE', `/${a.id}`)).status).toBe(200);
+      process.env.FX_TUNNEL_CREATES_PER_DAY = '1';
+      const daily = await create(a.who, { workspaces: asked });
+      expect([daily.status, daily.body.error.code]).toEqual([409, 'public_address_daily_limit']);
+      delete process.env.FX_TUNNEL_CREATES_PER_DAY;
+      expect((await create(a.who, { workspaces: asked })).status).toBe(201);
+      delete process.env.FX_TUNNEL_SERVERS_PER_ACCOUNT;
+    });
+
+    it('does not count a create whose names were taken back again', async () => {
+      process.env.FX_TUNNEL_SERVERS_PER_ACCOUNT = '1';
+      const who = await owner();
+      cf.state.failOn = 'certificate_packs/order';
+      expect((await create(who, { workspaces: asked })).status).toBe(503);
+      expect((await admin.query('SELECT net_gone_at FROM managed_servers WHERE account_id = $1', [who.accountId])).rows[0].net_gone_at).not.toBeNull();
+      cf.state.failOn = '';
+      expect((await create(who, { workspaces: asked })).status).toBe(201);
+      delete process.env.FX_TUNNEL_SERVERS_PER_ACCOUNT;
+    });
+
+    const retry = async (who: Who, id: string) => answer(await call(who, 'POST', `/${id}/address-retry`));
+
+    it('keeps a server that waits for its certificate for a day, and lets it ask again without a new server', async () => {
+      const { who, id, sha } = await madePublic();
+      expect(await retry(who, id)).toEqual([409, 'address_not_waiting']);
+      await report(sha, 'ws-address');
+      await age(id, 5 * 60);
+      await stepAge(id, 5 * 60);
+      expect(await advanceServer(ctx(who), id)).toMatchObject({ final: false, delaySeconds: 300 });
+      await sweep(who, id);
+      expect((await row(id)).status).not.toBe('failed');
+
+      const started: string[] = [];
+      machineServerDeps.startStatusWorker = async (a) => void started.push(a.serverId);
+      const before = world.requests.length;
+      const first = await call(who, 'POST', `/${id}/address-retry`);
+      expect([first.status, await first.json()]).toEqual([200, { id, certificate: 'ordered' }]);
+      expect([orders(), cf.packs.size, started]).toEqual([2, 1, [id]]);
+      expect(world.requests).toHaveLength(before);
+      expect(await retry(who, id)).toEqual([409, 'address_retry_soon']);
+      expect(orders()).toBe(2);
+
+      await age(id, 24 * 60 + 1);
+      expect(await advanceServer(ctx(who), id)).toMatchObject({ final: true, status: 'failed' });
+      expect((await row(id)).failure_code).toBe('workspaces_unreachable');
+      expect(await retry(who, id)).toEqual([409, 'address_not_waiting']);
+    });
+
+    it('leaves no certificate behind when Delete arrives while "Try again" is ordering one', async () => {
+      const { who, id, sha } = await madePublic();
+      await report(sha, 'ws-address');
+      let ordering!: () => void, release!: () => void;
+      const reached = new Promise<void>((r) => (ordering = r));
+      const held = new Promise<void>((r) => (release = r));
+      machineServerDeps.cloudflareFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith('certificate_packs/order')) { ordering(); await held; }
+        return cf.fetchImpl(url as string, init);
+      }) as typeof fetch;
+      const retried = call(who, 'POST', `/${id}/address-retry`);
+      await reached;
+      const deleted = call(who, 'DELETE', `/${id}`);
+      await new Promise((r) => setTimeout(r, 500));
+      release();
+      expect([(await retried).status, (await deleted).status]).toEqual([200, 200]);
+      gone();
+      expect(await retry(who, id)).toEqual([409, 'address_not_waiting']);
+    });
+
+    it('keeps the old certificate when a new order is refused, and lets the person ask again at once', async () => {
+      const { who, id, sha } = await madePublic();
+      await report(sha, 'ws-address');
+      const first = [...cf.packs.keys()];
+      cf.state.failOn = 'certificate_packs/order';
+      expect(await retry(who, id)).toEqual([503, 'public_address_failed']);
+      expect([...cf.packs.keys()]).toEqual(first);
+      cf.state.failOn = '';
+      expect((await call(who, 'POST', `/${id}/address-retry`)).status).toBe(200);
+      expect(cf.packs.size).toBe(1);
+      expect([...cf.packs.keys()]).not.toEqual(first);
+    });
+
+    it('lets an operator write off a row that holds no names, after which Delete finishes', async () => {
+      const { who, id } = await madePublic();
+      await admin.query('UPDATE managed_servers SET net_hosts = NULL WHERE id = $1', [id]);
+      expect(await answer(await call(who, 'DELETE', `/${id}`))).toEqual([409, 'public_address_unnamed']);
+      const off = (apply: boolean) => writeOffAddresses(platformOpsPool, { kind: 'unnamed', serverId: id, apply });
+      expect((await off(false)).map((s) => s.id)).toEqual([id]);
+      expect((await off(true)).map((s) => s.id)).toEqual([id]);
+      expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
+      expect(await off(true)).toEqual([]);
+    });
+
+    it('gives up a public server at 26 hours however recently it reported', async () => {
+      const { who, id, sha } = await madePublic();
+      await report(sha, 'ws-setup');
+      await age(id, 25 * 60);
+      await stepAge(id, 1);
+      expect((await advanceServer(ctx(who), id)).final).toBe(false);
+      await age(id, 26 * 60 + 1);
+      expect(await advanceServer(ctx(who), id)).toMatchObject({ final: true, status: 'failed' });
+    });
+
+    it('asks Cloudflare once about the names of a create that was killed, not at every sweep', async () => {
+      const { who, id } = await madePublic();
+      await admin.query("UPDATE managed_servers SET provider_server_id = NULL, status = 'failed', failure_code = 'cleanup_failed' WHERE id = $1", [id]);
+      world.servers.length = 0;
+      await age(id, 90);
+      await sweep(who, id);
+      gone();
+      expect((await row(id)).net_gone_at).not.toBeNull();
+      const calls = cf.log.length;
+      await sweep(who, id);
+      expect(cf.log).toHaveLength(calls);
     });
 
     it('keeps the names on the row, and is ready only when all three answer', async () => {

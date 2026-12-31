@@ -159,7 +159,7 @@ const REFUSE = [
   "checkInterviewSection", // interview-turn
   "runVisualQaProbe", // labs-visual-qa
   "parkHetznerServer cancelHetznerServerPark retryHetznerServerPark", // machine-park
-  "createHetznerServer deleteHetznerServer rebootHetznerServer keepOrphanedServer deleteOrphanedServer deleteHetznerServerWithProject", // machine-servers
+  "createHetznerServer deleteHetznerServer rebootHetznerServer keepOrphanedServer deleteOrphanedServer deleteHetznerServerWithProject retryServerPublicAddress", // machine-servers
   "addHetznerSshKey deleteHetznerSshKey", // machine-ssh-keys
   "startParkedHetznerServer cancelParkedHetznerServerStart retryParkedHetznerServerStart", // machine-unpark
   "openMemoryCard decideMemory editMemory decideMemoryBatch revertMemory deleteMemory restoreMemory restorePreviousMemory keepMemoryRemovedOnServer", // memory

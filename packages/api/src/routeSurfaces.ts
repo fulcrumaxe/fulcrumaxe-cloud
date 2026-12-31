@@ -118,6 +118,7 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   getHetznerCatalog: "machines",
   getHetznerServer: "machines",
   keepOrphanedServer: "machines",
+  retryServerPublicAddress: "machines",
   listHetznerServers: "machines",
   quoteHetznerServer: "machines",
   rebootHetznerServer: "machines",

@@ -127,7 +127,8 @@ export const SESSION_LIMITS = {
   /** D#473 FA-03c: an owner's app writes (install, uninstall, delete) are rare, deliberate clicks; 30 a minute and 300 an hour per account only stops a loop. The bridge has its own per-install limits. */
   appOwner: { name: "app-owner", account: [{ limit: 30, seconds: 60 }, { limit: 300, seconds: 3600 }] },
   /** Keeping an orphan calls nothing outside; the limit only stops a loop. */
-  machineServerKeep: { name: "machine-server-keep", account: [{ limit: 10, seconds: 60 }, { limit: 120, seconds: 3600 }] },
+  machineServerAddressRetry: { name: "machine-server-address-retry", account: [{ limit: 10, seconds: 60 }, { limit: 30, seconds: 3600 }] },
+  machineServerKeep: {name: "machine-server-keep", account: [{ limit: 10, seconds: 60 }, { limit: 120, seconds: 3600 }] },
   /** D#587: adding or deleting an SSH key opens the stored token and calls Hetzner once or twice; a few a minute is plenty for a person. */
   machineSshKeyWrite: { name: "machine-ssh-key-write", account: [{ limit: 5, seconds: 60 }, { limit: 60, seconds: 3600 }] },
   /** Listing keys opens the stored token and reads Hetzner: the dialog lists on open. */

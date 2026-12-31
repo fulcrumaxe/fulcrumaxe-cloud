@@ -3,6 +3,7 @@ import { appUserPool } from "@fx/api/src/sse/pools.js";
 import { ApiError } from "@fx/api/src/errors.js";
 import { advanceServer, deleteManagedServer, markDeleteFailed, sweepOrphans } from "@fx/api/src/machines/lifecycle.js";
 import { removeProjectOfServer } from "@fx/api/src/machines/projectServer.js";
+import { PUBLIC_MAX_AGE_SECONDS } from "@fx/api/src/machines/publicMaxAge.js";
 import { runnerDeps } from "../lib/runnerRoutes";
 import { wireMachineServerPorts } from "../lib/machineServerPorts";
 import { DELETE_STEP_RETRIES } from "../lib/machineDeleteRetries";
@@ -76,13 +77,19 @@ export async function machineServerDeleteWorkflow(args: MachineDeleteArgs): Prom
   return deleteServerStep(args);
 }
 
+/** `advanceServer` never asks for a longer sleep than this. */
+const LONGEST_SLEEP_SECONDS = 300;
+
 export async function machineServerStatusWorkflow(args: MachineServerArgs): Promise<string> {
   "use workflow";
-  // The 35-minute rule makes every row final inside about 100 looks; the bound is a backstop for a row that never changes.
-  for (let i = 0; i < 200; i++) {
+  // Followed until the row is final: its own rules end it, the longest of them for a server with a public address. The time slept is never more than the row's age, so the bound, which is past that
+  // longest rule by one longest sleep, is a backstop for a row that never changes and never ends a wait early.
+  let waited = 0;
+  while (waited <= PUBLIC_MAX_AGE_SECONDS + LONGEST_SLEEP_SECONDS) {
     const look = await advanceServerStep(args);
     if (look.final) return look.status;
     await sleep(look.delaySeconds * 1000);
+    waited += look.delaySeconds;
   }
   return "gave_up";
 }

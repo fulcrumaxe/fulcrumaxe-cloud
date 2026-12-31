@@ -49,6 +49,7 @@ const ADDED_APP_OPERATIONS = [
   "requestAccountDeletion",
   "revokeAppScope",
   "setAppModelLimits",
+  "retryServerPublicAddress",
   "startVercelSignIn",
   "uninstallApp",
 ];

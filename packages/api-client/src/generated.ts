@@ -2356,6 +2356,17 @@ export interface Operations {
       rebooting: true;
     };
   };
+  retryServerPublicAddress: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      id: string;
+      certificate: "there" | "ordered";
+    };
+  };
   keepOrphanedServer: {
     path: {
       id: string;
@@ -9552,6 +9563,17 @@ export const operations = {
   rebootHetznerServer: {
     method: "POST",
     path: "/api/v1/machine-servers/{id}/reboot",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  retryServerPublicAddress: {
+    method: "POST",
+    path: "/api/v1/machine-servers/{id}/address-retry",
     tokenAccess: false,
     scope: null,
     tokenSelfOnly: false,
