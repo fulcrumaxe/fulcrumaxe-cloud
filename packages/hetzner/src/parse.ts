@@ -42,7 +42,7 @@ export interface Location { id: number; name: string; description: string; count
 export interface ServerType { id: number; name: string; description: string; cores: number; memory: number; disk: number; architecture: string; cpuType: string; prices: Price[]; locations: Array<{ id: number; name: string; available: boolean }> }
 export interface Pricing { currency: string; vatRate: string; serverTypes: Array<{ id: number; name: string; prices: Price[] }>; primaryIps: Array<{ type: string; prices: Array<{ location: string; hourlyNet: string; hourlyGross: string; monthlyNet: string; monthlyGross: string }> }> }
 export type ServerStatus = "running" | "initializing" | "starting" | "stopping" | "off" | "deleting" | "migrating" | "rebuilding" | "unknown";
-export interface Server { id: number; name: string; status: ServerStatus; created: string; ipv4: string | null; ipv6: string | null; labels: Record<string, string>; serverType: { id: number; name: string }; location: { id: number; name: string }; firewalls: Array<{ id: number; status: string }> }
+export interface Server { id: number; name: string; status: ServerStatus; created: string; ipv4: string | null; ipv6: string | null; labels: Record<string, string>; serverType: { id: number; name: string }; location: { id: number; name: string }; firewalls: Array<{ id: number; status: string }>; /** Hetzner is busy with it, or holds it. */ locked: boolean; /** Delete protection is on. */ deleteProtected: boolean }
 export interface FirewallRule { description: string | null; direction: "in" | "out"; protocol: string; port: string | null; sourceIps: string[]; destinationIps: string[] }
 export interface Firewall { id: number; name: string; labels: Record<string, string>; rules: FirewallRule[] }
 export interface SshKey { id: number; name: string; fingerprint: string; labels: Record<string, string>; created: string }
@@ -112,6 +112,8 @@ export const parseServer = (v: unknown, at = "server"): Server => {
     serverType: { id: int(type.id, `${at}.server_type.id`), name: str(type.name, `${at}.server_type.name`) },
     location: { id: int(loc.id, `${at}.location.id`), name: str(loc.name, `${at}.location.name`) },
     firewalls: list(net.firewalls ?? [], `${at}.public_net.firewalls`, (x, p) => { const f = rec(x, p); return { id: int(f.id, `${p}.id`), status: str(f.status, `${p}.status`) }; }),
+    locked: o.locked === true,
+    deleteProtected: o.protection !== undefined && o.protection !== null && rec(o.protection, `${at}.protection`).delete === true,
   };
 };
 

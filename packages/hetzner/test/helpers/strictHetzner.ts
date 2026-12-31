@@ -210,6 +210,9 @@ export async function startStrictHetzner(world: FakeWorld): Promise<StrictHetzne
             return { status: 200, body: { server: s } };
           }
           if (method === "DELETE") {
+            // A locked server answers 423 `locked`, one with delete protection 403 `protected`, as Hetzner's error list says.
+            if (s.locked === true) return err(423, "locked", "server is locked");
+            if ((s.protection as { delete?: boolean } | undefined)?.delete === true) return err(403, "protected", "server is protected");
             if (world.deleteSteps !== undefined && world.malformedAction !== true && world.deleteOmitsAction !== true) {
               s.status = "deleting";
               const a = act("delete_server", s.id as number);
