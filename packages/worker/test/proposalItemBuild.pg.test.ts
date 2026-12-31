@@ -10,6 +10,10 @@ import { applyMappedEvent, mapEvent, type GithubPullRequestPayload } from "@fx/g
 import { assembleFixPrompt, assembleReviewPrompt, loadReviewContext, triageIssueItem } from "@fx/pipeline";
 import { approveProposal } from "@fx/core/src/plan/approve.js";
 import { readSplitState, SPLIT_SETTLE_MS } from "@fx/core/src/work-items/splitComplete.js";
+import { readMergeStartHold, readStartHoldSentence } from "@fx/core/src/work-items/heldStarts.js";
+import { closeWorkItem } from "@fx/core/src/work-items/operatorMoves.js";
+import { recordStage } from "@fx/core/src/work-items/recordStage.js";
+import { SPLIT_COMPLETE_REF_PREFIX } from "@fx/core/src/work-items/splitComplete.js";
 import { startBuildForItem } from "@fx/pipeline/testing/build";
 import { createRecordingRunActionSignal } from "@fx/core/src/runActions/index.js";
 import { SESSION_COOKIE_NAME, signSession } from "@fx/core/src/auth/session.js";
@@ -227,7 +231,7 @@ describe("an item with no issue, from its build to its end [pg]", { timeout: 90_
   }
 
   /** The whole way of that item: the person's Approve, its short Spec, the build on its own branch, its pull request, the reviews' context and the merge. */
-  async function takeFollowUpThrough(f: PlannedFixture, id: string, pr: number): Promise<void> {
+  async function takeFollowUpThrough(f: PlannedFixture, id: string, pr: number, until: "opened" | "merged" = "merged"): Promise<void> {
     // What a follow-up's Approve asks of the item it came from, with an issue or without: its spend limit (given before its work started) and the finished
     // run that wrote its approved Spec, which the Spec step leaves and this harness writes.
     await admin.query(
@@ -255,6 +259,7 @@ describe("an item with no issue, from its build to its end [pg]", { timeout: 90_
     await writeRunStatus(writerPool, { accountId: f.t.accountId, runId: built.runId, from: "running", to: "succeeded", result: { envelope: { summary: "built" } } });
     await deliver(f, branch, "opened", pr);
     expect(await loadReviewContext(writerPool, f.t.accountId, id)).toMatchObject({ ok: true, ctx: { issue: null, branch, child: true } });
+    if (until === "opened") return;
     await deliver(f, branch, "closed", pr);
     expect(["merged", "closed"]).toContain(await stageOf(id));
     await admin.query("UPDATE run_action_requests SET state = 'done', claimed_until = NULL, finished_at = now() WHERE target_id = $1", [id]);
@@ -286,6 +291,111 @@ describe("an item with no issue, from its build to its end [pg]", { timeout: 90_
     await admin.query("UPDATE work_items SET stage = 'merged' WHERE id = $1", [id]);
     await takeFollowUpThrough(f, child, PR + 5);
     expect((await admin.query("SELECT count(*)::int AS n FROM work_items WHERE (id = $1 OR parent_id = $1) AND gh_number IS NOT NULL", [id])).rows).toEqual([{ n: 0 }]);
+  });
+
+  it("a person closes the source item while its follow-up's pull request is open: nothing more is built, reviewed or merged by itself, and the card says so", async () => {
+    const f = await account();
+    const id = await proposalItem(f);
+    const limit = randomUUID();
+    await admin.query("UPDATE work_items SET stage = 'triaged' WHERE id = $1", [id]);
+    await admin.query("INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) VALUES ($1, $2, NULL, 'batch', 20, 1, $3)", [limit, f.t.accountId, f.t.userId]);
+    await withTenant(appPool, f.t.accountId, f.t.userId, (c) => c.query("SELECT work_item_set_envelope($1, $2)", [id, limit]));
+    await admin.query("UPDATE work_items SET stage = 'spec_ready' WHERE id = $1", [id]);
+    expect((await approveByRoute(f, id)).status).toBe(202);
+    await performFiled(id);
+    const built = await build(f, id);
+    await writeRunStatus(writerPool, { accountId: f.t.accountId, runId: built.runId, from: "running", to: "succeeded", result: { envelope: { summary: "built" } } });
+    await deliver(f, `fx/${id}-g1`, "opened");
+    await admin.query("UPDATE run_action_requests SET state = 'done', claimed_until = NULL, finished_at = now() WHERE target_id = $1", [id]);
+    const child = await followUpItem(f, built.runId);
+    await takeFollowUpThrough(f, child, PR + 7, "opened");
+    const read = <T>(fn: (c: PoolClient) => Promise<T>) => withTenant(appPool, f.t.accountId, f.t.userId, fn);
+    const sentence = async () => (await read((c) => readStartHoldSentence(c, f.t.accountId, child)));
+    expect(await read((c) => readMergeStartHold(c, f.t.accountId, child))).toBeNull();
+    expect(await sentence()).toBeNull();
+
+    // A person can close an item that waits for them, not one whose pull request is merely open.
+    await admin.query("UPDATE work_items SET stage = 'needs_human' WHERE id = $1", [id]);
+    await closeWorkItem({ pool: appPool, principal: { accountId: f.t.accountId, userId: f.t.userId, role: "owner" } }, id);
+    // What the merge check and the taking back of a queued pull request both ask.
+    expect(await read((c) => readMergeStartHold(c, f.t.accountId, child))).toBe("parent_ended");
+    // No new run, whatever its role: the database refuses it.
+    for (const role of ["code-reviewer", "executor"]) {
+      await expect(admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, execution_mode, status) VALUES ($1, $2, $3, 'production', 'sandbox', 'queued')", [f.t.accountId, child, role])).rejects.toThrow("parent_ended");
+    }
+    expect(await sentence()).toBe("The item this follow-up came from was closed, so nothing more is built, reviewed or merged for it by itself. Its pull request stays for you.");
+    expect((await admin.query("SELECT stage FROM work_items WHERE id = $1", [child])).rows).toEqual([{ stage: "pr_opened" }]);
+  });
+
+  it("a follow-up of a part stops when a person closes that part or the whole item, and not when the system closes one as complete or the part merges", async () => {
+    const f = await account();
+    const proposalId = randomUUID();
+    await admin.query(
+      `INSERT INTO proposals (id, account_id, repo_id, dedupe_key, sources, discussion_number, title, summary, provenance, owner_process, state)
+       VALUES ($1, $2, $3, 'gh:discussion:9', '{github_discussion}', 9, 'A change in two parts', 'the summary', 'external', 'product', 'new')`,
+      [proposalId, f.t.accountId, f.t.repoId],
+    );
+    const approved = await approveProposal({ pool: appPool, principal: { accountId: f.t.accountId, userId: f.t.userId } }, proposalId, async () => undefined);
+    const root = (await triageIssueItem(writerPool, f.t.accountId, {
+      workItemId: approved.work_item_id, title: "A change in two parts", body: "SUMMARY:\nwhat the person approved", category: "feature", sourceEventId: `proposal:${proposalId}`, repoId: f.t.repoId, login: "fx-proposal-approval", number: null,
+    })).workItemId!;
+    await admin.query(
+      `INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind, frontmatter) VALUES ($1, $2, 1, 'In parts.', encode(sha256(convert_to('In parts.', 'UTF8')), 'hex'), 'system', $3::jsonb)`,
+      [f.t.accountId, root, JSON.stringify({ planned_prs: TABLE.slice(0, 2) })],
+    );
+    await admin.query("UPDATE work_items SET stage = 'spec_ready' WHERE id = $1", [root]);
+    expect((await approveByRoute(f, root)).status).toBe(202);
+    const part = (await partsOf(root))[0]!.id;
+    await admin.query("UPDATE work_items c SET envelope_id = p.envelope_id FROM work_items p WHERE p.id = c.parent_id AND c.parent_id = $1", [root]);
+    const built = await build(f, part);
+    await writeRunStatus(writerPool, { accountId: f.t.accountId, runId: built.runId, from: "running", to: "succeeded", result: { envelope: { summary: "built" } } });
+    const child = await followUpItem(f, built.runId);
+    expect((await admin.query("SELECT w.parent_id, x.work_item_id FROM work_items w JOIN work_item_follow_ups x ON x.id = w.follow_up_id WHERE w.id = $1", [child])).rows).toEqual([{ parent_id: root, work_item_id: part }]);
+    await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [child]);
+    const hold = () => withTenant(appPool, f.t.accountId, f.t.userId, (c) => readMergeStartHold(c, f.t.accountId, child));
+    const set = (id: string, stage: string) => admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [id, stage]);
+    // The system's own close, as split completion records it.
+    const completed = async (id: string) => {
+      await set(id, "needs_human");
+      await withTenant(writerPool, f.t.accountId, (c) => recordStage(c, { workItemId: id, toStage: "closed", at: new Date(), source: "control_plane", sourceRef: `${SPLIT_COMPLETE_REF_PREFIX}x:${Date.now()}` }));
+      expect(await stageOf(id)).toBe("closed");
+    };
+    const byPerson = async (id: string) => {
+      await set(id, "needs_human");
+      await closeWorkItem({ pool: appPool, principal: { accountId: f.t.accountId, userId: f.t.userId, role: "owner" } }, id);
+    };
+
+    await completed(part);
+    await completed(root);
+    expect(await hold()).toBeNull();
+    await set(part, "merged");
+    expect(await hold()).toBeNull();
+    await set(root, "in_progress");
+
+    await byPerson(part);
+    expect(await hold()).toBe("parent_ended");
+    await expect(admin.query("INSERT INTO agent_runs (account_id, work_item_id, role, runtime, execution_mode, status) VALUES ($1, $2, 'code-reviewer', 'production', 'sandbox', 'queued')", [f.t.accountId, child])).rejects.toThrow("parent_ended");
+    await set(part, "merged");
+    expect(await hold()).toBeNull();
+
+    await byPerson(root);
+    expect(await hold()).toBe("parent_ended");
+  });
+
+  it("a follow-up of a whole item that was built without a spend limit is not told to set one: none can be added any more", async () => {
+    const f = await account();
+    const id = await proposalItem(f);
+    expect((await approveByRoute(f, id)).status).toBe(202);
+    await performFiled(id);
+    const built = await build(f, id);
+    await writeRunStatus(writerPool, { accountId: f.t.accountId, runId: built.runId, from: "running", to: "succeeded", result: { envelope: { summary: "built" } } });
+    const child = await followUpItem(f, built.runId);
+    const limit = randomUUID();
+    await admin.query("INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) VALUES ($1, $2, NULL, 'batch', 20, 1, $3)", [limit, f.t.accountId, f.t.userId]);
+    await expect(withTenant(appPool, f.t.accountId, f.t.userId, (c) => c.query("SELECT work_item_set_envelope($1, $2)", [id, limit]))).rejects.toThrow("work_started");
+    expect(await withTenant(appPool, f.t.accountId, f.t.userId, (c) => readChildLaunch(c, { accountId: f.t.accountId, childId: child, person: true, followUps: true }))).toMatchObject({
+      code: "parent_no_envelope", sentence: "This follow-up can't be approved: the item it came from was started without a spending limit, and one can't be added now.",
+    });
   });
 
   it("an item with no issue, through the real steps (proposal approved, triage, a Spec in parts): it has its discussion number before its parts have branches, and each part is built on its own", async () => {

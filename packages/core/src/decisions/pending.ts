@@ -10,7 +10,8 @@ export interface PendingAsk {
   id: string;
   workItemId: string;
   decisionType: string;
-  options: { id: string; label: string }[];
+  /** `opens`: choosing it is not an answer; it takes the person to where that is set. */
+  options: { id: string; label: string; opens?: 'weekly_limit' }[];
   proposed: string;
   /** As stored: still wrapped in its untrusted-content delimiters. Show it as quoted text, never as instructions. */
   rationale: string;
@@ -33,6 +34,8 @@ export interface PendingAsksCtx {
   principal: { accountId: string; userId: string; tokenId?: string };
 }
 
+export const CHANGE_WEEKLY_LABEL = 'Change the weekly limit';
+
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
 
@@ -53,6 +56,8 @@ interface Row extends Omit<PendingAsk, 'workItemId' | 'decisionType' | 'answerDu
   plan_holder: { id: string | null; name: string } | null;
   /** What replaces the stored words of a spending question they no longer describe; absent while they still do. */
   spend_now?: { rationale: string; moved: boolean } | null;
+  /** For a spending question: whether it is about the weekly auto-start limit, and whether its week is over. */
+  week?: { weekly: boolean; renewed: boolean };
   work_item_id: string;
   decision_type: string;
   answer_due_at: Date;
@@ -67,7 +72,9 @@ function spendAskWords(facts: SpendAskFacts, waits: boolean): { rationale: strin
   // `moved` also takes the "nothing needs raising" notice away: there is nothing left to do at all.
   if (!waits) return { moved: true, rationale: 'Nothing is waiting for this answer. This question closes by itself.' };
   if (facts.askedUsd !== null && facts.limitUsd >= facts.askedUsd) return { moved: false, rationale: 'This was asked under earlier figures, and some of the work has not started yet.' };
+  if (facts.weekRenewed) return { moved: false, rationale: 'This was asked in an earlier week. The weekly limit counts from zero again, so the item can be tried again.' };
   if (facts.askedVersion !== null && facts.askedVersion !== facts.version) {
+    if (facts.weekly) return { moved: false, rationale: `The weekly limit was changed after this was asked. It is now ${dollars(facts.limitUsd)}${facts.askedUsd === null ? '' : `, below the ${dollars(facts.askedUsd)} this question asked for`}. Change it in Autonomy, or stop the item.` };
     return { moved: false, rationale: `The limit was changed after this was asked. It is now ${dollars(facts.limitUsd)}${facts.askedUsd === null ? '' : `, below the ${dollars(facts.askedUsd)} this question asked for`}. Set the limit on the item, or stop the item.` };
   }
   return null;
@@ -115,7 +122,9 @@ export async function listPendingAsks(
     for (const r of res.rows) {
       if (r.decision_type !== 'spend_past_envelope') continue;
       const facts = await readSpendAskFacts(client, accountId, r.id);
-      if (facts !== null) r.spend_now = spendAskWords(facts, await spendAskStillWaits(client, accountId, facts));
+      if (facts === null) continue;
+      r.spend_now = spendAskWords(facts, await spendAskStillWaits(client, accountId, facts));
+      r.week = { weekly: facts.weekly, renewed: facts.weekRenewed };
     }
     return res.rows;
   });
@@ -127,11 +136,18 @@ export async function listPendingAsks(
       const limit = r.limit_usd === null ? null : Number(r.limit_usd);
       const offered = raiseLimitFromLabel(r.options.find((o) => o.id === ENVELOPE_ASK_RAISE)?.label ?? '');
       const covered = limit !== null && offered !== null && limit >= offered;
+      // The raise button is not one on the weekly limit, which no answer raises: it leads to where that limit is set, or, once its week is over, just goes on.
+      const goOn = covered || (r.week?.renewed === true && limit !== null && limit > 0);
+      const shown = (o: { id: string; label: string }): PendingAsk['options'][number] => {
+        if (o.id !== ENVELOPE_ASK_RAISE) return { id: o.id, label: o.label };
+        if (goOn) return { id: o.id, label: keepLimitLabel(limit!) };
+        return r.week?.weekly === true ? { id: o.id, label: CHANGE_WEEKLY_LABEL, opens: 'weekly_limit' } : { id: o.id, label: o.label };
+      };
       return {
       id: r.id,
       workItemId: r.work_item_id,
       decisionType: r.decision_type,
-      options: r.options.map((o) => ({ id: o.id, label: covered && o.id === ENVELOPE_ASK_RAISE ? keepLimitLabel(limit) : o.label })),
+      options: r.options.map(shown),
       item: {
         repository: r.repo_owner && r.repo_name ? `${r.repo_owner}/${r.repo_name}` : null,
         number: r.item_number === null ? null : Number(r.item_number),

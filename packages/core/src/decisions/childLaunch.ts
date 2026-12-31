@@ -392,7 +392,12 @@ export async function readChildLaunch(client: PoolClient, input: { accountId: st
   }
   if (code === null || !isChildCode(code)) return { ...none, warning };
   // A follow-up is not a planned PR: its card says what happened to the item it came from.
-  const sentence = followUp && code === 'parent_closed' ? 'The item it came from was closed, so this follow-up cannot be approved.' : childLaunchSentence(sentenceKeyOf(code, titles), titles);
+  let sentence = followUp && code === 'parent_closed' ? 'The item it came from was closed, so this follow-up cannot be approved.' : childLaunchSentence(sentenceKeyOf(code, titles), titles);
+  // A limit is set before an item's work starts; only a split item can be given one later (`work_item_set_envelope`). So a follow-up of a whole item is not asked for one.
+  if (followUp && code === 'parent_no_envelope' && child.parent_id !== null) {
+    const parts = await client.query<{ n: number }>('SELECT count(*)::int AS n FROM work_items WHERE account_id = $1::uuid AND parent_id = $2::uuid AND planned_pr_key IS NOT NULL AND follow_up_id IS NULL', [accountId, child.parent_id]);
+    if (parts.rows[0]!.n < 2) sentence = "This follow-up can't be approved: the item it came from was started without a spending limit, and one can't be added now.";
+  }
   return { code, sentence, offers: OFFERS[code] ?? null, warning, started: false };
 }
 

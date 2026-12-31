@@ -124,7 +124,21 @@ export async function readStartHoldSentence(client: PoolClient, accountId: strin
   return sentence === null ? PRESS_NOT_COUNTED_SENTENCE : `${sentence} ${PRESS_NOT_COUNTED_SENTENCE}`;
 }
 
+/** A follow-up under way whose source item a person closed (migration 1272 starts nothing for it): said as soon as that is so, whether or not a start was held. */
+async function sourceClosedSentence(client: PoolClient, accountId: string, workItemId: string): Promise<string | null> {
+  const { rows } = await client.query<{ stage: string }>(
+    `SELECT w.stage FROM work_items w WHERE w.account_id = $1 AND w.id = $2 AND w.follow_up_id IS NOT NULL
+        AND w.stage NOT IN ('triaged', 'merged', 'closed', 'closed_unmerged') AND work_item_start_block(w.id) = 'parent_ended'`,
+    [accountId, workItemId],
+  );
+  if (rows.length === 0) return null;
+  const open = ['pr_opened', 'changes_requested', 'review_passed'].includes(rows[0]!.stage);
+  return `The item this follow-up came from was closed, so nothing more is built, reviewed or merged for it by itself.${open ? ' Its pull request stays for you.' : ''}`;
+}
+
 async function readHeldSentence(client: PoolClient, accountId: string, workItemId: string): Promise<string | null> {
+  const closed = await sourceClosedSentence(client, accountId, workItemId);
+  if (closed !== null) return closed;
   const held = (await readHeldStarts(client, accountId, workItemId))[0];
   if (held === undefined) return (await restartEnded(client, accountId, workItemId)) ? ENDED_SENTENCE : null;
   const hold = await readRestackHold(client, accountId, workItemId);

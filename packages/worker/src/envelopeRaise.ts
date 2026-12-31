@@ -1,4 +1,5 @@
 import type { EnvelopeRaiser } from "@fx/core/src/decisions/envelopeRaise.js";
+import { weekRenewedAskSql } from "@fx/core/src/decisions/spendAskState.js";
 import { auditEnvelopeChanged, currentEnvelope, EnvelopeWriteError, itemEnvelopeId, writeEnvelopeVersion } from "@fx/spend";
 import type { EnvelopeScope } from "@fx/spend";
 
@@ -32,11 +33,15 @@ export const createItemEnvelopeRaiser = (isOperatorAccount: (accountId: string) 
   ).rows[0];
   if (!asked) return "stale";
   const covered = current.amountUsd >= facts.limitUsd;
-  if (asked.envelope_version !== current.version) return covered ? "already_covered" : "stale";
   const row = (await client.query<{ scope: EnvelopeScope; repo_id: string | null }>("SELECT scope, repo_id FROM approval_envelopes WHERE account_id = $1 AND id = $2 AND version = $3", [facts.accountId, envelopeId, current.version])).rows[0];
   if (!row) return "no_envelope";
-  // The week's limit is the account's own setting, with its own confirmation: an answer about one item never raises it.
-  if (!covered && row.scope === "weekly_autostart") return "weekly_limit";
+  // The week's limit is the account's own setting, with its own confirmation: an answer about one item never raises it, and a limit changed to less than the
+  // figure is still "raise it where it is set". A question from an earlier week has had its renewal: the answer closes it, writes no limit, and the item is tried again.
+  if (!covered && row.scope === "weekly_autostart") {
+    const renewed = await client.query(`SELECT 1 FROM decision_asks a WHERE a.account_id = $1 AND a.id = $2 AND ${weekRenewedAskSql("a")}`, [facts.accountId, facts.askId]);
+    return renewed.rows.length > 0 ? "already_covered" : "weekly_limit";
+  }
+  if (asked.envelope_version !== current.version) return covered ? "already_covered" : "stale";
   const amountUsd = covered ? current.amountUsd : facts.limitUsd;
   const keep = covered ? await keptTerms(client, facts.accountId, envelopeId, current.version) : {};
   let written: { version: number };

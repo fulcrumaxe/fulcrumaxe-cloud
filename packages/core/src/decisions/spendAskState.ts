@@ -24,16 +24,27 @@ const startedSql = (r: string): string => `(${r}.status NOT IN ('refused_spend',
  * Whether an owner or admin raised the limit after the question was asked, to at least the figure its button offered (a change on the card or in settings, which
  * answers no question). That raise is their answer: the question holds nothing from then on. It stays listed, worded as covered, with "keep the limit and
  * continue" (answering it can restart a run no sweep looks at), and the tick closes it once nothing waits. The limit as it stands now is read, so a later
- * lower one holds again; a figure that cannot be read from the label holds. `a` is the alias of the decision_asks row.
+ * lower one holds again; a figure that cannot be read from the label holds. A weekly question from an earlier week holds nothing either (`weekRenewedAskSql`).
+ * `a` is the alias of the decision_asks row.
  */
 export const raisedPastAskSql = (a: string): string =>
-  `EXISTS (SELECT 1 FROM envelope_pause_asks rp
+  `(${weekRenewedAskSql(a)} OR EXISTS (SELECT 1 FROM envelope_pause_asks rp
      JOIN work_items rw ON rw.account_id = ${a}.account_id AND rw.id = ${a}.work_item_id AND rw.envelope_id = rp.envelope_id
      JOIN LATERAL (SELECT v.version, v.amount_usd, v.created_by FROM approval_envelopes v WHERE v.account_id = rp.account_id AND v.id = rp.envelope_id ORDER BY v.version DESC LIMIT 1) rv ON true
      JOIN account_members rm ON rm.account_id = rp.account_id AND rm.user_id = rv.created_by AND rm.role IN ('owner', 'admin')
     WHERE rp.account_id = ${a}.account_id AND rp.ask_id = ${a}.id AND rv.version > rp.envelope_version
       AND rv.amount_usd >= (SELECT substring(o->>'label' from '^Raise the limit to \\$([0-9]{1,9}\\.[0-9]{2})$')::numeric
-                              FROM jsonb_array_elements(${a}.options) o WHERE o->>'id' = '${ENVELOPE_ASK_RAISE}' LIMIT 1))`;
+                              FROM jsonb_array_elements(${a}.options) o WHERE o->>'id' = '${ENVELOPE_ASK_RAISE}' LIMIT 1)))`;
+
+/**
+ * Whether the question was asked about the weekly auto-start limit in an earlier week. That week's use no longer counts (it renews Monday 00:00 UTC, as
+ * `weekStartUtc` has it), so what the question said is over: the item is tried again, and a step that still does not fit is asked about anew. `a` as above.
+ */
+export const weekRenewedAskSql = (a: string): string =>
+  `(${a}.raised_at < date_trunc('week', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+    AND EXISTS (SELECT 1 FROM envelope_pause_asks wp
+       JOIN approval_envelopes we ON we.account_id = wp.account_id AND we.id = wp.envelope_id AND we.version = wp.envelope_version
+      WHERE wp.account_id = ${a}.account_id AND wp.ask_id = ${a}.id AND we.scope = 'weekly_autostart'))`;
 
 /** The code of the fact written with a question asked at a split, before any part was built (`split_estimate:<ask id>` is its key). */
 export const SPLIT_ESTIMATE_CODE = 'split_estimate_asked';
@@ -82,17 +93,20 @@ export interface SpendAskFacts {
   askedVersion: number | null;
   askedUsd: number | null;
   raisedAt: Date;
+  /** It was asked about the weekly auto-start limit, which no answer raises; `weekRenewed`: in a week that is over (`weekRenewedAskSql`). */
+  weekly: boolean;
+  weekRenewed: boolean;
 }
 
 /** The facts of one open or answered spending question, or null when it is not one or its item no longer draws on the limit it was asked about. */
 export async function readSpendAskFacts(client: PoolClient, accountId: string, askId: string): Promise<SpendAskFacts | null> {
-  const { rows } = await client.query<{ work_item_id: string; envelope_id: string; amount_usd: string; version: number; asked_version: number | null; options: { id: string; label: string }[]; raised_at: string }>(
-    `SELECT a.work_item_id, w.envelope_id, e.amount_usd::text, e.version, a.options,
+  const { rows } = await client.query<{ work_item_id: string; envelope_id: string; amount_usd: string; version: number; asked_version: number | null; options: { id: string; label: string }[]; raised_at: string; weekly: boolean; week_renewed: boolean }>(
+    `SELECT a.work_item_id, w.envelope_id, e.amount_usd::text, e.version, a.options, e.scope = 'weekly_autostart' AS weekly, ${weekRenewedAskSql('a')} AS week_renewed,
             to_char(a.raised_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS raised_at,
             (SELECT p.envelope_version FROM envelope_pause_asks p WHERE p.account_id = a.account_id AND p.ask_id = a.id AND p.envelope_id = w.envelope_id LIMIT 1) AS asked_version
        FROM decision_asks a
        JOIN work_items w ON w.account_id = a.account_id AND w.id = a.work_item_id
-       JOIN LATERAL (SELECT v.amount_usd, v.version FROM approval_envelopes v WHERE v.account_id = a.account_id AND v.id = w.envelope_id ORDER BY v.version DESC LIMIT 1) e ON true
+       JOIN LATERAL (SELECT v.amount_usd, v.version, v.scope FROM approval_envelopes v WHERE v.account_id = a.account_id AND v.id = w.envelope_id ORDER BY v.version DESC LIMIT 1) e ON true
       WHERE a.account_id = $1 AND a.id = $2 AND a.decision_type = 'spend_past_envelope'`,
     [accountId, askId],
   );
@@ -107,6 +121,8 @@ export async function readSpendAskFacts(client: PoolClient, accountId: string, a
     askedUsd: raiseLimitFromLabel(r.options.find((o) => o.id === ENVELOPE_ASK_RAISE)?.label ?? ''),
     // The database's own microsecond text, so "after the question" is compared exactly.
     raisedAt: r.raised_at as unknown as Date,
+    weekly: r.weekly,
+    weekRenewed: r.week_renewed,
   };
 }
 

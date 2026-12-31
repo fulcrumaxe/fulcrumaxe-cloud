@@ -340,5 +340,6 @@ export function addRunLimitsView(app, extras = []) {
   // dom-insert-ok: the loop above set a tab on every view, and each view's panel is built with panel()
   app.replaceChildren(h("div", { class: "roles-tabs", role: "tablist", "aria-label": "Roles views" }, views.map((v) => v.tab)), ...views.map((v) => v.panel));
   pick(views[0], false);
-  return { destroy: () => mounted.forEach((m) => m.destroy()) };
+  // `show`: another app asked for one of the views by its id; an unknown id changes nothing.
+  return { destroy: () => mounted.forEach((m) => m.destroy()), show: (id) => { const v = views.find((o) => o.id === id); if (v) pick(v, false); } };
 }
