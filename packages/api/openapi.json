@@ -3246,6 +3246,368 @@
         }
       }
     },
+    "/api/v1/work-items/{id}/github-issue": {
+      "get": {
+        "operationId": "getWorkItemGithubIssue",
+        "summary": "What a GitHub issue for a work item would say",
+        "description": "Session only, owner or admin. For an item with no GitHub issue: the suggested title (the item's own), an empty body, and whether the repository is public. For one the platform already opened an issue for: its number and link. 404 for an unknown item.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What a GitHub issue for a work item would say",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "offered",
+                        "posting",
+                        "open",
+                        "closed",
+                        "not_offered"
+                      ],
+                      "description": "offered: a person can ask for the issue; posting: a press has no answer from GitHub yet; open or closed: the platform opened it; not_offered: the item has its own issue, or is finished, or is a planned part."
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "public": {
+                      "description": "Whether the repository is public; null when GitHub did not say, or nothing is offered.",
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "body": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "state",
+                    "number",
+                    "url",
+                    "public",
+                    "title",
+                    "body"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error `insufficient_role` (owner or admin only).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such work item in this account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "openWorkItemGithubIssue",
+        "summary": "Open a GitHub issue for a work item that has none",
+        "description": "Session only, owner or admin; a token is refused. Posts exactly `title` and `body` (line endings as `\\n`, outer space cut). One issue per item: two presses at once, or a second press, never make two. A press whose answer from GitHub never came is held for two minutes (`issue_busy`); the next press looks for that issue before posting, and where it finds none within ten minutes of the first post it posts nothing (`issue_not_listed_yet`). 409 `issue_not_offered`, `issue_busy`, `issue_not_listed_yet`, `issue_visibility_changed` or `github_refused` (the item is as before);422 `issue_text_refused` (a public repository and a secret-shaped text) or `validation_failed`; 502 or 503 `github_unavailable`.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-fx-idempotency": "optional",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "body": {
+                    "type": "string",
+                    "maxLength": 60000
+                  },
+                  "public": {
+                    "type": "boolean",
+                    "description": "Whether the person was told the repository is public, as the preview said. Refused when GitHub says otherwise."
+                  }
+                },
+                "required": [
+                  "title",
+                  "body",
+                  "public"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Open a GitHub issue for a work item that has none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "offered",
+                        "posting",
+                        "open",
+                        "closed",
+                        "not_offered"
+                      ],
+                      "description": "offered: a person can ask for the issue; posting: a press has no answer from GitHub yet; open or closed: the platform opened it; not_offered: the item has its own issue, or is finished, or is a planned part."
+                    },
+                    "number": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "url": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "public": {
+                      "description": "Whether the repository is public; null when GitHub did not say, or nothing is offered.",
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "body": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "state",
+                    "number",
+                    "url",
+                    "public",
+                    "title",
+                    "body"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error `insufficient_role` (owner or admin only).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such work item in this account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error `issue_not_offered`, `issue_busy`, `issue_not_listed_yet`, `issue_visibility_changed` or `github_refused`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error `issue_text_refused` or `validation_failed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Error `github_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error `github_unavailable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tokens": {
       "post": {
         "operationId": "createToken",

@@ -186,6 +186,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   "work-item-actions": pipe,
   "work-item-activity": pipe,
   "work-item-priority": pipe,
+  "work-item-issue": pipe,
   "work-items": pipe,
   // the rest
   assistant: { surface: "assistant" },

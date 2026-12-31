@@ -15,6 +15,8 @@ import {
   type HandleWebhookResult,
 } from "@fx/github";
 import { buildSyncRepos } from "../../../../lib/github/repoSync";
+import { closeOpenedIssues } from "@fx/worker";
+import { createIssueCloseOpener } from "../../../../lib/github/issueClose";
 import { wakeMergeQueue } from "../../../../lib/mergeQueue";
 import { wakeGateReask } from "../../../../lib/gateReask";
 import { wakeSiblingConflicts } from "../../../../lib/siblingConflictWake";
@@ -152,6 +154,8 @@ export function defaultGithubWebhookDeps(): GithubWebhookHandlerDeps {
     // D#845 TR-10: the leak detector on a two-repo twin's public repository; always wired in production.
     leakDetector: buildLeakDetectorDeps(),
     botLogins: () => platformBotLogins(),
+    // Migration 1276: the issue the platform opened for an item is closed once the item's work is in.
+    closeOpenedIssues: async (target) => closeOpenedIssues(cachedAppUserPool!, createIssueCloseOpener(), target),
     senderPermission,
     issueHasLabel,
     repoHasEngineLoop,

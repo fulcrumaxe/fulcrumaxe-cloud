@@ -357,6 +357,40 @@ export interface Operations {
       updated_at: string;
     };
   };
+  getWorkItemGithubIssue: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      state: "offered" | "posting" | "open" | "closed" | "not_offered";
+      number: (number) | (null);
+      url: string | null;
+      public: boolean | null;
+      title: string | null;
+      body: string;
+    };
+  };
+  openWorkItemGithubIssue: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      title: string;
+      body: string;
+      public: boolean;
+    };
+    response: {
+      state: "offered" | "posting" | "open" | "closed" | "not_offered";
+      number: (number) | (null);
+      url: string | null;
+      public: boolean | null;
+      title: string | null;
+      body: string;
+    };
+  };
   listTokens: {
     path: undefined;
     query: {
@@ -8828,6 +8862,28 @@ export const operations = {
     path: "/api/v1/work-items/{id}/priority",
     tokenAccess: true,
     scope: "work_items:write",
+    tokenSelfOnly: false,
+    idempotency: "optional",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  getWorkItemGithubIssue: {
+    method: "GET",
+    path: "/api/v1/work-items/{id}/github-issue",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  openWorkItemGithubIssue: {
+    method: "POST",
+    path: "/api/v1/work-items/{id}/github-issue",
+    tokenAccess: false,
+    scope: null,
     tokenSelfOnly: false,
     idempotency: "optional",
     pathParams: ["id"],
