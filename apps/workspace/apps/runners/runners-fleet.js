@@ -637,14 +637,14 @@ export const FAILED_BY_CODE = {
   hetzner_invalid_input: "Hetzner refused the delete. Check the server in the Hetzner Console, then press Delete",
   hetzner_refused: "Hetzner refused the delete. Turn off delete protection in the Hetzner Console if it is on, then press Delete",
   hetzner_protected: "This server is protected at Hetzner. Turn delete protection off in the Hetzner Console, then press Delete",
-  public_address_elsewhere: "This server's public address was made with other Cloudflare settings. Whoever runs this site has to set them back, then press Delete",
+  public_address_elsewhere: "This server's public address was made in another Cloudflare account or zone. Whoever runs this site has to set it back, or write those names off if it is gone, then press Delete",
   server_not_in_token_project: "This server isn't in the Hetzner project of the connected token. Connect the token for the project it was made in, or delete it in the Hetzner Console.",
   project_not_on_server: "The project moved to another machine, so nothing was removed. Check the project, then press Delete",
   projects_placed: "A project is still placed on this server. Remove it first, then press Delete",
   server_deleting: "This server is already being deleted. Wait for that to finish",
   workspaces_step_failed: "Setup didn't finish.",
   workspaces_silent: "We didn't hear from the server in time.",
-  workspaces_unreachable: "The server finished setting up, but its public address never answered.",
+  workspaces_unreachable: "The server finished setting up, but its public address never got a certificate or never answered. Delete the server and try again.",
 };
 export const FAILED_OTHER = "This server failed. Press Delete to try again";
 export const failedWords = (code) => (typeof code === "string" && code !== "" ? (Object.hasOwn(FAILED_BY_CODE, code) ? FAILED_BY_CODE[code] : FAILED_OTHER) : "");
@@ -673,6 +673,7 @@ const CREATE_BY_CODE = (where) => ({
   public_address_not_yet: "A public address isn't available here yet. Choose Private only.",
   tunnel_not_set: "A public address isn't set up here yet. Choose Private only.",
   public_address_failed: "The public address couldn't be made, so no server was made. Close this and try again.",
+  public_address_full: "No more public addresses are available here right now. Choose Private only.",
   tailscale_key_invalid: "That isn't a Tailscale auth key. It starts with tskey-auth-.",
   owner_code_invalid: "The sign-in code wasn't made. Close this and try again.",
   server_too_small: "Choose a larger size: Workspaces needs at least 5 GB of memory.",
@@ -850,7 +851,7 @@ export const SERVER_BEING_CREATED = "A server is already being created for this 
 export const CLEAN_REFUSALS = new Set([
   "hetzner_unauthorized", "hetzner_forbidden", "hetzner_resource_limit_exceeded", "hetzner_resource_unavailable", "hetzner_placement_error", "hetzner_invalid_input", "hetzner_uniqueness_error", "hetzner_not_found",
   "price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost", "ssh_key_not_found",
-  "workspaces_not_set", "workspaces_details_needed", "tailscale_key_invalid", "owner_code_invalid", "server_too_small", "server_wrong_kind", "public_address_not_yet", "tunnel_not_set", "public_address_failed",
+  "workspaces_not_set", "workspaces_details_needed", "tailscale_key_invalid", "owner_code_invalid", "server_too_small", "server_wrong_kind", "public_address_not_yet", "tunnel_not_set", "public_address_failed", "public_address_full",
 ]);
 
 /**
@@ -1270,7 +1271,7 @@ const ACTION_BY_CODE = {
   hetzner_invalid_input: "Hetzner refused the request. Check the server in the Hetzner Console, then try again",
   hetzner_refused: "Hetzner refused this. Check the server in the Hetzner Console (delete protection, for one), then try again",
   hetzner_protected: "Hetzner shows delete protection on this. Turn protection off in the Hetzner Console, then try again",
-  public_address_elsewhere: "This server's public address was made with other Cloudflare settings. Whoever runs this site has to set them back",
+  public_address_elsewhere: "This server's public address was made in another Cloudflare account or zone. Whoever runs this site has to set it back, or write those names off if it is gone",
   credential_changed:"The Hetzner token that made this server isn't the connected one. Connect that token, then try again",
   server_creating: "This server is still being created. Try again in a minute",
   projects_placed: "Projects are placed on this server. Move them first, or tick the box to remove them with it",

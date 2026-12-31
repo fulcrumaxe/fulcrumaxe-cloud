@@ -112,13 +112,19 @@ describe("the first-start script of a Workspaces server", () => {
   });
 
   describe("with a public address", () => {
-    const network = { kind: "tunnel", runToken: "invented-run-token-for-tests", names: { app: "w1.example.test", files: "w1-files.example.test", editor: "w1-editor.example.test" } } as const;
+    const network = { kind: "tunnel", runToken: "invented-run-token-for-tests", names: { app: "w1.example.test", files: "files.w1.example.test", editor: "editor.w1.example.test" } } as const;
 
     it("installs the tunnel, opens it only after setup, and tells the kit the three addresses", () => {
       const out = run("", { network });
       expect(out.code, out.calls).toBe(0);
       expect(out.reports).toEqual([...WORKSPACES_STAGE_NAMES.slice(0, 5).map((s) => `${s} started`), "ws-done started"]);
-      expect(JSON.parse(out.answers!)).toEqual({ origin: "https://w1.example.test", filesOrigin: "https://w1-files.example.test", editorOrigin: "https://w1-editor.example.test", people: 3, proxy: "public", agree: "yes", ownerCodeFingerprint: "c".repeat(64) });
+      expect(JSON.parse(out.answers!)).toEqual({ origin: "https://w1.example.test", filesOrigin: "https://files.w1.example.test", editorOrigin: "https://editor.w1.example.test", people: 3, proxy: "public", agree: "yes", ownerCodeFingerprint: "c".repeat(64) });
+      // The certificate is new, so every name is waited for after the tunnel is up and before the kit's own check looks.
+      const at = (part: string) => out.calls.indexOf(part);
+      for (const host of ["w1.example.test", "files.w1.example.test", "editor.w1.example.test"]) {
+        expect(at(`-o /dev/null https://${host}/`), host).toBeGreaterThan(at("enable --now fx-tunnel.service"));
+        expect(at(`-o /dev/null https://${host}/`), host).toBeLessThan(at("cli.mjs check"));
+      }
       expect(out.calls.indexOf("enable --now fx-tunnel.service")).toBeGreaterThan(out.calls.indexOf("setup --answers"));
       expect(out.calls).not.toContain(network.runToken);
       expect(out.calls).not.toContain("tailscale");

@@ -25,7 +25,7 @@ import {
  * boot-report secret. The text also stays in the server's cloud-init data, readable by root and from Hetzner's side: that is why the Tailscale key must be one-off, and why the run token is good for this
  * server's own tunnel only and dies with it. The first-owner code is never here: only its SHA-256, made in the person's browser.
  *
- * FOR THE KIT BUILDER, the answers file of a `tunnel` server: {"origin", "filesOrigin", "editorOrigin" (three https origins on one domain), "people", "proxy": "public", "agree": "yes",
+ * FOR THE KIT BUILDER, the answers file of a `tunnel` server: {"origin", "filesOrigin", "editorOrigin" (https://<n>.<domain>, https://files.<n>.<domain>, https://editor.<n>.<domain>), "people", "proxy": "public", "agree": "yes",
  * "ownerCodeFingerprint"}. The three lead to 127.0.0.1:4300, 4301 and 4302. A kit that takes `proxy: "public"` must require a second sign-in step; only such a kit is ever listed for public
  * addresses (PUBLIC_ADDRESS_KITS).
  *
@@ -122,7 +122,8 @@ function script(input: WorkspacesUserDataInput, bypass: boolean): string {
         `s_network() { fetch '${CLOUDFLARED_APT}/cloudflare-main.gpg' /usr/share/keyrings/cloudflare-main.gpg && echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] ${CLOUDFLARED_APT}/cloudflared any main' >/etc/apt/sources.list.d/cloudflared.list && apt-get update -y && apt-get install -y cloudflared; }`,
         `s_setup() { ( umask 077 && printf '{"origin":"https://${net.names.app}","filesOrigin":"https://${net.names.files}","editorOrigin":"https://${net.names.editor}",${tail}' >${WORKSPACES_ANSWERS_FILE} ) && ${runSetup}; }`,
         // The tunnel is opened only after setup, so nothing is reachable before the sign-in stands in front of it.
-        `s_check() { systemctl daemon-reload && systemctl enable --now fx-tunnel.service && ${runCheck(`https://${net.names.app}`)}; }`,
+        // Each server's certificate was only just ordered, so all three names are waited for first (up to 20 minutes). The other two may refuse a bare visit: a completed TLS answer is what counts there.
+        `s_check() { systemctl daemon-reload && systemctl enable --now fx-tunnel.service && ${[net.names.app, net.names.files, net.names.editor].map((h) => `curl -sS --retry 80 --retry-delay 15 --retry-all-errors -o /dev/null 'https://${h}/'`).join(" && ")} && ${runCheck(`https://${net.names.app}`)}; }`,
       ];
   const bypassLine = bypass ? ` [ -r ${BYPASS_FILE} ] && printf "${BYPASS_HEADER}: %s\\n" "$(cat ${BYPASS_FILE})";` : "";
   return sh([

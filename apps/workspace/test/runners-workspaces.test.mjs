@@ -63,6 +63,11 @@ describe("remove it here anyway", () => {
     for (const code of ["credential_changed", "hetzner_unauthorized", "server_not_in_token_project", "hetzner_unavailable", "hetzner_server_error"]) expect([unreachedRow(code), unreachedRefusal(code)], code).toEqual([true, true]);
     for (const code of ["hetzner_locked", "hetzner_rate_limit_exceeded", "hetzner_invalid_input", "hetzner_forbidden", "hetzner_refused", "projects_placed", "server_deleting"]) expect([unreachedRow(code), unreachedRefusal(code)], code).toEqual([false, false]);
     expect([stuckDeleting({ state: "deleting", statusAt: "2026-12-31T00:00:00Z" }, Date.parse("2026-12-31T00:31:00Z")), stuckDeleting({ state: "deleting", statusAt: "2026-12-31T00:00:00Z" }, Date.parse("2026-12-31T00:29:00Z"))]).toEqual([true, false]);
+    const refusedCard = (over) => cardLines({ state: "failed", name: "fx-1", created: "2026-12-31T00:00:00Z", failureCode: "hetzner_forbidden", number: "4711", boot: null, ...over }, 0).map((l) => l.text).join(" ");
+    expect(refusedCard({})).toContain("comes after a day only for a locked or protected server");
+    expect(refusedCard({})).toContain("enter one that may write, or remove the token");
+    // A create that failed with the same code made no server: there is nothing to remove.
+    expect(refusedCard({ number: "" })).not.toContain("may only read");
     expect(removeAnywayWords({ name: "fx-1" }, "stuck")[0]).toBe("Deleting this server has not finished. It may still be running and cost money there.");
     expect(removeAnywayWords({ name: "fx-1" }, "refused")[0]).toContain("Hetzner refused to delete this server");
     expect(removeAnywayWords({ name: "fx-1", failureCode: "hetzner_protected" }, "refused")[0]).toContain("Turn delete protection off in the Hetzner Console");

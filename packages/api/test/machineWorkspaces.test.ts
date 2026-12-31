@@ -1,6 +1,6 @@
 import { forgeIntake } from '@fx/db/src/forgeIntake.js';
 import { createHash, randomBytes } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
@@ -232,7 +232,7 @@ describe('machine servers that get Workspaces', () => {
       delete machineServerDeps.publicFetch;
       delete machineServerDeps.checkpoint;
     });
-    const gone = () => expect([cf.tunnels.size, cf.records.size]).toEqual([0, 0]);
+    const gone = () => expect([cf.tunnels.size, cf.records.size, cf.packs.size]).toEqual([0, 0, 0]);
     async function madePublic() {
       const who = await owner();
       const res = await create(who, { workspaces: asked });
@@ -485,20 +485,34 @@ describe('machine servers that get Workspaces', () => {
       const { who, id } = await madePublic();
       const old = TUNNEL_ENV.FX_TUNNEL_ACCOUNT_ID;
       const current = 'f'.repeat(32);
-      await expect(writeOffAddresses(platformOpsPool, { oldAccountId: old, currentAccountId: old, apply: true })).rejects.toThrow('can still be removed');
+      const off = (currentId: string | undefined, apply: boolean) => writeOffAddresses(platformOpsPool, { kind: 'account', oldId: old, currentId, apply });
+      await expect(off(old, true)).rejects.toThrow('can still be removed');
+      for (const unset of [undefined, '', '  ']) await expect(off(unset, true), String(unset)).rejects.toThrow('FX_TUNNEL_ACCOUNT_ID is not set');
       process.env.FX_TUNNEL_ACCOUNT_ID = current;
       expect(await answer(await call(who, 'DELETE', `/${id}`))).toEqual([409, 'public_address_elsewhere']);
-      const names = (await writeOffAddresses(platformOpsPool, { oldAccountId: old, currentAccountId: current, apply: false })).filter((s) => s.id === id);
+      const names = (await off(current, false)).filter((s) => s.id === id);
       expect(names).toEqual([expect.objectContaining({ accountId: who.accountId, domain: 'ws.example.test' })]);
       expect((await row(id)).net_gone_at).toBeNull();
-      expect((await writeOffAddresses(platformOpsPool, { oldAccountId: old, currentAccountId: current, apply: true })).map((s) => s.id)).toContain(id);
+      expect((await off(current, true)).map((s) => s.id)).toContain(id);
       expect((await row(id)).net_gone_at).not.toBeNull();
       const audit = await admin.query("SELECT actor, payload FROM audit_log WHERE action = 'server.public_address_written_off' AND payload->>'server_id' = $1", [id]);
-      expect(audit.rows).toEqual([{ actor: 'system:operator', payload: { server_id: id, cloudflare_account_id: old } }]);
-      expect((await writeOffAddresses(platformOpsPool, { oldAccountId: old, currentAccountId: current, apply: true })).map((s) => s.id)).not.toContain(id);
+      expect(audit.rows).toEqual([{ actor: 'system:operator', payload: { server_id: id } }]);
+      expect((await off(current, true)).map((s) => s.id)).not.toContain(id);
       const calls = cf.log.length;
       expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
       expect(cf.log).toHaveLength(calls);
+    });
+
+    it('writes off the names of a zone that was removed and made again, never of the zone in use', async () => {
+      const { who, id } = await madePublic();
+      await admin.query("UPDATE managed_servers SET net_zone_id = 'oldzone' WHERE id = $1", [id]);
+      expect(await answer(await call(who, 'DELETE', `/${id}`))).toEqual([409, 'public_address_elsewhere']);
+      const off = (oldId: string, currentId: string | undefined, apply: boolean) => writeOffAddresses(platformOpsPool, { kind: 'zone', oldId, currentId, apply });
+      await expect(off('z1', 'z1', true)).rejects.toThrow('can still be removed');
+      await expect(off('oldzone', undefined, true)).rejects.toThrow('not known');
+      expect((await off('oldzone', 'z1', false)).map((s) => s.id)).toEqual([id]);
+      expect((await off('oldzone', 'z1', true)).map((s) => s.id)).toEqual([id]);
+      expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
     });
 
     it('removes at once when Hetzner does not answer at all', async () => {
@@ -588,6 +602,44 @@ describe('machine servers that get Workspaces', () => {
       await age(b.id, 61);
       expect(await advanceServer(ctx(b.who), b.id)).toMatchObject({ final: true, status: 'failed' });
       expect((await row(b.id)).failure_code).toBe('workspaces_unreachable');
+    });
+
+    it('refuses a public address when the zone holds its limit of certificates, before anything is made, and says so in the log', async () => {
+      process.env.FX_TUNNEL_CERT_LIMIT = '0';
+      const logged: string[] = [];
+      // The reporter writes its line to standard output.
+      const out = vi.spyOn(process.stdout, 'write').mockImplementation((line) => (logged.push(String(line)), true));
+      try {
+        const res = await create(await owner(), { workspaces: asked });
+        expect([res.status, res.body.error.code]).toEqual([409, 'public_address_full']);
+      } finally {
+        out.mockRestore();
+        delete process.env.FX_TUNNEL_CERT_LIMIT;
+      }
+      expect(logged.join('\n')).toContain('machine_server.public_address_full');
+      expect(cf.log.filter((c) => !c.startsWith('GET'))).toEqual([]);
+      nothingAtHetzner();
+    });
+
+    it('rents nothing at Hetzner unless the certificate order is accepted', async () => {
+      cf.state.failOn = 'certificate_packs/order';
+      const res = await create(await owner(), { workspaces: asked });
+      expect([res.status, res.body.error.code]).toEqual([503, 'public_address_failed']);
+      expect(world.requests.filter((r) => r.method === 'POST' && (r.path === '/v1/firewalls' || r.path === '/v1/servers'))).toEqual([]);
+      gone();
+      nothingAtHetzner();
+    });
+
+    it('keeps the names on the row, and is ready only when all three answer', async () => {
+      const { who, id, sha } = await madePublic();
+      const host = `${netName(id)}.ws.example.test`;
+      expect((await row(id)).net_hosts).toEqual([host, `files.${host}`, `editor.${host}`]);
+      let editor = 525;
+      machineServerDeps.publicFetch = (async (url: string) => new Response(null, { status: String(url).startsWith('https://editor.') ? editor : 200 })) as unknown as typeof fetch;
+      await report(sha, 'ws-done');
+      expect((await advanceServer(ctx(who), id)).final).toBe(false);
+      editor = 404;
+      expect(await advanceServer(ctx(who), id)).toMatchObject({ final: true, status: 'ready' });
     });
 
     it('Delete removes the tunnel and its names, and waits for Cloudflare before the row is gone', async () => {

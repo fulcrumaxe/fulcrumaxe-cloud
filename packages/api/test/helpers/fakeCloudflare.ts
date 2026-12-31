@@ -7,7 +7,9 @@ export function fakeCloudflare(want: { domain: string; accountId: string; apiTok
   const records = new Map<string, { id: string; name: string; content: string; proxied: boolean }>();
   const log: string[] = [];
   let next = 0;
-  const state = { failOn: "" };
+  const packs = new Map<string, { id: string; status: string; hosts: string[] }>();
+  /** `allocated`: what the zone's certificate add-on allows. `stuck`: a delete is accepted and the pack stays. */
+  const state = { failOn: "", allocated: 100, stuck: false };
   const reply = (status: number, result: unknown) => new Response(JSON.stringify({ success: status < 300, result, errors: [] }), { status });
   const runToken = (id: string) => `invented-run-token-of-${id}`;
   const fetchImpl = (async (input: string, init: RequestInit) => {
@@ -31,6 +33,28 @@ export function fakeCloudflare(want: { domain: string; accountId: string; apiTok
       return reply(200, { id });
     }
     if (method === "DELETE" && path.startsWith("/zones/z1/dns_records/")) return records.delete(path.split("/").pop()!) ? reply(200, {}) : reply(404, null);
+    const certs = "/zones/z1/ssl/certificate_packs";
+    if (path === `${certs}/quota` && method === "GET") return reply(200, { advanced: { allocated: state.allocated, used: packs.size } });
+    if (path === `${certs}/order` && method === "POST") {
+      // As the documented request: an advanced pack, the zone's apex among its hosts, at most 50, a known authority, method and lifetime.
+      const ok = body?.type === "advanced" && Array.isArray(body.hosts) && body.hosts.length <= 50 && body.hosts.includes(want.domain) && ["google", "lets_encrypt", "ssl_com"].includes(body.certificate_authority)
+        && ["txt", "http", "email"].includes(body.validation_method) && [14, 30, 90, 365].includes(body.validity_days);
+      if (!ok || packs.size >= state.allocated) return reply(400, null);
+      const id = `c${++next}`;
+      packs.set(id, { id, status: "initializing", hosts: body.hosts });
+      return reply(200, { id, status: "initializing", hosts: body.hosts });
+    }
+    if (path === certs && method === "GET") {
+      const per = Number(url.searchParams.get("per_page") ?? 20), page = Number(url.searchParams.get("page") ?? 1);
+      if (per < 5 || per > 50) return reply(400, null);
+      return reply(200, [...packs.values()].slice((page - 1) * per, page * per));
+    }
+    if (method === "DELETE" && path.startsWith(`${certs}/`)) {
+      const id = path.split("/").pop()!;
+      if (!packs.has(id)) return reply(404, null);
+      if (!state.stuck) packs.delete(id);
+      return reply(200, { id });
+    }
     const m = new RegExp(`^/accounts/${want.accountId}/cfd_tunnel(?:/([^/]+))?(?:/([^/]+))?$`).exec(path);
     if (!m) return reply(404, null);
     const [, id, sub] = m;
@@ -49,5 +73,5 @@ export function fakeCloudflare(want: { domain: string; accountId: string; apiTok
     else tunnels.delete(id);
     return reply(200, {});
   }) as unknown as typeof fetch;
-  return { tunnels, records, log, state, fetchImpl, runToken };
+  return { tunnels, records, packs, log, state, fetchImpl, runToken };
 }
