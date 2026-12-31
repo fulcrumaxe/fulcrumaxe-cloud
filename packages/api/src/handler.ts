@@ -12,7 +12,9 @@ import { bucketKeyForAnonIp, clientIpFromRequest, enforceTokenRateLimits } from 
 import { enforceSessionRateLimits, sessionLimitFor, sessionCharge } from "./ratelimit/session.js";
 import { PgRateLimitStore, type RateLimitStore } from "./ratelimit/store.js";
 import { bodySurface } from "./routeSurfaces.js";
-import { requireBodySurface, requireOperationSurface } from "./surfaceGate.js";
+import { requireBodySurface, requireOperationSurface, surfaceOffError } from "./surfaceGate.js";
+import { deployProfile } from "@fx/features/src/surfaces.js";
+import { machinesRefusesQuery } from "@fx/features/src/machinesProfile.js";
 
 /**
  * Security fix round item 5 (CWE-400, security review of this PR): no
@@ -300,6 +302,8 @@ export async function handleApiRequest(
     const query = entry.querySchema
       ? entry.querySchema.parse(Object.fromEntries(url.searchParams))
       : undefined;
+    // D#6: a choice the machines profile does not offer (another server provider) answers as a switched-off surface does, before any work.
+    if (deployProfile() === "machines" && machinesRefusesQuery(entry.operationId, query)) throw surfaceOffError();
     // `entry` is a widened `RouteEntry` (the array erases each route's own
     // Params/Query/Body generics), so `paramsSchema.parse` returns `unknown`
     // here regardless of the specific route -- this cast is the one place

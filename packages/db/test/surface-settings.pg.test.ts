@@ -16,12 +16,15 @@ const ELEVEN_KEYS = [...TEN_KEYS, 'labs'];
 /** The list after migration 1161 added `engine_assistant`. */
 const TWELVE_KEYS = [...ELEVEN_KEYS, 'engine_assistant'];
 /** The list after migration 1165 added `apps` and `app_market`. packages/features/test/surfaces.test.ts pins the same list on the code side. */
-const KEYS = [...TWELVE_KEYS, 'apps', 'app_market'];
+const FOURTEEN_KEYS = [...TWELVE_KEYS, 'apps', 'app_market'];
+/** The list after migration 1269 added `machines`. */
+const KEYS = [...FOURTEEN_KEYS, 'machines'];
 
 const MIGRATION = fileURLToPath(new URL('../migrations/1154_surface_settings.sql', import.meta.url));
 const MIGRATION_LABS = fileURLToPath(new URL('../migrations/1157_surface_key_labs.sql', import.meta.url));
 const MIGRATION_ENGINE_ASSISTANT = fileURLToPath(new URL('../migrations/1161_surface_key_engine_assistant.sql', import.meta.url));
 const MIGRATION_APPS = fileURLToPath(new URL('../migrations/1165_surface_keys_apps.sql', import.meta.url));
+const MIGRATION_MACHINES = fileURLToPath(new URL('../migrations/1269_surface_key_machines.sql', import.meta.url));
 const SURFACES_TS = fileURLToPath(new URL('../../features/src/surfaces.ts', import.meta.url));
 
 const quoted = (list: string): string[] => [...list.matchAll(/['"]([a-z_]+)['"]/g)].map((m) => m[1]!);
@@ -50,6 +53,13 @@ describe('surface settings: the key list stays in step with the catalogue', () =
 
   it('1165 re-adds both CHECK constraints (same names) with exactly the frozen keys, `apps` and `app_market` last', () => {
     const sql = readFileSync(MIGRATION_APPS, 'utf8');
+    const checks = [...sql.matchAll(/ADD CONSTRAINT (\w+_key_check) CHECK \(surface_key IN \(([^)]*)\)\)/g)];
+    expect(checks.map((m) => m[1])).toEqual(['surface_settings_key_check', 'account_surfaces_key_check']);
+    for (const m of checks) expect(quoted(m[2]!)).toEqual(FOURTEEN_KEYS);
+  });
+
+  it('1269 re-adds both CHECK constraints (same names) with exactly the frozen keys, `machines` last', () => {
+    const sql = readFileSync(MIGRATION_MACHINES, 'utf8');
     const checks = [...sql.matchAll(/ADD CONSTRAINT (\w+_key_check) CHECK \(surface_key IN \(([^)]*)\)\)/g)];
     expect(checks.map((m) => m[1])).toEqual(['surface_settings_key_check', 'account_surfaces_key_check']);
     for (const m of checks) expect(quoted(m[2]!)).toEqual(KEYS);

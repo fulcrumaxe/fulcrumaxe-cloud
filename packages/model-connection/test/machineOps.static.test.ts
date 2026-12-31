@@ -34,8 +34,8 @@ describe('machine_ops is the only code path that touches the machine key and the
 
   it('is imported only by the package index, the credential routes, the server routes and the runner-route deps (each a named caller)', () => {
     const users = filesMatching(/machineOps|machineKekSource|withHetznerToken|withManagedServer|connectHetznerCredential|removeHetznerCredential|connectScalewayCredential|removeScalewayCredential|withScalewayCredential|createMachineLoginSealer/);
-    // routeSurfaces.ts, like api-client/src/generated.ts, only names the two credential operationIds in a map; it imports nothing from this package.
-    expect(users).toEqual([MACHINE_OPS, 'apps/web/lib/runnerRoutes.ts', 'packages/api-client/src/generated.ts', 'packages/api/src/routeSurfaces.ts', 'packages/api/src/machines/servers.ts', 'packages/api/src/routes/machine-credential.ts', 'packages/api/src/routes/machine-credential-scaleway.ts', 'packages/model-connection/src/index.ts'].sort());
+    // routeSurfaces.ts, machinesProfile.ts (the machines profile's list of operations, which runs on the Edge) and api-client/src/generated.ts only name the two credential operationIds; they import nothing from this package.
+    expect(users).toEqual([MACHINE_OPS, 'apps/web/lib/runnerRoutes.ts', 'packages/api-client/src/generated.ts', 'packages/api/src/routeSurfaces.ts', 'packages/api/src/machines/servers.ts', 'packages/api/src/routes/machine-credential.ts', 'packages/api/src/routes/machine-credential-scaleway.ts', 'packages/features/src/machinesProfile.ts', 'packages/model-connection/src/index.ts'].sort());
   });
 
   it('D#845 MC-8a: the sealed sign-in columns are read through their two definers in the one runner-cloud file, and the sealer is built in the runner routes alone', () => {

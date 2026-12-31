@@ -138,6 +138,8 @@ const openDeepLinkWhenReady = () => {
       window.brandingData = { ...window.brandingData, ...data };
       if (systemTagDisplay) systemTagDisplay.innerText = window.brandingData.system_tag;
       document.title = window.brandingData.page_title || 'fulcrumaxe';
+      const signinTitle = window.brandingData.only_app && document.querySelector('#cloud-login-screen h1');
+      if (signinTitle) signinTitle.textContent = window.brandingData.product_name;
       // Apply gateway-stored color palette + logo (epic-7 task 11b).
       // FULCBrandingApplier is loaded by core/branding-applier.js (before boot.js).
       if (window.FULCBrandingApplier) {
@@ -429,12 +431,16 @@ const openDeepLinkWhenReady = () => {
         return;
       }
 
+      // The machines-only deployment: one app and the account, nothing that would call a route it refuses.
+      const machinesOnly = cloudSession.deploy_profile === 'machines';
+      if (machinesOnly) window.FULCSurfaces.onlyMachines();
       if (window.FULCEntitlements) await window.FULCEntitlements.init();
       // markDesktopReady() fires from INSIDE script.js's showDesktop() --
       // that call below only schedules showDesktop's own (now-immediate)
       // async work and returns right away, well before the desktop is
       // actually rendered.
       window.showDesktop(cloudSession.username || cloudSession.email, !!cloudSession.is_admin);
+      if (machinesOnly) return;
       // WS-F9b: the finish-setup strip (owners/admins only); not awaited, so the desktop never waits on it.
       if (window.FULCOnboardingMode) window.FULCOnboardingMode.startSetupStrip(cloudSession);
       // An engine email's link (`#/team/console?...`), kept across the sign-in if the person had to sign in first: opens the Team app on it.

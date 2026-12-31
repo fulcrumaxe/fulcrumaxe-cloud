@@ -97,36 +97,36 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   revokeAppScope: "apps",
   setAppModelLimits: "apps",
   uninstallApp: "apps",
-  // machine-credential (engine)
-  connectHetznerCredential: "engine",
-  getHetznerCredential: "engine",
-  removeHetznerCredential: "engine",
-  // machine-credential-scaleway (engine)
-  connectScalewayCredential: "engine",
-  getScalewayCredential: "engine",
-  removeScalewayCredential: "engine",
-  // machine-park (engine)
-  cancelHetznerServerPark: "engine",
-  parkHetznerServer: "engine",
-  retryHetznerServerPark: "engine",
-  // machine-servers (engine)
-  cancelParkedHetznerServerStart: "engine",
-  createHetznerServer: "engine",
-  deleteHetznerServer: "engine",
-  deleteHetznerServerWithProject: "engine",
-  deleteOrphanedServer: "engine",
-  getHetznerCatalog: "engine",
-  getHetznerServer: "engine",
-  keepOrphanedServer: "engine",
-  listHetznerServers: "engine",
-  quoteHetznerServer: "engine",
-  rebootHetznerServer: "engine",
-  retryParkedHetznerServerStart: "engine",
-  startParkedHetznerServer: "engine",
-  // machine-ssh-keys (engine)
-  addHetznerSshKey: "engine",
-  deleteHetznerSshKey: "engine",
-  listHetznerSshKeys: "engine",
+  // machine-credential (machines)
+  connectHetznerCredential: "machines",
+  getHetznerCredential: "machines",
+  removeHetznerCredential: "machines",
+  // machine-credential-scaleway (machines)
+  connectScalewayCredential: "machines",
+  getScalewayCredential: "machines",
+  removeScalewayCredential: "machines",
+  // machine-park (machines)
+  cancelHetznerServerPark: "machines",
+  parkHetznerServer: "machines",
+  retryHetznerServerPark: "machines",
+  // machine-servers (machines)
+  cancelParkedHetznerServerStart: "machines",
+  createHetznerServer: "machines",
+  deleteHetznerServer: "machines",
+  deleteHetznerServerWithProject: "machines",
+  deleteOrphanedServer: "machines",
+  getHetznerCatalog: "machines",
+  getHetznerServer: "machines",
+  keepOrphanedServer: "machines",
+  listHetznerServers: "machines",
+  quoteHetznerServer: "machines",
+  rebootHetznerServer: "machines",
+  retryParkedHetznerServerStart: "machines",
+  startParkedHetznerServer: "machines",
+  // machine-ssh-keys (machines)
+  addHetznerSshKey: "machines",
+  deleteHetznerSshKey: "machines",
+  listHetznerSshKeys: "machines",
   // new-project-interview (engine)
   startNewProjectInterview: "engine",
   // repo-github-identity (engine)

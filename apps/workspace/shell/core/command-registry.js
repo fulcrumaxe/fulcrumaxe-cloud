@@ -123,6 +123,8 @@ export const FULCCommands = {};
 
   function getAvailableCommands(categoryFilter) {
     return Object.keys(commands).filter(name => {
+      // Every other command drives something a machines-only deployment does not have.
+      if (name !== 'signout' && window.FULCSurfaces && window.FULCSurfaces.machinesOnly) return false;
       if (commands[name].adminOnly && !window.currentIsAdmin) return false;
       if (categoryFilter && commands[name].category !== categoryFilter) return false;
       return true;

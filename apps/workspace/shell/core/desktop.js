@@ -815,8 +815,7 @@ export const FULCDesktop = {};
     if (!FULCContextMenu) return;
 
     FULCContextMenu.show(e, [
-      { label: 'Open Terminal', action: function () { if (window.FULCWM) window.FULCWM.open('terminal'); } },
-      { divider: true },
+      ...(window.FULCSurfaces && window.FULCSurfaces.machinesOnly ? [] : [{ label: 'Open Terminal', action: function () { if (window.FULCWM) window.FULCWM.open('terminal'); } }, { divider: true }]),
       { label: 'Arrange Icons', submenu: [
         { label: 'By Name', action: function () { arrangeIcons('name'); } },
         { label: 'By Type', action: function () { arrangeIcons('type'); } },
@@ -967,9 +966,12 @@ export const FULCDesktop = {};
   // so a list of rows with Apply and Delete does not fit under the Wallpaper entry).
   function wallpaperMenuItems() {
     const items = WALLPAPERS.map(function (w) { return { label: w.label, action: function () { setWallpaper(w.id); } }; });
-    items.push({ divider: true });
-    items.push({ label: 'Generate...', action: function () { openWallpaperDialog('make'); } });
-    items.push({ label: 'My wallpapers', action: function () { openWallpaperDialog('library'); } });
+    // Generated wallpapers are server calls, which a machines-only deployment refuses.
+    if (!(window.FULCSurfaces && window.FULCSurfaces.machinesOnly)) {
+      items.push({ divider: true });
+      items.push({ label: 'Generate...', action: function () { openWallpaperDialog('make'); } });
+      items.push({ label: 'My wallpapers', action: function () { openWallpaperDialog('library'); } });
+    }
     if (getPrevious()) items.push({ label: 'Undo wallpaper change', action: undoWallpaper });
     return items;
   }

@@ -71,7 +71,7 @@ interface EntBody {
 }
 
 const ALL_KEYS = [...SURFACE_KEYS];
-const PRODUCTION_ON = ["engine", "apps"];
+const PRODUCTION_ON = ["engine", "apps", "machines"];
 const PRODUCTION_OFF = ALL_KEYS.filter((k) => !PRODUCTION_ON.includes(k));
 const appsOf = (surface: string): string[] => Object.entries(DESKTOP_APPS).filter(([, c]) => c.surface === surface).map(([id]) => `app.${id}`);
 
@@ -228,5 +228,42 @@ describe("D#893 PR-7 criterion 3: /api/branding is dynamic and names the product
       if (saved.env === undefined) delete process.env.FX_DEPLOY_ENV;
       else process.env.FX_DEPLOY_ENV = saved.env;
     }
+  });
+});
+
+describe("D#6: the machines-only deployment's session answers", () => {
+  async function withProfile<T>(run: () => Promise<T>): Promise<T> {
+    process.env.FX_DEPLOY_PROFILE = "machines";
+    try {
+      return await run();
+    } finally {
+      delete process.env.FX_DEPLOY_PROFILE;
+    }
+  }
+
+  async function me(status: "unsubscribed" | "active"): Promise<Record<string, unknown>> {
+    process.env.FX_SESSION_SECRET = env.FX_SESSION_SECRET;
+    try {
+      const req = new NextRequest("https://example.test/api/shell/session", { headers: { [SHELL_PATH_HEADER]: "/api/cloud/auth/me" } });
+      req.cookies.set(SESSION_COOKIE_NAME, await signSession({ userId: USER_ID, accountId: ACCOUNT_ID }, env, { epoch: 0 }));
+      const platformOpsPool = fakePlatformOpsPool({ existingUser: { id: USER_ID, email: "s@example.test", name: null, githubLogin: "s-gh" }, accountStatus: { accountId: ACCOUNT_ID, status } });
+      const res = await shellSessionHandler(req, { platformOpsPool, appUserPool: fakeAppUserPool() });
+      return (await res.json()) as Record<string, unknown>;
+    } finally {
+      delete process.env.FX_SESSION_SECRET;
+    }
+  }
+
+  it("says which deployment it is and asks for no subscription; unset, the answer has no new field and the gate is unchanged", async () => {
+    expect(await withProfile(() => me("unsubscribed"))).toMatchObject({ deploy_profile: "machines", workspace_access: "open" });
+    const full = await me("unsubscribed");
+    expect(full).not.toHaveProperty("deploy_profile");
+    expect(full.workspace_access).toBe("no_subscription");
+  });
+
+  it("names the product, the tab title included, before anyone signs in", async () => {
+    const body = await withProfile(async () => brandingResponse().json());
+    expect(body).toMatchObject({ product_name: "Fulcrumaxe Machines", page_title: "Fulcrumaxe Machines", welcome_message: "Welcome to Fulcrumaxe Machines.", only_app: "machines" });
+    expect(await brandingResponse().json()).not.toHaveProperty("only_app");
   });
 });

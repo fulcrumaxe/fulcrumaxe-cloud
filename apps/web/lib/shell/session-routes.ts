@@ -7,6 +7,7 @@ import { getMemberRole } from "@fx/core/src/tenancy/authorize";
 import { withTenant } from "@fx/core/src/tenancy/withTenant";
 import { enginePricePerMonthUsd, listPlans, readAccountStatus, type AccountStatus, type Plan } from "@fx/billing";
 import { getSurfaces, surfaceFlags, type SurfaceSnapshot } from "@fx/features/src/surfaceRead";
+import { deployProfile } from "@fx/features/src/surfaces";
 import { PlanDataMissingError } from "@fx/plan-data";
 import { applyNoStore, applySecurityHeaders } from "./headers";
 import { opaqueUserId, storageNamespace } from "./storage-ns";
@@ -89,6 +90,8 @@ export function deriveWorkspaceAccess(status: AccountStatus | null): WorkspaceAc
  * supplied value.
  */
 async function workspaceAccessForSession(session: VerifiedSession, deps: SessionRouteDeps): Promise<WorkspaceAccess> {
+  // The machines-only deployment sells no plan here and serves no checkout or plan route, so a subscription gate would be a screen of dead buttons.
+  if (deployProfile() === "machines") return "open";
   const status = await readAccountStatus(
     { pool: deps.platformOpsPool, principal: { accountId: session.accountId, userId: session.userId } },
     { accountId: session.accountId },
@@ -132,6 +135,8 @@ async function meResponse(session: VerifiedSession, deps: SessionRouteDeps, forV
     id: opaqueUserId(session.userId),
     storage_ns: storageNamespace(session.accountId),
     workspace_access: workspaceAccess,
+    // Said only in the machines-only deployment, so the shell offers that one app. Absent otherwise.
+    ...(deployProfile() === "machines" ? { deploy_profile: "machines" } : {}),
   };
   return applySecurityHeaders(applyNoStore(NextResponse.json(body)));
 }

@@ -12,7 +12,7 @@ import {
   KVM_NOTE, MACHINES_UNAVAILABLE, NO_MACHINES, ONLY_ADMINS_ADD, TABS, addSteps, createMachines, tierText, needsVmInstall, vmInstallNodes, VM_INSTALL_COMMAND, needsVmToken, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS,
   BILLED_BY, CONNECT_FIRST, HETZNER_REFUSED, HETZNER_STEPS, ONLY_ADMINS_CREATE, ONLY_ADMINS_HETZNER, ONLY_ADMINS_SEE, PRICES_FAILED, SLOW_DOWN, TIER_NOTICE, availableIn, connectedText, createCreator, createSentence, createServers, offeredIn, priceLine, specsText, totalText, unlabelledText,
 } from "./runners-fleet.js";
-import { ENGINE_TOKEN_ACTION, ENGINE_TOKEN_WORDS, LOGOUT_SENTENCE, SIGNIN_ENABLES, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines, createdNoticeOver, answeredOrAccepted } from "./runners-fleet.js";
+import { ENGINE_TOKEN_ACTION, ENGINE_TOKEN_WORDS, LOGOUT_SENTENCE, SIGNIN_ENABLES, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines, createdNoticeOver, answeredOrAccepted, sessionFleet } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
 import { PLACE_ACTION, REMOVE_ACTION, placeState, readLaunch } from "./runners-fleet.js";
 
@@ -32,6 +32,11 @@ if (!FULC || typeof FULC.register !== "function") {
 const UNAVAILABLE = "Runners aren't available right now.";
 /** The sentence to show instead of anything that starts something new in the engine, or "" (shell/core/entitlements.js). */
 const engineClosed = () => (typeof window !== "undefined" && window.FULCSurfaces?.engineClosed?.()) || "";
+/**
+ * A machines-only deployment: only the Servers tab, and on a card only the actions on the Hetzner server itself. Runner tabs, stop and start, sign-ins
+ * on the server and placing projects all call routes that deployment refuses.
+ */
+const machinesOnly = () => typeof window !== "undefined" && window.FULCSurfaces?.machinesOnly === true;
 const ADD_ID = "runners-add";
 const copyText = async (value) => {
   try {
@@ -48,12 +53,13 @@ function mountApp(contentEl, launchArg) {
   let returnTo = ADD_ID; // the id of the control that opened the dialog now open
   let dialog = null; // { dlg, close }
   let sheetEl = null;
-  let tab = "machines";
+  const solo = machinesOnly();
+  let tab = solo ? "servers" : "machines";
   let repoChoices = { status: "idle", list: [] };
   const rowErrors = new Map();
   let serversWaiting = false; // the Servers tab opened before the fleet read said who the caller is
-  const fleet = createFleet({ signal: ac.signal, onChange: () => (paint(), serversWaiting && fleet.state.status !== "loading" && ((serversWaiting = false), loadServers())) });
-  const machines = createMachines({ signal: ac.signal, onChange: () => paint() });
+  const fleet = createFleet({ call: solo ? sessionFleet : undefined, signal: ac.signal, onChange: () => (paint(), serversWaiting && fleet.state.status !== "loading" && ((serversWaiting = false), loadServers())) });
+  const machines = createMachines({ call: solo ? async () => ({ machines: [] }) : undefined, signal: ac.signal, onChange: () => paint() });
   const adder = createAdder({ signal: ac.signal, origin: window.location.origin, onChange: () => paintSheet() });
   const servers = createServers({ signal: ac.signal, onChange: () => (paint(), syncConnect && syncConnect()) });
   const creator = createCreator({ signal: ac.signal, onChange: () => paintCreate() });
@@ -340,12 +346,12 @@ function mountApp(contentEl, launchArg) {
     if (!f || !f.isAdmin) return;
     servers.loadCredential();
     // A server that waits for a Claude sign-in has its request read once, so a page opened mid-sign-in shows where it is; a live one is then followed by the panel itself.
-    servers.loadList().then(() => servers.list.items.filter((s) => s.runnerId).forEach((s) => ((needsSignIn(s) || s.engineToken) && signin.load(s.runnerId, s.statusAt), s.ghLogin && gh.load(s.runnerId, s.statusAt))));
+    servers.loadList().then(() => !solo && servers.list.items.filter((s) => s.runnerId).forEach((s) => ((needsSignIn(s) || s.engineToken) && signin.load(s.runnerId, s.statusAt), s.ghLogin && gh.load(s.runnerId, s.statusAt))));
   }
   // D#893 PR-8b: the Fleet tab serves hosted pipeline runs, so it is there only for an account that has the pipeline. The Machines and Servers tabs always are.
-  const visibleTabs = () => TABS.filter(([id]) => id !== "fleet" || surfaceOn("pipeline"));
+  const visibleTabs = () => TABS.filter(([id]) => (solo ? id === "servers" : id !== "fleet" || surfaceOn("pipeline")));
   function selectTab(id) {
-    if (!visibleTabs().some(([t]) => t === id)) id = "machines";
+    if (!visibleTabs().some(([t]) => t === id)) id = solo ? "servers" : "machines";
     tab = id;
     created = false;
     paint();
@@ -678,7 +684,8 @@ function mountApp(contentEl, launchArg) {
   const isAdmin = () => !!(fleet.state.fleet && fleet.state.fleet.isAdmin);
   const machineOf = (s) => (s.runnerId ? machines.state.list.find((m) => m.id === s.runnerId) : undefined);
   const offlineOf = (s) => s.state === "ready" && !!machineOf(s) && !machineOf(s).live;
-  const rowStatus = (s) => (offlineOf(s) ? SERVER_WORDS.offline : s.status);
+  // A Claude sign-in is for running projects on the server, which a machines-only deployment does not do: such a server reads as ready.
+  const rowStatus = (s) => (offlineOf(s) ? SERVER_WORDS.offline : solo && needsSignIn(s) ? SERVER_WORDS.ready : s.status);
   const needsSignIn = (s) => s.state === "needs_claude_login" || (s.state === "ready" && s.claudeIn === "no");
   const notes = new Map(); // a server id: what its last action said, until the next Refresh
   const drafts = new Map(); // a runner id: the code typed so far, kept across repaints
@@ -872,7 +879,8 @@ function mountApp(contentEl, launchArg) {
     if (s.runnerId && s.state === "ready" && s.claudeIn === "yes" && !s.engineToken) signin.forget(s.runnerId); // the list shows it signed in: what was seen of its request is spent
     const stuck = isStuck(s, Date.now());
     const n = notes.get(s.id);
-    const acts = serverActions(s, { stuck, isAdmin: admin }).map((a) => {
+    const offered = serverActions(s, { stuck, isAdmin: admin }).filter((a) => !solo || !/^(stop$|start|park-)/.test(a.id));
+    const acts = offered.map((a) => {
       const from = sid(s, a.id);
       const go = () => (a.id === "keep" ? keepIt(s) : a.id === "reboot" ? reboot(s, from) : a.id === "stop" || a.id === "start" ? stopStartSheet(s, a.id, from) : Object.hasOwn(PENDING, a.id) ? stopStartNow(s, a.id) : deleteSheet(s, a.id, from));
       return h("span", { class: "runners-control" }, button(a.label, { id: from, "aria-disabled": a.why ? "true" : "false", "aria-describedby": a.why ? from + "-why" : null, "data-testid": "runners-srv-" + a.id }, () => !a.why && go()),
@@ -886,11 +894,11 @@ function mountApp(contentEl, launchArg) {
       acts.push(h("span", { class: "runners-control" }, button(ADD_ENGINE, { id: eid, "aria-disabled": owner ? "false" : "true", "aria-describedby": owner ? null : eid + "-why", "data-testid": "runners-srv-add-engine" }, () => owner && addOneEngine(s, eid)),
         owner ? null : h("span", { id: eid + "-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, ENGINE_ONLY_OWNER)));
     }
-    if (s.state === "ready" && s.claudeIn === "yes" && s.runnerId && admin) acts.push(button("Sign out of Claude", { id: sid(s, "signout"), "data-testid": "runners-srv-signout" }, () => signOut(s, sid(s, "signout"))));
-    const ghOn = s.ghLogin && s.runnerId && ["ready", "needs_claude_login"].includes(s.state);
+    if (!solo && s.state === "ready" && s.claudeIn === "yes" && s.runnerId && admin) acts.push(button("Sign out of Claude", { id: sid(s, "signout"), "data-testid": "runners-srv-signout" }, () => signOut(s, sid(s, "signout"))));
+    const ghOn = !solo && s.ghLogin && s.runnerId && ["ready", "needs_claude_login"].includes(s.state);
     if (ghOn && admin) acts.push(button("Sign out of GitHub", { id: sid(s, "gh-signout"), "data-testid": "runners-srv-gh-signout" }, () => ghSignOut(s, sid(s, "gh-signout"))));
     // D#845 ON-28a: a ready server (or one waiting for its Claude sign-in) that has a runner takes a project here too; one that runs a project can switch it or remove it.
-    const mine = s.runnerId && ["ready", "needs_claude_login"].includes(s.state) && s.placedKnown;
+    const mine = !solo && s.runnerId && ["ready", "needs_claude_login"].includes(s.state) && s.placedKnown;
     const m = mine ? machineOf(s) : undefined;
     const st = gate(s.name, !offlineOf(s));
     if (mine && s.placed.length === 0) acts.push(guarded(PLACE_ACTION, sid(s, "place"), "runners-srv-place", st, () => placeSheet({ id: s.runnerId, name: s.name, noteId: s.id }, sid(s, "place"))));
@@ -898,14 +906,14 @@ function mountApp(contentEl, launchArg) {
       if (m && m.runningId !== null) acts.push(guarded(SWITCH_ACTION, sid(s, "switch"), "runners-srv-switch", st, () => switchSheet(m, sid(s, "switch"))));
       for (const p of s.placed) acts.push(guarded(REMOVE_ACTION + ": " + p.name, sid(s, "remove-" + p.id), "runners-srv-remove", st, () => removeSheet(p, sid(s, "remove-" + p.id), s.id)));
     }
-    const hosted = !s.placedKnown || !["ready", "needs_claude_login"].includes(s.state) ? null
+    const hosted = solo || !s.placedKnown ||!["ready", "needs_claude_login"].includes(s.state) ? null
       : s.placed.length === 0 ? h("p", { "data-testid": "runners-srv-noprojects" }, "No projects" + (s.cost ? " · " + s.cost : ""))
       : h("ul", { class: "runners-tokens", "data-testid": "runners-srv-projects" }, s.placed.map((p) => h("li", null, h("bdi", null, p.name), h("span", { class: "runners-control" }, button("Move to another machine", { id: sid(s, "move-" + p.id), "aria-label": "Move to another machine: " + p.name, "aria-disabled": admin ? "false" : "true", "aria-describedby": admin ? null : sid(s, "move-" + p.id) + "-why", "data-testid": "runners-srv-move" }, () => admin && moveSheet(s, p, sid(s, "move-" + p.id))),
         admin ? null : h("span", { id: sid(s, "move-" + p.id) + "-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, ONLY_ADMINS_ACT)))));
     return [
-      ...stopStartLines(s, s.failureCode).map((t, i) => h("p", { class: i === 0 && ["park_failed", "parked"].includes(s.state) && s.job ? "runners-error" : i === 0 && ["parking", "starting"].includes(s.state) ? "runners-note" : "runners-muted", "data-testid": "runners-stopstart-line" }, t)),
+      ...(solo ? [] : stopStartLines(s, s.failureCode)).map((t, i) => h("p", { class: i === 0 && ["park_failed", "parked"].includes(s.state) && s.job ? "runners-error" : i === 0 && ["parking", "starting"].includes(s.state) ? "runners-note" : "runners-muted", "data-testid": "runners-stopstart-line" }, t)),
       ...serverLines(s, offlineOf(s), Date.now()).map((t) => h("p", { class: bootFailedLine(t) ? "runners-error" : t === SLOW_WORDS || t === BOOT_STALLED_WORDS ? "runners-note" : "runners-muted", "data-testid": "runners-server-line" }, t)),
-      hosted, (needsSignIn(s) || s.engineToken) ? signInPanel(s, admin) : null, ghOn ? ghPanel(s, admin) : null,
+      hosted, !solo && (needsSignIn(s) || s.engineToken) ? signInPanel(s, admin) : null, ghOn ? ghPanel(s, admin) : null,
       acts.length ? h("div", { class: "runners-controls" }, acts) : null,
       n ? h("p", { class: n.bad ? "runners-error" : "runners-muted", role: n.bad ? "alert" : "status", "data-testid": "runners-server-note" }, n.text) : null,
     ];
@@ -1023,6 +1031,7 @@ function mountApp(contentEl, launchArg) {
     const doc = root.ownerDocument;
     const held = root.contains(doc.activeElement) ? doc.activeElement.id : "";
     if (tab === "fleet" && !surfaceOn("pipeline")) tab = "machines";
+    if (solo) tab = "servers";
     if (tab === "fleet") paintFleet();
     else root.replaceChildren(h("div", { class: "runners-page" }, tabBar(), tab === "machines" ? paintMachines() : paintServers()));
     if (held) focusId(held);
@@ -1108,10 +1117,16 @@ function mountApp(contentEl, launchArg) {
     );
   }
 
-  takeLaunch(launchArg);
-  takeReturn();
+  if (!solo) {
+    takeLaunch(launchArg);
+    takeReturn();
+  }
   fleet.load();
   machines.load();
+  if (solo) {
+    paint();
+    loadServers(); // waits for the role, then reads the credential and the list
+  }
   const offRefresh = onRefresh(() => (fleet.load(), machines.load(), tab === "servers" && loadServers()));
   // The Hetzner token was removed somewhere else (Account: Disconnect everything): read the Servers tab again.
   const offCredential = on("machine_credential.changed", () => { if (tab === "servers") loadServers(); });

@@ -179,6 +179,15 @@ const sentence = (table, e) => table[statusOf(e)] || table.other;
  * The fleet: one read, and the actions on a runner. A runner with an action in flight ignores every other click on it, so a double click is one request.
  * `act` resolves to "" on success (the read is repeated, so the row shows what is now true) or the sentence to show.
  */
+/**
+ * The machines-only deployment has no runner routes. The Servers tab still needs to know whether the caller is an owner or admin, so this stands in
+ * for the fleet read and takes that from the session: no runners, and the role.
+ */
+export async function sessionFleet(_method, _url, _body, signal) {
+  const me = await api("GET", "/api/cloud/auth/me", undefined, signal);
+  return { runners: [], viewer: { role: me && me.is_admin === true ? "admin" : "member" }, account: { capacity: 0, running: 0, runner_count: 0, limit: null } };
+}
+
 export function createFleet({ call = api, signal, onChange = () => {}, schedule = (fn, ms) => setTimeout(fn, ms) } = {}) {
   let st = { status: "loading", fleet: null };
   const pending = new Set();

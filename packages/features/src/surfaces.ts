@@ -19,10 +19,11 @@
  *   - the product name is "fulcrumaxe cloud", whichever surfaces
  *     are on.
  *
- * This file is pure: no database, no environment reads, no clock. A later
- * step adds the stored state and feeds it to `resolveSurfaces()` as plain
- * rows. With no rows the catalogue defaults apply, and nothing in the
- * product calls this yet (no behaviour change).
+ * No database and no clock here; the stored state arrives at
+ * `resolveSurfaces()` as plain rows, and with no rows the catalogue
+ * defaults apply. The one environment read is the deployment profile
+ * (`FX_DEPLOY_PROFILE`, below): it is read here so that no caller can
+ * forget it.
  */
 
 export const SURFACE_KEYS = [
@@ -40,6 +41,7 @@ export const SURFACE_KEYS = [
   "engine_assistant",
   "apps",
   "app_market",
+  "machines",
 ] as const;
 
 export type SurfaceKey = (typeof SURFACE_KEYS)[number];
@@ -47,6 +49,26 @@ export type SurfaceKey = (typeof SURFACE_KEYS)[number];
 /** The deploy environments a default is declared for. */
 export const DEPLOY_STAGES = ["production", "staging", "dev"] as const;
 export type DeployStage = (typeof DEPLOY_STAGES)[number];
+
+/**
+ * D#6: what a whole deployment is. `full` (the setting unset or blank) is the product as it always was. `machines` is a deployment that shows and
+ * answers only the Machines app, sign-in and the account: the surface catalogue answers `machines` on and everything else off, whatever is stored,
+ * and `machinesProfile.ts` holds the closed list of entry points. Any other value is refused loudly: a typo must never open the whole product.
+ */
+export const DEPLOY_PROFILE_ENV = "FX_DEPLOY_PROFILE";
+export type DeployProfile = "full" | "machines";
+
+export function parseDeployProfile(raw: string | null | undefined): DeployProfile {
+  const v = (raw ?? "").trim();
+  if (v === "") return "full";
+  if (v === "machines") return "machines";
+  throw new Error(`${DEPLOY_PROFILE_ENV} is set to a value this app does not know. Unset it for the whole product, or set it to "machines". The app does not start with any other value.`);
+}
+
+/** The profile this process was started with. */
+export function deployProfile(): DeployProfile {
+  return parseDeployProfile(typeof process === "undefined" ? undefined : process.env.FX_DEPLOY_PROFILE);
+}
 
 export interface SurfaceEntry {
   readonly key: SurfaceKey;
@@ -83,6 +105,7 @@ export const SURFACES: readonly SurfaceEntry[] = [
   { key: "engine_assistant", label: "Engine assistant", defaults: CLOUD_DEFAULTS, description: "The model chat in the Engine Console. The Console itself is part of the engine surface; only the chat sits behind this key. Off in production, on in staging and dev." },
   { key: "apps", label: "Workspace apps", defaults: { production: true, staging: true, dev: true }, description: "Custom workspace apps: windows, the bridge, the private app list, tier A backends and tier D backends. On everywhere because Forge needs it; staff can switch it off for one account." },
   { key: "app_market", label: "App marketplace", defaults: CLOUD_DEFAULTS, description: "Publishing and installing apps from the public marketplace. Off in production until review staffing exists, on in staging and dev." },
+  { key: "machines", label: "Machines", defaults: { production: true, staging: true, dev: true }, description: "Rented servers: the provider connection, its SSH keys, and making, listing, stopping and deleting servers. On everywhere; staff can switch it off for one account." },
 ];
 
 export function isSurfaceKey(value: unknown): value is SurfaceKey {
@@ -100,7 +123,7 @@ export function normalizeDeployEnv(raw: string | null | undefined): DeployStage 
 }
 
 export type SurfaceState = "on" | "off";
-export type SurfaceSource = "always_on" | "account" | "environment" | "default";
+export type SurfaceSource = "profile" | "always_on" | "account" | "environment" | "default";
 
 export interface SurfaceRow {
   readonly surfaceKey: string;
@@ -140,6 +163,8 @@ function rowFor(rows: readonly SurfaceRow[] | undefined, key: SurfaceKey): Surfa
  */
 export function resolveSurfaces(input: SurfaceInputs = {}): ResolvedSurface[] {
   const deployEnv = normalizeDeployEnv(input.deployEnv);
+  // D#6: the machines profile is decided by the deployment alone. No environment row, account row or `alwaysOn` can switch anything else on.
+  if (deployProfile() === "machines") return SURFACES.map((entry): ResolvedSurface => ({ key: entry.key, on: entry.key === "machines", source: "profile" }));
   return SURFACES.map((entry): ResolvedSurface => {
     if (entry.alwaysOn === true) return { key: entry.key, on: true, source: "always_on" };
     const account = rowFor(input.accountRows, entry.key);
@@ -156,9 +181,13 @@ export function isSurfaceOn(key: string, input: SurfaceInputs = {}): boolean {
   return resolveSurfaces(input).find((s) => s.key === key)?.on === true;
 }
 
+/** The product's name in the machines profile. */
+export const MACHINES_PRODUCT_NAME = "Fulcrumaxe Machines";
+
 export const PRODUCT_NAMES = {
   engine_workspace: "fulcrumaxe cloud",
   cloud: "fulcrumaxe cloud",
+  machines: MACHINES_PRODUCT_NAME,
 } as const;
 
 export type ProductProfile = keyof typeof PRODUCT_NAMES;
@@ -169,6 +198,7 @@ export type ProductProfile = keyof typeof PRODUCT_NAMES;
  * off, `cloud` once every surface is on.
  */
 export function productProfile(input: Omit<SurfaceInputs, "accountRows"> = {}): ProductProfile {
+  if (deployProfile() === "machines") return "machines";
   return resolveSurfaces({ deployEnv: input.deployEnv, environmentRows: input.environmentRows }).every((s) => s.on) ? "cloud" : "engine_workspace";
 }
 

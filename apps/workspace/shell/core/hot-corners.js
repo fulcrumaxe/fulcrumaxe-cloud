@@ -180,7 +180,8 @@ export const FULCHotCorners = {};
       { value: 'show-desktop', label: 'Show Desktop' },
       { value: 'workspace-overview', label: 'Workspace Overview' },
       { value: 'screen-saver', label: 'Screen Saver' },
-      { value: 'open:terminal', label: 'Open Terminal' }
+      // No terminal exists in a machines-only deployment.
+      ...(window.FULCSurfaces && window.FULCSurfaces.machinesOnly ? [] : [{ value: 'open:terminal', label: 'Open Terminal' }])
     ];
 
     // Build a 3x3 grid: corners at the 4 corners, monitor icon in center

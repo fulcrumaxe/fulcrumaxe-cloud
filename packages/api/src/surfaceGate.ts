@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import type { Target } from "@fx/features/src/surfaceClassification.js";
-import { resolveSurfaces, type SurfaceKey } from "@fx/features/src/surfaces.js";
+import { deployProfile, resolveSurfaces, type SurfaceKey } from "@fx/features/src/surfaces.js";
+import { machinesAllowsOperation } from "@fx/features/src/machinesProfile.js";
 import { getSurfaces, surfaceFlags } from "@fx/features/src/surfaceRead.js";
 import { ApiError } from "./errors.js";
 import { surfaceOfOperation } from "./routeSurfaces.js";
@@ -41,13 +42,17 @@ export const surfaceGateDeps: SurfaceGateDeps = {
 /** Throws the 404 `surface_off` unless `surface` is reachable for `accountId` (null: the environment level, for a caller with no account). */
 export async function requireSurface(pool: Pool, accountId: string | null, surface: Target | undefined): Promise<void> {
   if (surface === undefined) throw surfaceOffError();
+  // D#6: in the machines profile `engine` is a part that is not there, so it is not waved through.
+  if (surface === "engine" && deployProfile() === "machines") throw surfaceOffError();
   if (surface === "always" || surface === "engine") return;
   const snapshot = await surfaceGateDeps.read(pool, accountId);
   if (surfaceFlags(snapshot)[surface] !== true) throw surfaceOffError();
 }
 
 /** The gate for one operation by id. */
-export function requireOperationSurface(pool: Pool, accountId: string | null, operationId: string): Promise<void> {
+export async function requireOperationSurface(pool: Pool, accountId: string | null, operationId: string): Promise<void> {
+  // D#6: the machines profile answers a closed list of operations; an operation that is not on it, `always` ones too, is refused like a switched-off surface.
+  if (deployProfile() === "machines" && !machinesAllowsOperation(operationId)) throw surfaceOffError();
   return requireSurface(pool, accountId, surfaceGateDeps.surfaceOf(operationId));
 }
 

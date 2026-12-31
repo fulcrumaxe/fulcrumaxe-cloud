@@ -78,6 +78,13 @@ const PAGE_SOURCE = "/:path((?!api(?:/|$)|s(?:/|$)|_next(?:/|$)).+)";
 // Forge FA-04: the usercontent hosts carry their own policy on every answer, so no rule below may add to it or override it there.
 const NOT_USERCONTENT = FRAME_SRC === "'self'" ? {} : { missing: [{ type: "host", value: `[^.]+\\.${usercontentDomain.replaceAll(".", "\\.")}` }] };
 
+// D#6: an unknown FX_DEPLOY_PROFILE fails the build and `next start`. The same rule as parseDeployProfile (packages/features/src/surfaces.ts),
+// restated because plain Node loads this file; apps/web/test/machinesProfile.test.ts holds the two together.
+const DEPLOY_PROFILE = (process.env.FX_DEPLOY_PROFILE ?? "").trim();
+if (DEPLOY_PROFILE !== "" && DEPLOY_PROFILE !== "machines") {
+  throw new Error('FX_DEPLOY_PROFILE is set to a value this app does not know. Unset it for the whole product, or set it to "machines". The app does not start with any other value.');
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Pin the tracing root to the monorepo root. Next inferred the wrong

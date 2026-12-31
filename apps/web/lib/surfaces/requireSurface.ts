@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import { getSurfaces, surfaceFlags } from "@fx/features/src/surfaceRead";
-import { isSurfaceKey } from "@fx/features/src/surfaces";
+import { deployProfile, isSurfaceKey } from "@fx/features/src/surfaces";
 
 /**
  * The web side of the product surface gate (D#893): one question, "does this account have this surface", asked by every gated runner route.
@@ -16,7 +16,8 @@ import { isSurfaceKey } from "@fx/features/src/surfaces";
 export const surfaceDeps: { read: typeof getSurfaces } = { read: getSurfaces };
 
 export async function surfaceIsOn(pool: Pool, accountId: string, surface: string): Promise<boolean> {
-  if (surface === "engine" || surface === "always") return true;
+  if (surface === "always") return true;
+  if (surface === "engine") return deployProfile() !== "machines";
   if (!isSurfaceKey(surface)) return false;
   return surfaceFlags(await surfaceDeps.read(pool, accountId))[surface] === true;
 }
