@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { HOLD_SEEN, LABEL_OFF_REASON, NO_DEQUEUE_REASON, PLATFORM_HOLD_CODE } from './driverEvents.js';
 import { readMergeStartHold } from './heldStarts.js';
+import { closingTakesBack, readClosingState } from './partContext.js';
 import { readPrivateOnlyNeeds } from './privateNeeds.js';
 import { readPersonRemovalHold, readUnconfirmedRemoval } from './queueRemovalHold.js';
 
@@ -17,6 +18,7 @@ export const MERGE_HOLD_SENTENCE = {
   takenBack: "Taken back from GitHub's merge. We will not queue it again until the hold is lifted and the reviews run again.",
   queuedAgain: "This pull request was put in GitHub's merge queue again. It may still merge.",
   takenBackForPrivate: "Taken back from GitHub's merge: a person merges this one.",
+  takenBackForParts: "Taken back from GitHub's merge: something left to another part of this change has not been checked. A person merges this one.",
   takenBackForCheck: "Taken back from GitHub's merge: a runner's check holds this change.",
   takenBackForSpec: "Taken back from GitHub's merge: no approval from before the build was given on the screen that shows the version of the Spec it would merge under. The merge check decides it again.",
   takenBackForStart: "Taken back from GitHub's merge. The merge check runs again once nothing holds this item.",
@@ -129,10 +131,11 @@ async function readTakeBackSentence(client: Pick<PoolClient, 'query'>, accountId
     (arm !== null && item.stage === 'review_passed' && (await readPrivateOnlyNeeds(client, accountId, workItemId)) !== null) ||
     (arm !== null && item.stage === 'review_passed' && (await readMergeStartHold(client as PoolClient, accountId, workItemId)) !== null) ||
     (arm !== null && item.stage === 'review_passed' && (await checkHoldStands(client, accountId, workItemId))) ||
-    (arm !== null && item.stage === 'review_passed' && (await labelHoldStands(client, accountId, workItemId)));
+    (arm !== null && item.stage === 'review_passed' && (await labelHoldStands(client, accountId, workItemId))) ||
+    (arm !== null && item.stage === 'review_passed' && closingTakesBack(await readClosingState(client as PoolClient, accountId, workItemId)));
   const taken = since.filter((f) => f.code === PLATFORM_HOLD_CODE).pop();
   const takenSentence =
-    taken === undefined ? null : taken.reasons?.includes('hold_private') ? MERGE_HOLD_SENTENCE.takenBackForPrivate : taken.reasons?.includes('hold_check') ? MERGE_HOLD_SENTENCE.takenBackForCheck : taken.reasons?.includes('hold_start') ? MERGE_HOLD_SENTENCE.takenBackForStart : taken.reasons?.includes('hold_spec') ? MERGE_HOLD_SENTENCE.takenBackForSpec : taken.reasons?.includes('hold_label') ? MERGE_HOLD_SENTENCE.takenBackForLabel : MERGE_HOLD_SENTENCE.takenBack;
+    taken === undefined ? null : taken.reasons?.includes('hold_private') ? MERGE_HOLD_SENTENCE.takenBackForPrivate : taken.reasons?.includes('hold_check') ? MERGE_HOLD_SENTENCE.takenBackForCheck : taken.reasons?.includes('hold_start') ? MERGE_HOLD_SENTENCE.takenBackForStart : taken.reasons?.includes('hold_spec') ? MERGE_HOLD_SENTENCE.takenBackForSpec : taken.reasons?.includes('hold_label') ? MERGE_HOLD_SENTENCE.takenBackForLabel : taken.reasons?.includes('hold_parts') ? MERGE_HOLD_SENTENCE.takenBackForParts : MERGE_HOLD_SENTENCE.takenBack;
   // Shown after the hold is lifted too, until something is armed again.
   if (!held) return since.some((f) => f.code === HOLD_SEEN.queuedAgain) ? null : takenSentence;
   // The newest word on the arm. A removal after our own take-back is GitHub reporting it; one found before a Stop says nothing about what Stop found.

@@ -203,6 +203,8 @@ export interface GateWake {
   labelCheck?: boolean;
   /** The delivery is a hold label being set: nothing is asked; what GitHub already holds of the merge is taken back (holdDisarm.ts). */
   labeled?: boolean;
+  /** A pull request was merged or closed: a part of a split change may now have to give up its place at GitHub (holdDisarm.ts). Nothing is asked of the gate. */
+  closed?: boolean;
 }
 
 /**

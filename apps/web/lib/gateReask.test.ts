@@ -30,8 +30,15 @@ describe("readGateWake: which deliveries can clear a gate stop", () => {
     for (const action of ["labeled", "unlabeled"]) for (const label of [{ name: "bug" }, {}, undefined]) expect(readGateWake("pull_request", { action, label, repository, pull_request: { number: 501 } })).toBeNull();
   });
 
-  it("a pull request closed, pushed to, edited or drafted wakes nothing", () => {
-    for (const action of ["closed", "synchronize", "edited", "converted_to_draft", "labeled"]) expect(readGateWake("pull_request", { action, repository, pull_request: { number: 501 } })).toBeNull();
+  it("a pull request pushed to, edited or drafted wakes nothing", () => {
+    for (const action of ["synchronize", "edited", "converted_to_draft", "labeled"]) expect(readGateWake("pull_request", { action, repository, pull_request: { number: 501 } })).toBeNull();
+  });
+  it("a pull request merged or closed reaches the worker, marked so", async () => {
+    for (const merged of [true, false]) {
+      const asked: unknown[] = [];
+      await wakeGateReask({} as never, { accountId: "acc", repoId: "repo", eventName: "pull_request", payload: { action: "closed", repository, pull_request: { number: 501, merged, head: { sha: SHA } } } as never }, { worker: { wakeMergeGate: async (input) => (asked.push(input), 0) } });
+      expect(asked).toEqual([{ accountId: "acc", repoId: "repo", wake: { repoFullName: "Acme/widgets-public", prNumbers: [501], headSha: SHA, closed: true } }]);
+    }
   });
   it("a check that finished green wakes; red, cancelled, neutral and a check still running do not", () => {
     for (const event of ["check_run", "check_suite"] as const) {
@@ -68,7 +75,7 @@ describe("wakeGateReask", () => {
   });
   it("an event that wakes nothing asks nothing, and no worker means nothing to ask", async () => {
     asked.length = 0;
-    expect(await wakeGateReask({} as never, event({ action: "closed", repository, pull_request: { number: 501 } }), { worker })).toBe(0);
+    expect(await wakeGateReask({} as never, event({ action: "synchronize", repository, pull_request: { number: 501 } }), { worker })).toBe(0);
     expect(await wakeGateReask({} as never, event(opened), { worker: null })).toBe(0);
     expect(asked).toEqual([]);
   });

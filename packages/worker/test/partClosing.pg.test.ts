@@ -207,4 +207,76 @@ describe("the look a last part owes [pg]", { timeout: 90_000 }, () => {
     const none = await last(null);
     expect(await check(none.f, none.id, async () => { throw new Error("never asked"); })).toBe("none");
   });
+
+  /** `api` has passed and left criterion 2 to `ui`, which is not merged. Nothing else is left anywhere. */
+  async function ahead(): Promise<{ f: PlannedFixture; id: string; ui: string }> {
+    const { f, id } = await last(null);
+    await unmerge(f, "ui");
+    await unmerge(f, "docs");
+    await claimed(f, id, HEAD, [{ criterion: 2, part: "ui" }], "1 hour");
+    return { f, id, ui: f.kids.ui! };
+  }
+  const stage = (itemId: string, to: string) => admin.query("UPDATE work_items SET stage = $2 WHERE id = $1", [itemId, to]);
+  const event = (f: PlannedFixture, itemId: string, kind: "merge_gate" | "merge_enqueued" | "merge_dequeued", code: string) =>
+    withTenant(writerPool, f.t.accountId, (c) => recordDriverEvent(c, f.t.accountId, { workItemId: itemId, kind, code, dedupeKey: `${kind}:${code}:${randomUUID()}`, headSha: HEAD, prNumber: 8 }));
+  const waits = (stands: string) => `Waits for part ui, which ${stands} (criterion 2 is left to it). You can still merge this one by hand.`;
+
+  it("holds a part while the part it left something to has passed review, is set to merge, needs a person or is stopped, and says which", async () => {
+    const { f, id, ui } = await ahead();
+    expect(await state(f, id)).toBe("none");
+    await stage(ui, "review_passed");
+    expect(await state(f, id)).toBe("ahead");
+    expect(await card(f, id)).toBe(waits("has passed review and is not merged yet"));
+    await event(f, ui, "merge_gate", "ready_human_merges");
+    expect(await card(f, id)).toBe(waits("needs you"));
+    await event(f, ui, "merge_enqueued", "queue");
+    expect(await card(f, id)).toBe(waits("is set to merge"));
+    // In GitHub's queue it counts whatever its stage says.
+    await stage(ui, "needs_human");
+    expect(await state(f, id)).toBe("ahead");
+    // This part set to merge first: it will not wait, so the card does not say it does.
+    await event(f, id, "merge_enqueued", "queue");
+    expect(await state(f, id)).toBe("ahead");
+    expect(await card(f, id)).toBeNull();
+    await event(f, id, "merge_dequeued", "platform_hold");
+    await event(f, ui, "merge_dequeued", "platform_hold");
+    expect(await state(f, id)).toBe("none");
+    await stage(ui, "review_passed");
+    expect(await card(f, id)).toBe(waits("needs you"));
+    await admin.query("UPDATE work_items SET halted_at = now(), halt_action_id = $2, halt_epoch = halt_epoch + 1 WHERE id = $1", [ui, randomUUID()]);
+    expect(await card(f, id)).toBe(waits("is stopped"));
+  });
+
+  it("asks for no look while the other part is only ahead, also where one was had, and owes it once that part has merged", async () => {
+    const { f, id, ui } = await ahead();
+    await stage(ui, "review_passed");
+    // A newer full review that leaves it again changes nothing.
+    await claimed(f, id, MERGED_HEAD, [{ criterion: 2, part: "ui" }], "0 seconds");
+    expect(await state(f, id)).toBe("ahead");
+    expect(await check(f, id, async () => { throw new Error("nothing is merged for it"); })).toBe("held");
+    // Not itself on the way to merging: nothing to say yet.
+    await stage(id, "pr_opened");
+    expect(await card(f, id)).toBeNull();
+    await stage(id, "review_passed");
+    await merged(f, ui);
+    expect(await state(f, id)).toBe("needed");
+    expect(await card(f, id)).toBe("Not checked, so a person merges: criterion 2, left to part ui, which has merged since.");
+    // Merged by a person's hand: nothing is said or held any more.
+    await merged(f, id);
+    expect(await card(f, id)).toBeNull();
+  });
+
+  it("does not leave parts that have all passed waiting for each other: a pair and a ring of three go to a person", async () => {
+    const pair = await ahead();
+    await left(pair.f, "ui", "api");
+    await stage(pair.ui, "review_passed");
+    for (const itemId of [pair.id, pair.ui]) expect(await state(pair.f, itemId)).toBe("mutual");
+    expect(await card(pair.f, pair.id)).toMatch(/^Not checked, so a person merges: .*leaves something to this part too\.$/);
+    const ring = await ahead();
+    await left(ring.f, "ui", "docs");
+    await left(ring.f, "docs", "api");
+    const all = [ring.id, ring.ui, ring.f.kids.docs!];
+    for (const itemId of all) await stage(itemId, "review_passed");
+    for (const itemId of all) expect(await state(ring.f, itemId)).toBe("mutual");
+  });
 });
