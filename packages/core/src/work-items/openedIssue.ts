@@ -52,15 +52,27 @@ export async function claimOpenedIssue(client: PoolClient, accountId: string, wo
   return { outcome: 'claimed', at: now };
 }
 
-/** A lost press whose search found no issue posts the text confirmed now; only here does the time the next search starts from move. */
-export async function retextOpenedIssue(client: PoolClient, accountId: string, workItemId: string, text: { title: string; body: string }, now: Date): Promise<void> {
-  await client.query(`UPDATE work_items SET opened_issue_title = $3, opened_issue_body_sha256 = $4, opened_issue_posted_at = $5 WHERE account_id = $1 AND id = $2 AND opened_issue_state = 'posting'`, [
+/** A press that took a lost one over and posted nothing gives it back, so the next press looks again at once instead of being told it is being created. */
+export async function giveBackLostIssue(client: PoolClient, accountId: string, workItemId: string, now: Date): Promise<void> {
+  await client.query(`UPDATE work_items SET opened_issue_at = $3 WHERE account_id = $1 AND id = $2 AND opened_issue_state = 'posting' AND opened_issue_at = $4`, [
+    accountId,
+    workItemId,
+    new Date(now.getTime() - POSTING_LOST_AFTER_MS),
+    now,
+  ]);
+}
+
+/** A lost press whose search found no issue posts the text confirmed now; only here does the time the next search starts from move. False where the item is no
+ * longer waiting for that issue (its delivery arrived meanwhile and stored the number): nothing is to be posted then. */
+export async function retextOpenedIssue(client: PoolClient, accountId: string, workItemId: string, text: { title: string; body: string }, now: Date): Promise<boolean> {
+  const { rowCount } = await client.query(`UPDATE work_items SET opened_issue_title = $3, opened_issue_body_sha256 = $4, opened_issue_posted_at = $5 WHERE account_id = $1 AND id = $2 AND opened_issue_state = 'posting'`, [
     accountId,
     workItemId,
     issueText(text.title),
     issueBodySha(text.body),
     now,
   ]);
+  return rowCount === 1;
 }
 
 /** Which of these issue numbers an item of this repository already has, as the one it came from or the one we opened: a search for a lost issue passes over them. */

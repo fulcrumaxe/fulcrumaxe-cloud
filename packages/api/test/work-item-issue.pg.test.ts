@@ -222,11 +222,38 @@ describe('a GitHub issue for a work item with none [pg]', () => {
     clock += POSTING_LOST_AFTER_MS + 1000;
     post = create;
     expect(await call(who, 'POST', id, TEXT)).toMatchObject({ status: 409, code: 'issue_not_listed_yet' });
+    // Pressed again at once: the same answer, not "being created now", which nothing is.
+    expect(await call(who, 'POST', id, TEXT)).toMatchObject({ status: 409, code: 'issue_not_listed_yet' });
     expect(posts()).toHaveLength(1);
     expect(await row(id)).toMatchObject({ state: 'posting', number: null });
     clock += SEARCH_LAG_MS;
     expect((await call(who, 'POST', id, { ...TEXT, title: 'Other words' })).json).toMatchObject({ state: 'open', number: 100 });
     expect(issues.map((i) => i.title)).toEqual(['Other words']);
+  });
+
+  it("the first issue's delivery stores its number while a later press is searching: that press posts nothing", async () => {
+    const { who, id } = await item();
+    post = async () => ({ status: 503, body: null });
+    expect(await call(who, 'POST', id, TEXT)).toMatchObject({ status: 502 });
+    clock += SEARCH_LAG_MS + 1000;
+    post = create;
+    const open = workItemIssueDeps.open!;
+    workItemIssueDeps.open = async (repo) => {
+      const http = await open(repo);
+      return {
+        async request(req) {
+          // The list read that finds nothing is the moment the delivery's write lands.
+          if (req.method === 'GET' && req.path.endsWith('/issues')) await admin.query("UPDATE work_items SET opened_issue_state = 'open', opened_issue_number = 77 WHERE id = $1", [id]);
+          return http.request(req);
+        },
+      };
+    };
+    try {
+      expect((await call(who, 'POST', id, TEXT)).json).toMatchObject({ state: 'open', number: 77 });
+    } finally {
+      workItemIssueDeps.open = open;
+    }
+    expect(posts()).toHaveLength(1);
   });
 
   it('GitHub refuses: the item is as before and can be pressed again', async () => {
