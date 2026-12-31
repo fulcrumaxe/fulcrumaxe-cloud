@@ -7,7 +7,7 @@ import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
 import { ApiError } from "../errors.js";
 import { WORKSPACES_TIMEOUT_SECONDS, getsWorkspaces } from "./workspaces.js";
 import { DELETE_REFUSAL_FRESH_MINUTES, DELETE_REFUSAL_GAP_HOURS, DELETE_REFUSAL_LASTS_HOURS,machineServerDeps, toApiError, tunnelConfigFor, withHetznerClient, withHetznerServerClient, type ServerCtx } from "./servers.js";
-import { answersFromOutside, removeTunnel, type TunnelHome } from "./tunnel.js";
+import { answersFromOutside, hostsOf, removeTunnel,type TunnelHome } from "./tunnel.js";
 
 /**
  * D#845 MC-7: what happens to a server after it is made. Three jobs, none of them in a request that a person waits on, except Delete, which is the person's own act.
@@ -31,17 +31,17 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface StatusRow {
   status: string; provider_server_id: string | null; create_action_id: string | null; runner_id: string | null; age_seconds: number; heartbeated: boolean; model_auth_present: boolean | null;
-  boot_stage: string | null; boot_stage_status: string | null; net_domain: string | null;
+  boot_stage: string | null; boot_stage_status: string | null; net_domain: string | null; net_hosts: string[] | null;
 }
 
 /**
  * D#6: what is known about a Workspaces server, which has no runner. Its `ws-done` says setup finished. A private-only server can be reached by nothing outside its owner's network, so that is all there
  * is. A public address is ready only once it has also answered from here. Null while neither is so and no step has failed.
  */
-async function workspacesVerdict(id: string, row: { runner_id: string | null; boot_stage: string | null; boot_stage_status: string | null; net_domain: string | null }): Promise<{ to: "ready" | "failed"; failure: string | null } | null> {
+async function workspacesVerdict(id: string, row: { runner_id: string | null; boot_stage: string | null; boot_stage_status: string | null; net_domain: string | null; net_hosts: string[] | null }): Promise<{ to: "ready" | "failed"; failure: string | null } | null> {
   if (!getsWorkspaces() || row.runner_id !== null) return null;
   if (row.boot_stage === "ws-done") {
-    return row.net_domain === null || (await answersFromOutside(id, row.net_domain, machineServerDeps.publicFetch)) ? { to: "ready", failure: null } : null;
+    return row.net_domain === null || (await answersFromOutside(hostsOf(id, row.net_domain, row.net_hosts), machineServerDeps.publicFetch)) ? { to: "ready", failure: null } : null;
   }
   return row.boot_stage_status === "failed" ? { to: "failed", failure: "workspaces_step_failed" } : null;
 }
@@ -53,7 +53,7 @@ export async function advanceServer(ctx: ServerCtx, serverId: string): Promise<{
   const { accountId, userId } = ctx.principal;
   const read = () => withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<StatusRow>(
     `SELECT s.status, s.provider_server_id, s.create_action_id, s.runner_id, extract(epoch FROM now() - s.created_at)::float8 AS age_seconds,
-            COALESCE(r.last_seen_at IS NOT NULL AND r.revoked_at IS NULL, false) AS heartbeated, r.model_auth_present, s.boot_stage, s.boot_stage_status, s.net_domain
+            COALESCE(r.last_seen_at IS NOT NULL AND r.revoked_at IS NULL, false) AS heartbeated, r.model_auth_present, s.boot_stage, s.boot_stage_status, s.net_domain, s.net_hosts
        FROM managed_servers s LEFT JOIN runners r ON r.account_id = s.account_id AND r.id = s.runner_id
       WHERE s.account_id = $1 AND s.id = $2`, [accountId, serverId])).rows[0]);
   /** Moves the status only from the one the worker saw, so a delete that began in between is never overwritten. */
@@ -227,11 +227,11 @@ const hetznerRefusal = (e: unknown): string | null => {
 };
 interface DeleteRow {
   status: string; credential_id: string; provider_server_id: string | null; provider_firewall_id: string | null; runner_id: string | null; provisioning_token_id: string | null;
-  failure_code: string | null; idempotency_key: string | null; run_owned: boolean; net_domain: string | null; net_account_id: string | null; net_zone_id: string | null; net_gone_at: Date | null;
+  failure_code: string | null; idempotency_key: string | null; run_owned: boolean; net_domain: string | null; net_account_id: string | null; net_zone_id: string | null; net_hosts: string[] | null; net_gone_at: Date | null;
 }
 /** Where the row's public names were made, or null when the row does not say. */
-const homeOf = (r: { net_account_id: string | null; net_zone_id: string | null }): TunnelHome | null =>
-  r.net_account_id === null || r.net_zone_id === null ? null : { accountId: r.net_account_id, zoneId: r.net_zone_id };
+const homeOf = (r: { net_account_id: string | null; net_zone_id: string | null; net_hosts: string[] | null }): TunnelHome | null =>
+  r.net_account_id === null || r.net_zone_id === null ? null : { accountId: r.net_account_id, zoneId: r.net_zone_id, hosts: r.net_hosts };
 
 /** Owner or admin (the route enforces it, and opening the token checks it again). Returns once the server and its firewall are gone from Hetzner and the row says so. */
 export async function deleteManagedServer(ctx: ServerCtx, id: string, input: DeleteInput): Promise<DeleteResult> {
@@ -239,7 +239,7 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
   const { accountId, userId } = ctx.principal;
   const inTx = <T>(f: (c: import("pg").PoolClient) => Promise<T>): Promise<T> => withTenant(ctx.pool, accountId, userId, f);
   const row = await inTx(async (c) => (await c.query<DeleteRow>(
-    `SELECT status, credential_id, provider_server_id, provider_firewall_id, runner_id, provisioning_token_id, failure_code, idempotency_key, net_domain, net_account_id, net_zone_id, net_gone_at,
+    `SELECT status, credential_id, provider_server_id, provider_firewall_id, runner_id, provisioning_token_id, failure_code, idempotency_key, net_domain, net_account_id, net_zone_id, net_hosts, net_gone_at,
             (status = 'deleting' AND status_at > now() - make_interval(mins => $3::int)) AS run_owned FROM managed_servers WHERE account_id = $1 AND id = $2`, [accountId, id, DELETE_RUN_MAX_MINUTES])).rows[0]);
   if (!row) throw new ApiError(404, "not_found", "no such server");
   if (row.status === "deleted") return { id, status: "deleted", already_deleted: true };
@@ -457,8 +457,8 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
     // Ours means both labels, checked here as well as asked of Hetzner: nothing else in the project is looked at again.
     const mine = (await client.listServers({ labelSelector: `${MANAGED_LABEL}=${MANAGED_LABEL_VALUE}` })).filter((s) => s.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE);
     // PH-4.10a: every row of the account, of any credential: a token reconnect leaves the account's servers on the old credential's rows, and they are still held.
-    const all = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ id: string; credential_id: string; provider_server_id: string | null; status: string; failure_code: string | null; runner_id: string | null; provider_firewall_id: string | null; old: boolean; boot_stage: string | null; boot_stage_status: string | null; overdue: boolean; net_domain: string | null; net_account_id: string | null; net_zone_id: string | null; net_gone_at: Date | null }>(
-      `SELECT id, credential_id, provider_server_id, status, failure_code, runner_id, provider_firewall_id, created_at < now() - interval '10 minutes' AS old, boot_stage, boot_stage_status, created_at < now() - interval '${WORKSPACES_TIMEOUT_SECONDS} seconds' AS overdue, net_domain, net_account_id, net_zone_id, net_gone_at FROM managed_servers WHERE account_id = $1`, [accountId])).rows);
+    const all = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ id: string; credential_id: string; provider_server_id: string | null; status: string; failure_code: string | null; runner_id: string | null; provider_firewall_id: string | null; old: boolean; boot_stage: string | null; boot_stage_status: string | null; overdue: boolean; net_domain: string | null; net_account_id: string | null; net_zone_id: string | null; net_hosts: string[] | null; net_gone_at: Date | null }>(
+      `SELECT id, credential_id, provider_server_id, status, failure_code, runner_id, provider_firewall_id, created_at < now() - interval '10 minutes' AS old, boot_stage, boot_stage_status, created_at < now() - interval '${WORKSPACES_TIMEOUT_SECONDS} seconds' AS overdue, net_domain, net_account_id, net_zone_id, net_hosts, net_gone_at FROM managed_servers WHERE account_id = $1`, [accountId])).rows);
     const rows = all.filter((r) => r.credential_id === credentialId);
     const listed = new Set(mine.map((s) => String(s.id)));
     let orphaned = 0;

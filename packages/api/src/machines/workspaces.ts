@@ -43,7 +43,11 @@ export const getsWorkspaces = (): boolean => deployProfile() === "machines";
 export const TUNNEL_DOMAIN_ENV = "FX_TUNNEL_DOMAIN";
 export const TUNNEL_ACCOUNT_ID_ENV = "FX_TUNNEL_ACCOUNT_ID";
 export const TUNNEL_API_TOKEN_ENV = "FX_TUNNEL_API_TOKEN";
-export const TUNNEL_NOT_SET_MESSAGE = "A public address isn't set up here yet. Choose Private only.";
+/** How many advanced certificates the zone may hold before no new public address is offered. Cloudflare documents 100 per zone. */
+export const TUNNEL_CERT_LIMIT_ENV = "FX_TUNNEL_CERT_LIMIT";
+export const DEFAULT_CERT_LIMIT = 90;
+export const PUBLIC_ADDRESS_FULL_MESSAGE = "No more public addresses are available here right now. Choose Private only.";
+export const TUNNEL_NOT_SET_MESSAGE ="A public address isn't set up here yet. Choose Private only.";
 
 const DOMAIN = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
@@ -65,7 +69,8 @@ export function tunnelSettings(env: Record<string, string | undefined> = process
   const accountId = env[TUNNEL_ACCOUNT_ID_ENV]?.trim() ?? "";
   const apiToken = env[TUNNEL_API_TOKEN_ENV]?.trim() ?? "";
   if (domain.length > 180 || !DOMAIN.test(domain) || !/^[0-9a-f]{32}$/.test(accountId) || !/^[A-Za-z0-9_-]{20,200}$/.test(apiToken)) return null;
-  return { domain, accountId, apiToken };
+  const limit = Number(env[TUNNEL_CERT_LIMIT_ENV]?.trim() || DEFAULT_CERT_LIMIT);
+  return { domain, accountId, apiToken, certificateLimit: Number.isInteger(limit) && limit >= 0 ? limit : DEFAULT_CERT_LIMIT };
 }
 
 /**

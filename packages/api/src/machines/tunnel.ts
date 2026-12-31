@@ -1,5 +1,6 @@
-// D#6: the public address of a Workspaces server in a machines-only deployment: our Cloudflare tunnel, its three hostnames and their DNS records, all made and removed by us. The server is handed the
-// run token of its own tunnel and nothing else, and that token is kept nowhere by us. The request and answer shapes are Cloudflare's v4 API as documented; none has been tried against the real service.
+// D#6: the public address of a Workspaces server in a machines-only deployment: our Cloudflare tunnel, its three hostnames, their DNS records and their certificate, all made and removed by us. The server
+// is handed the run token of its own tunnel and nothing else, and that token is kept nowhere by us. The request and answer shapes are Cloudflare's v4 API as documented; none has been tried against the
+// real service.
 import { createHash } from "node:crypto";
 
 const API = "https://api.cloudflare.com/client/v4";
@@ -9,6 +10,8 @@ export interface TunnelConfig {
   domain: string;
   accountId: string;
   apiToken: string;
+  /** No new public address once the zone holds this many advanced certificates. */
+  certificateLimit: number;
 }
 
 export interface TunnelNames {
@@ -20,21 +23,31 @@ export interface TunnelNames {
 /** The ports on the server the three names lead to. */
 const PORTS: Record<keyof TunnelNames, number> = { app: 4300, files: 4301, editor: 4302 };
 
-/** Random per server and never used again: from the server row's own random id. One level under the domain, so one certificate covers all three. */
+/** Random per server and never used again: from the server row's own random id. */
 export function netName(serverId: string): string {
   return "w" + createHash("sha256").update(serverId).digest("hex").slice(0, 20);
 }
 
+/** Nested under the server's own name, so that no server's name is a neighbour of another's. Two levels under the domain, so each server needs a certificate of its own. */
 export function tunnelNames(name: string, domain: string): TunnelNames {
-  return { app: `${name}.${domain}`, files: `${name}-files.${domain}`, editor: `${name}-editor.${domain}` };
+  return { app: `${name}.${domain}`, files: `files.${name}.${domain}`, editor: `editor.${name}.${domain}` };
+}
+
+/** The names a server was made with, app first: the ones its row holds, and only for a row that holds none the ones a create would make now. */
+export function hostsOf(serverId: string, domain: string, stored: readonly string[] | null | undefined): string[] {
+  return stored?.length ? [...stored] : Object.values(tunnelNames(netName(serverId), domain));
 }
 
 /**
- * Whether the public name answers from here, outside the server: a 2xx or 3xx over https with a certificate that holds. A tunnel that is down answers 5xx at Cloudflare. Only our own names are asked.
+ * Whether all the names answer from here, outside the server, over https with a certificate that holds. The first is the one people open and must answer 2xx or 3xx; the other two may refuse a bare visit,
+ * so anything below 500 shows the certificate and the tunnel. A tunnel that is down, or a certificate that is not there yet, answers 5xx or not at all. Only our own names are asked.
  */
-export async function answersFromOutside(serverId: string, domain: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
-  const res = await fetchImpl(`https://${tunnelNames(netName(serverId), domain).app}/`, { redirect: "manual", headers: { "user-agent": "fulcrumaxe-cloud" }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
-  return res !== null && res.status >= 200 && res.status < 400;
+export async function answersFromOutside(hosts: readonly string[], fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const answers = await Promise.all(hosts.map(async (host, i) => {
+    const res = await fetchImpl(`https://${host}/`, { redirect: "manual", headers: { "user-agent": "fulcrumaxe-cloud" }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    return res !== null && res.status >= 200 && res.status < (i === 0 ? 400 : 500);
+  }));
+  return hosts.length > 0 && answers.every(Boolean);
 }
 
 /** `taken`: a record for one of the names exists and is not ours. `failed`: Cloudflare did not do what was asked. `elsewhere`: the settings no longer lead to where the names were made. None carries what Cloudflare said. */
@@ -48,6 +61,16 @@ interface DnsRecord {
   id: string;
   content: string;
 }
+
+interface CertificatePack {
+  id: string;
+  status?: string;
+  hosts?: string[];
+}
+
+/** A pack in one of these is on its way out. */
+const PACK_GONE = new Set(["deleted", "pending_deletion"]);
+const PACKS_PER_PAGE = 50;
 
 function client(config: TunnelConfig, fetchImpl: typeof fetch) {
   const call = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
@@ -74,16 +97,29 @@ function client(config: TunnelConfig, fetchImpl: typeof fetch) {
     },
     records: (zone: string, host: string) => call<DnsRecord[]>("GET", `/zones/${zone}/dns_records?name=${encodeURIComponent(host)}`),
     find: (tunnelName: string) => call<{ id: string }[]>("GET", `${tunnels}?name=${encodeURIComponent(tunnelName)}&is_deleted=false`),
+    /** Every certificate pack of the zone that covers `host` and is not already on its way out. */
+    async packsFor(zone: string, host: string): Promise<CertificatePack[]> {
+      const found: CertificatePack[] = [];
+      for (let page = 1; page <= 100; page++) {
+        const packs = await call<CertificatePack[]>("GET", `/zones/${zone}/ssl/certificate_packs?status=all&per_page=${PACKS_PER_PAGE}&page=${page}`);
+        found.push(...packs.filter((p) => p.hosts?.includes(host) && !PACK_GONE.has(p.status ?? "")));
+        if (packs.length < PACKS_PER_PAGE) return found;
+      }
+      // More pages than a zone can hold: we cannot say what is there.
+      throw new TunnelError("failed");
+    },
   };
 }
 
 const tunnelName = (serverId: string) => `fx-${serverId}`;
 const target = (tunnelId: string) => `${tunnelId}.cfargotunnel.com`;
 
-/** Where a server's names were made: kept with its row, because a lookup anywhere else finds nothing and would pass for a removal. */
+/** Where a server's names were made, and the names: kept with its row, because a lookup anywhere else finds nothing and would pass for a removal. */
 export interface TunnelHome {
   accountId: string;
   zoneId: string;
+  /** App, files, editor, as stored. */
+  hosts?: string[] | null;
 }
 
 /** The account and zone the settings lead to now. Read only. */
@@ -91,9 +127,18 @@ export async function tunnelHome(config: TunnelConfig, fetchImpl: typeof fetch =
   return { accountId: config.accountId, zoneId: await client(config, fetchImpl).zone() };
 }
 
+/** Whether the zone may take one more certificate: asked of Cloudflare before anything is made. An answer without a count is a failure, not room. */
+export async function certificateRoom(config: TunnelConfig, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const api = client(config, fetchImpl);
+  const quota = await api.call<{ advanced?: { allocated?: number; used?: number } }>("GET", `/zones/${await api.zone()}/ssl/certificate_packs/quota`);
+  const { allocated, used } = quota?.advanced ?? {};
+  if (typeof used !== "number") throw new TunnelError("failed");
+  return used < config.certificateLimit && !(typeof allocated === "number" && allocated > 0 && used >= allocated);
+}
+
 /**
- * Makes the tunnel, its routes and the three records, and returns the run token for the server. A name that already has a record is refused before anything is made. When a later step fails, what
- * was made is removed again; if that removal fails too, `removeTunnel` for the same server (delete, or the sweep) finds it by name.
+ * Makes the tunnel, its routes, the three records and then orders the certificate, and returns the run token for the server. A name that already has a record is refused before anything is made. When a
+ * later step fails, what was made is removed again; if that removal fails too, `removeTunnel` for the same server (delete, or the sweep) finds it by name.
  */
 export async function makeTunnel(config: TunnelConfig, serverId: string, home: TunnelHome, fetchImpl: typeof fetch = fetch): Promise<{ runToken: string; names: TunnelNames }> {
   const api = client(config, fetchImpl);
@@ -105,6 +150,8 @@ export async function makeTunnel(config: TunnelConfig, serverId: string, home: T
     const ingress = (Object.keys(PORTS) as (keyof TunnelNames)[]).map((k) => ({ hostname: names[k], service: `http://127.0.0.1:${PORTS[k]}` }));
     await api.call("PUT", `${api.tunnels}/${id}/configurations`, { config: { ingress: [...ingress, { service: "http_status:404" }] } });
     for (const host of Object.values(names)) await api.call("POST", `/zones/${zone}/dns_records`, { type: "CNAME", name: host, content: target(id), proxied: true });
+    // The zone's apex has to be on every pack; the wildcard covers the two names under the server's own.
+    await api.call("POST", `/zones/${zone}/ssl/certificate_packs/order`, { type: "advanced", hosts: [config.domain, names.app, `*.${names.app}`], certificate_authority: "google", validation_method: "txt", validity_days: 90 });
     return { runToken: await api.call<string>("GET", `${api.tunnels}/${id}/token`), names };
   } catch (e) {
     await removeTunnel(config, serverId, home, fetchImpl).catch(() => {});
@@ -113,8 +160,9 @@ export async function makeTunnel(config: TunnelConfig, serverId: string, home: T
 }
 
 /**
- * Removes what `makeTunnel` made for this server: records first (a name must never point at nothing), then the tunnel's connections, then the tunnel. Safe to run again.
- * A tunnel someone removed by hand leaves its records: the three names come from the server's own id, so a record there that leads to a tunnel is ours.
+ * Removes what `makeTunnel` made for this server: records first (a name must never point at nothing), then the certificate, then the tunnel's connections, then the tunnel. Safe to run again.
+ * A tunnel someone removed by hand leaves its records: the names are this server's own, so a record there that leads to a tunnel is ours. The certificate is found by the server's first name and looked
+ * for again after: one that stays is a failure.
  */
 export async function removeTunnel(config: TunnelConfig, serverId: string, home: TunnelHome | null, fetchImpl: typeof fetch = fetch): Promise<void> {
   const api = client(config, fetchImpl);
@@ -123,10 +171,14 @@ export async function removeTunnel(config: TunnelConfig, serverId: string, home:
   if (zones.length !== 1 || zones[0]!.id !== home.zoneId) throw new TunnelError("elsewhere");
   const found = await api.find(tunnelName(serverId));
   const zone = home.zoneId;
+  const hosts = hostsOf(serverId, config.domain, home.hosts);
   const ours = (content: string) => (found.length === 0 ? content.endsWith(".cfargotunnel.com") : found.some(({ id }) => content === target(id)));
-  for (const host of Object.values(tunnelNames(netName(serverId), config.domain))) {
+  for (const host of hosts) {
     for (const r of await api.records(zone, host)) if (ours(r.content)) await api.call("DELETE", `/zones/${zone}/dns_records/${r.id}`);
   }
+  const packs = await api.packsFor(zone, hosts[0]!);
+  for (const p of packs) await api.call("DELETE", `/zones/${zone}/ssl/certificate_packs/${p.id}`);
+  if (packs.length > 0 && (await api.packsFor(zone, hosts[0]!)).length > 0) throw new TunnelError("failed");
   for (const { id } of found) {
     await api.call("DELETE", `${api.tunnels}/${id}/connections`);
     await api.call("DELETE", `${api.tunnels}/${id}`);

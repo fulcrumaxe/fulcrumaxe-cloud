@@ -37,6 +37,11 @@ export const removeAnywayWords = (s, why = "unreached") => [
 export const removedWords = (s) => "Removed here. " + called(s) + " may still be running at Hetzner and cost money. Delete it in the Hetzner Console.";
 
 /** What to do when a step failed, by the step. */
+/** A delete Hetzner answered and refused, by code. */
+const REFUSED_DELETE = ["hetzner_forbidden", "hetzner_refused", "hetzner_protected", "hetzner_locked", "hetzner_invalid_input", "hetzner_rate_limit_exceeded"];
+export const WS_WHEN_REMOVABLE = "“" + REMOVE_ANYWAY + "” comes after a day only for a locked or protected server, or at once when Hetzner can't be reached. If your token may only read, enter one that may write, or remove the token.";
+export const WS_CERTIFICATE_WAIT ="Its public address gets its own certificate. That can take a few minutes.";
+export const WS_NO_CERTIFICATE = "The public address didn't get a certificate or didn't answer in time. Delete the server and try again. To look first, sign in with your SSH key and read /var/log/fx-bootstrap.log.";
 export const WS_WHAT_TO_DO = {
   kit: "Delete the server and try again. If it fails again, tell us.",
   tools: "Delete the server and try again. If it fails again, tell us.",
@@ -128,13 +133,16 @@ export function cardLines(s, nowMs) {
   const line = (text, bad = false) => ({ text, bad });
   const age = Date.parse(s.created);
   if (s.state === "failed") {
-    const step = s.boot && s.boot.failed ? WS_WHAT_TO_DO[s.boot.group] : "";
+    const step = !(s.boot && s.boot.failed) ? "" : s.address && s.boot.group === "check" ? WS_NO_CERTIFICATE : WS_WHAT_TO_DO[s.boot.group];
     // Only what we know is said: a server with a number was made; a delete that could not reach it, or a create that ended without an answer, may or may not have left one.
     const money = unreachedRow(s.failureCode) || s.failureCode === "cleanup_failed" ? WS_MAY_RUN : s.number && s.failureCode !== "server_missing" ? WS_BILLED : "";
-    return [...(step ? [line(step)] : []), ...(money ? [line(money, true)] : [])];
+    // A server with a number whose delete Hetzner refused: say when "remove it here anyway" comes, so nobody waits for a choice that won't.
+    const refused = s.number && REFUSED_DELETE.includes(s.failureCode) ? [line(WS_WHEN_REMOVABLE)] : [];
+    return [...(step ? [line(step)] : []), ...refused, ...(money ? [line(money, true)] : [])];
   }
   if (UNFINISHED.includes(s.state)) {
-    return Number.isFinite(age) && nowMs - age > WS_SILENT_MINUTES * 60000 ? [line("We haven't heard from this server for too long. " + (s.number ? WS_BILLED : WS_MAY_RUN), true)] : [];
+    const late = Number.isFinite(age) && nowMs - age > WS_SILENT_MINUTES * 60000 ? [line("We haven't heard from this server for too long. " + (s.number ? WS_BILLED : WS_MAY_RUN), true)] : [];
+    return [...(s.address ? [line(WS_CERTIFICATE_WAIT)] : []), ...late];
   }
   if (s.state !== "ready") return [];
   const at = s.boot && s.boot.group === "done" ? Date.parse(s.boot.at) : NaN;
