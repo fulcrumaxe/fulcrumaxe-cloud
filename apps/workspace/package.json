@@ -16,6 +16,7 @@
     "@fulcrumaxe/runner-protocol": "workspace:*",
     "@fx/app-manifest": "workspace:*",
     "@fx/design": "workspace:*",
+    "@fx/features": "workspace:*",
     "@playwright/test": "1.63.0",
     "@types/node": "^24.19.0",
     "pg": "^8.13.1",

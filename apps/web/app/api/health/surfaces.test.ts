@@ -42,7 +42,7 @@ describe("health: surfaces", () => {
   it("with no platform login configured, the reader answers the production defaults: engine and apps", async () => {
     vi.stubEnv("DATABASE_URL_PLATFORM_OPS", "");
     vi.stubEnv("FX_DEPLOY_ENV", "production");
-    expect(await readSurfaceFlags()).toEqual(flags(["engine", "apps"]));
+    expect(await readSurfaceFlags()).toEqual(flags(["engine", "apps", "machines"]));
   });
 
   it("with no platform login on staging, the reader answers the staging defaults: everything on", async () => {
@@ -56,7 +56,7 @@ describe("health: surfaces", () => {
     vi.stubEnv("DATABASE_URL_PLATFORM_OPS", "");
     vi.stubEnv("FX_DEPLOY_ENV", "production");
     const operator = (await (await GET(new NextRequest("http://localhost/api/health", { headers: { authorization: bearer } }))).json()) as Record<string, unknown>;
-    expect(operator.surfaces).toEqual(flags(["engine", "apps"]));
+    expect(operator.surfaces).toEqual(flags(["engine", "apps", "machines"]));
     const anonymous = (await (await GET(new NextRequest("http://localhost/api/health"))).json()) as Record<string, unknown>;
     expect(anonymous).not.toHaveProperty("surfaces");
   });
@@ -65,7 +65,7 @@ describe("health: surfaces", () => {
     vi.stubEnv("FX_DEPLOY_ENV", "production");
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     readerSpy.mockClear();
-    expect(await readSurfaceFlags()).toEqual(flags(["engine", "apps"]));
+    expect(await readSurfaceFlags()).toEqual(flags(["engine", "apps", "machines"]));
     expect(readerSpy).toHaveBeenCalledTimes(1);
     expect(readerSpy.mock.calls[0]).toHaveLength(1);
   });

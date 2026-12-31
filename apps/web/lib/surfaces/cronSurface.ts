@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import { createPool } from "@fx/db/src/pool";
 import { getSurfaces, surfaceFlags } from "@fx/features/src/surfaceRead";
-import { resolveSurfaces, type SurfaceKey } from "@fx/features/src/surfaces";
+import { deployProfile, resolveSurfaces, type SurfaceKey } from "@fx/features/src/surfaces";
 
 /**
  * D#893 PR-5b: the surface gate of a cron that starts or sweeps work of one cloud-only surface. A cron has no caller, so there is no account to ask: it answers
@@ -62,6 +62,8 @@ export function createCronSurfaceCheck(overrides: Partial<CronSurfaceDeps> = {})
   const deps = { ...realDeps, ...overrides };
   const memo = new Map<string, { at: number; on: boolean }>();
   return async (surface) => {
+    // D#6: the machines profile is decided by the deployment alone; a stored account override cannot wake a cron.
+    if (deployProfile() === "machines") return surface === "machines";
     if (surface === "engine") return true;
     const defaults = surfaceFlags({ surfaces: resolveSurfaces({ deployEnv: deps.deployEnv() }), fallback: true }) as Record<string, boolean>;
     if (!Object.hasOwn(defaults, surface)) return false;

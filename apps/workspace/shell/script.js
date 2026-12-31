@@ -122,7 +122,7 @@ window.showDesktop = function (user, isAdmin) {
         FULCWM.restoreLayout();
       } else {
         FULCWM.setRestorePending(false);
-        FULCWM.open('terminal');
+        FULCWM.open(window.FULCSurfaces && window.FULCSurfaces.machinesOnly ? 'runners' : 'terminal');
       }
     }, 200);
   })();

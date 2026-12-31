@@ -524,8 +524,7 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
         savePins(defaultPins());
         update();
       }},
-      { divider: true },
-      { label: 'Open Terminal', action: function () { window.FULCWM.open('terminal'); } }
+      ...(window.FULCSurfaces && window.FULCSurfaces.machinesOnly ? [] : [{ divider: true }, { label: 'Open Terminal', action: function () { window.FULCWM.open('terminal'); } }])
     ]);
   });
 
@@ -663,7 +662,7 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
       helpLink.addEventListener('click', closeUserMenu);
       popup.appendChild(helpLink);
     }
-    popup.appendChild(wallpapersBtn);
+    if (!(window.FULCSurfaces && window.FULCSurfaces.machinesOnly)) popup.appendChild(wallpapersBtn);
     popup.appendChild(signOutBtn);
     popup.addEventListener('keydown', onUserMenuKeydown);
     document.body.appendChild(popup);

@@ -31,9 +31,11 @@ const REFUSAL_MESSAGE = "This feature is not part of your workspace yet.";
 const CLOUD_SURFACES: readonly SurfaceKey[] = SURFACE_KEYS.filter((k) => k !== "engine");
 /** Default-on in production (Forge needs it), so an engine-only snapshot still opens its operations. */
 const DEFAULT_ON_CLOUD_SURFACE: SurfaceKey = "apps";
+/** The other default-on one: Machines, a surface of its own since D#6. */
+const DEFAULT_ON: readonly string[] = [DEFAULT_ON_CLOUD_SURFACE, "machines"];
 /** Surfaces with no `/api/v1` operation of their own (partner branding and the compute app are web routes and a page; engine_assistant has no route until the Console chat, phase 2; app_market waits for the marketplace). */
 const SURFACES_WITHOUT_OPERATIONS: readonly SurfaceKey[] = ["partners", "compute", "engine_assistant", "app_market"];
-const SAMPLED_SURFACES = CLOUD_SURFACES.filter((k) => !SURFACES_WITHOUT_OPERATIONS.includes(k) && k !== DEFAULT_ON_CLOUD_SURFACE);
+const SAMPLED_SURFACES = CLOUD_SURFACES.filter((k) => !SURFACES_WITHOUT_OPERATIONS.includes(k) && !DEFAULT_ON.includes(k));
 
 function entry(operationId: string): RouteEntry {
   const found = ROUTES.find((r) => r.operationId === operationId);
@@ -407,7 +409,7 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
       let reachable = 0;
       for (const route of ROUTES) {
         const surface = surfaceOfOperation(route.operationId);
-        const cloud = surface !== undefined && surface !== "engine" && surface !== "always" && surface !== DEFAULT_ON_CLOUD_SURFACE;
+        const cloud = surface !== undefined && surface !== "engine" && surface !== "always" && !DEFAULT_ON.includes(surface);
         const outcome = await requireOperationSurface(stub, accountId, route.operationId).then(
           () => "allowed",
           (err: unknown) => (err instanceof ApiError && err.status === 404 && err.code === "surface_off" ? "refused" : `wrong error ${String(err)}`),
@@ -432,7 +434,7 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
         for (const route of ROUTES) {
           const own = surfaceOfOperation(route.operationId);
           const allowed = await requireOperationSurface(stub, accountId, route.operationId).then(() => true, () => false);
-          expect(allowed, `${surface} on, ${route.operationId} (${String(own)})`).toBe(own === "engine" || own === "always" || own === DEFAULT_ON_CLOUD_SURFACE || own === surface);
+          expect(allowed, `${surface} on, ${route.operationId} (${String(own)})`).toBe(own === "engine" || own === "always" || DEFAULT_ON.includes(String(own)) || own === surface);
         }
       }
     });
@@ -452,9 +454,9 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
       const filtered = filterOpenApiBySurfaces(doc, flagsFor("production"));
       const listed = idsOf(filtered);
       expect(listed.length).toBeGreaterThan(60);
-      for (const id of listed) expect(["engine", "always", DEFAULT_ON_CLOUD_SURFACE], id).toContain(surfaceOfOperation(id));
+      for (const id of listed) expect(["engine", "always", ...DEFAULT_ON], id).toContain(surfaceOfOperation(id));
       const hidden = ROUTES.map((r) => r.operationId).filter((id) => !listed.includes(id));
-      for (const id of hidden) expect(["engine", "always", DEFAULT_ON_CLOUD_SURFACE], id).not.toContain(surfaceOfOperation(id));
+      for (const id of hidden) expect(["engine", "always", ...DEFAULT_ON], id).not.toContain(surfaceOfOperation(id));
       expect(filtered.components).toEqual(doc.components);
       expect(filtered.info).toEqual(doc.info);
       for (const [path, item] of Object.entries(filtered.paths)) expect(Object.keys(item).length, path).toBeGreaterThan(0);
@@ -482,7 +484,7 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
       const flags = await environmentSurfaceFlags(() => {
         throw new Error("no database configured");
       });
-      expect(Object.entries(flags).filter(([, on]) => on).map(([k]) => k)).toEqual(["engine", "apps"]);
+      expect(Object.entries(flags).filter(([, on]) => on).map(([k]) => k)).toEqual(["engine", "apps", "machines"]);
     });
 
     it("the environment flags follow the stored environment rows", async () => {

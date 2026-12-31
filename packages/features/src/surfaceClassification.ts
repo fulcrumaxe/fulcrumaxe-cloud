@@ -34,6 +34,7 @@ export interface Classified {
 }
 
 const eng: Classified = { surface: "engine" };
+const machines: Classified = { surface: "machines" };
 const always: Classified = { surface: "always" };
 const pipe: Classified = { surface: "pipeline" };
 
@@ -117,13 +118,13 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   enginePlan: eng,
   repoPreflight: eng,
   repoTwins: eng,
-  "machine-credential": eng,
-  "machine-credential-scaleway": eng,
-  "machine-servers": eng,
-  "machine-ssh-keys": eng,
+  "machine-credential": machines,
+  "machine-credential-scaleway": machines,
+  "machine-servers": machines,
+  "machine-ssh-keys": machines,
   apps: { surface: "apps" },
-  "machine-park": eng,
-  "machine-unpark": eng,
+  "machine-park": machines,
+  "machine-unpark": machines,
   "new-project-interview": eng,
   "interview-sessions": eng,
   "interview-gap": eng,

@@ -12,6 +12,7 @@ import { applyFetchedSubscription } from "@fx/billing/subscriptionSync";
 import { envKekSource, fetchValidationHttpClient, healthCheck, revalidateCreditsExhausted } from "@fx/model-connection";
 import {
   buildReconcileJobs,
+  MACHINE_PRUNE_JOB,
   checkStalls,
   createModelCreditsRevalidateJob,
   createModelKeyHealthJob,
@@ -52,8 +53,29 @@ import { createAppRunPullRequestPort } from "../../../../lib/github/runnerPullRe
 import { getWorker } from "../../../../lib/worker";
 import { startMachineSweep } from "../../../../lib/machineServers";
 import { cronAuthorized } from "../../../../lib/cronAuth";
+import { purgeOldRows } from "@fx/webhooks";
+import { deployProfile } from "@fx/features/src/surfaces";
+import { MACHINES_RECONCILE_JOBS } from "@fx/features/src/machinesProfile";
 
 const [TERMINAL_JOB, CREDITS_JOB, INSTALL_JOB, FINISH_JOB] = FAST_RECONCILE_JOBS;
+
+/**
+ * Old rows of the rate limiter and of the idempotency keys (with the old events and deliveries) are purged by the api-sweep cron, which the machines profile does not run; anyone can add
+ * rate-limit rows, so there the retention job purges them too. The same purge, on the same login.
+ */
+const withOldRowPurge = (job: ReconcileJob): ReconcileJob => ({
+  ...job,
+  async run(ctx) {
+    await purgeOldRows(ctx.pool);
+    return job.run(ctx);
+  },
+});
+
+/** D#6: the tick's jobs for this deployment: all of them, or the machines profile's closed list. */
+export const inProfile = (jobs: readonly ReconcileJob[]): readonly ReconcileJob[] =>
+  deployProfile() === "machines"
+    ? jobs.filter((job) => MACHINES_RECONCILE_JOBS.includes(job.name)).map((job) => (job.name === MACHINE_PRUNE_JOB ? withOldRowPurge(job) : job))
+    : jobs;
 
 /** How far ahead the gate looks again when the 15-minute jobs' state could not be read: their own cadence, so a read failure never lets work wait. */
 const FAST_JOB_RETRY_MS = 15 * 60_000;
@@ -471,9 +493,11 @@ export async function reconcileHandler(
     // The sandbox jobs reach the reaper only through the worker. Under either kill switch (FX_RECONCILE_ENABLED=0, or the mode off or
     // unusable) the worker is never asked for, so nothing is built or opened. A worker that fails to build costs the sandbox jobs
     // their run (they report sandbox_reap_unconfigured) and nothing else.
+    // D#6: the machines profile runs only the jobs its parts need (account purge, server sweep, retention): no sandbox worker, no capacity pass.
+    const machinesOnly = deployProfile() === "machines";
     const sandbox = parseSandboxReapMode(deps.sandboxReapMode);
     let workerFailed = false;
-    const worker = !deps.enabled || sandbox.mode === "off" ? null : await (deps.getWorker?.() ?? Promise.resolve(null)).catch((err: unknown) => {
+    const worker = !deps.enabled || machinesOnly || sandbox.mode === "off" ? null : await (deps.getWorker?.() ?? Promise.resolve(null)).catch((err: unknown) => {
       workerFailed = true;
       deps.reportError(err, { stage: "reconcile.sandbox_worker", route: RECONCILE_ROUTE });
       return null;
@@ -487,7 +511,7 @@ export async function reconcileHandler(
     };
     const summary = await runTickFn({
       pool: deps.platformOpsPool,
-      jobs: buildReconcileJobs({
+      jobs: inProfile(buildReconcileJobs({
         githubInstallations: githubInstallationsJobFromEnv(deps.platformOpsPool, deps.reportError),
         githubRepos: githubReposJobFromEnv(deps.platformOpsPool, deps.reportError),
         stripeSubscriptions: stripeSubscriptionsJobFromEnv(deps.platformOpsPool, deps.reportError),
@@ -499,7 +523,7 @@ export async function reconcileHandler(
         setupFinish: createSetupFinishJob(setupFinishStep(deps)),
         engineStarts: createEngineSessionStarts(deps.engineSystemStarts ?? null),
         sandbox: [...sandboxReapJobs(worker, sandboxDeps), sandboxInventoryJob(worker, sandboxDeps)],
-      }),
+      })),
       enabled: deps.enabled,
       reportError: deps.reportError,
     });
@@ -512,7 +536,7 @@ export async function reconcileHandler(
       deps.reportError(err, { stage: "reconcile.next_due", route: RECONCILE_ROUTE });
     }
     // D#483 S5-k3b-2c: the capacity queue's backstop. A failure is reported and never fails the tick.
-    if (summary.enabled && deps.capacityPass) {
+    if (summary.enabled && !machinesOnly && deps.capacityPass) {
       try {
         await deps.capacityPass();
       } catch (err) {

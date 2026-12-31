@@ -55,7 +55,9 @@
       card.className = 'cloud-login-card';
 
       const h1 = document.createElement('h1');
-      h1.textContent = 'fulcrumaxe workspace';
+      // A one-app deployment names itself in /api/branding; boot.js also sets this heading when that answer arrives late.
+      const brand = window.brandingData || {};
+      h1.textContent = brand.only_app ? brand.product_name : 'fulcrumaxe workspace';
       card.appendChild(h1);
 
       const p = document.createElement('p');

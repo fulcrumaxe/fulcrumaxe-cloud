@@ -107,7 +107,7 @@ describe("verify classes: every route has one", () => {
 
   it("every response the middleware writes itself is one of these; a new one is looked at before it is added", () => {
     const middleware = readFileSync(join(webDir, "middleware.ts"), "utf8");
-    expect(/const STEPS: MiddlewareStep\[\] = \[([^\]]*)\]/.exec(middleware)?.[1]).toBe("verifyStep, csrfStep, usercontentHostStep, renderPathCaseStep, hostBrandStep, sessionStep, shellSessionRewriteStep");
+    expect(/const STEPS: MiddlewareStep\[\] = \[([^\]]*)\]/.exec(middleware)?.[1]).toBe("profileStep, verifyStep, csrfStep, usercontentHostStep, renderPathCaseStep, hostBrandStep, sessionStep, shellSessionRewriteStep");
     const writes = [...sources("apps/web/middleware.ts"), ...sources("apps/web/lib/shell"), ...sources("apps/web/lib/usercontent/step.ts"), ...sources("packages/partners/src/host")]
       .filter((f) => !/\.test\.|\/test\//.test(f) && /middleware\.ts$|csrf\.ts$|shell-paths\.ts$|step\.ts$|partners\/src\/host/.test(f))
       .flatMap((f) => [...readFileSync(f, "utf8").matchAll(/^(?!\s*(?:\*|\/\/)).*?\b(new (?:Next)?Response|(?:Next)?Response\.(?:json|redirect|rewrite|next))\b/gm)].map((m) => `${f.slice(repoRoot.length + 1)}: ${m[1]}`));
@@ -117,6 +117,9 @@ describe("verify classes: every route has one", () => {
 
 const MIDDLEWARE_WRITES = [
   "apps/web/lib/shell/csrf.ts: NextResponse.json",
+  // D#6, machines-only deployment: a refusal (404) or a skipped cron (200). Neither reads or writes anything, and a path it lets through still meets verifyStep.
+  "apps/web/lib/shell/profile-step.ts: NextResponse.json",
+  "apps/web/lib/shell/profile-step.ts: NextResponse.json",
   "apps/web/lib/shell/shell-paths.ts: NextResponse.rewrite",
   "apps/web/lib/shell/verify-step.ts: NextResponse.rewrite",
   "apps/web/lib/usercontent/step.ts: NextResponse.rewrite",

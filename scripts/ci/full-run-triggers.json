@@ -86,6 +86,7 @@
     {"package":"packages/decisions","watch":["apps/**","packages/**"],"reason":"packages/decisions/test/neverDialledWorkspace.test.ts bans an identifier across every source and Markdown file in the repository (Markdown outside the two trees is an ignored path, left to the full run on main)"}
   ],
   "extra_edges": [
+    {"from":"apps/workspace","to":"packages/features","kind":"test","reason":"apps/workspace/e2e/machines-only.spec.ts imports packages/features/src/machinesProfile.ts to check every call the page makes against the machines profile's list"},
     {"from":"packages/api-client","to":"packages/api","kind":"src","reason":"its generator reads packages/api/openapi.json and its tests read packages/api/fixtures (scripts/gen-client.ts, test/drift.test.ts)"},
     {"from":"packages/cli","to":"packages/api","kind":"test","reason":"tests read packages/api/fixtures and import packages/api/src/tokens/format.ts (packages/cli/test/helpers.ts)"},
     {"from":"packages/core","to":"packages/github","kind":"test","reason":"relative import in packages/core/test/unit/strict-github-oauth.test.ts"},

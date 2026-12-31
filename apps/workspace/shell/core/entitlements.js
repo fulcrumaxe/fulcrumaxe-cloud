@@ -24,15 +24,23 @@ import { getFeatures } from './features.js';
     _flags: null,
     _engineNew: true,
     _engineApp: true,
-    // Surface keys are lower-case words (engine, pipeline, hosted_plans, ...); `engine` is always on.
+    // Set from the session's `deploy_profile`, for good: only Machines and the account exist in that deployment.
+    machinesOnly: false,
+    onlyMachines() {
+      this.machinesOnly = true;
+      if (window.FULCApps) window.FULCApps.restrictTo(['runners', 'account']);
+    },
+    // Surface keys are lower-case words (engine, pipeline, hosted_plans, ...); `engine` is always on, except in a machines-only deployment.
     on(key) {
+      if (this.machinesOnly) return key === 'machines';
       if (key === 'engine') return true;
       return !!this._flags && this._flags[key] === true;
     },
     // The sentence to show in place of anything that would start something new in the engine, or "" while the engine takes new things. The server refuses
     // those either way (packages/db/src/forgeIntake.ts, the same sentence); only an answer that says `engine_new: false` hides them.
     engineClosed() {
-      return this._engineNew === false ? 'New engine projects, engine plans and servers are not offered. What you already have keeps working.' : '';
+      if (this.machinesOnly && this._engineNew === false) return 'New servers are not offered here yet. What you already have keeps working.';
+      return this._engineNew === false? 'New engine projects, engine plans and servers are not offered. What you already have keeps working.' : '';
     },
     // True only when the server said the engine has had nothing for this account (`engine_app: false`): the Team app is then not offered. No answer is not that.
     noEngine() {
