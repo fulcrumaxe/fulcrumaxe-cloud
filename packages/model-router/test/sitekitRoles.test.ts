@@ -76,11 +76,17 @@ describe('the site verifier floor (C12 (f))', () => {
 });
 
 describe('v1.json equals the SQL seeds (C12 (g))', () => {
-  it('the 0010 seed plus 1017 give exactly the rows of v1.json, in order', () => {
+  it('the 0010 seed plus 1017, with 1266 applied, give exactly the rows of v1.json, in order', () => {
+    // 1266 moves the debater's rows to other models: (size, old model, new model, rationale), applied where the seed still names the old one.
+    const moves = [...readFileSync(path.join(here, MIGRATIONS, '1266_debater_model_class.sql'), 'utf8').matchAll(/^\s*\('(Small|Feature|Critical)', '([a-z0-9.-]+)', '([a-z0-9.-]+)', '((?:[^']|'')*)'\)/gm)];
+    expect(moves).toHaveLength(2);
     const seed = [
       ...sqlRows(readFileSync(path.join(here, MIGRATIONS, '0010_model_routing.sql'), 'utf8'), true),
       ...sqlRows(readFileSync(path.join(here, MIGRATIONS, '1017_sitekit_role_routing.sql'), 'utf8'), false),
-    ];
+    ].map((row) => {
+      const move = moves.find((m) => row.startsWith(`debater|${m[1]}|${m[2]}|`));
+      return move ? `debater|${move[1]}|${move[3]}|${move[4]!.replaceAll("''", "'")}` : row;
+    });
     const json = table().map((r) => `${r.role}|${r.size}|${r.model}|${r.rationale}`);
     expect(seed).toHaveLength(84);
     expect(json).toEqual(seed);

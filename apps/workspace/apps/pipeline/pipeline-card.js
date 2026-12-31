@@ -11,7 +11,7 @@ export function panelBlock(m, { fold, sentences }) {
   return fold("panel", false, { class: "pl-ins-panel", "data-testid": "pl-panel" }, [h("strong", null, "Panel discussion"), " · " + m.commentCount + " comment" + (m.commentCount === 1 ? "" : "s")], m.commentsTruncated ? h("p", { class: "pl-muted" }, sentences.olderComments) : [], round("Round 1", m.rounds.round1), round("Challenge round", m.rounds.challenge));
 }
 
-const VERDICT_WORDS = { pass: "passed", "not-counted": "passed, but it did not count", "needs-fix": "asked for changes", fail: "could not approve this", unverifiable: "could not check everything", running: "is still reviewing", none: "gave no verdict" };
+const VERDICT_WORDS = { pass: "passed", unproven: "said needs fix, without proof", "not-counted": "passed, but it did not count", "needs-fix": "asked for changes", fail: "could not approve this", unverifiable: "could not check everything", running: "is still reviewing", none: "gave no verdict" };
 
 const words = (v) => (typeof v === "string" ? v : "");
 const lines = (v) => (Array.isArray(v) ? v.filter((l) => typeof l === "string" && l !== "") : []);
@@ -28,11 +28,13 @@ export function reviewRounds(list, roleWord) {
       reviewers: r.reviewers.map((p) => {
         const findings = lines(p.findings);
         const verdict = Object.hasOwn(VERDICT_WORDS, words(p.verdict)) ? p.verdict : "none";
-        const passed = verdict === "pass";
+        const passed = verdict === "pass" || verdict === "unproven";
+        // The second reviewer's unproven points are notes: they are listed and hold nothing back.
+        const notes = p.role === "debater" && passed ? findings.length + count(p.findings_more) + count(p.findings_unshown) : 0;
         const unshown = count(p.findings_unshown);
         const unverified = lines(p.unverified);
         return {
-          title: roleWord(p.role) + " " + VERDICT_WORDS[verdict],
+          title: roleWord(p.role) + " " + VERDICT_WORDS[verdict] + (notes ? (verdict === "pass" ? " with " : "; ") + notes + (notes === 1 ? " note" : " notes") : ""),
           passed,
           findings,
           more: andMore(count(p.findings_more)),

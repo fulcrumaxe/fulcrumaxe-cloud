@@ -693,7 +693,7 @@ export interface Operations {
         at: string;
         reviewers: Array<{
           role: string;
-          verdict: "pass" | "not-counted" | "needs-fix" | "fail" | "unverifiable" | "running" | "none";
+          verdict: "pass" | "unproven" | "not-counted" | "needs-fix" | "fail" | "unverifiable" | "running" | "none";
           findings: Array<string>;
           findings_more: number;
           findings_unshown: number;

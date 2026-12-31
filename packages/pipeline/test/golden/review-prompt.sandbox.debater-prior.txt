@@ -1,4 +1,4 @@
-You are the debater. The reviewers below passed this change. Try to refute their verdict: find a defect, a missed case or an unverified claim they let through. Check their claims yourself by running the code and the tests. Pass only if you cannot refute it.
+You are the debater. The reviewers below passed this change. Look for what they let through: a defect, a missed case or an unverified claim. Check their claims yourself by running the code and the tests.
 Pull request #41 on acme/widgets implements issue #7. Its branch is fx/issue-7; review exactly commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa and no other.
 The repository in your working directory is already checked out at commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. If `git rev-parse HEAD` prints another, your verdict is `fail`.
 Stay on it: an answer from another HEAD does not count. To compare, use `git show` or `git -c core.hooksPath=/dev/null worktree add --detach /tmp/base <commit>`.
@@ -24,10 +24,11 @@ No untrusted input reaches a shell.
 
 Your verdict is exactly one of these three words, in lower case: "pass" (ready to merge), "needs-fix" (fixable problems: list each one so the executor can fix it), "fail" (wrong approach, or you cannot review it).
 Put every problem in `findings`, one entry each, naming the file and line. `summary` is plain text.
+A finding counts only if it is severe AND you show it. Severe is one of: "not_working" (something the Spec promises does not work), "work_lost", "secret_shown", "money_wasted" (the values of "severity": not_working, work_lost, secret_shown, money_wasted). Shown means a failing test or a real run of the code, with its output. Put each such finding in a `proven` array next to the verdict: {"finding": "<file:line and what is wrong>", "severity": "<one of the four>", "command": "<what you ran>", "output": "<what it printed that shows it>"}. Put everything else in `findings`: those are notes and change no verdict. A "needs-fix" without a complete `proven` entry is read as a pass with notes. Finding nothing is a full result. If you could not review the change at all, answer "fail" and give the reason in `summary`: that is never read as a pass.
 Wait for any background command to finish before your final message; write nothing after the block.
 End your final message with this block, and nothing after it:
 <!-- AGENT_OUTPUT -->
 ```json
-{"verdict":"pass","findings":["<file:line - problem - suggested fix>"],"summary":"<plain-text account of what you checked, what you ran and what you found>"}
+{"verdict":"pass","proven":[],"findings":["<file:line - problem - suggested fix>"],"summary":"<plain-text account of what you checked, what you ran and what you found>"}
 ```
 <!-- /AGENT_OUTPUT -->

@@ -51,6 +51,16 @@ describe('what the reviewers said, as the card is given it', () => {
     }
   });
 
+  it('a second reviewer without proof asked for nothing; with proof, the card shows the command and what it printed', async () => {
+    const proof = { finding: 'a.ts:3 loses the draft', severity: 'work_lost', command: 'pnpm test draft', output: 'expected "" to be "x"\u202e' };
+    const [round] = await read([row(A, 'debater', { verdict: 'needs-fix', findings: ['style'], summary: 's' })]);
+    expect(round!.reviewers[0]).toMatchObject({ verdict: 'unproven', findings: ['style'] });
+    const [proven] = await read([row(A, 'debater', { verdict: 'needs-fix', findings: ['style'], proven: [proof] })]);
+    expect(proven!.reviewers[0]).toMatchObject({ verdict: 'needs-fix', findings: ['a.ts:3 loses the draft (work lost)', 'Command: pnpm test draft', 'Output: expected "" to be "x"'] });
+    const [other] = await read([row(A, 'code-reviewer', { verdict: 'needs-fix', findings: ['style'] })]);
+    expect(other!.reviewers[0]!.verdict).toBe('needs-fix');
+  });
+
   it('findings written as objects are shown as file, line and message; the others are counted', async () => {
     const [round] = await read([row(A, 'code-reviewer', { verdict: 'needs-fix', findings: [{ file: 'a.ts', line: 3, message: 'bad' }, { path: 'b.ts', description: 'worse' }, { severity: 'high' }, 7] })]);
     expect(round!.reviewers[0]).toMatchObject({ findings: ['a.ts:3 - bad', 'b.ts - worse'], findings_unshown: 2, findings_more: 0 });

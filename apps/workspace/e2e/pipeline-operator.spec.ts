@@ -409,6 +409,8 @@ test.describe("D#483: the buttons for a stuck item (mocked API)", () => {
     mock.activity = { status: 200, json: { ...activityFor(NEEDS_HUMAN, "closed", ["reopen"]), closings: [{ mine: true, name: null, reason: REASON, at: CLOSE_INSTANT }, { mine: true, name: null, reason: null, at: SECOND_CLOSE_INSTANT }] } };
     await press(page, tid(page, "pl-op-close"));
     await press(page, dlg(page).locator('[data-testid="pl-op-confirm"]'));
+    // Wait for the close to take the detail away, or it can hide the one opened next.
+    await expect(tid(page, "pl-detail")).toBeHidden();
     expect(mock.posts[mock.posts.length - 1]).toEqual({ path: `/api/v1/work-items/${ITEM}/close`, body: null });
     await openDetail(page);
     await expect(tid(page, "pl-detail-closed-by")).toHaveText("Closed by you");

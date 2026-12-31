@@ -21,6 +21,7 @@ export function lastRunTimeLines(role: string, minutes: number, hasNote: boolean
     `TIME: this is the last run of this review, and you have about ${minutes} minutes. This replaces anything said above about "checkpoint": end with a verdict, also when the warning asks for a checkpoint.`,
     `If checks are still open and you found nothing wrong, that is not a pass: ${open}. Anything you found wrong is "needs-fix", also when other checks are open.`,
     ...(hasNote ? ["Check what the first run's note leaves open; do not repeat what it checked. Answer every open point by its name, in `answered`: [{\"id\":\"O1\",\"checked\":true,\"result\":\"<what you checked and saw>\"}]. `checked` is true only if you did check that point; while one point has no such answer the review counts as not finished and a person takes it, whatever your verdict says. Each finding in the note counts unless you refute it by its name with a reason, in `refuted`: [{\"id\":\"F1\",\"reason\":\"<why it is not a defect>\"}]."] : []),
+    ...(hasNote && role === "debater" ? ["As the debater, answer each finding of the note too: refute it by name (also when it is true but not severe), or show it in a `proven` entry that carries its name as \"id\": \"F1\". One with neither means the review counts as not finished."] : []),
   ].join("\n");
 }
 

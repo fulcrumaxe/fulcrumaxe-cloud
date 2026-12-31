@@ -1,5 +1,6 @@
 import { BEHAVIOURS_ASK_MARK } from "@fx/core/src/work-items/behaviourList.js";
 import type { PartContext } from "@fx/core/src/work-items/partContext.js";
+import { PROOF_SEVERITIES } from "@fx/core/src/runActions/retryKind.js";
 import { fixPartLines, reviewerPartLines } from "./partLines.js";
 import { agentOutputBlock } from "../plan/envelope.js";
 import { DEEPEN_SCRIPT, MAX_CLONE_KB } from "@fx/runner";
@@ -126,7 +127,7 @@ const JOBS: Record<ReviewPromptRole, string> = {
   "security-reviewer":
     "You are the security reviewer. Review the change for security problems: injection, unsafe file or shell handling, secrets, authentication and session mistakes, unsafe defaults, unsafe dependencies. Run the tests. " + SECURITY_THREAT_MODEL,
   debater:
-    "You are the debater. The reviewers below passed this change. Try to refute their verdict: find a defect, a missed case or an unverified claim they let through. Check their claims yourself by running the code and the tests. Pass only if you cannot refute it.",
+    "You are the debater. The reviewers below passed this change. Look for what they let through: a defect, a missed case or an unverified claim. Check their claims yourself by running the code and the tests.",
 };
 
 /** Sandbox reviews only: the platform has put the checkout on the commit before the agent starts, so the reviewer runs no checkout of its own (a hook of the change could run with it). */
@@ -188,7 +189,7 @@ const DELTA_FOCUS: Record<ReviewPromptRole, string> = {
   "code-reviewer": "Review only what this merge commit did: read the code of the files it changed and run only the tests that cover them.",
   "acceptance-tester": "Check the Spec's acceptance criteria that the files this merge commit changed can affect, by running the code and only the tests that cover those files. A criterion you could not verify is never a pass.",
   "security-reviewer": "Review only what this merge commit did for security problems, in the files it changed.",
-  debater: "Try to refute the claim that this merge commit is safe: find a defect or an unverified claim in what it did.",
+  debater: "The other reviewers passed this merge commit. Look for what they let through: a defect or an unverified claim in what it did.",
 };
 
 const reviewerPrivateLines = (paths: readonly string[] | undefined): string[] => (paths && paths.length > 0 ? [reviewerPrivatePathsLine(paths)] : []);
@@ -284,11 +285,11 @@ export function assembleReviewPrompt(input: ReviewPromptInput): AssembledPrompt 
       output: [
         'Your verdict is exactly one of these three words, in lower case: "pass" (ready to merge), "needs-fix" (fixable problems: list each one so the executor can fix it), "fail" (wrong approach, or you cannot review it).',
         "Put every problem in `findings`, one entry each, naming the file and line. `summary` is plain text.",
-        ...(role === "debater" ? [] : [REVIEWER_FOLLOW_UPS_LINE]),
+        ...(role === "debater" ? [DEBATER_PROOF_LINE] : [REVIEWER_FOLLOW_UPS_LINE]),
         ...(role === "acceptance-tester" ? [UNVERIFIABLE_LINE] : []),
         ...(input.retryReason !== undefined ? [retryLine(input.retryReason)] : []),
         FINAL_MESSAGE_LINE,
-        ...agentOutputBlock(example),
+        ...agentOutputBlock(withProven(role, example)),
       ].join("\n"),
     });
   }
@@ -316,16 +317,25 @@ export function assembleReviewPrompt(input: ReviewPromptInput): AssembledPrompt 
     output: [
       'Your verdict is exactly one of these three words, in lower case: "pass" (ready to merge), "needs-fix" (fixable problems: list each one so the executor can fix it), "fail" (wrong approach, or you cannot review it).',
       "Put every problem in `findings`, one entry each, naming the file and line. `summary` is plain text.",
-      ...(role === "debater" ? [] : [REVIEWER_FOLLOW_UPS_LINE]),
+      ...(role === "debater" ? [DEBATER_PROOF_LINE] : [REVIEWER_FOLLOW_UPS_LINE]),
       ...(role === "acceptance-tester" ? [UNVERIFIABLE_LINE, BEHAVIOURS_LINE] : []),
       ...(role === "code-reviewer" ? [PROBE_UNVERIFIABLE_LINE] : []),
       ...(input.retryReason !== undefined ? [retryLine(input.retryReason)] : []),
       ...(probes(role) ? [PROBE_REPORT_LINE] : []),
       FINAL_MESSAGE_LINE,
-      ...agentOutputBlock(answer),
+      ...agentOutputBlock(withProven(role, answer)),
     ].join("\n"),
   });
 }
+
+/** The debater's rule. The platform reads it too (`debaterAsReviewed` in @fx/core): without a complete `proven` entry, asking for changes is a pass with notes. */
+const DEBATER_PROOF_LINE =
+  `A finding counts only if it is severe AND you show it. Severe is one of: "not_working" (something the Spec promises does not work), "work_lost", "secret_shown", "money_wasted" (the values of "severity": ${PROOF_SEVERITIES.join(", ")}). ` +
+  'Shown means a failing test or a real run of the code, with its output. Put each such finding in a `proven` array next to the verdict: {"finding": "<file:line and what is wrong>", "severity": "<one of the four>", "command": "<what you ran>", "output": "<what it printed that shows it>"}. ' +
+  'Put everything else in `findings`: those are notes and change no verdict. A "needs-fix" without a complete `proven` entry is read as a pass with notes. Finding nothing is a full result. If you could not review the change at all, answer "fail" and give the reason in `summary`: that is never read as a pass.';
+
+/** The debater's example answer holds an empty `proven`. */
+const withProven = (role: ReviewPromptRole, example: string): string => (role === "debater" ? example.replace('"findings":', '"proven":[],"findings":') : example);
 
 /**
  * The acceptance tester's fourth outcome (see @fx/core work-items/unverifiable.ts): it runs each criterion, and so can be unable to. An older agent that never

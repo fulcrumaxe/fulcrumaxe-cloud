@@ -93,6 +93,9 @@ interface Case {
 const GATED = new Set(["code-reviewer", "security-reviewer", "acceptance-tester", "debater"]);
 const ALL_LABELS = ["code-review-passed", "security-review-passed", "acceptance-passed", "debate-passed"];
 
+/** A debater's request for changes that counts: severe, and shown. */
+const PROVEN = { verdict: "needs-fix", proven: [{ finding: "a.ts:3", severity: "not_working", command: "pnpm test", output: "1 failed" }] };
+
 const CASES: Case[] = [
   // ---- the one path that merges, and its variants -------------------
   { name: "every condition met (small): exactly one merge call, sha = head", runs: standard(), expect: "merge" },
@@ -375,10 +378,25 @@ const CASES: Case[] = [
     reasons: ["verdict_not_pass_security_reviewer"],
   },
   {
-    name: "M1: debater needs-fix on the head, feature tier, debater disabled",
+    name: "M1: debater needs-fix with proof on the head, feature tier, debater disabled",
     tier: "feature",
     debaterEnabled: false,
-    runs: [...standard(), { role: "debater", verdict: "needs-fix" }],
+    runs: [...standard(), { role: "debater", envelope: PROVEN }],
+    expect: "human",
+    reasons: ["verdict_not_pass_debater"],
+  },
+  {
+    name: "a debater that asked for changes without proof holds nothing: its points are notes",
+    tier: "feature",
+    debaterEnabled: true,
+    runs: [...standard(), { role: "debater", envelope: { verdict: "needs-fix", findings: ["a.ts:3 - might break"] } }],
+    expect: "merge",
+  },
+  {
+    name: "a debater that could not review is not a pass, whatever its fail lists",
+    tier: "feature",
+    debaterEnabled: true,
+    runs: [...standard(), { role: "debater", envelope: { verdict: "fail", findings: ["git rev-parse HEAD prints another commit, so I could not review this change"] } }],
     expect: "human",
     reasons: ["verdict_not_pass_debater"],
   },
@@ -423,7 +441,7 @@ const CASES: Case[] = [
       debaterEnabled: false,
       runs: [
         ...standard(),
-        { role: "debater", verdict: "needs-fix", age: 0 },
+        { role: "debater", envelope: PROVEN, age: 0 },
         { role: "debater", status, envelope: null, age: 10 },
       ],
       expect: "human",
@@ -690,7 +708,7 @@ const CASES: Case[] = [
     name: "feature with debater enabled, debater says needs-fix",
     tier: "feature",
     debaterEnabled: true,
-    runs: [...standard(), { role: "debater", verdict: "needs-fix" }],
+    runs: [...standard(), { role: "debater", envelope: PROVEN }],
     expect: "human",
     reasons: ["verdict_not_pass_debater"],
   },

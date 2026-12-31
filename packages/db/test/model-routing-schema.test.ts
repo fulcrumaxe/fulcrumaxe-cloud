@@ -96,6 +96,22 @@ describe('model routing schema (D#2 H22)', () => {
     expect(liveRows).toEqual([{ version: 1, status: 'live' }]);
   });
 
+  it('1266 moves the debater only where a row still names the old default', async () => {
+    const sql = readFileSync(path.join(__dirname, '..', 'migrations', '1266_debater_model_class.sql'), 'utf8');
+    const models = async () => (await pool.query<{ size: string; model: string }>("SELECT size, model FROM routing_rows WHERE table_version = 1 AND role = 'debater' ORDER BY size")).rows.map((r) => `${r.size}:${r.model}`);
+    const set = (size: string, model: string) => pool.query("UPDATE routing_rows SET model = $2 WHERE table_version = 1 AND role = 'debater' AND size = $1", [size, model]);
+    expect(await models()).toEqual(['Critical:opus-5', 'Feature:sonnet-5', 'Small:haiku-4.5']);
+    // A person's own choice stays.
+    await set('Feature', 'opus-5');
+    await set('Critical', 'haiku-4.5');
+    await pool.query(sql);
+    expect(await models()).toEqual(['Critical:haiku-4.5', 'Feature:opus-5', 'Small:haiku-4.5']);
+    await set('Feature', 'haiku-4.5');
+    await set('Critical', 'sonnet-5');
+    await pool.query(sql);
+    expect(await models()).toEqual(['Critical:opus-5', 'Feature:sonnet-5', 'Small:haiku-4.5']);
+  });
+
   describe('agent_runs.model CHECK constraint (security review Must-fix #1b)', () => {
     let admin: PoolClient;
     let appUserPool: Pool;

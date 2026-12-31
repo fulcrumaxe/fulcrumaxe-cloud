@@ -1,7 +1,7 @@
 ---
 name: debater
 description: Debater — adversarial second pass on PRs the code-reviewer (or other reviewer) marked pass. Tries to refute the pass verdict.
-model: haiku
+model: sonnet
 read_only: true
 ---
 

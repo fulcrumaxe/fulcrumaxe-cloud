@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { redactText } from '@fx/runtime/src/redact.js';
-import { REVIEWER_ROLES, isPassWord, namesDefect, passNotCountedSql } from '../runActions/retryKind.js';
+import { REVIEWER_ROLES, debaterStanding, isPassWord, namesDefect, passNotCountedSql, readProofs } from '../runActions/retryKind.js';
 import { UNVERIFIABLE_WORD, readUnverifiable } from './unverifiable.js';
 import { REVIEW_INCOMPLETE } from './reviewNote.js';
 
@@ -12,7 +12,7 @@ import { REVIEW_INCOMPLETE } from './reviewNote.js';
  */
 export const REVIEW_LIMITS = Object.freeze({ rounds: 5, findings: 10, findingChars: 300, summaryChars: 600, notCheckedChars: 400, rows: 60 });
 
-export type ShownVerdict = 'pass' | 'not-counted' | 'needs-fix' | 'fail' | 'unverifiable' | 'running' | 'none';
+export type ShownVerdict = 'pass' | 'unproven' | 'not-counted' | 'needs-fix' | 'fail' | 'unverifiable' | 'running' | 'none';
 export interface ReviewerSaid {
   role: string;
   verdict: ShownVerdict;
@@ -83,6 +83,8 @@ function findingsOf(raw: unknown): { any: boolean; findings: string[]; findings_
 }
 
 const LIVE: readonly string[] = ['pending', 'running', 'paused'];
+/** A pass: `unproven` is a debater that asked for changes and proved nothing, which holds nothing back. */
+const passed = (v: ShownVerdict): boolean => v === 'pass' || v === 'unproven';
 const askedForChanges = (v: ShownVerdict): boolean => v === 'needs-fix' || v === 'fail';
 
 /**
@@ -92,7 +94,9 @@ const askedForChanges = (v: ShownVerdict): boolean => v === 'needs-fix' || v ===
  */
 function answer(role: string, status: string, stored: unknown, notCounted: boolean): ReviewerSaid {
   const envelope = status === 'succeeded' && isObject(stored) ? stored : {};
-  const { any, ...findings } = findingsOf(envelope.findings);
+  // A proven debater finding is shown with its command and what it printed, a line each, cleaned and cut like any finding.
+  const standing = debaterStanding(role, envelope);
+  const { any, ...findings } = findingsOf(standing === 'proven' ? readProofs(envelope).flatMap((p) => [`${p.finding} (${p.severity.replace('_', ' ')})`, `Command: ${p.command}`, `Output: ${p.output}`]) : envelope.findings);
   const word = typeof envelope.verdict === 'string' ? envelope.verdict.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '') : String(envelope.verdict ?? '');
   const environment = envelope.environment_failure === true;
   const unfinished = word === REVIEW_INCOMPLETE;
@@ -101,6 +105,7 @@ function answer(role: string, status: string, stored: unknown, notCounted: boole
     : unfinished ? 'unverifiable'
     : environment ? (any ? (word === 'needs-fix' ? 'needs-fix' : 'fail') : 'none')
     : word === '' && !any ? 'none'
+    : standing === 'without_proof' ? (notCounted ? 'not-counted' : 'unproven')
     : isPassWord(word) ? (notCounted ? 'not-counted' : 'pass')
     : word === 'needs-fix' || (envelope.verdict === UNVERIFIABLE_WORD && namesDefect(envelope.findings)) ? 'needs-fix'
     : criteria.length > 0 || envelope.verdict === UNVERIFIABLE_WORD ? 'unverifiable'
@@ -133,7 +138,7 @@ function showHeldPasses(rows: Row[], newest: Map<ReviewerSaid, Row>): void {
     return row;
   };
   for (const [said, row] of newest) {
-    if (said.verdict !== 'pass') continue;
+    if (!passed(said.verdict)) continue;
     const held = rows
       .filter((r) => r.role === row.role && r.head_sha === row.head_sha && (root(r) === root(row) || (isObject(r.envelope) && (r.envelope.environment_failure === true || r.envelope.verdict === REVIEW_INCOMPLETE))))
       .map((r) => answer(r.role, r.status, r.envelope, false).verdict)
@@ -175,5 +180,5 @@ export async function readReviewRounds(client: Pick<PoolClient, 'query'>, accoun
     }
   }
   showHeldPasses(rows, newestRows);
-  return [...rounds].map(([head, r]) => ({ head, at: r.at.toISOString(), reviewers: [...r.roles.values()].sort((a, b) => Number(a.verdict === 'pass') - Number(b.verdict === 'pass') || a.role.localeCompare(b.role)) }));
+  return [...rounds].map(([head, r]) => ({ head, at: r.at.toISOString(), reviewers: [...r.roles.values()].sort((a, b) => Number(passed(a.verdict)) - Number(passed(b.verdict)) || a.role.localeCompare(b.role)) }));
 }

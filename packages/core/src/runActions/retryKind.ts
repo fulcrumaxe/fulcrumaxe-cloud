@@ -9,6 +9,7 @@
  * Every other pipeline run (a planning step, the verifier, a fix round, a merge-queue re-check) is not offered one.
  */
 
+import { redactText } from '@fx/runtime/src/redact.js';
 import { DEPS_CAUSE_WORDS } from './depsCause.js';
 import { REVIEW_INCOMPLETE } from '../work-items/reviewNote.js';
 
@@ -49,8 +50,70 @@ const wordSql = (a: string): string => `btrim(COALESCE(${a}.envelope ->> 'verdic
 
 /** `pass` in any case with space around it means pass; no other word does. The one rule for the gate, the listing, the retry and the pipeline's reader. */
 export const isPassWord = (raw: unknown): boolean => typeof raw === 'string' && /^[ \t\n\r\f\v]*pass[ \t\n\r\f\v]*$/i.test(raw);
-/** `isPassWord` in SQL, over the run `a`'s word. */
-export const passWordSql = (a: string): string => `(lower(${wordSql(a)}) = 'pass')`;
+/**
+ * Whether the run `a` reads as a pass: `isPassWord` over its word, or a debater that asked for changes without proof (`debaterAsReviewed`). `a` is an `agent_runs`
+ * row with its `role`, `status` and `envelope`.
+ */
+export const passWordSql = (a: string): string => `(lower(${wordSql(a)}) = 'pass' OR ${debaterWithoutProofSql(a)})`;
+
+/** What a debater's finding must be about to count: something promised does not work, work is lost, a secret is shown, money is wasted. */
+export const PROOF_SEVERITIES = ['not_working', 'work_lost', 'secret_shown', 'money_wasted'] as const;
+export interface Proof {
+  finding: string;
+  severity: (typeof PROOF_SEVERITIES)[number];
+  command: string;
+  output: string;
+}
+
+const said = (v: unknown): v is string => typeof v === 'string' && v.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '') !== '';
+
+/** The complete entries of a debater's `proven`: all four fields, a severity of the list. The platform checks that they are there; it cannot run the command again. */
+export function readProofs(envelope: Record<string, unknown> | null): Proof[] {
+  const raw = envelope !== null && Object.hasOwn(envelope, 'proven') ? envelope.proven : undefined;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((p): p is Proof => typeof p === 'object' && p !== null && said((p as Proof).finding) && said((p as Proof).command) && said((p as Proof).output) && PROOF_SEVERITIES.includes((p as Proof).severity));
+}
+
+const provenSql = (a: string): string =>
+  `(CASE jsonb_typeof(${a}.envelope -> 'proven') WHEN 'array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements(${a}.envelope -> 'proven') p(v)
+      WHERE jsonb_typeof(p.v) = 'object' AND (p.v ->> 'severity') IN (${PROOF_SEVERITIES.map((s) => `'${s}'`).join(', ')})
+        AND ${['finding', 'command', 'output'].map((k) => `jsonb_typeof(p.v -> '${k}') = 'string' AND btrim(p.v ->> '${k}', ${WORD_TRIM_SQL}) <> ''`).join(' AND ')}) ELSE false END)`;
+
+/**
+ * Whether a run's envelope asks for changes: the one word `needs-fix`, and no second, different verdict beside it. Nothing else is read differently for a debater: its
+ * `fail` is a review it could not do, whatever it lists, and stays one.
+ */
+function asksForChanges(envelope: Record<string, unknown>): boolean {
+  const word = typeof envelope.verdict === 'string' ? envelope.verdict.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '') : '';
+  return word === 'needs-fix' && envelope.verdicts_differ !== true;
+}
+
+/** SQL, true when the run `a` is a debater that asked for changes and proved nothing: its findings are notes, and it reads as a pass. */
+export const debaterWithoutProofSql = (a: string): string =>
+  `COALESCE(${a}.role = 'debater' AND ${a}.status = 'succeeded' AND NOT ${environmentSql(a)} AND ${wordSql(a)} = 'needs-fix' AND NOT ${verdictsDifferSql(a)} AND NOT ${provenSql(a)}, false)`;
+
+const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}/g;
+/** Keys and email addresses masked, as the card masks them, BEFORE the cut: a command's output can print either. */
+const masked = (text: string, max: number): string => redactText(text, []).replace(EMAIL, '[redacted]').slice(0, max);
+
+/** A proof as one finding, for the builder and the card. */
+export const proofText = (p: Proof): string => `${masked(p.finding, 2000)} [${p.severity}] Shown by: ${masked(p.command, 300)} -- output: ${masked(p.output, 600)}`;
+
+/** How a debater's request for changes stands (`debaterWithoutProofSql` is the same rule). Null: not a debater, or it did not ask for changes. */
+export function debaterStanding(role: string, envelope: Record<string, unknown> | null): 'proven' | 'without_proof' | null {
+  if (role !== 'debater' || envelope === null || envelope.environment_failure === true || !asksForChanges(envelope)) return null;
+  return readProofs(envelope).length === 0 ? 'without_proof' : 'proven';
+}
+
+/**
+ * A run's envelope as the platform reads it. Only a debater's is read differently: asking for changes without proof is a pass; with proof, its findings are the
+ * proven ones alone, so nothing else reaches a fix round.
+ */
+export function debaterAsReviewed(role: string, envelope: Record<string, unknown> | null): Record<string, unknown> | null {
+  const standing = debaterStanding(role, envelope);
+  if (envelope === null || standing === null) return envelope;
+  return standing === 'without_proof' ? { ...envelope, verdict: 'pass' } : { ...envelope, findings: readProofs(envelope).map(proofText) };
+}
 
 /** SQL, true when the run `a` answered: it SUCCEEDED with a non-empty verdict word, known or not, or with any finding. Such a review is never retried. */
 export const answeredSql = (a: string): string => `(${a}.status = 'succeeded' AND (${wordSql(a)} <> '' OR ${findingsSql(a)}))`;

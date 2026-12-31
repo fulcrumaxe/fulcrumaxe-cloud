@@ -5503,6 +5503,7 @@
                                   "type": "string",
                                   "enum": [
                                     "pass",
+                                    "unproven",
                                     "not-counted",
                                     "needs-fix",
                                     "fail",

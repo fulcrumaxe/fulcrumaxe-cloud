@@ -76,7 +76,7 @@ export const ROLE_MANIFEST: readonly RoleManifestEntry[] = [
     // D#483 P3 owner ruling: OFF until the repo's owner turns it on.
     defaultMode: "off",
     allowedModes: ["off", "feature_critical", "always"],
-    defaultModel: "haiku",
+    defaultModel: "sonnet",
     perSpawnCapUsd: 5,
     needsBrowser: false,
     writeAccess: false,

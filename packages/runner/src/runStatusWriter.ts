@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { emitDomainEvent } from "@fx/core/src/domain-events/emit.js";
-import { PASS_NOT_COUNTED_STAGE, REVIEWER_ROLES, uncountedPassSql } from "@fx/core/src/runActions/retryKind.js";
+import { PASS_NOT_COUNTED_STAGE, REVIEWER_ROLES, readProofs, uncountedPassSql } from "@fx/core/src/runActions/retryKind.js";
 import { mergeReviewNote } from "@fx/core/src/work-items/reviewNote.js";
 import { readChainNote } from "@fx/core/src/work-items/reviewNoteChain.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
@@ -1018,15 +1018,16 @@ async function onRunEnded(client: PoolClient, params: Pick<WriteRunStatusParams,
  * leaves the answer as the run gave it. `note_shown` is what this run's own prompt carried in full.
  */
 async function withFirstRunNote(client: PoolClient, accountId: string, runId: string, envelope: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const own = await client.query<{ shown: unknown }>(
-    `SELECT (SELECT e.payload->'meta'->'note_shown' FROM run_events e WHERE e.account_id = a.account_id AND e.run_id = a.id AND e.kind = 'run.input' ORDER BY e.seq LIMIT 1) AS shown
+  const own = await client.query<{ role: string; shown: unknown }>(
+    `SELECT a.role, (SELECT e.payload->'meta'->'note_shown' FROM run_events e WHERE e.account_id = a.account_id AND e.run_id = a.id AND e.kind = 'run.input' ORDER BY e.seq LIMIT 1) AS shown
        FROM agent_runs a WHERE a.account_id = $1 AND a.id = $2 AND a.role = ANY($3::text[])`,
     [accountId, runId, REVIEWER_ROLES],
   );
   if (!own.rows[0]) return envelope;
   const note = await readChainNote(client, runId, false);
   const shown = own.rows[0].shown;
-  return note ? mergeReviewNote(envelope, note, new Set(Array.isArray(shown) ? shown.filter((s): s is string => typeof s === "string") : [])) : envelope;
+  const proven = own.rows[0].role === "debater" ? new Set(readProofs(envelope).flatMap((p) => { const id = (p as { id?: unknown }).id; return typeof id === "string" ? [id.trim().toUpperCase()] : []; })) : undefined;
+  return note ? mergeReviewNote(envelope, note, new Set(Array.isArray(shown) ? shown.filter((s): s is string => typeof s === "string") : []), proven) : envelope;
 }
 
 /**

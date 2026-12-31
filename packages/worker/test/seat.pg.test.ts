@@ -342,7 +342,7 @@ describe("seat resolver [pg]", () => {
     const seat = await okSeat(request(tierOnly, "code-reviewer"));
     expect(seat.model).toBe("sonnet-5");
     expect(JSON.stringify(seat)).not.toMatch(/"(haiku|sonnet|opus)"/); // M4: passing the tier through turns this red
-    expect((await okSeat(request(tierOnly, "debater"))).model).toBe("haiku-4.5");
+    expect((await okSeat(request(tierOnly, "debater"))).model).toBe("sonnet-5"); // the debater's manifest tier: the code reviewer's
   });
 
   it("P11: a preview seat is for a read-only installation only, capped at $20 model and $1 compute, with no work item", async () => {

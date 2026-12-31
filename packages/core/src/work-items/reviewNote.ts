@@ -110,12 +110,15 @@ export const REVIEW_INCOMPLETE = 'review_incomplete';
  * `REVIEW_INCOMPLETE`, whatever word the run wrote. Otherwise a finding of the note counts unless refuted by name with a reason (`refuted: [{"id":"F1","reason":"..."}]`),
  * and while one counts the answer is `needs-fix` (`fail` stays `fail`). The summary begins with this run's own words and then says which part came from the first run.
  */
-export function mergeReviewNote(envelope: Record<string, unknown>, note: ReviewNote, shown: ReadonlySet<string>): Record<string, unknown> {
+export function mergeReviewNote(envelope: Record<string, unknown>, note: ReviewNote, shown: ReadonlySet<string>, proven?: ReadonlySet<string>): Record<string, unknown> {
   const reasons = answers(envelope.refuted, shown, (e) => (typeof e.reason === 'string' && e.reason.trim() !== '' ? e.reason : null));
   const results = answers(envelope.answered, shown, (e) => (e.checked === true ? (typeof e.result === 'string' ? e.result : null) : null));
   const carried = note.findings.map((text, i) => ({ id: `F${i + 1}`, text })).filter((f) => !reasons.has(f.id));
   const refuted = note.findings.map((_, i) => `F${i + 1}`).filter((id) => reasons.has(id));
   const unanswered = note.open.map((text, i) => ({ id: `O${i + 1}`, text })).filter((o) => !results.has(o.id)).map((o) => `${o.id}: ${o.text}`);
+  // `proven` is given for a reviewer whose findings count only with proof (the debater): the names it showed. A finding of the first run that it neither refuted nor showed
+  // would otherwise come along without proof and read as a pass, so it counts as not answered and the review is held.
+  if (proven !== undefined) unanswered.push(...carried.filter((f) => !(shown.has(f.id) && proven.has(f.id))).map((f) => `${f.id}: ${f.text}`));
   if (note.unkept !== undefined) unanswered.push(`${note.unkept} more point(s) of the first run's note were not kept`);
   const word = typeof envelope.verdict === 'string' ? envelope.verdict : '';
   const own = Array.isArray(envelope.findings) ? envelope.findings : typeof envelope.findings === 'string' ? [envelope.findings] : [];
@@ -130,6 +133,6 @@ export function mergeReviewNote(envelope: Record<string, unknown>, note: ReviewN
   const out: Record<string, unknown> = { ...envelope, summary: lines.join('\n') };
   const findings = carried.length > 0 ? { findings: [...carried.map((f) => CARRIED_PREFIX + f.text), ...own] } : {};
   if (unanswered.length === 0) return carried.length > 0 ? { ...out, ...findings, verdict: word.trim().toLowerCase() === 'fail' ? 'fail' : 'needs-fix' } : out;
-  const listed = unanswered.map((text) => ({ criterion: text.slice(0, MAX_CRITERION_CHARS), reason: 'the first run left it open and the second did not say it checked it' }));
+  const listed = unanswered.map((text) => ({ criterion: text.slice(0, MAX_CRITERION_CHARS), reason: text.startsWith('F') ? 'the first run found it and the second neither refuted nor showed it' : 'the first run left it open and the second did not say it checked it' }));
   return { ...out, ...findings, verdict: REVIEW_INCOMPLETE, said_verdict: word.slice(0, 40), unverifiable: listed };
 }
